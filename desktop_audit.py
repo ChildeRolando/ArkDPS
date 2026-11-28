@@ -50,10 +50,12 @@ def _performance_fields(kind, data):
                     if type(async_data) is dict else None)
         result['async_capture'] = sanitize_native_async_capture(async_data, native=native, identity=identity)
     if kind == 'native_capture_pressure':
-        if (source != 'native_runtime' or data.get('phase') not in ('pending', 'recovered', 'steady')
+        if (source != 'native_runtime' or data.get('phase') not in ('pending', 'recovered', 'steady', 'waiting')
                 or type(data.get('reason')) is not str or data['reason'] not in NATIVE_CAPTURE_RETRY_REASONS):
             return None
         result.update(phase=data['phase'], reason=data['reason'])
+        if data['phase'] in ('waiting', 'recovered'):
+            result.update(numeric(data, ('waiting_retry_count', 'waiting_duration_ms')))
         if 'async_capture' in result:
             result['async_capture'].pop('callback_timing', None)
         return result

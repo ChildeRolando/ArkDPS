@@ -10,6 +10,12 @@ namespace ArkDPS.Desktop;
 
 public partial class App : System.Windows.Application
 {
+    static App()
+    {
+        // WPF honors SelectionTextBrush when it draws the highlight behind the text.
+        AppContext.SetSwitch("Switch.System.Windows.Controls.Text.UseAdornerForTextboxSelectionRendering", false);
+    }
+
     internal static string Root = "";
     internal static string Python = "python.exe";
     internal static string StateDirectory = "";
@@ -340,14 +346,19 @@ public partial class App : System.Windows.Application
 internal static class Theme
 {
     public const string LoneTrail = "lone-trail";
+    public const string LoneTrailModern = "lone-trail-modern";
     public const string People = "people";
     public const string Babel = "babel";
 
-    private static readonly string[] ThemeKeys = { LoneTrail, People, Babel };
+    private static readonly string[] ThemeKeys = { LoneTrail, LoneTrailModern, People, Babel };
     public static IReadOnlyList<string> Keys { get; } = Array.AsReadOnly(ThemeKeys);
     public static string Key { get; private set; } = LoneTrail;
     public static bool IsPeople => Key == People;
     public static bool IsBabel => Key == Babel;
+    /// <summary>孤星·现代：ARK-28 哑光深色表面重构版。</summary>
+    public static bool IsModern => Key == LoneTrailModern;
+    /// <summary>孤星家族（孤星 / 孤星·现代）：共享字体、排行选中渐变与 HUD 语法。</summary>
+    public static bool IsLoneTrail => Key is LoneTrail or LoneTrailModern;
 
     public static string Normalize(string key) => Skins.ContainsKey(key) ? key : LoneTrail;
     public static int IndexOf(string key) => Array.IndexOf(ThemeKeys, Normalize(key));
@@ -400,6 +411,53 @@ internal static class Theme
             ["HeroCardInk"]="#F1F5F9",
             ["HeroCardMuted"]="#B9CBDA",
             ["Radius"]="3",
+        },
+        [LoneTrailModern]=new()
+        {
+            ["Bg"]="#0B0F14",
+            ["Card"]="#111720",
+            ["Inset"]="#171F2B",
+            ["Ink"]="#F1F5F9",
+            ["Muted"]="#8B9BB0",
+            ["Line"]="#17FFFFFF",
+            ["Edge"]="#33FFFFFF",
+            ["Accent"]="#F97316",
+            ["AccentInk"]="#1A0D04",
+            ["AccentText"]="#FB923C",
+            ["Focus"]="#F97316",
+            ["FocusOnDark"]="#FB923C",
+            ["Good"]="#78DCAE",
+            ["Warn"]="#FFD275",
+            ["Danger"]="#FF9597",
+            ["Physical"]="#E5484D",
+            ["Arts"]="#3D8BFD",
+            ["Elemental"]="#9B5CF6",
+            ["True"]="#FFFFFF",
+            ["Heal"]="#7CD9A8",
+            ["Shield"]="#A1CBEC",
+            ["Away"]="#141B26",
+            ["Track"]="#1E2836",
+            ["Console"]="#111720",
+            ["ConsoleCard"]="#171F2B",
+            ["ConsoleInk"]="#F1F5F9",
+            ["ConsoleMuted"]="#B8CCDB",
+            ["ConsoleLine"]="#1FFFFFFF",
+            ["Signal"]="#2DD4BF",
+            ["Sidebar"]="#0E131B",
+            ["SidebarCard"]="#171F2B",
+            ["SidebarInk"]="#F1F5F9",
+            ["SidebarMuted"]="#B9CBDA",
+            ["SidebarLine"]="#1FFFFFFF",
+            ["SidebarActive"]="#1E2836",
+            ["Hero"]="#111C27",
+            ["HeroInk"]="#F1F5F9",
+            ["HeroMuted"]="#B9CBDA",
+            ["HeroLine"]="#647B8F",
+            ["HeroCard"]="#192B3B",
+            ["HeroStatusInk"]="#FFAD5A",
+            ["HeroCardInk"]="#F1F5F9",
+            ["HeroCardMuted"]="#B9CBDA",
+            ["Radius"]="8",
         },
         [People]=new()
         {
@@ -516,7 +574,15 @@ internal static class Theme
         foreach (var pair in colors)
             if (pair.Key != "Radius") resources[pair.Key] = Brush(pair.Value);
 
-        resources["InterfaceFont"] = Key == LoneTrail ? LoneTrailInterface : StandardInterface;
+        resources["Brush.Surface.Popup"] = IsPeople ? resources["Card"] : resources["Inset"];
+        resources["Brush.Surface.Hover"] = IsModern ? Brush("#1E2836") : resources["Card"];
+        resources["Brush.Border.Active"] = resources["Accent"];
+        resources["ControlSelection"] = resources[IsPeople ? "Inset" : "Track"];
+        var danger = (SolidColorBrush)resources["Danger"];
+        resources["Brush.Status.DangerSoft"] = Brush(Color.FromArgb(0x24, danger.Color.R, danger.Color.G, danger.Color.B).ToString());
+        resources["Brush.Status.DangerBorder"] = Brush(Color.FromArgb(0x66, danger.Color.R, danger.Color.G, danger.Color.B).ToString());
+
+        resources["InterfaceFont"] = IsLoneTrail ? LoneTrailInterface : StandardInterface;
         resources["HeadingFont"] = IsPeople ? PeopleDisplay : LoneTrailInterface;
         resources["DisplayFont"] = Key switch
         {
@@ -525,7 +591,7 @@ internal static class Theme
             _ => LoneTrailInterface,
         };
         resources["DataFont"] = DataFamily;
-        resources["DataHighlight"] = Brush(Key == LoneTrail ? "#61DFFF" : colors["Signal"]);
+        resources["DataHighlight"] = Brush(IsLoneTrail ? "#61DFFF" : colors["Signal"]);
         resources["ContributionTrack"] = resources["Track"];
         resources["ReferenceRankSelection"] = Key switch
         {
@@ -542,7 +608,7 @@ internal static class Theme
         resources["ReferenceRankLeader"] = IsPeople ? PeopleRankLeader : Brushes.Transparent;
         int radius = int.Parse(colors["Radius"]);
         resources["CardRadius"] = new CornerRadius(radius);
-        resources["ControlRadius"] = new CornerRadius(IsBabel ? 0 : Math.Max(2, radius - 1));
+        resources["ControlRadius"] = new CornerRadius(IsModern ? 6 : IsBabel ? 0 : 2);
         resources["BgGrid"] = Grid(colors["Bg"], colors["Line"]);
     }
 

@@ -5,6 +5,7 @@ memory/metadata/MinHook adapter. Native snapshots remain the authority for
 totals. This module never elevates privileges or changes a protection service.
 """
 import ctypes
+from contextlib import contextmanager
 from copy import deepcopy
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -901,6 +902,8 @@ class NativeHookEventProbe:
         self._pressure_next = 0.0
         self._pressure_reported = False
         self._capture_status_next = 0.0
+        self._opening_pressure = None
+        self._waiting_pressure = None
 
     def set_event_queue_memory_mib(self, value):
         value = event_queue_memory_mib(value)
@@ -923,39 +926,88 @@ class NativeHookEventProbe:
     def set_autochess_setting(self, enabled):
         self._autochess_enabled = enabled
 
+    @contextmanager
+    def opening_capture_pressure_audit(self):
+        """Classify opening retries using the lifecycle read from the same poll."""
+        reports = self._opening_pressure = []
+        classification = dict(waiting=False, recovered=False)
+
+        def classify(*, waiting, recovered):
+            classification.update(waiting=waiting, recovered=recovered)
+
+        try:
+            yield classify
+        finally:
+            self._opening_pressure = None
+            for report in reports:
+                self._record_capture_pressure(*report, **classification)
+
     def _audit_capture_pressure(self, result):
         # Counts already travel with each reply. This does not enable callback
         # timers, issue extra requests, or enter the statistics stream.
-        if self._timing_sink is None or not isinstance(result.get('native_async_capture'), dict):
+        snapshot = result.get('native_async_capture')
+        if self._timing_sink is None or not isinstance(snapshot, dict):
             return
-        now = time.perf_counter()
         pending = result.get('retry') is True
+        reason = result.get('mark_retry_reason') if pending else 'none'
+        report = (time.perf_counter(), pending, reason, snapshot)
+        if self._opening_pressure is not None:
+            self._opening_pressure.append(report)
+        else:
+            self._record_capture_pressure(*report)
+
+    def _record_capture_pressure(self, now, pending, reason, snapshot, *, waiting=False, recovered=False):
+        if pending and self._pressure_since is None:
+            self._pressure_since = now
+        sampling = snapshot.get('sampling')
+        if (waiting and pending and reason == 'native_fresh_publication_not_ready'
+                and isinstance(sampling, dict) and sampling.get('retry_reason') == 'sampling_capture_error_4'
+                and all(type(snapshot.get(key)) is int and snapshot[key] == 0 for key in (
+                    'active', 'failure_code', 'captured_prefix_lag_records',
+                    'publication_lag_records', 'read_prefix_lag_events'))
+                and snapshot.get('queue_failure') is None
+                and type(snapshot.get('desired_mode_epoch')) is int
+                and snapshot['desired_mode_epoch'] == snapshot.get('published_mode_epoch')):
+            if self._waiting_pressure is not None:
+                started, count = self._waiting_pressure
+                self._waiting_pressure = started, count + 1
+                return
+            self._waiting_pressure = now, 1
+            self._emit_capture_pressure('waiting', reason, snapshot,
+                                        waiting_retry_count=1, waiting_duration_ms=0)
+            return
+
+        waiting_summary = {}
+        if recovered and not pending and self._waiting_pressure is not None:
+            # Measure elapsed time from the first idle retry to the successful opening.
+            started, count = self._waiting_pressure
+            self._waiting_pressure = None
+            waiting_summary = dict(waiting_retry_count=count, waiting_duration_ms=round((now - started) * 1000))
         if pending:
-            if self._pressure_since is None:
-                self._pressure_since = now
             if now - self._pressure_since < 2.0 or now < self._pressure_next:
                 return
         else:
             self._pressure_since = None
-            if not self._pressure_reported and now < self._capture_status_next:
+            if not waiting_summary and not self._pressure_reported and now < self._capture_status_next:
                 return
-        reason = result.get('mark_retry_reason') if pending else 'none'
         if type(reason) is not str or reason not in NATIVE_CAPTURE_RETRY_REASONS:
             reason = 'other'
-        try:
-            self._timing_sink('native_capture_pressure', dict(
-                schema=1, source='native_runtime',
-                phase='pending' if pending else 'recovered' if self._pressure_reported else 'steady',
-                reason=reason, utc=datetime.now(timezone.utc).isoformat(),
-                async_capture=sanitize_native_async_capture(result['native_async_capture'],
-                    identity=self._owned_process_instance)))
-        except Exception:
-            pass  # Diagnostic failures cannot change native delivery or ACK.
+        phase = 'pending' if pending else 'recovered' if waiting_summary or self._pressure_reported else 'steady'
+        self._emit_capture_pressure(phase, reason, snapshot, **waiting_summary)
         self._pressure_next = now + 1.0
         self._pressure_reported = pending
         if not pending:
-            self._pressure_since = None
             self._capture_status_next = now + 5.0
+
+    def _emit_capture_pressure(self, phase, reason, snapshot, **waiting_summary):
+        try:
+            self._timing_sink('native_capture_pressure', dict(
+                schema=1, source='native_runtime', phase=phase,
+                reason=reason, utc=datetime.now(timezone.utc).isoformat(),
+                async_capture=sanitize_native_async_capture(snapshot, identity=self._owned_process_instance),
+                **waiting_summary))
+        except Exception:
+            pass  # Diagnostic failures cannot change native delivery or ACK.
 
     def start(self):
         if self.status != ObserverStatus.STOPPED or self._attempted:

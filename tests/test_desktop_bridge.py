@@ -742,7 +742,7 @@ def test_rate_does_not_change_ranks_bars_shares_and_shield_rejects_engagement(tm
         cmd(state, 'panel_update', config=dict(config, category='shield'))
 
 
-@pytest.mark.parametrize('theme', ['people', 'babel'])
+@pytest.mark.parametrize('theme', ['lone-trail-modern', 'people', 'babel'])
 def test_theme_and_panel_management_persist_without_touching_live_or_history(tmp_path, theme):
     state = DesktopState(tmp_path)
     state.accept('sample', sample())

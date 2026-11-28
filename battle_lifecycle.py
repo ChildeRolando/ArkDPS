@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from metrics import timed
 from collections import deque
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 import math
@@ -1128,29 +1129,40 @@ class BattleFeed:
         self.autochess_scene = None
         self.autochess_exited = False
         opening = transaction['opening'] if transaction is not None else None
-        if transaction is None and getattr(collector, 'read_guarded_pair', None) is not None and observer is not None:
-            # The native backend captures the pair in read_lifecycle(). A mark
-            # taken while retrieving its cached result would be too late.
+        acquire_opening = (transaction is None and getattr(collector, 'read_guarded_pair', None) is not None
+                           and observer is not None)
+        pressure_audit = getattr(observer, 'opening_capture_pressure_audit', nullcontext) if acquire_opening else nullcontext
+        with pressure_audit() as classify_pressure:
+            if acquire_opening:
+                # The native backend captures the pair in read_lifecycle(). A mark
+                # taken while retrieving its cached result would be too late.
+                try:
+                    opening = (_observer_mark(observer, retry_busy=self.autochess_identity is not None), None)
+                except Exception as exc:
+                    opening = (None, exc)
+            from collector import NativeClockBusy
+            if opening is not None:
+                check_limit(opening[0])
+            read_with_identity = getattr(collector, 'read_lifecycle_with_event_identity', None)
+            identity_mark = (native_identity_sampling_mark(observer, opening[0])
+                             if opening is not None and callable(read_with_identity) else None)
             try:
-                opening = (_observer_mark(observer, retry_busy=self.autochess_identity is not None), None)
-            except Exception as exc:
-                opening = (None, exc)
-        from collector import NativeClockBusy
-        if opening is not None:
-            check_limit(opening[0])
-        read_with_identity = getattr(collector, 'read_lifecycle_with_event_identity', None)
-        identity_mark = (native_identity_sampling_mark(observer, opening[0])
-                         if opening is not None and callable(read_with_identity) else None)
-        try:
-            before = (deepcopy(transaction['before']) if transaction is not None else
-                      read_with_identity(identity_mark) if identity_mark is not None else collector.read_lifecycle())
-        except NativeClockBusy as exc:
-            # Both boundaries failed before any observation was consumed. Keep
-            # the earlier opening failure so a typed native busy cannot hide a
-            # transport error from the worker's conservative retry classifier.
-            if opening is not None and opening[1] is not None:
-                raise exc from opening[1]
-            raise
+                before = (deepcopy(transaction['before']) if transaction is not None else
+                          read_with_identity(identity_mark) if identity_mark is not None else collector.read_lifecycle())
+            except NativeClockBusy as exc:
+                # Both boundaries failed before any observation was consumed. Keep
+                # the earlier opening failure so a typed native busy cannot hide a
+                # transport error from the worker's conservative retry classifier.
+                if opening is not None and opening[1] is not None:
+                    raise exc from opening[1]
+                raise
+            if classify_pressure is not None:
+                # A null battle can also be the first observation of a departure.
+                absent = before['battle'] is None
+                classify_pressure(waiting=absent and before.get('transiting') is False
+                                  and before.get('target') == ''
+                                  and self.identity is None and self._pending_scope is None,
+                                  recovered=not absent and opening[0] is not None)
         self.current_lifecycle = before
         metadata = before.get('metadata') or {}
         stage = metadata.get('stage_id') if metadata.get('evidence') else None

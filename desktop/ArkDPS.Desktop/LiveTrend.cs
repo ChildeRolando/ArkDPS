@@ -198,8 +198,8 @@ public sealed class LiveTrendView : Border
     private static readonly Brush HeaderAccent = ColorBrush("#F48729");
     private static readonly Transform Slant = new SkewTransform(-21, 0);
     private static readonly Brush LoneAxisInk = ColorBrush("#CBD7E3");
-    private static Brush ChartWell => Theme.Key == Theme.LoneTrail ? LoneChartWell : Theme.Resource("Console");
-    private static Brush AxisInk => Theme.Key == Theme.LoneTrail ? LoneAxisInk : Theme.Resource("ConsoleMuted");
+    private static Brush ChartWell => Theme.IsLoneTrail ? LoneChartWell : Theme.Resource("Console");
+    private static Brush AxisInk => Theme.IsLoneTrail ? LoneAxisInk : Theme.Resource("ConsoleMuted");
 
     private readonly ChartSurface chart;
     private readonly DockPanel header = new() { Margin = new Thickness(0, 0, 0, 3) };
