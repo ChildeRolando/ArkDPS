@@ -985,6 +985,11 @@ const nativeCaptureValidatedClockSamples=new WeakMap();
 // These permissions never cross the JS boundary or live on caller objects.
 // A new record/lease, modified clock or unproved state must acquire its own proof.
 const nativeInactiveRecords=new WeakMap(),nativeInactiveSamples=new WeakMap();
+function nativeInactivePointAllowed(point){
+ return !!point&&([0,1].includes(point.state)||[2,3].includes(point.state)&&
+  point.noncombat_header===true&&[0,1,2,3,7,8,9,100,101,102,103,104].includes(point.phase)&&
+  Number.isSafeInteger(point.round)&&point.round>=0);
+}
 function nativeInactiveToken(record){
  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive()||
     typeof __arkdpsReplayModeRecord!=='function'||record!==__arkdpsReplayRecord())return null;
@@ -993,7 +998,7 @@ function nativeInactiveToken(record){
 }
 function rememberNativeInactiveSample(when,record,point){
  const token=nativeInactiveToken(record);
- if(!token||!point||point.token!==token||point.record!==record||![0,1].includes(point.state)||
+ if(!token||!point||point.token!==token||point.record!==record||!nativeInactivePointAllowed(point)||
     !when||point.frame!==when.frame||point.game_time!==when.game_time)return false;
  nativeInactiveSamples.set(when,point);return true;
 }
@@ -1001,7 +1006,7 @@ function omitNativeInactiveEvent(when){
  if(!when||typeof when!=='object')return false;
  const point=nativeInactiveSamples.get(when);
  return !!point&&point.token===nativeInactiveToken(point.record)&&point.frame===when.frame&&
-  point.game_time===when.game_time&&[0,1].includes(point.state);
+  point.game_time===when.game_time&&nativeInactivePointAllowed(point);
 }
 function captureValidatedClockSample(sample,fixed){
  if(typeof __arkdpsReplayModeRecord!=='function'||!__arkdpsReplayActive())return;
@@ -1020,7 +1025,8 @@ function capturedNativeScopePoint(when){
  if(__arkdpsReplayActive()&&__arkdpsReplayRecord().facts?.cold_revision!==undefined){
   if(nativeCaptureColdRebuilding)return null;
   const record=__arkdpsReplayRecord(),binding=prepareCapturedColdBinding(record);
-  if(!binding){rememberNativeInactiveSample(when,record,nativeInactiveRecords.get(record));return null;}
+  if(rememberNativeInactiveSample(when,record,nativeInactiveRecords.get(record)))return null;
+  if(!binding)return null;
   if(binding.native_frame!==when.frame||Number(BigInt(binding.native_fixed_time))/4294967296!==when.game_time)return null;
   if(binding.native_autochess_context===undefined)return undefined;
   const {protocol_version,status,verified_same_frame,frame,game_time,scope_key,phase,round,collection_mode}=binding.native_autochess_context;
@@ -1104,7 +1110,7 @@ function prepareCapturedColdBinding(record){
  try{
   const binding=__arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,true,point=>{
    const token=nativeInactiveToken(record);
-   if(token&&[0,1].includes(point.state))nativeInactiveRecords.set(record,{...point,record,token});
+   if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
   }));
   const owned=binding?JSON.parse(JSON.stringify(binding)):null;
   nativeCaptureColdBindings.set(record,owned);

@@ -211,8 +211,21 @@ function __arkdpsBuildColdCapturePlan(metadata){
  const character=object([0],40,[data([0x538],128)],{gate:'class_set',expected_classes:__arkdpsColdAssignableClasses(klass('Character')),max_visits:128,local_fail_boundary:true});
  const container=object([0x18],36,[arrayHeader(1),array([],0x20,0x10,8,128,1,[character])]);
  const units=typed('UnitManager',[0x2c0],8,[container],{local_fail_boundary:true});
+ // Minimal header is bracketed independently of the optional players/body.
+ // NONE/INITED roots retain their existing null-safe, low-cost proof path.
+ const headerForState=state=>{
+  const machine=typed('AutoChessGameStateMachine',[0x18],8,[scalar(0x5c,4)],{allow_null:true});
+  const model=typed('AutoChessGameStateModel',[0x10],8,[machine],{allow_null:true});
+  const status=typed('AutoChessGameStatus',[0x38],8,[model],{allow_null:true});
+  const center=typed('AutoChessDataCenter',[0x40],8,[scalar(0x38,8)],{allow_null:true});
+  const manager=typed('AutoChessGameManager',[16],8,[status,center],{max_visits:32,allow_null:true});
+  const dict=object([0x10],48,[object([0x18],32,[],{allow_null:true}),
+   array([],0x20,0x18,24,32,1,[manager],{skip_negative_i32_offset:0})],{allow_null:true});
+  return typed('SingletonHost',[0x2e8],8,[dict],{
+   allow_null:true,parent_byte_offset:0x228,parent_byte_value:state});
+ };
  const root=typed('BattleController',[0x58,0xb8,0],0x18,[object([0x10],48),object([0xe0],56,[object([0x30],8)]),
-  object([0x160],8,[text([0x18],1,false,200)]),scalar(0x228,4)]);
+  object([0x160],8,[text([0x18],1,false,200)]),scalar(0x228,4),headerForState(2),headerForState(3)]);
  const autoRoot=typed('BattleController',[0x58,0xb8,0],8,[host,units]);
  const projections=[];
  function flatten(node){

@@ -54,6 +54,32 @@ int main(){
  capture_scope_point(*boundary,Phase::entry,context,nullptr,reader,&reads,*snapshot,header);
  assert(snapshot->error==Error::ok && snapshot->field_count==6 && reads.count==6);
  assert(header.cold_revision==1 && header.projection_candidate && !header.publication_request);
+ // An ordinary event consumer needs its original scope even between host
+ // publication requests. A missing warm graph must not publish a record with
+ // neither scope nor cold evidence (the first callback of a new battle).
+ J ordinary_source=plan;ordinary_source.erase("force_full_binding");
+ auto ordinary=std::make_unique<CompiledPlan>(compile_plan(ordinary_source,1));
+ auto unavailable=std::make_unique<CaptureConfiguration>();
+ unavailable->scope=std::make_shared<CaptureGraph>();
+ for(const auto* missing:std::array<const CaptureConfiguration*,2>{nullptr,unavailable.get()}) {
+  reads.count=0;header={};
+  capture_scope_point(*ordinary,Phase::entry,context,missing,reader,&reads,*snapshot,header);
+  assert(snapshot->error==Error::ok && header.cold_revision==1 && !header.scope_revision);
+  assert(!header.publication_request && snapshot->field_count==6 && reads.count==6);
+ }
+ // The fallback is tied to existing consumer edges, not every callback.
+ ordinary->ordinary_scope_edges=0;reads.count=0;header={};
+ capture_scope_point(*ordinary,Phase::entry,context,nullptr,reader,&reads,*snapshot,header);
+ assert(!header.cold_revision && snapshot->field_count==3 && reads.count==3);
+ header={};header.publication_request=1;reads.count=0;
+ capture_scope_point(*ordinary,Phase::entry,context,nullptr,reader,&reads,*snapshot,header);
+ assert(header.cold_revision==1 && snapshot->field_count==6);
+ ordinary->ordinary_scope_edges=3;ordinary->snapshot_hp=true;reads.count=0;header={};
+ capture_scope_point(*ordinary,Phase::entry,context,nullptr,reader,&reads,*snapshot,header);
+ assert(!header.cold_revision && snapshot->field_count==3);
+ ordinary->snapshot_hp=false;reads.count=0;reads.mutate=true;header={};
+ capture_scope_point(*ordinary,Phase::entry,context,nullptr,reader,&reads,*snapshot,header);
+ assert(header.cold_revision==1 && snapshot->error==Error::changed_guard);
  reads.count=0;reads.mutate=true;header={};
  capture_scope_point(*boundary,Phase::entry,context,nullptr,reader,&reads,*snapshot,header);
  assert(snapshot->error==Error::changed_guard);

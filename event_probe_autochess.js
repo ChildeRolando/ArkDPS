@@ -1026,6 +1026,12 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
   nativeAutoStage={key:stageKey,enabled,stageAddress,levelClass,stageClass,stagePointer};
   const bodyKey=stageKey+'#'+nativeAutoStage.stagePointer.toString();
   if(!enabled)discardAutoChessBody();
+  let inactiveHeader=null;
+  if(enabled&&typeof onInactive==='function'){
+   try{inactiveHeader=captureRootRead('open',()=>{
+    const read=autoRead(),header=autoHeader(before,read);return {header,guards:read.guards};
+   });}catch(e){/* Missing independent header is unknown, never noncombat. */}
+  }
   const auto=enabled?readAutoChessBody(before,frame,fixed,bodyKey,prepared):null;
   const viewMode=probeAdapter.autoChessReflected&&auto?.header?.phase===4?readAutoChessViewMode(auto.header.manager):null;
   step='closing_guard';
@@ -1062,6 +1068,19 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
   }
   step='clock';
   if(BigInt(fixed)<0n)return unavailable('negative game clock');
+  if(inactiveHeader&&[0,1,2,3,7,8,9,100,101,102,103,104].includes(inactiveHeader.header.phase)){
+   try{
+    const closing=captureRootRead('close',()=>{
+     const read=autoRead(),header=autoHeader(after,read);return {header,guards:read.guards};
+    });
+    const opening=inactiveHeader.guards;
+    if(closing.guards.length===opening.length&&opening.every(([kind,address,value],index)=>{
+     const [endKind,endAddress,endValue]=closing.guards[index];
+     return kind===endKind&&address.equals(endAddress)&&(kind==='p'?value.equals(endValue):value===endValue);
+    }))onInactive({state,frame,game_time:Number(BigInt(fixed))/4294967296,
+     phase:inactiveHeader.header.phase,round:inactiveHeader.header.round,noncombat_header:true});
+   }catch(e){/* A real changed/unreadable header cannot authorize omission. */}
+  }
   step='clock_stamp';
   const stamped=damageSettlementStamp(frame,Number(BigInt(fixed))/4294967296);
   const eventScope=stamped.native_autochess_scope;

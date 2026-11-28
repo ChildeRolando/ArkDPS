@@ -137,9 +137,18 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     const bool forced=phase==Phase::entry ? base.force_full_entry
         : phase==Phase::leave && base.force_cold_leave && (!base.force_cold_conditional
           || ((context.args_valid&(1u<<base.force_cold_arg)) && context.args[base.force_cold_arg]==base.force_cold_value));
-    const bool cold=base.cold && (forced || request_cold || (header.publication_request
-        && (!config || !config->scope || !config->scope->available)));
     const bool terminal_leave=phase==Phase::leave && base.terminal_destroy;
+    const bool deferred_open_scope=phase==Phase::entry && base.hp_defer_scope && invocation
+        && invocation->hp_exact_enemy && !header.publication_request;
+    const bool snapshot_only_scope=base.snapshot_hp&&!base.hp_dirty&&!header.publication_request;
+    const bool ordinary_scope=(base.ordinary_scope_edges&(phase==Phase::entry?1:2))!=0;
+    // Required event evidence is independent of host publication scheduling.
+    // Otherwise the first ordinary callback between battles can be queued
+    // with neither a warm scope nor its original cold roots/state/header.
+    const bool missing_scope=!config || !config->scope || !config->scope->available;
+    const bool consumer_scope=ordinary_scope&&!snapshot_only_scope&&!deferred_open_scope&&!terminal_leave;
+    const bool cold=base.cold && (forced || request_cold
+        || (missing_scope && (header.publication_request || consumer_scope)));
     header.projection_candidate=forced || header.publication_request || terminal_leave;
     bool nochange=false;
     const auto base_stage=[&](unsigned stage) noexcept {
@@ -171,10 +180,6 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     }
     // The canonical normal setter defers stampEventScope until a changed
     // closing HP. time(false,false) still consumes both independent clocks.
-    const bool deferred_open_scope=phase==Phase::entry && base.hp_defer_scope && invocation
-        && invocation->hp_exact_enemy && !header.publication_request;
-    const bool snapshot_only_scope=base.snapshot_hp&&!base.hp_dirty&&!header.publication_request;
-    const bool ordinary_scope=(base.ordinary_scope_edges&(phase==Phase::entry?1:2))!=0;
     const CaptureGraph* scope=!cold && (ordinary_scope||header.projection_candidate) && !snapshot_only_scope && !(nochange && base.hp_defer_scope) && !deferred_open_scope && !terminal_leave && config && config->scope && config->scope->available
         ? config->scope.get() : nullptr;
     Context graph_context=context;
