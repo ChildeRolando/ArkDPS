@@ -283,6 +283,7 @@ KEY_EVENTS[NATIVE_HOOK_STARTUP_OVERFLOW] = ('utc', 'event', 'provider', 'dropped
                                            'total_dropped_records', 'diagnostic_records_complete')
 REPEATED_KEY_EVENTS = frozenset(('connection_failed', 'frida_keepalive', 'native_pc_bootstrap',
                                 'capture_retry', 'capture_error', 'history_error', 'observer_error'))
+CAPTURE_ERROR_REPEAT_SECONDS = 10.
 _CAPTURE_HEALTH_PHASES = frozenset(('stale', 'still_stale', 'recovered'))
 _CAPTURE_HEALTH_CODES = frozenset((
     'sample_gap', 'publication_delay', 'callback_busy', 'native_clock_busy', 'event_barrier_busy',
@@ -670,9 +671,16 @@ class DesktopCaptureJournal:
                     self._last_key_events.pop('connection_failed', None)
                 if kind == 'history_saved':
                     self._last_key_events.pop('history_error', None)
-                if kind in REPEATED_KEY_EVENTS and self._last_key_events.get(kind) == data:
-                    return
-                if kind in REPEATED_KEY_EVENTS:
+                if kind == 'capture_error':
+                    now = time.monotonic()
+                    previous = self._last_key_events.get(kind)
+                    if (previous is not None and previous[0] == data
+                            and now - previous[1] < CAPTURE_ERROR_REPEAT_SECONDS):
+                        return
+                    self._last_key_events[kind] = (data.copy(), now)
+                elif kind in REPEATED_KEY_EVENTS:
+                    if self._last_key_events.get(kind) == data:
+                        return
                     self._last_key_events[kind] = data.copy()
                 if not native_startup and kind != 'capture_health':
                     data['utc'] = datetime.now(timezone.utc).isoformat()
