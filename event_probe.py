@@ -1949,7 +1949,7 @@ def settlement_failure_samples(payload):
     if type(payload.get(version_key)) is not int or payload[version_key] != 1 or type(samples) is not list or len(samples) > 16:
         raise StreamGap('invalid settlement failure samples declaration')
     for point in samples:
-        if (not isinstance(point, dict) or point.keys() != fields
+        if (not isinstance(point, dict) or not fields <= point.keys() <= fields | {'failure_detail'}
                 or any(type(point[key]) is not int or point[key] < 0 for key in integers)
                 or any(point[key] is not None and (type(point[key]) not in (int, float)
                         or not isfinite(point[key])) for key in numbers)
@@ -1957,6 +1957,8 @@ def settlement_failure_samples(payload):
                 or any(point[key] is not None and (not isinstance(point[key], str) or len(point[key]) > 200)
                        for key in strings)
                 or not point['reason'] or any(type(point[key]) is not bool for key in booleans)
+                or 'failure_detail' in point and (not isinstance(point['failure_detail'], str)
+                                                  or len(point['failure_detail']) > 200)
                 or any(point[key] is not None and (type(point[key]) is not int or point[key] < 0)
                        for key in ('source_character_uid', 'cancel_reason'))):
             raise StreamGap('invalid settlement failure sample')

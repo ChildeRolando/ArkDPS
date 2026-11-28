@@ -23,7 +23,7 @@ def producer():
 @pytest.mark.parametrize('platform', PLATFORMS)
 @pytest.mark.parametrize('name', ['elemental_control', 'mixed', 'ordinary_then_elemental',
     'two_ordinary', 'three_ordinary', 'same_actor', 'children_first_mixed', 'single_ordinary',
-    'single_children_first', 'terminal_child', 'zero_after', 'zero_before', 'zero_only'])
+    'single_children_first', 'terminal_child', 'zero_after', 'zero_before', 'zero_only', 'zero_without_output'])
 def test_full_checked_chain_counts_each_hp_interval_once(producer, platform, name):
     report = producer[platform]['valid'][name]
     records = [e for e in report['batch']['events'] if e['kind'] == 'damage_settlement']

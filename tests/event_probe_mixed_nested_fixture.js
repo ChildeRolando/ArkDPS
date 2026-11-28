@@ -9,8 +9,8 @@ source=source.replace('fixtureOptions:{settlement:true}','fixtureOptions:{settle
 const marker="  f.write(child.add(0x48),fixed(hpAfter-hpBefore+(last&&fault==='child_real_changed'?1:0)));";
 assert(source.includes(marker));
 source='let returnAfterHp=false;\n'+source;
-source=source.replace(marker,"  const taken=type!==5?{threadId:invocation.threadId}:null;if(taken){take.onEnter.call(taken,[target,child,f.ptr(0)]);if(!returnAfterHp)take.onLeave.call(taken);}\n"+marker);
-source=source.replace('  apply.onLeave.call(invocation);', "  if(taken&&returnAfterHp)take.onLeave.call(taken);\n  if(hpAfter===hpBefore&&fault!=='zero_without_output'){const output=f.callback('OnAfterOutputDamage',f.entity),returned={threadId:invocation.threadId};output.onEnter.call(returned,[childSource,child]);output.onLeave.call(returned);}\n  apply.onLeave.call(invocation);");
+source=source.replace(marker,"  const taken=type!==5&&!(hpAfter===hpBefore&&fault==='zero_without_output_and_target')?{threadId:invocation.threadId}:null;if(taken){take.onEnter.call(taken,[target,child,f.ptr(0)]);if(!returnAfterHp)take.onLeave.call(taken);}\n"+marker);
+source=source.replace('  apply.onLeave.call(invocation);', "  if(taken&&returnAfterHp)take.onLeave.call(taken);\n  if(hpAfter===hpBefore&&!['zero_without_output','zero_without_output_and_target'].includes(fault)){const output=f.callback('OnAfterOutputDamage',f.entity),returned={threadId:invocation.threadId};output.onEnter.call(returned,[childSource,child]);output.onLeave.call(returned);}\n  apply.onLeave.call(invocation);");
 source=source.replace("if(last&&fault==='child_record_changed'){", "if(last&&['child_record_changed','child_type_changed','child_ref_changed','child_uid_changed'].includes(fault)){");
 source=source.replace("{amount:invocation.settlementRecord.amount+1});", "fault==='child_type_changed'?{damage_type:3}:fault==='child_ref_changed'?{sequence:1}:fault==='child_uid_changed'?{source_character_uid:999}:{amount:invocation.settlementRecord.amount+1});");
 source+='\nmodule.exports={run,synthetic,qiu,blaze,setReturnAfterHp:value=>returnAfterHp=value};';
@@ -38,13 +38,14 @@ for(const platform of ['native_pc','android'])for(const afterHp of [false,true])
   zero_only:{...row('zero_only',[2]),steps:[[qiu,180,180,0,2]]},
  };
  const valid=Object.fromEntries(Object.entries(cases).map(([name,input])=>[name,run(platform,input)]));
+ valid.zero_without_output=run(platform,cases.zero_after,'zero_without_output');
  const faults=['child_real_changed','child_hp_discontinuous','child_cancelled','child_overlaps',
   'child_source_pointer','child_source_cid','child_source_uid','child_source_instance','child_target_cid','child_target_class',
   'child_shield_unknown','child_record_changed','child_type_changed','child_ref_changed','child_uid_changed','child_wrong_scope',
   'cross_thread_hp_write','untracked_retarget_same_modifier','parent_real_missing','parent_final_hp_changed'];
  const invalid=Object.fromEntries(faults.map(fault=>[fault,run(platform,cases.mixed,fault)]));
  invalid.chain_limit=run(platform,row('over_limit',Array(17).fill(2)));
- invalid.unproved_zero=run(platform,cases.zero_after,'zero_without_output');
+ invalid.unproved_zero=run(platform,cases.zero_after,'zero_without_output_and_target');
  output[platform+(afterHp?'_after_hp':'')]={valid,invalid};
 }
 process.stdout.write(JSON.stringify(output));

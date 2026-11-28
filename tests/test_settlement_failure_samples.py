@@ -24,9 +24,17 @@ def test_native_checkpoint_is_first_only_bounded_detached_and_uses_no_native_rea
         lambda q: q['damage_settlement_failure_samples'][0].update(extra='unowned'),
         lambda q: q['damage_settlement_failure_samples'][0].update(native_signed_delta=float('nan')),
         lambda q: q['damage_settlement_failure_samples'][0].update(source_character_uid=True),
+        lambda q: q['damage_settlement_failure_samples'][0].update(failure_detail={}),
+        lambda q: q['damage_settlement_failure_samples'][0].update(failure_detail='x' * 201),
     ):
         broken = deepcopy(quality)
         mutate(broken)
         with pytest.raises(StreamGap):
             settlement_failure_samples(broken)
     assert settlement_failure_samples({}) is None
+    # Old archives remain valid; the bounded new field never grants quality.
+    legacy = deepcopy(quality)
+    for point in legacy['damage_settlement_failure_samples']:
+        point.pop('failure_detail', None)
+    assert settlement_failure_samples(legacy)
+    assert quality['enemy_damage_unknown'] is False

@@ -137,6 +137,14 @@ def test_verified_ordinary_child_kill_preserves_independent_parent_debit(produce
 def test_terminal_child_cannot_repair_mutated_or_missing_parent_or_child_proof(producer, platform, fault):
     settlements = [event for event in producer[platform]['terminal_invalid'][fault]['batch']['events']
                    if event['kind'] == 'damage_settlement']
+    if fault == 'second_child':
+        # The extra call starts on an already dead target, has signed zero and
+        # unchanged HP/identity: it cannot invalidate the two closed debits.
+        assert len(settlements) == 2
+        assert sorted(event['amount'] for event in settlements) == [200, 800]
+        assert all(event['settlement_complete'] is True for event in settlements)
+        assert sum(event['amount'] for event in settlements) == 1000
+        return
     assert not any(event['amount'] == 200 and event.get('settlement_complete') is True for event in settlements)
     assert not any(event.get('proof', {}).get('nested_settlement') for event in settlements)
 

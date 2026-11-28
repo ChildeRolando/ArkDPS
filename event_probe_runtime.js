@@ -590,6 +590,25 @@ function settlementDomainAmbiguous(scope){
  return scope?.settlementDomainPotential||scope?.settlementDomainNested||scope?.targetSettlementNested||scope?.mitigationModifierReused||
   scope?.targetHitAmbiguous||scope?.outputAmbiguous||scope?.settlementAmbiguous;
 }
+function retainSettlementDomainFailure(scope,entry,current){
+ // Failed-domain diagnostics use only the values already held by this scope.
+ // No pointer dereference, new witness, or numeric acceptance is performed.
+ if(scope.settlementDomainFailure)return;
+ const equal=(a,b)=>a&&b? a.equals(b):a===b;
+ const domain=!current?.target||current.target.isNull()?'target_absent':
+  !Number.isInteger(current.type)||!Number.isInteger(current.targetType)?'operation_unreadable':
+  !current.id?'id_unreadable':!current.klass||current.klass.isNull()?'class_unreadable':
+  !Number.isInteger(current.uid)?'uid_unreadable':
+  entry&&!equal(entry.target,current.target)?'target_changed':
+  entry&&!equal(entry.klass,current.klass)?'class_changed':
+  entry&&entry.id!==current.id?'id_changed':entry&&entry.uid!==current.uid?'uid_changed':
+  entry&&(entry.type!==current.type||entry.targetType!==current.targetType)?'operation_changed':
+  entry&&(!entry.when||!current.when)?'clock_unreadable':
+  entry&&!sameMitigationTime(entry.when,current.when)?'clock_changed':'identity_unclassified';
+ scope.settlementDomainFailure={domain,entry:entry?.kind??'missing',current:current?.kind??'missing',
+  self:current?.target&&!current.target.isNull()&&scope.nativeModifierSource&&!scope.nativeModifierSource.isNull()
+   ?equal(current.target,scope.nativeModifierSource):null};
+}
 function observeSettlementDomain(scope,point){
  if(!enemyDamageReady)return;
  if(!scope)return;
@@ -597,11 +616,13 @@ function observeSettlementDomain(scope,point){
  if(settlementDamageOperation(point)&&point.kind==='potential')scope.settlementDomainPotential=true;
  // A typed non-enemy Character may release its instance UID during removal.
  // Keep the observation sticky so a restored or changed UID is still a gap.
- if(point.kind==='unknown')scope.settlementDomainUncertain=true;
+ if(point.kind==='unknown'){
+  scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
+ }
  else if(scope.settlementDomainRetiredCharacter||entry&&!sameSettlementDomain(entry,point)){
   if(retiredCharacterDomain(entry,point)&&!settlementDomainAmbiguous(scope))
    scope.settlementDomainRetiredCharacter=true;
-  else scope.settlementDomainUncertain=true;
+  else {scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);}
  }
  if(scope.tracksModifier&&scope.source&&own(scope.source)&&
     (settlementDamageOperation(entry)||settlementDamageOperation(point))&&
@@ -738,7 +759,11 @@ function captureSettlementFailureSample(scope,when,reason,evidence={}){
   nested:point.nested===true||scope.targetSettlementNested===true||!!scope.nestedParentSettlementProof||!!scope.nestedElementalChainProof,
   settlement_ambiguous:scope.settlementAmbiguous===true,target_commit_rejected:scope.targetCommitRejected===true,
   output_ambiguous:scope.outputAmbiguous===true,
-  nested_detail:scope.nestedSettlementFailure?text(JSON.stringify(scope.nestedSettlementFailure)):null});
+  nested_detail:scope.nestedSettlementFailure?text(JSON.stringify(scope.nestedSettlementFailure)):null,
+  failure_detail:text(JSON.stringify({v:1,...(scope.settlementDomainFailure??scope.modifierScope?.settlementDomainFailure??{}),
+   hp_writer:scope.hpWriterCount>1?'multiple':scope.hpWriterCount===1?'one':'none',
+   hp_proof:!!scope.hpWriterEvidence,target_return:scope.targetHit?.commit?.returned===true,
+   output:!!scope.outputSettlement}))});
 }
 function finalizeUnverifiedSettlement(scope,when){
  if(!enemyDamageReady)return;
@@ -1200,6 +1225,8 @@ function verifiedTargetSettlement(scope,target,when,amount,type){
   // Its unique same-scope target/HP-before proof is checked again against
   // the final signed Modifier result and actual HP at ApplyModifier return.
   const evidence=overkillEvidence(scope.mod,target,hit.hpBefore,when.frame,scope);
+  const closed=!evidence&&verifiedClosedOutputSettlement(scope,when,amount,type);
+  if(closed){scope.targetSettlementEvidence=closed;return closed;}
   if(evidence)scope.settlementObservedHp=evidence;
   if(!evidence||!targetSettlementIdentity(scope,hit,when)||
      fp(scope.mod.add(0x30))!==amount)return reject('target settlement final HP proof unavailable');
@@ -1215,6 +1242,44 @@ function verifiedTargetSettlement(scope,target,when,amount,type){
   scope.targetSettlementEvidence=evidence;
   return evidence;
  }catch(e){return reject('target settlement proof could not be read');}
+}
+function captureClosedOutputSettlement(scope,output,when,evidence){
+ try{
+  const hit=scope.targetHit,commit=hit?.commit;
+  if(!evidence||!commit?.returned||scope.closedOutputSettlement||scope.outputAmbiguous||
+     scope.outputSettlement!==output||scope.targetSettlementNested||scope.nestedCrossThreadActivity||
+     scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield||scope.numericShield>0||
+     evidence.shield_absorbed!==0||evidence.cancel_reason!==0||evidence.real_delta>0||
+     !sameMitigationTime(output.when,when)||!sameNativeEventScope(scope.when,when)||
+     !stableSettlementAnchor(scope,when)||!targetSettlementIdentity(scope,hit,when)||
+     !sameMitigationTime(commit.returnWhen,when))return;
+  const values=captureInvocationRead(scope,()=>({amount:fp(scope.mod.add(0x30)),real:fp(scope.mod.add(0x48)),
+   type:scope.mod.add(0x68).readS32(),sourceData:scope.nativeModifierSource.add(0x538).readPointer()}));
+  if(values.amount!==output.amount||values.real!==evidence.real_delta||values.type!==commit.type||
+     !Number.isFinite(values.amount)||values.amount<0||values.amount+0.01<-values.real)return;
+  scope.closedOutputSettlement=Object.freeze({output,hit,sourceData:values.sourceData,amount:values.amount,
+   type:values.type,when:Object.freeze({...when,native_autochess_scope:when.native_autochess_scope&&
+    Object.freeze({...when.native_autochess_scope})}),evidence:Object.freeze({...evidence})});
+ }catch(e){/* Missing owned checkpoint fields cannot certify an output interval. */}
+}
+function verifiedClosedOutputSettlement(scope,when,amount,type){
+ const closed=scope.closedOutputSettlement;
+ if(!closed)return null;
+ try{return captureInvocationRead(scope,()=>{
+  const evidence=closed.evidence,hp=targetHp(scope.target);
+  if(scope.outputSettlement!==closed.output||scope.targetHit!==closed.hit||scope.targetSettlementNested||
+     scope.nestedCrossThreadActivity||scope.nestedModifierConflict||scope.mitigationModifierReused||
+     scope.outputAmbiguous||scope.settlementAmbiguous||scope.targetObservationCrossThreadActivity||
+     scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield||scope.numericShield>0||
+     activeTargetSettlementOverlap(scope,scope.target)||!sameMitigationTime(closed.when,when)||
+     !sameNativeEventScope(closed.when,when)||!stableSettlementAnchor(scope,when)||
+     !targetSettlementIdentity(scope,closed.hit,when)||closed.amount!==amount||closed.type!==type||
+     fp(scope.mod.add(0x30))!==amount||fp(scope.mod.add(0x48))!==evidence.real_delta||
+     !scope.nativeModifierSource.add(0x538).readPointer().equals(closed.sourceData)||
+     !Number.isFinite(hp)||hp<0||hp>evidence.hp_after||
+     shieldContextUnknown(when.frame,scope.target)||shieldTotal(when.frame,scope.target)!==0)return null;
+  return evidence;
+ });}catch(e){return null;}
 }
 function shieldModifier(thread,modifier,target,when){
  if(!modifier)return null;
@@ -1351,7 +1416,7 @@ function captureParentBeforeNestedSettlement(parent,child){
   if(real===0&&hp>0&&hp===hit.hpBefore&&hp===child.hpBefore)
    return {child,ordinary,ordering:'children_before_parent',when:child.when,uid:hit.uid,
     real,hpBefore:hp,hpAfter:hp};
-  if(!Number.isFinite(real)||!(real<0)||!Number.isFinite(hp)||!(hp>0)||
+  if(!Number.isFinite(real)||!(real<0)||!Number.isFinite(hp)||hp<0||
      hp!==child.hpBefore||!Number.isFinite(hit.hpBefore)||
      Math.abs(hit.hpBefore-hp+real)>Math.max(0.01,Math.abs(real)*1e-6)||
      !Number.isFinite(amount)||amount+0.01<-real)return null;
@@ -1445,7 +1510,7 @@ function captureNestedSettlementStep(parent,child,checkpoint,hpBefore){
   if(![1,2,3,5].includes(type))return null;
   if(parent.nestedCrossThreadActivity||child.nestedCrossThreadActivity||
      parent.nestedModifierConflict||child.nestedModifierConflict||
-     !(hpBefore>0)||child.hpBefore!==hpBefore||targetHp(child.target)!==hpBefore||
+     !(hpBefore>=0)||child.hpBefore!==hpBefore||targetHp(child.target)!==hpBefore||
      !sameMitigationTime(checkpoint.when,child.when)||
      !targetSettlementIdentity(parent,parent.targetHit,child.when)||captureInvocationRead(parent,()=>fp(parent.mod.add(0x48)))!==checkpoint.real||
      child.mod.add(0x60).readS32()!==0||child.mod.add(0x70).readS32()!==0||
@@ -1494,6 +1559,7 @@ function closeNestedSettlementStep(step,uid,when,evidence,noConsumption=false){
      !target.equals(child.mod.add(0x10).readPointer())||child.mod.add(0x60).readS32()!==0||
      child.mod.add(0x68).readS32()!==step.type||child.mod.add(0x70).readS32()!==0||
      evidence?.cancel_reason!==0||evidence.shield_absorbed!==0||evidence.hp_before!==hpBefore||
+     noConsumption&&(child.numericShieldUnknown||child.unmatchedShield||child.unclockedShield||child.numericShield>0)||
      !(noConsumption?child.settlementNoConsumption&&evidence.real_delta===0&&evidence.hp_after===hpBefore:
        evidence.real_delta<0&&evidence.hp_after>=0&&hpBefore>evidence.hp_after)||
      evidence.killed!==(evidence.hp_after===0)||targetHp(target)!==(tree?tree.nodes.at(-1).step.hpAfter:evidence.hp_after)||
@@ -2004,7 +2070,7 @@ function knownNonEnemyTarget(target){
  const key=targetKey(target);
  return key&&!key.startsWith('enemy_')&&!key.startsWith('trap_');
 }
-function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,reduction,identity,type,nested=false,unverified=false,killed,evidenceMethod,hpEvidence,nativeModifierAmount,targetCheckpoint}={}) {
+function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,reduction,identity,type,nested=false,unverified=false,killed,evidenceMethod,hpEvidence,nativeModifierAmount,targetCheckpoint,outputCheckpoint}={}) {
  if(!enemyDamageReady||scope.source&&!own(scope.source))return;
  const qualification=settlementScopeQualification(scope,when,target);
  if(qualification==='outside')return;
@@ -2042,6 +2108,7 @@ function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,
   if(Number.isFinite(nativeModifierAmount)&&nativeModifierAmount>=0)
    proof.native_modifier_observation={version:1,method:'Entity.ApplyModifier',amount:nativeModifierAmount};
   if(targetCheckpoint)proof.target_callback_checkpoint=targetCheckpoint;
+  if(outputCheckpoint)proof.output_callback_checkpoint=outputCheckpoint;
   const tokenHost=autoTokenHostEvidence(scope,when);
   if(tokenHost)proof.native_autochess_token_host=tokenHost;
   const characterForm=autoCharacterFormEvidence(scope,when);
@@ -2105,10 +2172,10 @@ function matchOutputSettlement(output,scope,source) {
  }else scope.outputSettlement=output;
  return true;
 }
-function verifiedNoConsumption(scope,output,evidence,killed,real) {
- return !!output&&real===0&&killed===false&&
+function verifiedNoConsumption(scope,witness,evidence,killed,real) {
+ return !!witness&&real===0&&killed===false&&
         evidence.hp_before===evidence.hp_after&&evidence.shield_absorbed===0&&
-        !scope.numericShieldUnknown&&!scope.unmatchedShield&&!(scope.numericShield>0);
+        !scope.numericShieldUnknown&&!scope.unmatchedShield&&!scope.unclockedShield&&!(scope.numericShield>0);
 }
 function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null) {
  if(!enemyDamageReady)return false;
@@ -2175,7 +2242,7 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
  if(capturedHp&&exactEvidence.killed===false&&exactEvidence.hp_after>0)killed=false;
  // A matched output can leave HP and shield unchanged during a target
  // transition. Keep the ordinary damage event without adding a zero hit.
- if(!nested&&verifiedNoConsumption(scope,output,exactEvidence,killed,real)){
+ if(!nested&&verifiedNoConsumption(scope,output||targetCommit&&capturedHp,exactEvidence,killed,real)){
   scope.outputSettlement=null;
   scope.settlementNoConsumption=true;
   rememberNestedNoConsumption(scope,when,exactEvidence);
@@ -2206,7 +2273,14 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
                    targetCheckpoint:(targetCommit||nested&&scope.nestedParentSettlementProof)&&hit?.commit?.returned?
                     {version:1,method:'Unit.OnTakeDamage',returned:true,source:scope.source,source_character_uid:scope.sourceCharacterUid,
                      target_uid:String(hit.uid),hp_before:hit.hpBefore,frame:hit.commit.when.frame,game_time:hit.commit.when.game_time}:undefined,
-                   evidenceMethod:hpWriterCommit?scope.hpWriterSettlementMethod+'+Entity.ApplyModifier':targetCommit?'Unit.OnTakeDamage+Entity.ApplyModifier':undefined,
+                   outputCheckpoint:targetCommit&&exactEvidence===scope.closedOutputSettlement?.evidence?
+                    {version:1,method:'Entity.OnAfterOutputDamage',returned:true,source:scope.source,
+                     source_character_uid:scope.sourceCharacterUid,target_uid:String(hit.uid),frame:scope.closedOutputSettlement.when.frame,
+                     game_time:scope.closedOutputSettlement.when.game_time,hp_before:exactEvidence.hp_before,
+                     hp_after:exactEvidence.hp_after,real_delta:exactEvidence.real_delta}:undefined,
+                   evidenceMethod:hpWriterCommit?scope.hpWriterSettlementMethod+'+Entity.ApplyModifier':
+                    targetCommit&&exactEvidence===scope.closedOutputSettlement?.evidence?'Entity.OnAfterOutputDamage+Entity.ApplyModifier':
+                    targetCommit?'Unit.OnTakeDamage+Entity.ApplyModifier':undefined,
                    complete:consistent&&absorbed!==null&&!scope.numericShieldUnknown&&!unverified});
  if(event){scope.settlementRecordEmitted=true;scope.settlementRecord=event;}
  if(event&&targetCommit&&!hpWriterCommit&&capturedHp&&[1,2,3].includes(type))
@@ -3465,10 +3539,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
         &&scope.when.frame===end.frame&&scope.targetHit.target.equals(this.target)){
       if(scope.outputSeen)scope.outputAmbiguous=true;
       scope.outputSeen=true;
-      const settled=overkillEvidence(this.mod,this.target,scope.targetHit.hpBefore,end.frame)
-       ||nonlethalSettlement(this.target,scope.targetHit.hpBefore,this.real,this.amount);
+      const measured=overkillEvidence(this.mod,this.target,scope.targetHit.hpBefore,end.frame);
+      const settled=measured||nonlethalSettlement(this.target,scope.targetHit.hpBefore,this.real,this.amount);
       if(settled&&Number.isFinite(this.amount)&&!scope.outputAmbiguous)
        scope.settlement={amount:this.amount,evidence:settled,method:this.name};
+      if(measured)captureClosedOutputSettlement(scope,this,end,measured);
      }
      if(traceHpContext){
       const hpAfter=targetHp(this.target);
@@ -3562,7 +3637,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       const missed=evidence.cancel_reason===2&&evidence.shield_absorbed===0;
       if(evidence&&evidence.real_delta===0&&evidence.hp_before===evidence.hp_after
          &&!evidence.settled_after_nested_kill
-         &&(evidence.hp_before===0&&evidence.killed||evidence.cancel_reason===1||missed)){this.settlementNoConsumption=true;return;}
+         &&(evidence.hp_before===0&&evidence.killed||evidence.cancel_reason===1||missed)){
+       this.settlementNoConsumption=true;
+       rememberNestedNoConsumption(this,end,evidence);
+       return;
+      }
       if(evidence.cancel_reason===3&&verifiedZeroCancellation(this,hit,end,amount)){
        this.settlementNoConsumption=true;return;
       }

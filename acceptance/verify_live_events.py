@@ -313,6 +313,38 @@ def _single_settlement_event(event):
         return False
     if type(proof['settlement_wire_version']) is not int or proof['settlement_wire_version'] != 2:
         raise ValueError('unsupported raw settlement wire version')
+    output_method = 'Entity.OnAfterOutputDamage+Entity.ApplyModifier'
+    if proof.get('evidence_method') == output_method or 'output_callback_checkpoint' in proof:
+        checkpoint = proof.get('output_callback_checkpoint')
+        fields = {'version', 'method', 'returned', 'source', 'source_character_uid', 'target_uid',
+                  'frame', 'game_time', 'hp_before', 'hp_after', 'real_delta'}
+        target = proof.get('target_callback_checkpoint')
+        modifier = proof.get('native_modifier_observation')
+        target_fields = {'version', 'method', 'returned', 'source', 'source_character_uid',
+                         'target_uid', 'hp_before', 'frame', 'game_time'}
+        if (proof.get('evidence_method') != output_method or not isinstance(checkpoint, dict)
+                or set(checkpoint) != fields or type(checkpoint['version']) is not int or checkpoint['version'] != 1
+                or checkpoint['method'] != 'Entity.OnAfterOutputDamage' or checkpoint['returned'] is not True
+                or type(checkpoint['source_character_uid']) is not int or checkpoint['source_character_uid'] <= 0
+                or type(checkpoint['frame']) is not int or checkpoint['frame'] < 0
+                or any(type(checkpoint[k]) not in (int, float) or not math.isfinite(checkpoint[k])
+                       for k in ('game_time', 'hp_before', 'hp_after', 'real_delta'))
+                or checkpoint['game_time'] < 0 or not checkpoint['hp_before'] > checkpoint['hp_after'] > 0
+                or checkpoint['real_delta'] >= 0
+                or any(checkpoint[k] != event.get(k) for k in fields - {'version', 'method', 'returned'})
+                or not math.isclose(checkpoint['hp_before'] - checkpoint['hp_after'], -checkpoint['real_delta'],
+                                    rel_tol=1e-7, abs_tol=.01)
+                or not isinstance(target, dict) or set(target) != target_fields
+                or type(target.get('version')) is not int or target['version'] != 1
+                or target.get('method') != 'Unit.OnTakeDamage'
+                or target.get('returned') is not True or any(target.get(k) != checkpoint[k] for k in
+                    ('source', 'source_character_uid', 'target_uid', 'frame', 'game_time', 'hp_before'))
+                or not isinstance(modifier, dict) or set(modifier) != {'version', 'method', 'amount'}
+                or type(modifier.get('version')) is not int or modifier['version'] != 1
+                or modifier.get('method') != 'Entity.ApplyModifier'
+                or type(modifier.get('amount')) not in (int, float) or not math.isfinite(modifier['amount'])
+                or modifier.get('amount') != event.get('nominal_amount')):
+            raise ValueError('invalid closed output checkpoint')
     return True
 
 

@@ -1,12 +1,13 @@
 "use strict";
 const assert=require('assert'),path=require('path'),vm=require('vm');
 const {fixture}=require('./native_pc_frida_probe_fixture.js'),{ownedFields}=require('./native_pc_owned_field_fixture.js');
-function run(mode,owned=false,raw=false,light=false,platform='native_pc'){
+function run(mode,owned=false,raw=false,light=false,platform='native_pc',noConsumption=false){
  const f=fixture({platform,sourcePath:path.resolve(platform==='native_pc'?'event_probe_native_pc.js':'event_probe_android2791.js'),settlement:true,enemyHpState:true,globals:{arkdpsCollectEnemyHpChanges:!light}});
  f.write(f.enemyClass.add(0x58),f.entity);f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));
  f.context.rpc.exports.mark();f.clock(30,4294967296n);
  const source=f.unit('char_147_shining',10),target=f.unit('enemy_test',12),mod=f.modifier(source,target,40,-40,1);
- f.write(target,f.enemyClass);f.write(target.add(0x25),1);f.write(target.add(0x26),0);f.write(target.add(0x40),50n*4294967296n);
+ f.write(target,f.enemyClass);f.write(target.add(0x25),1);f.write(target.add(0x26),0);f.write(target.add(0x40),(noConsumption?1n:50n)*4294967296n);
+ if(noConsumption)f.write(mod.add(0x48),0n);
  const attributes=f.alloc(),cache=f.alloc();f.write(target.add(0xb0),attributes);f.write(attributes.add(0x68),cache);f.write(cache.add(0x18),1);f.write(cache.add(0x20),0n);f.write(cache.add(0x28),100n*4294967296n);f.write(cache.add(0x30),1);
  const apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity),outer={threadId:1,nativeCaptureInvocation:'1'},writer={threadId:1,nativeCaptureInvocation:'2'};
  let harness,plans,scope;
@@ -38,7 +39,7 @@ function run(mode,owned=false,raw=false,light=false,platform='native_pc'){
   f.write(mod.add(0x48),-30n*4294967296n);
  }
  if(mode!=='no-writer')invoke(1,'entry',writer,[target]);
- f.write(target.add(0x40),(mode==='overkill'?0n:mode.startsWith('shield')?20n:10n)*4294967296n);
+ f.write(target.add(0x40),(noConsumption?1n:mode==='overkill'?0n:mode.startsWith('shield')?20n:10n)*4294967296n);
  if(mode==='overkill'){f.write(mod.add(0x48),-50n*4294967296n);f.write(mod.add(0x30),80n*4294967296n);}
  if(['nested-normal','nested-direct','nested-transient-uid'].includes(mode)){
   if(mode==='nested-transient-uid')f.write(target.add(0x18),13);
@@ -55,7 +56,7 @@ function run(mode,owned=false,raw=false,light=false,platform='native_pc'){
  if(mode==='uid-change')f.write(target.add(0x18),13);
  if(mode==='cross-frame')f.clock(31,4294967296n);
  if(mode!=='no-writer')invoke(1,'leave',writer,[target]);
- if(mode==='multiple-writer'){const second={threadId:1,nativeCaptureInvocation:'3'};invoke(1,'entry',second,[target]);f.write(target.add(0x40),9n*4294967296n);invoke(1,'leave',second,[target]);f.write(target.add(0x40),10n*4294967296n);}
+ if(mode==='multiple-writer'){const second={threadId:1,nativeCaptureInvocation:'3'};invoke(1,'entry',second,[target]);f.write(target.add(0x40),9n*4294967296n);invoke(1,'leave',second,[target]);f.write(target.add(0x40),(noConsumption?1n:10n)*4294967296n);}
  if(mode==='cancel')f.write(mod.add(0x70),2);
  if(mode==='same-name-other-uid')f.write(target.add(0x18),13);
  if(mode==='source-uid')f.write(source.add(0x18),99);
@@ -64,9 +65,12 @@ function run(mode,owned=false,raw=false,light=false,platform='native_pc'){
  }
  if(mode==='unmatched-delta')f.write(mod.add(0x48),-39n*4294967296n);
  if(mode==='target-and-writer')f.callback('OnTakeDamage',f.unitClass).onLeave.call(takeCall);
+ if(mode==='unclocked-shield')vm.runInContext('markShieldUnknown(null,null)',f.context);
  invoke(0,'leave',outer,[target,mod]);
- const events=JSON.parse(vm.runInContext('JSON.stringify(queue)',f.context));if(harness){assert.equal(harness.late(),0);harness.restore();}if(raw){const mark=f.context.rpc.exports.mark();return {mark,batch:f.context.rpc.exports.readEvents(0,mark.sequence)};}return events.filter(e=>e.kind==='damage_settlement');
+ const events=JSON.parse(vm.runInContext('JSON.stringify(queue)',f.context));if(harness){assert.equal(harness.late(),0);harness.restore();}if(raw){const mark=f.context.rpc.exports.mark();return {mark,batch:f.context.rpc.exports.readEvents(0,mark.sequence),noConsumption:outer.settlementNoConsumption===true};}return events.filter(e=>e.kind==='damage_settlement');
 }
+module.exports={run};
+if(require.main===module){
 for(const mode of ['positive','overkill']){const events=run(mode);assert.equal(events.length,1);assert.equal(events[0].settlement_complete,true,JSON.stringify(events));assert.equal(events[0].amount,mode==='overkill'?50:40);}
 for(const mode of ['no-writer','multiple-writer','source-uid','foreign-nested','unknown-nested','unmatched-delta','uid-change','cross-frame','same-name-other-uid','cancel','shield-unknown','max-hp-dirty','other-thread','healing-write','nested-normal','nested-direct','nested-transient-uid','cross-thread-foreign','cross-thread-unknown'])assert(!run(mode).some(e=>e.settlement_complete),mode);
 for(const mode of ['positive','overkill'])assert.deepEqual(run(mode,true),run(mode));
@@ -85,4 +89,5 @@ for(const platform of ['native_pc','mumu']){
  for(const mode of ['no-writer','multiple-writer','source-uid','foreign-nested','unknown-nested','unmatched-delta','uid-change','cross-frame','same-name-other-uid','cancel','shield-unknown','max-hp-dirty','other-thread','healing-write','nested-normal','nested-direct','nested-transient-uid','cross-thread-foreign','cross-thread-unknown'])assert(!run(mode,false,false,true,platform).some(e=>e.settlement_complete),platform+':'+mode);
 }
 console.log(JSON.stringify({positive:run('positive',true,true),overkill:run('overkill',true,true)}));
+}
 
