@@ -1337,7 +1337,7 @@ public partial class MainWindow
         Require(CurrentMetric.BorderThickness == (modern ? new Thickness(1) : new Thickness(2)) &&
                 CurrentDps.FontSize == (modern ? 32 : 39) &&
                 AverageDps.FontSize == (modern ? 20 : 27) &&
-                LiveNav.BorderThickness == (modern ? new Thickness(3,0,0,0) : new Thickness(2,0,0,0)) &&
+                LiveNav.BorderThickness == (modern ? new Thickness(3, 0, 0, 0) : new Thickness(2)) &&
                 StatusBadge.IsVisible, $"{Theme.Key} KPI, active rail or title-bar status did not render");
         Require(panel.Filters.IsVisible && panel.Actions.IsVisible && panel.OpenHudButton.IsVisible &&
                 panel.Category.ActualHeight == 28 && panel.OpenHudButton.ActualHeight == 28 &&
