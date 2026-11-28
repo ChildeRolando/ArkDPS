@@ -615,6 +615,7 @@ _STREAM_GAP_REASONS = {
     'retained partial event has a different sequence/scope/clock': 'partial_prefix_event',
     'retained partial drain differs from its raw pages': 'partial_prefix_drain',
     'invalid retained combat successor tail': 'successor_tail',
+    'invalid retained reset combat tail': 'reset_tail',
     'combat successor tail changed its accepted owner': 'successor_tail',
     'combat successor tail has no accepted owner': 'successor_tail',
     'combat successor tail has no verified bounded read': 'successor_tail',
@@ -633,7 +634,7 @@ _STREAM_GAP_FRAMES = {
         'validate_ack_mark', 'verified_pending_scope_start', '_verified_pending_scope_anchor',
         'pending_scope_anchor', 'pending_scope_successor', '_verified_autochess_event_window',
         'verified_autochess_event_window', 'bind_native_autochess_pair', 'check_cursor_lifetime',
-        'verified_partial_scope_prefix', 'verified_scope_successor_tail')),
+        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin')),
     'event_capture': frozenset(('read_pending_scope_prefix', 'acknowledge_event_batch',
         'read_event_batch', 'ingest', 'baseline', '_read_long_round_start_prefix', 'read_partial_scope_prefix')),
     'event_stream': frozenset(('baseline_barrier', 'ingest', 'consume')),
@@ -1032,6 +1033,7 @@ _ROUND_START_POINT_KEYS = {*_ROUND_START_BINDING, 'version', 'source_method', 'f
     'native_fixed_time', 'sequence', 'epoch', 'active', 'native_autochess_context', 'quality',
     'live_character_collection_empty'}
 _ROUND_START_POINT_V2_KEYS = {*_ROUND_START_POINT_KEYS, 'live_character_data_uids'}
+_ROUND_START_POINT_V3_KEYS = {*_ROUND_START_POINT_V2_KEYS, 'previous_clock'}
 _ROUND_START_QUALITY_FLAGS = ('damage_unknown', 'engagement_unknown', 'shield_unknown',
     'skill_unknown', 'skill_ready', 'mitigation_unknown', 'mitigation_ready',
     'enemy_damage_ready', 'enemy_damage_unknown', 'source_character_uid_ready')
@@ -1065,9 +1067,20 @@ def _valid_round_start_point(point):
     if point['version'] == 1:
         if point.keys() != _ROUND_START_POINT_KEYS:
             return False
-    elif point['version'] == 2:
-        if point.keys() not in (_ROUND_START_POINT_V2_KEYS, _ROUND_START_POINT_V2_KEYS | {'lifecycle_baseline'}):
+    elif point['version'] in (2, 3):
+        keys = _ROUND_START_POINT_V3_KEYS if point['version'] == 3 else _ROUND_START_POINT_V2_KEYS
+        if point.keys() not in (keys, keys | {'lifecycle_baseline'}):
             return False
+        if point['version'] == 3:
+            clock = point['previous_clock']
+            if (not isinstance(clock, dict) or set(clock) != {'frame', 'game_time', 'native_fixed_time'}
+                    or type(clock['frame']) is not int or not 0 <= clock['frame'] <= 0xffffffff
+                    or not _round_start_time(clock['game_time'])
+                    or not isinstance(clock['native_fixed_time'], str)
+                    or re.fullmatch(r'[0-9]{1,19}', clock['native_fixed_time']) is None
+                    or int(clock['native_fixed_time']) > 0x7fffffffffffffff
+                    or int(clock['native_fixed_time']) / (1 << 32) != clock['game_time']):
+                return False
         live = point['live_character_data_uids']
         if live is not None and (not isinstance(live, list) or len(live) > 128
                 or any(type(uid) is not int or not 0 < uid <= 0xffffffff for uid in live)
@@ -1504,6 +1517,54 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
     return dict(after=after, frame=records[0]['frame'], game_time=records[0]['game_time'], events=deepcopy(records))
 
 
+def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evidence, *, after, previous_cursor=None):
+    """Validate the old-clock closing side of a retained producer zero fence."""
+    try:
+        drained, mark = origin_evidence['drain'], origin_evidence['after']
+        point = drained['autochess_round_start']
+        if (point.get('version') != 3 or not _valid_round_start_point(point)
+                or not _round_start_integer(after) or not after < point['sequence'] <= origin_evidence['sequence']
+                or verified_autochess_round_start(sample, drained, mark) is None
+                or previous['state'] != 2 or sample['state'] != 2):
+            raise ValueError('invalid reset origin')
+        origin = accepted_mark if previous_cursor is None else previous_cursor['origin_mark']
+        old_contract, new_contract = contract_for(sample=previous), contract_for(sample=sample)
+        old_contract.validate_binding(previous, origin)
+        new_contract.validate_binding(sample, mark)
+        if type(old_contract) is not type(new_contract):
+            raise ValueError('reset changed transport contract')
+        keys = ('native_process_pid', 'native_stage_id', 'native_identity', 'source_build')
+        if (any(origin.get(key) != mark.get(key) for key in keys)
+                or type(origin.get('native_generation')) is not int
+                or point['native_generation'] != origin['native_generation'] + 1
+                or point['epoch'] < accepted_mark['epoch']
+                or previous['battle_metadata']['platform'] != sample['battle_metadata']['platform']):
+            raise ValueError('reset changed source ownership')
+        if isinstance(new_contract, NativePcProbeContract):
+            old_guard, new_guard = previous['native_window_guard'], sample['native_window_guard']
+            if (_native_pc_mark_binding_valid(previous, origin) is not True
+                    or _native_pc_mark_binding_valid(sample, mark) is not True
+                    or new_guard['battle_serial'] != old_guard['battle_serial'] + 1
+                    or new_guard['process_instance_before'] != old_guard['process_instance_before']
+                    or new_guard['after']['native_identity'] != old_guard['after']['native_identity']):
+                raise ValueError('reset lacks an independent serial transition')
+        else:
+            # Android's independent root/window guard has no Windows serial.
+            # Its boot/PID/root session remains the same across a clock reset.
+            if (not isinstance(new_contract, MuMuAutoChessProbeContract)
+                    or previous.get('native_session', previous.get('session'))
+                       != sample.get('native_session', sample.get('session'))):
+                raise ValueError('reset changed Android process/root identity')
+        lower = previous if previous_cursor is None else previous_cursor
+        closing = point['previous_clock']
+        if (closing['frame'] < lower['frame'] or closing['game_time'] < lower['game_time']
+                or closing['frame'] == lower['frame'] and closing['game_time'] != lower['game_time']):
+            raise ValueError('reset closing clock precedes accepted records')
+        return point
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise StreamGap('invalid retained reset combat tail') from error
+
+
 def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None, previous_cursor=None, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.
 
@@ -1516,20 +1577,21 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         tx = evidence['scope_successor_tail']
         required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
         if (not isinstance(tx, dict) or not required <= set(tx)
-                or set(tx) - required - {'window_pages', 'previous_cursor'}
+                or set(tx) - required - {'window_pages', 'previous_cursor', 'reset_origin'}
                 or type(tx['version']) is not int or tx['version'] != 1 or tx['previous_sample'] != previous
                 or tx['accepted_mark'] != accepted_mark or not isinstance(tx['pages'], list)):
             raise ValueError('invalid successor tail transaction')
         after, through = tx['after'], evidence['sequence']
+        resetting = 'reset_origin' in tx
         if (not _round_start_integer(after) or not _round_start_integer(through)
                 or not after < through <= after + _ROUND_START_PREFIX_LIMIT
                 or previous_sequence is not None and previous_sequence != after
                 or previous['state'] != 2 or sample['state'] != 2
-                or previous['native_session'] != sample['native_session']
-                or tuple(previous['battle_identity']) != tuple(sample['battle_identity'])
+                or not resetting and (previous['native_session'] != sample['native_session']
+                    or tuple(previous['battle_identity']) != tuple(sample['battle_identity']))
                 or previous['autochess_context']['identity'] == sample['autochess_context']['identity']
-                or sample['frame'] < previous['frame'] or sample['game_time'] < previous['game_time']
-                or sample['frame'] == previous['frame'] and sample['game_time'] != previous['game_time']):
+                or not resetting and (sample['frame'] < previous['frame'] or sample['game_time'] < previous['game_time']
+                    or sample['frame'] == previous['frame'] and sample['game_time'] != previous['game_time'])):
             raise ValueError('successor tail changed accepted battle or clock')
         contract = contract_for(sample=sample, descriptor=evidence['drain'].get('probe_contract'))
         if not isinstance(contract, (NativePcProbeContract, MuMuAutoChessProbeContract)):
@@ -1554,6 +1616,13 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         origin_sequence = baseline_barrier(origin_mark, previous, origin_mark, contract=contract)
         if (origin_sequence > after or previous_cursor is None and origin_sequence != after):
             raise ValueError('successor tail lost accepted origin')
+        reset_point = None
+        if resetting:
+            reset = tx['reset_origin']
+            if reset['before'] != evidence['before'] or reset['after'] != evidence['after']:
+                raise ValueError('reset origin changed the current independent window')
+            reset_point = verified_scope_reset_tail_origin(previous, accepted_mark, sample, reset,
+                after=after, previous_cursor=previous_cursor)
         context, sequence = verified_autochess_event_window(sample, evidence['before'], evidence['after'],
             anchor=sample.get('autochess_snapshot_anchor', sample))
         window_through = sequence
@@ -1574,7 +1643,7 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                     or fence.get('terminal_boundary') is not None
                     or 'native_battle_state' in fence and (type(fence['native_battle_state']) is not int or fence['native_battle_state'] != 2)
                     or type(fence.get('epoch')) is not int or fence['epoch'] <= accepted_mark['epoch']
-                    or different_binding(accepted_mark, fence)):
+                    or different_binding(evidence['after'] if resetting else accepted_mark, fence)):
                 raise ValueError('successor tail changed source boundary')
         def read_pages(pages, end):
             records, cursor = [], after
@@ -1594,8 +1663,11 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                         or len(batch['events']) != page['through'] - cursor
                         or different_binding(evidence['after'], batch)):
                     raise ValueError('successor tail unavailable or changed page')
-                contract.validate_batch(sample, page['through'], batch,
-                    stream=SimpleNamespace(sequence=cursor, baseline_sequence=cursor, received={}))
+                if resetting:
+                    contract.validate_binding(sample, batch)
+                else:
+                    contract.validate_batch(sample, page['through'], batch,
+                        stream=SimpleNamespace(sequence=cursor, baseline_sequence=cursor, received={}))
                 records.extend(batch['events'])
                 cursor = page['through']
             if cursor != end:
@@ -1616,28 +1688,36 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         current_scope = tuple(current_identity[key] for key in ('scope_key', 'phase', 'round'))
         frame, when, old_through, suffix = lower_frame, lower_time, after, False
         for number, record in enumerate(window_records, after + 1):
+            if resetting and number == reset_point['sequence'] + 1:
+                frame, when = 0, 0
             identity_at_record = native_autochess_event_identity(record)
+            if resetting and (number <= reset_point['sequence']) != (identity_at_record == scope):
+                raise ValueError('reset prefix crosses an unproved clock/scope boundary')
             if identity_at_record == current_scope:
                 suffix = True
             elif identity_at_record != scope or suffix:
                 raise ValueError('successor tail is not an old-then-current prefix')
             else:
                 old_through = number
+            upper = reset_point['previous_clock'] if resetting and not suffix else sample
             if (type(record.get('sequence')) is not int or record['sequence'] != number
                     or record['native_autochess_scope'].get('collection_mode') != (
                         sample['autochess_context']['collection_mode'] if suffix else old['collection_mode'])
-                    or type(record.get('frame')) is not int or not frame <= record['frame'] <= sample['frame']
-                    or not _round_start_time(record.get('game_time')) or not when <= record['game_time'] <= sample['game_time']
+                    or type(record.get('frame')) is not int or not frame <= record['frame'] <= upper['frame']
+                    or not _round_start_time(record.get('game_time')) or not when <= record['game_time'] <= upper['game_time']
                     or record['frame'] == frame and record['game_time'] != when
-                    or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']):
+                    or record['frame'] == upper['frame'] and record['game_time'] != upper['game_time']):
                 raise ValueError('successor tail record is not the accepted old scope')
             frame, when = record['frame'], record['game_time']
+        if resetting and old_through != reset_point['sequence']:
+            raise ValueError('reset tail does not reach the physical old-clock boundary')
         if not after < old_through:
             raise ValueError('successor tail has no old record')
         if not _partition and (through != old_through or records != window_records[:through - after]):
             raise ValueError('successor tail must consume exactly the proved old prefix')
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
-                    previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark)
+                    previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,
+                    upper_clock=reset_point['previous_clock'] if resetting else sample, resetting=resetting)
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise StreamGap('invalid retained combat successor tail') from error
 

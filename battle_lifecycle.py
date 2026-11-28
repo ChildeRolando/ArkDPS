@@ -1064,6 +1064,27 @@ class BattleFeed:
         check_cursor_lifetime(observer, cursor_lifetime)
         stream = published_capture.adapter.event_stream if published_capture is not None else None
         if (generation > published_generation and sample.get('native_counter_scope') == 'events_only'
+                and observer is published_observer and stream is not None and isinstance(result, dict)
+                and not result.get('error') and isinstance(result.get('drain'), dict)):
+            point = result['drain'].get('autochess_round_start')
+            if isinstance(point, dict) and type(point.get('sequence')) is int and point['sequence'] > stream.sequence:
+                # A new zero is not a receipt that the old prefix was consumed.
+                # Legacy zero proofs cannot close that separate clock domain.
+                verified_autochess_round_start(sample, result['drain'], result['after'])
+                if point.get('version') in (1, 2):
+                    raise CaptureRetry('retained old prefix awaits its producer closing clock')
+                if published_capture.closed:
+                    raise StreamGap('reset old prefix no longer has an open admitted owner')
+                previous = published_capture.last_sample
+                tail_owner = dict(previous_sample=deepcopy(previous), accepted_mark=deepcopy(published_event_mark),
+                                  reset_origin=deepcopy(result))
+                origin = getattr(published_capture, 'scope_successor_origin_mark', None)
+                if origin is not None:
+                    tail_owner['previous_cursor'] = dict(sequence=stream.sequence, frame=stream.frame,
+                        game_time=stream.game_time, origin_mark=deepcopy(origin))
+                return read_partial_scope_prefix(observer, stream.sequence, result, sample,
+                    cursor_lifetime=cursor_lifetime, successor_tail=tail_owner), False
+        if (generation > published_generation and sample.get('native_counter_scope') == 'events_only'
                 and sample.get('state') == 2 and stream is not None
                 and observer is published_observer and isinstance(result, dict)
                 and not result.get('error') and isinstance(result.get('drain'), dict)
@@ -1079,13 +1100,18 @@ class BattleFeed:
         return result, False
 
     def acquire(self, collector, observer=None, *, published_generation=0,
-                preparing_generation=None, published_capture=None, published_observer=None, published_event_mark=None):
+                preparing_generation=None, published_capture=None, published_observer=None, published_event_mark=None,
+                event_sequence_limit=None):
         """Bracket cumulative/roster reads with the live singleton and flow.
 
         Failed reads are unknown. Only an observed null/destroyed singleton,
         FINISHED state, finish transition, or a new guarded identity ends a
         battle. No polling timeout, empty unit list or transport error does.
         """
+        def check_limit(payload):
+            if (event_sequence_limit is not None and isinstance(payload, dict)
+                    and type(payload.get('sequence')) is int and payload['sequence'] > event_sequence_limit):
+                raise StreamGap('event capture control target precedes the acquired source prefix')
         transaction = self._sampling_transaction
         if transaction is not None:
             try:
@@ -1110,6 +1136,8 @@ class BattleFeed:
             except Exception as exc:
                 opening = (None, exc)
         from collector import NativeClockBusy
+        if opening is not None:
+            check_limit(opening[0])
         read_with_identity = getattr(collector, 'read_lifecycle_with_event_identity', None)
         identity_mark = (native_identity_sampling_mark(observer, opening[0])
                          if opening is not None and callable(read_with_identity) else None)
@@ -1155,6 +1183,7 @@ class BattleFeed:
                 try:
                     sample, roster, events = self._read_pair(
                         collector, before, observer if not self.terminal else None, opening)
+                    check_limit(events)
                 except ProcessChanged:
                     raise
                 except (SampleUnavailable, RosterUnavailable, AdapterError, ReadFailure):
@@ -1190,6 +1219,7 @@ class BattleFeed:
         try:
             capture = published_capture if published_generation == self.generation else None
             sample, roster, events = self._read_pair(collector, before, observer, opening, capture=capture)
+            check_limit(events)
         except FrameMismatch:
             after = self.current_lifecycle
             exit_metadata = (after.get('metadata') or {}) if after else {}
@@ -1331,6 +1361,13 @@ class BattleFeed:
                 published_capture=published_capture, published_observer=published_observer,
                 published_event_mark=published_event_mark, cursor_lifetime=self._acquiring_cursor[1], capture=capture)
             preparing = preparing or pending_empty
+            if 'scope_successor_tail' in (events or {}):
+                held = deepcopy(sample)
+                held['native_session'] = sample['session']
+                held['session'] = f'{self.id}:{published_generation}'
+                observation = self._emit('preparing', held, roster, reason='retained_reset_tail',
+                                         events=events, observer=observer)
+                return replace(observation, generation=published_generation)
         round_reset = None
         if (clock_reset and not scope_unavailable and observer is not None and observer is published_observer
                 and self.generation == published_generation and events is not None and 'sequence' in events):
@@ -1460,6 +1497,12 @@ class BattleSessions:
     def _retain_multiplayer(self):
         if self.latest_sample is not None and self.multiplayer is not None:
             self.latest_sample['multiplayer'] = self._multiplayer_result()
+
+    def _mark_capture_pause_coverage(self):
+        self.adapter.statistics.event_coverage_broken = True
+        self.adapter.last_result = self.adapter.statistics.result()
+        self._multiplayer_call('mark_capture_fragment')
+        self._retain_multiplayer()
 
     def _snapshot_accepted(self):
         now = self.adapter.last_game_time
@@ -1935,8 +1978,8 @@ class BattleSessions:
                 raise StreamGap('combat successor tail has no accepted owner')
             tx = evidence['scope_successor_tail']
             if (tx['previous_sample'] != self.capture.last_sample or tx['accepted_mark'] != self._last_event_mark
-                    or not _autochess_successor_ends_round(autochess_scene(self.capture.last_sample),
-                                                         autochess_scene(observation.sample))):
+                    or 'reset_origin' not in tx and not _autochess_successor_ends_round(
+                        autochess_scene(self.capture.last_sample), autochess_scene(observation.sample))):
                 raise StreamGap('combat successor tail changed its accepted owner')
             stream = self.adapter.event_stream
             origin = getattr(self.capture, 'scope_successor_origin_mark', None)
@@ -1954,17 +1997,17 @@ class BattleSessions:
                     mark=evidence['after'], round_id=self.battle_id, return_result=False, successor_tail=evidence)
             self.adapter, self.capture, self.multiplayer = adapter, capture, multiplayer
             self._last_event_mark = deepcopy(evidence['after'])
+            if evidence.get('capture_pause_tail') is True:
+                self._mark_capture_pause_coverage()
             self.metadata['final_counter_status'] = 'unknown'
             self.metadata['scope_successor_tail_through'] = evidence['sequence']
             self.sequence = observation.sequence
             self.state, self.connection, self.reason = 'preparing', 'connected', observation.reason
             return True
         self.preflight_event_window(observation)
-        if (observation.events or {}).get('capture_pause_tail') is True:
-            if (observation.kind not in ('sample', 'terminal') or self.adapter is None
-                    or observation.generation != self.generation):
-                raise ValueError('pause tail does not belong to the active observation segment')
-            self.adapter.statistics.event_coverage_broken = True
+        if ((observation.events or {}).get('capture_pause_tail') is True
+                and observation.kind not in ('sample', 'terminal')):
+            raise ValueError('pause tail has no normal observation proof')
         if observation.kind == 'scope_unavailable':
             self._multiplayer_call('invalidate_presence')
             if observation.generation > self.generation:
@@ -2216,6 +2259,9 @@ class BattleSessions:
                 self._archive(observation.reason)
         else:
             self.connection = 'disconnected' if observation.reason == 'process_changed' else 'connected'
+        if ((observation.events or {}).get('capture_pause_tail') is True and self.adapter is not None
+                and observation.generation == self.generation):
+            self._mark_capture_pause_coverage()
         self.sequence = observation.sequence
         return True
 
@@ -2376,13 +2422,36 @@ class BattleRuntime:
         return (stream is not None and stream.sequence >= sequence
                 and self._pending_event_ack is None and not capture.closed)
 
-    def poll_control_tail(self, collector, observer, sequence, generation):
-        """Admit an owned pause tail without starting a different battle baseline."""
-        observation = self._acquire(collector, observer)
-        if (observation.kind not in ('sample', 'terminal') or observation.generation != generation
-                or self.sessions.capture is None or self.sessions.capture.closed):
-            raise CaptureRetry('暂停前事件尾部尚不能在原战局中验证，保留原输入与队列')
-        observation = replace(observation, events=dict(observation.events or {}, capture_pause_tail=True))
+    def poll_control_tail(self, collector, observer, sequence, generation, source_owner=None, cursor_lifetime=None):
+        """Consume the bounded source prefix through normal scope owners before pausing."""
+        if (type(sequence) is not int or sequence < 0
+                or source_owner is not None and observer is not source_owner):
+            raise StreamGap('event capture control source changed')
+        if cursor_lifetime is not None:
+            check_cursor_lifetime(observer, cursor_lifetime)
+        # A control target is not permission to bypass an existing ACK receipt.
+        ack_ready = self.settle_event_ack(observer)
+        pending = self._pending_event_ack
+        stream = self.sessions.adapter.event_stream if self.sessions.adapter is not None else None
+        snapshot_only = (not ack_ready and pending is not None and pending[1] == sequence
+                         and stream is not None and stream.sequence >= sequence)
+        if not ack_ready and not snapshot_only:
+            raise CaptureRetry('accepted event prefix acknowledgement is pending before pause')
+        observation = self._acquire(collector, observer, event_sequence_limit=sequence)
+        evidence = observation.events or {}
+        typed_tail = 'scope_successor_tail' in evidence
+        if snapshot_only and (observation.generation != self.sessions.generation
+                or evidence.get('sequence') != pending[1]):
+            raise CaptureRetry('unconfirmed pause prefix cannot transfer to another battle')
+        if (observation.kind not in ('sample', 'terminal') and not (observation.kind == 'preparing' and typed_tail)
+                or type(evidence.get('sequence')) is not int or evidence['sequence'] > sequence
+                or not isinstance(evidence.get('drain'), dict)):
+            raise CaptureRetry('暂停前事件尾部尚无合法的同源归约，保留原输入与队列')
+        if cursor_lifetime is not None:
+            check_cursor_lifetime(observer, cursor_lifetime)
+        # This marker only lowers coverage. Sessions still validates every old
+        # tail/new origin/partial prefix and performs its own atomic install.
+        observation = replace(observation, events=dict(evidence, capture_pause_tail=True))
         consumed = self._consume(observation)
         self._acknowledge_observation(observation, observer, consumed)
         return observation
@@ -2504,7 +2573,7 @@ class BattleRuntime:
             raise
 
     @timed('capture_acquire')
-    def _acquire(self, collector, observer):
+    def _acquire(self, collector, observer, *, event_sequence_limit=None):
         pending = self.feed._pending_scope
         if pending is not None and observer is not None and observer is not pending['observer']:
             # A replacement source cannot certify the retired source's anchor.
@@ -2526,7 +2595,9 @@ class BattleRuntime:
                                  preparing_generation=self.sessions.preparing_generation,
                                  published_capture=self.sessions.capture,
                                  published_observer=published_observer,
-                                 published_event_mark=self.sessions._last_event_mark)
+                                 published_event_mark=self.sessions._last_event_mark,
+                                 **({'event_sequence_limit': event_sequence_limit}
+                                    if event_sequence_limit is not None else {}))
 
     def _acknowledge_observation(self, observation, observer, consumed):
         """Release accepted data without turning a lost ack response into a gap."""

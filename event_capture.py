@@ -529,7 +529,8 @@ class LiveEventCapture:
             contract = contract_for(self.observer, sample, drained.get('probe_contract'))
             self.contract = contract
             contract.validate_binding(sample, mark)
-            contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream)
+            if tail is None or not tail['resetting']:
+                contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream)
             from event_probe import verified_partial_scope_prefix
             partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
             if partial_prefix is not None and partial is None:

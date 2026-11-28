@@ -24,6 +24,7 @@ class OwnedRoundStart:
         self.battle = leading_zero_battle(tmp_path / 'raw')
         self.baseline_reads = []
         self.round_start = None
+        self.reset_opening = None
         self.prefix_fault = None
         self.busy = False
         self.terminal_capable = False
@@ -95,13 +96,22 @@ class OwnedRoundStart:
         packet['events'] = [event for event in packet['events'] if after < event['sequence']]
         return packet
 
+    def record_reset_opening(self):
+        """Hold the actual old-world clock before the reset mutates it."""
+        packet = self.decorate(self.original_mark())
+        self.reset_opening = {key: deepcopy(packet[key]) for key in
+                              ('frame', 'game_time', 'native_fixed_time')}
+
     def record_origin(self):
         """Observe fixture state at producer tick zero, independently of poll."""
         packet = self.decorate(self.original_mark())
         assert packet['frame'] == packet['game_time'] == 0
+        assert self.reset_opening is not None
         self.round_start = dict(
-            version=1, source_method='BattleController.ClearRunTimeData',
+            version=3, source_method='BattleController.ClearRunTimeData',
+            previous_clock=deepcopy(self.reset_opening),
             live_character_collection_empty=True,
+            live_character_data_uids=[],
             quality=dict(
                 **{key: value for key, value in QUALITY.items() if not key.startswith('baseline_')},
                 quality_contract_version=1, source_attribution_version=1,
@@ -138,8 +148,9 @@ class OwnedRoundStart:
                 origin['native_generation'] -= 1
             if self.prefix_fault == 'live_actors':
                 origin['live_character_collection_empty'] = False
+                origin['live_character_data_uids'] = None
             if self.prefix_fault == 'guarded_live_actors':
-                origin.update(version=2, live_character_collection_empty=False,
+                origin.update(live_character_collection_empty=False,
                               live_character_data_uids=[101])
             packet.update(autochess_round_start=origin,
                           autochess_round_start_events=prefix,
@@ -164,7 +175,7 @@ class OwnedRoundStart:
 
 
 def enter_late(tmp_path, *, phase=4, old_tail=None, prefix_fault=None,
-               late_peer=False, early_peer_skill=None):
+               late_peer=False, early_peer_skill=None, unadmitted_prefix=False):
     source = OwnedRoundStart(tmp_path)
     battle = source.battle
     source.poll()
@@ -214,16 +225,18 @@ def enter_late(tmp_path, *, phase=4, old_tail=None, prefix_fault=None,
         source.poll()  # Phase label changes before real combat clock rolls back.
         assert view_values(source.state.snapshot()) == []
         assert source.ack == 4
-    # An older clock record with the same local actor and native round remains
-    # queued before the true producer origin. It is not part of the new total.
+    # Only the explicit negative retains an unadmitted intermediate scope.
+    # A zero origin must never authorize dropping that unread record.
     battle.advance(2.5)
-    battle.advance(2.5, [source.hit(5, 3, 2000)])
+    if unadmitted_prefix:
+        battle.advance(2.5, [source.hit(len(battle.records) + 1, 3, 2000)])
 
     source.native_generation = 2
     source.peer_present = not late_peer
+    source.record_reset_opening()
     battle.advance(0, phase=phase, state=2, epoch=4, native_round=5)
     source.record_origin()
-    assert source.round_start['sequence'] == 5
+    assert source.round_start['sequence'] == len(battle.records)
     source.busy = True
     with pytest.raises(CaptureRetry, match='owned frame-zero producers still in callbacks'):
         source.poll()
@@ -232,9 +245,10 @@ def enter_late(tmp_path, *, phase=4, old_tail=None, prefix_fault=None,
 
     opening_scope = stamp(root=battle.scope(), phase=phase, native_round=5,
                           when=0, collection_mode='all')
-    opening_events = [activation(6, event_scope=opening_scope)]
+    opening_events = [activation(len(battle.records) + 1, event_scope=opening_scope)]
     if early_peer_skill is not None:
-        peer_start = activation(7, index=2, event_scope=opening_scope)
+        peer_start = activation(len(battle.records) + 2, index=2, event_scope=opening_scope)
+        source.peer_skill_sequence = peer_start['sequence']
         if early_peer_skill == 'missing_uid':
             peer_start['source_character_uid'] = None
         opening_events.append(peer_start)
@@ -243,6 +257,7 @@ def enter_late(tmp_path, *, phase=4, old_tail=None, prefix_fault=None,
     battle.advance(.5, [source.hit(len(battle.records) + 1, 3, 31)])
     battle.advance(1)
     source.prefix_fault = prefix_fault
+    source.first_through = len(battle.records)
     first = source.poll()
     if old_tail == 'pending':
         assert [after for after, _ in calls] == [4]
@@ -260,9 +275,9 @@ def test_late_host_replays_exact_scope_prefix_and_keeps_previous_defense_isolate
     assert first.sample['frame'] == 30 and first.sample['game_time'] == 1
     assert first.sample['global_total'] == old['global_total'] == 90000
     assert first.events['drain']['events'] == []
-    assert source.baseline_reads[-1][:2] == (4, 7)
-    assert source.ack == 7
-    assert battle.runtime.sessions.adapter.event_stream.sequence == 7
+    assert source.baseline_reads[-1][:2] == (4, source.first_through)
+    assert source.ack == source.first_through
+    assert battle.runtime.sessions.adapter.event_stream.sequence == source.first_through
     first_local = source.local()
     assert first_local['observed_damage'] == 31
     assert first_local['actor_ledgers'][0]['ledger']['observed_skill_damage'] == 31
@@ -273,7 +288,7 @@ def test_late_host_replays_exact_scope_prefix_and_keeps_previous_defense_isolate
     assert current['scope_kind'] == {4: 'defense', 5: 'assist', 6: 'boss'}[phase]
 
     battle.advance(1.5)
-    battle.advance(1.5, [source.hit(8, 3, 43), source.hit(9, 2, 19)])
+    battle.advance(1.5, [source.hit(source.first_through + 1, 3, 43), source.hit(source.first_through + 2, 2, 19)])
     source.poll()
     player = source.local()
     lane = player['actor_ledgers'][0]['ledger']
@@ -281,7 +296,7 @@ def test_late_host_replays_exact_scope_prefix_and_keeps_previous_defense_isolate
     assert lane['skill_initial_unknown_hits'] == lane['skill_unclassified_hits'] == 0
     peer = battle.runtime.display_sample()['multiplayer']['players'][1]
     assert peer['actor_ledgers'][0]['ledger']['observed_non_skill_damage'] == 19
-    assert source.ack == 9
+    assert source.ack == source.first_through + 2
     expected_panel = [74, 19] if phase == 5 else [74]
     assert view_values(source.state.snapshot()) == expected_panel
 
@@ -301,17 +316,21 @@ def test_unverified_round_origin_stops_event_coverage_without_ack(tmp_path, faul
     assert source.battle.runtime.sessions.event_status == 'gap'
 
 
-def test_missing_round_origin_cannot_discard_a_mixed_scope_prefix(tmp_path, monkeypatch):
+@pytest.mark.parametrize('origin_present', [False, True], ids=['missing-origin', 'certified-origin'])
+def test_round_origin_cannot_discard_a_mixed_scope_prefix(tmp_path, monkeypatch, origin_present):
     seen = []
     poll = OwnedRoundStart.poll
     def observed(owner):
         seen.append(owner)
         return poll(owner)
     monkeypatch.setattr(OwnedRoundStart, 'poll', observed)
-    # Without the real origin, seq5 is still an unread old-scope 2000, not a
-    # baseline discard. It cannot be ACKed together with the new skill/31.
-    with pytest.raises(StreamGap, match='retained partial event'):
-        enter_late(tmp_path, prefix_fault='absent')
+    # Even a real v3 zero does not admit the unread intermediate-scope 2000.
+    # Its owner was never installed; no new baseline may ACK it away.
+    message = ('reset old prefix no longer has an open admitted owner' if origin_present
+               else 'retained partial event')
+    with pytest.raises(StreamGap, match=message):
+        enter_late(tmp_path, prefix_fault=None if origin_present else 'absent',
+                   unadmitted_prefix=True)
     source = seen[-1]
     assert source.ack == 4
     retained = [event for event in source.battle.records if event['sequence'] > source.ack]
@@ -319,22 +338,23 @@ def test_missing_round_origin_cannot_discard_a_mixed_scope_prefix(tmp_path, monk
     assert retained[0]['amount'] == 2000 and retained[-1]['amount'] == 31
     assert source.battle.runtime.sessions.event_status == 'gap'
     assert source.battle.runtime.sessions.adapter.event_stream.sequence == 4
+    assert source.local()['observed_damage'] == 300
 
 
 def test_origin_with_live_actors_replays_prefix_without_guessing_initial_skill(tmp_path):
     source, _, first = enter_late(tmp_path, prefix_fault='live_actors')
     assert first.kind == 'sample'
-    assert source.ack == 7
+    assert source.ack == source.first_through
     assert source.local()['observed_damage'] == 31
     assert source.local()['actor_ledgers'][0]['ledger']['observed_skill_damage'] == 31
 
     battle = source.battle
     battle.advance(1.5)
-    battle.advance(1.5, [source.hit(8, 2, 19)])
+    battle.advance(1.5, [source.hit(source.first_through + 1, 2, 19)])
     source.poll()
     peer = battle.runtime.display_sample()['multiplayer']['players'][1]
     ledger = peer['actor_ledgers'][0]['ledger']
-    assert source.ack == 8 and peer['observed_damage'] == 19
+    assert source.ack == source.first_through + 1 and peer['observed_damage'] == 19
     assert ledger['observed_non_skill_damage'] is None
     assert ledger['skill_initial_unknown_hits'] == 1
 
@@ -344,13 +364,13 @@ def test_origin_with_live_actors_replays_prefix_without_guessing_initial_skill(t
 def test_zero_live_uid_proof_certifies_only_the_actor_absent_at_round_start(tmp_path, phase, later_skill_gap):
     source, _, first = enter_late(tmp_path, phase=phase, prefix_fault='guarded_live_actors')
     assert first.kind == 'sample'
-    assert source.ack == 7
+    assert source.ack == source.first_through
     battle = source.battle
     if later_skill_gap:
         original_batch = source.original_batch
         source.original_batch = lambda through: dict(original_batch(through), skill_unknown=True)
     battle.advance(1.5)
-    battle.advance(1.5, [source.hit(8, 1, 19), source.hit(9, 2, 23)])
+    battle.advance(1.5, [source.hit(source.first_through + 1, 1, 19), source.hit(source.first_through + 2, 2, 23)])
     source.poll()
     players = battle.runtime.display_sample()['multiplayer']['players']
     present = players[0]['actor_ledgers'][0]['ledger']
@@ -361,7 +381,7 @@ def test_zero_live_uid_proof_certifies_only_the_actor_absent_at_round_start(tmp_
     assert absent['observed_non_skill_damage'] == (None if later_skill_gap else 23)
     assert absent['skill_initial_unknown_hits'] == 0
     assert absent['skill_unclassified_hits'] == int(later_skill_gap)
-    assert source.ack == 9
+    assert source.ack == source.first_through + 2
 
 
 @pytest.mark.parametrize('early_peer_skill', [None, 'unmapped_uid', 'missing_uid', 'foreign_scope'],
@@ -377,7 +397,8 @@ def test_late_peer_inherits_known_origin_only_without_unverified_skill_history(t
         battle.advance(1.25)
         other_scope = stamp(root=source.old_scope_key, native_round=4,
                             when=1.25, collection_mode='all')
-        other_start = activation(8, when=1.25, index=2, event_scope=other_scope)
+        other_start = activation(source.ack + 1, when=1.25, index=2, event_scope=other_scope)
+        source.foreign_skill_sequence = other_start['sequence']
         other_start['source_character_uid'] = None
         battle.advance(1.25, [other_start])
         source.poll()
@@ -388,9 +409,9 @@ def test_late_peer_inherits_known_origin_only_without_unverified_skill_history(t
               for record in player_stats['unknown_attribution'] if record['kind'] == 'skill_start']
     assert starts == {
         None: [],
-        'unmapped_uid': [(7, 201, 'source_uid_unmapped')],
-        'missing_uid': [(7, None, 'source_uid_missing')],
-        'foreign_scope': [(8, None, 'event_scope_mismatch')],
+        'unmapped_uid': [(getattr(source, 'peer_skill_sequence', None), 201, 'source_uid_unmapped')],
+        'missing_uid': [(getattr(source, 'peer_skill_sequence', None), None, 'source_uid_missing')],
+        'foreign_scope': [(getattr(source, 'foreign_skill_sequence', None), None, 'event_scope_mismatch')],
     }[early_peer_skill]
 
     source.peer_present = True

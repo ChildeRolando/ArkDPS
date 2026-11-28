@@ -13,7 +13,7 @@ from collection_failures import can_contain_feature_failure
 from event_capture import CaptureRetry, LiveEventCapture
 from event_observer import ObserverReadRetry, ObserverStatus
 from autochess_context import NATIVE_AUTOCHESS_CHARACTER_COUNTERS
-from event_probe import EventProbe
+from event_probe import EventProbe, probe_cursor_lifetime
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib
 from metrics import TimingWindow, timing_batch
 from native_pc_collector import NativePcCollector
@@ -307,6 +307,8 @@ class CollectionSession:
     def _retire_observer(self):
         """Remove an unusable observer from capture, not from cleanup ownership."""
         observer, self.observer = self.observer, None
+        self._pending_event_control = self._pause_tail = None
+        self._event_capture_generation = 0
         if observer is not None and self.runtime is not None:
             self.runtime.observer_retired(observer)
         if self.capture is not None and self.capture.observer is observer:
@@ -365,12 +367,27 @@ class CollectionSession:
                 and getattr(self.observer, 'capture_pause_supported', False) is True
                 and callable(getattr(self.observer, 'set_capture_paused', None)))
 
+    def _cancel_stale_pause_tail(self):
+        tail = self._pause_tail
+        if (tail is None or len(tail) < 4 or tail[2] is self.observer
+                and tail[3] is probe_cursor_lifetime(self.observer)):
+            return False
+        # The old physical source was replaced. Retire its logical capability,
+        # never send its target to the replacement or stop a healthy new script.
+        if self.runtime is not None:
+            self.runtime.observer_retired(tail[2])
+        self._pending_event_control = self._pause_tail = None
+        self._event_capture_generation = 0
+        return True
+
     def set_events_paused(self, paused, revision):
         """Run on the acquisition owner; a protocol reply alone cannot rewrite history."""
         if type(paused) is not bool or type(revision) is not int or not 1 <= revision <= 2147483647:
             raise ValueError('无效的事件暂停请求')
         if not self.event_pause_supported:
             raise RuntimeError('当前观察者不支持暂停事件采集')
+        if self._cancel_stale_pause_tail():
+            raise ObserverReadRetry('旧来源的暂停确认已取消，请在当前来源重试')
         if self._pending_event_control is not None and self._pending_event_control[0] != paused:
             # Finish an already issued physical pause and its owned tail before
             # enabling callbacks again. A newer desired value cannot erase it.
@@ -395,7 +412,8 @@ class CollectionSession:
             if type(sequence) is not int or sequence < 0:
                 raise RuntimeError('事件控制确认缺少有效的尾部水位')
             if self._pause_tail is None:
-                self._pause_tail = (sequence, self.runtime.sessions.generation)
+                self._pause_tail = (sequence, self.runtime.sessions.generation,
+                                    self.observer, probe_cursor_lifetime(self.observer))
             self._pending_event_control = (paused, revision)
             if not self.runtime.control_tail_ready(sequence):
                 self.runtime.poll_control_tail(self.collector, self.observer, *self._pause_tail)
@@ -503,6 +521,8 @@ class CollectionSession:
             self.observer.raise_uncontained_request_failure()
         snapshot_fallback = self._enter_native_snapshot_fallback()
         try:
+            if self._cancel_stale_pause_tail():
+                raise CaptureRetry('旧来源的暂停尾部已取消，等待当前来源采样')
             if self._pause_tail is not None and not snapshot_fallback:
                 observation = self.runtime.poll_control_tail(self.collector, self.observer, *self._pause_tail)
             else:

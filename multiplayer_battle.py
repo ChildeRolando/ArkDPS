@@ -527,7 +527,7 @@ class MultiplayerBattleStatistics:
         if live_uids is not None:
             rejections = []
         elif (autochess_round_start_origin(sample)
-              and sample['autochess_round_start']['version'] == 2):
+              and sample['autochess_round_start']['version'] in (2, 3)):
             rejections = ['round_start_live_characters_unverified']
         else:
             rejections = self._native_initial_rejections(sample)
@@ -901,9 +901,10 @@ class MultiplayerBattleStatistics:
                 for owner, entry in player.actors.items():
                     player.mark_unknown_skill_prefix(owner, entry.unique_id, 'retained_partial_prefix')
 
-    def _batch(self, sample, through, drained):
+    def _batch(self, sample, through, drained, *, clock_limit=None):
         """Validate the entire ordered prefix before any player's accounting."""
         pending = dict(self._pending)
+        limit = sample if clock_limit is None else clock_limit
         for event in drained.get('events', ()):
             if not isinstance(event, dict) or not _integer(event.get('sequence')):
                 raise StreamGap('invalid multiplayer event record')
@@ -929,7 +930,7 @@ class MultiplayerBattleStatistics:
                 raise StreamGap('multiplayer event sequence gap or order conflict')
             if (not _number(when) or not _integer(tick) or when < clock or tick < frame
                     or (tick == frame and when != clock)
-                    or when > sample['game_time'] or tick > sample['frame']):
+                    or when > limit['game_time'] or tick > limit['frame']):
                 raise StreamGap('multiplayer event clock is out of order')
             last_seq, clock, frame = seq, when, tick
         if through != last_seq:
@@ -1235,7 +1236,8 @@ class MultiplayerBattleStatistics:
             if partial is None:
                 return
         try:
-            events, pending = self._batch(sample, sequence, drained)
+            events, pending = self._batch(sample, sequence, drained,
+                clock_limit=tail['upper_clock'] if tail is not None else None)
             endpoint = tail['records'][-1] if tail is not None else sample
             # New-scope quality and presence are not old-scope final evidence.
             # Preserve the old flags; the archive owner decides final coverage.
@@ -1344,6 +1346,12 @@ class MultiplayerBattleStatistics:
         except (StreamGap, ValueError, TypeError, OverflowError) as exc:
             self.gap(str(exc))
         return
+
+    def mark_capture_fragment(self):
+        """A host pause bounds observation, not the real native battle."""
+        self._reasons.add('事件采集暂停形成不完整观察片段')
+        for player in self._players.values():
+            player.statistics.event_coverage_broken = True
 
     def gap(self, reason='采集缺口'):
         if not self._enabled or self._ended:

@@ -81,7 +81,8 @@ for (const platform of ['native_pc', 'mumu']) {
     const start = batch.autochess_round_start;
     assert(start, platform + ':phase-' + phase);
     assert.equal(start.source_method, 'BattleController.ClearRunTimeData');
-    assert.equal(start.version, 2);
+    assert.equal(start.version, 3);
+    assert.deepEqual(json(start.previous_clock),{frame:60,game_time:2,native_fixed_time:(2n*FIXED).toString()});
     assert.equal(start.frame, 0);
     assert.equal(start.game_time, 0);
     assert.equal(start.native_fixed_time, '0');

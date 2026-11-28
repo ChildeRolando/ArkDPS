@@ -3755,18 +3755,26 @@ function installAutoChessRoundResetHook(){
     try{
      const controller=args[0],owner=autoChessResetOwner(controller);
      if(!owner)return;
-     const opening=time(true,false);
+     // Preserve the exact Q32.32 value from time()'s existing opening block.
+     // Number game_time cannot reconstruct every raw fixed-point bit.
+     const bytes=captureRead('clock_open',()=>clock.readByteArray(12));
+     if(bytes===null||bytes.byteLength!==12)throw new Error('callback clock unavailable');
+     const view=new DataView(bytes),fixed=view.getBigInt64(4,true);
+     const opening=validatedClockValues(view.getUint32(0,true),fixed,captureClockFrame(),true,false);
      if(!opening)return;
+     let previous_clock={frame:opening.frame,game_time:opening.game_time,native_fixed_time:fixed.toString()};
      // The loader can reset in PREPARE, then StartGame finds the same zero.
      // Only a previously guarded zero with no intervening callback can carry
      // that start forward. A second clear cannot erase a first clear's gap.
-     if(opening.frame===0&&opening.game_time===0&&epoch!==1&&
-        (!sameAutoChessResetOwner(unclaimed,owner)||unclaimed.sequence!==sequence||unclaimed.epoch!==epoch-1))return;
+     if(opening.frame===0&&opening.game_time===0&&epoch!==1){
+      if(!sameAutoChessResetOwner(unclaimed,owner)||unclaimed.sequence!==sequence||unclaimed.epoch!==epoch-1||!unclaimed.previous_clock)return;
+      previous_clock=unclaimed.previous_clock;
+     }
      // A pending HP tail belongs to the old clock. Queue it before taking the
      // immutable per-round sequence origin, never at the new game clock.
 // @research-hp:boundary-11
 
-     this.roundReset={...owner,controller,sequence,epoch,settlementScope:damageSettlementScope};
+     this.roundReset={...owner,controller,sequence,epoch,previous_clock,settlementScope:damageSettlementScope};
     }catch(e){/* An unreadable opening owner cannot prove a new origin. */}
    },
    onLeave(){
@@ -3780,7 +3788,7 @@ function installAutoChessRoundResetHook(){
      const closing=autoChessResetOwner(entry.controller);
      if(!sameAutoChessResetOwner(entry,closing)||otherCallbacks()||sequence!==entry.sequence||
         epoch!==entry.epoch||captureClockFrame()!==0||captureClockFixed().toString()!=='0')return;
-     autoChessUnclaimedZero={...closing,sequence,epoch};
+     autoChessUnclaimedZero={...closing,sequence,epoch,previous_clock:entry.previous_clock};
      if(!binding||context?.status!=='available'||context.verified_same_frame!==true||
         ![4,5,6].includes(context.phase)||binding.native_frame!==0||binding.native_fixed_time!=='0'||
         binding.native_stage_id!==entry.stage||Object.keys(entry.identity).some(key=>
@@ -3789,7 +3797,7 @@ function installAutoChessRoundResetHook(){
      clearAutoChessRoundQuality(entry.settlementScope);
      const {native_process_pid,native_generation,native_stage_id,native_identity,native_autochess_context,
             live_character_collection_empty,live_character_data_uids,lifecycle_baseline}=binding;
-     autoChessRoundStart=JSON.parse(JSON.stringify({version:2,source_method:label,
+     autoChessRoundStart=JSON.parse(JSON.stringify({version:3,source_method:label,previous_clock:entry.previous_clock,
       frame:0,game_time:0,native_fixed_time:'0',sequence,epoch,active:0,native_process_pid,native_generation,
       native_stage_id,native_identity,native_autochess_context,quality:eventQuality(0),
       live_character_collection_empty,live_character_data_uids,...(lifecycle_baseline?{lifecycle_baseline}:{})}));

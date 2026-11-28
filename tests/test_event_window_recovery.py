@@ -153,7 +153,18 @@ def test_round_change_busy_waits_before_retiring_previous_round(monkeypatch):
     successor=source.poll()
     archives=source.runtime.sessions.pop_archives()
     assert len(archives)==1 and archives[0]['event_status']=='finished'
-    assert successor.kind=='sample'
+    assert successor.kind=='preparing'
+    assert source.runtime.sessions.state=='preparing'
+    assert archives[0]['statistics']['game_time']==1
+    assert max(source.commits)==commits[-1]
+    # The valid retry retires the old owner. A header change alone cannot
+    # start an empty next combat before its real clock reset.
+    from test_pc_serial_clock_reset_end import reset_native_clock
+    reset_native_clock(case)
+    assert source.poll().kind=='sample'
+    case.advance(.5,amount=75)
+    source.poll()
+    assert source.runtime.display_sample()['multiplayer']['players'][2]['observed_damage']==75
 
 
 def test_worker_keeps_same_session_after_real_runtime_barrier_retry(tmp_path,monkeypatch):

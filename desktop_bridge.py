@@ -382,7 +382,8 @@ class CollectionPresentation:
                 or type(self.scene_changed) is not bool or type(self.rejection_changed) is not bool
                 or self.lifecycle is not None and not isinstance(self.lifecycle, str)
                 or self.sample is not None and (self.outcome != 'sample' or not isinstance(self.sample, dict))
-                or self.error is not None and (self.outcome != 'error' or not isinstance(self.error, str))
+                or self.error is not None and (not isinstance(self.error, str)
+                    or self.outcome != 'error' and (self.error != '' or self.lifecycle == 'playing'))
                 or self.outcome == 'error' and (self.error is None or self.lifecycle is not None
                     or self.sample is not None or self.rejection_changed)
                 or self.outcome in ('sample', 'retry') and self.lifecycle is None
@@ -642,7 +643,8 @@ class DesktopState:
             self._remember_defense(value, scene)
         elif kind == 'error':
             self.error = str(value)
-            self.analysis_interrupted = True
+            if self.error:
+                self.analysis_interrupted = True
         elif kind == 'warning':
             if value not in self.warnings:
                 self.warnings.append(value)
@@ -1916,6 +1918,7 @@ class CollectionWorker:
                                        warn=lambda message: self.events.put(('warning', message)),
                                        header=header, debug_mode=lambda: self.debug_mode) as journal:
                 sampling_observation = last_lifecycle = None
+                preserved_read_error = None
                 last_transient_transition = {}
 
                 def observe_environment(data, config):
@@ -2022,6 +2025,29 @@ class CollectionWorker:
                     bundled_observer = self.endpoint == DEFAULT_FRIDA_REMOTE and BUNDLED_SERVER_ARCHIVE.is_file()
                     initial_config, initial_events = self.effective
                     audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events})
+
+                    def recovered_read_error(runtime, feed, sessions, revision, kind, sequence):
+                        nonlocal preserved_read_error
+                        owner = preserved_read_error
+                        if (owner is None or kind not in ('preparing', 'waiting', 'end', 'terminal')
+                                or type(sequence) is not int or sequence != sessions.sequence
+                                or sessions.state not in {'preparing': ('preparing',), 'waiting': ('waiting',),
+                                    'end': ('ended', 'waiting'), 'terminal': ('finalizing',)}.get(kind, ())
+                                or revision != self._request_revision
+                                or getattr(self.session, 'runtime', None) is not runtime
+                                or runtime.feed is not feed or runtime.sessions is not sessions):
+                            return None
+                        observer = getattr(self.session, 'observer', None)
+                        current = (self.session, runtime, feed, sessions, observer,
+                                   getattr(observer, '_pipe', None), getattr(observer, '_cursor_lifetime', None))
+                        if (revision != owner[1] or not all(a is b for a, b in zip(current, owner[0]))):
+                            return None
+                        from native_pc.native_hook_source import NativeHookEventProbe
+                        if (not isinstance(observer, NativeHookEventProbe)
+                                or NativeHookEventProbe.has_live_owned_transport(observer) is not True):
+                            return None
+                        preserved_read_error = None
+                        return ''
 
                     def publish_collection_presentation(runtime, outcome, *, sample=None,
                             rejection=_PRESENTATION_UNCHANGED, error=None,
@@ -2280,8 +2306,11 @@ class CollectionWorker:
                                     and runtime.sessions is sessions
                                     and current_revision == self._request_revision)
                                 publish_collection_presentation(runtime, 'sample', sample=sample if sample else None,
-                                    rejection=None if sample or current_preparation else _PRESENTATION_UNCHANGED)
+                                    rejection=None if sample or current_preparation else _PRESENTATION_UNCHANGED,
+                                    error=recovered_read_error(runtime, feed, sessions, current_revision,
+                                        observed_kind, observed_sequence) if current_preparation else None)
                                 if sample:
+                                    preserved_read_error = None
                                     if sample.get('state') == 2 and sample.get('frame') is not None:
                                         frame = (sample.get('battle_id'), sample['frame'])
                                         if frame != last_live_frame:
@@ -2315,6 +2344,7 @@ class CollectionWorker:
                                     sampling_observation or (None, None, None, None))
                                 current_observation = observed_feed == feed.id and observed_sequence == sessions.sequence
                                 if isinstance(exc, MappingRetry):
+                                    preserved_read_error = None
                                     reason = str(exc).partition('\n')[0].strip()[:200]
                                     rejection = dict(code='mapping_unavailable',
                                                      reason=reason or '归属证据尚未确认')
@@ -2328,7 +2358,10 @@ class CollectionWorker:
                                     # _read_lifecycle reports successfully consumed non-sample
                                     # observations as retries. A gap or an old state is not proof.
                                     rejection = None
-                                publish_collection_presentation(runtime, 'retry', rejection=rejection)
+                                recovered = (recovered_read_error(runtime, feed, sessions, current_revision,
+                                    observed_kind, observed_sequence) if current_observation
+                                    and rejection is None and not isinstance(exc, MappingRetry) else None)
+                                publish_collection_presentation(runtime, 'retry', rejection=rejection, error=recovered)
                                 code = _capture_retry_code(exc, observed_kind if current_observation else None,
                                                            observed_reason if current_observation else None)
                                 active = (current_revision == self._request_revision and (lifecycle == 'playing' or
@@ -2351,6 +2384,7 @@ class CollectionWorker:
                                         retries = 0
                                         last_retry_audit = now
                             except BattleChanged as exc:
+                                preserved_read_error = None
                                 capture_health.reset()
                                 publish_collection_presentation(runtime, 'error', error=str(exc),
                                     announce_scene=isinstance(exc, ProcessChanged),
@@ -2365,6 +2399,10 @@ class CollectionWorker:
                                     preserve_source = callable(preserve) and preserve(exc) is True
                                 except Exception:
                                     preserve_source = False
+                                observer = getattr(self.session, 'observer', None)
+                                preserved_read_error = ((self.session, runtime, feed, sessions, observer,
+                                    getattr(observer, '_pipe', None), getattr(observer, '_cursor_lifetime', None)),
+                                    current_revision) if preserve_source else None
                                 audit('capture_error', {'error_type': type(exc).__name__,
                                       'code': 'host_gap_source_preserved' if preserve_source else None,
                                       'reason': str(exc).partition('\n')[0][:200],
