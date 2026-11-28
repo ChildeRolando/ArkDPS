@@ -62,7 +62,11 @@ for(const test of [{name:'none',state:0,allow:true},{name:'initializing',state:1
  f.write(f.controller.add(0x228),test.state);f.clock(0,0n);const r=capture();
  if(test.end!==undefined){const s=r.segments.find(s=>s.role==='cold.root_close'&&s.address===f.controller.add(0x228).toString());if(!s)throw Error('close state absent');new DataView(s.bytes).setInt32(0,test.end,true);}
  if(test.missing)r.segments=r.segments.filter(s=>s.role!=='cold.root_close');
- if(test.changed){const s=r.segments.find(s=>s.role==='cold.root_close'&&s.address===f.controller.add(0xe0).toString());if(!s)throw Error('close root absent');s.bytes=new ArrayBuffer(8);}
+ if(test.changed){const s=r.segments.find(s=>s.role==='cold.root_close'&&s.address===f.controller.add(0xe0).toString());if(!s)throw Error('close root absent');s.bytes=new ArrayBuffer(8);
+  // Actual native capture marks both sides of this whole-tree guard failed.
+  // Partial activity reads cannot borrow links from a failed captured field.
+  for(const field of r.fields)if(field.role==='cold.root_open'||field.role==='cold.root_close')field.status='changed_guard';
+ }
  if(test.clock){const s=r.segments.find(s=>s.role==='clock_close');new DataView(s.bytes).setBigInt64(4,1n,true);}
  if(test.mode!==undefined)r.facts.mode_epoch=test.mode;
  c.inactiveRecord=r;replaying=true;

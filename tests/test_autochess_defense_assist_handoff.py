@@ -49,38 +49,120 @@ def test_same_round_defense_to_assist_seals_only_the_accepted_defense_watermark(
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
-@pytest.mark.parametrize('fault', ['unread_tail', 'no_output_callback', 'observer', 'late_start', 'mode'])
+@pytest.mark.parametrize('fault', ['no_output_callback', 'observer', 'late_start'])
 def test_defense_assist_candidate_never_hides_a_real_missing_prefix(platform, fault):
     case = OwnedScopeEnd(platform, phase=4, mode='all', start=.5 if fault == 'late_start' else 0)
-    if fault == 'unread_tail':
-        case.advance(1.25, amount=75)
-        source = case.fixture
-        retained = deepcopy(source.queue if platform == 'native_pc' else source.events)
-        commits = list(source.commits)
-        batch = source.batch if platform == 'native_pc' else source.read_through
-        source.observer.read_round_start_range = lambda after, through: dict(
-            batch(through), events=deepcopy([event for event in retained
-                                            if after < event['sequence'] <= through]))
-        with pytest.raises(StreamGap, match='retained partial event'):
-            case.finish(phase=5)
-        assert source.commits == commits
-        assert (source.queue if platform == 'native_pc' else source.events) == retained
-        assert source.runtime.sessions.adapter.event_stream.sequence == commits[-1]
-        assert source.runtime.display_sample()['multiplayer']['players'][2]['observed_damage'] == 300
-        assert source.runtime.sessions.event_status == 'gap'
-        return
-    elif fault == 'no_output_callback':
+    if fault == 'no_output_callback':
         case.extra_epoch += 1
     elif fault == 'observer':
         case.fixture.observer = SimpleNamespace(**vars(case.fixture.observer))
-    elif fault == 'mode':
-        case.mode = 'local'
-        if platform == 'android':
-            case.fixture.mode = 'local'
     successor, archive = case.finish(phase=5)
     assert archive['event_status'] == 'gap' and archive['event_error'] == '未取得最终事件水位'
     assert old_local(archive)['observed_damage'] == 300
     assert archive['statistics']['game_time'] == 1
+
+
+def install_range_reader(case, *, missing=False):
+    source = case.fixture
+    batch = source.batch if case.platform == 'native_pc' else source.read_through
+
+    def read_range(after, through):
+        retained = source.queue if case.platform == 'native_pc' else source.events
+        return dict(batch(through), events=[] if missing else deepcopy([
+            event for event in retained if after < event['sequence'] <= through]))
+
+    source.observer.read_round_start_range = read_range
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_defense_assist_valid_old_tail_is_consumed_once_before_new_scope(platform):
+    case = OwnedScopeEnd(platform, phase=4, mode='all')
+    source = case.fixture
+    install_range_reader(case)
+    case.advance(1.25, amount=75)
+    old_event = deepcopy((source.queue if platform == 'native_pc' else source.events)[-1])
+    old_sample = deepcopy(source.runtime.sessions.capture.last_sample)
+    case.advance(1.5, phase=5)
+    successor = source.poll()
+    assert successor.kind == 'preparing' and 'scope_successor_tail' in successor.events
+    assert len(source.runtime.sessions.pop_archives()) == 0
+    assert source.runtime.sessions.adapter.event_stream.sequence == old_event['sequence']
+    assert max(source.commits) == old_event['sequence']
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 375
+    assert source.runtime.sessions.capture.last_sample == old_sample
+    assert successor.events['drain']['events'] == [old_event]
+    retained = source.queue if platform == 'native_pc' else source.events
+    assert not [event for event in retained if event['sequence'] > max(source.commits)]
+    case.advance(1.75, amount=75)
+    assert source.poll().kind == 'sample'
+    archive, = source.runtime.sessions.pop_archives()
+    assert archive['event_status'] == 'gap'
+    assert old_local(archive)['observed_damage'] == 375
+    assert archive['last_sample']['frame'] == old_sample['frame']
+    assert archive['last_sample']['game_time'] == 1
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['coverage_complete'] is False
+    assert max(source.commits) == old_event['sequence'] + 1
+    source.poll()
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_defense_assist_cross_scope_collection_mode_is_a_new_owner(platform):
+    case = OwnedScopeEnd(platform, phase=4, mode='all')
+    case.mode = 'local'
+    if platform == 'android':
+        case.fixture.mode = 'local'
+    successor, archive = case.finish(phase=5)
+    assert successor.kind == 'sample'
+    assert archive['event_status'] == 'finished' and archive['event_error'] is None
+    assert archive['last_sample']['multiplayer']['collection_mode'] == 'all'
+    assert old_local(archive)['observed_damage'] == 300
+    assert archive['statistics']['game_time'] == 1
+    assert case.fixture.runtime.sessions.multiplayer.result()['collection_mode'] == 'local'
+    case.advance(2, amount=75)
+    case.fixture.poll()
+    assert case.fixture.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_defense_assist_true_missing_record_keeps_raw_prefix_and_ack(platform):
+    case = OwnedScopeEnd(platform, phase=4, mode='all')
+    source = case.fixture
+    case.advance(1.25, amount=75)
+    retained = deepcopy(source.queue if platform == 'native_pc' else source.events)
+    commits = list(source.commits)
+    install_range_reader(case, missing=True)
+    case.advance(1.5, phase=5)
+    with pytest.raises(StreamGap, match='incomplete retained partial prefix'):
+        source.poll()
+    assert source.commits == commits
+    assert (source.queue if platform == 'native_pc' else source.events) == retained
+    assert source.runtime.sessions.adapter.event_stream.sequence == commits[-1]
+    assert source.runtime.display_sample()['multiplayer']['players'][2]['observed_damage'] == 300
+    assert source.runtime.sessions.event_status == 'gap'
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_same_scope_mode_change_does_not_rebind_multiplayer_owner(platform):
+    case = OwnedScopeEnd(platform, phase=4, mode='all')
+    source = case.fixture
+    identity = deepcopy(source.runtime.sessions.multiplayer.result()['context_identity'])
+    commits = list(source.commits)
+    retained = deepcopy(source.queue if platform == 'native_pc' else source.events)
+    case.mode = 'local'
+    if platform == 'android':
+        source.mode = 'local'
+    case.advance(1.5)
+    source.poll()
+    result = source.runtime.sessions.multiplayer.result()
+    assert result['status'] == 'gap' and result['collection_mode'] == 'all'
+    assert result['context_identity'] == identity
+    assert result['players'][2]['observed_damage'] == 300
+    assert max(source.commits) == commits[-1]
+    assert source.runtime.sessions.adapter.event_stream.sequence == commits[-1]
+    assert (source.queue if platform == 'native_pc' else source.events) == retained
+    assert len(source.runtime.sessions.pop_archives()) == 0
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])

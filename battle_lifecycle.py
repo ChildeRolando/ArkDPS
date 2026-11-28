@@ -141,7 +141,7 @@ def _autochess_successor_ends_round(previous, successor):
             or previous.scope == successor.scope
             or previous.phase not in (4, 5, 6)
             or previous.collection_mode not in ('local', 'all')
-            or previous.collection_mode != successor.collection_mode):
+            or successor.collection_mode not in ('local', 'all')):
         return False
     # Defense can hand off to assistance before the shared round clock resets.
     # This only identifies a candidate scope boundary; the consumer still
@@ -1245,6 +1245,62 @@ class BattleFeed:
             # A proven native combat phase may have no local BattlePlayerData.
             # Its typed actor/player evidence travels on the event interface.
             preparing = context['phase'] not in (4, 5, 6)
+        # The round header can advance while the previous combat clock still
+        # runs. An accepted old owner distinguishes this from a late attach or
+        # same-round defense -> assistance. Do not install that header as a new
+        # battle; a real serial/clock reset releases the wait.
+        previous = published_capture.last_sample if published_capture is not None else None
+        old_scene, new_scene = autochess_scene(previous or {}), autochess_scene(sample)
+        awaiting_round_start = (not clock_reset and old_scene is not None and new_scene is not None
+            and old_scene.match == new_scene.match and old_scene.phase == new_scene.phase
+            and old_scene.phase in (4, 5, 6) and new_scene.round > old_scene.round
+            and previous.get('native_session') == sample.get('session')
+            and tuple(previous.get('battle_identity', ())) == tuple(sample.get('battle_identity', ())))
+        if awaiting_round_start and observer is published_observer and events and not events.get('error'):
+            origin_read = self._drain(observer, events, sample, capture=None)
+            if origin_read and not origin_read.get('error'):
+                origin = verified_autochess_round_start(sample, origin_read['drain'], origin_read['after'])
+                if (origin is not None and published_capture.adapter.event_stream is not None
+                        and origin_read['drain']['autochess_round_start']['sequence']
+                            == published_capture.adapter.event_stream.sequence):
+                    awaiting_round_start = False
+                    events = origin_read
+        if awaiting_round_start:
+            preparing = True
+        tail_scope_candidate = (self._pending_scope is None and not clock_reset
+            and old_scene is not None and new_scene is not None
+            and _autochess_successor_ends_round(old_scene, new_scene)
+            and previous.get('native_session') == sample.get('session')
+            and tuple(previous.get('battle_identity', ())) == tuple(sample.get('battle_identity', ())))
+        if tail_scope_candidate or awaiting_round_start:
+            stream = published_capture.adapter.event_stream
+            if (observer is published_observer and stream is not None
+                    and callable(getattr(observer, 'read_round_start_range', None))
+                    and events and not events.get('error') and events.get('sequence', stream.sequence) > stream.sequence):
+                bounded = self._drain(observer, events, sample,
+                    capture=None if published_capture.closed else published_capture)
+                if bounded is None or bounded.get('error'):
+                    raise StreamGap('combat successor tail has no verified bounded read')
+                tail_sample = deepcopy(sample)
+                tail_sample['native_session'] = sample['session']
+                tail_sample['session'] = f'{self.id}:{published_generation}'
+                tail_owner = None
+                if not published_capture.closed and tail_scope_candidate:
+                    tail_owner = dict(previous_sample=deepcopy(previous), accepted_mark=deepcopy(published_event_mark))
+                    origin = getattr(published_capture, 'scope_successor_origin_mark', None)
+                    if origin is not None:
+                        tail_owner['previous_cursor'] = dict(sequence=stream.sequence, frame=stream.frame,
+                            game_time=stream.game_time, origin_mark=deepcopy(origin))
+                bounded = read_partial_scope_prefix(observer, stream.sequence, bounded, tail_sample,
+                    cursor_lifetime=self._acquiring_cursor[1], successor_tail=tail_owner)
+                if 'scope_successor_tail' in bounded:
+                    observation = self._emit('preparing', tail_sample, roster,
+                        reason='awaiting_round_start', events=bounded, observer=observer)
+                    return replace(observation, generation=published_generation)
+                # Every retained record is independently proved current-scope;
+                # late/continuous-clock combat remains a real partial start.
+                events, preparing = bounded, False
+
         # Preparation has no owner baseline. Keep the observer attached and
         # leave the previous prefix for the next accepted combat watermark.
         # A same-controller round reset can still prove the old stream ended
@@ -1268,7 +1324,8 @@ class BattleFeed:
             # supersede the witnessed pre-start fragment. The new zero is real.
             events = self._drain(observer, events, sample, capture=None)
             events['pending_scope_superseded'] = pending_handoff
-        elif pending_handoff is None and not preparing and not scope_unavailable:
+        elif (pending_handoff is None and not preparing and not scope_unavailable
+              and 'partial_scope_prefix' not in (events or {})):
             events, pending_empty = self._pending_scope_drain(observer, events, sample, roster,
                 generation=generation, published_generation=published_generation,
                 published_capture=published_capture, published_observer=published_observer,
@@ -1869,6 +1926,39 @@ class BattleSessions:
             return False
         if observation.kind not in ('sample', 'terminal', 'gap', 'end', 'waiting', 'preparing', 'scope_unavailable'):
             raise ValueError('unknown observation kind')
+        if 'scope_successor_tail' in (observation.events or {}):
+            from event_probe import verified_scope_successor_tail
+            evidence = observation.events
+            if (observation.generation != self.generation or self.capture is None
+                    or self.capture.closed or self.event_status != 'recording'
+                    or observation.kind != 'preparing'):
+                raise StreamGap('combat successor tail has no accepted owner')
+            tx = evidence['scope_successor_tail']
+            if (tx['previous_sample'] != self.capture.last_sample or tx['accepted_mark'] != self._last_event_mark
+                    or not _autochess_successor_ends_round(autochess_scene(self.capture.last_sample),
+                                                         autochess_scene(observation.sample))):
+                raise StreamGap('combat successor tail changed its accepted owner')
+            stream = self.adapter.event_stream
+            origin = getattr(self.capture, 'scope_successor_origin_mark', None)
+            cursor = None if origin is None else dict(sequence=stream.sequence, frame=stream.frame,
+                game_time=stream.game_time, origin_mark=origin)
+            verified_scope_successor_tail(self.capture.last_sample, self._last_event_mark,
+                observation.sample, evidence, previous_sequence=stream.sequence, previous_cursor=cursor)
+            adapter, capture, multiplayer = deepcopy((self.adapter, self.capture, self.multiplayer),
+                {id(self.capture.observer): self.capture.observer})
+            capture.adapter = adapter
+            capture.ingest(observation.sample, observation.roster, evidence['sequence'], evidence['drain'],
+                           mark=evidence['after'], successor_tail=evidence)
+            if multiplayer is not None:
+                multiplayer.consume(observation.sample, observation.roster, evidence['sequence'], evidence['drain'],
+                    mark=evidence['after'], round_id=self.battle_id, return_result=False, successor_tail=evidence)
+            self.adapter, self.capture, self.multiplayer = adapter, capture, multiplayer
+            self._last_event_mark = deepcopy(evidence['after'])
+            self.metadata['final_counter_status'] = 'unknown'
+            self.metadata['scope_successor_tail_through'] = evidence['sequence']
+            self.sequence = observation.sequence
+            self.state, self.connection, self.reason = 'preparing', 'connected', observation.reason
+            return True
         self.preflight_event_window(observation)
         if (observation.events or {}).get('capture_pause_tail') is True:
             if (observation.kind not in ('sample', 'terminal') or self.adapter is None
@@ -2464,10 +2554,12 @@ class BattleRuntime:
             stream = self.sessions.adapter.event_stream
             if ('drain' in evidence and stream is not None
                     and stream.sequence == evidence['sequence']
-                    and stream.frame == identity_sample['frame']):
+                    and (stream.frame == identity_sample['frame']
+                         or 'scope_successor_tail' in evidence
+                         and stream.frame == evidence['drain']['events'][-1]['frame'])):
                 remember = getattr(observer, 'remember_verified_mark', None)
                 is_terminal_tail = evidence.get('terminal_tail_version') == 1
-                if callable(remember) and not is_terminal_tail:
+                if callable(remember) and not is_terminal_tail and 'scope_successor_tail' not in evidence:
                     remember(identity_sample, evidence['after'])
                 pending_ack = (observer, stream.sequence, ack_binding,
                                deepcopy(evidence['after']) if is_terminal_tail else None, probe_cursor_lifetime(observer))
@@ -2530,7 +2622,13 @@ class BattleRuntime:
         from tools.stage_global_state.memory import ReadFailure
         stage = 'acknowledge'
         try:
-            self._retry_accepted_frida_ack(observer)
+            retried = self._retry_accepted_frida_ack(observer)
+            if (retried is False and self._pending_event_ack is not None
+                    and self.sessions.metadata.get('scope_successor_tail_through') == self._pending_event_ack[1]):
+                # The old tail is already reduced. Hold its existing issued
+                # Frida receipt before a new-generation preparation can retire
+                # the owner; never read or reduce that prefix a second time.
+                raise CaptureRetry('accepted combat tail acknowledgement is pending')
             stage = 'acquire'
             observation = self._acquire(collector, observer)
             if (prepare_observer is not None and observation.kind in ('sample', 'scope_unavailable')

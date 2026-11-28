@@ -121,7 +121,7 @@ def test_certified_no_tail_finishes_at_accepted_old_watermark_and_history_has_no
     assert 'effective_damage' not in entry['coverage']
     whole_cycle, = selected_effective(tmp_path, archive, RateBasis.FULL_CYCLE)
     assert whole_cycle['rate'] is None
-    if new_phase in (3, 7):
+    if new_phase in (3, 7) or new_phase == old_phase and next_round:
         assert successor.kind == 'preparing' and successor.events is None
         assert case.fixture.commits == commits
     else:
@@ -136,6 +136,16 @@ def test_certified_no_tail_finishes_at_accepted_old_watermark_and_history_has_no
         assert replay.consume(observation_from_json(asdict(record)))
     recreated, = replay.pop_archives()
     assert recreated == archive
+    if new_phase == old_phase and next_round:
+        # A round header alone is preparation. A real low clock releases the
+        # next installation; subsequent actual output is not a zero baseline.
+        case.advance(0)
+        assert case.fixture.poll().kind == 'sample'
+        case.advance(.5, amount=75)
+        case.fixture.poll()
+        case.fixture.poll()
+        assert case.fixture.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+        assert max(case.fixture.commits) == commits[-1] + 1
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])

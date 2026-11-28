@@ -224,8 +224,8 @@ function __arkdpsBuildColdCapturePlan(metadata){
   return typed('SingletonHost',[0x2e8],8,[dict],{
    allow_null:true,parent_byte_offset:0x228,parent_byte_value:state});
  };
- const root=typed('BattleController',[0x58,0xb8,0],0x18,[object([0x10],48),object([0xe0],56,[object([0x30],8)]),
-  object([0x160],8,[text([0x18],1,false,200)]),scalar(0x228,4),headerForState(2),headerForState(3)]);
+ const root=typed('BattleController',[0x58,0xb8,0],0x18,[object([0x10],48,[],{allow_null:true}),object([0xe0],56,[object([0x30],8,[],{allow_null:true})],{allow_null:true}),
+  object([0x160],8,[text([0x18],1,false,200)],{allow_null:true}),scalar(0x228,4),headerForState(2),headerForState(3)],{allow_null:true});
  const autoRoot=typed('BattleController',[0x58,0xb8,0],8,[host,units]);
  const projections=[];
  function flatten(node){

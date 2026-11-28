@@ -614,6 +614,10 @@ _STREAM_GAP_REASONS = {
     'retained partial prefix page changed source or scope': 'partial_prefix_binding',
     'retained partial event has a different sequence/scope/clock': 'partial_prefix_event',
     'retained partial drain differs from its raw pages': 'partial_prefix_drain',
+    'invalid retained combat successor tail': 'successor_tail',
+    'combat successor tail changed its accepted owner': 'successor_tail',
+    'combat successor tail has no accepted owner': 'successor_tail',
+    'combat successor tail has no verified bounded read': 'successor_tail',
     'retained partial prefix exceeds page budget': 'partial_prefix_budget',
     'retained partial prefix exceeds byte budget': 'partial_prefix_budget',
     'invalid retained partial prefix JSON': 'partial_prefix_shape',
@@ -629,7 +633,7 @@ _STREAM_GAP_FRAMES = {
         'validate_ack_mark', 'verified_pending_scope_start', '_verified_pending_scope_anchor',
         'pending_scope_anchor', 'pending_scope_successor', '_verified_autochess_event_window',
         'verified_autochess_event_window', 'bind_native_autochess_pair', 'check_cursor_lifetime',
-        'verified_partial_scope_prefix')),
+        'verified_partial_scope_prefix', 'verified_scope_successor_tail')),
     'event_capture': frozenset(('read_pending_scope_prefix', 'acknowledge_event_batch',
         'read_event_batch', 'ingest', 'baseline', '_read_long_round_start_prefix', 'read_partial_scope_prefix')),
     'event_stream': frozenset(('baseline_barrier', 'ingest', 'consume')),
@@ -1498,6 +1502,144 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
     if evidence['drain'].get('events') != records:
         raise StreamGap('retained partial drain differs from its raw pages')
     return dict(after=after, frame=records[0]['frame'], game_time=records[0]['game_time'], events=deepcopy(records))
+
+
+def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None, previous_cursor=None, _partition=False):
+    """Prove a retained old-combat prefix under a real later scope window.
+
+    The successor sample is an upper bound, never an old-scope snapshot.
+    """
+    from types import SimpleNamespace
+    from event_stream import baseline_barrier
+    import json
+    try:
+        tx = evidence['scope_successor_tail']
+        required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
+        if (not isinstance(tx, dict) or not required <= set(tx)
+                or set(tx) - required - {'window_pages', 'previous_cursor'}
+                or type(tx['version']) is not int or tx['version'] != 1 or tx['previous_sample'] != previous
+                or tx['accepted_mark'] != accepted_mark or not isinstance(tx['pages'], list)):
+            raise ValueError('invalid successor tail transaction')
+        after, through = tx['after'], evidence['sequence']
+        if (not _round_start_integer(after) or not _round_start_integer(through)
+                or not after < through <= after + _ROUND_START_PREFIX_LIMIT
+                or previous_sequence is not None and previous_sequence != after
+                or previous['state'] != 2 or sample['state'] != 2
+                or previous['native_session'] != sample['native_session']
+                or tuple(previous['battle_identity']) != tuple(sample['battle_identity'])
+                or previous['autochess_context']['identity'] == sample['autochess_context']['identity']
+                or sample['frame'] < previous['frame'] or sample['game_time'] < previous['game_time']
+                or sample['frame'] == previous['frame'] and sample['game_time'] != previous['game_time']):
+            raise ValueError('successor tail changed accepted battle or clock')
+        contract = contract_for(sample=sample, descriptor=evidence['drain'].get('probe_contract'))
+        if not isinstance(contract, (NativePcProbeContract, MuMuAutoChessProbeContract)):
+            raise ValueError('unsupported successor tail contract')
+        origin_mark = accepted_mark
+        lower_frame, lower_time = previous['frame'], previous['game_time']
+        if previous_cursor is not None:
+            if (not isinstance(previous_cursor, dict)
+                    or set(previous_cursor) != {'sequence', 'frame', 'game_time', 'origin_mark'}
+                    or tx.get('previous_cursor') != previous_cursor
+                    or type(previous_cursor['sequence']) is not int or previous_cursor['sequence'] != after
+                    or type(previous_cursor['frame']) is not int or previous_cursor['frame'] < lower_frame
+                    or not _round_start_time(previous_cursor['game_time']) or previous_cursor['game_time'] < lower_time
+                    or previous_cursor['frame'] == lower_frame and previous_cursor['game_time'] != lower_time
+                    or type(accepted_mark.get('sequence')) is not int or accepted_mark['sequence'] < after):
+                raise ValueError('successor tail changed the accepted event cursor')
+            origin_mark = previous_cursor['origin_mark']
+            lower_frame, lower_time = previous_cursor['frame'], previous_cursor['game_time']
+            contract.validate_binding(sample, accepted_mark)
+        elif 'previous_cursor' in tx:
+            raise ValueError('successor tail cursor has no accepted owner')
+        origin_sequence = baseline_barrier(origin_mark, previous, origin_mark, contract=contract)
+        if (origin_sequence > after or previous_cursor is None and origin_sequence != after):
+            raise ValueError('successor tail lost accepted origin')
+        context, sequence = verified_autochess_event_window(sample, evidence['before'], evidence['after'],
+            anchor=sample.get('autochess_snapshot_anchor', sample))
+        window_through = sequence
+        if context != sample['autochess_context'] or through > window_through:
+            raise ValueError('successor tail changed current window')
+        keys = ('native_session', 'source_build', 'native_generation', 'native_process_pid',
+                'native_process_created_filetime', 'native_identity', 'native_stage_id', 'damage_settlement_scope')
+        def different_binding(reference, payload):
+            optional = () if isinstance(contract, NativePcProbeContract) else (
+                'native_session', 'source_build', 'native_generation', 'native_process_created_filetime')
+            return any((key in reference) != (key in payload)
+                       or key in reference and payload[key] != reference[key]
+                       for key in keys if key not in optional) or any(
+                           key in reference and key in payload and reference[key] != payload[key]
+                           for key in optional)
+        for fence in (evidence['before'], evidence['after']):
+            if (type(fence.get('active')) is not int or fence.get('active') != 0 or fence.get('active_hooks') != []
+                    or fence.get('terminal_boundary') is not None
+                    or 'native_battle_state' in fence and (type(fence['native_battle_state']) is not int or fence['native_battle_state'] != 2)
+                    or type(fence.get('epoch')) is not int or fence['epoch'] <= accepted_mark['epoch']
+                    or different_binding(accepted_mark, fence)):
+                raise ValueError('successor tail changed source boundary')
+        def read_pages(pages, end):
+            records, cursor = [], after
+            if not isinstance(pages, list) or not pages or len(pages) > (_ROUND_START_PREFIX_LIMIT + _PENDING_SCOPE_PAGE_SIZE - 1) // _PENDING_SCOPE_PAGE_SIZE:
+                raise ValueError('successor tail page budget')
+            for page in pages:
+                if (not isinstance(page, dict) or set(page) != {'after', 'through', 'batch'}
+                        or type(page['after']) is not int or page['after'] != cursor
+                        or type(page['through']) is not int
+                        or not cursor < page['through'] <= min(cursor + _PENDING_SCOPE_PAGE_SIZE, end)):
+                    raise ValueError('successor tail page gap')
+                batch = page['batch']
+                if (not isinstance(batch, dict) or not isinstance(batch.get('events'), list)
+                        or batch.get('error') or batch.get('stopped') or batch.get('retry')
+                        or 'active' in batch and (type(batch['active']) is not int or batch['active'] != 0)
+                        or batch.get('active_hooks', []) != []
+                        or len(batch['events']) != page['through'] - cursor
+                        or different_binding(evidence['after'], batch)):
+                    raise ValueError('successor tail unavailable or changed page')
+                contract.validate_batch(sample, page['through'], batch,
+                    stream=SimpleNamespace(sequence=cursor, baseline_sequence=cursor, received={}))
+                records.extend(batch['events'])
+                cursor = page['through']
+            if cursor != end:
+                raise ValueError('successor tail incomplete prefix')
+            return records
+        records = read_pages(tx['pages'], through)
+        window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
+        if ('window_pages' not in tx and through != window_through
+                or evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
+                                             probe_contract=contract.describe())
+                or len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES):
+            raise ValueError('successor tail incomplete window')
+        from autochess_context import native_autochess_event_identity
+        old = previous['autochess_context']
+        identity = old['identity']
+        scope = tuple(identity[key] for key in ('scope_key', 'phase', 'round'))
+        current_identity = sample['autochess_context']['identity']
+        current_scope = tuple(current_identity[key] for key in ('scope_key', 'phase', 'round'))
+        frame, when, old_through, suffix = lower_frame, lower_time, after, False
+        for number, record in enumerate(window_records, after + 1):
+            identity_at_record = native_autochess_event_identity(record)
+            if identity_at_record == current_scope:
+                suffix = True
+            elif identity_at_record != scope or suffix:
+                raise ValueError('successor tail is not an old-then-current prefix')
+            else:
+                old_through = number
+            if (type(record.get('sequence')) is not int or record['sequence'] != number
+                    or record['native_autochess_scope'].get('collection_mode') != (
+                        sample['autochess_context']['collection_mode'] if suffix else old['collection_mode'])
+                    or type(record.get('frame')) is not int or not frame <= record['frame'] <= sample['frame']
+                    or not _round_start_time(record.get('game_time')) or not when <= record['game_time'] <= sample['game_time']
+                    or record['frame'] == frame and record['game_time'] != when
+                    or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']):
+                raise ValueError('successor tail record is not the accepted old scope')
+            frame, when = record['frame'], record['game_time']
+        if not after < old_through:
+            raise ValueError('successor tail has no old record')
+        if not _partition and (through != old_through or records != window_records[:through - after]):
+            raise ValueError('successor tail must consume exactly the proved old prefix')
+        return dict(after=after, through=old_through, records=window_records[:old_through - after],
+                    previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark)
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise StreamGap('invalid retained combat successor tail') from error
 
 
 def verified_pending_scope_start(sample, evidence, *, previous_sequence=None):

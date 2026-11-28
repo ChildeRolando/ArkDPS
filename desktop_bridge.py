@@ -2271,8 +2271,16 @@ class CollectionWorker:
                             try:
                                 sample = self.session.read()
                                 finished = time.monotonic()
+                                observed_feed, observed_sequence, observed_kind, _ = (
+                                    sampling_observation or (None, None, None, None))
+                                current_preparation = (sample is None and observed_kind == 'preparing'
+                                    and observed_feed == feed.id and type(observed_sequence) is int
+                                    and observed_sequence == sessions.sequence and sessions.state == 'preparing'
+                                    and getattr(self.session, 'runtime', None) is runtime and runtime.feed is feed
+                                    and runtime.sessions is sessions
+                                    and current_revision == self._request_revision)
                                 publish_collection_presentation(runtime, 'sample', sample=sample if sample else None,
-                                    rejection=None if sample else _PRESENTATION_UNCHANGED)
+                                    rejection=None if sample or current_preparation else _PRESENTATION_UNCHANGED)
                                 if sample:
                                     if sample.get('state') == 2 and sample.get('frame') is not None:
                                         frame = (sample.get('battle_id'), sample['frame'])

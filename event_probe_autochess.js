@@ -941,14 +941,17 @@ const nativeRootFailures={
  stats_class_mismatch:'Statistics object class differs from BattleStats'
 };
 function captureRootRead(side,read){return typeof probeAdapter.captureRootRead==='function'?probeAdapter.captureRootRead(side,read):read();}
-function currentNativeIdentity(reject,side='open'){return captureRootRead(side,()=>currentNativeIdentityPoint(reject));}
-function currentNativeIdentityPoint(reject){
+function currentNativeIdentity(reject,side='open',onAbsent=null){return captureRootRead(side,()=>currentNativeIdentityPoint(reject,onAbsent));}
+function currentNativeIdentityPoint(reject,onAbsent=null){
  if(!nativeControllerClass)return reject?.('controller_class_unavailable')??null;
  const parent=nativeControllerClass.add(0x58).readPointer();
  if(parent.isNull())return reject?.('singleton_parent_missing')??null;
  const statics=parent.add(0xb8).readPointer();
  if(statics.isNull())return reject?.('singleton_statics_missing')??null;
  const controller=statics.readPointer();
+ // NULL is positive absence only after both containing links were read. The
+ // caller must independently close this candidate before granting permission.
+ if(controller.isNull()&&typeof onAbsent==='function')onAbsent({parent:parent.toString(),statics:statics.toString()});
  return terminalIdentity(controller,nativeControllerClass,reject);
 }
 function readAutoChessViewMode(manager){
@@ -984,8 +987,21 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
   return unavailable(nativeRootFailures[guard]+observed,guard);
  };
  try{
-  const before=currentNativeIdentity(rejectRoot);
-  if(before===null)return null;
+  let absent=null;
+  const before=currentNativeIdentity(rejectRoot,'open',typeof onInactive==='function'?point=>{absent=point;}:null);
+  if(before===null){
+   if(absent&&typeof onInactive==='function'){
+    const opening=captureRead('clock_open',()=>checkedNativeView(clock,12));
+    const frame=opening.getUint32(0,true),fixed=opening.getBigInt64(4,true);
+    let closedAbsent=null;
+    const after=currentNativeIdentity(null,'close',point=>{closedAbsent=point;});
+    const closing=captureRead('clock_close',()=>checkedNativeView(clock,12));
+    if(after===null&&closedAbsent&&closedAbsent.parent===absent.parent&&closedAbsent.statics===absent.statics&&fixed>=0n&&
+       closing.getUint32(0,true)===frame&&closing.getBigInt64(4,true)===fixed)
+     onInactive({controller_absent:true,frame,game_time:Number(fixed)/4294967296});
+   }
+   return null;
+  }
   // Android supplies the same effective state slot as the guarded host.
   // Both reads still bracket the ownership roots and exact game clock.
   step='controller_state';

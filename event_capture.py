@@ -188,7 +188,7 @@ def read_event_batch(observer, sequence, *, baseline=False):
         raise CaptureRetry(str(exc)) from exc
 
 
-def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime):
+def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime, successor_tail=None):
     """Read an owned current-scope prefix; neither baseline nor ACK is advanced."""
     from event_probe import (_PENDING_SCOPE_PAGE_SIZE, _ROUND_START_PREFIX_LIMIT,
                              _PENDING_SCOPE_BYTES, check_cursor_lifetime, verified_partial_scope_prefix)
@@ -226,7 +226,33 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
         cursor = end
     result = dict(evidence, drain=dict(pages[-1]['batch'], events=records, probe_contract=contract.describe()),
                   partial_scope_prefix=dict(version=1, after=after, pages=pages))
-    verified_partial_scope_prefix(sample, result, previous_sequence=after)
+    if successor_tail is None:
+        verified_partial_scope_prefix(sample, result, previous_sequence=after)
+    else:
+        from event_probe import verified_scope_successor_tail
+        tx = result.pop('partial_scope_prefix')
+        result['scope_successor_tail'] = dict(tx, **successor_tail)
+        try:
+            if 'window_pages' not in successor_tail:
+                partition = verified_scope_successor_tail(successor_tail['previous_sample'],
+                    successor_tail['accepted_mark'], sample, result, previous_sequence=after,
+                    previous_cursor=successor_tail.get('previous_cursor'), _partition=True)
+                if partition['through'] < through:
+                    # Fetch an exact source-owned short range. Do not slice a
+                    # full raw page into a reply the source never supplied.
+                    shorter = dict(evidence, sequence=partition['through'])
+                    return read_partial_scope_prefix(observer, after, shorter, sample,
+                        cursor_lifetime=cursor_lifetime,
+                        successor_tail=dict(successor_tail, window_pages=deepcopy(pages)))
+            verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
+                                          sample, result, previous_sequence=after,
+                                          previous_cursor=successor_tail.get('previous_cursor'))
+        except StreamGap:
+            # The complete same-source prefix may instead prove that the new
+            # combat already has real output. Neither validator permits a mix.
+            result.pop('scope_successor_tail')
+            result['partial_scope_prefix'] = tx
+            verified_partial_scope_prefix(sample, result, previous_sequence=after)
     return result
 
 
@@ -476,13 +502,30 @@ class LiveEventCapture:
                                 initial_drain=self.initial_drain)
 
     def ingest(self, sample, roster, sequence, drained, *, mark=None, allow_late_baseline=False,
-               partial_prefix=None):
+               partial_prefix=None, successor_tail=None):
         """Apply an acquired barrier/drain to the lifecycle-owned adapter.
 
         Acquisition has already bracketed the singleton and updated the native
         baseline. The observation generation is checked before reaching here.
         """
         try:
+            held_sample = self.last_sample
+            tail = None
+            if successor_tail is not None:
+                from event_probe import verified_scope_successor_tail
+                tx = successor_tail['scope_successor_tail']
+                stream = self.adapter.event_stream
+                origin = getattr(self, 'scope_successor_origin_mark', None)
+                cursor = None if origin is None else dict(sequence=stream.sequence, frame=stream.frame,
+                    game_time=stream.game_time, origin_mark=origin)
+                tail = verified_scope_successor_tail(tx['previous_sample'], tx['accepted_mark'],
+                    sample, successor_tail, previous_sequence=stream.sequence, previous_cursor=cursor)
+                if self.baseline_sequence is None or self.closed or self.pending:
+                    raise StreamGap('successor tail requires an established open capture')
+                last = tail['records'][-1]
+                self.adapter.statistics.advance(last['game_time'])
+                self.adapter.statistics.invalidate_snapshots()
+                self.adapter.types_current.clear()
             contract = contract_for(self.observer, sample, drained.get('probe_contract'))
             self.contract = contract
             contract.validate_binding(sample, mark)
@@ -556,9 +599,11 @@ class LiveEventCapture:
                         and (mark is None or mark.get('enemy_damage_ready') is False
                              and mark.get('enemy_damage_unknown') is False)
                         and not bool(unknown))
-                    self.adapter.statistics.settlement_stream_incomplete |= (
-                        ready is not True and not deliberate_legacy or bool(unknown))
-            self._apply_quality(contract.normalize_quality(drained), damage_quality)
+                    if tail is None:
+                        self.adapter.statistics.settlement_stream_incomplete |= (
+                            ready is not True and not deliberate_legacy or bool(unknown))
+            if tail is None:
+                self._apply_quality(contract.normalize_quality(drained), damage_quality)
             self.pending.extend(drained['events'])
             while self.pending:
                 event = self.pending[0]
@@ -578,10 +623,15 @@ class LiveEventCapture:
             self.initial_drain = False
             if any(event.get('sequence', -1) <= sequence for event in self.pending):
                 raise StreamGap('event records were delivered out of order')
+            point = tail['records'][-1] if tail is not None else sample
             stream.watermark(session=sample['session'], sequence=sequence,
-                             frame=sample['frame'], game_time=sample['game_time'])
+                             frame=point['frame'], game_time=point['game_time'])
+            if tail is not None:
+                self.adapter.last_frame, self.adapter.last_game_time = point['frame'], point['game_time']
             self.adapter.last_result = self.adapter.statistics.result()
-            self.last_sample = sample
+            if tail is not None:
+                self.scope_successor_origin_mark = deepcopy(tail['origin_mark'])
+            self.last_sample = held_sample if tail is not None else sample
             return self.adapter.result()
         except (BarrierBusy, ObserverReadRetry) as exc:
             # Admission has not consumed an event: a later native scope needs

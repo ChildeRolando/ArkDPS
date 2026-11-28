@@ -154,19 +154,30 @@ def test_first_new_scope_hit_is_consumed_without_baseline_discard(monkeypatch):
     replay_matches(case)
 
 
-def test_old_tail_without_closing_proof_cannot_be_acked_as_new_scope(monkeypatch):
+def test_verified_old_and_current_prefix_are_acked_only_by_their_original_owners(monkeypatch):
     case = pending_case(monkeypatch)
     source = case.fixture
     enter_empty_combat_scope(case)
-    case.advance(1.75, amount=75)  # No independent old-scope closing sample.
+    case.advance(1.75, amount=75)
     case.advance(2, phase=5, next_round=True, amount=75)
-    raw = deepcopy(source.queue)
-    for _ in range(2):
-        with pytest.raises((StreamGap, CaptureRetry)):
-            source.poll()
-        assert source.queue == raw
-        assert max(source.commits) == 1
-        assert source.runtime.sessions.adapter.event_stream.sequence == 1
+    old, current = deepcopy(source.queue)
+    held = source.poll()
+    assert held.kind == 'preparing'
+    assert held.events['sequence'] == old['sequence']
+    assert held.events['after']['sequence'] == current['sequence']
+    assert held.events['drain']['events'] == [old]
+    assert source.queue == [current] and max(source.commits) == old['sequence']
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+    admitted = source.poll()
+    assert admitted.kind == 'sample' and 'partial_scope_prefix' in admitted.events
+    assert admitted.events['drain']['events'] == [current]
+    assert source.queue == [] and max(source.commits) == current['sequence']
+    player = source.runtime.sessions.multiplayer.result()['players'][2]
+    assert player['observed_damage'] == 75 and player['coverage_complete'] is False
+    assert source.runtime.sessions.adapter.statistics.event_coverage_start > 0
+    source.poll()
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+    replay_matches(case, expected_history_damage=[300, 75])
 
 
 def test_consecutive_phases_keep_every_first75_once(monkeypatch):

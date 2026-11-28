@@ -82,6 +82,7 @@ class MultiplayerBattleStatistics:
         self._received = {}
         self._pending = {}
         self._baseline = self._sequence = None
+        self._successor_origin_mark = self._successor_upper_mark = None
         self._now = self._frame = self._start = None
         self._local_side = None
         self._local_sides = set()
@@ -125,6 +126,7 @@ class MultiplayerBattleStatistics:
         self._scope_unknown_all_targets = False
         self._scope_verified_targets = set()
         self._terminal_tail = False
+        self._successor_tail = False
 
     @staticmethod
     def _native_fingerprint(context, sample):
@@ -264,6 +266,7 @@ class MultiplayerBattleStatistics:
         self._received = {}
         self._pending = {}
         self._baseline = self._sequence = None
+        self._successor_origin_mark = self._successor_upper_mark = None
         self._local_side = None
         self._local_sides = set()
         self._closed = self._ended = False
@@ -315,7 +318,7 @@ class MultiplayerBattleStatistics:
                         or not _integer(point['sample_seq']) or point['sample_seq'] == 0):
                     return
                 sample_seq = point['sample_seq']
-        if (not self._native_mode or not self._active_context or self._terminal_tail
+        if (not self._native_mode or not self._active_context or self._terminal_tail or self._successor_tail
                 or not isinstance(point, dict) or not isinstance(point.get('units'), list)
                 or not _integer(point.get('frame')) or not _number(point.get('game_time'))
                 or point['frame'] != anchor.get('frame') or point['game_time'] != anchor.get('game_time')
@@ -467,7 +470,7 @@ class MultiplayerBattleStatistics:
             if 'collection_mode' in stamp and stamp['collection_mode'] != self._collection_mode:
                 return 'event_scope_mismatch'
             return None
-        if self._terminal_tail or identity in self._retired_event_scopes:
+        if self._terminal_tail or self._successor_tail or identity in self._retired_event_scopes:
             return 'foreign_scope'
         return 'event_scope_mismatch'
 
@@ -1011,20 +1014,67 @@ class MultiplayerBattleStatistics:
                                 baseline_frame=player.stream.baseline_frame, initial_drain=initial)
 
     def consume(self, sample, roster: RosterSnapshot, sequence=None, drained=None, *, mark=None,
-                round_id=None, return_result=True, terminal=False, partial_prefix=None):
+                round_id=None, return_result=True, terminal=False, partial_prefix=None, successor_tail=None):
         stage = str((sample.get('battle_metadata') or {}).get('stage_id') or '')
         if 'AUTOCHESS' not in stage.upper():
+            if successor_tail is not None:
+                raise StreamGap('multiplayer successor tail requires its AutoChess source')
             return None
         self._terminal_tail = False
+        self._successor_tail = False
         try:
             self._consume(sample, roster, sequence, drained, mark=mark, round_id=round_id, terminal=terminal,
-                          partial_prefix=partial_prefix)
+                          partial_prefix=partial_prefix, successor_tail=successor_tail)
         finally:
             self._terminal_tail = False
+            self._successor_tail = False
         if return_result:
             return self.result()
 
-    def _consume(self, sample, roster, sequence, drained, *, mark, round_id, terminal, partial_prefix=None):
+    def _checked_scope_successor_tail(self, sample, sequence, drained, mark, evidence, round_id):
+        """Recheck the raw tail against this owner's accepted, unchanged context."""
+        from event_probe import verified_scope_successor_tail
+
+        transaction = evidence.get('scope_successor_tail') if isinstance(evidence, dict) else None
+        if not isinstance(transaction, dict):
+            raise StreamGap('multiplayer successor tail evidence is missing')
+        previous, accepted = transaction.get('previous_sample'), transaction.get('accepted_mark')
+        duplicate = sequence == self._sequence
+        cursor = transaction.get('previous_cursor')
+        if cursor is not None:
+            if (not isinstance(cursor, dict) or self._successor_origin_mark is None
+                    or cursor.get('origin_mark') != self._successor_origin_mark
+                    or not duplicate and (accepted != self._successor_upper_mark
+                        or cursor.get('sequence') != self._sequence or cursor.get('frame') != self._frame
+                        or cursor.get('game_time') != self._now)):
+                raise StreamGap('multiplayer successor tail cursor differs from the accepted owner')
+        elif self._successor_origin_mark is not None and not duplicate:
+            raise StreamGap('multiplayer successor tail lost its accepted cursor')
+        checked = verified_scope_successor_tail(previous, accepted, sample, evidence,
+            previous_sequence=transaction.get('after'), previous_cursor=cursor)
+        if (not isinstance(checked.get('records'), list) or not checked['records']
+                or not self._enabled or not self._native_mode or self._ended or self._closed
+                or self._baseline is None or not isinstance(previous, dict)
+                or previous.get('autochess_context') != self._context
+                or previous.get('session') != self._sample_session
+                or previous.get('native_session') != self._native_session
+                or self._native_fingerprint(previous.get('autochess_context'), previous) != self._context_fingerprint
+                or round_id is not None and round_id != self._base_round
+                or evidence.get('drain') != drained or evidence.get('after') != mark
+                or checked['through'] != sequence):
+            raise StreamGap('multiplayer successor tail differs from the accepted owner')
+        duplicate = sequence == self._sequence
+        if duplicate:
+            if not all(self._received.get(event['sequence']) == event for event in checked['records']):
+                raise StreamGap('multiplayer successor tail replay conflicts')
+        elif (checked['after'] != self._sequence
+              or (cursor['frame'] if cursor is not None else previous.get('frame')) != self._frame
+              or (cursor['game_time'] if cursor is not None else previous.get('game_time')) != self._now):
+            raise StreamGap('multiplayer successor tail starts after a different watermark')
+        return checked, duplicate
+
+    def _consume(self, sample, roster, sequence, drained, *, mark, round_id, terminal,
+                 partial_prefix=None, successor_tail=None):
         if type(terminal) is not bool:
             self.gap('终局投影标记无效')
             return
@@ -1038,7 +1088,17 @@ class MultiplayerBattleStatistics:
             return
         native_requested = (self._native_mode or 'autochess_context' in sample
                             or sample.get('native_counter_scope') == 'events_only')
-        if terminal and native_requested:
+        tail = None
+        if successor_tail is not None:
+            if terminal or partial_prefix is not None:
+                raise StreamGap('multiplayer successor tail cannot borrow another acquisition mode')
+            tail, duplicate = self._checked_scope_successor_tail(
+                sample, sequence, drained, mark, successor_tail, round_id)
+            if duplicate:
+                return
+            self._successor_tail = True
+            self._active_context = self._context
+        elif terminal and native_requested:
             # A lifecycle-owned terminal handoff closes the last combat scope;
             # END/SETTLE/unknown snapshots cannot create a new measurement.
             if not self._native_mode or self._context['phase'] not in (4, 5, 6):
@@ -1065,16 +1125,17 @@ class MultiplayerBattleStatistics:
         elif (base in self._retired_rounds
               or (base, sample.get('session'), sample.get('native_session')) in self._retired_identities):
             return
+        retained_scope = self._terminal_tail or self._successor_tail
         context = sample.get('autochess_context') if native_requested else None
         fingerprint = self._native_fingerprint(context, sample) if native_requested else None
-        if (not self._terminal_tail and fingerprint is not None and fingerprint == self._context_fingerprint
+        if (not retained_scope and fingerprint is not None and fingerprint == self._context_fingerprint
                 and (context.get('collection_mode', 'all') != self._collection_mode
                      or self._collection_mode == 'local' and context.get('self_player_uid') != self._local_account_uid)):
             self.gap('同一原生观察范围的采集模式或本家身份发生变化')
             return
-        if not self._terminal_tail and fingerprint in self._retired_contexts:
+        if not retained_scope and fingerprint in self._retired_contexts:
             return
-        if not self._terminal_tail and native_requested and fingerprint is None:
+        if not retained_scope and native_requested and fingerprint is None:
             # Never fall back to side-based legacy identity after a native
             # context was declared. Existing streams can receipt this unknown
             # interval without applying its events to the last known actors.
@@ -1086,7 +1147,7 @@ class MultiplayerBattleStatistics:
             self._active_context = None
             self._reasons.add('原生卫戍上下文未确认')
         reason = None
-        if self._terminal_tail:
+        if retained_scope:
             reason = None
         elif self._base_round != base:
             reason = '小局切换'
@@ -1108,7 +1169,7 @@ class MultiplayerBattleStatistics:
         elif self._ended:
             return
         if self._native_mode:
-            if fingerprint is not None and not self._terminal_tail:
+            if fingerprint is not None and not retained_scope:
                 self._bind_native(context)
         else:
             self._bind(roster)
@@ -1138,7 +1199,8 @@ class MultiplayerBattleStatistics:
         if self._settlement_version is not None and version != self._settlement_version:
             self.gap('结算事件版本发生变化')
             return
-        self._settlement_quality(sample, quality)
+        if not self._successor_tail:
+            self._settlement_quality(sample, quality)
         from event_probe import verified_partial_scope_prefix
         partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
         if partial_prefix is not None and partial is None:
@@ -1174,13 +1236,17 @@ class MultiplayerBattleStatistics:
                 return
         try:
             events, pending = self._batch(sample, sequence, drained)
-            self._quality(sample, drained, quality, initial=False)
+            endpoint = tail['records'][-1] if tail is not None else sample
+            # New-scope quality and presence are not old-scope final evidence.
+            # Preserve the old flags; the archive owner decides final coverage.
+            if not self._successor_tail:
+                self._quality(sample, drained, quality, initial=False)
             for player in self._players.values():
-                player.statistics.advance(sample['game_time'])
+                player.statistics.advance(endpoint['game_time'])
             # The accepted snapshot clock and the last reliable event endpoint
             # are separate. A later per-event failure freezes stream coverage,
             # while every scoped core retains this already accepted clock.
-            self._now, self._frame = sample['game_time'], sample['frame']
+            self._now, self._frame = endpoint['game_time'], endpoint['frame']
             self._bind_pending_lifecycles()
             for event in events:
                 state, side, actor, entry = self._identity(event)
@@ -1267,11 +1333,14 @@ class MultiplayerBattleStatistics:
                 self._received[event['sequence']] = event
             for player in self._players.values():
                 player.stream.watermark(session=player.statistics.session, sequence=sequence,
-                    frame=sample['frame'], game_time=sample['game_time'])
+                    frame=endpoint['frame'], game_time=endpoint['game_time'])
             self._observe_presence(sample)
             self._pending = pending
             self._sequence = sequence
-            self._now, self._frame = sample['game_time'], sample['frame']
+            if tail is not None:
+                self._successor_origin_mark = deepcopy(tail['origin_mark'])
+                self._successor_upper_mark = deepcopy(mark)
+            self._now, self._frame = endpoint['game_time'], endpoint['frame']
         except (StreamGap, ValueError, TypeError, OverflowError) as exc:
             self.gap(str(exc))
         return

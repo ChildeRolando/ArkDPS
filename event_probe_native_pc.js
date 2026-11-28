@@ -986,7 +986,7 @@ const nativeCaptureValidatedClockSamples=new WeakMap();
 // A new record/lease, modified clock or unproved state must acquire its own proof.
 const nativeInactiveRecords=new WeakMap(),nativeInactiveSamples=new WeakMap();
 function nativeInactivePointAllowed(point){
- return !!point&&([0,1].includes(point.state)||[2,3].includes(point.state)&&
+ return !!point&&(point.controller_absent===true||[0,1].includes(point.state)||[2,3].includes(point.state)&&
   point.noncombat_header===true&&[0,1,2,3,7,8,9,100,101,102,103,104].includes(point.phase)&&
   Number.isSafeInteger(point.round)&&point.round>=0);
 }
@@ -1007,6 +1007,57 @@ function omitNativeInactiveEvent(when){
  const point=nativeInactiveSamples.get(when);
  return !!point&&point.token===nativeInactiveToken(point.record)&&point.frame===when.frame&&
   point.game_time===when.game_time&&nativeInactivePointAllowed(point);
+}
+// Activity needs no retired logger/level/member data. It still requires two
+// independently owned roots and exact clocks from this same record.
+function closedNativeInactivePoint(readIdentity,readClock){
+ const opening=readClock('open'),before=readIdentity('open');
+ if(!before)return null;
+ const after=readIdentity('close'),closing=readClock('close');
+ const frame=opening.getUint32(0,true),fixed=opening.getBigInt64(4,true);
+ if(!after||before.parent!==after.parent||before.statics!==after.statics||before.controller!==after.controller||
+    fixed<0n||closing.getUint32(0,true)!==frame||closing.getBigInt64(4,true)!==fixed)return null;
+ if(before.controller==='0x0')return {controller_absent:true,frame,game_time:Number(fixed)/4294967296};
+ if(before.state===after.state&&[0,1].includes(before.state))return {state:before.state,frame,game_time:Number(fixed)/4294967296};
+ return null;
+}
+function nativeActivityIdentity(controllerClass,readState){
+ const parent=controllerClass.add(0x58).readPointer();if(parent.isNull())return null;
+ const statics=parent.add(0xb8).readPointer();if(statics.isNull())return null;
+ const controller=statics.readPointer(),point={parent:parent.toString(),statics:statics.toString(),controller:controller.toString()};
+ if(controller.isNull())return point;
+ const state=readState(controller);return state===null?null:{...point,state};
+}
+function capturedColdInactivePoint(){
+ return closedNativeInactivePoint(side=>__arkdpsReplayWitness('cold.root_'+side,()=>nativeActivityIdentity(nativeControllerClass,controller=>{
+  if(!controller.readPointer().equals(nativeControllerClass))return null;
+  return controller.add(0x228).readS32();
+ })),side=>__arkdpsReplayWitness('clock_'+side,()=>checkedNativeView(clock,12)));
+}
+function capturedWarmInactivePoint(graph){
+ if(!Object.isFrozen(graph)||!Object.isFrozen(graph.fields)||!nativeCaptureMetadata?.clock||!nativeCaptureMetadata?.classes?.BattleController)return null;
+ const controllerClass=ptr(nativeCaptureMetadata.classes.BattleController),clockAddress=ptr(nativeCaptureMetadata.clock);
+ const declared=(role,bytes,path,address,side)=>{
+  const fields=graph.fields.filter(field=>field.role===role);if(fields.length!==1)return null;
+  const field=fields[0];
+  return Object.isFrozen(field)&&Object.isFrozen(field.pointer_offsets)&&field.phase==='checkpoint'&&field.root==='absolute'&&field.root_index===0&&
+   field.offset===0&&field.kind==='bytes'&&field.bytes===bytes&&field.required===true&&field.guard_id>0&&field.guard_side===side&&
+   field.pointer_offsets.length===path.length&&field.pointer_offsets.every((value,index)=>value===path[index])&&ptr(field.absolute_address).equals(address)?field:null;
+ };
+ const roots=['before','after'].map(side=>declared('scope.singleton.'+side,8,[0x58,0xb8],controllerClass,side));
+ const clocks=['open','close'].map((side,index)=>declared('scope.clock_'+side,12,[],clockAddress,index?'after':'before'));
+ if(roots.some(field=>!field)||clocks.some(field=>!field)||roots[0].guard_id!==roots[1].guard_id||clocks[0].guard_id!==clocks[1].guard_id)return null;
+ return closedNativeInactivePoint(side=>{
+  const index=side==='open'?0:1;
+  return __arkdpsReplayWitness(roots[index].role,()=>nativeActivityIdentity(controllerClass,controller=>{
+   if(controller.toString()!==graph.context?.identity?.controller)return null;
+   const classes=['open','close'].map((edge,i)=>declared('scope.controller.class.'+edge,8,[],controller,i?'after':'before'));
+   const states=['open','close'].map((edge,i)=>declared('scope.controller.state.'+edge,4,[],controller.add(0x228),i?'after':'before'));
+   if(classes.some(field=>!field)||states.some(field=>!field)||classes[0].guard_id!==classes[1].guard_id||states[0].guard_id!==states[1].guard_id)return null;
+   if(!__arkdpsReplayWitness(classes[index].role,()=>controller.readPointer()).equals(controllerClass))return null;
+   return __arkdpsReplayWitness(states[index].role,()=>controller.add(0x228).readS32());
+  }));
+ },side=>__arkdpsReplayWitness(clocks[side==='open'?0:1].role,()=>checkedNativeView(clockAddress,12)));
 }
 function captureValidatedClockSample(sample,fixed){
  if(typeof __arkdpsReplayModeRecord!=='function'||!__arkdpsReplayActive())return;
@@ -1036,6 +1087,7 @@ function capturedNativeScopePoint(when){
  const record=__arkdpsReplayRecord(),revision=record.facts?.scope_revision;
  const graph=nativeCaptureScopes.get(revision);
  if(!graph?.available||graph.mode_epoch!==record.facts?.mode_epoch)return null;
+ try{
  let phase=null,round=null,state=null,closingState=null;const chunks=nativeGraphChunks(),primitives=checkedScopePrimitives(graph),proof=primitives===null?checkedGraphProof('scope',graph):null,compiled=compileCapturedScopeReads(graph);
  const flat=primitives!==null&&typeof primitives.flat==='function'?primitives.flat():null;
  for(const field of primitives===null&&proof===null?compiled:compiled.dynamic){
@@ -1060,6 +1112,14 @@ function capturedNativeScopePoint(when){
  const scope_key=autoScope(context.roots,phase,round,when.frame,fixed,context.fingerprint,context.header_key);
  return {protocol_version:1,status:'available',verified_same_frame:true,frame:when.frame,game_time:when.game_time,
   scope_key,phase,round,collection_mode:autoCollectionMode(scope_key,phase)};
+ }catch(error){
+  // Only a declared, positively closed inactive state may supersede a failed
+  // full roster/retired-root comparison. Structural replay failures stay sticky.
+  try{const token=nativeInactiveToken(record),point=token?capturedWarmInactivePoint(graph):null;
+   if(point&&rememberNativeInactiveSample(when,record,{...point,record,token}))return null;
+  }catch(inactiveError){/* Preserve the original rejection and replay gaps. */}
+  throw error;
+ }
 }
 
 function capturedActorDataPoint(scope){
@@ -1112,6 +1172,11 @@ function prepareCapturedColdBinding(record){
    const token=nativeInactiveToken(record);
    if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
   }));
+  if(!binding&&!nativeInactiveRecords.has(record)){
+   try{const token=nativeInactiveToken(record),point=token?capturedColdInactivePoint():null;
+    if(point&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
+   }catch(inactiveError){/* Missing or changed activity evidence remains unknown. */}
+  }
   const owned=binding?JSON.parse(JSON.stringify(binding)):null;
   nativeCaptureColdBindings.set(record,owned);
   if(owned)publishNativeCapturePublication(owned,record);
