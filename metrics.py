@@ -217,6 +217,30 @@ def sanitize_native_pipe_failure(data):
     return {key: data[key] for key in ('version', 'reason', 'stage', *limits)}
 
 
+def _sanitize_native_runtime_gap(data, record):
+    """Keep a complete numeric replay ledger tied to the failed record."""
+    limits = dict(version=(1, 1), hook_id=(0, 511), edge=(0, 1), role=(0, 65535),
+                  checkpoint=(0, 65535), field_id=(-1, 65535), gap_count=(1, 16),
+                  metadata_read_size=(0, 1048576))
+    if (type(data) is not dict or record is None
+            or any(type(data.get(key)) is not int or not lower <= data[key] <= upper
+                   for key, (lower, upper) in limits.items())
+            or any(data.get(key) != record[key] for key in ('ticket', 'hook_id', 'edge'))
+            or type(data.get('codes')) is not list or not 1 <= len(data['codes']) <= 16
+            or any(type(code) is not int or not 0 <= code <= 31 for code in data['codes'])
+            or type(data.get('frames')) is not list or len(data['frames']) > 3):
+        return None
+    frames = []
+    for frame in data['frames']:
+        if (type(frame) is not list or len(frame) != 2
+                or type(frame[0]) is not int or not 1 <= frame[0] <= 2
+                or type(frame[1]) is not int or not 1 <= frame[1] <= 999999):
+            return None
+        frames.append(list(frame))
+    return dict(**{key: data[key] for key in limits}, ticket=record['ticket'],
+                codes=list(data['codes']), frames=frames)
+
+
 def sanitize_native_runtime_failure(data):
     """Finite runtime failure location, without script text or record contents."""
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
@@ -246,8 +270,20 @@ def sanitize_native_runtime_failure(data):
                 or not 1 <= item['line'] <= 1000000):
             return None
         lines.append({key: item[key] for key in ('source', 'line')})
-    return dict(version=1, stage=data['stage'], cause=data['cause'],
-                json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
+    result = dict(version=1, stage=data['stage'], cause=data['cause'],
+                  json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
+    kind = data.get('exception_kind')
+    if (type(kind) is int and kind in (0, 1, 2)
+            and (kind != 1 or data['cause'] == 1)
+            and (kind != 2 or data['cause'] == 3)):
+        result['exception_kind'] = kind
+    code = data.get('native_failure_code')
+    if type(code) is int and 1 <= code <= 9:
+        result['native_failure_code'] = code
+    gap = _sanitize_native_runtime_gap(data.get('replay_gap'), record)
+    if gap is not None:
+        result['replay_gap'] = gap
+    return result
 
 
 def sanitize_native_publication_failure(data):

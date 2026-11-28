@@ -26,9 +26,11 @@ extern "C" {
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -121,16 +123,75 @@ Runtime& state() { static auto* value = new Runtime; return *value; }
 // 4 planned HP, 5 bounded replay, 6 single replay, 7 post-replay health,
 // 8 lane reclaim, 9 ready/quiescent check, 10 graph retirement.
 // Causes: 1 other std::exception, 2 JSON exception, 3 JS exception, 4 non-std.
+// Optional exception_kind: 0 other, 1 RTTI bad_alloc, 2 unprintable JS value.
 // Script sources: 1 event-probe.js, 2 native-bridge.js, 3 native-publication.js.
+// This parser accepts only the existing engine-generated numeric ledger. It
+// never copies an exception message or an unrecognized field into telemetry.
+nlohmann::json runtime_replay_gap(std::string_view text,unsigned native_code=0) {
+    constexpr std::string_view prefix="native_replay_gap:v1,";
+    if(text.substr(0,prefix.size())==prefix)text.remove_prefix(prefix.size());
+    else {
+        constexpr std::string_view failed="native capture failed: code=";
+        if(text.substr(0,failed.size())!=failed)return nullptr;
+        text.remove_prefix(failed.size());
+        if(text.size()<4||text[0]<'1'||text[0]>'9'||
+            static_cast<unsigned>(text[0]-'0')!=native_code||text.substr(1,2)!="; ")return nullptr;
+        text.remove_prefix(3);
+        if(text.substr(0,prefix.size())!=prefix)return nullptr;
+        text.remove_prefix(prefix.size());
+    }
+    const auto literal=[&](std::string_view value){
+        if(text.substr(0,value.size())!=value)return false;
+        text.remove_prefix(value.size());return true;
+    };
+    const auto number=[&](std::uint64_t maximum,std::uint64_t& value){
+        value=0;unsigned digits=0;
+        if(text.empty()||text.front()<'0'||text.front()>'9')return false;
+        const bool zero=text.front()=='0';
+        while(!text.empty()&&text.front()>='0'&&text.front()<='9') {
+            const auto digit=static_cast<unsigned>(text.front()-'0');
+            if(++digits>20||(digits>1&&zero)||value>maximum/10||
+                (value==maximum/10&&digit>maximum%10))return false;
+            value=value*10+digit;text.remove_prefix(1);
+        }
+        return true;
+    };
+    std::uint64_t hook,edge,ticket,role,checkpoint,field=0,count,bytes;
+    if(!literal("h=")||!number(511,hook)||!literal(",e=")||!number(1,edge)||
+       !literal(",t=")||!number(UINT64_MAX,ticket)||!literal(",r=")||!number(65535,role)||
+       !literal(",p=")||!number(65535,checkpoint)||!literal(",f="))return nullptr;
+    const bool absent=literal("-1");
+    if((!absent&&!number(65535,field))||!literal(",g=")||!number(16,count)||!count||
+       !literal(",m=")||!number(1048576,bytes)||!literal(",k="))return nullptr;
+    auto codes=nlohmann::json::array(),frames=nlohmann::json::array();
+    do {
+        std::uint64_t code;
+        if(codes.size()==16||!number(31,code))return nullptr;
+        codes.push_back(code);
+    }while(literal("."));
+    if(!literal(",q="))return nullptr;
+    if(!literal("0"))do {
+        std::uint64_t source,line;
+        if(frames.size()==3||!number(2,source)||!source||!literal(":")||
+           !number(999999,line)||!line)return nullptr;
+        frames.push_back({source,line});
+    }while(literal("."));
+    if(!text.empty())return nullptr;
+    return {{"version",1},{"hook_id",hook},{"edge",edge},{"ticket",std::to_string(ticket)},
+        {"role",role},{"checkpoint",checkpoint},{"field_id",absent?-1:static_cast<int>(field)},
+        {"gap_count",count},{"metadata_read_size",bytes},{"codes",std::move(codes)},{"frames",std::move(frames)}};
+}
 void remember_runtime_failure(Runtime& runtime,const std::exception* error) noexcept {
     if(runtime.runtime_failure.is_object())return;
     try {
-        unsigned cause=error?1:4,id=0;
+        unsigned cause=error?1:4,id=0,exception_kind=0;
         std::string text;
         if(error) {
             const char* raw=error->what();std::size_t size=0;
             if(raw)while(size<4096&&raw[size])++size;
             text.assign(raw?raw:"",size);
+            if(dynamic_cast<const std::bad_alloc*>(error))exception_kind=1;
+            else if(text=="unprintable JavaScript exception"){cause=3;exception_kind=2;}
             if(const auto* json=dynamic_cast<const nlohmann::json::exception*>(error)) {
                 cause=2;if(json->id>=100&&json->id<=599)id=static_cast<unsigned>(json->id);
             } else for(const char* type:{"Error:","InternalError:","TypeError:","ReferenceError:","RangeError:","SyntaxError:"})
@@ -162,6 +223,14 @@ void remember_runtime_failure(Runtime& runtime,const std::exception* error) noex
         }
         runtime.runtime_failure={{"version",1},{"stage",runtime.drain_stage},{"cause",cause},
             {"json_exception_id",id},{"record",std::move(record)},{"script_lines",std::move(lines)}};
+        if(exception_kind)runtime.runtime_failure["exception_kind"]=exception_kind;
+        const auto native_code=runtime.lanes?runtime.lanes->failure.load(std::memory_order_acquire):0;
+        if(native_code>=1&&native_code<=9)runtime.runtime_failure["native_failure_code"]=native_code;
+        auto gap=runtime_replay_gap(text,native_code);
+        if(gap.is_object()&&runtime.drain_record_valid&&
+           gap.at("ticket")==std::to_string(runtime.drain_ticket)&&
+           gap.at("hook_id")==runtime.drain_hook&&gap.at("edge")==runtime.drain_edge)
+            runtime.runtime_failure["replay_gap"]=std::move(gap);
     } catch (...) {} // Diagnostic allocation failure must not replace the original poison.
 }
 void remember_publication_failure(Runtime& runtime,const nlohmann::json& reply,unsigned origin,unsigned stage=0) noexcept {
