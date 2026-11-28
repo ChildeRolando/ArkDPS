@@ -173,7 +173,9 @@ def test_new_serial_does_not_authorize_a_missing_prefix_or_replaced_observer(fau
         return
     case.fixture.poll()
     archive, = case.fixture.runtime.sessions.pop_archives()
-    assert archive['event_status'] == 'gap' and archive['event_error'] == '未取得最终事件水位'
+    expected_status = 'finished' if fault == 'callback_without_output' else 'gap'
+    assert archive['event_status'] == expected_status
+    assert archive['event_error'] == (None if expected_status == 'finished' else '未取得最终事件水位')
     assert old_local(archive)['observed_damage'] == 300
     assert archive['statistics']['game_time'] == 1
 

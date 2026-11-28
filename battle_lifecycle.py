@@ -584,6 +584,15 @@ def _event_barrier_checked(before, sample, after, *, contract=None, capture=None
         return closing
 
 
+def _closed_callback_epoch_window(mark, before, after):
+    """Activity may advance between reads; the acquired window must be closed."""
+    if not all(isinstance(point, dict) for point in (mark, before, after)):
+        return False
+    values = [point.get('epoch') for point in (mark, before, after)]
+    return (all(type(value) is int and value >= 0 for value in values)
+            and values[1] == values[2] and values[1] >= values[0])
+
+
 def _verified_autochess_successor_cursor(previous, mark, successor, evidence, stream, last_game_time, contract):
     """The existing raw successor fence, shared by retirement and pending admission."""
     try:
@@ -598,11 +607,13 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                 or successor['game_time'] <= previous['game_time']):
             return False
         before, after = evidence['before'], evidence['after']
-        # Sequence excludes a queued tail, epoch excludes even an entered
-        # callback without output. A quiet source mark flushes staged HP.
+        # Sequence excludes a queued tail. Callback activity may have advanced
+        # without producing output; the independent window must still be quiet,
+        # monotone and closed, with every identity and quality guard unchanged.
         if (type(mark.get('damage_settlement_scope')) is not int or mark['damage_settlement_scope'] < 0
                 or type(mark.get('native_generation')) is not int or mark['native_generation'] < 0
-                or type(evidence['sequence']) is not int or evidence['sequence'] != stream.sequence):
+                or type(evidence['sequence']) is not int or evidence['sequence'] != stream.sequence
+                or not _closed_callback_epoch_window(mark, before, after)):
             return False
         for fence in (mark, before, after):
             if (type(fence.get('active')) is not int or fence['active'] != 0
@@ -617,7 +628,7 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                     or type(fence.get('native_generation')) is not int
                     or fence['native_generation'] != mark['native_generation']
                     or fence.get('native_identity') != mark['native_identity']
-                    or fence.get('sequence') != stream.sequence or fence.get('epoch') != mark['epoch']):
+                    or fence.get('sequence') != stream.sequence):
                 return False
         if (stream.frame != previous['frame'] or stream.game_time != previous['game_time']
                 or last_game_time != stream.game_time
@@ -1640,6 +1651,19 @@ class BattleSessions:
                 return False
             mark = self._last_event_mark
             after = evidence['after']
+            before = evidence['before']
+            scoped_boundary = (isinstance(self.capture.contract,
+                                          (NativePcProbeContract, MuMuAutoChessProbeContract))
+                               and isinstance(previous.get('autochess_context'), dict))
+            if scoped_boundary:
+                if (not _closed_callback_epoch_window(mark, before, after)
+                        or any(not _same_autochess_boundary_quality(previous, mark, fence)
+                               for fence in (mark, before, after))):
+                    return False
+            elif after['epoch'] != mark['epoch']:
+                # Ordinary and legacy providers retain their original contract;
+                # AutoChess quality certificates are not available there.
+                return False
             if native_serial_reset:
                 before = evidence['before']
                 if (not isinstance(self.capture.contract, NativePcProbeContract)
@@ -1668,7 +1692,7 @@ class BattleSessions:
             return (baseline_barrier(mark, previous, mark) == stream.sequence
                     and stream.frame == mark['frame'] and stream.game_time == mark['game_time']
                     and baseline_barrier(evidence['before'], next_sample, after) == stream.sequence
-                    and evidence['sequence'] == stream.sequence and after['epoch'] == mark['epoch'])
+                    and evidence['sequence'] == stream.sequence)
         except (KeyError, ValueError, TypeError):
             return False
 

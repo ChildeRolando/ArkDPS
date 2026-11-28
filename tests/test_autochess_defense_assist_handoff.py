@@ -57,7 +57,9 @@ def test_defense_assist_candidate_never_hides_a_real_missing_prefix(platform, fa
     elif fault == 'observer':
         case.fixture.observer = SimpleNamespace(**vars(case.fixture.observer))
     successor, archive = case.finish(phase=5)
-    assert archive['event_status'] == 'gap' and archive['event_error'] == '未取得最终事件水位'
+    expected = 'finished' if fault == 'no_output_callback' else 'gap'
+    assert archive['event_status'] == expected
+    assert archive['event_error'] == (None if expected == 'finished' else '未取得最终事件水位')
     assert old_local(archive)['observed_damage'] == 300
     assert archive['statistics']['game_time'] == 1
 

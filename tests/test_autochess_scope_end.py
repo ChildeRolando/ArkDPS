@@ -204,12 +204,12 @@ def test_retained_prior_phase_numeric_issue_does_not_break_no_tail_transport_end
     pending[-1].pop('nominal_amount')
     case.fixture.poll()
     if new_callback:
-        # Unknown was already sticky: another callback must still invalidate
-        # the quiet-prefix proof even when it emits no additional record.
+        # A completed callback can advance activity without changing the
+        # canonical prefix or its already-sticky numeric quality.
         case.extra_epoch += 1
     _, archive = case.finish(phase=7)
-    assert archive['event_status'] == ('gap' if new_callback else 'finished')
-    assert archive['event_error'] == ('未取得最终事件水位' if new_callback else None)
+    assert archive['event_status'] == 'finished'
+    assert archive['event_error'] is None
     assert archive['statistics']['game_time'] == 1.25
     assert archive['last_sample']['game_time'] == 1.25
     assert old_local(archive)['observed_damage'] == 300
@@ -292,10 +292,15 @@ def test_real_producer_handoff_retains_gap_and_preserves_old_values(platform, fa
         assert successor.autochess_successor is None
     else:
         assert successor.autochess_successor is not None
-    assert archive['event_status'] == 'gap' and archive['event_error'] == '未取得最终事件水位'
+    expected_status = 'finished' if fault == 'callback_without_output' else 'gap'
+    assert archive['event_status'] == expected_status
+    assert archive['event_error'] == (None if expected_status == 'finished' else '未取得最终事件水位')
     assert old_local(archive)['observed_damage'] == 300
     entry, = selected_effective(tmp_path, archive)
-    assert entry['coverage']['effective_damage']['basis_kind'] == 'scope'
+    if fault == 'callback_without_output':
+        assert 'effective_damage' not in entry['coverage']
+    else:
+        assert entry['coverage']['effective_damage']['basis_kind'] == 'scope'
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])

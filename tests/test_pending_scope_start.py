@@ -493,14 +493,17 @@ def test_fresh_positive_time_attachment_keeps_original_immediate_late_baseline(m
     assert source.runtime.sessions.multiplayer.result()['coverage_start'] == 10
 
 
-def test_changed_epoch_without_old_prefix_seal_uses_immediate_late_baseline(monkeypatch):
+def test_closed_callback_epoch_preserves_verified_old_prefix_and_pending_start(monkeypatch):
     case = pending_case(monkeypatch); source = case.fixture
     case.extra_epoch += 1
     case.advance(1.5, phase=5)
     observation = source.poll()
-    assert observation.kind == 'sample' and source.runtime.feed._pending_scope is None
-    assert source.runtime.sessions.multiplayer.result()['coverage_start'] == 1.5
+    assert observation.kind == 'preparing' and source.runtime.feed._pending_scope is not None
+    old, = source.runtime.sessions.pop_archives()
+    assert old['event_status'] == 'finished'
+    assert source.commits == [0, 1]
     case.advance(2, amount=75); source.poll()
+    assert source.runtime.sessions.multiplayer.result()['coverage_start'] == 1.5
     assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
 
 
