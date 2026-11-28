@@ -704,9 +704,133 @@ def annotate_pending_handoff_failure(error, condition, fence, anchor, latest, su
         error.handoff_failure = clean
     return error
 
+_PARTIAL_PREFIX_CONDITIONS = frozenset((
+    'record_shape', 'sequence', 'frame_type', 'frame_before_previous', 'frame_after_window',
+    'time_type', 'time_before_previous', 'time_after_window', 'same_frame_previous_time',
+    'same_frame_window_time', 'scope_stamp_invalid', 'scope_identity', 'collection_mode'))
+_PARTIAL_PREFIX_EVENT_KINDS = frozenset((
+    'damage', 'damage_settlement', 'hp_damage', 'healing', 'shield_absorbed', 'skill_start', 'skill_end',
+    'elemental_burst', 'elemental_bar', 'enemy_enter', 'enemy_hp', 'enemy_damage',
+    'enemy_fake_death', 'enemy_reborn', 'enemy_finish', 'character_born', 'unknown'))
+_PARTIAL_PREFIX_POINTS = frozenset((
+    'record', 'previous', 'sample_projected', 'independent_anchor', 'before', 'after'))
+_PARTIAL_PREFIX_SCOPE_INTS = ('event_phase', 'event_round', 'window_phase', 'window_round')
+_PARTIAL_PREFIX_SCOPE_BOOLS = ('scope_valid', 'scope_key_matches', 'phase_matches', 'round_matches',
+                             'mode_matches', 'stamp_frame_matches', 'stamp_time_matches')
+
+
+def sanitize_partial_prefix_failure(value):
+    """A finite failed-record summary; never event payloads or source identities."""
+    scalars = ('record_index', 'expected_sequence', 'actual_sequence', 'after', 'through', 'record_count')
+    if (type(value) is not dict or set(value) != {
+            'version', 'condition', *scalars, 'event_kind', 'points', 'scope'}
+            or type(value.get('version')) is not int or value['version'] != 1
+            or type(value.get('condition')) is not str or value['condition'] not in _PARTIAL_PREFIX_CONDITIONS
+            or type(value.get('event_kind')) is not str or value['event_kind'] not in _PARTIAL_PREFIX_EVENT_KINDS
+            or any(value[key] is not None and (type(value[key]) is not int
+                or not 0 <= value[key] <= 9007199254740991) for key in scalars)
+            or type(value['record_index']) is not int or not 0 <= value['record_index'] < _ROUND_START_PREFIX_LIMIT
+            or type(value['record_count']) is not int or not 1 <= value['record_count'] <= _ROUND_START_PREFIX_LIMIT
+            or type(value['points']) is not dict or set(value['points']) != _PARTIAL_PREFIX_POINTS
+            or type(value['scope']) is not dict or set(value['scope']) != {
+                'stamp_status', *_PARTIAL_PREFIX_SCOPE_INTS, *_PARTIAL_PREFIX_SCOPE_BOOLS}):
+        return None
+    for point in value['points'].values():
+        if (type(point) is not dict or set(point) != {'frame', 'game_time'}
+                or point['frame'] is not None and (type(point['frame']) is not int
+                    or not 0 <= point['frame'] <= 9007199254740991)
+                or point['game_time'] is not None and not _round_start_time(point['game_time'])):
+            return None
+    scope = value['scope']
+    if (type(scope['stamp_status']) is not str
+            or scope['stamp_status'] not in ('missing', 'invalid', 'unknown', 'available')
+            or any(scope[key] is not None and (type(scope[key]) is not int
+                or not 0 <= scope[key] <= 2**31-1) for key in _PARTIAL_PREFIX_SCOPE_INTS)
+            or any(scope[key] is not None and type(scope[key]) is not bool for key in _PARTIAL_PREFIX_SCOPE_BOOLS)):
+        return None
+    return dict(value, points={key: dict(point) for key, point in value['points'].items()}, scope=dict(scope))
+
+
+def _annotate_partial_prefix_failure(error, record, *, number, after, through, records,
+        frame, when, sample, evidence, identity, scope):
+    """Only called after the original guard fails, from already-owned values."""
+    from autochess_context import native_autochess_event_identity
+    if not isinstance(record, dict):
+        condition = 'record_shape'
+    elif type(record.get('sequence')) is not int or record['sequence'] != number:
+        condition = 'sequence'
+    elif type(record.get('frame')) is not int:
+        condition = 'frame_type'
+    elif record['frame'] < max(frame, 0):
+        condition = 'frame_before_previous'
+    elif record['frame'] > sample['frame']:
+        condition = 'frame_after_window'
+    elif not _round_start_time(record.get('game_time')):
+        condition = 'time_type'
+    elif record['game_time'] < max(when, 0):
+        condition = 'time_before_previous'
+    elif record['game_time'] > sample['game_time']:
+        condition = 'time_after_window'
+    elif record['frame'] == frame and record['game_time'] != when:
+        condition = 'same_frame_previous_time'
+    elif record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']:
+        condition = 'same_frame_window_time'
+    elif native_autochess_event_identity(record) is None:
+        condition = 'scope_stamp_invalid'
+    elif native_autochess_event_identity(record) != scope:
+        condition = 'scope_identity'
+    else:
+        condition = 'collection_mode'
+    raw = record if isinstance(record, dict) else {}
+    stamp = raw.get('native_autochess_scope')
+    stamp_present = isinstance(stamp, dict)
+    stamp = stamp if stamp_present else {}
+    def integer(value, maximum=9007199254740991):
+        return value if type(value) is int and 0 <= value <= maximum else None
+    def point(raw):
+        raw = raw if isinstance(raw, dict) else {}
+        value = raw.get('game_time')
+        return dict(frame=integer(raw.get('frame')), game_time=value if _round_start_time(value) else None)
+    def matches(key, expected):
+        value = stamp.get(key)
+        if key in ('phase', 'round'):
+            valid = integer(value, 2**31-1) is not None
+        elif key == 'collection_mode':
+            valid = value in ('all', 'local') and expected in ('all', 'local')
+        else:
+            valid = isinstance(value, str) and bool(value)
+        return value == expected if valid else None
+    status = ('missing' if 'native_autochess_scope' not in raw else
+              'invalid' if not stamp_present else 'unknown' if stamp.get('status') == 'unknown' else
+              'available' if native_autochess_event_identity(raw) is not None else 'invalid')
+    stamp_frame, record_frame = integer(stamp.get('frame')), integer(raw.get('frame'))
+    stamp_time, record_time = stamp.get('game_time'), raw.get('game_time')
+    detail = dict(version=1, condition=condition, record_index=number-after-1,
+        expected_sequence=integer(number), actual_sequence=integer(raw.get('sequence')),
+        after=integer(after), through=integer(through), record_count=len(records),
+        event_kind=raw.get('kind') if type(raw.get('kind')) is str and raw['kind'] in _PARTIAL_PREFIX_EVENT_KINDS else 'unknown',
+        points=dict(record=point(raw), previous=point(dict(frame=frame, game_time=when)),
+            sample_projected=point(sample), independent_anchor=point(sample.get('autochess_snapshot_anchor')),
+            before=point(evidence.get('before')), after=point(evidence.get('after'))),
+        scope=dict(stamp_status=status, scope_valid=native_autochess_event_identity(raw) is not None,
+            scope_key_matches=matches('scope_key', scope[0]),
+            phase_matches=matches('phase', scope[1]), round_matches=matches('round', scope[2]),
+            mode_matches=matches('collection_mode', identity[4]),
+            stamp_frame_matches=(stamp_frame == record_frame
+                if stamp_frame is not None and record_frame is not None else None),
+            stamp_time_matches=(stamp_time == record_time
+                if _round_start_time(stamp_time) and _round_start_time(record_time) else None),
+            event_phase=integer(stamp.get('phase'), 2**31-1), event_round=integer(stamp.get('round'), 2**31-1),
+            window_phase=integer(scope[1], 2**31-1), window_round=integer(scope[2], 2**31-1)))
+    clean = sanitize_partial_prefix_failure(detail)
+    if clean is not None:
+        error.partial_prefix_failure = clean
+    return error
+
+
 def sanitize_stream_gap_failure(value):
     if (type(value) is not dict or not {'version', 'reason', 'stage', 'frames'} <= set(value)
-            or set(value) - {'version', 'reason', 'stage', 'frames', 'handoff'}
+            or set(value) - {'version', 'reason', 'stage', 'frames', 'handoff', 'partial_prefix'}
             or type(value.get('version')) is not int or value['version'] != 1
             or type(value.get('reason')) is not str
             or value['reason'] not in {*_STREAM_GAP_REASONS.values(), 'unclassified'}
@@ -725,6 +849,9 @@ def sanitize_stream_gap_failure(value):
     handoff = sanitize_pending_handoff_failure(value.get('handoff'))
     if handoff is not None:
         result['handoff'] = handoff
+    partial = sanitize_partial_prefix_failure(value.get('partial_prefix'))
+    if partial is not None:
+        result['partial_prefix'] = partial
     return result
 
 
@@ -748,6 +875,9 @@ def stream_gap_failure_context(error, stage):
     handoff = sanitize_pending_handoff_failure(getattr(error, 'handoff_failure', None))
     if handoff is not None:
         result['handoff'] = handoff
+    partial = sanitize_partial_prefix_failure(getattr(error, 'partial_prefix_failure', None))
+    if partial is not None:
+        result['partial_prefix'] = partial
     return result
 
 
@@ -1360,7 +1490,10 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
                 or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']
                 or native_autochess_event_identity(record) != scope
                 or record['native_autochess_scope'].get('collection_mode') != identity[4]):
-            raise StreamGap('retained partial event has a different sequence/scope/clock')
+            raise _annotate_partial_prefix_failure(
+                StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                number=number, after=after, through=through, records=records, frame=frame, when=when,
+                sample=sample, evidence=evidence, identity=identity, scope=scope)
         frame, when = record['frame'], record['game_time']
     if evidence['drain'].get('events') != records:
         raise StreamGap('retained partial drain differs from its raw pages')
