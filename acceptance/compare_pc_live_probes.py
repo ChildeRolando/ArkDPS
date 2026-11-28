@@ -768,6 +768,44 @@ def semantic_event(event):
             child['settlement_sequence'], child['burst_sequence'] = start - anchor, end - anchor
             previous = end
         projected['nested_elemental_chain'] = chain
+    elif isinstance(chain, dict) and type(chain.get('version')) is int and chain['version'] in (2, 3):
+        anchor, children = event.get('sequence'), chain.get('children')
+        if type(anchor) is not int or anchor <= 0 or type(children) is not list or not 1 <= len(children) <= 16:
+            raise ValueError('invalid nested settlement chain sequence references')
+        chain, seen, previous = deepcopy(chain), set(), 0
+        for child in chain['children']:
+            if not isinstance(child, dict):
+                raise ValueError('invalid nested settlement chain child')
+            start, end = child.get('settlement_sequence'), child.get('burst_sequence')
+            if (type(start) is not int or not 0 < start < anchor or start in seen
+                    or end is not None and (type(end) is not int or not start < end < anchor or end in seen)
+                    or chain['version'] == 2 and start <= previous):
+                raise ValueError('invalid nested settlement chain sequence references')
+            seen.add(start)
+            if end is not None:
+                seen.add(end)
+            child['settlement_sequence'] = start - anchor
+            if 'burst_sequence' in child:
+                child['burst_sequence'] = None if end is None else end - anchor
+            previous = start if end is None else end
+        if chain['version'] == 3:
+            # Closing order differs from HP topology for nested calls. Preserve
+            # the exact direct-parent edge while translating only cursor origin.
+            refs = {child['settlement_sequence'] + anchor for child in chain['children']}
+            for original, child in zip(children, chain['children']):
+                parent = original.get('parent_settlement_sequence')
+                if ('parent_settlement_sequence' not in original or parent is not None and
+                        (type(parent) is not int or parent not in refs
+                         or not original['settlement_sequence'] < parent < anchor)):
+                    raise ValueError('invalid nested settlement chain sequence references')
+                child['parent_settlement_sequence'] = None if parent is None else parent - anchor
+        projected['nested_elemental_chain'] = chain
+    nested = projected.get('nested_settlement')
+    if isinstance(nested, dict) and 'child_settlement_sequence' in nested:
+        anchor, reference = event.get('sequence'), nested['child_settlement_sequence']
+        if type(anchor) is not int or type(reference) is not int or not 0 < reference < anchor:
+            raise ValueError('invalid nested settlement sequence references')
+        projected['nested_settlement'] = dict(nested, child_settlement_sequence=reference - anchor)
     if projected:
         result['proof'] = projected
     return result
