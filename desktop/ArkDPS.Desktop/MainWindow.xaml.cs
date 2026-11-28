@@ -955,7 +955,7 @@ public partial class MainWindow : Window
         Grid.SetColumnSpan(MetricCards, 1);
         Grid.SetRow(MetricCards, narrowOverview ? 1 : 0);
         CurrentMetric.Margin = new Thickness(4, 0, 4, narrowOverview ? 4 : 0);
-        if (Theme.Key == Theme.LoneTrail) CurrentDps.ClearValue(TextBlock.FontSizeProperty);
+        if (Theme.IsModern) CurrentDps.ClearValue(TextBlock.FontSizeProperty);
         else CurrentDps.FontSize = 39;
     }
     private void FitLivePanels()
@@ -990,11 +990,13 @@ public partial class MainWindow : Window
     }
     private void ApplyThemeArtwork()
     {
-        bool loneTrail = Theme.Key == Theme.LoneTrail;
+        bool loneTrail = Theme.IsLoneTrail;
+        bool modern = Theme.IsModern;
         string palette = Theme.Key switch
         {
             Theme.People => "People",
             Theme.Babel => "Babel",
+            Theme.LoneTrailModern => "LoneTrailModern",
             _ => "LoneTrail"
         };
         var shell = new ResourceDictionary
@@ -1003,7 +1005,8 @@ public partial class MainWindow : Window
         };
         Resources.MergedDictionaries.Clear();
         Resources.MergedDictionaries.Add(shell);
-        TitleBar.Background = loneTrail ? (Brush)FindResource("ChromeBrandSurface") : Brushes.Transparent;
+        TitleBar.Background = modern ? (Brush)FindResource("ChromeBrandSurface") : Brushes.Transparent;
+        HeaderArtwork.Opacity = modern ? .28 : 1;
         LiveInspector.RefreshTheme();
         ApplyShellLayout();
         PageTitle.SetResourceReference(TextBlock.ForegroundProperty, Theme.IsPeople ? "SubpageHeadingInk" : "HeroInk");
@@ -1016,9 +1019,9 @@ public partial class MainWindow : Window
         BabelTitlebarSurface.Visibility = BabelSidebarMark.Visibility =
             Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
         bool offline = App.BridgeArguments.Contains("--offline");
-        SystemTitle.Visibility = App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
+        SystemTitle.Visibility = Theme.Key == Theme.LoneTrail || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
         SystemTitle.Text = "COMBAT DPS ANALYSIS SYSTEM";
-        ModeLabel.Visibility = offline || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
+        ModeLabel.Visibility = offline || Theme.Key == Theme.LoneTrail || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
         ModeLabel.Text = offline ? "离线验收 · 合成数据 · 不访问游戏"
             : "ARKDPS / ORBITAL CONSOLE";
         ModeLabel.ToolTip = null;
@@ -1028,28 +1031,29 @@ public partial class MainWindow : Window
     private void ApplyShellLayout()
     {
         bool babel = Theme.IsBabel;
-        bool loneTrail = Theme.Key == Theme.LoneTrail;
-        Resources["FrameBodyBorderThickness"] = new Thickness(loneTrail ? 0 : 1);
+        bool loneTrail = Theme.IsLoneTrail;
+        bool modern = Theme.IsModern;
+        Resources["FrameBodyBorderThickness"] = new Thickness(modern ? 0 : 1);
         foreach (var frame in new[] { LiveOverviewFrame, EnemySummary, RankingFrame, LiveDetail })
             frame.SetResourceReference(StyleProperty, babel ? "BabelResearchFrame" : "ResearchFrame");
         foreach (var button in new[] { LiveNav, EnemyNav, MultiplayerNav, HistoryNav, SettingsNav })
             button.SetResourceReference(StyleProperty, babel ? "BabelResearchNav" : "ResearchNav");
         foreach (Border metric in MetricCards.Children)
-            metric.SetResourceReference(StyleProperty, babel ? "BabelSecondaryMetric" : loneTrail ? "LoneTrailMetric" : "ResearchMetric");
+            metric.SetResourceReference(StyleProperty, babel ? "BabelSecondaryMetric" : modern ? "LoneTrailMetric" : "ResearchMetric");
         foreach (var reading in new[] { AverageDps, PeakDps, Clock, TotalDamage })
-            reading.SetResourceReference(StyleProperty, loneTrail ? "LoneTrailReadout" : "ResearchReadout");
-        CurrentMetric.SetResourceReference(StyleProperty, babel ? "BabelCurrentMetric" : loneTrail ? "LoneTrailCurrentMetric" : "ResearchCurrentMetric");
-        CurrentDps.SetResourceReference(StyleProperty, loneTrail ? "ReadoutHero" : "ResearchReadout");
+            reading.SetResourceReference(StyleProperty, modern ? "LoneTrailReadout" : "ResearchReadout");
+        CurrentMetric.SetResourceReference(StyleProperty, babel ? "BabelCurrentMetric" : modern ? "LoneTrailCurrentMetric" : "ResearchCurrentMetric");
+        CurrentDps.SetResourceReference(StyleProperty, modern ? "ReadoutHero" : "ResearchReadout");
 
         BabelMastheadSurface.Visibility = BabelMastheadHeading.Visibility = BabelMetricStrip.Visibility =
             babel ? Visibility.Visible : Visibility.Collapsed;
         CurrentMetricPulse.Visibility = CurrentMetricUnit.Visibility = babel ? Visibility.Collapsed : Visibility.Visible;
         LiveOverviewFrame.Padding = babel ? new Thickness(8, 2, 8, 5) : new Thickness(22, 7, 14, 5);
         LiveOverviewFrame.MinHeight = babel ? 0 : 304;
-        LiveFrameTitle.Text = babel ? "实时战况" : loneTrail ? "实时 DPS" : "实时DPS / LIVE DPS";
-        EnemySummary.Header = sideMode || babel || loneTrail ? "敌方单位" : "敌方单位 / ENEMY UNIT";
-        RankingFrame.Header = babel || loneTrail ? "干员 DPS 排行" : "干员DPS排行 / OPERATOR DPS RANKING";
-        LiveDetail.Header = babel || loneTrail ? "干员详情" : "干员详情 / OPERATOR DETAIL";
+        LiveFrameTitle.Text = babel ? "实时战况" : modern ? "实时 DPS" : "实时DPS / LIVE DPS";
+        EnemySummary.Header = sideMode || babel || modern ? "敌方单位" : "敌方单位 / ENEMY UNIT";
+        RankingFrame.Header = babel || modern ? "干员 DPS 排行" : "干员DPS排行 / OPERATOR DPS RANKING";
+        LiveDetail.Header = babel || modern ? "干员详情" : "干员详情 / OPERATOR DETAIL";
         if (babel)
         {
             CurrentMetricLabel.SetResourceReference(TextBlock.ForegroundProperty, "BabelPaperMuted");
@@ -1063,7 +1067,7 @@ public partial class MainWindow : Window
     }
     private void ArrangeThemeArtwork(bool narrow)
     {
-        bool loneTrail = Theme.Key == Theme.LoneTrail;
+        bool loneTrail = Theme.IsLoneTrail;
         ChromeDescription.Visibility = (App.NativeHookCandidate || ContentRoot.ActualWidth >= 740) && ModeLabel.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
         BrandMark.Visibility = loneTrail && !narrow ? Visibility.Visible : Visibility.Collapsed;
@@ -1072,6 +1076,7 @@ public partial class MainWindow : Window
         PeopleCompactBrandMark.Visibility = Theme.IsPeople && narrow ? Visibility.Visible : Visibility.Collapsed;
         BabelBrandMark.Visibility = Theme.IsBabel && !narrow ? Visibility.Visible : Visibility.Collapsed;
         BabelCompactBrandMark.Visibility = Theme.IsBabel && narrow ? Visibility.Visible : Visibility.Collapsed;
+        ChromeLab.Visibility = Theme.Key == Theme.LoneTrail && ContentRoot.ActualWidth >= 940 ? Visibility.Visible : Visibility.Collapsed;
         SideLab.Visibility = SideLabName.Visibility = loneTrail && !narrow ? Visibility.Visible : Visibility.Collapsed;
     }
     private void ResetLiveInspector()
@@ -1272,15 +1277,15 @@ public partial class MainWindow : Window
                 else button.BorderBrush = Brushes.Transparent;
                 button.BorderThickness = new Thickness(2, 0, 0, 0);
             }
-            else if (Theme.IsPeople)
-            {
-                button.SetResourceReference(Control.BorderBrushProperty, active ? "ShellNavSelectedEdge" : "SidebarLine");
-                button.BorderThickness = new Thickness(active ? 2 : 1);
-            }
-            else
+            else if (Theme.IsModern)
             {
                 button.SetResourceReference(Control.BorderBrushProperty, "ShellNavSelectedEdge");
                 button.BorderThickness = active ? new Thickness(3, 0, 0, 0) : new Thickness(0);
+            }
+            else
+            {
+                button.SetResourceReference(Control.BorderBrushProperty, active ? "ShellNavSelectedEdge" : "SidebarLine");
+                button.BorderThickness = new Thickness(active ? 2 : 1);
             }
         }
     }

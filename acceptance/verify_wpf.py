@@ -181,7 +181,7 @@ def main():
         receipts.append(receipt)
     import struct
     for phase in ('first-launch', 'restart'):
-        for theme in ('lone-trail', 'people', 'babel'):
+        for theme in ('lone-trail', 'lone-trail-modern', 'people', 'babel'):
             width, height = struct.unpack('>II', (output/phase/(theme+'-ranking.png')).read_bytes()[16:24])
             assert width == 900 and height > 900, 'full ranking export clipped to visible viewport'
     assert not list(directory.glob('layout.json.corrupt-*')), 'valid legacy layout was quarantined'

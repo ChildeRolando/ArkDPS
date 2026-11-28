@@ -100,6 +100,18 @@ def test_preexisting_babel_theme_loads_without_falling_back(tmp_path):
     assert result.layout.panels == (panel('saved', category=Category.SHIELD),)
 
 
+def test_preexisting_lone_trail_modern_theme_loads_without_falling_back(tmp_path):
+    path = tmp_path / 'layout.json'
+    path.write_text(json.dumps({'version': 3, 'theme': 'lone-trail-modern', 'panels': [
+        panel('saved', category=Category.SHIELD).to_dict()]}), encoding='utf-8')
+
+    result = ls.LayoutStore(path).load()
+
+    assert result.ok and result.warning == ''
+    assert result.layout.theme == 'lone-trail-modern'
+    assert result.layout.panels == (panel('saved', category=Category.SHIELD),)
+
+
 def test_bare_panel_document_without_version_is_accepted_as_legacy(tmp_path):
     path = tmp_path / 'layout.json'
     path.write_text(json.dumps({'panels': [panel('a').to_dict()]}), encoding='utf-8')

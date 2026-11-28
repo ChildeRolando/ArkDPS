@@ -164,6 +164,10 @@
    <StackPanel x:Name="ChromeControls" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Background="{DynamicResource ChromeControlsSurface}" Margin="4,0,8,0">
     <Button x:Name="UpdateDownload" Content="发现新版本 · 查看下载" Click="ShowUpdateClick" Visibility="Collapsed"
             Padding="8,3" Margin="0,0,8,0"/>
+    <StackPanel x:Name="ChromeLab" Margin="4,0,13,0" VerticalAlignment="Center" Visibility="Collapsed">
+     <TextBlock Text="ORBITAL COMBAT RESEARCH UNIT" FontFamily="{DynamicResource DataFont}" FontSize="11" Foreground="{DynamicResource ChromeInk}"/>
+     <TextBlock Text="ORCU / DPS LAB" FontFamily="{DynamicResource DataFont}" FontSize="10" Foreground="{DynamicResource ChromeMuted}" Margin="0,2,0,0"/>
+    </StackPanel>
     <Button x:Name="EnterSideMode" Content="侧边吸附" Click="ToggleSideMode" Style="{StaticResource ChromeButton}"
             Width="Auto" Padding="9,3" Margin="0,0,6,0" ToolTip="切换为侧边模式"/>
     <Button Click="MinimizeWindow" Style="{StaticResource ChromeButton}" AutomationProperties.Name="最小化"><Path Data="M 0 5 H 10" Stroke="{DynamicResource ChromeInk}" StrokeThickness="1.2"/></Button>
@@ -222,6 +226,7 @@
       <Grid>
        <ComboBox x:Name="Skin" SelectionChanged="SkinChanged" Style="{StaticResource SidebarSkin}" AutomationProperties.Name="皮肤" ToolTip="切换皮肤">
         <ComboBoxItem Content="孤星" Tag="lone-trail" ContentTemplate="{StaticResource SkinItemLabel}"/>
+        <ComboBoxItem Content="孤星·现代" Tag="lone-trail-modern" ContentTemplate="{StaticResource SkinItemLabel}"/>
         <ComboBoxItem Content="人们，我们。" Tag="people" ContentTemplate="{StaticResource SkinItemLabel}"/>
         <ComboBoxItem Content="巴别塔" Tag="babel" ContentTemplate="{StaticResource SkinItemLabel}"/>
        </ComboBox>
