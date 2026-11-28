@@ -489,6 +489,10 @@ DWORD WINAPI worker(void* argument) {
                         auto failure=Json::parse(arkdps::publication_failure_diagnostic());
                         if (failure.is_object()) response["publication_failure"]=std::move(failure);
                     } catch (...) {}
+                    try {
+                        auto failure=Json::parse(arkdps::runtime_failure_diagnostic());
+                        if (failure.is_object()) response["runtime_failure"]=std::move(failure);
+                    } catch (...) {}
                 }
                 write_line(pipe.value, response);
                 break;

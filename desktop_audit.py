@@ -12,7 +12,8 @@ from uuid import uuid4
 from log_context import LogContext
 from collection_failures import can_contain_feature_failure
 from event_probe import sanitize_stream_gap_failure
-from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure,
+from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
+                     sanitize_native_runtime_failure,
                      sanitize_native_publication_failure, NATIVE_CAPTURE_RETRY_REASONS)
 
 
@@ -263,7 +264,7 @@ KEY_EVENTS = {
                                    'replay_ticket', 'replay_role_id', 'replay_checkpoint', 'replay_field_id',
                                    'replay_gap_count', 'metadata_read_size', 'replay_reason_codes', 'replay_script_lines',
                                    'native_failure_code', 'sampling_failure_reason', 'sampling_capture_error_code',
-                                   'sampling_stage', 'sampling_lane_fault', 'sampling_json_exception_id', 'queue_failure',
+                                   'sampling_stage', 'sampling_lane_fault', 'sampling_json_exception_id', 'queue_failure', 'native_pipe_failure', 'runtime_failure',
                                    'publication_failure'),
     'lifecycle_state': ('previous', 'state'),
     'capture_health': None,  # Sanitized before the journal mode is applied.
@@ -323,6 +324,12 @@ SAMPLING_FAILURE_REASONS = frozenset(('plan_contract', 'clock_contract', 'invali
 def sanitize_sampling_failure(data):
     """Only finite sampler categories cross the normal or detailed journal."""
     result = dict(data)
+    runtime_failure = sanitize_native_runtime_failure(result.pop('runtime_failure', None))
+    if runtime_failure is not None:
+        result['runtime_failure'] = runtime_failure
+    pipe_failure = sanitize_native_pipe_failure(result.pop('native_pipe_failure', None))
+    if pipe_failure is not None:
+        result['native_pipe_failure'] = pipe_failure
     queue_failure = sanitize_native_queue_failure(result.pop('queue_failure', None))
     if queue_failure is not None:
         result['queue_failure'] = queue_failure
@@ -437,6 +444,16 @@ def _event_fields(data, fields):
         if name not in data:
             continue
         value = data[name]
+        if name == 'runtime_failure':
+            clean = sanitize_native_runtime_failure(value)
+            if clean is not None:
+                result[name] = clean
+            continue
+        if name == 'native_pipe_failure':
+            clean = sanitize_native_pipe_failure(value)
+            if clean is not None:
+                result[name] = clean
+            continue
         if name == 'queue_failure':
             clean = sanitize_native_queue_failure(value)
             if clean is not None:

@@ -15,7 +15,8 @@ import os
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib
 from collection_failures import can_contain_feature_failure
 from pathlib import Path, PurePosixPath
-from metrics import timed, sanitize_native_async_capture, NATIVE_CAPTURE_RETRY_REASONS
+from metrics import (timed, sanitize_native_async_capture, NATIVE_CAPTURE_RETRY_REASONS,
+                     sanitize_native_pipe_failure, sanitize_native_runtime_failure)
 import re
 import secrets
 from threading import Lock
@@ -405,47 +406,72 @@ class NativePipe:
             if event is not None:
                 self.kernel.CloseHandle(event)
 
+    def _record_request_failure(self, error, reason, stage, request_bytes, response_bytes):
+        # Failure-only context from this request, never raw reply/exception text.
+        # It grants no recovery authority and cannot replace the original error.
+        if can_contain_feature_failure(error):
+            try:
+                error.native_pipe_failure = sanitize_native_pipe_failure(dict(
+                    version=1, reason=reason, stage=stage, request_id=self._id,
+                    request_bytes=request_bytes, response_bytes=response_bytes))
+            except Exception:
+                pass
+
     def request(self, operation, *, timeout=5.0, **arguments):
         with self._lock:
             if self.handle is None or self._poisoned:
-                raise RuntimeError('native observer pipe is closed or has an incomplete request')
+                error = RuntimeError('native observer pipe is closed or has an incomplete request')
+                self._record_request_failure(error, 'unavailable', 'admission', 0, 0)
+                raise error
             self._id += 1
             raw = json.dumps(dict(id=self._id, operation=operation, **arguments),
                              ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8') + b'\n'
             if len(raw) > self.max_request_bytes:
                 raise ValueError('native observer request exceeds its limit')
             deadline = time.monotonic() + timeout
+            stage, reason, response_bytes = 'write', None, len(self._buffer)
             try:
                 written = 0
                 while written < len(raw):
                     chunk = ctypes.create_string_buffer(raw[written:])
                     count = self._io('WriteFile', chunk, len(raw) - written, deadline)
                     if not count:
+                        reason = 'write_no_progress'
                         raise RuntimeError('native observer pipe stopped accepting requests')
                     written += count
+                stage = 'read'
                 while b'\n' not in self._buffer:
                     if len(self._buffer) > self.max_response_bytes:
+                        reason = 'response_too_large'
                         raise RuntimeError('native observer response exceeds its limit')
                     chunk = ctypes.create_string_buffer(65536)
                     count = self._io('ReadFile', chunk, len(chunk), deadline)
                     if not count:
+                        reason = 'response_closed'
                         raise RuntimeError('native observer pipe closed before replying')
                     self._buffer.extend(chunk.raw[:count])
+                    response_bytes = len(self._buffer)
+                stage = 'decode'
                 line, _, tail = self._buffer.partition(b'\n')
                 self._buffer = bytearray(tail)
                 if len(line) > self.max_response_bytes or tail:
+                    reason = 'unsolicited_data' if tail else 'response_too_large'
                     raise RuntimeError('native observer returned oversized or unsolicited data')
                 try:
                     reply = json.loads(line.decode('utf-8'), object_pairs_hook=_unique_fields,
                                        parse_float=_finite_number, parse_constant=_reject_constant)
                 except ValueError as exc:
+                    reason = 'invalid_json'
                     raise RuntimeError('native observer returned invalid JSON') from exc
+                stage = 'envelope'
                 if (not isinstance(reply, dict) or type(reply.get('id')) is not int
-                        or reply['id'] != self._id or set(reply) - {'id', 'result', 'error', 'queue_failure', 'publication_failure'}
-                        or (any(key in reply for key in ('queue_failure', 'publication_failure'))
+                        or reply['id'] != self._id or set(reply) - {'id', 'result', 'error', 'queue_failure', 'publication_failure', 'runtime_failure'}
+                        or (any(key in reply for key in ('queue_failure', 'publication_failure', 'runtime_failure'))
                             and (not reply.get('error') or 'result' in reply))):
+                    reason = 'envelope_mismatch'
                     raise RuntimeError('native observer response ID or envelope mismatch')
                 if reply.get('error'):
+                    stage, reason = 'server', 'runtime_error'
                     failure = None
                     publication_failure = None
                     if 'queue_failure' in reply:
@@ -454,19 +480,28 @@ class NativePipe:
                     if 'publication_failure' in reply:
                         from metrics import sanitize_native_publication_failure
                         publication_failure = sanitize_native_publication_failure(reply['publication_failure'])
-                    if failure is not None or publication_failure is not None:
+                    runtime_failure = sanitize_native_runtime_failure(reply.get('runtime_failure'))
+                    if failure is not None or publication_failure is not None or runtime_failure is not None:
                         error = RuntimeError(str(reply['error']))
                         if failure is not None:
                             error.queue_failure = failure
                         if publication_failure is not None:
                             error.publication_failure = publication_failure
+                        if runtime_failure is not None:
+                            error.runtime_failure = runtime_failure
                         raise error
                     raise RuntimeError(str(reply['error']))
+                stage = 'result'
                 if not isinstance(reply.get('result'), dict):
+                    reason = 'result_not_object'
                     raise RuntimeError('native observer returned a non-object result')
                 return reply['result']
-            except BaseException:
+            except BaseException as exc:
                 self._poisoned = True
+                if reason is None:
+                    reason = ('io_timeout' if isinstance(exc, ObserverReadRetry)
+                              else 'io_error' if isinstance(exc, OSError) else 'unexpected_error')
+                self._record_request_failure(exc, reason, stage, len(raw), response_bytes)
                 raise
 
     def close(self):
@@ -1083,6 +1118,12 @@ class NativeHookEventProbe:
                         error_type=type(exc).__name__,
                         win32_error=getattr(exc, 'winerror', None) or getattr(exc, 'errno', None),
                         utc=datetime.now(timezone.utc).isoformat())
+                    pipe_failure = sanitize_native_pipe_failure(getattr(exc, 'native_pipe_failure', None))
+                    if pipe_failure is not None:
+                        diagnostic['native_pipe_failure'] = pipe_failure
+                    runtime_failure = sanitize_native_runtime_failure(getattr(exc, 'runtime_failure', None))
+                    if runtime_failure is not None:
+                        diagnostic['runtime_failure'] = runtime_failure
                     oversized = re.fullmatch(
                         r'response_too_large; bytes=([0-9]{1,12}); limit=([0-9]{1,12})'
                         r'(?:; requested_event_count=([0-9]{1,16}))?', str(exc))

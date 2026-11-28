@@ -197,6 +197,59 @@ def sanitize_native_queue_failure(data):
                 private_queue={key: private[key] for key in private_keys}, spill={key: spill[key] for key in spill_keys})
 
 
+NATIVE_PIPE_FAILURE_REASONS = frozenset((
+    'unavailable', 'write_no_progress', 'response_too_large', 'response_closed',
+    'unsolicited_data', 'invalid_json', 'envelope_mismatch', 'runtime_error',
+    'result_not_object', 'io_error', 'io_timeout', 'unexpected_error'))
+NATIVE_PIPE_FAILURE_STAGES = frozenset((
+    'admission', 'write', 'read', 'decode', 'envelope', 'server', 'result'))
+
+
+def sanitize_native_pipe_failure(data):
+    """Only complete finite pipe categories and bounded counters may be logged."""
+    limits = dict(request_id=2**64-1, request_bytes=8388608, response_bytes=16777216)
+    if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
+            or type(data.get('reason')) is not str or data['reason'] not in NATIVE_PIPE_FAILURE_REASONS
+            or type(data.get('stage')) is not str or data['stage'] not in NATIVE_PIPE_FAILURE_STAGES
+            or any(type(data.get(key)) is not int or not 0 <= data[key] <= maximum
+                   for key, maximum in limits.items())):
+        return None
+    return {key: data[key] for key in ('version', 'reason', 'stage', *limits)}
+
+
+def sanitize_native_runtime_failure(data):
+    """Finite runtime failure location, without script text or record contents."""
+    if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
+            or type(data.get('stage')) is not int or not 1 <= data['stage'] <= 10
+            or type(data.get('cause')) is not int or not 1 <= data['cause'] <= 4
+            or type(data.get('json_exception_id')) is not int
+            or not (data['json_exception_id'] == 0 or 100 <= data['json_exception_id'] <= 599)
+            or 'record' not in data or type(data.get('script_lines')) is not list
+            or len(data['script_lines']) > 3):
+        return None
+    record = data['record']
+    if record is not None:
+        if type(record) is not dict:
+            return None
+        ticket = record.get('ticket')
+        if (type(ticket) is not str or not 1 <= len(ticket) <= 20 or not ticket.isascii()
+                or not ticket.isdecimal() or len(ticket) > 1 and ticket[0] == '0'
+                or int(ticket) > 2**64-1
+                or type(record.get('hook_id')) is not int or not 0 <= record['hook_id'] <= 511
+                or type(record.get('edge')) is not int or record['edge'] not in (0, 1)):
+            return None
+        record = {key: record[key] for key in ('ticket', 'hook_id', 'edge')}
+    lines = []
+    for item in data['script_lines']:
+        if (type(item) is not dict or type(item.get('source')) is not int
+                or not 1 <= item['source'] <= 3 or type(item.get('line')) is not int
+                or not 1 <= item['line'] <= 1000000):
+            return None
+        lines.append({key: item[key] for key in ('source', 'line')})
+    return dict(version=1, stage=data['stage'], cause=data['cause'],
+                json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
+
+
 def sanitize_native_publication_failure(data):
     """Finite first-failure branch and existing owner counters, never values/text."""
     counts = ('acknowledged', 'read_through', 'store_sequence', 'store_event_count',

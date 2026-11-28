@@ -75,6 +75,11 @@ struct Runtime {
     std::string sampling_retry_reason;
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
     nlohmann::json publication_failure = nullptr; // Worker-owned immutable first failure numbers.
+    nlohmann::json runtime_failure = nullptr; // Worker-owned, bounded first drain failure only.
+    unsigned drain_stage = 0;
+    bool drain_record_valid = false;
+    std::uint64_t drain_ticket=0;
+    unsigned drain_hook=0,drain_edge=0;
 
     std::uint64_t published_ticket = 0;
     arkdps::capture::RecordHeader replay_header;
@@ -112,6 +117,53 @@ struct Runtime {
 // Intentionally process-lifetime: disabled hooks can still be returning through
 // their trampolines. A transport disconnect must never free those instructions.
 Runtime& state() { static auto* value = new Runtime; return *value; }
+// Stages: 1 ingress health, 2 storage maintenance, 3 queue pop/header,
+// 4 planned HP, 5 bounded replay, 6 single replay, 7 post-replay health,
+// 8 lane reclaim, 9 ready/quiescent check, 10 graph retirement.
+// Causes: 1 other std::exception, 2 JSON exception, 3 JS exception, 4 non-std.
+// Script sources: 1 event-probe.js, 2 native-bridge.js, 3 native-publication.js.
+void remember_runtime_failure(Runtime& runtime,const std::exception* error) noexcept {
+    if(runtime.runtime_failure.is_object())return;
+    try {
+        unsigned cause=error?1:4,id=0;
+        std::string text;
+        if(error) {
+            const char* raw=error->what();std::size_t size=0;
+            if(raw)while(size<4096&&raw[size])++size;
+            text.assign(raw?raw:"",size);
+            if(const auto* json=dynamic_cast<const nlohmann::json::exception*>(error)) {
+                cause=2;if(json->id>=100&&json->id<=599)id=static_cast<unsigned>(json->id);
+            } else for(const char* type:{"Error:","InternalError:","TypeError:","ReferenceError:","RangeError:","SyntaxError:"})
+                if(text.rfind(type,0)==0){cause=3;break;}
+        }
+        nlohmann::json lines=nlohmann::json::array();
+        const char* sources[]={"event-probe.js:","native-bridge.js:","native-publication.js:"};
+        // Only numeric locations from stack lines; never echo a message/path.
+        auto start=text.find('\n');
+        while(start!=std::string::npos&&lines.size()<3) {
+            const auto end=text.find('\n',start+1);
+            for(unsigned source=0;source<3&&lines.size()<3;++source) {
+                const auto at=text.find(sources[source],start+1);
+                if(at==std::string::npos||(end!=std::string::npos&&at>=end))continue;
+                auto cursor=at+std::strlen(sources[source]);unsigned line=0,digits=0;
+                while(cursor<text.size()&&text[cursor]>='0'&&text[cursor]<='9'&&digits<8) {
+                    line=line*10+static_cast<unsigned>(text[cursor++]-'0');++digits;
+                }
+                if(digits&&digits<=7&&line>=1&&line<=1000000&&
+                    (cursor==text.size()||text[cursor]<'0'||text[cursor]>'9'))
+                    lines.push_back({{"source",source+1},{"line",line}});
+            }
+            start=end;
+        }
+        nlohmann::json record=nullptr;
+        if(runtime.drain_record_valid) {
+            record={{"ticket",std::to_string(runtime.drain_ticket)},{"hook_id",runtime.drain_hook},
+                {"edge",runtime.drain_edge}};
+        }
+        runtime.runtime_failure={{"version",1},{"stage",runtime.drain_stage},{"cause",cause},
+            {"json_exception_id",id},{"record",std::move(record)},{"script_lines",std::move(lines)}};
+    } catch (...) {} // Diagnostic allocation failure must not replace the original poison.
+}
 void remember_publication_failure(Runtime& runtime,const nlohmann::json& reply,unsigned origin,unsigned stage=0) noexcept {
     if(runtime.publication_failure.is_object())return;
     try {
@@ -736,6 +788,8 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
     using namespace arkdps::capture;
     auto& runtime=state(); auto* c=runtime.context;
     const auto header=decode_replay_record_header(bytes,length,runtime.processed_ticket+1);
+    runtime.drain_ticket=header.ticket;runtime.drain_hook=header.hook_id;
+    runtime.drain_edge=static_cast<unsigned>(header.phase);runtime.drain_record_valid=true;
     auto* hook=runtime.hooks[header.hook_id].get();
     auto& depth=runtime.replay_depth[header.lane];
     auto& call=runtime.receivers[header.lane][header.depth-1];
@@ -1166,6 +1220,7 @@ std::string capture_control(Runtime& runtime, const nlohmann::json& command) {
 
 bool pop_replay_record(std::size_t& size) {
     using namespace arkdps::capture;auto& runtime=state();
+            runtime.drain_record_valid=false;
             const auto ready=runtime.lanes->next_ready(runtime.processed_ticket+1);
             if (!ready) return false; // A reserved but unpublished ticket is not skippable.
             Lane* found=nullptr;
@@ -1285,6 +1340,8 @@ unsigned replay_bounded_batch(std::size_t first_size,std::chrono::steady_clock::
 bool consume_planned_hp_boundary(const std::byte* bytes,std::size_t size) {
     using namespace arkdps::capture;auto& r=state();
     const auto h=decode_replay_record_header(bytes,size,r.processed_ticket+1);
+    r.drain_ticket=h.ticket;r.drain_hook=h.hook_id;
+    r.drain_edge=static_cast<unsigned>(h.phase);r.drain_record_valid=true;
     if(!h.planned_hp_omission)return false;
     auto* hook=r.hooks[h.hook_id].get();const auto& plan=hook->capture_plan;
     if(!plan.snapshot_hp||!plan.hp_profile||plan.hp_dirty||h.depth!=1||h.parent||h.parent_checkpoint_count)
@@ -1310,35 +1367,41 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
     if (!runtime.initialized || !runtime.fatal.empty()) return false;
+    runtime.drain_stage=1;runtime.drain_record_valid=false;
     try {
         if (runtime.lanes->failure.load(std::memory_order_acquire))
             throw std::runtime_error("native capture failed: code="+std::to_string(runtime.lanes->failure.load()));
         // Prepare/prefault and retire empty spill storage only on the worker.
         // Producers can borrow only already-prepared banks and never wait here.
-        runtime.lanes->maintain_spill();
+        runtime.drain_stage=2;runtime.lanes->maintain_spill();
         // Bounded poll work keeps host jobs responsive under sustained producers.
         const auto poll_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
         for (unsigned budget=0;budget<512;++budget) {
+            runtime.drain_stage=3;runtime.drain_record_valid=false;
             std::size_t size=runtime.deferred_record_size;
             if(size)runtime.deferred_record_size=0;
             else if(!pop_replay_record(size))break;
             JS_UpdateStackTop(runtime.runtime);
             arkdps::capture::RecordHeader selected;std::memcpy(&selected,runtime.consume_buffer.data(),sizeof selected);
-            if(selected.planned_hp_omission&&consume_planned_hp_boundary(runtime.consume_buffer.data(),size)){}
-            else if(allow_batch&&direct_record(selected))budget+=replay_bounded_batch(size,poll_deadline,512-budget)-1;
-            else {++runtime.single_replayed;++runtime.replay_fallbacks[static_cast<unsigned>(direct_record_reason(selected))];replay_record(runtime.consume_buffer.data(),size);}
+            if(selected.planned_hp_omission&&(runtime.drain_stage=4,consume_planned_hp_boundary(runtime.consume_buffer.data(),size))){}
+            else if(allow_batch&&direct_record(selected)){runtime.drain_stage=5;budget+=replay_bounded_batch(size,poll_deadline,512-budget)-1;}
+            else {runtime.drain_stage=6;++runtime.single_replayed;++runtime.replay_fallbacks[static_cast<unsigned>(direct_record_reason(selected))];replay_record(runtime.consume_buffer.data(),size);}
+            runtime.drain_stage=7;
             if (runtime.lanes->failure.load(std::memory_order_acquire))
                 throw std::runtime_error("native capture failed during replay");
             if (std::chrono::steady_clock::now()>=poll_deadline) break;
         }
+        runtime.drain_stage=8;runtime.drain_record_valid=false;
         for (unsigned index=0;index<lane_count;++index)
             runtime.lanes->reclaim_terminated(index,runtime.replay_depth[index]==0);
+        runtime.drain_stage=9;
         if (runtime.deferred_record_size || runtime.lanes->next_ready(runtime.processed_ticket+1)) return true;
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (!runtime.replay_active && runtime.active.load(std::memory_order_acquire)==0
             && runtime.processed_ticket==runtime.lanes->reserved.load(std::memory_order_acquire)) {
             const auto bounds=runtime.configurations.collect_quiescent(runtime.capture_mode_epoch.load(std::memory_order_acquire));
             if (!bounds.is_null()) {
+                runtime.drain_stage=10;
                 if (!JS_IsFunction(runtime.context,runtime.graph_retire)) throw std::runtime_error("capture graph retirement unavailable");
                 const auto text=bounds.dump();
                 auto argument=JS_ParseJSON(runtime.context,text.data(),text.size(),"capture-retirement.json");
@@ -1353,11 +1416,13 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         }
         return false;
     } catch (const std::exception& error) {
+        remember_runtime_failure(runtime,&error);
         runtime.publication_ready=false; runtime.published_ticket=0;
         runtime.lanes->poison(LaneFault::replay_structure);
         runtime.lanes->enabled.store(false,std::memory_order_release);
         fail(error.what());
     } catch (...) {
+        remember_runtime_failure(runtime,nullptr);
         runtime.publication_ready=false; runtime.published_ticket=0;
         runtime.lanes->poison(LaneFault::replay_structure);
         runtime.lanes->enabled.store(false,std::memory_order_release);
@@ -2112,6 +2177,9 @@ std::string publication_failure_diagnostic() {
             static_cast<unsigned>(capture::LaneFault::publication_failure)
             ?runtime.publication_failure.dump():std::string("null");
     });
+}
+std::string runtime_failure_diagnostic() {
+    return state().worker.submit([] {return state().runtime_failure.dump();});
 }
 std::string request(const std::string& json) {
     if (json.size()>8*max_read) throw std::runtime_error("request too large");

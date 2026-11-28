@@ -1,6 +1,7 @@
 """Enemy feature faults cannot revoke admitted samples or hide source failures."""
 import errno
 import json
+from copy import deepcopy
 from threading import Lock
 from types import SimpleNamespace
 
@@ -106,11 +107,17 @@ def test_persistent_feature_failure_has_cooldown_and_new_scope_clears_it(monkeyp
     now[0] = 2.1
     source.native_round += 1
     source.autochess_epoch += 1
-    source.advance(8)
+    # This sampling-only wire fixture does not implement retained range RPC.
+    # Return the same complete owned queue range used by the lifecycle fixtures.
+    probe.read_round_start_range = lambda after, through: dict(source.batch(through),
+        events=deepcopy([event for event in source.queue if after < event['sequence'] <= through]))
+    # A header-only round advance is preparation, not a new combat sample.
+    # Supply the real current-scope first hit before admitting its partial window.
+    source.advance(8, [source.scoped_hit(2, 3, 75)])
     session.read()
     assert attempts == [0., 1., 2., 2.1]
     assert session._enemy_projection_retry_at == 0.
-    source.advance(9, [source.scoped_hit(2, 3, 75)])
+    source.advance(9)
     session.read()
     source.advance(10)
     session.read()
