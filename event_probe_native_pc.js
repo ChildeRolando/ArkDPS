@@ -368,7 +368,7 @@ const probeAdapter={
   }
   return nativeCapturedPublicationBinding(true);
  },
- captureValidatedClockSample,captureHpObservation:captureNativeHpObservation,captureScopePoint:capturedNativeScopePoint,captureModeState,installCaptureMode,retireCaptureGraphs,captureRecordMode:withCapturedMode,captureCollectionMode:capturedCollectionMode,captureInvocationRead:captureNativeInvocationRead,
+ captureValidatedClockSample,captureHpObservation:captureNativeHpObservation,captureScopePoint:capturedNativeScopePoint,omitInactiveEvent:omitNativeInactiveEvent,captureModeState,installCaptureMode,retireCaptureGraphs,captureRecordMode:withCapturedMode,captureCollectionMode:capturedCollectionMode,captureInvocationRead:captureNativeInvocationRead,
  captureClassIdentity(klass,name,namespace){
   if(typeof __arkdpsColdClassIdentity!=='function')__arkdpsReplayGap('immutable class identity not frozen');
   return __arkdpsColdClassIdentity(klass,name,namespace);
@@ -958,7 +958,7 @@ function compileCapturedScopeReads(graph){
   return Object.freeze({role:field.role,slot:index,...classification,base,path,offset:field.offset,
    address:path.length?null:Object.freeze(base.add(field.offset)),kind,bytes:field.bytes,expected:field.expected,expectedPointer,
    classCheck:field.role.includes('logger.class')?1:field.role.includes('stats.class')?2:0,
-   output:field.role==='scope.open.3'?1:field.role==='scope.open.4'?2:field.role==='scope.controller.state.open'?3:0});
+   output:field.role==='scope.open.3'?1:field.role==='scope.open.4'?2:field.role==='scope.controller.state.open'?3:field.role==='scope.controller.state.close'?4:0});
  });
  Object.defineProperty(all,'dynamic',{value:Object.freeze(all.filter(field=>field.projection===true))});reads=Object.freeze(all);
  nativeCaptureScopeReads.set(graph,reads);return reads;
@@ -982,6 +982,27 @@ function decodeCapturedScopeField(field,when,raw,primitive=null,primitiveOffset=
  return current;
 }
 const nativeCaptureValidatedClockSamples=new WeakMap();
+// These permissions never cross the JS boundary or live on caller objects.
+// A new record/lease, modified clock or unproved state must acquire its own proof.
+const nativeInactiveRecords=new WeakMap(),nativeInactiveSamples=new WeakMap();
+function nativeInactiveToken(record){
+ if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive()||
+    typeof __arkdpsReplayModeRecord!=='function'||record!==__arkdpsReplayRecord())return null;
+ if(!Number.isSafeInteger(record.facts?.mode_epoch)||!nativeCaptureModeHistory.has(record.facts.mode_epoch))return null;
+ const token=__arkdpsReplayModeRecord();return token&&typeof token==='object'?token:null;
+}
+function rememberNativeInactiveSample(when,record,point){
+ const token=nativeInactiveToken(record);
+ if(!token||!point||point.token!==token||point.record!==record||![0,1].includes(point.state)||
+    !when||point.frame!==when.frame||point.game_time!==when.game_time)return false;
+ nativeInactiveSamples.set(when,point);return true;
+}
+function omitNativeInactiveEvent(when){
+ if(!when||typeof when!=='object')return false;
+ const point=nativeInactiveSamples.get(when);
+ return !!point&&point.token===nativeInactiveToken(point.record)&&point.frame===when.frame&&
+  point.game_time===when.game_time&&[0,1].includes(point.state);
+}
 function captureValidatedClockSample(sample,fixed){
  if(typeof __arkdpsReplayModeRecord!=='function'||!__arkdpsReplayActive())return;
  // The bridge owns this immutable, item-unique identity; it binds the native
@@ -998,8 +1019,9 @@ function capturedSampleFixed(sample){
 function capturedNativeScopePoint(when){
  if(__arkdpsReplayActive()&&__arkdpsReplayRecord().facts?.cold_revision!==undefined){
   if(nativeCaptureColdRebuilding)return null;
-  const binding=prepareCapturedColdBinding(__arkdpsReplayRecord());
-  if(!binding||binding.native_frame!==when.frame||Number(BigInt(binding.native_fixed_time))/4294967296!==when.game_time)return null;
+  const record=__arkdpsReplayRecord(),binding=prepareCapturedColdBinding(record);
+  if(!binding){rememberNativeInactiveSample(when,record,nativeInactiveRecords.get(record));return null;}
+  if(binding.native_frame!==when.frame||Number(BigInt(binding.native_fixed_time))/4294967296!==when.game_time)return null;
   if(binding.native_autochess_context===undefined)return undefined;
   const {protocol_version,status,verified_same_frame,frame,game_time,scope_key,phase,round,collection_mode}=binding.native_autochess_context;
   return {protocol_version,status,verified_same_frame,frame,game_time,scope_key,phase,round,collection_mode};
@@ -1008,7 +1030,7 @@ function capturedNativeScopePoint(when){
  const record=__arkdpsReplayRecord(),revision=record.facts?.scope_revision;
  const graph=nativeCaptureScopes.get(revision);
  if(!graph?.available||graph.mode_epoch!==record.facts?.mode_epoch)return null;
- let phase=null,round=null,state=null;const chunks=nativeGraphChunks(),primitives=checkedScopePrimitives(graph),proof=primitives===null?checkedGraphProof('scope',graph):null,compiled=compileCapturedScopeReads(graph);
+ let phase=null,round=null,state=null,closingState=null;const chunks=nativeGraphChunks(),primitives=checkedScopePrimitives(graph),proof=primitives===null?checkedGraphProof('scope',graph):null,compiled=compileCapturedScopeReads(graph);
  const flat=primitives!==null&&typeof primitives.flat==='function'?primitives.flat():null;
  for(const field of primitives===null&&proof===null?compiled:compiled.dynamic){
   const value=primitives!==null?(field.classCheck
@@ -1018,6 +1040,12 @@ function capturedNativeScopePoint(when){
   if(field.output===1)phase=value;
   if(field.output===2)round=value;
   if(field.output===3)state=value;
+  if(field.output===4)closingState=value;
+ }
+ if(state===closingState&&[0,1].includes(state)){
+  const token=nativeInactiveToken(record);
+  if(token)rememberNativeInactiveSample(when,record,{record,token,state,frame:when.frame,game_time:when.game_time});
+  return null;
  }
  if(!graph.context.autochess){if(state!==2&&state!==3)return null;return undefined;}
  if(![0,1,2,3,4,5,6,7,8,9,100,101,102,103,104].includes(phase)||!Number.isInteger(round)||round<0)return null;
@@ -1074,7 +1102,10 @@ function prepareCapturedColdBinding(record){
  discardAutoChessBody();nativeAutoCache=null;
  nativeCaptureColdRebuilding=true;
  try{
-  const binding=__arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,true));
+  const binding=__arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,true,point=>{
+   const token=nativeInactiveToken(record);
+   if(token&&[0,1].includes(point.state))nativeInactiveRecords.set(record,{...point,record,token});
+  }));
   const owned=binding?JSON.parse(JSON.stringify(binding)):null;
   nativeCaptureColdBindings.set(record,owned);
   if(owned)publishNativeCapturePublication(owned,record);

@@ -967,7 +967,7 @@ function readAutoChessViewMode(manager){
 function nativeBinding(prepared=null,captureRoundStart=false){
  return typeof probeAdapter.captureBindingRead==='function'?probeAdapter.captureBindingRead(()=>nativeBindingPoint(prepared,captureRoundStart),{captureRoundStart}):nativeBindingPoint(prepared,captureRoundStart);
 }
-function nativeBindingPoint(prepared=null,captureRoundStart=false){
+function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=null){
  // Read the same five ownership roots and exact Q32.32 clock as the guarded
  // Windows sampler. The host binds this evidence to its battle serial.
  let step='root_identity';nativeAutoBindingDiagnostic=null;
@@ -992,6 +992,18 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false){
   const stateOffset=probeAdapter.autoChessStateOffset??0x228;
   const stateAddress=ptr(before.controller).add(stateOffset),state=captureRootRead('open',()=>stateAddress.readS32());
   if(state!==2&&state!==3){
+   if((state===0||state===1)&&typeof onInactive==='function'){
+    // Only the captured adapter supplies this private callback. All reads use
+    // the existing record's clock/root roles, never a delayed live fallback.
+    const opening=captureRead('clock_open',()=>checkedNativeView(clock,12));
+    const frame=opening.getUint32(0,true),fixed=opening.getBigInt64(4,true);
+    const after=currentNativeIdentity(null,'close');
+    const endState=captureRootRead('close',()=>stateAddress.readS32());
+    const closing=captureRead('clock_close',()=>checkedNativeView(clock,12));
+    if(after&&Object.keys(before).every(key=>before[key]===after[key])&&endState===state&&fixed>=0n&&
+       closing.getUint32(0,true)===frame&&closing.getBigInt64(4,true)===fixed)
+     onInactive({state,frame,game_time:Number(fixed)/4294967296});
+   }
    nativeAutoCache=null;
    return unavailable('BattleController is not PLAYING or FINISHED');
   }

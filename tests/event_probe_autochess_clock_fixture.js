@@ -53,6 +53,7 @@ function coalesced(useNativeScope) {
  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','event_probe_store.js'),'utf8'),context);
  vm.runInContext(`
   let sequence=0,stopped=false,fatal=null;
+  const probeAdapter={};
   const eventStore=new ArkdpsEventStore(),queue=eventStore.events,queueSettlementScopes=new WeakMap(),EVENT_BUFFER_LIMIT=100,coalesceEnemyHp=true;
   let enemyMaxHpReady=true;
   ${runtime.slice(recordFrom, recordTo)}

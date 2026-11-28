@@ -1619,7 +1619,7 @@ function enqueueEvent(source,kind,amount,when,proof,evidence){
  if(Object.prototype.hasOwnProperty.call(when,'native_autochess_scope'))
   event.native_autochess_scope=when.native_autochess_scope&&typeof when.native_autochess_scope==='object'
    ?{...when.native_autochess_scope}:when.native_autochess_scope;
- if(omitUnrelatedAutoChessEvent(event)){
+ if(omitNonCombatEvent(when)||omitUnrelatedAutoChessEvent(event)){
   // Callers still receive their assembled proof, so nested settlement and
   // quality bookkeeping run normally. No sequence was allocated or queued.
   delete event.sequence;return event;
@@ -1640,6 +1640,22 @@ function enqueueEvent(source,kind,amount,when,proof,evidence){
  sequence=retained.sequence;
  queueSettlementScopes.set(retained,when.settlementScope);
  return retained;
+}
+function omitNonCombatEvent(when){
+ // Preparation and cleanup do not have a combat statistics owner. Decide
+ // before allocating a sequence, while still returning the assembled proof
+ // to callers so nested writers and actor lifecycle cleanup finish normally.
+ // A native inactive permission is private and bound to this captured point;
+ // a missing/unknown scope is never evidence that an event is unrelated.
+ if(typeof probeAdapter.omitInactiveEvent==='function'&&probeAdapter.omitInactiveEvent(when)===true)return true;
+ const scope=when?.native_autochess_scope;
+ return scope?.protocol_version===1&&scope.status==='available'&&scope.verified_same_frame===true&&
+  typeof scope.scope_key==='string'&&scope.scope_key.length>0&&
+  Number.isSafeInteger(scope.round)&&scope.round>=0&&
+  [0,1,2,3,7,8,9,100,101,102,103,104].includes(scope.phase)&&
+  ['all','local'].includes(scope.collection_mode)&&
+  Number.isSafeInteger(when.frame)&&when.frame>=0&&scope.frame===when.frame&&
+  Number.isFinite(when.game_time)&&when.game_time>=0&&scope.game_time===when.game_time;
 }
 function omitUnrelatedAutoChessEvent(event){
  if(event.native_autochess_scope?.collection_mode!=='local')return false;
