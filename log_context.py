@@ -226,7 +226,7 @@ def _settings(connection, layout):
         'auto_detect': _boolean(connection, 'auto_detect', True),
         'event_observation': _boolean(layout, 'event_observation', True),
         'multiplayer_enabled': _boolean(layout, 'multiplayer_enabled', False),
-        'theme': theme if theme in ('lone-trail', 'people', 'babel') else 'lone-trail',
+        'theme': theme if theme in ('lone-trail', 'lone-trail-modern', 'people', 'babel') else 'lone-trail',
         'number_units': units if units in ('western', 'chinese') else 'western',
         'side_mode': _boolean(layout, 'side_mode', False),
         'adb_configured': bool(connection.get('adb_path')),

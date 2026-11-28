@@ -437,7 +437,7 @@ public partial class StatisticPanel : UserControl
     {
         if (appliedHudSkin == Theme.Key) return;
         appliedHudSkin = Theme.Key;
-        bool loneTrail = Theme.Key == Theme.LoneTrail;
+        bool loneTrail = Theme.IsLoneTrail;
         bool babel = Theme.IsBabel;
 
         PanelFrame.SetResourceReference(Border.BackgroundProperty, loneTrail ? "Console" : "Card");

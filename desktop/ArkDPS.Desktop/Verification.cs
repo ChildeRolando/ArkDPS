@@ -1333,9 +1333,12 @@ public partial class MainWindow
     }
     private async Task VerifyLoneTrailShell(StatisticPanel panel, string output, List<string> checks)
     {
-        Require(CurrentMetric.BorderThickness == new Thickness(1) && CurrentDps.FontSize == 32 &&
-                AverageDps.FontSize == 20 && LiveNav.BorderThickness == new Thickness(3,0,0,0) &&
-                StatusBadge.IsVisible, "Lone Trail KPI, active rail or title-bar status did not render");
+        bool modern = Theme.IsModern;
+        Require(CurrentMetric.BorderThickness == (modern ? new Thickness(1) : new Thickness(2)) &&
+                CurrentDps.FontSize == (modern ? 32 : 39) &&
+                AverageDps.FontSize == (modern ? 20 : 27) &&
+                LiveNav.BorderThickness == (modern ? new Thickness(3, 0, 0, 0) : new Thickness(2)) &&
+                StatusBadge.IsVisible, $"{Theme.Key} KPI, active rail or title-bar status did not render");
         Require(panel.Filters.IsVisible && panel.Actions.IsVisible && panel.OpenHudButton.IsVisible &&
                 panel.Category.ActualHeight == 28 && panel.OpenHudButton.ActualHeight == 28 &&
                 panel.PanelMenuButton.ContextMenu.Items.Contains(panel.DeleteButton),
@@ -1345,7 +1348,7 @@ public partial class MainWindow
                     panel.EffectiveOnly.IsChecked != panel.OverflowDamage.IsChecked,
                     "ranking damage basis did not show a single selected segment");
         var root = (FrameworkElement)Content;
-        File.WriteAllBytes(Path.Combine(output,"lone-trail-toolbar.png"),Screenshot.CaptureRegion(root,panel.Selectors));
+        File.WriteAllBytes(Path.Combine(output,Theme.Key+"-toolbar.png"),Screenshot.CaptureRegion(root,panel.Selectors));
 
         try
         {
@@ -1357,7 +1360,7 @@ public partial class MainWindow
                     $"waiting overview did not show its recovery entry: waiting={WaitingTrend.IsVisible}, " +
                     $"trend={CompactTrend.IsVisible}, metrics={MetricCards.IsVisible}, " +
                     $"status={WaitingTrendStatus.Text}, settings={WaitingTrendSettings.IsVisible}/{WaitingTrendSettings.IsEnabled}");
-            File.WriteAllBytes(Path.Combine(output,"lone-trail-empty.png"),Screenshot.CaptureRegion(root,LiveOverviewFrame));
+            File.WriteAllBytes(Path.Combine(output,Theme.Key+"-empty.png"),Screenshot.CaptureRegion(root,LiveOverviewFrame));
             UpdateWaitingTrend("waiting", "观察中·等待进入战斗", hasBattle: true, arkPieListening: true);
             Require(!WaitingTrend.IsVisible && CompactTrend.IsVisible && MetricCards.IsVisible,
                     "waiting after a battle hid the retained overview");
@@ -1367,7 +1370,7 @@ public partial class MainWindow
             UpdateLiveStatus(State.Text("status"),State.Text("status_text"));
             await Settle();
         }
-        checks.Add("Lone Trail visual hierarchy, grouped ranking controls and waiting overview");
+        checks.Add(Theme.Key+" visual hierarchy, grouped ranking controls and waiting overview");
     }
 
     private async Task RunRateNoticeChecks(string id)
@@ -2946,7 +2949,7 @@ public partial class MainWindow
                     hudPanel.PanelFrame.BorderThickness == new Thickness() &&
                     titleRegion.ActualWidth*originalHud.DisplayScale >= originalHud.ActualWidth - 2,
                     "HUD does not fill its window or retains the extra frame");
-            bool loneTrail=theme==Theme.LoneTrail;
+            bool loneTrail=Theme.IsLoneTrail;
             Require(originalHud.IsTitleDragSource(titleRegion.InputHitTest(new Point(2,2)) as DependencyObject) &&
                     originalHud.IsTitleDragSource(titleRegion.InputHitTest(new Point(titleRegion.ActualWidth*.68,
                         titleRegion.ActualHeight/2)) as DependencyObject) &&
@@ -2978,8 +2981,7 @@ public partial class MainWindow
             Screenshot.Window(this,Path.Combine(output,theme+"-enemies.png"));
             await Navigate("live");await Settle();
             Screenshot.Window(this,Path.Combine(output,theme+"-main.png"));Screenshot.Window(originalHud,Path.Combine(output,theme+"-hud.png"));
-            if (loneTrail) await VerifyLoneTrailShell(Panels[id], output, checks);
-            var selected=State.Get("history_selected");
+            if (loneTrail) await VerifyLoneTrailShell(Panels[id], output, checks);            var selected=State.Get("history_selected");
             if(selected.ValueKind==JsonValueKind.Object)
             {
                 await Navigate("history");

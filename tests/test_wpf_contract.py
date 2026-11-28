@@ -123,7 +123,22 @@ def test_wpf_picker_and_worker_offer_lone_trail_people_and_babel():
     name = '{http://schemas.microsoft.com/winfx/2006/xaml}Name'
     picker = next(combo for combo in xaml.iter(wpf + 'ComboBox') if combo.get(name) == 'Skin')
     assert tuple(item.get('Tag') for item in picker.findall(wpf + 'ComboBoxItem')) == THEMES
-    assert THEMES == ('lone-trail', 'people', 'babel')
+    assert THEMES == ('lone-trail', 'lone-trail-modern', 'people', 'babel')
+
+
+def test_modern_skin_reuses_lone_trail_family_without_replacing_it():
+    """孤星·现代是新增皮肤：原孤星字典保持原样，两套主题字典同时存在。"""
+    themes = ROOT/'desktop/ArkDPS.Desktop/Themes'
+    original = (themes/'MainWindow.LoneTrail.xaml').read_text('utf-8')
+    modern = (themes/'MainWindow.LoneTrailModern.xaml').read_text('utf-8')
+    assert 'FrameSurface' in original and 'FrameSurface' in modern
+    # 原孤星保留浅色金属渐变顶栏与粗描边；现代版是哑光深色表面阶梯。
+    assert '#F4F5F6' in original and '#83909B' in original
+    assert 'Color="#F4F5F6"' not in modern and 'Color="#83909B"' not in modern
+    assert '#0B0F14' in modern and 'Brush.Surface.Canvas' in modern
+    source = (ROOT/'desktop/ArkDPS.Desktop/App.xaml.cs').read_text('utf-8')
+    assert 'LoneTrailModern = "lone-trail-modern"' in source
+    assert source.count('IsLoneTrail') >= 1
 
 
 def test_pc_event_settings_use_the_existing_connection_contract():

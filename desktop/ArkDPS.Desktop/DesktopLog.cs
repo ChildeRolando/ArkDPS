@@ -47,6 +47,7 @@ internal static class DesktopLog
             {
                 Theme.People => Theme.People,
                 Theme.Babel => Theme.Babel,
+                Theme.LoneTrailModern => Theme.LoneTrailModern,
                 _ => Theme.LoneTrail
             },
             number_units = layout.Text("number_units") == "chinese" ? "chinese" : "western",

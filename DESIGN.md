@@ -4,7 +4,7 @@ Operate surface: Windows C# / .NET 10 / WPF. The Lone Trail v1.0 materials guide
 
 ## Composition and skins
 
-The common WPF templates and dynamic brush resources support three skins. Default 孤星 layers five matte surfaces with translucent hairlines, a 3-DIP orange navigation rail and a 32-DIP cyan team DPS reading. 人们，我们。 (People, A People) uses red accents, warm paper, dark steel and city artwork. 巴别塔 (Babel) pairs an ivory fractured-tower masthead with charcoal records, fine battle-time ticks and restrained crimson selection.
+The common WPF templates and dynamic brush resources support four skins. Default 孤星 keeps the original brushed-metal light panels, orange accents and dense sidebar artwork. 孤星·现代 (Lone Trail Modern) publishes the ARK-28 redesign as a separate skin: five matte dark surfaces with translucent hairlines, a 3-DIP orange navigation rail and a 32-DIP cyan team DPS reading. 人们，我们。 (People, A People) uses red accents, warm paper, dark steel and city artwork. 巴别塔 (Babel) pairs an ivory fractured-tower masthead with charcoal records, fine battle-time ticks and restrained crimson selection.
 
 The live ranking toolbar groups filters, damage basis and HUD actions. Panel deletion and duplication are in the panel menu. Panel creation and reconnection are in the ranking footer menu, and connection settings offer reconnection directly. The title-bar status pill shows the current observer state and sampled FPS. An empty trend offers a connection settings entry before the first battle. Returning to the lobby with a retained snapshot keeps its readings and trend visible.
 

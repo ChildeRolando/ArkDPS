@@ -60,6 +60,158 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
     assert all(r['data']['async_capture']['captured_prefix_lag_records'] == 2 for r in rows[1:])
 
 
+@pytest.fixture
+def opening_pressure(monkeypatch):
+    from battle_lifecycle import BattleFeed
+    from native_pc import native_hook_source as module
+    from roster import RosterSnapshot
+
+    observer = probe()
+    observer._sampling_supported = True
+    observer.binding = SimpleNamespace(bind=lambda _operation, raw: raw)
+    collector = observer.collector
+    collector.process.pid, collector.process.process_instance = 123, (123, 99)
+    state = SimpleNamespace(now=0., calls=[], records=[], feed=BattleFeed())
+    absent = dict(battle=None, ready=False, transiting=False, source='', target='', state=None)
+    state.lifecycle, state.read_error = absent, None
+    raw = untimed_async()
+    raw.update(reserved_ticket=20, processed_ticket=20, closed_ticket=20, published_ticket=20,
+               published_event_sequence=7, delivered_event_sequence=7,
+               captured_prefix_lag_records=0, publication_lag_records=0, read_prefix_lag_events=0,
+               sampling=dict(version=1, plan_available=True, attempts=120, serial='2',
+                             request='8', completed_request='6', retry_reason='sampling_capture_error_4'))
+    state.response = dict(retry=True, native_sample_request='8',
+                          mark_retry_reason='native_fresh_publication_not_ready', native_async_capture=raw)
+
+    def request(operation, **arguments):
+        assert operation == 'mark'
+        state.calls.append(arguments.get('sampling'))
+        return deepcopy(state.response)
+
+    def read_lifecycle():
+        state.calls.append('lifecycle')
+        if state.read_error is not None:
+            raise state.read_error
+        return deepcopy(state.lifecycle)
+
+    def read_guarded_pair(lifecycle):
+        state.calls.append('pair')
+        return (dict(battle_identity=lifecycle['battle'], state=lifecycle['state'], frame=30,
+                     game_time=1., rows=[dict(id='a')], session='battle'), RosterSnapshot(30))
+
+    observer._pipe = SimpleNamespace(request=request)
+    observer.set_request_timing_audit(lambda kind, data: state.records.append((kind, data)), enabled=lambda: False)
+    collector.read_lifecycle, collector.read_guarded_pair = read_lifecycle, read_guarded_pair
+    monkeypatch.setattr(module.time, 'perf_counter', lambda: state.now)
+    state.acquire = lambda: state.feed.acquire(collector, observer)
+    return state
+
+
+def test_confirmed_idle_pressure_is_coalesced_with_an_exact_recovery_summary(opening_pressure, tmp_path):
+    from capture_cli import json_value
+    from desktop_audit import DesktopCaptureJournal
+
+    state = opening_pressure
+    for now in (0., .5, 2., 8., 11.5):
+        state.now = now
+        observation = state.acquire()
+        assert (observation.kind, observation.reason) == ('waiting', 'battle_absent')
+    assert state.calls == ['fresh', 'lifecycle'] * 5
+    assert [row['phase'] for _, row in state.records] == ['waiting']
+
+    state.now = 12.
+    state.lifecycle.update(battle=(42,), ready=True, state=2)
+    state.response.update(retry=False, frame=30, game_time=1., sequence=7, epoch=1,
+                          native_publication=publication())
+    state.response['native_async_capture']['sampling'].update(
+        request='8', completed_request='8', retry_reason='')
+    assert state.acquire().kind == 'sample'
+    assert state.calls[-4:] == ['fresh', 'lifecycle', 'pair', 'confirm']
+    assert [row['phase'] for _, row in state.records] == ['waiting', 'recovered']
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=lambda *a, **k: dict(kind='log_header', data=dict(debug_mode=False)),
+                               debug_mode=lambda: False) as journal:
+        for kind, data in state.records:
+            journal.write(kind, dict(data, private='not exported'))
+    rows = [json.loads(line) for line in next(tmp_path.glob('wpf-*.jsonl')).read_text(encoding='utf-8').splitlines()]
+    pressure = [row['data'] for row in rows if row['kind'] == 'native_capture_pressure']
+    assert [(row['phase'], row['waiting_retry_count'], row['waiting_duration_ms']) for row in pressure] == [
+        ('waiting', 1, 0), ('recovered', 5, 12000)]
+    assert all('private' not in row for row in pressure)
+
+
+def test_first_entering_battle_failure_keeps_elapsed_pressure_timer(opening_pressure):
+    from event_capture import CaptureRetry
+
+    state = opening_pressure
+    for now in (0., 2., 10.):
+        state.now = now
+        assert state.acquire().kind == 'waiting'
+
+    state.now = 10.5
+    state.lifecycle.update(battle=(42,), ready=True, state=2)
+    sampling = state.response['native_async_capture']['sampling']
+    sampling['retry_reason'] = 'sampling_projection_not_ready'
+    with pytest.raises(CaptureRetry):
+        state.acquire()
+    assert [row['phase'] for _, row in state.records] == ['waiting', 'pending']
+    assert state.records[-1][1]['async_capture']['sampling']['retry_reason'] == 'sampling_projection_not_ready'
+
+    state.now = 11.
+    state.response.update(retry=False, frame=30, game_time=1., sequence=7, epoch=1,
+                          native_publication=publication())
+    sampling.update(request='8', completed_request='8', retry_reason='')
+    assert state.acquire().kind == 'sample'
+    assert [row['phase'] for _, row in state.records] == ['waiting', 'pending', 'recovered']
+    assert state.records[-1][1]['waiting_retry_count'] == 3
+
+
+@pytest.mark.parametrize('lifecycle', ['unknown', 'initializing', 'battle', 'settlement'])
+def test_missing_root_remains_diagnostic_outside_confirmed_idle(opening_pressure, lifecycle):
+    from event_capture import CaptureRetry
+
+    state = opening_pressure
+    assert state.acquire().kind == 'waiting'
+    if lifecycle == 'unknown':
+        state.read_error = CaptureRetry('lifecycle is not known')
+    elif lifecycle == 'initializing':
+        state.lifecycle.update(battle=(42,), state=1)
+    elif lifecycle == 'battle':
+        state.lifecycle.update(battle=(42,), ready=True, state=2)
+    else:
+        state.lifecycle.update(transiting=True, target='battle_finish')
+
+    for now in (1., 3., 4.):
+        state.now = now
+        if lifecycle in ('unknown', 'battle'):
+            with pytest.raises(CaptureRetry):
+                state.acquire()
+        else:
+            assert state.acquire().kind == 'waiting'
+    assert state.calls.count('fresh') == 4
+    phases = [row['phase'] for _, row in state.records]
+    assert phases[0] == 'waiting'
+    assert phases[1:] and set(phases[1:]) == {'pending'}
+
+
+@pytest.mark.parametrize('condition', ['projection', 'queue_failure', 'queue_lag', 'mode_change'])
+def test_confirmed_absence_does_not_mask_other_capture_pressure(opening_pressure, condition):
+    state = opening_pressure
+    raw = state.response['native_async_capture']
+    if condition == 'projection':
+        raw['sampling']['retry_reason'] = 'sampling_projection_not_ready'
+    elif condition == 'queue_failure':
+        raw['failure_code'] = 1
+    elif condition == 'queue_lag':
+        raw.update(reserved_ticket=21, captured_prefix_lag_records=1)
+    else:
+        raw['desired_mode_epoch'] += 1
+    for now in (0., 2.):
+        state.now = now
+        assert state.acquire().kind == 'waiting'
+    assert [row['phase'] for _, row in state.records] == ['pending']
+
+
 def test_pressure_reason_and_identity_are_not_taken_from_arbitrary_text():
     data = dict(schema=1, source='native_runtime', phase='pending', reason='C:/private', async_capture=clean())
     assert _performance_fields('native_capture_pressure', data) is None
