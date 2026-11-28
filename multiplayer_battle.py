@@ -115,6 +115,7 @@ class MultiplayerBattleStatistics:
         self._retired_event_scopes = set()
         self._retired_settlement_scopes = {}
         self._settlement_failure_samples = None
+        self._settlement_quality_failure = None
         self._presence_point = None
         self._presence_deployments = {}
         self._presence_skill_replaced = set()
@@ -222,6 +223,7 @@ class MultiplayerBattleStatistics:
                 self._retired_settlement_scopes.clear()
         self._enabled = True
         self._base_round = round_id
+        self._settlement_quality_failure = None
         self._epoch += 1
         self._native_mode = context is not None
         self._collection_mode = context.get('collection_mode', 'all') if context is not None else 'all'
@@ -937,6 +939,46 @@ class MultiplayerBattleStatistics:
             raise StreamGap('multiplayer watermark has a missing tail')
         return events, {seq: event for seq, event in pending.items() if seq > through}
 
+    def _note_settlement_quality_failure(self, sample, payload, localization, issues=None):
+        """Detach one finite diagnostic; it never certifies quality or amounts."""
+        previous = self._settlement_quality_failure
+        if previous is not None and not (previous['localization'] == 'owner'
+                                        and localization in ('global_unlocalized', 'global_invalid')):
+            return
+        flag = lambda value: value if type(value) is bool else None
+        point = payload.get('damage_settlement_first_issue')
+        point = point if type(point) is dict else {}
+        first = {}
+        for key, maximum in (('frame', 0xffffffff), ('sequence', 2**53-1)):
+            value = point.get(key)
+            if type(value) is int and 0 <= value <= maximum:
+                first[key] = value
+        when = point.get('game_time')
+        if type(when) in (int, float) and 0 <= when <= 1e12 and isfinite(when):
+            first['game_time'] = when
+        # Reasons are source text, so only exact known categories may survive.
+        reasons = {'unverified enemy settlement domain': 'target_domain',
+                   'nested modifier changed target settlement scope': 'nested_scope',
+                   'missing same-hit target or output settlement proof': 'missing_hit_proof'}
+        first['reason_code'] = reasons.get(point.get('reason'), 'unknown') if type(point.get('reason')) is str else 'unknown'
+        context = sample.get('autochess_context')
+        context = context if type(context) is dict else {}
+        scope = {key: context[key] for key in ('phase', 'round')
+                 if type(context.get(key)) is int and 0 <= context[key] <= 0xffffffff}
+        observed = {}
+        frame, when = sample.get('frame'), sample.get('game_time')
+        if type(frame) is int and 0 <= frame <= 0xffffffff:
+            observed['frame'] = frame
+        if type(when) in (int, float) and 0 <= when <= 1e12 and isfinite(when):
+            observed['game_time'] = when
+        self._settlement_quality_failure = dict(version=1, localization=localization,
+            ready=flag(payload.get('damage_settlement_ready', payload.get('enemy_damage_ready'))),
+            unknown=flag(payload.get('damage_settlement_unknown', payload.get('enemy_damage_unknown'))),
+            unlocalized=flag(payload.get('damage_settlement_unlocalized_unknown')),
+            scope=scope, observed_at=observed, producer_first_issue=first,
+            validated_source_issue_count=len(issues) if issues is not None else None,
+            validated_source_uids=sorted({issue['source_character_uid'] for issue in issues}) if issues is not None else [])
+
     def _settlement_quality(self, sample, payload):
         failures = settlement_failure_samples(payload)
         if failures is not None:
@@ -948,6 +990,7 @@ class MultiplayerBattleStatistics:
         if ready is True and unknown is False and settlement_source_quality_clear(payload):
             return
         reason = '结算事件质量未完整确认'
+        issues = None
         if self._native_mode and ready is True and unknown is True:
             issues = verified_autochess_settlement_source_issues(
                 sample, payload, retired_scopes=self._retired_settlement_scopes)
@@ -985,10 +1028,13 @@ class MultiplayerBattleStatistics:
                     if state == 'owned':
                         owners.append((uid, actor))
                 else:
+                    self._note_settlement_quality_failure(sample, payload, 'owner', issues)
                     for uid, actor in owners:
                         self._players[uid].statistics.settlement_source_incomplete.add(self._source_key(actor, uid))
                         self._player_reasons[uid].add(reason)
                     return
+        self._note_settlement_quality_failure(sample, payload,
+            'global_unlocalized' if payload.get('damage_settlement_unlocalized_unknown') is True else 'global_invalid', issues)
         self._reasons.add(reason)
         for player in self._players.values():
             player.statistics.settlement_stream_incomplete = True
@@ -1546,6 +1592,8 @@ class MultiplayerBattleStatistics:
         if self._settlement_failure_samples is not None:
             result.update(damage_settlement_failure_samples_version=1,
                           damage_settlement_failure_samples=deepcopy(self._settlement_failure_samples))
+        if self._settlement_quality_failure is not None:
+            result['settlement_quality_diagnostic'] = deepcopy(self._settlement_quality_failure)
         if self._native_mode:
             phase = self._context['phase']
             context_available = self._active_context is not None

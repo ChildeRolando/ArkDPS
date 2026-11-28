@@ -37,7 +37,7 @@ const synthetic=(count,order=after,lethal=false)=>({
  steps:Array.from({length:count},(_,i)=>[i%2===0?blaze:null,
   (order===after?180:200)-i,(order===after?179:199)-i,1]),
 });
-const faults=['parent_real_missing','parent_final_hp_changed','parent_checkpoint_pending',
+const faults=['parent_real_missing','parent_final_hp_changed','parent_checkpoint_pending_missing_delta',
  'child_real_changed','child_hp_discontinuous','child_cancelled','child_overlaps',
  'child_source_pointer','child_source_cid','child_source_uid','child_source_instance',
  'child_target_cid','child_target_class','child_shield_unknown','child_record_changed',
@@ -83,9 +83,10 @@ function run(platform,row,fault=null){
   f.write(target.add(0x40),fixed(openingHp));apply.onLeave.call(foreign);foreign=null;
  }
  take.onEnter.call(parentHit,[target,modifier,f.ptr(0)]);
- if(!childFirst&&fault!=='parent_checkpoint_pending')take.onLeave.call(parentHit);
+ const parentPending=row.parentTargetPending||fault==='parent_checkpoint_pending_missing_delta';
+ if(row.parentTargetReturnedBeforeHp||!childFirst&&!parentPending)take.onLeave.call(parentHit);
  if(!childFirst){
-  f.write(modifier.add(0x48),fixed(fault==='parent_real_missing'?0:parentReal));
+  f.write(modifier.add(0x48),fixed(['parent_real_missing','parent_checkpoint_pending_missing_delta'].includes(fault)?0:parentReal));
   f.write(target.add(0x40),fixed(parentAfter));
  }else if(fault==='children_first_checkpoint_nonzero')f.write(modifier.add(0x48),fixed(-1));
 
@@ -153,12 +154,12 @@ function run(platform,row,fault=null){
    hp_before:hpBefore,hp_after:hpAfter,nominal_amount:amount});
  }
  if(childFirst){
-  take.onLeave.call(parentHit);
+  if(!row.parentTargetReturnedBeforeHp)take.onLeave.call(parentHit);
   f.write(modifier.add(0x48),fixed(fault==='zero_parent_nonzero_real'?-1:
    fault==='children_first_missing_parent_real'?0:parentReal));
   if(fault==='zero_parent_cancelled')f.write(modifier.add(0x70),1);
   f.write(target.add(0x40),fixed(parentAfter+(fault==='children_first_parent_hp_disagrees'?1:0)));
- }else if(fault==='parent_checkpoint_pending')take.onLeave.call(parentHit);
+ }else if(parentPending)take.onLeave.call(parentHit);
  if(fault==='parent_final_hp_changed')f.write(target.add(0x40),fixed(123));
  apply.onLeave.call(outer);
  if(foreign)apply.onLeave.call(foreign);
@@ -174,6 +175,10 @@ const output={};
 for(const platform of ['android','native_pc']){
  output[platform]={
   valid:[...rows,synthetic(1),synthetic(3),synthetic(16),synthetic(2,before,true),
+   {...synthetic(2,before),name:'target_returned_before_hp_children_first',parentTargetReturnedBeforeHp:true},
+   // The former parent_checkpoint_pending negative had a complete native
+   // debit. Preserve that input as positive; missing-delta pending stays bad.
+   {...synthetic(2),name:'target_pending_after_hp_parent_first',parentTargetPending:true},
    {...synthetic(1),name:'owned_child_same_source_as_parent',steps:[[qiu,180,179,1]]},
    {...synthetic(2),name:'different_target_untracked_thread_is_independent',parallel:true},
    {...synthetic(2),name:'same_target_thread_completed_before_hp_anchor',completedBeforeAnchor:true}].map(row=>run(platform,row)),

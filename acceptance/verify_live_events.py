@@ -804,7 +804,7 @@ def pc_mechanism_evidence(events):
 
     chain_records = [event for event in events if chain_key in proof_of(event)
                      and not (_single_settlement_event(event) and isinstance(proof_of(event)[chain_key], dict)
-                              and proof_of(event)[chain_key].get('version') == 2)]
+                              and proof_of(event)[chain_key].get('version') in (2, 3))]
     if chain_records:
         by_sequence = {}
         for event in events:
@@ -952,6 +952,7 @@ def pc_mechanism_evidence(events):
 
     def modern_child(parent, child):
         return (isinstance(child, dict) and settled(child) and hp_evidence(child)
+            and type(child.get('damage_type')) is int and child['damage_type'] in (1, 2, 3, 5)
             and type(child.get('sequence')) is int and by_sequence.get(child['sequence']) is child
             and child['sequence'] < parent['sequence'] and child['sequence'] not in used_child_bursts
             and clock_equal(parent, child) and same_scope(parent, child) and target_equal(parent, child)
@@ -982,6 +983,121 @@ def pc_mechanism_evidence(events):
             return checkpoint
         return None
 
+    def modern_tree_witness(parent, chain):
+        """v3 keeps HP topology distinct from actual record commit order."""
+        fields = {'version', 'ordering', 'target_uid', 'parent_real_delta',
+                  'parent_hp_before', 'parent_hp_after', 'children'}
+        if (set(chain) != fields or chain.get('ordering') != 'parent_before_children'
+                or chain.get('target_uid') != parent.get('target_uid')
+                or type(chain.get('children')) is not list or not 2 <= len(chain['children']) <= 16):
+            return None
+        nodes, order, owners = {parent['sequence']: parent}, [], {}
+        step_fields = {'source', 'settlement_sequence', 'hp_before', 'hp_after',
+                       'real_delta', 'parent_settlement_sequence'}
+        for step in chain['children']:
+            if (not isinstance(step, dict) or not step_fields <= set(step) <= step_fields | {'source_character_uid'}
+                    or type(step.get('settlement_sequence')) is not int):
+                return None
+            seq = step['settlement_sequence']
+            owner = step['parent_settlement_sequence']
+            if owner is None:
+                owner = parent['sequence']
+            if (type(owner) is not int or not 0 < seq < owner <= parent['sequence'] or seq in nodes):
+                return None
+            child = by_sequence.get(seq)
+            if (not isinstance(child, dict) or not settled(child) or not hp_evidence(child)
+                    or type(child.get('damage_type')) is not int or child['damage_type'] not in (1, 2, 3, 5)
+                    or not clock_equal(parent, child) or not same_scope(parent, child) or not target_equal(parent, child)
+                    or child['shield_absorbed'] != 0 or child['real_delta'] >= 0
+                    or child['amount'] != -child['real_delta'] or child.get('killed') is not (child['hp_after'] == 0)
+                    or not actor_equal(step, child)
+                    or not (owned_actor(child) or child.get('source') is None
+                            and child.get('source_character_uid') is None and child['damage_type'] == 5)
+                    or any(not number(step[key]) or step[key] != child[key]
+                           for key in ('hp_before', 'hp_after', 'real_delta'))):
+                return None
+            nodes[seq], owners[seq] = child, owner
+            order.append(seq)
+        if any(owner not in nodes for owner in owners.values()) or not any(
+                owner != parent['sequence'] for owner in owners.values()):
+            return None
+
+        def subtree(seq, depth):
+            if depth > 16:
+                return None
+            event = nodes[seq]
+            direct = [key for key in order if owners[key] == seq]
+            proof = proof_of(event)
+            own_chain, scalar = proof.get(chain_key), proof.get('nested_settlement')
+            if not direct:
+                return [seq] if own_chain is None and scalar is None else None
+            checkpoint = modern_target_callback(event)
+            if (not owned_actor(event) or type(event.get('damage_type')) is not int
+                    or event['damage_type'] not in (1, 2, 3)
+                    or not modern_modifier_observed(event) or checkpoint is None
+                    or checkpoint['hp_before'] != event['hp_before']):
+                return None
+            if scalar is not None:
+                scalar_fields = {'target_uid', 'parent_real_delta', 'parent_hp_before', 'parent_hp_after',
+                                 'child_hp_before', 'child_hp_after', 'child_real_delta'}
+                if (own_chain is not None or not isinstance(scalar, dict) or set(scalar) != scalar_fields
+                        or len(direct) != 1 or scalar['target_uid'] != event['target_uid']
+                        or any(owners[key] in direct for key in order)
+                        or any(not number(scalar['parent_' + key]) or scalar['parent_' + key] != event[key]
+                               for key in ('hp_before', 'hp_after', 'real_delta'))
+                        or any(not number(scalar['child_' + key]) or scalar['child_' + key] != nodes[direct[0]][key]
+                               for key in ('hp_before', 'hp_after', 'real_delta'))):
+                    return None
+            elif (not isinstance(own_chain, dict) or set(own_chain) != fields
+                    or type(own_chain.get('version')) is not int or own_chain['version'] not in (2, 3)
+                    or own_chain['ordering'] != 'parent_before_children'
+                    or own_chain['target_uid'] != event['target_uid']
+                    or any(not number(own_chain['parent_' + key]) or own_chain['parent_' + key] != event[key]
+                           for key in ('hp_before', 'hp_after', 'real_delta'))):
+                return None
+            flat = [seq]
+            for child in direct:
+                part = subtree(child, depth + 1)
+                if part is None:
+                    return None
+                flat.extend(part)
+            hp = event['hp_after']
+            for child in flat[1:]:
+                if nodes[child]['hp_before'] != hp:
+                    return None
+                hp = nodes[child]['hp_after']
+            if own_chain is not None:
+                expected = flat[1:] if own_chain['version'] == 3 else direct
+                if own_chain['version'] == 3 and not any(owners[key] != seq for key in flat[1:]):
+                    return None
+                if own_chain['version'] == 2 and any(owners[key] in direct for key in order):
+                    return None
+                steps = own_chain['children']
+                if type(steps) is not list or len(steps) != len(expected):
+                    return None
+                for step, child in zip(steps, expected):
+                    allowed = {'source', 'settlement_sequence', 'hp_before', 'hp_after', 'real_delta'}
+                    if own_chain['version'] == 3:
+                        allowed.add('parent_settlement_sequence')
+                    if (not isinstance(step, dict) or not allowed <= set(step) <= allowed | {'source_character_uid'}
+                            or type(step['settlement_sequence']) is not int or step['settlement_sequence'] != child
+                            or not actor_equal(step, nodes[child])
+                            or any(step[key] != nodes[child][key] for key in ('hp_before', 'hp_after', 'real_delta'))
+                            or own_chain['version'] == 3 and step['parent_settlement_sequence'] != (
+                                None if owners[child] == seq else owners[child])):
+                        return None
+                if own_chain['version'] == 2 and any(a >= b for a, b in zip(expected, expected[1:])):
+                    return None
+            return flat
+
+        flattened = subtree(parent['sequence'], 0)
+        if flattened != [parent['sequence'], *order]:
+            return None
+        return dict(ordering='parent_before_children', parent_sequence=parent['sequence'],
+                    parent_settlement_sequence=parent['sequence'], child_kind='damage_settlement',
+                    children=[dict(settlement_sequence=seq) for seq in order],
+                    _tree_edges=owners)
+
     def modern_witness(parent):
         sequence = parent.get('sequence')
         proof = proof_of(parent)
@@ -996,6 +1112,8 @@ def pc_mechanism_evidence(events):
             return None
         chain = proof.get(chain_key)
         scalar = proof.get('nested_settlement')
+        if isinstance(chain, dict) and type(chain.get('version')) is int and chain['version'] == 3:
+            return None if scalar is not None else modern_tree_witness(parent, chain)
         if chain is not None:
             fields = {'version', 'ordering', 'target_uid', 'parent_real_delta', 'parent_hp_before',
                       'parent_hp_after', 'children'}
@@ -1093,8 +1211,16 @@ def pc_mechanism_evidence(events):
             witness.update(child_sequence=children[0]['sequence'], child_settlement_sequence=children[0]['sequence'])
         return witness
 
+    tree_owners = {}
     for parent in modern_parents:
         witness = modern_witness(parent)
+        if witness is not None:
+            edges = witness.pop('_tree_edges', {child['settlement_sequence']: parent['sequence']
+                                                for child in witness['children']})
+            if any(seq in tree_owners and tree_owners[seq] != owner for seq, owner in edges.items()):
+                witness = None
+            else:
+                tree_owners.update(edges)
         if witness is None:
             nested_bad.append(parent['sequence'])
         else:
