@@ -299,6 +299,12 @@ def test_real_assist_round_scope_switch_starts_empty_then_shows_only_new_hits(tm
     battle.native_round += 1
     battle.autochess_epoch += 1
     battle.advance(3)
+    commits = list(battle.commits)
+    assert battle.poll().kind == 'preparing'
+    assert battle.commits == commits
+    # A new round header alone cannot certify an empty next combat. The real
+    # clock reset establishes that boundary before the UI receives its sample.
+    battle.advance(0)
     assert battle.poll().kind == 'sample'
     state.accept('sample', battle.runtime.display_sample())
     empty = state.snapshot()

@@ -28,16 +28,28 @@ def test_rejected_pending_release_is_not_reinitialized_or_acknowledged(monkeypat
     assert source.range_reads==reads
     case.advance(2.5,next_round=True)
     successor=source.poll()
-    assert source.runtime.sessions.generation>first.generation
+    assert successor.kind=='preparing'
+    assert source.runtime.sessions.generation==first.generation
     assert source.commits==[0,1] and len(source.queue)==1
     assert source.runtime.sessions.event_status=='gap'
-    assert successor.events=={'error':'rejected pending prefix remains unacknowledged'}
+    assert successor.events is None
     assert source.runtime.sessions.capture.closed
     assert source.runtime.sessions.capture.rejected_pending_prefix.through==2
     case.advance(3)
     source.poll()
     assert source.commits==[0,1] and len(source.queue)==1
     assert source.runtime.sessions.event_status=='gap'
+    # A genuine new-scope hit cannot erase the unadmitted old 75 either.
+    # There is still no proof authorizing a new baseline across that prefix.
+    case.advance(3.5,amount=43)
+    assert source.poll().kind=='preparing'
+    assert source.runtime.sessions.generation==first.generation
+    assert source.commits==[0,1] and len(source.queue)==2
+    assert [event['sequence'] for event in source.queue]==[2,3]
+    assert [event['amount'] for event in source.queue]==[75,43]
+    assert source.runtime.sessions.event_status=='gap'
+    assert source.runtime.sessions.capture.closed
+    assert source.runtime.sessions.capture.rejected_pending_prefix.through==2
 
 
 @pytest.mark.parametrize('debug',[False,True])
