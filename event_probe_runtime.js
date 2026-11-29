@@ -933,16 +933,34 @@ function atomicOpenTransactionForWrite(targetId,thread){
  return found?{tx:found,cross:true}:null;
 }
 function atomicRootTransactionFor(when,thread){
- let tx=atomicTransactions.get(atomicTxKey(when,thread));
+ const key=atomicTxKey(when,thread);
+ let tx=atomicTransactions.get(key);
+ // A closed transaction must never be reused: the next root frame starts a
+ // fresh ledger. (Reuse silently dropped every frame after the first.)
+ if(tx&&tx.closed)tx=undefined;
  if(!tx){
   if(atomicTransactions.size>=ATOMIC_TX_LIMIT){
    const oldest=atomicTransactions.keys().next();
    if(!oldest.done)atomicTransactions.delete(oldest.value);
   }
   tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:new Map(),
-   closed:false,overflowed:false};atomicTransactions.set(atomicTxKey(when,thread),tx);
+   closed:false,overflowed:false};atomicTransactions.set(key,tx);
  }
  return tx;
+}
+// A frame enters at game time T. If an open transaction has already run far
+// past that (a skipped onLeave cannot keep a real call tree alive for long),
+// the slot is stranded: close it conservatively and start a fresh one. This
+// bounds resource use without ever certifying the stranded transaction.
+const ATOMIC_TX_STALE_SECONDS=5;
+function atomicReclaimStaleTransaction(when,thread){
+ const tx=atomicTransactions.get(atomicTxKey(when,thread));
+ if(!tx||tx.closed)return;
+ const started=tx.enteredAt;
+ if(!Number.isFinite(started)||!Number.isFinite(when?.game_time))return;
+ if(when.game_time-started<=ATOMIC_TX_STALE_SECONDS)return;
+ tx.overflowed=true;
+ atomicTransactions.delete(atomicTxKey(when,thread));
 }
 // Hook B: genuine HP change; credit the nearest active same-target frame.
 // Unattributed changes still move the target ledger so conservation stays
@@ -1004,6 +1022,8 @@ function atomicMaxHpRebase(targetId,hpBefore,hpAfter,threadId){
 function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
  if(stopped||fatal||!enemyDamageReady)return;
  try{
+  // Reclaim a slot stranded by a skipped onLeave before reusing it.
+  atomicReclaimStaleTransaction(scope.when,threadId);
   const tx=atomicRootTransactionFor(scope.when,threadId);
   if(tx.overflowed||tx.stack.length>=ATOMIC_MAX_STACK||tx.frames.size>=ATOMIC_MAX_FRAMES){
    tx.overflowed=true;return;
@@ -1022,6 +1042,7 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
   atomicTouchTarget(tx,target,hpBefore,shieldBefore);
   tx.frames.set(frame.frameId,frame);
   tx.stack.push(frame);scope.atomicFrameId=frame.frameId;
+  if(tx.enteredAt===undefined&&Number.isFinite(scope.when?.game_time))tx.enteredAt=scope.when.game_time;
  }catch(e){/* Atomic attribution never blocks the existing settlement path. */}
 }
 // Hook A exit: pop frame. When the root frame closes, run the single
@@ -1049,6 +1070,13 @@ function atomicFrameExit(scope,hpAfter,shieldAfter,threadId){
   }
   frame.exitedAtZero=Number.isFinite(hpAfter)&&hpAfter<=0;
   scope.atomicFrameClosed=frame;
+  // A skipped child onLeave can leave it stuck above the root on the stack.
+  // Closing the root frame (parentFrameId 0) is the authoritative end of the
+  // transaction: drop any stuck inner frames, mark the transaction overflowed
+  // so it can never certify a false "conserved", then close. This keeps a
+  // single leaked callback from stranding the slot for the rest of the round.
+  const lostInner=frame.parentFrameId===0&&tx.stack.length>0;
+  if(lostInner){tx.stack.length=0;tx.overflowed=true;}
   if(tx.stack.length>0){
    // A child frame can publish its settlement before the enclosing root
    // transaction closes, so conservation for it is not known yet. Publish a
@@ -4149,7 +4177,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      // must be available while this frame's settlement record is still being
      // published. The target's HP endpoints come from the genuine setter
      // hooks, never a late read of the borrowed Modifier&target pointer here.
-     if(this.name==='Entity.ApplyModifier')atomicFrameExit(this,NaN,NaN,this.tid);
+     // The frame gate is the push gate: atomicFrameEnter only sets
+     // atomicFrameId on an owned Entity.ApplyModifier (type != 4), so matching
+     // on it here keeps enter/exit symmetric by construction.
+     if(this.name==='Entity.ApplyModifier'&&this.atomicFrameId!==undefined)atomicFrameExit(this,NaN,NaN,this.tid);
      finalizeModifierSettlement(this,endStamp);
      leaveModifier(this);
     }

@@ -103,3 +103,15 @@ def test_certificate_is_present_even_when_events_are_read_before_root_close(prod
     # The root (second) is final and the durable record upgrades the child too.
     final = {item['seq']: item['verified'] for item in report['resid_read']}
     assert final and all(final.values())
+
+
+def test_sequential_frames_each_open_a_fresh_conserved_transaction(producer):
+    """A closed transaction must never be reused by the next root frame."""
+    frames = producer['sequential_frames']['frames']
+    assert [item['seq'] for item in frames] == [1, 2, 3, 4]
+    assert all(item['verified'] is True for item in frames)
+
+
+def test_skipped_child_leave_does_not_strand_the_round(producer):
+    """A leaked onLeave closes conservatively; a later frame resumes verified."""
+    assert producer['skipped_child_leave']['resumed_verified'] is True

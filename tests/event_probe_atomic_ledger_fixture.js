@@ -155,8 +155,55 @@ function interleavedRead(){
   };
 }
 
+// 7. Sequential root frames on the same thread/target. Every frame after the
+//    first must still open a fresh transaction; a closed one may never be
+//    reused, or later frames are silently dropped from attribution.
+function sequentialFrames(){
+  const h=harness(),{f,source,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  writeHp(target,200);let hp=200;const seen=[];let readTo=0;
+  for(let i=0;i<4;i++){
+    const m=f.modifier(source,target,5,0,1);
+    const call=spawn(m,target);
+    f.write(m.add(0x48),fixed(-5));hp-=5;writeHp(target,hp);
+    apply.onLeave.call(call);
+    const mark=f.mark();
+    const batch=f.context.rpc.exports.readEvents(readTo,mark.sequence);
+    readTo=mark.sequence;
+    const ds=batch.events.filter(e=>e.kind==='damage_settlement');
+    for(const hit of ds)seen.push({seq:hit.sequence,verified:hit.atomic_settlement?.verified===true});
+  }
+  return {frames:seen};
+}
+// 8. A skipped child onLeave must not strand the round: the outer root still
+//    closes conservatively and a later frame resumes with a conserved verdict.
+function skippedChildLeave(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  writeHp(target,200);
+  const parent=f.modifier(source,target,20,0,1);
+  const outer=spawn(parent,target);
+  const child=f.modifier(explicit,target,3,0,5);
+  spawn(child,target);                        // entered, onLeave never called
+  f.write(parent.add(0x48),fixed(-5));writeHp(target,192);
+  apply.onLeave.call(outer);
+  let readTo=f.mark().sequence;f.context.rpc.exports.readEvents(0,readTo);
+  // Advance past the stale threshold and run one clean frame.
+  f.clock(500,fixed(12));
+  const next=f.modifier(source,target,7,0,1);
+  const nextCall=spawn(next,target);
+  f.write(next.add(0x48),fixed(-7));writeHp(target,185);
+  apply.onLeave.call(nextCall);
+  const mark=f.mark();
+  const batch=f.context.rpc.exports.readEvents(readTo,mark.sequence);
+  const ds=batch.events.filter(e=>e.kind==='damage_settlement');
+  const last=ds[ds.length-1];
+  return {resumed_verified:last?.atomic_settlement?.verified===true||null};
+}
+
 const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill:interleavedParentKill,
-  three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash};
+  three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash,
+  sequential_frames:sequentialFrames,skipped_child_leave:skippedChildLeave};
 
 function run(name){return {name,...(CASES[name]())};}
 module.exports={run,CASES,interleavedRead};
