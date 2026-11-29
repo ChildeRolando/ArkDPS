@@ -34,3 +34,13 @@ def test_normal_cold_binding_publishes_owned_scope_before_nested_settlement():
         capture_output=True, text=True, timeout=20,
     )
     assert 'PASS_NORMAL_COLD_SCOPE' in completed.stdout
+
+
+def test_new_match_finish_requires_owned_noncombat_proof_before_sequence():
+    completed = subprocess.run(
+        ['node', str(ROOT / 'tests/native_pc_cold_source_replay_fixture.js')], cwd=ROOT,
+        env={**os.environ, 'ARKDPS_COLD_MATCH_FINISH': '1'}, capture_output=True,
+        text=True, timeout=20,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert 'PASS_COLD_MATCH_FINISH' in completed.stdout

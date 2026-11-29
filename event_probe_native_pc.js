@@ -1236,15 +1236,29 @@ function prepareCapturedColdBinding(record){
  if(!__arkdpsReplayActive()||record!==__arkdpsReplayRecord()||record.facts?.cold_revision===undefined)__arkdpsReplayGap('cold binding owner mismatch');
  if(nativeCaptureColdBindings.has(record))return nativeCaptureColdBindings.get(record);
  if(nativeCaptureColdRebuilding)__arkdpsReplayGap('recursive cold binding');
+ const rememberInactive=point=>{
+  const token=nativeInactiveToken(record);
+  if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
+ };
+ if(record.facts.zero_finish_cold===true&&record.edge==='entry'&&record.publication_request==='0'){
+  // A burst of proven cleanup must not spend a graph revision per callback.
+  let inactive=null;
+  __arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,false,point=>{inactive=point;},true));
+  if(inactive?.frame===0&&inactive.game_time===0&&__arkdpsReplay.structural.length===0&&
+     (!__arkdpsReplay.native||__nativeReplayHealthy()===true)){
+   rememberInactive(inactive);
+   if(nativeInactiveRecords.has(record)){
+    nativeCaptureColdBindings.set(record,null);
+    return null;
+   }
+  }
+ }
  // Never validate an old body's addresses against a newly discovered scope.
  // Its complete tree was copied in THIS native record, under fresh roots/clock.
  discardAutoChessBody();nativeAutoCache=null;
  nativeCaptureColdRebuilding=true;
  try{
-  const binding=__arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,true,point=>{
-   const token=nativeInactiveToken(record);
-   if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
-  }));
+  const binding=__arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,true,rememberInactive));
   if(!binding&&!nativeInactiveRecords.has(record)){
    try{const token=nativeInactiveToken(record),point=token?capturedColdInactivePoint():null;
     if(point&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});

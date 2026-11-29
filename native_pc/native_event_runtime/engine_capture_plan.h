@@ -60,6 +60,7 @@ struct CompiledPlan {
     std::array<std::uint8_t,max_fields> field_stage{};
     std::array<bool,max_fields> publication_fields{};
     std::uint8_t ordinary_scope_edges=3;
+    std::uint16_t zero_finish_clock_field=0;
     std::array<SavedEntryRoot, max_roots> entry_roots{};
     std::uint8_t entry_root_count=0;
     std::array<std::uint16_t,3> terminal_guard_fields{};
@@ -359,6 +360,7 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         ||profile=="skill_transition"||profile=="buff"||profile=="shield"||profile=="formula"||profile=="boundary";
     const bool consumer_edges=(required_mask&64u)!=0;
     const auto hook_name=source.value("name",std::string());
+    const bool finish_callback=profile=="lifecycle"&&(hook_name=="Enemy.OnFinish"||hook_name=="Entity.OnFinish");
     const bool target_callback=hook_name=="Unit.OnTakeDamage"||hook_name=="Entity.OnTakeDamage";
     const bool shield_callback=profile=="shield"&&hook_name=="BlockDamage._AssignDynamicVar";
     if(consumer_edges && !((profile=="buff"&&hook_name=="Buff.OnTakeDamage")
@@ -478,6 +480,11 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
                 throw std::runtime_error("callback clock is not the native twelve-byte global witness");
             if(role=="clock_open"&&field.guard==Guard::before)clocks|=field.phase==Phase::entry?1:field.phase==Phase::leave?4:16;
             if(role=="clock_close"&&field.guard==Guard::after)clocks|=field.phase==Phase::entry?2:field.phase==Phase::leave?8:32;
+            if(finish_callback&&role=="clock_open"&&field.phase==Phase::entry&&field.guard==Guard::before) {
+                if(result.zero_finish_clock_field||!field.required)
+                    throw std::runtime_error("finish callback lacks a unique required opening clock");
+                result.zero_finish_clock_field=field.id;
+            }
             if(result.publication_fields[i]) {
                 if(!consumer_edges || (role!="clock_open"&&role!="clock_close") || field.phase==Phase::checkpoint)
                     throw std::runtime_error("publication-only field is not a consumer clock");

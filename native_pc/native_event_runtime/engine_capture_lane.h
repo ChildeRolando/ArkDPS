@@ -50,6 +50,7 @@ struct RecordHeader {
     // Uses existing header padding. Planned telemetry omission is not a gap;
     // tickets, topology, activity and publication fences remain complete.
     bool planned_hp_omission=false;
+    bool zero_finish_cold=false;
     std::uintptr_t return_address = 0;
     std::array<std::uint64_t, 16> args{};
     std::uint32_t hook_id = 0, thread_id = 0, lane = 0, depth = 0;

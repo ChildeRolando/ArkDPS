@@ -191,6 +191,96 @@ function captureState(edge,cold,sourcePlan=statePlan,args=[f.controller]){
  return r;
 }
 function dispatch(record,fn,prefix=false){c.ownedRecord=record;c.stateCallback=fn;c.dispatchPrefix=prefix;replaying=true;try{vm.runInContext('__arkdpsReplayBegin(ownedRecord);try{__arkdpsReplayPoint("body",stateCallback);if(dispatchPrefix)globalThis.finalProjection=__arkdpsOnClosedRecord(ownedRecord);}finally{globalThis.summary=__arkdpsReplayEnd();}',c);}finally{replaying=false;}assert.equal(c.summary.complete,true,JSON.stringify(c.summary));}
+if(process.env.ARKDPS_COLD_MATCH_FINISH==='1'){
+ // Pin the previous match's scope, then replace the dictionary under the same
+ // host. Leave the singleton and stage roots intact so they cannot prove reset.
+ f.clock(100,4294967296n);
+ f.write(f.center.add(0x3c),15);
+ assert.equal(f.mark().native_autochess_context.round,15);
+ c.planMetadata.classes.LevelData=f.level.readPointer().toString();
+ const oldScope=vm.runInContext('const previousScope=nativeCaptureScopeGraph(nativeAutoCache,nativeAutoStage,clock,1);nativeCaptureScopes.set(1,previousScope);previousScope;',c);
+ assert(oldScope.available);
+ const dictAddress=f.controller.add(0x2e8).readPointer().add(0x10);
+ assert(dictAddress.readPointer().equals(f.dict));
+ assert(oldScope.fields.some(field=>field.absolute_address===dictAddress.toString()&&field.expected===f.dict.toString()));
+ const replacement=f.alloc();
+ for(const offset of [0,0x18])f.write(replacement.add(offset),f.dict.add(offset).readPointer());
+ for(const offset of [0x20,0x28,0x2c])f.write(replacement.add(offset),f.dict.add(offset).readS32());
+ f.write(f.center.add(0x3c),1);
+ f.clock(0,0n);
+ const enemy=f.unit('enemy_retiring_match',31),hook=f.callback('OnFinish',f.enemyClass);
+ f.write(enemy,f.enemyClass);f.write(enemy.add(0x148),f.text('enemy_retiring_match'));
+ f.write(enemy.add(0x158),2);f.write(enemy.add(0x40),0n);
+ const args=[enemy,f.ptr(2)];
+ const finishPlan=vm.runInContext('nativeCapturePlan("Enemy.OnFinish",ptr(1),planMetadata)',c);
+ const previousScopeFields=oldScope.fields.map((field,index)=>({...field,phase:'entry',field_id:1000+index}));
+ const scopeRevisions=[],publicationRevisions=[];
+ c.__publishCaptureScope=graph=>scopeRevisions.push(graph.revision);
+ c.__publishCapturePublication=graph=>publicationRevisions.push(graph.revision);
+ vm.runInContext('arkdpsNativeAsyncCapture=true;nativeCaptureScopeRevision=previousScope.revision;',c);
+ const graphState=()=>Array.from(vm.runInContext('[nativeCaptureScopeRevision,nativeCaptureScopes.size,nativeCapturePublicationRevision,nativeCapturePublications.size]',c));
+ const cases=[
+  {name:'valid_warm_scope',phase:3,cold:false,events:0,originalDictionary:true},
+  // Exceed the 64-revision publication budget using independently owned
+  // callback records, with no host publication request between them.
+  ...Array.from({length:65},()=>({name:'new_match_prepare',phase:3,cold:true,events:0,proofOnly:true})),
+  {name:'stale_warm_scope',phase:3,cold:false,events:1,scope:'unknown'},
+  {name:'combat_zero',phase:4,cold:true,events:1,scope:'available'},
+  {name:'changed_header',phase:3,cold:true,events:1,scope:'unknown',failure:'changed_guard'},
+  {name:'unreadable_header',phase:3,cold:true,events:1,scope:'unknown',failure:'field_unreadable'},
+ ];
+ for(const [index,test] of cases.entries()){
+  f.write(dictAddress,test.originalDictionary?f.dict:replacement);
+  f.write(f.machine.add(0x5c),test.phase);
+  const sourcePlan=test.cold?finishPlan:{fields:[...finishPlan.fields,...previousScopeFields]};
+  const point=captureState('entry',test.cold,sourcePlan,args);
+  point.invocation_id=String(index+1);point.thread_id=1;point.publication_request='0';
+  if(test.cold)point.facts.zero_finish_cold=true;
+  else point.facts.scope_revision=oldScope.revision;
+  if(test.cold){
+   for(const side of ['cold.root_open','cold.root_close']){
+    const dictionary=point.segments.find(segment=>segment.role===side&&segment.address===dictAddress.toString());
+    assert.equal(new DataView(dictionary.bytes).getBigUint64(0,true),replacement.value);
+   }
+  }
+  if(test.failure){
+   const closing=point.segments.find(segment=>segment.role==='cold.root_close'&&segment.address===f.machine.add(0x5c).toString());
+   assert(closing);
+   if(test.failure==='changed_guard')new DataView(closing.bytes).setInt32(0,4,true);
+   const roles=test.failure==='changed_guard'?['cold.root_open','cold.root_close']:['cold.root_close'];
+   for(const field of point.fields)if(roles.includes(field.role))field.status=test.failure;
+   for(const segment of point.segments)if(roles.includes(segment.role))segment.status='unreadable';
+  }
+  const before=vm.runInContext('sequence',c),beforeGraphs=graphState(),call={threadId:1,nativeCaptureInvocation:point.invocation_id};
+  dispatch(point,()=>hook.onEnter.call(call,args));
+  hook.onLeave.call(call);
+  assert(call.started,test.name+' ran the real finish handler');
+  assert.equal(vm.runInContext('sequence',c),before+test.events,test.name);
+  const events=vm.runInContext('queue',c).filter(event=>event.sequence>before);
+  assert.equal(events.length,test.events,test.name);
+  if(test.events){
+   assert.equal(events[0].kind,'enemy_finish',test.name);
+   assert.equal(events[0].frame,0,test.name);
+   assert.equal(events[0].game_time,0,test.name);
+   assert.equal(events[0].native_autochess_scope?.status,test.scope,test.name);
+   if(test.scope==='available'){
+    assert.equal(events[0].native_autochess_scope.phase,4,test.name);
+    assert.equal(events[0].native_autochess_scope.verified_same_frame,true,test.name);
+    assert.deepEqual(graphState(),beforeGraphs.map(value=>value+1),test.name+' publishes fresh graph revisions');
+    assert.deepEqual(scopeRevisions,[beforeGraphs[0]+1],test.name+' publishes one scope revision');
+    assert.deepEqual(publicationRevisions,[beforeGraphs[2]+1],test.name+' publishes one projection revision');
+   }
+  }else assert.equal(vm.runInContext('enemyStateUnknown',c),false,test.name);
+  if(test.proofOnly){
+   assert.deepEqual(graphState(),beforeGraphs,test.name+' leaves graph history unchanged');
+   assert.equal(scopeRevisions.length,0,test.name+' publishes no scope geometry');
+   assert.equal(publicationRevisions.length,0,test.name+' publishes no projection geometry');
+  }
+ }
+ assert.equal(late,0);
+ console.log('PASS_COLD_MATCH_FINISH');
+ return;
+}
 f.write(f.controller.add(0x228),1);const stateHook=f.callback('set_state',f.controllerClass),stateCall={threadId:1};
 dispatch(captureState('entry',false),()=>stateHook.onEnter.call(stateCall,[f.controller,f.ptr(2)]));
 f.write(f.controller.add(0x228),2);dispatch(captureState('leave',true),()=>stateHook.onLeave.call(stateCall));
