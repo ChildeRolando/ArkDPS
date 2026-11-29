@@ -311,12 +311,22 @@ def validated_atomic_settlement(record, kind):
     fields = {'version', 'frame_id', 'parent_frame_id', 'target_uid', 'source', 'source_character_uid',
               'damage_type', 'effective_hp_loss', 'effective_shield_loss', 'effective_hp_heal',
               'entered_at_zero_hp', 'exited_at_zero_hp', 'nominal_amount', 'verified', 'ledger'}
+    provisional = certificate.get('provisional') is True
+    allowed = fields | ({'damage_type'} if 'damage_type' in certificate else set())
+    if provisional:
+        # A child read before its root transaction closed carries no verdict yet.
+        allowed = allowed | {'provisional'}
+    if not fields <= set(certificate) <= allowed:
+        return None
+    if provisional:
+        # Never promote an unproven child to effective damage.
+        if (type(certificate.get('verified')) is not bool or certificate['verified'] is not False
+                or certificate.get('ledger') is not None):
+            return None
     ledger_fields = {'hp_before', 'hp_after', 'shield_before', 'shield_after', 'total_hp_debit',
                      'total_hp_heal', 'total_maxhp_rebase', 'total_shield_debit', 'total_shield_gain',
                      'observed_hp_drop', 'accounted_hp_drop', 'observed_shield_drop',
                      'accounted_shield_drop', 'overflowed'}
-    if not fields <= set(certificate) <= fields | {'damage_type'}:
-        return None
 
     def finite(value, nonnegative=False):
         return (type(value) in (int, float) and isfinite(value)
@@ -338,6 +348,16 @@ def validated_atomic_settlement(record, kind):
                      or not 0 < certificate['source_character_uid'] <= 0xffffffff))
             or certificate['target_uid'] is not None and not isinstance(certificate['target_uid'], str)):
         return None
+    if provisional:
+        return {
+            'version': 1, 'frame_id': certificate['frame_id'], 'parent_frame_id': certificate['parent_frame_id'],
+            'root': certificate['parent_frame_id'] == 0, 'target_uid': certificate['target_uid'],
+            'source': certificate.get('source'), 'source_character_uid': certificate.get('source_character_uid'),
+            'damage_type': certificate.get('damage_type'), 'provisional': True, 'verified': False,
+            'effective_hp_loss': certificate['effective_hp_loss'],
+            'effective_shield_loss': certificate['effective_shield_loss'],
+            'effective_hp_heal': certificate['effective_hp_heal'],
+        }
     ledger = certificate['ledger']
     if not isinstance(ledger, dict) or set(ledger) != ledger_fields or type(ledger['overflowed']) is not bool:
         return None

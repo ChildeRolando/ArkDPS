@@ -22,7 +22,8 @@ def producer():
 
 
 def events(report):
-    return [value for key, value in report.items() if key != 'name' and isinstance(value, dict)]
+    skip = ('name', 'observed', 'resid_read')
+    return [value for key, value in report.items() if key not in skip and isinstance(value, dict)]
 
 
 def test_children_before_parent_keeps_each_true_child_and_zero_parent(producer):
@@ -77,9 +78,28 @@ def test_cross_target_billing_stays_on_the_hit_target(producer):
 
 def test_every_reported_certificate_is_conserved(producer):
     for name, report in producer.items():
+        if name == 'interleaved_read':
+            continue
         for cert in (e['cert'] for e in events(report)):
             ledger = cert['ledger']
             assert ledger is not None, name
             assert abs(ledger['observed_hp_drop'] - ledger['accounted_hp_drop']) <= 0.05, name
             assert ledger['overflowed'] is False, name
             assert cert['verified'] is True, name
+
+
+def test_certificate_is_present_even_when_events_are_read_before_root_close(producer):
+    """The real capture loop reads after each batch, not after the root closes.
+
+    A child that settles while its root transaction is still open must still
+    carry evidence at read time (provisional, verified=false), and a later read
+    of the same sequence must upgrade it to a conserved certificate.
+    """
+    report = producer['interleaved_read']
+    observed = report['observed']
+    assert [item['has_cert'] for item in observed] == [True, True]
+    # The child (first) was read before the root closed: provisional only.
+    assert observed[0]['provisional'] is True and observed[0]['verified'] is False
+    # The root (second) is final and the durable record upgrades the child too.
+    final = {item['seq']: item['verified'] for item in report['resid_read']}
+    assert final and all(final.values())

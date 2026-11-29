@@ -1049,9 +1049,36 @@ function atomicFrameExit(scope,hpAfter,shieldAfter,threadId){
   }
   frame.exitedAtZero=Number.isFinite(hpAfter)&&hpAfter<=0;
   scope.atomicFrameClosed=frame;
-  if(tx.stack.length>0)return;
+  if(tx.stack.length>0){
+   // A child frame can publish its settlement before the enclosing root
+   // transaction closes, so conservation for it is not known yet. Publish a
+   // provisional certificate now (verified=false) keyed to the child's own
+   // sequence; if its event was already read, the durable table still lets a
+   // later re-read see it, and the root close upgrades it with the verdict.
+   atomicPublishProvisional(frame,tx);
+   return;
+  }
   atomicCloseTransaction(tx);
  }catch(e){/* Atomic reconciliation is diagnostic until accepted. */}
+}
+// Provisional certificate for a child frame that closed before its root.
+// It carries the child's own atomic debit; verified stays false to avoid
+// claiming a conservation the root transaction has not proven yet.
+function atomicPublishProvisional(frame,tx){
+ try{
+  const scope=frame.scope;
+  if(!scope)return;
+  const certificate={version:1,provisional:true,frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,
+   target_uid:frame.uid!==null?String(frame.uid):null,source:frame.sourceId,
+   source_character_uid:frame.sourceCharacterUid,damage_type:frame.damageType,
+   effective_hp_loss:frame.atomicHpDebit,effective_shield_loss:frame.atomicShieldDebit,
+   effective_hp_heal:frame.atomicHpHeal,entered_at_zero_hp:frame.enteredAtZero,
+   exited_at_zero_hp:frame.exitedAtZero,nominal_amount:frame.nominal,verified:false,ledger:null};
+  scope.atomicCertificate=scope.atomicCertificate||certificate;
+  if(scope.settlementRecord&&Number.isSafeInteger(scope.settlementRecord.sequence))
+   if(!atomicEventCertificates.has(scope.settlementRecord.sequence))
+    atomicRememberEventCertificate(scope.settlementRecord,certificate);
+ }catch(e){/* Provisional evidence never blocks the existing settlement path. */}
 }
 function atomicCloseTransaction(tx){
  tx.closed=true;
@@ -1095,7 +1122,11 @@ function atomicCloseTransaction(tx){
     accounted_shield_drop:ledger.accountedShieldDrop,
     overflowed:tx.overflowed}:null};
   scope.atomicCertificate=certificate;
-  if(scope.settlementRecord)atomicRememberEventCertificate(scope.settlementRecord,certificate);
+  // Register by the published settlement event's own sequence. An earlier
+  // provisional entry (child read before root close) is upgraded in place.
+  if(scope.settlementRecord&&Number.isSafeInteger(scope.settlementRecord.sequence))
+   atomicRememberEventCertificate(scope.settlementRecord,certificate);
+  else atomicLedgerUnpublishedFrames++;
  }
  tx.frames.clear();tx.targets.clear();
 }
@@ -1127,9 +1158,11 @@ function atomicLedgerQuality(){
  return {atomic_ledger_version:1,atomic_ledger_wire:atomicLedgerWire,
   transactions:atomicTransactions.size,transactions_open:open,
   conserved_frames:atomicLedgerConservedFrames,unconserved_frames:atomicLedgerUnconservedFrames,
-  overflowed_transactions:atomicLedgerOverflowed};
+  overflowed_transactions:atomicLedgerOverflowed,
+  certificates:atomicEventCertificates.size,unpublished_frames:atomicLedgerUnpublishedFrames};
 }
 let atomicLedgerConservedFrames=0,atomicLedgerUnconservedFrames=0,atomicLedgerOverflowed=0;
+let atomicLedgerUnpublishedFrames=0;
 let tracedModifierSequence=0,scopedTraceCount=0,scopedTraceDropped=0;
 let nestedParentTraceCount=0,nestedParentTraceDropped=0;
 const SCOPED_TRACE_LIMIT=4096;

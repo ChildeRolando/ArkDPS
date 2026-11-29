@@ -79,6 +79,26 @@ def test_unknown_field_and_bad_types_are_dropped(sample):
     assert validated_atomic_settlement(record, 'damage_settlement') is None
 
 
+def _provisional(verified, ledger=None):
+    return {'kind': 'damage_settlement', 'sequence': 1, 'amount': 3,
+            'proof': {'atomic_settlement': {
+                'version': 1, 'provisional': True, 'frame_id': 2, 'parent_frame_id': 1,
+                'target_uid': '9', 'source': 'char_1', 'source_character_uid': 1, 'damage_type': 5,
+                'effective_hp_loss': 3, 'effective_shield_loss': 0, 'effective_hp_heal': 0,
+                'entered_at_zero_hp': False, 'exited_at_zero_hp': False, 'nominal_amount': 3,
+                'verified': verified, 'ledger': ledger}}}
+
+
+def test_provisional_certificate_is_flat_but_never_verified():
+    flat = validated_atomic_settlement(_provisional(False), 'damage_settlement')
+    assert flat['provisional'] is True and flat['verified'] is False
+    assert flat['effective_hp_loss'] == 3
+
+
+def test_provisional_certificate_cannot_claim_verification():
+    assert validated_atomic_settlement(_provisional(True), 'damage_settlement') is None
+
+
 def test_certificate_only_applies_to_settlements(sample):
     record = deepcopy(sample[0])
     assert validated_atomic_settlement(record, 'damage') is None

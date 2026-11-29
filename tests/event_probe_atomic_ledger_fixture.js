@@ -122,13 +122,47 @@ function crossTargetSplash(){
   return certs(settlements(f));
 }
 
+// 6. Interleaved consumption (the real capture loop): read events after each
+//    callback batch, i.e. while the root transaction is still open. A child
+//    that settles before root close must still carry evidence at read time.
+function interleavedRead(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  let readTo=0;const observed=[];
+  const read=()=>{
+    const mark=f.mark(),batch=f.context.rpc.exports.readEvents(readTo,mark.sequence);
+    for(const e of batch.events)if(e.kind==='damage_settlement')observed.push(e);
+    readTo=mark.sequence;
+  };
+  const parent=f.modifier(source,target,20,0,1);
+  writeHp(target,200);
+  const outer=spawn(parent,target);
+  const child=f.modifier(explicit,target,3,0,5);
+  const c=spawn(child,target);
+  f.write(child.add(0x48),fixed(-3));writeHp(target,197);
+  apply.onLeave.call(c);
+  read();                          // child published while root still open
+  f.write(parent.add(0x48),fixed(-5));writeHp(target,192);
+  apply.onLeave.call(outer);
+  read();
+  const final=f.context.rpc.exports.readEvents(0,readTo)
+    .events.filter(e=>e.kind==='damage_settlement');
+  return {
+    observed: observed.map(e=>({seq:e.sequence,has_cert:!!e.atomic_settlement,
+      verified:e.atomic_settlement?.verified===true,
+      provisional:e.atomic_settlement?.provisional===true})),
+    resid_read: final.map(e=>({seq:e.sequence,verified:e.atomic_settlement?.verified===true})),
+  };
+}
+
 const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill:interleavedParentKill,
   three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash};
 
 function run(name){return {name,...(CASES[name]())};}
-module.exports={run,CASES};
+module.exports={run,CASES,interleavedRead};
 if(require.main===module){
   const out={};
   for(const name of Object.keys(CASES))out[name]=run(name);
+  out.interleaved_read=interleavedRead();
   process.stdout.write(JSON.stringify(out));
 }
