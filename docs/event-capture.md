@@ -184,7 +184,9 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 
 各平台的 ArkDPS 事件探针默认合并同一敌人在同一逻辑帧、同一战斗范围内的连续回血。只合并前后 HP 精确衔接且最大 HP 一致的正向写入，保留每段首笔，并在其他统计事件或采集水位前提交合并后的尾笔。入场、损血、假死、重生与离场仍逐笔观察。设置 `ARKDPS_COALESCE_ENEMY_HP=0` 可录制逐次回血，用于同关对照帧时间、更新间隔和结算统计。
 
-[原子结算账本](atomic-settlement-ledger.md)默认只在影子模式运行：账本照常维护并计入 `eventQuality()` 的 `atomic_ledger_*` 计数，但不改动线上 wire。设置 `ARKDPS_ATOMIC_LEDGER_WIRE=1` 后，读取路径会给每次结算附加 `atomic_settlement`（顶层与 `proof` 各一份），不改 `amount`、`hp_*`、`real_delta` 或事件顺序，供实机影子对账。PC 的 ArkPie 与 Frida 后端、MuMu 后端都读取同一环境变量。
+[原子结算账本](atomic-settlement-ledger.md)默认只在影子模式运行：账本照常维护并计入 `eventQuality()` 的 `atomic_ledger_*` 计数，但不改动线上 wire。启用后，读取路径会给每次结算附加 `atomic_settlement`（顶层与 `proof` 各一份），不改 `amount`、`hp_*`、`real_delta` 或事件顺序，供实机影子对账。启用方式二选一：便携包清单声明 `atomic_ledger_wire: true`（测试包由 `tools/package_windows.py --atomic-ledger-wire` 生成），或设置环境变量 `ARKDPS_ATOMIC_LEDGER_WIRE=1`。PC 的 ArkPie 与 Frida 后端、MuMu 后端读取同一判定。
+
+调试模式下，上述开启时采集日志 `collector\runtime\captures\wpf-*.jsonl` 会额外写入 `damage_settlement` 记录（每批一次，单次运行上限两万条），保留每笔结算的扁平事实与 `atomic_settlement` 证书，供新旧路径对账。记录不含原始内存或未脱敏内容。
 
 标准便携版的观察者启用后，采集 worker 会在连接并确认游戏初始化完成时准备选定实例的事件端点。端点已就绪时复用现有服务。端点不可用时核验设备端文件，必要时从包内准备 Frida 17.26.1 Android x86_64 服务并启动。初次准备失败时保留原始原因，并继续读取快照。
 

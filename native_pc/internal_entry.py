@@ -9,6 +9,25 @@ import re
 HOST_NAME = 'ArkDPS.NativeEventHost.exe'
 HOST_PATH = f'collector/native_pc/internal_event_host/{HOST_NAME}'
 NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
+# A package opts into the atomic settlement ledger by this exact manifest
+# boolean. It enables both the probe-side ledger and the debug-mode per-hit
+# journal; a bare environment variable remains an independent override.
+ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
+
+
+def atomic_ledger_wire(root):
+    """Whether this install should run the atomic settlement ledger on the wire.
+
+    The manifest declaration is read only from the portable layout
+    (``<install>/metadata/release.json``); an uninstalled source checkout has
+    no such file and stays off unless the environment variable opts in.
+    """
+    import os
+    manifest = portable_manifest(Path(root))
+    if manifest is not None and manifest.get(ATOMIC_LEDGER_WIRE_KEY) is True:
+        return True
+    return os.environ.get('ARKDPS_ATOMIC_LEDGER_WIRE') == '1'
+
 
 
 def native_hook_package_profile(root):

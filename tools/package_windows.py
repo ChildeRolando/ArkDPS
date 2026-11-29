@@ -331,15 +331,17 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
                 desktop_started=False, performance_verified=False, autochess_handoff_verified=False)
 
 
-def verify_native_hooks_release(bundle, inputs, environment):
+def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
     script = ('import frida, sys\n'
               'from pathlib import Path\n'
               'from native_pc.native_hook_source import native_hook_binary\n'
+              'from native_pc.internal_entry import atomic_ledger_wire\n'
               'native_hook_binary(Path.cwd() / "collector")\n'
-              'assert "tkinter" not in sys.modules\n')
+              'assert atomic_ledger_wire(Path.cwd() / "collector") is _ATOMIC\n'
+              'assert "tkinter" not in sys.modules\n').replace('_ATOMIC', repr(expected_atomic))
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
                    check=True, capture_output=True, encoding='utf-8', timeout=30)
     commands = ('hello', 'snapshot', 'quit')
@@ -364,7 +366,7 @@ def verify_native_hooks_release(bundle, inputs, environment):
     return dict(scope='embedded-python-offline-startup-only', imports=True, manifest_validated=True,
                 worker_commands=list(commands), frida=FRIDA_VERSION,
                 effective_platform='native_pc', effective_backend='native', game_connected=False,
-                desktop_started=False)
+                desktop_started=False, atomic_ledger_wire=expected_atomic)
 
 
 def verify_internal_candidate(bundle, inputs, environment, *, cases=None):
@@ -491,7 +493,8 @@ def verify_cooperative_candidate(bundle, inputs, environment):
 def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=True,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
-          with_native_hooks=False, native_hook_dll=None, native_hook_cache=None):
+          with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
+          atomic_ledger_wire=False):
     if not RELEASE_VERSION.fullmatch(version) or any(
             int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
         raise ValueError('Use a version such as 1.0.0 or 1.0.0-rc.1')
@@ -680,6 +683,15 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '--state-dir .\\internal-cli\n')
     if with_native_hooks:
         readme = native_hooks_readme(version)
+    if atomic_ledger_wire and not (internal_backend or with_native_hooks):
+        readme += (
+            '\n原子结算账本（影子对账测试包）\n'
+            '本包清单声明了 atomic_ledger_wire，探针默认运行原子结算账本；无需设置任何环境变量。\n'
+            '在设置页「诊断工具」打开「调试模式」后，逐击结算会写入采集日志：\n'
+            '  collector\\runtime\\captures\\wpf-*.jsonl\n'
+            '每笔 damage_settlement 记录会带 atomic_settlement 字段（verified 与守恒账）。\n'
+            '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
+            '确认可用后退出游戏，再退出 ArkDPS。\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     root_names = {entry.name for entry in bundle.iterdir()}
     if root_names != PACKAGE_ROOT:
@@ -697,6 +709,12 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if not with_native_events:
             manifest['update_protocol'] = UPDATE_PROTOCOL
         manifest['frida_server'] = dict(path=FRIDA_SERVER_PATH, source=FRIDA_SERVER_URL, sha256=FRIDA_SERVER_SHA256)
+    if atomic_ledger_wire:
+        # Test builds opt into the shadow atomic ledger by declaration. The
+        # probe reads this same key at launch, so no environment variable is
+        # needed at the user's terminal.
+        from native_pc.internal_entry import ATOMIC_LEDGER_WIRE_KEY
+        manifest[ATOMIC_LEDGER_WIRE_KEY] = True
     if with_host:
         backend_key = 'internal_event_backend' if internal_backend else 'native_pc_event_backend'
         manifest[backend_key] = dict(
@@ -753,7 +771,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                 assert_no_frida_payload(files)
                 receipts = {'startup': verify_native_hooks_candidate(clean_bundle, inputs, environment)}
             else:
-                receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment)}
+                receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment,
+                                                                  expected_atomic=bool(atomic_ledger_wire))}
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
                         {'cooperative': verify_cooperative_candidate(clean_bundle, inputs, environment)})
@@ -796,6 +815,8 @@ def main():
     parser.add_argument('--native-hook-dll', type=Path, help='existing native-hooks DLL with its build manifest and redistribution licenses')
     parser.add_argument('--native-hook-cache', type=Path, help='reuse pinned native hook build dependencies')
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
+    parser.add_argument('--atomic-ledger-wire', action='store_true',
+                        help='test build: run and journal the shadow atomic settlement ledger by default')
     args=parser.parse_args()
     build(args.output.resolve(), version=args.version, python_zip=args.python_zip,
           frida_wheel=args.frida_wheel, frida_gadget_archive=args.frida_gadget_archive,
@@ -805,7 +826,8 @@ def main():
           internal_backend=args.internal_events, with_native_events=args.with_native_events,
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
-          native_hook_cache=args.native_hook_cache)
+          native_hook_cache=args.native_hook_cache,
+          atomic_ledger_wire=args.atomic_ledger_wire)
 
 
 if __name__=='__main__':

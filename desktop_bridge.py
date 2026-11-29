@@ -129,6 +129,80 @@ def team_totals(statistics):
     return result
 
 
+DESKTOP_PER_HIT_LIMIT = 20000
+
+
+def _atomic_ledger_wire_enabled():
+    """Resolve the atomic-ledger switch the same way the probe does."""
+    try:
+        from native_pc.internal_entry import atomic_ledger_wire
+        return atomic_ledger_wire(ROOT)
+    except Exception:
+        return False
+
+
+def _per_hit_journal(kind, value, *, atomic_wire):
+    """Reduce one drained event to a bounded, sanitized per-hit record.
+
+    Debug-only audit of settlement evidence: it carries the flat settlement
+    facts and the shadow atomic certificate (when the ledger is on), never raw
+    memory, source records, or a second copy of the batch. Returns ``None`` for
+    any other kind, malformed record, or when the limit is exhausted upstream.
+    """
+    if kind != 'drain' or not isinstance(value, dict):
+        return None
+    kind_filter = ('damage_settlement',)
+    records = []
+    for event in value.get('events') or ():
+        if not isinstance(event, dict) or event.get('kind') not in kind_filter:
+            continue
+        proof = event.get('proof') if isinstance(event.get('proof'), dict) else {}
+        certificate = event.get('atomic_settlement') or proof.get('atomic_settlement')
+        record = {key: event.get(key) for key in (
+            'sequence', 'frame', 'game_time', 'kind', 'source', 'source_character_uid',
+            'amount', 'target', 'target_uid', 'target_instance', 'damage_type', 'target_type',
+            'real_delta', 'hp_before', 'hp_after', 'killed', 'cancel_reason', 'shield_absorbed',
+            'nominal_amount', 'settlement_complete') if key in event}
+        if isinstance(event.get('settled_after_nested_kill'), bool):
+            record['settled_after_nested_kill'] = event['settled_after_nested_kill']
+        if isinstance(proof.get('evidence_method'), str):
+            record['evidence_method'] = proof['evidence_method'][:120]
+        if atomic_wire and isinstance(certificate, dict):
+            record['atomic_settlement'] = _sanitize_atomic_certificate(certificate)
+        records.append(record)
+    if not records:
+        return None
+    return records
+
+
+def _sanitize_atomic_certificate(certificate):
+    """Reduce a ledger certificate to flat, bounded, JSON-safe facts."""
+    def number(value):
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+    raw_ledger = certificate.get('ledger') if isinstance(certificate.get('ledger'), dict) else {}
+    ledger = {}
+    for key in ('hp_before', 'hp_after', 'total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase',
+                'observed_hp_drop', 'accounted_hp_drop', 'observed_shield_drop',
+                'accounted_shield_drop', 'overflowed'):
+        if key not in raw_ledger:
+            continue
+        value = raw_ledger[key]
+        if type(value) is bool or (type(value) in (int, float) and math.isfinite(value)) or value is None:
+            ledger[key] = value
+    return {
+        'version': certificate.get('version'), 'frame_id': certificate.get('frame_id'),
+        'parent_frame_id': certificate.get('parent_frame_id'), 'target_uid': certificate.get('target_uid'),
+        'source': certificate.get('source'), 'source_character_uid': certificate.get('source_character_uid'),
+        'damage_type': certificate.get('damage_type'),
+        'effective_hp_loss': number(certificate.get('effective_hp_loss')),
+        'effective_shield_loss': number(certificate.get('effective_shield_loss')),
+        'effective_hp_heal': number(certificate.get('effective_hp_heal')),
+        'verified': certificate.get('verified') is True,
+        'nominal_amount': number(certificate.get('nominal_amount')),
+        'ledger': ledger,
+    }
+
+
 def _event_only_statistics(statistics):
     # A detached display container opts into existing event-lane values. The
     # accepted sample and its four Statistics results retain their native None.
@@ -1920,6 +1994,10 @@ class CollectionWorker:
                 sampling_observation = last_lifecycle = None
                 preserved_read_error = None
                 last_transient_transition = {}
+                # Atomic-ledger per-hit journal state. Wire inclusion comes from
+                # the package manifest (or env); the counter caps debug output.
+                atomic_wire = _atomic_ledger_wire_enabled()
+                per_hit_written = [0, False]
 
                 def observe_environment(data, config):
                     nonlocal observed_config, observed_signature, observed_environment
@@ -1975,6 +2053,17 @@ class CollectionWorker:
                                 if 'gap' in transition:
                                     last_transient_transition[transition] = now
                             last_lifecycle = value.kind
+                    if kind == 'drain' and atomic_wire and self.debug_mode and per_hit_written[0] < DESKTOP_PER_HIT_LIMIT:
+                        # Debug-mode only: persist per-hit settlement evidence so
+                        # a shadow reconciliation can audit the atomic ledger.
+                        hits = _per_hit_journal(kind, value, atomic_wire=atomic_wire)
+                        if hits:
+                            room = DESKTOP_PER_HIT_LIMIT - per_hit_written[0]
+                            if len(hits) > room:
+                                hits, per_hit_written[1] = hits[:room], True
+                            per_hit_written[0] += len(hits)
+                            journal.write('damage_settlement', hits)
+                        return
                     journal.write(kind, value)
 
                 pending_capture_health = []

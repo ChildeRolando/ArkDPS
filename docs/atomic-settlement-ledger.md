@@ -61,8 +61,17 @@ accounted_shield_drop= Σ扣盾 - Σ得盾
 
 - 默认 `arkdpsAtomicLedgerWire=false`：账本照常运行并计入 `eventQuality()` 的
   `atomic_ledger_*` 计数，但 wire 事件与金哈希不变，现有审计器零影响。
+- 开关判定统一在 `native_pc.internal_entry.atomic_ledger_wire(root)`：便携包
+  `metadata/release.json` 声明 `atomic_ledger_wire: true` 即开启（测试包由
+  `tools/package_windows.py --atomic-ledger-wire` 写入该键与 README 说明），
+  源码目录则退回环境变量 `ARKDPS_ATOMIC_LEDGER_WIRE=1`。ArkPie（`native_hook_source`）、
+  PC Frida 与 MuMu（`event_observer`）三条注入点读同一判定。
 - 打开后读取路径用 `atomicDecorateEvent` 附加 `atomic_settlement`（顶层与
   `proof` 各一份），不改 `amount`、`hp_*`、`real_delta` 或事件顺序。
+- 开启且调试模式打开时，`desktop_bridge` 把每个 `drain` 批次的 `damage_settlement`
+  归约为扁平记录（`_per_hit_journal`）写入采集 journal：只保留结算事实与脱敏后的
+  证书（`_sanitize_atomic_certificate`，丢弃未列字段如裸指针），单次运行上限
+  20000 条，其余批次不再落盘但统计照常。
 - Python 侧唯一入境点是 `event_probe.event_processing_payload` →
   `validated_atomic_settlement`：严格校验证书形状、类型与守恒，任何不合格即丢弃，
   以扁平字段 `atomic_settlement` 传给消费者；`amount` 永不由证书改写。

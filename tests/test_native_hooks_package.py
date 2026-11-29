@@ -411,7 +411,8 @@ def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monk
         destination.mkdir(parents=True)
         (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
     monkeypatch.setattr(package, 'stage_gadget', gadget)
-    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a: {'verified': True})
+    monkeypatch.setattr(package, 'verify_native_hooks_release',
+                        lambda *a, **kw: {'verified': True, 'atomic_ledger_wire': kw.get('expected_atomic', False)})
     output = tmp_path / 'output'
     bundle = package.build(output, python_zip=env.python_zip, frida_wheel=wheel,
         frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll)
@@ -421,6 +422,8 @@ def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monk
     assert component['performance_verified'] is False and component['autochess_handoff_verified'] is False
     assert release['update_protocol'] == 1 and release['frida'] == package.FRIDA_VERSION
     assert release['dotnet_runtime_version'] == '10.0.0'
+    # A standard release does not opt into the shadow atomic ledger.
+    assert 'atomic_ledger_wire' not in release
     command = env.runs[0][0]
     assert '-p:PublishSingleFile=true' in command
     assert '-p:AppHostDotNetSearch=AppRelative' in command
