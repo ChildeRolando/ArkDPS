@@ -1,0 +1,134 @@
+'use strict';
+// Atomic settlement ledger fixture. Unlike the legacy nested fixtures (which
+// write target HP straight into memory), every HP/shield movement here goes
+// through the real native setters the production probe installs, so the
+// attribution stack and the genuine write flow are both observed. It covers
+// the four high-risk combinations: same-hit death permutations, three-level
+// nesting, an in-modifier MaxHP rebase, and cross-target splash nesting.
+const path=require('path');
+const vm=require('vm');
+const {world}=require('./native_pc_autochess_context_fixture.js');
+const fixed=v=>BigInt(Math.round(v*4294967296));
+
+const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
+
+function harness(){
+  const f=world({platform:'native_pc',fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
+    globals:{arkdpsAtomicLedgerWire:true}}});
+  f.write(f.roleData[0].add(0x50),f.text(BLAZE));
+  f.write(f.roleData[2].add(0x50),f.text(QIU));
+  f.clock(30,fixed(1));f.mark();
+  const source=f.unit(QIU,10),explicit=f.unit(BLAZE,11);
+  f.write(source.add(0x538).readPointer().add(0x6c),301);
+  f.write(explicit.add(0x538).readPointer().add(0x6c),101);
+  const apply=f.callback('ApplyModifier',f.entity), hp=f.callback('SetHpInternal',f.entity);
+  const writeHp=(target,value,{threadId=1}={})=>{
+    const call={threadId};hp.onEnter.call(call,[target]);
+    f.write(target.add(0x40),fixed(value));hp.onLeave.call(call);
+  };
+  const enemy=(cid,uid)=>{const t=f.unit(cid,uid);f.write(t,f.enemyClass);
+    f.write(t.add(0x25),1);f.write(t.add(0x26),0);return t;};
+  const spawn=(mod,target)=>{const call={threadId:1};apply.onEnter.call(call,[target,mod,f.ptr(0)]);return call;};
+  return {f,source,explicit,apply,hp,writeHp,enemy,spawn};
+}
+
+function settlements(f){
+  const mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
+  return batch.events.filter(e=>e.kind==='damage_settlement');
+}
+function certs(events){return events.map(e=>({amount:e.amount,complete:e.settlement_complete,
+  cert:e.atomic_settlement}));}
+
+// 1. True children first exhaust the target; the parent's physical debit is 0.
+function childrenBeforeParent(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  const parent=f.modifier(source,target,1500,0,1);
+  writeHp(target,1000);
+  const outer=spawn(parent,target);
+  const lit=f.modifier(explicit,target,1,0,5);writeHp(target,1000);
+  const c1=spawn(lit,target);f.write(lit.add(0x48),fixed(-1));writeHp(target,999);apply.onLeave.call(c1);
+  const lit2=f.modifier(explicit,target,1,0,5);
+  const c2=spawn(lit2,target);f.write(lit2.add(0x48),fixed(-1));writeHp(target,998);apply.onLeave.call(c2);
+  f.write(parent.add(0x48),fixed(0));apply.onLeave.call(outer);
+  return certs(settlements(f));
+}
+
+// 2. Parent debits part of the bar, child interleaves, parent finishes the kill.
+function interleavedParentKill(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9017_achunt',701);
+  const parent=f.modifier(source,target,1078.87,0,1);
+  writeHp(target,772);
+  const outer=spawn(parent,target);
+  f.write(parent.add(0x48),fixed(-172));writeHp(target,600);        // parent debit 1
+  const child=f.modifier(explicit,target,1,0,3);                     // true child kills
+  const c1=spawn(child,target);f.write(child.add(0x48),fixed(-600));writeHp(target,0);apply.onLeave.call(c1);
+  f.write(parent.add(0x48),fixed(-672));writeHp(target,0);           // parent finishes
+  apply.onLeave.call(outer);
+  return certs(settlements(f));
+}
+
+// 3. Three-level tree: parent -> middle -> leaf, all same target.
+function threeLevelTree(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  const parent=f.modifier(source,target,20,0,1);
+  writeHp(target,200);
+  const p=spawn(parent,target);
+  f.write(parent.add(0x48),fixed(-5));writeHp(target,195);
+  const middle=f.modifier(explicit,target,10,0,3);
+  const m=spawn(middle,target);
+  f.write(middle.add(0x48),fixed(-4));writeHp(target,191);
+  const leaf=f.modifier(explicit,target,3,0,5);
+  const l=spawn(leaf,target);
+  f.write(leaf.add(0x48),fixed(-3));writeHp(target,188);
+  apply.onLeave.call(l);
+  f.write(middle.add(0x48),fixed(-4));apply.onLeave.call(m);
+  f.write(parent.add(0x48),fixed(-5));writeHp(target,183);
+  apply.onLeave.call(p);
+  return certs(settlements(f));
+}
+
+// 4. The modifier itself rebases MaxHP: HP moves without being damage.
+function maxHpRebase(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn,hp}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  const attributes=f.alloc(),cache=f.alloc();
+  f.write(target.add(0xb0),attributes);f.write(attributes.add(0x68),cache);
+  f.write(cache.add(0x18),1);f.write(cache.add(0x20),0n);
+  f.write(cache.add(0x28),200n*4294967296n);f.write(cache.add(0x30),1);
+  const dirty=f.callback('OnAttributeDirty',f.entity);
+  const parent=f.modifier(source,target,50,0,1);
+  writeHp(target,100);
+  const outer=spawn(parent,target);
+  // MaxHP 200 -> 100 rescales HP 100 -> 50 (rebase), then a real 30 debit to 20.
+  const dc={threadId:1};dirty.onEnter.call(dc,[target,f.ptr(0),f.ptr(100n*4294967296n)]);
+  f.write(cache.add(0x28),100n*4294967296n);writeHp(target,50);dirty.onLeave.call(dc);
+  f.write(parent.add(0x48),fixed(-30));writeHp(target,20);
+  apply.onLeave.call(outer);
+  return certs(settlements(f));
+}
+
+// 5. Splash: one parent hits two targets; each target keeps its own ledger.
+function crossTargetSplash(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const a=enemy('enemy_9029_acfnc_2',501), b=enemy('enemy_short_501_acfnc',502);
+  const parent=f.modifier(source,a,40,0,1);
+  writeHp(a,100);writeHp(b,80);
+  const outer=spawn(parent,a);
+  f.write(parent.add(0x48),fixed(-30));writeHp(a,70);writeHp(b,50);
+  apply.onLeave.call(outer);
+  return certs(settlements(f));
+}
+
+const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill:interleavedParentKill,
+  three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash};
+
+function run(name){return {name,...(CASES[name]())};}
+module.exports={run,CASES};
+if(require.main===module){
+  const out={};
+  for(const name of Object.keys(CASES))out[name]=run(name);
+  process.stdout.write(JSON.stringify(out));
+}

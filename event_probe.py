@@ -270,9 +270,15 @@ def event_processing_payload(record):
     payload.pop('native_autochess_scope', None)
     payload.pop('enemy_birth_proof', None)
     payload.pop('elemental_bar_birth', None)
-    if (payload.get('kind') in ('skill_start', 'skill_end')
-            and isinstance(proof, dict) and isinstance(proof.get('method'), str)):
-        payload['skill_method'] = proof['method']
+    if payload.get('kind') in ('skill_start', 'skill_end'):
+        if isinstance(proof, dict) and isinstance(proof.get('method'), str):
+            payload['skill_method'] = proof['method']
+    # Atomic settlement certificate (shadow mode): a conserved ledger is the
+    # only additional evidence a hit can carry. It never rewrites amount or
+    # endpoints here; it travels as flat, separately validated fields.
+    certificate = validated_atomic_settlement(record, payload.get('kind'))
+    if certificate is not None:
+        payload['atomic_settlement'] = certificate
     if payload.get('kind') == 'elemental_bar':
         marker = proof.get('native_enemy_bar_birth') if isinstance(proof, dict) else None
         if (isinstance(marker, dict) and marker.keys() == {'version', 'sequence_after_born', 'epoch_after_born', 'modifier_enter_epoch'}
@@ -285,6 +291,75 @@ def event_processing_payload(record):
     if payload.get('kind') == 'enemy_enter':
         payload['enemy_birth_proof'] = validated_enemy_birth_proof(record)
     return payload
+
+
+def validated_atomic_settlement(record, kind):
+    """Validate a shadow atomic-ledger certificate into flat facts.
+
+    The ledger books attribution separately from the real HP flow and certifies
+    a frame only when the target endpoints equal the accounted debits. This
+    reader accepts exactly that certificate shape; anything else is dropped,
+    never coerced, so a malformed cert can never become damage. Shadow mode
+    means consumers may ignore the result; nothing here alters ``amount``.
+    """
+    if kind != 'damage_settlement':
+        return None
+    raw = record.get('proof')
+    certificate = raw.get('atomic_settlement') if isinstance(raw, dict) else None
+    if not isinstance(certificate, dict):
+        return None
+    fields = {'version', 'frame_id', 'parent_frame_id', 'target_uid', 'source', 'source_character_uid',
+              'damage_type', 'effective_hp_loss', 'effective_shield_loss', 'effective_hp_heal',
+              'entered_at_zero_hp', 'exited_at_zero_hp', 'nominal_amount', 'verified', 'ledger'}
+    ledger_fields = {'hp_before', 'hp_after', 'shield_before', 'shield_after', 'total_hp_debit',
+                     'total_hp_heal', 'total_maxhp_rebase', 'total_shield_debit', 'total_shield_gain',
+                     'observed_hp_drop', 'accounted_hp_drop', 'observed_shield_drop',
+                     'accounted_shield_drop', 'overflowed'}
+    if not fields <= set(certificate) <= fields | {'damage_type'}:
+        return None
+
+    def finite(value, nonnegative=False):
+        return (type(value) in (int, float) and isfinite(value)
+                and (not nonnegative or value >= 0))
+
+    if (type(certificate['version']) is not int or certificate['version'] != 1
+            or type(certificate['verified']) is not bool
+            or type(certificate['frame_id']) is not int or certificate['frame_id'] <= 0
+            or type(certificate['parent_frame_id']) is not int or certificate['parent_frame_id'] < 0
+            or type(certificate['entered_at_zero_hp']) is not bool
+            or type(certificate['exited_at_zero_hp']) is not bool
+            or not finite(certificate['effective_hp_loss'], True)
+            or not finite(certificate['effective_shield_loss'], True)
+            or not finite(certificate['effective_hp_heal'], True)
+            or (certificate['nominal_amount'] is not None and not finite(certificate['nominal_amount'], True))
+            or certificate['damage_type'] not in (None, 1, 2, 3, 5)
+            or (certificate['source_character_uid'] is not None
+                and (type(certificate['source_character_uid']) is not int
+                     or not 0 < certificate['source_character_uid'] <= 0xffffffff))
+            or certificate['target_uid'] is not None and not isinstance(certificate['target_uid'], str)):
+        return None
+    ledger = certificate['ledger']
+    if not isinstance(ledger, dict) or set(ledger) != ledger_fields or type(ledger['overflowed']) is not bool:
+        return None
+    if not all(finite(ledger[key]) for key in ledger_fields if key not in ('overflowed',)
+               and ledger[key] is not None):
+        return None
+    # A certified frame must be independently conserved: observed == accounted.
+    if (not certificate['verified'] or ledger['overflowed']
+            or ledger['observed_hp_drop'] is None or ledger['accounted_hp_drop'] is None
+            or abs(ledger['observed_hp_drop'] - ledger['accounted_hp_drop']) > max(0.05, abs(ledger['accounted_hp_drop']) * 1e-6)):
+        return None
+    return {
+        'version': 1, 'frame_id': certificate['frame_id'], 'parent_frame_id': certificate['parent_frame_id'],
+        'root': certificate['parent_frame_id'] == 0, 'target_uid': certificate['target_uid'],
+        'source': certificate['source'], 'source_character_uid': certificate['source_character_uid'],
+        'damage_type': certificate['damage_type'], 'effective_hp_loss': certificate['effective_hp_loss'],
+        'effective_shield_loss': certificate['effective_shield_loss'],
+        'effective_hp_heal': certificate['effective_hp_heal'],
+        'entered_at_zero_hp': certificate['entered_at_zero_hp'],
+        'exited_at_zero_hp': certificate['exited_at_zero_hp'],
+        'nominal_amount': certificate['nominal_amount'], 'verified': True,
+    }
 
 
 def validated_enemy_birth_proof(record):
