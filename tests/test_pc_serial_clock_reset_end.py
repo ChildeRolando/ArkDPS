@@ -181,7 +181,7 @@ def test_new_serial_does_not_authorize_a_missing_prefix_or_replaced_observer(fau
 
 
 @pytest.mark.parametrize('fault', ['birth', 'roots', 'digest', 'serial_bool', 'guard_clock',
-                                  'missing_guard', 'account', 'build', 'epoch', 'quiet_deferred',
+                                  'missing_guard', 'account', 'build', 'epoch', 'epoch_regression', 'quiet_deferred',
                                   'fence_account', 'fence_raw_clock', 'fence_scope_clock', 'fence_scope'])
 def test_pc_serial_reset_replay_rechecks_independent_guard_and_source_fences(fault):
     case = OwnedScopeEnd('native_pc', phase=4, mode='all')
@@ -211,7 +211,10 @@ def test_pc_serial_reset_replay_rechecks_independent_guard_and_source_fences(fau
     elif fault == 'build':
         guard['source_build'] += '-other'
     elif fault == 'epoch':
+        # Preserve this original input as a closed, zero-output callback.
         reset['after']['epoch'] += 1
+    elif fault == 'epoch_regression':
+        reset['after']['epoch'] = reset['before']['epoch'] - 1
     elif fault == 'fence_account':
         for side in ('before', 'after'):
             reset[side]['native_autochess_context']['players'][0]['uid'] += '-forged'
@@ -231,4 +234,5 @@ def test_pc_serial_reset_replay_rechecks_independent_guard_and_source_fences(fau
         assert replay.consume(record)
     assert replay.consume(replace(successor, sample=sample, round_reset=reset))
     rejected, = replay.pop_archives()
-    assert rejected['event_status'] == 'gap'
+    assert rejected['event_status'] == ('finished' if fault == 'epoch' else 'gap')
+    assert old_local(rejected)['observed_damage'] == 300

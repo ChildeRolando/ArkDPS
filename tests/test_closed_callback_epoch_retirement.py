@@ -43,7 +43,7 @@ def test_closed_no_output_callback_before_real_pc_clock_reset_preserves_old_comp
 
 
 @pytest.mark.parametrize('kind', ['successor_pc', 'successor_android', 'reset_pc'])
-@pytest.mark.parametrize('fault', ['open_epoch', 'regressed_epoch', 'boolean_epoch',
+@pytest.mark.parametrize('fault', ['regressed_after_epoch', 'regressed_epoch', 'boolean_epoch',
     'unread_sequence', 'active', 'active_hooks', 'quality', 'identity', 'generation',
     'missing_before', 'missing_after'])
 def test_activity_advance_never_replaces_closed_identity_quality_and_prefix(kind, fault):
@@ -62,8 +62,8 @@ def test_activity_advance_never_replaces_closed_identity_quality_and_prefix(kind
     assert checked(observation, stream) is True
     evidence = observation.round_reset if kind == 'reset_pc' else observation.autochess_successor
     after = evidence['after']
-    if fault == 'open_epoch':
-        after['epoch'] += 1
+    if fault == 'regressed_after_epoch':
+        after['epoch'] = evidence['before']['epoch'] - 1
     elif fault == 'regressed_epoch':
         evidence['before']['epoch'] = after['epoch'] = sessions._last_event_mark['epoch'] - 1
     elif fault == 'boolean_epoch':
@@ -86,4 +86,26 @@ def test_activity_advance_never_replaces_closed_identity_quality_and_prefix(kind
         after['native_generation'] += 1
     cursor, sequence = list(source.commits), stream.sequence
     assert checked(observation, stream) is False
+    assert source.commits == cursor and stream.sequence == sequence
+
+
+@pytest.mark.parametrize('kind', ['successor_pc', 'successor_android', 'reset_pc'])
+def test_completed_callback_between_marks_is_not_an_open_callback(kind):
+    """Retain the former open_epoch input: active/quality/sequence stay closed."""
+    platform = 'android' if kind == 'successor_android' else 'native_pc'
+    case = OwnedScopeEnd(platform, phase=4)
+    source = case.fixture
+    case.extra_epoch += 2
+    if kind == 'reset_pc':
+        reset_native_clock(case)
+    else:
+        case.advance(1.5, phase=7)
+    observation = source.runtime._acquire(getattr(source, 'collector', source), source.observer)
+    sessions = source.runtime.sessions
+    stream = sessions.adapter.event_stream
+    evidence = observation.round_reset if kind == 'reset_pc' else observation.autochess_successor
+    evidence['after']['epoch'] += 1
+    checked = sessions._clock_reset_matches_watermark if kind == 'reset_pc' else sessions._autochess_successor_matches_watermark
+    cursor, sequence = list(source.commits), stream.sequence
+    assert checked(observation, stream) is True
     assert source.commits == cursor and stream.sequence == sequence

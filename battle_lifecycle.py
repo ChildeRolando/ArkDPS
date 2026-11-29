@@ -585,12 +585,18 @@ def _event_barrier_checked(before, sample, after, *, contract=None, capture=None
 
 
 def _closed_callback_epoch_window(mark, before, after):
-    """Activity may advance between reads; the acquired window must be closed."""
+    """Ordered activity only; callers also prove closed, unchanged output fences.
+
+    Epoch counts callback activity, not events or unread records. A fully
+    returned callback can run between independent reads without producing an
+    event. Epoch equality is not a substitute for the callers'
+    sequence, identity, quality and active-hook checks.
+    """
     if not all(isinstance(point, dict) for point in (mark, before, after)):
         return False
     values = [point.get('epoch') for point in (mark, before, after)]
     return (all(type(value) is int and value >= 0 for value in values)
-            and values[1] == values[2] and values[1] >= values[0])
+            and values[0] <= values[1] <= values[2])
 
 
 def _verified_autochess_successor_cursor(previous, mark, successor, evidence, stream, last_game_time, contract):
@@ -1660,6 +1666,10 @@ class BattleSessions:
                         or any(not _same_autochess_boundary_quality(previous, mark, fence)
                                for fence in (mark, before, after))):
                     return False
+                context, through = verified_autochess_event_window(next_sample, before, after,
+                    anchor=next_sample.get('autochess_snapshot_anchor'))
+                if context != next_sample['autochess_context'] or through != stream.sequence:
+                    return False
             elif after['epoch'] != mark['epoch']:
                 # Ordinary and legacy providers retain their original contract;
                 # AutoChess quality certificates are not available there.
@@ -1685,13 +1695,9 @@ class BattleSessions:
                     return False
                 if autochess_event_mark_context(previous, mark) != previous['autochess_context']:
                     return False
-                context, through = verified_autochess_event_window(next_sample, before, after,
-                    anchor=next_sample.get('autochess_snapshot_anchor'))
-                if context != next_sample['autochess_context'] or through != stream.sequence:
-                    return False
             return (baseline_barrier(mark, previous, mark) == stream.sequence
                     and stream.frame == mark['frame'] and stream.game_time == mark['game_time']
-                    and baseline_barrier(evidence['before'], next_sample, after) == stream.sequence
+                    and (scoped_boundary or baseline_barrier(before, next_sample, after) == stream.sequence)
                     and evidence['sequence'] == stream.sequence)
         except (KeyError, ValueError, TypeError):
             return False
