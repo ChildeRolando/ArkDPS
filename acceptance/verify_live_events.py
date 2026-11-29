@@ -1203,7 +1203,7 @@ def pc_mechanism_evidence(events):
                 or type(parent.get('frame')) is not int or parent['frame'] < 0
                 or not number(parent.get('game_time'), nonnegative=True)
                 or parent['nominal_amount'] + .01 < parent['amount']
-                or parent.get('killed') is not False or not parent['real_delta'] < 0
+                or parent.get('killed') is not (parent['hp_after'] == 0) or not parent['real_delta'] < 0
                 or any(not number(chain['parent_' + key]) or chain['parent_' + key] != parent.get(key)
                        for key in ('real_delta', 'hp_before', 'hp_after'))
                 or checkpoint['hp_before'] != parent['hp_before']):
@@ -1216,7 +1216,9 @@ def pc_mechanism_evidence(events):
             if (not isinstance(segment, dict) or set(segment) != segment_fields
                     or any(not number(value) for value in segment.values())
                     or segment['hp_before'] != hp or segment['real_delta_before'] != real
-                    or not hp >= segment['hp_after'] > 0 or not segment['real_delta_after'] <= real <= 0
+                    or not hp >= segment['hp_after'] >= 0 or not segment['real_delta_after'] <= real <= 0
+                    or segment['hp_after'] == 0 and (
+                        index != len(children) or hp <= 0 or segment['real_delta_after'] >= real)
                     or not equal(hp - segment['hp_after'], real - segment['real_delta_after'])):
                 return None
             progressed |= index > 0 and segment['real_delta_after'] < real

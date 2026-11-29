@@ -49,23 +49,68 @@ def test_real_callback_contradictions_never_upgrade_the_parent(producer,platform
         assert 'nested_elemental_chain' not in parent['proof'],name
 
 
-def consume_defense_round(report, platform, mode, members):
+def consume_round(report, platform, mode, members, *, phase=4, native_round=13):
     meter = MultiplayerBattleStatistics()
     metadata = dict(platform=platform, stage_id='Activities/ACT3AUTOCHESS/level_act3autochess_m04')
-    opening = dict(context(0, native_round=13, members=members), collection_mode=mode)
+    opening = dict(context(0, phase=phase, native_round=native_round, members=members), collection_mode=mode)
     consume(meter, 0, native=opening, battle_metadata=metadata)
     when = report['mark']['game_time']
     records = deepcopy(report['batch']['events'])
     for event in records:
         event['native_autochess_scope'] = stamp(
-            when=event['game_time'], native_round=13, collection_mode=mode, frame=event['frame'])
-    observed = dict(context(when, native_round=13, members=members), collection_mode=mode,
+            when=event['game_time'], phase=phase, native_round=native_round, collection_mode=mode, frame=event['frame'])
+    observed = dict(context(when, phase=phase, native_round=native_round, members=members), collection_mode=mode,
                     frame=report['mark']['frame'])
     quality = quality_of(report, platform)
     result = consume(meter, when, records, native=observed, quality=quality, battle_metadata=metadata)
     assert result['unknown_attribution'] == []
     assert consume(meter, when, records, native=observed, quality=quality, battle_metadata=metadata) == result
     return result
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_interleaved_terminal_parent_damage_enters_boss_ledger_once(producer, platform):
+    report = producer[platform]['terminal_parent']
+    events = [event for event in report['batch']['events'] if event['kind'] == 'damage_settlement']
+    child, parent = events
+    assert all(event['native_autochess_scope']['phase'] == 6 and event['native_autochess_scope']['round'] == 15
+               for event in events)
+    assert all(event['settlement_complete'] is True for event in events)
+    assert [(e['damage_type'], e['amount'], e['killed']) for e in events] == [(3, 100, False), (1, 672, True)]
+    assert (parent['hp_before'], parent['hp_after'], parent['real_delta']) == (772, 0, -672)
+    chain = parent['proof']['nested_elemental_chain']
+    assert chain['ordering'] == 'interleaved_parent'
+    assert [(s['hp_before'], s['hp_after'], s['real_delta_before'], s['real_delta_after'])
+            for s in chain['parent_intervals']] == [(772, 600, 0, -172), (500, 0, -172, -672)]
+    assert chain['children'][0]['settlement_sequence'] == child['sequence']
+    assert pc_mechanism_evidence(events)['nested']['passed'] is True
+
+    result = consume_round(report, platform, 'local', [member(3, uid=301, cid=MLYNAR)], phase=6, native_round=15)
+    own = player(result, 3)
+    actor, = own['actor_ledgers']
+    boss = own['statistics']['rows'][actor['owner_id']]['boss_damage']
+    assert boss['complete'] is True
+    assert (boss['observed_hits'], boss['unverified_hits'], boss['effective_damage']) == (2, 0, 772)
+    assert boss['effective_damage_by_type'] == {'physical': 672, 'true': 100}
+    assert boss['overkill_damage_by_type'] == {'physical': pytest.approx(parent['nominal_amount'] - 672)}
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_interleaved_terminal_parent_rejects_unmatched_final_native_delta(producer, platform):
+    report = producer[platform]['terminal_parent_mismatch']
+    events = [event for event in report['batch']['events'] if event['kind'] == 'damage_settlement']
+    child, parent = events
+    assert (child['amount'], child['settlement_complete']) == (100, True)
+    assert (parent['amount'], parent['settlement_complete']) == (0, False)
+    assert 'nested_elemental_chain' not in parent['proof']
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_interleaved_terminal_auditor_rejects_false_parent_kill_flag(producer, platform):
+    records = deepcopy(producer[platform]['terminal_parent']['batch']['events'])
+    parent = next(event for event in records if event['proof'].get('nested_elemental_chain'))
+    parent['killed'] = False
+    assert pc_mechanism_evidence(records)['nested']['passed'] is False
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
@@ -90,7 +135,7 @@ def test_physical_debit_after_initial_true_child_reaches_round_ledger_once(produ
     assert pc_mechanism_evidence(records)['nested']['passed'] is True
 
     members = [member(3, uid=301, cid=MLYNAR), member(1, uid=901, cid=MLYNAR)]
-    result = consume_defense_round(report, platform, mode, members)
+    result = consume_round(report, platform, mode, members)
     own = player(result, 3)
     actor, = own['actor_ledgers']
     lane = actor['ledger']
@@ -115,7 +160,7 @@ def test_parent_and_true_children_on_ordinary_enemy_keep_their_own_actors(
             for event in events] == [(child, 3, 1, True), (child, 3, 1, True), (actor, native_type, 20, True)]
     assert pc_mechanism_evidence(events)['nested']['passed'] is True
     members = [member(3, uid=301, cid=actor), member(3, uid=101, cid=child)]
-    result = consume_defense_round(report, platform, 'local', members)
+    result = consume_round(report, platform, 'local', members)
     lanes = {actor['cid']: actor['ledger'] for actor in player(result, 3)['actor_ledgers']}
     assert len(lanes) == 2
     assert lanes[actor]['effective_damage_by_type'] == {damage_type: 20}
@@ -183,6 +228,11 @@ def test_current_native_field_contract_owns_every_parent_progress_without_late_r
         assert [event['damage_type'] for event in settlements] == [3, 3, 1]
         assert all(event['settlement_complete'] is True for event in settlements)
         assert pc_mechanism_evidence(settlements)['nested']['passed'] is True
+    report = reports['terminal_parent']
+    assert report['owned_result'] == {'late_live_reads': 0, 'complete': [True] * 8}
+    child, parent = [event for event in report['batch']['events'] if event['kind'] == 'damage_settlement']
+    assert (child['amount'], child['killed'], parent['amount'], parent['killed']) == (100, False, 672, True)
+    assert pc_mechanism_evidence(report['batch']['events'])['nested']['passed'] is True
 
 @pytest.mark.parametrize('missing_at',['entry','checkpoint'])
 def test_missing_owned_parent_native_delta_stays_a_structural_failure(missing_at):

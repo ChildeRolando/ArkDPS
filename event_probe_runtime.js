@@ -1679,19 +1679,21 @@ function checkedInterleavedHp(scope,evidence){
  return evidence===scope.targetSettlementEvidence&&evidence?.interleaved_parent===true&&
   scope.nestedElementalChainProof?.ordering==='interleaved_parent';
 }
-function verifiedInterleavedParent(scope,target,when,amount,parentReal,chain){
+function verifiedInterleavedParent(scope,target,when,amount,parentReal,finalHp,chain){
  const checkpoint=chain.checkpoint,steps=chain.steps;
  if(scope.settlementAnchor?.entryReal!==0||!steps.length||chain.pending||
     scope.unclockedShield||scope.nestedCrossThreadActivity||scope.nestedModifierConflict||
     !matchesOpeningAutoChessScope(scope,when)||steps.some(step=>step.tree)||
     !Number.isFinite(parentReal)||!(parentReal<0)||amount+0.01<-parentReal)return null;
  const intervals=[];let hp=checkpoint.hpBefore,real=0,sequence=0;
- const append=segment=>{
+ const append=(segment,terminal=false)=>{
   if(!segment||segment.hp_before!==hp||segment.real_delta_before!==real||
      ![segment.hp_after,segment.real_delta_after].every(Number.isFinite)||
-     !(hp>=segment.hp_after&&segment.hp_after>0)||segment.real_delta_after>real||
-     Math.abs(hp-segment.hp_after+segment.real_delta_after-real)>
-      Math.max(0.01,Math.abs(segment.real_delta_after-real)*1e-6))return false;
+     segment.hp_after<0||segment.hp_after>hp)return false;
+  const debit=real-segment.real_delta_after;
+  // A zero endpoint is valid only when the parent's own last interval killed.
+  if(debit<0||segment.hp_after===0&&(!terminal||!(hp>0&&debit>0))||
+     Math.abs(hp-segment.hp_after-debit)>Math.max(0.01,debit*1e-6))return false;
   intervals.push(segment);hp=segment.hp_after;real=segment.real_delta_after;return true;
  };
  for(let index=0;index<steps.length;index++){
@@ -1701,9 +1703,11 @@ function verifiedInterleavedParent(scope,target,when,amount,parentReal,chain){
      !matchesNestedSettlementRecords(step,checkpoint.uid,target,when)||!(step.hpAfter>0))return null;
   hp=step.hpAfter;sequence=step.settlement.sequence;
  }
- const finalHp=targetHp(target);
- if(!append({hp_before:hp,hp_after:finalHp,real_delta_before:real,real_delta_after:parentReal})||
-    !intervals.slice(1).some(segment=>segment.real_delta_after<segment.real_delta_before))return null;
+ if(!append({hp_before:hp,hp_after:finalHp,real_delta_before:real,real_delta_after:parentReal},true)||
+    !intervals.slice(1).some(segment=>segment.real_delta_after<segment.real_delta_before)){
+  noteNestedSettlementFailure(scope,'parent_close','unverified_interleaved_parent_interval',steps.at(-1).type);
+  return null;
+ }
  scope.nestedElementalChainProof={version:2,ordering:'interleaved_parent',target_uid:String(checkpoint.uid),
   parent_real_entry:scope.settlementAnchor.entryReal,
   parent_real_delta:parentReal,parent_hp_before:checkpoint.hpBefore,parent_hp_after:finalHp,
@@ -1712,7 +1716,7 @@ function verifiedInterleavedParent(scope,target,when,amount,parentReal,chain){
  // These are the actual outer endpoints, including independently referenced
  // child intervals. Never synthesize a contiguous parent-only HP endpoint.
  return {target:scope.targetHit.commit.targetKey,real_delta:parentReal,hp_before:checkpoint.hpBefore,
-  hp_after:finalHp,killed:false,target_type:0,damage_type:scope.targetHit.commit.type,
+  hp_after:finalHp,killed:finalHp===0,target_type:0,damage_type:scope.targetHit.commit.type,
   cancel_reason:0,shield_absorbed:0,interleaved_parent:true};
 }
 function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
@@ -1728,11 +1732,16 @@ function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
      !Number.isFinite(amount)||amount+0.01<-parentReal||
      scope.numericShieldUnknown||scope.unmatchedShield||scope.numericShield>0||
      shieldContextUnknown(when.frame,target)||shieldTotal(when.frame,target)!==0)return null;
+  const finalHp=targetHp(target);
+  const reject=()=>{
+   scope.settlementObservedHp={hp_before:checkpoint.hpBefore,hp_after:finalHp,real_delta:parentReal};
+   return null;
+  };
   // A child may settle before the first parent debit. Only movement between
   // children makes that case interleaved; a final debit alone stays child-first.
   if(chain&&(chain.steps.some(step=>step.parentInterval&&step.parentInterval.real_delta_after!==checkpoint.real)||
      !childrenFirst&&parentReal!==checkpoint.real))
-   return verifiedInterleavedParent(scope,target,when,amount,parentReal,chain);
+   return verifiedInterleavedParent(scope,target,when,amount,parentReal,finalHp,chain)??reject();
   let parentBefore=checkpoint.hpBefore,parentAfter=checkpoint.hpAfter,zeroAfterChildren=false;
   const proof={target_uid:String(checkpoint.uid),parent_real_delta:parentReal,
    parent_hp_before:checkpoint.hpBefore,parent_hp_after:checkpoint.hpAfter};
@@ -1742,45 +1751,43 @@ function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
       child.event!==child.child.settlementRecord||child.event.target_uid!==String(checkpoint.uid)||
       child.event.target_instance!==target.toString()||
       checkpoint.uid!==child.uid||child.hpBefore!==checkpoint.hpAfter||
-      !sameMitigationTime(child.when,when))return null;
-   const finalHp=targetHp(target);
+      !sameMitigationTime(child.when,when))return reject();
    if(childrenFirst){
     if(scope.unclockedShield||child.child.unclockedShield||!matchesOpeningAutoChessScope(scope,when)||
-       !sameNativeEventScope(child.event,when))return null;
+       !sameNativeEventScope(child.event,when))return reject();
     if(parentReal===0){
-     if(!(amount>0)||child.hpAfter!==0||finalHp!==0)return null;
+     if(!(amount>0)||child.hpAfter!==0||finalHp!==0)return reject();
      zeroAfterChildren=true;
     }else if(finalHp===null||!(child.hpAfter>finalHp)||
-             Math.abs(child.hpAfter-finalHp+parentReal)>Math.max(0.01,Math.abs(parentReal)*1e-6))return null;
+             Math.abs(child.hpAfter-finalHp+parentReal)>Math.max(0.01,Math.abs(parentReal)*1e-6))return reject();
     parentBefore=proof.parent_hp_before=child.hpAfter;
     parentAfter=proof.parent_hp_after=finalHp;
     proof.parent_entry_hp_before=checkpoint.hpBefore;
     proof.ordering=zeroAfterChildren?'child_before_parent_zero':'child_before_parent';
-   }else if(finalHp!==child.hpAfter)return null;
+   }else if(finalHp!==child.hpAfter)return reject();
    scope.nestedParentSettlementProof={...proof,child_hp_before:child.hpBefore,child_hp_after:child.hpAfter,
     child_real_delta:child.real};
   }else{
-   if(!chain||chain.pending||!chain.steps.length||scope.nestedCrossThreadActivity||scope.nestedModifierConflict)return null;
+   if(!chain||chain.pending||!chain.steps.length||scope.nestedCrossThreadActivity||scope.nestedModifierConflict)return reject();
    let hp=checkpoint.hpAfter,sequence=0;
    for(const step of chain.steps){
     if(step.hpBefore!==hp||step.settlement.sequence<=sequence||
        !matchesNestedSettlementRecords(step,checkpoint.uid,target,when)||
-       step.tree&&(childrenFirst||!matchesClosedNestedTree(step.child,step.tree,checkpoint.uid,target,when)))return null;
+       step.tree&&(childrenFirst||!matchesClosedNestedTree(step.child,step.tree,checkpoint.uid,target,when)))return reject();
     hp=nestedStepEnd(step);sequence=step.settlement.sequence;
    }
-   const finalHp=targetHp(target);
    if(childrenFirst){
     if(parentReal===0){
      // The same independent chain can exhaust the target before the parent
      // applies anything. Keep the observed nominal hit as full overkill.
-     if(chain.steps.length<2||!(amount>0)||hp!==0||finalHp!==0)return null;
+     if(chain.steps.length<2||!(amount>0)||hp!==0||finalHp!==0)return reject();
      zeroAfterChildren=true;proof.parent_entry_hp_before=checkpoint.hpBefore;
     }else if(finalHp===null||!(hp>finalHp)||
-             Math.abs(hp-finalHp+parentReal)>Math.max(0.01,Math.abs(parentReal)*1e-6))return null;
+             Math.abs(hp-finalHp+parentReal)>Math.max(0.01,Math.abs(parentReal)*1e-6))return reject();
     parentBefore=proof.parent_hp_before=hp;parentAfter=proof.parent_hp_after=finalHp;
-   }else if(finalHp!==hp)return null;
+   }else if(finalHp!==hp)return reject();
    const nodes=checkedNestedNodes(chain.steps,checkpoint.uid,target,when);
-   if(!nodes)return null;
+   if(!nodes)return reject();
    const nestedTree=chain.steps.some(step=>step.tree);
    if(chain.steps.length===1&&!childrenFirst&&!nestedTree){
     const [step]=chain.steps;
@@ -1796,7 +1803,7 @@ function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
   }
   if(!childrenFirst&&chain){
    const nodes=checkedNestedNodes(chain.steps,checkpoint.uid,target,when);
-   if(!nodes)return null;
+   if(!nodes)return reject();
    chain.closed=Object.freeze({ordering:'parent_before_children',
     proof:JSON.stringify(scope.nestedElementalChainProof??scope.nestedParentSettlementProof),
     nodes:Object.freeze(nodes.map(node=>Object.freeze(node)))});
