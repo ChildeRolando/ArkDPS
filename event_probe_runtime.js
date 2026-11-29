@@ -1528,7 +1528,7 @@ function captureNestedSettlementStep(parent,child,checkpoint,hpBefore,previousRe
   const commit=parent.targetHit.commit,type=child.mod.add(0x68).readS32();
   const real=captureInvocationRead(parent,()=>fp(parent.mod.add(0x48))),currentHp=targetHp(child.target);
   const progressed=real!==previousReal||currentHp!==hpBefore;
-  if(progressed&&(checkpoint.ordering==='children_before_parent'||!Number.isFinite(real)||real>previousReal||
+  if(progressed&&(!Number.isFinite(real)||real>previousReal||
      !(hpBefore>=currentHp&&currentHp>0)||
      Math.abs(hpBefore-currentHp+real-previousReal)>Math.max(0.01,Math.abs(real-previousReal)*1e-6)))return null;
   if(![1,2,3,5].includes(type))return null;
@@ -1637,7 +1637,7 @@ function checkedInterleavedHp(scope,evidence){
 }
 function verifiedInterleavedParent(scope,target,when,amount,parentReal,chain){
  const checkpoint=chain.checkpoint,steps=chain.steps;
- if(scope.settlementAnchor?.entryReal!==0||checkpoint.ordering==='children_before_parent'||!steps.length||chain.pending||
+ if(scope.settlementAnchor?.entryReal!==0||!steps.length||chain.pending||
     scope.unclockedShield||scope.nestedCrossThreadActivity||scope.nestedModifierConflict||
     !matchesOpeningAutoChessScope(scope,when)||steps.some(step=>step.tree)||
     !Number.isFinite(parentReal)||!(parentReal<0)||amount+0.01<-parentReal)return null;
@@ -1684,8 +1684,10 @@ function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
      !Number.isFinite(amount)||amount+0.01<-parentReal||
      scope.numericShieldUnknown||scope.unmatchedShield||scope.numericShield>0||
      shieldContextUnknown(when.frame,target)||shieldTotal(when.frame,target)!==0)return null;
-  if(!childrenFirst&&chain&&(parentReal!==checkpoint.real||
-     chain.steps.some(step=>step.parentInterval&&step.parentInterval.real_delta_after!==checkpoint.real)))
+  // A child may settle before the first parent debit. Only movement between
+  // children makes that case interleaved; a final debit alone stays child-first.
+  if(chain&&(chain.steps.some(step=>step.parentInterval&&step.parentInterval.real_delta_after!==checkpoint.real)||
+     !childrenFirst&&parentReal!==checkpoint.real))
    return verifiedInterleavedParent(scope,target,when,amount,parentReal,chain);
   let parentBefore=checkpoint.hpBefore,parentAfter=checkpoint.hpAfter,zeroAfterChildren=false;
   const proof={target_uid:String(checkpoint.uid),parent_real_delta:parentReal,

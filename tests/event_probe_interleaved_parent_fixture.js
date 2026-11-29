@@ -6,6 +6,8 @@ const file=path.join(__dirname,'event_probe_nested_elemental_chain_fixture.js');
 let source=fs.readFileSync(file,'utf8');source=source.slice(0,source.indexOf('const output={};'));
 source=source.replace('fixtureOptions:{settlement:true}','fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false}');
 source=source.replace('f.modifier(source,target,nominal,0,row.type)','f.modifier(source,target,nominal,row.entryReal??0,row.type)');
+source=source.replace("f.unit('enemy_9029_acfnc_2',501)","f.unit(row.targetCid??'enemy_9029_acfnc_2',501)");
+source=source.replace(' if(!childFirst){',' if(!childFirst&&!row.childBeforeParentDebit){');
 const initial='  f.write(target.add(0x40),fixed(parentAfter));';
 if(!source.includes(initial))throw Error('initial marker');
 source=source.replace(initial,`  if(row.interleaved){f.write(modifier.add(0x48),fixed(fault==='parent_real_missing'?0:-10));f.write(target.add(0x40),fixed(190));}
@@ -16,9 +18,19 @@ source=source.replace(entry,`  if(row.interleaved&&index===1){
    f.write(modifier.add(0x48),fixed(row.progress==='real'?-19:row.progress==='backward'?-5:-20));
    f.write(target.add(0x40),fixed(row.progress==='hp'?178:179));
   }
+  if(row.childBeforeParentDebit&&index===1){
+   f.write(modifier.add(0x48),fixed(row.progress==='real'?-9:-10));
+   f.write(target.add(0x40),fixed(hpBefore));
+  }
 ${entry}
   const childHit={threadId:invocation.threadId};take.onEnter.call(childHit,[target,child,f.ptr(0)]);`);
 source=source.replace('  apply.onLeave.call(invocation);','  take.onLeave.call(childHit);\n  apply.onLeave.call(invocation);');
+const closeParent=' apply.onLeave.call(outer);';
+source=source.replace(closeParent,` if(row.childBeforeParentDebit){
+  f.write(modifier.add(0x48),fixed(parentReal));
+  f.write(target.add(0x40),fixed(steps.at(-1)[2]+parentReal+10));
+ }
+${closeParent}`);
 source=source.replace(' apply.onEnter.call(outer,[target,modifier,f.ptr(0)]);', ` {
  const proto=f.ptr(0).constructor.prototype,read=proto.readS64;
  if(row.entryUnreadable)proto.readS64=function(){if(this.equals(modifier.add(0x48)))throw Error('owned unreadable entry realDelta');return read.call(this);};
@@ -30,6 +42,14 @@ source=source.replace('return {name:row.name,recorded:', 'return {owned_result:o
 source+='\nmodule.exports={run,synthetic,qiu,blaze};';
 const owned=new Module(file,module);owned.filename=file;owned.paths=Module._nodeModulePaths(__dirname);owned._compile(source,file);
 const {run,synthetic,qiu,blaze}=owned.exports;
+const mlynar='char_4064_mlynar';
+function childThenInterleaved(finalDebit,progress,{actor=mlynar,childActor=actor,type=1,targetCid='trap_196_cnnon'}={}){
+ const secondChildHp=progress==='hp'?188:189;
+ return {...synthetic(2),name:'parent_debit_after_initial_true_child',actor,type,
+  targetCid,parentTargetReturnedBeforeHp:true,childBeforeParentDebit:true,progress,
+  parent:[200,190-finalDebit,10+finalDebit],
+  steps:[[childActor,200,199,1,3],[childActor,secondChildHp,secondChildHp-1,1,3]]};
+}
 const result={};
 for(const platform of process.env.ARKDPS_INTERLEAVED_OWNED==='1'?['native_pc']:['native_pc','android']){
  const input={...synthetic(2),name:'parent10_child1_parent10_child1',interleaved:true,
@@ -44,5 +64,20 @@ for(const platform of process.env.ARKDPS_INTERLEAVED_OWNED==='1'?['native_pc']:[
   result[platform].invalid.entry_real_unreadable=run(platform,{...input,entryUnreadable:true});
  }
  result[platform].control=run(platform,{...synthetic(2),steps:[[blaze,180,179,1,2],[qiu,179,178,1,2]]});
+ result[platform].kazimierz={
+  between_children:run(platform,childThenInterleaved(0)),
+  between_and_after_children:run(platform,childThenInterleaved(10)),
+  ...(process.env.ARKDPS_INTERLEAVED_OWNED==='1'?{}:{
+   wrong_hp:run(platform,childThenInterleaved(10,'hp')),
+   wrong_real_delta:run(platform,childThenInterleaved(10,'real'))
+  })
+ };
+ if(process.env.ARKDPS_INTERLEAVED_OWNED!=='1'){
+  const enemy={childActor:blaze,targetCid:'enemy_9029_acfnc_2'};
+  result[platform].distinct_actors={
+   physical:run(platform,childThenInterleaved(10,undefined,{...enemy,actor:'char_4116_blkkgt'})),
+   arts:run(platform,childThenInterleaved(10,undefined,{...enemy,actor:'char_4098_vvana',type:2}))
+  };
+ }
 }
 console.log(JSON.stringify(result));
