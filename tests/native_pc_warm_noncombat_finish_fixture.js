@@ -55,7 +55,8 @@ function run(name){
  hook.onLeave.call(call);const late=h.late();h.restore();const mark=f.mark(),batch=c.rpc.exports.readEvents(0,mark.sequence);
  return {name,allowed,complete,typed_provider:process.env.ARKDPS_WARM_FINISH_TYPED==='1',factory_calls:c.providerCalls??0,factory_statuses:c.providerStatuses??[],provider_failures:c.providerReadFailures??[],late_live_reads:late,owned_reads:ownedReads,scope_fields:graph.fields.length,
   held_segments:body.segments.length+guards.segments.length,sequence:mark.sequence,enemy_state_unknown:mark.enemy_state_unknown,
-  events:batch.events.map(e=>({kind:e.kind,frame:e.frame,game_time:e.game_time,scope:e.native_autochess_scope?.status,phase:e.native_autochess_scope?.phase}))};
+  events:batch.events.map(e=>({kind:e.kind,frame:e.frame,game_time:e.game_time,scope:e.native_autochess_scope?.status,phase:e.native_autochess_scope?.phase,
+   rejection:e.native_autochess_scope?.rejection}))};
 }
 const names=['full_combat','members_prepare','members_ended','combat_unknown','phase_crossed','round_crossed','state_crossed','clock_crossed','topology_changed','missing_header','missing_member','mode_changed','fake_graph'];
 console.log(JSON.stringify({scope:'actual warm field plan + owned bridge + real Enemy.OnFinish; no native DLL/IPC/game',rows:names.map(run)},null,2));

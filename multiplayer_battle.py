@@ -1430,7 +1430,7 @@ class MultiplayerBattleStatistics:
                 pending.append(event)
         self._pending_lifecycles = pending
 
-    def finish(self, game_time=None, *, complete=False):
+    def finish(self, game_time=None, *, complete=False, terminal_time_known=True):
         if not self._enabled or self._ended:
             return self.result()
         if game_time is not None and game_time != self._now:
@@ -1440,9 +1440,14 @@ class MultiplayerBattleStatistics:
             self._reasons.add('观察范围已结束，终局覆盖未确认')
         for player in self._players.values():
             if player.stream is not None:
-                player.stream.stop(complete=complete and not self._closed)
-            if player.statistics.end_time is None:
+                if terminal_time_known:
+                    player.stream.stop(complete=complete and not self._closed)
+                else:
+                    player.stream.stop(complete=complete and not self._closed, terminal_time_known=False)
+            if player.statistics.end_time is None and terminal_time_known:
                 player.statistics.finish(player.statistics.now)
+            elif not terminal_time_known:
+                player.statistics.invalidate_rates()
         self._ended = self._closed = True
         return self.result()
 

@@ -1130,11 +1130,75 @@ def pc_mechanism_evidence(events):
                     children=[dict(settlement_sequence=seq) for seq in order],
                     _tree_edges=owners)
 
+    def interleaved_witness(parent, chain, checkpoint):
+        fields = {'version', 'ordering', 'target_uid', 'parent_real_delta', 'parent_hp_before',
+                  'parent_hp_after', 'children', 'parent_intervals', 'parent_real_entry'}
+        children, intervals = chain.get('children'), chain.get('parent_intervals')
+        if (set(chain) != fields or type(chain.get('version')) is not int or chain['version'] != 2
+                or chain['ordering'] != 'interleaved_parent' or chain['target_uid'] != parent['target_uid']
+                or not number(chain['parent_real_entry']) or chain['parent_real_entry'] != 0
+                or type(children) is not list or not 1 <= len(children) <= 16
+                or type(intervals) is not list or len(intervals) != len(children) + 1
+                or type(parent.get('damage_type')) is not int or parent['damage_type'] not in (1, 2, 3)
+                or type(proof_of(parent).get('type')) is not int
+                or proof_of(parent)['type'] != parent['damage_type']
+                or type(proof_of(parent).get('target')) is not int or proof_of(parent)['target'] != 0
+                or type(parent.get('target_type')) is not int or parent['target_type'] != 0
+                or type(parent.get('cancel_reason')) is not int or parent['cancel_reason'] != 0
+                or not number(parent.get('hp_before'), nonnegative=True)
+                or not number(parent.get('hp_after'), nonnegative=True)
+                or type(parent.get('frame')) is not int or parent['frame'] < 0
+                or not number(parent.get('game_time'), nonnegative=True)
+                or parent['nominal_amount'] + .01 < parent['amount']
+                or parent.get('killed') is not False or not parent['real_delta'] < 0
+                or any(not number(chain['parent_' + key]) or chain['parent_' + key] != parent.get(key)
+                       for key in ('real_delta', 'hp_before', 'hp_after'))
+                or checkpoint['hp_before'] != parent['hp_before']):
+            return None
+        hp, real, previous, referenced = parent['hp_before'], 0, 0, []
+        segment_fields = {'hp_before', 'hp_after', 'real_delta_before', 'real_delta_after'}
+        step_fields = {'source', 'settlement_sequence', 'hp_before', 'hp_after', 'real_delta'}
+        progressed = False
+        for index, segment in enumerate(intervals):
+            if (not isinstance(segment, dict) or set(segment) != segment_fields
+                    or any(not number(value) for value in segment.values())
+                    or segment['hp_before'] != hp or segment['real_delta_before'] != real
+                    or not hp >= segment['hp_after'] > 0 or not segment['real_delta_after'] <= real <= 0
+                    or not equal(hp - segment['hp_after'], real - segment['real_delta_after'])):
+                return None
+            progressed |= index > 0 and segment['real_delta_after'] < real
+            hp, real = segment['hp_after'], segment['real_delta_after']
+            if index == len(children):
+                break
+            step = children[index]
+            if (not isinstance(step, dict) or not step_fields <= set(step) <= step_fields | {'source_character_uid'}
+                    or type(step['settlement_sequence']) is not int):
+                return None
+            child = by_sequence.get(step['settlement_sequence'])
+            if (not modern_child(parent, child) or child['sequence'] <= previous
+                    or type(child.get('frame')) is not int or child['frame'] < 0
+                    or not number(child.get('game_time'), nonnegative=True)
+                    or type(proof_of(child).get('type')) is not int
+                    or proof_of(child)['type'] != child['damage_type']
+                    or type(proof_of(child).get('target')) is not int or proof_of(child)['target'] != 0
+                    or proof_of(child).get(chain_key) is not None or proof_of(child).get('nested_settlement') is not None
+                    or not actor_equal(step, child) or child.get('killed') is not False
+                    or any(not number(step[key]) or step[key] != child[key]
+                           for key in ('hp_before', 'hp_after', 'real_delta'))
+                    or child['hp_before'] != hp or not child['hp_after'] > 0):
+                return None
+            hp, previous = child['hp_after'], child['sequence']
+            referenced.append(dict(settlement_sequence=child['sequence']))
+        if not progressed or hp != parent['hp_after'] or real != parent['real_delta']:
+            return None
+        return dict(ordering='interleaved_parent', parent_sequence=parent['sequence'],
+                    parent_settlement_sequence=parent['sequence'], child_kind='damage_settlement', children=referenced)
+
     def modern_witness(parent):
         sequence = parent.get('sequence')
         proof = proof_of(parent)
         if (type(sequence) is not int or by_sequence.get(sequence) is not parent
-                or not settled(parent) or not hp_evidence(parent) or not owned_actor(parent)
+                or not settled(parent) or not owned_actor(parent)
                 or parent.get('damage_type') not in (1, 2, 3) or parent['shield_absorbed'] != 0
                 or parent['amount'] != -parent['real_delta']
                 or not modern_modifier_observed(parent)):
@@ -1144,6 +1208,10 @@ def pc_mechanism_evidence(events):
             return None
         chain = proof.get(chain_key)
         scalar = proof.get('nested_settlement')
+        if isinstance(chain, dict) and chain.get('ordering') == 'interleaved_parent':
+            return None if scalar is not None else interleaved_witness(parent, chain, checkpoint)
+        if not hp_evidence(parent):
+            return None
         if isinstance(chain, dict) and type(chain.get('version')) is int and chain['version'] == 3:
             return None if scalar is not None else modern_tree_witness(parent, chain)
         if chain is not None:

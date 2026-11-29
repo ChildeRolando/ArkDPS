@@ -599,6 +599,23 @@ def _closed_callback_epoch_window(mark, before, after):
             and values[0] <= values[1] <= values[2])
 
 
+_FINAL_BOUNDARY_REASONS = frozenset({'missing_accepted_watermark', 'stream_not_open',
+    'terminal_pending', 'successor_unverified', 'terminal_unverified'})
+_FINAL_BOUNDARY_FLAGS = ('stream_clock_matches_snapshot', 'mark_sequence_matches_stream',
+    'before_sequence_matches_stream', 'after_sequence_matches_stream', 'before_active_zero',
+    'after_active_zero', 'hooks_empty', 'quality_values_unchanged',
+    'native_generation_unchanged', 'scope_unchanged')
+
+
+def _sanitize_final_boundary_failure(value):
+    if (not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != 1
+            or not isinstance(value.get('reason'), str) or value['reason'] not in _FINAL_BOUNDARY_REASONS
+            or any(key not in value or value[key] is not None and type(value[key]) is not bool
+                   for key in _FINAL_BOUNDARY_FLAGS)):
+        return None
+    return dict(version=1, reason=value['reason'], **{key: value[key] for key in _FINAL_BOUNDARY_FLAGS})
+
+
 def _verified_autochess_successor_cursor(previous, mark, successor, evidence, stream, last_game_time, contract):
     """The existing raw successor fence, shared by retirement and pending admission."""
     try:
@@ -1714,20 +1731,110 @@ class BattleSessions:
         return _verified_autochess_successor_cursor(previous, self._last_event_mark, successor,
             evidence, stream, self.adapter.last_game_time, contract)
 
+    def _accepted_successor_tail_closes_prefix(self, observation, stream):
+        """Close an already consumed old prefix, not its missing final counters."""
+        receipt = getattr(self.capture, 'scope_successor_window', None)
+        evidence, previous = observation.autochess_successor, self.latest_sample
+        try:
+            if (not isinstance(receipt, dict) or receipt['resetting']
+                    or not isinstance(evidence, dict) or observation.generation != self.generation + 1
+                    or self.capture.closed or self.capture.pending or stream.closed
+                    or stream.baseline_frame != 0 or self.adapter.statistics.event_coverage_start != 0
+                    or stream.sequence != receipt['sequence']
+                    or stream.frame != receipt['frame'] or stream.game_time != receipt['game_time']
+                    or self.adapter.last_game_time != stream.game_time
+                    or self._last_event_mark != receipt['mark']
+                    or any(self.capture.last_sample.get(key) != previous.get(key) for key in
+                           ('frame', 'game_time', 'native_session', 'battle_identity', 'autochess_context'))
+                    or not _autochess_successor_ends_round(autochess_scene(previous),
+                                                          autochess_scene(observation.sample))):
+                return False
+            origin = self.capture.scope_successor_origin_mark
+            contract = self.capture.contract
+            if (not isinstance(contract, (NativePcProbeContract, MuMuAutoChessProbeContract))
+                    or baseline_barrier(origin, previous, origin, contract=contract) > stream.sequence):
+                return False
+            accepted_sample, accepted = receipt['sample'], receipt['mark']
+            contract.validate_binding(accepted_sample, accepted)
+            if (observation.sample.get('native_session') != accepted_sample.get('native_session')
+                    or observation.sample.get('battle_identity') != accepted_sample.get('battle_identity')
+                    or type(accepted.get('native_generation')) is not int
+                    or type(accepted.get('damage_settlement_scope')) is not int):
+                return False
+            before, after = evidence['before'], evidence['after']
+            if not _closed_callback_epoch_window(accepted, before, after):
+                return False
+            window_sequence = accepted['sequence']
+            if after['sequence'] > window_sequence:
+                # Newly published current-scope facts are not an old gap. The
+                # existing bounded prefix validator must prove every remaining
+                # record belongs to the successor before the old owner closes.
+                partial = verified_partial_scope_prefix(observation.sample, observation.events,
+                                                        previous_sequence=stream.sequence)
+                if partial is None:
+                    return False
+                window_sequence = after['sequence']
+            for fence in (before, after):
+                if (type(fence.get('sequence')) is not int or fence['sequence'] != window_sequence
+                        or type(fence.get('active')) is not int or fence['active'] != 0
+                        or fence.get('active_hooks') != [] or fence.get('stopped') is not False
+                        or fence.get('error') is not None or fence.get('retry', False) is not False
+                        or fence.get('terminal_boundary') is not None
+                        or type(fence.get('native_generation')) is not int
+                        or type(fence.get('damage_settlement_scope')) is not int
+                        or type(fence.get('native_battle_state')) is not int or fence['native_battle_state'] != 2
+                        or 'native_quiet_boundary_version' in fence or 'native_deferred_callbacks' in fence
+                        or not _same_autochess_boundary_quality(accepted_sample, accepted, fence)
+                        or any(fence.get(key) != accepted.get(key) for key in
+                               ('native_generation', 'damage_settlement_scope', 'native_identity',
+                                'native_process_pid', 'native_process_created_filetime', 'native_session',
+                                'native_stage_id', 'source_build'))
+                        or fence['frame'] < accepted['frame']
+                        or fence['game_time'] < accepted['game_time']
+                        or fence['frame'] == accepted['frame'] and fence['game_time'] != accepted['game_time']):
+                    return False
+            context, through = verified_autochess_event_window(observation.sample, before, after,
+                anchor=observation.sample.get('autochess_snapshot_anchor'))
+            old_context = accepted_sample['autochess_context']
+            if (through != window_sequence or evidence['sequence'] != through
+                    or any(context.get(key) != old_context.get(key) for key in
+                           ('identity', 'collection_mode', 'match_key'))):
+                return False
+            return True
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+
     def _finish_at_verified_watermark(self, observation):
         if (self.event_status != 'recording' or self._last_event_mark is None or
                 self.latest_sample is None):
+            if self.event_status == 'recording':
+                self._remember_final_boundary_failure(observation, None, 'missing_accepted_watermark')
             return False
         stream = self.adapter.event_stream
         if stream is None or stream.closed or self.adapter.statistics.end_time is not None:
+            self._remember_final_boundary_failure(observation, stream, 'stream_not_open')
             return False
         if observation.kind in ('sample', 'preparing'):
             if getattr(self.capture, 'terminal_pending', False):
+                self._remember_final_boundary_failure(observation, stream, 'terminal_pending')
                 return False
+            if self._accepted_successor_tail_closes_prefix(observation, stream):
+                self.capture.scope_successor_prefix_closed = True
+                self.metadata['final_counter_status'] = 'unknown'
+                self.metadata['final_time_status'] = 'unknown'
+                self.metadata['event_source_prefix_complete'] = True
+                self.adapter.finish(terminal_time_known=False)
+                self.event_status, self.event_error = 'finished', None
+                self._multiplayer_call('finish', self.adapter.last_game_time,
+                                       complete=True, terminal_time_known=False)
+                self._retain_multiplayer()
+                return True
             if (not self._clock_reset_matches_watermark(observation, stream)
                     and not self._autochess_successor_matches_watermark(observation, stream)):
+                self._remember_final_boundary_failure(observation, stream, 'successor_unverified')
                 return False
         elif not self._terminal_boundary_matches_watermark(observation, stream):
+            self._remember_final_boundary_failure(observation, stream, 'terminal_unverified')
             return False
         # The independently verified final source fence also ends the time
         # spent by bodies still deployed at battle end. It is not a retreat
@@ -1740,6 +1847,49 @@ class BattleSessions:
         self._multiplayer_call('finish', self.adapter.last_game_time, complete=True)
         self._retain_multiplayer()
         return True
+
+    def _remember_final_boundary_failure(self, observation, stream, reason):
+        """Failure-only comparisons of held data; never another source check."""
+        existing = _sanitize_final_boundary_failure(self.metadata.get('final_event_boundary_failure'))
+        if existing is not None:
+            self.metadata['final_event_boundary_failure'] = existing
+            return
+        if not isinstance(reason, str) or reason not in _FINAL_BOUNDARY_REASONS:
+            reason = 'successor_unverified'
+        sample = self.latest_sample if isinstance(self.latest_sample, dict) else {}
+        mark = self._last_event_mark if isinstance(self._last_event_mark, dict) else {}
+        evidence = observation.autochess_successor or observation.round_reset or observation.events or {}
+        if not isinstance(evidence, dict):
+            evidence = {}
+        before = evidence.get('before') if isinstance(evidence.get('before'), dict) else {}
+        after = evidence.get('after') if isinstance(evidence.get('after'), dict) else {}
+        def equal_fields(points, keys):
+            if not all(isinstance(point, dict) and all(key in point for key in keys) for point in points):
+                return None
+            return all(all(point[key] == points[0][key] for key in keys) for point in points[1:])
+        quality_keys = ('quality_contract_version', 'damage_settlement_quality_version',
+                        'damage_settlement_source_quality_version', 'enemy_damage_ready',
+                        'enemy_damage_unknown', 'damage_settlement_unlocalized_unknown',
+                        'shield_unknown', 'damage_unknown', 'engagement_unknown', 'skill_unknown',
+                        'mitigation_ready', 'mitigation_unknown', 'unknown_sources',
+                        'engagement_unknown_sources', 'damage_settlement_source_issues',
+                        'damage_settlement_first_issue')
+        sequence = stream.sequence if stream is not None else None
+        self.metadata['final_event_boundary_failure'] = dict(version=1, reason=reason,
+            stream_clock_matches_snapshot=(stream.frame == sample.get('frame')
+                and stream.game_time == sample.get('game_time')) if stream is not None and sample else None,
+            mark_sequence_matches_stream=mark['sequence'] == sequence if 'sequence' in mark and sequence is not None else None,
+            before_sequence_matches_stream=before['sequence'] == sequence if 'sequence' in before and sequence is not None else None,
+            after_sequence_matches_stream=after['sequence'] == sequence if 'sequence' in after and sequence is not None else None,
+            before_active_zero=(type(before['active']) is int and before['active'] == 0) if 'active' in before else None,
+            after_active_zero=(type(after['active']) is int and after['active'] == 0) if 'active' in after else None,
+            hooks_empty=(before.get('active_hooks') == [] and after.get('active_hooks') == [])
+                if 'active_hooks' in before and 'active_hooks' in after else None,
+            quality_values_unchanged=equal_fields((mark, before, after), quality_keys),
+            native_generation_unchanged=equal_fields((mark, before, after), ('native_generation',)),
+            scope_unchanged=equal_fields((before.get('native_autochess_context') or {},
+                                         after.get('native_autochess_context') or {}),
+                                        ('scope_key', 'phase', 'round', 'collection_mode')))
 
     def _terminal_boundary_matches_watermark(self, observation, stream):
         boundary = (observation.events or {}).get('terminal_boundary')
@@ -1771,10 +1921,15 @@ class BattleSessions:
             self.metadata['terminal_pending'] = False
             self.metadata['terminal_tail_error'] = self.metadata.get('terminal_tail_error', 'no verified final source fence')
             self.capture.terminal_pending = False
-        self.adapter.finish()
+        unknown_time = getattr(self.capture, 'scope_successor_prefix_closed', False)
+        if unknown_time:
+            self.adapter.finish(terminal_time_known=False)
+        else:
+            self.adapter.finish()
         if self.multiplayer is not None:
             self._multiplayer_call('finish', self.adapter.last_game_time,
-                                   complete=self.event_status == 'finished')
+                                   complete=self.event_status == 'finished',
+                                   **({'terminal_time_known': False} if unknown_time else {}))
             self._retain_multiplayer()
         self._archives.append(deepcopy(dict(
             battle_id=self.battle_id, generation=self.generation,

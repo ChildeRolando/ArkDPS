@@ -438,3 +438,31 @@ def test_sampling_diagnostic_keeps_request_and_finite_rejection_without_game_val
     assert 'private' not in repr(value)
     raw['sampling']['retry_reason']='C:/private/config'
     assert clean(raw)['available'] is False
+
+
+def test_sampling_cutoff_summary_distinguishes_waiting_from_ready_without_serving_events():
+    raw = raw_async()
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=10, serial='7', request='8',
+        completed_request='6', retry_reason='sampling_raw_prefix_open', kind='confirm',
+        cutoff_pending=True, cutoff_ticket='20', cutoff_ready=False)
+    result = clean(raw)
+    assert result['available'] is True
+    assert result['sampling']['kind'] == 'confirm'
+    assert result['sampling']['cutoff_ticket'] == '20'
+    assert result['sampling']['cutoff_ready'] is False
+    assert result['delivered_event_sequence'] == raw['delivered_event_sequence']
+    invalid_ready = deepcopy(raw)
+    invalid_ready['sampling']['cutoff_ready'] = True
+    assert clean(invalid_ready)['available'] is False
+    invalid_future = deepcopy(raw)
+    invalid_future['sampling']['cutoff_ticket'] = '21'
+    assert clean(invalid_future)['available'] is False
+    raw['sampling'].update(cutoff_ready=True, cutoff_ticket='18')
+    assert clean(raw)['sampling']['cutoff_ready'] is True
+    raw['sampling'].update(cutoff_pending=False, cutoff_ticket=None, cutoff_ready=False)
+    assert clean(raw)['sampling']['cutoff_ticket'] is None
+    for change in (dict(kind='PRIVATE'), dict(cutoff_pending=1), dict(cutoff_ticket='01'),
+                   dict(cutoff_ready=True), dict(cutoff_ticket='18446744073709551616')):
+        broken = deepcopy(raw)
+        broken['sampling'].update(change)
+        assert clean(broken)['available'] is False

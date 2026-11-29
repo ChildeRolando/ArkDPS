@@ -98,7 +98,11 @@ def test_defense_assist_valid_old_tail_is_consumed_once_before_new_scope(platfor
     case.advance(1.75, amount=75)
     assert source.poll().kind == 'sample'
     archive, = source.runtime.sessions.pop_archives()
-    assert archive['event_status'] == 'gap'
+    assert archive['event_status'] == 'finished'
+    assert archive['metadata']['final_counter_status'] == 'unknown'
+    assert archive['statistics']['ended'] is False
+    assert archive['statistics']['terminal_time_known'] is False
+    assert old_local(archive)['observed_dps'] is None
     assert old_local(archive)['observed_damage'] == 375
     assert archive['last_sample']['frame'] == old_sample['frame']
     assert archive['last_sample']['game_time'] == 1

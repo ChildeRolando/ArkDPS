@@ -376,6 +376,8 @@ class LiveEventCapture:
         self.initial_drain = True
         self._enemy_damage_ready = None
         self.closed = False
+        self.scope_successor_window = None
+        self.scope_successor_prefix_closed = False
 
     def close(self):
         if not self.closed:
@@ -632,6 +634,11 @@ class LiveEventCapture:
             self.adapter.last_result = self.adapter.statistics.result()
             if tail is not None:
                 self.scope_successor_origin_mark = deepcopy(tail['origin_mark'])
+                self.scope_successor_window = dict(sample=deepcopy(sample), mark=deepcopy(mark),
+                    sequence=sequence, frame=point['frame'], game_time=point['game_time'],
+                    resetting=tail['resetting'])
+            else:
+                self.scope_successor_window = None
             self.last_sample = held_sample if tail is not None else sample
             return self.adapter.result()
         except (BarrierBusy, ObserverReadRetry) as exc:

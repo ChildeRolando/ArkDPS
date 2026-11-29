@@ -610,6 +610,19 @@ class __ArkDpsVerifiedGraph {
   return state.batch.slot(projected);
  }
 }
+// Failure-only evidence from the native comparison already performed. It is
+// diagnostic data, never a replacement for the factory's proof or a live read.
+function __arkdpsGraphReadFailure(kind,geometry,replay){
+ const status=__arkdpsNativeCall('__nativeOwnedStatus'),index=__arkdpsNativeCall('__nativeOwnedGraphFailure');
+ const slot=Number.isInteger(index)&&index>=0&&index<geometry.fields.length?index:-1;
+ const fail=()=>{try{__arkdpsNativeReadFailure(status);}catch(error){
+  if(error&&typeof error==='object')error.arkdpsGraphFailure=Object.freeze({version:1,
+   kind:kind==='scope'?1:2,status:Number.isInteger(status)&&status>=0&&status<=10?status:0,
+   index:slot,revision:geometry.revision,mode_epoch:geometry.mode});
+  throw error;
+ }};
+ return slot>=0?__arkdpsReplayCheckpoint(geometry.fields[slot].role,replay.record.checkpoint??0,fail):fail();
+}
 function __arkdpsOwnedGraphCheck(kind,graph){
  const replay=__arkdpsReplay;
  if(!replay?.native)__arkdpsReplayGap('owned graph check requires native replay');
@@ -634,11 +647,7 @@ function __arkdpsOwnedGraphCheck(kind,graph){
  }
  if(geometry.kind!==kind||geometry.revision!==graph.revision||geometry.mode!==graph.mode_epoch)__arkdpsReplayGap('owned graph comparison geometry changed');
  const bytes=__arkdpsNativeCall('__nativeOwnedGraphCheck',kind,geometry.revision,geometry.mode);
- if(bytes===undefined){
-  const status=__arkdpsNativeCall('__nativeOwnedStatus'),index=__arkdpsNativeCall('__nativeOwnedGraphFailure');
-  if(Number.isInteger(index)&&index>=0&&index<geometry.fields.length)return __arkdpsReplayCheckpoint(geometry.fields[index].role,replay.record.checkpoint??0,()=>__arkdpsNativeReadFailure(status));
-  __arkdpsNativeReadFailure(status);
- }
+ if(bytes===undefined)return __arkdpsGraphReadFailure(kind,geometry,replay);
  const batch=new __ArkDpsOwnedBatch(bytes,geometry,1);
  const proof=new __ArkDpsVerifiedGraph();__arkdpsGraphProofs.set(proof,{format:0,replay,kind,graph,geometry,batch});return proof;
 }
@@ -694,11 +703,7 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
  }
  if(geometry.revision!==graph.revision||geometry.mode!==graph.mode_epoch)__arkdpsReplayGap('primitive graph geometry changed');
  const packet=__arkdpsNativeCall('__nativeOwnedGraphCheck',kind,geometry.revision,geometry.mode,1);
- if(packet===undefined){
-  const status=__arkdpsNativeCall('__nativeOwnedStatus'),index=__arkdpsNativeCall('__nativeOwnedGraphFailure');
-  if(Number.isInteger(index)&&index>=0&&index<geometry.fields.length)return __arkdpsReplayCheckpoint(geometry.fields[index].role,replay.record.checkpoint??0,()=>__arkdpsNativeReadFailure(status));
-  __arkdpsNativeReadFailure(status);
- }
+ if(packet===undefined)return __arkdpsGraphReadFailure(kind,geometry,replay);
  if(!Array.isArray(packet)||packet[0]!==1||packet[1]!==geometry.fields.length||packet[2]!==(replay.record.checkpoint??0)||packet[3]!==geometry.mode||packet.length!==geometry.packetLength)__arkdpsReplayGap('invalid primitive graph packet');
  if(native.__nativeOwnedGraphTypedPackets===1){
   if(packet.__arkdpsGraphLayout!==geometry.layout)__arkdpsReplayGap('primitive graph typed layout mismatch');

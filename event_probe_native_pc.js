@@ -1133,13 +1133,23 @@ function capturedSampleFixed(sample){
     saved.token===__arkdpsReplayModeRecord()&&saved.frame===sample.frame&&saved.game_time===sample.game_time)return saved.fixed;
  return captureClockFixed().toString();
 }
+function noteCapturedScopeRejection(when,record,stage,error=null){
+ // Only failure paths retain already-owned identifiers. No addresses, raw
+ // text, extra game reads or success counters belong in this diagnostic.
+ const integer=value=>Number.isSafeInteger(value)&&value>=0?value:0;
+ const failure=error?.arkdpsGraphFailure;
+ when.native_scope_rejection=Object.freeze({version:1,stage,
+  revision:integer(record.facts?.scope_revision),mode_epoch:integer(record.facts?.mode_epoch),
+  graph_status:failure?.kind===1&&Number.isInteger(failure.status)&&failure.status>=0&&failure.status<=10?failure.status:0,
+  graph_index:failure?.kind===1&&Number.isInteger(failure.index)&&failure.index>=0&&failure.index<4096?failure.index:-1});
+}
 function capturedNativeScopePoint(when){
  if(__arkdpsReplayActive()&&__arkdpsReplayRecord().facts?.cold_revision!==undefined){
   if(nativeCaptureColdRebuilding)return null;
   const record=__arkdpsReplayRecord(),binding=prepareCapturedColdBinding(record);
   if(rememberNativeInactiveSample(when,record,nativeInactiveRecords.get(record)))return null;
-  if(!binding)return null;
-  if(binding.native_frame!==when.frame||Number(BigInt(binding.native_fixed_time))/4294967296!==when.game_time)return null;
+  if(!binding){noteCapturedScopeRejection(when,record,5);return null;}
+  if(binding.native_frame!==when.frame||Number(BigInt(binding.native_fixed_time))/4294967296!==when.game_time){noteCapturedScopeRejection(when,record,6);return null;}
   if(binding.native_autochess_context===undefined)return undefined;
   const {protocol_version,status,verified_same_frame,frame,game_time,scope_key,phase,round,collection_mode}=binding.native_autochess_context;
   return {protocol_version,status,verified_same_frame,frame,game_time,scope_key,phase,round,collection_mode};
@@ -1147,7 +1157,8 @@ function capturedNativeScopePoint(when){
  if(!__arkdpsReplayActive())throw new Error('captured scope outside replay');
  const record=__arkdpsReplayRecord(),revision=record.facts?.scope_revision;
  const graph=nativeCaptureScopes.get(revision);
- if(!graph?.available||graph.mode_epoch!==record.facts?.mode_epoch)return null;
+ if(!graph?.available){noteCapturedScopeRejection(when,record,1);return null;}
+ if(graph.mode_epoch!==record.facts?.mode_epoch){noteCapturedScopeRejection(when,record,2);return null;}
  try{
  let phase=null,round=null,state=null,closingState=null;const chunks=nativeGraphChunks(),primitives=checkedScopePrimitives(graph),proof=primitives===null?checkedGraphProof('scope',graph):null,compiled=compileCapturedScopeReads(graph);
  const flat=primitives!==null&&typeof primitives.flat==='function'?primitives.flat():null;
@@ -1167,8 +1178,8 @@ function capturedNativeScopePoint(when){
   return null;
  }
  if(!graph.context.autochess){if(state!==2&&state!==3)return null;return undefined;}
- if(![0,1,2,3,4,5,6,7,8,9,100,101,102,103,104].includes(phase)||!Number.isInteger(round)||round<0)return null;
- if(state!==2&&state!==3)return null;
+ if(![0,1,2,3,4,5,6,7,8,9,100,101,102,103,104].includes(phase)||!Number.isInteger(round)||round<0){noteCapturedScopeRejection(when,record,4);return null;}
+ if(state!==2&&state!==3){noteCapturedScopeRejection(when,record,4);return null;}
  const context=graph.context,fixed=capturedSampleFixed(when);
  const scope_key=autoScope(context.roots,phase,round,when.frame,fixed,context.fingerprint,context.header_key);
  return {protocol_version:1,status:'available',verified_same_frame:true,frame:when.frame,game_time:when.game_time,
@@ -1179,6 +1190,7 @@ function capturedNativeScopePoint(when){
   try{const token=nativeInactiveToken(record),point=token?capturedWarmInactivePoint(graph):null;
    if(point&&rememberNativeInactiveSample(when,record,{...point,record,token}))return null;
   }catch(inactiveError){/* Preserve the original rejection and replay gaps. */}
+  noteCapturedScopeRejection(when,record,3,error);
   throw error;
  }
 }

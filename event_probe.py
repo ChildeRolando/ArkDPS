@@ -724,10 +724,24 @@ _PARTIAL_PREFIX_SCOPE_BOOLS = ('scope_valid', 'scope_key_matches', 'phase_matche
                              'mode_matches', 'stamp_frame_matches', 'stamp_time_matches')
 
 
+def sanitize_scope_rejection(value):
+    """Finite owned-graph failure labels; these grant no event admission."""
+    if (type(value) is not dict or set(value) != {
+            'version', 'stage', 'revision', 'mode_epoch', 'graph_status', 'graph_index'}
+            or type(value.get('version')) is not int or value['version'] != 1
+            or type(value.get('stage')) is not int or not 1 <= value['stage'] <= 6
+            or any(type(value.get(key)) is not int or not 0 <= value[key] <= 9007199254740991
+                   for key in ('revision', 'mode_epoch'))
+            or type(value.get('graph_status')) is not int or not 0 <= value['graph_status'] <= 10
+            or type(value.get('graph_index')) is not int or not -1 <= value['graph_index'] < 4096):
+        return None
+    return dict(value)
+
+
 def sanitize_partial_prefix_failure(value):
     """A finite failed-record summary; never event payloads or source identities."""
     scalars = ('record_index', 'expected_sequence', 'actual_sequence', 'after', 'through', 'record_count')
-    if (type(value) is not dict or set(value) != {
+    if (type(value) is not dict or set(value) - {'scope_rejection'} != {
             'version', 'condition', *scalars, 'event_kind', 'points', 'scope'}
             or type(value.get('version')) is not int or value['version'] != 1
             or type(value.get('condition')) is not str or value['condition'] not in _PARTIAL_PREFIX_CONDITIONS
@@ -753,7 +767,12 @@ def sanitize_partial_prefix_failure(value):
                 or not 0 <= scope[key] <= 2**31-1) for key in _PARTIAL_PREFIX_SCOPE_INTS)
             or any(scope[key] is not None and type(scope[key]) is not bool for key in _PARTIAL_PREFIX_SCOPE_BOOLS)):
         return None
-    return dict(value, points={key: dict(point) for key, point in value['points'].items()}, scope=dict(scope))
+    if 'scope_rejection' in value and sanitize_scope_rejection(value['scope_rejection']) is None:
+        return None
+    result = dict(value, points={key: dict(point) for key, point in value['points'].items()}, scope=dict(scope))
+    if 'scope_rejection' in result:
+        result['scope_rejection'] = sanitize_scope_rejection(result['scope_rejection'])
+    return result
 
 
 def _annotate_partial_prefix_failure(error, record, *, number, after, through, records,
@@ -827,6 +846,9 @@ def _annotate_partial_prefix_failure(error, record, *, number, after, through, r
                 if _round_start_time(stamp_time) and _round_start_time(record_time) else None),
             event_phase=integer(stamp.get('phase'), 2**31-1), event_round=integer(stamp.get('round'), 2**31-1),
             window_phase=integer(scope[1], 2**31-1), window_round=integer(scope[2], 2**31-1)))
+    rejection = sanitize_scope_rejection(stamp.get('rejection'))
+    if rejection is not None:
+        detail['scope_rejection'] = rejection
     clean = sanitize_partial_prefix_failure(detail)
     if clean is not None:
         error.partial_prefix_failure = clean

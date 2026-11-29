@@ -117,7 +117,7 @@ def test_successor_tail_archive_keeps_final_coverage_and_whole_cycle_unknown(mon
     source.advance(1.75)
     assert source.poll().kind == 'preparing'
     archive, = source.runtime.sessions.pop_archives()
-    assert archive['event_status'] == 'gap'
+    assert archive['event_status'] == 'finished'
     assert archive['metadata']['final_counter_status'] == 'unknown'
     assert archive['last_sample']['frame'] == old_last_sample['frame']
     assert archive['last_sample']['game_time'] == old_last_sample['game_time']
@@ -125,10 +125,13 @@ def test_successor_tail_archive_keeps_final_coverage_and_whole_cycle_unknown(mon
     player = archive['last_sample']['multiplayer']['players'][2]
     assert player['observed_damage'] == 375
     assert player['damage'] is None and player['dps'] is None
-    assert player['coverage_complete'] is False
+    assert player['coverage_complete'] is True
+    assert player['observed_dps'] is None
+    assert player['statistics']['ended'] is False
+    assert player['statistics']['terminal_time_known'] is False
     ledger, = player['actor_ledgers']
-    assert ledger['ledger']['complete'] is False
-    assert ledger['ledger']['observed_damage_complete'] is False
+    assert ledger['ledger']['complete'] is True
+    assert ledger['ledger']['observed_damage_complete'] is True
     assert ledger['ledger']['skill_split_complete'] is False
     entry, = selected_effective(tmp_path, archive, RateBasis.FULL_CYCLE)
     assert entry['value'] == 375

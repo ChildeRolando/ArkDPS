@@ -54,6 +54,7 @@ class Statistics:
         self.event_coverage_start = start_time
         self.event_coverage_end = None
         self.event_coverage_broken = False
+        self.event_terminal_time_known = True
         self.event_watermark = None
         self.baseline_ready = False
         self.initial_damage = {}
@@ -543,8 +544,11 @@ class Statistics:
         if boss:
             missing = self.settlement_boss_missing.get(owner, 0) + (missing if self.damage_settlement_version < 6 else 0)
         row = meter.result(self.event_coverage_start, self.now, end, stream_complete=stream_complete,
-                           missing_hits=missing, live=self.end_time is None, boss=boss,
+                           missing_hits=missing, live=self.end_time is None and self.event_terminal_time_known, boss=boss,
                            include_overkill=self.damage_settlement_version >= 7)
+        if not self.event_terminal_time_known:
+            row['observed_dps'] = None
+            row['terminal_time_known'] = False
         # Classification accepted while an effect was live remains an observed
         # component. A later missing endpoint cannot certify the whole window.
         skill_reason = self.skill_incomplete.get(owner)
@@ -808,7 +812,7 @@ class Statistics:
         self.event_watermark = None
         self.initial_damage = {source: state['values']['damage'] for source, state in self.sources.items()}
 
-    def invalidate_events(self, end_time=None, *, complete=False):
+    def invalidate_events(self, end_time=None, *, complete=False, terminal_time_known=True):
         """Close event coverage at the last reliable game time.
 
         ``complete`` is reserved for a confirmed battle boundary: the stream
@@ -821,9 +825,13 @@ class Statistics:
             if not self.last_event_time <= end_time <= self.now:
                 raise ValueError('invalid event coverage end')
             self.event_coverage_end = end_time
+            self.event_terminal_time_known = terminal_time_known
             if not complete:
                 self.event_coverage_broken = True
-            self._close_skill_windows(end_time, battle_end=complete)
+            if not terminal_time_known:
+                for owner, actor in self.settlement_skill_active:
+                    self._mark_skill_observation_uncertain(owner, actor)
+            self._close_skill_windows(end_time, battle_end=complete and terminal_time_known)
 
     def mark_boss_watermark(self, game_time):
         self.event_watermark = game_time
@@ -2090,6 +2098,8 @@ class Statistics:
             'overkill_coverage_end': (self.event_coverage_end if self.event_coverage_end is not None
                                       else self.end_time if self.event_coverage else None),
         }
+        if not self.event_terminal_time_known:
+            result['terminal_time_known'] = False
         if self.boss_damage is not None:
             result['boss_damage_available'] = True
             result['boss_damage_reason'] = ' · '.join(sorted(boss_reasons))

@@ -1,0 +1,55 @@
+'use strict';
+// Test-only detour adapter: production field plans capture each real callback
+// and TLS-like parent checkpoint, then the production bridge consumes bytes.
+const vm=require('vm'),assert=require('assert/strict');
+const {ownedFields}=require('./native_pc_owned_field_fixture.js');
+function install(f,actors){
+ const c=f.context;
+ f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
+ f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
+ const classes=Object.fromEntries([...f.ownedClasses.values()].map(x=>[x.name,x.klass.toString()]));
+ Object.assign(classes,{Character:f.character.toString(),BObject:f.bObject.toString(),Enemy:f.enemyClass.toString(),BattleController:f.controllerClass.toString()});
+ for(const actor of actors)f.write(actor.add(0x148).readPointer(),f.ptr(classes.String));
+ const h=ownedFields(f,{clock:vm.runInContext('clock',c),string_class:classes.String,
+  skill_offsets:vm.runInContext('({...skillF})',c),immutable_class_parents:true,classes});
+ const graph=vm.runInContext('const interleavedScope=nativeCaptureScopeGraph(nativeAutoCache,nativeAutoStage,clock,700);nativeCaptureScopes.set(700,interleavedScope);interleavedScope;',c);
+ const original=f.callback,argumentsByCall=new WeakMap(),plans=new Map(),complete=[];let serial=0;
+ f.callback=(name,owner)=>{
+  const hook=original(name,owner),label=name==='ApplyModifier'?'Entity.ApplyModifier':name==='OnTakeDamage'&&owner.equals(f.unitClass)?'Unit.OnTakeDamage':null;
+  if(!label)return hook;
+  if(!plans.has(label)){c.planLabel=label;plans.set(label,vm.runInContext('nativeCapturePlan(planLabel,ptr(1),nativeCaptureMetadata)',c));}
+  const plan=plans.get(label);
+  const invoke=(edge,call,args)=>{
+   if(edge==='entry'){call.nativeCaptureInvocation=String(++serial);argumentsByCall.set(call,args);}
+   else args=argumentsByCall.get(call);
+   const body=h.captureFields(plan.fields.filter(field=>field.phase===edge),args,args,[]);
+   const guard=h.captureFields(graph.fields.map((field,i)=>({...field,field_id:1000+i})),[],[],[]);
+   const record={version:1,edge,checkpoint:0,invocation_id:call.nativeCaptureInvocation,thread_id:call.threadId,
+    segments:[...body.segments,...guard.segments],fields:[...body.fields,...guard.fields],
+    facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:700,parent_checkpoints:[]}};
+   c.callbackThread=call.threadId;
+   const parents=vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c);
+   for(const parent of parents){
+    if(parent===call)continue;
+    const checkpoint=record.facts.parent_checkpoints.length+1;
+    const parentArgs=argumentsByCall.get(parent);
+    const held=h.captureFields(plan.fields.filter(field=>field.phase==='checkpoint'),args,args,[null,parentArgs[1]],checkpoint);
+    record.fields.push(...held.fields);record.segments.push(...held.segments);
+    record.facts.parent_checkpoints.push({invocation_id:parent.nativeCaptureInvocation,checkpoint});
+   }
+   const missingAt=process.env.ARKDPS_INTERLEAVED_MISSING_PARENT_REAL;
+   if(label==='Entity.ApplyModifier'&&edge==='entry'&&(missingAt==='entry'&&!parents.length||missingAt==='checkpoint'&&parents.length)){
+    const address=(missingAt==='entry'?args[1]:parents[0].mod).add(0x48).toString();
+    const missing=record.segments.find(segment=>segment.role===(missingAt==='entry'?'body':'parent.body')&&segment.address===address);
+    assert(missing,'actual parent nativeReal field must be held');
+    record.segments=record.segments.filter(segment=>segment!==missing);
+    for(const state of record.fields)if(state.checkpoint===missing.checkpoint&&state.field_id===missing.field_id)state.status='missing_plan_field';
+   }
+   h.replay(record,()=>hook[edge==='entry'?'onEnter':'onLeave'].call(call,...(edge==='entry'?[args]:[])));
+   complete.push(c.fixtureSummary.complete);assert(c.fixtureSummary.complete,JSON.stringify(c.fixtureSummary));
+  };
+  return {onEnter(args){return invoke('entry',this,args);},onLeave(){return invoke('leave',this);}};
+ };
+ return {finish(){const late=h.late();h.restore();return {complete,late_live_reads:late};}};
+}
+module.exports={install};

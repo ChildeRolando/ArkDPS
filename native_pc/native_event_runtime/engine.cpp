@@ -37,6 +37,8 @@ extern "C" {
 extern "C" void arkdps_hook_entry();
 extern "C" void arkdps_hook_leave();
 
+namespace { struct Runtime; }
+namespace arkdps { bool publish_pending_sampling_checkpoint(Runtime&); }
 namespace {
 constexpr std::size_t max_read = 1024 * 1024;
 constexpr std::size_t max_allocated = 64 * 1024 * 1024;
@@ -72,6 +74,12 @@ struct Runtime {
     bool publication_ready=false;
     std::unique_ptr<arkdps::capture::CompiledPlan> sampling_plan;
     std::unique_ptr<arkdps::capture::Snapshot> sampling_snapshot;
+    // One frozen observation belongs to the existing sampling request. Its raw
+    // ticket is a replay barrier, never a business/ACK cursor.
+    bool sampling_cut_pending=false,sampling_cut_cold=false,sampling_cut_paused=false;
+    arkdps::capture::RecordHeader sampling_cut_header{};
+    std::uint64_t sampling_cut_activity=0;
+    std::string sampling_cut_kind;
     JSValue sampling_dispatch=JS_UNDEFINED, sampling_record=JS_UNDEFINED;
     std::uint64_t sampling_serial=0, sampling_attempts=0, sample_request=0, completed_sample_request=0, sample_mode_epoch=0;
     std::string sampling_retry_reason;
@@ -119,6 +127,17 @@ struct Runtime {
 // Intentionally process-lifetime: disabled hooks can still be returning through
 // their trampolines. A transport disconnect must never free those instructions.
 Runtime& state() { static auto* value = new Runtime; return *value; }
+std::uint64_t sampling_replay_limit(Runtime& runtime) noexcept {
+    if(runtime.sampling_cut_pending) {
+        const auto& cut=runtime.sampling_cut_header;
+        if(cut.publication_request==runtime.sample_request&&runtime.sampling_cut_kind==runtime.sample_kind
+            &&cut.mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire)
+            &&runtime.sampling_cut_paused==runtime.capture_paused.load(std::memory_order_acquire)
+            &&runtime.lanes->reserved.load(std::memory_order_acquire)>=cut.ticket)return cut.ticket;
+        runtime.sampling_cut_pending=false;
+    }
+    return UINT64_MAX;
+}
 // Stages: 1 ingress health, 2 storage maintenance, 3 queue pop/header,
 // 4 planned HP, 5 bounded replay, 6 single replay, 7 post-replay health,
 // 8 lane reclaim, 9 ready/quiescent check, 10 graph retirement.
@@ -1114,17 +1133,19 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
                 runtime.published_mode_epoch=header.scope_mode_epoch;
                 runtime.published_sequence=arkdps::capture::plan_uint(fence.at("sequence"),9007199254740991ULL);
                 runtime.published_token=fence.at("token").get<std::string>();
-                if(header.publication_request && header.publication_request==runtime.sample_request
+                const bool frozen_request=runtime.sampling_cut_pending
+                    &&runtime.sampling_cut_header.publication_request==header.publication_request;
+                if(!frozen_request&&header.publication_request && header.publication_request==runtime.sample_request
                         && runtime.published_mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire)) {
                     runtime.completed_sample_request=header.publication_request;
                     runtime.completed_sample_token=fence.at("token").get<std::string>();
                 }
 
-                clear_cold_publication(runtime.cold_publication_request,header.publication_request,header.ticket,
+                if(!frozen_request)clear_cold_publication(runtime.cold_publication_request,header.publication_request,header.ticket,
                     runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire),header.scope_mode_epoch,
                     runtime.capture_mode_epoch.load(std::memory_order_acquire),header.closed_after && header.active_after==0);
                 auto pending=header.publication_request;
-                if (pending && header.ticket>=runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire))
+                if (!frozen_request&&pending && header.ticket>=runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire))
                     runtime.lanes->pending_publication.compare_exchange_strong(pending,0,std::memory_order_acq_rel);
             }
         }
@@ -1340,6 +1361,7 @@ JSValue js_batch_advance(JSContext* c,JSValueConst,int count,JSValueConst* args)
             catch(...){batch.native_failure=std::current_exception();arkdps::owned_js::end();throw;}
             arkdps::owned_js::end();++batch.finalized;++runtime.batch_finalized;
         }else if(!JS_IsUndefined(args[1])||batch.issued)reject();
+        if(runtime.processed_ticket>=sampling_replay_limit(runtime))return JS_NULL;
         if(batch.issued>=batch.limit||(batch.issued&&std::chrono::steady_clock::now()>=batch.deadline))return JS_NULL;
         std::size_t size=batch.first_size;batch.first_size=0;
         if(!size&&!pop_replay_record(size))return JS_NULL;
@@ -1446,6 +1468,7 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         // Bounded poll work keeps host jobs responsive under sustained producers.
         const auto poll_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
         for (unsigned budget=0;budget<512;++budget) {
+            if(runtime.processed_ticket>=sampling_replay_limit(runtime))break;
             runtime.drain_stage=3;runtime.drain_record_valid=false;
             std::size_t size=runtime.deferred_record_size;
             if(size)runtime.deferred_record_size=0;
@@ -1466,7 +1489,7 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         runtime.drain_stage=9;
         if (runtime.deferred_record_size || runtime.lanes->next_ready(runtime.processed_ticket+1)) return true;
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (!runtime.replay_active && runtime.active.load(std::memory_order_acquire)==0
+        if (!runtime.replay_active && !runtime.sampling_cut_pending && runtime.active.load(std::memory_order_acquire)==0
             && runtime.processed_ticket==runtime.lanes->reserved.load(std::memory_order_acquire)) {
             const auto bounds=runtime.configurations.collect_quiescent(runtime.capture_mode_epoch.load(std::memory_order_acquire));
             if (!bounds.is_null()) {
@@ -1499,7 +1522,16 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
     }
     return false;
 }
-bool drain_captures() noexcept {return drain_captures_with_batch(true);}
+bool drain_captures() noexcept {
+    auto& runtime=state();const bool more=drain_captures_with_batch(true);
+    if(runtime.fatal.empty())try{arkdps::publish_pending_sampling_checkpoint(runtime);}
+    catch(const std::exception& error){
+        runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail(error.what());
+    }catch(...){
+        runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail("sampling checkpoint failed");
+    }
+    return more;
+}
 
 }
 
@@ -1733,35 +1765,67 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
     using namespace arkdps::capture;
     ++r.sampling_attempts;
     if(!r.sampling_plan){r.sampling_retry_reason="sampling_plan_unavailable";return false;}
-    if(!request || r.active.load(std::memory_order_acquire)){r.sampling_retry_reason="sampling_callback_active";return false;}
-    const auto raw=r.lanes->reserved.load(std::memory_order_acquire);
-    const auto activity=r.activity_generation.load(std::memory_order_acquire);
+    if(!request)return false;
     const auto mode=r.capture_mode_epoch.load(std::memory_order_acquire);
-    if(r.processed_ticket!=raw || r.closed_ticket!=raw){r.sampling_retry_reason="sampling_raw_prefix_open";return false;}
-    const auto* config=r.configurations.pin(mode);
+    if(r.sampling_cut_pending&&(r.sampling_cut_header.publication_request!=request
+        ||r.sampling_cut_header.mode_epoch!=mode||r.sampling_cut_kind!=r.sample_kind
+        ||r.sampling_cut_paused!=r.capture_paused.load(std::memory_order_acquire)
+        ||r.lanes->reserved.load(std::memory_order_acquire)<r.sampling_cut_header.ticket))
+        r.sampling_cut_pending=false;
     if(!r.sampling_snapshot)r.sampling_snapshot=std::make_unique<Snapshot>();
     auto& snapshot=*r.sampling_snapshot;
-    Context context{};context.checkpoint=0;context.globals=r.sampling_plan->globals;context.globals_valid=r.sampling_plan->globals_valid;
-    RecordHeader header{};header.ticket=raw;header.mode_epoch=mode;header.scope_mode_epoch=mode;
-    header.publication_request=request;header.phase=Phase::checkpoint;
-    const bool cold=cold_publication_required(request,r.cold_publication_request.load(std::memory_order_acquire));
-    capture_scope_point(*r.sampling_plan,Phase::checkpoint,context,config,reader,read_user,snapshot,header,nullptr,cold);
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    // Any producer, even one whose body was intentionally omitted, invalidates
-    // the sampled quiet prefix. Discard these bytes; never publish old values.
-    if(r.active.load(std::memory_order_acquire) || r.activity_generation.load(std::memory_order_acquire)!=activity
-            || r.lanes->reserved.load(std::memory_order_acquire)!=raw || r.capture_mode_epoch.load(std::memory_order_acquire)!=mode){r.sampling_retry_reason="sampling_native_activity_changed";return false;}
-    if(snapshot.error!=Error::ok) {
-        r.sampling_retry_reason="sampling_capture_error_"+std::to_string(static_cast<unsigned>(snapshot.error));
-        if(OwnedReplayView::structural(snapshot.error)) {
-            r.lanes->poison(LaneFault::publication_failure);
-            throw std::runtime_error("sampling structural capture error: "+std::to_string(static_cast<unsigned>(snapshot.error)));
+    RecordHeader header{};std::uint64_t raw=0,activity=0;bool cold=false,terminal_verified=false;
+    const CaptureConfiguration* config=nullptr;
+    if(r.sampling_cut_pending) {
+        header=r.sampling_cut_header;raw=header.ticket;activity=r.sampling_cut_activity;
+        cold=r.sampling_cut_cold;
+        if(r.processed_ticket!=raw||r.closed_ticket!=raw) {
+            r.sampling_retry_reason="sampling_raw_prefix_open";return false;
         }
-        require_cold_publication(r.cold_publication_request,request);return false;
+        config=r.configurations.find(header.configuration_id);
+        if(header.configuration_id&&!config)throw std::runtime_error("sampling frozen configuration unavailable");
+        // All replay through the held cut is now closed. Later producers cannot
+        // change these owned bytes and are not part of this publication.
+        r.sampling_cut_pending=false;
+    } else {
+        if(r.active.load(std::memory_order_acquire)){r.sampling_retry_reason="sampling_callback_active";return false;}
+        raw=r.lanes->reserved.load(std::memory_order_acquire);
+        activity=r.activity_generation.load(std::memory_order_acquire);
+        // Terminal sampling still requires the existing current destroy fence;
+        // this ordinary snapshot staging grants no delayed terminal authority.
+        if(r.sample_kind=="terminal"&&(r.processed_ticket!=raw||r.closed_ticket!=raw)) {
+            r.sampling_retry_reason="sampling_raw_prefix_open";return false;
+        }
+        config=r.configurations.pin(mode);
+        Context context{};context.checkpoint=0;context.globals=r.sampling_plan->globals;context.globals_valid=r.sampling_plan->globals_valid;
+        header.ticket=raw;header.mode_epoch=mode;header.scope_mode_epoch=mode;
+        header.publication_request=request;header.phase=Phase::checkpoint;
+        cold=cold_publication_required(request,r.cold_publication_request.load(std::memory_order_acquire));
+        capture_scope_point(*r.sampling_plan,Phase::checkpoint,context,config,reader,read_user,snapshot,header,nullptr,cold);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if(r.active.load(std::memory_order_acquire)||r.activity_generation.load(std::memory_order_acquire)!=activity
+            ||r.lanes->reserved.load(std::memory_order_acquire)!=raw||r.capture_mode_epoch.load(std::memory_order_acquire)!=mode) {
+            r.sampling_retry_reason="sampling_native_activity_changed";return false;
+        }
+        if(snapshot.error!=Error::ok) {
+            r.sampling_retry_reason="sampling_capture_error_"+std::to_string(static_cast<unsigned>(snapshot.error));
+            if(OwnedReplayView::structural(snapshot.error)) {
+                r.lanes->poison(LaneFault::publication_failure);
+                throw std::runtime_error("sampling structural capture error: "+std::to_string(static_cast<unsigned>(snapshot.error)));
+            }
+            require_cold_publication(r.cold_publication_request,request);return false;
+        }
+        if(r.processed_ticket!=raw||r.closed_ticket!=raw) {
+            r.sampling_cut_header=header;r.sampling_cut_activity=activity;r.sampling_cut_cold=cold;
+            r.sampling_cut_kind=r.sample_kind;r.sampling_cut_paused=r.capture_paused.load(std::memory_order_acquire);
+            r.sampling_cut_pending=true;r.sampling_retry_reason="sampling_raw_prefix_open";return false;
+        }
+        terminal_verified=r.terminal_fence.verified&&r.terminal_fence.accepts(0,raw,activity,reader,read_user);
+        if(r.active.load(std::memory_order_acquire)||r.activity_generation.load(std::memory_order_acquire)!=activity
+            ||r.lanes->reserved.load(std::memory_order_acquire)!=raw||r.capture_mode_epoch.load(std::memory_order_acquire)!=mode) {
+            r.sampling_retry_reason="sampling_terminal_activity_changed";return false;
+        }
     }
-    const bool terminal_verified=r.terminal_fence.verified&&r.terminal_fence.accepts(0,raw,activity,reader,read_user);
-    if(r.active.load(std::memory_order_acquire)||r.activity_generation.load(std::memory_order_acquire)!=activity
-            ||r.lanes->reserved.load(std::memory_order_acquire)!=raw||r.capture_mode_epoch.load(std::memory_order_acquire)!=mode){r.sampling_retry_reason="sampling_terminal_activity_changed";return false;}
     if(r.sampling_serial==UINT64_MAX)throw std::runtime_error("sampling checkpoint serial exhausted");
     const auto serial=++r.sampling_serial;
     nlohmann::json record{{"version",1},{"native_view",true},{"kind","sampling_checkpoint"},{"edge","checkpoint"},
@@ -1863,6 +1927,13 @@ bool sample_checkpoint(Runtime& r,std::uint64_t request,arkdps::capture::ReadMem
         throw std::runtime_error(diagnostic(0)+(message.rfind("native_sampling_gap:v1,",0)==0?"; "+message:""));
     }
 }
+
+bool publish_pending_sampling_checkpoint(Runtime& r) {
+    const auto limit=sampling_replay_limit(r);
+    if(limit==UINT64_MAX||r.processed_ticket!=limit||r.closed_ticket!=limit)return false;
+    return sample_checkpoint(r,r.sampling_cut_header.publication_request);
+}
+
 
 nlohmann::json queue_memory_json(const arkdps::capture::CaptureLanes& lanes) {
     const auto value=lanes.memory_status();
@@ -1992,7 +2063,15 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         state["sampling"]={{"version",1},{"plan_available",runtime.sampling_plan!=nullptr},
             {"attempts",runtime.sampling_attempts},{"serial",std::to_string(runtime.sampling_serial)},
             {"request",std::to_string(runtime.sample_request)},{"completed_request",std::to_string(runtime.completed_sample_request)},
-            {"retry_reason",runtime.sampling_retry_reason}};
+            {"retry_reason",runtime.sampling_retry_reason},
+            {"kind",runtime.sample_kind.empty()?"none":runtime.sample_kind},
+            {"cutoff_pending",runtime.sampling_cut_pending},
+            {"cutoff_ticket",runtime.sampling_cut_pending?nlohmann::json(std::to_string(runtime.sampling_cut_header.ticket)):nlohmann::json(nullptr)},
+            {"cutoff_ready",runtime.sampling_cut_pending&&runtime.sample_request==runtime.sampling_cut_header.publication_request
+                &&runtime.sample_kind==runtime.sampling_cut_kind&&runtime.sampling_cut_header.mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire)
+                &&runtime.sampling_cut_paused==runtime.capture_paused.load(std::memory_order_acquire)
+                &&runtime.processed_ticket==runtime.sampling_cut_header.ticket
+                &&runtime.closed_ticket==runtime.sampling_cut_header.ticket}};
         state["event_queue_memory"]=queue_memory_json(*runtime.lanes);
         state["queue_failure"]=queue_failure_json(*runtime.lanes);
         state["batch_fallback_reasons"]={{"unsupported_plan",runtime.replay_fallbacks[1]},{"methods_unavailable",runtime.replay_fallbacks[2]},

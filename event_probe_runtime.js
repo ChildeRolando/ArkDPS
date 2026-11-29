@@ -524,6 +524,9 @@ function stampEventScope(sample){
    sample.native_autochess_scope={protocol_version:1,status:'unknown',verified_same_frame:false,
     frame:sample.frame,game_time:sample.game_time,reason:'native scope observation failed'};
   }
+  if(sample.native_autochess_scope?.status==='unknown'&&sample.native_scope_rejection)
+   sample.native_autochess_scope.rejection=sample.native_scope_rejection;
+  delete sample.native_scope_rejection;
  }
  return sample;
 }
@@ -714,7 +717,7 @@ function captureSettlementAnchor(scope,type){
    sourceId:scope.source,sourceCharacterUid:scope.sourceCharacterUid,
    target,targetClass:target.readPointer(),targetId:targetKey(target),
    targetUid:damageTargetUid(target),modifier:scope.mod,type,when:scope.when,
-   identity:enemyDamageIdentity(target),entryAmount:fp(scope.mod.add(0x30))};
+   identity:enemyDamageIdentity(target),entryAmount:fp(scope.mod.add(0x30)),entryReal:fp(scope.mod.add(0x48))};
  }catch(e){/* An unreadable identity cannot authorize actor-local coverage. */}
 }
 function stableSettlementAnchor(scope,when,requireActor=true){
@@ -775,6 +778,8 @@ function captureSettlementFailureSample(scope,when,reason,evidence={}){
   nested_detail:scope.nestedSettlementFailure?text(JSON.stringify(scope.nestedSettlementFailure)):null,
   failure_detail:text(JSON.stringify({v:1,...(scope.settlementDomainFailure??scope.modifierScope?.settlementDomainFailure??{}),
    hp_writer:scope.hpWriterCount>1?'multiple':scope.hpWriterCount===1?'one':'none',
+   hp_writer_count:scope.hpWriterCount===undefined?0:
+    Number.isSafeInteger(scope.hpWriterCount)&&scope.hpWriterCount>=0&&scope.hpWriterCount<=65535?scope.hpWriterCount:null,
    hp_proof:!!scope.hpWriterEvidence,target_return:scope.targetHit?.commit?.returned===true,
    output:!!scope.outputSettlement}))});
 }
@@ -1099,7 +1104,7 @@ function observeNestedTargetSettlement(invocation){
      previous.nestedTargetCheckpoint=null;
      if(chain){
       const pending=[1,2,3,5].includes(type)&&!chain.pending&&last&&chain.steps.length<NESTED_ELEMENTAL_CHAIN_LIMIT?
-       captureNestedSettlementStep(previous,invocation,chain.checkpoint,nestedStepEnd(last)):null;
+       captureNestedSettlementStep(previous,invocation,chain.checkpoint,nestedStepEnd(last),last.parentInterval?.real_delta_after??chain.checkpoint.real):null;
       if(pending)chain.pending=pending;
       else{
        noteNestedSettlementFailure(previous,'child_entry',chain.pending?'overlapping_child':
@@ -1518,15 +1523,20 @@ function matchesOpeningAutoChessScope(scope,when){
  return scope.nativeScopeKey===undefined?stamp===undefined:
   !!scope.nativeScopeKey&&stamp?.status==='available'&&stamp.scope_key===scope.nativeScopeKey;
 }
-function captureNestedSettlementStep(parent,child,checkpoint,hpBefore){
+function captureNestedSettlementStep(parent,child,checkpoint,hpBefore,previousReal=checkpoint.real){
  try{
   const commit=parent.targetHit.commit,type=child.mod.add(0x68).readS32();
+  const real=captureInvocationRead(parent,()=>fp(parent.mod.add(0x48))),currentHp=targetHp(child.target);
+  const progressed=real!==previousReal||currentHp!==hpBefore;
+  if(progressed&&(checkpoint.ordering==='children_before_parent'||!Number.isFinite(real)||real>previousReal||
+     !(hpBefore>=currentHp&&currentHp>0)||
+     Math.abs(hpBefore-currentHp+real-previousReal)>Math.max(0.01,Math.abs(real-previousReal)*1e-6)))return null;
   if(![1,2,3,5].includes(type))return null;
   if(parent.nestedCrossThreadActivity||child.nestedCrossThreadActivity||
      parent.nestedModifierConflict||child.nestedModifierConflict||
-     !(hpBefore>=0)||child.hpBefore!==hpBefore||targetHp(child.target)!==hpBefore||
+     !(currentHp>=0)||child.hpBefore!==currentHp||
      !sameMitigationTime(checkpoint.when,child.when)||
-     !targetSettlementIdentity(parent,parent.targetHit,child.when)||captureInvocationRead(parent,()=>fp(parent.mod.add(0x48)))!==checkpoint.real||
+     !targetSettlementIdentity(parent,parent.targetHit,child.when)||
      child.mod.add(0x60).readS32()!==0||child.mod.add(0x70).readS32()!==0||
      damageTargetUid(child.target)!==checkpoint.uid||!child.mod.add(0x10).readPointer().equals(child.target)||
      parent.numericShieldUnknown||parent.unmatchedShield||parent.numericShield>0||
@@ -1534,12 +1544,15 @@ function captureNestedSettlementStep(parent,child,checkpoint,hpBefore){
   const opening=stampEventScope({...child.when});
   if(!matchesOpeningAutoChessScope(parent,opening))return null;
   const targetId=commit.targetKey,targetClass=commit.targetClass;
+  const parentInterval=Object.freeze({hp_before:hpBefore,hp_after:currentHp,
+   real_delta_before:previousReal,real_delta_after:real});
+  hpBefore=currentHp;
   const source=child.mod.readPointer();
-  if(source.isNull())return type===5?{child,source,cid:null,type,hpBefore,opening,targetId,targetClass}:null;
+  if(source.isNull())return type===5?{child,source,cid:null,type,hpBefore,opening,targetId,targetClass,parentInterval}:null;
   const cid=entityId(source),uid=sourceCharacterUid(source,cid),instance=source.add(0x18).readU32();
   if(!own(cid)||!uid||!instance)return null;
   return {child,source,cid,uid,instance,type,klass:source.readPointer(),data:source.add(0x538).readPointer(),
-   hpBefore,opening,targetId,targetClass};
+   hpBefore,opening,targetId,targetClass,parentInterval};
  }catch(e){return null;}
 }
 function matchesNestedSettlementRecords(step,uid,target,when){
@@ -1618,6 +1631,46 @@ function rememberNestedNoConsumption(child,when,evidence){
   parent.targetSettlementNested=false;
  }
 }
+function checkedInterleavedHp(scope,evidence){
+ return evidence===scope.targetSettlementEvidence&&evidence?.interleaved_parent===true&&
+  scope.nestedElementalChainProof?.ordering==='interleaved_parent';
+}
+function verifiedInterleavedParent(scope,target,when,amount,parentReal,chain){
+ const checkpoint=chain.checkpoint,steps=chain.steps;
+ if(scope.settlementAnchor?.entryReal!==0||checkpoint.ordering==='children_before_parent'||!steps.length||chain.pending||
+    scope.unclockedShield||scope.nestedCrossThreadActivity||scope.nestedModifierConflict||
+    !matchesOpeningAutoChessScope(scope,when)||steps.some(step=>step.tree)||
+    !Number.isFinite(parentReal)||!(parentReal<0)||amount+0.01<-parentReal)return null;
+ const intervals=[];let hp=checkpoint.hpBefore,real=0,sequence=0;
+ const append=segment=>{
+  if(!segment||segment.hp_before!==hp||segment.real_delta_before!==real||
+     ![segment.hp_after,segment.real_delta_after].every(Number.isFinite)||
+     !(hp>=segment.hp_after&&segment.hp_after>0)||segment.real_delta_after>real||
+     Math.abs(hp-segment.hp_after+segment.real_delta_after-real)>
+      Math.max(0.01,Math.abs(segment.real_delta_after-real)*1e-6))return false;
+  intervals.push(segment);hp=segment.hp_after;real=segment.real_delta_after;return true;
+ };
+ for(let index=0;index<steps.length;index++){
+  const step=steps[index],segment=index?step.parentInterval:
+   {hp_before:checkpoint.hpBefore,hp_after:checkpoint.hpAfter,real_delta_before:0,real_delta_after:checkpoint.real};
+  if(!append(segment)||step.hpBefore!==hp||step.settlement.sequence<=sequence||
+     !matchesNestedSettlementRecords(step,checkpoint.uid,target,when)||!(step.hpAfter>0))return null;
+  hp=step.hpAfter;sequence=step.settlement.sequence;
+ }
+ const finalHp=targetHp(target);
+ if(!append({hp_before:hp,hp_after:finalHp,real_delta_before:real,real_delta_after:parentReal})||
+    !intervals.slice(1).some(segment=>segment.real_delta_after<segment.real_delta_before))return null;
+ scope.nestedElementalChainProof={version:2,ordering:'interleaved_parent',target_uid:String(checkpoint.uid),
+  parent_real_entry:scope.settlementAnchor.entryReal,
+  parent_real_delta:parentReal,parent_hp_before:checkpoint.hpBefore,parent_hp_after:finalHp,
+  parent_intervals:intervals,children:steps.map(step=>({source:step.cid,source_character_uid:step.uid,
+   settlement_sequence:step.settlement.sequence,hp_before:step.hpBefore,hp_after:step.hpAfter,real_delta:step.real}))};
+ // These are the actual outer endpoints, including independently referenced
+ // child intervals. Never synthesize a contiguous parent-only HP endpoint.
+ return {target:scope.targetHit.commit.targetKey,real_delta:parentReal,hp_before:checkpoint.hpBefore,
+  hp_after:finalHp,killed:false,target_type:0,damage_type:scope.targetHit.commit.type,
+  cancel_reason:0,shield_absorbed:0,interleaved_parent:true};
+}
 function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
  try{
   const chain=scope.nestedElementalChain,checkpoint=chain?.checkpoint??scope.nestedTargetCheckpoint,hit=scope.targetHit;
@@ -1626,11 +1679,14 @@ function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
   if(!checkpoint||!sameMitigationTime(checkpoint.when,when)||
      !hit?.commit?.returned||hit.commit.type!==type||!sameMitigationTime(hit.commit.returnWhen,when)||
      !target?.equals(hit.target)||!targetSettlementIdentity(scope,hit,when)||
-     (childrenFirst?!Number.isFinite(parentReal)||parentReal>0:parentReal!==checkpoint.real)||
+     (!Number.isFinite(parentReal)||parentReal>0)||
      fp(scope.mod.add(0x30))!==amount||
      !Number.isFinite(amount)||amount+0.01<-parentReal||
      scope.numericShieldUnknown||scope.unmatchedShield||scope.numericShield>0||
      shieldContextUnknown(when.frame,target)||shieldTotal(when.frame,target)!==0)return null;
+  if(!childrenFirst&&chain&&(parentReal!==checkpoint.real||
+     chain.steps.some(step=>step.parentInterval&&step.parentInterval.real_delta_after!==checkpoint.real)))
+   return verifiedInterleavedParent(scope,target,when,amount,parentReal,chain);
   let parentBefore=checkpoint.hpBefore,parentAfter=checkpoint.hpAfter,zeroAfterChildren=false;
   const proof={target_uid:String(checkpoint.uid),parent_real_delta:parentReal,
    parent_hp_before:checkpoint.hpBefore,parent_hp_after:checkpoint.hpAfter};
@@ -2120,7 +2176,8 @@ function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,
    if(hpEvidence.real_delta!==real||hpEvidence.cancel_reason!==0||
       !Number.isFinite(hpEvidence.hp_before)||!Number.isFinite(hpEvidence.hp_after)||
       hpEvidence.hp_before<0||hpEvidence.hp_after<0||
-      Math.abs(hpEvidence.hp_before-hpEvidence.hp_after+real)>Math.max(0.01,Math.abs(real)*1e-6))
+      Math.abs(hpEvidence.hp_before-hpEvidence.hp_after+real)>Math.max(0.01,Math.abs(real)*1e-6)&&
+       !checkedInterleavedHp(scope,hpEvidence))
     throw new Error('invalid checked settlement HP checkpoint');
    Object.assign(evidence,{hp_before:hpEvidence.hp_before,hp_after:hpEvidence.hp_after,
     real_delta:real,cancel_reason:0,target_type:0});
@@ -2253,7 +2310,8 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
   checkedHpBefore=nestedParent.parent_hp_before;
  const capturedHp=exact&&Number.isFinite(real)&&real<=0&&cancel===0&&exactEvidence?.real_delta===real&&
     Number.isFinite(exactEvidence.hp_before)&&Number.isFinite(exactEvidence.hp_after)&&
-    Math.abs(exactEvidence.hp_before-exactEvidence.hp_after+real)<=Math.max(0.01,Math.abs(real)*1e-6)&&
+    (Math.abs(exactEvidence.hp_before-exactEvidence.hp_after+real)<=Math.max(0.01,Math.abs(real)*1e-6)||
+     checkedInterleavedHp(scope,exactEvidence))&&
     (type===5&&exactEvidence.hp_before===scope.hpBefore||
      hpWriterCommit&&exactEvidence.hp_before===scope.hpBefore||
      (targetCommit||output)&&hit?.target.equals(target)&&hit.uid===scope.settlementTargetUid&&

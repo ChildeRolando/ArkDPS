@@ -92,9 +92,13 @@ class EventStream:
     def _nonnegative_int(value):
         return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
-    def stop(self, *, complete=False):
+    def stop(self, *, complete=False, terminal_time_known=True):
         if not self.closed:
-            self.statistics.invalidate_events(self.game_time, complete=complete)
+            if terminal_time_known:
+                self.statistics.invalidate_events(self.game_time, complete=complete)
+            else:
+                self.statistics.invalidate_events(self.game_time, complete=complete,
+                                                  terminal_time_known=False)
             self.closed = True
 
     def _fail(self, message):

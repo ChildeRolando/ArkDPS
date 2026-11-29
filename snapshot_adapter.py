@@ -948,7 +948,7 @@ class BattleStatisticsAdapter:
             missing_fields=tuple(sorted(self.missing_fields)),
             roster_frame=roster.frame)
 
-    def finish(self, game_time: float | None = None) -> dict:
+    def finish(self, game_time: float | None = None, *, terminal_time_known=True) -> dict:
         if self.statistics is None or self.last_game_time is None:
             return self.last_result or {'rows': {}}
         if self.statistics.end_time is not None:
@@ -961,8 +961,14 @@ class BattleStatisticsAdapter:
                 self.statistics.mark_enemy_entry_unknown()
                 self.statistics.mark_enemy_phase_unknown()
                 self.statistics.mark_enemy_state_unknown()
-            self.event_stream.stop(complete=True)
-        self.statistics.finish(end)
+            if terminal_time_known:
+                self.event_stream.stop(complete=True)
+            else:
+                self.event_stream.stop(complete=True, terminal_time_known=False)
+        if terminal_time_known:
+            self.statistics.finish(end)
+        else:
+            self.statistics.invalidate_rates()
         # A frozen battle has no future observation: last reliable cumulative
         # counters are final. A gap-invalidated source stays unknown.
         self.statistics.seal_totals()

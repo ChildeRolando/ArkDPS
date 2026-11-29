@@ -393,6 +393,20 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             return unavailable('invalid_schema')
         result['sampling'] = {key: sampling[key] for key in
                               ('version', 'plan_available', 'attempts', 'serial', 'request', 'completed_request', 'retry_reason')}
+        cutoff_keys = {'kind', 'cutoff_pending', 'cutoff_ticket', 'cutoff_ready'}
+        if cutoff_keys & sampling.keys():
+            if (not cutoff_keys <= sampling.keys()
+                    or sampling['kind'] not in ('none', 'fresh', 'confirm', 'terminal')
+                    or type(sampling['cutoff_pending']) is not bool or type(sampling['cutoff_ready']) is not bool
+                    or (not raw_decimal(sampling['cutoff_ticket']) if sampling['cutoff_pending']
+                        else sampling['cutoff_ticket'] is not None)
+                    or sampling['cutoff_ready'] and not sampling['cutoff_pending']):
+                return unavailable('invalid_schema')
+            if sampling['cutoff_pending'] and (int(sampling['cutoff_ticket']) > data['reserved_ticket']
+                    or sampling['cutoff_ready'] and not (
+                        data['processed_ticket'] == data['closed_ticket'] == int(sampling['cutoff_ticket']))):
+                return unavailable('invalid_schema')
+            result['sampling'].update({key: sampling[key] for key in cutoff_keys})
     if 'planned_hp_boundary_edges' in data:
         if not integer(data['planned_hp_boundary_edges'], data['processed_ticket']):
             return unavailable('invalid_numbers')

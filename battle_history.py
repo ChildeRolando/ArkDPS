@@ -93,7 +93,7 @@ def _intervals(value, end):
         previous = stop
 
 
-def _validate_multiplayer(payload, battle_id, duration):
+def _validate_multiplayer(payload, battle_id, duration, *, prefix_terminal_time_unknown=False):
     """Bind optional player observations to this frozen battle, never native totals."""
     if payload is None:
         return
@@ -211,7 +211,8 @@ def _validate_multiplayer(payload, battle_id, duration):
             _require(value is None or type(value) is bool or isinstance(value, str),
                      'invalid native multiplayer metric')
             if type(value) is bool:
-                _require(key == 'complete' or key.endswith(('_complete', '_available', '_stale')),
+                _require(key == 'complete' or key.endswith(('_complete', '_available', '_stale'))
+                         or key == 'terminal_time_known' and value is False and prefix_terminal_time_unknown,
                          'boolean native multiplayer amount')
 
     def window(value, start, end, name):
@@ -324,8 +325,15 @@ def _validate_multiplayer(payload, battle_id, duration):
             stats = player.get('statistics')
             _require(isinstance(stats, dict) and stats.get('session') == f'{scope_id}:{uid_key}',
                      'multiplayer statistics session mismatch')
-            _require(stats.get('ended') is True and stats.get('game_time') == end,
+            unknown_time = (prefix_terminal_time_unknown and stats.get('ended') is False
+                            and stats.get('terminal_time_known') is False)
+            _require((unknown_time or stats.get('ended') is True
+                      and stats.get('terminal_time_known', True) is True)
+                     and stats.get('game_time') == end,
                      'multiplayer statistics not frozen at scope endpoint')
+            if unknown_time:
+                _require(player.get('observed_dps') is None,
+                         'unknown terminal time cannot certify player DPS')
             _require(stats.get('totals_complete') is False,
                      'multiplayer native totals cannot be certified')
             rows = stats.get('rows')
@@ -369,6 +377,10 @@ def _validate_multiplayer(payload, battle_id, duration):
                 ledger = actor.get('ledger')
                 _require(isinstance(ledger, dict) and ledger == row.get('settled_damage'),
                          'multiplayer actor ledger mismatch')
+                if unknown_time:
+                    _require(ledger.get('terminal_time_known') is False
+                             and ledger.get('observed_dps') is None and row.get('observed_dps') is None,
+                             'unknown terminal time cannot certify actor DPS')
                 if native:
                     ledger_numbers(ledger)
                     for field, amount in row.items():
@@ -639,7 +651,15 @@ class BattleRecord:
             _require(metadata.get('stage_id') is None or isinstance(metadata['stage_id'], str),
                      'invalid stage_id')
             stats = data['statistics']
-            _require(isinstance(stats, dict) and stats.get('ended') is True, 'statistics not frozen')
+            prefix_terminal_time_unknown = (isinstance(stats, dict) and stats.get('ended') is False
+                and stats.get('terminal_time_known') is False and data.get('event_status') == 'finished'
+                and data.get('event_error') is None
+                and metadata.get('event_source_prefix_complete') is True
+                and metadata.get('final_counter_status') == 'unknown'
+                and metadata.get('final_time_status') == 'unknown')
+            _require(isinstance(stats, dict) and (prefix_terminal_time_unknown
+                     or stats.get('ended') is True and stats.get('terminal_time_known', True) is True),
+                     'statistics not frozen')
             _require(stats.get('session') == battle_id and stats.get('adapter_session') == battle_id,
                      'statistics battle_id mismatch')
             _require(stats.get('game_time') == data['duration'], 'duration mismatch')
@@ -659,6 +679,14 @@ class BattleRecord:
                          'invalid overkill coverage interval')
             for owner, row in stats['rows'].items():
                 _require(bool(owner) and isinstance(row, dict), 'invalid owner row')
+                if prefix_terminal_time_unknown:
+                    _require(row.get('observed_dps') is None,
+                             'unknown terminal time cannot certify statistics DPS')
+                    for scope in (row, row.get('boss_damage')):
+                        if isinstance(scope, dict) and isinstance(scope.get('settled_damage'), dict):
+                            lane = scope['settled_damage']
+                            _require(lane.get('terminal_time_known') is False and lane.get('observed_dps') is None,
+                                     'unknown terminal time cannot certify statistics ledger DPS')
                 for metric in ('damage', 'healing', 'shield_absorbed', 'recent_damage',
                                'recent_healing', 'engagement_damage', 'engagement_healing',
                                'active_damage', 'active_healing', 'observed_damage', 'observed_healing',
@@ -741,7 +769,8 @@ class BattleRecord:
             sample = data['last_sample']
             _require(isinstance(sample, dict) and sample.get('session') == battle_id,
                      'last sample battle_id mismatch')
-            _validate_multiplayer(sample.get('multiplayer'), battle_id, data['duration'])
+            _validate_multiplayer(sample.get('multiplayer'), battle_id, data['duration'],
+                                  prefix_terminal_time_unknown=prefix_terminal_time_unknown)
             _require(isinstance(data['event_status'], str), 'invalid event_status')
             _require(data['event_error'] is None or isinstance(data['event_error'], str),
                      'invalid event_error')
