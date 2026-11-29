@@ -207,14 +207,15 @@ for (const platform of ['native_pc', 'mumu']) {
       'an unreadable or duplicate live UID cannot certify any absent actor');
   }
 
-  for (const changed of [null, 'source_uid', 'scope']) {
+  for (const enemyTarget of [false, true]) for (const changed of [null, 'source_uid', 'scope']) {
     const f = fixture(platform);
     capture(f);
     f.clock(30, FIXED);
     const source = f.unit('char_shared', 11);
     const sourceData = source.add(0x538).readPointer();
     f.write(sourceData.add(0x6c), 101);
-    const target = f.unit('char_friendly', 12);
+    const target = f.unit(enemyTarget ? 'enemy_quality_target' : 'char_friendly', 12);
+    if (enemyTarget) f.write(target, f.enemyClass);
     f.write(target.add(0x40), 10n * FIXED);
     const modifier = f.modifier(source, target, 10, 0, 1);
     const apply = f.callback('ApplyModifier', f.entity), invocation = {threadId: 1};
@@ -229,12 +230,21 @@ for (const platform of ['native_pc', 'mumu']) {
     if (changed === 'scope') f.write(f.machine.add(0x5c), 5);
     apply.onLeave.call(invocation);
     const mark = f.mark(), batch = f.context.rpc.exports.readEvents(0, mark.sequence);
-    assert.equal(mark.enemy_damage_unknown, true, 'the world keeps its unknown target-domain quality');
-    assert.equal(mark.damage_settlement_first_issue.reason, 'unverified enemy settlement domain');
     assert.equal(mark.damage_settlement_source_quality_version, 1);
-    assert.equal(mark.damage_settlement_unlocalized_unknown, changed !== null);
-    assert.equal(mark.damage_settlement_source_issues.length, changed === null ? 1 : 0);
-    if (changed === null) {
+    if (enemyTarget) {
+      assert.equal(mark.enemy_damage_unknown, true, 'a real enemy UID change preserves target-domain uncertainty');
+      assert.equal(mark.damage_settlement_first_issue.reason, 'unverified enemy settlement domain');
+      assert.equal(mark.damage_settlement_unlocalized_unknown, changed !== null);
+      assert.equal(mark.damage_settlement_source_issues.length, changed === null ? 1 : 0);
+    } else {
+      // Keep the original friendly input. Its own instance/source lifecycle
+      // cannot manufacture an enemy-HP proof gap or a source issue for it.
+      assert.equal(mark.enemy_damage_unknown, false);
+      assert.equal(mark.damage_settlement_first_issue, null);
+      assert.equal(mark.damage_settlement_unlocalized_unknown, false);
+      assert.deepEqual(json(mark.damage_settlement_source_issues), []);
+    }
+    if (enemyTarget && changed === null) {
       const issue = mark.damage_settlement_source_issues[0];
       assert.equal(issue.source, 'char_shared');
       assert.equal(issue.source_character_uid, 101);

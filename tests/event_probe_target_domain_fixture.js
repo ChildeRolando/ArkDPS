@@ -17,23 +17,23 @@ const bits=x=>BigInt(Math.round(x*4294967296)),specs=[
  ['unknown_id','unknown',12,true],['empty_id','empty',12,true],
  ['unreadable_target','unreadable',12,true],['unreadable_class','bad_class',12,true],
  ['char_id_enemy_class','char_enemy',12,true],['enemy_uid0','enemy',0,true,'unit'],
- ['ally_uid0_to12','ally',0,true,'uid_changed'],['enemy_uid_changed','enemy',12,true,'uid_changed'],
+ ['ally_uid0_to12','ally',0,false,'uid_changed'],['enemy_uid_changed','enemy',12,true,'uid_changed'],
  ['ally_death_uid_zero','ally',12,false,'uid_clear'],
  ['token_uid12_to0','token',12,true,'uid_clear'],
  ['enemy_uid12_to0','enemy',12,true,'uid_clear'],
  ['trap_uid12_to0','trap',12,true,'uid_clear'],
- ['ally_uid12_to99','ally',12,true,'uid_changed'],
+ ['ally_uid12_to99','ally',12,false,'uid_changed'],
  ['ally_noncharacter_uid12_to0','ally',12,true,'uid_clear_unit_class'],
- ['ally_death_nested','ally',12,true,'uid_clear_nested'],
- ['ally_death_nested_other_target','ally',12,true,'uid_clear_nested_other_target'],
- ['ally_death_nested_enemy_source','ally',12,true,'uid_clear_nested_enemy_source'],
- ['ally_death_inside_ally_apply','ally',12,true,'uid_clear_inside_ally'],
- ['ally_death_inside_enemy_apply','ally',12,true,'uid_clear_inside_enemy'],
- ['ally_death_inside_enemy_source','ally',12,true,'uid_clear_inside_enemy_source'],
+ ['ally_death_nested','ally',12,false,'uid_clear_nested'],
+ ['ally_death_nested_other_target','ally',12,false,'uid_clear_nested_other_target'],
+ ['ally_death_nested_enemy_source','ally',12,false,'uid_clear_nested_enemy_source'],
+ ['ally_death_inside_ally_apply','ally',12,false,'uid_clear_inside_ally'],
+ ['ally_death_inside_enemy_apply','ally',12,false,'uid_clear_inside_enemy'],
+ ['ally_death_inside_enemy_source','ally',12,false,'uid_clear_inside_enemy_source'],
  ['ally_death_parallel_enemy_source','ally',12,false,'uid_clear_inside_enemy_source_other_thread'],
  ['ally_death_retarget','ally',12,true,'uid_clear_retarget'],
  ['ally_death_earlier_enemy','ally',12,true,'enemy_roundtrip_uid_clear'],
- ['ally_death_uid_restored','ally',12,true,'uid_clear_restore'],
+ ['ally_death_uid_restored','ally',12,false,'uid_clear_restore'],
  ['enemy_to_ally','enemy',12,true,'to_ally'],['ally_to_enemy','ally',12,true,'to_enemy'],
  ['ally_enemy_ally','ally',12,true,'enemy_roundtrip'],['enemy_ally_enemy','enemy',12,true,'ally_roundtrip']
 ];
@@ -115,8 +115,8 @@ function scenario(platform,[name,kind,uid,global,mode]){
  if(mode==='bad_clock_leave')f.write(f.vm.runInContext('clock',f.context).add(4),-1n);
  if(mode!=='output_only')apply.onLeave.call(ac);
  if(parent){
-  assert.equal(f.vm.runInContext('enemyDamageUnknown',f.context),parent.threadId===ac.threadId,
-    'only same-thread nesting invalidates the retirement proof');
+  assert.equal(f.vm.runInContext('enemyDamageUnknown',f.context),global,
+    'nested activity cannot change independently proved enemy-ledger membership');
   apply.onLeave.call(parent);
  }
  if(mode==='bad_clock_leave')f.clock(raw.frame,bits(raw.game_time));

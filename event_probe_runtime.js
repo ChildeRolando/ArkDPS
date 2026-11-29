@@ -576,19 +576,37 @@ function readSettlementDomain(target,modifier,when){
 function settlementDamageOperation(point){
  return !!point&&point.targetType===0&&[1,2,3,5].includes(point.type);
 }
-function sameSettlementDomain(a,b,allowRetiredUid=false){
+function sameSettlementDomain(a,b,ignoreUid=false){
  return !!a&&!!b&&a.kind!=='unknown'&&b.kind!=='unknown'&&
   a.modifier.equals(b.modifier)&&a.target.equals(b.target)&&a.klass.equals(b.klass)&&
-  a.id===b.id&&(allowRetiredUid||a.uid===b.uid)&&a.type===b.type&&a.targetType===b.targetType&&
+  a.id===b.id&&(ignoreUid||a.uid===b.uid)&&a.type===b.type&&a.targetType===b.targetType&&
   !!a.when&&!!b.when&&sameMitigationTime(a.when,b.when);
 }
-function retiredCharacterDomain(entry,current){
+function sameNonEnemyCharacterTarget(entry,current){
  return entry?.nonEnemyCharacter===true&&current?.nonEnemyCharacter===true&&
-  entry.uid>0&&current.uid===0&&settlementDamageOperation(entry)&&sameSettlementDomain(entry,current,true);
+  entry.kind==='unrelated'&&current.kind==='unrelated'&&entry.target.equals(current.target)&&
+  entry.klass.equals(current.klass)&&entry.id===current.id&&entry.when&&current.when&&
+  sameMitigationTime(entry.when,current.when);
 }
-function settlementDomainAmbiguous(scope){
- return scope?.settlementDomainPotential||scope?.settlementDomainNested||scope?.targetSettlementNested||scope?.mitigationModifierReused||
-  scope?.targetHitAmbiguous||scope?.outputAmbiguous||scope?.settlementAmbiguous;
+function sameNonEnemyCharacterDomain(entry,current){
+ // Instance UID belongs to a character's own lifecycle, not to the enemy HP
+ // ledger. This exclusion supplies no source identity or numeric certificate.
+ return sameNonEnemyCharacterTarget(entry,current)&&sameSettlementDomain(entry,current,true);
+}
+function ambiguousNonEnemyDomain(scope){
+ return scope&&(scope.settlementDomainPotential||scope.mitigationModifierReused||
+  scope.nestedModifierConflict||scope.nestedCrossThreadActivity);
+}
+function observeNestedNonEnemyDomain(scope,current){
+ const entry=scope.settlementDomainEntry;
+ if(!entry?.nonEnemyCharacter||current?.target&&!current.target.equals(entry.target))return;
+ // A nested callback on the same object is another held target observation.
+ // Its Modifier/operation is independent, but a potential or missing target
+ // cannot disappear merely because the outer endpoints are friendly again.
+ if(current?.kind==='potential')scope.settlementDomainPotential=true;
+ if(!sameNonEnemyCharacterTarget(entry,current)){
+  scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,current);
+ }
 }
 function retainSettlementDomainFailure(scope,entry,current){
  // Failed-domain diagnostics use only the values already held by this scope.
@@ -614,15 +632,13 @@ function observeSettlementDomain(scope,point){
  if(!scope)return;
  const entry=scope.settlementDomainEntry;
  if(settlementDamageOperation(point)&&point.kind==='potential')scope.settlementDomainPotential=true;
- // A typed non-enemy Character may release its instance UID during removal.
- // Keep the observation sticky so a restored or changed UID is still a gap.
+ // Keep unknown/cross-domain history sticky. A proved non-enemy Character
+ // may change UID during its own lifecycle without entering the enemy ledger.
  if(point.kind==='unknown'){
   scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
  }
- else if(scope.settlementDomainRetiredCharacter||entry&&!sameSettlementDomain(entry,point)){
-  if(retiredCharacterDomain(entry,point)&&!settlementDomainAmbiguous(scope))
-   scope.settlementDomainRetiredCharacter=true;
-  else {scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);}
+ else if(entry&&!sameSettlementDomain(entry,point)&&!sameNonEnemyCharacterDomain(entry,point)){
+  scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
  }
  if(scope.tracksModifier&&scope.source&&own(scope.source)&&
     (settlementDamageOperation(entry)||settlementDamageOperation(point))&&
@@ -678,13 +694,10 @@ function settlementScopeQualification(scope,when,target=scope.target){
  const parent=scope.modifierScope;
  if(parent&&parent!==scope)observeSettlementDomain(parent,current);
  if(scope.settlementDomainUncertain||parent?.settlementDomainUncertain)return 'unknown';
- const retired=scope.settlementDomainRetiredCharacter?scope:parent?.settlementDomainRetiredCharacter?parent:null;
- if(retired){
-  return !settlementDomainAmbiguous(scope)&&!settlementDomainAmbiguous(parent)&&
-   retiredCharacterDomain(retired.settlementDomainEntry,current)?'outside':'unknown';
- }
  if(scope.settlementDomainPotential||parent?.settlementDomainPotential)return 'potential';
  const entry=scope.settlementDomainEntry;
+ if(sameNonEnemyCharacterDomain(entry,current))
+  return !ambiguousNonEnemyDomain(scope)&&!ambiguousNonEnemyDomain(parent)?'outside':'unknown';
  if(!sameSettlementDomain(entry,current))return 'unknown';
  if(current.kind==='unrelated')return 'outside';
  // Known non-HP operations do not require enemy damage certificates.
@@ -1054,6 +1067,7 @@ function observeNestedTargetSettlement(invocation){
    for(const [thread,other] of activeApplyScopes){
     for(const concurrent of other){
      if(concurrent===invocation)continue;
+     observeNestedNonEnemyDomain(concurrent,invocation.settlementDomainEntry);
      if(concurrent.mod?.equals(invocation.mod)){
       concurrent.nestedModifierConflict=true;invocation.nestedModifierConflict=true;
      }
@@ -3284,9 +3298,6 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      // The independent-writer certificate requires an unnested raw call,
      // including foreign/unknown calls absent from the money stack.
      this.hpWriterUncertain=true;for(const parent of raw)parent.hpWriterUncertain=true;
-     this.settlementDomainNested=true;
-     for(const parent of activeModifiers.get(this.tid)||[])
-      if(parent.settlementDomainEntry?.nonEnemyCharacter)parent.settlementDomainNested=true;
     }else{raw=[];activeApplyScopes.set(this.tid,raw);}
     raw.push(this);
    }
