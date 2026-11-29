@@ -190,8 +190,17 @@ class ArkdpsPublicationJournal {
    return this.fail('native publication retained prefix is incomplete');
   const base=terminal?pub.terminal:pub.fields;
   const result=this.copy(base);
+  // The shared runtime may attach a shadow settlement certificate by sequence.
+  // Apply it to the owned copy on its way out, after the canonical-event and
+  // frozen checks above that require identity with the store's own records.
+  const decorate=typeof globalThis.__arkdpsDecorateSettledEvent==='function'
+    ?globalThis.__arkdpsDecorateSettledEvent:null;
+  const select=event=>{
+   const own=this.copy(event);
+   return decorate?decorate(own):own;
+  };
   Object.assign(result,{error:null,retry:false,stopped:false,active:0,active_hooks:[],after,through,
-   events:entries.map(entry=>this.copy(entry)),hp_context:retained.hp_context.map(entry=>this.copy(entry.context)),native_publication:this.copy(pub.mark.native_publication)});
+   events:entries.map(select),hp_context:retained.hp_context.map(entry=>this.copy(entry.context)),native_publication:this.copy(pub.mark.native_publication)});
   if(terminal)Object.assign(result,{terminal_only:true,terminal_read_version:1});
   // Construct the entire owned reply before advancing the producer's served
   // watermark. A publication alone can never authorize ACK.

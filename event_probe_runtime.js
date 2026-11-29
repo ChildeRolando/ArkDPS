@@ -4682,11 +4682,16 @@ rpc.exports={
  readTerminalEvents,
  ackEvents,
  setCapturePaused,
- captureControlStatus,
- stop(){stopped=true;if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('stopped');
+ captureControlStatus, stop(){stopped=true;if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('stopped');
   for(const h of hooks)h.detach();return {active,error:fatal};}
 };
 if(typeof __arkdpsPublicationJournal==='object')__arkdpsPublicationJournal.bindStore(eventStore.view());
+// The native ArkPie host reads the retained store through the publication
+// journal, bypassing readEvents. Register the same certificate attachment so a
+// shadow certificate reaches the wire on that transport too. The journal must
+// keep returning canonical frozen events for its own integrity checks, so this
+// decorator runs on the owned copy it hands to the consumer, never the store.
+globalThis.__arkdpsDecorateSettledEvent=globalThis.arkdpsAtomicLedgerWire===true?atomicDecorateEvent:null;
 probeHooksReady=true;
 receiveEventRequest();
 send({ready:true,arch:Process.arch,...(globalThis.arkdpsNativeAsyncCapture===true&&globalThis.__arkdpsSamplingCapturePlan?.complete===true&&typeof __arkdpsVerifiedSamplingCheckpoint==='function'?{native_sampling_version:1}:{}),capture_pause_version:1,skill_ready:!skillUnknown&&cfg.skillReady,

@@ -134,4 +134,18 @@ for(const mutate of [
  const q=new Journal(),published=q.publish(wide,projection(0));
  check(published.native_publication.closed_ticket==='18446744073709551615');
 }
+{
+ // The shared runtime registers a settlement-certificate decorator. It must be
+ // applied to each read copy without mutating the canonical frozen store record.
+ const j=new Journal(),p=projection(3);
+ const decorated=new Set([2]);
+ context.__arkdpsDecorateSettledEvent=event=>decorated.has(event.sequence)
+   ?{...event,atomic_settlement:{version:1,verified:true}} :event;
+ const m=j.publish(record(1),p);
+ const out=read(j,m,0,3);
+ check(out.events.length===3);
+ check(out.events[1].atomic_settlement?.verified===true&&out.events[0].atomic_settlement===undefined);
+ check(j.ownerStore.snapshot(0,3).events[1].atomic_settlement===undefined);
+ delete context.__arkdpsDecorateSettledEvent;
+}
 process.stdout.write(JSON.stringify({checks,live_reads:0,live_calls:0})+'\n');
