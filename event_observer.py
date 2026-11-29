@@ -171,6 +171,8 @@ class FridaEventObserver:
                     source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
             if os.environ.get('ARKDPS_COALESCE_ENEMY_HP') == '0':
                 source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
+            if os.environ.get('ARKDPS_ATOMIC_LEDGER_WIRE') == '1':
+                source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
             self._probe_source_manifest['submitted_sha256'] = sha256(source.encode('utf-8')).hexdigest()
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
             self.script = self.session.create_script(source)

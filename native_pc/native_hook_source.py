@@ -555,6 +555,10 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
             source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
     if not coalesce:
         source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
+    # Atomic settlement ledger is diagnostic evidence; read it directly so the
+    # frozen effective_env tuple (HP/nested/coalesce) keeps its exact shape.
+    if os.environ.get('ARKDPS_ATOMIC_LEDGER_WIRE') == '1':
+        source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
     return assembled, source
 
 
