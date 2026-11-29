@@ -45,6 +45,7 @@
 
 ## 实现契约
 
+- [ArkPie 同进程恢复合同](arkpie-recovery-protocol-plan.md) — 请求、管道、队列与采集端的恢复边界，及 ARK-31 至 ARK-35 隔离验收矩阵。
 - [从采集钩子到展示的重构规划](collection-refactor-plan.md) — 基于测12源码冻结的并行实现清单、状态机、唯一归属与删除次序。
 - [采集链重构实施记录](collection-refactor-implementation.md) — D01–D26 的代码收敛、阶段回归、私测交付与仍未完成的实机性能验收。
 
