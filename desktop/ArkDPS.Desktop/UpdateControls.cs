@@ -18,8 +18,11 @@ public partial class MainWindow
     internal void InitializeReleaseUpdates(ReleaseVersion version, bool offline)
     {
         ReleaseSettings.Visibility = Visibility.Visible;
-        InstalledVersion.Text = $"当前版本 v{version}";
-        CheckUpdateButton.IsEnabled = !offline;
+        InstalledVersion.Text = App.DevelopmentLabel is { Length: > 0 } label
+            ? $"当前版本 v{version} · 内测包 dev.{label}"
+            : $"当前版本 v{version}";
+        // A development build never updates from the public release feed.
+        CheckUpdateButton.IsEnabled = !offline && App.DevelopmentLabel is null;
         if (App.UpdateLaunch?.Message is { } message) UpdateStatus.Text = message;
     }
 

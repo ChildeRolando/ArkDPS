@@ -105,7 +105,7 @@ def assert_no_tk_files(names):
 
 
 def archive_name(version, with_events, *, internal_backend=False, with_native_events=False,
-                 with_native_hooks=False):
+                 with_native_hooks=False, dev_label=None):
     if with_native_hooks:
         suffix = '-native-hooks-startup-test'
     elif internal_backend:
@@ -114,7 +114,10 @@ def archive_name(version, with_events, *, internal_backend=False, with_native_ev
         suffix = '-native-events'
     else:
         suffix = '' if with_events else '-snapshot'
-    return f'ArkDPS-{version}-win-x64{suffix}.zip'
+    # A development build never consumes an rc number: its archive carries an
+    # explicit dev label instead, so it cannot be mistaken for a release.
+    tag = version if dev_label is None else f'{version}-dev.{dev_label}'
+    return f'ArkDPS-{tag}-win-x64{suffix}.zip'
 
 
 def update_archive_name(full_archive_name):
@@ -490,14 +493,21 @@ def verify_cooperative_candidate(bundle, inputs, environment):
                 game_connected=False)
 
 
+DEV_LABEL = re.compile(r'[1-9][0-9]{0,8}')
+
+
 def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=True,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
-          atomic_ledger_wire=False):
+          atomic_ledger_wire=False, dev_label=None):
     if not RELEASE_VERSION.fullmatch(version) or any(
             int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
         raise ValueError('Use a version such as 1.0.0 or 1.0.0-rc.1')
+    if dev_label is not None and (not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label)):
+        raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
+    if dev_label is not None and version.endswith(tuple(f'-rc.{n}' for n in range(1, 10000))):
+        raise ValueError('a development build must not consume an rc version; pin the baseline version instead')
     head = candidate_head(ROOT)
     if with_native_hooks:
         if with_events or internal_backend or with_native_events:
@@ -657,8 +667,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         '开启观察者时，ArkDPS 会为选中的受支持 MuMu 实例准备并启动包内 Frida 服务。\n'
         if with_events else '此包仅提供伤害和治疗快照。\n'
     )
+    display_version = version if dev_label is None else f'{version}-dev.{dev_label}'
     readme = (
-        f'ArkDPS {version} · Windows x64\n\n'
+        f'ArkDPS {display_version} · Windows x64\n\n'
         '解压到可写目录，双击 ArkDPS.Desktop.exe。无需安装 Python 或 .NET。\n'
         'ArkDPS 始终申请管理员权限，请允许 Windows 提升提示；取消提示不会启动程序。\n'
         '在设置中选择 MuMu 或 PC（官服与 B 服）。MuMu 需要开启 Root，并使用已适配的安卓游戏 2.7.91。\n'
@@ -715,6 +726,13 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         # needed at the user's terminal.
         from native_pc.internal_entry import ATOMIC_LEDGER_WIRE_KEY
         manifest[ATOMIC_LEDGER_WIRE_KEY] = True
+    if dev_label is not None:
+        # A development build is not a release: keep the baseline version (no
+        # rc number consumed), tag it, and tell the desktop to disable in-app
+        # update so it can never replace itself from the public release feed.
+        from native_pc.internal_entry import DEV_BUILD_LABEL_KEY
+        manifest[DEV_BUILD_LABEL_KEY] = dev_label
+        manifest.pop('update_protocol', None)
     if with_host:
         backend_key = 'internal_event_backend' if internal_backend else 'native_pc_event_backend'
         manifest[backend_key] = dict(
@@ -728,9 +746,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if with_native_hooks:
             assert_no_frida_payload(manifest['files'])
     assert_no_tk_files(manifest['files'])
-    if with_events and not with_native_events:
+    if with_events and not with_native_events and dev_label is None:
         # The update ZIP omits these paths. The updater verifies them against
         # the complete manifest before copying them from the installation.
+        # A development build is not updatable and ships no layered ZIP.
         manifest['update_shared_paths'] = sorted(
             name for name in manifest['files'] if shared_update_path(name))
         manifest['update_executable'] = ExecutableName
@@ -749,7 +768,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     subprocess.run([str(bundle/'python/python.exe'), '-I', '-B', '-c', script, *script_args],
                    cwd=ROOT, env=environment, check=True)
     archive = output / archive_name(version, with_events, internal_backend=internal_backend,
-                                   with_native_events=with_native_events, with_native_hooks=with_native_hooks)
+                                   with_native_events=with_native_events, with_native_hooks=with_native_hooks,
+                                   dev_label=dev_label)
     staged_archive = inputs / archive.name
     with zipfile.ZipFile(staged_archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as stream:
         for path in sorted(bundle.rglob('*')):
@@ -817,6 +837,8 @@ def main():
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
     parser.add_argument('--atomic-ledger-wire', action='store_true',
                         help='test build: run and journal the shadow atomic settlement ledger by default')
+    parser.add_argument('--dev-label',
+                        help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()
     build(args.output.resolve(), version=args.version, python_zip=args.python_zip,
           frida_wheel=args.frida_wheel, frida_gadget_archive=args.frida_gadget_archive,
@@ -827,7 +849,7 @@ def main():
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
           native_hook_cache=args.native_hook_cache,
-          atomic_ledger_wire=args.atomic_ledger_wire)
+          atomic_ledger_wire=args.atomic_ledger_wire, dev_label=args.dev_label)
 
 
 if __name__=='__main__':

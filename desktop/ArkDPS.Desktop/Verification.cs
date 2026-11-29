@@ -1802,7 +1802,8 @@ public partial class MainWindow
     {
         if (App.InstalledVersion is { } installed)
             Require(ReleaseSettings.Visibility == Visibility.Visible && !CheckUpdateButton.IsEnabled &&
-                InstalledVersion.Text == $"当前版本 v{installed}", "offline portable version settings");
+                InstalledVersion.Text.StartsWith($"当前版本 v{installed}", System.StringComparison.Ordinal),
+                "offline portable version settings");
         else
             Require(ReleaseSettings.Visibility == Visibility.Collapsed, "source build exposed release controls");
 

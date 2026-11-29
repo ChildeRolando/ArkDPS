@@ -192,9 +192,11 @@ internal static class DesktopLog
     private static object ReadBuild()
     {
         var release = ReadJson(AppContext.BaseDirectory, "metadata/release.json");
+        string? devLabel = SafeText(release.Get("dev_build_label"));
         return new
         {
             version = SafeText(release.Get("version")) ?? typeof(App).Assembly.GetName().Version?.ToString(),
+            dev_label = string.IsNullOrEmpty(devLabel) ? null : devLabel,
             head = SafeText(release.Get("head")),
             protocol = BridgeClient.Version
         };

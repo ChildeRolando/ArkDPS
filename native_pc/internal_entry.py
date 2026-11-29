@@ -13,6 +13,9 @@ NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
 # boolean. It enables both the probe-side ledger and the debug-mode per-hit
 # journal; a bare environment variable remains an independent override.
 ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
+# A development build carries this label instead of an rc version. The desktop
+# treats it as a non-release and disables in-app update.
+DEV_BUILD_LABEL_KEY = 'dev_build_label'
 
 
 def atomic_ledger_wire(root):
