@@ -62,4 +62,20 @@ function read(store,journal,token,served=n=>store.served(n)){
  assert.equal(store.sequence,1);assert.equal(store.retainedBytes,bytes);assert.equal(store.events.length,1);
  assert.equal(store.ack(1).acknowledged,0);store.served(1);assert.equal(store.ack(1).acknowledged,1);
 }
+{
+ const {store,journal}=make();seed(store);
+ const old=journal.publish(record(1),projection(store,journal));
+ store.served(1);store.ack(1);
+ const floor=store.discardRetained();journal.resetRetained(floor);
+ assert.equal(floor,2);assert.equal(store.acknowledged,1);assert.equal(store.sequence,2);
+ assert.equal(store.retainedBytes,0);assert.equal(store.contexts.length,0);
+ assert.match(store.ack(2).error,/discarded events/);
+ assert(journal.read({operation:'read',publication_token:old.native_publication.token,after:1,through:2},n=>store.served(n)).retry);
+ assert.throws(()=>store.append({sequence:2}));
+ store.append({sequence:3,kind:'damage'});
+ const next=journal.publish(record(2),projection(store,journal));
+ const batch=journal.read({operation:'read',publication_token:next.native_publication.token,after:2,through:3},n=>store.served(n));
+ assert.deepEqual(Array.from(batch.events,event=>event.sequence),[3]);
+ assert.equal(journal.ack(3,n=>store.ack(n)).acknowledged,3);
+}
 console.log('PASS_CANONICAL_EVENT_STORE ownership/immutability/budget/publish/read/ACK failure boundaries');

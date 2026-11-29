@@ -13,7 +13,7 @@ from collection_failures import can_contain_feature_failure
 from event_capture import CaptureRetry, LiveEventCapture
 from event_observer import ObserverReadRetry, ObserverStatus
 from autochess_context import NATIVE_AUTOCHESS_CHARACTER_COUNTERS
-from event_probe import EventProbe, probe_cursor_lifetime
+from event_probe import EventProbe, native_queue_reset_receipt, probe_cursor_lifetime
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib
 from metrics import TimingWindow, timing_batch
 from native_pc_collector import NativePcCollector
@@ -521,6 +521,21 @@ class CollectionSession:
             self.observer.raise_uncontained_request_failure()
         snapshot_fallback = self._enter_native_snapshot_fallback()
         try:
+            observer = self.observer
+            if (not snapshot_fallback and isinstance(observer, NativeHookEventProbe)
+                    and getattr(observer, 'queue_recovery_generation', None) is not None):
+                previous_cursor = probe_cursor_lifetime(observer)
+                receipt = observer.recover_event_queue()
+                if not native_queue_reset_receipt(receipt):
+                    raise RuntimeError('原生事件队列恢复回执无效')
+                boundary = self.runtime.begin_queue_recovery_segment(observer, previous_cursor, receipt)
+                self._pending_event_control = self._pause_tail = None
+                self._observer_generation = None
+                self.capture = LiveEventCapture(self.collector, None if self.events_paused else observer,
+                                                audit=self.audit)
+                self.audit('event_capture_segment', dict(boundary, queue_reset=receipt))
+                self._drain_archives()
+                raise CaptureRetry('事件队列已恢复，等待新的有效采样')
             if self._cancel_stale_pause_tail():
                 raise CaptureRetry('旧来源的暂停尾部已取消，等待当前来源采样')
             if self._pause_tail is not None and not snapshot_fallback:
@@ -529,7 +544,7 @@ class CollectionSession:
                 without_events = self.events_paused or snapshot_fallback
                 observation = self.runtime.poll(self.collector, None if without_events else self.observer,
                     prepare_observer=None if without_events else self._prepare_battle_observer)
-        except (CaptureRetry, FrameMismatch, RosterUnavailable, SampleUnavailable) as exc:
+        except (CaptureRetry, ObserverReadRetry, FrameMismatch, RosterUnavailable, SampleUnavailable) as exc:
             if not isinstance(exc, BattleChanged):
                 self._enter_native_snapshot_fallback()
             if isinstance(exc, (CaptureRetry, BattleChanged)):

@@ -71,12 +71,48 @@ static void bounds(){
   assert(byte_bound?f.spill.byte_rejections==4:f.spill.slot_rejections==4);
   assert(byte_bound?f.spill.slot_rejections==0:f.spill.byte_rejections==0);
   lanes.poison(LaneFault::publication_failure);assert(lanes.failure==4&&lanes.queue_failure_snapshot().ticket==6);
+  assert(lanes.terminal_failure==static_cast<unsigned>(LaneFault::publication_failure));
   for(unsigned i=1;i<=5;++i)consume(lanes,i);
  }
  CaptureLanes::Config c;c.lane_queue={1,4096};c.spill={1,4096,4,true,1,1,0};CaptureLanes lanes(c);auto* lane=lanes.current();initialize(*lane);
  forbid_allocation=true;assert(lanes.publish(*lane,header(*lane,1))&&lanes.publish(*lane,header(*lane,2))&&!lanes.publish(*lane,header(*lane,3)));forbid_allocation=false;
  auto f=lanes.queue_failure_snapshot();assert(f.available&&f.spill.unprepared_banks==3&&f.spill.prepared_banks==1&&f.spill.owned_banks==1&&lanes.failure==4);
  lanes.maintain_spill();assert(lanes.memory_status().prepared_banks==2&&lanes.failure==4&&lanes.queue_failure_snapshot().ticket==3);
+}
+static void discard_quiescent_queue(){
+ CaptureLanes::Config config;config.lane_queue={1,4096};config.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(config);auto* lane=lanes.current();assert(lane);initialize(*lane);
+ assert(lanes.publish(*lane,header(*lane,1)));assert(lanes.publish(*lane,header(*lane,2)));
+ assert(!lanes.publish(*lane,header(*lane,3))&&recoverable_queue_fault(lanes.failure));
+ assert(!lanes.terminal_failure);lanes.reserved.store(3);
+ lanes.enabled=true;
+ std::atomic<unsigned> phase{0};
+ std::thread admitted([&]{
+  {
+   CaptureLanes::EntryPin pin(lanes);assert(pin);
+   phase=1;
+   while(phase!=2)std::this_thread::yield();
+   lane->depth=1;
+  }
+  phase=3;
+  while(phase!=4)std::this_thread::yield();
+  lane->depth=0;
+ });
+ while(phase!=1)std::this_thread::yield();
+ lanes.enabled.store(false,std::memory_order_seq_cst);
+ CaptureLanes::EntryPin late(lanes);assert(!late&&!lanes.calls_quiescent());
+ phase=2;
+ while(phase!=3)std::this_thread::yield();
+ assert(!lanes.calls_quiescent()); // The captured leave still owns the lane.
+ phase=4;admitted.join();assert(lanes.calls_quiescent());
+ const auto before=lanes.memory_status();
+ forbid_allocation=true;lanes.discard_quiescent();forbid_allocation=false;
+ const auto after=lanes.memory_status();
+ assert(!lanes.next_ready(1)&&!lanes.next_ready(2)&&lanes.reserved==3&&!lanes.queue_failure_snapshot().available);
+ assert(before.prepared_banks==after.prepared_banks&&after.free_banks==1);
+ assert(lanes.failure==4);lanes.failure=0;
+ assert(lanes.publish(*lane,header(*lane,4)));assert(lanes.publish(*lane,header(*lane,5)));
+ consume(lanes,4);consume(lanes,5);
 }
 static void partial_bank_revisit(){
  CaptureSpillPool pool({2,64,2,true,2,2,0});CaptureSpillPool::ProducerCursor cursor;std::uint64_t value=9,ticket=0;std::size_t size=0;
@@ -134,7 +170,7 @@ static void growth_and_trim(){
  initialize(*lane,128);for(unsigned i=2401;i<2501;++i){forbid_allocation=true;assert(lanes.publish(*lane,header(*lane,i)));forbid_allocation=false;}for(unsigned i=2401;i<2501;++i)consume(lanes,i);assert(lanes.failure==0);
  std::cout<<"{\"kind\":\"growth_trim\",\"peak_banks\":"<<peak<<",\"trimmed\":"<<after.trimmed<<",\"final_prepared\":"<<after.prepared_storage_bytes<<"}\n";
 }
-int main(){geometry();bounds();partial_bank_revisit();preparation_backoff();
+int main(){geometry();bounds();discard_quiescent_queue();partial_bank_revisit();preparation_backoff();
 #ifdef _WIN32
  writer_excludes_trim();
 #endif

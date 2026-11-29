@@ -1768,11 +1768,12 @@ class CollectionWorker:
                 or session is None or getattr(session, 'closed', True)):
             return False
         observer = getattr(session, 'observer', None)
-        return (type(observer) is NativeHookEventProbe
+        return (isinstance(observer, NativeHookEventProbe)
                 and observer.collector is getattr(session, 'collector', None)
                 and observer.status == ObserverStatus.READY
                 and observer.can_restart_in_process is False
-                and NativeHookEventProbe.has_live_owned_transport(observer) is True)
+                and (NativeHookEventProbe.has_live_owned_transport(observer) is True
+                     or NativeHookEventProbe.can_restore_owned_transport(observer) is True))
 
     def release(self):
         if self.session is None:

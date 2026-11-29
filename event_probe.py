@@ -84,6 +84,13 @@ class ObserverReadRetry(RuntimeError):
     """An available probe needs another guarded read without advancing a cursor."""
 
 
+def native_queue_reset_receipt(value):
+    return (isinstance(value, dict) and set(value) == {'version', 'generation', 'sequence'}
+            and type(value['version']) is int and value['version'] == 1
+            and type(value['generation']) is int and 2 <= value['generation'] <= 2**53 - 1
+            and type(value['sequence']) is int and 0 <= value['sequence'] <= 2**53 - 1)
+
+
 def reset_probe_cursor(probe):
     """Begin a new observer stream lifetime, never a new battle mark.
 

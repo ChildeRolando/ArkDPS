@@ -17,6 +17,7 @@ from collector import Collector, BattleChanged, DEFAULT_ADB, DEFAULT_SERIAL
 from desktop_audit import CAPTURE_NAME, DesktopAuditReader
 from roster import CharacterEntry, RosterSnapshot
 from event_capture import CaptureRetry
+from event_probe import native_queue_reset_receipt
 from log_context import LogContext
 from snapshot_adapter import AdapterError, MappingUnavailable
 
@@ -414,10 +415,15 @@ def observation_from_json(raw):
 def _replay_capture_segment(sessions, data, seen_feeds):
     if (sessions is None or not isinstance(data, dict)
             or data.get('previous_feed') != sessions.feed_id
-            or not isinstance(data.get('feed'), str) or data['feed'] in seen_feeds
-            or type(data.get('revision')) is not int or not 1 <= data['revision'] <= 2147483647):
+            or not isinstance(data.get('feed'), str) or data['feed'] in seen_feeds):
         raise ValueError('invalid capture segment handoff')
-    successor = sessions.next_capture_segment(data.get('reason'), data['feed'])
+    if data.get('reason') == 'native_event_queue_reset':
+        if 'revision' in data or not native_queue_reset_receipt(data.get('queue_reset')):
+            raise ValueError('invalid capture segment handoff')
+    elif ('queue_reset' in data or type(data.get('revision')) is not int
+          or not 1 <= data['revision'] <= 2147483647):
+        raise ValueError('invalid capture segment handoff')
+    successor = sessions.next_capture_segment(data.get('reason'), data['feed'], queue_reset=data.get('queue_reset'))
     seen_feeds.add(successor.feed_id)
     return successor
 
