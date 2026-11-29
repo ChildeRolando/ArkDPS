@@ -201,9 +201,42 @@ function skippedChildLeave(){
   return {resumed_verified:last?.atomic_settlement?.verified===true||null};
 }
 
+// 9. An unhooked write (direct memory store past the setter hook) must not be
+//    silently absorbed. The ledger's independent live anchor catches it, so the
+//    frame is NOT certified as conserved.
+function unhookedWrite(){
+  const h=harness(),{f,source,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  writeHp(target,200);
+  const m=f.modifier(source,target,20,0,1);
+  const call=spawn(m,target);
+  f.write(target.add(0x40),fixed(150));        // ghost: bypasses SetHpInternal
+  f.write(m.add(0x48),fixed(-5));writeHp(target,145);
+  apply.onLeave.call(call);
+  const batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
+  const hit=batch.events.find(e=>e.kind==='damage_settlement');
+  return {unhooked_verified:hit?.atomic_settlement?.verified??null};
+}
+// 10. A settlement first published by the finalize path (after the root frame
+//     closed) must still reach the durable certificate table.
+function finalizePublishedCertificate(){
+  const h=harness(),{f,source,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  writeHp(target,200);
+  const m=f.modifier(source,target,20,0,1);
+  const call=spawn(m,target);
+  f.write(m.add(0x48),fixed(-5));writeHp(target,195);
+  apply.onLeave.call(call);
+  const quality=JSON.parse(vm.runInContext('JSON.stringify(atomicLedgerQuality())',f.context));
+  const batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
+  const hit=batch.events.find(e=>e.kind==='damage_settlement');
+  return {unpublished:quality.unpublished_frames, has_cert:!!hit?.atomic_settlement};
+}
+
 const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill:interleavedParentKill,
   three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash,
-  sequential_frames:sequentialFrames,skipped_child_leave:skippedChildLeave};
+  sequential_frames:sequentialFrames,skipped_child_leave:skippedChildLeave,
+  unhooked_write:unhookedWrite,finalize_published:finalizePublishedCertificate};
 
 function run(name){return {name,...(CASES[name]())};}
 module.exports={run,CASES,interleavedRead};

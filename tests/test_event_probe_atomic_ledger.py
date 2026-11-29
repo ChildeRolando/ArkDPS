@@ -115,3 +115,19 @@ def test_sequential_frames_each_open_a_fresh_conserved_transaction(producer):
 def test_skipped_child_leave_does_not_strand_the_round(producer):
     """A leaked onLeave closes conservatively; a later frame resumes verified."""
     assert producer['skipped_child_leave']['resumed_verified'] is True
+
+
+def test_unhooked_write_is_not_certified_conserved(producer):
+    """A direct HP store past the setter hook must fail the independent audit.
+
+    Every hook-derived endpoint moves with the ghost write, so only the
+    separate live anchor read can catch it; the frame must not be verified.
+    """
+    assert producer['unhooked_write']['unhooked_verified'] is False
+
+
+def test_finalize_published_settlement_still_binds_a_certificate(producer):
+    """A settlement first published after the root closed keeps its evidence."""
+    report = producer['finalize_published']
+    assert report['has_cert'] is True
+    assert report['unpublished'] == 0
