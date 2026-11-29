@@ -1076,9 +1076,12 @@ function observeNestedTargetSettlement(invocation){
      if(concurrent.mod?.equals(invocation.mod)){
       concurrent.nestedModifierConflict=true;invocation.nestedModifierConflict=true;
      }
-     if(thread!==invocation.tid&&possiblySameSettlementTarget(concurrent.target,target)){
-      concurrent.nestedCrossThreadActivity=true;invocation.nestedCrossThreadActivity=true;
-      if(concurrent.targetHit)concurrent.targetObservationCrossThreadActivity=true;
+     if(possiblySameSettlementTarget(concurrent.target,target)){
+      if(concurrent.targetHit)concurrent.targetHpWriterOverlap=true;
+      if(thread!==invocation.tid){
+       concurrent.nestedCrossThreadActivity=true;invocation.nestedCrossThreadActivity=true;
+       if(concurrent.targetHit)concurrent.targetObservationCrossThreadActivity=true;
+      }
      }
     }
    }
@@ -1172,10 +1175,14 @@ function verifiedZeroCancellation(scope,hit,when,amount){
 // One independent native HP writer may close the same modifier when the
 // target/output notifications are absent. This supplies witnesses to the
 // canonical verifier; it never computes damage from the nominal amount.
-function noteModifierHpWriterAttempt(target){
+function noteModifierHpWriterAttempt(target,thread,attributeChange){
  if(!activeApplyScopes.size)return;
- for(const calls of activeApplyScopes.values())for(const scope of calls)
-  if(scope.target?.equals(target))scope.hpWriterCount=(scope.hpWriterCount||0)+1;
+ for(const calls of activeApplyScopes.values())for(const scope of calls){
+  if(!scope.target?.equals(target))continue;
+  scope.hpWriterCount=(scope.hpWriterCount||0)+1;
+  if(attributeChange)scope.maxHpWriterCount=(scope.maxHpWriterCount||0)+1;
+  if(thread!==scope.tid)scope.hpWriterCrossThread=true;
+ }
 }
 function beginModifierHpWriter(write,klass,label){
  const calls=activeApplyScopes.get(write.thread);
@@ -1183,6 +1190,12 @@ function beginModifierHpWriter(write,klass,label){
  const scope=calls[0],a=scope.settlementAnchor;
  if(!a||!scope.target?.equals(write.enemy)||a.targetUid!==write.uid||
     !a.targetClass.equals(klass)||!sameMitigationTime(scope.when,write.when))return;
+ if(label==='Entity.OnAttributeDirty'){
+  if(scope.maxHpWriterCount===1&&scope.targetHit?.commit&&scope.targetHit.hpBefore===write.hpBefore&&
+     Number.isSafeInteger(a.sourceCharacterUid)&&a.sourceCharacterUid>0&&a.sourceCharacterUid<=0xffffffff&&
+     matchesOpeningAutoChessScope(scope,write.when))write.maxHpSettlementScope=scope;
+  return;
+ }
  if(scope.hpWriterCount!==1)return;
  write.modifierScope=scope;write.modifierMethod=label;
 }
@@ -1194,6 +1207,34 @@ function finishModifierHpWriter(write,end,hp){
     activeApplyScopes.get(write.thread)[0]!==scope)return;
  scope.hpWriterEvidence={target:write.enemy,uid:write.uid,hpBefore:write.hpBefore,hpAfter:hp,
   when:end,method:write.modifierMethod};
+}
+function finishModifierMaxHpAdjustment(write,when,hp,maxHp){
+ const scope=write.maxHpSettlementScope;
+ if(!scope||scope.maxHpWriterCount!==1||scope.hpWriterCrossThread||
+    activeApplyScopes.size!==1||activeApplyScopes.get(write.thread)?.length!==1||
+    activeApplyScopes.get(write.thread)[0]!==scope||!sameNativeEventScope(write.when,when))return;
+ const before=write.hpBefore,maxBefore=write.maxHpBefore;
+ if(!Number.isFinite(maxBefore)||!Number.isFinite(maxHp)||!(maxBefore>maxHp&&maxHp>0)||
+    !(before>hp&&hp>0)||before>maxBefore+0.01||hp>maxHp+0.01||
+    Math.abs(hp-before*(maxHp/maxBefore))>0.01)return;
+ scope.targetMaxHpAdjustment={when,uid:write.uid,hpBefore:before,hpAfter:hp,maxBefore,maxAfter:maxHp};
+}
+function verifiedMaxHpAdjustedSettlement(scope,hit,when){
+ const adjustment=scope.targetMaxHpAdjustment;
+ if(!adjustment||scope.maxHpWriterCount!==1||scope.hpWriterCrossThread||scope.targetHpWriterOverlap||scope.nestedCrossThreadActivity||
+    scope.nestedModifierConflict||scope.unclockedShield||scope.numericShieldUnknown||scope.unmatchedShield||
+    scope.numericShield>0||scope.outputSeen||activeTargetSettlementOverlap(scope,hit.target)||
+    !sameMitigationTime(adjustment.when,when)||!sameNativeEventScope(adjustment.when,when)||
+    adjustment.hpBefore!==hit.hpBefore||adjustment.uid!==hit.uid)return null;
+ // Begin the damage interval at the observed post-adjustment HP. The actual
+ // final HP and the same Modifier's signed result still have to agree.
+ const evidence=overkillEvidence(scope.mod,hit.target,adjustment.hpAfter,when.frame);
+ if(!evidence||!(evidence.real_delta<0)||evidence.cancel_reason!==0||evidence.shield_absorbed!==0||
+    evidence.killed!==(evidence.hp_after===0))return null;
+ evidence.target_max_hp_adjustment={version:1,method:'Entity.OnAttributeDirty',target_uid:String(adjustment.uid),
+  frame:adjustment.when.frame,game_time:adjustment.when.game_time,hp_before:adjustment.hpBefore,hp_after:adjustment.hpAfter,
+  max_hp_before:adjustment.maxBefore,max_hp_after:adjustment.maxAfter};
+ return evidence;
 }
 function verifiedTargetSettlement(scope,target,when,amount,type){
  if(!enemyDamageReady)return null;
@@ -1243,9 +1284,12 @@ function verifiedTargetSettlement(scope,target,when,amount,type){
   // OnTakeDamage can return before the engine commits HP and realDelta.
   // Its unique same-scope target/HP-before proof is checked again against
   // the final signed Modifier result and actual HP at ApplyModifier return.
-  const evidence=overkillEvidence(scope.mod,target,hit.hpBefore,when.frame,scope);
-  const closed=!evidence&&verifiedClosedOutputSettlement(scope,when,amount,type);
-  if(closed){scope.targetSettlementEvidence=closed;return closed;}
+  let evidence=overkillEvidence(scope.mod,target,hit.hpBefore,when.frame,scope);
+  if(!evidence){
+   const closed=verifiedClosedOutputSettlement(scope,when,amount,type);
+   if(closed){scope.targetSettlementEvidence=closed;return closed;}
+   evidence=verifiedMaxHpAdjustedSettlement(scope,hit,when);
+  }
   if(evidence)scope.settlementObservedHp=evidence;
   if(!evidence||!targetSettlementIdentity(scope,hit,when)||
      fp(scope.mod.add(0x30))!==amount)return reject('target settlement final HP proof unavailable');
@@ -2190,6 +2234,7 @@ function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,
    proof.native_modifier_observation={version:1,method:'Entity.ApplyModifier',amount:nativeModifierAmount};
   if(targetCheckpoint)proof.target_callback_checkpoint=targetCheckpoint;
   if(outputCheckpoint)proof.output_callback_checkpoint=outputCheckpoint;
+  if(hpEvidence?.target_max_hp_adjustment)proof.target_max_hp_adjustment=hpEvidence.target_max_hp_adjustment;
   const tokenHost=autoTokenHostEvidence(scope,when);
   if(tokenHost)proof.native_autochess_token_host=tokenHost;
   const characterForm=autoCharacterFormEvidence(scope,when);
@@ -2306,7 +2351,8 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
  const nestedParent=scope.nestedParentSettlementProof,elementalChain=scope.nestedElementalChainProof;
  // A certified child-first hit starts at the child's closing HP. The target
  // callback checkpoint still carries the earlier HP at parent entry.
- let checkedHpBefore=hit?.hpBefore;
+ const maxHpAdjustment=targetCommit&&exactEvidence.target_max_hp_adjustment;
+ let checkedHpBefore=maxHpAdjustment?maxHpAdjustment.hp_after:hit?.hpBefore;
  if(targetCommit&&elementalChain?.ordering==='children_before_parent')checkedHpBefore=elementalChain.parent_hp_before;
  if(targetCommit&&(nestedParent?.ordering==='child_before_parent'||nestedParent?.ordering==='child_before_parent_zero'))
   checkedHpBefore=nestedParent.parent_hp_before;
@@ -2360,7 +2406,8 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
                      source_character_uid:scope.sourceCharacterUid,target_uid:String(hit.uid),frame:scope.closedOutputSettlement.when.frame,
                      game_time:scope.closedOutputSettlement.when.game_time,hp_before:exactEvidence.hp_before,
                      hp_after:exactEvidence.hp_after,real_delta:exactEvidence.real_delta}:undefined,
-                   evidenceMethod:hpWriterCommit?scope.hpWriterSettlementMethod+'+Entity.ApplyModifier':
+                   evidenceMethod:maxHpAdjustment?'Unit.OnTakeDamage+Entity.OnAttributeDirty+Entity.ApplyModifier':
+                    hpWriterCommit?scope.hpWriterSettlementMethod+'+Entity.ApplyModifier':
                     targetCommit&&exactEvidence===scope.closedOutputSettlement?.evidence?'Entity.OnAfterOutputDamage+Entity.ApplyModifier':
                     targetCommit?'Unit.OnTakeDamage+Entity.ApplyModifier':undefined,
                    complete:consistent&&absorbed!==null&&!scope.numericShieldUnknown&&!unverified});
@@ -3015,7 +3062,7 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
  try{
   const enemy=enemyOverride??args[0],key=enemy.toString();
   if(enemy.isNull())return;
-  noteModifierHpWriterAttempt(enemy);
+  noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
   const existing=enemyHpWrites.get(key);
   if(existing){
    // Same-thread nested setters may implement the outer write. A concurrent
@@ -3092,6 +3139,7 @@ function applyHpLeave(receiver,io,label){
   if(!collectEnemyHpChanges&&maxHpBefore===null)return true;
   if(hp===hpBefore&&maxHpBefore===null)return true;
   const maxHp=write.enemyTarget?enemyMaxHp(enemy,io):null;
+  if(write.maxHpSettlementScope)finishModifierMaxHpAdjustment(write,end,hp,maxHp);
   if(hp===hpBefore&&(maxHp===null||maxHp===maxHpBefore))return;
   if(deferScope){
    // Most setters do not change HP and never ask for a scope. Keep their

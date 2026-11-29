@@ -3,7 +3,7 @@
 // and TLS-like parent checkpoint, then the production bridge consumes bytes.
 const vm=require('vm'),assert=require('assert/strict');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
-function install(f,actors){
+function install(f,actors,{hpWriters=false}={}){
  const c=f.context;
  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
  f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
@@ -15,7 +15,9 @@ function install(f,actors){
  const graph=vm.runInContext('const interleavedScope=nativeCaptureScopeGraph(nativeAutoCache,nativeAutoStage,clock,700);nativeCaptureScopes.set(700,interleavedScope);interleavedScope;',c);
  const original=f.callback,argumentsByCall=new WeakMap(),plans=new Map(),complete=[];let serial=0;
  f.callback=(name,owner)=>{
-  const hook=original(name,owner),label=name==='ApplyModifier'?'Entity.ApplyModifier':name==='OnTakeDamage'&&owner.equals(f.unitClass)?'Unit.OnTakeDamage':null;
+  const hook=original(name,owner);
+  const label=name==='ApplyModifier'?'Entity.ApplyModifier':name==='OnTakeDamage'&&owner.equals(f.unitClass)?'Unit.OnTakeDamage':
+   hpWriters&&owner.equals(f.entity)&&['SetHpInternal','SetHpInternalDirectly','OnAttributeDirty'].includes(name)?'hp.Entity.'+name:null;
   if(!label)return hook;
   if(!plans.has(label)){c.planLabel=label;plans.set(label,vm.runInContext('nativeCapturePlan(planLabel,ptr(1),nativeCaptureMetadata)',c));}
   const plan=plans.get(label);
@@ -28,12 +30,13 @@ function install(f,actors){
     segments:[...body.segments,...guard.segments],fields:[...body.fields,...guard.fields],
     facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:700,parent_checkpoints:[]}};
    c.callbackThread=call.threadId;
-   const parents=vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c);
+   const parentFields=plan.fields.filter(field=>field.phase==='checkpoint');
+   const parents=parentFields.length?vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c):[];
    for(const parent of parents){
     if(parent===call)continue;
     const checkpoint=record.facts.parent_checkpoints.length+1;
     const parentArgs=argumentsByCall.get(parent);
-    const held=h.captureFields(plan.fields.filter(field=>field.phase==='checkpoint'),args,args,[null,parentArgs[1]],checkpoint);
+    const held=h.captureFields(parentFields,args,args,[null,parentArgs[1]],checkpoint);
     record.fields.push(...held.fields);record.segments.push(...held.segments);
     record.facts.parent_checkpoints.push({invocation_id:parent.nativeCaptureInvocation,checkpoint});
    }
