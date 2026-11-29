@@ -47,6 +47,21 @@ inline bool clear_cold_publication(std::atomic<std::uint64_t>& required,std::uin
         && required.compare_exchange_strong(current,0,std::memory_order_acq_rel);
 }
 
+inline bool captured_zero_finish_clock(const Snapshot& snapshot,std::uint16_t clock_field) noexcept {
+    constexpr std::array<std::byte,12> zero_clock{};
+    for(unsigned i=0;i<snapshot.field_count;++i) {
+        const auto& field=snapshot.fields[i];
+        if(field.id!=clock_field || field.checkpoint!=snapshot.checkpoint)continue;
+        if(field.error!=Error::ok || field.final_segment>=snapshot.segment_count)return false;
+        const auto& segment=snapshot.segments[field.final_segment];
+        return segment.field_id==clock_field && segment.checkpoint==snapshot.checkpoint
+            && segment.size==zero_clock.size() && segment.offset<=snapshot.byte_count
+            && segment.size<=snapshot.byte_count-segment.offset
+            && std::memcmp(snapshot.bytes.data()+segment.offset,zero_clock.data(),zero_clock.size())==0;
+    }
+    return false;
+}
+
 // All pieces share one budget and guard session. In particular the original
 // callback clock closes only after the scope graph has closed; independently
 // finalized snapshots cannot certify a combined historical observation.
@@ -147,7 +162,7 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     // with neither a warm scope nor its original cold roots/state/header.
     const bool missing_scope=!config || !config->scope || !config->scope->available;
     const bool consumer_scope=ordinary_scope&&!snapshot_only_scope&&!deferred_open_scope&&!terminal_leave;
-    const bool cold=base.cold && (forced || request_cold
+    bool cold=base.cold && (forced || request_cold
         || (missing_scope && (header.publication_request || consumer_scope)));
     header.projection_candidate=forced || header.publication_request || terminal_leave;
     bool nochange=false;
@@ -161,6 +176,12 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                 capture_append(*base.plan,phase,context,reader,user,snapshot,i,i+1);
     };
     base_stage(1);
+    // A zero-time finish can run against replacement roots while the previous
+    // warm plan is still published. Copy fresh roots in this same callback.
+    // Zero selects evidence only; the closing clock and scope still decide.
+    header.zero_finish_cold=!cold && base.cold && phase==Phase::entry && base.zero_finish_clock_field
+        && captured_zero_finish_clock(snapshot,base.zero_finish_clock_field);
+    cold=cold || header.zero_finish_cold;
     if (phase==Phase::leave && base.hp_profile && invocation && !publication_only) {
         for (std::uint16_t i=0;i<base.plan->field_count;++i)
             if (base.hp_field_kind[i]==4)

@@ -900,7 +900,8 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
         header.publication_captured ? header.publication_revision : 0,header.cold_revision,
         header.hook_id,header.checkpoint,header.active,header.active_after,header.lane,header.thread_id,
         header.phase==Phase::entry ? 0u : 1u,header.closed_after ? 1u : 0u,
-        (header.scope_unavailable ? 1u : 0u)|(header.capture_concurrent ? 2u : 0u),header.parent_checkpoint_count}};
+        (header.scope_unavailable ? 1u : 0u)|(header.capture_concurrent ? 2u : 0u)
+            |(header.zero_finish_cold ? 4u : 0u),header.parent_checkpoint_count}};
     std::copy(values.begin(),values.end(),packed.begin());
     for (unsigned i=0;i<header.parent_checkpoint_count;++i) {
         ParentCheckpoint parent;

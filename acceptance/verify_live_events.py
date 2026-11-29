@@ -301,6 +301,55 @@ def _complete_elemental_settlement_emitter(event):
             and type(event.get('killed')) is bool)
 
 
+def _max_hp_adjustment_witness(event, proof):
+    adjustment = proof.get('target_max_hp_adjustment')
+    target = proof.get('target_callback_checkpoint')
+    modifier = proof.get('native_modifier_observation')
+    endpoints = {'hp_before', 'hp_after', 'max_hp_before', 'max_hp_after'}
+    clock_identity = {'target_uid', 'frame', 'game_time'}
+    target_fields = clock_identity | {'version', 'method', 'returned', 'source', 'source_character_uid', 'hp_before'}
+    if (not isinstance(adjustment, dict) or set(adjustment) != endpoints | clock_identity | {'version', 'method'}
+            or type(adjustment['version']) is not int or adjustment['version'] != 1
+            or adjustment['method'] != 'Entity.OnAttributeDirty'
+            or any(type(adjustment[k]) not in (int, float) or not math.isfinite(adjustment[k]) for k in endpoints)
+            or not isinstance(target, dict) or set(target) != target_fields
+            or type(target['version']) is not int or target['version'] != 1
+            or target.get('method') != 'Unit.OnTakeDamage' or target.get('returned') is not True
+            or _explicit_owned_actor_identity(event) is None
+            or type(target.get('source_character_uid')) is not int
+            or any(target.get(k) != event[k] for k in ('source', 'source_character_uid'))
+            or any(type(item.get('frame')) is not int for item in (event, target, adjustment))
+            or any(type(item.get('game_time')) not in (int, float) for item in (target, adjustment))
+            or not isinstance(event.get('target_uid'), str) or not event['target_uid']
+            or any(adjustment[k] != event.get(k) or adjustment[k] != target.get(k) for k in clock_identity)
+            or type(target.get('hp_before')) not in (int, float) or target['hp_before'] != adjustment['hp_before']
+            or any(key in proof for key in ('output_callback_checkpoint', 'nested_settlement', 'nested_elemental_chain'))
+            or proof.get('method') != 'Entity.ApplyModifier'
+            or not isinstance(modifier, dict) or set(modifier) != {'version', 'method', 'amount'}
+            or type(modifier['version']) is not int or modifier['version'] != 1
+            or modifier['method'] != 'Entity.ApplyModifier' or type(modifier['amount']) not in (int, float)
+            or modifier['amount'] != event.get('nominal_amount')):
+        return False
+    before, after = adjustment['hp_before'], adjustment['hp_after']
+    max_before, max_after = adjustment['max_hp_before'], adjustment['max_hp_after']
+    fields = ('game_time', 'hp_before', 'hp_after', 'real_delta', 'amount', 'nominal_amount', 'shield_absorbed')
+    if any(type(event.get(k)) not in (int, float) or not math.isfinite(event[k]) for k in fields):
+        return False
+    return (event['frame'] >= 0 and event['game_time'] >= 0 and event.get('settlement_complete') is True
+            and type(event.get('damage_type')) is int and event['damage_type'] in (1, 2, 3)
+            and type(proof.get('type')) is int and proof['type'] == event['damage_type']
+            and type(proof.get('target')) is int and proof['target'] == 0
+            and type(event.get('target_type')) is int and event['target_type'] == 0
+            and type(event.get('cancel_reason')) is int and event['cancel_reason'] == 0 and event['shield_absorbed'] == 0
+            and max_before > max_after > 0 and before > after > 0
+            and before <= max_before + .01 and after <= max_after + .01
+            and abs(after - before * (max_after / max_before)) <= .01
+            and event['hp_before'] == after and after > event['hp_after'] >= 0
+            and event.get('killed') is (event['hp_after'] == 0)
+            and event['amount'] == -event['real_delta'] > 0 and event['nominal_amount'] + .01 >= event['amount']
+            and abs(after - event['hp_after'] + event['real_delta']) <= max(.01, event['amount'] * 1e-6))
+
+
 def _single_settlement_event(event):
     """Recognize the literal producer format, independently of other domains.
 
@@ -313,6 +362,10 @@ def _single_settlement_event(event):
         return False
     if type(proof['settlement_wire_version']) is not int or proof['settlement_wire_version'] != 2:
         raise ValueError('unsupported raw settlement wire version')
+    max_hp_method = 'Unit.OnTakeDamage+Entity.OnAttributeDirty+Entity.ApplyModifier'
+    if proof.get('evidence_method') == max_hp_method or 'target_max_hp_adjustment' in proof:
+        if proof.get('evidence_method') != max_hp_method or not _max_hp_adjustment_witness(event, proof):
+            raise ValueError('invalid target MaxHP adjustment checkpoint')
     output_method = 'Entity.OnAfterOutputDamage+Entity.ApplyModifier'
     if proof.get('evidence_method') == output_method or 'output_callback_checkpoint' in proof:
         checkpoint = proof.get('output_callback_checkpoint')
@@ -1150,7 +1203,7 @@ def pc_mechanism_evidence(events):
                 or type(parent.get('frame')) is not int or parent['frame'] < 0
                 or not number(parent.get('game_time'), nonnegative=True)
                 or parent['nominal_amount'] + .01 < parent['amount']
-                or parent.get('killed') is not False or not parent['real_delta'] < 0
+                or parent.get('killed') is not (parent['hp_after'] == 0) or not parent['real_delta'] < 0
                 or any(not number(chain['parent_' + key]) or chain['parent_' + key] != parent.get(key)
                        for key in ('real_delta', 'hp_before', 'hp_after'))
                 or checkpoint['hp_before'] != parent['hp_before']):
@@ -1163,7 +1216,9 @@ def pc_mechanism_evidence(events):
             if (not isinstance(segment, dict) or set(segment) != segment_fields
                     or any(not number(value) for value in segment.values())
                     or segment['hp_before'] != hp or segment['real_delta_before'] != real
-                    or not hp >= segment['hp_after'] > 0 or not segment['real_delta_after'] <= real <= 0
+                    or not hp >= segment['hp_after'] >= 0 or not segment['real_delta_after'] <= real <= 0
+                    or segment['hp_after'] == 0 and (
+                        index != len(children) or hp <= 0 or segment['real_delta_after'] >= real)
                     or not equal(hp - segment['hp_after'], real - segment['real_delta_after'])):
                 return None
             progressed |= index > 0 and segment['real_delta_after'] < real

@@ -1004,8 +1004,9 @@ function nativeBinding(prepared=null,captureRoundStart=false){
 function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=null,inactiveOnly=false){
  // Read the same five ownership roots and exact Q32.32 clock as the guarded
  // Windows sampler. The host binds this evidence to its battle serial.
- let step='root_identity';nativeAutoBindingDiagnostic=null;
+ let step='root_identity';if(!inactiveOnly)nativeAutoBindingDiagnostic=null;
  const unavailable=(reason,guard)=>{
+  if(inactiveOnly)return null;
   discardAutoChessBody();
   nativeAutoBindingDiagnostic={status:'unavailable',step,reason:String(reason).slice(0,300)};
   if(guard)nativeAutoBindingDiagnostic.guard=guard;
@@ -1014,7 +1015,7 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
  const rejectRoot=(guard,actualClass)=>{
   const observed=typeof actualClass==='string'&&/^[A-Za-z0-9_`.<>+]{1,96}$/.test(actualClass)?
    ' (observed '+actualClass+')':'';
-  nativeAutoCache=null;
+  if(!inactiveOnly)nativeAutoCache=null;
   return unavailable(nativeRootFailures[guard]+observed,guard);
  };
  try{
@@ -1051,7 +1052,7 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
        closing.getUint32(0,true)===frame&&closing.getBigInt64(4,true)===fixed)
      onInactive({state,frame,game_time:Number(fixed)/4294967296});
    }
-   nativeAutoCache=null;
+   if(!inactiveOnly)nativeAutoCache=null;
    return unavailable('BattleController is not PLAYING or FINISHED');
   }
   if(state!==2)prepared=null;
@@ -1067,12 +1068,14 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
    if(!autoIdentity(stageClass,'String','System'))return unavailable('AutoChess stage identifier is not System.String');
   }
   const stageKey=[before.controller,before.native,before.logger,before.stats,before.level,stage].join(':');
-  if(nativeAutoStage?.key!==stageKey||!nativeAutoStage.stagePointer.equals(stagePointer)){
-   nativeAutoCache=null;discardAutoChessBody();
+  if(!inactiveOnly){
+   if(nativeAutoStage?.key!==stageKey||!nativeAutoStage.stagePointer.equals(stagePointer)){
+    nativeAutoCache=null;discardAutoChessBody();
+   }
+   nativeAutoStage={key:stageKey,enabled,stageAddress,levelClass,stageClass,stagePointer};
+   if(!enabled)discardAutoChessBody();
   }
-  nativeAutoStage={key:stageKey,enabled,stageAddress,levelClass,stageClass,stagePointer};
-  const bodyKey=stageKey+'#'+nativeAutoStage.stagePointer.toString();
-  if(!enabled)discardAutoChessBody();
+  const bodyKey=stageKey+'#'+stagePointer.toString();
   let inactiveHeader=null;
   if(enabled&&typeof onInactive==='function'){
    try{inactiveHeader=captureRootRead('open',()=>{
@@ -1085,7 +1088,7 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
   if(probeAdapter.autoChessReflected&&(!level.readPointer().equals(levelClass)||
      !stageAddress.readPointer().equals(stagePointer)||str(stagePointer)!==stage||
      enabled&&!stagePointer.readPointer().equals(stageClass))){
-   nativeAutoCache=null;
+   if(!inactiveOnly)nativeAutoCache=null;
    return unavailable('LevelData or stage identity changed during binding');
   }
   const after=currentNativeIdentity(rejectRoot,'close');
@@ -1095,11 +1098,12 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
   if(Object.keys(before).some(key=>before[key]!==after[key])
      ||captureRootRead('close',()=>stateAddress.readS32())!==state||!endStagePointer.equals(stagePointer)||
      !probeAdapter.autoChessReflected&&captureRootRead('close',()=>str(endStagePointer))!==stage){
-   nativeAutoCache=null;
+   if(!inactiveOnly)nativeAutoCache=null;
    return unavailable('battle roots, clock, state or stage changed during binding');
   }
   if(endFrame!==frame||endFixed!==fixed){
    const rejected=unavailable('battle clock changed during binding','clock_changed');
+   if(inactiveOnly)return rejected;
    const advanced=endFrame>frame&&BigInt(fixed)>=0n&&BigInt(endFixed)>BigInt(fixed);
    if(!advanced)nativeAutoCache=null;
    if(state===2&&!probeAdapter.autoChessReflected&&auto?.allInputsGuarded&&advanced){
