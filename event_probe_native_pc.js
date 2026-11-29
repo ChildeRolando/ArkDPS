@@ -757,6 +757,43 @@ function sealNativeScopeGraph(graph){
  return Object.freeze({...graph,fields:scopeReadGeometry(graph.fields.map(field=>{const classification=scopeFieldProjection(field);return {...field,...classification,...scopePrimitiveObservation(field,classification.projection)};})),
   ...(graph.context?{context:Object.freeze({...graph.context,identity:Object.freeze({...graph.context.identity})})}:{})});
 }
+const nativeWarmInactiveHeaders=new WeakMap();
+function warmInactiveHeaderGeometry(cache,tuples){
+ const h=cache.scopeWitness?.header,identity=cache.identity;if(!h||!identity)return null;
+ try{
+  const controller=ptr(identity.controller),phase=ptr(cache.addresses.phase),round=ptr(cache.addresses.round);
+  if(!h.controller.equals(controller)||!phase.equals(h.machine.add(0x5c))||!round.equals(h.center.add(0x3c))||
+     !Number.isInteger(h.dictCount)||h.dictCount<1||h.dictCount>32||!Number.isInteger(h.dictFree)||
+     h.dictFree<0||h.dictFree>h.dictCount||!Number.isInteger(h.dictVersion))return null;
+  const slot=BigInt(h.managerSlot.toString())-BigInt(h.dictEntries.add(0x30).toString());
+  if(slot<0n||slot%24n!==0n||slot/24n>=BigInt(h.dictCount))return null;
+  const required=[['p',controller.add(0x2e8),h.host],['p',h.host.add(0x10),h.dict],
+   ['p',h.status.add(0x10),h.model],['p',h.model.add(0x18),h.machine],['p',h.managerSlot,h.manager],
+   ['p',h.manager.add(0x38),h.status],['p',h.manager.add(0x40),h.center],
+   ['p',h.dict.add(0x18),h.dictEntries],['i',h.dict.add(0x20),h.dictCount],
+   ['i',h.dict.add(0x28),h.dictFree],['i',h.dict.add(0x2c),h.dictVersion]];
+  const key=([kind,address,value])=>kind+':'+address+':'+value;
+  const wanted=new Set(required.map(key)),covered=new Set(),guards=[];
+  for(let index=3;index<tuples.length;index++){
+   const [kind,address,value]=tuples[index],cells=kind==='block'
+    ?value.map(([type,offset,low,high])=>{
+     if(type==='p'){
+      if(![low,high].every(word=>Number.isInteger(word)&&word>=0&&word<=0xffffffff))throw new Error('invalid header pointer comparison');
+      return [type,address.add(offset),ptr(BigInt(low)+BigInt(high)*4294967296n)];
+     }
+     return [type,address.add(offset),low];
+    }):[[kind,address,value]];
+   const keys=cells.map(key);
+   if(keys.length&&keys.every(k=>wanted.has(k))){
+    for(const k of keys)covered.add(k);
+    guards.push(Object.freeze(['scope.open.'+(index+2),'scope.close.'+(index+2)]));
+   }
+  }
+  if(covered.size!==wanted.size)return null;
+  return Object.freeze({guards:Object.freeze(guards),phase:Object.freeze(['scope.open.3','scope.close.3']),
+   round:Object.freeze(['scope.open.4','scope.close.4'])});
+ }catch(e){return null;}
+}
 function nativeCaptureScopeGraph(cache,stage,clockAddress,revision){
  if(!Number.isSafeInteger(revision)||revision<=0)throw new Error('invalid capture scope revision');
  if(!cache||!stage)return sealNativeScopeGraph({version:1,revision,mode_epoch:nativeCaptureModeEpoch,raw_collection:'all',available:false,fields:[]});
@@ -799,9 +836,11 @@ function nativeCaptureScopeGraph(cache,stage,clockAddress,revision){
  add('scope.clock_close',clockAddress,12,1,'after');
  const before=fields.filter(f=>f.guard_side==='before'),after=fields.filter(f=>f.guard_side==='after');
  const ordered=[...before,...after];
- return sealNativeScopeGraph({version:1,revision,mode_epoch:nativeCaptureModeEpoch,raw_collection:'all',available:true,fields:ordered,body_insertion_index:before.length,max_bytes:65536,max_reads:4096,
+ const graph=sealNativeScopeGraph({version:1,revision,mode_epoch:nativeCaptureModeEpoch,raw_collection:'all',available:true,fields:ordered,body_insertion_index:before.length,max_bytes:65536,max_reads:4096,
   context:{autochess:enabled,stage_id:stageId,identity:{...identity},header_key:cache.headerKey,fingerprint:cache.fingerprint,roots:cache.roots,
    stage_pointer:stage.stagePointer.toString(),phase_address:cache.addresses.phase?.toString()??null,round_address:cache.addresses.round?.toString()??null}});
+ if(enabled){const header=warmInactiveHeaderGeometry(cache,tuples);if(header)nativeWarmInactiveHeaders.set(graph,header);}
+ return graph;
 }
 let nativeCapturePublicationRevision=0;
 const nativeCapturePublications=new Map();
@@ -1010,7 +1049,7 @@ function omitNativeInactiveEvent(when){
 }
 // Activity needs no retired logger/level/member data. It still requires two
 // independently owned roots and exact clocks from this same record.
-function closedNativeInactivePoint(readIdentity,readClock){
+function closedNativeInactivePoint(readIdentity,readClock,readHeader=null){
  const opening=readClock('open'),before=readIdentity('open');
  if(!before)return null;
  const after=readIdentity('close'),closing=readClock('close');
@@ -1019,6 +1058,12 @@ function closedNativeInactivePoint(readIdentity,readClock){
     fixed<0n||closing.getUint32(0,true)!==frame||closing.getBigInt64(4,true)!==fixed)return null;
  if(before.controller==='0x0')return {controller_absent:true,frame,game_time:Number(fixed)/4294967296};
  if(before.state===after.state&&[0,1].includes(before.state))return {state:before.state,frame,game_time:Number(fixed)/4294967296};
+ if(before.state===after.state&&[2,3].includes(before.state)&&readHeader){
+  const when={frame,game_time:Number(fixed)/4294967296},first=readHeader('open',when),last=readHeader('close',when);
+  if(first&&last&&first.phase===last.phase&&first.round===last.round&&Number.isSafeInteger(first.round)&&first.round>=0&&
+     [0,1,2,3,7,8,9,100,101,102,103,104].includes(first.phase))
+   return {...when,state:before.state,phase:first.phase,round:first.round,noncombat_header:true};
+ }
  return null;
 }
 function nativeActivityIdentity(controllerClass,readState){
@@ -1047,7 +1092,20 @@ function capturedWarmInactivePoint(graph){
  const roots=['before','after'].map(side=>declared('scope.singleton.'+side,8,[0x58,0xb8],controllerClass,side));
  const clocks=['open','close'].map((side,index)=>declared('scope.clock_'+side,12,[],clockAddress,index?'after':'before'));
  if(roots.some(field=>!field)||clocks.some(field=>!field)||roots[0].guard_id!==roots[1].guard_id||clocks[0].guard_id!==clocks[1].guard_id)return null;
- return closedNativeInactivePoint(side=>{
+ const header=nativeWarmInactiveHeaders.get(graph),compiled=header?compileCapturedScopeReads(graph):null;
+ const readHeader=header?((side,when)=>{
+  if(__arkdpsReplay.structural.length)return null;
+  const index=side==='open'?0:1,roles=['scope.open.2','scope.close.2',
+   'scope.stage_text.before','scope.stage_text.after',...header.guards.flat(),
+   ...['controller.class','controller.native','controller.logger','controller.level','native.owner',
+    'logger.class','logger.owner','logger.stats','stats.class','level.class'].flatMap(name=>['scope.'+name+'.open','scope.'+name+'.close'])];
+  for(const role of roles){const field=compiled.find(field=>field.role===role);
+   if(!field)return null;__arkdpsReplayWitness(role,()=>decodeCapturedScopeField(field,when));}
+  const value=pair=>{const field=compiled.find(field=>field.role===pair[index]);
+   if(!field)return null;return __arkdpsReplayWitness(field.role,()=>decodeCapturedScopeField(field,when));};
+  return {phase:value(header.phase),round:value(header.round)};
+ }):null;
+ const point=closedNativeInactivePoint(side=>{
   const index=side==='open'?0:1;
   return __arkdpsReplayWitness(roots[index].role,()=>nativeActivityIdentity(controllerClass,controller=>{
    if(controller.toString()!==graph.context?.identity?.controller)return null;
@@ -1057,7 +1115,10 @@ function capturedWarmInactivePoint(graph){
    if(!__arkdpsReplayWitness(classes[index].role,()=>controller.readPointer()).equals(controllerClass))return null;
    return __arkdpsReplayWitness(states[index].role,()=>controller.add(0x228).readS32());
   }));
- },side=>__arkdpsReplayWitness(clocks[side==='open'?0:1].role,()=>checkedNativeView(clockAddress,12)));
+ },side=>__arkdpsReplayWitness(clocks[side==='open'?0:1].role,()=>checkedNativeView(clockAddress,12)),readHeader);
+ if(__arkdpsReplay.structural.length||point?.noncombat_header&&__arkdpsReplay.native&&
+    (typeof __nativeReplayHealthy!=='function'||__nativeReplayHealthy()!==true))return null;
+ return point;
 }
 function captureValidatedClockSample(sample,fixed){
  if(typeof __arkdpsReplayModeRecord!=='function'||!__arkdpsReplayActive())return;

@@ -720,6 +720,28 @@ function refreshAutoChessScope(cached,when){
  nativeAutoOwners=null;
  return true;
 }
+const liveAutoChessInactiveSamples=new WeakMap();
+let liveAutoChessInactiveProbing=false;
+function omitLiveAutoChessInactiveEvent(when){
+ if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive())return false;
+ const point=when&&typeof when==='object'?liveAutoChessInactiveSamples.get(when):null;
+ return !!point&&point.frame===when.frame&&point.game_time===when.game_time&&
+  point.generation===nativeGeneration&&point.mode===nativeAutoDesiredMode;
+}
+function captureLiveAutoChessInactiveSample(when){
+ if(liveAutoChessInactiveProbing||typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive())return false;
+ liveAutoChessInactiveProbing=true;
+ try{
+  nativeBindingPoint(null,false,point=>{
+   if(point.frame===when.frame&&point.game_time===when.game_time)
+    liveAutoChessInactiveSamples.set(when,Object.freeze({frame:point.frame,game_time:point.game_time,
+     generation:nativeGeneration,mode:nativeAutoDesiredMode}));
+   return true; // Only the independently closed activity proof is requested.
+  },true);
+ }catch(e){/* Missing/changed proof remains unknown, never noncombat. */}
+ finally{liveAutoChessInactiveProbing=false;}
+ return omitLiveAutoChessInactiveEvent(when);
+}
 function stampAutoChessClock(when,allowRefresh=true){
  if(typeof probeAdapter.captureScopePoint==='function'&&typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()){
   const scope=probeAdapter.captureScopePoint(when);if(scope===undefined)return;
@@ -728,7 +750,8 @@ function stampAutoChessClock(when,allowRefresh=true){
  if(!nativeAutoStage?.enabled)return;
  const unknown=reason=>{when.native_autochess_scope={protocol_version:1,status:'unknown',
   verified_same_frame:false,frame:when.frame,game_time:when.game_time,reason};};
- let guardFailed=false;
+ // A witnessed scope transition cannot be reinterpreted using a later root.
+ let guardFailed=false,activityProofAllowed=true;
  const cached=nativeAutoCache;
  const guard=()=>{try{validateScopeGuards(cached.scopeGuards);}catch(e){guardFailed=true;throw e;}};
  try{
@@ -736,6 +759,7 @@ function stampAutoChessClock(when,allowRefresh=true){
   if(!before)throw new Error('AutoChess scope cache unavailable');
   const stagePointer=nativeAutoStage.stageAddress.readPointer();
   if(!stagePointer.equals(nativeAutoStage.stagePointer)){
+   activityProofAllowed=false;
    nativeAutoCache=null;
    if(!/AUTOCHESS/i.test(str(stagePointer)||'')){nativeAutoStage.enabled=false;return;}
    throw new Error('AutoChess stage cache changed');
@@ -752,10 +776,16 @@ function stampAutoChessClock(when,allowRefresh=true){
   if(![0,1,2,3,4,5,6,7,8,9,100,101,102,103,104].includes(phase)||round<0)throw new Error('AutoChess event phase/round');
   guard();
   validateScopeStage(nativeAutoStage,before.level,stagePointer);
-  if(phaseAddress.readS32()!==phase||roundAddress.readS32()!==round||
-     !nativeAutoStage.stageAddress.readPointer().equals(stagePointer))throw new Error('AutoChess changed during read');
+  if(phaseAddress.readS32()!==phase||roundAddress.readS32()!==round){
+   activityProofAllowed=false;throw new Error('AutoChess changed during read');
+  }
+  if(!nativeAutoStage.stageAddress.readPointer().equals(stagePointer)){
+   activityProofAllowed=false;throw new Error('AutoChess changed during read');
+  }
   const after=currentNativeIdentity();
-  if(!after||Object.keys(before).some(k=>before[k]!==after[k]))throw new Error('AutoChess event scope changed');
+  if(!after||Object.keys(before).some(k=>before[k]!==after[k])){
+   activityProofAllowed=false;throw new Error('AutoChess event scope changed');
+  }
   const closingClock=captureRead('scope.clock_close',()=>checkedNativeView(clock,12));
   if(closingClock.getUint32(0,true)!==frame||closingClock.getBigInt64(4,true).toString()!==fixed){
    unknown('AutoChess event scope changed');return;
@@ -767,6 +797,7 @@ function stampAutoChessClock(when,allowRefresh=true){
   if(allowRefresh&&guardFailed&&cached){
    try{if(refreshAutoChessScope(cached,when))return stampAutoChessClock(when,false);}catch(refreshError){/* Preserve the original failure. */}
   }
+  if(activityProofAllowed)captureLiveAutoChessInactiveSample(when);
   nativeAutoCache=null;nativeAutoOwners=null;probeAdapter.publishCaptureScope?.();unknown(String(e));
  }
 }
@@ -970,7 +1001,7 @@ function readAutoChessViewMode(manager){
 function nativeBinding(prepared=null,captureRoundStart=false){
  return typeof probeAdapter.captureBindingRead==='function'?probeAdapter.captureBindingRead(()=>nativeBindingPoint(prepared,captureRoundStart),{captureRoundStart}):nativeBindingPoint(prepared,captureRoundStart);
 }
-function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=null){
+function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=null,inactiveOnly=false){
  // Read the same five ownership roots and exact Q32.32 clock as the guarded
  // Windows sampler. The host binds this evidence to its battle serial.
  let step='root_identity';nativeAutoBindingDiagnostic=null;
@@ -1048,7 +1079,7 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
     const read=autoRead(),header=autoHeader(before,read);return {header,guards:read.guards};
    });}catch(e){/* Missing independent header is unknown, never noncombat. */}
   }
-  const auto=enabled?readAutoChessBody(before,frame,fixed,bodyKey,prepared):null;
+  const auto=enabled&&!inactiveOnly?readAutoChessBody(before,frame,fixed,bodyKey,prepared):null;
   const viewMode=probeAdapter.autoChessReflected&&auto?.header?.phase===4?readAutoChessViewMode(auto.header.manager):null;
   step='closing_guard';
   if(probeAdapter.autoChessReflected&&(!level.readPointer().equals(levelClass)||
@@ -1097,6 +1128,9 @@ function nativeBindingPoint(prepared=null,captureRoundStart=false,onInactive=nul
      phase:inactiveHeader.header.phase,round:inactiveHeader.header.round,noncombat_header:true});
    }catch(e){/* A real changed/unreadable header cannot authorize omission. */}
   }
+  // A proof-only failure probe must never recurse through clock stamping,
+  // including a valid combat header that did not authorize inactivity.
+  if(inactiveOnly)return null;
   step='clock_stamp';
   const stamped=damageSettlementStamp(frame,Number(BigInt(fixed))/4294967296);
   const eventScope=stamped.native_autochess_scope;

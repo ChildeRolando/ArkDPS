@@ -1810,6 +1810,7 @@ function omitNonCombatEvent(when){
  // to callers so nested writers and actor lifecycle cleanup finish normally.
  // A native inactive permission is private and bound to this captured point;
  // a missing/unknown scope is never evidence that an event is unrelated.
+ if(typeof omitLiveAutoChessInactiveEvent==='function'&&omitLiveAutoChessInactiveEvent(when)===true)return true;
  if(typeof probeAdapter.omitInactiveEvent==='function'&&probeAdapter.omitInactiveEvent(when)===true)return true;
  const scope=when?.native_autochess_scope;
  return scope?.protocol_version===1&&scope.status==='available'&&scope.verified_same_frame===true&&
@@ -2055,6 +2056,13 @@ function isEnemy(object,klass=object.readPointer()) {
 }
 function stageTrapId(object,id=targetKey(object),io=null) {
  return id?.startsWith('trap_')&&enemyEntryConfig.assignable(enemyEntryConfig.bObject,io?ptr(io.trapClass(object)):object.readPointer())?id:null;
+}
+function recordEnemyFinish(when,label,evidence){
+ const scope=when.native_autochess_scope;
+ if(nativeAutoStage?.enabled&&!(scope?.status==='available'&&scope.verified_same_frame===true&&
+    scope.frame===when.frame&&scope.game_time===when.game_time)&&!omitNonCombatEvent(when))
+  enemyStateUnknown=true;
+ return record(null,'enemy_finish',0,when,{method:label},evidence);
 }
 function beginEnemyHook(label) {
  epoch++;active++;activeHooks.set(label,(activeHooks.get(label)||0)+1);
@@ -3096,7 +3104,7 @@ function installEnemyStateHooks() {
      pendingEnemyRebirth.delete(uid);
      omitPendingHpWrite(enemy);
      this.started=true;beginEnemyHook(label);
-     record(null,'enemy_finish',0,when,{method:label},evidence);
+     recordEnemyFinish(when,label,evidence);
     }catch(e){enemyStateUnknown=true;}
    },
    onLeave(){
@@ -3120,7 +3128,7 @@ function installEnemyStateHooks() {
        includeEnemyHp(evidence,trap);
        omitPendingHpWrite(trap);
        this.started=true;beginEnemyHook(label);
-       record(null,'enemy_finish',0,when,{method:label},evidence);
+       recordEnemyFinish(when,label,evidence);
       }catch(e){/* Optional stage-object evidence is independent of enemy coverage. */}
      },
      onLeave(){
