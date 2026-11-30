@@ -92,17 +92,22 @@ def test_certificate_is_present_even_when_events_are_read_before_root_close(prod
     """The real capture loop reads after each batch, not after the root closes.
 
     A child that settles while its root transaction is still open must still
-    carry evidence at read time (provisional, verified=false), and a later read
-    of the same sequence must upgrade it to a conserved certificate.
+    carry evidence at read time. That first published form is frozen: retained
+    prefixes are re-read and compared field-by-field, so a sequence may never
+    change its certificate once released. An unresolved child therefore stays
+    ``provisional``/``verified:false``; its parent frame carries the conserved
+    verdict, and a consumer reconciles the two rather than rewriting history.
     """
     report = producer['interleaved_read']
     observed = report['observed']
     assert [item['has_cert'] for item in observed] == [True, True]
-    # The child (first) was read before the root closed: provisional only.
+    # The child released while its root was open; the root itself is final.
     assert observed[0]['provisional'] is True and observed[0]['verified'] is False
-    # The root (second) is final and the durable record upgrades the child too.
-    final = {item['seq']: item['verified'] for item in report['resid_read']}
-    assert final and all(final.values())
+    assert observed[1]['verified'] is True
+    # Whatever the first read released is what every later read returns.
+    first = {item['seq']: item['verified'] for item in observed}
+    later = {item['seq']: item['verified'] for item in report['resid_read']}
+    assert later == first
 
 
 def test_sequential_frames_each_open_a_fresh_conserved_transaction(producer):
@@ -131,3 +136,17 @@ def test_finalize_published_settlement_still_binds_a_certificate(producer):
     report = producer['finalize_published']
     assert report['has_cert'] is True
     assert report['unpublished'] == 0
+
+
+def test_retained_prefix_rereread_is_byte_identical_across_reads(producer):
+    """Round boundaries re-read a retained prefix and compare it to the held copy.
+
+    A certificate that resolves between the two reads must not change the
+    released form, or the comparison fails and capture stops (the dev.3/dev.4
+    red-light regression). Both reads below cover the same sequences and must
+    serialize identically once decoration is frozen per sequence.
+    """
+    report = producer['retained_reread']
+    assert report['rereread_identical'] is True
+    assert report['same_sequences'] is True
+    assert report['first_has_cert'] is True

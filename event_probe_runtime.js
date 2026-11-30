@@ -1221,6 +1221,19 @@ function atomicBindCertificateOnPublish(scope,event){
 // Attach any known atomic certificate to a settled event on the read path.
 // An already-attached provisional certificate must still be upgraded once the
 // durable table holds the final conserved verdict for the same sequence.
+// A retained-prefix re-read is compared field-by-field with the copy the
+// consumer already holds, so one sequence must decorate identically every time
+// even though a provisional certificate later becomes a final one. Freeze each
+// sequence's first decorated form and replay it.
+const atomicDecoratedForms=new Map();
+function atomicDecorateStable(event){
+ if(globalThis.arkdpsAtomicLedgerWire!==true||!event||event.kind!=='damage_settlement')return event;
+ const held=atomicDecoratedForms.get(event.sequence);
+ if(held!==undefined)return {...held};
+ const decorated=atomicDecorateEvent(event);
+ if(decorated!==event)atomicDecoratedForms.set(event.sequence,decorated);
+ return decorated;
+}
 function atomicDecorateEvent(event){
  if(globalThis.arkdpsAtomicLedgerWire!==true||!event||event.kind!=='damage_settlement')return event;
  const cert=atomicEventCertificates.get(event.sequence);
@@ -2451,7 +2464,7 @@ function recordHpContext(context,flush=true){
  try{eventStore.appendContext(Math.max(sequence,eventStore.readThrough+1,published+1),context);}
  catch(error){hpContextDropped++;}
 }
-function readEvents(after,through,decorated=true){
+function readEvents(after,through){
  const valid=Number.isSafeInteger(after)&&Number.isSafeInteger(through)&&
   eventStore.acknowledged<=after&&after<=through&&through<=sequence;
  const error=fatal||(valid?null:'event read range is unavailable');
@@ -2467,7 +2480,7 @@ function readEvents(after,through,decorated=true){
  if(!envelope.ready)return result;
  if(error||stopped)return result;
  result.events=queue.slice(after-eventStore.acknowledged,through-eventStore.acknowledged);
- if(decorated&&globalThis.arkdpsAtomicLedgerWire===true)result.events=result.events.map(atomicDecorateEvent);
+ if(typeof atomicDecorateStable==='function')result.events=result.events.map(atomicDecorateStable);
  if(after===through&&typeof probeAdapter.baselineEnvelope==='function'){
   try{
    Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.acknowledged,through),
@@ -2516,7 +2529,7 @@ function readTerminalEvents(after,through,advanceReadWatermark=true){
   return reject('terminal_queue_incomplete');
  if(currentTerminalBoundary(boundary)!==boundary||sequence!==fence.sequence||epoch!==fence.epoch
     ||active||activeHooks.size)return reject('terminal_fence_changed');
- Object.assign(result,{events:globalThis.arkdpsAtomicLedgerWire===true?records.map(atomicDecorateEvent):records,
+ Object.assign(result,{events:typeof atomicDecorateStable==='function'?records.map(atomicDecorateStable):records,
   hp_context:hpContext.filter(item=>after<item.eventSequence&&item.eventSequence<=through)
   .map(item=>item.context),retry:false,frame:boundary.frame,game_time:boundary.game_time,
   terminal_boundary:boundary});
@@ -4666,7 +4679,7 @@ function receiveEventRequest(){
      if(Object.prototype.hasOwnProperty.call(request,'autochess_enabled')&&typeof probeAdapter.setAutoChessMode==='function')
       probeAdapter.setAutoChessMode(request.autochess_enabled);
      result=markEvents(request.with_presence===true);break;
-    case 'read':result=readEvents(request.after,request.through,request.decorated!==false);break;
+    case 'read':result=readEvents(request.after,request.through);break;
     case 'terminal_read':result=readTerminalEvents(request.after,request.through);break;
     case 'ack':result=ackEvents(request.sequence);break;
     case 'capture_control':result=setCapturePaused(request.paused,request.revision);break;
@@ -4691,7 +4704,7 @@ if(typeof __arkdpsPublicationJournal==='object')__arkdpsPublicationJournal.bindS
 // shadow certificate reaches the wire on that transport too. The journal must
 // keep returning canonical frozen events for its own integrity checks, so this
 // decorator runs on the owned copy it hands to the consumer, never the store.
-globalThis.__arkdpsDecorateSettledEvent=globalThis.arkdpsAtomicLedgerWire===true?atomicDecorateEvent:null;
+globalThis.__arkdpsDecorateSettledEvent=globalThis.arkdpsAtomicLedgerWire===true?atomicDecorateStable:null;
 probeHooksReady=true;
 receiveEventRequest();
 send({ready:true,arch:Process.arch,...(globalThis.arkdpsNativeAsyncCapture===true&&globalThis.__arkdpsSamplingCapturePlan?.complete===true&&typeof __arkdpsVerifiedSamplingCheckpoint==='function'?{native_sampling_version:1}:{}),capture_pause_version:1,skill_ready:!skillUnknown&&cfg.skillReady,

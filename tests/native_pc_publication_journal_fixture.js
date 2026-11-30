@@ -136,20 +136,22 @@ for(const mutate of [
 }
 {
  // The shared runtime registers a settlement-certificate decorator. It must be
- // applied to each read copy without mutating the canonical frozen store record.
+ // applied to each read copy without mutating the canonical frozen store record,
+ // and it must replay the same form per sequence so a retained-prefix re-read
+ // stays byte-identical to the copy the consumer already holds.
  const j=new Journal(),p=projection(3);
- const decorated=new Set([2]);
- context.__arkdpsDecorateSettledEvent=event=>decorated.has(event.sequence)
-   ?{...event,atomic_settlement:{version:1,verified:true}} :event;
+ // Mimic a provisional certificate that becomes final between the two reads.
+ let finals=0;
+ context.__arkdpsDecorateSettledEvent=event=>event.sequence!==2?event
+   :{...event,atomic_settlement:{version:1,verified:finals>0}};
  const m=j.publish(record(1),p);
- const out=read(j,m,0,3);
- check(out.events.length===3);
- check(out.events[1].atomic_settlement?.verified===true&&out.events[0].atomic_settlement===undefined);
+ const first=read(j,m,0,3);
+ check(first.events.length===3);
+ check(first.events[1].atomic_settlement?.verified===false&&first.events[0].atomic_settlement===undefined);
  check(j.ownerStore.snapshot(0,3).events[1].atomic_settlement===undefined);
- // A retained-prefix re-read opts out so it stays identical to its held copy.
- const plainRead=j.read({operation:'read',publication_token:m.native_publication.token,after:0,through:3,
-   decorated:false},n=>j.ownerStore.served(n));
- check(plainRead.events[1].atomic_settlement===undefined);
+ finals=1; // the certificate would now read as final on a naive re-read
+ const second=read(j,m,0,3);
+ check(JSON.stringify(second.events)===JSON.stringify(first.events));
  delete context.__arkdpsDecorateSettledEvent;
 }
 process.stdout.write(JSON.stringify({checks,live_reads:0,live_calls:0})+'\n');

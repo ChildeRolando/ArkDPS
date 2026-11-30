@@ -191,15 +191,24 @@ class ArkdpsPublicationJournal {
   const base=terminal?pub.terminal:pub.fields;
   const result=this.copy(base);
   // The shared runtime may attach a shadow settlement certificate by sequence.
-  // Apply it to the owned copy on its way out, after the canonical-event and
-  // frozen checks above that require identity with the store's own records.
-  // Retained-prefix verification re-reads a range and compares it to its held
-  // copy, so it asks for the canonical record and opts out of decoration.
-  const decorate=command.decorated!==false&&typeof globalThis.__arkdpsDecorateSettledEvent==='function'
+  // Its decorator is stable per sequence, so a retained-prefix re-read returns
+  // exactly what the consumer already holds. The canonical-event and frozen
+  // checks above still see the store's own records.
+  const decorate=typeof globalThis.__arkdpsDecorateSettledEvent==='function'
     ?globalThis.__arkdpsDecorateSettledEvent:null;
+  // Freeze each sequence's first decorated form. The decorator is not required
+  // to be stable (a provisional certificate can become final later), but a
+  // retained-prefix re-read is compared field-by-field with the copy the
+  // consumer already holds, so one sequence must decorate identically forever.
+  const forms=this.decoratedForms??(this.decoratedForms=new Map());
   const select=event=>{
    const own=this.copy(event);
-   return decorate?decorate(own):own;
+   if(!decorate)return own;
+   const held=forms.get(own.sequence);
+   if(held!==undefined)return this.copy(held);
+   const decorated=decorate(own);
+   forms.set(own.sequence,decorated);
+   return this.copy(decorated);
   };
   Object.assign(result,{error:null,retry:false,stopped:false,active:0,active_hooks:[],after,through,
    events:entries.map(select),hp_context:retained.hp_context.map(entry=>this.copy(entry.context)),native_publication:this.copy(pub.mark.native_publication)});

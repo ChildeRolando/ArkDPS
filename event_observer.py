@@ -249,12 +249,13 @@ class FridaEventObserver:
 
     def read_round_start_range(self, after, through):
         check_round_start_range(self, after)
-        # Retained-prefix verification compares a re-read against its held copy,
-        # so this range must stay byte-identical to the canonical record.
-        return self._read_event_range(after, through, decorated=False)
+        # Retained-prefix verification compares a re-read against the copy it
+        # already holds, so both must decorate identically (the publication
+        # layer caches each sequence's first decorated form to guarantee that).
+        return self._read_event_range(after, through)
 
-    def _read_event_range(self, after, through, *, decorated=True):
-        return read_probe_range(self, after, through, decorated=decorated)
+    def _read_event_range(self, after, through):
+        return read_probe_range(self, after, through)
 
     def _accepted_ack_state(self):
         """Actual attached source identity, with no event or sampling reads."""

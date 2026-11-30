@@ -233,10 +233,39 @@ function finalizePublishedCertificate(){
   return {unpublished:quality.unpublished_frames, has_cert:!!hit?.atomic_settlement};
 }
 
+// 11. Retained-prefix re-read (round boundary): the same sequences are read
+//     twice, with the child's certificate resolving to a final verdict between
+//     the two reads. The released form must not change, or the consumer's
+//     field-by-field comparison fails and capture stops.
+function retainedReread(){
+  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+  const target=enemy('enemy_9029_acfnc_2',501);
+  writeHp(target,200);
+  const parent=f.modifier(source,target,20,0,1);
+  const outer=spawn(parent,target);
+  const child=f.modifier(explicit,target,3,0,5);
+  const inner=spawn(child,target);
+  f.write(child.add(0x48),fixed(-3));writeHp(target,197);
+  apply.onLeave.call(inner);
+  const upto=f.mark().sequence;
+  const first=f.context.rpc.exports.readEvents(0,upto);
+  f.write(parent.add(0x48),fixed(-5));writeHp(target,192);
+  apply.onLeave.call(outer);                   // child's certificate turns final
+  const second=f.context.rpc.exports.readEvents(0,upto);
+  const pick=batch=>batch.events.filter(e=>e.kind==='damage_settlement');
+  const a=pick(first),b=pick(second);
+  return {
+    rereread_identical:JSON.stringify(a)===JSON.stringify(b),
+    same_sequences:a.map(e=>e.sequence).join(',')===b.map(e=>e.sequence).join(','),
+    first_has_cert:a.every(e=>!!e.atomic_settlement),
+  };
+}
+
 const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill:interleavedParentKill,
   three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash,
   sequential_frames:sequentialFrames,skipped_child_leave:skippedChildLeave,
-  unhooked_write:unhookedWrite,finalize_published:finalizePublishedCertificate};
+  unhooked_write:unhookedWrite,finalize_published:finalizePublishedCertificate,
+  retained_reread:retainedReread};
 
 function run(name){return {name,...(CASES[name]())};}
 module.exports={run,CASES,interleavedRead};
