@@ -159,6 +159,33 @@ def test_root_commit_keeps_canonical_read_publication_and_ack_immutable(producer
     assert producer['stale']['mark']['error']=='atomic HP root did not close'
 
 
+def test_control_receipt_does_not_reduce_money_twice_or_skip_a_hit():
+    from test_atomic_hp_protocol import prefix
+    events=prefix();child,parent,commit=events
+    for e in (child,parent):
+        e['source']='char_actor';e['source_character_uid']=1;e['source_instance_uid']=11
+    for f in commit['proof']['atomic_hp_commit']['frames']:
+        f['source']='char_actor';f['source_character_uid']=1
+    start=dict(sequence=1,frame=30,game_time=1,source='char_actor',kind='skill_start',amount=1,
+               source_character_uid=1,source_instance_uid=11,skill_key='skill',
+               proof={'method':'Character.OnSkillCastSucceed'})
+    child['sequence']=2;parent['sequence']=3;commit['sequence']=4
+    child['proof']['atomic_hp_pending']['frame_id']=2
+    body=commit['proof']['atomic_hp_commit'];body['frames'][0]['event_sequence']=3;body['frames'][1]['event_sequence']=2
+    records=[start,child,parent,commit];resolved=atomic_hp_resolutions(records,8,1)
+    s=Statistics('commit-order',0,event_coverage=True);s.partial_damage_enabled=s.settlement_enabled=True
+    s.damage_settlement_version=8;s.register_source('char_actor','owner')
+    s.snapshot(0,{'char_actor':{'damage':0,'healing':0}})
+    stream=EventStream(s,session=s.session,baseline_frame=0,baseline_sequence=0)
+    s.advance(1)
+    for e in records:
+        stream.accept(session=s.session,settlement_identity=('local','owner',1),replay_record=e,
+                      **event_processing_payload(e,atomic_hp=resolved))
+    assert s.settled['owner'].hp==12 and s.settled['owner'].hits==2
+    # A double-recorded control path would double the money or lose a hit;
+    # assert both remain exact even if the control record is also reduced.
+
+
 def test_same_time_skill_end_stays_between_the_original_hits_not_before_both():
     from test_atomic_hp_protocol import prefix
     events=prefix();child,parent,commit=events
@@ -183,8 +210,19 @@ def test_same_time_skill_end_stays_between_the_original_hits_not_before_both():
     assert s.settled['owner'].skill==7 and s.settled['owner'].non_skill==5
 
 
-@pytest.mark.parametrize('scenario,edges,hp',[('gravel',10,1555),('etlchi',12,497.17000552266836)])
-def test_owned_main_commits_use_only_the_existing_capture_fields(producer,scenario,edges,hp):
+@pytest.mark.parametrize('scenario,edges,hp,frame_ids',[
+    ('gravel',10,1555,{1,2}),('etlchi',12,497.17000552266836,{1})])
+def test_owned_main_commits_use_only_the_existing_capture_fields(producer,scenario,edges,hp,frame_ids):
     report=producer['owned'][scenario]
     assert report['replay']=={'complete':[True]*edges,'late_live_reads':0}
-    assert sum(atomic_hp_resolutions(report['events'],8,1).values())==pytest.approx(hp)
+    resolved=atomic_hp_resolutions(report['events'],8,1)
+    assert sum(resolved.values())==pytest.approx(hp)
+    # Producer-issued markers must reference the real tracked frames, not the
+    # fixture's sequence counter. Without them no root could bind to a hit.
+    markers={e['sequence']:e['proof']['atomic_hp_pending'] for e in report['events']
+             if e['kind']=='damage_settlement'}
+    assert set(markers)==set(resolved)
+    # Frames may settle out of order inside one root; all references must bind
+    # to the same producer-issued root, never to the fixture's sequence counter.
+    assert {m['root_frame_id'] for m in markers.values()}=={1}
+    assert {m['frame_id'] for m in markers.values()}==frame_ids

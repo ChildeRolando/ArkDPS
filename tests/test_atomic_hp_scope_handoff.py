@@ -32,10 +32,17 @@ def case(monkeypatch):
                 body['targets']=[dict(target_instance=e['target_instance'],target_uid=e['target_uid'],verified=True,
                     hp_before=1000,hp_after=1000-hp,total_hp_debit=hp,total_hp_heal=0,total_maxhp_rebase=0,
                     attributed_hp_debit=hp,event_bound_hp_debit=hp,unattributed_hp_debit=0,unbound_hp_debit=0)]
+                # The handoff fixture is synthetic data. It does not test the
+                # real producer's marker derivation; the owned JS fixture does.
                 body['frames']=[dict(frame_id=root,parent_frame_id=0,target_index=0,event_sequence=e['sequence'],
                     source=e['source'],source_character_uid=e['source_character_uid'],target_uid=e['target_uid'],
                     damage_type=e['damage_type'],hp_loss=hp)]
                 expanded.extend([e,control])
+                # The real producer derives these IDs from its own frames, not
+                # from the fixture's sequence counter. Verify that binding.
+                assert e['proof']['atomic_hp_pending']['frame_id']==root
+                assert body['frames'][0]['frame_id']==root==body['root_frame_id']
+                assert e['proof']['atomic_hp_pending']['root_frame_id']==root
             super().advance(when,expanded,**kwargs)
     monkeypatch.setattr(test_autochess_scope_end,'CrossingPcBattle',Source)
     value=OwnedScopeEnd('native_pc',phase=4,mode='all');source=value.fixture

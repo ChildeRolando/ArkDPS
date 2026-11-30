@@ -93,6 +93,10 @@ def test_player_preflight_rejects_future_commit_before_applying_any_player_hp(pr
 
 def test_healing_and_zero_unpublished_frames_are_not_added_as_damage(producer):
     healed=producer['allocation']['foreign_heal']
+    # Root-close resolution requires a real producer commit; removing it must
+    # fail the whole prefix rather than yield a partial HP allocation.
+    with pytest.raises(ValueError,match='root commit'):
+        atomic_hp_resolutions(healed['events'][:-1],8,1)
     assert atomic_hp_resolutions(healed['events'],8,1)=={1:5}
     target=healed['events'][-1]['proof']['atomic_hp_commit']['targets'][0]
     assert target['hp_before']==100 and target['hp_after']==102
