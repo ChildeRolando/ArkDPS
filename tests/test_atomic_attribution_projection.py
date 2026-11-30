@@ -1,0 +1,82 @@
+"""The desktop rechecks additive attribution facts, independently of HP math."""
+from copy import deepcopy
+
+import pytest
+
+from desktop_bridge import _shadow_diagnostics
+from test_atomic_ledger_package import _shadow
+
+
+def complete_note():
+    note = _shadow()
+    note['frame_attribution_verified'] = True
+    note['ledger'].update(attributed_hp_debit=40, event_bound_hp_debit=40,
+                          unattributed_hp_debit=0, unbound_hp_debit=0,
+                          frame_attribution_issue=None)
+    return note
+
+
+def projected(note):
+    row, = _shadow_diagnostics({'hp_context': [note]}, limit=1)
+    return row
+
+
+def test_older_hp_only_note_cannot_be_upgraded_to_attribution_ready():
+    row = projected(_shadow())
+    assert row['hp_verified'] is True and row['frame_attribution_verified'] is False
+    assert row['ledger']['frame_attribution_issue'] == 'incomplete_diagnostic'
+
+
+def test_valid_allocation_is_separate_and_pointer_free():
+    note = complete_note()
+    before = deepcopy(note)
+    row = projected(note)
+    assert row['hp_verified'] is True and row['frame_attribution_verified'] is True
+    assert row['ledger']['frame_attribution_issue'] is None
+    assert note == before
+    assert 'pointer' not in row['ledger'] and 'target_instance' not in row
+
+
+@pytest.mark.parametrize('field', ['attributed_hp_debit', 'event_bound_hp_debit',
+                                   'unattributed_hp_debit', 'unbound_hp_debit'])
+@pytest.mark.parametrize('value', [True, '0', -1, None, float('inf')])
+def test_invalid_or_missing_allocation_numbers_never_gain_a_ready_flag(field, value):
+    note = complete_note()
+    note['ledger'][field] = value
+    row = projected(note)
+    assert row['hp_verified'] is True and row['frame_attribution_verified'] is False
+
+
+@pytest.mark.parametrize('kind', ['unattributed', 'unbound'])
+def test_tiny_known_missing_debit_cannot_be_forgiven_by_hp_math_tolerance(kind):
+    note = complete_note()
+    l = note['ledger']
+    l['event_bound_hp_debit'] -= .001
+    if kind == 'unattributed':
+        l['attributed_hp_debit'] -= .001
+        l['unattributed_hp_debit'] = .001
+    else:
+        l['unbound_hp_debit'] = .001
+    row = projected(note)
+    assert row['hp_verified'] is True and row['frame_attribution_verified'] is False
+
+
+@pytest.mark.parametrize('field', ['attributed_hp_debit', 'event_bound_hp_debit'])
+def test_claimed_ready_flag_cannot_hide_a_large_frame_sum_residual(field):
+    note = complete_note()
+    note['ledger'][field] += 1
+    assert projected(note)['frame_attribution_verified'] is False
+
+
+def test_attribution_never_overrides_failed_hp_conservation():
+    note = complete_note()
+    note['ledger']['hp_after'] = 90
+    row = projected(note)
+    assert row['hp_verified'] is row['frame_attribution_verified'] is False
+
+
+@pytest.mark.parametrize('value', [1, 'true', False, None])
+def test_attribution_flag_requires_literal_true(value):
+    note = complete_note()
+    note['frame_attribution_verified'] = value
+    assert projected(note)['frame_attribution_verified'] is False

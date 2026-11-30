@@ -20,6 +20,7 @@ def test_gravel_physical_and_mlynar_true_damage_keep_their_own_real_debit(report
     report = reports['gravel'][transport]
     assert len(report['notes']) == 2
     assert all(n['hp_verified'] is True and n['shield_verified'] is False for n in report['notes'])
+    assert all(n['frame_attribution_verified'] is True for n in report['notes'])
     debits = {n['source']: n['effective_hp_loss'] for n in report['notes']}
     assert debits == pytest.approx({'char_237_gravel': 387.36101100454107,
                                    'char_4064_mlynar': 1167.638988995459})
@@ -32,6 +33,7 @@ def test_gravel_physical_and_mlynar_true_damage_keep_their_own_real_debit(report
 def test_etlchi_maxhp_rebase_is_not_attack_damage_even_with_unchanged_setters(reports, transport):
     note, = reports['etlchi'][transport]['notes']
     assert note['hp_verified'] is True and note['shield_verified'] is False
+    assert note['frame_attribution_verified'] is True
     assert note['effective_hp_loss'] == pytest.approx(497.17000552266836)
     l = note['ledger']
     assert l['total_hp_debit'] == pytest.approx(497.17000552266836)

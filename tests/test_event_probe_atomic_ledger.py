@@ -86,6 +86,7 @@ def test_every_reported_certificate_is_conserved(producer):
             assert abs(ledger['observed_hp_drop'] - ledger['accounted_hp_drop']) <= 0.05, name
             assert ledger['overflowed'] is False, name
             assert cert['hp_verified'] is True, name
+            assert cert['frame_attribution_verified'] is True, name
 
 
 def test_acked_child_gets_final_diagnostic_without_mutating_legacy_hit(producer):
@@ -93,6 +94,7 @@ def test_acked_child_gets_final_diagnostic_without_mutating_legacy_hit(producer)
     assert report['first_pending'] and report['child_unchanged'] and report['next_has_no_attached_cert']
     notes = report['notes']
     assert len(notes) == 2
+    assert all(note['frame_attribution_verified'] is True for note in notes)
     child = next(note for note in notes if note['event_sequence'] == report['child_sequence'])
     assert child['hp_verified'] is True and child['shield_verified'] is False
     assert child['effective_hp_loss'] == 3

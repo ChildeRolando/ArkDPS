@@ -189,11 +189,29 @@ def _shadow_diagnostics(batch, *, limit):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= 9007199254740991:
                 ledger[key] = value
+        # HP endpoint conservation does not prove all debits have a frame and
+        # a distinct canonical event. Recheck that separate diagnostic fact;
+        # old notes lacking it remain HP-only, never silently upgraded.
+        allocation = {key: number(raw.get(key)) for key in ('attributed_hp_debit',
+            'event_bound_hp_debit', 'unattributed_hp_debit', 'unbound_hp_debit')}
+        tolerance = max(.05, abs(ledger['total_hp_debit'] or 0)*1e-6)
+        frame_verified = (hp_verified and note.get('frame_attribution_verified') is True
+            and raw.get('frame_attribution_issue') is None
+            and all(value is not None and value >= 0 for value in allocation.values())
+            and allocation['unattributed_hp_debit'] == allocation['unbound_hp_debit'] == 0
+            and abs(allocation['attributed_hp_debit'] - ledger['total_hp_debit']) <= tolerance
+            and abs(allocation['event_bound_hp_debit'] - allocation['attributed_hp_debit']) <= tolerance)
+        frame_issue = raw.get('frame_attribution_issue')
+        if frame_issue not in ('hp_unverified', 'unattributed_hp_debit',
+                               'event_binding_incomplete', 'attribution_residual'):
+            frame_issue = None if frame_verified else 'incomplete_diagnostic'
+        ledger.update(allocation, frame_attribution_issue=frame_issue)
         source, uid = note.get('source'), note.get('target_uid')
         rows.append(dict({key: number(note.get(key)) for key in fields}, version=1,
             source=source if isinstance(source, str) and re.fullmatch(r'(?:char|token)_[a-zA-Z0-9_]{1,100}', source) else None,
             target_uid=uid if isinstance(uid, str) and re.fullmatch(r'[1-9][0-9]{0,9}', uid) else None,
-            hp_verified=hp_verified, shield_verified=False, legacy_complete=note.get('legacy_complete') is True,
+            hp_verified=hp_verified, frame_attribution_verified=frame_verified,
+            shield_verified=False, legacy_complete=note.get('legacy_complete') is True,
             ledger=dict(ledger, hp_issue=issue)))
     return rows
 

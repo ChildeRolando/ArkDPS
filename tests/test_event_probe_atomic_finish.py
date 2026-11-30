@@ -26,6 +26,7 @@ def assert_terminal_debits(report):
     notes = report['notes']
     assert len(notes) == 2
     assert all(n['hp_verified'] is True and n['shield_verified'] is False for n in notes)
+    assert all(n['frame_attribution_verified'] is True for n in notes)
     parent = next(n for n in notes if n['parent_frame_id'] == 0)
     child = next(n for n in notes if n['parent_frame_id'] != 0)
     assert parent['effective_hp_loss'] == pytest.approx(PARENT)

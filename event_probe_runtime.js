@@ -907,6 +907,7 @@ function atomicTouchTarget(tx,targetId,hp,shield){
  const ledger={targetId,hpBefore:Number.isFinite(hp)?hp:null,hpAfter:Number.isFinite(hp)?hp:null,
   shieldBefore:Number.isFinite(shield)?shield:null,shieldAfter:Number.isFinite(shield)?shield:null,
   totalHpDebit:0,totalHpHeal:0,totalMaxHpRebase:0,totalShieldDebit:0,totalShieldGain:0,
+  unattributedHpDebit:0,attributedHpDebit:0,eventBoundHpDebit:0,unboundHpDebit:0,
   hasUnclockedShield:false,crossThreadDirty:false,completedHpWriters:0,terminalHpWriters:0,fakeDeathHpWriters:0,
   // Set when a setter reports an HP-before that differs from the last observed
   // HP-after for this target: a write happened with no observed setter between
@@ -989,7 +990,7 @@ function atomicHpWrite(targetId,hpBefore,hpAfter,threadId){
      Math.abs(ledger.lastHpAfter-hpBefore)>Math.max(ATOMIC_EPSILON,Math.abs(ledger.lastHpAfter)*1e-6))
    ledger.hpDiscontinuous=true;
   const delta=hpAfter-hpBefore,owner=atomicTopFrameForTarget(tx,targetId);
-  if(delta<0){ledger.totalHpDebit+=-delta;if(owner)owner.atomicHpDebit+=-delta;}
+  if(delta<0){ledger.totalHpDebit+=-delta;if(owner)owner.atomicHpDebit+=-delta;else ledger.unattributedHpDebit+=-delta;}
   else if(delta>0){ledger.totalHpHeal+=delta;}
   ledger.hpAfter=hpAfter;ledger.lastHpAfter=hpAfter;
  }catch(e){/* Atomic accounting never blocks the ordinary HP path. */}
@@ -1076,7 +1077,7 @@ function atomicClosePendingHpWriter(enemy,uid,when,evidence,thread,lifecycle='fi
  atomicCompleteHpWriter(write,when,evidence.hp_after,thread,lifecycle);
 }
 // Hook A: ApplyModifier entry only declares attribution context (push frame).
-function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
+function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
  if(!atomicLedgerWire||stopped||fatal||!enemyDamageReady)return;
  try{
   // Reclaim a slot stranded by a skipped onLeave before reusing it.
@@ -1089,6 +1090,7 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
   const target=scope.target;
   const frame={frameId:++atomicFrameSequence,
    parentFrameId:tx.stack.at(-1)?.frameId??0,targetId:atomicTargetKey(target),uid:damageTargetUid(target),
+   source:scope.source??null,sourceCharacterUid:scope.sourceCharacterUid??null,damageType,entrySequence:sequence,
    atomicHpDebit:0,atomicShieldDebit:0,scope};
   const ledger=atomicTouchTarget(tx,frame.targetId,hpBefore,shieldBefore);
   if(!ledger){tx.overflowed=true;if(!tx.stack.length)atomicTransactions.delete(atomicTxKey(scope.when,threadId));return;}
@@ -1097,6 +1099,16 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
   tx.frames.set(frame.frameId,frame);
   tx.stack.push(frame);scope.atomicFrameId=frame.frameId;
  }catch(e){/* Atomic attribution never blocks the existing settlement path. */}
+}
+// Bind only the held canonical hit identity, not a pointer reread or amount
+// inferred from legacy settlement. Sequence allocation is not publication/ACK.
+function atomicFrameEventMatches(frame){
+ const event=frame.scope.settlementRecord;
+ return event?.kind==='damage_settlement'&&Number.isSafeInteger(event.sequence)&&
+  event.sequence>frame.entrySequence&&event.sequence<=sequence&&
+  event.target_instance===frame.targetId&&event.target_uid===String(frame.uid)&&
+  (event.source??null)===frame.source&&(event.source_character_uid??null)===frame.sourceCharacterUid&&
+  event.damage_type===frame.damageType&&queueSettlementScopes.has(event);
 }
 // Hook A exit: pop frame. When the root frame closes, run the single
 // conservation check per touched target and attach the certificate to each
@@ -1122,6 +1134,30 @@ function atomicFrameExit(scope,end){
   }catch(e){/* Missing closing observation is not an HP certificate. */}
  }
  if(tx.overflowed)atomicLedgerOverflowed++;
+ const boundFramesBySequence=new Map();
+ for(const frame of tx.frames.values()){
+  frame.atomicEventMatched=atomicFrameEventMatches(frame);
+  const event=frame.scope.settlementRecord;
+  frame.atomicEventBound=frame.atomicEventMatched&&event.frame===frame.scope.when.frame&&
+   event.game_time===frame.scope.when.game_time&&
+   queueSettlementScopes.get(event)===frame.scope.when.settlementScope&&matchesOpeningAutoChessScope(frame.scope,event);
+  if(!frame.atomicEventMatched)continue;
+  const eventSequence=event.sequence,prior=boundFramesBySequence.get(eventSequence);
+  if(prior){
+   prior.atomicEventMatched=prior.atomicEventBound=false;
+   frame.atomicEventMatched=frame.atomicEventBound=false;
+  }else boundFramesBySequence.set(eventSequence,frame);
+ }
+ for(const frame of tx.frames.values()){
+  const ledger=atomicFindTarget(tx,frame.targetId);
+  if(!ledger)continue;
+  ledger.attributedHpDebit+=frame.atomicHpDebit;
+  if(frame.atomicEventBound)ledger.eventBoundHpDebit+=frame.atomicHpDebit;
+  else{
+   ledger.unboundHpDebit+=frame.atomicHpDebit;
+   if(frame.atomicHpDebit>0)atomicUnboundHpFrames++;
+  }
+ }
  for(const ledger of tx.targets){
   const observed=Number.isFinite(ledger.hpBefore)&&Number.isFinite(ledger.closingHp)
    ?ledger.hpBefore-ledger.closingHp:null;
@@ -1129,7 +1165,21 @@ function atomicFrameExit(scope,end){
   const issue=tx.overflowed?'transaction_incomplete':ledger.crossThreadDirty?'cross_thread':
    ledger.hpDiscontinuous?'hp_discontinuous':observed===null?'closing_hp_unavailable':
    Math.abs(observed-accounted)>Math.max(ATOMIC_EPSILON,Math.abs(accounted)*1e-6)?'hp_residual':null;
-  ledger.audit={hp_before:ledger.hpBefore,hp_after:ledger.closingHp??null,
+  const tolerance=Math.max(ATOMIC_EPSILON,Math.abs(ledger.totalHpDebit)*1e-6);
+  const allocationValid=ledger.attributedHpDebit>=0&&ledger.eventBoundHpDebit>=0&&
+   ledger.unattributedHpDebit>=0&&ledger.unboundHpDebit>=0&&ledger.totalHpDebit>=0&&
+   Number.isFinite(ledger.attributedHpDebit+ledger.eventBoundHpDebit+ledger.unattributedHpDebit+
+    ledger.unboundHpDebit+ledger.totalHpDebit);
+  const attributionIssue=issue!==null?'hp_unverified':!allocationValid?'attribution_residual':
+   ledger.unattributedHpDebit>0?'unattributed_hp_debit':
+   ledger.unboundHpDebit>0?'event_binding_incomplete':
+   Math.abs(ledger.attributedHpDebit+ledger.unattributedHpDebit-ledger.totalHpDebit)>tolerance||
+   Math.abs(ledger.eventBoundHpDebit+ledger.unboundHpDebit-ledger.attributedHpDebit)>tolerance?'attribution_residual':null;
+  if(attributionIssue===null)atomicFrameAttributionVerifiedTargets++;
+  else atomicFrameAttributionUnverifiedTargets++;
+  ledger.audit={attributed_hp_debit:ledger.attributedHpDebit,event_bound_hp_debit:ledger.eventBoundHpDebit,
+   unattributed_hp_debit:ledger.unattributedHpDebit,unbound_hp_debit:ledger.unboundHpDebit,
+   frame_attribution_issue:attributionIssue,hp_before:ledger.hpBefore,hp_after:ledger.closingHp??null,
    total_hp_debit:ledger.totalHpDebit,total_hp_heal:ledger.totalHpHeal,
    total_maxhp_rebase:ledger.totalMaxHpRebase,observed_hp_drop:observed,
    accounted_hp_drop:accounted,overflowed:tx.overflowed,hp_issue:issue,
@@ -1138,8 +1188,9 @@ function atomicFrameExit(scope,end){
  }
  for(const frame of tx.frames.values()){
   const ledger=atomicFindTarget(tx,frame.targetId)?.audit,event=frame.scope.settlementRecord;
-  if(!ledger||!Number.isSafeInteger(event?.sequence)||event.target_instance!==frame.targetId||
-     event.target_uid!==String(frame.uid)){
+  // Retain already-negative clock/scope diagnostics for an exact canonical
+  // identity, but never emit a successful HP fact against an unbound frame.
+  if(!ledger||!frame.atomicEventMatched||!frame.atomicEventBound&&ledger.hp_issue===null){
    atomicLedgerUnpublishedFrames++;continue;
   }
   const hpVerified=ledger.hp_issue===null;
@@ -1154,16 +1205,20 @@ function atomicFrameExit(scope,end){
    target_uid:event.target_uid,source:event.source,source_character_uid:event.source_character_uid??null,
    damage_type:event.damage_type,legacy_complete:event.settlement_complete===true,legacy_hp_loss:event.amount,
    nominal_amount:event.nominal_amount??null,effective_hp_loss:frame.atomicHpDebit,
-   observed_shield_loss:frame.atomicShieldDebit,hp_verified:hpVerified,shield_verified:false,ledger});
+   observed_shield_loss:frame.atomicShieldDebit,hp_verified:hpVerified,
+   frame_attribution_verified:ledger.frame_attribution_issue===null,shield_verified:false,ledger});
  }
 }
 function atomicLedgerQuality(){
  return {atomic_ledger_version:1,atomic_ledger_wire:true,transactions_open:atomicTransactions.size,
   conserved_frames:atomicLedgerConservedFrames,unconserved_frames:atomicLedgerUnconservedFrames,
-  overflowed_transactions:atomicLedgerOverflowed,unpublished_frames:atomicLedgerUnpublishedFrames};
+  overflowed_transactions:atomicLedgerOverflowed,unpublished_frames:atomicLedgerUnpublishedFrames,
+  frame_attribution_verified_targets:atomicFrameAttributionVerifiedTargets,
+  frame_attribution_unverified_targets:atomicFrameAttributionUnverifiedTargets,unbound_hp_frames:atomicUnboundHpFrames};
 }
 let atomicLedgerConservedFrames=0,atomicLedgerUnconservedFrames=0,atomicLedgerOverflowed=0;
 let atomicLedgerUnpublishedFrames=0;
+let atomicFrameAttributionVerifiedTargets=0,atomicFrameAttributionUnverifiedTargets=0,atomicUnboundHpFrames=0;
 let tracedModifierSequence=0,scopedTraceCount=0,scopedTraceDropped=0;
 let nestedParentTraceCount=0,nestedParentTraceDropped=0;
 const SCOPED_TRACE_LIMIT=4096;
@@ -3877,7 +3932,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       try{captureMitigation(this,this.mod.readPointer());}catch(e){/* Existing damage remains observable. */}
       if(type===5)this.elementalTargetUid=this.settlementTargetUid??damageTargetUid(this.target);
       // Declare attribution context only; HP/shield flow is booked by setters.
-      if(type!==4)atomicFrameEnter(this,this.hpBefore,NaN,this.tid);
+      if(type!==4)atomicFrameEnter(this,this.hpBefore,NaN,this.tid,type);
       if(this.source&&this.target&&!this.target.isNull()&&this.mod.add(0x60).readS32()===5&&
          type===0){
        this.elementalBarTarget={pointer:this.target,uid:null};
