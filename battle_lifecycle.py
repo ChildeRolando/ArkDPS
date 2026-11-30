@@ -145,10 +145,12 @@ def _autochess_successor_ends_round(previous, successor):
             or successor.collection_mode not in ('local', 'all')):
         return False
     # Defense can hand off to assistance before the shared round clock resets.
+    # A boss can also return to same-round BOSS_PREPARE_WAITING (101).
     # This only identifies a candidate scope boundary; the consumer still
     # requires the unchanged observer sequence/epoch and all native fences.
     return (successor.phase == 7 and previous.round == successor.round
             or previous.phase == 4 and successor.phase == 5 and previous.round == successor.round
+            or previous.phase == 6 and successor.phase == 101 and previous.round == successor.round
             or successor.phase in (3, previous.phase) and successor.round == previous.round + 1)
 
 

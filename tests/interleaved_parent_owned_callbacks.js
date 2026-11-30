@@ -20,6 +20,7 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false}={}){
    hpWriters&&owner.equals(f.entity)&&['SetHpInternal','SetHpInternalDirectly','OnAttributeDirty'].includes(name)?'hp.Entity.'+name:
    finishWitnesses&&name==='OnFinish'&&owner.equals(f.enemyClass)?'Enemy.OnFinish':
    finishWitnesses&&name==='OnFinish'&&owner.equals(f.entity)?'Entity.OnFinish':
+   finishWitnesses&&['DoFakeDeath','DoReborn'].includes(name)&&owner.equals(f.enemyClass)?'Enemy.'+name:
    finishWitnesses&&name==='OnRecycle'&&owner.equals(f.bObject)?'BObject.OnRecycle':null;
   if(!label)return hook;
   if(!plans.has(label)){c.planLabel=label;plans.set(label,vm.runInContext('nativeCapturePlan(planLabel,ptr(1),nativeCaptureMetadata)',c));}

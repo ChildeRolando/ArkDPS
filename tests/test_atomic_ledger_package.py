@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 
 
+import pytest
+
 import desktop_bridge
 from native_pc import internal_entry
 
@@ -102,3 +104,12 @@ def test_shadow_journal_keeps_bounded_terminal_writer_counts_without_trusting_th
     out, = desktop_bridge._shadow_diagnostics({'hp_context': [hit]}, limit=1)
     assert 'completed_hp_writers' not in out['ledger']
     assert 'terminal_hp_writers' not in out['ledger']
+
+
+@pytest.mark.parametrize('value', [True, '1', -1, 9007199254740992, float('inf'), None])
+def test_fake_death_writer_count_is_optional_bounded_and_never_numeric_evidence(value):
+    hit = _shadow()
+    hit['ledger']['fake_death_hp_writers'] = value
+    out, = desktop_bridge._shadow_diagnostics({'hp_context': [hit]}, limit=1)
+    assert 'fake_death_hp_writers' not in out['ledger']
+    assert out['hp_verified'] is True

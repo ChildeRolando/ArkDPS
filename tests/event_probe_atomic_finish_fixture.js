@@ -39,8 +39,12 @@ function run({platform='native_pc',owned=false,wire=true,fault=null,direct=false
   apply.onEnter.call(intervening,[target,alias]);
  }
  if(fault==='fake_death'){
+  // A nonzero fake-death snapshot cannot close the writer. A later zero
+  // OnFinish must still refuse that already superseded write.
+  f.write(target.add(0x40),fixed(10));
   const fake=f.callback('DoFakeDeath',f.enemyClass),call={threadId:1};
   fake.onEnter.call(call,[target,f.ptr(0)]);fake.onLeave.call(call);
+  f.write(target.add(0x40),fixed(0));
  }
  finish.onEnter.call(death,[target,f.ptr(2)]);
  if(repeat){const again={threadId:1};finish.onEnter.call(again,[target,f.ptr(2)]);finish.onLeave.call(again);}

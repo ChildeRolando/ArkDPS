@@ -185,7 +185,7 @@ def _shadow_diagnostics(batch, *, limit):
             issue = None if hp_verified else 'incomplete_diagnostic'
         # These counts localize an observed terminal writer. They do not take
         # part in the damage/conservation calculation or become event fields.
-        for key in ('completed_hp_writers', 'terminal_hp_writers'):
+        for key in ('completed_hp_writers', 'terminal_hp_writers', 'fake_death_hp_writers'):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= 9007199254740991:
                 ledger[key] = value

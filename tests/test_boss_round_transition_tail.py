@@ -455,3 +455,28 @@ def test_two_separately_published_old_scope_tails_continue_the_same_owner(boss):
     source.poll()
     assert local_damage(source) == 75
     assert_replay(source, case.records)
+
+
+def test_boss_waiting_consumes_owned_old_tail_before_ack_and_archives_only_the_old_scope(boss):
+    case, source = boss, boss.fixture
+    old_sample = deepcopy(source.runtime.sessions.capture.last_sample)
+    case.advance(1.25, amount=75)
+    old_event = deepcopy(source.queue[-1])
+    case.advance(1.5, phase=101)
+    observation = source.poll()
+    assert observation.kind == 'preparing'
+    assert source.runtime.sessions.capture.last_sample == old_sample
+    assert source.runtime.sessions.adapter.event_stream.sequence == old_event['sequence']
+    assert source.range_reads == [(1, 2)]
+    assert source.queue == [] and max(source.commits) == 2
+    assert local_damage(source) == 375
+    case.advance(2)
+    assert source.poll().kind == 'preparing'
+    archives = list(source.runtime.sessions.pop_archives())
+    assert len(archives) == 1 and archives[0]['event_status'] == 'finished'
+    assert archives[0]['last_sample']['autochess_context']['phase'] == 6
+    replay = BattleSessions(source.runtime.feed.id)
+    for record in case.records:
+        assert replay.consume(observation_from_json(asdict(record)))
+    assert list(replay.pop_archives()) == archives
+    assert replay.multiplayer.result() == source.runtime.sessions.multiplayer.result()

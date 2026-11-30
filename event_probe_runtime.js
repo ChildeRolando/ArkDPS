@@ -907,7 +907,7 @@ function atomicTouchTarget(tx,targetId,hp,shield){
  const ledger={targetId,hpBefore:Number.isFinite(hp)?hp:null,hpAfter:Number.isFinite(hp)?hp:null,
   shieldBefore:Number.isFinite(shield)?shield:null,shieldAfter:Number.isFinite(shield)?shield:null,
   totalHpDebit:0,totalHpHeal:0,totalMaxHpRebase:0,totalShieldDebit:0,totalShieldGain:0,
-  hasUnclockedShield:false,crossThreadDirty:false,completedHpWriters:0,terminalHpWriters:0,
+  hasUnclockedShield:false,crossThreadDirty:false,completedHpWriters:0,terminalHpWriters:0,fakeDeathHpWriters:0,
   // Set when a setter reports an HP-before that differs from the last observed
   // HP-after for this target: a write happened with no observed setter between
   // them (unhooked path), so conservation cannot be honestly certified.
@@ -1044,7 +1044,7 @@ function atomicBeginHpWriter(write){
  write.atomicTx=open.tx;
  write.atomicOwnerId=atomicTopFrameForTarget(open.tx,write.key)?.frameId??0;
 }
-function atomicCompleteHpWriter(write,end,hp,thread,terminal=false){
+function atomicCompleteHpWriter(write,end,hp,thread,lifecycle=null){
  if(!atomicLedgerWire||write.atomicCompleted||!write.atomicTx)return;
  const tx=write.atomicTx;
  if(atomicTransactions.get(atomicTxKey(end,thread))!==tx)return;
@@ -1056,23 +1056,24 @@ function atomicCompleteHpWriter(write,end,hp,thread,terminal=false){
   ledger.hpDiscontinuous=true;return;
  }
  if(write.maxHpBefore!==null){
-  if(terminal){ledger.hpDiscontinuous=true;return;}
+  if(lifecycle){ledger.hpDiscontinuous=true;return;}
   atomicMaxHpRebase(write.key,write.hpBefore,hp,thread);
  }else atomicHpWrite(write.key,write.hpBefore,hp,thread);
  write.atomicCompleted=true;
  ledger.completedHpWriters++;
- if(terminal)ledger.terminalHpWriters++;
+ if(lifecycle==='finish')ledger.terminalHpWriters++;
+ if(lifecycle==='fake_death')ledger.fakeDeathHpWriters++;
 }
-// OnFinish already owns this target's UID, id, HP and clock at its entry.
+// OnFinish / DoFakeDeath already own this target's UID, id, HP and clock at entry.
 // This is a closing edge of a real pending setter, not inferred damage from
 // death or the root residual. No setter means no debit; pooled pointers and
 // invalidated/foreign writers can never supply this witness.
-function atomicFinishPendingHpWriter(enemy,uid,when,evidence,thread){
+function atomicClosePendingHpWriter(enemy,uid,when,evidence,thread,lifecycle='finish'){
  if(!atomicLedgerWire||evidence.hp_after!==0)return;
  const write=enemyHpWrites.get(enemy.toString());
  if(!write||write.superseded||write.uid!==uid||write.evidence.target!==evidence.target||
     write.thread!==thread||!(write.hpBefore>0))return;
- atomicCompleteHpWriter(write,when,evidence.hp_after,thread,true);
+ atomicCompleteHpWriter(write,when,evidence.hp_after,thread,lifecycle);
 }
 // Hook A: ApplyModifier entry only declares attribution context (push frame).
 function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
@@ -1132,7 +1133,8 @@ function atomicFrameExit(scope,end){
    total_hp_debit:ledger.totalHpDebit,total_hp_heal:ledger.totalHpHeal,
    total_maxhp_rebase:ledger.totalMaxHpRebase,observed_hp_drop:observed,
    accounted_hp_drop:accounted,overflowed:tx.overflowed,hp_issue:issue,
-   completed_hp_writers:ledger.completedHpWriters,terminal_hp_writers:ledger.terminalHpWriters};
+   completed_hp_writers:ledger.completedHpWriters,terminal_hp_writers:ledger.terminalHpWriters,
+   fake_death_hp_writers:ledger.fakeDeathHpWriters};
  }
  for(const frame of tx.frames.values()){
   const ledger=atomicFindTarget(tx,frame.targetId)?.audit,event=frame.scope.settlementRecord;
@@ -3276,13 +3278,18 @@ function installEnemyPhaseHook() {
       refreshEnemyEntryFrame(when.frame);
       if(pendingEnemyRebirth.has(uid))return;
       pendingEnemyRebirth.set(uid,'waiting');enemyBirthProofs.delete(uid);
-      omitPendingHpWrite(enemy);
       this.started=true;beginEnemyHook('Enemy.DoFakeDeath');
       try{
        const evidence=enemyIdentity(enemy,uid);
        includeEnemyHp(evidence,enemy);
+       atomicClosePendingHpWriter(enemy,uid,when,evidence,this.threadId,'fake_death');
        record(null,'enemy_fake_death',0,when,{method:'Enemy.DoFakeDeath'},evidence);
       }catch(e){enemyStateUnknown=true;}
+      finally{
+       // Keep lifecycle suppression even when the snapshot cannot close the
+       // shadow writer. DoReborn must never revive this pending debit.
+       omitPendingHpWrite(enemy);
+      }
     }catch(e){enemyPhaseUnknown=true;}
     },
     onLeave(){
@@ -3520,7 +3527,7 @@ function installEnemyStateHooks() {
       awaitingEnemyTile.delete(uid);enemyBirthProofs.delete(uid);
      }
      pendingEnemyRebirth.delete(uid);
-     atomicFinishPendingHpWriter(enemy,uid,when,evidence,this.threadId);
+     atomicClosePendingHpWriter(enemy,uid,when,evidence,this.threadId);
      omitPendingHpWrite(enemy);
      this.started=true;beginEnemyHook(label);
      recordEnemyFinish(when,label,evidence);
@@ -3545,7 +3552,7 @@ function installEnemyStateHooks() {
        refreshEnemyEntryFrame(when.frame);
        const evidence={...enemyIdentity(trap,uid),finish_reason:reason};
        includeEnemyHp(evidence,trap);
-       atomicFinishPendingHpWriter(trap,uid,when,evidence,this.threadId);
+       atomicClosePendingHpWriter(trap,uid,when,evidence,this.threadId);
        omitPendingHpWrite(trap);
        this.started=true;beginEnemyHook(label);
        recordEnemyFinish(when,label,evidence);
