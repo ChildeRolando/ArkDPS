@@ -146,6 +146,10 @@ for(const mutate of [
  check(out.events.length===3);
  check(out.events[1].atomic_settlement?.verified===true&&out.events[0].atomic_settlement===undefined);
  check(j.ownerStore.snapshot(0,3).events[1].atomic_settlement===undefined);
+ // A retained-prefix re-read opts out so it stays identical to its held copy.
+ const plainRead=j.read({operation:'read',publication_token:m.native_publication.token,after:0,through:3,
+   decorated:false},n=>j.ownerStore.served(n));
+ check(plainRead.events[1].atomic_settlement===undefined);
  delete context.__arkdpsDecorateSettledEvent;
 }
 process.stdout.write(JSON.stringify({checks,live_reads:0,live_calls:0})+'\n');

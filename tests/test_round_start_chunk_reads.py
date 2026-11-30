@@ -225,13 +225,14 @@ def test_public_range_wrapper_does_not_touch_cursors_or_access_committed_data(ob
     calls = []
     reply = {}
 
-    def read(after, through):
-        calls.append((after, through))
+    def read(after, through, **kwargs):
+        calls.append((after, through, kwargs))
         return reply
 
     setattr(observer, method, read)
     assert observer.read_round_start_range(11, 25) is reply
     with pytest.raises(RuntimeError, match='already been committed'):
         observer.read_round_start_range(10, 25)
-    assert calls == [(11, 25)]
+    assert [c[:2] for c in calls] == [(11, 25)]
+    assert all(c[2].get('decorated') is False for c in calls)
     assert (observer._committed_sequence, observer._acknowledged_sequence) == (11, 10)

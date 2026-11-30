@@ -178,10 +178,15 @@ def check_round_start_range(probe, after):
         raise RuntimeError('round-start event range has already been committed')
 
 
-def read_probe_range(probe, after, through):
+def read_probe_range(probe, after, through, *, decorated=True):
     if probe._ack_error:
         raise RuntimeError(probe._ack_error)
-    return probe._request('read', after=after, through=through)
+    if decorated:
+        return probe._request('read', after=after, through=through)
+    # Partial-prefix verification re-reads one interval and compares it against
+    # the copy it already holds, so those reads must return the canonical
+    # record; an attached settlement certificate would make the two differ.
+    return probe._request('read', after=after, through=through, decorated=False)
 
 
 class CallbackBusyMark(ObserverReadRetry):

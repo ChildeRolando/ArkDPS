@@ -193,7 +193,9 @@ class ArkdpsPublicationJournal {
   // The shared runtime may attach a shadow settlement certificate by sequence.
   // Apply it to the owned copy on its way out, after the canonical-event and
   // frozen checks above that require identity with the store's own records.
-  const decorate=typeof globalThis.__arkdpsDecorateSettledEvent==='function'
+  // Retained-prefix verification re-reads a range and compares it to its held
+  // copy, so it asks for the canonical record and opts out of decoration.
+  const decorate=command.decorated!==false&&typeof globalThis.__arkdpsDecorateSettledEvent==='function'
     ?globalThis.__arkdpsDecorateSettledEvent:null;
   const select=event=>{
    const own=this.copy(event);

@@ -2451,7 +2451,7 @@ function recordHpContext(context,flush=true){
  try{eventStore.appendContext(Math.max(sequence,eventStore.readThrough+1,published+1),context);}
  catch(error){hpContextDropped++;}
 }
-function readEvents(after,through){
+function readEvents(after,through,decorated=true){
  const valid=Number.isSafeInteger(after)&&Number.isSafeInteger(through)&&
   eventStore.acknowledged<=after&&after<=through&&through<=sequence;
  const error=fatal||(valid?null:'event read range is unavailable');
@@ -2467,7 +2467,7 @@ function readEvents(after,through){
  if(!envelope.ready)return result;
  if(error||stopped)return result;
  result.events=queue.slice(after-eventStore.acknowledged,through-eventStore.acknowledged);
- if(globalThis.arkdpsAtomicLedgerWire===true)result.events=result.events.map(atomicDecorateEvent);
+ if(decorated&&globalThis.arkdpsAtomicLedgerWire===true)result.events=result.events.map(atomicDecorateEvent);
  if(after===through&&typeof probeAdapter.baselineEnvelope==='function'){
   try{
    Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.acknowledged,through),
@@ -4666,7 +4666,7 @@ function receiveEventRequest(){
      if(Object.prototype.hasOwnProperty.call(request,'autochess_enabled')&&typeof probeAdapter.setAutoChessMode==='function')
       probeAdapter.setAutoChessMode(request.autochess_enabled);
      result=markEvents(request.with_presence===true);break;
-    case 'read':result=readEvents(request.after,request.through);break;
+    case 'read':result=readEvents(request.after,request.through,request.decorated!==false);break;
     case 'terminal_read':result=readTerminalEvents(request.after,request.through);break;
     case 'ack':result=ackEvents(request.sequence);break;
     case 'capture_control':result=setCapturePaused(request.paused,request.revision);break;
