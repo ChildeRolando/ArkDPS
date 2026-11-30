@@ -218,11 +218,14 @@ def capture_enemies(read, context):
             if (not entity['inited'] or not entity['borned'] or entity['is_disappeared']
                     or not entity['native_object_present']):
                 continue
+            cold_attempt = attributes.calls == 0
             try:
                 values = attributes.capture(address, entity['instance_uid'], entity_class)
             except presence.PresenceError as error:
                 if str(error) == 'enemy_read_budget_exhausted':
-                    next_start = index
+                    # Retry a partially budgeted row with a fresh allowance,
+                    # but never let one over-budget cold row stall the cursor.
+                    next_start = (index + 1) % count if cold_attempt else index
                     break
                 if str(error) == 'enemy_attribute_field_layout':
                     break

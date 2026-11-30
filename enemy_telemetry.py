@@ -384,7 +384,7 @@ def _observe_max_hp(row, hp, observed_max_hp=None, *, seed=False):
     phase_floor = row.get('phase_max_hp_lower_bound') or 0
     current_floor = row.get('max_hp_lower_bound') or 0
     if observed_max_hp is not None:
-        row = dict(row, max_hp=observed_max_hp, hp_known=True)
+        row = dict(row, max_hp=observed_max_hp, hp_known=True, max_hp_current_unknown=False)
         current_max = observed_max_hp
         current_floor = 0
     if hp is not None and current_max is not None and hp > current_max:

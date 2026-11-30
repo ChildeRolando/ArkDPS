@@ -142,6 +142,26 @@ def test_dense_attribute_work_rotates_without_raising_budgets_or_invalidating_hp
     # rotating cannot create read budget. Never increase the original limits.
 
 
+def test_one_cold_over_budget_row_does_not_block_a_cheaper_later_row(fixture, monkeypatch):
+    mem, context, p = install_attributes(fixture)
+    slow = mem.klass('Attributes', 512, ((450, 'm_cachedData', 0x68),))
+    mem.put(p['attribute_objects'][0], '<Q', slow)
+    # Reduce (never raise) the ceiling: core=122, cold slow=36, cold fast=33.
+    # A 34-call optional allowance cannot close the first row but can close the
+    # second. Retrying the first index forever would starve valid later work.
+    monkeypatch.setattr(probe, 'MAX_READ_CALLS', 156)
+    first = probe.capture_enemies(mem.read, context)
+    assert first['enemies_status'] == 'available'
+    assert first['enemies']['attribute_next_start'] == 1
+    assert 'attributes' not in first['enemies']['entities'][0]
+    context['enemy_attribute_start'] = 1
+    mem.reads.clear()
+    second = probe.capture_enemies(mem.read, context)
+    assert second['enemies_status'] == 'available'
+    assert second['enemies']['entities'][1]['attributes']['attack_speed'] == 135
+    assert len(mem.reads) <= 156
+
+
 def test_collector_cursor_is_part_of_optional_sample_rollback_and_scope_reset():
     from native_pc_collector import NativePcCollector
     collector = NativePcCollector(None)
@@ -199,6 +219,23 @@ def test_native_live_values_flow_through_reducer_preserving_entry_and_lifecycle(
     assert row['max_hp'] == 1500 and row['hp_ratio'] == 1000.5/1500
     assert second['totals']['recovered_hp'] is None
     assert first == saved
+
+
+def test_verified_max_hp_event_recovers_after_failed_snapshot_without_another_snapshot():
+    from test_native_enemy_events import snapshot
+    telemetry = EnemyTelemetry(None, bootstrap=no_bootstrap)
+    seed = snapshot(10, 100)
+    seed['rows'][0].update(attributes_snapshot=True, max_hp_current_unknown=True)
+    birth = event(1, 10, 'enemy_enter', uid='9', hp_after=100)
+    first = telemetry.sample_native_snapshot(seed, frame=10, game_time=10/30,
+        enemy_state=dict(state([birth], start=10), hp_mode='snapshots'))
+    assert first['rows'][0]['max_hp_current_unknown'] is True
+    changed = event(2, 20, 'enemy_hp', uid='9', hp_before=100, hp_after=60, enemy_max_hp=120)
+    recovered = telemetry.sample_native_snapshot(None, frame=20, game_time=20/30,
+        enemy_state=dict(state([birth, changed], start=10), hp_mode='snapshots'))
+    row = recovered['rows'][0]
+    assert row['hp'] == 60 and row['max_hp'] == 120 and row['hp_known'] is True, row
+    assert row['max_hp_current_unknown'] is False and row['hp_ratio'] == .5
 
 
 def test_mumu_snapshot_refreshes_all_attributes_with_existing_poll_cadence():
