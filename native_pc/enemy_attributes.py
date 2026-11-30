@@ -20,11 +20,17 @@ ATTRIBUTE_SLOTS = {'max_hp': 0, 'atk': 1, 'def': 2, 'res': 3,
 class AttributeRead(presence.CheckedRead):
     """Optional reads are charged to the owning enemy snapshot's same budget."""
 
+    def __init__(self, read):
+        super().__init__(read)
+        self.layouts = {}
+
     def field(self, klass, name, offset):
         key = klass, name, offset
-        if key in self.known_fields:
+        if key in self.layouts:
+            self.guards.extend(self.layouts[key])
             return
-        count, = struct.unpack('<H', self.read(klass + presence.CLASS_FIELD_COUNT, 2))
+        first_guard = len(self.guards)
+        count, = struct.unpack('<H', self.guarded(klass + presence.CLASS_FIELD_COUNT, 2))
         presence.require(0 < count <= 512, 'enemy_attribute_field_count')
         table = self.ref(klass + presence.CLASS_FIELDS, guard=True)
         # Resolve the FieldInfo by its actual name/owner/offset instead of
@@ -35,12 +41,26 @@ class AttributeRead(presence.CheckedRead):
                 name_ref, _, owner, actual, _ = struct.unpack_from('<QQQiI', fields, index)
                 if actual == offset and owner == klass and self.named(name_ref, name):
                     self.guards.append((table + start * 32 + index, fields[index:index + 32]))
-                    self.known_fields.add(key)
+                    self.guards.append((name_ref, name.encode('ascii') + b'\0'))
+                    self.layouts[key] = tuple(self.guards[first_guard:])
                     return
         raise presence.PresenceError('enemy_attribute_field_layout')
 
     def capture(self, address, expected_uid, entity_class):
         self.guards = []
+        trusted = dict(self.layouts)
+        complete = False
+        try:
+            result = self._capture(address, expected_uid, entity_class)
+            self.validate()
+            complete = True
+            return result
+        finally:
+            if not complete:
+                self.layouts = trusted
+                self.known_classes.clear()
+
+    def _capture(self, address, expected_uid, entity_class):
         # Reuse the caller's verified Entity ancestry. If this build does not
         # expose the declared layout, do not add any per-instance cache reads.
         self.field(entity_class, 'm_attributes', ENTITY_ATTRIBUTES)
@@ -70,5 +90,4 @@ class AttributeRead(presence.CheckedRead):
             value = signed / (1 << 32)
             if abs(value) < 1e10 and (name != 'max_hp' or value > 0):
                 result[name] = value
-        self.validate()
         return result

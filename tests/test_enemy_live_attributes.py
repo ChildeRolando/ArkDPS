@@ -29,6 +29,7 @@ def install_attributes(fixture):
     # resolves the actual field by owner/name/offset, not by a guessed index.
     mem.put(table + 20 * 32, '<QQQiI', mem.text('m_attributes'), 0, p['entity_class'], 0xb0, 0)
     attr_class = mem.klass('Attributes', 30, ((10, 'm_cachedData', 0x68),))
+    p['attribute_class'] = attr_class
     p['attribute_objects'], p['caches'] = [], []
     for address in p['objects']:
         attributes, cache = mem.obj(attr_class), mem.allocate()
@@ -102,16 +103,55 @@ def test_missing_uninitialized_slots_and_zero_max_hp_stay_unknown(fixture, initi
     assert view['rows'][0].get('attack_speed') is None
 
 
-def test_dense_attribute_work_does_not_raise_original_budgets_or_invalidate_hp(fixture):
-    mem, context, p = dense_fixture(fixture, 96)
-    # dense_fixture returns the original p with the initial two objects; install
-    # those caches only. Budget exhaustion remains optional, never empty roster.
+def test_rejected_field_metadata_cannot_be_reused_for_next_enemy(fixture):
+    mem, context, p = install_attributes(fixture)
+    table, = struct.unpack('<Q', mem.read(p['attribute_class'] + 0x80, 8))
+    descriptor = table + 10 * 32
+    def mutate(where, size):
+        if where == descriptor and size == 32:
+            mem.put(descriptor + 24, '<i', 0x70)
+    mem.on_read = mutate
+    raw = probe.capture_enemies(mem.read, context)
+    assert raw['enemies_status'] == 'available'
+    assert all('attributes' not in row for row in raw['enemies']['entities'])
+    assert [row['hp'] for row in raw['enemies']['entities']] == [1000.5, 750.5]
+
+
+@pytest.mark.parametrize('count', [32, 96])
+def test_dense_attribute_work_rotates_without_raising_budgets_or_invalidating_hp(fixture, count):
+    mem, context, p = dense_fixture(fixture, count)
+    p['objects'] = list(struct.unpack('<' + 'Q' * count, mem.read(p['array'] + 0x20, count * 8)))
     install_attributes((mem, context, p))
-    result = probe.capture_enemies(mem.read, context)
-    assert result['enemies_status'] == 'available' and result['enemies']['collection_count'] == 96
-    assert all(row['hp_status'] == 'available' for row in result['enemies']['entities'])
-    assert len(mem.reads) <= probe.MAX_READ_CALLS == 512
-    assert sum(size for _, size in mem.reads) <= probe.MAX_READ_BYTES == 64 * 1024
+    observed = set()
+    for _ in range(count if count == 32 else 1):
+        mem.reads.clear()
+        result = probe.capture_enemies(mem.read, context)
+        assert result['enemies_status'] == 'available' and result['enemies']['collection_count'] == count
+        rows = result['enemies']['entities']
+        assert all(row['hp_status'] == 'available' for row in rows)
+        assert len(mem.reads) <= probe.MAX_READ_CALLS == 512
+        assert sum(size for _, size in mem.reads) <= probe.MAX_READ_BYTES == 64 * 1024
+        observed.update(row['instance_uid'] for row in rows if 'attack_speed' in row.get('attributes', {}))
+        context['enemy_attribute_start'] = result['enemies']['attribute_next_start']
+        if len(observed) == count:
+            break
+    if count == 32:
+        assert observed == set(range(101, 101 + count))
+    # A 96-member HP witness itself uses 498 calls. With no room for even one
+    # closed attribute witness, preserving HP and unknown attributes wins;
+    # rotating cannot create read budget. Never increase the original limits.
+
+
+def test_collector_cursor_is_part_of_optional_sample_rollback_and_scope_reset():
+    from native_pc_collector import NativePcCollector
+    collector = NativePcCollector(None)
+    collector._enemy_attribute_cursor = 12
+    collector._stage_optional(('scope', 1, 1/30))
+    collector._enemy_attribute_cursor = 18
+    collector._rollback_optional()
+    assert collector._enemy_attribute_cursor == 12
+    collector._reset_enemy_observation()
+    assert collector._enemy_attribute_cursor == 0
 
 
 def test_native_live_values_flow_through_reducer_preserving_entry_and_lifecycle(fixture):
@@ -145,6 +185,18 @@ def test_native_live_values_flow_through_reducer_preserving_entry_and_lifecycle(
     row = next(row for row in third['rows'] if row['instance_uid'] == '101')
     assert row['max_hp'] == 1500 and row['hp_ratio'] == 1000.5 / 1500
     assert row['phase_max_hp'] == 2500 and row['phase_initial_max_hp'] == 2000
+    put_slot(mem, p['caches'][0], 0, 1500, initialized=0)
+    put_slot(mem, p['caches'][0], 7, 65)
+    fourth = sample(40)
+    row = next(row for row in fourth['rows'] if row['instance_uid'] == '101')
+    assert row['max_hp'] is None and row['hp_known'] is False and row['hp_ratio'] is None
+    assert row['max_hp_current_unknown'] is True and row['attack_speed'] == 65
+    assert row['phase_max_hp'] == 2500 and row['phase_initial_max_hp'] == 2000
+    put_slot(mem, p['caches'][0], 0, 1500)
+    fifth = sample(50)
+    row = next(row for row in fifth['rows'] if row['instance_uid'] == '101')
+    assert row['hp_known'] is True and row['max_hp_current_unknown'] is False
+    assert row['max_hp'] == 1500 and row['hp_ratio'] == 1000.5/1500
     assert second['totals']['recovered_hp'] is None
     assert first == saved
 

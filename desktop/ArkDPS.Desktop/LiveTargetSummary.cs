@@ -204,7 +204,7 @@ public sealed class LiveTargetSummary : Border
             if (row.Get(key).ValueKind != JsonValueKind.Number && previous.Get(key).ValueKind == JsonValueKind.Number)
                 missing[key] = previous.Get(key);
         }
-        if (!row.Bool("hp_known") && previous.Bool("hp_known") && previous.Number("max_hp") > 0 &&
+        if (!row.Bool("hp_known") && !row.Bool("max_hp_current_unknown") && previous.Bool("hp_known") && previous.Number("max_hp") > 0 &&
             row.Get("max_hp_lower_bound").ValueKind != JsonValueKind.Number)
         {
             missing["max_hp"] = previous.Get("max_hp");

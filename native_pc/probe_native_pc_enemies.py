@@ -192,6 +192,7 @@ def capture_enemies(read, context):
                 'hp': hp if hp_reason is None else None,
                 'hp_status': 'unavailable' if hp_reason else 'available',
                 'hp_reason': hp_reason, 'max_hp': None,
+                'attributes_status': 'unavailable',
                 'max_hp_status': 'unavailable',
                 'max_hp_reason': 'computed_attributes_unavailable',
             })
@@ -207,14 +208,23 @@ def capture_enemies(read, context):
         # them only after membership/HP has closed: malformed caches or a dense
         # roster exhausting the remaining budget must not erase verified HP.
         attributes = AttributeRead(reader.read)
-        for (address, entity_class), entity in zip(addresses, entities):
+        start = context.get('enemy_attribute_start', 0)
+        start = start % count if type(start) is int and count else 0
+        next_start = start
+        for step in range(count):
+            index = (start + step) % count
+            (address, entity_class), entity = addresses[index], entities[index]
+            next_start = (index + 1) % count
             if (not entity['inited'] or not entity['borned'] or entity['is_disappeared']
                     or not entity['native_object_present']):
                 continue
             try:
                 values = attributes.capture(address, entity['instance_uid'], entity_class)
             except presence.PresenceError as error:
-                if str(error) in ('enemy_read_budget_exhausted', 'enemy_attribute_field_layout'):
+                if str(error) == 'enemy_read_budget_exhausted':
+                    next_start = index
+                    break
+                if str(error) == 'enemy_attribute_field_layout':
                     break
                 continue
             except (presence.native.ResearchFailure, presence.native.access.ApiFailure, OSError):
@@ -226,6 +236,7 @@ def capture_enemies(read, context):
         return {'enemies_status': 'available', 'enemies': {
             'scope': 'unit_manager_enemies_membership', 'local_side': side,
             'collection_count': count, 'entities': entities,
+            'attribute_next_start': next_start,
             'limitations': list(LIMITATIONS),
         }}
     return {'enemies_status': 'unavailable', 'enemies_reason': reason, 'enemies': None}

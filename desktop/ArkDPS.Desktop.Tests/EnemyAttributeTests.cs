@@ -39,6 +39,8 @@ internal static class EnemyAttributeTests
         Check(changes==1 && small.HpPercent==25 && small.AttrsText.Contains("攻击 150") && small.AttrsText.Contains("ASPD 80"),"same-identity attribute refresh updates the bound row");
         var unknown=new EnemyItem(Row("\"hp\":1234,\"hp_known\":false"),"3","");
         Check(!unknown.HpPercentKnown && unknown.HpPercent==0 && unknown.HpText.Contains("/ —"),"unknown maximum must remain unknown, not 100 percent");
+        var unavailable=new EnemyItem(Row("\"hp\":25,\"max_hp\":100,\"hp_known\":true,\"hp_ratio\":0.25,\"max_hp_current_unknown\":true"),"6","");
+        Check(!unavailable.HpPercentKnown && unavailable.HpText=="25 / —","explicitly unavailable current MaxHP must suppress a retained denominator");
         var lower=new EnemyItem(Row("\"hp\":900,\"max_hp\":1000,\"max_hp_lower_bound\":1200,\"hp_known\":true,\"hp_ratio\":0.9"),"4","");
         Check(!lower.HpPercentKnown && lower.HpText.Contains("≥ 1200"),"a lower bound must not produce an exact fill");
         var empty=new EnemyItem(Row("\"hp\":0,\"max_hp\":100,\"hp_known\":true,\"hp_ratio\":0"),"5","");
@@ -99,6 +101,15 @@ internal static class EnemyAttributeTests
                 using var file=File.Create(Path.Combine(output,$"enemy-live-{theme}-{width}.png"));
                 encoder.Save(file);
             }
+            var pin=Descendants<System.Windows.Controls.Primitives.ToggleButton>(summary)
+                .Single(button=>AutomationProperties.GetAutomationId(button)=="LockLiveEnemy");
+            pin.IsChecked=true;
+            using var failedMax=JsonDocument.Parse("""
+                {"rows":[{"instance_uid":"2","eid":"enemy_large","lifecycle":"current",
+                 "hp":40000,"hp_known":false,"max_hp_current_unknown":true}]}
+                """);
+            summary.Update("attribute-test",failedMax.RootElement,"playing");
+            Check(Descendants<TextBlock>(summary).Any(label=>label.Text=="40000 / —"),theme+" pinned cards must not resurrect a failed current MaxHP read");
         }
         source.Close();
         Console.WriteLine($"PASS_ENEMY_ATTRIBUTES {assertions} assertions (synthetic attributes, equal-width HP, offscreen four themes; no input/game)");

@@ -111,7 +111,8 @@ public sealed class EnemyItem : INotifyPropertyChanged
         string hpText=Int(row.Get("hp"));
         double floor=row.Number("max_hp_lower_bound",double.NaN);
         bool hasFloor=double.IsFinite(floor) && floor>0;
-        bool maxKnown=row.Bool("hp_known") && row.Number("max_hp",double.NaN)>0;
+        bool maxKnown=row.Bool("hp_known") && !row.Bool("max_hp_current_unknown")
+            && row.Number("max_hp",double.NaN)>0;
         string maxHp=hasFloor ? $"≥ {Int(row.Get("max_hp_lower_bound"))}"
             : maxKnown ? Int(row.Get("max_hp")) : "—";
         string lastObserved=Int(row.Get("last_observed_hp"));

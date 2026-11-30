@@ -110,6 +110,9 @@ def native_enemy_view(raw, *, frame, game_time, catalog):
             'hp': hp if hp is not None and hp >= 0 else None,
             'max_hp': None, 'hp_ratio': None, 'hp_known': False,
         })
+        if 'attributes_status' in entity:
+            # Older HP-only recordings never attempted this optional read.
+            rows[-1].update(attributes_snapshot=True, max_hp_current_unknown=True)
         attributes = (entity.get('attributes')
                       if entity.get('attributes_status') == 'available' else None)
         if isinstance(attributes, Mapping):
@@ -119,6 +122,7 @@ def native_enemy_view(raw, *, frame, game_time, catalog):
                     rows[-1][name] = value
             row = rows[-1]
             row.update(hp_known=row['max_hp'] is not None,
+                       max_hp_current_unknown=row['max_hp'] is None,
                        hp_ratio=_hp_ratio(row['hp'], row['max_hp']),
                        attributes_observed_frame=frame)
         if type(entity.get('player_side')) is int:
@@ -298,6 +302,7 @@ def enemy_rows(snapshot, *, include_pending=False):
             'hp': hp,
             'max_hp': max_hp,
             'hp_known': max_hp > 0,
+            'attributes_snapshot': True, 'max_hp_current_unknown': max_hp <= 0,
             'hp_ratio': _hp_ratio(hp, max_hp),
             'atk': _snapshot_attribute(enemy, 'ATK', 'atk'),
             'def': _snapshot_attribute(enemy, 'DEF', 'def_'),
@@ -863,7 +868,8 @@ class EnemyTelemetry:
                     new_identities[uid] = eid
                     row = self._event_row(observed['eid'], observed['instance_uid'])
                     row.update(name=observed['name'], code=observed['code'], hp=observed['hp'])
-                    row.update({name: observed[name] for name in (*_ATTRIBUTES, 'attributes_observed_frame')
+                    row.update({name: observed[name] for name in (*_ATTRIBUTES, 'attributes_observed_frame',
+                                'attributes_snapshot', 'max_hp_current_unknown')
                                 if observed.get(name) is not None})
                     if observed.get('hp_known') and _finite(observed.get('max_hp'), 0) > 0:
                         # Seed only the observed maximum, never new phase
@@ -987,6 +993,7 @@ class EnemyTelemetry:
         fallback = {name: value for name, value in attributes.items()
                     if name != 'max_hp' and row.get(name) is None}
         if (not row['hp_known'] and 'max_hp' in attributes
+                and not row.get('max_hp_current_unknown')
                 and 'initial_phase_hp_expansion' not in row):
             max_hp = attributes['max_hp']
             hp = row['hp']
@@ -1293,11 +1300,12 @@ class EnemyTelemetry:
                        if value is not None and name not in _LIVE_FIELDS
                        and name not in ('hp_known', 'hp_ratio', 'max_hp', 'observed_hp_floor',
                                         'attributes_from_entry', 'entry_attribute_fields')
-                       and (not older or name not in (*_ATTRIBUTES, 'attributes_observed_frame'))})
+                       and (not older or name not in (*_ATTRIBUTES, 'attributes_observed_frame',
+                                                      'attributes_snapshot', 'max_hp_current_unknown'))})
         entry_fields = set(current.get('entry_attribute_fields', ()))
         if not older:
             entry_fields.difference_update(name for name in _ATTRIBUTES if observed.get(name) is not None)
-            if observed.get('hp_known'):
+            if observed.get('hp_known') or observed.get('attributes_snapshot'):
                 entry_fields.discard('max_hp')
         merged.update(entry_attribute_fields=sorted(entry_fields), attributes_from_entry=bool(entry_fields))
         if not keep_live:
@@ -1314,6 +1322,14 @@ class EnemyTelemetry:
             merged['hp'] = observed['hp']
         if observed['hp_known'] and not older:
             merged = _observe_max_hp(merged, observed['hp'], observed['max_hp'], seed=True)
+        if observed.get('attributes_snapshot') and not older:
+            merged.update({name: observed.get(name) for name in _ATTRIBUTES})
+            if not observed['hp_known']:
+                # Retain the old maximum only in historical phase capacity.
+                # A fresh HP read cannot certify a stale current denominator.
+                merged = _observe_max_hp(merged, merged['hp'])
+                merged.update(max_hp=None, hp_known=False, max_hp_current_unknown=True,
+                              max_hp_lower_bound=None)
         merged['hp_ratio'] = _current_hp_ratio(merged)
         return _remember_capacity_floor(merged, observed.get('observed_hp_floor', 0) if not older else 0)
 

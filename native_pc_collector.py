@@ -128,6 +128,7 @@ class NativePcCollector:
         self._enemy_observations = NativeEnemyObservations()
         self._enemy_events = EnemyTelemetry(None)
         self._next_enemy = float('-inf')
+        self._enemy_attribute_cursor = 0
         self._stage_plan_scope = None
         self._stage_plan_candidate = None
         self._stage_plan_confirmed = None
@@ -430,7 +431,11 @@ class NativePcCollector:
         if enemy_due:
             self._stage_optional(scope)
             self._next_enemy = now + ENEMY_SAMPLE_INTERVAL
-            fields.update(capture_enemies(read, context))
+            enemies = capture_enemies(read, dict(context, enemy_attribute_start=self._enemy_attribute_cursor))
+            fields.update(enemies)
+            next_start = (enemies.get('enemies') or {}).get('attribute_next_start')
+            if type(next_start) is int and next_start >= 0:
+                self._enemy_attribute_cursor = next_start
         fields.update(capture_game_flow(read, context))
         # Give each optional witness its own sampling slot and keep it behind
         # the counters, roster, presence and flow.
@@ -455,14 +460,15 @@ class NativePcCollector:
         return fields
 
     def _stage_optional(self, scope):
-        self._optional_attempt = ((self._next_enemy, self._next_stage_plan, self._next_action_journal),
-                                  self._stage_plan_scope, scope)
+        self._optional_attempt = ((self._next_enemy, self._next_stage_plan, self._next_action_journal,
+                                   self._enemy_attribute_cursor), self._stage_plan_scope, scope)
 
     def _rollback_optional(self):
         attempt, self._optional_attempt = self._optional_attempt, None
         if attempt is not None:
             deadlines, plan_scope, scope = attempt
-            self._next_enemy, plan_deadline, self._next_action_journal = deadlines
+            (self._next_enemy, plan_deadline, self._next_action_journal,
+             self._enemy_attribute_cursor) = deadlines
             if plan_scope == self._stage_plan_scope:
                 self._next_stage_plan = plan_deadline
             self._optional_recovery = scope
@@ -521,6 +527,7 @@ class NativePcCollector:
         self._enemy_snapshot_pair = self._enemy_view_scope = self._enemy_scoped_snapshot = None
         self._optional_recovery = None
         self._next_enemy = float('-inf')
+        self._enemy_attribute_cursor = 0
         self._enemy_observations.reset()
         self._enemy_events.reset()
 
