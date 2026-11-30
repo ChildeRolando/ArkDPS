@@ -31,6 +31,9 @@ public sealed class EnemyItem : INotifyPropertyChanged
     public string Eid => display.Eid;
     public string Status => display.Status;
     public string HpText => display.HpText;
+    public string HealthLabel => Name + " · " + HpText + (HpPercentKnown
+        ? " · 剩余 " + HpPercent.ToString("0.#",CultureInfo.InvariantCulture) + "%"
+        : " · 血量比例未知");
     public string PhaseHpText => display.PhaseHpText;
     public string AttrsText => display.AttrsText;
     public string Tooltip => display.Tooltip;
@@ -117,10 +120,10 @@ public sealed class EnemyItem : INotifyPropertyChanged
         string peakObserved=Int(peakReading);
         bool rememberedHp=(departed || lifecycle=="entered") && lastObserved!="—";
         string health=rememberedHp ? "最后 HP " + lastObserved
-            : hpText=="—" && maxHp=="—" ? "HP 未知"
-            : currentHpOnly ? "当前 HP " + hpText : $"{hpText} / {maxHp}";
+            : hpText=="—" && maxHp=="—" ? "HP 未知 / —"
+            : $"{hpText} / {maxHp}";
         double hpRatio=row.Number("hp_ratio",double.NaN);
-        bool ratioKnown=!hasFloor && maxKnown && hpText!="—" && hpRatio is >= 0 and <= 1;
+        bool ratioKnown=!rememberedHp && !hasFloor && maxKnown && hpText!="—" && hpRatio is >= 0 and <= 1;
         var phaseTotal = row.Get("phase_total_hp");
         string? phaseHp = phaseTotal.ValueKind == JsonValueKind.Number
             ? $"已记录 {Int(row.Get("phase_count"))} 阶段起始 HP 合计 {Int(phaseTotal)}"
@@ -137,13 +140,13 @@ public sealed class EnemyItem : INotifyPropertyChanged
             phaseHp=(phaseHp==null ? "" : phaseHp+" · ")+"已观测最高 HP "+peakObserved;
         double speed = row.Get("move_speed").TryNumber(double.NaN);
         string moveSpeed = double.IsFinite(speed) ? speed.ToString("0.##", CultureInfo.InvariantCulture) : "—";
-        bool entryAttributes = lifecycle == "entered" || row.Bool("attributes_from_entry");
+        bool entryAttributes = row.Bool("attributes_from_entry");
         bool anyAttribute = new[] { "atk", "def", "res", "move_speed", "attack_speed" }
             .Any(key => row.Get(key).ValueKind == JsonValueKind.Number);
         string attrs = anyAttribute
             ? (entryAttributes ? "入场属性 · " : "") +
               $"攻击 {Int(row.Get("atk"))}  ·  防御 {Int(row.Get("def"))}  ·  法抗 {Int(row.Get("res"))}" +
-              $"  ·  移速 {moveSpeed}  ·  攻速 {Int(row.Get("attack_speed"))}"
+              $"  ·  移速 {moveSpeed}  ·  攻速 ASPD {Int(row.Get("attack_speed"))}"
             : "属性未知";
         var lastHpFrame=row.Get("last_hp_observed_frame");
         var lastPresentFrame=row.Get("last_present_frame");
@@ -155,6 +158,9 @@ public sealed class EnemyItem : INotifyPropertyChanged
             "状态 " + row.Text("state"),
             rememberedHp || currentHpOnly ? health : "当前 HP / 最大 HP " + health,
             phaseHp,
+            attrs,
+            row.Get("attributes_observed_frame").ValueKind == JsonValueKind.Number
+                ? "最近属性快照帧 " + Int(row.Get("attributes_observed_frame")) : null,
             row.Get("spawn_frame").ValueKind == JsonValueKind.Number ? "入场帧 " + Int(row.Get("spawn_frame")) : null,
             row.Get("end_frame").ValueKind == JsonValueKind.Number ? "离场帧 " + Int(row.Get("end_frame")) : null,
             row.Get("first_observed_frame").ValueKind == JsonValueKind.Number
@@ -551,7 +557,7 @@ public partial class MainWindow
                 totals.Get("current_hp_count").ValueKind==JsonValueKind.Number)
                 hints.Add("确认在场 "+totals.UiInt("current_count")+" 个，可读 HP "+totals.UiInt("current_hp_count")+" 个。");
             if(!remainingComplete) hints.Add("≥ 表示当前名单已读到的 HP 下限。");
-            hints.Add("最大 HP、属性、关卡总血量及逐次结算暂缺数据。");
+            hints.Add("属性与当前形态最大 HP 来自可用的周期快照；未读到的数值保持未知，关卡总血量及逐次结算暂缺数据。");
             if(shownEnemy.Bool("history_truncated")) hints.Add("敌人过多，早期观察记录已达到保留上限。");
         }
         else if(hasReading)

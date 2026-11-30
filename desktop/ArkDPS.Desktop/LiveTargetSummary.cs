@@ -199,7 +199,7 @@ public sealed class LiveTargetSummary : Border
     private static JsonElement KeepReadings(JsonElement row, JsonElement previous)
     {
         var missing = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var key in new[] { "atk", "def", "res", "hp" })
+        foreach (var key in new[] { "atk", "def", "res", "move_speed", "attack_speed", "hp" })
         {
             if (row.Get(key).ValueKind != JsonValueKind.Number && previous.Get(key).ValueKind == JsonValueKind.Number)
                 missing[key] = previous.Get(key);
@@ -257,6 +257,8 @@ public sealed class LiveTargetSummary : Border
         private readonly TextBlock attack;
         private readonly TextBlock defense;
         private readonly TextBlock resistance;
+        private readonly TextBlock attackSpeed;
+        private readonly ProgressBar healthBar = new() { Margin = new Thickness(0, 6, 0, 2), IsHitTestVisible = false };
         private readonly ToggleButton targetLock;
         private readonly Path lockIcon;
         private readonly Button previous;
@@ -337,6 +339,12 @@ public sealed class LiveTargetSummary : Border
             attack = Reading(stats, "ATK");
             defense = Reading(stats, "DEF");
             resistance = Reading(stats, "RES");
+            attackSpeed = Reading(stats, "ASPD");
+            healthBar.SetResourceReference(StyleProperty, "EnemyHealthBar");
+            healthBar.SetResourceReference(Control.ForegroundProperty, "Signal");
+            healthBar.SetResourceReference(Control.BackgroundProperty, "ConsoleCard");
+            AutomationProperties.SetAutomationId(healthBar, "LiveEnemyHealth" + suffix);
+            card.Children.Add(healthBar);
         }
 
         internal void SetDocked(bool value)
@@ -396,6 +404,10 @@ public sealed class LiveTargetSummary : Border
                 Show(attack, Json.UiInt(row, "atk"));
                 Show(defense, Json.UiInt(row, "def"));
                 Show(resistance, Json.UiInt(row, "res"));
+                Show(attackSpeed, Json.UiInt(row, "attack_speed"));
+                healthBar.Value = !LastObservation && target.HpPercentKnown ? target.HpPercent : 0;
+                AutomationProperties.SetName(healthBar, target.HealthLabel);
+                healthBar.ToolTip = target.HealthLabel;
             }
             else
             {
@@ -408,6 +420,10 @@ public sealed class LiveTargetSummary : Border
                 Show(attack, "—");
                 Show(defense, "—");
                 Show(resistance, "—");
+                Show(attackSpeed, "—");
+                healthBar.Value = 0;
+                AutomationProperties.SetName(healthBar, "等待敌方血量");
+                healthBar.ToolTip = null;
             }
         }
 

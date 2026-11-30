@@ -110,6 +110,17 @@ def native_enemy_view(raw, *, frame, game_time, catalog):
             'hp': hp if hp is not None and hp >= 0 else None,
             'max_hp': None, 'hp_ratio': None, 'hp_known': False,
         })
+        attributes = (entity.get('attributes')
+                      if entity.get('attributes_status') == 'available' else None)
+        if isinstance(attributes, Mapping):
+            for name in ('max_hp', *_ATTRIBUTES):
+                value = _finite(attributes.get(name), None)
+                if value is not None and abs(value) < 1e10 and (name != 'max_hp' or value > 0):
+                    rows[-1][name] = value
+            row = rows[-1]
+            row.update(hp_known=row['max_hp'] is not None,
+                       hp_ratio=_hp_ratio(row['hp'], row['max_hp']),
+                       attributes_observed_frame=frame)
         if type(entity.get('player_side')) is int:
             # Retain the observed value for scope validation. It does not
             # establish which player's battlefield this enemy belongs to.
@@ -753,9 +764,10 @@ class EnemyTelemetry:
         This entry point never uses a reader or bootstrap. The caller supplies
         the already guarded PC projection and battle-scoped Statistics output;
         its collector owns process/build/battle binding and snapshot freshness.
-        Membership proves neither alive nor capacity. Keep that observation
-        separately and use only verified events for those additional facts.
-        ``None`` requests the caller's unchanged native snapshot fallback.
+        Membership alone proves neither alive nor capacity. Optional computed
+        attributes may certify the current maximum, never a phase transition;
+        lifecycle edges remain owned by the committed events. ``None`` requests
+        the caller's unchanged native snapshot fallback.
         """
         if type(allow_partial) is not bool:
             return None
@@ -851,9 +863,16 @@ class EnemyTelemetry:
                     new_identities[uid] = eid
                     row = self._event_row(observed['eid'], observed['instance_uid'])
                     row.update(name=observed['name'], code=observed['code'], hp=observed['hp'])
-                    # Current membership certifies this HP even though it does
-                    # not certify dynamic MaxHP or the lifecycle state. Keep
-                    # the capacity lower bound after later damage/finish.
+                    row.update({name: observed[name] for name in (*_ATTRIBUTES, 'attributes_observed_frame')
+                                if observed.get(name) is not None})
+                    if observed.get('hp_known') and _finite(observed.get('max_hp'), 0) > 0:
+                        # Seed only the observed maximum, never new phase
+                        # bookkeeping on every poll. Reconciliation owns the
+                        # existing instance's initial/peak capacity history.
+                        row.update(max_hp=observed['max_hp'], hp_known=True,
+                                   hp_ratio=_hp_ratio(observed['hp'], observed['max_hp']))
+                    # Membership and optional computed attributes belong to this
+                    # accepted snapshot. Lifecycle/phase edges remain event-owned.
                     row = _remember_capacity_floor(row, _finite(observed['hp']))
                     point = hp_points.get((uid, eid))
                     if observed['hp'] is not None and (point is None or observed_frame >= point[0]):
@@ -928,7 +947,8 @@ class EnemyTelemetry:
         if new_snapshot:
             observed_fields = ('instance_uid', 'eid', 'lifecycle', 'hp', 'last_observed_hp',
                                'peak_observed_hp', 'first_observed_frame', 'last_present_frame',
-                               'last_hp_observed_frame', 'departure_observed_frame', 'native_player_side')
+                               'last_hp_observed_frame', 'departure_observed_frame', 'native_player_side',
+                               'max_hp', 'hp_known', 'hp_ratio', *_ATTRIBUTES, 'attributes_observed_frame')
             self._native_observation = {
                 'observed_frame': observed_frame, 'observed_game_time': observed_time,
                 'rows': [{key: row[key] for key in observed_fields if key in row}
@@ -971,8 +991,10 @@ class EnemyTelemetry:
             max_hp = attributes['max_hp']
             hp = row['hp']
             fallback.update(max_hp=max_hp, hp_known=True, hp_ratio=_hp_ratio(hp, max_hp))
-        return dict(row, attributes_from_entry=bool(fallback or row.get('attributes_from_entry')),
-                    **fallback)
+        entry_fields = (set(row.get('entry_attribute_fields', ()))
+                        | set(fallback).intersection(('max_hp', *_ATTRIBUTES)))
+        return dict(row, attributes_from_entry=bool(entry_fields or row.get('attributes_from_entry')),
+                    entry_attribute_fields=sorted(entry_fields), **fallback)
 
     def _event_row(self, eid, uid):
         identity = (getattr(self.reader, '_db', None) or {}).get(eid) or {}
@@ -1269,7 +1291,15 @@ class EnemyTelemetry:
         merged = dict(current)
         merged.update({name: value for name, value in observed.items()
                        if value is not None and name not in _LIVE_FIELDS
-                       and name not in ('hp_known', 'hp_ratio', 'max_hp', 'observed_hp_floor')})
+                       and name not in ('hp_known', 'hp_ratio', 'max_hp', 'observed_hp_floor',
+                                        'attributes_from_entry', 'entry_attribute_fields')
+                       and (not older or name not in (*_ATTRIBUTES, 'attributes_observed_frame'))})
+        entry_fields = set(current.get('entry_attribute_fields', ()))
+        if not older:
+            entry_fields.difference_update(name for name in _ATTRIBUTES if observed.get(name) is not None)
+            if observed.get('hp_known'):
+                entry_fields.discard('max_hp')
+        merged.update(entry_attribute_fields=sorted(entry_fields), attributes_from_entry=bool(entry_fields))
         if not keep_live:
             merged.update({name: observed[name] for name in _LIVE_FIELDS})
         elif current['alive'] is None and observed['alive'] and not older:
@@ -1293,6 +1323,8 @@ class EnemyTelemetry:
         prior_anonymous = {row['roster_id']: row for row in self._rows if _phase_key(row) is None}
         merged = []
         for row in rows:
+            if any(row.get(name) is not None for name in _ATTRIBUTES):
+                row = dict(row, attributes_observed_frame=frame)
             key = _phase_key(row)
             current = previous.pop(key, None)
             anonymous = prior_anonymous.pop(row['roster_id'], None)

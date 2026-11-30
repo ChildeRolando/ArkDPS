@@ -208,5 +208,6 @@ internal static class Program
             fromEvent.Tooltip.Contains("入场帧 184") && fromEvent.Tooltip.Contains("离场帧 417") &&
             fromEvent.Status == "已击倒");
         Console.WriteLine("PASS_ENEMY_OBSERVATION_BOUNDS 3 assertions (projection only; no windows/input)");
+        EnemyAttributeTests.Run();
     }
 }

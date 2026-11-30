@@ -17,13 +17,16 @@ LevelData.EnemyData 4732. FieldInfo checks below revalidate their exact fields.
 UnitManager.enemies is an UnorderedArray<Unit>. Enemy and Character both
 inherit Unit. Use Entity.<id> for non-Enemy members such as traps.
 Entity.get_hp (RVA 0x7364B0) returns m_hp when its hotfix getter is absent.
-Torappu.FP's metadata constant FRACTIONAL_PLACES is 32. Dynamic maxHp uses
-Attributes.GetValue and an unverified cached-value representation; omit it.
+Torappu.FP's metadata constant FRACTIONAL_PLACES is 32. Optional attributes
+reuse the computed ObscuredFP cache layout already used by enemyEntryAttributes;
+its actual FieldInfo names/owners/offsets and consumed cache bytes must close.
+No getter call or handbook value is used to fill a missing cached attribute.
 """
 
 import struct
 
 from . import probe_native_pc_presence as presence
+from .enemy_attributes import AttributeRead
 
 
 MAX_ENEMIES = 128
@@ -44,7 +47,7 @@ ENEMY_PREFIX_GUARDS = ((0, 8), (0x10, 0x27), (ENTITY_HP, ENTITY_HP + 8))
 LIMITATIONS = (
     'UnitManager.enemies membership is not the full planned enemy roster.',
     'Managed flags and native-reference presence do not prove Unity liveness.',
-    'Dynamic maximum HP, death/leak reason and phase boundaries are unverified.',
+    'Unreadable computed attributes remain unknown; snapshots do not prove phase boundaries.',
     'HP differences do not establish damage source, overkill or ordered events.',
 )
 
@@ -92,7 +95,7 @@ class EnemyRead(presence.CheckedRead):
                            nullable=True, guard=True)
         override = self.ref(statics + HP_GETTER_OVERRIDE, nullable=True,
                             guard=True) if statics else None
-        result = uses_enemy_data, override
+        result = uses_enemy_data, override, entity
         self.lineages[original] = result
         return result
 
@@ -131,8 +134,9 @@ def capture_enemies(read, context):
     """Return bounded current membership; gaps never become an empty roster.
 
     Instance UIDs are scoped to the caller's battle identity. A successful
-    empty collection is different from an unavailable collection. max_hp stays
-    None, so consumers must retain unknown HP ratios and stage HP totals.
+    empty collection is different from an unavailable collection. Optional
+    computed attributes are read within the remaining original budget after
+    membership/HP closes; missing values never acquire an inferred maximum.
     """
     reader = EnemyRead(read)
     try:
@@ -156,12 +160,12 @@ def capture_enemies(read, context):
         else:
             presence.require(count == 0, 'enemy_missing_array')
         slots = reader.guarded(items + presence.ARRAY_DATA, count * 8) if count else b''
-        entities, objects, uids = [], set(), set()
+        entities, objects, uids, addresses = [], set(), set(), []
         for address, in struct.iter_unpack('<Q', slots):
             presence.pointer(address)
             presence.require(address not in objects, 'enemy_duplicate_object')
             objects.add(address)
-            (uses_enemy_data, hp_override), native, flags, hp_raw = reader.enemy_values(address)
+            (uses_enemy_data, hp_override, entity_class), native, flags, hp_raw = reader.enemy_values(address)
             uid, entity_side, player_side, inited, borned, disappeared = flags
             presence.require(uid not in uids, 'enemy_duplicate_instance_uid')
             uids.add(uid)
@@ -177,6 +181,7 @@ def capture_enemies(read, context):
                          'hp_getter_override_present' if hp_override else None)
             if not -1e9 <= hp <= 1e9:
                 hp_reason = 'hp_out_of_supported_range'
+            addresses.append((address, entity_class))
             entities.append({
                 'instance_uid': uid, 'enemy_key': key,
                 'enemy_events_supported': uses_enemy_data or key.startswith('trap_'),
@@ -188,7 +193,7 @@ def capture_enemies(read, context):
                 'hp_status': 'unavailable' if hp_reason else 'available',
                 'hp_reason': hp_reason, 'max_hp': None,
                 'max_hp_status': 'unavailable',
-                'max_hp_reason': 'dynamic_max_hp_not_verified',
+                'max_hp_reason': 'computed_attributes_unavailable',
             })
         reader.validate()
     except presence.PresenceError as error:
@@ -198,6 +203,26 @@ def capture_enemies(read, context):
     except (presence.native.access.ApiFailure, OSError):
         reason = 'enemy_read_failed'
     else:
+        # Optional attributes share the original call/byte ceiling. Resolve
+        # them only after membership/HP has closed: malformed caches or a dense
+        # roster exhausting the remaining budget must not erase verified HP.
+        attributes = AttributeRead(reader.read)
+        for (address, entity_class), entity in zip(addresses, entities):
+            if (not entity['inited'] or not entity['borned'] or entity['is_disappeared']
+                    or not entity['native_object_present']):
+                continue
+            try:
+                values = attributes.capture(address, entity['instance_uid'], entity_class)
+            except presence.PresenceError as error:
+                if str(error) in ('enemy_read_budget_exhausted', 'enemy_attribute_field_layout'):
+                    break
+                continue
+            except (presence.native.ResearchFailure, presence.native.access.ApiFailure, OSError):
+                continue
+            if values:
+                entity.update(attributes=values, attributes_status='available')
+                if 'max_hp' in values:
+                    entity.update(max_hp=values['max_hp'], max_hp_status='available', max_hp_reason=None)
         return {'enemies_status': 'available', 'enemies': {
             'scope': 'unit_manager_enemies_membership', 'local_side': side,
             'collection_count': count, 'entities': entities,

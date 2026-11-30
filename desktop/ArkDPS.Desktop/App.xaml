@@ -11,6 +11,21 @@
    <SolidColorBrush x:Key="BabelPaperMuted" Color="#575056"/>
    <SolidColorBrush x:Key="BabelPaperRule" Color="#ADA3A4"/>
    <SolidColorBrush x:Key="BabelPaperAccent" Color="#8C2636"/>
+   <Style x:Key="EnemyHealthBar" TargetType="ProgressBar">
+    <Setter Property="Minimum" Value="0"/>
+    <Setter Property="Maximum" Value="100"/>
+    <Setter Property="Height" Value="6"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+    <Setter Property="Background" Value="{DynamicResource Track}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+     <Grid ClipToBounds="True">
+      <Border Background="{TemplateBinding Background}" CornerRadius="3"/>
+      <Border x:Name="PART_Track" Background="Transparent"/>
+      <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3"/>
+     </Grid>
+    </ControlTemplate></Setter.Value></Setter>
+   </Style>
    <!-- Default palette is LONE TRAIL; Theme.Apply replaces these at runtime. -->
    <SolidColorBrush x:Key="Bg" Color="#E9E6DC"/>
    <SolidColorBrush x:Key="Card" Color="#FFFCF3"/>

@@ -16,7 +16,13 @@
 
 ## 统计与历史合同
 
-新生产质量声明 `enemy_hp_mode=snapshots`；Statistics 保存 `enemy_state.hp_mode=snapshots`。敌情继续定期刷新经过验证的成员/HP 快照，不能因为生命周期事件流完整就停掉 HP 刷新。刷新只替换新鲜 HP，已证明的出生、重生和离场状态仍由关键事件维护。
+新生产质量声明 `enemy_hp_mode=snapshots`；Statistics 保存 `enemy_state.hp_mode=snapshots`。敌情继续定期刷新经过验证的成员与属性快照，不能因为生命周期事件流完整就停掉刷新。刷新覆盖当前 HP、当前形态 MaxHP、攻击、防御、法抗、移速及攻击速度 ASPD，已证明的出生、重生和离场状态仍由关键事件维护。
+
+2026-12-01：PC 复用原有一秒一次的敌情可选采样槽，不扩大普通 HP setter 或属性 dirty 回调。`native_pc/enemy_attributes.py` 沿已验证的 Entity 继承链核对 `m_attributes +0xb0` 和 `Attributes.m_cachedData +0x68` 的真实 FieldInfo 名称、所有者与偏移，再读取既有 `ObscuredFP[]` 计算缓存。槽位 0/1/2/3/6/7 分别为 MaxHP/ATK/DEF/RES/移速/ASPD（ASPD 不是槽 8 的基础攻击间隔）。实例 UID、引用链、数组长度及实际读取字节须前后闭合。不调用游戏方法，不以图鉴初始值或攻击间隔反推属性。
+
+属性读取在成员与 HP 校验成功后使用同一 512 次读取 / 64 KiB 预算的余量。缓存缺失、布局不符、短读、初始化标记无效或预算用尽只使相应属性未知，不撤销已经取得的 HP/成员，不新增 ACK、业务序号或采样调度。MuMu 沿用现有 EnemyReader 的周期计算缓存读取。动态值经过 PC 原生投影与事件合并后覆盖入场属性，未取得的字段可继续使用明确标注的入场备选；`entry_attribute_fields` 记录仍来自入场的字段，`attributes_observed_frame` 保留最近的属性快照帧。较旧快照不能覆盖较新的属性。
+
+MaxHP 刷新仍经过原有阶段容量归约，不把当前最大值直接冒充全阶段血池，不用一次成功快照补齐出生/阶段覆盖。UI 各敌人的血条轨道等宽，按各自当前 HP / 当前形态 MaxHP 填充，并显示上限；未知上限、仅有下限和已离场的最后 HP 不画精确比例。
 
 `recovered_hp`、`damage_capacity_with_recovery` 在 totals、曲线各点、last_point 中均为 null，`recovery_available=false`。缺少模式字段的旧流水仍按原合同恢复；不篡改旧战绩或填零。新的普通 HP 变化不会消耗业务 sequence，保留事件序列仍连续。
 
