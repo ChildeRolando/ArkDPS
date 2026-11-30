@@ -89,3 +89,16 @@ def test_shadow_journal_rechecks_conservation_even_when_flag_is_true():
 def test_shadow_journal_does_not_take_notes_from_canonical_events():
     assert desktop_bridge._shadow_diagnostics({'events': [_shadow()]}, limit=2) == []
     assert desktop_bridge._shadow_diagnostics({'hp_context': [_shadow()]}, limit=0) == []
+
+
+def test_shadow_journal_keeps_bounded_terminal_writer_counts_without_trusting_them():
+    hit = _shadow()
+    hit['ledger'].update(completed_hp_writers=2, terminal_hp_writers=1)
+    out, = desktop_bridge._shadow_diagnostics({'hp_context': [hit]}, limit=1)
+    assert out['ledger']['completed_hp_writers'] == 2
+    assert out['ledger']['terminal_hp_writers'] == 1
+    assert out['hp_verified'] is True
+    hit['ledger'].update(completed_hp_writers=True, terminal_hp_writers='100')
+    out, = desktop_bridge._shadow_diagnostics({'hp_context': [hit]}, limit=1)
+    assert 'completed_hp_writers' not in out['ledger']
+    assert 'terminal_hp_writers' not in out['ledger']

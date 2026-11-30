@@ -12,9 +12,9 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
-function harness(){
-  const f=world({platform:'native_pc',fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-    globals:{arkdpsAtomicLedgerWire:true}}});
+function harness({platform='native_pc',wire=true}={}){
+  const f=world({platform,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
+    globals:{arkdpsAtomicLedgerWire:wire}}});
   f.write(f.roleData[0].add(0x50),f.text(BLAZE));
   f.write(f.roleData[2].add(0x50),f.text(QIU));
   f.clock(30,fixed(1));f.mark();
@@ -268,7 +268,7 @@ const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill
   unhooked_write:unhookedWrite,unhooked_trailing:()=>unhookedWrite(true),unhooked_owned:()=>unhookedWrite(true,true),finalize_published:finalizePublishedCertificate};
 
 function run(name){return {name,...(CASES[name]())};}
-module.exports={run,CASES,interleavedRead};
+module.exports={run,CASES,interleavedRead,harness,shadowHits};
 if(require.main===module){
   const out={};
   for(const name of Object.keys(CASES))out[name]=run(name);

@@ -183,6 +183,12 @@ def _shadow_diagnostics(batch, *, limit):
         if issue not in ('transaction_incomplete', 'cross_thread', 'hp_discontinuous',
                          'closing_hp_unavailable', 'hp_residual'):
             issue = None if hp_verified else 'incomplete_diagnostic'
+        # These counts localize an observed terminal writer. They do not take
+        # part in the damage/conservation calculation or become event fields.
+        for key in ('completed_hp_writers', 'terminal_hp_writers'):
+            value = raw.get(key)
+            if type(value) is int and 0 <= value <= 9007199254740991:
+                ledger[key] = value
         source, uid = note.get('source'), note.get('target_uid')
         rows.append(dict({key: number(note.get(key)) for key in fields}, version=1,
             source=source if isinstance(source, str) and re.fullmatch(r'(?:char|token)_[a-zA-Z0-9_]{1,100}', source) else None,

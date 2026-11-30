@@ -3,7 +3,7 @@
 // and TLS-like parent checkpoint, then the production bridge consumes bytes.
 const vm=require('vm'),assert=require('assert/strict');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
-function install(f,actors,{hpWriters=false}={}){
+function install(f,actors,{hpWriters=false,finishWitnesses=false}={}){
  const c=f.context;
  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
  f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
@@ -17,7 +17,10 @@ function install(f,actors,{hpWriters=false}={}){
  f.callback=(name,owner)=>{
   const hook=original(name,owner);
   const label=name==='ApplyModifier'?'Entity.ApplyModifier':name==='OnTakeDamage'&&owner.equals(f.unitClass)?'Unit.OnTakeDamage':
-   hpWriters&&owner.equals(f.entity)&&['SetHpInternal','SetHpInternalDirectly','OnAttributeDirty'].includes(name)?'hp.Entity.'+name:null;
+   hpWriters&&owner.equals(f.entity)&&['SetHpInternal','SetHpInternalDirectly','OnAttributeDirty'].includes(name)?'hp.Entity.'+name:
+   finishWitnesses&&name==='OnFinish'&&owner.equals(f.enemyClass)?'Enemy.OnFinish':
+   finishWitnesses&&name==='OnFinish'&&owner.equals(f.entity)?'Entity.OnFinish':
+   finishWitnesses&&name==='OnRecycle'&&owner.equals(f.bObject)?'BObject.OnRecycle':null;
   if(!label)return hook;
   if(!plans.has(label)){c.planLabel=label;plans.set(label,vm.runInContext('nativeCapturePlan(planLabel,ptr(1),nativeCaptureMetadata)',c));}
   const plan=plans.get(label);

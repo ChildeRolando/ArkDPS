@@ -1,0 +1,80 @@
+'use strict';
+// Genuine SetHpInternal -> Enemy.OnFinish nesting. The final writer is still
+// active when OnFinish sees HP zero; lifecycle can retire it before onLeave.
+const {harness,shadowHits}=require('./event_probe_atomic_ledger_fixture.js');
+const vm=require('node:vm');
+const fixed=x=>BigInt(Math.round(x*4294967296));
+function run({platform='native_pc',owned=false,wire=true,fault=null,direct=false,repeat=false,recycle=false}={}){
+ const {f,source,explicit,enemy}=harness({platform,wire});
+ const target=enemy('enemy_9029_acfnc_2',501);
+ f.write(target.add(0x40),fixed(1261.131514661247));
+ const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,target],{hpWriters:true,finishWitnesses:true}):null;
+ const apply=f.callback('ApplyModifier',f.entity),hp=f.callback(direct?'SetHpInternalDirectly':'SetHpInternal',f.entity),
+  finish=f.callback('OnFinish',f.enemyClass);
+ const parent=f.modifier(source,target,1500,0,1),child=f.modifier(explicit,target,344.22299949172884,0,3);
+ const outer={threadId:1},nested={threadId:1},first={threadId:1},last={threadId:1},death={threadId:1};
+ apply.onEnter.call(outer,[target,parent]);
+ apply.onEnter.call(nested,[target,child]);hp.onEnter.call(first,[target]);
+ f.write(target.add(0x40),fixed(916.9085151695181));f.write(child.add(0x48),fixed(-344.22299949172884));
+ hp.onLeave.call(first);apply.onLeave.call(nested);
+ const childSequence=f.mark().sequence;
+ // Early read/ACK cannot lose the later root's final shadow receipt.
+ const early=f.context.rpc.exports.readEvents(0,childSequence);
+ f.context.rpc.exports.ackEvents(childSequence);
+ const attribute={threadId:1};
+ const dirty=fault==='attribute'?f.callback('OnAttributeDirty',f.entity):null;
+ if(dirty)dirty.onEnter.call(attribute,[target,f.ptr(0),f.ptr(fixed(1500))]);
+ if(fault!=='no_writer')hp.onEnter.call(last,[target]);
+ f.write(target.add(0x40),fixed(0));f.write(parent.add(0x48),fixed(-916.9085151695181));
+ f.write(target.add(0x158),2);
+ if(fault==='uid')f.write(target.add(0x18),502);
+ if(fault==='target_id')f.write(target.add(0x148),f.managedString('enemy_changed'));
+ if(fault==='clock')f.clock(31,fixed(1));
+ if(fault==='thread')death.threadId=2;
+ if(fault==='prior_superseded')vm.runInContext('enemyHpWrites.values().next().value.superseded=true',f.context);
+ if(fault==='nonzero_finish')f.write(target.add(0x40),fixed(10));
+ const intervening={threadId:1};
+ if(fault==='owner'){
+  const alias=f.modifier(explicit,target,1,0,3);
+  apply.onEnter.call(intervening,[target,alias]);
+ }
+ if(fault==='fake_death'){
+  const fake=f.callback('DoFakeDeath',f.enemyClass),call={threadId:1};
+  fake.onEnter.call(call,[target,f.ptr(0)]);fake.onLeave.call(call);
+ }
+ finish.onEnter.call(death,[target,f.ptr(2)]);
+ if(repeat){const again={threadId:1};finish.onEnter.call(again,[target,f.ptr(2)]);finish.onLeave.call(again);}
+ if(recycle){
+  // The pool can erase an instance during OnFinish, before the HP setter
+  // returns. OnRecycle removes the borrowed writer from the old lifecycle.
+  const pool=f.callback('OnRecycle',f.bObject);pool.onEnter.call({threadId:1},[target]);
+  f.write(target.add(0x18),502);f.write(target.add(0x40),fixed(777));
+ }
+ finish.onLeave.call(death);
+ if(fault==='uid'||recycle)f.write(target.add(0x18),501);
+ if(fault==='target_id')f.write(target.add(0x148),f.managedString('enemy_9029_acfnc_2'));
+ if(fault==='clock')f.clock(30,fixed(1));
+ if(fault==='nonzero_finish'||recycle)f.write(target.add(0x40),fixed(0));
+ if(fault==='owner')apply.onLeave.call(intervening);
+ if(fault!=='no_writer')hp.onLeave.call(last);
+ if(dirty)dirty.onLeave.call(attribute);
+ apply.onLeave.call(outer);
+ const replay=held?.finish();
+ const mark=f.mark(),batch=f.context.rpc.exports.readEvents(childSequence,mark.sequence);
+ const notes=batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow');
+ const counts=JSON.parse(vm.runInContext('JSON.stringify(atomicLedgerQuality())',f.context));
+ return {platform,owned,replay,notes,events:[...early.events,...batch.events],childSequence,
+   legacyUnchanged:batch.events.every(e=>!('atomic_settlement' in e)),counts};
+}
+module.exports={run};
+if(require.main===module){
+ const reports={};
+ for(const platform of ['native_pc','mumu']){
+  reports[platform]={valid:run({platform}),repeated:run({platform,repeat:true}),direct:run({platform,direct:true}),
+   recycle:run({platform,recycle:true}),off:run({platform,wire:false}),
+   invalid:Object.fromEntries(['uid','target_id','clock','thread','prior_superseded','nonzero_finish','no_writer','owner','fake_death','attribute']
+    .map(fault=>[fault,run({platform,fault})]))};
+ }
+ reports.owned=run({owned:true});
+ console.log(JSON.stringify(reports));
+}
