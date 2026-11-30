@@ -12,9 +12,9 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
-function harness({platform='native_pc',wire=true,sourceCid=QIU,explicitCid=BLAZE}={}){
+function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE}={}){
   const f=world({platform,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-    globals:{arkdpsAtomicLedgerWire:wire}}});
+    globals:{arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main}}});
   f.write(f.roleData[0].add(0x50),f.text(explicitCid));
   f.write(f.roleData[2].add(0x50),f.text(sourceCid));
   f.clock(30,fixed(1));f.mark();

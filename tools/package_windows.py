@@ -55,7 +55,7 @@ SHARED_EXTRA = {'licenses/' + FRIDA_SERVER_LICENSE_NAME}
 # WPF client renders every surface itself.
 TK_MARKERS = ('tkinter', '_tkinter', '/tcl', 'tcl/', 'tk8.', 'tcl8.', 'tk86t', 'tcl86t')
 BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', 'battle_share.py', 'boss_catalog.py',
-           'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py',
+           'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py', 'atomic_hp.py',
            'deployment_lifecycle.py',
            'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_observer.py', 'event_probe.py', 'event_stream.py',
            'frida_provision.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
@@ -334,17 +334,18 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
                 desktop_started=False, performance_verified=False, autochess_handoff_verified=False)
 
 
-def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False):
+def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False, expected_atomic_hp_main=False):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
     script = ('import frida, sys\n'
               'from pathlib import Path\n'
               'from native_pc.native_hook_source import native_hook_binary\n'
-              'from native_pc.internal_entry import atomic_ledger_wire\n'
+              'from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main\n'
               'native_hook_binary(Path.cwd() / "collector")\n'
               'assert atomic_ledger_wire(Path.cwd() / "collector") is _ATOMIC\n'
-              'assert "tkinter" not in sys.modules\n').replace('_ATOMIC', repr(expected_atomic))
+              'assert atomic_hp_main(Path.cwd() / "collector") is _MAIN\n'
+              'assert "tkinter" not in sys.modules\n').replace('_ATOMIC', repr(expected_atomic)).replace('_MAIN', repr(expected_atomic_hp_main))
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
                    check=True, capture_output=True, encoding='utf-8', timeout=30)
     commands = ('hello', 'snapshot', 'quit')
@@ -369,7 +370,7 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
     return dict(scope='embedded-python-offline-startup-only', imports=True, manifest_validated=True,
                 worker_commands=list(commands), frida=FRIDA_VERSION,
                 effective_platform='native_pc', effective_backend='native', game_connected=False,
-                desktop_started=False, atomic_ledger_wire=expected_atomic)
+                desktop_started=False, atomic_ledger_wire=expected_atomic, atomic_hp_main=expected_atomic_hp_main)
 
 
 def verify_internal_candidate(bundle, inputs, environment, *, cases=None):
@@ -500,7 +501,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=True,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
-          atomic_ledger_wire=False, dev_label=None):
+          atomic_ledger_wire=False, atomic_hp_main=False, dev_label=None):
     if not RELEASE_VERSION.fullmatch(version) or any(
             int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
         raise ValueError('Use a version such as 1.0.0 or 1.0.0-rc.1')
@@ -508,6 +509,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
     if dev_label is not None and '-rc.' in version:
         raise ValueError('a development build must not consume an rc version; pin the baseline version instead')
+    if atomic_hp_main:
+        if dev_label is None or not with_events or internal_backend or with_native_hooks or with_native_events:
+            raise ValueError('atomic HP main mode requires a labeled standard event development build')
+        atomic_ledger_wire = True
     head = candidate_head(ROOT)
     if with_native_hooks:
         if with_events or internal_backend or with_native_events:
@@ -694,7 +699,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '--state-dir .\\internal-cli\n')
     if with_native_hooks:
         readme = native_hooks_readme(version)
-    if atomic_ledger_wire and not (internal_backend or with_native_hooks):
+    if atomic_ledger_wire and not atomic_hp_main and not (internal_backend or with_native_hooks):
         readme += (
             '\n原子结算账本（影子对账测试包）\n'
             '本包清单声明了 atomic_ledger_wire，探针默认运行原子结算账本；无需设置任何环境变量。\n'
@@ -703,6 +708,12 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '查找 atomic_settlement_shadow 批次：仅报告可核实的 HP，不改变原结算，护盾仍未知。\n'
             '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
             '确认可用后退出游戏，再退出 ArkDPS。\n')
+    if atomic_hp_main:
+        readme += ('\nAtomic HP v8 development preview\n'
+            'Canonical root commits resolve HP at the original hit sequence. Raw events stay immutable.\n'
+            'Only verified HP is adopted; shield, nominal, skill evidence and overkill keep their own rules.\n'
+            'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
+            'Enable debug mode before battle; keep captures and history for comparison.\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     root_names = {entry.name for entry in bundle.iterdir()}
     if root_names != PACKAGE_ROOT:
@@ -726,6 +737,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         # needed at the user's terminal.
         from native_pc.internal_entry import ATOMIC_LEDGER_WIRE_KEY
         manifest[ATOMIC_LEDGER_WIRE_KEY] = True
+    if atomic_hp_main:
+        from native_pc.internal_entry import ATOMIC_HP_MAIN_KEY
+        manifest[ATOMIC_HP_MAIN_KEY] = True
     if dev_label is not None:
         # A development build is not a release: keep the baseline version (no
         # rc number consumed), tag it, and tell the desktop to disable in-app
@@ -791,8 +805,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                 assert_no_frida_payload(files)
                 receipts = {'startup': verify_native_hooks_candidate(clean_bundle, inputs, environment)}
             else:
-                receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment,
-                                                                  expected_atomic=bool(atomic_ledger_wire))}
+                atomic_options = {'expected_atomic': bool(atomic_ledger_wire)}
+                if atomic_hp_main:
+                    atomic_options['expected_atomic_hp_main'] = True
+                receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment, **atomic_options)}
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
                         {'cooperative': verify_cooperative_candidate(clean_bundle, inputs, environment)})
@@ -837,6 +853,8 @@ def main():
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
     parser.add_argument('--atomic-ledger-wire', action='store_true',
                         help='test build: run and journal the shadow atomic settlement ledger by default')
+    parser.add_argument('--atomic-hp-main', action='store_true',
+                        help='development-only v8 canonical HP-component adoption; requires --dev-label')
     parser.add_argument('--dev-label',
                         help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()
@@ -849,7 +867,7 @@ def main():
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
           native_hook_cache=args.native_hook_cache,
-          atomic_ledger_wire=args.atomic_ledger_wire, dev_label=args.dev_label)
+          atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label)
 
 
 if __name__=='__main__':

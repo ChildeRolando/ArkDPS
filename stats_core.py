@@ -2098,6 +2098,9 @@ class Statistics:
             'overkill_coverage_end': (self.event_coverage_end if self.event_coverage_end is not None
                                       else self.end_time if self.event_coverage else None),
         }
+        if self.settlement_enabled and self.damage_settlement_version == 8:
+            result['damage_settlement_version'] = 8
+            result['hp_settlement_basis'] = 'atomic_hp_v1_or_legacy_fallback'
         if not self.event_terminal_time_known:
             result['terminal_time_known'] = False
         if self.boss_damage is not None:

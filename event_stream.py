@@ -168,6 +168,16 @@ class EventStream:
             self._fail('invalid world reducer decision')
         if type(verified_body_source) is not bool:
             self._fail('invalid consumer body-source decision')
+        if kind == 'atomic_hp_commit':
+            if (type(self.statistics.damage_settlement_version) is not int
+                    or self.statistics.damage_settlement_version != 8 or source is not None
+                    or type(amount) not in (int, float) or amount != 0):
+                self._fail('undeclared atomic HP receipt')
+            # Whole-batch reference/arithmetic validation precedes reduction.
+            # The control record advances the raw receipt only, never a hit,
+            # skill transition, amount, or a second deployment observation.
+            self._record_receipt(sequence, frame, game_time, payload, replay_record)
+            return
         if skip_scope:
             # This record belongs to another native phase/round, or its scope
             # cannot be proved. Consume its protocol receipt without letting

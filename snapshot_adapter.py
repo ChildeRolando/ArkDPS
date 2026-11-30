@@ -407,6 +407,9 @@ class BattleStatisticsAdapter:
         if kind in ENEMY_STATE_KINDS:
             self.event_stream.accept(**event)
             return
+        if kind == 'atomic_hp_commit':
+            self.event_stream.accept(**event)
+            return
         source = event.get('source')
         if self.statistics.settlement_enabled:
             if kind == 'damage_settlement':
@@ -421,14 +424,14 @@ class BattleStatisticsAdapter:
                     # event before CID-based legacy ownership or skill checks.
                     self.event_stream.accept(settlement_identity=identity, **event)
                     return
-                if self.settlement_version in (4, 5, 6, 7):
+                if self.settlement_version in (4, 5, 6, 7, 8):
                     event['settlement_identity'] = identity
                     if identity[0] == 'unknown' and source is not None:
                         # Modern observers provide actor evidence. A matching
                         # prefab alone cannot turn an unknown UID into our hit.
                         event['unresolved_source'] = True
             if kind in ('elemental_bar', 'skill_start', 'skill_end', 'character_born'):
-                if (self.settlement_version in (6, 7) and kind != 'elemental_bar'
+                if (self.settlement_version in (6, 7, 8) and kind != 'elemental_bar'
                         and isinstance(source, str) and source in self.settlement_tokens):
                     # A summon can use its own skill. Its callbacks cannot
                     # start or end the summoning operator's skill window.
@@ -575,9 +578,9 @@ class BattleStatisticsAdapter:
         unknown = ('unknown', None, None)
         if not isinstance(source, str) or not source:
             return unknown
-        if self.settlement_version in (6, 7) and classify_unmapped_source(source) is not None:
+        if self.settlement_version in (6, 7, 8) and classify_unmapped_source(source) is not None:
             return ('foreign', None, None)
-        if uid is None and self.settlement_version in (6, 7):
+        if uid is None and self.settlement_version in (6, 7, 8):
             # A source key can be shared by several summons. Use it only if
             # their verified hosts agree on both operator and side.
             tokens = self.settlement_tokens.get(source)
@@ -615,7 +618,7 @@ class BattleStatisticsAdapter:
         return verified_roster_token_host(token, self.settlement_roster.get(token.host_uid) or ())
 
     def _settlement_owner(self, actor, *, actor_uid):
-        if self.settlement_version in (4, 5, 6, 7):
+        if self.settlement_version in (4, 5, 6, 7, 8):
             side = self.settlement_batch_side
         else:
             side = next(iter(self.settlement_sides)) if len(self.settlement_sides) == 1 else None
@@ -644,7 +647,7 @@ class BattleStatisticsAdapter:
         # verified ownership evidence within this generation.
         for entry in roster.entries:
             self.settlement_roster.setdefault(entry.unique_id, set()).add(entry)
-            if self.settlement_version in (6, 7) and entry.is_token:
+            if self.settlement_version in (6, 7, 8) and entry.is_token:
                 self.settlement_tokens.setdefault(entry.cid, set()).add(entry)
             owner = roster_map.owners.get(entry.cid)
             if owner is not None:
@@ -690,7 +693,7 @@ class BattleStatisticsAdapter:
         if type(settlement_version) is int:
             self.settlement_version = settlement_version
         side = roster.local_player_side if type(roster.local_player_side) is int else None
-        if self.settlement_version in (4, 5, 6, 7):
+        if self.settlement_version in (4, 5, 6, 7, 8):
             # Guard changes the controller's side while the previous round is
             # still retiring. Keep the first verified side for this round.
             if self.settlement_side is None:

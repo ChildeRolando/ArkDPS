@@ -13,6 +13,7 @@ NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
 # boolean. It enables both the probe-side ledger and the debug-mode per-hit
 # journal; a bare environment variable remains an independent override.
 ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
+ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
 # A development build carries this label instead of an rc version. The desktop
 # treats it as a non-release and disables in-app update.
 DEV_BUILD_LABEL_KEY = 'dev_build_label'
@@ -27,10 +28,20 @@ def atomic_ledger_wire(root):
     """
     import os
     manifest = portable_manifest(Path(root))
-    if manifest is not None and manifest.get(ATOMIC_LEDGER_WIRE_KEY) is True:
+    if manifest is not None and (manifest.get(ATOMIC_LEDGER_WIRE_KEY) is True
+                                 or manifest.get(ATOMIC_HP_MAIN_KEY) is True):
         return True
-    return os.environ.get('ARKDPS_ATOMIC_LEDGER_WIRE') == '1'
+    return (os.environ.get('ARKDPS_ATOMIC_LEDGER_WIRE') == '1'
+            or os.environ.get('ARKDPS_ATOMIC_HP_MAIN') == '1')
 
+
+
+def atomic_hp_main(root):
+    """Explicit development capability; ordinary installs stay on v7."""
+    import os
+    manifest = portable_manifest(Path(root))
+    return (manifest is not None and manifest.get(ATOMIC_HP_MAIN_KEY) is True
+            or os.environ.get('ARKDPS_ATOMIC_HP_MAIN') == '1')
 
 
 def native_hook_package_profile(root):

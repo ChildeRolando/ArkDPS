@@ -555,10 +555,12 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
             source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
     if not coalesce:
         source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
-    # Atomic settlement ledger is diagnostic evidence; read it directly so the
-    # frozen effective_env tuple (HP/nested/coalesce) keeps its exact shape.
-    # Package manifests declare it for test installs; otherwise env opts in.
-    from native_pc.internal_entry import atomic_ledger_wire
+    # Read the shadow/main opt-ins separately so the frozen effective_env
+    # tuple (HP/nested/coalesce) keeps its exact shape. Main HP is a distinct
+    # capability, not an upgrade of diagnostic context into money.
+    from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main
+    if atomic_hp_main(root):
+        source = 'globalThis.arkdpsAtomicHpMain = true;\n' + source
     if atomic_ledger_wire(root):
         source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
     return assembled, source

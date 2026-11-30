@@ -312,6 +312,15 @@ def _verified_pending_empty_handoff(anchor, latest, successor):
 
 
 def _same_autochess_boundary_quality(sample, reference, fence):
+    if reference.get('partial_damage_version') == 8 or fence.get('partial_damage_version') == 8:
+        if (type(reference.get('partial_damage_version')) is not int
+                or type(fence.get('partial_damage_version')) is not int
+                or reference.get('partial_damage_version') != fence.get('partial_damage_version')
+                or type(reference.get('atomic_hp_settlement_version')) is not int
+                or type(fence.get('atomic_hp_settlement_version')) is not int
+                or reference['atomic_hp_settlement_version'] != 1
+                or fence['atomic_hp_settlement_version'] != 1):
+            return False
     if settlement_failure_samples(fence) != settlement_failure_samples(reference):
         return False
     for key in ('quality_contract_version', 'damage_settlement_quality_version',

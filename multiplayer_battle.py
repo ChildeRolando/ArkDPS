@@ -20,12 +20,13 @@ from event_probe import (contract_for, event_processing_payload, autochess_round
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
+from atomic_hp import atomic_hp_resolutions
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
 
 MAX_PREVIOUS_ROUNDS = 8
 MAX_BASELINE_SKILL_EVENTS = 1024
-SUPPORTED_SETTLEMENT_VERSIONS = (3, 4, 5, 6, 7)
+SUPPORTED_SETTLEMENT_VERSIONS = (3, 4, 5, 6, 7, 8)
 
 
 def _number(value):
@@ -723,7 +724,7 @@ class MultiplayerBattleStatistics:
             return 'elemental', None, None, None
         if source is not None and classify_unmapped_source(source) is not None:
             return 'non_team', None, None, None
-        if source is None and (event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') == 'enemy_damage'):
+        if source is None and (event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in ('enemy_damage', 'atomic_hp_commit')):
             return 'global', None, None, None
         data_uid = event.get('source_character_uid')
         if type(data_uid) is not int or data_uid <= 0:
@@ -806,7 +807,7 @@ class MultiplayerBattleStatistics:
             return 'elemental', None, None, None
         if source is not None and classify_unmapped_source(source) is not None:
             return 'non_team', None, None, None
-        if event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') == 'enemy_damage':
+        if event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in ('enemy_damage', 'atomic_hp_commit'):
             if source is None:
                 return 'global', None, None, None
         uid = event.get('source_character_uid')
@@ -1243,8 +1244,27 @@ class MultiplayerBattleStatistics:
             if self._baseline is not None:
                 self.gap('结算事件版本丢失或不受支持')
             return
+        if version == 8 and (type(drained.get('atomic_hp_settlement_version')) is not int
+                or drained['atomic_hp_settlement_version'] != 1
+                or type(quality.get('partial_damage_version')) is not int
+                or quality.get('partial_damage_version') != 8
+                or type(quality.get('atomic_hp_settlement_version')) is not int
+                or quality.get('atomic_hp_settlement_version') != 1):
+            self.gap('atomic HP capability is missing or inconsistent')
+            return
         if self._settlement_version is not None and version != self._settlement_version:
             self.gap('结算事件版本发生变化')
+            return
+        try:
+            if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
+                                   or e['sequence'] > sequence for e in drained.get('events', ())):
+                raise ValueError('atomic HP requires a bounded root-complete prefix')
+            hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version,
+                drained.get('atomic_hp_settlement_version'),
+                accepted_sequence=self._sequence if self._baseline is not None else None,
+                baseline_sequence=self._baseline or 0, receipts=self._received)
+        except (ValueError, TypeError) as exc:
+            self.gap(str(exc))
             return
         if not self._successor_tail:
             self._settlement_quality(sample, quality)
@@ -1322,7 +1342,7 @@ class MultiplayerBattleStatistics:
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
                 for player_side, player in self._players.items():
-                    payload = event_processing_payload(event)
+                    payload = event_processing_payload(event, atomic_hp=hp_resolutions)
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
                         instance = payload.get('target_instance')
                         matches = [(uid, bar) for uid, bar in player.statistics.settlement_bars.items()

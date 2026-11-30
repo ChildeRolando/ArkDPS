@@ -1,0 +1,116 @@
+"""Root-complete ACK boundaries, retained starts and existing replay receipts."""
+from copy import deepcopy
+
+import pytest
+
+from atomic_hp import atomic_hp_resolutions
+from event_capture import LiveEventCapture, read_event_batch, source_attribution_batch
+from event_stream import StreamGap
+from multiplayer_battle import MultiplayerBattleStatistics
+from test_atomic_hp_main_integration import producer, ordinary, quality
+from test_atomic_hp_protocol import prefix
+from test_multiplayer_native_context import consume, context, member, stamp
+from test_native_battle_start_prefix import fixture, Observer
+
+
+@pytest.mark.parametrize('platform',['native_pc','mumu'])
+def test_partial_accepted_raw_replays_do_not_need_the_root_again_or_change_hp(producer,platform):
+    _,observer,capture,records=ordinary(producer[platform]['gravel']['adopted'],platform)
+    capture.sample()
+    hp=sum(m.hp for m in capture.adapter.statistics.settled.values())
+    for old in (records[-1],next(e for e in records if e['kind']=='damage_settlement')):
+        observer.records=[deepcopy(old)]
+        capture.sample()
+        assert sum(m.hp for m in capture.adapter.statistics.settled.values())==hp
+    forged=deepcopy(records[-1]);forged['sequence']+=1
+    observer.records=[forged];observer.sequence=forged['sequence']
+    with pytest.raises(StreamGap):capture.sample()
+    assert sum(m.hp for m in capture.adapter.statistics.settled.values())==hp
+    assert observer.ack_calls[-1]==records[-1]['sequence']
+
+
+@pytest.mark.parametrize('platform',['native_pc','mumu'])
+def test_shadow_diagnostics_cannot_replace_a_missing_canonical_root(producer,platform):
+    report=producer[platform]['gravel']['adopted']
+    _,observer,capture,records=ordinary(report,platform)
+    records.pop();observer.records=records;observer.sequence=records[-1]['sequence']
+    observer.quality['hp_context']=deepcopy(report['batch']['hp_context'])
+    assert observer.quality['hp_context']
+    with pytest.raises(StreamGap):capture.sample()
+    assert observer.ack_calls==[0] and not capture.adapter.statistics.settled
+
+
+@pytest.mark.parametrize('platform',['native_pc','mumu'])
+def test_a_future_commit_beyond_the_requested_watermark_cannot_supply_hp(producer,platform):
+    report=producer[platform]['gravel']['adopted']
+    _,observer,capture,records=ordinary(report,platform)
+    observer.sequence=records[-2]['sequence']
+    observer.read_through=lambda through:dict(observer.quality,**observer.binding(),events=deepcopy(records))
+    with pytest.raises(StreamGap):capture.sample()
+    assert observer.ack_calls==[0] and not capture.adapter.statistics.settled
+
+
+@pytest.mark.parametrize('bad_start',[False,True])
+def test_retained_ordinary_zero_origin_validates_hp_receipts_before_starting(bad_start):
+    sample,batch,mark,records,roster=fixture()
+    hit=records[-1];hit['proof']={'atomic_hp_pending':{'version':1,'root_frame_id':1,'frame_id':1}}
+    commit=deepcopy(prefix()[-1]);commit['sequence']=4
+    body=commit['proof']['atomic_hp_commit']
+    body['targets']=[dict(target_instance=hit['target_instance'],target_uid=hit['target_uid'],verified=True,
+        hp_before=60000,hp_after=59920,total_hp_debit=80,total_hp_heal=0,total_maxhp_rebase=0,
+        attributed_hp_debit=80,event_bound_hp_debit=80,unattributed_hp_debit=0,unbound_hp_debit=0)]
+    body['frames']=[dict(frame_id=1,parent_frame_id=0,target_index=0,event_sequence=3,source='char_a',
+        source_character_uid=301,target_uid='44',damage_type=1,hp_loss=80)]
+    if bad_start:body['targets'][0]['hp_after']=59900
+    records.append(commit)
+    for envelope in (batch,mark):envelope.update(sequence=4,partial_damage_version=8,atomic_hp_settlement_version=1)
+    batch=read_event_batch(Observer(batch,records),4,baseline=True)
+    original=deepcopy(batch)
+    capture=LiveEventCapture(None)
+    capture.adapter.update(sample,roster,**source_attribution_batch(batch,4,4,sample=sample,mark=mark))
+    if bad_start:
+        with pytest.raises(StreamGap):capture.ingest(sample,roster,4,batch,mark=mark)
+        assert not capture.adapter.statistics.settled and capture.baseline_sequence is None
+    else:
+        result=capture.ingest(sample,roster,4,batch,mark=mark)
+        assert result['rows']['char_a']['settled_damage']['known_hp_damage']==80
+        assert result['rows']['char_a']['settled_damage']['observed_hits']==1
+        assert result['coverage_start']==0 and capture.adapter.event_stream.sequence==4
+    assert batch==original
+
+
+def test_player_preflight_rejects_future_commit_before_applying_any_player_hp(producer):
+    report=producer['native_pc']['gravel']['adopted'];records=deepcopy(report['events'])
+    identities={e['source']:e['source_character_uid'] for e in records if e['kind']=='damage_settlement'}
+    native=lambda t:dict(context(t,members=[member(3,uid=uid,cid=cid) for cid,uid in identities.items()]),collection_mode='all')
+    meter=MultiplayerBattleStatistics();q=quality(report)
+    consume(meter,0,native=native(0),quality=q)
+    for e in records:e['native_autochess_scope']=stamp(when=1,collection_mode='all')
+    consume(meter,1,records,sequence=records[-2]['sequence'],native=native(1),quality=q)
+    assert sum(m.hp for player in meter._players.values() for m in player.statistics.settled.values())==0
+    assert meter._sequence==0
+
+
+def test_healing_and_zero_unpublished_frames_are_not_added_as_damage(producer):
+    healed=producer['allocation']['foreign_heal']
+    assert atomic_hp_resolutions(healed['events'],8,1)=={1:5}
+    target=healed['events'][-1]['proof']['atomic_hp_commit']['targets'][0]
+    assert target['hp_before']==100 and target['hp_after']==102
+    assert target['total_hp_heal']==7 and target['total_hp_debit']==5
+    assert atomic_hp_resolutions(producer['allocation']['unpublished_zero']['events'],8,1)=={1:5}
+    assert set(atomic_hp_resolutions(producer['allocation']['foreign']['events'],8,1).values())=={None}
+
+
+def test_positive_owned_hp_without_any_hit_degrades_quality_instead_of_certifying_zero(producer):
+    report=producer['allocation']['root_unpublished']
+    assert report['events']==[] and report['quality']['unbound_hp_frames']==2
+    assert report['batch']['enemy_damage_unknown'] is True
+    assert report['batch']['damage_settlement_unlocalized_unknown'] is True
+    assert report['batch']['error'] is None
+
+
+def test_crossed_or_unclosed_root_fails_source_instead_of_emitting_a_successful_control(producer):
+    assert producer['badstack']['mark']['error']=='atomic HP root did not close its stack'
+    assert producer['cross']['mark']['error']=='atomic HP root crossed its clock or scope'
+    for name in ('badstack','cross'):
+        assert not any(e['kind']=='atomic_hp_commit' for e in producer[name]['early']['events'])

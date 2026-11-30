@@ -26,6 +26,12 @@
 
 原生累计（含过量）、观察期名义金额、有效HP/打盾、治疗及施盾者吸收贡献仍是不同事实。名义、有效与治疗各自维护接敌触发集合，只共用`extend_activity`的1.5秒区间并集操作。v7结果在构造时直接选择已证逐击分量，不先计算旧effective/overkill再在发布末尾覆盖。
 
+### v8 受控 HP 分量接入
+
+开发开关 `atomic_hp_main` 单独启用第八代事件，默认 v7 不变。HP 的生产业务仍只在共享 JS；`atomic_hp.py` 只校验 canonical 根提交的引用与算术，`DamageSettlement.hit` 仍是共享世界及各家已归属分量的唯一金额写者。根提交是零金额协议回执，不增加命中、技能窗口或部署事件。消费端先验证完整有界前缀，再在原命中位置采用 HP；原始命中和提交各自作为不可变 replay_record 保存，不能用诊断 sidecar、跨读取副本缓存或 native 总量差额补金额。
+
+未证的盾、名义、公式和溢出不因 HP 通过而转正；HP 改变时撤去不再适用的旧单区间/击杀关联，整体仍保持未核实。未认证目标保留旧分量；没有帧/事件的已观测正扣血在受控模式中保留既有质量未知，不伪造零命中。现有角色 UID、玩家、召唤宿主、技能/部署与范围验证继续负责归属，不能用根提交绕过。结果仅在 v8 附加 `damage_settlement_version=8` 和 `hp_settlement_basis=atomic_hp_v1_or_legacy_fallback`，供战绩追溯口径，不表示全部事件都已由原子路径认证。
+
 ## 权威来源和顺序
 
 卫戍协议的多人观察由 `multiplayer_battle.py` 编排。新 PC 接口通过 `ChessInst.battleCharacterData.uniqueId → ChessInst.playerIndex → ScenePlayerData.uid` 关联角色与真实玩家；每个已确认的玩家 UID 持有独立的 `Statistics` 和 `EventStream`，来源身份同时包含玩家 UID 和角色 data UID。召唤物只通过同 scope 中已确认的宿主 CID、data UID 与临时阵营归属。各家复用相同的逐次结算、技能窗口、护盾、减伤和事件质量处理，不另写统计公式。原生累计字典以 CID 为键，不能证明跨玩家同名角色的独立累计，因此四家视图的 `damage` / `dps` / `recent_dps` 保持 `None`。`observed_damage` 和观察时段平均 DPS 来自已有 `DamageSettlement` 的名义结算账本，包含过量伤害；干员排行沿用已有的已观察有效伤害与接敌 DPS 投影。

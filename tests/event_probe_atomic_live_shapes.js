@@ -3,9 +3,9 @@
 // not claims to recover the live native call stack from per-hit diagnostics.
 const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 const fixed=x=>BigInt(Math.round(x*4294967296));
-function run({scenario,platform='native_pc',owned=false,wire=true,missingClosingWrite=false}={}){
+function run({scenario,platform='native_pc',owned=false,wire=true,main=false,missingClosingWrite=false}={}){
  const gravel=scenario==='gravel',sourceCid=gravel?'char_237_gravel':'char_4010_etlchi';
- const {f,source,explicit,enemy}=harness({platform,wire,sourceCid,explicitCid:'char_4064_mlynar'});
+ const {f,source,explicit,enemy}=harness({platform,wire,main,sourceCid,explicitCid:'char_4064_mlynar'});
  const before=gravel?1555:1483.1479094619863;
  const target=enemy(gravel?'enemy_1138_tumor':'enemy_1320_wdrrl_2',501);
  f.write(target.add(0x40),fixed(before));
@@ -41,7 +41,8 @@ function run({scenario,platform='native_pc',owned=false,wire=true,missingClosing
  if(missingClosingWrite)f.write(target.add(0x40),fixed((gravel?0:980.8101389971562)+50));
  apply.onLeave.call(outer);
  const replay=held?.finish(),mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
- return {events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow'),replay};
+ return {events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow'),replay,
+  ...(main?{batch,mark}:{})};
 }
 module.exports={run};
 if(require.main===module){const out={};for(const scenario of ['gravel','etlchi'])out[scenario]={

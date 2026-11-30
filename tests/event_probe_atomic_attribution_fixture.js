@@ -3,8 +3,8 @@
 const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 const vm=require('node:vm');
 const fixed=x=>BigInt(Math.round(x*4294967296));
-function run({scenario='owned',platform='native_pc',owned=false,wire=true}={}){
- const {f,source,explicit,enemy}=harness({platform,wire});
+function run({scenario='owned',platform='native_pc',owned=false,wire=true,main=false}={}){
+ const {f,source,explicit,enemy}=harness({platform,wire,main});
  const target=scenario.startsWith('friendly')?explicit:enemy('enemy_9029_acfnc_2',501),foreign=f.unit('enemy_external_source',31);
  if(scenario.startsWith('friendly')){
   f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
@@ -47,6 +47,7 @@ function run({scenario='owned',platform='native_pc',owned=false,wire=true}={}){
  const replay=held?.finish(),batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
  return {events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow'),replay,
   quality:JSON.parse(vm.runInContext('JSON.stringify(atomicLedgerQuality())',f.context)),
+  ...(main?{batch,mark:f.mark()}:{}),
   dropped:batch.hp_context_dropped,transactionsOpen:vm.runInContext('atomicLedgerQuality().transactions_open',f.context)};
 }
 module.exports={run};
