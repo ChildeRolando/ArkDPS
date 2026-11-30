@@ -618,8 +618,9 @@ def _sanitize_final_boundary_failure(value):
     return dict(version=1, reason=value['reason'], **{key: value[key] for key in _FINAL_BOUNDARY_FLAGS})
 
 
-def _verified_autochess_successor_cursor(previous, mark, successor, evidence, stream, last_game_time, contract):
-    """The existing raw successor fence, shared by retirement and pending admission."""
+def _verified_autochess_successor_cursor(previous, mark, successor, evidence, stream, last_game_time, contract,
+                                          *, successor_events=None):
+    """Prove old closure, allowing only a separately certified current suffix."""
     try:
         build = previous['battle_metadata']['source_build']
         if (not _autochess_successor_ends_round(autochess_scene(previous), autochess_scene(successor))
@@ -632,15 +633,27 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                 or successor['game_time'] <= previous['game_time']):
             return False
         before, after = evidence['before'], evidence['after']
-        # Sequence excludes a queued tail. Callback activity may have advanced
-        # without producing output; the independent window must still be quiet,
+        end_sequence = stream.sequence
+        if evidence['sequence'] != stream.sequence:
+            # Do not advance the old cursor or synthesize a mark. The canonical
+            # bounded page proof must cover every later sequence and assign it
+            # to the successor, using this exact independent source window.
+            if (not isinstance(successor_events, dict)
+                    or any(successor_events.get(key) != evidence[key]
+                           for key in ('before', 'after', 'sequence'))
+                    or verified_partial_scope_prefix(successor, successor_events,
+                                                     previous_sequence=stream.sequence) is None):
+                return False
+            end_sequence = evidence['sequence']
+        # The proved sequence excludes any old tail. Callback activity may advance
+        # without output; the independent window must still be quiet,
         # monotone and closed, with every identity and quality guard unchanged.
         if (type(mark.get('damage_settlement_scope')) is not int or mark['damage_settlement_scope'] < 0
                 or type(mark.get('native_generation')) is not int or mark['native_generation'] < 0
-                or type(evidence['sequence']) is not int or evidence['sequence'] != stream.sequence
+                or type(evidence['sequence']) is not int or evidence['sequence'] != end_sequence
                 or not _closed_callback_epoch_window(mark, before, after)):
             return False
-        for fence in (mark, before, after):
+        for fence, sequence in ((mark, stream.sequence), (before, end_sequence), (after, end_sequence)):
             if (type(fence.get('active')) is not int or fence['active'] != 0
                     or fence.get('active_hooks') != [] or fence.get('stopped') is not False
                     or fence['error'] is not None or fence.get('retry', False) is not False
@@ -653,7 +666,7 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                     or type(fence.get('native_generation')) is not int
                     or fence['native_generation'] != mark['native_generation']
                     or fence.get('native_identity') != mark['native_identity']
-                    or fence.get('sequence') != stream.sequence):
+                    or fence.get('sequence') != sequence):
                 return False
         if (stream.frame != previous['frame'] or stream.game_time != previous['game_time']
                 or last_game_time != stream.game_time
@@ -665,9 +678,9 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
         context, sequence = verified_autochess_event_window(successor, before, after,
             anchor=successor.get('autochess_snapshot_anchor'))
         old_scope = previous['autochess_context']['identity']['scope_key']
-        return (context == successor['autochess_context'] and sequence == stream.sequence
+        return (context == successor['autochess_context'] and sequence == end_sequence
                 and int(context['identity']['scope_key'].rsplit(':', 1)[1]) > int(old_scope.rsplit(':', 1)[1]))
-    except (KeyError, ValueError, TypeError, AttributeError):
+    except (KeyError, ValueError, TypeError, AttributeError, StreamGap):
         return False
 
 
@@ -1731,7 +1744,7 @@ class BattleSessions:
                 or stream.baseline_frame != 0 or self.adapter.statistics.event_coverage_start != 0):
             return False
         return _verified_autochess_successor_cursor(previous, self._last_event_mark, successor,
-            evidence, stream, self.adapter.last_game_time, contract)
+            evidence, stream, self.adapter.last_game_time, contract, successor_events=observation.events)
 
     def _accepted_successor_tail_closes_prefix(self, observation, stream):
         """Close an already consumed old prefix, not its missing final counters."""
