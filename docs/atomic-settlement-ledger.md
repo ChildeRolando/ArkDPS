@@ -1,102 +1,20 @@
-# 原子结算账本（调用栈归属 + 真实掉血分账）
+# 原子结算账本：内测影子对账
 
-状态：影子模式已落地（rc.54 之后）。账本在每个根事务内维护并自检；新证据
-`atomic_settlement` 默认不进入线上 wire，需 `arkdpsAtomicLedgerWire=true`
-才由读取路径附加，供实机影子对账后再切换主路径。
+当前只验证 HP 写流水的归属与守恒，不改变统计事件，不切换主路径。内测包从 dev.2 的源码（`9b3a713`）出发，未采用 dev.3–5 的读时事件装饰和副本缓存。
 
-## 背景
+## 证据如何流动
 
-父级 `ApplyModifier` 退出时用"总差值减子帧"反推父的真实伤害，在玛恩纳三技能
-与六卡西米尔这类真伤插队、子先打死目标、三层嵌套、同次 `ApplyModifier` 内
-MaxHP 重设或跨目标溅射时，会退化成按致死顺序枚举的拓扑白名单
-（`verifiedInterleavedParent`、`children_before_parent`、`!steps.some(step=>step.tree)`
-等）。任何未覆盖的排列同时改变归属与有效性。
+- 共享探针的 `ApplyModifier` 声明线程、来源和作用目标；HP setter 按当前线程最近的目标匹配帧记账，MaxHP 重设单独计。护盾回调可提供已观测扣盾值，但目前没有独立的护盾总量端点，`shield_verified` 保持 `false`。
+- 根帧关闭时，对根目标使用原有 modifier 采集计划里**拥有的退出边** HP、目标引用和 UID，与进入 HP 和已观测流水对账。`hp_verified` 要求独立关闭观测及 `hp_before - hp_after == Σ扣血 - Σ治疗 - ΣMaxHP重设`。跨线程重叠、流水断档、容量溢出和残差均不发成功判定。跨目标若缺根关闭时的独立端点，明确记录 `closing_hp_unavailable`；不会晚读已退出的子帧指针。
+- 根关闭后才输出 `atomic_settlement_shadow`，以 `event_sequence` 关联原结算、以 `root_frame_id` 关联根事务。它进入既有 `hp_context` 诊断通道，沿用同一保留、字节预算和 ACK 回收，不创建新业务事件序号。诊断的交付水位可能晚于原事件；若没有后续可交付的稳定水位，不能承诺该笔诊断落盘。原生 publication 不需另设缓存或装饰器。
+- `desktop_bridge` 从实际 lifecycle drain 投影无指针诊断，调试模式下单次运行最多 20000 笔，达上限写标记。旧内测包在业务事件上附加的 `atomic_settlement` 不会被转成统计参数。原有金额、回合归属、重读和成员校验均不变。
 
-本方案把两件事拆开记账：
+## 内测与放行条件
 
-- **归属（调用栈）**：`Entity.ApplyModifier` 的进入/退出只声明"这一帧作用于
-  哪个目标"，形成有界调用栈与父帧引用。
-- **真实掉血（原子流水）**：底层 HP/护盾写入钩子（`Entity.SetHpInternal`、
-  `SetHpInternalDirectly`、`Entity.OnAttributeDirty`、`BlockDamage._AssignDynamicVar`）
-  在每笔真实 `delta` 发生时，直接把该增量记到当前线程栈上"最近一个目标匹配
-  的活跃帧"。
+`tools/package_windows.py --version 1.0.0 --dev-label <n> --atomic-ledger-wire` 生成开发内测包，不占用 RC，不连接更新渠道。包清单包含 `atomic_ledger_wire: true`，不需手工传环境变量。源码运行仍可显式设置 `ARKDPS_ATOMIC_LEDGER_WIRE=1`。
 
-根帧退出（线程栈 1→0）时，对该根事务触及的每个目标做唯一守恒校验：
+启用「设置 → 诊断工具 → 调试模式」。本轮实机先验证卫戍换回合后接敌数据继续更新，再验证玛恩纳三技能 + 六卡西米尔。退出后在 `collector/runtime/captures/wpf-*.jsonl` 查看 `atomic_settlement_shadow`：对照同局相同 `event_sequence` 的 `legacy_complete`、`hp_verified`、`effective_hp_loss` 和账本残差，不按不同局的总伤害推算。不要提交 `native-hook-sessions` 或其他会话文件。
 
-```
-observed_hp_drop     = hp_before - hp_after
-accounted_hp_drop    = Σ扣血 - Σ治疗 - ΣMaxHP重设
-observed_shield_drop = shield_before - shield_after
-accounted_shield_drop= Σ扣盾 - Σ得盾
-```
+离线回归覆盖：旧防御回合尾段与新防御回合首击同在保留前缀时，质量代号推进一位仍保留各自原归属；以及 owned HP 捕获、最后一次 setter 后漏写、诊断经原生 publication 双读不改业务记录并可 ACK 回收、旧内测字段不会破坏统计入口。
 
-守恒即核实，与死亡顺序、树深、是否穿插 MaxHP 重设/护盾完全无关。
-
-## 实现位置
-
-所有业务实现都在注入游戏的共享运行时 `event_probe_runtime.js`（Python 与原生
-宿主按固定边界组装 store/context/adapter/runtime）。`native_pc/native_event_runtime/engine.cpp`
-是 QuickJS 传输/回放宿主，按 [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md)
-不承载 HP 语义；本轮不改 C++。
-
-- 帧：`atomicFrameEnter/atomicFrameExit`——只压栈/弹栈，容纳每帧 `effective_hp_loss`、
-  `effective_shield_loss`、`effective_hp_heal`、`nominal_amount`、起止零血标记。
-- 原子记账：`atomicHpWrite`、`atomicShieldWrite`、`atomicMaxHpRebase`——由既有 HP
-  setter / 盾回调 / 属性重设钩子驱动；每笔 `delta` O(1) 归账，未归属的真实扣血
-  也进入目标总账，保证守恒式覆盖全部真实流水。
-- 根事务：`atomicTransactions`（按结算域 + 线程键控，容量 8；栈 32、帧 64、目标 16），
-  超限严格置 `overflowed` 并整笔拒绝，从不静默截断。
-- 守恒：`atomicCloseTransaction` 逐目标计算并写 `verified`；证书随帧挂到对应
-  `scope.atomicCertificate`，并在其结算事件已发布时登记到按序列号的旁路表。
-
-## 硬约束（沿用 [PR #75] 红线与轻量合同）
-
-- 游戏回调内只做有界结构写入：定长数组/小 Map，不为延迟对象分配，不晚读已借出的
-  `Modifier&`、目标指针。HP 端点全部来自 setter 钩子，不在退出时再读一次现场
-  （性能门禁 `native_pc_autochess_performance_fixture` 的读预算保持 1740）。
-- 非当前线程修改目标时时标 `crossThreadDirty`；未观测数值的护盾变动标
-  `hasUnclockedShield`；二者都使该目标拒绝守恒，绝不猜测。
-
-## 影子模式与切换
-
-- 默认 `arkdpsAtomicLedgerWire=false`：账本照常运行并计入 `eventQuality()` 的
-  `atomic_ledger_*` 计数，但 wire 事件与金哈希不变，现有审计器零影响。
-- 开关判定统一在 `native_pc.internal_entry.atomic_ledger_wire(root)`：便携包
-  `metadata/release.json` 声明 `atomic_ledger_wire: true` 即开启（测试包由
-  `tools/package_windows.py --atomic-ledger-wire` 写入该键与 README 说明），
-  源码目录则退回环境变量 `ARKDPS_ATOMIC_LEDGER_WIRE=1`。ArkPie（`native_hook_source`）、
-  PC Frida 与 MuMu（`event_observer`）三条注入点读同一判定。
-- 打开后读取路径用 `atomicDecorateEvent` 附加 `atomic_settlement`（顶层与
-  `proof` 各一份），不改 `amount`、`hp_*`、`real_delta` 或事件顺序。
-- 开启且调试模式打开时，`desktop_bridge` 把每个 `drain` 批次的 `damage_settlement`
-  归约为扁平记录（`_per_hit_journal`）写入采集 journal：只保留结算事实与脱敏后的
-  证书（`_sanitize_atomic_certificate`，丢弃未列字段如裸指针），单次运行上限
-  20000 条，其余批次不再落盘但统计照常。
-- Python 侧唯一入境点是 `event_probe.event_processing_payload` →
-  `validated_atomic_settlement`：严格校验证书形状、类型与守恒，任何不合格即丢弃，
-  以扁平字段 `atomic_settlement` 传给消费者；`amount` 永不由证书改写。
-
-## 验收
-
-`tests/event_probe_atomic_ledger_fixture.js` 让每一次 HP 变动都走真实 setter，
-覆盖方案第四阶段四类高危组合：
-
-| 用例 | 断言 |
-| --- | --- |
-| 子先死、父全溢出 | 子帧各 1、父帧 0，全部 `verified`，父帧 `effective_hp_loss=0` 合法 |
-| 父先扣一段、子插队、父末段致死 | 根帧 172、子帧 600，各自独立入账 |
-| 三层树形嵌套 | 叶 3 / 中 4 / 父 10，互不合并 |
-| 同 `ApplyModifier` 内 MaxHP 重设 | `total_maxhp_rebase=-50` 抵消重设；帧只记真实 30 |
-| 跨目标溅射 | 只记命中目标 30，另一目标不进该帧账本 |
-
-`tests/test_event_probe_atomic_ledger.py`（JS 产出）与
-`tests/test_atomic_settlement_payload.py`（Python 校验）覆盖上述断言与负例
-（未守恒、溢出、未知字段、错误类型一律丢弃）。
-
-## 未完成
-
-- 尚未在实机（玛恩纳三技能 + 六卡西米尔守擂）开启 `arkdpsAtomicLedgerWire`
-  做旧/新影子对账。切换主路径（方案第三阶段彻底删除 `verifiedInterleavedParent`
-  等拓扑代码，改由原子证书单写 `effective_damage`）须先完成该实机零误记证明。
-- 底层写入点覆盖度以守恒残差为准：若某些机制绕过已挂钩的写入点，差分
-  `observed_hp_drop - accounted_hp_drop` 会精确定位，而不是靠致死顺序打补丁。
+这不是上线许可。真实 dev.4 日志只确认了旧回合戳撞到新窗口的拒收，未保留可原样重放的完整成功/失败包；离线测试重建的是一种已证实可触发同类拒收的形态。实机需再确认连续采集，以及可核实的 HP 结算可信；护盾与跨目标根关闭证据仍缺，星号在影子模式下仍可出现。

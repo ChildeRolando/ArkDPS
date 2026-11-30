@@ -506,7 +506,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('Use a version such as 1.0.0 or 1.0.0-rc.1')
     if dev_label is not None and (not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label)):
         raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
-    if dev_label is not None and version.endswith(tuple(f'-rc.{n}' for n in range(1, 10000))):
+    if dev_label is not None and '-rc.' in version:
         raise ValueError('a development build must not consume an rc version; pin the baseline version instead')
     head = candidate_head(ROOT)
     if with_native_hooks:
@@ -662,7 +662,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     update_instructions = (
         '程序启动后会在后台检查并下载更新。也可从设置页手动检查。\n'
         '下载完成后，在设置页选择「重启并更新」。软件会保留设置和战绩。\n\n'
-    ) if with_events and not with_native_events else ''
+    ) if with_events and not with_native_events and dev_label is None else ''
     observer_instructions = (
         '开启观察者时，ArkDPS 会为选中的受支持 MuMu 实例准备并启动包内 Frida 服务。\n'
         if with_events else '此包仅提供伤害和治疗快照。\n'
@@ -700,7 +700,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '本包清单声明了 atomic_ledger_wire，探针默认运行原子结算账本；无需设置任何环境变量。\n'
             '在设置页「诊断工具」打开「调试模式」后，逐击结算会写入采集日志：\n'
             '  collector\\runtime\\captures\\wpf-*.jsonl\n'
-            '每笔 damage_settlement 记录会带 atomic_settlement 字段（verified 与守恒账）。\n'
+            '查找 atomic_settlement_shadow 批次：仅报告可核实的 HP，不改变原结算，护盾仍未知。\n'
             '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
             '确认可用后退出游戏，再退出 ArkDPS。\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')

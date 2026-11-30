@@ -241,7 +241,7 @@ def test_real_frida_unknown_tail_ack_retries_without_new_read_or_double_count(mo
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
-@pytest.mark.parametrize('transition', ['boss_round', 'defense_assistance'])
+@pytest.mark.parametrize('transition', ['boss_round', 'defense_assistance', 'defense_round_quality_reset'])
 def test_old_then_current_prefix_routes_without_discard_or_scope_retag(platform, transition, monkeypatch):
     if platform == 'native_pc':
         import test_autochess_scope_end
@@ -259,8 +259,19 @@ def test_old_then_current_prefix_routes_without_discard_or_scope_retag(platform,
     source.observer.read_round_start_range = read_range
     case.advance(1.25, amount=75)
     old = deepcopy(queue[-1])
-    case.advance(1.5, phase=6 if transition == 'boss_round' else 5,
-                 next_round=transition == 'boss_round', amount=75)
+    if transition == 'defense_round_quality_reset':
+        # Old accepted watermark still owns the previous defense. The paired
+        # successor window has a fresh quality generation but the same clock
+        # and producer. Both the old and new combat outputs remain unread.
+        if platform == 'native_pc':
+            source.scope += 1
+        else:
+            old_mark = source.observer.mark
+            source.observer.mark = lambda *a, **kw: dict(old_mark(*a, **kw), damage_settlement_scope=2)
+            source.observer.read_round_start_range = lambda after, through: dict(
+                read_range(after, through), damage_settlement_scope=2)
+    case.advance(1.5, phase={'boss_round': 6, 'defense_assistance': 5, 'defense_round_quality_reset': 4}[transition],
+                 next_round=transition != 'defense_assistance', amount=75)
     current = deepcopy(queue[-1])
     held = source.poll()
     assert held.kind == 'preparing'

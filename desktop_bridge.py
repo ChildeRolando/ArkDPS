@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import json
 import math
+import re
 import os
 from pathlib import Path
 import queue
@@ -141,66 +142,54 @@ def _atomic_ledger_wire_enabled():
         return False
 
 
-def _per_hit_journal(kind, value, *, atomic_wire):
-    """Reduce one drained event to a bounded, sanitized per-hit record.
+def _shadow_diagnostics(batch, *, limit):
+    """Project bounded, pointer-free notes from the same batch as lifecycle replay."""
+    if not isinstance(batch, dict) or not isinstance(batch.get('hp_context'), list):
+        return []
+    rows = []
+    fields = ('event_sequence', 'root_frame_id', 'frame_id', 'parent_frame_id', 'frame',
+              'game_time', 'round', 'phase', 'source_character_uid', 'damage_type',
+              'legacy_hp_loss', 'nominal_amount', 'effective_hp_loss', 'observed_shield_loss')
+    ledger_fields = ('hp_before', 'hp_after', 'total_hp_debit', 'total_hp_heal',
+                     'total_maxhp_rebase', 'observed_hp_drop', 'accounted_hp_drop')
 
-    Debug-only audit of settlement evidence: it carries the flat settlement
-    facts and the shadow atomic certificate (when the ledger is on), never raw
-    memory, source records, or a second copy of the batch. Returns ``None`` for
-    any other kind, malformed record, or when the limit is exhausted upstream.
-    """
-    if kind != 'drain' or not isinstance(value, dict):
-        return None
-    kind_filter = ('damage_settlement',)
-    records = []
-    for event in value.get('events') or ():
-        if not isinstance(event, dict) or event.get('kind') not in kind_filter:
-            continue
-        proof = event.get('proof') if isinstance(event.get('proof'), dict) else {}
-        certificate = event.get('atomic_settlement') or proof.get('atomic_settlement')
-        record = {key: event.get(key) for key in (
-            'sequence', 'frame', 'game_time', 'kind', 'source', 'source_character_uid',
-            'amount', 'target', 'target_uid', 'target_instance', 'damage_type', 'target_type',
-            'real_delta', 'hp_before', 'hp_after', 'killed', 'cancel_reason', 'shield_absorbed',
-            'nominal_amount', 'settlement_complete') if key in event}
-        if isinstance(event.get('settled_after_nested_kill'), bool):
-            record['settled_after_nested_kill'] = event['settled_after_nested_kill']
-        if isinstance(proof.get('evidence_method'), str):
-            record['evidence_method'] = proof['evidence_method'][:120]
-        if atomic_wire and isinstance(certificate, dict):
-            record['atomic_settlement'] = _sanitize_atomic_certificate(certificate)
-        records.append(record)
-    if not records:
-        return None
-    return records
-
-
-def _sanitize_atomic_certificate(certificate):
-    """Reduce a ledger certificate to flat, bounded, JSON-safe facts."""
     def number(value):
-        return value if type(value) in (int, float) and math.isfinite(value) else None
-    raw_ledger = certificate.get('ledger') if isinstance(certificate.get('ledger'), dict) else {}
-    ledger = {}
-    for key in ('hp_before', 'hp_after', 'total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase',
-                'observed_hp_drop', 'accounted_hp_drop', 'observed_shield_drop',
-                'accounted_shield_drop', 'overflowed'):
-        if key not in raw_ledger:
+        if type(value) is int and abs(value) <= 9007199254740991:
+            return value
+        if type(value) is float and math.isfinite(value):
+            return value
+        return None
+
+    for note in batch['hp_context']:
+        if len(rows) >= limit:
+            break
+        if (not isinstance(note, dict) or note.get('kind') != 'atomic_settlement_shadow'
+                or type(note.get('version')) is not int or note['version'] != 1
+                or any(type(note.get(key)) is not int or not 0 < note[key] <= 9007199254740991
+                       for key in ('event_sequence', 'frame_id', 'root_frame_id'))):
             continue
-        value = raw_ledger[key]
-        if type(value) is bool or (type(value) in (int, float) and math.isfinite(value)) or value is None:
-            ledger[key] = value
-    return {
-        'version': certificate.get('version'), 'frame_id': certificate.get('frame_id'),
-        'parent_frame_id': certificate.get('parent_frame_id'), 'target_uid': certificate.get('target_uid'),
-        'source': certificate.get('source'), 'source_character_uid': certificate.get('source_character_uid'),
-        'damage_type': certificate.get('damage_type'),
-        'effective_hp_loss': number(certificate.get('effective_hp_loss')),
-        'effective_shield_loss': number(certificate.get('effective_shield_loss')),
-        'effective_hp_heal': number(certificate.get('effective_hp_heal')),
-        'verified': certificate.get('verified') is True,
-        'nominal_amount': number(certificate.get('nominal_amount')),
-        'ledger': ledger,
-    }
+        raw = note.get('ledger')
+        if not isinstance(raw, dict):
+            continue
+        ledger = {key: number(raw.get(key)) for key in ledger_fields}
+        observed, accounted = ledger['observed_hp_drop'], ledger['accounted_hp_drop']
+        hp_verified = (note.get('hp_verified') is True and raw.get('hp_issue') is None
+                       and raw.get('overflowed') is False and all(v is not None for v in ledger.values())
+                       and abs(observed - (ledger['hp_before'] - ledger['hp_after'])) <= .05
+                       and abs(accounted - (ledger['total_hp_debit'] - ledger['total_hp_heal']
+                                            - ledger['total_maxhp_rebase'])) <= .05
+                       and abs(observed - accounted) <= max(.05, abs(accounted)*1e-6))
+        issue = raw.get('hp_issue')
+        if issue not in ('transaction_incomplete', 'cross_thread', 'hp_discontinuous',
+                         'closing_hp_unavailable', 'hp_residual'):
+            issue = None if hp_verified else 'incomplete_diagnostic'
+        source, uid = note.get('source'), note.get('target_uid')
+        rows.append(dict({key: number(note.get(key)) for key in fields}, version=1,
+            source=source if isinstance(source, str) and re.fullmatch(r'(?:char|token)_[a-zA-Z0-9_]{1,100}', source) else None,
+            target_uid=uid if isinstance(uid, str) and re.fullmatch(r'[1-9][0-9]{0,9}', uid) else None,
+            hp_verified=hp_verified, shield_verified=False, legacy_complete=note.get('legacy_complete') is True,
+            ledger=dict(ledger, hp_issue=issue)))
+    return rows
 
 
 def _event_only_statistics(statistics):
@@ -1997,7 +1986,7 @@ class CollectionWorker:
                 # Atomic-ledger per-hit journal state. Wire inclusion comes from
                 # the package manifest (or env); the counter caps debug output.
                 atomic_wire = _atomic_ledger_wire_enabled()
-                per_hit_written = [0, False]
+                per_hit_written = 0
 
                 def observe_environment(data, config):
                     nonlocal observed_config, observed_signature, observed_environment
@@ -2028,7 +2017,7 @@ class CollectionWorker:
                 pending_performance_dropped = 0
 
                 def audit(kind, value):
-                    nonlocal sampling_observation, last_lifecycle, pending_performance_dropped
+                    nonlocal sampling_observation, last_lifecycle, pending_performance_dropped, per_hit_written
                     if kind == 'history_notice_error':
                         if type(value) is not dict or value.get('code') != 'saved_notice_failed':
                             return
@@ -2053,17 +2042,17 @@ class CollectionWorker:
                                 if 'gap' in transition:
                                     last_transient_transition[transition] = now
                             last_lifecycle = value.kind
-                    if kind == 'drain' and atomic_wire and self.debug_mode and per_hit_written[0] < DESKTOP_PER_HIT_LIMIT:
-                        # Debug-mode only: persist per-hit settlement evidence so
-                        # a shadow reconciliation can audit the atomic ledger.
-                        hits = _per_hit_journal(kind, value, atomic_wire=atomic_wire)
+                    if atomic_wire and self.debug_mode and per_hit_written < DESKTOP_PER_HIT_LIMIT:
+                        if kind == 'lifecycle_observation':
+                            batch = (value.events or {}).get('drain')
+                        else:
+                            batch = value if kind == 'drain' else None
+                        hits = _shadow_diagnostics(batch, limit=DESKTOP_PER_HIT_LIMIT - per_hit_written)
                         if hits:
-                            room = DESKTOP_PER_HIT_LIMIT - per_hit_written[0]
-                            if len(hits) > room:
-                                hits, per_hit_written[1] = hits[:room], True
-                            per_hit_written[0] += len(hits)
-                            journal.write('damage_settlement', hits)
-                        return
+                            per_hit_written += len(hits)
+                            journal.write('atomic_settlement_shadow', {'hits': hits})
+                            if per_hit_written == DESKTOP_PER_HIT_LIMIT:
+                                journal.write('atomic_settlement_shadow_limit', {'retained': per_hit_written})
                     journal.write(kind, value)
 
                 pending_capture_health = []

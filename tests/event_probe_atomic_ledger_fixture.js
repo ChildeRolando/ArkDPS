@@ -34,7 +34,13 @@ function harness(){
 
 function settlements(f){
   const mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
-  return batch.events.filter(e=>e.kind==='damage_settlement');
+  return shadowHits(batch);
+}
+function shadowHits(batch){
+  const bySequence=new Map(batch.hp_context.filter(note=>note.kind==='atomic_settlement_shadow')
+    .map(note=>[note.event_sequence,note]));
+  return batch.events.filter(e=>e.kind==='damage_settlement')
+    .map(e=>({...e,atomic_settlement:bySequence.get(e.sequence)}));
 }
 function certs(events){return events.map(e=>({amount:e.amount,complete:e.settlement_complete,
   cert:e.atomic_settlement}));}
@@ -128,12 +134,7 @@ function crossTargetSplash(){
 function interleavedRead(){
   const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
   const target=enemy('enemy_9029_acfnc_2',501);
-  let readTo=0;const observed=[];
-  const read=()=>{
-    const mark=f.mark(),batch=f.context.rpc.exports.readEvents(readTo,mark.sequence);
-    for(const e of batch.events)if(e.kind==='damage_settlement')observed.push(e);
-    readTo=mark.sequence;
-  };
+  const read=()=>f.context.rpc.exports.readEvents(0,f.mark().sequence);
   const parent=f.modifier(source,target,20,0,1);
   writeHp(target,200);
   const outer=spawn(parent,target);
@@ -141,18 +142,18 @@ function interleavedRead(){
   const c=spawn(child,target);
   f.write(child.add(0x48),fixed(-3));writeHp(target,197);
   apply.onLeave.call(c);
-  read();                          // child published while root still open
+  const first=read();
+  const childHit=first.events.find(e=>e.kind==='damage_settlement');
+  if(!childHit)throw Error('missing child hit before root close');
+  const original=JSON.stringify(childHit);
+  f.context.rpc.exports.ackEvents(childHit.sequence);
   f.write(parent.add(0x48),fixed(-5));writeHp(target,192);
   apply.onLeave.call(outer);
-  read();
-  const final=f.context.rpc.exports.readEvents(0,readTo)
-    .events.filter(e=>e.kind==='damage_settlement');
-  return {
-    observed: observed.map(e=>({seq:e.sequence,has_cert:!!e.atomic_settlement,
-      verified:e.atomic_settlement?.verified===true,
-      provisional:e.atomic_settlement?.provisional===true})),
-    resid_read: final.map(e=>({seq:e.sequence,verified:e.atomic_settlement?.verified===true})),
-  };
+  const batch=f.context.rpc.exports.readEvents(childHit.sequence,f.mark().sequence);
+  return {first_pending:first.hp_context.length===0, child_unchanged:JSON.stringify(childHit)===original,
+    next_has_no_attached_cert:batch.events.every(e=>!('atomic_settlement' in e)),
+    notes:batch.hp_context.filter(note=>note.kind==='atomic_settlement_shadow'),
+    child_sequence:childHit.sequence};
 }
 
 // 7. Sequential root frames on the same thread/target. Every frame after the
@@ -170,8 +171,8 @@ function sequentialFrames(){
     const mark=f.mark();
     const batch=f.context.rpc.exports.readEvents(readTo,mark.sequence);
     readTo=mark.sequence;
-    const ds=batch.events.filter(e=>e.kind==='damage_settlement');
-    for(const hit of ds)seen.push({seq:hit.sequence,verified:hit.atomic_settlement?.verified===true});
+    const ds=shadowHits(batch);
+    for(const hit of ds)seen.push({seq:hit.sequence,verified:hit.atomic_settlement?.hp_verified===true});
   }
   return {frames:seen};
 }
@@ -196,26 +197,54 @@ function skippedChildLeave(){
   apply.onLeave.call(nextCall);
   const mark=f.mark();
   const batch=f.context.rpc.exports.readEvents(readTo,mark.sequence);
-  const ds=batch.events.filter(e=>e.kind==='damage_settlement');
+  const ds=shadowHits(batch);
   const last=ds[ds.length-1];
-  return {resumed_verified:last?.atomic_settlement?.verified===true||null};
+  return {resumed_verified:last?.atomic_settlement?.hp_verified===true||null};
 }
 
 // 9. An unhooked write (direct memory store past the setter hook) must not be
 //    silently absorbed. The ledger's independent live anchor catches it, so the
 //    frame is NOT certified as conserved.
-function unhookedWrite(){
-  const h=harness(),{f,source,apply,writeHp,enemy,spawn}=h;
+function unhookedWrite(trailing=false,owned=false){
+  const h=harness(),{f,source,enemy}=h;
   const target=enemy('enemy_9029_acfnc_2',501);
-  writeHp(target,200);
+  h.writeHp(target,200);
+  const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,target],{hpWriters:true}):null;
+  const apply=f.callback('ApplyModifier',f.entity), setter=f.callback('SetHpInternal',f.entity);
+  const spawn=(modifier,target)=>{const call={threadId:1};apply.onEnter.call(call,[target,modifier,f.ptr(0)]);return call;};
+  const writeHp=(target,value)=>{const call={threadId:1};setter.onEnter.call(call,[target]);
+    f.write(target.add(0x40),fixed(value));setter.onLeave.call(call);};
   const m=f.modifier(source,target,20,0,1);
   const call=spawn(m,target);
-  f.write(target.add(0x40),fixed(150));        // ghost: bypasses SetHpInternal
-  f.write(m.add(0x48),fixed(-5));writeHp(target,145);
+  if(!trailing)f.write(target.add(0x40),fixed(150));
+  f.write(m.add(0x48),fixed(-5));writeHp(target,trailing?195:145);
+  if(trailing)f.write(target.add(0x40),fixed(145));
   apply.onLeave.call(call);
-  const batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
-  const hit=batch.events.find(e=>e.kind==='damage_settlement');
-  return {unhooked_verified:hit?.atomic_settlement?.verified??null};
+  const ownedResult=held?.finish();
+  const mark=f.mark();
+  let batch=f.context.rpc.exports.readEvents(0,mark.sequence),publication;
+  if(owned){
+    const source=require('node:fs').readFileSync(path.join(__dirname,'..','native_pc/native_event_runtime/publication.js'),'utf8');
+    vm.runInContext(source+"\n__arkdpsPublicationJournal.bindStore(eventStore.view());",f.context);
+    f.context.fixtureMark=mark;
+    publication=vm.runInContext(`(()=>{
+      const projection=__arkdpsSnapshotPublication(fixtureMark);
+      const journal=__arkdpsPublicationJournal;
+      const pub=journal.publish({version:1,edge:'leave',ticket:'1',activity_begin:'2',activity_end:'3',
+        closed_after:true,active_after:0},projection);
+      const request={operation:'read',publication_token:pub.native_publication.token,after:0,through:fixtureMark.sequence};
+      const first=journal.read(request,n=>eventStore.served(n));
+      const second=journal.read(request,n=>eventStore.served(n));
+      const stable=JSON.stringify(first)===JSON.stringify(second);
+      const ack=journal.ack(fixtureMark.sequence,n=>eventStore.ack(n));
+      return {stable,ack_clean:!ack.error&&eventStore.events.length===0&&eventStore.contexts.length===0,batch:first};
+    })()`,f.context);
+    batch=publication.batch;
+    delete publication.batch;
+  }
+  const hit=shadowHits(batch)[0];
+  return {unhooked_verified:hit?.atomic_settlement?.hp_verified??null,ledger:hit?.atomic_settlement?.ledger,
+    canonical:batch.events.every(event=>!('atomic_settlement' in event)),owned:ownedResult,publication};
 }
 // 10. A settlement first published by the finalize path (after the root frame
 //     closed) must still reach the durable certificate table.
@@ -229,14 +258,14 @@ function finalizePublishedCertificate(){
   apply.onLeave.call(call);
   const quality=JSON.parse(vm.runInContext('JSON.stringify(atomicLedgerQuality())',f.context));
   const batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
-  const hit=batch.events.find(e=>e.kind==='damage_settlement');
+  const hit=shadowHits(batch)[0];
   return {unpublished:quality.unpublished_frames, has_cert:!!hit?.atomic_settlement};
 }
 
 const CASES={children_before_parent:childrenBeforeParent,interleaved_parent_kill:interleavedParentKill,
   three_level_tree:threeLevelTree,max_hp_rebase:maxHpRebase,cross_target_splash:crossTargetSplash,
   sequential_frames:sequentialFrames,skipped_child_leave:skippedChildLeave,
-  unhooked_write:unhookedWrite,finalize_published:finalizePublishedCertificate};
+  unhooked_write:unhookedWrite,unhooked_trailing:()=>unhookedWrite(true),unhooked_owned:()=>unhookedWrite(true,true),finalize_published:finalizePublishedCertificate};
 
 function run(name){return {name,...(CASES[name]())};}
 module.exports={run,CASES,interleavedRead};

@@ -883,16 +883,9 @@ const shieldByFrame=new Map();
 // The pointer may be reused later, so retain no target evidence after return.
 const activeModifiers=new Map();
 const activeApplyScopes=new Map();
-// --- Atomic damage ledger (shadow reconciliation) -------------------------
-// Attribution (ApplyModifier call stack) and the real HP/shield flow are
-// booked separately. Every genuine native write is credited to the nearest
-// active frame for that target; the root frame's close compares the observed
-// HP/shield endpoints with the accounted debits/heals/rebases. A conserved
-// root transaction proves every frame in it independently of death order,
-// tree depth or interleaving. This is a bounded, O(1)-per-callback structure:
-// only fixed-capacity arrays, never allocation of deferred objects, and no
-// late reads of borrowed game pointers. It runs in shadow mode first and does
-// not change the published wire records until its certificates are accepted.
+// Shadow facts share the bounded HP-context journal, not the statistics wire.
+// The modifier capture plan already owns the target HP and identity on both
+// edges. A target without an independent root-close observation is diagnostic only.
 const ATOMIC_MAX_STACK=32,ATOMIC_MAX_FRAMES=64,ATOMIC_MAX_TARGETS=16,ATOMIC_TX_LIMIT=8;
 const ATOMIC_EPSILON=0.05;
 let atomicFrameSequence=0;
@@ -908,10 +901,8 @@ function atomicFindTarget(tx,targetId){
 }
 function atomicTouchTarget(tx,targetId,hp,shield){
  if(!targetId)return null;
- // Linear scan over the ordered list, not a Map lookup: in the sandboxed VM
- // two equal strings from different realms hash/compare inconsistently, which
- // would silently produce duplicate ledgers for one target.
- for(const ledger of tx.targets)if(ledger.targetId===targetId)return ledger;
+ const existing=atomicFindTarget(tx,targetId);
+ if(existing)return existing;
  if(tx.targets.length>=ATOMIC_MAX_TARGETS){tx.overflowed=true;return null;}
  const ledger={targetId,hpBefore:Number.isFinite(hp)?hp:null,hpAfter:Number.isFinite(hp)?hp:null,
   shieldBefore:Number.isFinite(shield)?shield:null,shieldAfter:Number.isFinite(shield)?shield:null,
@@ -925,39 +916,39 @@ function atomicTouchTarget(tx,targetId,hp,shield){
  tx.targets.push(ledger);return ledger;
 }
 function atomicTopFrameForTarget(tx,targetId){
- for(let i=tx.stack.length-1;i>=0;i--)if(tx.stack[i].targetId===targetId)return tx.stack[i];
+ const raw=activeApplyScopes.get(tx.thread);
+ if(!raw)return null;
+ if(raw.length>ATOMIC_MAX_STACK){tx.overflowed=true;return null;}
+ for(let i=raw.length-1;i>=0;i--){
+  const call=raw[i];
+  // A foreign or untracked frame shields its ancestor from misattribution.
+  if(atomicTargetKey(call.target)===targetId)return tx.frames.get(call.atomicFrameId)??null;
+ }
  return null;
 }
 function atomicTxKey(when,thread){return damageSettlementScope+':'+(thread??'x');}
-// A write hook may run on a different thread than the ApplyModifier that owns
-// the frame. Prefer this thread's transaction; otherwise, when exactly one
-// transaction is open for this settlement scope, attribute to it and mark the
-// target cross-thread so conservation refuses to certify it.
-function atomicOpenTransactionForWrite(targetId,thread){
- const own=atomicTransactions.get(atomicTxKey(null,thread));
- if(own&&!own.closed)return {tx:own,cross:false};
- let found=null;
+// Flag every competing ledger, even if the writing thread has its own root.
+function atomicMarkForeignWrites(targetId,thread){
+ let competing=false;
  for(const tx of atomicTransactions.values()){
-  if(tx.closed||tx.scope!==damageSettlementScope)continue;
-  if(!tx.stack.some(frame=>frame.targetId===targetId))continue;
-  if(found)return null; // ambiguous across threads → refuse
-  found=tx;
+  if(tx.thread===thread)continue;
+  const ledger=atomicFindTarget(tx,targetId);
+  if(ledger){ledger.crossThreadDirty=true;competing=true;}
  }
- return found?{tx:found,cross:true}:null;
+ return competing;
+}
+function atomicOpenTransactionForWrite(targetId,thread){
+ const cross=atomicMarkForeignWrites(targetId,thread);
+ const tx=atomicTransactions.get(atomicTxKey(null,thread));
+ return tx?{tx,cross}:null;
 }
 function atomicRootTransactionFor(when,thread){
  const key=atomicTxKey(when,thread);
  let tx=atomicTransactions.get(key);
- // A closed transaction must never be reused: the next root frame starts a
- // fresh ledger. (Reuse silently dropped every frame after the first.)
- if(tx&&tx.closed)tx=undefined;
  if(!tx){
-  if(atomicTransactions.size>=ATOMIC_TX_LIMIT){
-   const oldest=atomicTransactions.keys().next();
-   if(!oldest.done)atomicTransactions.delete(oldest.value);
-  }
+  if(atomicTransactions.size>=ATOMIC_TX_LIMIT){atomicLedgerOverflowed++;return null;}
   tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:[],
-   closed:false,overflowed:false};atomicTransactions.set(key,tx);
+   enteredAt:when.game_time,overflowed:false};atomicTransactions.set(key,tx);
  }
  return tx;
 }
@@ -968,18 +959,18 @@ function atomicRootTransactionFor(when,thread){
 const ATOMIC_TX_STALE_SECONDS=5;
 function atomicReclaimStaleTransaction(when,thread){
  const tx=atomicTransactions.get(atomicTxKey(when,thread));
- if(!tx||tx.closed)return;
+ if(!tx)return;
  const started=tx.enteredAt;
  if(!Number.isFinite(started)||!Number.isFinite(when?.game_time))return;
  if(when.game_time-started<=ATOMIC_TX_STALE_SECONDS)return;
- tx.overflowed=true;
+ atomicLedgerOverflowed++;
  atomicTransactions.delete(atomicTxKey(when,thread));
 }
 // Hook B: genuine HP change; credit the nearest active same-target frame.
 // Unattributed changes still move the target ledger so conservation stays
 // honest: the total must cover every real debit, attributability or not.
 function atomicHpWrite(targetId,hpBefore,hpAfter,threadId){
- if(stopped||fatal||!enemyDamageReady||!targetId)return;
+ if(!atomicLedgerWire||stopped||fatal||!enemyDamageReady||!targetId)return;
  if(!Number.isFinite(hpBefore)||!Number.isFinite(hpAfter))return;
  try{
   // A setter can bracket a whole attack; only writes inside an open frame
@@ -999,13 +990,13 @@ function atomicHpWrite(targetId,hpBefore,hpAfter,threadId){
    ledger.hpDiscontinuous=true;
   const delta=hpAfter-hpBefore,owner=atomicTopFrameForTarget(tx,targetId);
   if(delta<0){ledger.totalHpDebit+=-delta;if(owner)owner.atomicHpDebit+=-delta;}
-  else if(delta>0){ledger.totalHpHeal+=delta;if(owner)owner.atomicHpHeal+=delta;}
+  else if(delta>0){ledger.totalHpHeal+=delta;}
   ledger.hpAfter=hpAfter;ledger.lastHpAfter=hpAfter;
  }catch(e){/* Atomic accounting never blocks the ordinary HP path. */}
 }
 // Hook C: genuine shield absorption; booked separately from damage frames.
 function atomicShieldWrite(targetId,shieldBefore,shieldAfter,threadId){
- if(stopped||fatal||!enemyDamageReady||!targetId)return;
+ if(!atomicLedgerWire||stopped||fatal||!enemyDamageReady||!targetId)return;
  if(!Number.isFinite(shieldBefore)||!Number.isFinite(shieldAfter))return;
  try{
   if(!atomicTransactions.size)return;
@@ -1025,7 +1016,7 @@ function atomicShieldWrite(targetId,shieldBefore,shieldAfter,threadId){
 }
 // Hook C': MaxHP rebase moves HP without being damage; conserve separately.
 function atomicMaxHpRebase(targetId,hpBefore,hpAfter,threadId){
- if(stopped||fatal||!enemyDamageReady||!targetId)return;
+ if(!atomicLedgerWire||stopped||fatal||!enemyDamageReady||!targetId)return;
  if(!Number.isFinite(hpBefore)||!Number.isFinite(hpAfter))return;
  try{
   if(!atomicTransactions.size)return;
@@ -1037,210 +1028,96 @@ function atomicMaxHpRebase(targetId,hpBefore,hpAfter,threadId){
   // A rebase is itself an observed, accounted move of HP, so it re-anchors the
   // continuity baseline; otherwise the next ordinary setter would look
   // discontinuous even though nothing was missed.
+  if(ledger.lastHpAfter!==null&&Math.abs(ledger.lastHpAfter-hpBefore)>ATOMIC_EPSILON)
+   ledger.hpDiscontinuous=true;
   ledger.totalMaxHpRebase+=hpAfter-hpBefore;ledger.hpAfter=hpAfter;
   ledger.lastHpAfter=hpAfter;
  }catch(e){/* MaxHP rebase accounting is diagnostic until accepted. */}
 }
 // Hook A: ApplyModifier entry only declares attribution context (push frame).
 function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId){
- if(stopped||fatal||!enemyDamageReady)return;
+ if(!atomicLedgerWire||stopped||fatal||!enemyDamageReady)return;
  try{
   // Reclaim a slot stranded by a skipped onLeave before reusing it.
   atomicReclaimStaleTransaction(scope.when,threadId);
   const tx=atomicRootTransactionFor(scope.when,threadId);
+  if(!tx)return;
   if(tx.overflowed||tx.stack.length>=ATOMIC_MAX_STACK||tx.frames.size>=ATOMIC_MAX_FRAMES){
    tx.overflowed=true;return;
   }
-  const target=scope.target,type=scope.mod&&scope.mod.add(0x68).readS32();
-  const frame={frameId:++atomicFrameSequence,txKey:atomicTxKey(scope.when,threadId),
-   parentFrameId:tx.stack.length?tx.stack[tx.stack.length-1].frameId:0,
-   targetId:atomicTargetKey(target),uid:damageTargetUid(target),
-   sourceId:scope.source??null,sourceCharacterUid:scope.sourceCharacterUid??null,
-   damageType:Number.isInteger(type)&&[1,2,3,5].includes(type)?type:null,
-   nominal:scope.settlementAnchor?scope.settlementAnchor.entryAmount:
-    (scope.mod?fp(scope.mod.add(0x30)):null),
-   atomicHpDebit:0,atomicShieldDebit:0,atomicHpHeal:0,
-   enteredAtZero:Number.isFinite(hpBefore)&&hpBefore<=0,
-   exitedAtZero:false,scope};
-  // Anchor the target's baseline from an independent live read at the moment
-  // the ledger first touches it. scope.hpBefore comes from the same hook chain
-  // the ledger accounts with, so using it as the baseline would hide a real
-  // write that happened before this transaction (false conservation).
-  // Key the ledger by the frame's string target id, never the pointer object:
-  // the setter hooks key by string, and mixing the two created duplicate
-  // ledgers for one target (checked by object identity, not by value).
+  const target=scope.target;
+  const frame={frameId:++atomicFrameSequence,
+   parentFrameId:tx.stack.at(-1)?.frameId??0,targetId:atomicTargetKey(target),uid:damageTargetUid(target),
+   atomicHpDebit:0,atomicShieldDebit:0,scope};
   const ledger=atomicTouchTarget(tx,frame.targetId,hpBefore,shieldBefore);
-  if(!ledger)return;
+  if(!ledger){tx.overflowed=true;if(!tx.stack.length)atomicTransactions.delete(atomicTxKey(scope.when,threadId));return;}
+  if(atomicMarkForeignWrites(frame.targetId,threadId))ledger.crossThreadDirty=true;
+  if(enemyHpWrites.has(frame.targetId))ledger.hpDiscontinuous=true;
   tx.frames.set(frame.frameId,frame);
   tx.stack.push(frame);scope.atomicFrameId=frame.frameId;
-  if(tx.enteredAt===undefined&&Number.isFinite(scope.when?.game_time))tx.enteredAt=scope.when.game_time;
  }catch(e){/* Atomic attribution never blocks the existing settlement path. */}
 }
 // Hook A exit: pop frame. When the root frame closes, run the single
 // conservation check per touched target and attach the certificate to each
 // frame's pending hit resolution.
-function atomicFrameExit(scope,hpAfter,shieldAfter,threadId){
- if(stopped||fatal||!enemyDamageReady)return;
- try{
-  if(!sameAtomicScope(scope.when))return;
-  const frameId=scope.atomicFrameId;
-  if(frameId===undefined)return;
-  const tx=atomicTransactions.get(atomicTxKey(scope.when,threadId));
-  const frame=tx?tx.frames.get(frameId):null;
-  if(!frame)return;
-  // Integrity: the popped frame must be the stack top. A mismatch means the
-  // call tree did not close cleanly; discard the transaction conservatively.
-  if(tx.stack.length&&tx.stack[tx.stack.length-1].frameId===frameId)tx.stack.pop();
-  else tx.overflowed=true;
-  if(frame.targetId){
-   const ledger=atomicTouchTarget(tx,frame.targetId,hpAfter,shieldAfter);
-   if(ledger){
-    if(Number.isFinite(hpAfter))ledger.hpAfter=hpAfter;
-    if(Number.isFinite(shieldAfter))ledger.shieldAfter=shieldAfter;
-   }
-  }
-  frame.exitedAtZero=Number.isFinite(hpAfter)&&hpAfter<=0;
-  scope.atomicFrameClosed=frame;
-  // A skipped child onLeave can leave it stuck above the root on the stack.
-  // Closing the root frame (parentFrameId 0) is the authoritative end of the
-  // transaction: drop any stuck inner frames, mark the transaction overflowed
-  // so it can never certify a false "conserved", then close. This keeps a
-  // single leaked callback from stranding the slot for the rest of the round.
-  const lostInner=frame.parentFrameId===0&&tx.stack.length>0;
-  if(lostInner){tx.stack.length=0;tx.overflowed=true;}
-  if(tx.stack.length>0){
-   // A child frame can publish its settlement before the enclosing root
-   // transaction closes, so conservation for it is not known yet. Publish a
-   // provisional certificate now (verified=false) keyed to the child's own
-   // sequence; if its event was already read, the durable table still lets a
-   // later re-read see it, and the root close upgrades it with the verdict.
-   atomicPublishProvisional(frame,tx);
-   return;
-  }
-  atomicCloseTransaction(tx);
- }catch(e){/* Atomic reconciliation is diagnostic until accepted. */}
-}
-// Provisional certificate for a child frame that closed before its root.
-// It carries the child's own atomic debit; verified stays false to avoid
-// claiming a conservation the root transaction has not proven yet.
-function atomicPublishProvisional(frame,tx){
- try{
-  const scope=frame.scope;
-  if(!scope)return;
-  const certificate={version:1,provisional:true,frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,
-   target_uid:frame.uid!==null?String(frame.uid):null,source:frame.sourceId,
-   source_character_uid:frame.sourceCharacterUid,damage_type:frame.damageType,
-   effective_hp_loss:frame.atomicHpDebit,effective_shield_loss:frame.atomicShieldDebit,
-   effective_hp_heal:frame.atomicHpHeal,entered_at_zero_hp:frame.enteredAtZero,
-   exited_at_zero_hp:frame.exitedAtZero,nominal_amount:frame.nominal,verified:false,ledger:null};
-  scope.atomicCertificate=scope.atomicCertificate||certificate;
-  if(scope.settlementRecord&&Number.isSafeInteger(scope.settlementRecord.sequence))
-   if(!atomicEventCertificates.has(scope.settlementRecord.sequence))
-    atomicRememberEventCertificate(scope.settlementRecord,certificate);
- }catch(e){/* Provisional evidence never blocks the existing settlement path. */}
-}
-function atomicCloseTransaction(tx){
- tx.closed=true;
- const conserved=!tx.overflowed;
- for(const ledger of tx.targets){
-  const hasHp=ledger.hpBefore!==null&&ledger.hpAfter!==null;
-  const observedHpDrop=hasHp?ledger.hpBefore-ledger.hpAfter:null;
-  const accountedHpDrop=ledger.totalHpDebit-ledger.totalHpHeal-ledger.totalMaxHpRebase;
-  const hasShield=ledger.shieldBefore!==null&&ledger.shieldAfter!==null;
-  const observedShieldDrop=hasShield?ledger.shieldBefore-ledger.shieldAfter:null;
-  const accountedShieldDrop=ledger.totalShieldDebit-ledger.totalShieldGain;
-  // A setter that reported an HP-before disagreeing with the previous observed
-  // HP-after means a write happened with no setter between them (unhooked path).
-  // The endpoints still match by construction, so only this flag can veto it.
-  const targetConserved=conserved&&!ledger.hasUnclockedShield&&!ledger.crossThreadDirty&&
-   !ledger.hpDiscontinuous&&
-   hasHp&&Math.abs(observedHpDrop-accountedHpDrop)<=Math.max(ATOMIC_EPSILON,Math.abs(accountedHpDrop)*1e-6)&&
-   (!hasShield||Math.abs(observedShieldDrop-accountedShieldDrop)<=Math.max(ATOMIC_EPSILON,Math.abs(accountedShieldDrop)*1e-6));
-  ledger.conserved=targetConserved;
-  if(targetConserved)atomicLedgerConservedFrames++;else atomicLedgerUnconservedFrames++;
-  ledger.observedHpDrop=observedHpDrop;ledger.accountedHpDrop=accountedHpDrop;
-  ledger.observedShieldDrop=observedShieldDrop;ledger.accountedShieldDrop=accountedShieldDrop;
+function atomicFrameExit(scope,end){
+ if(stopped||fatal||!sameAtomicScope(scope.when))return;
+ const key=atomicTxKey(scope.when,scope.tid),tx=atomicTransactions.get(key);
+ const frame=tx?.frames.get(scope.atomicFrameId);
+ if(!frame)return;
+ if(tx.stack.at(-1)===frame)tx.stack.pop();
+ else tx.overflowed=true;
+ if(frame.parentFrameId!==0)return;
+ if(tx.stack.length)tx.overflowed=true;
+ atomicTransactions.delete(key);
+ const ledger=atomicFindTarget(tx,frame.targetId);
+ if(ledger&&frame.uid&&sameMitigationTime(scope.when,end)&&sameAtomicScope(end)){
+  try{
+   // The target HP/UID at this invocation's leave comes from the existing
+   // owned modifier layout in ArkPie. Never revisit a retired child object.
+   const target=scope.mod.add(0x10).readPointer();
+   if(atomicTargetKey(target)===frame.targetId&&damageTargetUid(target)===frame.uid)
+    ledger.closingHp=targetHp(target);
+  }catch(e){/* Missing closing observation is not an HP certificate. */}
  }
  if(tx.overflowed)atomicLedgerOverflowed++;
- // Attach each frame's certificate to its scope for the wire proof, and (when
- // its settlement event already published) to the durable per-sequence table.
+ for(const ledger of tx.targets){
+  const observed=Number.isFinite(ledger.hpBefore)&&Number.isFinite(ledger.closingHp)
+   ?ledger.hpBefore-ledger.closingHp:null;
+  const accounted=ledger.totalHpDebit-ledger.totalHpHeal-ledger.totalMaxHpRebase;
+  const issue=tx.overflowed?'transaction_incomplete':ledger.crossThreadDirty?'cross_thread':
+   ledger.hpDiscontinuous?'hp_discontinuous':observed===null?'closing_hp_unavailable':
+   Math.abs(observed-accounted)>Math.max(ATOMIC_EPSILON,Math.abs(accounted)*1e-6)?'hp_residual':null;
+  ledger.audit={hp_before:ledger.hpBefore,hp_after:ledger.closingHp??null,
+   total_hp_debit:ledger.totalHpDebit,total_hp_heal:ledger.totalHpHeal,
+   total_maxhp_rebase:ledger.totalMaxHpRebase,observed_hp_drop:observed,
+   accounted_hp_drop:accounted,overflowed:tx.overflowed,hp_issue:issue};
+ }
  for(const frame of tx.frames.values()){
-  const ledger=frame.targetId?atomicFindTarget(tx,frame.targetId):null;
-  const scope=frame.scope;
-  if(!scope)continue;
-  const certificate={version:1,frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,
-   target_uid:frame.uid!==null?String(frame.uid):null,source:frame.sourceId,
-   source_character_uid:frame.sourceCharacterUid,damage_type:frame.damageType,
-   effective_hp_loss:frame.atomicHpDebit,effective_shield_loss:frame.atomicShieldDebit,
-   effective_hp_heal:frame.atomicHpHeal,entered_at_zero_hp:frame.enteredAtZero,
-   exited_at_zero_hp:frame.exitedAtZero,nominal_amount:frame.nominal,
-   verified:!!ledger&&ledger.conserved,
-   ledger:ledger?{hp_before:ledger.hpBefore,hp_after:ledger.hpAfter,
-    shield_before:ledger.shieldBefore,shield_after:ledger.shieldAfter,
-    total_hp_debit:ledger.totalHpDebit,total_hp_heal:ledger.totalHpHeal,
-    total_maxhp_rebase:ledger.totalMaxHpRebase,total_shield_debit:ledger.totalShieldDebit,
-    total_shield_gain:ledger.totalShieldGain,
-    observed_hp_drop:ledger.observedHpDrop,accounted_hp_drop:ledger.accountedHpDrop,
-    observed_shield_drop:ledger.observedShieldDrop,
-    accounted_shield_drop:ledger.accountedShieldDrop,
-    overflowed:tx.overflowed}:null};
-  scope.atomicCertificate=certificate;
-  // Register by the published settlement event's own sequence. An earlier
-  // provisional entry (child read before root close) is upgraded in place.
-  if(scope.settlementRecord&&Number.isSafeInteger(scope.settlementRecord.sequence))
-   atomicRememberEventCertificate(scope.settlementRecord,certificate);
-  else atomicLedgerUnpublishedFrames++;
+  const ledger=atomicFindTarget(tx,frame.targetId)?.audit,event=frame.scope.settlementRecord;
+  if(!ledger||!Number.isSafeInteger(event?.sequence)||event.target_instance!==frame.targetId||
+     event.target_uid!==String(frame.uid)){
+   atomicLedgerUnpublishedFrames++;continue;
+  }
+  const hpVerified=ledger.hp_issue===null;
+  if(hpVerified)atomicLedgerConservedFrames++;else atomicLedgerUnconservedFrames++;
+  const stamp=event.native_autochess_scope;
+  // The journal owns retention and ACK. Its delivery watermark can be later
+  // than the hit it describes; event_sequence always names the original hit.
+  recordHpContext({kind:'atomic_settlement_shadow',version:1,root_frame_id:scope.atomicFrameId,
+   frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,event_sequence:event.sequence,
+   frame:event.frame,game_time:event.game_time,
+   round:stamp?.status==='available'?stamp.round:null,phase:stamp?.status==='available'?stamp.phase:null,
+   target_uid:event.target_uid,source:event.source,source_character_uid:event.source_character_uid??null,
+   damage_type:event.damage_type,legacy_complete:event.settlement_complete===true,legacy_hp_loss:event.amount,
+   nominal_amount:event.nominal_amount??null,effective_hp_loss:frame.atomicHpDebit,
+   observed_shield_loss:frame.atomicShieldDebit,hp_verified:hpVerified,shield_verified:false,ledger});
  }
- tx.frames.clear();tx.targets.length=0;
-}
-// Late-arriving child certificates: a frame's scope certificate is computed
-// only when its root transaction closes, which can be after the child's own
-// settlement event was already queued and frozen. Keep a bounded table keyed
-// by the published event so the read path can attach the certificate without
-// mutating frozen stored events.
-const atomicEventCertificates=new Map();
-const ATOMIC_CERT_LIMIT=4096;
-function atomicRememberEventCertificate(event,cert){
- if(!event||!Number.isSafeInteger(event.sequence)||!cert)return;
- if(atomicEventCertificates.size>=ATOMIC_CERT_LIMIT){
-  const oldest=atomicEventCertificates.keys().next();
-  if(!oldest.done)atomicEventCertificates.delete(oldest.value);
- }
- atomicEventCertificates.set(event.sequence,cert);
-}
-// Bind a scope's already-computed certificate at the one place that always
-// knows the published sequence. A settlement first published by the finalize
-// / unverified path (after the root frame closed) would otherwise never be in
-// the durable table; this closes that ordering hole.
-function atomicBindCertificateOnPublish(scope,event){
- if(!scope||!event)return;
- const certificate=scope.atomicCertificate;
- if(!certificate)return;
- atomicRememberEventCertificate(event,certificate);
-}
-// Attach any known atomic certificate to a settled event on the read path.
-// An already-attached provisional certificate must still be upgraded once the
-// durable table holds the final conserved verdict for the same sequence.
-function atomicDecorateEvent(event){
- if(globalThis.arkdpsAtomicLedgerWire!==true||!event||event.kind!=='damage_settlement')return event;
- const cert=atomicEventCertificates.get(event.sequence);
- if(!cert)return event;
- const current=event.atomic_settlement;
- if(current){
-  // Keep an already-final certificate; replace a provisional one only when the
-  // table now has a non-provisional verdict.
-  if(current.provisional!==true||cert.provisional===true)return event;
- }
- return {...event,atomic_settlement:cert,proof:{...(event.proof||{}),atomic_settlement:cert}};
 }
 function atomicLedgerQuality(){
- let open=0;
- for(const tx of atomicTransactions.values())if(!tx.closed)open++;
- return {atomic_ledger_version:1,atomic_ledger_wire:atomicLedgerWire,
-  transactions:atomicTransactions.size,transactions_open:open,
+ return {atomic_ledger_version:1,atomic_ledger_wire:true,transactions_open:atomicTransactions.size,
   conserved_frames:atomicLedgerConservedFrames,unconserved_frames:atomicLedgerUnconservedFrames,
-  overflowed_transactions:atomicLedgerOverflowed,
-  certificates:atomicEventCertificates.size,unpublished_frames:atomicLedgerUnpublishedFrames};
+  overflowed_transactions:atomicLedgerOverflowed,unpublished_frames:atomicLedgerUnpublishedFrames};
 }
 let atomicLedgerConservedFrames=0,atomicLedgerUnconservedFrames=0,atomicLedgerOverflowed=0;
 let atomicLedgerUnpublishedFrames=0;
@@ -1785,8 +1662,8 @@ function markShieldUnknown(frame,target){
 // An unmeasured shield change on this target cannot be reconciled. Flag any
 // open root transaction that already touches it so conservation refuses it.
 function atomicMarkUnclockedShield(targetId){
+ if(!atomicLedgerWire)return;
  for(const tx of atomicTransactions.values()){
-  if(tx.closed)continue;
   if(targetId===null){for(const ledger of tx.targets)ledger.hasUnclockedShield=true;continue;}
   const ledger=atomicFindTarget(tx,targetId);
   if(ledger)ledger.hasUnclockedShield=true;
@@ -2467,7 +2344,6 @@ function readEvents(after,through){
  if(!envelope.ready)return result;
  if(error||stopped)return result;
  result.events=queue.slice(after-eventStore.acknowledged,through-eventStore.acknowledged);
- if(globalThis.arkdpsAtomicLedgerWire===true)result.events=result.events.map(atomicDecorateEvent);
  if(after===through&&typeof probeAdapter.baselineEnvelope==='function'){
   try{
    Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.acknowledged,through),
@@ -2516,7 +2392,7 @@ function readTerminalEvents(after,through,advanceReadWatermark=true){
   return reject('terminal_queue_incomplete');
  if(currentTerminalBoundary(boundary)!==boundary||sequence!==fence.sequence||epoch!==fence.epoch
     ||active||activeHooks.size)return reject('terminal_fence_changed');
- Object.assign(result,{events:globalThis.arkdpsAtomicLedgerWire===true?records.map(atomicDecorateEvent):records,
+ Object.assign(result,{events:records,
   hp_context:hpContext.filter(item=>after<item.eventSequence&&item.eventSequence<=through)
   .map(item=>item.context),retry:false,frame:boundary.frame,game_time:boundary.game_time,
   terminal_boundary:boundary});
@@ -2635,7 +2511,6 @@ function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,
   const instance=verifiedSourceInstance(scope);if(instance)evidence.source_instance_uid=instance;
   const event=record(scope.source,'damage_settlement',real===0?0:-real,when,proof,
          {...evidence,...reduction},scope.sourceCharacterUid);
-  if(event)atomicBindCertificateOnPublish(scope,event);
   if(event){scope.settlementRecordEmitted=true;scope.settlementRecord=event;}
   return event;
  }catch(e){
@@ -2801,7 +2676,6 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
                     targetCommit&&exactEvidence===scope.closedOutputSettlement?.evidence?'Entity.OnAfterOutputDamage+Entity.ApplyModifier':
                     targetCommit?'Unit.OnTakeDamage+Entity.ApplyModifier':undefined,
                    complete:consistent&&absorbed!==null&&!scope.numericShieldUnknown&&!unverified});
- if(event)atomicBindCertificateOnPublish(recipient,event);
  if(event){scope.settlementRecordEmitted=true;scope.settlementRecord=event;}
  if(event&&targetCommit&&!hpWriterCommit&&capturedHp&&[1,2,3].includes(type))
   rememberNestedOrdinarySettlement(scope,when,exactEvidence,event);
@@ -4228,15 +4102,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(raw?.length===0)activeApplyScopes.delete(this.tid);
     }
     if(this.tracksModifier){
-     // Close the attribution frame first: conservation of the root transaction
-     // must be available while this frame's settlement record is still being
-     // published. The target's HP endpoints come from the genuine setter
-     // hooks, never a late read of the borrowed Modifier&target pointer here.
-     // The frame gate is the push gate: atomicFrameEnter only sets
-     // atomicFrameId on an owned Entity.ApplyModifier (type != 4), so matching
-     // on it here keeps enter/exit symmetric by construction.
-     if(this.name==='Entity.ApplyModifier'&&this.atomicFrameId!==undefined)atomicFrameExit(this,NaN,NaN,this.tid);
-     finalizeModifierSettlement(this,endStamp);
+     try{finalizeModifierSettlement(this,endStamp);}
+     finally{
+      if(this.atomicFrameId!==undefined)atomicFrameExit(this,endStamp);
+     }
      leaveModifier(this);
     }
     if(this.started){active--;const left=(activeHooks.get(this.name)||1)-1;if(left>0)activeHooks.set(this.name,left);else activeHooks.delete(this.name);}

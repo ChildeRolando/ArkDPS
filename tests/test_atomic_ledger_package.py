@@ -7,7 +7,6 @@ variable. A source checkout with no manifest stays off unless the env opts in.
 import json
 from pathlib import Path
 
-import pytest
 
 import desktop_bridge
 from native_pc import internal_entry
@@ -60,36 +59,33 @@ def test_probe_source_carries_the_gate_for_a_test_install(tmp_path, monkeypatch)
     assert not off.startswith('globalThis.arkdpsAtomicLedgerWire = true;\n')
 
 
-def _drain(*events):
-    return {'events': list(events)}
+def _shadow():
+    return {'kind': 'atomic_settlement_shadow', 'version': 1, 'event_sequence': 3,
+            'root_frame_id': 2, 'frame_id': 2, 'source': 'char_1', 'target_uid': '9',
+            'target_instance': '0xbad', 'legacy_complete': False, 'hp_verified': True,
+            'effective_hp_loss': 40,
+            'ledger': {'hp_before': 100, 'hp_after': 60, 'total_hp_debit': 40,
+                       'total_hp_heal': 0, 'total_maxhp_rebase': 0,
+                       'observed_hp_drop': 40, 'accounted_hp_drop': 40,
+                       'overflowed': False, 'hp_issue': None, 'pointer': '0xbad'}}
 
 
-def test_per_hit_journal_keeps_flat_facts_and_certificate():
-    hit = {'kind': 'damage_settlement', 'sequence': 3, 'frame': 10, 'game_time': 1.0, 'source': 'char_1',
-           'amount': 42, 'target': 'enemy_a', 'target_uid': '9', 'damage_type': 1, 'real_delta': -40,
-           'hp_before': 100, 'hp_after': 60, 'nominal_amount': 45, 'settlement_complete': True,
-           'proof': {'evidence_method': 'Entity.ApplyModifier', 'raw': 'x'},
-           'atomic_settlement': {'version': 1, 'frame_id': 2, 'parent_frame_id': 0, 'verified': True,
-                                 'effective_hp_loss': 40, 'effective_shield_loss': 0,
-                                 'ledger': {'observed_hp_drop': 40, 'accounted_hp_drop': 40,
-                                            'overflowed': False, 'pointer': '0xbad'}}}
-    out = desktop_bridge._per_hit_journal('drain', _drain(hit, {'kind': 'healing', 'sequence': 4}),
-                                          atomic_wire=True)
-    assert len(out) == 1
-    assert out[0]['amount'] == 42 and out[0]['evidence_method'] == 'Entity.ApplyModifier'
-    assert out[0]['atomic_settlement']['verified'] is True
-    assert out[0]['atomic_settlement']['ledger'] == {'observed_hp_drop': 40, 'accounted_hp_drop': 40,
-                                                     'overflowed': False}
+def test_shadow_journal_projects_pointer_free_bounded_notes():
+    output = desktop_bridge._shadow_diagnostics({'hp_context': [{}, _shadow(), _shadow()]}, limit=1)
+    hit, = output
+    assert hit['hp_verified'] is True and hit['shield_verified'] is False
+    assert hit['effective_hp_loss'] == 40 and hit['event_sequence'] == 3
+    assert '0xbad' not in json.dumps(output)
 
 
-def test_per_hit_journal_hides_certificate_when_gate_is_off():
-    hit = {'kind': 'damage_settlement', 'sequence': 1, 'amount': 5,
-           'atomic_settlement': {'version': 1, 'verified': True}}
-    out = desktop_bridge._per_hit_journal('drain', _drain(hit), atomic_wire=False)
-    assert 'atomic_settlement' not in out[0]
+def test_shadow_journal_rechecks_conservation_even_when_flag_is_true():
+    hit = _shadow()
+    hit['ledger']['hp_after'] = 90
+    output, = desktop_bridge._shadow_diagnostics({'hp_context': [hit]}, limit=1)
+    assert output['hp_verified'] is False
+    assert output['ledger']['hp_issue'] == 'incomplete_diagnostic'
 
 
-def test_per_hit_journal_ignores_other_kinds_and_empty():
-    assert desktop_bridge._per_hit_journal('published', _drain(), atomic_wire=True) is None
-    assert desktop_bridge._per_hit_journal('drain', {'events': [{'kind': 'healing'}]},
-                                           atomic_wire=True) is None
+def test_shadow_journal_does_not_take_notes_from_canonical_events():
+    assert desktop_bridge._shadow_diagnostics({'events': [_shadow()]}, limit=2) == []
+    assert desktop_bridge._shadow_diagnostics({'hp_context': [_shadow()]}, limit=0) == []

@@ -192,7 +192,7 @@ public partial class MainWindow : Window
                 return;
             }
             if (App.InstalledVersion is { } version && !App.BridgeArguments.Contains("--offline")
-                && !App.CooperativeEventPackage && !App.NativeHookCandidate)
+                && !App.CooperativeEventPackage && !App.NativeHookCandidate && App.DevelopmentLabel is null)
                 _ = CheckForUpdates(ReleaseUpdates.Public, version, manual: false);
             if(App.Verification!=null) await Verify(App.Verification);
         }

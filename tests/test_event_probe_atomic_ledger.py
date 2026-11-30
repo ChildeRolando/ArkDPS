@@ -23,7 +23,7 @@ def producer():
 
 def events(report):
     skip = ('name', 'observed', 'resid_read')
-    return [value for key, value in report.items() if key not in skip and isinstance(value, dict)]
+    return [value for key, value in report.items() if key not in skip and isinstance(value, dict) and 'cert' in value]
 
 
 def test_children_before_parent_keeps_each_true_child_and_zero_parent(producer):
@@ -33,7 +33,7 @@ def test_children_before_parent_keeps_each_true_child_and_zero_parent(producer):
     # physical parent a legitimate zero, never an "unverified hit".
     assert [(e['amount'], e['complete']) for e in events_] == [(1, True), (1, True), (0, False)]
     certs = [e['cert'] for e in events_]
-    assert all(c['verified'] is True for c in certs)
+    assert all(c['hp_verified'] is True for c in certs)
     assert [c['effective_hp_loss'] for c in certs] == [1, 1, 0]
     assert certs[0]['parent_frame_id'] != 0 and certs[2]['parent_frame_id'] == 0
 
@@ -42,7 +42,7 @@ def test_interleaved_parent_kill_credits_each_observed_debit(producer):
     report = producer['interleaved_parent_kill']
     certs = [e['cert'] for e in events(report)]
     assert [c['effective_hp_loss'] for c in certs] == [600, 172]
-    assert all(c['verified'] is True for c in certs)
+    assert all(c['hp_verified'] is True for c in certs)
     # The root frame carries the parent's cumulative 172 debit; the child
     # carries the terminal 600. Neither is inferred from the other.
     root = next(c for c in certs if c['parent_frame_id'] == 0)
@@ -54,14 +54,14 @@ def test_three_level_tree_keeps_each_depths_own_debit(producer):
     certs = [e['cert'] for e in events(report)]
     # leaf (depth 2) 3, middle (depth 1) 4, parent (depth 0) 10
     assert sorted(c['effective_hp_loss'] for c in certs) == [3, 4, 10]
-    assert all(c['verified'] is True for c in certs)
+    assert all(c['hp_verified'] is True for c in certs)
     assert len({c['parent_frame_id'] for c in certs}) >= 2
 
 
 def test_maxhp_rebase_does_not_pollute_the_damage_frame(producer):
     report = producer['max_hp_rebase']
     certs = [e['cert'] for e in events(report)]
-    assert len(certs) == 1 and certs[0]['verified'] is True
+    assert len(certs) == 1 and certs[0]['hp_verified'] is True
     # Rebase dropped HP 100 -> 50, then a real 30 debit took it to 20.
     assert certs[0]['effective_hp_loss'] == 30
     ledger = certs[0]['ledger']
@@ -72,7 +72,7 @@ def test_maxhp_rebase_does_not_pollute_the_damage_frame(producer):
 def test_cross_target_billing_stays_on_the_hit_target(producer):
     report = producer['cross_target_splash']
     certs = [e['cert'] for e in events(report)]
-    assert len(certs) == 1 and certs[0]['verified'] is True
+    assert len(certs) == 1 and certs[0]['hp_verified'] is True
     assert certs[0]['effective_hp_loss'] == 30
 
 
@@ -85,24 +85,17 @@ def test_every_reported_certificate_is_conserved(producer):
             assert ledger is not None, name
             assert abs(ledger['observed_hp_drop'] - ledger['accounted_hp_drop']) <= 0.05, name
             assert ledger['overflowed'] is False, name
-            assert cert['verified'] is True, name
+            assert cert['hp_verified'] is True, name
 
 
-def test_certificate_is_present_even_when_events_are_read_before_root_close(producer):
-    """The real capture loop reads after each batch, not after the root closes.
-
-    A child that settles while its root transaction is still open must still
-    carry evidence at read time (provisional, verified=false), and a later read
-    of the same sequence must upgrade it to a conserved certificate.
-    """
+def test_acked_child_gets_final_diagnostic_without_mutating_legacy_hit(producer):
     report = producer['interleaved_read']
-    observed = report['observed']
-    assert [item['has_cert'] for item in observed] == [True, True]
-    # The child (first) was read before the root closed: provisional only.
-    assert observed[0]['provisional'] is True and observed[0]['verified'] is False
-    # The root (second) is final and the durable record upgrades the child too.
-    final = {item['seq']: item['verified'] for item in report['resid_read']}
-    assert final and all(final.values())
+    assert report['first_pending'] and report['child_unchanged'] and report['next_has_no_attached_cert']
+    notes = report['notes']
+    assert len(notes) == 2
+    child = next(note for note in notes if note['event_sequence'] == report['child_sequence'])
+    assert child['hp_verified'] is True and child['shield_verified'] is False
+    assert child['effective_hp_loss'] == 3
 
 
 def test_sequential_frames_each_open_a_fresh_conserved_transaction(producer):
@@ -121,7 +114,7 @@ def test_unhooked_write_is_not_certified_conserved(producer):
     """A direct HP store past the setter hook must fail the independent audit.
 
     Every hook-derived endpoint moves with the ghost write, so only the
-    separate live anchor read can catch it; the frame must not be verified.
+    independent owned closing HP can catch it; the frame must not be verified.
     """
     assert producer['unhooked_write']['unhooked_verified'] is False
 
@@ -131,3 +124,21 @@ def test_finalize_published_settlement_still_binds_a_certificate(producer):
     report = producer['finalize_published']
     assert report['has_cert'] is True
     assert report['unpublished'] == 0
+
+
+def test_unobserved_write_after_last_setter_yields_hp_residual(producer):
+    report = producer['unhooked_trailing']
+    assert report['unhooked_verified'] is False
+    assert report['ledger']['hp_issue'] == 'hp_residual'
+    assert report['ledger']['observed_hp_drop'] == 55
+    assert report['ledger']['accounted_hp_drop'] == 5
+
+
+def test_owned_leave_and_native_publication_keep_shadow_facts_off_the_event(producer):
+    report = producer['unhooked_owned']
+    assert report['owned'] == {'complete': [True] * 4, 'late_live_reads': 0}
+    assert report['publication'] == {'stable': True, 'ack_clean': True}
+    assert report['canonical'] is True
+    assert report['unhooked_verified'] is False
+    assert report['ledger']['observed_hp_drop'] == 55
+    assert report['ledger']['accounted_hp_drop'] == 5
