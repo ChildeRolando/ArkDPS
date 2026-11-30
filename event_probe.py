@@ -259,7 +259,7 @@ def request_capture_pause(observer, paused, revision):
     return result
 
 
-def event_processing_payload(record):
+def event_processing_payload(record, *, atomic_hp=None):
     """Remove transport evidence while retaining the untouched replay record.
 
     Native AutoChess scope is checked by the acquisition/attribution boundary;
@@ -267,6 +267,23 @@ def event_processing_payload(record):
     """
     payload = dict(record)
     proof = payload.pop('proof', None)
+    marker = proof.get('atomic_hp_pending') if isinstance(proof, dict) else None
+    if marker is not None:
+        if not isinstance(atomic_hp, dict) or record.get('sequence') not in atomic_hp:
+            raise StreamGap('atomic HP hit has no validated canonical root receipt')
+        hp = atomic_hp[record['sequence']]
+        if hp is not None:
+            if type(hp) not in (int, float) or not isfinite(hp) or hp < 0:
+                raise StreamGap('invalid resolved atomic HP component')
+            old = payload.get('amount')
+            unchanged = type(old) in (int, float) and isfinite(old) and abs(old - hp) <= 1e-7
+            payload['amount'] = hp
+            if not unchanged:
+                # A per-frame sum is not one synthetic HP interval. Do not
+                # turn its success into shield, nominal or overkill evidence.
+                payload['settlement_complete'] = False
+                for key in ('real_delta', 'hp_before', 'hp_after', 'killed', 'settled_after_nested_kill'):
+                    payload.pop(key, None)
     payload.pop('native_autochess_scope', None)
     payload.pop('enemy_birth_proof', None)
     payload.pop('elemental_bar_birth', None)
@@ -1138,8 +1155,17 @@ def _round_start_mark(sample, point):
 
 def _round_start_quality(quality, current_mark):
     versions = {'quality_contract_version': 1, 'source_attribution_version': 1,
-                'partial_damage_version': 7, 'damage_settlement_quality_version': 1}
+                'partial_damage_version': quality.get('partial_damage_version') if isinstance(quality, dict) else None,
+                'damage_settlement_quality_version': 1}
     if (not isinstance(quality, dict)
+            or versions['partial_damage_version'] not in (7, 8)
+            or versions['partial_damage_version'] == 8 and (
+                type(quality.get('atomic_hp_settlement_version')) is not int
+                or quality['atomic_hp_settlement_version'] != 1
+                or type(current_mark.get('partial_damage_version')) is not int
+                or current_mark.get('partial_damage_version') != 8
+                or type(current_mark.get('atomic_hp_settlement_version')) is not int
+                or current_mark.get('atomic_hp_settlement_version') != 1)
             or any(type(quality.get(key)) is not int or quality[key] != value for key, value in versions.items())
             or any(type(quality.get(key)) is not bool for key in _ROUND_START_QUALITY_FLAGS)
             or not _round_start_integer(quality.get('damage_settlement_scope'))
@@ -1152,7 +1178,7 @@ def _round_start_quality(quality, current_mark):
         if (not isinstance(values, list) or len(values) > 2048
                 or any(not isinstance(value, str) or not 0 < len(value) <= 200 for value in values)):
             raise StreamGap('invalid AutoChess round-start source quality')
-    fields = (*versions, 'damage_settlement_scope', *_ROUND_START_QUALITY_FLAGS,
+    fields = (*versions, 'atomic_hp_settlement_version', 'damage_settlement_scope', *_ROUND_START_QUALITY_FLAGS,
               *lists, *_ROUND_START_QUALITY_OPTIONAL)
     return {key: deepcopy(quality[key]) for key in fields if key in quality}
 
