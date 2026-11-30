@@ -5,7 +5,11 @@ const vm=require('node:vm');
 const fixed=x=>BigInt(Math.round(x*4294967296));
 function run({scenario='owned',platform='native_pc',owned=false,wire=true}={}){
  const {f,source,explicit,enemy}=harness({platform,wire});
- const target=enemy('enemy_9029_acfnc_2',501),foreign=f.unit('enemy_external_source',31);
+ const target=scenario.startsWith('friendly')?explicit:enemy('enemy_9029_acfnc_2',501),foreign=f.unit('enemy_external_source',31);
+ if(scenario.startsWith('friendly')){
+  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
+  f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));
+ }
  f.write(target.add(0x40),fixed(100));
  const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,foreign,target],{hpWriters:true}):null;
  const apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity);
@@ -38,6 +42,7 @@ function run({scenario='owned',platform='native_pc',owned=false,wire=true}={}){
     frame.scope.settlementRecord={...frame.scope.settlementRecord,[bindingField]:bindingValue};
     if(bindingField!==undefined)queueSettlementScopes.set(frame.scope.settlementRecord,frame.scope.when.settlementScope);})()`,f.context);
  }
+ if(scenario==='friendly_unknown')f.write(target,f.ptr(0));
  apply.onLeave.call(outer);
  const replay=held?.finish(),batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
  return {events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow'),replay,
@@ -46,11 +51,11 @@ function run({scenario='owned',platform='native_pc',owned=false,wire=true}={}){
 }
 module.exports={run};
 if(require.main===module){const reports={};for(const platform of ['native_pc','mumu'])reports[platform]=Object.fromEntries(
- ['owned','foreign','foreign_tiny','foreign_zero','foreign_heal','unpublished','unpublished_tiny','unpublished_zero','duplicate','allocation_residual','allocation_nonfinite','root_unpublished',
+ ['owned','foreign','foreign_tiny','foreign_zero','foreign_heal','unpublished','unpublished_tiny','unpublished_zero','duplicate','allocation_residual','allocation_nonfinite','root_unpublished','friendly','friendly_unknown',
   'binding_source','binding_uid','binding_type','binding_sequence','binding_kind','binding_time','binding_scope','binding_detached'].map(scenario=>[scenario,run({scenario,platform})]));
  reports.owned=Object.fromEntries(['owned','foreign','unpublished','unpublished_zero'].map(scenario=>[scenario,run({scenario,owned:true})]));
  reports.off=run({wire:false});
  reports.offCases=Object.fromEntries(['native_pc','mumu'].map(platform=>[platform,Object.fromEntries(
-  ['owned','foreign','foreign_tiny','foreign_zero','foreign_heal','unpublished','unpublished_zero']
+  ['owned','foreign','foreign_tiny','foreign_zero','foreign_heal','unpublished','unpublished_zero','friendly','friendly_unknown']
    .map(scenario=>[scenario,run({scenario,platform,wire:false})]))]));
  console.log(JSON.stringify(reports));}

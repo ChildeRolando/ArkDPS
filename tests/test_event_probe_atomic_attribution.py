@@ -105,7 +105,7 @@ def test_one_canonical_event_cannot_certify_two_different_frames(reports, platfo
 
 @pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
 @pytest.mark.parametrize('scenario', ['owned', 'foreign', 'foreign_tiny', 'foreign_zero',
-                                      'foreign_heal', 'unpublished', 'unpublished_zero'])
+                                      'foreign_heal', 'unpublished', 'unpublished_zero', 'friendly', 'friendly_unknown'])
 def test_each_ordinary_callback_flow_keeps_the_canonical_wire_unchanged(reports, platform, scenario):
     assert reports[platform][scenario]['events'] == reports['offCases'][platform][scenario]['events']
     assert reports['offCases'][platform][scenario]['notes'] == []
@@ -145,3 +145,20 @@ def test_target_readiness_counters_do_not_depend_on_the_presence_of_diagnostic_r
         assert quality['frame_attribution_unverified_targets'] == rejected
         assert quality['frame_attribution_verified_targets'] == 1 - rejected
         assert quality['unbound_hp_frames'] == unbound
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
+def test_proved_friendly_domain_is_not_an_enemy_frame_binding_failure(reports, platform):
+    report = reports[platform]['friendly']
+    assert not any(e['kind'] == 'damage_settlement' for e in report['events'])
+    assert report['notes'] == []
+    assert report['quality']['frame_attribution_outside_targets'] == 1
+    assert report['quality']['frame_attribution_unverified_targets'] == 0
+    assert report['quality']['unbound_hp_frames'] == 0
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
+def test_unreadable_closing_domain_cannot_reuse_an_opening_friendly_exclusion(reports, platform):
+    report = reports[platform]['friendly_unknown']
+    assert report['quality']['frame_attribution_outside_targets'] == 0
+    assert report['quality']['frame_attribution_unverified_targets'] == 1

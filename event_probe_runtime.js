@@ -792,7 +792,10 @@ function captureSettlementFailureSample(scope,when,reason,evidence={}){
 }
 function finalizeUnverifiedSettlement(scope,when){
  if(!enemyDamageReady)return;
- if(scope.settlementDomainEntry&&settlementScopeQualification(scope,when)==='outside')return;
+ if(scope.settlementDomainEntry){
+  scope.settlementOutsideDomain=settlementScopeQualification(scope,when)==='outside';
+  if(scope.settlementOutsideDomain)return;
+ }
  if(!scope.settlementCandidate||scope.settlementRecordEmitted||scope.settlementNoConsumption)return;
  let amount=null;
  try{amount=fp(scope.mod.add(0x30));}catch(e){/* Entry evidence still requires an explicit gap. */}
@@ -908,6 +911,7 @@ function atomicTouchTarget(tx,targetId,hp,shield){
   shieldBefore:Number.isFinite(shield)?shield:null,shieldAfter:Number.isFinite(shield)?shield:null,
   totalHpDebit:0,totalHpHeal:0,totalMaxHpRebase:0,totalShieldDebit:0,totalShieldGain:0,
   unattributedHpDebit:0,attributedHpDebit:0,eventBoundHpDebit:0,unboundHpDebit:0,
+  frameCount:0,outsideFrames:0,outsideEnemyDomain:false,
   hasUnclockedShield:false,crossThreadDirty:false,completedHpWriters:0,terminalHpWriters:0,fakeDeathHpWriters:0,
   // Set when a setter reports an HP-before that differs from the last observed
   // HP-after for this target: a write happened with no observed setter between
@@ -1151,12 +1155,11 @@ function atomicFrameExit(scope,end){
  for(const frame of tx.frames.values()){
   const ledger=atomicFindTarget(tx,frame.targetId);
   if(!ledger)continue;
+  ledger.frameCount++;
+  if(frame.scope.settlementOutsideDomain===true)ledger.outsideFrames++;
   ledger.attributedHpDebit+=frame.atomicHpDebit;
   if(frame.atomicEventBound)ledger.eventBoundHpDebit+=frame.atomicHpDebit;
-  else{
-   ledger.unboundHpDebit+=frame.atomicHpDebit;
-   if(frame.atomicHpDebit>0)atomicUnboundHpFrames++;
-  }
+  else ledger.unboundHpDebit+=frame.atomicHpDebit;
  }
  for(const ledger of tx.targets){
   const observed=Number.isFinite(ledger.hpBefore)&&Number.isFinite(ledger.closingHp)
@@ -1175,7 +1178,11 @@ function atomicFrameExit(scope,end){
    ledger.unboundHpDebit>0?'event_binding_incomplete':
    Math.abs(ledger.attributedHpDebit+ledger.unattributedHpDebit-ledger.totalHpDebit)>tolerance||
    Math.abs(ledger.eventBoundHpDebit+ledger.unboundHpDebit-ledger.attributedHpDebit)>tolerance?'attribution_residual':null;
-  if(attributionIssue===null)atomicFrameAttributionVerifiedTargets++;
+  // Reuse the existing final enemy-domain decision, never infer exclusion
+  // from a CID prefix or reread a retired frame. Mixed/unknown domains fail.
+  ledger.outsideEnemyDomain=ledger.frameCount>0&&ledger.outsideFrames===ledger.frameCount;
+  if(ledger.outsideEnemyDomain)atomicFrameAttributionOutsideTargets++;
+  else if(attributionIssue===null)atomicFrameAttributionVerifiedTargets++;
   else atomicFrameAttributionUnverifiedTargets++;
   ledger.audit={attributed_hp_debit:ledger.attributedHpDebit,event_bound_hp_debit:ledger.eventBoundHpDebit,
    unattributed_hp_debit:ledger.unattributedHpDebit,unbound_hp_debit:ledger.unboundHpDebit,
@@ -1187,7 +1194,9 @@ function atomicFrameExit(scope,end){
    fake_death_hp_writers:ledger.fakeDeathHpWriters};
  }
  for(const frame of tx.frames.values()){
-  const ledger=atomicFindTarget(tx,frame.targetId)?.audit,event=frame.scope.settlementRecord;
+  const targetLedger=atomicFindTarget(tx,frame.targetId),ledger=targetLedger?.audit,event=frame.scope.settlementRecord;
+  if(targetLedger&&!targetLedger.outsideEnemyDomain&&!frame.atomicEventBound&&frame.atomicHpDebit>0)
+   atomicUnboundHpFrames++;
   // Retain already-negative clock/scope diagnostics for an exact canonical
   // identity, but never emit a successful HP fact against an unbound frame.
   if(!ledger||!frame.atomicEventMatched||!frame.atomicEventBound&&ledger.hp_issue===null){
@@ -1214,11 +1223,13 @@ function atomicLedgerQuality(){
   conserved_frames:atomicLedgerConservedFrames,unconserved_frames:atomicLedgerUnconservedFrames,
   overflowed_transactions:atomicLedgerOverflowed,unpublished_frames:atomicLedgerUnpublishedFrames,
   frame_attribution_verified_targets:atomicFrameAttributionVerifiedTargets,
-  frame_attribution_unverified_targets:atomicFrameAttributionUnverifiedTargets,unbound_hp_frames:atomicUnboundHpFrames};
+  frame_attribution_unverified_targets:atomicFrameAttributionUnverifiedTargets,
+  frame_attribution_outside_targets:atomicFrameAttributionOutsideTargets,unbound_hp_frames:atomicUnboundHpFrames};
 }
 let atomicLedgerConservedFrames=0,atomicLedgerUnconservedFrames=0,atomicLedgerOverflowed=0;
 let atomicLedgerUnpublishedFrames=0;
 let atomicFrameAttributionVerifiedTargets=0,atomicFrameAttributionUnverifiedTargets=0,atomicUnboundHpFrames=0;
+let atomicFrameAttributionOutsideTargets=0;
 let tracedModifierSequence=0,scopedTraceCount=0,scopedTraceDropped=0;
 let nestedParentTraceCount=0,nestedParentTraceDropped=0;
 const SCOPED_TRACE_LIMIT=4096;
