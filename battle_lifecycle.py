@@ -1020,8 +1020,22 @@ class BattleFeed:
                 sample['autochess_scope_detail'] = autochess_scope_detail(events)
         return sample, roster, events
 
-    @staticmethod
-    def _drain(observer, evidence, sample, *, capture=None):
+    def _drain(self, observer, evidence, sample, *, capture=None):
+        reset = self._queue_reset_origin
+        if (reset is not None and observer is reset[0]
+                and (capture is None or not capture.closed and capture.baseline_sequence is None)
+                and sample.get('native_counter_scope') == 'events_only'
+                and evidence and not evidence.get('error') and type(evidence.get('sequence')) is int):
+            _, reset_cursor, reset_sequence = reset
+            check_cursor_lifetime(observer, reset_cursor, phase='pending_prefix')
+            if evidence['sequence'] < reset_sequence:
+                raise StreamGap('event mark precedes the verified queue reset')
+            if evidence['sequence'] > reset_sequence:
+                if sample.get('state') != 2:
+                    return None
+                # An empty baseline read here would skip the retained first page.
+                return read_partial_scope_prefix(observer, reset_sequence, evidence, sample,
+                                                 cursor_lifetime=reset_cursor)
         if evidence is not None:
             try:
                 contract = contract_for(observer, sample)
@@ -1099,17 +1113,6 @@ class BattleFeed:
         result = self._drain(observer, evidence, sample, capture=capture)
         check_cursor_lifetime(observer, cursor_lifetime)
         stream = published_capture.adapter.event_stream if published_capture is not None else None
-        reset = self._queue_reset_origin
-        if published_capture is None and reset is not None:
-            reset_observer, reset_cursor, reset_sequence = reset
-            if (observer is reset_observer and sample.get('native_counter_scope') == 'events_only'
-                    and sample.get('state') == 2
-                    and isinstance(result, dict) and not result.get('error')
-                    and isinstance(result.get('drain'), dict) and type(result.get('sequence')) is int
-                    and result['sequence'] > reset_sequence):
-                check_cursor_lifetime(observer, reset_cursor, phase='pending_prefix')
-                result = read_partial_scope_prefix(observer, reset_sequence, result, sample,
-                                                   cursor_lifetime=reset_cursor)
         if (generation > published_generation and sample.get('native_counter_scope') == 'events_only'
                 and observer is published_observer and stream is not None and isinstance(result, dict)
                 and not result.get('error') and isinstance(result.get('drain'), dict)):
@@ -1516,7 +1519,7 @@ class BattleSessions:
         self.capture_segment_reason = None
         self.capture_segment_queue_floor = None
         self.capture_segment_opening_queue_gap = None
-        self._had_nonzero_event_watermark = False
+        self._previous_event_watermark = None
 
     def _consume_multiplayer(self, observation, sequence, drained, mark):
         # The acquisition owner has already accepted this barrier. Player views
@@ -1961,8 +1964,9 @@ class BattleSessions:
     def queue_recovery_gap(self, queue_reset):
         stream = self.adapter.event_stream if self.adapter is not None else None
         after = stream.sequence if stream is not None else self.capture_segment_queue_floor
-        if (after is None and not self._had_nonzero_event_watermark and self.capture_segment_reason is None
-                and queue_reset['generation'] == 2):
+        if after is None:
+            after = self._previous_event_watermark
+        if after is None and self.capture_segment_reason is None and queue_reset['generation'] == 2:
             # A snapshot can publish before the initial queue acquires an event watermark.
             after = 0
         through = queue_reset['sequence']
@@ -1985,8 +1989,7 @@ class BattleSessions:
         successor._archives.extend(self.pop_archives())
         successor.capture_segment_reason = reason
         stream = self.adapter.event_stream if self.adapter is not None else None
-        successor._had_nonzero_event_watermark = (
-            self._had_nonzero_event_watermark or (stream is not None and stream.sequence > 0))
+        successor._previous_event_watermark = stream.sequence if stream is not None else self._previous_event_watermark
         if queue_reset is not None:
             successor.capture_segment_queue_floor = queue_reset['sequence']
             if not archived:
@@ -2273,11 +2276,12 @@ class BattleSessions:
         elif observation.kind == 'sample':
             if 'partial_scope_prefix' in (observation.events or {}):
                 stream = self.adapter.event_stream if self.adapter is not None else None
-                accepted_sequence = stream.sequence if stream is not None else None
-                if self.adapter is None:
+                if stream is None:
                     accepted_sequence = self.capture_segment_queue_floor
-                if accepted_sequence is None or observation.generation <= self.generation:
-                    raise StreamGap('partial scope prefix requires a new scope and its accepted cursor')
+                else:
+                    accepted_sequence = stream.sequence if observation.generation > self.generation else None
+                if accepted_sequence is None:
+                    raise StreamGap('partial scope prefix requires an uninitialized event stream and its accepted cursor')
                 verified_partial_scope_prefix(observation.sample, observation.events,
                                               previous_sequence=accepted_sequence)
             pending_fields = {'pending_scope_start', 'pending_scope_exit', 'pending_scope_end',
@@ -2381,8 +2385,16 @@ class BattleSessions:
                         self.__dict__.update(installed)
                     return consumed
                 self._archive('new_battle', successor=observation)
-                if previous_stream is not None and previous_stream.sequence > 0:
-                    self._had_nonzero_event_watermark = True
+                if self.latest_sample is not None:
+                    if previous_stream is not None:
+                        self._previous_event_watermark = previous_stream.sequence
+                        self.capture_segment_queue_floor = None
+                    previous_guard = self.latest_sample.get('native_window_guard') or {}
+                    current_guard = observation.sample.get('native_window_guard') or {}
+                    previous_process = tuple(previous_guard.get('process_instance_before') or ())
+                    current_process = tuple(current_guard.get('process_instance_before') or ())
+                    if previous_process and current_process and previous_process != current_process:
+                        self._previous_event_watermark = self.capture_segment_queue_floor = None
                 previous_multiplayer = self.multiplayer
                 bootstrap = pending_bootstrap
                 bootstrap_error = None
@@ -2435,8 +2447,6 @@ class BattleSessions:
                     self.adapter.statistics.event_coverage_broken = True
                     self.capture_segment_reason = None
                     self.capture_segment_opening_queue_gap = None
-                if segment_reason != 'native_event_queue_reset':
-                    self.capture_segment_queue_floor = None
                 self.snapshot_intervals = []
                 self._snapshot_open = False
                 if bootstrap is not None:
@@ -2794,8 +2804,8 @@ class BattleRuntime:
                 # Recording it earlier lets replay install a generation that
                 # live rolled back, then reject its real pending-start retry.
                 self.record(observation)
-                if consumed:
-                    self.feed._queue_reset_origin = None
+            if consumed and self.sessions._last_event_mark is not None:
+                self.feed._queue_reset_origin = None
             pending = self.feed._pending_scope
             evidence = observation.events or {}
             rejected = getattr(self.sessions.capture, 'rejected_pending_prefix', None)
@@ -3045,6 +3055,9 @@ class BattleRuntime:
         return observation
 
     def observer_retired(self, observer):
+        reset = self.feed._queue_reset_origin
+        if reset is not None and reset[0] is observer:
+            self.feed._queue_reset_origin = None
         pending = self.feed._pending_scope
         if pending is not None and pending['observer'] is observer:
             # Preserve a replayable coverage break, without emitting the held

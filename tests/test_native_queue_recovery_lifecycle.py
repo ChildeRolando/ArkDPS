@@ -155,8 +155,9 @@ def _owned_reset_session(tmp_path):
     return source, session, observer, history, journal
 
 
+@pytest.mark.parametrize('opening_snapshot', [False, True], ids=['direct', 'snapshot-first'])
 @pytest.mark.parametrize('first_page', ['same_scope', 'foreign_event', 'scope_changed'])
-def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_page):
+def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, monkeypatch, first_page, opening_snapshot):
     source, session, observer, history, journal = _owned_reset_session(tmp_path)
     source.advance(0)
     original_identity = session.read()['battle_identity']
@@ -179,6 +180,23 @@ def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_pa
         assert observer._native_queue_floor == floor and observer._native_queue_generation == epoch + 1
         assert observer._committed_sequence == observer._acknowledged_sequence == accepted
 
+    if opening_snapshot:
+        source.advance(4.5)
+        with monkeypatch.context() as patch:
+            patch.setattr(session.runtime.feed, '_drain', lambda *args, **kwargs: None)
+            snapshot = session.read()
+        assert snapshot['battle_identity'] == original_identity
+        assert session.runtime.sessions.adapter.event_stream is None
+        assert source.commits == [1, 3]
+
+    baseline_requests = []
+    read_baseline = observer.read_baseline
+
+    def record_baseline(sequence):
+        baseline_requests.append(sequence)
+        return read_baseline(sequence)
+
+    monkeypatch.setattr(observer, 'read_baseline', record_baseline)
     source.advance(5)
     scope = 'foreign-scope' if first_page == 'foreign_event' else None
     source.advance(5, [source.scoped_hit(5, 3, 30, scope=scope)])
@@ -195,6 +213,7 @@ def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_pa
         assert live['multiplayer']['players'][2]['coverage_complete'] is False
         session.read()
         assert session.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 30
+    assert baseline_requests == []
     assert source.commits == ([1, 3, 5] if first_page == 'same_scope' else [1, 3])
 
     records = {record.to_dict()['metadata']['capture_segment']['queue_gap']['through']: record.to_dict()
@@ -207,11 +226,17 @@ def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_pa
         assert record['metadata']['capture_segment']['queue_gap'] == dict(after=floor - 1, through=floor)
         assert record['last_sample']['multiplayer']['players'][2]['observed_damage'] == damage
         assert record['statistics'] == archives[floor]['statistics']
+    if first_page == 'same_scope':
+        session.runtime.process_changed()
+        session._drain_archives()
+        recovered, = [record for record in history.list_recent().records
+                      if record.battle_id == session.runtime.sessions.battle_id]
+        assert recovered.to_dict()['last_sample']['multiplayer']['players'][2]['observed_damage'] == 30
     session.audit('lifecycle_summary', session.runtime.sessions.live())
     replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
                               for kind, data in journal)
-    assert replayed['archives'] == 2
-    assert replayed['last_state']['statistics'] == session.runtime.sessions.live()['statistics']
+    assert replayed['archives'] == 2 + int(first_page == 'same_scope')
+    assert replayed['last_state'] == session.runtime.sessions.live()
 
 
 @pytest.mark.parametrize('later_floors', [(3,), (3, 3, 4)])
@@ -288,7 +313,8 @@ def test_resets_without_an_accepted_page_keep_queue_gaps(tmp_path, later_floors)
     assert replay_journal(legacy_journal)['archives'] == 2
 
 
-def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path):
+@pytest.mark.parametrize('opening_snapshot', [False, True], ids=['direct', 'snapshot-first'])
+def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path, monkeypatch, opening_snapshot):
     source, session, observer, history, journal = _owned_reset_session(tmp_path)
     source.advance(0)
     previous_scope = session.read()['multiplayer']['scope']
@@ -307,8 +333,17 @@ def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path):
     assert previous['last_sample']['multiplayer']['players'][2]['observed_damage'] == 75
 
     source.native_phase = 4
-    source.native_round += 1
+    source.native_round += int(not opening_snapshot)
     source.autochess_epoch += 1
+    if opening_snapshot:
+        source.advance(1.75)
+        with monkeypatch.context() as patch:
+            patch.setattr(session.runtime.feed, '_drain', lambda *args, **kwargs: None)
+            session.read()
+        assert session.runtime.sessions.adapter.event_stream is None
+        assert session.runtime.sessions.generation > previous['generation']
+        assert source.commits == [1]
+
     for epoch, floor in ((1, 2), (2, 3)):
         source.advance(floor)
         source.advance(floor, [source.scoped_hit(floor, 3, 900)])
@@ -321,7 +356,14 @@ def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path):
     assert source.commits == [1]
     assert [row['queue_gap'] for kind, row in journal if kind == 'event_capture_segment'] == [
         dict(after=1, through=2), dict(after=2, through=3)]
-    assert [record.to_dict() for record in history.list_recent().records] == [previous]
+    records = {record.battle_id: record.to_dict() for record in history.list_recent().records}
+    assert records.pop(previous['battle_id']) == previous
+    if opening_snapshot:
+        snapshot, = records.values()
+        assert snapshot['metadata']['capture_segment'] == dict(reason='native_event_queue_reset', complete=False,
+                                                               queue_gap=dict(after=1, through=2))
+    else:
+        assert not records
 
     source.advance(4)
     source.advance(4, [source.scoped_hit(4, 3, 30)])
@@ -333,14 +375,15 @@ def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path):
     assert player['coverage_complete'] is False
     assert source.commits == [1, 4]
     segment = dict(reason='native_event_queue_reset', complete=False,
-                   opening_queue_gap=dict(after=1, through=3))
+                   opening_queue_gap=dict(after=1 + int(opening_snapshot), through=3))
     assert session.runtime.sessions.live()['metadata']['capture_segment'] == segment
 
     session.runtime.process_changed()
     session._drain_archives()
     records = {record.battle_id: record.to_dict() for record in history.list_recent().records}
     assert records.pop(previous['battle_id']) == previous
-    recovered, = records.values()
+    recovered = records.pop(session.runtime.sessions.battle_id)
+    assert len(records) == int(opening_snapshot)
     assert recovered['metadata']['capture_segment'] == segment
     assert recovered['last_sample']['multiplayer']['players'][2]['observed_damage'] == 30
 
@@ -348,7 +391,7 @@ def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path):
     session.audit('lifecycle_summary', final)
     replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
                               for kind, data in journal)
-    assert replayed['archives'] == 2
+    assert replayed['archives'] == 2 + int(opening_snapshot)
     assert replayed['last_state'] == final
     assert replayed['last_state']['metadata']['capture_segment'] == segment
 
@@ -486,6 +529,6 @@ def test_snapshot_only_successor_cannot_reset_the_gap_start_to_zero(tmp_path):
         session.read()
     reset, = [row for kind, row in journal if kind == 'event_capture_segment']
     assert reset['queue_reset']['sequence'] == 2
-    assert reset.get('queue_gap', {}).get('after') != 0
+    assert reset['queue_gap'] == dict(after=1, through=2)
     assert source.commits == [1]
     assert previous in [record.to_dict() for record in history.list_recent().records]
