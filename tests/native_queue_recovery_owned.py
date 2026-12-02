@@ -188,8 +188,9 @@ def run_order(binary, order):
                     pipe.close()
                     pipe = open_pipe(fixture)
                     before_receipt = resume(pipe, fixture, epoch, sequence)
-                    expected = dict(transport_resume_version=1, queue_epoch=epoch + 1, acknowledged=sequence,
-                                    delivered=floor, sequence_floor=floor)
+                    expected = dict(transport_resume_version=1, transport_resume_select_version=1,
+                                    queue_epoch=epoch + 1, acknowledged=sequence, delivered=floor,
+                                    sequence_floor=floor)
                     assert before_receipt == expected, before_receipt
                     if epoch == 2:
                         check_rejection(pipe, 'hello', 'request_rejected')
