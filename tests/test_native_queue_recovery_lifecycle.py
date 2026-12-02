@@ -384,3 +384,54 @@ def test_snapshot_between_resets_does_not_replace_the_verified_floor(tmp_path):
     replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
                               for kind, data in journal)
     assert replayed['archives'] == 2
+
+
+def test_resets_before_first_sample_keep_the_initial_queue_gap(tmp_path):
+    source, session, observer, history, journal = _owned_reset_session(tmp_path)
+    source.native_phase = 3
+    source.advance(0)
+    with pytest.raises(CaptureRetry, match='lifecycle: preparing'):
+        session.read()
+    assert session.runtime.sessions.adapter is None
+    assert observer._native_queue_generation == 1
+    assert observer._native_queue_floor == observer._committed_sequence == observer._acknowledged_sequence == 0
+
+    source.native_phase = 4
+    source.autochess_epoch += 1
+    for epoch in (1, 2):
+        source.advance(epoch)
+        source.advance(epoch, [source.scoped_hit(epoch, 3, 900)])
+        observer.queue_recovery_generation = epoch
+        with pytest.raises(CaptureRetry, match='事件队列已恢复'):
+            session.read()
+        assert observer._native_queue_generation == epoch + 1
+        assert observer._native_queue_floor == epoch
+        assert observer._committed_sequence == observer._acknowledged_sequence == 0
+    assert source.commits == []
+    assert not history.list_recent().records
+    assert [row.get('queue_gap') for kind, row in journal if kind == 'event_capture_segment'] == [
+        dict(after=0, through=1), dict(after=1, through=2)]
+
+    source.advance(3)
+    source.advance(3, [source.scoped_hit(3, 3, 30)])
+    for _ in range(2):
+        player = session.read()['multiplayer']['players'][2]
+        assert player['observed_damage'] == 30
+        assert player['coverage_complete'] is False
+    assert source.commits == [3]
+    segment = dict(reason='native_event_queue_reset', complete=False,
+                   opening_queue_gap=dict(after=0, through=2))
+    assert session.runtime.sessions.live()['metadata']['capture_segment'] == segment
+
+    session.runtime.process_changed()
+    session._drain_archives()
+    record, = history.list_recent().records
+    assert record.metadata['capture_segment'] == segment
+    assert record.to_dict()['last_sample']['multiplayer']['players'][2]['observed_damage'] == 30
+    final = session.runtime.sessions.live()
+    session.audit('lifecycle_summary', final)
+    replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
+                              for kind, data in journal)
+    assert replayed['archives'] == 1
+    assert replayed['last_state'] == final
+    assert replayed['last_state']['metadata']['capture_segment'] == segment

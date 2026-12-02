@@ -1960,6 +1960,10 @@ class BattleSessions:
     def queue_recovery_gap(self, queue_reset):
         stream = self.adapter.event_stream if self.adapter is not None else None
         after = stream.sequence if stream is not None else self.capture_segment_queue_floor
+        if (after is None and self.adapter is None and self.capture_segment_reason is None
+                and queue_reset['generation'] == 2):
+            # The initial ArkPie queue starts at generation 1 with a zero floor.
+            after = 0
         through = queue_reset['sequence']
         if type(after) is int and after < through:
             return dict(after=after, through=through)
