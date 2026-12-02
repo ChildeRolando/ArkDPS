@@ -40,7 +40,7 @@
 - [rc.42 重构版发布说明](release-rc42.md) — 共用采集与统计链路收敛、小局交接、历史兼容及测13手动迁移说明。
 - [rc.14 发布说明与实机覆盖](release-rc14.md) — PC/MuMu 整合、始终管理员启动、一次迁移与实机验证边界。
 - [Windows WPF 便携包构建与发布验收](windows-release.md) — 当前唯一分发入口：构建、验收、CI 与许可边界。
-- [MuMu 客户端更新适配流程](mumu-update-sop.md) — 官方构建检测、布局核对、MAA 实战与发布回执。
+- [明日方舟客户端更新适配流程](mumu-update-sop.md) — MuMu 和 PC 的构建校验、布局核对、离线回归及按需实机核对。
 - [旧 ARK-14 Tk 候选归档](archive/legacy-tk/windows-release-ark14.md) — 已封存的 PyInstaller/Tk 候选记录，只作历史追溯。
 - [变更日志](../CHANGELOG.md) — 候选版本的变化与交付状态。
 
