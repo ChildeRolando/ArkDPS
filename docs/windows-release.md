@@ -47,7 +47,7 @@ python tools/package_windows.py --output runtime/packages
 CPython 3.12.10 embeddable 运行时、下载并核验固定的 Frida 17.26.1 wheel、PC Gadget 与 Android x86_64 服务端，核验生成 EXE 的管理员 manifest，然后按 `BACKEND` 白名单复制
 worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还会断言包内 manifest 不存在
 `tkinter` / Tcl / Tk 文件，并用包内 Python 执行 `import desktop_bridge` 且断言 `"tkinter" not in sys.modules`。
-标准事件包同时产出增量 ZIP（`-update.zip`，仅 WPF 应用层、worker 载荷与完整清单）；其 `metadata/release.json` 的 `update_shared_paths` 列出由已安装版本复用的路径（Python 运行时、Frida 组件、头像图集、.NET 运行时与设备端服务许可）。
+标准事件包同时产出增量 ZIP（`-update.zip`，仅 WPF 应用层、worker 载荷与完整清单）。分层更新校验要求 `metadata/release.json` 中的 `update_executable` 为 `"ArkDPS.Desktop.exe"`，且 `update_shared_paths` 为非空数组。数组列出从已安装版本复用的路径（Python 运行时、Frida 组件、头像图集、.NET 运行时与设备端服务许可），每项都必须是清单文件列表中的有效共享层路径。
 
 已发布的便携包使用 `ArkDPS-<版本>-win-x64.zip` 命名，RC 在 GitHub 标为预发行。复现某个发布包时，切到该版本的构建提交，再按该提交的构建器参数与清单格式操作。构建器可用 `--version` 指定包版本。
 
