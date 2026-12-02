@@ -306,6 +306,7 @@ def event_processing_payload(record, *, atomic_hp=None):
     # Old dev journals put diagnostics on the event body. Keep their raw
     # replay record, but never forward diagnostics to the statistics API.
     payload.pop('atomic_settlement', None)
+    payload.pop('hp_evidence', None)
     if payload.get('kind') == 'elemental_bar':
         marker = proof.get('native_enemy_bar_birth') if isinstance(proof, dict) else None
         if (isinstance(marker, dict) and marker.keys() == {'version', 'sequence_after_born', 'epoch_after_born', 'modifier_enter_epoch'}

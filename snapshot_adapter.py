@@ -390,30 +390,30 @@ class BattleStatisticsAdapter:
             self.statistics.start_late_event_coverage()
         self.last_result = self.statistics.result()
 
-    def accept_event(self, *, refresh_result=True, **event):
+    def accept_event(self, hp_evidence=None, /, *, refresh_result=True, **event):
         if self.event_stream is None:
             raise StreamGap('event stream is unavailable')
         try:
-            self._accept_event(**event)
+            self._accept_event(hp_evidence, **event)
         finally:
             if refresh_result:
                 self.last_result = self.statistics.result()
 
-    def _accept_event(self, **event):
+    def _accept_event(self, hp_evidence=None, /, **event):
         if self._events_only:
-            self._accept_world_event(event)
+            self._accept_world_event(event, hp_evidence)
             return
         kind = event.get('kind')
         if kind in ENEMY_STATE_KINDS:
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, **event)
             return
         if kind == 'atomic_hp_commit':
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, **event)
             return
         source = event.get('source')
         if self.statistics.settlement_enabled:
             if kind == 'damage_settlement':
-                self.event_stream.accept(None, (), False, False, source not in self.settlement_tokens,
+                self.event_stream.accept(None, (), False, False, source not in self.settlement_tokens, hp_evidence,
                     settlement_identity=self._settlement_identity(
                     source, event.get('source_character_uid')), **event)
                 return
@@ -422,7 +422,8 @@ class BattleStatisticsAdapter:
                 if identity[0] == 'foreign':
                     # Check stream order, then retire a verified other-player
                     # event before CID-based legacy ownership or skill checks.
-                    self.event_stream.accept(settlement_identity=identity, **event)
+                    self.event_stream.accept(None, (), False, False, False, hp_evidence,
+                        settlement_identity=identity, **event)
                     return
                 if self.settlement_version in (4, 5, 6, 7, 8):
                     event['settlement_identity'] = identity
@@ -452,7 +453,7 @@ class BattleStatisticsAdapter:
                 (source is not None or kind != 'elemental_burst') and
                 (not isinstance(source, str) or not source)):
             event['unresolved_source'] = True
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, **event)
             return
         if not supplemental and kind != 'elemental_burst' and (
                 not isinstance(source, str) or not source):
@@ -466,14 +467,14 @@ class BattleStatisticsAdapter:
             if kind in ('damage', 'healing', 'elemental_bar', 'elemental_burst', 'shield_absorbed'):
                 self.unknown_sources.add(source)
             event['unresolved_source'] = True
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, **event)
             return
         if (not supplemental and source is not None
                 and (source in blocked or self.owner_map.owners.get(source) in blocked)):
             self.event_stream.stop()
             raise StreamGap('event source is ambiguous')
         if kind == 'enemy_damage':
-            self.event_stream.accept(
+            self.event_stream.accept(None, (), False, False, False, hp_evidence,
                 enemy_damage_owner=owner if source not in blocked and owner not in blocked else None,
                 **event)
             return
@@ -491,7 +492,7 @@ class BattleStatisticsAdapter:
                 self.event_stream.stop()
                 raise StreamGap('event source cannot be registered')
         self.event_stream.accept(verified_skill_end_owner, (), False, False,
-            owner is not None and source not in self.settlement_tokens, **event)
+            owner is not None and source not in self.settlement_tokens, hp_evidence, **event)
 
     @staticmethod
     def _world_player_accounts(context):
@@ -552,26 +553,26 @@ class BattleStatisticsAdapter:
                 return 'unknown', None, None
         return 'local', f"{actor['player_uid']}:{actor['cid']}#{actor['data_uid']}", actor['data_uid']
 
-    def _accept_world_event(self, event):
+    def _accept_world_event(self, event, hp_evidence=None, /):
         raw = event.get('replay_record') or event
         identity = native_autochess_event_identity(raw)
         payload = {key: value for key, value in event.items() if key != 'native_autochess_scope'}
         world_kind = event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in (
             'damage_settlement', 'elemental_bar', 'elemental_burst', 'enemy_damage')
         if (identity != self._world_identity or self._world_context is None or not world_kind):
-            self.event_stream.accept(None, (), True, **payload)
+            self.event_stream.accept(None, (), True, False, False, hp_evidence, **payload)
             if world_kind and (identity is None or identity == self._world_identity):
                 self._world_event_gap(event)
             return
         if event['kind'] in ENEMY_STATE_KINDS:
-            self.event_stream.accept(**payload)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, **payload)
         elif event['kind'] in ('enemy_damage', 'elemental_burst'):
             # Current native settlements are authoritative; the legacy incoming
             # event is not a second HP deduction.
-            self.event_stream.accept(None, (), True, **payload)
+            self.event_stream.accept(None, (), True, False, False, hp_evidence, **payload)
         else:
             self.event_stream.accept(None, (), False, True,
-                settlement_identity=self._world_settlement_identity(raw), **payload)
+                False, hp_evidence, settlement_identity=self._world_settlement_identity(raw), **payload)
 
     def _settlement_identity(self, source, uid):
         """Resolve a hit using its UID and the battle's verified player side."""

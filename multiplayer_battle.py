@@ -21,7 +21,7 @@ from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, co
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
-from atomic_hp import atomic_hp_resolutions
+from atomic_hp import atomic_hp_provenance, atomic_hp_resolutions
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
 
@@ -1346,6 +1346,7 @@ class MultiplayerBattleStatistics:
                 if state == 'elemental' and event['kind'] == 'damage_settlement':
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
+                hp_evidence = atomic_hp_provenance(event, hp_resolutions)
                 for player_side, player in self._players.items():
                     payload = event_processing_payload(event, atomic_hp=hp_resolutions)
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
@@ -1390,7 +1391,8 @@ class MultiplayerBattleStatistics:
                     world_receipt = (self._native_mode and (event['kind'] in ENEMY_STATE_KINDS
                         or event['kind'] == 'elemental_burst' and event.get('source') is None))
                     player.stream.accept(None, unresolved_source_keys, skip_scope or world_receipt, False,
-                        state == 'owned' and not entry.is_token, session=player.statistics.session,
+                        state == 'owned' and not entry.is_token, hp_evidence,
+                        session=player.statistics.session,
                         settlement_identity=identity, replay_record=event, **payload)
                 if self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':
                     self._confirm_scope_bar(event, side, actor)

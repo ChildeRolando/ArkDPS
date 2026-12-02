@@ -170,7 +170,8 @@ def test_state3_destroy_tail_is_journaled_then_consumed_then_ack_without_native_
     runtime.record = lambda observation: order.append('journal:' + observation.kind)
     accept = BattleStatisticsAdapter.accept_event
     monkeypatch.setattr(BattleStatisticsAdapter, 'accept_event',
-        lambda self, **event: (order.append('event:' + str(event['sequence'])), accept(self, **event))[1])
+        lambda self, hp_evidence=None, /, **event:
+            (order.append('event:' + str(event['sequence'])), accept(self, hp_evidence, **event))[1])
     commit = observer.commit_events
     observer.commit_events = lambda sequence: (order.append('ack:' + str(sequence)), commit(sequence))[1]
     monkeypatch.setattr(BattleStatisticsAdapter, 'update',

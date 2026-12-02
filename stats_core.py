@@ -418,8 +418,10 @@ class Statistics:
 
     def record_damage_settlement(self, when, state, owner, actor, source, target, target_uid, instance,
                                  hp, shield, complete, kind, nominal, before, after, *, killed=None,
-                                 settled_after_nested_kill=False, world_only=False):
+                                 settled_after_nested_kill=False, world_only=False, hp_evidence=None):
         """Record each confirmed component, preserving independently verified neighbors."""
+        if hp_evidence is not None and type(hp_evidence) is not bool:
+            raise ValueError('invalid HP evidence flag')
         if self.legacy_observation_mode:
             # A legacy-only declaration and a native settlement certificate
             # cannot describe the same observer stream. Retain prior facts,
@@ -441,6 +443,7 @@ class Statistics:
             return
         hp_valid = observed_amount(hp)
         shield_valid = observed_amount(shield)
+        hp_evidence = hp_evidence if hp_valid else None
         hp = hp if hp_valid else 0.0
         shield = shield if shield_valid else None
         kind_name = NATIVE_DAMAGE_TYPES.get(kind) if type(kind) is int else None
@@ -508,13 +511,15 @@ class Statistics:
         meter = self.settled.get(owner)
         if meter is None:
             meter = self.settled[owner] = DamageSettlement()
-        meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source)
+        meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
+                  hp_evidence=hp_evidence)
         boss = classify_boss(target)
         if boss is True:
             meter = self.settled_boss.get(owner)
             if meter is None:
                 meter = self.settled_boss[owner] = DamageSettlement()
-            meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source)
+            meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
+                      hp_evidence=hp_evidence)
         elif boss is None:
             self.settlement_boss_missing[owner] = self.settlement_boss_missing.get(owner, 0) + 1
         if source is not None and element:
@@ -546,7 +551,9 @@ class Statistics:
             missing = self.settlement_boss_missing.get(owner, 0) + (missing if self.damage_settlement_version < 6 else 0)
         row = meter.result(self.event_coverage_start, self.now, end, stream_complete=stream_complete,
                            missing_hits=missing, live=self.end_time is None and self.event_terminal_time_known, boss=boss,
-                           include_overkill=self.damage_settlement_version >= 7)
+                           include_overkill=self.damage_settlement_version >= 7,
+                           include_hp_evidence=(self.damage_settlement_version == 8
+                                                and self.atomic_hp_settlement_version == 3))
         if not self.event_terminal_time_known:
             row['observed_dps'] = None
             row['terminal_time_known'] = False

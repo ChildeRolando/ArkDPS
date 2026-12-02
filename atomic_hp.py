@@ -18,6 +18,24 @@ COMMIT = 'atomic_hp_commit'
 _TARGET_OBSERVATIONS = ('enemy_finish', 'enemy_enter', 'enemy_hp', 'enemy_reborn', 'enemy_fake_death')
 
 
+def atomic_hp_provenance(record, resolutions):
+    """Derive a consumer-only source flag from the already preflighted batch.
+
+    A numeric override counts even when it equals the old amount. No wire
+    field, diagnostic or root control record can supply this decision.
+    """
+    proof = record.get('proof')
+    if not isinstance(proof, dict) or PENDING not in proof:
+        return None
+    number = record.get('sequence')
+    _require(record.get('kind') == 'damage_settlement' and _integer(number)
+             and isinstance(resolutions, dict) and number in resolutions,
+             'pending hit lacks preflighted HP provenance')
+    value = resolutions[number]
+    _require(value is None or _number(value, positive=True), 'invalid resolved HP provenance')
+    return value is not None
+
+
 def _require(condition, message):
     if not condition:
         raise ValueError('atomic HP: ' + message)

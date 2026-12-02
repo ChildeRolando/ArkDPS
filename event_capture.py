@@ -3,7 +3,7 @@
 The observer must serialize marks with callback entry/exit and retain numbered
 records until the host has committed the corresponding watermark.
 """
-from atomic_hp import atomic_hp_resolutions
+from atomic_hp import atomic_hp_provenance, atomic_hp_resolutions
 from collections import deque
 from copy import deepcopy
 
@@ -650,7 +650,8 @@ class LiveEventCapture:
                     # before this frame's roster could change its attribution.
                     continue
                 payload = event_processing_payload(event, atomic_hp=hp_resolutions)
-                self.adapter.accept_event(session=sample['session'], refresh_result=False,
+                self.adapter.accept_event(atomic_hp_provenance(event, hp_resolutions),
+                                          session=sample['session'], refresh_result=False,
                                           replay_record=event if contract.raw_replay or atomic_mode else None, **payload)
             self._atomic_hp_capability = capability
             self.initial_drain = False
