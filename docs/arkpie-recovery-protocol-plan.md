@@ -138,9 +138,9 @@ Roland 在独立 Windows x64 PowerShell（build 26200、Python 3.10.10 x64）从
 
 目标 DLL 从恢复基线 `805939a93ffd4785060ee0df305ac764eb49fe09` 构建，SHA-256 为 `7189753562af88e65d83376d3c447bf9f65d01f01bcfc727f420aa495547ea68`。[产品路径夹具](../tests/native_terminal_handoff_owned.py)复用该基线的自有子进程。它在真实终局读提交后让自有回调跨过截止时间，记录 `CancelIoEx` 返回后的首个非阻塞完成查询。996 证明查询时仍在途，995 证明查询时取消已完成。续接后验证原 ACK 2 保留，未交付 ACK 3 被拒，同一子进程的下一次回调产生序号 3，读出后才 ACK 3。
 
-返修夹具通过 `NativeHookEventProbe` 续接、校验交付区间并提交 ACK。延迟的旧读与 ACK 固定绑定到原 `NativePipe`，分别在超时后仍持有旧句柄时、以及新连接已交付序号 3 后调用。两阶段均应在请求准入处拒绝，两个连接的请求号均不推进。后一次在 ACK 3 已可被服务端接受时检查自有采集端的真实水位仍为 2，再由当前探针提交并核验 ACK 3。次局的有效页只包含序号 3 和 `phase: next`，原终局结果仍为未知。
+夹具通过 `NativeHookEventProbe.read_terminal_tail` 发起终局读取，并用产品探针恢复连接。宿主负例在交接前保留旧战局的起始区间，并注入一条缺少已入账依据的旧作用域待确认 ACK 3。新连接交付次局序号 3 后，旧读经 `NativeHookEventProbe.read_round_start_range` 因区间已入账被拒，旧 ACK 经 `BattleRuntime.settle_event_ack` 因战局已变更被拒。此时 DLL 已可接受 ACK 3。夹具核对两个连接的请求号均未变化、宿主和 DLL 的 ACK 仍为 2、原终局仍为未知，随后由当前所有者提交并核验 ACK 3。回执的 `stale_host_dispatch` 记录两项准入结果及请求号。
 
-同一托管运行的产品夹具 `49b15e6` 配对恢复基线 `805939a`。DLL SHA-256 为 `e746d4a24a43e8dc0be4a12691f63a43f34634342d841a31e263ce26f13021af`，退出码为 0，stderr 为空。终局 489.476 ms 返回未知，489.740 ms 发起恢复，489.369 ms 观察到旧客户端 I/O 完成，首查为 995。960.206 ms 同一子进程交付次局序号 3。交接前后旧读与 ACK 均在准入处被拒，原前缀 1–2、世代 1 与 ACK 2 保留，当前探针读出后确认 ACK 3。 [产品回执](https://github.com/ChildeRolando/ArkDPS/actions/runs/46825519936)
+同一托管运行的产品夹具 `49b15e6` 配对恢复基线 `805939a`。DLL SHA-256 为 `e746d4a24a43e8dc0be4a12691f63a43f34634342d841a31e263ce26f13021af`，退出码为 0，stderr 为空。终局 489.476 ms 返回未知，489.740 ms 发起恢复，489.369 ms 观察到旧客户端 I/O 完成，首查为 995。960.206 ms 同一子进程交付次局序号 3。这次历史回执验证了旧 `NativePipe` 的直接请求准入，以及原前缀 1–2、世代 1 和 ACK 2 的保留。当前探针读出后确认 ACK 3。 [产品回执](https://github.com/ChildeRolando/ArkDPS/actions/runs/46825519936)
 
 在独立 Windows 会话中，先将 `$baseline` 指向准确恢复基线工作树，将 `$dll` 指向其 `runtime/native-pc/native-event-runtime/ArkDPS.NativeEvents.dll`。从本 PR 工作树根目录运行以下命令，回填 JSON 与退出码。
 

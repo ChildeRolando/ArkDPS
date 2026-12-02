@@ -4,7 +4,6 @@ from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
-from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -127,24 +126,34 @@ def publish(pipe, fixture):
     return result
 
 
-def reject_retired_requests(requests, old, current):
-    old_id, current_id = old._id, current._id
-    rejected = {}
-    for operation, request in requests.items():
-        try:
-            request()
-        except RuntimeError as error:
-            detail = getattr(error, 'native_pipe_failure', {})
-            assert detail.get('reason') == 'unavailable' and detail.get('stage') == 'admission', detail
-            rejected[operation] = detail['stage']
-        else:
-            raise AssertionError(f'retired {operation} returned a business result')
-    assert (old._id, current._id) == (old_id, current_id), 'a retired operation sent a frame'
-    return rejected
+def check_stale_host_dispatch(probe, runtime, old, old_range):
+    from event_capture import CaptureRetry
+
+    # A producer-side refusal would still advance the request number.
+    active = probe._pipe
+    request_ids = old._id, active._id
+    try:
+        probe.read_round_start_range(*old_range)
+    except RuntimeError as error:
+        assert str(error) == 'round-start event range has already been committed', error
+    else:
+        raise AssertionError('the host admitted the old round-start read')
+    assert (old._id, active._id) == request_ids, 'the old read sent a frame'
+    try:
+        runtime.settle_event_ack(probe)
+    except CaptureRetry as error:
+        assert '旧战局' in str(error), error
+    else:
+        raise AssertionError('the host admitted the old pending ACK')
+    assert (old._id, active._id) == request_ids, 'the old ACK sent a frame'
+    return dict(read='committed_range', ack='old_battle_scope',
+                retired_request_id=old._id, active_request_id=active._id)
 
 
 def run(binary, baseline):
     sys.path[:0] = [str(baseline), str(baseline / 'tests')]
+    from battle_lifecycle import BattleRuntime
+    from event_capture import acknowledge_event_batch
     from event_observer import ObserverStatus
     from event_probe import ObserverReadRetry
     from native_pc.native_event_runtime.smoke import Fixture, export_offsets
@@ -186,21 +195,28 @@ def run(binary, baseline):
             assert hooked_code['Slow'] != original_code['Slow']
             opening = publish(old, fixture)
             assert opening['sequence'] == 2, opening
+            old_range = (0, opening['sequence'])
             opening_token = opening['native_publication']['token']
-            page = probe._read_wire_range('read', publication_token=opening_token, after=0, through=2)
+            page = probe._read_wire_range('read', publication_token=opening_token,
+                                          after=old_range[0], through=old_range[1])
             receipt['previous_prefix'] = [event['sequence'] for event in page['events']]
             assert receipt['previous_prefix'] == [1, 2]
-            assert probe.commit_events(2)
-            # Bind the deferred work to the connection that owns the original window.
-            stale = dict(read=partial(old.request, 'read', publication_token=opening_token, after=0, through=2),
-                         ack=partial(old.request, 'ack', sequence=3))
+            assert acknowledge_event_batch(probe, 2)
+            runtime = BattleRuntime()
+            sessions = runtime.sessions
+            sessions.generation = 1
+            sessions.latest_sample = dict(native_session='owned-previous',
+                                          battle_metadata=dict(source_build=source_build))
+            # Inject an unqualified deferred confirmation at the host retry
+            # boundary. The old scope has no accepted sequence 3 or final fence.
+            old_scope = probe.contract.ack_scope(sessions.latest_sample, sessions.generation)
+            runtime._pending_event_ack = (probe, 3, old_scope, None, lifetime)
 
             trace = CancellationTrace(old.kernel, time.perf_counter())
 
             def terminal_mark():
                 try:
-                    probe._raw_request('mark', sampling='terminal', native_publication_version=1,
-                                       timeout=probe.terminal_mark_timeout)
+                    probe.read_terminal_tail(2)
                 except ObserverReadRetry:
                     return trace.elapsed()
                 raise AssertionError('the terminal reply arrived before the client deadline')
@@ -212,7 +228,7 @@ def run(binary, baseline):
                 receipt.update(terminal_return_ms=terminal.result(timeout=4), terminal_outcome='unknown')
             assert trace.rows, 'terminal request returned without an observed CancelIoEx'
             assert old._poisoned and old.handle is not None
-            receipt['retired_before_resume'] = reject_retired_requests(stale, old, old)
+            assert probe.last_terminal_response is probe.last_terminal_batch is None
 
             receipt['first_recovery_attempt_ms'] = trace.elapsed()
             assert probe._restore_transport(old), 'the product probe did not restore the owned transport'
@@ -227,6 +243,8 @@ def run(binary, baseline):
             check_rejection(replacement, 'ack', 'request_rejected', sequence=3)
             fixture.command('join-threads')
             assert fixture.command('snapshot')['code'] == hooked_code
+            sessions.generation = 2
+            sessions.latest_sample = dict(sessions.latest_sample, native_session='owned-next')
             next_mark = publish(replacement, fixture)
             assert next_mark['sequence'] == 3, next_mark
             page = probe._read_wire_range('read', publication_token=next_mark['native_publication']['token'],
@@ -234,12 +252,12 @@ def run(binary, baseline):
             assert page['events'] == [{'sequence': 3, 'phase': 'next'}], page
             receipt['first_valid_next_sample_ms'] = trace.elapsed()
             receipt['next_event'] = page['events'][0]
-            # ACK 3 is now valid on the new pipe. A misrouted old ACK would
-            # advance the producer watermark before the new owner commits.
-            receipt['retired_after_delivery'] = reject_retired_requests(stale, old, replacement)
+            # The replacement can now accept ACK 3.
+            receipt['stale_host_dispatch'] = check_stale_host_dispatch(probe, runtime, old, old_range)
             receipt['ack_after_retired_requests'] = probe._raw_request('capture_status')['acknowledged']
-            assert receipt['ack_after_retired_requests'] == probe._acknowledged_sequence == 2
-            assert probe.commit_events(3)
+            assert receipt['ack_after_retired_requests'] == probe._acknowledged_sequence == probe._committed_sequence == 2
+            assert probe.last_terminal_response is probe.last_terminal_batch is None
+            assert acknowledge_event_batch(probe, 3)
             receipt['next_ack'] = probe._raw_request('capture_status')['acknowledged']
             assert receipt['next_ack'] == 3
             stopped = replacement.request('stop')
