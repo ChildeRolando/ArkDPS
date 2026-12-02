@@ -228,8 +228,10 @@ def run_order(binary, order):
                     pipe.request('queue_reset', generation=3)
                 except RuntimeError as failure:
                     assert not isinstance(failure, (ObserverReadRetry, NativeRequestRejected)), repr(failure)
-                    assert 'native_replay_gap' in str(failure), repr(failure)
-                    structural_diagnostic = str(failure)
+                    structural_diagnostic = getattr(failure, 'runtime_failure', None)
+                    assert structural_diagnostic is not None, repr(failure)
+                    assert structural_diagnostic['stage'] == 6, structural_diagnostic
+                    assert structural_diagnostic['record']['edge'] == 1, structural_diagnostic
                 else:
                     raise AssertionError('structural failure accepted as a reset')
                 deadline = time.monotonic() + 4

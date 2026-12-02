@@ -1101,10 +1101,9 @@ class BattleFeed:
         stream = published_capture.adapter.event_stream if published_capture is not None else None
         reset = self._queue_reset_origin
         if published_capture is None and reset is not None:
-            reset_observer, reset_cursor, reset_sequence, reset_scope = reset
+            reset_observer, reset_cursor, reset_sequence = reset
             if (observer is reset_observer and sample.get('native_counter_scope') == 'events_only'
                     and sample.get('state') == 2
-                    and (sample.get('autochess_context') or {}).get('identity') == reset_scope
                     and isinstance(result, dict) and not result.get('error')
                     and isinstance(result.get('drain'), dict) and type(result.get('sequence')) is int
                     and result['sequence'] > reset_sequence):
@@ -2709,14 +2708,12 @@ class BattleRuntime:
         cursor = probe_cursor_lifetime(observer)
         if cursor is None or previous_cursor is None or cursor is previous_cursor:
             raise RuntimeError('原生事件队列恢复未切换游标')
-        old_scope = ((self.sessions.latest_sample or {}).get('autochess_context') or {}).get('identity')
         self.observer_retired(observer)
         gap = self.sessions.queue_recovery_gap(receipt)
         boundary = self._switch_capture_segment('native_event_queue_reset', queue_reset=receipt, queue_gap=gap)
         if gap is not None:
             boundary['queue_gap'] = gap
-        if old_scope is not None:
-            self.feed._queue_reset_origin = (observer, cursor, receipt['sequence'], deepcopy(old_scope))
+        self.feed._queue_reset_origin = (observer, cursor, receipt['sequence'])
         return boundary
 
     def _switch_capture_segment(self, reason, *, queue_reset=None, queue_gap=None):
