@@ -18,11 +18,14 @@
   "version": 1,
   "adb_path": "C:\\Program Files\\Netease\\MuMu Player 12\\nx_main\\adb.exe",
   "serial": null,
-  "auto_detect": true
+  "auto_detect": true,
+  "event_queue_memory_mib": 1024
 }
 ```
 
 写入采用同目录临时文件 + `os.replace` 原子替换；损坏文件返回默认配置并给出警告，不静默覆盖原文件。`serial` 非空时优先使用手动指定实例，否则按 `adb_path` 自动检测。
+
+`event_queue_memory_mib` 保存 PC ArkPie 实时采集的事件队列预算，接受 512–2048 MiB 的整数，缺省为 1024 MiB。保存的值在下次游戏启动时生效。`--event-queue-memory-mib` 只覆盖本次运行的计划值，主动保存预算后会清除此覆盖。详见[事件队列预算](event-queue-memory.md#配置与实际生效)。
 
 手动 TCP 地址尚未在 adb 注册且探测报告设备不存在时，执行一次有超时的 `adb connect`，再重新检查连接和版本；USB 序列及已注册的离线设备不会因此重连。
 
