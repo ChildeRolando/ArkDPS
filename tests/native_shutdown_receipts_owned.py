@@ -117,28 +117,61 @@ def fatal_case(fixture, binary, *, drop):
             'physical_disable_observed': True, 'quiet_receipt_observed': False}
 
 
+def stop_source(binary):
+    from native_pc.native_event_runtime.smoke import export_offsets
+
+    offset = export_offsets(binary)['ArkDpsTestSlow']
+    return r'''
+const address = Process.getModuleByName('ArkDPS.NativeEvents.dll').base.add(OFFSET);
+const plan = {schema_version:1,complete:true,name:'owned.shutdown.slow',address:address.toString(),
+ abi:'win64-gp',profile:'owned',arg_count:1,arg_mask:1,globals:[],fields:[],
+ max_bytes:1024,max_reads:16,required_projections:[]};
+let entries=0, leaves=0, stopCalls=0;
+const listener = Interceptor.attach(address, {arkdpsName:plan.name,arkdpsCaptureContract:plan,
+ onEnter(){++entries;},onLeave(){++leaves;}});
+globalThis.__arkdpsOnClosedRecord = () => ({});
+rpc.exports = {
+ captureControlStatus(){return {ready:true};},
+ stop(){listener.detach();return {stopped:true,stop_calls:++stopCalls,entries,leaves};}
+};
+send({ready:true,fixture:'owned-shutdown-slow'});
+'''.replace('OFFSET', str(offset))
+
+
 def stop_case(fixture, binary):
     from event_probe import ObserverReadRetry
-    from native_pc.native_event_runtime.smoke import fixture_source
     from native_pc.native_hook_source import NativePipe
 
-    source = replace_once(fixture_source(binary, slow=True), 'stop(){for(const hook of hooks)',
-                          'stop(){++stopCalls;for(const hook of hooks)')
-    source = replace_once(source, 'return {stopped:true};', 'return {stopped:true,stop_calls:stopCalls};')
-    fixture.configure(source=replace_once(source, 'let serial = 0;', 'let serial = 0, stopCalls = 0;'))
+    fixture.configure(source=stop_source(binary))
     original = fixture.command('load')['code']
     pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
     try:
         ready = pipe.request('initialize', token=fixture.token)
-        address = ready['ready']['activity']
+        assert ready['ready']['fixture'] == 'owned-shutdown-slow'
         assert fixture.command('snapshot')['code']['Slow'] != original['Slow']
-        assert fixture.command('start-threads', function='Slow', milliseconds=1400) == {'started': 4}
-        wait_for(lambda: fixture.command('memory', address=address)['value'] == 1, 'slow call never entered')
+        duration_ms = 1500
+        started = time.monotonic()
+        assert fixture.command('start-threads', function='Slow', milliseconds=duration_ms) == {'started': 4}
+        active_before_stop = 0
+
+        def all_calls_active():
+            nonlocal active_before_stop
+            status = pipe.request('capture_status', timeout=.5)['native_async_capture']
+            assert status['failure_code'] == 0
+            active_before_stop = status['active']
+            return active_before_stop == 4
+
+        wait_for(all_calls_active, 'native runtime did not observe all four in-flight calls', timeout=.5)
+        disabled_after_ms = None
 
         def check_before_reply():
+            nonlocal disabled_after_ms
             wait_for(lambda: fixture.command('snapshot')['code'] == original,
-                     'stop did not restore instructions during the in-flight call', timeout=.8)
-            assert fixture.command('memory', address=address)['value'] == 1
+                     'stop did not restore instructions during the in-flight calls', timeout=.8)
+            disabled_after_ms = (time.monotonic() - started) * 1000
+            # The original waits inside Sleep for duration_ms after entry. Use
+            # time before launching the threads and leave room for timer granularity.
+            assert disabled_after_ms < duration_ms - 200, (disabled_after_ms, duration_ms)
 
         wire = intercept_reply(pipe, check_before_reply, drop=True)
         try:
@@ -149,9 +182,9 @@ def stop_case(fixture, binary):
             raise AssertionError('first stop receipt reached the client')
         stopped = wire['result']
         assert stopped['native_quiet'] is True and type(stopped['active']) is int and stopped['active'] == 0
-        assert stopped['stop_calls'] == 1
-        assert fixture.command('join-threads') == {'results': [1523] * 4}
-        assert fixture.command('memory', address=address)['value'] == 0
+        assert stopped['stop_calls'] == 1 and stopped['entries'] == stopped['leaves'] == 4
+        assert stopped['native_async_capture']['failure_code'] == 0
+        assert fixture.command('join-threads') == {'results': [duration_ms + 123] * 4}
     finally:
         pipe.close()
     for _ in range(2):
@@ -161,7 +194,8 @@ def stop_case(fixture, binary):
         finally:
             pipe.close()
     return {'physical_disable_while_in_flight': True, 'first_receipt_discarded': True,
-            'successful_repeat_reads': 2, 'stop_receipt': stopped}
+            'active_before_stop': active_before_stop, 'disabled_after_ms': disabled_after_ms,
+            'owned_call_duration_ms': duration_ms, 'successful_repeat_reads': 2, 'stop_receipt': stopped}
 
 
 def main():
