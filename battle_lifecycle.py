@@ -37,7 +37,7 @@ from event_probe import (CallbackBusyMark, MuMuAutoChessProbeContract, NativePcP
                          pending_scope_successor, verified_pending_scope_successor,
                          _verified_pending_scope_anchor,
                          settlement_source_quality_clear, settlement_failure_samples,
-                         probe_cursor_lifetime, check_cursor_lifetime)
+                         probe_cursor_lifetime, check_cursor_lifetime, terminal_tail_ingest_mark)
 from event_stream import StreamGap, BarrierBusy, baseline_barrier
 from panel_model import team_status
 from roster import RosterSnapshot
@@ -2082,6 +2082,8 @@ class BattleSessions:
                     or drained.get('after') != stream.sequence or drained.get('through') != sequence):
                 raise StreamGap('terminal tail batch has no explicit bounded quiescent proof')
             self.capture.contract.validate_batch(sample, sequence, drained, stream=stream)
+            ingest_mark = terminal_tail_ingest_mark(
+                sample, anchor, mark, evidence.get('terminal_raw_mark'), drained)
             final_adapter = deepcopy(self.adapter)
             final_capture = deepcopy(self.capture)
             final_capture.adapter = final_adapter
@@ -2089,7 +2091,7 @@ class BattleSessions:
             final_adapter.bind_terminal_event_sources(sample, final_adapter.last_roster,
                 source_events=attribution.get('source_events', ()),
                 settlement_version=attribution.get('settlement_version'))
-            final_capture.ingest(sample, final_adapter.last_roster, sequence, drained, mark=mark)
+            final_capture.ingest(sample, final_adapter.last_roster, sequence, drained, mark=ingest_mark)
             advanced = sequence != stream.sequence or mark['epoch'] != anchor['epoch']
             if advanced:
                 # These are genuine later callbacks, not a fresh native total.

@@ -1,10 +1,11 @@
 """Owned synthetic protocol/lifecycle proofs; these are not live acceptance."""
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from battle_lifecycle import BattleRuntime
+from battle_lifecycle import BattleRuntime, BattleSessions
 from event_observer import ObserverStatus, NativePcFridaObserver, FridaEventObserver
 from event_probe import ObserverReadRetry, acquire_native_terminal_tail
 from native_pc.native_hook_source import NativeHookEventProbe
@@ -85,7 +86,7 @@ def test_tail_authorization_cannot_survive_owner_change(change):
         binding.bind_terminal_tail_mark(tail_mark(), 5)
 
 
-def owned_battle():
+def owned_battle(*, atomic_hp=False):
     current = FakeCollector()
     current.core.mc.process_instance = (42, 100)
     current.core.mc.pid = 42
@@ -98,6 +99,7 @@ def owned_battle():
     current.sample['session'] = SESSION
     current.advance(time=10., frame=30, damage=0.)
     records, calls, closed = [], [], [False]
+    capabilities = dict(partial_damage_version=8, atomic_hp_settlement_version=1) if atomic_hp else {}
 
     def mark():
         frame, when = current.sample['frame'], current.sample['game_time']
@@ -110,8 +112,8 @@ def owned_battle():
             boundary = dict(ROOTS, frame=frame, game_time=when, sequence=len(records),
                             epoch=len(records) + 9, active=0, damage_settlement_scope=2)
             return dict(retry=True, active=0, active_hooks=[], sequence=len(records), epoch=len(records) + 9,
-                        terminal_boundary=boundary, terminal_read_version=1)
-        return result
+                        terminal_boundary=boundary, terminal_read_version=1, **capabilities)
+        return dict(result, **capabilities)
 
     def request(operation, **arguments):
         if operation == 'mark':
@@ -278,6 +280,120 @@ def test_no_new_tail_events_still_reads_real_zero_length_terminal_window():
     assert archive['metadata']['terminal_ack_status'] == 'confirmed'
     assert archive['metadata']['final_counter_status'] == 'verified_at_final_watermark'
     assert archive['statistics']['totals_complete']
+
+
+def pending_atomic_battle():
+    current, runtime, observer, records, calls, closed = owned_battle(atomic_hp=True)
+    observations = []
+    runtime.record = observations.append
+    runtime.poll(current, observer)
+    current.lifecycle['state'] = 3
+    assert runtime.poll(current, observer).kind == 'terminal'
+    assert runtime.sessions.capture.terminal_pending
+    return current, runtime, observer, records, calls, closed, observations
+
+
+@pytest.mark.parametrize('new_hits', [False, True])
+def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(new_hits):
+    from test_atomic_hp_protocol import prefix
+
+    current, runtime, observer, records, calls, closed, _ = pending_atomic_battle()
+    if new_hits:
+        records.extend(prefix())
+        for record in records:
+            record['game_time'] = 10.
+    closed[0] = True
+    current.lifecycle['battle'] = None
+    end = runtime.poll(current, observer)
+    archive, = runtime.sessions.pop_archives()
+    assert end.events['read_after'] == 0
+    assert end.events['after'] == end.events['terminal_boundary']
+    assert 'atomic_hp_settlement_version' not in end.events['after']
+    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 1
+    assert archive['event_status'] == 'finished'
+    assert archive['metadata']['terminal_ack_status'] == 'confirmed'
+    assert archive['metadata']['final_counter_status'] == ('unknown' if new_hits else 'verified_at_final_watermark')
+    assert archive['statistics']['damage_settlement_version'] == 8
+    assert runtime.sessions.adapter.event_stream.sequence == len(records)
+    # The synthetic hits have no matching roster UIDs. Their HP is retained in
+    # the unassigned ledger while the control receipt advances the stream.
+    unassigned = archive['statistics'].get('settlement_unassigned') or {}
+    assert unassigned.get('hp', 0) == (12 if new_hits else 0)
+    assert unassigned.get('hits', 0) == (2 if new_hits else 0)
+    assert [call for call in calls if call[0] == 'ack'] == ([('ack', len(records))] if new_hits else [])
+
+
+@pytest.mark.parametrize('failure', ['opening_missing', 'drain_wrong', 'closing_wrong'])
+def test_v8_terminal_acquisition_requires_each_source_declaration_before_ack(failure):
+    from test_atomic_hp_protocol import prefix
+
+    current, runtime, observer, records, calls, closed, _ = pending_atomic_battle()
+    records.extend(prefix())
+    for record in records:
+        record['game_time'] = 10.
+    closed[0] = True
+    current.lifecycle['battle'] = None
+    request = observer._pipe.request
+    opened = False
+
+    def damaged(operation, **arguments):
+        nonlocal opened
+        result = request(operation, **arguments)
+        if operation == 'terminal_read' and failure == 'drain_wrong':
+            result['atomic_hp_settlement_version'] = True
+        if operation == 'mark' and failure == 'opening_missing':
+            result.pop('atomic_hp_settlement_version')
+        if operation == 'mark' and failure == 'closing_wrong':
+            if opened:
+                result['partial_damage_version'] = 7
+            opened = True
+        return result
+
+    observer._pipe.request = damaged
+    before = list(calls)
+    runtime.poll(current, observer)
+    archive, = runtime.sessions.pop_archives()
+    assert archive['event_status'] == 'gap'
+    assert not archive['metadata'].get('event_source_prefix_complete')
+    assert runtime.sessions.adapter.event_stream.sequence == 0
+    assert not any(call[0] == 'ack' for call in calls[len(before):])
+
+
+@pytest.mark.parametrize('envelope', ['terminal_raw_mark', 'drain'])
+@pytest.mark.parametrize('conflict', [
+    {'atomic_hp_settlement_version': 2},
+    {'sequence': 10},
+    {'terminal_read_version': True},
+    {'native_process_created_filetime': 101},
+    {'terminal_read_rejection': 'rejected_native_prefix'},
+    {'fatal': 'failed'},
+    {'terminal_boundary': {'controller': '0x90000'}},
+    {'terminal_boundary': {'epoch': 9.}},
+    {},
+])
+def test_v8_terminal_replay_requires_the_declaration_on_its_matching_fence(envelope, conflict):
+    current, runtime, observer, _, _, closed, observations = pending_atomic_battle()
+    prior = list(observations)
+    closed[0] = True
+    current.lifecycle['battle'] = None
+    end = runtime.poll(current, observer)
+    archived, = runtime.sessions.pop_archives()
+    assert archived['event_status'] == 'finished'
+    evidence = deepcopy(end.events)
+    source = evidence[envelope]
+    if 'terminal_boundary' in conflict:
+        source['terminal_boundary'].update(conflict['terminal_boundary'])
+    elif conflict:
+        source.update(conflict)
+    else:
+        source.pop('atomic_hp_settlement_version')
+    replay = BattleSessions(end.feed)
+    for observation in prior:
+        assert replay.consume(observation)
+    replay.consume(replace(end, events=evidence))
+    archived, = replay.pop_archives()
+    assert archived['event_status'] == 'gap'
+    assert not archived['metadata'].get('event_source_prefix_complete')
 
 
 @pytest.mark.parametrize('provider', ['native', 'frida'])

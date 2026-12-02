@@ -2440,6 +2440,48 @@ def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None)
                 terminal_diagnostic=closing['terminal_binding'])
 
 
+def _terminal_atomic_hp_declaration(*sources):
+    """Require unanimous v8 declarations from the accepted and retained envelopes."""
+    declarations = {'partial_damage_version': 8, 'atomic_hp_settlement_version': 1}
+    if not any(isinstance(source, dict) and (source.get('partial_damage_version') == 8
+               or 'atomic_hp_settlement_version' in source) for source in sources):
+        return {}
+    if any(not isinstance(source, dict) or any(type(source.get(key)) is not int or source[key] != value
+               for key, value in declarations.items()) for source in sources):
+        raise StreamGap('terminal tail changed its atomic HP capability')
+    return declarations
+
+
+def _terminal_tail_rejection_allows_read(source):
+    return source.get('terminal_read_rejection') in (
+        None, 'producer_not_quiet', 'terminal_boundary_unavailable', 'terminal_fence_changed')
+
+
+def terminal_tail_ingest_mark(sample, anchor, fence, raw, drained):
+    """Attach verified source capability only to the private ingest mark."""
+    capability = _terminal_atomic_hp_declaration(anchor, raw, drained)
+    if not capability:
+        return fence
+    same = NativePcBinding._same
+    fields = (*NativePcBinding._terminal_fields, 'native_autochess_context')
+    for source in (raw, drained):
+        boundary = NativePcBinding._bound_terminal(source.get('terminal_boundary'), fence)
+        if (source.get('error') or source.get('fatal') or source.get('stopped')
+                or source.get('active_hooks') != [] or not _terminal_tail_rejection_allows_read(source)
+                or not same(source.get('terminal_read_version'), 1)
+                or any(not same(source.get(key), fence[key]) for key in ('sequence', 'epoch', 'active'))
+                or any(key in source and not same(source[key], fence.get(key)) for key in fields)
+                or not same(boundary, fence)):
+            raise StreamGap('terminal tail atomic HP declaration has no matching final fence')
+        for envelope in (source, boundary):
+            if 'native_process_created_filetime' in envelope and (
+                    not _native_pc_mark_binding_valid(sample, anchor)
+                    or not same(envelope['native_process_created_filetime'],
+                                sample['native_window_guard']['process_instance_before'][1])):
+                raise StreamGap('terminal tail atomic HP declaration belongs to an unverified process birth')
+    return dict(fence, **capability)
+
+
 class NativePcBinding:
     """Map raw Windows evidence to the collector's verified battle identity."""
     def __init__(self, collector):
@@ -2536,6 +2578,7 @@ class NativePcBinding:
             cached = {key: deepcopy(mark[key]) for key in self._terminal_fields}
             if 'native_autochess_context' in mark:
                 cached['native_autochess_context'] = deepcopy(mark['native_autochess_context'])
+            cached.update(_terminal_atomic_hp_declaration(mark))
             self._terminal_cache = (tuple(birth), cached)
             self.terminal_diagnostic = {'status': 'cached', 'reason': 'guarded_ingested_watermark'}
             return True
@@ -2543,30 +2586,31 @@ class NativePcBinding:
             self.terminal_diagnostic = {'status': 'cache_rejected', 'error_type': type(error).__name__}
             return False  # Missing optional terminal proof cannot invent or invalidate ordinary samples.
 
-    def _bound_terminal(self, boundary, mark):
+    @classmethod
+    def _bound_terminal(cls, boundary, mark):
         if not isinstance(boundary, dict):
             raise RuntimeError('raw terminal boundary is not an object')
         roots = boundary.get('native_identity')
         if roots is None:
-            roots = {key: boundary.get(key) for key in self._roots}
-        if not self._same(roots, mark['native_identity']):
+            roots = {key: boundary.get(key) for key in cls._roots}
+        if not cls._same(roots, mark['native_identity']):
             raise RuntimeError('raw terminal boundary five roots conflict with the verified watermark')
-        for key in self._roots:
-            if key in boundary and not self._same(boundary[key], mark['native_identity'][key]):
+        for key in cls._roots:
+            if key in boundary and not cls._same(boundary[key], mark['native_identity'][key]):
                 raise RuntimeError('raw terminal boundary flat root conflicts with its nested identity')
         for key in ('frame', 'game_time', 'sequence', 'epoch', 'active', 'damage_settlement_scope'):
-            if key not in boundary or not self._same(boundary[key], mark[key]):
+            if key not in boundary or not cls._same(boundary[key], mark[key]):
                 raise RuntimeError('raw terminal boundary clock, sequence, epoch or scope conflicts with the verified watermark')
         result = deepcopy(boundary)
-        for key in (*self._terminal_fields, 'native_autochess_context'):
+        for key in (*cls._terminal_fields, 'native_autochess_context'):
             if key not in mark:
                 if key in boundary:
                     raise RuntimeError('raw terminal boundary introduces an unverified scope')
                 continue
-            if key in boundary and not self._same(boundary[key], mark[key]):
+            if key in boundary and not cls._same(boundary[key], mark[key]):
                 raise RuntimeError('raw terminal boundary binding conflicts with the verified watermark')
             result.setdefault(key, deepcopy(mark[key]))
-        for key in self._roots:
+        for key in cls._roots:
             result.setdefault(key, mark['native_identity'][key])
         return result
 
@@ -2623,9 +2667,7 @@ class NativePcBinding:
             raise RuntimeError('terminal tail has no explicit outer quiescence proof')
         if result['active'] != 0 or result['active_hooks'] != []:
             raise TerminalReadRetry('terminal tail requires explicit outer quiescence')
-        rejection = result.get('terminal_read_rejection')
-        if rejection is not None and rejection not in ('producer_not_quiet', 'terminal_boundary_unavailable',
-                                                       'terminal_fence_changed'):
+        if not _terminal_tail_rejection_allows_read(result):
             raise RuntimeError('terminal tail producer rejected its retained prefix')
         if type(result.get('terminal_read_version')) is not int or result['terminal_read_version'] != 1:
             raise RuntimeError('terminal tail is not supported by this producer')
@@ -2652,6 +2694,7 @@ class NativePcBinding:
             if key in result and (key not in final or not self._same(result[key], final[key])):
                 raise RuntimeError('outer terminal tail response conflicts with the cached clock or scope')
         boundary = self._bound_terminal(candidate, final)
+        _terminal_atomic_hp_declaration(cached, result)
         for item in (result, boundary):
             if ('native_process_created_filetime' in item
                     and not self._same(item['native_process_created_filetime'], birth[1])):
