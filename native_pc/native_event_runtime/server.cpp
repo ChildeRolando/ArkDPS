@@ -423,8 +423,6 @@ struct Source {
     HANDLE mutex = nullptr;
     std::uint64_t queue_epoch = 0;
     std::uint64_t sequence_floor = 0;
-    std::uint64_t previous_floor = 0;
-    std::uint64_t acknowledged = 0;
     std::uint64_t wire_delivered = 0;
     bool stop_attempted = false;
     std::optional<Json> stop_receipt;
@@ -432,17 +430,15 @@ struct Source {
 
     void synchronize(const RecoveryState& state) {
         if (queue_epoch != state.queue_epoch) {
-            previous_floor = sequence_floor;
             // A reset floor bounds future reads, but cannot certify an ACK for discarded records.
             wire_delivered = (std::max)(state.acknowledged, state.sequence_floor);
         }
         queue_epoch = state.queue_epoch;
         sequence_floor = state.sequence_floor;
-        acknowledged = state.acknowledged;
     }
 
     bool can_ack(std::uint64_t sequence) const {
-        return sequence <= wire_delivered && (sequence <= acknowledged || sequence > sequence_floor);
+        return sequence <= wire_delivered && (queue_epoch == 1 || sequence > sequence_floor);
     }
 
     DWORD transport_wait() const noexcept {
@@ -485,16 +481,14 @@ bool valid_resume(const Json& request, const RecoveryState& state, const Source&
     const auto lower = request.at("ack_lower").get<std::uint64_t>();
     const auto upper = request.at("ack_upper").get<std::uint64_t>();
     const auto epoch = request.at("queue_epoch").get<std::uint64_t>();
-    if (!epoch || epoch > state.queue_epoch || lower > upper) return false;
+    if (!epoch || epoch > state.queue_epoch || lower > state.acknowledged || state.acknowledged > upper)
+        return false;
     if (epoch != state.queue_epoch) {
         // A lost queue-reset reply can be read again on the immediately previous cursor.
         // Resuming the transport alone cannot adopt or acknowledge the new cursor.
-        const auto previous_ack = (std::max)(state.acknowledged, source.previous_floor);
-        return state.queue_epoch - epoch == 1 && lower <= previous_ack && previous_ack <= upper
-            && upper <= state.sequence_floor;
+        return state.queue_epoch - epoch == 1 && upper <= state.sequence_floor;
     }
-    const auto effective_ack = (std::max)(state.acknowledged, state.sequence_floor);
-    return lower <= effective_ack && effective_ack <= upper && upper <= source.wire_delivered;
+    return (std::max)(upper, state.sequence_floor) <= (std::max)(source.wire_delivered, state.sequence_floor);
 }
 
 std::optional<std::uint64_t> delivered_after_reply(const Json& request, const Json& result,
@@ -544,6 +538,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
     std::string pending, line;
     std::uint64_t expected = 1;
     bool authenticated = false;
+    std::uint64_t receipt_generation = 0;
     for (;;) {
         const auto timeout = source.stop_receipt ? source.transport_wait() : io_timeout;
         if (!timeout) return ConnectionEnd::stop;
@@ -602,11 +597,17 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                         result = {{"native_request_error", {{"code", "resume_rejected"}}}};
                     } else {
                         authenticated = true;
+                        const auto epoch = request.at("queue_epoch").get<std::uint64_t>();
+                        if (epoch != state.queue_epoch) receipt_generation = epoch;
                         result = {{"transport_resume_version", 1}, {"queue_epoch", state.queue_epoch},
                             {"acknowledged", state.acknowledged}, {"delivered", source.wire_delivered},
                             {"sequence_floor", state.sequence_floor}};
                     }
                 }
+            } else if (receipt_generation && (operation != "queue_reset" || request.size() != 3
+                    || !request.contains("generation") || !request.at("generation").is_number_unsigned()
+                    || request.at("generation").get<std::uint64_t>() != receipt_generation)) {
+                throw SafeError("previous queue epoch authorizes only its reset receipt");
             } else if (!stop_only && (operation == "initialize" || operation == "resume" || request.contains("token"))) {
                 throw SafeError("runtime already authenticated");
             } else if (operation == "hello") {
@@ -626,7 +627,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                 if (operation == "ack" && (!request.contains("sequence") || !request.at("sequence").is_number_unsigned()
                         || !source.can_ack(request.at("sequence").get<std::uint64_t>()))) {
                     result = {{"native_request_error", {{"code", "request_rejected"},
-                        {"diagnostic", "native ACK exceeds the delivered pipe prefix"}}}};
+                        {"diagnostic", "native ACK is outside the current delivered pipe prefix"}}}};
                 } else if ((operation == "read" || operation == "terminal_read")
                         && skips_wire_prefix(request, source.wire_delivered)) {
                     result = {{"native_request_error", {{"code", "request_rejected"},
@@ -642,12 +643,12 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                         const auto decode_started = arkdps::timing_begin();
                         result = parse(response);
                         arkdps::timing_transport(0, decode_started, response.size());
-                        if (result.contains("native_queue_reset")) source.synchronize(recovery_state());
+                        if (result.contains("native_queue_reset")) {
+                            source.synchronize(recovery_state());
+                            receipt_generation = 0;
+                        }
                         if (operation == "read" || operation == "terminal_read")
                             delivered = delivered_after_reply(request, result, source.wire_delivered);
-                        if (operation == "ack" && result.value("error", Json()).is_null()
-                                && result.contains("acknowledged") && result.at("acknowledged").is_number_unsigned())
-                            source.acknowledged = (std::max)(source.acknowledged, result.at("acknowledged").get<std::uint64_t>());
                     }
                 }
                 result["queue_epoch"] = source.queue_epoch;

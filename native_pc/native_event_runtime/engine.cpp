@@ -135,7 +135,8 @@ bool queue_recovery_pending(const Runtime& runtime) noexcept {
 }
 std::string queue_recovery_retry(const Runtime& runtime) {
     return nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},
-        {"mark_retry_reason","native_queue_recovery_required"},{"native_queue_generation",runtime.queue_epoch}}.dump();
+        {"mark_retry_reason","native_queue_recovery_required"},{"native_queue_generation",runtime.queue_epoch},
+        {"native_queue_failure_code",runtime.lanes->failure.load(std::memory_order_acquire)}}.dump();
 }
 std::uint64_t sampling_replay_limit(Runtime& runtime) noexcept {
     if(runtime.sampling_cut_pending) {
@@ -2235,8 +2236,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     if (operation=="ack") {
         const auto sequence=arkdps::capture::plan_uint(command.at("sequence"),UINT64_MAX);
         if (sequence>runtime.delivered_sequence) throw std::runtime_error("native ACK exceeds delivered event prefix");
-        if (sequence>runtime.acknowledged_sequence && sequence<=runtime.sequence_floor)
-            throw std::runtime_error("native ACK includes discarded events");
+        if (runtime.queue_epoch>1 && sequence<=runtime.sequence_floor)
+            throw std::runtime_error("native ACK is below the current queue epoch");
     }
     const bool publication_operation=operation=="mark" || operation=="read" || operation=="terminal_read" || operation=="ack";
     if (operation=="mark" && !command.contains("sampling")) {

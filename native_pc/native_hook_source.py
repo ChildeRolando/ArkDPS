@@ -937,6 +937,7 @@ class NativeHookEventProbe:
         self._native_queue_floor = 0
         self.queue_recovery_generation = None
         self._queue_reset_attempted = None
+        self._queue_reset_resume_floor = None
         # A chained outer observer may only detach after this native layer
         # has explicitly disabled and drained its hooks (or never submitted).
         self.hook_disable_confirmed = True
@@ -1254,16 +1255,17 @@ class NativeHookEventProbe:
                     or result['transport_resume_version'] != 1
                     or any(type(value) is not int or not 0 <= value <= 2**53-1
                            for value in (acknowledged, delivered, resumed_epoch, floor))
-                    or not valid_epoch or not acknowledged <= delivered
-                    or (resumed_epoch == epoch and (floor != self._native_queue_floor
-                        or not lower <= max(acknowledged, floor) <= upper <= delivered))
-                    or (resumed_epoch != epoch and not upper <= floor <= delivered)
+                    or not valid_epoch or not lower <= acknowledged <= upper
+                    or (resumed_epoch == epoch and floor != self._native_queue_floor)
+                    or (resumed_epoch != epoch and floor < max(upper, self._native_queue_floor))
+                    or max(upper, floor) > max(delivered, floor)
                     or self._pipe is not prior or self._cursor_lifetime is not lifetime
                     or not self.can_restore_owned_transport()):
                 raise NativeRequestRejected('resume_rejected')
             # An ACK may have been applied before the broken reply. Keep the
             # host cursor unchanged and let its existing pending ACK retry it.
             self._pipe, candidate = candidate, None
+            self._queue_reset_resume_floor = floor if resumed_epoch != epoch else None
             self._transport_retry_at = 0.0
             return True
         except NativeRequestRejected as exc:
@@ -1477,14 +1479,18 @@ class NativeHookEventProbe:
             raise ObserverReadRetry('ArkPie 正在等待原生队列排空')
         reset = result.get('native_queue_reset')
         if (not native_queue_reset_receipt(reset) or reset['generation'] != generation + 1
-                or reset['sequence'] < self._committed_sequence):
+                or reset['sequence'] < max(self._committed_sequence, self._native_queue_floor)
+                or (self._queue_reset_resume_floor is not None
+                    and reset['sequence'] != self._queue_reset_resume_floor)):
             raise StreamGap('ArkPie 队列恢复回执与当前游标不一致')
         self._native_queue_generation = reset['generation']
         self._native_queue_floor = reset['sequence']
         self.queue_recovery_generation = None
         self._queue_reset_attempted = None
+        self._queue_reset_resume_floor = None
+        committed, acknowledged = self._committed_sequence, self._acknowledged_sequence
         reset_probe_cursor(self)
-        self._committed_sequence = self._acknowledged_sequence = reset['sequence']
+        self._committed_sequence, self._acknowledged_sequence = committed, acknowledged
         self.binding.reset()
         self._publication_token = self._terminal_sample_request = self._sample_request = None
         self.cancel_sampling_confirmation()
@@ -1766,7 +1772,7 @@ class NativeHookEventProbe:
         return acquire_native_terminal_tail(self, request, after, deadline=deadline)
 
     def read_through(self, sequence):
-        return self._read_range(self._committed_sequence, sequence)
+        return self._read_range(max(self._committed_sequence, self._native_queue_floor), sequence)
 
     def read_baseline(self, sequence):
         if self._ack_error:
@@ -1781,6 +1787,8 @@ class NativeHookEventProbe:
         return read_probe_range(self, after, through)
 
     def commit_events(self, sequence):
+        if type(sequence) is int and 0 <= sequence <= self._native_queue_floor and self._native_queue_floor:
+            return True  # A discard boundary cannot advance either real watermark.
         return commit_probe_prefix(self, sequence, mismatch='native observer acknowledgement mismatch')
 
     def _release(self):
