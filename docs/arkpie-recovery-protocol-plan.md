@@ -174,7 +174,17 @@ DLL 仅在整个连续页面写出后推进已交付水位。Python 还需关联
 
 宿主定向回归 297 项通过，覆盖独立快照准入、未确认退出时保留所有权、确认退出与真实排空回执两条释放路径。其中进程和管道响应由宿主夹具模拟。既有引擎首因夹具 `native_runtime_failure_detail_owned.py` 另有 8 项通过。
 
-实 DLL 夹具的 `fatal`、`fatal-dropped` 和 `stop` 均在打开命名管道时收到 Windows 错误 5。DLL SHA-256 为 `7189753562af88e65d83376d3c447bf9f65d01f01bcfc727f420aa495547ea68`。在可开启双向命名管道的 Windows x64 环境复跑以下命令。变量分别指向基线检出、带相邻构建清单的基线 DLL、已验证的离线依赖缓存。引擎夹具要求 `g++` 来自 MinGW-w64，输出目录须尚不存在。
+本机在打开实 DLL 的双向命名管道时收到 Windows 错误 5。首轮托管 Windows 作业打开了管道，`fatal` 和 `fatal-dropped` 均退出 0，`stop` 因慢调用钩子缺少完整捕获合同而在初始化阶段退出 1。 [首轮托管结果](https://github.com/ChildeRolando/ArkDPS/actions/runs/46827215848)
+
+修正慢调用夹具后，托管 Windows x64 的 `shutdown-receipts` 三项均退出 0。夹具提交 `c954f7199aab0458305206ccb8207b15c3e46d28`，DLL 源码提交 `805939a93ffd4785060ee0df305ac764eb49fe09`。夹具 SHA-256 为 `605bc52925678ec947991dc794d305c8d29cca9dca49ed73f0cc019359648b90`，DLL SHA-256 为 `601098766a2fff8d3c29bd7d740c648e3a330c06e8a058c9610b9993aeec846a`。 [复跑原始工件](https://github.com/ChildeRolando/ArkDPS/actions/runs/46909612994)
+
+| 实 DLL 场景 | 托管证据 |
+| --- | --- |
+| `fatal` | 首个错误送达宿主，回执首因为版本 1、阶段 6、原因 3。确认实际停钩，排空未获确认。 |
+| `fatal-dropped` | 夹具在线路边界观察到相同首因，随后在宿主解码前丢弃完整回复。宿主没有首因，进程仍存活且钩子已禁用，排空未获确认。 |
+| `stop` | 停止请求前原生计数有 4 个在途调用。从启动慢调用到观察到恢复指令约 31 ms。4 个调用都正常返回，回执记录 4 对进出回调、一次原生停止、`native_quiet: true` 和 `active: 0`。宿主解码前丢弃首个完整回执，随后两次重新连接均取回相同内容。 |
+
+以上为恢复基线隔离证据。单项只读诊断是待独立评审的合同，权限、到期边界与整帧写失败仍需实现候选取证。以下命令适用于可开启双向命名管道的 Windows x64 环境。变量分别指向基线检出、带相邻构建清单的基线 DLL、已验证的离线依赖缓存。引擎夹具要求 `g++` 来自 MinGW-w64，输出目录须尚不存在。
 
 ```powershell
 python -B tests/native_shutdown_engine_owned.py --baseline $baseline --dependencies $dependencies --output $output
