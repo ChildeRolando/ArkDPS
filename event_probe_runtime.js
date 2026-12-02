@@ -1094,11 +1094,15 @@ function atomicFinishedWriterMatches(write,tx,frame,hpBefore){
   sameMitigationTime(scope.when,finish)&&matchesOpeningAutoChessScope(owner.scope,finish)&&
   matchesOpeningAutoChessScope(scope,finish);
 }
-function atomicRetireFinishedWriter(write,cause){
- if(!write?.atomicFinishWhen)return;
- const ledger=write.atomicFinishOverlap&&atomicFindTarget(write.atomicTx,write.key);
- if(ledger)ledger.hpDiscontinuity??=cause;
- write.atomicFinishWhen=null;
+function atomicInvalidatePostFinishTarget(key,cause){
+ // A qualifying zero-HP child depends on continuity through root close.
+ // The original writer can return while that transaction is still open.
+ if(!atomicTransactions.size)return;
+ for(const tx of atomicTransactions.values()){
+  if(!tx.hasPostFinishZeroChild)continue;
+  const ledger=atomicFindTarget(tx,key);
+  if(ledger?.postFinishWitness)ledger.hpDiscontinuity??=cause;
+ }
 }
 // Hook A: ApplyModifier entry only declares attribution context (push frame).
 function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
@@ -1126,11 +1130,20 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
   // overlaps still invalidate continuity.
   if(writer){
    if(atomicFinishedWriterMatches(writer,tx,frame,hpBefore)){
-    writer.atomicFinishOverlap=true;
+    ledger.postFinishWitness??={cid:writer.evidence.target,uid:writer.uid,when:writer.atomicFinishWhen};
+    tx.hasPostFinishZeroChild=true;
+    frame.postFinishZeroChild=true;
     frame.postFinishTargetCid=writer.evidence.target;
     ledger.postFinishZeroFrames++;
    }
    else ledger.hpDiscontinuity??='pending_writer_overlap';
+  }else if(ledger.postFinishWitness){
+   const {cid,uid,when}=ledger.postFinishWitness;
+   const domain=scope.settlementDomainEntry;
+   frame.postFinishTargetCid=cid;
+   if(hpBefore!==0||frame.uid!==uid||domain?.kind!=='potential'||domain.id!==cid||
+      !sameMitigationTime(scope.when,when)||!matchesOpeningAutoChessScope(scope,when))
+    ledger.hpDiscontinuity??='hp_before_mismatch';
   }
   tx.frames.set(frame.frameId,frame);
   tx.stack.push(frame);scope.atomicFrameId=frame.frameId;
@@ -1189,16 +1202,15 @@ function atomicEmitHpCommit(tx,scope,end){
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
-function atomicModifierClosingHp(frame,end){
- const {scope,targetId,uid,postFinishTargetCid}=frame;
+function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid){
+ const {scope,targetId,uid}=frame;
  if(!uid||!sameAtomicScope(end)||!sameMitigationTime(scope.when,end))return null;
  try{
   // This callback owns its modifier target at leave. Never use a child's
   // target address to read the object later from the root callback.
   const target=scope.mod.add(0x10).readPointer();
   if(atomicTargetKey(target)!==targetId||damageTargetUid(target)!==uid)return null;
-  if(postFinishTargetCid!==undefined&&(!matchesOpeningAutoChessScope(scope,end)||
-     targetKey(target)!==postFinishTargetCid))return null;
+  if(terminalCid!==undefined&&(!matchesOpeningAutoChessScope(scope,end)||targetKey(target)!==terminalCid))return null;
   return targetHp(target);
  }catch(e){return null;}
 }
@@ -1216,8 +1228,8 @@ function atomicFrameExit(scope,end){
  if(ledger&&frame.postFinishTargetCid!==undefined){
   // A zero entry can be followed by a contradictory owned exit even if
   // the root's final HP returns to zero. Preserve that disagreement.
-  if(atomicModifierClosingHp(frame,end)===0)ledger.postFinishZeroExits++;
-  else ledger.hpDiscontinuity??='post_finish_child_exit';
+  if(atomicModifierClosingHp(frame,end)!==0)ledger.hpDiscontinuity??='post_finish_child_exit';
+  else if(frame.postFinishZeroChild)ledger.postFinishZeroExits++;
  }
  if(frame.parentFrameId!==0)return;
  if(tx.stack.length){
@@ -1227,7 +1239,10 @@ function atomicFrameExit(scope,end){
   }
  }
  atomicTransactions.delete(key);
- if(ledger)ledger.closingHp=atomicModifierClosingHp(frame,end);
+ if(ledger){
+  ledger.closingHp=atomicModifierClosingHp(frame,end,ledger.postFinishWitness?.cid);
+  if(ledger.postFinishWitness&&ledger.closingHp!==0)ledger.hpDiscontinuity??='post_finish_root_exit';
+ }
  if(tx.overflowed)atomicLedgerOverflowed++;
  const boundFramesBySequence=new Map();
  for(const frame of tx.frames.values()){
@@ -3281,10 +3296,10 @@ function includeEnemyHp(evidence,enemy) {
   if(hp!==null)evidence.hp_after=hp;
  }catch(e){/* Identity and lifecycle remain observable without current HP. */}
 }
-function omitPendingHpWrite(enemy,cause) {
+function omitPendingHpWrite(enemy) {
  const write=enemyHpWrites.get(enemy.toString());
  if(write){
-  atomicRetireFinishedWriter(write,cause);
+  if(write.atomicFinishWhen)write.atomicFinishWhen=null;
   write.superseded=true;
  }
 }
@@ -3419,16 +3434,15 @@ function installEnemyEntryHooks() {
   }
   installed.push(registerProbeHook(enemyEntryConfig.recycle,{arkdpsName:'BObject.OnRecycle',
    onEnter(args){
+    try{
+     if(atomicTransactions.size)
+      atomicInvalidatePostFinishTarget(args[0].toString(),'post_finish_recycled');
 // @research-hp:recycle-fast-return
      if(!awaitingEnemyTile.size&&!enemyBirthProofs.size&&!enemyHealthPhases.size&&!pendingEnemyRebirth.size&&!enemyHpWrites.size)return;
-    try{
      const object=args[0],uid=object.add(0x18).readU32();
 // @research-hp:recycle-index
-
-      // Retire an in-flight setter before the pooled pointer can be reused.
-      const key=object.toString();
-      atomicRetireFinishedWriter(enemyHpWrites.get(key),'post_finish_recycled');
-      enemyHpWrites.delete(key);
+     // Retire an in-flight setter before the pooled pointer can be reused.
+     enemyHpWrites.delete(object.toString());
      if(awaitingEnemyTile.get(uid)?.equals(object))awaitingEnemyTile.delete(uid);
      enemyBirthProofs.delete(uid);
      enemyHealthPhases.delete(uid);
@@ -3452,7 +3466,9 @@ function installEnemyPhaseHook() {
    onEnter(args){
     if(stopped||fatal)return;
     try{
-      const enemy=args[0],when=time(),uid=enemy.add(0x18).readU32();
+      const enemy=args[0];
+      atomicInvalidatePostFinishTarget(enemy.toString(),'post_finish_fake_death');
+      const when=time(),uid=enemy.add(0x18).readU32();
       refreshEnemyEntryFrame(when.frame);
       if(pendingEnemyRebirth.has(uid))return;
       pendingEnemyRebirth.set(uid,'waiting');enemyBirthProofs.delete(uid);
@@ -3466,7 +3482,7 @@ function installEnemyPhaseHook() {
       finally{
        // Keep lifecycle suppression even when the snapshot cannot close the
        // shadow writer. DoReborn must never revive this pending debit.
-       omitPendingHpWrite(enemy,'post_finish_fake_death');
+       omitPendingHpWrite(enemy);
       }
     }catch(e){enemyPhaseUnknown=true;}
     },
@@ -3478,14 +3494,16 @@ function installEnemyPhaseHook() {
    onEnter(args){
     if(stopped||fatal)return;
     try{
-     const enemy=args[0],when=time();
+     const enemy=args[0];
+     atomicInvalidatePostFinishTarget(enemy.toString(),'post_finish_reborn');
+     const when=time();
      refreshEnemyEntryFrame(when.frame);
      this.uid=enemy.add(0x18).readU32();enemyBirthProofs.delete(this.uid);
       if(pendingEnemyRebirth.get(this.uid)!=='waiting'){
       enemyPhaseUnknown=true;
       return;
      }
-      omitPendingHpWrite(enemy,'post_finish_reborn');
+     omitPendingHpWrite(enemy);
      this.hpBefore=targetHp(enemy);
       pendingEnemyRebirth.set(this.uid,'restoring');
      this.enemy=enemy;this.when=when;
@@ -3553,6 +3571,8 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
  try{
   const enemy=enemyOverride??args[0],key=enemy.toString();
   if(enemy.isNull())return;
+  const cause=attributeChange?'post_finish_max_hp_setter':'post_finish_hp_setter';
+  atomicInvalidatePostFinishTarget(key,cause);
   noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
   const existing=enemyHpWrites.get(key);
   if(existing){
@@ -3560,7 +3580,7 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
    // single pending writer slot. It cannot borrow the terminal witness.
    if(existing.atomicFinishWhen){
     const ledger=atomicFindTarget(existing.atomicTx,key);
-    if(ledger)ledger.hpDiscontinuity??=attributeChange?'post_finish_max_hp_setter':'post_finish_hp_setter';
+    if(ledger)ledger.hpDiscontinuity??=cause;
    }
    // Same-thread nested setters may implement the outer write. A concurrent
    // writer cannot share its before/after certificate or coalescing tail.
@@ -3692,7 +3712,9 @@ function installEnemyStateHooks() {
     if(stopped||fatal)return;
     try{
      const enemy=args[0];
-     if(enemy.isNull()||!isEnemy(enemy))return;
+     if(enemy.isNull())return;
+     atomicInvalidatePostFinishTarget(enemy.toString(),'post_finish_repeated');
+     if(!isEnemy(enemy))return;
      const when=time(),uid=enemy.add(0x18).readU32();
      refreshEnemyEntryFrame(when.frame);
      // FinishMe sets the backing field before invoking this callback. The
@@ -3712,7 +3734,7 @@ function installEnemyStateHooks() {
      }
      pendingEnemyRebirth.delete(uid);
      const atomicWriter=atomicClosePendingHpWriter(enemy,uid,when,evidence,this.threadId);
-     omitPendingHpWrite(enemy,'post_finish_repeated');
+     omitPendingHpWrite(enemy);
      this.started=true;beginEnemyHook(label);
      recordEnemyFinish(when,label,evidence,atomicWriter);
     }catch(e){enemyStateUnknown=true;}
@@ -3730,6 +3752,7 @@ function installEnemyStateHooks() {
       try{
        const trap=args[0];
        if(trap.isNull()||isEnemy(trap)||!stageTrapId(trap))return;
+       atomicInvalidatePostFinishTarget(trap.toString(),'post_finish_repeated');
        const uid=trap.add(0x18).readU32(),reason=args[1].toInt32();
        if(!reason||trap.add(0x158).readS32()!==reason)return;
        const when=time();
@@ -3737,7 +3760,7 @@ function installEnemyStateHooks() {
        const evidence={...enemyIdentity(trap,uid),finish_reason:reason};
        includeEnemyHp(evidence,trap);
        const atomicWriter=atomicClosePendingHpWriter(trap,uid,when,evidence,this.threadId);
-       omitPendingHpWrite(trap,'post_finish_repeated');
+       omitPendingHpWrite(trap);
        this.started=true;beginEnemyHook(label);
        recordEnemyFinish(when,label,evidence,atomicWriter);
       }catch(e){/* Optional stage-object evidence is independent of enemy coverage. */}

@@ -4,11 +4,13 @@
 const {harness,shadowHits}=require('./event_probe_atomic_ledger_fixture.js');
 const vm=require('node:vm');
 const fixed=x=>BigInt(Math.round(x*4294967296));
-function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,direct=false,repeat=false,recycle=false,postFinish=null,nativePcLayout}={}){
+function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,direct=false,repeat=false,recycle=false,postFinish=null,afterReturn=null,nativePcLayout}={}){
  const {f,source,explicit,enemy}=harness({platform,wire,main,nativePcLayout});
  const target=enemy('enemy_9029_acfnc_2',501);
+ const other=afterReturn==='unrelated_recycle'?enemy('enemy_9017_achunt',502):null;
  f.write(target.add(0x40),fixed(1261.131514661247));
- const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,target],{hpWriters:true,finishWitnesses:true}):null;
+ const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,
+  [source,explicit,target,...(other?[other]:[])],{hpWriters:true,finishWitnesses:true}):null;
  const apply=f.callback('ApplyModifier',f.entity),hp=f.callback(direct?'SetHpInternalDirectly':'SetHpInternal',f.entity),
   finish=f.callback(postFinish==='fake_death'?'DoFakeDeath':'OnFinish',f.enemyClass);
  const parent=f.modifier(source,target,1500,0,1),child=f.modifier(explicit,target,344.22299949172884,0,3);
@@ -91,6 +93,42 @@ function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,d
  if(fault==='owner')apply.onLeave.call(intervening);
  if(fault!=='no_writer')hp.onLeave.call(last);
  if(dirty)dirty.onLeave.call(attribute);
+ if(afterReturn){
+  if(['repeat_finish','invalid_finish_reason','fake_death','setter_then_fake_death','reborn'].includes(afterReturn)){
+   if(afterReturn==='setter_then_fake_death'){
+    const write={threadId:1};
+    hp.onEnter.call(write,[target]);hp.onLeave.call(write);
+   }
+   const hook=afterReturn==='reborn'?f.callback('DoReborn',f.enemyClass):
+    afterReturn.includes('finish')?finish:f.callback('DoFakeDeath',f.enemyClass);
+   const call={threadId:1};
+   hook.onEnter.call(call,[target,f.ptr(afterReturn==='invalid_finish_reason'?3:2)]);hook.onLeave.call(call);
+  }else if(['recycle','unrelated_recycle'].includes(afterReturn)){
+   const hook=f.callback('OnRecycle',f.bObject);
+   hook.onEnter.call({threadId:1},[other??target]);
+  }else if(afterReturn==='restore_zero'){
+   for(const value of [1,0]){
+    const write={threadId:1};
+    hp.onEnter.call(write,[target]);
+    f.write(target.add(0x40),fixed(value));
+    hp.onLeave.call(write);
+   }
+  }else if(afterReturn.startsWith('child_')){
+   const call={threadId:1},modifier=f.modifier(explicit,target,1,0,2);
+   if(afterReturn==='child_entry_nonzero')f.write(target.add(0x40),fixed(1));
+   apply.onEnter.call(call,[target,modifier]);
+   f.write(target.add(0x40),fixed(afterReturn==='child_exit_nonzero'?1:0));
+   apply.onLeave.call(call);
+   f.write(target.add(0x40),fixed(0));
+  }else if(afterReturn==='root_exit_nonzero'){
+   // Residual arithmetic alone accepts this sub-tolerance HP difference.
+   f.write(target.add(0x40),fixed(0.01));
+  }else{
+   const setter=afterReturn==='rebase'?f.callback('OnAttributeDirty',f.entity):hp;
+   const write={threadId:afterReturn==='foreign_setter'?2:1};
+   setter.onEnter.call(write,[target,f.ptr(0),f.ptr(fixed(1500))]);setter.onLeave.call(write);
+  }
+ }
  apply.onLeave.call(outer);
  const replay=held?.finish();
  const mark=f.mark(),batch=f.context.rpc.exports.readEvents(childSequence,mark.sequence);
@@ -144,6 +182,12 @@ if(require.main===module){
  };
  reports.postFinishBadExit=Object.fromEntries(['leave_nonzero','leave_uid'].map(fault=>[fault,
   run({main:true,owned:true,postFinish:fault,nativePcLayout:process.argv[2]?JSON.parse(process.argv[2]):undefined})]));
+ reports.afterReturn=Object.fromEntries([
+  'repeat_finish','invalid_finish_reason','fake_death','reborn','recycle','unrelated_recycle',
+  'setter','foreign_setter','rebase','setter_then_fake_death','restore_zero',
+  'child_entry_nonzero','child_exit_nonzero','child_zero','root_exit_nonzero',
+ ].map(afterReturn=>[afterReturn,
+  run({main:true,owned:true,postFinish:'zero',afterReturn,nativePcLayout:process.argv[2]?JSON.parse(process.argv[2]):undefined})]));
  reports.crossTarget=crossTargetFinish(process.argv[2]?JSON.parse(process.argv[2]):undefined);
  console.log(JSON.stringify(reports));
 }

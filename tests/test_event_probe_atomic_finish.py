@@ -175,3 +175,47 @@ def test_cross_target_exit_is_observed_without_substituting_for_root_close(repor
         parent['event_sequence']: 30, child['event_sequence']: None,
     }
     assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
+
+
+@pytest.mark.parametrize('case,cause', [
+    ('repeat_finish', 'post_finish_repeated'),
+    ('invalid_finish_reason', 'post_finish_repeated'),
+    ('fake_death', 'post_finish_fake_death'),
+    ('reborn', 'post_finish_reborn'),
+    ('recycle', 'post_finish_recycled'),
+    ('setter', 'post_finish_hp_setter'),
+    ('foreign_setter', 'post_finish_hp_setter'),
+    ('rebase', 'post_finish_max_hp_setter'),
+    ('setter_then_fake_death', 'post_finish_hp_setter'),
+    ('restore_zero', 'post_finish_hp_setter'),
+    ('child_entry_nonzero', 'hp_before_mismatch'),
+    ('child_exit_nonzero', 'post_finish_child_exit'),
+    ('root_exit_nonzero', 'post_finish_root_exit'),
+    ('child_zero', None),
+    ('unrelated_recycle', None),
+])
+def test_qualifying_zero_child_requires_continuity_after_the_original_setter_returns(reports, case, cause):
+    from desktop_bridge import _shadow_diagnostics
+
+    report = reports['afterReturn'][case]
+    assert report['replay']['late_live_reads'] == 0
+    assert all(report['replay']['complete'])
+    notes = report['notes']
+    assert len(notes) == (3 if case in ('child_entry_nonzero', 'child_exit_nonzero') else 2)
+    assert all(note['ledger']['post_finish_zero_frames'] == note['ledger']['post_finish_zero_exit_frames'] == 1
+               for note in notes)
+    if case == 'foreign_setter':
+        assert all(note['ledger']['hp_issue'] == 'cross_thread' for note in notes)
+    else:
+        assert all(note['ledger'].get('hp_discontinuity_cause') == cause for note in notes)
+        projected = _shadow_diagnostics({'hp_context': notes}, limit=len(notes))
+        assert len(projected) == len(notes)
+        assert all(note['ledger'].get('hp_discontinuity_cause') == cause for note in projected)
+    if case == 'restore_zero':
+        ledger = notes[0]['ledger']
+        assert ledger['hp_after'] == 0
+        assert ledger['total_hp_heal'] == pytest.approx(1)
+        assert ledger['total_hp_debit'] == pytest.approx(TOTAL + 1)
+    resolved = atomic_hp_resolutions(report['events'], 8, 1)
+    assert resolved == {note['event_sequence']: note['effective_hp_loss'] if cause is None else None
+                        for note in notes}
