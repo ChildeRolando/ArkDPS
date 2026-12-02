@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -128,8 +129,7 @@ def test_queue_reset_archives_accepted_prefix_and_reopens_same_game_scope(tmp_pa
     assert replay_product(json.dumps({'kind': kind, 'data': data}) for kind, data in legacy_journal)['archives'] == 1
 
 
-@pytest.mark.parametrize('first_page', ['same_scope', 'foreign_event', 'scope_changed'])
-def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_page):
+def _owned_reset_session(tmp_path):
     journal = []
     history = BattleHistory(tmp_path / 'history')
     source, session, observer, pipe = owned_session(tmp_path, history=history,
@@ -152,6 +152,12 @@ def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_pa
     observer.commit_events = NativeHookEventProbe.commit_events.__get__(observer)
     observer.read_round_start_range = lambda after, through: source.batch(through)
     session.audit('lifecycle_header', {'feed': session.runtime.feed.id})
+    return source, session, observer, history, journal
+
+
+@pytest.mark.parametrize('first_page', ['same_scope', 'foreign_event', 'scope_changed'])
+def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_page):
+    source, session, observer, history, journal = _owned_reset_session(tmp_path)
     source.advance(0)
     original_identity = session.read()['battle_identity']
 
@@ -206,3 +212,110 @@ def test_consecutive_resets_reconcile_live_history_and_replay(tmp_path, first_pa
                               for kind, data in journal)
     assert replayed['archives'] == 2
     assert replayed['last_state']['statistics'] == session.runtime.sessions.live()['statistics']
+
+
+@pytest.mark.parametrize('later_floors', [(3,), (3, 3, 4)])
+def test_resets_without_an_accepted_page_keep_queue_gaps(tmp_path, later_floors):
+    source, session, observer, history, journal = _owned_reset_session(tmp_path)
+    source.advance(0)
+    identity = session.read()['battle_identity']
+    source.advance(1)
+    source.advance(1, [source.scoped_hit(1, 3, 75)])
+    session.read()
+
+    floors = (2, *later_floors)
+    for epoch, floor in enumerate(floors, 1):
+        source.advance(floor)
+        if floor > source.sequence:
+            source.advance(floor, [source.scoped_hit(floor, 3, 900)])
+        observer.queue_recovery_generation = epoch
+        with pytest.raises(CaptureRetry, match='事件队列已恢复'):
+            session.read()
+        assert observer._native_queue_floor == floor
+        assert observer._native_queue_generation == epoch + 1
+        assert observer._committed_sequence == observer._acknowledged_sequence == 1
+        assert source.commits == [1]
+
+    handoffs = [row for kind, row in journal if kind == 'event_capture_segment']
+    assert [row.get('queue_gap') for row in handoffs] == [
+        dict(after=after, through=through) if after < through else None
+        for after, through in zip((1, *floors[:-1]), floors)]
+    prefix, = history.list_recent().records
+    assert prefix.to_dict()['last_sample']['multiplayer']['players'][2]['observed_damage'] == 75
+    assert prefix.metadata['capture_segment']['queue_gap'] == dict(after=1, through=2)
+
+    resumed = floors[-1] + 1
+    source.advance(resumed)
+    source.advance(resumed, [source.scoped_hit(resumed, 3, 30)])
+    live = session.read()
+    assert live['battle_identity'] == identity
+    assert live['multiplayer']['players'][2]['observed_damage'] == 30
+    assert live['multiplayer']['players'][2]['coverage_complete'] is False
+    session.read()
+    assert source.commits == [1, resumed]
+    segment = dict(reason='native_event_queue_reset', complete=False,
+                   opening_queue_gap=dict(after=2, through=floors[-1]))
+    assert session.runtime.sessions.live()['metadata']['capture_segment'] == segment
+
+    session.runtime.process_changed()
+    session._drain_archives()
+    recovered = next(record.to_dict() for record in history.list_recent().records
+                     if record.metadata['capture_segment'] == segment)
+    archived = next(row for kind, row in journal
+                    if kind == 'archive_ready' and row['metadata']['capture_segment'] == segment)
+    assert recovered['statistics'] == archived['statistics']
+    assert recovered['last_sample']['multiplayer']['players'][2]['observed_damage'] == 30
+    final = session.runtime.sessions.live()
+    session.audit('lifecycle_summary', final)
+
+    def replay_journal(rows):
+        return replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
+                              for kind, data in rows)
+
+    replayed = replay_journal(journal)
+    assert replayed['archives'] == 2
+    assert replayed['last_state'] == final
+    with pytest.raises(ValueError, match='invalid capture segment queue gap'):
+        replay_journal((kind, dict(row, queue_gap=dict(after=1, through=3)) if row is handoffs[1] else row)
+                       for kind, row in journal)
+
+    legacy_journal = json.loads(json.dumps(journal, default=json_value))
+    for kind, row in legacy_journal:
+        if kind == 'event_capture_segment' and row['queue_reset']['generation'] > 2:
+            row.pop('queue_gap', None)
+        elif kind in ('archive_ready', 'lifecycle_summary'):
+            row['metadata']['capture_segment'].pop('opening_queue_gap', None)
+    assert replay_journal(legacy_journal)['archives'] == 2
+
+
+def test_snapshot_between_resets_does_not_replace_the_verified_floor(tmp_path):
+    source, session, observer, history, journal = _owned_reset_session(tmp_path)
+    source.advance(0)
+    session.read()
+    source.advance(1)
+    source.advance(1, [source.scoped_hit(1, 3, 75)])
+    session.read()
+    previous = next(row for kind, row in reversed(journal) if kind == 'lifecycle_observation')
+
+    for epoch, floor in ((1, 2), (2, 3)):
+        source.advance(floor)
+        source.advance(floor, [source.scoped_hit(floor, 3, 900)])
+        observer.queue_recovery_generation = epoch
+        with pytest.raises(CaptureRetry, match='事件队列已恢复'):
+            session.read()
+        if epoch == 1:
+            feed = session.runtime.feed.id
+            snapshot = replace(previous, feed=feed, sequence=1, generation=1, events=None,
+                               sample=dict(previous.sample, session=f'{feed}:1'))
+            assert session.runtime._consume(snapshot)
+            assert session.runtime.sessions.adapter.event_stream is None
+
+    assert source.commits == [1]
+    assert [row.get('queue_gap') for kind, row in journal if kind == 'event_capture_segment'] == [
+        dict(after=1, through=2), dict(after=2, through=3)]
+    assert sorted(record.metadata['capture_segment']['queue_gap']['through']
+                  for record in history.list_recent().records) == [2, 3]
+    session.audit('lifecycle_summary', session.runtime.sessions.live())
+    replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
+                              for kind, data in journal)
+    assert replayed['archives'] == 2

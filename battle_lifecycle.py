@@ -1513,6 +1513,9 @@ class BattleSessions:
         self._last_event_mark = None
         self.multiplayer = None
         self.multiplayer_error = None
+        self.capture_segment_reason = None
+        self.capture_segment_queue_floor = None
+        self.capture_segment_opening_queue_gap = None
 
     def _consume_multiplayer(self, observation, sequence, drained, mark):
         # The acquisition owner has already accepted this barrier. Player views
@@ -1954,9 +1957,10 @@ class BattleSessions:
 
     def queue_recovery_gap(self, queue_reset):
         stream = self.adapter.event_stream if self.adapter is not None else None
+        after = stream.sequence if stream is not None else self.capture_segment_queue_floor
         through = queue_reset['sequence']
-        if stream is not None and type(stream.sequence) is int and stream.sequence < through:
-            return dict(after=stream.sequence, through=through)
+        if type(after) is int and after < through:
+            return dict(after=after, through=through)
         return None
 
     def next_capture_segment(self, reason, feed_id, *, queue_reset=None, queue_gap=None):
@@ -1965,15 +1969,25 @@ class BattleSessions:
                 or not isinstance(feed_id, str) or not feed_id or feed_id == self.feed_id):
             raise ValueError('invalid capture segment boundary')
         self._close_event_gap(reason)
-        self.metadata['capture_segment'] = dict(reason=reason, complete=False)
+        segment = self.metadata.setdefault('capture_segment', {})
+        segment.update(reason=reason, complete=False)
         if queue_gap is not None:
-            self.metadata['capture_segment']['queue_gap'] = queue_gap
+            segment['queue_gap'] = queue_gap
         self._archive(reason)
         successor = BattleSessions(feed_id)
         successor._archives.extend(self.pop_archives())
         successor.capture_segment_reason = reason
         if queue_reset is not None:
             successor.capture_segment_queue_floor = queue_reset['sequence']
+            if self.adapter is None:
+                # Keep proven loss until a fragment exists to record it.
+                opening_gap = self.capture_segment_opening_queue_gap
+                if queue_gap is not None:
+                    if opening_gap is not None and opening_gap['through'] == queue_gap['after']:
+                        queue_gap = dict(after=opening_gap['after'], through=queue_gap['through'])
+                    opening_gap = queue_gap
+                if opening_gap is not None and opening_gap['through'] == queue_reset['sequence']:
+                    successor.capture_segment_opening_queue_gap = opening_gap
         return successor
 
     def _terminal_update(self, observation):
@@ -2249,8 +2263,9 @@ class BattleSessions:
         elif observation.kind == 'sample':
             if 'partial_scope_prefix' in (observation.events or {}):
                 stream = self.adapter.event_stream if self.adapter is not None else None
-                accepted_sequence = (stream.sequence if stream is not None
-                                     else getattr(self, 'capture_segment_queue_floor', None))
+                accepted_sequence = stream.sequence if stream is not None else None
+                if self.adapter is None:
+                    accepted_sequence = self.capture_segment_queue_floor
                 if accepted_sequence is None or observation.generation <= self.generation:
                     raise StreamGap('partial scope prefix requires a new scope and its accepted cursor')
                 verified_partial_scope_prefix(observation.sample, observation.events,
@@ -2323,7 +2338,7 @@ class BattleSessions:
             # its independent archive copy cannot be lost with the new sample.
             event_observation = observation
             if observation.generation > self.generation:
-                segment_reason = getattr(self, 'capture_segment_reason', None)
+                segment_reason = self.capture_segment_reason
                 previous_stream = self.adapter.event_stream if self.adapter is not None else None
                 rejected_pending = getattr(self.capture, 'rejected_pending_prefix', None)
                 pending_bootstrap = (None if segment_reason else verified_pending_scope_start(
@@ -2403,8 +2418,12 @@ class BattleSessions:
                 self.metadata = self._metadata(observation.sample)
                 if segment_reason:
                     self.metadata['capture_segment'] = dict(reason=segment_reason, complete=False)
+                    if self.capture_segment_opening_queue_gap is not None:
+                        self.metadata['capture_segment']['opening_queue_gap'] = self.capture_segment_opening_queue_gap
                     self.adapter.statistics.event_coverage_broken = True
                     self.capture_segment_reason = None
+                    self.capture_segment_opening_queue_gap = None
+                if segment_reason != 'native_event_queue_reset':
                     self.capture_segment_queue_floor = None
                 self.snapshot_intervals = []
                 self._snapshot_open = False
