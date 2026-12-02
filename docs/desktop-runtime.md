@@ -128,9 +128,21 @@ WPF 在后台按字节写入命令，并用独立线程读取回复。ADB 子进
 | --- | --- |
 | `hello` / `hello` | 必须先握手；返回协议、transport、实际 Python 版本/路径和可选 Frida 客户端版本。 |
 | `snapshot` / `snapshot` | 约每 200ms 请求。包含状态、战局标识、面板视图、配置、战绩索引和所选战绩的展示数据。 |
+| `event_queue_memory` / `state` | `value` 为 512–2048 MiB 的整数。独立保存预算并清除该字段的启动覆盖，当前游戏进程继续使用原预算。 |
+| `debug_mode` / `state` | `enabled` 为布尔值。保存调试日志开关并即时应用。 |
+| `performance_diagnostics` / `state` | `enabled` 为布尔值。保存性能计时开关并即时应用。 |
 | 面板、主题、位置、历史、连接与导出命令 / `state` | Python 校验并持久化，再返回新状态；没有第二套 C# 配置文件或统计源。 |
 | 任意失败 / `error` | `ok: false`、可读 error；状态不伪造为成功，UI 保留最后有效值并提示。 |
 | `quit` / `bye` | bye 只在采集清理完成后发送；清理失败返回 error，UI 等待退出并显示失败。 |
+
+`snapshot` 回复的 `state.event_queue_memory` 包含已保存值 `saved_mib`、本次启动覆盖值 `override_mib`（无覆盖时为 `null`）、计划值 `configured_mib` 和原生组件回执确认的当前生效值 `effective_mib`（未知时为 `null`）。计划值优先使用启动覆盖，其次使用已保存值。
+
+| `status` | 含义 |
+| --- | --- |
+| `active` | 当前生效值与计划值一致。 |
+| `pending_restart` | 当前生效值已知且与计划值不同，等待下次启动游戏。 |
+| `unavailable` | 当前连接适用，但还没有可核实的生效值。 |
+| `not_applicable` | 当前连接不使用 PC ArkPie 实时采集。 |
 
 `snapshot` 的面板视图还包含事件可用性字段（`rate_available`/`rate_reason`/`rate_hint`/`rate_action`/`rate_action_label`）和逐行速率分类（`rate_state`/`rate_text`/`rate_note`）。WPF 只在接敌口径下显示原因与入口；`retry` 调用既有 `rescan`（不重启应用），`settings` 导航到连接设置。字段语义由 [panel-model](panel-model.md#事件不可用时的接敌展示ark-22) 拥有。
 
