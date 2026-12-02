@@ -135,15 +135,17 @@ function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,d
  const notes=batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow');
  const counts=JSON.parse(vm.runInContext('JSON.stringify(atomicLedgerQuality())',f.context));
  const events=main?f.context.rpc.exports.readEvents(0,mark.sequence).events:[...early.events,...batch.events];
- return {platform,owned,replay,notes,events,childSequence,
+ return {platform,owned,replay,mark,notes,events,childSequence,
    legacyUnchanged:batch.events.every(e=>!('atomic_settlement' in e)),counts};
 }
-function crossTargetFinish(nativePcLayout,intervalCase=null){
- const {f,source,explicit,enemy}=harness({main:true,nativePcLayout});
+function crossTargetFinish(nativePcLayout,intervalCase=null,
+ {platform='native_pc',owned=platform==='native_pc',legacySibling=false,skill=false}={}){
+ const {f,source,explicit,enemy}=harness({main:true,
+  nativePcLayout:platform==='native_pc'?nativePcLayout:undefined,platform});
  const a=enemy('enemy_9029_acfnc_2',501),b=enemy('enemy_9017_achunt',502);
  f.write(a.add(0x40),fixed(100));f.write(b.add(0x40),fixed(intervalCase?120:80));
- const held=require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,a,b],
-  {hpWriters:true,finishWitnesses:true});
+ const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,a,b],
+  {hpWriters:true,finishWitnesses:true}):null;
  const apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity),
   finish=f.callback('OnFinish',f.enemyClass);
  const parent=f.modifier(source,a,30,0,1),child=f.modifier(explicit,b,80,0,2),
@@ -156,10 +158,22 @@ function crossTargetFinish(nativePcLayout,intervalCase=null){
   // Preserve the earlier same-target sibling outside the lethal child. Its
   // observed debit belongs to the root ledger but not the later interval.
   const sibling=f.modifier(explicit,b,40,0,2),call={threadId:1},write={threadId:1};
-  apply.onEnter.call(call,[b,sibling]);hp.onEnter.call(write,[b]);
+  apply.onEnter.call(call,[b,sibling]);
+  if(legacySibling){
+   const take=f.callback('OnTakeDamage',f.unitClass),targetCallback={threadId:1};
+   take.onEnter.call(targetCallback,[b,sibling,f.ptr(0)]);take.onLeave.call(targetCallback);
+  }
+  hp.onEnter.call(write,[b]);
   f.write(b.add(0x40),fixed(80));f.write(sibling.add(0x48),fixed(-40));
   hp.onLeave.call(write);apply.onLeave.call(call);
  }
+ // Insert explicit synthetic skill transitions through the real producer
+ // journal. The interval's damage hit belongs between these events even
+ // though its root receipt is published later.
+ const skillEvent=kind=>vm.runInContext(
+  "record('char_1040_blaze2',"+JSON.stringify(kind)+",1,time(),"+
+  "{method:'Character.OnSkillCastSucceed'},{skill_key:'fixture-skill',source_instance_uid:11},101)",f.context);
+ if(skill)skillEvent('skill_start');
  const openUntrackedModifier=threadId=>{
   // Type 4 still occupies the raw target stack, but receives no atomic frame.
   const call={threadId};
@@ -177,11 +191,28 @@ function crossTargetFinish(nativePcLayout,intervalCase=null){
   const recycle=f.callback('OnRecycle',f.bObject);
   recycle.onEnter.call({threadId:1},[b]);
  }
+ if(intervalCase==='entry_before_finish'){
+  // Admit a new birth on the same target address and UID while its interval
+  // is open. Only the actual queued entry distinguishes this lifecycle.
+  const born=f.callback('Born',f.bObject),birth={threadId:1};
+  f.write(b.add(0x25),0);
+  f.write(b.add(vm.runInContext('enemyTileOffset',f.context)),f.alloc());
+  born.onEnter.call(birth,[b]);f.write(b.add(0x25),1);born.onLeave.call(birth);
+ }
  hp.onEnter.call(last,[b]);
  f.write(b.add(0x40),fixed(0));f.write(child.add(0x48),fixed(-80));f.write(b.add(0x158),2);
  finish.onEnter.call(death,[b,f.ptr(2)]);
  apply.onEnter.call(followup,[b,zero]);apply.onLeave.call(followup);
  finish.onLeave.call(death);hp.onLeave.call(last);
+ if(intervalCase==='descendant_event'){
+  // This later same-target descendant is at zero HP, outside the setter's
+  // in-flight zero witness. Its inconsistent native delta retains a normal
+  // unverified settlement event without moving HP or opening another writer.
+  const modifier=f.modifier(source,b,1,0,2),call={threadId:1};
+  apply.onEnter.call(call,[b,modifier]);
+  f.write(modifier.add(0x48),fixed(-1));
+  apply.onLeave.call(call);
+ }
  if(intervalCase==='inside_setter'){
   for(const value of [1,0]){
    const write={threadId:1};
@@ -191,6 +222,7 @@ function crossTargetFinish(nativePcLayout,intervalCase=null){
  if(intervalCase==='leave_nonzero')f.write(b.add(0x40),fixed(1));
  if(intervalCase==='leave_uid')f.write(b.add(0x18),503);
  apply.onLeave.call(nested);
+ if(skill)skillEvent('skill_end');
  if(wrapper)apply.onLeave.call(wrapper);
  if(intervalCase==='leave_nonzero')f.write(b.add(0x40),fixed(0));
  if(intervalCase==='leave_uid')f.write(b.add(0x18),502);
@@ -198,10 +230,10 @@ function crossTargetFinish(nativePcLayout,intervalCase=null){
  // remains valid while this later change prevents treating it as root closure.
  if(intervalCase==='after_child')f.write(b.add(0x40),fixed(123));
  apply.onLeave.call(outer);
- const replay=held.finish(),batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
- return {replay,events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow')};
+ const replay=held?.finish(),mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
+ return {replay,mark,batch,events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow')};
 }
-module.exports={run};
+module.exports={run,crossTargetFinish};
 if(require.main===module){
  const reports={};
  for(const platform of ['native_pc','mumu']){
@@ -232,6 +264,7 @@ if(require.main===module){
  reports.crossTargetIntervals=Object.fromEntries([
   'valid','after_child','leave_nonzero','leave_uid','inside_setter',
   'untracked_same_target_parent','recycle_before_finish','untracked_foreign_overlap',
+  'entry_before_finish','descendant_event',
  ].map(intervalCase=>[intervalCase,
   crossTargetFinish(process.argv[2]?JSON.parse(process.argv[2]):undefined,intervalCase)]));
  console.log(JSON.stringify(reports));

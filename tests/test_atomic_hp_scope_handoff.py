@@ -12,14 +12,15 @@ from test_pc_serial_clock_reset_end import CollectorClockBattle
 from test_atomic_hp_protocol import prefix
 
 
-@pytest.fixture
-def case(monkeypatch):
+@pytest.fixture(params=[1,2])
+def case(monkeypatch,request):
     import test_autochess_scope_end
+    capability=request.param
     class Source(CollectorClockBattle):
         def __init__(self):
             super().__init__();reset_probe_cursor(self.observer)
         def quality(self):
-            return dict(super().quality(),partial_damage_version=8,atomic_hp_settlement_version=1)
+            return dict(super().quality(),partial_damage_version=8,atomic_hp_settlement_version=capability)
         def advance(self,when,events=(),**kwargs):
             expanded=[]
             for original in events:
@@ -29,6 +30,8 @@ def case(monkeypatch):
                 control=deepcopy(prefix()[-1]);control.update(sequence=e['sequence']+1,frame=e['frame'],game_time=e['game_time'])
                 control['native_autochess_scope']=deepcopy(e['native_autochess_scope'])
                 body=control['proof']['atomic_hp_commit'];body['root_frame_id']=root
+                if capability == 2:
+                    body.update(version=2, intervals=[])
                 body['targets']=[dict(target_instance=e['target_instance'],target_uid=e['target_uid'],verified=True,
                     hp_before=1000,hp_after=1000-hp,total_hp_debit=hp,total_hp_heal=0,total_maxhp_rebase=0,
                     attributed_hp_debit=hp,event_bound_hp_debit=hp,unattributed_hp_debit=0,unbound_hp_debit=0)]

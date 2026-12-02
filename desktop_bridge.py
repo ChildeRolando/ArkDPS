@@ -231,7 +231,7 @@ def _shadow_diagnostics(batch, *, limit):
                 'max_hp_lifecycle_close', 'pending_writer_overlap', 'post_finish_repeated',
                 'post_finish_recycled', 'post_finish_fake_death', 'post_finish_reborn',
                 'post_finish_hp_setter', 'post_finish_max_hp_setter', 'post_finish_child_exit',
-                'post_finish_root_exit'):
+                'post_finish_root_exit', 'post_finish_enter'):
             ledger['hp_discontinuity_cause'] = cause
         # These counts localize an observed terminal writer. They do not take
         # part in the damage/conservation calculation or become event fields.

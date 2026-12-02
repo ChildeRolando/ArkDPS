@@ -18,6 +18,12 @@ PARENT = 916.9085151695181
 TOTAL = CHILD + PARENT
 
 
+def resolve_producer(report):
+    return atomic_hp_resolutions(
+        report['events'], 8, report['mark']['atomic_hp_settlement_version']
+    )
+
+
 @pytest.fixture(scope='module')
 def reports():
     result = subprocess.run(['node', 'tests/event_probe_atomic_finish_fixture.js',
@@ -118,7 +124,7 @@ def test_post_finish_child_at_zero_does_not_invalidate_the_recorded_terminal_wri
         finish = next(event for event in report['events'] if event['kind'] == 'enemy_finish')
         assert finish['native_autochess_scope']['status'] == 'available'
         assert finish['native_autochess_scope']['phase'] == 4
-        resolutions = atomic_hp_resolutions(report['events'], 8, 1)
+        resolutions = resolve_producer(report)
         adopted_by_actor = {event['source_character_uid']: resolutions[event['sequence']]
                             for event in report['events'] if event['kind'] == 'damage_settlement'}
         assert adopted_by_actor == {301: pytest.approx(PARENT), 101: pytest.approx(CHILD)}
@@ -146,7 +152,7 @@ def test_post_finish_child_rejects_changed_identity_or_an_unobserved_followup_wr
     # A later contradiction can reject the root after a qualifying child.
     if fault == 'fake_after_child':
         assert parent['ledger']['post_finish_zero_frames'] == 1
-    resolutions = atomic_hp_resolutions(report['events'], 8, 1)
+    resolutions = resolve_producer(report)
     assert parent['event_sequence'] in resolutions
     assert all(hp is None for hp in resolutions.values())
 
@@ -158,7 +164,7 @@ def test_owned_post_finish_child_requires_its_own_zero_hp_exit(reports, fault):
     assert parent['ledger']['post_finish_zero_frames'] == 1
     assert parent['hp_verified'] is False
     assert parent['ledger']['hp_discontinuity_cause'] == 'post_finish_child_exit'
-    resolved = atomic_hp_resolutions(report['events'], 8, 1)
+    resolved = resolve_producer(report)
     assert resolved[parent['event_sequence']] is None
     assert report['replay']['late_live_reads'] == 0
 
@@ -171,8 +177,8 @@ def test_cross_target_exit_is_observed_without_substituting_for_root_close(repor
     assert child['ledger']['post_finish_zero_exit_frames'] == 1
     assert child['ledger']['hp_after'] is None
     assert child['ledger']['hp_issue'] == 'closing_hp_unavailable'
-    assert atomic_hp_resolutions(report['events'], 8, 1) == {
-        parent['event_sequence']: 30, child['event_sequence']: None,
+    assert resolve_producer(report) == {
+        parent['event_sequence']: 30, child['event_sequence']: 80,
     }
     assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
 
@@ -216,7 +222,7 @@ def test_qualifying_zero_child_requires_continuity_after_the_original_setter_ret
         assert ledger['hp_after'] == 0
         assert ledger['total_hp_heal'] == pytest.approx(1)
         assert ledger['total_hp_debit'] == pytest.approx(TOTAL + 1)
-    resolved = atomic_hp_resolutions(report['events'], 8, 1)
+    resolved = resolve_producer(report)
     assert resolved == {note['event_sequence']: note['effective_hp_loss'] if cause is None else None
                         for note in notes}
 
@@ -252,10 +258,10 @@ def test_cross_target_interval_uses_only_its_own_owned_edges(reports, case):
     hit = next(event for event in report['events'] if event['sequence'] == lethal['event_sequence'])
     assert hit['amount'] == 0
     assert 'target_hp_interval' not in hit['proof']
-    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+    assert resolve_producer(report) == {
         parent['event_sequence']: 30,
         earlier['event_sequence']: None,
-        lethal['event_sequence']: None,
+        lethal['event_sequence']: 80,
     }
     if case == 'after_child':
         assert report['events'] == reports['crossTargetIntervals']['valid']['events']
@@ -266,22 +272,46 @@ def test_cross_target_interval_uses_only_its_own_owned_edges(reports, case):
     ('inside_setter', 'hp_discontinuous'),
     ('recycle_before_finish', 'hp_discontinuous'),
     ('untracked_foreign_overlap', 'cross_thread'),
+    ('entry_before_finish', 'hp_discontinuous'),
+    ('descendant_event', 'allocation_mismatch'),
 ])
 def test_cross_target_interval_rejects_a_conflicting_endpoint_or_in_scope_mutation(reports, case, issue):
     from desktop_bridge import _shadow_diagnostics
 
     report = reports['crossTargetIntervals'][case]
     assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
-    parent, earlier, lethal = report['notes']
+    parent, earlier, lethal, *descendants = report['notes']
     assert lethal['target_hp_interval']['issue'] == issue
     assert 'target_hp_interval' not in earlier
     projected, = _shadow_diagnostics({'hp_context': [lethal]}, limit=1)
     assert projected['target_hp_interval']['issue'] == issue
-    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+    receipt, = [event['proof']['atomic_hp_commit'] for event in report['events']
+                if event['kind'] == 'atomic_hp_commit']
+    assert receipt['complete'] is True and receipt['intervals'] == []
+    expected = {
         parent['event_sequence']: 30,
         earlier['event_sequence']: None,
         lethal['event_sequence']: None,
     }
+    if case == 'entry_before_finish':
+        entry, = [event for event in report['events'] if event['kind'] == 'enemy_enter']
+        assert entry['target_instance'] == lethal['target_uid']
+        assert entry['proof']['method'] == 'Born'
+        assert earlier['event_sequence'] < entry['sequence'] < lethal['target_hp_interval']['finish_sequence']
+    if case == 'descendant_event':
+        descendant, = descendants
+        assert descendant['target_uid'] == lethal['target_uid']
+        assert descendant['parent_frame_id'] == lethal['frame_id']
+        assert descendant['effective_hp_loss'] == 0
+        assert lethal['target_hp_interval']['zero_child_frames'] == lethal['target_hp_interval']['zero_child_exits'] == 1
+        original = next(event for event in report['events'] if event['sequence'] == descendant['event_sequence'])
+        assert original['kind'] == 'damage_settlement' and original['amount'] == 0
+        assert original['settlement_complete'] is False
+        assert original['proof']['atomic_hp_pending']['frame_id'] == descendant['frame_id']
+        expected[descendant['event_sequence']] = None
+    else:
+        assert not descendants
+    assert resolve_producer(report) == expected
 
 
 def test_cross_target_interval_cannot_attach_after_the_lethal_target_uid_changes(reports):
@@ -291,7 +321,7 @@ def test_cross_target_interval_cannot_attach_after_the_lethal_target_uid_changes
     assert earlier['effective_hp_loss'] == 40
     assert all('target_hp_interval' not in note for note in report['notes'])
     assert any(event['kind'] == 'damage' and event['amount'] == 80 for event in report['events'])
-    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+    assert resolve_producer(report) == {
         parent['event_sequence']: 30,
         earlier['event_sequence']: None,
     }
@@ -305,7 +335,7 @@ def test_cross_target_interval_cannot_skip_an_untracked_same_target_parent(repor
     assert lethal['effective_hp_loss'] == 80
     assert lethal['ledger']['post_finish_zero_exit_frames'] == 1
     assert 'target_hp_interval' not in lethal
-    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+    assert resolve_producer(report) == {
         parent['event_sequence']: 30,
         earlier['event_sequence']: None,
         lethal['event_sequence']: None,

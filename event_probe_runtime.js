@@ -1154,10 +1154,13 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
    frame.targetIntervalOpening={cid:domain.id,hp:hpBefore,debit:ledger.totalHpDebit,heal:ledger.totalHpHeal,
     rebase:ledger.totalMaxHpRebase,unattributed:ledger.unattributedHpDebit,writers:ledger.completedHpWriters,
     finishWriters:ledger.terminalHpWriters,zeroChildren:ledger.postFinishZeroFrames,zeroExits:ledger.postFinishZeroExits,
-    finishCallbacks:0,writerAttempts:0,lifecycleChanged:false,foreignWriter:false,maxHpWriter:false};
+    finishCallbacks:0,writerAttempts:0,lifecycleChanged:false,foreignWriter:false,maxHpWriter:false,
+    zeroFrameIds:[],descendantFrameIds:[]};
    ledger.openTargetInterval=frame.targetIntervalOpening;
    tx.hasTargetInterval=true;
   }
+  if(ledger.openTargetInterval&&ledger.openTargetInterval!==frame.targetIntervalOpening)
+   ledger.openTargetInterval.descendantFrameIds.push(frame.frameId);
   // A recorded OnFinish can settle the debit before the setter returns.
   // Permit a child observing that same terminal zero. Other pending setter
   // overlaps still invalidate continuity.
@@ -1169,6 +1172,7 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
     frame.postFinishZeroChild=true;
     frame.postFinishTargetCid=writer.evidence.target;
     ledger.postFinishZeroFrames++;
+    if(ledger.openTargetInterval)ledger.openTargetInterval.zeroFrameIds.push(frame.frameId);
    }
    else ledger.hpDiscontinuity??='pending_writer_overlap';
   }else if(ledger.postFinishWitness){
@@ -1226,8 +1230,20 @@ function atomicEmitHpCommit(tx,scope,end){
   event_sequence:frame.atomicHpEvent?.sequence??null,source:frame.source,
   source_character_uid:frame.sourceCharacterUid,target_uid:frame.uid?String(frame.uid):null,
   damage_type:frame.damageType,hp_loss:number(frame.atomicHpDebit)}));
+ const intervals=[];
+ if(complete)for(const frame of tx.frames.values()){
+  const interval=frame.targetHpInterval,ledger=atomicFindTarget(tx,frame.targetId);
+  if(!interval||interval.issue!==null||!frame.atomicEventBound||frame.atomicHpEvent!==frame.scope.settlementRecord||
+     ledger.outsideEnemyDomain||!ledger.consistentUid||targets[frame.targetIndex].verified||
+     interval.finish_sequence>=frame.atomicHpEvent.sequence||
+     frame.atomicHpEvent.sequence>frame.targetIntervalExitSequence)continue;
+  intervals.push({version:1,frame_id:frame.frameId,finish_sequence:interval.finish_sequence,
+   entry_sequence:frame.entrySequence,exit_sequence:frame.targetIntervalExitSequence,
+   target_cid:frame.scope.settlementDomainEntry.id,hp_before:interval.hp_before,hp_after:interval.hp_after,
+   hp_debit:interval.hp_debit,zero_child_frame_ids:frame.targetIntervalZeroFrames});
+ }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:1,root_frame_id:scope.atomicFrameId,complete,targets,frames}});
+  version:2,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals}});
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
@@ -1244,7 +1260,7 @@ function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid
   return targetHp(target);
  }catch(e){return null;}
 }
-function atomicObserveTargetIntervalExit(frame,ledger,end){
+function atomicObserveTargetIntervalExit(tx,frame,ledger,end){
  const opening=frame.targetIntervalOpening,witness=ledger.postFinishWitness;
  if(!opening||!witness||witness.ownerFrameId!==frame.frameId||witness.uid!==frame.uid||
     witness.cid!==opening.cid||!Number.isSafeInteger(witness.finishSequence)||
@@ -1261,14 +1277,27 @@ function atomicObserveTargetIntervalExit(frame,ledger,end){
  else if(ledger.hpDiscontinuity||!ledger.consistentUid||opening.lifecycleChanged||opening.finishCallbacks!==1)
   issue='hp_discontinuous';
  else if(enemyHpWrites.has(frame.targetId))issue='writer_open';
- else if(!(zeroChildren>0&&zeroExits===zeroChildren))issue='zero_child_unverified';
+ else if(!(zeroChildren>0&&zeroExits===zeroChildren&&opening.zeroFrameIds.length===zeroChildren&&
+         opening.zeroFrameIds.every(id=>{
+          const child=tx.frames.get(id);
+          return child?.postFinishZeroVerified===true&&!child.atomicHpEvent&&child.atomicHpDebit===0;
+         })))
+  issue='zero_child_unverified';
+ else if(!opening.descendantFrameIds.every(id=>{
+  const child=tx.frames.get(id);
+  return child&&child.atomicHpDebit===0&&!child.atomicHpEvent;
+ }))issue='allocation_mismatch';
  else if(opening.writerAttempts!==1||opening.maxHpWriter||ledger.completedHpWriters!==opening.writers+1||
          ledger.terminalHpWriters!==opening.finishWriters+1||ledger.totalHpHeal!==opening.heal||
          ledger.totalMaxHpRebase!==opening.rebase||ledger.unattributedHpDebit!==opening.unattributed||
          !Number.isFinite(debit)||debit<=0||Math.abs(opening.hp-debit)>tolerance||
-         Math.abs(frame.atomicHpDebit-debit)>tolerance)issue='allocation_mismatch';
+         frame.atomicHpDebit!==opening.hp)issue='allocation_mismatch';
  frame.targetHpInterval={version:1,finish_sequence:witness.finishSequence,hp_before:opening.hp,hp_after:hpAfter,
-  hp_debit:Number.isFinite(debit)?debit:null,zero_child_frames:zeroChildren,zero_child_exits:zeroExits,issue};
+  hp_debit:frame.atomicHpDebit,zero_child_frames:zeroChildren,zero_child_exits:zeroExits,issue};
+ if(issue===null){
+  frame.targetIntervalZeroFrames=opening.zeroFrameIds;
+  frame.targetIntervalExitSequence=sequence;
+ }
 }
 // Hook A exit: pop frame. When the root frame closes, run the single
 // conservation check per touched target and attach the certificate to each
@@ -1285,12 +1314,12 @@ function atomicFrameExit(scope,end){
   // A zero entry can be followed by a contradictory owned exit even if
   // the root's final HP returns to zero. Preserve that disagreement.
   if(atomicModifierClosingHp(frame,end)!==0)ledger.hpDiscontinuity??='post_finish_child_exit';
-  else if(frame.postFinishZeroChild)ledger.postFinishZeroExits++;
+  else if(frame.postFinishZeroChild){ledger.postFinishZeroExits++;frame.postFinishZeroVerified=true;}
  }
  if(frame.parentFrameId!==0){
   if(frame.targetIntervalOpening&&ledger?.openTargetInterval===frame.targetIntervalOpening){
    ledger.openTargetInterval=null;
-   atomicObserveTargetIntervalExit(frame,ledger,end);
+   atomicObserveTargetIntervalExit(tx,frame,ledger,end);
    frame.targetIntervalOpening=null;
   }
   return;
@@ -3439,6 +3468,7 @@ function recordEnemyEntry(enemy,uid,when,method) {
   const {klass,...certificate}=birth;proof.native_enemy_birth=certificate;
  }}catch(e){/* Optional birth evidence cannot reject the existing admission. */}
  awaitingEnemyTile.delete(uid);enemyBirthProofs.delete(uid);
+ atomicObserveTargetActivity(enemy.toString(),'post_finish_enter');
  record(null,'enemy_enter',0,when,proof,evidence);
 }
 function installEnemyEntryHooks() {
@@ -4606,7 +4636,7 @@ function eventQuality(frame){
   unknown_sources:[...unknownSources],engagement_unknown_sources:[...engagementUnknownSources],
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
-  ...(atomicHpMain?{atomic_hp_settlement_version:1,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
+  ...(atomicHpMain?{atomic_hp_settlement_version:2,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,

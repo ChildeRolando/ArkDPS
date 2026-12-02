@@ -62,7 +62,7 @@ def check_splash(report, target_count):
             assert target["total_hp_debit"] == pytest.approx(3)
             assert target["unattributed_hp_debit"] == target["unbound_hp_debit"] == 0
     before = deepcopy(events)
-    resolved = atomic_hp_resolutions(events, 8, 1)
+    resolved = atomic_hp_resolutions(events, 8, 2)
     assert resolved.keys() == hits.keys()
     assert resolved.pop(root_seq) == pytest.approx(ROOT_HP)
     assert all(amount is None for amount in resolved.values())
@@ -138,7 +138,7 @@ def test_v8_roots_beyond_capacity_keep_legacy_amounts(case, limit, cause):
         event["kind"] == "damage_settlement" and "atomic_hp_pending" not in event["proof"]
         for event in events
     )
-    resolved = atomic_hp_resolutions(events, 8, 1)
+    resolved = atomic_hp_resolutions(events, 8, 2)
     assert resolved
     assert all(value is None for value in resolved.values())
     assert {note["ledger"]["transaction_incomplete_cause"] for note in report["notes"]} == {

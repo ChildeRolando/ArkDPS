@@ -30,12 +30,12 @@ function interleaved({owned=false,stale=false,cross=false,badstack=false}={}){
  const publication=vm.runInContext(`(()=>{
   const j=__arkdpsPublicationJournal;
   const pub=j.publish({version:1,edge:'leave',ticket:'1',activity_begin:'2',activity_end:'3',closed_after:true,active_after:0},__arkdpsSnapshotPublication(mainMark));
-  const request={operation:'read',publication_token:pub.native_publication.token,after:0,through:mainMark.sequence};
+  const request={operation:'read',publication_token:pub.native_publication.token,bounded_read_version:1,after:0,through:mainMark.sequence};
   const a=j.read(request,n=>eventStore.served(n)),b=j.read(request,n=>eventStore.served(n));
   const same=JSON.stringify(a.events)===JSON.stringify(eventStore.events);
   const ack=j.ack(mainMark.sequence,n=>eventStore.ack(n));
   return {stable:JSON.stringify(a)===JSON.stringify(b),same,version:a.partial_damage_version,
-   commit_version:a.atomic_hp_settlement_version,pending:a.atomic_hp_pending_frames,
+   commit_version:a.atomic_hp_settlement_version,page_version:a.bounded_read_version,pending:a.atomic_hp_pending_frames,
    acknowledged:ack.acknowledged,retained:eventStore.events.length,contexts:eventStore.contexts.length};
  })()`,f.context);
  return {early,batch,mark,replay,unchanged,publication};

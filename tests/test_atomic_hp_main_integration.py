@@ -32,7 +32,8 @@ def producer():
 
 def quality(report):
     raw=report['batch']
-    assert raw['partial_damage_version']==8 and raw['atomic_hp_settlement_version']==1
+    assert type(raw['partial_damage_version']) is int and raw['partial_damage_version']==8
+    assert type(raw['atomic_hp_settlement_version']) is int and raw['atomic_hp_settlement_version'] in (1,2)
     fields=('quality_contract_version','source_attribution_version','partial_damage_version',
             'enemy_damage_ready','enemy_damage_unknown','damage_unknown','engagement_unknown',
             'shield_unknown','skill_unknown','mitigation_ready','mitigation_unknown',
@@ -55,9 +56,11 @@ def ordinary(report, platform):
             return RosterSnapshot(self.frame,tuple(CharacterEntry(cid,uid,False,False,None,None,0)
                 for cid,uid in identities.items()),frozenset(identities.values()) if self.frame else frozenset(),True,0)
     collector=Collector()
-    observer=BoundedObserver(collector,MUMU_CONTRACT if platform=='mumu' else NATIVE_PC_CONTRACT,quality(report))
+    declared=quality(report)
+    observer=BoundedObserver(collector,MUMU_CONTRACT if platform=='mumu' else NATIVE_PC_CONTRACT,declared)
     mark=observer.mark
-    observer.mark=lambda:dict(mark(),partial_damage_version=8,atomic_hp_settlement_version=1)
+    observer.mark=lambda:dict(mark(),partial_damage_version=8,
+                              atomic_hp_settlement_version=declared['atomic_hp_settlement_version'])
     capture=LiveEventCapture(collector,observer)
     capture.sample()
     # Explicit ordinary-stage envelope for the same producer receipt data.
@@ -72,12 +75,14 @@ def ordinary(report, platform):
 @pytest.mark.parametrize('scenario',['gravel','etlchi'])
 def test_main_component_reaches_statistics_without_touching_raw_or_native_totals(producer,platform,scenario):
     report=producer[platform][scenario]['adopted'];before=deepcopy(report['events'])
-    resolved=atomic_hp_resolutions(report['events'],8,1)
+    assert quality(report)['atomic_hp_settlement_version']==2
+    resolved=atomic_hp_resolutions(report['events'],8,2)
     assert all(v is not None for v in resolved.values())
     collector,observer,capture,records=ordinary(report,platform)
     raw=deepcopy(records);result=capture.sample()
     assert result['damage_settlement_version']==8
-    assert result['hp_settlement_basis']=='atomic_hp_v1_or_legacy_fallback'
+    assert result['atomic_hp_settlement_version']==2
+    assert result['hp_settlement_basis']=='atomic_hp_v2_or_legacy_fallback'
     expected={}
     for e in records:
         if e['kind']=='damage_settlement':expected[e['source']]=expected.get(e['source'],0)+resolved[e['sequence']]
@@ -101,7 +106,7 @@ def test_main_component_reaches_statistics_without_touching_raw_or_native_totals
 @pytest.mark.parametrize('scenario',['gravel','etlchi'])
 def test_failed_root_retains_legacy_components_instead_of_guessing_hp(producer,platform,scenario):
     report=producer[platform][scenario]['fallback']
-    assert set(atomic_hp_resolutions(report['events'],8,1).values())=={None}
+    assert set(atomic_hp_resolutions(report['events'],8,2).values())=={None}
     _,_,capture,records=ordinary(report,platform)
     result=capture.sample()
     assert sum(m.hp for m in capture.adapter.statistics.settled.values())==pytest.approx(
@@ -120,6 +125,20 @@ def test_bad_or_missing_commit_fails_before_hp_application_and_ack(producer,plat
         with pytest.raises(StreamGap):capture.sample()
         assert not capture.adapter.statistics.settled
         assert observer.ack_calls==[0]
+
+
+@pytest.mark.parametrize('mark_cap,drain_cap', [(1,1),(1,2),(2,1),(2,3),(2,2.0)])
+def test_ordinary_v8_rejects_capability_changes_even_without_hits(producer,mark_cap,drain_cap):
+    report=producer['native_pc']['gravel']['adopted']
+    _,observer,capture,_=ordinary(report,'native_pc')
+    observer.sequence=0
+    observer.records=[]
+    mark=observer.mark
+    observer.mark=lambda:dict(mark(),atomic_hp_settlement_version=mark_cap)
+    observer.quality['atomic_hp_settlement_version']=drain_cap
+    with pytest.raises(StreamGap,match='atomic HP'):
+        capture.sample()
+    assert observer.ack_calls==[0]
 
 
 @pytest.mark.parametrize('platform',['native_pc','mumu'])
@@ -149,13 +168,23 @@ def test_native_player_scopes_share_one_commit_without_same_cid_peer_leak(produc
     assert records==before
 
 
+def test_multiplayer_v8_rejects_a_unanimous_capability_change_without_hits():
+    meter=MultiplayerBattleStatistics()
+    declared=dict(partial_damage_version=8,atomic_hp_settlement_version=2)
+    consume(meter,0,quality=declared)
+    result=consume(meter,1,quality=dict(declared,atomic_hp_settlement_version=1))
+    assert meter._closed and meter._sequence==0
+    assert 'atomic HP capability changed within a capture' in result['reasons']
+
+
 def test_root_commit_keeps_canonical_read_publication_and_ack_immutable(producer):
     report=producer['owned']['interleaved']
     assert report['unchanged'] is True
-    assert report['publication']==dict(stable=True,same=True,version=8,commit_version=1,pending=0,acknowledged=3,retained=0,contexts=0)
+    assert report['publication']==dict(stable=True,same=True,version=8,commit_version=2,page_version=1,
+                                       pending=0,acknowledged=3,retained=0,contexts=0)
     assert report['replay']['late_live_reads']==0 and all(report['replay']['complete'])
-    with pytest.raises(ValueError):atomic_hp_resolutions(report['early']['events'],8,1)
-    assert atomic_hp_resolutions(report['batch']['events'],8,1)=={1:7,2:5}
+    with pytest.raises(ValueError):atomic_hp_resolutions(report['early']['events'],8,2)
+    assert atomic_hp_resolutions(report['batch']['events'],8,2)=={1:7,2:5}
     assert producer['stale']['mark']['error']=='atomic HP root did not close'
 
 
@@ -215,7 +244,7 @@ def test_same_time_skill_end_stays_between_the_original_hits_not_before_both():
 def test_owned_main_commits_use_only_the_existing_capture_fields(producer,scenario,edges,hp,frame_ids):
     report=producer['owned'][scenario]
     assert report['replay']=={'complete':[True]*edges,'late_live_reads':0}
-    resolved=atomic_hp_resolutions(report['events'],8,1)
+    resolved=atomic_hp_resolutions(report['events'],8,2)
     assert sum(resolved.values())==pytest.approx(hp)
     # Producer-issued markers must reference the real tracked frames, not the
     # fixture's sequence counter. Without them no root could bind to a hit.
