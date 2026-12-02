@@ -139,7 +139,7 @@ function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,d
    legacyUnchanged:batch.events.every(e=>!('atomic_settlement' in e)),counts};
 }
 function crossTargetFinish(nativePcLayout,intervalCase=null,
- {platform='native_pc',owned=platform==='native_pc',legacySibling=false,skill=false}={}){
+ {platform='native_pc',owned=platform==='native_pc',legacySibling=false,skill=false,zeroChild=true}={}){
  const {f,source,explicit,enemy}=harness({main:true,
   nativePcLayout:platform==='native_pc'?nativePcLayout:undefined,platform});
  const a=enemy('enemy_9029_acfnc_2',501),b=enemy('enemy_9017_achunt',502);
@@ -202,7 +202,7 @@ function crossTargetFinish(nativePcLayout,intervalCase=null,
  hp.onEnter.call(last,[b]);
  f.write(b.add(0x40),fixed(0));f.write(child.add(0x48),fixed(-80));f.write(b.add(0x158),2);
  finish.onEnter.call(death,[b,f.ptr(2)]);
- apply.onEnter.call(followup,[b,zero]);apply.onLeave.call(followup);
+ if(zeroChild){apply.onEnter.call(followup,[b,zero]);apply.onLeave.call(followup);}
  finish.onLeave.call(death);hp.onLeave.call(last);
  if(intervalCase==='descendant_event'){
   // This later same-target descendant is at zero HP, outside the setter's
@@ -233,7 +233,73 @@ function crossTargetFinish(nativePcLayout,intervalCase=null,
  const replay=held?.finish(),mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
  return {replay,mark,batch,events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow')};
 }
-module.exports={run,crossTargetFinish};
+function crossTargetDirect(nativePcLayout,intervalCase='valid',
+ {platform='native_pc',owned=platform==='native_pc',legacy=false,skill=true}={}){
+ const {f,source,explicit,enemy}=harness({main:true,
+  nativePcLayout:platform==='native_pc'?nativePcLayout:undefined,platform});
+ const a=enemy('enemy_9029_acfnc_2',501),b=enemy('enemy_9017_achunt',502);
+ f.write(a.add(0x40),fixed(100));f.write(b.add(0x40),fixed(120));
+ const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,a,b],
+  {hpWriters:true,finishWitnesses:true}):null;
+ const apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity);
+ const parent=f.modifier(source,a,30,0,1),child=f.modifier(explicit,b,40,0,2);
+ const outer={threadId:1},nested={threadId:1},first={threadId:1},last={threadId:1};
+ const originalClass=b.readPointer();
+ apply.onEnter.call(outer,[a,parent]);hp.onEnter.call(first,[a]);
+ f.write(a.add(0x40),fixed(70));f.write(parent.add(0x48),fixed(-30));hp.onLeave.call(first);
+ const skillEvent=kind=>vm.runInContext(
+  "record('char_1040_blaze2',"+JSON.stringify(kind)+",1,time(),"+
+  "{method:'Character.OnSkillCastSucceed'},{skill_key:'direct-fixture-skill',source_instance_uid:11},101)",f.context);
+ if(skill)skillEvent('skill_start');
+ apply.onEnter.call(nested,[b,child]);
+ if(legacy){
+  const take=f.callback('OnTakeDamage',f.unitClass),call={threadId:1};
+  take.onEnter.call(call,[b,child,f.ptr(0)]);take.onLeave.call(call);
+ }
+ hp.onEnter.call(last,[b]);
+ f.write(b.add(0x40),fixed(80));f.write(child.add(0x48),fixed(-40));hp.onLeave.call(last);
+ if(intervalCase==='same_target_child'){
+  const call={threadId:1},modifier=f.modifier(source,b,1,0,2);
+  apply.onEnter.call(call,[b,modifier]);apply.onLeave.call(call);
+ }
+ if(['extra_writer','heal','foreign_writer'].includes(intervalCase)){
+  const call={threadId:intervalCase==='foreign_writer'?2:1};
+  hp.onEnter.call(call,[b]);
+  if(intervalCase==='heal')f.write(b.add(0x40),fixed(90));
+  hp.onLeave.call(call);
+ }
+ if(intervalCase==='rebase'){
+  const dirty=f.callback('OnAttributeDirty',f.entity),call={threadId:1};
+  dirty.onEnter.call(call,[b,f.ptr(0),f.ptr(fixed(5000))]);dirty.onLeave.call(call);
+ }
+ if(['recycle','reborn','fake_death'].includes(intervalCase)){
+  const hook=intervalCase==='recycle'?f.callback('OnRecycle',f.bObject):
+   f.callback(intervalCase==='reborn'?'DoReborn':'DoFakeDeath',f.enemyClass),call={threadId:1};
+  hook.onEnter.call(call,[b,f.ptr(2)]);hook.onLeave?.call(call);
+ }
+ if(intervalCase==='entry'){
+  const born=f.callback('Born',f.bObject),call={threadId:1};
+  f.write(b.add(0x25),0);
+  f.write(b.add(vm.runInContext('enemyTileOffset',f.context)),f.alloc());
+  born.onEnter.call(call,[b]);f.write(b.add(0x25),1);born.onLeave.call(call);
+ }
+ if(intervalCase==='leave_uid')f.write(b.add(0x18),503);
+ if(intervalCase==='leave_class')f.write(b,f.entity);
+ if(intervalCase==='leave_cid')f.write(b.add(0x148),f.managedString('enemy_changed'));
+ if(intervalCase==='leave_clock')f.clock(31,fixed(1));
+ if(intervalCase==='leave_hp')f.write(b.add(0x40),fixed(81));
+ apply.onLeave.call(nested);
+ if(intervalCase==='leave_uid')f.write(b.add(0x18),502);
+ if(intervalCase==='leave_class')f.write(b,originalClass);
+ if(intervalCase==='leave_cid')f.write(b.add(0x148),f.managedString('enemy_9017_achunt'));
+ if(intervalCase==='leave_clock')f.clock(30,fixed(1));
+ if(skill)skillEvent('skill_end');
+ if(intervalCase==='after_child')f.write(b.add(0x40),fixed(123));
+ apply.onLeave.call(outer);
+ const replay=held?.finish(),mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
+ return {replay,mark,batch,events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow')};
+}
+module.exports={run,crossTargetFinish,crossTargetDirect};
 if(require.main===module){
  const reports={};
  for(const platform of ['native_pc','mumu']){

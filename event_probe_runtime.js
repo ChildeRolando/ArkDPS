@@ -1235,15 +1235,15 @@ function atomicEmitHpCommit(tx,scope,end){
   const interval=frame.targetHpInterval,ledger=atomicFindTarget(tx,frame.targetId);
   if(!interval||interval.issue!==null||!frame.atomicEventBound||frame.atomicHpEvent!==frame.scope.settlementRecord||
      ledger.outsideEnemyDomain||!ledger.consistentUid||targets[frame.targetIndex].verified||
-     interval.finish_sequence>=frame.atomicHpEvent.sequence||
+     (interval.finish_sequence!==null&&interval.finish_sequence>=frame.atomicHpEvent.sequence)||
      frame.atomicHpEvent.sequence>frame.targetIntervalExitSequence)continue;
-  intervals.push({version:1,frame_id:frame.frameId,finish_sequence:interval.finish_sequence,
+  intervals.push({version:interval.version,frame_id:frame.frameId,finish_sequence:interval.finish_sequence,
    entry_sequence:frame.entrySequence,exit_sequence:frame.targetIntervalExitSequence,
    target_cid:frame.scope.settlementDomainEntry.id,hp_before:interval.hp_before,hp_after:interval.hp_after,
    hp_debit:interval.hp_debit,zero_child_frame_ids:frame.targetIntervalZeroFrames});
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:2,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals}});
+  version:3,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals}});
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
@@ -1260,11 +1260,43 @@ function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid
   return targetHp(target);
  }catch(e){return null;}
 }
+// A direct cross-target call has no same-target descendants. Its own held
+// modifier supplies both endpoints; later siblings are outside this window.
+function atomicObserveDirectTargetIntervalExit(frame,ledger,end){
+ const opening=frame.targetIntervalOpening,finish=frame.targetIntervalFinish;
+ const hpAfter=atomicModifierClosingHp(frame,end,opening.cid,frame.scope.settlementDomainEntry.klass);
+ const debit=ledger.totalHpDebit-opening.debit,tolerance=Math.max(ATOMIC_EPSILON,opening.hp*1e-6);
+ let issue=null;
+ if(hpAfter===null)issue='closing_hp_unavailable';
+ else if(ledger.crossThreadDirty||opening.foreignWriter||frame.scope.nestedCrossThreadActivity)issue='cross_thread';
+ else if(ledger.hpDiscontinuity||!ledger.consistentUid||opening.lifecycleChanged)issue='hp_discontinuous';
+ else if(enemyHpWrites.has(frame.targetId))issue='writer_open';
+ else if(opening.descendantFrameIds.length!==0||opening.zeroFrameIds.length!==0||
+         opening.writerAttempts!==1||opening.maxHpWriter||ledger.completedHpWriters!==opening.writers+1||
+         ledger.totalHpHeal!==opening.heal||ledger.totalMaxHpRebase!==opening.rebase||
+         ledger.unattributedHpDebit!==opening.unattributed||!Number.isFinite(debit)||debit<=0||
+         !(hpAfter>=0&&hpAfter<opening.hp)||frame.atomicHpDebit!==opening.hp-hpAfter||
+         Math.abs(debit-frame.atomicHpDebit)>tolerance)issue='allocation_mismatch';
+ else if(hpAfter===0){
+  if(!finish||finish.uid!==frame.uid||finish.cid!==opening.cid||
+     !sameMitigationTime(frame.scope.when,finish.when)||!matchesOpeningAutoChessScope(frame.scope,finish.when)||
+     finish.finishSequence<=frame.entrySequence||opening.finishCallbacks!==1||
+     ledger.terminalHpWriters!==opening.finishWriters+1)issue='hp_discontinuous';
+ }else if(finish!==undefined||opening.finishCallbacks!==0||ledger.terminalHpWriters!==opening.finishWriters)
+  issue='hp_discontinuous';
+ frame.targetHpInterval={version:2,finish_sequence:finish?.finishSequence??null,hp_before:opening.hp,
+  hp_after:hpAfter,hp_debit:frame.atomicHpDebit,zero_child_frames:0,zero_child_exits:0,issue};
+ if(issue===null){frame.targetIntervalZeroFrames=[];frame.targetIntervalExitSequence=sequence;}
+}
 function atomicObserveTargetIntervalExit(tx,frame,ledger,end){
  const opening=frame.targetIntervalOpening,witness=ledger.postFinishWitness;
- if(!opening||!witness||witness.ownerFrameId!==frame.frameId||witness.uid!==frame.uid||
+ if(!opening||!(frame.atomicHpDebit>0))return;
+ if(ledger.postFinishZeroFrames===opening.zeroChildren){
+  atomicObserveDirectTargetIntervalExit(frame,ledger,end);return;
+ }
+ if(!witness||witness.ownerFrameId!==frame.frameId||witness.uid!==frame.uid||
     witness.cid!==opening.cid||!Number.isSafeInteger(witness.finishSequence)||
-    witness.finishSequence<=frame.entrySequence||!(frame.atomicHpDebit>0))return;
+    witness.finishSequence<=frame.entrySequence)return;
  const hpAfter=atomicModifierClosingHp(frame,end,opening.cid,frame.scope.settlementDomainEntry.klass);
  const debit=ledger.totalHpDebit-opening.debit;
  const zeroChildren=ledger.postFinishZeroFrames-opening.zeroChildren;
@@ -2756,7 +2788,12 @@ function recordEnemyFinish(when,label,evidence,atomicWriter){
  const event=record(null,'enemy_finish',0,when,{method:label},evidence);
  if(atomicWriter&&Number.isSafeInteger(event?.sequence)&&sameNativeEventScope(when,event)){
   atomicWriter.atomicFinishWhen=when;
-  if(label==='Enemy.OnFinish')atomicWriter.atomicFinishSequence=event.sequence;
+  if(label==='Enemy.OnFinish'){
+   atomicWriter.atomicFinishSequence=event.sequence;
+   const owner=atomicWriter.atomicTx?.frames.get(atomicWriter.atomicOwnerId);
+   if(owner?.targetIntervalOpening)
+    owner.targetIntervalFinish={uid:atomicWriter.uid,cid:evidence.target,when,finishSequence:event.sequence};
+  }
  }
  return event;
 }
@@ -4636,7 +4673,7 @@ function eventQuality(frame){
   unknown_sources:[...unknownSources],engagement_unknown_sources:[...engagementUnknownSources],
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
-  ...(atomicHpMain?{atomic_hp_settlement_version:2,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
+  ...(atomicHpMain?{atomic_hp_settlement_version:3,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,

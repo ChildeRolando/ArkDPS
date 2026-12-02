@@ -129,6 +129,17 @@ def test_target_interval_projection_keeps_the_verified_local_endpoints_separate(
     assert result['ledger']['hp_after'] is None
 
 
+@pytest.mark.parametrize('after, finish', [(80, None), (0, 2)])
+def test_direct_interval_projection_keeps_its_version_and_independent_endpoints(after, finish):
+    note = interval_note()
+    interval = note['target_hp_interval']
+    interval.update(version=2, finish_sequence=finish, hp_before=40 + after, hp_after=after,
+                    zero_child_frames=0, zero_child_exits=0)
+    assert projected(note)['target_hp_interval'] == interval
+    interval['finish_sequence'] = 2 if finish is None else None
+    assert 'target_hp_interval' not in projected(note)
+
+
 @pytest.mark.parametrize('change', [
     dict(version=True), dict(finish_sequence=3), dict(hp_after=1), dict(hp_debit=41),
     dict(zero_child_exits=0), dict(issue='untrusted'), dict(issue='closing_hp_unavailable'),

@@ -62,10 +62,21 @@ def check_splash(report, target_count):
             assert target["total_hp_debit"] == pytest.approx(3)
             assert target["unattributed_hp_debit"] == target["unbound_hp_debit"] == 0
     before = deepcopy(events)
-    resolved = atomic_hp_resolutions(events, 8, 2)
+    resolved = atomic_hp_resolutions(events, 8, 3)
     assert resolved.keys() == hits.keys()
     assert resolved.pop(root_seq) == pytest.approx(ROOT_HP)
-    assert all(amount is None for amount in resolved.values())
+    assert resolved == {frame["event_sequence"]: 1 for frame in children}
+    intervals = {interval["frame_id"]: interval for interval in settle["intervals"]}
+    assert intervals.keys() == {frame["frame_id"] for frame in children}
+    for offset, frame in enumerate(children):
+        interval = intervals[frame["frame_id"]]
+        hp_before = 3 - offset % 3
+        assert interval["version"] == 2
+        assert interval["hp_before"] == hp_before
+        assert interval["hp_after"] == hp_before - 1
+        assert interval["hp_debit"] == 1
+        assert interval["zero_child_frame_ids"] == []
+        assert (interval["finish_sequence"] is not None) is (hp_before == 1)
     assert events == before
     return hits, root_seq
 
@@ -75,7 +86,7 @@ def owned_splash():
     return run_case("owned_splash")
 
 
-def test_owned_ls4_shape_expands_capacity_without_borrowing_child_endpoint(owned_splash):
+def test_owned_ls4_shape_adopts_each_independent_cross_target_call(owned_splash):
     hits, root_seq = check_splash(owned_splash, 24)
     replay = owned_splash["replay"]
     assert replay["late_live_reads"] == 0
@@ -101,7 +112,7 @@ def test_owned_ls4_shape_expands_capacity_without_borrowing_child_endpoint(owned
     row = sample["rows"][hits[root_seq]["source"]]["settled_damage"]
     assert row["observed_hits"] == len(hits)
     assert row["known_hp_damage"] == pytest.approx(
-        ROOT_HP + sum(hit["amount"] for number, hit in hits.items() if number != root_seq)
+        ROOT_HP + len(hits) - 1
     )
     assert observer.acknowledged == owned_splash["mark"]["sequence"]
 
@@ -138,7 +149,7 @@ def test_v8_roots_beyond_capacity_keep_legacy_amounts(case, limit, cause):
         event["kind"] == "damage_settlement" and "atomic_hp_pending" not in event["proof"]
         for event in events
     )
-    resolved = atomic_hp_resolutions(events, 8, 2)
+    resolved = atomic_hp_resolutions(events, 8, 3)
     assert resolved
     assert all(value is None for value in resolved.values())
     assert {note["ledger"]["transaction_incomplete_cause"] for note in report["notes"]} == {

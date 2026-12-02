@@ -70,8 +70,11 @@ def test_interval_receipt_adopts_through_ordinary_capture_without_shadow_notes(i
         assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
     _, observer, capture, records = ordinary(report, 'mumu' if case == 'mumu' else 'native_pc')
     control, body = raw_commit(records)
-    assert report['mark']['atomic_hp_settlement_version'] == body['version'] == 2
-    interval, = body['intervals']
+    assert report['mark']['atomic_hp_settlement_version'] == body['version'] == 3
+    interval, = (item for item in body['intervals'] if item['version'] == 1)
+    direct, = (item for item in body['intervals'] if item['version'] == 2)
+    assert direct['hp_before'] == 120 and direct['hp_after'] == 80 and direct['hp_debit'] == 40
+    assert direct['finish_sequence'] is None and direct['zero_child_frame_ids'] == []
     assert interval['hp_before'] == interval['hp_debit'] == 80 and interval['hp_after'] == 0
     frames = {frame['frame_id']: frame for frame in body['frames']}
     frame = frames[interval['frame_id']]
@@ -100,7 +103,7 @@ def test_interval_rejection_leaves_legacy_sibling_and_root_hp(interval_reports, 
     report = interval_reports[case]
     _, observer, capture, records = ordinary(report, 'native_pc')
     control, body = raw_commit(records)
-    assert body['intervals'] == []
+    assert all(item['version'] == 2 and item['hp_debit'] == 40 for item in body['intervals'])
     assert_damage(capture.sample(), 0)
     assert observer.acknowledged == control['sequence']
 
@@ -109,7 +112,7 @@ def test_invalid_canonical_interval_cannot_adopt_a_valid_shadow_or_advance_ack(i
     report = interval_reports['valid']
     _, observer, capture, records = ordinary(report, 'native_pc')
     control, body = raw_commit(records)
-    interval, = body['intervals']
+    interval, = (item for item in body['intervals'] if item['version'] == 1)
     interval['hp_after'] = 1
     assert any(note.get('target_hp_interval', {}).get('hp_debit') == 80 and
                note['target_hp_interval']['issue'] is None for note in report['notes'])
@@ -207,9 +210,9 @@ def test_interval_adoption_stays_with_exact_player_and_role_uid(interval_reports
     assert consume(meter, 1, events, native=native(1), quality=declared) == result
 
 
-def test_arkpie_destroy_tail_adopts_interval_and_roundtrips_history_and_replay(interval_reports, tmp_path):
-    report = interval_reports['valid']
-    collector, runtime, observer, records, calls, closed = owned_battle(atomic_hp_version=2)
+def terminal_history_roundtrip(report, tmp_path):
+    collector, runtime, observer, records, calls, closed = owned_battle(
+        atomic_hp_version=report['mark']['atomic_hp_settlement_version'])
     producer_quality = quality(report)
     request = observer._pipe.request
 
@@ -247,19 +250,17 @@ def test_arkpie_destroy_tail_adopts_interval_and_roundtrips_history_and_replay(i
     collector.lifecycle['battle'] = None
     end = runtime.poll(collector, observer)
     assert end.events['drain']['events'] == raw and records == raw
-    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 2
+    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 3
     assert [call for call in calls if call[0] == 'ack'] == [('ack', len(records))]
     archive, = runtime.sessions.pop_archives()
     assert archive['event_status'] == 'finished'
     assert archive['metadata']['terminal_ack_status'] == 'confirmed'
-    assert_damage(archive['statistics'], 80)
 
     history = BattleHistory(tmp_path)
     saved = BattleRecord.from_archive(archive)
     assert history.save(saved).written
     persisted, = BattleHistory(tmp_path).get(saved.battle_id).records
     assert persisted.statistics == saved.statistics
-    assert_damage(persisted.statistics, 80)
 
     replay = BattleSessions(end.feed)
     for sealed in observations:
@@ -267,3 +268,8 @@ def test_arkpie_destroy_tail_adopts_interval_and_roundtrips_history_and_replay(i
     replayed, = replay.pop_archives()
     assert replayed['event_status'] == 'finished'
     assert replayed['statistics'] == archive['statistics']
+    return persisted.statistics
+
+
+def test_arkpie_destroy_tail_adopts_interval_and_roundtrips_history_and_replay(interval_reports, tmp_path):
+    assert_damage(terminal_history_roundtrip(interval_reports['valid'], tmp_path), 80)

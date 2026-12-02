@@ -165,15 +165,18 @@ def _shadow_diagnostics(batch, *, limit):
     def target_interval(note):
         raw = note.get('target_hp_interval')
         parent, uid = note.get('parent_frame_id'), note.get('target_uid')
-        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] != 1
+        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] not in (1, 2)
                 or type(parent) is not int or not note['root_frame_id'] <= parent < note['frame_id']
                 or not isinstance(uid, str) or re.fullmatch(r'[1-9][0-9]{0,9}', uid) is None
                 or int(uid) > 0xffffffff):
             return None
         finish, entries, exits = (raw.get(key) for key in (
             'finish_sequence', 'zero_child_frames', 'zero_child_exits'))
-        if (type(finish) is not int or not 0 < finish < note['event_sequence']
-                or type(entries) is not int or not 0 < entries <= MAX_FRAMES
+        if ((finish is not None and (type(finish) is not int or not 0 < finish < note['event_sequence']))
+                or (raw['version'] == 1 and finish is None)
+                or type(entries) is not int or not 0 <= entries <= MAX_FRAMES
+                or (raw['version'] == 1 and entries == 0)
+                or (raw['version'] == 2 and entries != 0)
                 or type(exits) is not int or not 0 <= exits <= entries):
             return None
         before, after, debit = (number(raw.get(key)) for key in ('hp_before', 'hp_after', 'hp_debit'))
@@ -191,10 +194,15 @@ def _shadow_diagnostics(batch, *, limit):
         if issue is None:
             frame_debit = number(note.get('effective_hp_loss'))
             tolerance = max(.05, before * 1e-6)
-            if (after != 0 or entries != exits or debit is None or debit <= 0 or frame_debit is None
-                    or frame_debit <= 0 or abs(before - debit) > tolerance or abs(frame_debit - debit) > tolerance):
+            if (entries != exits or debit is None or debit <= 0 or frame_debit is None
+                    or frame_debit <= 0 or after is None or abs(before - after - debit) > tolerance
+                    or abs(frame_debit - debit) > tolerance):
                 return None
-        return dict(version=1, finish_sequence=finish, hp_before=before, hp_after=after, hp_debit=debit,
+            if (raw['version'] == 1 and after != 0
+                    or raw['version'] == 2 and (debit != before - after or debit != frame_debit
+                        or (finish is None) != (after > 0))):
+                return None
+        return dict(version=raw['version'], finish_sequence=finish, hp_before=before, hp_after=after, hp_debit=debit,
                     zero_child_frames=entries, zero_child_exits=exits, issue=issue)
 
     for note in batch['hp_context']:

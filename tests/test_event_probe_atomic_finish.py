@@ -242,7 +242,11 @@ def test_cross_target_interval_uses_only_its_own_owned_edges(reports, case):
     assert lethal['ledger']['total_hp_debit'] == 120
     assert lethal['ledger']['hp_after'] is None
     assert lethal['ledger']['hp_issue'] == 'closing_hp_unavailable'
-    assert 'target_hp_interval' not in parent and 'target_hp_interval' not in earlier
+    assert 'target_hp_interval' not in parent
+    assert earlier['target_hp_interval']['version'] == 2
+    assert earlier['target_hp_interval']['hp_before'] == 120
+    assert earlier['target_hp_interval']['hp_after'] == 80
+    assert earlier['target_hp_interval']['hp_debit'] == 40
     finish, = [event for event in report['events'] if event['kind'] == 'enemy_finish']
     assert finish['proof']['method'] == 'Enemy.OnFinish'
     assert earlier['event_sequence'] < finish['sequence'] < lethal['event_sequence']
@@ -260,7 +264,7 @@ def test_cross_target_interval_uses_only_its_own_owned_edges(reports, case):
     assert 'target_hp_interval' not in hit['proof']
     assert resolve_producer(report) == {
         parent['event_sequence']: 30,
-        earlier['event_sequence']: None,
+        earlier['event_sequence']: 40,
         lethal['event_sequence']: 80,
     }
     if case == 'after_child':
@@ -282,15 +286,16 @@ def test_cross_target_interval_rejects_a_conflicting_endpoint_or_in_scope_mutati
     assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
     parent, earlier, lethal, *descendants = report['notes']
     assert lethal['target_hp_interval']['issue'] == issue
-    assert 'target_hp_interval' not in earlier
+    assert earlier['target_hp_interval']['version'] == 2
     projected, = _shadow_diagnostics({'hp_context': [lethal]}, limit=1)
     assert projected['target_hp_interval']['issue'] == issue
     receipt, = [event['proof']['atomic_hp_commit'] for event in report['events']
                 if event['kind'] == 'atomic_hp_commit']
-    assert receipt['complete'] is True and receipt['intervals'] == []
+    assert receipt['complete'] is True
+    assert all(item['version'] == 2 and item['hp_debit'] == 40 for item in receipt['intervals'])
     expected = {
         parent['event_sequence']: 30,
-        earlier['event_sequence']: None,
+        earlier['event_sequence']: 40,
         lethal['event_sequence']: None,
     }
     if case == 'entry_before_finish':
@@ -319,11 +324,12 @@ def test_cross_target_interval_cannot_attach_after_the_lethal_target_uid_changes
     assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
     parent, earlier = report['notes']
     assert earlier['effective_hp_loss'] == 40
-    assert all('target_hp_interval' not in note for note in report['notes'])
+    assert 'target_hp_interval' not in parent
+    assert earlier['target_hp_interval']['version'] == 2
     assert any(event['kind'] == 'damage' and event['amount'] == 80 for event in report['events'])
     assert resolve_producer(report) == {
         parent['event_sequence']: 30,
-        earlier['event_sequence']: None,
+        earlier['event_sequence']: 40,
     }
 
 
@@ -337,6 +343,6 @@ def test_cross_target_interval_cannot_skip_an_untracked_same_target_parent(repor
     assert 'target_hp_interval' not in lethal
     assert resolve_producer(report) == {
         parent['event_sequence']: 30,
-        earlier['event_sequence']: None,
+        earlier['event_sequence']: 40,
         lethal['event_sequence']: None,
     }
