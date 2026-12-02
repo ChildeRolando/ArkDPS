@@ -86,7 +86,7 @@ def test_changed_or_unknown_owner_never_retries_the_old_ack(fault):
     elif fault=='unknown_script':del probe.script.is_destroyed
     elif fault=='wrong_sequence':runtime._pending_event_ack=(*pending[:1],2,*pending[2:])
     else:runtime._pending_event_ack=(*pending[:5],replace(pending[5]))
-    assert runtime._retry_accepted_frida_ack(target)is None
+    assert runtime._retry_accepted_event_ack(target)is None
     assert len(rpc)==count
     assert runtime._pending_event_ack is not None
 
@@ -96,7 +96,7 @@ def test_final_fence_receipt_never_uses_ordinary_ack_shortcut():
     pending=runtime._pending_event_ack
     runtime._pending_event_ack=(*pending[:3],{'final':'fence'},*pending[4:])
     count=len(rpc)
-    assert runtime._retry_accepted_frida_ack(probe)is None and len(rpc)==count
+    assert runtime._retry_accepted_event_ack(probe)is None and len(rpc)==count
 
 
 def test_control_settlement_can_confirm_only_the_existing_prefix_without_fresh_mark():
@@ -154,8 +154,8 @@ def test_real_rejected_ack_reply_disables_the_capability_without_another_rpc():
         probe._message({'type':'send','payload':{'kind':'arkdps-event-response','id':request['id'],
             'result':{'acknowledged':0,'error':'refused'}}},None)
     probe.script.post=invalid_reply
-    assert runtime._retry_accepted_frida_ack(probe)is False
+    assert runtime._retry_accepted_event_ack(probe)is False
     assert probe._ack_error is not None
     count=len(rpc)
-    assert runtime._retry_accepted_frida_ack(probe)is None
+    assert runtime._retry_accepted_event_ack(probe)is None
     assert len(rpc)==count and runtime._pending_event_ack is pending
