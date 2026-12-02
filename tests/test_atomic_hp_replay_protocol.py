@@ -6,6 +6,15 @@ from event_probe import event_processing_payload
 from test_atomic_hp_protocol import prefix, resolve
 
 
+def replay_with_replaced_literal(record):
+    changed = deepcopy(record)
+    if changed['kind'] == 'atomic_hp_commit':
+        changed['amount'] = False
+    else:
+        changed['proof']['atomic_hp_pending']['version'] = True
+    return changed
+
+
 def test_accepted_raw_partial_replays_use_existing_receipts_without_resolving_money_again():
     events=prefix();receipts={e['sequence']:deepcopy(e) for e in events}
     assert atomic_hp_resolutions([events[0]],8,1,accepted_sequence=3,receipts=receipts)=={}
@@ -16,6 +25,19 @@ def test_accepted_raw_partial_replays_use_existing_receipts_without_resolving_mo
     fresh=deepcopy(events[-1]);fresh['sequence']=4
     with pytest.raises(ValueError,match='no pending'):
         atomic_hp_resolutions([fresh],8,1,accepted_sequence=3,receipts=receipts)
+
+
+@pytest.mark.parametrize('index', [0, 2])
+def test_duplicate_replay_preserves_literal_types(index):
+    events = prefix()
+    record = events[index]
+    changed = replay_with_replaced_literal(record)
+    assert changed == record  # Python equality conflates zero/one with booleans.
+    with pytest.raises(ValueError, match='conflicting replay'):
+        resolve([*events[:index + 1], changed, *events[index + 1:]])
+    receipts = {event['sequence']: deepcopy(event) for event in events}
+    with pytest.raises(ValueError, match='accepted raw replay changed'):
+        atomic_hp_resolutions([changed], 8, 1, accepted_sequence=3, receipts=receipts)
 
 
 @pytest.mark.parametrize('field,value', [('source','char_forged'),('amount',1),('hp_before',0),

@@ -56,6 +56,17 @@ def _same_clock_scope(left, right):
             and _scope(left) == _scope(right))
 
 
+def _same_raw_record(left, right):
+    """Compare raw replay values without coercing booleans to numbers."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_raw_record(left[key], right[key]) for key in left)
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(_same_raw_record(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _target(target, complete):
     fields = {'target_instance', 'target_uid', 'verified', 'hp_before', 'hp_after', 'total_hp_debit',
               'total_hp_heal', 'total_maxhp_rebase', 'attributed_hp_debit', 'event_bound_hp_debit',
@@ -203,11 +214,12 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
             _require(_integer(event.get('sequence')), 'invalid replay sequence')
             if event['sequence'] <= accepted_sequence:
                 if event['sequence'] > baseline_sequence:
-                    _require(isinstance(receipts, dict) and receipts.get(event['sequence']) == event,
+                    _require(isinstance(receipts, dict)
+                             and _same_raw_record(receipts.get(event['sequence']), event),
                              'accepted raw replay changed')
                 continue
         if previous is not None and event.get('sequence') == previous.get('sequence'):
-            _require(event == previous, 'conflicting replay')
+            _require(_same_raw_record(event, previous), 'conflicting replay')
             continue
         previous = event
         proof = event.get('proof')

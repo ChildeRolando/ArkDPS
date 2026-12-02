@@ -9,6 +9,7 @@ from event_stream import StreamGap
 from multiplayer_battle import MultiplayerBattleStatistics
 from test_atomic_hp_main_integration import producer, ordinary, quality
 from test_atomic_hp_protocol import prefix
+from test_atomic_hp_replay_protocol import replay_with_replaced_literal
 from test_multiplayer_native_context import consume, context, member, stamp
 from test_native_battle_start_prefix import fixture, Observer
 
@@ -27,6 +28,57 @@ def test_partial_accepted_raw_replays_do_not_need_the_root_again_or_change_hp(pr
     with pytest.raises(StreamGap):capture.sample()
     assert sum(m.hp for m in capture.adapter.statistics.settled.values())==hp
     assert observer.ack_calls[-1]==records[-1]['sequence']
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
+@pytest.mark.parametrize('accepted', [False, True])
+def test_ordinary_v8_rejects_changed_control_receipt_before_reduction_or_ack(producer, platform, accepted):
+    _, observer, capture, records = ordinary(producer[platform]['gravel']['adopted'], platform)
+    changed = replay_with_replaced_literal(records[-1])
+    if accepted:
+        capture.sample()
+        observer.records = [changed]
+        reason = 'accepted raw replay changed'
+    else:
+        observer.records = [*records, changed]
+        reason = 'conflicting replay'
+    before = {key: (meter.hp, meter.hits) for key, meter in capture.adapter.statistics.settled.items()}
+    acks = list(observer.ack_calls)
+    with pytest.raises(StreamGap, match=reason):
+        capture.sample()
+    assert {key: (meter.hp, meter.hits) for key, meter in capture.adapter.statistics.settled.items()} == before
+    assert observer.ack_calls == acks
+
+
+@pytest.mark.parametrize('accepted', [False, True])
+def test_player_v8_rejects_changed_hit_marker_before_reduction(producer, accepted):
+    report = producer['native_pc']['gravel']['adopted']
+    records = deepcopy(report['events'])
+    identities = {e['source']: e['source_character_uid'] for e in records if e['kind'] == 'damage_settlement'}
+    members = [member(3, uid=uid, cid=cid) for cid, uid in identities.items()]
+    native = lambda when: dict(context(when, members=members), collection_mode='all')
+    meter = MultiplayerBattleStatistics()
+    declared = quality(report)
+    consume(meter, 0, native=native(0), quality=declared)
+    for record in records:
+        record['native_autochess_scope'] = stamp(when=1, collection_mode='all')
+    index = next(i for i, record in enumerate(records) if record['kind'] == 'damage_settlement')
+    changed = replay_with_replaced_literal(records[index])
+    if accepted:
+        consume(meter, 1, records, native=native(1), quality=declared)
+        replay = [changed]
+        reason = 'accepted raw replay changed'
+    else:
+        replay = [*records[:index + 1], changed, *records[index + 1:]]
+        reason = 'conflicting replay'
+    before = [tuple((key, actor.hp, actor.hits) for key, actor in player.statistics.settled.items())
+              for player in meter._players.values()]
+    cursor = meter._sequence
+    consume(meter, 1, replay, sequence=records[-1]['sequence'], native=native(1), quality=declared)
+    assert 'atomic HP: ' + reason in meter.result()['reasons']
+    assert [tuple((key, actor.hp, actor.hits) for key, actor in player.statistics.settled.items())
+            for player in meter._players.values()] == before
+    assert meter._sequence == cursor
 
 
 @pytest.mark.parametrize('platform',['native_pc','mumu'])
