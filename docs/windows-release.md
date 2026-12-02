@@ -104,6 +104,28 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 全量 pytest → 构建 WPF → 生成便携候选 ZIP → `verify_wpf.py` → `verify_wpf_package.py` →
 下载并校验已发布 rc.48 的 SHA-256 → 构建更高版本号的验收包并运行 `verify_hot_update.py` → 上传私有候选 artifact。rc.48 和更高版本号的验收包留在 CI 工作目录，候选 artifact 包含本次候选的完整包、增量包及验收回执。
 
+### 托管 Windows 原生夹具
+
+ArkDPS 工作区可按需触发 [Windows 工作流](../.github/workflows/windows.yml)，以固定的夹具提交和 DLL 源码提交在独立 Windows x64 runner 上取证。调用方使用已有的 GitHub Actions 写权限。此入口适用于自有测试进程、命名管道和 DLL 夹具。
+
+```powershell
+gh workflow run windows.yml --repo ChildeRolando/ArkDPS --ref codex/windows-native-validation -f native_suite=shutdown-receipts -f fixture_sha=<完整提交> -f candidate_sha=<完整提交>
+gh run download <RUN_ID> --repo ChildeRolando/ArkDPS --name windows-native-validation-shutdown-receipts
+```
+
+使用触发返回的运行链接取回回执。`results.json` 记录两端实际提交、夹具和 DLL 的 SHA-256、构建退出码及每个场景的退出码和日志文件名。每个场景的 stdout、stderr 和 DLL 构建清单随回执上传。一次失败仍保留已生成的回执。
+
+共享分支当前提供上述入口。工作流进入主分支后可改用 `--ref main`。PR #84 现有的 ARK-33 夹具固定用 `805939a93ffd4785060ee0df305ac764eb49fe09` 构建 DLL。该配对用于基线取证，新的只读诊断能力随对应实现候选验收。
+
+| 套件 | 适用范围 |
+| --- | --- |
+| `terminal-handoff` | ARK-32 终局返回、续接和次局 ACK。回执单独记录取消首查，`995` 为已完成，`996` 为仍在途。 |
+| `shutdown-receipts` | ARK-33 的致命首因、首回复丢失和主动停用回执，三个场景独立执行。 |
+| `queue-recovery` | 队列重置的现有基线。`fixture_sha` 与 `candidate_sha` 相同，ARK-34 的连续溢出需扩展对应夹具。 |
+| `transport-recovery` | 超限、同管缩页、暂停和断管恢复的现有基线。两个提交相同，ARK-35 的主动分页验收需扩展对应夹具。 |
+
+新增夹具时，在 [套件清单](../tools/ci_windows_native_validation.py) 登记脚本和场景，并在工作流添加对应选项。将运行链接、精确配对及实际结论回填原工单。
+
 ## 许可与分发边界
 
 完整本地许可和上游来源见 `LICENSE` / `THIRD_PARTY.md`，非 MIT，包含非商业限制。
