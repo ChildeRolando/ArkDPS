@@ -67,9 +67,9 @@ LEGACY_PC_LAYOUT = PcRuntimeLayout(
         enum_value_field_type=(60333, 0x8D96048), created_time_offset=0x398),
 )
 
-# Windows x64 official 2.8.01. Type/field rows were matched by declaring
-# type and name in the verified metadata and GameAssembly.dll field tables.
-# Module RVAs were independently checked against the matching PE code/data.
+# Windows x64 2.8.01. Type/field rows were matched by declaring type and
+# name, and module RVAs checked against the PE code/data. The verified
+# official and Bilibili builds have identical metadata and mapped sections.
 PC_2801_LAYOUT = PcRuntimeLayout(
     battle_class_slot_rva=0x8C73AC8, class_definition_table_rva=0x912AC88,
     battle_type_index=10261, runtime_init_lock_rva=0x90EA918,
@@ -93,6 +93,6 @@ def layout_for_build(source_build):
 
     if source_build in (access.BUILD_ID, access.BILIBILI_BUILD_ID):
         return LEGACY_PC_LAYOUT
-    if source_build == access.PC_2801_BUILD_ID:
+    if source_build in access.PC_2801_BUILD_IDS:
         return PC_2801_LAYOUT
     return None

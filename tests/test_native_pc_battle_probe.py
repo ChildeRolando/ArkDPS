@@ -159,12 +159,13 @@ def runtime(monkeypatch, tmp_path):
                               pause=pause, key_set=key_set, key_list=key_list)
 
 
-def test_2801_binds_its_own_class_table_vm_state_and_getters(runtime, monkeypatch):
+@pytest.mark.parametrize('source_build', [battle.access.PC_2801_BUILD_ID, battle.access.BILIBILI_2801_BUILD_ID])
+def test_2801_binds_its_own_class_table_vm_state_and_getters(runtime, monkeypatch, source_build):
     from native_pc.pc_runtime_layout import PC_2801_LAYOUT
 
     root, api, p = runtime
     monkeypatch.setattr(battle.access, 'verify_build', lambda _root: (
-        {'known_build': True, 'source_build': battle.access.PC_2801_BUILD_ID},
+        {'known_build': True, 'source_build': source_build},
         [('known_code', 0x1000, b'known')]))
     api.put(api.base + 0x90EA918, '<Qi', 123, 1)
     api.put(api.base + 0x912B000, '<BB', 1, 0)

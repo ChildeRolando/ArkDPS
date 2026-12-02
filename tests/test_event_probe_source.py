@@ -11,7 +11,7 @@ import pytest
 from connection import VersionStatus
 from event_observer import FridaEventObserver, NativePcFridaObserver, ObserverStatus
 from event_probe import assemble_probe_source
-from native_pc.probe_native_pc import BUILD_ID, PC_2801_BUILD_ID
+from native_pc.probe_native_pc import BILIBILI_2801_BUILD_ID, BUILD_ID, PC_2801_BUILD_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,7 +133,12 @@ def test_amount_skill_and_settlement_logic_has_one_shared_owner():
             assert event_field not in source
 
 
-@pytest.mark.parametrize(("platform", "source_build"), [("mumu", None), ("native_pc", BUILD_ID), ("native_pc", PC_2801_BUILD_ID)])
+@pytest.mark.parametrize(("platform", "source_build"), [
+    ("mumu", None),
+    ("native_pc", BUILD_ID),
+    ("native_pc", PC_2801_BUILD_ID),
+    ("native_pc", BILIBILI_2801_BUILD_ID),
+])
 @pytest.mark.parametrize("load_failure", [False, True])
 def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, platform, source_build, load_failure):
     loaded = []
@@ -189,7 +194,8 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
     layouts = [json.loads(line[len(layout_prefix):-1]) for line in loaded[0].splitlines()
                if line.startswith(layout_prefix)]
     assert layouts == ([dict(characterData=0x558, enemyTile=0x398, battleControllerFieldCount=529,
-                             autoChessGameManagerFieldCount=151)] if source_build == PC_2801_BUILD_ID else [])
+                             autoChessGameManagerFieldCount=151)]
+                       if source_build in (PC_2801_BUILD_ID, BILIBILI_2801_BUILD_ID) else [])
     assert manifest["submitted_sha256"] == hashlib.sha256(loaded[0].encode()).hexdigest()
     assert manifest["submitted_sha256"] != manifest["assembled_sha256"]
     # A second producer ready notification cannot erase or replace provenance.

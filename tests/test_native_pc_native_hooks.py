@@ -709,9 +709,12 @@ def test_preparation_loads_without_vm_or_pipe_then_adopts_after_vm_gate(prepared
     assert loaders[0].closed and pipes[0].closed and probe.hook_disable_confirmed
 
 
-def test_preparation_cannot_be_adopted_with_another_registered_pc_build(prepared_setup):
+@pytest.mark.parametrize(('official', 'bilibili'), [
+    (module.access.BUILD_ID, module.access.BILIBILI_BUILD_ID),
+    (module.access.PC_2801_BUILD_ID, module.access.BILIBILI_2801_BUILD_ID),
+])
+def test_preparation_cannot_be_adopted_with_another_registered_pc_build(prepared_setup, official, bilibili):
     prepare, make_probe, state, loaders, pipes = prepared_setup
-    official, bilibili = module.access.BUILD_ID, module.access.BILIBILI_BUILD_ID
     state.build = bilibili
     prepared = prepare().prepare((42, 100))
     assert prepared.diagnostics()['source_build'] == bilibili
