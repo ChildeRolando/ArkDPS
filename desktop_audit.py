@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from log_context import LogContext
 from collection_failures import can_contain_feature_failure
-from event_probe import sanitize_stream_gap_failure
+from event_probe import native_queue_reset_receipt, sanitize_stream_gap_failure
 from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
                      sanitize_native_runtime_failure,
                      sanitize_native_publication_failure, NATIVE_CAPTURE_RETRY_REASONS)
@@ -259,8 +259,9 @@ KEY_EVENTS = {
     'observer_retry': ('generation', 'previous_status', 'status'),
     'observer_recovery_deferred': ('generation', 'observer_status', 'code', 'can_restart_in_process'),
     'observer_snapshot_fallback': ('code', 'event_status', 'pid', 'process_created_filetime'),
-    'event_capture_segment': ('reason', 'revision', 'previous_feed', 'feed'),
+    'event_capture_segment': ('reason', 'revision', 'previous_feed', 'feed', 'queue_reset'),
     'event_capture_control': ('supported', 'requested_paused', 'paused', 'state', 'revision'),
+    'native_hook_transport_recovery': ('op', 'outcome', 'native_pipe_failure'),
     'native_hook_request_failed': ('op', 'error_type', 'win32_error', 'code', 'response_bytes',
                                    'response_limit', 'requested_event_count', 'replay_hook_id', 'replay_edge',
                                    'replay_ticket', 'replay_role_id', 'replay_checkpoint', 'replay_field_id',
@@ -447,6 +448,10 @@ def _event_fields(data, fields):
         if name not in data:
             continue
         value = data[name]
+        if name == 'queue_reset':
+            if native_queue_reset_receipt(value):
+                result[name] = dict(value)
+            continue
         if name == 'runtime_failure':
             clean = sanitize_native_runtime_failure(value)
             if clean is not None:
@@ -638,6 +643,20 @@ class DesktopCaptureJournal:
                 data = dict(code='saved_notice_failed')
             if kind == 'native_hook_request_failed':
                 data = sanitize_sampling_failure(data)
+            if kind == 'native_hook_transport_recovery':
+                if (not isinstance(data, dict) or data.get('outcome') not in
+                        ('attempting', 'recovered', 'retry', 'rejected')):
+                    return
+                op = data.get('op')
+                data = dict(outcome=data['outcome'], op=op if op in (
+                    'mark', 'read', 'ack', 'terminal_read', 'stop', 'capture_control',
+                    'capture_status', 'configure_mode', 'queue_reset') else 'other',
+                    native_pipe_failure=data.get('native_pipe_failure'))
+                data = _event_fields(data, KEY_EVENTS[kind])
+            if kind == 'event_capture_segment' and isinstance(data, dict) and 'queue_reset' in data:
+                data = dict(data)
+                if not native_queue_reset_receipt(data['queue_reset']):
+                    data.pop('queue_reset')
             if kind in ('capture_retry', 'capture_error') and isinstance(data, dict):
                 data = dict(data)
                 window = sanitize_window_failure(data.pop('window_failure', None))

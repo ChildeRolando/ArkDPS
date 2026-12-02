@@ -391,6 +391,7 @@ try{
 // A callback increments epoch on entry and remains active until its native
 // invocation returns. RPC marks are serialized with these JS callbacks.
 let sequence=0, hpSequence=0, epoch=0, active=0, fatal=null, stopped=false;
+let queueRecoveryPending=false;
 const activeHooks=new Map();
 let enemyEntryReady=false,enemyEntryUnknown=false,enemyEntryFrame=null;
 const awaitingEnemyTile=new Map(),enemyClassCache=new Map(),enemyBirthProofs=new Map();
@@ -1884,7 +1885,7 @@ function record(source,kind,amount,when,proof,evidence,sourceUid){
  return event;
 }
 function enqueueEvent(source,kind,amount,when,proof,evidence){
- if(stopped||fatal)return;
+ if(stopped||fatal||queueRecoveryPending)return;
  if(!Number.isFinite(amount)||amount<0)throw new Error('invalid amount');
  const event={sequence:undefined,frame:when.frame,game_time:when.game_time,source,kind,amount,proof};
  if(evidence)Object.assign(event,evidence);
@@ -1901,7 +1902,7 @@ function enqueueEvent(source,kind,amount,when,proof,evidence){
  if(queue.length>=EVENT_BUFFER_LIMIT){
   // A later read or mark must expose the gap even if the emitting hook only
   // degrades its own diagnostic quality on failure.
-  fatal='event buffer overflow: too many unacknowledged events';
+  reportEventCapacity('event buffer overflow: too many unacknowledged events');
   return;
  }
  if(sequence>=Number.MAX_SAFE_INTEGER){
@@ -1910,10 +1911,18 @@ function enqueueEvent(source,kind,amount,when,proof,evidence){
  }
  event.sequence=sequence+1;
  let retained;
- try{retained=eventStore.append(event);}catch(error){fatal=String(error.message||error);return;}
+ try{retained=eventStore.append(event);}catch(error){
+  if(error instanceof ArkdpsEventCapacityError)reportEventCapacity(String(error.message||error));
+  else fatal=String(error.message||error);
+  return;
+ }
  sequence=retained.sequence;
  queueSettlementScopes.set(retained,when.settlementScope);
  return retained;
+}
+function reportEventCapacity(reason){
+ if(typeof __nativeQueueRetentionExhausted==='function'&&__nativeQueueRetentionExhausted())queueRecoveryPending=true;
+ else fatal=reason;
 }
 function omitNonCombatEvent(when){
  // Preparation and cleanup do not have a combat statistics owner. Decide
@@ -2075,7 +2084,7 @@ function recordHpContext(context,flush=true){
 }
 function readEvents(after,through){
  const valid=Number.isSafeInteger(after)&&Number.isSafeInteger(through)&&
-  eventStore.acknowledged<=after&&after<=through&&through<=sequence;
+  eventStore.retainedFloor<=after&&after<=through&&through<=sequence;
  const error=fatal||(valid?null:'event read range is unavailable');
  const prepared=error||stopped?null:probeAdapter.prepareEventEnvelope?.();
  const envelope=probeAdapter.readEnvelope(prepared);
@@ -2088,11 +2097,11 @@ function readEvents(after,through){
  }
  if(!envelope.ready)return result;
  if(error||stopped)return result;
- result.events=queue.slice(after-eventStore.acknowledged,through-eventStore.acknowledged);
+ result.events=queue.slice(after-eventStore.retainedFloor,through-eventStore.retainedFloor);
  if(after===through&&typeof probeAdapter.baselineEnvelope==='function'){
   try{
-   Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.acknowledged,through),
-                 autoChessRoundStartEnvelope(envelope.fields,queue,eventStore.acknowledged,through));
+   Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.retainedFloor,through),
+                 autoChessRoundStartEnvelope(envelope.fields,queue,eventStore.retainedFloor,through));
   }catch(e){
    result.baseline_discarded_skill_events=[];
    result.baseline_discarded_skill_events_complete=false;
@@ -2121,7 +2130,7 @@ function readTerminalEvents(after,through,advanceReadWatermark=true){
  const boundary=currentTerminalBoundary();
  if(!boundary)return reject('terminal_boundary_unavailable');
  if(!probeHooksReady||fatal||stopped||active||activeHooks.size)return reject('producer_not_quiet');
- if(!Number.isSafeInteger(after)||!Number.isSafeInteger(through)||eventStore.acknowledged>after
+ if(!Number.isSafeInteger(after)||!Number.isSafeInteger(through)||eventStore.retainedFloor>after
     ||after<0||after>through||through!==boundary.sequence||through!==sequence)
   return reject('terminal_read_range_unavailable');
  const invalidate=reason=>{if(terminalBoundary===boundary)terminalBoundary=null;
@@ -2129,7 +2138,7 @@ function readTerminalEvents(after,through,advanceReadWatermark=true){
  try{if(!probeAdapter.validateTerminalBinding(boundary))return invalidate('terminal_binding_changed');}
  catch(e){return invalidate('terminal_binding_unreadable');}
  // No synthesized prefix or old acknowledged record can fill a lost tail.
- const records=queue.slice(after-eventStore.acknowledged,through-eventStore.acknowledged);
+ const records=queue.slice(after-eventStore.retainedFloor,through-eventStore.retainedFloor);
  if(records.length!==through-after||records.some((record,index)=>record.sequence!==after+index+1
     ||queueSettlementScopes.get(record)!==boundary.damage_settlement_scope
     ||!Number.isSafeInteger(record.frame)||record.frame>boundary.frame
@@ -4111,7 +4120,7 @@ function captureControlStatus(){
   capture_generation:captureGeneration,sequence,epoch,active:Math.max(active,captureCallbacks),
   active_hooks:[...activeHooks.keys()],retry:false,error:fatal,stopped};
 }
-function resetCaptureContexts(){
+function resetCaptureContexts(reason='manual_capture_pause'){
  // Preserve every queued record and its old settlement provenance. Only state
  // that could bridge an unobserved interval is discarded at the new segment.
 // @research-hp:boundary-12
@@ -4121,7 +4130,17 @@ function resetCaptureContexts(){
  shieldByFrame.clear();shieldUnknownByFrame.clear();enemyHpWrites.clear();
  awaitingEnemyTile.clear();enemyBirthProofs.clear();enemyHealthPhases.clear();pendingEnemyRebirth.clear();
  enemyEntryFrame=null;terminalBoundary=null;autoChessRoundStart=null;autoChessUnclaimedZero=null;
- if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('manual_capture_pause');
+ if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary(reason);
+}
+function __arkdpsResetCaptureQueue(){
+ if(globalThis.arkdpsNativeAsyncCapture!==true||stopped||fatal)
+  throw Error('event producer cannot reset its queue');
+ const floor=eventStore.discardRetained();
+ __arkdpsPublicationJournal.resetRetained(floor);
+ resetCaptureContexts('native_queue_reset');
+ active=0;captureCallbacks=0;activeHooks.clear();
+ queueRecoveryPending=false;
+ return floor;
 }
 function setCapturePaused(paused,revision){
  const rejected=error=>({...captureControlStatus(),error});
@@ -4200,24 +4219,24 @@ function __arkdpsInstallCaptureMode(enabled,barrier){
  return probeAdapter.installCaptureMode(enabled,barrier);
 }
 function __arkdpsPublicationServed(through){
- if(!Number.isSafeInteger(through)||through<eventStore.acknowledged||through>sequence)throw new Error('served publication range unavailable');
+ if(!Number.isSafeInteger(through)||through<eventStore.retainedFloor||through>sequence)throw new Error('served publication range unavailable');
  eventStore.served(through);
 }
 function __arkdpsSnapshotPublication(fence,terminalProof=null){
  if(!fence||fence.sequence!==sequence||fence.epoch!==epoch||active!==0||activeHooks.size!==0)throw new Error('publication reducer fence changed');
- const published=typeof __arkdpsPublicationJournal==='object'?__arkdpsPublicationJournal.publishedThrough:eventStore.acknowledged;
- if(!Number.isSafeInteger(published)||published<eventStore.acknowledged||published>sequence)throw new Error('publication delta origin unavailable');
+ const published=typeof __arkdpsPublicationJournal==='object'?__arkdpsPublicationJournal.publishedThrough:eventStore.retainedFloor;
+ if(!Number.isSafeInteger(published)||published<eventStore.retainedFloor||published>sequence)throw new Error('publication delta origin unavailable');
  const retained=eventStore.snapshot(published,sequence);
  const records=retained.events;
  if(records.length!==sequence-published||records.some((event,index)=>event.sequence!==published+index+1))throw new Error('publication delta incomplete');
  const baseline={};
- if(typeof probeAdapter.baselineEnvelope==='function')Object.assign(baseline,probeAdapter.baselineEnvelope(fence,queue,eventStore.acknowledged,sequence));
- Object.assign(baseline,autoChessRoundStartEnvelope(fence,queue,eventStore.acknowledged,sequence));
+ if(typeof probeAdapter.baselineEnvelope==='function')Object.assign(baseline,probeAdapter.baselineEnvelope(fence,queue,eventStore.retainedFloor,sequence));
+ Object.assign(baseline,autoChessRoundStartEnvelope(fence,queue,eventStore.retainedFloor,sequence));
  const mark={...fence,...baseline};
  const read_fields={...eventQuality(),...fence,...baseline,hp_context_dropped:hpContextDropped};
  let terminal_read=terminalProof;
  if(terminal_read===null&&currentTerminalBoundary()){
-  const terminal=readTerminalEvents(eventStore.acknowledged,sequence,false);
+  const terminal=readTerminalEvents(eventStore.retainedFloor,sequence,false);
   if(terminal.retry===false)terminal_read=terminal;
  }
  return Object.freeze({mark,acknowledged:eventStore.acknowledged,events_after:published,events_through:sequence,
@@ -4238,7 +4257,7 @@ function capturedClosedRecordProjection(record){
   // Terminal acquisition serves its retained token through the native
   // scheduler; a sampling point must not re-issue it without a body contract.
   if(sampling||probeAdapter.capturedTerminalRecord?.(record)!==true)return null;
-  const rawTerminal=readTerminalEvents(eventStore.acknowledged,sequence,false);
+  const rawTerminal=readTerminalEvents(eventStore.retainedFloor,sequence,false);
   if(rawTerminal.retry!==false)return null;
   const terminal={...rawTerminal,native_capture_scope_mode_epoch:record.facts.scope_mode_epoch};
   const {events:_events,hp_context:_context,after:_after,through:_through,terminal_only:_terminal,...fence}=terminal;

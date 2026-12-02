@@ -27,7 +27,22 @@ inline std::uint64_t pin_mode_entry(std::atomic<unsigned>& active,
     return epoch.load(std::memory_order_acquire);
 }
 enum class LaneFault : unsigned { none=0, thread_identity=1, threads_full=2, depth_full=3, queue_full=4,
-    invalid_stack=5, replay_structure=6, invalid_record=7, live_replay_access=8, publication_failure=9 };
+    invalid_stack=5, replay_structure=6, invalid_record=7, live_replay_access=8, publication_failure=9,
+    retention_full=10 };
+inline bool recoverable_queue_fault(unsigned fault) noexcept {
+    return fault==static_cast<unsigned>(LaneFault::queue_full)
+        || fault==static_cast<unsigned>(LaneFault::retention_full);
+}
+inline void record_lane_fault(std::atomic<unsigned>& failure,LaneFault fault,
+                              std::atomic<unsigned>* terminal_failure=nullptr) noexcept {
+    const auto requested=static_cast<unsigned>(fault);
+    if (terminal_failure && !recoverable_queue_fault(requested)) {
+        unsigned zero=0;
+        terminal_failure->compare_exchange_strong(zero,requested,std::memory_order_release,std::memory_order_relaxed);
+    }
+    unsigned zero=0;
+    failure.compare_exchange_strong(zero,requested,std::memory_order_release,std::memory_order_relaxed);
+}
 struct InvocationState {
     void* hook = nullptr;
     bool apply_modifier=false, buff_damage=false, hp_ignored=false;
@@ -179,8 +194,7 @@ public:
         }
     }
     void poison(LaneFault fault) noexcept {
-        unsigned zero=0;
-        failure.compare_exchange_strong(zero, static_cast<unsigned>(fault), std::memory_order_relaxed);
+        record_lane_fault(failure,fault,&terminal_failure);
     }
     Lane* current() noexcept {
         FILETIME created{}, exited{}, kernel{}, user{};
@@ -203,16 +217,17 @@ public:
     }
     bool publish(Lane& lane, RecordHeader header) noexcept {
         if (header.lane>=lane_count || lanes[header.lane].get()!=&lane) { poison(LaneFault::invalid_record); return false; }
-        return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_);
+        return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_,&terminal_failure);
     }
     // Three-argument API remains a private-queue-only fixture/legacy entry.
     static bool publish_to_lane(Lane& lane, RecordHeader header, std::atomic<unsigned>& failure,
                                 CaptureSpillPool* spill=nullptr,QueueFailureSnapshot* diagnostic=nullptr,
-                                std::atomic<unsigned>* diagnostic_state=nullptr) noexcept {
+                                std::atomic<unsigned>* diagnostic_state=nullptr,
+                                std::atomic<unsigned>* terminal_failure=nullptr) noexcept {
         const auto& snapshot=lane.snapshot;
         if (snapshot.segment_count>max_segments || snapshot.field_count>max_fields || snapshot.byte_count>max_bytes
             || header.parent_checkpoint_count>invocation_depth) {
-            unsigned zero=0; failure.compare_exchange_strong(zero,static_cast<unsigned>(LaneFault::invalid_record),std::memory_order_relaxed);
+            record_lane_fault(failure,LaneFault::invalid_record,terminal_failure);
             return false;
         }
         header.segment_count=snapshot.segment_count; header.field_count=snapshot.field_count;
@@ -236,7 +251,7 @@ public:
                 if(spill)diagnostic->spill=spill->failure_snapshot(lane.spill_owner_tag.load(std::memory_order_relaxed),offset);
                 diagnostic->available=true;diagnostic_state->store(2,std::memory_order_release);
             }
-            unsigned zero=0; failure.compare_exchange_strong(zero,static_cast<unsigned>(LaneFault::queue_full),std::memory_order_relaxed); return false;
+            record_lane_fault(failure,LaneFault::queue_full); return false;
         }
         if(header.capture_concurrent)lane.submitted.uncertain_records.store(
             lane.submitted.uncertain_records.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
@@ -363,6 +378,49 @@ public:
     }
     CaptureSpillPool& spill_pool() noexcept { return spill_; }
     void maintain_spill()noexcept{spill_.maintain();}
+    class EntryPin {
+    public:
+        explicit EntryPin(CaptureLanes& lanes) noexcept : lanes_(lanes) {
+            if (!lanes.enabled.load(std::memory_order_relaxed)) return;
+            lanes.entry_pins_.fetch_add(1,std::memory_order_seq_cst);
+            if (lanes.enabled.load(std::memory_order_seq_cst)) admitted_=true;
+            else lanes.entry_pins_.fetch_sub(1,std::memory_order_release);
+        }
+        ~EntryPin() {
+            if (admitted_) lanes_.entry_pins_.fetch_sub(1,std::memory_order_release);
+        }
+        EntryPin(const EntryPin&)=delete;
+        EntryPin& operator=(const EntryPin&)=delete;
+        explicit operator bool() const noexcept { return admitted_; }
+    private:
+        CaptureLanes& lanes_;
+        bool admitted_=false;
+    };
+    bool calls_quiescent() const noexcept {
+        // The worker closes enabled before checking pins. An entry that has
+        // already set a lane depth can then release its pin; its leave owns
+        // that lane until the last queue publish has completed.
+        return !entry_pins_.load(std::memory_order_seq_cst) && std::all_of(lanes.begin(),lanes.end(),[](const auto& lane) {
+            return lane->depth.load(std::memory_order_acquire)==0;
+        });
+    }
+    // Worker only, with callback ingress closed and all admitted writers gone.
+    void discard_quiescent() noexcept {
+        for (auto& lane : lanes) {
+            lane->queue.discard_quiescent();
+            lane->spill_cursor=CaptureSpillPool::ProducerCursor{};
+            lane->consumed.records.store(lane->submitted.records.load(std::memory_order_relaxed),std::memory_order_relaxed);
+            lane->consumed.bytes.store(lane->submitted.bytes.load(std::memory_order_relaxed),std::memory_order_relaxed);
+            lane->consumed.observed_pending_qpc=lane->consumed.observed_pending_ticket=0;
+        }
+        spill_.discard_quiescent();
+        last_ready_.reset();
+        queue_failure_state_.store(0,std::memory_order_relaxed);
+        pending_publication.store(0,std::memory_order_relaxed);
+        publication_claim.store(0,std::memory_order_relaxed);
+        publication_attempts.store(0,std::memory_order_relaxed);
+        minimum_publication_ticket.store(0,std::memory_order_relaxed);
+    }
     QueueMemoryStatus memory_status()const noexcept {
         QueueMemoryStatus s;s.enabled=config_.requested_budget_mib!=0;s.requested_budget_mib=config_.requested_budget_mib;
         s.budget_bytes=static_cast<std::uint64_t>(config_.requested_budget_mib)*1024*1024;
@@ -383,6 +441,7 @@ public:
     }
     std::array<std::unique_ptr<Lane>, lane_count> lanes;
     std::atomic<unsigned> failure{0};
+    std::atomic<unsigned> terminal_failure{0};
     std::atomic<std::uint64_t> reserved{0};
     std::atomic<bool> enabled{false};
     // Host writes minimum then pending revision; worker clears only by CAS of
@@ -391,6 +450,7 @@ public:
     std::atomic<std::uint64_t> publication_claim{0};
     std::atomic<unsigned> publication_attempts{0};
 private:
+    std::atomic<unsigned> entry_pins_{0};
     static constexpr std::size_t capture_working_per_lane()noexcept {
         return sizeof(decltype(Lane::calls))+sizeof(decltype(Lane::snapshot))
             +sizeof(decltype(Lane::parent_checkpoints))+sizeof(decltype(Lane::scratch));

@@ -78,6 +78,12 @@ DLL 的相邻 `.build.json`、构建清单声明的全部运行时源码及 Quic
 具体构建、历史对账与实测范围见[PC ArkPie 事件后端](native-pc-native-hooks.md)。
 构建检查继续核对载荷摘要、包内 Python 和 worker 握手；交互式 WPF 检查由隔离 CI 执行。
 
+#### 托管 Windows 队列恢复夹具
+
+`queue-recovery` 使用同一提交的 DLL 源码与 `tests/native_queue_recovery_owned.py`。套件回执分别记录 `retained-then-raw` 和 `raw-then-retained`，每种顺序在一个自有进程内连续换代两次。两个场景都核对丢失回复后的原回执、首个新页前再次断管、旧窗口与 ACK 拒绝、真实 ACK 和结构性错误后的停用。宿主对账由 `tests/test_native_queue_recovery_lifecycle.py` 覆盖。
+
+恢复基线的负例已确认，同一个 ACK 序号在两个世代均获准。此运行的夹具和 DLL 源码提交均为 `72788b2291dcd10ab652d6aabe24e4983cce7b41`，其中 DLL 源码沿用 `805939a`。 [托管 Windows 基线回执](https://github.com/ChildeRolando/ArkDPS/actions/runs/46911974861)
+
 ## 验收
 
 日常开发按 [开发代理指南的本地验收规则](../AGENTS.md#运行与验收) 选择专项检查。下面的命令用于交互式验收，优先在隔离的 Windows CI 中运行。`--offline` 和独立的 state 目录只隔离游戏连接和数据，脚本仍会占用当前 Windows 桌面的鼠标。

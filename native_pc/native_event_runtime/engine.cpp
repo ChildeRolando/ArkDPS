@@ -61,10 +61,11 @@ struct Runtime {
     std::atomic<arkdps::capture::CaptureLanes*> ingress{nullptr};
     arkdps::capture::CaptureConfigurations configurations;
     std::uint64_t processed_ticket = 0, closed_ticket = 0, delivered_sequence = 0, published_sequence = 0;
+    std::uint64_t acknowledged_sequence = 0, queue_epoch = 1, sequence_floor = 0;
     bool replay_active = false;
     arkdps::capture::TerminalFence terminal_fence;
     arkdps::capture::CallbackTimingRegistry callback_timings;
-    JSValue prefix_projection = JS_UNDEFINED;
+    JSValue prefix_projection = JS_UNDEFINED, queue_reset = JS_UNDEFINED;
     JSValue publication_publish = JS_UNDEFINED, publication_request = JS_UNDEFINED;
     JSValue mode_state = JS_UNDEFINED, mode_install = JS_UNDEFINED, graph_retire = JS_UNDEFINED;
     std::atomic<std::uint64_t> capture_mode_epoch{0};
@@ -127,6 +128,16 @@ struct Runtime {
 // Intentionally process-lifetime: disabled hooks can still be returning through
 // their trampolines. A transport disconnect must never free those instructions.
 Runtime& state() { static auto* value = new Runtime; return *value; }
+bool queue_recovery_pending(const Runtime& runtime) noexcept {
+    return runtime.initialized && runtime.fatal.empty() && !JS_IsUndefined(runtime.queue_reset)
+        && runtime.lanes->terminal_failure.load(std::memory_order_acquire)==0
+        && arkdps::capture::recoverable_queue_fault(runtime.lanes->failure.load(std::memory_order_acquire));
+}
+std::string queue_recovery_retry(const Runtime& runtime) {
+    return nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},
+        {"mark_retry_reason","native_queue_recovery_required"},{"native_queue_generation",runtime.queue_epoch},
+        {"native_queue_failure_code",runtime.lanes->failure.load(std::memory_order_acquire)}}.dump();
+}
 std::uint64_t sampling_replay_limit(Runtime& runtime) noexcept {
     if(runtime.sampling_cut_pending) {
         const auto& cut=runtime.sampling_cut_header;
@@ -784,6 +795,13 @@ JSValue js_replay_healthy(JSContext* c, JSValueConst, int, JSValueConst*) {
     auto& runtime=state();++runtime.replay_health_calls;
     return JS_NewBool(c,runtime.replay_active && arkdps::owned_js::binding().active
         && runtime.lanes->failure.load(std::memory_order_acquire)==0);
+}
+JSValue js_queue_retention_exhausted(JSContext* c,JSValueConst,int,JSValueConst*) {
+    auto& runtime=state();
+    if(!runtime.initialized||!runtime.replay_active||!runtime.fatal.empty()||JS_IsUndefined(runtime.queue_reset))
+        return JS_FALSE;
+    runtime.lanes->poison(arkdps::capture::LaneFault::retention_full);
+    return JS_NewBool(c,queue_recovery_pending(runtime));
 }
 JSValue js_sampling_checkpoint(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     auto& r=state();const auto& owner=arkdps::owned_js::binding();
@@ -1459,6 +1477,10 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
     if (!runtime.initialized || !runtime.fatal.empty()) return false;
+    if (queue_recovery_pending(runtime)) {
+        runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+        return false;
+    }
     runtime.drain_stage=1;runtime.drain_record_valid=false;
     try {
         if (runtime.lanes->failure.load(std::memory_order_acquire))
@@ -1509,6 +1531,10 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         }
         return false;
     } catch (const std::exception& error) {
+        if (queue_recovery_pending(runtime)) {
+            runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+            return false;
+        }
         remember_runtime_failure(runtime,&error);
         runtime.publication_ready=false; runtime.published_ticket=0;
         runtime.lanes->poison(LaneFault::replay_structure);
@@ -1525,8 +1551,10 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
 }
 bool drain_captures() noexcept {
     auto& runtime=state();const bool more=drain_captures_with_batch(true);
+    if(queue_recovery_pending(runtime))return false;
     if(runtime.fatal.empty())try{arkdps::publish_pending_sampling_checkpoint(runtime);}
     catch(const std::exception& error){
+        if(queue_recovery_pending(runtime))return false;
         runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail(error.what());
     }catch(...){
         runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail("sampling checkpoint failed");
@@ -1543,9 +1571,11 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     const auto pinned_mode=pin_mode_entry(runtime.active,runtime.activity_generation,runtime.capture_mode_epoch);
     const auto scope_mode=runtime.capture_mode_epoch.load(std::memory_order_acquire);
     frame->return_target=2;
-    CallbackTimer callback_timer(false);
     auto& lanes=*runtime.lanes;
-    if (runtime.capture_paused.load(std::memory_order_acquire) || !lanes.enabled.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return hook->original;
+    if (runtime.capture_paused.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return hook->original;
+    CaptureLanes::EntryPin admitted(lanes);
+    if (!admitted) return hook->original;
+    CallbackTimer callback_timer(false);
     auto* lane=lanes.current();
     if (!lane) return hook->original;
     callback_timer.bind(*lane,hook->timing_id);
@@ -1699,6 +1729,7 @@ void initialize_on_worker(const std::string& source) {
     function(c,global,"__publishCaptureScope",js_publish_scope,1);
     function(c,global,"__publishCapturePublication",js_publish_publication,1);
     function(c,global,"__nativeReplayHealthy",js_replay_healthy,0);
+    function(c,global,"__nativeQueueRetentionExhausted",js_queue_retention_exhausted,0);
     function(c,global,"__nativeSamplingCheckpoint",js_sampling_checkpoint,1);
     install_controlled_advance(c,global);
     runtime.batch_advance=JS_GetPropertyStr(c,global,"__nativeBoundedReplayAdvance");
@@ -1719,6 +1750,9 @@ void initialize_on_worker(const std::string& source) {
         runtime.dispatch = JS_GetPropertyStr(c, global, "__arkdpsRequest");
         evaluate(c, source, "event-probe.js");
         runtime.prefix_projection=JS_GetPropertyStr(c,global,"__arkdpsOnClosedRecord");
+        auto queue_reset=JS_GetPropertyStr(c,global,"__arkdpsResetCaptureQueue");
+        if(JS_IsFunction(c,queue_reset))runtime.queue_reset=queue_reset;
+        else JS_FreeValue(c,queue_reset);
         runtime.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");
         auto sampling=JS_GetPropertyStr(c,global,"__arkdpsSamplingCapturePlan");
         if(!JS_IsUndefined(sampling) && !JS_IsNull(sampling)) {
@@ -1984,6 +2018,74 @@ bool terminal_fence_current(Runtime& runtime) noexcept {
     return !runtime.active.load(std::memory_order_acquire)&&runtime.lanes->reserved.load(std::memory_order_acquire)==reserved
         &&runtime.activity_generation.load(std::memory_order_acquire)==activity;
 }
+// The reset receipt describes discarded data and is deliberately separate
+// from acknowledged_sequence, the last actual ACK applied by the producer.
+nlohmann::json queue_reset_receipt(const Runtime& runtime) {
+    return {{"version",1},{"generation",runtime.queue_epoch},{"sequence",runtime.sequence_floor}};
+}
+std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command) {
+    using namespace arkdps::capture;
+    if (!runtime.initialized || !runtime.fatal.empty() || runtime.stopping.load()
+            || JS_IsUndefined(runtime.queue_reset) || command.size()!=2)
+        throw std::runtime_error("native queue recovery is unavailable");
+    const auto previous=plan_uint(command.at("generation"),9007199254740991ULL);
+    if (previous && previous==runtime.queue_epoch-1)
+        return nlohmann::json{{"native_queue_reset",queue_reset_receipt(runtime)}}.dump();
+    if (previous!=runtime.queue_epoch || previous==9007199254740991ULL || !queue_recovery_pending(runtime))
+        throw std::runtime_error("native queue recovery generation changed");
+
+    // Only queue writers delay recovery. Calls that bypass capture after the
+    // gate closes can keep running in the game without starving the queue.
+    runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+    if (!runtime.lanes->calls_quiescent())
+        return queue_recovery_retry(runtime);
+    if (!queue_recovery_pending(runtime))
+        throw std::runtime_error("native queue recovery lost its source");
+
+    auto* c=runtime.context;
+    JS_UpdateStackTop(runtime.runtime);
+    auto reply=JS_Call(c,runtime.queue_reset,JS_UNDEFINED,0,nullptr);
+    double value=0;
+    const bool valid=JS_IsNumber(reply) && JS_ToFloat64(c,&value,reply)==0
+        && std::isfinite(value) && value==std::floor(value) && value<=9007199254740991.0
+        && value>=static_cast<double>((std::max)({runtime.acknowledged_sequence,runtime.delivered_sequence,
+                                                 runtime.published_sequence,runtime.sequence_floor}));
+    JS_FreeValue(c,reply);
+    if (!valid) {
+        runtime.lanes->poison(LaneFault::replay_structure);
+        fail("native queue recovery could not close the obsolete reducer");
+        throw std::runtime_error(runtime.fatal);
+    }
+
+    for (std::size_t lane=0;lane<runtime.receivers.size();++lane) {
+        auto& depth=runtime.replay_depth[lane];
+        while (depth) {
+            auto& invocation=runtime.receivers[lane][--depth];
+            JS_FreeValue(c,invocation.receiver);
+            invocation={};
+        }
+    }
+    runtime.lanes->discard_quiescent();
+    runtime.processed_ticket=runtime.closed_ticket=runtime.published_ticket=runtime.lanes->reserved.load(std::memory_order_acquire);
+    runtime.sequence_floor=static_cast<std::uint64_t>(value);
+    runtime.published_sequence=runtime.sequence_floor;
+    ++runtime.queue_epoch;
+    runtime.publication_ready=false;
+    runtime.published_token.clear();
+    runtime.deferred_record_size=0;
+    runtime.terminal_fence.clear();
+    runtime.sampling_cut_pending=false;
+    runtime.sample_kind.clear();
+    runtime.sample_opening_token.clear();
+    runtime.completed_sample_request=0;
+    runtime.completed_sample_token.clear();
+    runtime.cold_publication_request.store(0,std::memory_order_relaxed);
+    JS_FreeValue(c,runtime.sampling_record);
+    runtime.sampling_record=JS_UNDEFINED;
+    runtime.lanes->failure.store(0,std::memory_order_relaxed);
+    runtime.lanes->enabled.store(true,std::memory_order_seq_cst);
+    return nlohmann::json{{"native_queue_reset",queue_reset_receipt(runtime)}}.dump();
+}
 std::string request_on_worker(const std::string& json,std::uint64_t legacy_minimum=0) {
     auto& runtime=state();
     if (json.size()>8*max_read) throw std::runtime_error("request too large");
@@ -1992,6 +2094,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         return true;
     });
     const auto operation=command.value("operation",std::string());
+    if (operation=="queue_reset") return reset_queue_on_worker(runtime,command);
+    if (operation!="stop" && queue_recovery_pending(runtime)) return queue_recovery_retry(runtime);
     if (operation=="capture_control") return capture_control(runtime,command);
     const bool stopping=operation=="stop";
     TimingSpan timing(timing_request,true);
@@ -2021,15 +2125,18 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             const auto active=runtime.active.load(std::memory_order_acquire);
             const auto reserved=runtime.lanes->reserved.load(std::memory_order_acquire);
             const auto now=std::chrono::steady_clock::now();
-            if (generation!=previous || active || runtime.processed_ticket!=reserved) quiet_since=now;
+            const bool drain_closed=runtime.processed_ticket==reserved || queue_recovery_pending(runtime);
+            if (generation!=previous || active || !drain_closed) quiet_since=now;
             previous=generation;
             if (!runtime.fatal.empty()) throw std::runtime_error("hooks disabled; capture drain failed: "+runtime.fatal);
-            if (!active && runtime.processed_ticket==reserved && now-quiet_since>=std::chrono::milliseconds(25)) break;
+            if (!active && runtime.lanes->calls_quiescent() && drain_closed
+                    && now-quiet_since>=std::chrono::milliseconds(25)) break;
             if (now>=deadline) throw std::runtime_error("hooks disabled; native calls/capture prefix did not drain");
             Sleep(1); // Worker/host only; game original functions never wait here.
         }
     } else {
         drain_captures();
+        if (queue_recovery_pending(runtime)) return queue_recovery_retry(runtime);
         if (!runtime.initialized || !runtime.fatal.empty()) throw std::runtime_error(runtime.fatal.empty() ? "native runtime not ready" : runtime.fatal);
     }
     if(runtime.sampling_plan&&operation!="configure_mode"&&command.contains("autochess_enabled"))
@@ -2130,6 +2237,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     if (operation=="ack") {
         const auto sequence=arkdps::capture::plan_uint(command.at("sequence"),UINT64_MAX);
         if (sequence>runtime.delivered_sequence) throw std::runtime_error("native ACK exceeds delivered event prefix");
+        if (runtime.queue_epoch>1 && sequence<=runtime.sequence_floor)
+            throw std::runtime_error("native ACK is below the current queue epoch");
     }
     const bool publication_operation=operation=="mark" || operation=="read" || operation=="terminal_read" || operation=="ack";
     if (operation=="mark" && !command.contains("sampling")) {
@@ -2292,6 +2401,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         }
         if (contiguous) runtime.delivered_sequence=(std::max)(runtime.delivered_sequence,through);
     }
+    if (operation=="ack" && response.value("error",nlohmann::json()).is_null() && response.contains("acknowledged"))
+        runtime.acknowledged_sequence=arkdps::capture::plan_uint(response.at("acknowledged"),9007199254740991ULL);
     if (stopping) { response["native_quiet"]=true; response["active"]=0; }
     if (diagnostic) {
         response["native_timing_control"]={{"version",1},{"enabled",timing_state.enabled.load()},
@@ -2312,6 +2423,18 @@ void initialize(const std::string& source, std::uint32_t event_queue_memory_mib)
 }
 std::string readiness() {
     return state().worker.submit([] { return readiness_on_worker(); });
+}
+std::string capture_recovery_state() {
+    return state().worker.submit([] {
+        const auto& runtime=state();
+        const bool pending=queue_recovery_pending(runtime);
+        const bool healthy=runtime.initialized && runtime.fatal.empty() && !runtime.stopping.load()
+            && !runtime.lanes->terminal_failure.load(std::memory_order_acquire)
+            && (!runtime.lanes->failure.load(std::memory_order_acquire) || pending);
+        return nlohmann::json{{"healthy",healthy},{"acknowledged",runtime.acknowledged_sequence},
+            {"delivered",runtime.delivered_sequence},{"queue_epoch",runtime.queue_epoch},
+            {"sequence_floor",runtime.sequence_floor},{"queue_recovery_pending",pending}}.dump();
+    });
 }
 std::string queue_failure_diagnostic() {
     return state().worker.submit([] {
@@ -2352,7 +2475,15 @@ std::string request(const std::string& json) {
         lanes->publication_attempts.store(0,std::memory_order_release);
         lanes->pending_publication.store(revision,std::memory_order_release);
     }
-    return state().worker.submit([json,legacy_minimum] { return request_on_worker(json,legacy_minimum); });
+    const auto operation=command.value("operation",std::string());
+    return state().worker.submit([json,legacy_minimum,operation] {
+        try { return request_on_worker(json,legacy_minimum); }
+        catch (...) {
+            if (operation!="stop" && operation!="queue_reset" && queue_recovery_pending(state()))
+                return queue_recovery_retry(state());
+            throw;
+        }
+    });
 }
 std::uint64_t timing_begin() noexcept {
     return timing_state.enabled.load(std::memory_order_relaxed) ? ticks_now() : 0;

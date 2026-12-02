@@ -2,6 +2,7 @@
 // Publishing a closed prefix never acknowledges it or reads live game memory.
 'use strict';
 const __arkdpsConsumeSamplingPublication=typeof __arkdpsConsumeSamplingCheckpoint==='function'?__arkdpsConsumeSamplingCheckpoint:null;
+class ArkdpsPublicationCapacityError extends Error {}
 // These finite branch numbers describe rejection, never error text or payloads.
 const __arkdpsPublicationFailureCodes=Object.freeze({
  'sampling publication lacks native authority':1,'publication lacks a captured closed leave':2,
@@ -37,9 +38,10 @@ class ArkdpsPublicationJournal {
   this.store=store;this.publishedThrough=state.acknowledged;
  }
  get acknowledged(){return this.store?.state().acknowledged??0;}
+ get retainedFloor(){return this.store?.state().retainedFloor??this.acknowledged;}
  get readThrough(){return this.store?.state().readThrough??0;}
- get events(){return this.store?this.store.snapshot(this.acknowledged,Math.max(this.acknowledged,this.publishedThrough)).events:[];}
- get contexts(){return this.store?this.store.snapshot(this.acknowledged,Math.max(this.acknowledged,this.publishedThrough)).hp_context:[];}
+ get events(){return this.store?this.store.snapshot(this.retainedFloor,Math.max(this.retainedFloor,this.publishedThrough)).events:[];}
+ get contexts(){return this.store?this.store.snapshot(this.retainedFloor,Math.max(this.retainedFloor,this.publishedThrough)).hp_context:[];}
  get bytes(){return this.metadataBytes+(this.store?.state().retainedBytes??0);}
  integer(value){return Number.isSafeInteger(value)&&value>=0;}
  raw(value){
@@ -93,7 +95,11 @@ class ArkdpsPublicationJournal {
  publish(record,projection,receiptOnly=false){
   if(this.failure)return this.failed();
   try{return this.publishChecked(record,projection,receiptOnly);}
-  catch(error){return this.fail(error.message||error);}
+  catch(error){
+   if(error instanceof ArkdpsPublicationCapacityError&&typeof __nativeQueueRetentionExhausted==='function'
+      &&__nativeQueueRetentionExhausted())return this.retry('native_queue_recovery_required');
+   return this.fail(error.message||error);
+  }
  }
  publishChecked(record,p,receiptOnly=false){
   const sampling=record?.kind==='sampling_checkpoint';
@@ -138,7 +144,7 @@ class ArkdpsPublicationJournal {
    if(item.eventSequence<=this.publishedThrough)continue;
 
   }
-  const terminal_verified=this.terminalVerified(m,p.terminal_read,p.acknowledged);
+  const terminal_verified=this.terminalVerified(m,p.terminal_read,this.retainedFloor);
   const token=ticket.toString()+':'+(this.serial+1);
   const fence={version:1,token,closed_ticket:ticket.toString(),activity_begin:begin.toString(),
    activity_end:end.toString(),sequence:m.sequence,epoch:m.epoch,terminal_verified,
@@ -153,7 +159,7 @@ class ArkdpsPublicationJournal {
   while(this.bytes+cost-evicted>this.maxBytes&&retire<this.marks.length)
    evicted+=this.marks[retire++].bytes;
   if(this.store.state().eventCount>this.maxEvents||this.bytes+cost-evicted>this.maxBytes)
-   throw new Error('native publication retention budget exceeded');
+    throw new ArkdpsPublicationCapacityError('native publication retention budget exceeded');
   const published={token,mark:mark.value,fields:fields.value,terminal:terminal?.value??null,
    bytes:mark.bytes+fields.bytes+(terminal?.bytes??0)};
   this.metadataBytes+=cost;
@@ -166,6 +172,14 @@ class ArkdpsPublicationJournal {
    native_capture_scope_mode_epoch:m.native_capture_scope_mode_epoch};
   return this.copy(published.mark);
  }
+ resetRetained(floor){
+  if(this.failure||!this.integer(floor)||floor!==this.retainedFloor||floor<this.publishedThrough)
+   throw Error('invalid publication retention reset');
+  this.marks.length=0;
+  this.metadataBytes=0;
+  this.publishedThrough=floor;
+  this.latest=null;
+ }
  copy(value){return JSON.parse(JSON.stringify(value));}
  select(token){
   if(typeof token!=='string')return null;
@@ -176,7 +190,7 @@ class ArkdpsPublicationJournal {
   if(this.failure)return this.failed();
   const pub=this.select(command.publication_token),after=command.after,through=command.through;
   if(!pub)return this.retry('native_publication_token_expired');
-  if(!this.integer(after)||!this.integer(through)||after<this.acknowledged||after>through||through>pub.mark.sequence)
+  if(!this.integer(after)||!this.integer(through)||after<this.retainedFloor||after>through||through>pub.mark.sequence)
    return this.retry('native_publication_range_unavailable');
   // Only an explicit empty baseline may establish a new initial cursor.
   // Other reads must extend or replay the contiguous prefix actually served.
