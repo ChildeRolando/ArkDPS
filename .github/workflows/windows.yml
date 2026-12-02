@@ -1,13 +1,40 @@
 name: Windows regression and WPF portable candidate
+run-name: ${{ inputs.native_suite && inputs.native_suite != 'portable-candidate' && format('Windows native validation / {0}', inputs.native_suite) || '' }}
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      native_suite:
+        description: Windows validation suite
+        type: choice
+        default: portable-candidate
+        options:
+          - portable-candidate
+          - terminal-handoff
+          - shutdown-receipts
+          - queue-recovery
+          - transport-recovery
+      fixture_sha:
+        description: Full fixture commit SHA for a native suite
+        type: string
+      candidate_sha:
+        description: Full DLL source commit SHA for a native suite
+        type: string
 permissions:
   contents: read
 jobs:
+  native-validation:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_suite != '' && inputs.native_suite != 'portable-candidate'
+    uses: ./.github/workflows/windows-native-validation.yml
+    with:
+      suite: ${{ inputs.native_suite }}
+      fixture_sha: ${{ inputs.fixture_sha }}
+      candidate_sha: ${{ inputs.candidate_sha }}
+
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.native_suite == '' || inputs.native_suite == 'portable-candidate'
     runs-on: windows-2022
     timeout-minutes: 25
     steps:

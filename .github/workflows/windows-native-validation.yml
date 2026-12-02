@@ -1,0 +1,84 @@
+name: Windows native validation
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        required: true
+        type: string
+      fixture_sha:
+        required: true
+        type: string
+      candidate_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ inputs.suite }}
+    runs-on: windows-2022
+    timeout-minutes: 16
+    env:
+      VALIDATION_SUITE: ${{ inputs.suite }}
+      FIXTURE_SHA: ${{ inputs.fixture_sha }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Prepare receipt
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:RUNNER_TEMP 'windows-native-validation'
+          New-Item -ItemType Directory -Path $receipt | Out-Null
+          "NATIVE_RECEIPT_DIR=$receipt" >> $env:GITHUB_ENV
+          @{
+            suite = $env:VALIDATION_SUITE
+            fixture_sha = $env:FIXTURE_SHA
+            candidate_sha = $env:CANDIDATE_SHA
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $receipt 'request.json')
+          foreach ($sha in @($env:FIXTURE_SHA, $env:CANDIDATE_SHA)) {
+            if ($sha -notmatch '\A[0-9a-f]{40}\z') { throw 'A full Git commit SHA is required' }
+          }
+
+      - name: Check out CI entry
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out fixture
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIXTURE_SHA }}
+          path: fixtures
+          persist-credentials: false
+
+      - name: Check out DLL source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.10'
+          architecture: x64
+
+      - name: Add Windows native backend compiler
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+
+      - name: Build DLL and run suite
+        shell: pwsh
+        run: |
+          python -B tools/ci_windows_native_validation.py --suite "$env:VALIDATION_SUITE" --fixture fixtures --fixture-sha "$env:FIXTURE_SHA" --candidate candidate --candidate-sha "$env:CANDIDATE_SHA" --output "$env:NATIVE_RECEIPT_DIR"
+
+      - name: Upload Windows validation receipt
+        if: always() && env.NATIVE_RECEIPT_DIR != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-validation-${{ inputs.suite }}
+          path: ${{ env.NATIVE_RECEIPT_DIR }}
+          if-no-files-found: error
