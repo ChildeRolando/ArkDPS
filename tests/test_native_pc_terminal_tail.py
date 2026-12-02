@@ -86,7 +86,7 @@ def test_tail_authorization_cannot_survive_owner_change(change):
         binding.bind_terminal_tail_mark(tail_mark(), 5)
 
 
-def owned_battle(*, atomic_hp=False):
+def owned_battle(*, atomic_hp_version=None):
     current = FakeCollector()
     current.core.mc.process_instance = (42, 100)
     current.core.mc.pid = 42
@@ -99,7 +99,8 @@ def owned_battle(*, atomic_hp=False):
     current.sample['session'] = SESSION
     current.advance(time=10., frame=30, damage=0.)
     records, calls, closed = [], [], [False]
-    capabilities = dict(partial_damage_version=8, atomic_hp_settlement_version=1) if atomic_hp else {}
+    capabilities = (dict(partial_damage_version=8, atomic_hp_settlement_version=atomic_hp_version)
+                    if atomic_hp_version is not None else {})
 
     def mark():
         frame, when = current.sample['frame'], current.sample['game_time']
@@ -282,8 +283,8 @@ def test_no_new_tail_events_still_reads_real_zero_length_terminal_window():
     assert archive['statistics']['totals_complete']
 
 
-def pending_atomic_battle():
-    current, runtime, observer, records, calls, closed = owned_battle(atomic_hp=True)
+def pending_atomic_battle(capability=1):
+    current, runtime, observer, records, calls, closed = owned_battle(atomic_hp_version=capability)
     observations = []
     runtime.record = observations.append
     runtime.poll(current, observer)
@@ -294,12 +295,15 @@ def pending_atomic_battle():
 
 
 @pytest.mark.parametrize('new_hits', [False, True])
-def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(new_hits):
+@pytest.mark.parametrize('capability', [1, 2])
+def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(new_hits, capability):
     from test_atomic_hp_protocol import prefix
 
-    current, runtime, observer, records, calls, closed, _ = pending_atomic_battle()
+    current, runtime, observer, records, calls, closed, _ = pending_atomic_battle(capability)
     if new_hits:
         records.extend(prefix())
+        if capability == 2:
+            records[-1]['proof']['atomic_hp_commit'].update(version=2, intervals=[])
         for record in records:
             record['game_time'] = 10.
     closed[0] = True
@@ -309,7 +313,7 @@ def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(ne
     assert end.events['read_after'] == 0
     assert end.events['after'] == end.events['terminal_boundary']
     assert 'atomic_hp_settlement_version' not in end.events['after']
-    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 1
+    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == capability
     assert archive['event_status'] == 'finished'
     assert archive['metadata']['terminal_ack_status'] == 'confirmed'
     assert archive['metadata']['final_counter_status'] == ('unknown' if new_hits else 'verified_at_final_watermark')
@@ -362,6 +366,7 @@ def test_v8_terminal_acquisition_requires_each_source_declaration_before_ack(fai
 @pytest.mark.parametrize('envelope', ['terminal_raw_mark', 'drain'])
 @pytest.mark.parametrize('conflict', [
     {'atomic_hp_settlement_version': 2},
+    {'atomic_hp_settlement_version': 3},
     {'sequence': 10},
     {'terminal_read_version': True},
     {'native_process_created_filetime': 101},

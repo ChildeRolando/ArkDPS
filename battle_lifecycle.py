@@ -26,6 +26,7 @@ from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
 from event_observer import ObserverReadRetry
 from event_probe import (CallbackBusyMark, MuMuAutoChessProbeContract, NativePcProbeContract,
                          android_autochess_event_window, android_autochess_mark_context,
+                         atomic_hp_declared, atomic_hp_settlement_capability,
                          annotate_barrier_busy, annotate_pending_handoff_failure, stream_gap_failure_context,
                          autochess_event_mark_context, verified_autochess_event_window,
                          autochess_root_failure, autochess_scope_detail,
@@ -312,14 +313,9 @@ def _verified_pending_empty_handoff(anchor, latest, successor):
 
 
 def _same_autochess_boundary_quality(sample, reference, fence):
-    if reference.get('partial_damage_version') == 8 or fence.get('partial_damage_version') == 8:
-        if (type(reference.get('partial_damage_version')) is not int
-                or type(fence.get('partial_damage_version')) is not int
-                or reference.get('partial_damage_version') != fence.get('partial_damage_version')
-                or type(reference.get('atomic_hp_settlement_version')) is not int
-                or type(fence.get('atomic_hp_settlement_version')) is not int
-                or reference['atomic_hp_settlement_version'] != 1
-                or fence['atomic_hp_settlement_version'] != 1):
+    if atomic_hp_declared(reference, fence):
+        capability = atomic_hp_settlement_capability(reference)
+        if capability is None or capability != atomic_hp_settlement_capability(fence):
             return False
     if settlement_failure_samples(fence) != settlement_failure_samples(reference):
         return False

@@ -138,6 +138,7 @@ class Statistics:
         self.settlement_enabled = False
         self.legacy_observation_mode = False
         self.damage_settlement_version = 0
+        self.atomic_hp_settlement_version = 0
         self.settlement_sides_known = False
         self.settlement_stream_incomplete = False
         self.settlement_source_incomplete = set()
@@ -2100,7 +2101,11 @@ class Statistics:
         }
         if self.settlement_enabled and self.damage_settlement_version == 8:
             result['damage_settlement_version'] = 8
-            result['hp_settlement_basis'] = 'atomic_hp_v1_or_legacy_fallback'
+            if self.atomic_hp_settlement_version == 2:
+                result['atomic_hp_settlement_version'] = 2
+                result['hp_settlement_basis'] = 'atomic_hp_v2_or_legacy_fallback'
+            else:
+                result['hp_settlement_basis'] = 'atomic_hp_v1_or_legacy_fallback'
         if not self.event_terminal_time_known:
             result['terminal_time_known'] = False
         if self.boss_damage is not None:

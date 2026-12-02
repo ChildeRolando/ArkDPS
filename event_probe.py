@@ -1166,19 +1166,30 @@ def _round_start_mark(sample, point):
                 native_autochess_context=point['native_autochess_context'], error=None, stopped=False)
 
 
+def atomic_hp_declared(*sources):
+    return any(isinstance(source, dict) and (source.get('partial_damage_version') == 8
+               or 'atomic_hp_settlement_version' in source) for source in sources)
+
+
+def atomic_hp_settlement_capability(source):
+    if not isinstance(source, dict):
+        return None
+    wire = source.get('partial_damage_version')
+    capability = source.get('atomic_hp_settlement_version')
+    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2):
+        return capability
+    return None
+
+
 def _round_start_quality(quality, current_mark):
+    capability = atomic_hp_settlement_capability(quality)
     versions = {'quality_contract_version': 1, 'source_attribution_version': 1,
                 'partial_damage_version': quality.get('partial_damage_version') if isinstance(quality, dict) else None,
                 'damage_settlement_quality_version': 1}
     if (not isinstance(quality, dict)
             or versions['partial_damage_version'] not in (7, 8)
-            or versions['partial_damage_version'] == 8 and (
-                type(quality.get('atomic_hp_settlement_version')) is not int
-                or quality['atomic_hp_settlement_version'] != 1
-                or type(current_mark.get('partial_damage_version')) is not int
-                or current_mark.get('partial_damage_version') != 8
-                or type(current_mark.get('atomic_hp_settlement_version')) is not int
-                or current_mark.get('atomic_hp_settlement_version') != 1)
+            or atomic_hp_declared(quality, current_mark) and (
+                capability is None or capability != atomic_hp_settlement_capability(current_mark))
             or any(type(quality.get(key)) is not int or quality[key] != value for key, value in versions.items())
             or any(type(quality.get(key)) is not bool for key in _ROUND_START_QUALITY_FLAGS)
             or not _round_start_integer(quality.get('damage_settlement_scope'))
@@ -1345,6 +1356,10 @@ def verified_autochess_round_start(sample, drained, mark):
         previous_frame, previous_time = frame, when
 
     quality = contract.normalize_quality(_round_start_quality(point['quality'], mark))
+    capability = atomic_hp_settlement_capability(quality)
+    if atomic_hp_declared(quality, drained) and (
+            capability is None or capability != atomic_hp_settlement_capability(drained)):
+        raise StreamGap('invalid AutoChess round-start drain capability')
     zero_mark.update(quality, probe_contract=contract.describe())
     zero_sample = {key: sample[key] for key in ('session', 'native_session', 'battle_identity',
         'observer_logger', 'native_window_guard', 'guard') if key in sample}
@@ -2412,8 +2427,7 @@ _ATOMIC_PUBLICATION_BYTES = 32 * 1024 * 1024
 
 def atomic_publication_supports_pages(mark):
     publication = mark.get('native_publication')
-    return (type(mark.get('partial_damage_version')) is int and mark['partial_damage_version'] == 8
-            and type(mark.get('atomic_hp_settlement_version')) is int and mark['atomic_hp_settlement_version'] == 1
+    return (atomic_hp_settlement_capability(mark) is not None
             and isinstance(publication, dict) and type(publication.get('bounded_read_version')) is int
             and publication['bounded_read_version'] == 1 and isinstance(publication.get('token'), str))
 
@@ -2438,7 +2452,7 @@ def read_atomic_publication_pages(request, operation, after, through, publicatio
         if isinstance(page, dict) and page.get('retry') and not (page.get('error') or page.get('stopped')):
             retry = TerminalReadRetry if terminal else ObserverReadRetry
             raise retry('bounded atomic HP publication page is unavailable')
-        if (not isinstance(page, dict) or page.get('error') or page.get('stopped')
+        if (atomic_hp_settlement_capability(page) is None or page.get('error') or page.get('stopped')
                 or not NativePcBinding._same(page.get('bounded_read_version'), 1)
                 or not NativePcBinding._same(page.get('native_publication'), publication)
                 or not NativePcBinding._same(page.get('after'), cursor)
@@ -2509,14 +2523,12 @@ def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None,
 
 def _terminal_atomic_hp_declaration(*sources):
     """Require unanimous v8 declarations from the accepted and retained envelopes."""
-    declarations = {'partial_damage_version': 8, 'atomic_hp_settlement_version': 1}
-    if not any(isinstance(source, dict) and (source.get('partial_damage_version') == 8
-               or 'atomic_hp_settlement_version' in source) for source in sources):
+    if not atomic_hp_declared(*sources):
         return {}
-    if any(not isinstance(source, dict) or any(type(source.get(key)) is not int or source[key] != value
-               for key, value in declarations.items()) for source in sources):
+    capability = atomic_hp_settlement_capability(sources[0])
+    if capability is None or any(atomic_hp_settlement_capability(source) != capability for source in sources[1:]):
         raise StreamGap('terminal tail changed its atomic HP capability')
-    return declarations
+    return {'partial_damage_version': 8, 'atomic_hp_settlement_version': capability}
 
 
 def _terminal_tail_rejection_allows_read(source):

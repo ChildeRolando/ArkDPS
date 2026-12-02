@@ -15,7 +15,8 @@ from autochess_context import (lookup_native_actor, native_actor_lookup, native_
 from character_catalog import load_character_names
 from event_stream import EventStream, StreamGap
 from event_capture import apply_event_quality
-from event_probe import (contract_for, event_processing_payload, autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
+from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, contract_for, event_processing_payload,
+                         autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
                          autochess_round_start_origin, settlement_source_quality_clear,
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
@@ -101,6 +102,7 @@ class MultiplayerBattleStatistics:
         self._lifecycle_baseline = None
         self._sample_session = self._native_session = None
         self._settlement_version = None
+        self._atomic_hp_capability = None
         self._native_mode = False
         self._collection_mode = 'all'
         self._mode_declared = False
@@ -276,6 +278,7 @@ class MultiplayerBattleStatistics:
         self._reasons = set()
         self._unknown = {}
         self._settlement_version = None
+        self._atomic_hp_capability = None
         self._presence_point = None
         self._presence_deployments = {}
         self._presence_skill_replaced = set()
@@ -875,13 +878,15 @@ class MultiplayerBattleStatistics:
             for player in self._players.values():
                 player.statistics.settlement_stream_incomplete = True
 
-    def _start_events(self, sequence, version, *, sample, drained, partial=None):
+    def _start_events(self, sequence, version, capability, *, sample, drained, partial=None):
         self._baseline = self._sequence = sequence
         self._settlement_version = version
+        self._atomic_hp_capability = capability
         for player in self._players.values():
             stats = player.statistics
             stats.partial_damage_enabled = stats.settlement_enabled = True
             stats.damage_settlement_version = version
+            stats.atomic_hp_settlement_version = capability
             stats.legacy_observation_mode = (drained.get('enemy_damage_ready') is False
                 and drained.get('enemy_damage_unknown') is False)
             stats.event_coverage = True
@@ -1244,23 +1249,22 @@ class MultiplayerBattleStatistics:
             if self._baseline is not None:
                 self.gap('结算事件版本丢失或不受支持')
             return
-        if version == 8 and (type(drained.get('atomic_hp_settlement_version')) is not int
-                or drained['atomic_hp_settlement_version'] != 1
-                or type(quality.get('partial_damage_version')) is not int
-                or quality.get('partial_damage_version') != 8
-                or type(quality.get('atomic_hp_settlement_version')) is not int
-                or quality.get('atomic_hp_settlement_version') != 1):
+        capability = atomic_hp_settlement_capability(drained)
+        if atomic_hp_declared(drained, quality) and (
+                capability is None or atomic_hp_settlement_capability(mark) != capability):
             self.gap('atomic HP capability is missing or inconsistent')
             return
         if self._settlement_version is not None and version != self._settlement_version:
             self.gap('结算事件版本发生变化')
             return
+        if self._settlement_version is not None and capability != self._atomic_hp_capability:
+            self.gap('atomic HP capability changed within a capture')
+            return
         try:
             if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
                                    or e['sequence'] > sequence for e in drained.get('events', ())):
                 raise ValueError('atomic HP requires a bounded root-complete prefix')
-            hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version,
-                drained.get('atomic_hp_settlement_version'),
+            hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
                 accepted_sequence=self._sequence if self._baseline is not None else None,
                 baseline_sequence=self._baseline or 0, receipts=self._received)
         except (ValueError, TypeError) as exc:
@@ -1295,7 +1299,7 @@ class MultiplayerBattleStatistics:
                 self._from_start = False
                 self._start = self._now = partial['game_time']
                 self._frame = partial['frame']
-            self._start_events(partial['after'] if partial is not None else sequence, version,
+            self._start_events(partial['after'] if partial is not None else sequence, version, capability,
                                sample=sample, drained=drained, partial=partial)
             self._quality(sample, drained, quality, initial=True)
             self._observe_presence(sample)

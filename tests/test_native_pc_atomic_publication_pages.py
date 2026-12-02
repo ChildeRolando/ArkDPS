@@ -17,7 +17,8 @@ def publication(sequence, epoch=12):
                 sequence=sequence, epoch=epoch, bounded_read_version=1)
 
 
-def test_native_v8_ordinary_pages_complete_before_the_final_ack(monkeypatch):
+@pytest.mark.parametrize('capability', [1, 2])
+def test_native_v8_ordinary_pages_complete_before_the_final_ack(monkeypatch, capability):
     _, collector = cached()
     observer = NativeHookEventProbe(collector)
     published = publication(1100)
@@ -43,7 +44,8 @@ def test_native_v8_ordinary_pages_complete_before_the_final_ack(monkeypatch):
         # does not authorize an ACK by itself; the final exact page does.
         if len(events) == through - after:
             delivered = through
-        return dict(V8, sequence=1100, epoch=12, native_publication=deepcopy(published), active=0,
+        return dict(V8, atomic_hp_settlement_version=capability,
+                    sequence=1100, epoch=12, native_publication=deepcopy(published), active=0,
                     active_hooks=[], after=after, through=cut, events=events, hp_context=[],
                     bounded_read_version=1)
 
@@ -63,7 +65,7 @@ def test_native_v8_ordinary_pages_complete_before_the_final_ack(monkeypatch):
     assert [op for op, _ in requests] == ['read'] * 4 + ['ack']
 
 
-@pytest.mark.parametrize('fault', ['token', 'quality', 'gap', 'no_progress'])
+@pytest.mark.parametrize('fault', ['token', 'quality', 'capability', 'unsupported_capability', 'gap', 'no_progress'])
 def test_native_v8_ordinary_page_rejects_mixed_or_missing_evidence(monkeypatch, fault):
     _, collector = cached()
     observer = NativeHookEventProbe(collector)
@@ -83,6 +85,10 @@ def test_native_v8_ordinary_page_rejects_mixed_or_missing_evidence(monkeypatch, 
                 value['native_publication']['token'] = '17:2'
             elif fault == 'quality':
                 value['enemy_damage_ready'] = False
+            elif fault == 'capability':
+                value['atomic_hp_settlement_version'] = 2
+            elif fault == 'unsupported_capability':
+                value['atomic_hp_settlement_version'] = 3
             elif fault == 'gap':
                 value['events'][0]['sequence'] += 1
             elif fault == 'no_progress':
@@ -97,20 +103,22 @@ def test_native_v8_ordinary_page_rejects_mixed_or_missing_evidence(monkeypatch, 
 
 
 @pytest.mark.parametrize('closing_drift', [False, True])
-def test_native_v8_terminal_pages_preserve_the_independent_destroy_fence(monkeypatch, closing_drift):
+@pytest.mark.parametrize('capability', [1, 2])
+def test_native_v8_terminal_pages_preserve_the_independent_destroy_fence(monkeypatch, closing_drift, capability):
     binding, collector = cached()
-    established = binding.bind('mark', raw_mark(**V8))
+    declarations = dict(V8, atomic_hp_settlement_version=capability)
+    established = binding.bind('mark', raw_mark(**declarations))
     assert binding.remember_verified_mark(sample(), established)
     observer = NativeHookEventProbe(collector)
     observer.binding = binding
-    raw = dict(tail_mark(sequence=1100), **V8, native_publication=publication(1100))
+    raw = dict(tail_mark(sequence=1100), **declarations, native_publication=publication(1100))
     requests = []
 
     def request(operation, **args):
         requests.append((operation, args))
         if operation == 'mark':
             if len(requests) > 1 and closing_drift:
-                return dict(tail_mark(sequence=1101, epoch=13), **V8,
+                return dict(tail_mark(sequence=1101, epoch=13), **declarations,
                             native_publication=publication(1101, epoch=13))
             return deepcopy(raw)
         assert operation == 'terminal_read'
@@ -130,6 +138,7 @@ def test_native_v8_terminal_pages_preserve_the_independent_destroy_fence(monkeyp
         result = observer.read_terminal_tail(5)
         assert result['after'] == result['before'] == result['terminal_boundary']
         assert result['sequence'] == 1100 and result['read_after'] == 5
+        assert result['drain']['atomic_hp_settlement_version'] == capability
         assert [e['sequence'] for e in result['drain']['events']] == list(range(6, 1101))
     assert [op for op, _ in requests] == ['mark'] + ['terminal_read'] * 3 + ['mark']
     assert binding._terminal_cache[1]['sequence'] == 5

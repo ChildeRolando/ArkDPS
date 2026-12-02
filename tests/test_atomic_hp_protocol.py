@@ -72,7 +72,7 @@ def test_invalid_receipt_never_produces_any_adoptable_component(fault):
     with pytest.raises(ValueError):resolve(events)
 
 
-@pytest.mark.parametrize('version,declared', [(7,None),(8,None),(8,True),(8,2)])
+@pytest.mark.parametrize('version,declared', [(7,None),(8,None),(8,True),(8,2),(8,3)])
 def test_atomic_input_requires_its_explicit_capability(version,declared):
     with pytest.raises(ValueError):atomic_hp_resolutions(prefix(),version,declared)
 

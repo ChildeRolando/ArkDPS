@@ -10,6 +10,7 @@ from copy import deepcopy
 from collector import SampleUnavailable, BattleChanged, UnsupportedVersion
 from event_observer import ObserverReadRetry
 from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
+                         atomic_hp_declared, atomic_hp_settlement_capability,
                          autochess_raw_read_scope, _round_start_integer, _valid_round_start_point,
                          native_battle_start_boundary, verified_native_battle_start,
                          bind_native_autochess_pair, contract_for, event_processing_payload)
@@ -376,7 +377,7 @@ class LiveEventCapture:
         self.baseline_sequence = None
         self.initial_drain = True
         self._enemy_damage_ready = None
-        self._atomic_hp_mode = None
+        self._atomic_hp_capability = None
         self.closed = False
         self.scope_successor_window = None
         self.scope_successor_prefix_closed = False
@@ -535,28 +536,25 @@ class LiveEventCapture:
             contract.validate_binding(sample, mark)
             version = drained.get('partial_damage_version')
             atomic_mode = type(version) is int and version == 8
+            capability = atomic_hp_settlement_capability(drained)
             if tail is None or not tail['resetting']:
                 contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream,
                                         require_complete_prefix=atomic_mode)
-            if self._atomic_hp_mode is not None and self._atomic_hp_mode != atomic_mode:
+            if not self.initial_drain and self._atomic_hp_capability != capability:
                 raise StreamGap('atomic HP capability changed within a capture')
-            if atomic_mode and (not isinstance(mark, dict) or type(mark.get('partial_damage_version')) is not int
-                    or mark.get('partial_damage_version') != 8
-                    or type(mark.get('atomic_hp_settlement_version')) is not int
-                    or mark.get('atomic_hp_settlement_version') != 1
+            if atomic_hp_declared(drained, mark) and (
+                    capability is None or atomic_hp_settlement_capability(mark) != capability
                     or any(type(e.get('sequence')) is not int or e['sequence'] > sequence
                            for e in drained.get('events', ()) if isinstance(e, dict))):
                 raise StreamGap('atomic HP requires a complete declared bounded window')
             try:
                 prior_stream = self.adapter.event_stream
-                hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version,
-                    drained.get('atomic_hp_settlement_version'),
+                hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
                     accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
                     baseline_sequence=prior_stream.baseline_sequence if prior_stream is not None else 0,
                     receipts=prior_stream.received if prior_stream is not None else None)
             except ValueError as exc:
                 raise StreamGap(str(exc)) from exc
-            self._atomic_hp_mode = atomic_mode
             from event_probe import verified_partial_scope_prefix
             partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
             if partial_prefix is not None and partial is None:
@@ -571,8 +569,7 @@ class LiveEventCapture:
                     raise StreamGap('retained partial prefix cannot replace a verified zero origin')
                 if origin is not None:
                     try:
-                        hp_resolutions = atomic_hp_resolutions(origin[1], version,
-                            drained.get('atomic_hp_settlement_version'))
+                        hp_resolutions = atomic_hp_resolutions(origin[1], version, capability)
                     except ValueError as exc:
                         raise StreamGap(str(exc)) from exc
                 self.baseline_sequence = 0 if origin is not None else partial['after'] if partial is not None else sequence
@@ -614,6 +611,7 @@ class LiveEventCapture:
                 if version >= 3:
                     self.adapter.statistics.settlement_enabled = True
                     self.adapter.statistics.damage_settlement_version = version
+                    self.adapter.statistics.atomic_hp_settlement_version = capability
                     # Capability fallback is an explicit initial producer declaration,
                     # never a missing flag normalized to False or a later family change.
                     if self.initial_drain:
@@ -653,6 +651,7 @@ class LiveEventCapture:
                 payload = event_processing_payload(event, atomic_hp=hp_resolutions)
                 self.adapter.accept_event(session=sample['session'], refresh_result=False,
                                           replay_record=event if contract.raw_replay or atomic_mode else None, **payload)
+            self._atomic_hp_capability = capability
             self.initial_drain = False
             if any(event.get('sequence', -1) <= sequence for event in self.pending):
                 raise StreamGap('event records were delivered out of order')
