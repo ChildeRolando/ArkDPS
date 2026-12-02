@@ -6,7 +6,8 @@ const {fixture}=require('./native_pc_frida_probe_fixture.js');
 const plain=value=>JSON.parse(JSON.stringify(value)),FP=4294967296n;
 const identities={token_cid:'token_10027_ironmn_pile3',host_cid:'char_4072_ironmn',
  token_uid:70027,host_uid:74072,peer_token_uid:70028,peer_host_uid:74073};
-const androidLayout={native:16,nativeOwner:40,logger:224,loggerOwner:24,stats:48,level:352,state:552,levelId:24};
+const androidLayout={native:16,nativeOwner:40,logger:224,loggerOwner:24,stats:48,level:352,state:552,levelId:24,
+ characterData:0x538,enemyTile:0x360};
 
 function derivedFactory(f){
  const parents=new Map(),original=f.metadataExports.il2cpp_class_is_assignable_from;

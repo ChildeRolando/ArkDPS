@@ -2,7 +2,7 @@
 if(Process.arch!=='arm64')throw new Error('ARM64 emulated realm required');
 // This host-owned layout is the one already selected by the cumulative reader.
 const androidBattleLayout=globalThis.arkdpsAndroidBattleLayout;
-const androidBattleFields=['native','nativeOwner','logger','loggerOwner','stats','level','state','levelId'];
+const androidBattleFields=['native','nativeOwner','logger','loggerOwner','stats','level','state','levelId','characterData','enemyTile'];
 if(!androidBattleLayout||typeof androidBattleLayout!=='object'||
    Object.keys(androidBattleLayout).length!==androidBattleFields.length||
    androidBattleFields.some(name=>{
@@ -37,6 +37,7 @@ const probeAdapter={
  terminalRequired:false,loggerOffset:androidBattleLayout.logger,levelOffset:androidBattleLayout.level,
  nativeOffset:androidBattleLayout.native,nativeOwnerOffset:androidBattleLayout.nativeOwner,
  loggerOwnerOffset:androidBattleLayout.loggerOwner,statsOffset:androidBattleLayout.stats,
+ characterDataOffset:androidBattleLayout.characterData,enemyTileOffset:androidBattleLayout.enemyTile,
  clockRegressed(previous,frame,game_time){return frame<previous.frame&&game_time<previous.game_time;},
  onClockRegression(){nativeGeneration++;nativeLastBinding=null;},
  factoryArgument(args,index){return args[index];},

@@ -35,6 +35,7 @@ from tools.runtime_log import StateLog, DetailReadLog
 from contextlib import contextmanager
 from tools.enemy_health.detail_snapshot import DetailSnapshotPool
 from . import game_structs as gs
+from .enemy_layout import ANDROID_2791_ENEMY_LAYOUT, ANDROID_ENEMY_LAYOUTS
 from .enemy_db import load_enemy_db
 from .enemy_handbook import EnemyHandbook
 from .precise_position import PrecisePositionReader
@@ -500,6 +501,8 @@ class EnemyInfo:
 
 
 class EnemyReader:
+    _enemy_layout = ANDROID_2791_ENEMY_LAYOUT
+
     def __init__(self, adb_path=None, package='com.hypergryph.arknights',
                  cache_file=CACHE_FILE, with_bc=True, log=print, workers=8, mc=None,
                  adb_serial=None, diagnostics=False):
@@ -911,6 +914,10 @@ class EnemyReader:
             info.precise_pos_valid = True
 
     # ================= 连接 =================
+
+    def select_android_layout(self, reference_version):
+        """Select a layout already certified by the collection connection."""
+        self._enemy_layout = ANDROID_ENEMY_LAYOUTS[reference_version]
 
     def connect(self):
         self._poll_stop.clear()
@@ -2946,11 +2953,12 @@ class EnemyReader:
         ``m_allSkills`` 是敌人创建后稳定存在的完整数组。两者合并读取，避免一次
         临时空列表把已经显示的技能永久清掉，直到用户手动重新扫描。
         """
+        enemy_fields = self._enemy_layout.enemy
         out = []
         timed = []
-        lp = _u64(blk, gs.EnemyFields.M_SKILLS) if len(blk) >= gs.EnemyFields.READ_SIZE else 0
-        ap = _u64(blk, gs.EnemyFields.M_ALL_SKILLS) \
-            if len(blk) >= gs.EnemyFields.READ_SIZE else 0
+        lp = _u64(blk, enemy_fields.M_SKILLS) if len(blk) >= enemy_fields.READ_SIZE else 0
+        ap = _u64(blk, enemy_fields.M_ALL_SKILLS) \
+            if len(blk) >= enemy_fields.READ_SIZE else 0
         if self.mc.is_ptr(lp):
             self._skill_lp[ep] = lp
         if self.mc.is_ptr(ap):
@@ -3067,7 +3075,7 @@ class EnemyReader:
             eid = self.mc.read_ustring(_u64(blk, gs.EntityFields.ID)) or ''
             if eid:
                 runtime_name = ''
-                data_ptr = info.data_ptr or _u64(blk, gs.EnemyFields.DATA)
+                data_ptr = info.data_ptr or _u64(blk, self._enemy_layout.enemy.DATA)
                 if self.mc.is_ptr(data_ptr):
                     name_ptr = self._read_ptr(data_ptr + gs.LevelEnemyDataFields.NAME)
                     if self.mc.is_ptr(name_ptr):
@@ -3078,11 +3086,14 @@ class EnemyReader:
         return info
 
     @staticmethod
-    def _parse_enemy_block(ep, blk, policy=None, *, read_instance_uid=False):
+    def _parse_enemy_block(ep, blk, policy=None, *, read_instance_uid=False,
+                           layout=ANDROID_2791_ENEMY_LAYOUT):
         """解析 Enemy 主对象块；不跟随指针，供慢速与聚簇快读共用。"""
+        enemy_fields = layout.enemy
+        unit_fields = layout.unit
         info = EnemyInfo(ep)
         min_size = max(gs.EntityFields.BUFF_CONTAINER + 8,
-                       gs.EnemyFields.DATA + 8)
+                       enemy_fields.DATA + 8)
         if not blk or len(blk) < min_size:
             info.alive = False
             return info
@@ -3100,21 +3111,21 @@ class EnemyReader:
             info.finish_reason = info.finish
         info.id_ptr = _u64(blk, gs.EntityFields.ID)
         info.attr_ptr = _u64(blk, gs.EntityFields.M_ATTRIBUTES)
-        info.data_ptr = _u64(blk, gs.EnemyFields.DATA)
-        info.current_tile_ptr = _u64(blk, gs.EnemyFields.M_CURRENT_TILE)
+        info.data_ptr = _u64(blk, enemy_fields.DATA)
+        info.current_tile_ptr = _u64(blk, enemy_fields.M_CURRENT_TILE)
         info.state_ptr = _u64(blk, gs.EntityFields.M_STATE_MACHINE)
         info.ep_ptr = _u64(blk, gs.EntityFields.M_EP_ARRAY)
         info.ep_controller_ptr = _u64(blk, gs.EntityFields.M_EP_CONTROLLER)
         info.shield_controller_ptr = _u64(blk, gs.EntityFields.M_SHIELD_CONTROLLER)
         info.buff_container_ptr = _u64(blk, gs.EntityFields.BUFF_CONTAINER)
-        if len(blk) >= gs.EnemyFields.READ_SIZE:
+        if len(blk) >= enemy_fields.READ_SIZE:
             if policy is None or policy.enabled('enemy.pos'):
-                info.pos_x, info.pos_y = _f32x2(blk, gs.EnemyFields.M_POS_IN_LAST_FRAME)
+                info.pos_x, info.pos_y = _f32x2(blk, enemy_fields.M_POS_IN_LAST_FRAME)
             if policy is None or policy.enabled('enemy.coordinates_extra') or policy.enabled('enemy.pos'):
-                info.blk_x, info.blk_y = _f32x2(blk, gs.EnemyFields.M_BLOCK_POSITION)
-            info.spawn_row = _i32(blk, gs.EnemyFields.ROUTE_SPAWN_POS)
-            info.spawn_col = _i32(blk, gs.EnemyFields.ROUTE_SPAWN_POS + 4)
-            options = gs.EnemyFields.OPTIONS
+                info.blk_x, info.blk_y = _f32x2(blk, enemy_fields.M_BLOCK_POSITION)
+            info.spawn_row = _i32(blk, enemy_fields.ROUTE_SPAWN_POS)
+            info.spawn_col = _i32(blk, enemy_fields.ROUTE_SPAWN_POS + 4)
+            options = enemy_fields.OPTIONS
             info.is_summon = bool(
                 blk[options + gs.EnemyOptionsFields.IS_SUMMON])
             info.action_ptr = _u64(
@@ -3122,25 +3133,25 @@ class EnemyReader:
             if policy is None or any(policy.enabled('enemy.' + key) for key in
                                      ('action_phase', 'remaining_time', 'next_action')):
                 info.action = {
-                'animator_addr': _u64(blk, gs.UnitFields.ANIMATOR),
-                'current_mode_addr': _u64(blk, gs.UnitFields.CURRENT_MODE),
+                'animator_addr': _u64(blk, unit_fields.ANIMATOR),
+                'current_mode_addr': _u64(blk, unit_fields.CURRENT_MODE),
                 'sp': gs.obscured_fp_to_float(
                     _u64(blk, gs.EntityFields.M_SP),
                     _u64(blk, gs.EntityFields.M_SP + 8)),
                 'max_sp': _i32(blk, gs.EntityFields.MAX_SP),
-                'override_attack_addr': _u64(blk, gs.UnitFields.OVERRIDE_ATTACK),
-                'override_combat_addr': _u64(blk, gs.UnitFields.OVERRIDE_COMBAT),
+                'override_attack_addr': _u64(blk, unit_fields.OVERRIDE_ATTACK),
+                'override_combat_addr': _u64(blk, unit_fields.OVERRIDE_COMBAT),
                 'attack_ability_addr': _u64(
-                    blk, gs.EnemyFields.ATTACK_ABILITY_CASTED),
+                    blk, enemy_fields.ATTACK_ABILITY_CASTED),
                 'combat_ability_addr': _u64(
-                    blk, gs.EnemyFields.COMBAT_ABILITY_CASTED),
+                    blk, enemy_fields.COMBAT_ABILITY_CASTED),
                 'combat_escape_time': gs.fp_to_float(_u64(
-                    blk, gs.EnemyFields.COMBAT_NEXT_ESCAPE_TIME)),
+                    blk, enemy_fields.COMBAT_NEXT_ESCAPE_TIME)),
                 'attack_wrapper_addr': _u64(
-                    blk, gs.EnemyFields.ATTACK_WRAPPER),
+                    blk, enemy_fields.ATTACK_WRAPPER),
                 'combat_wrapper_addr': _u64(
-                    blk, gs.EnemyFields.COMBAT_WRAPPER),
-                'blocker_addr': _u64(blk, gs.EnemyFields.M_BLOCKER),
+                    blk, enemy_fields.COMBAT_WRAPPER),
+                'blocker_addr': _u64(blk, enemy_fields.M_BLOCKER),
                 }
         # HP=0 本身不能证明实体已经离场：多阶段 Boss 会先清空 HP，再进入
         # REBORN。状态机批次稍后给出权威终止态；读不到状态时宁可保留一帧。
@@ -3749,6 +3760,7 @@ class EnemyReader:
         ``targets`` 元素为 ``(addr, container, state, flag_bits, combo_bits)``，
         后两项包含实体当前全部生效状态，而非只挑状态机对应的少数异常。
         """
+        buff_fields = self._enemy_layout.buff
         def bits(value):
             if value is None:
                 return ()
@@ -3783,8 +3795,8 @@ class EnemyReader:
         # 指针变化时当帧补读后续层，不降低采样频率。
         probes = list(targets)
         reqs, tags = [], []
-        buff_read_size = (gs.BuffFields.ABNORMAL_COMBO_MASK + 8
-                          - gs.BuffFields.M_LIFE_TIME)
+        buff_read_size = (buff_fields.ABNORMAL_COMBO_MASK + 8
+                          - buff_fields.M_LIFE_TIME)
         prefetch_active = getattr(self._chan, 'has_frame_prefetch', None)
         use_current_buffs = (not getattr(self._detail_context, 'active', False)
                              and callable(prefetch_active) and prefetch_active())
@@ -3820,7 +3832,7 @@ class EnemyReader:
             # 实读并使帧保护失败。冷启动/详情通道保持原来的合批行为。
             for buff in (() if use_current_buffs else cache.get('buffs', ())):
                 if self.mc.is_ptr(buff):
-                    reqs.append((buff + gs.BuffFields.M_LIFE_TIME,
+                    reqs.append((buff + buff_fields.M_LIFE_TIME,
                                  buff_read_size))
                     tags.append((addr, 'buff', buff))
         values = dict(zip(tags, self._detail_batch_read(reqs)))
@@ -3913,7 +3925,7 @@ class EnemyReader:
                     missing_reqs.append((addr, buff))
         for (addr, buff), data in zip(
                 missing_reqs, self._detail_batch_read([
-                    (buff + gs.BuffFields.M_LIFE_TIME, buff_read_size)
+                    (buff + buff_fields.M_LIFE_TIME, buff_read_size)
                     for _addr, buff in missing_reqs])):
             block_values[(addr, buff)] = data
         bind = self._capture_pointer_binder()
@@ -3939,25 +3951,25 @@ class EnemyReader:
                         for index in range(count):
                             buff = _u64(body, index * 0x10)
                             if self.mc.is_ptr(buff):
-                                bind((buff + gs.BuffFields.M_LIFE_TIME, buff_read_size),
+                                bind((buff + buff_fields.M_LIFE_TIME, buff_read_size),
                                      body_request, body, pointer_offset=index * 0x10,
-                                     addend=gs.BuffFields.M_LIFE_TIME)
+                                     addend=buff_fields.M_LIFE_TIME)
         matches = {addr: {} for addr in active}
         for addr, _state, flag_bits, combo_bits, buff in rows:
             data = block_values.get((addr, buff))
             if not data:
                 continue
-            base = gs.BuffFields.M_LIFE_TIME
-            finished = bool(data[gs.BuffFields.IS_FINISHED - base])
-            enabled = bool(data[gs.BuffFields.IS_ACTUALLY_ENABLED - base])
-            valid = bool(data[gs.BuffFields.IS_VALID - base])
+            base = buff_fields.M_LIFE_TIME
+            finished = bool(data[buff_fields.IS_FINISHED - base])
+            enabled = bool(data[buff_fields.IS_ACTUALLY_ENABLED - base])
+            valid = bool(data[buff_fields.IS_VALID - base])
             if finished or not enabled or not valid:
                 continue
-            flag_mask = _u64(data, gs.BuffFields.ABNORMAL_FLAG_MASK - base)
-            combo_mask = _u64(data, gs.BuffFields.ABNORMAL_COMBO_MASK - base)
+            flag_mask = _u64(data, buff_fields.ABNORMAL_FLAG_MASK - base)
+            combo_mask = _u64(data, buff_fields.ABNORMAL_COMBO_MASK - base)
             life = gs.fp_to_float(_u64(data, 0))
             remaining = gs.fp_to_float(_u64(
-                data, gs.BuffFields.M_REMAINING_TIME - base))
+                data, buff_fields.M_REMAINING_TIME - base))
             for bit in flag_bits:
                 if flag_mask & (1 << bit):
                     matches[addr].setdefault(f'flag:{bit}', []).append(
@@ -4563,12 +4575,13 @@ class EnemyReader:
         return action
 
     def _read_enemy(self, ep, with_runtime=True):
-        (blk,) = self._detail_batch_read([(ep, gs.EnemyFields.READ_SIZE)])
+        enemy_fields = self._enemy_layout.enemy
+        (blk,) = self._detail_batch_read([(ep, enemy_fields.READ_SIZE)])
         if not blk:
-            (blk,) = self._detail_batch_read([(ep, gs.EnemyFields.READ_SIZE)])
-        info = self._parse_enemy_block(ep, blk)
+            (blk,) = self._detail_batch_read([(ep, enemy_fields.READ_SIZE)])
+        info = self._parse_enemy_block(ep, blk, layout=self._enemy_layout)
         if not blk or len(blk) < max(gs.EntityFields.BUFF_CONTAINER + 8,
-                                    gs.EnemyFields.DATA + 8):
+                                    enemy_fields.DATA + 8):
             return info
         self._fill_name(ep, blk, info)
         self._fill_attrs(ep, blk, info)
@@ -4671,6 +4684,7 @@ class EnemyReader:
         Attributes 里的五个计数数组需要一次跟随指针。指针只在对象换代时重建，
         稳态刷新全部敌人仍然只有一次 batch_read 往返。
         """
+        buff_fields = self._enemy_layout.buff
         if not eps:
             return
 
@@ -4781,8 +4795,8 @@ class EnemyReader:
                     reqs.append((value_addr, 4))
                     keys.append((ep, f'custom_value:{idx}'))
                 if self.mc.is_ptr(buff_addr):
-                    reqs.append((buff_addr + gs.BuffFields.IS_FINISHED,
-                                 gs.BuffFields.IS_VALID - gs.BuffFields.IS_FINISHED + 1))
+                    reqs.append((buff_addr + buff_fields.IS_FINISHED,
+                                 buff_fields.IS_VALID - buff_fields.IS_FINISHED + 1))
                     keys.append((ep, f'custom_status:{idx}'))
 
         capture_bindings = self._capture_pointer_binder() is not None
@@ -4870,9 +4884,9 @@ class EnemyReader:
                 idx = int(kind.split(':', 1)[1])
                 sources = self._custom_shield_ptrs.get(ep, ())
                 if idx < len(sources):
-                    enabled_off = (gs.BuffFields.IS_ACTUALLY_ENABLED
-                                   - gs.BuffFields.IS_FINISHED)
-                    valid_off = gs.BuffFields.IS_VALID - gs.BuffFields.IS_FINISHED
+                    enabled_off = (buff_fields.IS_ACTUALLY_ENABLED
+                                   - buff_fields.IS_FINISHED)
+                    valid_off = buff_fields.IS_VALID - buff_fields.IS_FINISHED
                     sources[idx]['active'] = (
                         not bool(data[0]) and bool(data[enabled_off])
                         and bool(data[valid_off]))
@@ -5069,19 +5083,21 @@ class EnemyReader:
 
     @staticmethod
     def _path_identity(enemy, cursor, route, route_data, cp_array,
-                       cp_ptr_data, checkpoint, checkpoint_data):
+                       cp_ptr_data, checkpoint, checkpoint_data, *,
+                       layout=ANDROID_2791_ENEMY_LAYOUT):
         """Fields that must not change while a guarded path record is read."""
+        enemy_fields = layout.enemy
         if not all((enemy, cursor, route, route_data, cp_array)):
             return None
         enemy_cursor = _u64(enemy, 0)
         checkpoint_ptr = _u64(cp_ptr_data, 0) if cp_ptr_data else 0
         return (
             enemy_cursor,
-            _u64(enemy, gs.EnemyFields.M_CACHED_ROUTE - gs.EnemyFields.M_CURSOR),
-            _i32(enemy, gs.EnemyFields.M_CACHED_CURSOR_INDEX - gs.EnemyFields.M_CURSOR),
-            _u64(enemy, gs.EnemyFields.M_TRACE_TARGET_CURSOR - gs.EnemyFields.M_CURSOR),
-            _i32(enemy, gs.EnemyFields.ROUTE_END_POS - gs.EnemyFields.M_CURSOR),
-            _i32(enemy, gs.EnemyFields.ROUTE_END_POS - gs.EnemyFields.M_CURSOR + 4),
+            _u64(enemy, enemy_fields.M_CACHED_ROUTE - enemy_fields.M_CURSOR),
+            _i32(enemy, enemy_fields.M_CACHED_CURSOR_INDEX - enemy_fields.M_CURSOR),
+            _u64(enemy, enemy_fields.M_TRACE_TARGET_CURSOR - enemy_fields.M_CURSOR),
+            _i32(enemy, enemy_fields.ROUTE_END_POS - enemy_fields.M_CURSOR),
+            _i32(enemy, enemy_fields.ROUTE_END_POS - enemy_fields.M_CURSOR + 4),
             _u64(cursor, gs.BasicCursorFields.M_ROUTE),
             _i32(cursor, gs.BasicCursorFields.M_CURSOR),
             _u64(cursor, gs.BasicCursorFields.M_CHECKPOINTS),
@@ -5106,10 +5122,12 @@ class EnemyReader:
         )
 
     @staticmethod
-    def _append_path_chain(operations, enemy_addr):
+    def _append_path_chain(operations, enemy_addr, *,
+                           layout=ANDROID_2791_ENEMY_LAYOUT):
         """Append one complete device-side pointer walk and return result indexes."""
-        path_start = gs.EnemyFields.M_CURSOR
-        path_size = gs.EnemyFields.ROUTE_END_POS + 8 - path_start
+        enemy_fields = layout.enemy
+        path_start = enemy_fields.M_CURSOR
+        path_size = enemy_fields.ROUTE_END_POS + 8 - path_start
         out = {}
         out['enemy'] = len(operations)
         operations.append(('direct', enemy_addr + path_start, path_size))
@@ -5152,8 +5170,8 @@ class EnemyReader:
         ))
         layouts = {}
         for enemy_addr in ptrs:
-            first = self._append_path_chain(operations, enemy_addr)
-            second = self._append_path_chain(operations, enemy_addr)
+            first = self._append_path_chain(operations, enemy_addr, layout=self._enemy_layout)
+            second = self._append_path_chain(operations, enemy_addr, layout=self._enemy_layout)
             layouts[enemy_addr] = (first, second)
         return operations, clock, layouts
 
@@ -5309,10 +5327,11 @@ class EnemyReader:
 
     def _decode_path_record(self, results, first_layout, second_layout,
                             sample_frame, play_time, frame_duration):
+        enemy_fields = self._enemy_layout.enemy
         first = self._path_results(results, first_layout)
         second = self._path_results(results, second_layout)
-        first_identity = self._path_identity(*first)
-        second_identity = self._path_identity(*second)
+        first_identity = self._path_identity(*first, layout=self._enemy_layout)
+        second_identity = self._path_identity(*second, layout=self._enemy_layout)
         if first_identity is None or second_identity is None:
             return unavailable_pathing('path_chain_invalid', sample_frame)
         if first_identity != second_identity:
@@ -5344,7 +5363,7 @@ class EnemyReader:
         if tile_category == 'friendly_goal':
             intent_end['label'] += '（友方目标）'
         cached_route = _u64(
-            enemy, gs.EnemyFields.M_CACHED_ROUTE - gs.EnemyFields.M_CURSOR)
+            enemy, enemy_fields.M_CACHED_ROUTE - enemy_fields.M_CURSOR)
         route_value = (self._match_runtime_route(
             route_ptr, route_data_ptr,
             _u64(route_data, gs.RouteDataFields.CHECKPOINTS),
@@ -5434,6 +5453,7 @@ class EnemyReader:
     SPAWN_QUEUE_EVERY = 1
 
     def _poll_fast_impl(self):
+        enemy_fields = self._enemy_layout.enemy
         t0 = time.time()
         # Successful values belong to this sampling round. Topology and names
         # remain cached, but failed reads cannot revive last round's statistics.
@@ -5471,7 +5491,7 @@ class EnemyReader:
                 reqs.append((self.unit_enemies_addr, 0x28))
         clusters = self._poll_clusters(prev_ptrs)
         slot['c0'] = len(reqs)
-        reqs += [(c[0], c[-1] + gs.EnemyFields.READ_SIZE - c[0]) for c in clusters]
+        reqs += [(c[0], c[-1] + enemy_fields.READ_SIZE - c[0]) for c in clusters]
         slot['attrs'] = []
         slot['attr_heads'] = []
         for aep in prev_ptrs if self._collect_group('attributes') else ():
@@ -5599,7 +5619,7 @@ class EnemyReader:
             if ptrs != prev_ptrs:
                 clusters = self._poll_clusters(ptrs)
                 cluster_res = self._chan.batch_read(
-                    [(c[0], c[-1] + gs.EnemyFields.READ_SIZE - c[0])
+                    [(c[0], c[-1] + enemy_fields.READ_SIZE - c[0])
                      for c in clusters]) if clusters else []
             else:
                 cluster_res = None
@@ -5613,7 +5633,7 @@ class EnemyReader:
         # 敌人仍在 List 中但块读取瞬态失败时, 同帧补读一次; 仍读不到才按
         # 本帧缺失处理, 不把一次通道抖动渲染成"敌人离场又回来"。
         cluster_res = self._refill_failed_reads(
-            [(c[0], c[-1] + gs.EnemyFields.READ_SIZE - c[0]) for c in clusters],
+            [(c[0], c[-1] + enemy_fields.READ_SIZE - c[0]) for c in clusters],
             list(cluster_res))
 
         # ---- 解析敌人块 (hp/direction/finish + id/attr 指针 + 坐标) ----
@@ -5623,11 +5643,12 @@ class EnemyReader:
                 continue
             for ep in c:
                 off = ep - c[0]
-                if off + gs.EnemyFields.READ_SIZE > len(data):
+                if off + enemy_fields.READ_SIZE > len(data):
                     continue
-                blk = data[off:off + gs.EnemyFields.READ_SIZE]
+                blk = data[off:off + enemy_fields.READ_SIZE]
                 info = self._parse_enemy_block(ep, blk, self._capture_policy,
-                                               read_instance_uid=self.read_instance_uids)
+                                               read_instance_uid=self.read_instance_uids,
+                                               layout=self._enemy_layout)
                 identity = (info.id_ptr, info.data_ptr, info.instance_uid)
                 previous_identity = self._identity_sources.get(ep)
                 if previous_identity is not None and previous_identity != identity:
@@ -5639,12 +5660,12 @@ class EnemyReader:
                 self._identity_sources[ep] = identity
                 infos[ep] = info
                 self._track_attr_object(ep, info.attr_ptr)
-                skl = _u64(data, off + gs.EnemyFields.M_SKILLS)
+                skl = _u64(data, off + enemy_fields.M_SKILLS)
                 if self.mc.is_ptr(skl):
                     self._skill_lp[ep] = skl
                 else:
                     self._skill_lp.pop(ep, None)
-                all_skl = _u64(data, off + gs.EnemyFields.M_ALL_SKILLS)
+                all_skl = _u64(data, off + enemy_fields.M_ALL_SKILLS)
                 if self.mc.is_ptr(all_skl):
                     self._skill_ap[ep] = all_skl
                 else:
@@ -6498,6 +6519,7 @@ class EnemyReader:
 
     def _read_active_buffs(self, container_ptr):
         """读取敌人 BuffContainer 中当前有效的 Buff。"""
+        buff_fields = self._enemy_layout.buff
         if not self.mc.is_ptr(container_ptr):
             return []
         (container,) = self._detail_batch_read([(container_ptr, 0x30)])
@@ -6521,23 +6543,23 @@ class EnemyReader:
         ptrs = [_u64(array, idx * 0x10) for idx in range(count)
                 if idx * 0x10 + 8 <= len(array)]
         ptrs = [p for p in ptrs if self.mc.is_ptr(p)]
-        blocks = self._detail_batch_read([(p, gs.BuffFields.READ_SIZE) for p in ptrs])
+        blocks = self._detail_batch_read([(p, buff_fields.READ_SIZE) for p in ptrs])
         records = [(p, data) for p, data in zip(ptrs, blocks) if data]
         if not records:
             return []
 
         string_ptrs, bb_ptrs, fp_ptrs, data_ptrs = [], [], [], []
         for _, data in records:
-            string_ptrs.extend((_u64(data, gs.BuffFields.KEY),
-                                _u64(data, gs.BuffFields.OVERRIDE_KEY),
-                                _u64(data, gs.BuffFields.EFFECT_KEY)))
-            bb_ptrs.append(_u64(data, gs.BuffFields.M_BLACKBOARD))
-            data_ptrs.append(_u64(data, gs.BuffFields.M_DATA))
+            string_ptrs.extend((_u64(data, buff_fields.KEY),
+                                _u64(data, buff_fields.OVERRIDE_KEY),
+                                _u64(data, buff_fields.EFFECT_KEY)))
+            bb_ptrs.append(_u64(data, buff_fields.M_BLACKBOARD))
+            data_ptrs.append(_u64(data, buff_fields.M_DATA))
             fp_ptrs.extend(_u64(data, off) for off in (
-                gs.BuffFields.M_ATTRIBUTE_MULTIPLIERS,
-                gs.BuffFields.M_ATTRIBUTE_ADDITIONS,
-                gs.BuffFields.M_ATTRIBUTE_FINAL_ADDITIONS,
-                gs.BuffFields.M_ATTRIBUTE_FINAL_SCALERS))
+                buff_fields.M_ATTRIBUTE_MULTIPLIERS,
+                buff_fields.M_ATTRIBUTE_ADDITIONS,
+                buff_fields.M_ATTRIBUTE_FINAL_ADDITIONS,
+                buff_fields.M_ATTRIBUTE_FINAL_SCALERS))
         unique_data_ptrs = [p for p in dict.fromkeys(data_ptrs) if self.mc.is_ptr(p)]
         data_blocks = {
             ptr: data for ptr, data in zip(
@@ -6561,15 +6583,15 @@ class EnemyReader:
         fp_arrays = self._read_plain_fp_arrays(fp_ptrs)
 
         src_names = self._resolve_buff_source_names(
-            [_u64(data, gs.BuffFields.M_SOURCE) for _, data in records])
+            [_u64(data, buff_fields.M_SOURCE) for _, data in records])
 
         out = []
         for ptr, data in records:
-            mask = _u64(data, gs.BuffFields.ATTRIBUTE_MASK)
-            mul_ptr = _u64(data, gs.BuffFields.M_ATTRIBUTE_MULTIPLIERS)
-            add_ptr = _u64(data, gs.BuffFields.M_ATTRIBUTE_ADDITIONS)
-            fadd_ptr = _u64(data, gs.BuffFields.M_ATTRIBUTE_FINAL_ADDITIONS)
-            scale_ptr = _u64(data, gs.BuffFields.M_ATTRIBUTE_FINAL_SCALERS)
+            mask = _u64(data, buff_fields.ATTRIBUTE_MASK)
+            mul_ptr = _u64(data, buff_fields.M_ATTRIBUTE_MULTIPLIERS)
+            add_ptr = _u64(data, buff_fields.M_ATTRIBUTE_ADDITIONS)
+            fadd_ptr = _u64(data, buff_fields.M_ATTRIBUTE_FINAL_ADDITIONS)
+            scale_ptr = _u64(data, buff_fields.M_ATTRIBUTE_FINAL_SCALERS)
             mul = fp_arrays.get(mul_ptr, {})
             add = fp_arrays.get(add_ptr, {})
             fadd = fp_arrays.get(fadd_ptr, {})
@@ -6587,13 +6609,13 @@ class EnemyReader:
                     'final_addition': fadd.get(idx, 0.0),
                     'final_scaler': scale.get(idx, 1.0),
                 })
-            source = _u64(data, gs.BuffFields.M_SOURCE)
+            source = _u64(data, buff_fields.M_SOURCE)
             source_name = src_names.get(source, '')
-            key_ptr = _u64(data, gs.BuffFields.KEY)
-            override_ptr = _u64(data, gs.BuffFields.OVERRIDE_KEY)
-            effect_ptr = _u64(data, gs.BuffFields.EFFECT_KEY)
-            bb_ptr = _u64(data, gs.BuffFields.M_BLACKBOARD)
-            data_ptr = _u64(data, gs.BuffFields.M_DATA)
+            key_ptr = _u64(data, buff_fields.KEY)
+            override_ptr = _u64(data, buff_fields.OVERRIDE_KEY)
+            effect_ptr = _u64(data, buff_fields.EFFECT_KEY)
+            bb_ptr = _u64(data, buff_fields.M_BLACKBOARD)
+            data_ptr = _u64(data, buff_fields.M_DATA)
             definition_data = data_blocks.get(data_ptr)
             definition = {}
             if definition_data:
@@ -6661,41 +6683,41 @@ class EnemyReader:
                 'key': strings.get(key_ptr, '') or '?',
                 'override_key': strings.get(override_ptr, ''),
                 'effect_key': strings.get(effect_ptr, ''),
-                'instance_uid': struct.unpack_from('<I', data, gs.BuffFields.INSTANCE_UID)[0],
-                'priority': _i32(data, gs.BuffFields.PRIORITY),
-                'life_time': gs.fp_to_float(_u64(data, gs.BuffFields.M_LIFE_TIME)),
-                'remaining_time': gs.fp_to_float(_u64(data, gs.BuffFields.M_REMAINING_TIME)),
-                'existing_time': gs.fp_to_float(_u64(data, gs.BuffFields.M_EXISTING_TIME)),
-                'trigger_count': _i32(data, gs.BuffFields.M_TRIGGER_CNT),
-                'stack_count': _i32(data, gs.BuffFields.M_STACK_CNT),
-                'max_valid_stack_count': _i32(data, gs.BuffFields.M_MAX_VALID_STACK_CNT),
-                'enabled': bool(data[gs.BuffFields.IS_ACTUALLY_ENABLED]),
-                'valid': bool(data[gs.BuffFields.IS_VALID]),
-                'finished': bool(data[gs.BuffFields.IS_FINISHED]),
-                'ep_break_buff': bool(data[gs.BuffFields.IS_EP_BREAK_BUFF]),
+                'instance_uid': struct.unpack_from('<I', data, buff_fields.INSTANCE_UID)[0],
+                'priority': _i32(data, buff_fields.PRIORITY),
+                'life_time': gs.fp_to_float(_u64(data, buff_fields.M_LIFE_TIME)),
+                'remaining_time': gs.fp_to_float(_u64(data, buff_fields.M_REMAINING_TIME)),
+                'existing_time': gs.fp_to_float(_u64(data, buff_fields.M_EXISTING_TIME)),
+                'trigger_count': _i32(data, buff_fields.M_TRIGGER_CNT),
+                'stack_count': _i32(data, buff_fields.M_STACK_CNT),
+                'max_valid_stack_count': _i32(data, buff_fields.M_MAX_VALID_STACK_CNT),
+                'enabled': bool(data[buff_fields.IS_ACTUALLY_ENABLED]),
+                'valid': bool(data[buff_fields.IS_VALID]),
+                'finished': bool(data[buff_fields.IS_FINISHED]),
+                'ep_break_buff': bool(data[buff_fields.IS_EP_BREAK_BUFF]),
                 'source_addr': source,
                 'source': source_name or (hex(source) if source else '关卡/无实体来源'),
-                'ability_addr': _u64(data, gs.BuffFields.M_ABILITY),
+                'ability_addr': _u64(data, buff_fields.M_ABILITY),
                 'data_addr': data_ptr,
                 'definition': definition,
                 'attribute_modifiers': modifiers,
                 'abnormal_flags': self._mask_names(
-                    _u64(data, gs.BuffFields.ABNORMAL_FLAG_MASK),
+                    _u64(data, buff_fields.ABNORMAL_FLAG_MASK),
                     gs.ABNORMAL_FLAG_CN_NAMES),
                 'abnormal_immunes': self._mask_names(
-                    _u64(data, gs.BuffFields.ABNORMAL_IMMUNE_MASK),
+                    _u64(data, buff_fields.ABNORMAL_IMMUNE_MASK),
                     gs.ABNORMAL_FLAG_CN_NAMES),
                 'abnormal_antis': self._mask_names(
-                    _u64(data, gs.BuffFields.ABNORMAL_ANTI_MASK),
+                    _u64(data, buff_fields.ABNORMAL_ANTI_MASK),
                     gs.ABNORMAL_FLAG_CN_NAMES),
                 'abnormal_combos': self._mask_names(
-                    _u64(data, gs.BuffFields.ABNORMAL_COMBO_MASK),
+                    _u64(data, buff_fields.ABNORMAL_COMBO_MASK),
                     gs.ABNORMAL_COMBO_CN_NAMES),
                 'abnormal_combo_immunes': self._mask_names(
-                    _u64(data, gs.BuffFields.ABNORMAL_COMBO_IMMUNE_MASK),
+                    _u64(data, buff_fields.ABNORMAL_COMBO_IMMUNE_MASK),
                     gs.ABNORMAL_COMBO_CN_NAMES),
-                'has_shield': bool(data[gs.BuffFields.HAS_SHIELD]),
-                'shield_mask': _i32(data, gs.BuffFields.SHIELD_MASK),
+                'has_shield': bool(data[buff_fields.HAS_SHIELD]),
+                'shield_mask': _i32(data, buff_fields.SHIELD_MASK),
                 'blackboard': blackboards.get(bb_ptr, []),
             }
             custom_value, custom_mask, custom_sources = summarize_custom_shields(
@@ -6733,6 +6755,7 @@ class EnemyReader:
 
     def _read_global_buffs(self, selected_addr=0):
         """读取 BattleController.m_globalBuffs，并解析精确目标映射。"""
+        global_buff_fields = self._enemy_layout.global_buff
         if not self.bc_addr:
             return []
         (slot,) = self._detail_batch_read(
@@ -6752,18 +6775,18 @@ class EnemyReader:
         ptrs = [_u64(array, idx * 8) for idx in range(count)]
         ptrs = [p for p in ptrs if self.mc.is_ptr(p)]
         records = [(p, data) for p, data in zip(
-            ptrs, self._detail_batch_read([(p, gs.GlobalBuffFields.READ_SIZE) for p in ptrs]))
+            ptrs, self._detail_batch_read([(p, global_buff_fields.READ_SIZE) for p in ptrs]))
                    if data]
         if not records:
             return []
 
-        string_ptrs = [_u64(data, gs.GlobalBuffFields.KEY) for _, data in records]
-        bb_ptrs = [_u64(data, gs.GlobalBuffFields.BLACKBOARD) for _, data in records]
+        string_ptrs = [_u64(data, global_buff_fields.KEY) for _, data in records]
+        bb_ptrs = [_u64(data, global_buff_fields.BLACKBOARD) for _, data in records]
         strings = self._read_strings(string_ptrs)
         blackboards = self._read_blackboards(bb_ptrs)
 
         # Dictionary<ObjectPtr<Entity>, List<uint>>：Entry 步长 0x20，key 在 +8。
-        map_ptrs = [_u64(data, gs.GlobalBuffFields.TARGET_MAP) for _, data in records]
+        map_ptrs = [_u64(data, global_buff_fields.TARGET_MAP) for _, data in records]
         valid_maps = [p for p in map_ptrs if self.mc.is_ptr(p)]
         map_targets = {p: [] for p in valid_maps}
         map_heads = self._detail_batch_read([(p, 0x30) for p in valid_maps])
@@ -6787,7 +6810,7 @@ class EnemyReader:
                     map_targets[mp].append(target)
 
         # GlobalBuff._buffs 中的静态 BuffData 概览。
-        buff_arrays = [_u64(data, gs.GlobalBuffFields.BUFFS) for _, data in records]
+        buff_arrays = [_u64(data, global_buff_fields.BUFFS) for _, data in records]
         valid_arrays = [p for p in buff_arrays if self.mc.is_ptr(p)]
         array_heads = self._detail_batch_read([(p, 0x20) for p in valid_arrays])
         data_ptrs_by_array = {p: [] for p in valid_arrays}
@@ -6821,10 +6844,10 @@ class EnemyReader:
         side_names = {0: '友方', 1: '敌方', 2: '中立', 3: '全部'}
         out = []
         for ptr, data in records:
-            key_ptr = _u64(data, gs.GlobalBuffFields.KEY)
-            bb_ptr = _u64(data, gs.GlobalBuffFields.BLACKBOARD)
-            map_ptr = _u64(data, gs.GlobalBuffFields.TARGET_MAP)
-            buff_array = _u64(data, gs.GlobalBuffFields.BUFFS)
+            key_ptr = _u64(data, global_buff_fields.KEY)
+            bb_ptr = _u64(data, global_buff_fields.BLACKBOARD)
+            map_ptr = _u64(data, global_buff_fields.TARGET_MAP)
+            buff_array = _u64(data, global_buff_fields.BUFFS)
             targets = map_targets.get(map_ptr, [])
             buff_defs = []
             for dp in data_ptrs_by_array.get(buff_array, []):
@@ -6841,12 +6864,12 @@ class EnemyReader:
                     'life_time': struct.unpack_from('<f', dd, gs.BuffDataFields.LIFE_TIME)[0],
                     'priority': _i32(dd, gs.BuffDataFields.PRIORITY),
                 })
-            source_type = _i32(data, gs.GlobalBuffFields.SOURCE_TYPE)
+            source_type = _i32(data, global_buff_fields.SOURCE_TYPE)
             out.append({
                 'addr': ptr,
                 'key': strings.get(key_ptr, '') or '?',
                 'instance_uid': struct.unpack_from(
-                    '<I', data, gs.GlobalBuffFields.INSTANCE_UID)[0],
+                    '<I', data, global_buff_fields.INSTANCE_UID)[0],
                 'source_type': source_type,
                 'source_name': side_names.get(source_type, str(source_type)),
                 'target_count': len(targets),
@@ -6883,15 +6906,16 @@ class EnemyReader:
             self._detail_context.policy = None
 
     def _read_enemy_detail_impl(self, addr, heavy_only=False):
+        enemy_fields = self._enemy_layout.enemy
         policy = getattr(self._detail_context, 'policy', self._capture_policy)
         source_frame = self._read_detail_frame()
         self._detail_context.sampled_at = time.time()
         succeeded = set()
-        (blk,) = self._detail_batch_read([(addr, gs.EnemyFields.READ_SIZE)])
+        (blk,) = self._detail_batch_read([(addr, enemy_fields.READ_SIZE)])
         if not blk or len(blk) < max(gs.EntityFields.BUFF_CONTAINER + 8,
-                                    gs.EnemyFields.DATA + 8):
+                                    enemy_fields.DATA + 8):
             return None
-        info = self._parse_enemy_block(addr, blk, policy)
+        info = self._parse_enemy_block(addr, blk, policy, layout=self._enemy_layout)
         if not heavy_only and policy is None:
             self._fill_name(addr, blk, info)
         elif not heavy_only:

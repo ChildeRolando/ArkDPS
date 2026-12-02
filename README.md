@@ -6,7 +6,7 @@ ArkDPS 是《明日方舟》的 Windows 战斗统计工具。作战时可以查�
 
 1. 前往 [GitHub Releases](https://github.com/ChildeRolando/ArkDPS/releases)，下载 Windows x64 便携包 `ArkDPS-<版本>-win-x64.zip`。
 2. 将 ZIP 解压到可写目录，启动 `ArkDPS.Desktop.exe`。程序始终要求管理员权限，Windows 提示时确认即可，无需每次右键启动。便携包自带运行环境，无需另外安装 Python 或 .NET。
-3. 在「连接设置」选择平台。**MuMu 12** 需要启用 Root，并运行适配的安卓客户端 **2.7.91**。ArkDPS 会通过模拟器自带的 ADB 检测实例。如果检测到多个实例，手动选择运行游戏的那一个。**PC（官服与 B 服）** 选择包含 `Arknights.exe` 的游戏目录，使用已通过构建校验的 Windows x64 客户端。
+3. 在「连接设置」选择平台。**MuMu 12** 需要启用 Root，并运行已适配构建的安卓客户端。当前包含官服 Android **2.7.91** 和 **2.8.01**。ArkDPS 会通过模拟器自带的 ADB 检测实例。如果检测到多个实例，手动选择运行游戏的那一个。**PC（官服与 B 服）** 选择包含 `Arknights.exe` 的游戏目录，使用已通过构建校验的 Windows x64 客户端。
 4. PC 的「事件后端」可选择 **Frida** 或 **ArkPie**。若遇“检测到环境存在异常”报错，选择「ArkPie」。先启动 ArkDPS，**等提示「监听已就绪，请启动游戏」后再启动游戏**；切换后端后点击「应用设置并重连」，按提示正常重启游戏。观察者就绪后进入战斗。关闭观察者可只采累计。
 
 ## 便携版使用指南

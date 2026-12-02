@@ -6,7 +6,8 @@
 
 - 首版只自动选择已认证的 MuMu 实例；其他安卓设备会列出但不会自动连接，可在连接设置中手动指定。
 - 检测可通过 `adb connect` 登记 MuMu 管理工具报告的本机实例，用 `adb devices -l`、`getprop` 等命令验证设备。不重启模拟器、不执行 `adb kill-server`、不修改现有端口转发。
-- `adb` 可达不等于统计兼容。连接状态与游戏版本状态分字段报告；版本不匹配时采集器抛出 `UnsupportedVersion`，拒绝发布任何数值。
+- ADB 连接和采集兼容性分别报告。连接检查读取 Android 包的显示版本。采集器使用包内 ARM64 `libil2cpp.so` 和 `global-metadata.dat` 的 SHA-256 选取已验证的布局，读取任何战局数值前核对游戏进程身份。
+- 显示版本改变、两份构建文件保持一致时，继续使用原布局。任一文件发生变化且尚未登记时，提示更新采集适配，并暂停实时采集。历史战绩仍可离线查看。
 
 ## 配置
 
@@ -56,10 +57,10 @@ ArkPie 逐次事件与 Frida 共用统计接口，具体实机记录见[PC ArkPi
 | `devices` / `instances` | 原始设备与去重后的实例（含不可访问原因） |
 | `connection_ok` | adb 可达且游戏进程可验证 |
 | `version_status` | `compatible` / `incompatible` / `not_installed` / `unknown` |
-| `version_expected` / `version_actual` | 适配版本与实际版本 |
+| `version_expected` / `version_actual` | 命中构建的验证版本与安装包显示版本 |
 | `message` / `error` | 面向用户的诊断文本 |
 
-采集器在 `connect()` 后设置同一结构；`ConnectionTarget.require_collectable()` 在版本不匹配时抛出带诊断的 `ConnectionUnavailable`。
+采集器在 `connect()` 核对构建后设置同一结构。包或指纹暂时无法读取时报告 `unknown`，读取到未登记的指纹时报告 `incompatible`。加载中的游戏会继续等待，安装包与运行中的采集库均通过核对后才读取战局。确认未适配的构建后会暂停自动重试。更新 ArkDPS 后可点击「应用设置并重连」。
 
 采集器实际通道通过 `ForwardRegistry` 使用 `adb forward --no-rebind`，占用端口时报告冲突；重连前核对登记，关闭采集器时仅释放仍与登记值一致的映射，查询失败时保留登记以便重试。adb 不提供映射所有权令牌或原子条件删除，因此外部程序若在检查与删除之间替换同一端口，或替换为完全相同的映射，无法由此接口辨认。
 
@@ -72,4 +73,4 @@ python -m pytest tests/test_connection.py -q --assert=plain
 
 单元测试覆盖零个/唯一/多个/不可访问实例、别名去重、手动覆盖、版本不匹配、配置持久化、危险 adb 命令拒绝，以及只删除自有转发。
 
-本机实测（MuMu 12 / Android 2.7.91）`detect_instances()` 返回 `ready_unique`，两个别名合并为一个实例并自动选择 `127.0.0.1:16384`；`check_version()` 返回 `compatible`。未在真实多开环境启动第二个实例，多个实例的选择路径由测试替身覆盖。
+历史实测使用 MuMu 12 和 Android 2.7.91。`detect_instances()` 返回 `ready_unique`，两个别名合并为一个实例并自动选择 `127.0.0.1:16384`。多开实例选择由测试替身覆盖。

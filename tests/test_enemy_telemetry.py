@@ -232,6 +232,41 @@ def test_enemy_snapshot_decodes_the_same_unsigned_instance_uid_as_the_probe():
     assert legacy.instance_uid is None
 
 
+def test_enemy_readers_use_their_own_certified_layouts():
+    import struct
+    from tools.enemy_health.enemy_reader import EnemyReader
+
+    def reader_with_block(size, data_offset, tile_offset, animator_offset):
+        reader = EnemyReader.__new__(EnemyReader)
+        block = bytearray(size)
+        struct.pack_into('<Q', block, data_offset, 0x1230)
+        struct.pack_into('<Q', block, tile_offset, 0x4560)
+        struct.pack_into('<Q', block, animator_offset, 0x7890)
+
+        def read(requests):
+            assert requests == [(0x10000, size)]
+            return [block]
+
+        reader._detail_batch_read = read
+        reader._fill_name = lambda *args: None
+        reader._fill_attrs = lambda *args: None
+        reader._fill_skills = lambda *args: None
+        reader._bc_static_fields = 0x20000
+        return reader
+
+    legacy = reader_with_block(0x590, 0x530, 0x360, 0x198)
+    current = reader_with_block(0x5C8, 0x568, 0x398, 0x1A0)
+    current.select_android_layout('2.8.01')
+
+    for reader, cursor_offset in ((current, 0x3A8), (legacy, 0x370)):
+        result = reader._read_enemy(0x10000, with_runtime=False)
+        assert (result.data_ptr, result.current_tile_ptr) == (0x1230, 0x4560)
+        assert result.action['animator_addr'] == 0x7890
+        operations, _, layouts = reader._build_path_transaction([0x10000])
+        first, second = layouts[0x10000]
+        assert operations[first['enemy']][1] == operations[second['enemy']][1] == 0x10000 + cursor_offset
+
+
 def test_poll_failure_is_reported_not_raised():
     class Reader:
         def poll_fast(self):

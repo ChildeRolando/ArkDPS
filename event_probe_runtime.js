@@ -1,5 +1,7 @@
 // Shared ArkDPS event runtime; platform adapters own metadata, ABI and binding.
 const il=Process.getModuleByName(probeAdapter.moduleName);
+const characterDataOffset=probeAdapter.characterDataOffset??0x538;
+const enemyTileOffset=probeAdapter.enemyTileOffset??0x360;
 const traceHpContext=globalThis.arkdpsTraceHpContext===true;
 const traceNestedParent=globalThis.arkdpsTraceNestedParent===true;
 // @research-hp:configuration
@@ -305,7 +307,7 @@ try{
  probeAdapter.validateClasses(found);
  if(observeSourceCharacterUid){
   try{
-   expectFields(found.Character,{'<data>k__BackingField':0x538});
+   expectFields(found.Character,{'<data>k__BackingField':characterDataOffset});
    expectFields(found.BattleCharacterData,{uniqueId:0x6c});
    sourceCharacterClasses={character:found.Character,data:found.BattleCharacterData};
   }catch(e){cfg.sourceCharacterUidError=String(e);}
@@ -334,7 +336,7 @@ try{
  // Born completes. Observe both transitions and emit once both are true.
  try{
   if(!found.Enemy||!found.BObject)throw new Error('enemy entry classes unavailable');
-  expectFields(found.Enemy,{'m_currentTile':0x360});
+  expectFields(found.Enemy,{'m_currentTile':enemyTileOffset});
   expectFields(found.BObject,{'<instanceUid>k__BackingField':0x18,
    '<borned>k__BackingField':0x25,'<isDisappeared>k__BackingField':0x26});
   enemyEntryConfig={enemy:found.Enemy,bObject:found.BObject,
@@ -486,7 +488,7 @@ function sourceCharacterUid(source,sourceId){
   // The verified Character.data field is inherited by Token, including
   // enemy-side tokens. Its data UID belongs to the roster identity domain.
   if(source.isNull()||!isCharacterSourceClass(source.readPointer()))return;
-  const data=source.add(0x538).readPointer();
+  const data=source.add(characterDataOffset).readPointer();
   if(data.isNull()||!data.readPointer().equals(sourceCharacterClasses.data))return;
   const uid=data.add(0x6c).readU32();
   if(uid>0)return uid;
@@ -666,7 +668,7 @@ function captureSettlementIssueSource(scope){
   const source=scope.nativeModifierSource,instance=source.add(0x18).readU32();
   if(!instance)return;
   scope.settlementIssueSource={entry,source,instance,klass:source.readPointer(),
-   data:source.add(0x538).readPointer(),cid:scope.source,uid:scope.sourceCharacterUid};
+   data:source.add(characterDataOffset).readPointer(),cid:scope.source,uid:scope.sourceCharacterUid};
  }catch(e){/* Without an actor certificate a gap still belongs to the world. */}
 }
 function verifiedSettlementIssueSource(scope,when){
@@ -676,7 +678,7 @@ function verifiedSettlementIssueSource(scope,when){
  try{
   const source=scope.mod.readPointer();
   if(!source.equals(a.source)||source.add(0x18).readU32()!==a.instance||
-     !source.readPointer().equals(a.klass)||!source.add(0x538).readPointer().equals(a.data)||
+     !source.readPointer().equals(a.klass)||!source.add(characterDataOffset).readPointer().equals(a.data)||
      entityId(source)!==a.cid||sourceCharacterUid(source,a.cid)!==a.uid)return null;
   const closing=stampEventScope({...when});
   if(!sameNativeEventScope(a.entry,closing))return null;
@@ -1317,7 +1319,7 @@ function captureClosedOutputSettlement(scope,output,when,evidence){
      !stableSettlementAnchor(scope,when)||!targetSettlementIdentity(scope,hit,when)||
      !sameMitigationTime(commit.returnWhen,when))return;
   const values=captureInvocationRead(scope,()=>({amount:fp(scope.mod.add(0x30)),real:fp(scope.mod.add(0x48)),
-   type:scope.mod.add(0x68).readS32(),sourceData:scope.nativeModifierSource.add(0x538).readPointer()}));
+   type:scope.mod.add(0x68).readS32(),sourceData:scope.nativeModifierSource.add(characterDataOffset).readPointer()}));
   if(values.amount!==output.amount||values.real!==evidence.real_delta||values.type!==commit.type||
      !Number.isFinite(values.amount)||values.amount<0||values.amount+0.01<-values.real)return;
   scope.closedOutputSettlement=Object.freeze({output,hit,sourceData:values.sourceData,amount:values.amount,
@@ -1338,7 +1340,7 @@ function verifiedClosedOutputSettlement(scope,when,amount,type){
      !sameNativeEventScope(closed.when,when)||!stableSettlementAnchor(scope,when)||
      !targetSettlementIdentity(scope,closed.hit,when)||closed.amount!==amount||closed.type!==type||
      fp(scope.mod.add(0x30))!==amount||fp(scope.mod.add(0x48))!==evidence.real_delta||
-     !scope.nativeModifierSource.add(0x538).readPointer().equals(closed.sourceData)||
+     !scope.nativeModifierSource.add(characterDataOffset).readPointer().equals(closed.sourceData)||
      !Number.isFinite(hp)||hp<0||hp>evidence.hp_after||
      shieldContextUnknown(when.frame,scope.target)||shieldTotal(when.frame,scope.target)!==0)return null;
   return evidence;
@@ -1595,7 +1597,7 @@ function captureNestedSettlementStep(parent,child,checkpoint,hpBefore,previousRe
   if(source.isNull())return type===5?{child,source,cid:null,type,hpBefore,opening,targetId,targetClass,parentInterval}:null;
   const cid=entityId(source),uid=sourceCharacterUid(source,cid),instance=source.add(0x18).readU32();
   if(!own(cid)||!uid||!instance)return null;
-  return {child,source,cid,uid,instance,type,klass:source.readPointer(),data:source.add(0x538).readPointer(),
+  return {child,source,cid,uid,instance,type,klass:source.readPointer(),data:source.add(characterDataOffset).readPointer(),
    hpBefore,opening,targetId,targetClass,parentInterval};
  }catch(e){return null;}
 }
@@ -1623,7 +1625,7 @@ function closeNestedSettlementStep(step,uid,when,evidence,noConsumption=false){
      !child.nativeModifierSource?.equals(source)||!child.mod.readPointer().equals(source)||
      child.source!==cid||child.sourceCharacterUid!==step.uid||
      (cid===null?!child.nativeSourceNull:source.add(0x18).readU32()!==step.instance||
-      !source.readPointer().equals(step.klass)||!source.add(0x538).readPointer().equals(step.data)||
+      !source.readPointer().equals(step.klass)||!source.add(characterDataOffset).readPointer().equals(step.data)||
       entityId(source)!==cid||sourceCharacterUid(source,cid)!==step.uid)||
      damageModifier(child.tid,child.mod)!==child||damageTargetUid(target)!==uid||
      targetKey(target)!==step.targetId||!target.readPointer().equals(step.targetClass)||
@@ -2929,7 +2931,7 @@ function installEnemyEntryHooks() {
        const hp=targetHp(enemy);
        if(hp>0)enemyHealthPhases.set(uid,{total:hp,count:1,fromBirth:true});
       }
-      if(enemy.add(0x360).readPointer().isNull()){
+      if(enemy.add(enemyTileOffset).readPointer().isNull()){
        if(isBorn)awaitingEnemyTile.set(uid,enemy);
        return;
       }
@@ -3210,7 +3212,7 @@ function installEnemyStateHooks() {
      if(awaitingEnemyTile.get(uid)?.equals(enemy)){
       // A delayed tile assignment can finish the unit inside the layer hook,
       // before its onLeave sees the already committed entry state.
-      if(enemy.add(0x25).readU8()&&!enemy.add(0x360).readPointer().isNull()){
+      if(enemy.add(0x25).readU8()&&!enemy.add(enemyTileOffset).readPointer().isNull()){
        if(enemy.add(0x26).readU8())enemyEntryUnknown=true;
        else recordEnemyEntry(enemy,uid,when,label);
       }
@@ -3340,7 +3342,7 @@ function nativeSkillCastIdentity(skill,observation=null){
  if(!source.startsWith('char_'))return null;
  if(observation)observation.confirmedLocal=true;
  if(!ownerClass.equals(config.character)||!owner.add(skillF.charSkill).readPointer().equals(skill))throw new Error('native skill owner/current skill mismatch');
- const ownerUid=owner.add(0x18).readU32(),data=owner.add(0x538).readPointer();
+ const ownerUid=owner.add(0x18).readU32(),data=owner.add(characterDataOffset).readPointer();
  if(!ownerUid||data.isNull()||!data.readPointer().equals(config.characterData))throw new Error('native skill character identity unavailable');
  const sourceUid=data.add(0x6c).readU32(),skillData=skill.add(skillF.data).readPointer();
  if(!sourceUid||skillData.isNull()||!skillData.readPointer().equals(config.skillData))throw new Error('native skill data identity unavailable');

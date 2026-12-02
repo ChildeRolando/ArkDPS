@@ -5,6 +5,7 @@ import pytest
 
 import collector  # Adds the pinned vendor namespace without connecting a device.
 from tools.enemy_health import game_structs as gs
+from tools.enemy_health.android_runtime_build import CERTIFIED_ANDROID_BUILDS
 from tools.enemy_health.battle_lifecycle import LifecycleReader
 from tools.stage_global_state.memory import MemoryAccess, ReadFailure
 
@@ -132,11 +133,13 @@ def test_lifecycle_can_bind_without_optional_squad_metadata(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize('case', [
-    'slots', 'definitions', 'build', 'slot', 'definition_missing',
-    'definition_identity', 'identity', 'singleton', 'ambiguous',
-])
-def test_lifecycle_uses_build_checked_classes_or_falls_back(monkeypatch, case):
+@pytest.mark.parametrize(('case', 'build'), [
+    (case, build)
+    for case in ('slots', 'definitions', 'explicit_build_mismatch', 'slot', 'definition_missing',
+                 'definition_identity', 'identity', 'singleton', 'explicit_ambiguous')
+    for build in CERTIFIED_ANDROID_BUILDS
+] + [(case, CERTIFIED_ANDROID_BUILDS[0]) for case in ('build', 'ambiguous')])
+def test_lifecycle_uses_build_checked_classes_or_falls_back(monkeypatch, case, build):
     from tools.enemy_health import battle_lifecycle as native
 
     memory = MemoryFixture()
@@ -145,12 +148,12 @@ def test_lifecycle_uses_build_checked_classes_or_falls_back(monkeypatch, case):
     memory.mc.regions = [
         (base - 0x100000000, base - 0xF0000000, 'r--p', library),
         (base, base + 0xC515000, 'r--p', library),
-        (base + 0xC515000, base + 0xD34F000, 'rw-p', library),
+        (base + 0xC515000, base + 0xD570000, 'rw-p', library),
     ]
-    if case == 'ambiguous':
+    if case in ('ambiguous', 'explicit_ambiguous'):
         memory.mc.regions.extend([
             (base * 2, base * 2 + 0xC515000, 'r--p', library),
-            (base * 2 + 0xC515000, base * 2 + 0xD34F000, 'rw-p', library),
+            (base * 2 + 0xC515000, base * 2 + 0xD570000, 'rw-p', library),
         ])
     memory.names[5000] = ('SquadPage', 'Torappu.UI')
     memory.names[6000] = ('BattleController', 'Torappu.Battle')
@@ -167,20 +170,20 @@ def test_lifecycle_uses_build_checked_classes_or_falls_back(monkeypatch, case):
         addresses['BattleController'] = 0x20014C9B
         addresses['SquadPage'] = 0x200241D7
         table = 0x8000000000
-        memory.blocks[base + native._CLASS_DEFINITION_TABLE_RVA] = struct.pack('<Q', table)
-        battle_entry = table + 8 * native._CLASS_DEFINITION_INDICES['BattleController']
-        squad_entry = table + 8 * native._CLASS_DEFINITION_INDICES['SquadPage']
+        memory.blocks[base + build.class_table_rva] = struct.pack('<Q', table)
+        battle_entry = table + 8 * build.class_slots['BattleController'][1]
+        squad_entry = table + 8 * build.class_slots['SquadPage'][1]
         memory.blocks[battle_entry] = struct.pack('<Q', 1000)
         memory.blocks[squad_entry] = struct.pack(
             '<Q', {'definitions': 5000, 'definition_missing': 0, 'definition_identity': 2000}[case])
-    for name, rva in native._CLASS_SLOT_RVAS.items():
+    for name, (rva, _) in build.class_slots.items():
         memory.blocks[base + rva] = struct.pack('<Q', addresses[name])
 
     note_reads = []
 
     def read_code(address, size):
         note_reads.append((address, size))
-        return bytes(size) if case == 'build' else native._BUILD_NOTE
+        return bytes(size) if case in ('build', 'explicit_build_mismatch') else build.build_note
 
     memory.read_code = read_code
     monkeypatch.setattr(native, 'MemoryAccess', lambda *_: memory)
@@ -191,12 +194,23 @@ def test_lifecycle_uses_build_checked_classes_or_falls_back(monkeypatch, case):
         return {1000: 'BattleController', 2000: 'GameFlowController', 5000: 'SquadPage'}
 
     locator = SimpleNamespace(scan_class_metadata=scan, _status=lambda _: None)
-    reader = native.locate_lifecycle(memory.mc, None, locator, channel=object())
+    if case == 'explicit_build_mismatch':
+        with pytest.raises(ReadFailure, match='class_slot_build_mismatch'):
+            native.locate_lifecycle(memory.mc, None, locator, channel=object(), build=build)
+        assert scans == []
+        return
+    if case == 'explicit_ambiguous':
+        with pytest.raises(ReadFailure, match='class_slot_image_unavailable'):
+            native.locate_lifecycle(memory.mc, None, locator, channel=object(), build=build)
+        assert scans == [] and note_reads == []
+        return
+    reader = native.locate_lifecycle(memory.mc, None, locator, channel=object(),
+                                     build=None if case in ('build', 'ambiguous') else build)
     assert reader.sample()['ready']
     assert reader.battle_klass == 1000
     assert len(scans) == (0 if case in ('slots', 'definitions') else 1)
     assert note_reads == ([] if case == 'ambiguous' else [
-        (base + native._BUILD_NOTE_RVA, len(native._BUILD_NOTE)),
+        (base + build.build_note_rva, len(build.build_note)),
     ])
 
 
@@ -220,9 +234,10 @@ def test_observer_boot_requires_confirmed_home_or_live_battle(
         (base, base + 0xC515000, 'r--p', library),
         (base + 0xC515000, base + 0xD34F000, 'rw-p', library),
     ]
+    build = CERTIFIED_ANDROID_BUILDS[0]
     for name, address in (('GameFlowController', 2000), ('BattleController', 1000)):
-        memory.blocks[base + native._CLASS_SLOT_RVAS[name]] = struct.pack('<Q', address)
-    memory.read_code = lambda *_: native._BUILD_NOTE
+        memory.blocks[base + build.class_slots[name][0]] = struct.pack('<Q', address)
+    memory.read_code = lambda *_: build.build_note
     flow = bytearray(memory.blocks[4000])
     struct.pack_into('<Q', flow, 0x10, native_ptr)
     flow[0x20] = transiting
@@ -242,6 +257,7 @@ def test_observer_boot_requires_confirmed_home_or_live_battle(
 ])
 def test_observer_lifecycle_probe_reuses_validated_reader(sample, reason):
     value = collector.Collector.__new__(collector.Collector)
+    value.android_build = CERTIFIED_ANDROID_BUILDS[0]
     calls = []
     value.core = SimpleNamespace(
         mc=SimpleNamespace(regions=[], reload_maps=lambda: calls.append('maps')), _chan=object())

@@ -63,8 +63,9 @@ CAPTURE_STALE_REPORT_PERIOD = 30.
 NATIVE_BUSY_ATTEMPTS = 3
 NATIVE_BUSY_BUDGET = .04
 NATIVE_BUSY_REST = .005
-NATIVE_ACTION_REQUIRED_CODES = frozenset((
+CONNECTION_ACTION_REQUIRED_CODES = frozenset((
     'native_permission_denied', 'native_root_required', 'native_unsupported_build',
+    'android_build_unsupported', 'android_loaded_build_mismatch',
 ))
 BRIDGE_COMMANDS = frozenset((
     'hello', 'snapshot', 'quit', 'detect', 'rescan', 'panel_add', 'panel_duplicate',
@@ -2203,9 +2204,7 @@ class CollectionWorker:
                                     if diag:
                                         observe_environment(diag_dict, config)
                                         self.events.put(('diagnostic', diag_dict))
-                                    retry_allowed = not (
-                                        config.platform == 'native_pc'
-                                        and getattr(diag, 'code', None) in NATIVE_ACTION_REQUIRED_CODES)
+                                    retry_allowed = getattr(diag, 'code', None) not in CONNECTION_ACTION_REQUIRED_CODES
                                     self.events.put(('error', str(exc)))
                                     self.release()
                             self.events.put(('scanning', False))
@@ -2417,9 +2416,7 @@ class CollectionWorker:
                                     diag = getattr(self.session.collector, 'diagnostics', None)
                                 if diag is not None:
                                     self.events.put(('diagnostic', diag.as_dict()))
-                                retry_allowed = not (
-                                    current_config.platform == 'native_pc'
-                                    and getattr(diag, 'code', None) in NATIVE_ACTION_REQUIRED_CODES)
+                                retry_allowed = getattr(diag, 'code', None) not in CONNECTION_ACTION_REQUIRED_CODES
                                 # A host evidence failure closes event coverage,
                                 # not an independently verified one-shot native
                                 # input. Unknown/failed transport stays fatal.

@@ -151,11 +151,12 @@ function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=fa
    [4,'<inited>k__BackingField',0x24,2],[5,'<borned>k__BackingField',0x25,2],
    [6,'<isDisappeared>k__BackingField',0x26,2]]);
   const entity=klass('Entity','Torappu.Battle',410,[],bObject),unit=klass('Unit','Torappu.Battle',10,[],entity);
-  const character=klass('Character','Torappu.Battle',356,[[78,'<data>k__BackingField',0x538,18]],unit);
+  const characterDataOffset=f.androidBattleLayout?.characterData??0x538;
+  const character=klass('Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterDataOffset,18]],unit);
   const array=obj(klass('Unit[]','Torappu.Battle',0));f.write(array.add(0x18),tokenCount);
   for(let i=0;i<tokenCount;i++){
    const t=obj(character),d=data('token_shared',999+i,{isToken:true,hostKey:'char_shared',hostUid:unknownToken?0:101});
-   f.write(t.add(0x538),d);f.write(t.add(0x20),1);f.write(t.add(0x24),1);f.write(t.add(0x25),1);f.write(t.add(0x26),0);
+   f.write(t.add(characterDataOffset),d);f.write(t.add(0x20),1);f.write(t.add(0x24),1);f.write(t.add(0x25),1);f.write(t.add(0x26),0);
    f.write(array.add(0x20+8*i),t);tokenData.push(d);
   }
   f.write(container.add(0x10),array);f.write(container.add(0x20),tokenCount);

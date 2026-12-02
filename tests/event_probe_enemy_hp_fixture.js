@@ -1,15 +1,15 @@
 // Run the shared setter hooks with owned enemy memory on both probe adapters.
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const {fixture} = require('./native_pc_frida_probe_fixture.js');
+const {fixture, LEGACY_ANDROID_FIXTURE_LAYOUT} = require('./native_pc_frida_probe_fixture.js');
 
 const fp = value => BigInt(Math.round(value * 4294967296));
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function scenario(platform, raw = false, eid = 'enemy_test', shared = null, {initialHp=100,maxHp=1000,scopeObserver=true} = {}) {
+function scenario(platform, raw = false, eid = 'enemy_test', shared = null, {initialHp=100,maxHp=1000,scopeObserver=true,androidBattleLayout} = {}) {
   const adapter = platform === 'native_pc' ? 'event_probe_native_pc.js' : 'event_probe_android2791.js';
   const f = shared?.f ?? fixture({platform, enemyHpState: true, sourcePath: path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname, '..'), adapter),
-    globals: raw ? {arkdpsCoalesceEnemyHp: false} : {}});
+    androidBattleLayout, globals: raw ? {arkdpsCoalesceEnemyHp: false} : {}});
   let phase = 4, mode = 'local', stamps = 0;
   f.context.observeScope = when => {
     stamps++;
@@ -25,7 +25,7 @@ function scenario(platform, raw = false, eid = 'enemy_test', shared = null, {ini
   f.write(enemy.add(0x40), fp(initialHp));
   f.write(enemy.add(0x25), 0);
   f.write(enemy.add(0x26), 0);
-  f.write(enemy.add(0x360), f.alloc());
+  f.write(enemy.add(f.androidBattleLayout?.enemyTile??0x360), f.alloc());
   f.write(enemy.add(0xb0), attributes);
   f.write(attributes.add(0x68), cache);
   f.write(cache.add(0x18), 1);
@@ -68,6 +68,26 @@ function scenario(platform, raw = false, eid = 'enemy_test', shared = null, {ini
 
 module.exports={scenario};
 if(require.main===module){
+const shiftedLayout = {...LEGACY_ANDROID_FIXTURE_LAYOUT, characterData: 0x558, enemyTile: 0x398};
+const shifted = scenario('mumu', false, 'enemy_shifted', null, {androidBattleLayout: shiftedLayout});
+const character = shifted.f.unit('char_shifted', 51);
+assert.equal(shifted.f.context.sourceCharacterUid(character, 'char_shifted'), 1051);
+assert.equal(shifted.read().events[0].kind, 'enemy_enter');
+
+const androidSource = path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname, '..'), 'event_probe_android2791.js');
+const mismatched = fixture({platform: 'mumu', enemyHpState: true, sourcePath: androidSource,
+  androidBattleLayout: shiftedLayout, globals: {arkdpsAndroidBattleLayout: LEGACY_ANDROID_FIXTURE_LAYOUT}});
+const readiness = mismatched.messages.at(-1);
+assert.equal(readiness.ready, true);
+assert.equal(readiness.source_character_uid_ready, false);
+assert.match(readiness.source_character_uid_error, /BackingField/);
+assert.equal(readiness.enemy_entry_ready, false);
+assert.match(readiness.enemy_entry_error, /m_currentTile/);
+
+const {characterData, ...incompleteLayout} = shiftedLayout;
+assert.throws(() => fixture({platform: 'mumu', sourcePath: androidSource,
+  globals: {arkdpsAndroidBattleLayout: incompleteLayout}}), /missing or invalid verified Android battle layout/);
+
 for (const platform of ['native_pc', 'mumu']) {
   for (const raw of [false, true]) {
     const s = scenario(platform, raw);

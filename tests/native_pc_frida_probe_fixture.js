@@ -7,7 +7,7 @@ const path = require('node:path');
 // Historical owned-memory compatibility layout, never the current bundle's
 // effective Android layout. Production must receive its host-selected values.
 const LEGACY_ANDROID_FIXTURE_LAYOUT=Object.freeze({native:0x10,nativeOwner:0x28,logger:0xd8,
-  loggerOwner:0x18,stats:0x30,level:0x158,state:0x220,levelId:0x18});
+  loggerOwner:0x18,stats:0x30,level:0x158,state:0x220,levelId:0x18,characterData:0x538,enemyTile:0x360});
 function loadProbeSource(sourcePath,researchHp=false) {
   const adapter = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
   if (!adapter.startsWith('// ArkDPS event probe adapter v1;')) return adapter;
@@ -35,6 +35,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     candidate&&typeof candidate==='object'&&Object.keys(LEGACY_ANDROID_FIXTURE_LAYOUT).every(k=>Number.isInteger(candidate[k]))?
       candidate:LEGACY_ANDROID_FIXTURE_LAYOUT;
   const physicalLogger=physicalLayout?.logger??loggerOffset,physicalState=physicalLayout?.state??0x228;
+  const physicalCharacterData=physicalLayout?.characterData??0x538,physicalEnemyTile=physicalLayout?.enemyTile??0x360;
   let next = 0x10000;
   const memory = new Map();
   const methods = new Map();
@@ -144,7 +145,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     s_fixedFrameCnt: 0x14, s_fixedPlayTime: 0x18, m_logger: loggerMetadataOffset??physicalLogger,
     m_levelData: physicalLayout?.level??0x160, m_state: stateMetadataOffset??physicalState,
   }, controllerMethods);
-  const character = klass('Character', 'Torappu.Battle', {'<data>k__BackingField': 0x538, m_skill: 0x3c8},
+  const character = klass('Character', 'Torappu.Battle', {'<data>k__BackingField': physicalCharacterData, m_skill: 0x3c8},
     {OnSkillStart: 0, OnSkillFinish: 0, OnAfterSkill: 2, ...(characterLifecycle?{Born:0}:{}),
       ...(skillCastState?{SwitchToSkillState:0,OnSkillCastSucceed:0}:{})});
   const basicSkill = klass('BasicSkill', 'Torappu.Battle', {m_owner: 0xa8, m_data: 0xb0,
@@ -153,7 +154,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     '<instanceUid>k__BackingField': 0x18, '<borned>k__BackingField': 0x25,
     '<isDisappeared>k__BackingField': 0x26,
   }, {Born: 0, OnRecycle: 0}) : null;
-  const enemyClass = settlement || enemyHpState ? klass('Enemy', 'Torappu.Battle', {m_currentTile: 0x360},
+  const enemyClass = settlement || enemyHpState ? klass('Enemy', 'Torappu.Battle', {m_currentTile: physicalEnemyTile},
     {_UpdatePlayerSideAndMapLayer: 0,
       ...(enemyHpState ? {DoFakeDeath: 1, DoReborn: 1, OnFinish: 1} : {})}) : null;
   if(enemyHpState)klass('Attributes', 'Torappu.Battle', {m_cachedData: 0x68});
@@ -304,7 +305,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     // Preserve the historical full-event contract in existing reference tests.
     // Lightweight production cases explicitly override this with false.
     arkdpsCollectEnemyHpChanges: true,
-    ...(platform==='native_pc'?{}:{arkdpsAndroidBattleLayout:{...LEGACY_ANDROID_FIXTURE_LAYOUT}}),
+    ...(platform==='native_pc'?{}:{arkdpsAndroidBattleLayout:physicalLayout}),
     arkdpsTraceHpContext: traceHpContext,
     arkdpsTraceNestedParent: traceNestedParent,
     Process: {platform: platform === 'native_pc' ? 'windows' : 'linux',
@@ -334,7 +335,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
   function unit(id, uid) {
     const pointer = alloc(), data = alloc(); write(pointer, character); write(data, characterData);
     write(pointer.add(0x148), managedString(id)); write(pointer.add(0x18), uid);
-    write(pointer.add(0x538), data); write(data.add(0x6c), uid + 1000); return pointer;
+    write(pointer.add(physicalCharacterData), data); write(data.add(0x6c), uid + 1000); return pointer;
   }
   function modifier(source, target, amount, real, type) {
     const p = alloc(); write(p, source); write(p.add(0x10), target);
