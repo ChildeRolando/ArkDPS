@@ -1095,14 +1095,24 @@ function atomicFinishedWriterMatches(write,tx,frame,hpBefore){
   sameMitigationTime(scope.when,finish)&&matchesOpeningAutoChessScope(owner.scope,finish)&&
   matchesOpeningAutoChessScope(scope,finish);
 }
-function atomicInvalidatePostFinishTarget(key,cause){
+function atomicObserveTargetActivity(key,cause,thread=null){
  // A qualifying zero-HP child depends on continuity through root close.
  // The original writer can return while that transaction is still open.
+ // An open target interval also tracks activity before its terminal witness.
  if(!atomicTransactions.size)return;
  for(const tx of atomicTransactions.values()){
-  if(!tx.hasPostFinishZeroChild)continue;
+  if(!tx.hasPostFinishZeroChild&&!tx.hasTargetInterval)continue;
   const ledger=atomicFindTarget(tx,key);
   if(ledger?.postFinishWitness)ledger.hpDiscontinuity??=cause;
+  const interval=ledger?.openTargetInterval;
+  if(!interval)continue;
+  if(cause==='post_finish_repeated')interval.finishCallbacks++;
+  else if(cause==='post_finish_hp_setter'||cause==='post_finish_max_hp_setter'){
+   // Nested native setter wrappers share one existing writer slot.
+   if(!enemyHpWrites.has(key))interval.writerAttempts++;
+   if(thread!==tx.thread)interval.foreignWriter=true;
+   if(cause==='post_finish_max_hp_setter')interval.maxHpWriter=true;
+  }else interval.lifecycleChanged=true;
  }
 }
 // Hook A: ApplyModifier entry only declares attribution context (push frame).
@@ -1134,12 +1144,27 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
   ledger.uid??=uid;
   if(atomicMarkForeignWrites(frame.targetId,threadId))ledger.crossThreadDirty=true;
   const writer=enemyHpWrites.get(frame.targetId);
+  const root=tx.stack[0],domain=scope.settlementDomainEntry,enclosing=activeApplyScopes.get(threadId);
+  // Track one owned same-target call interval. Sibling intervals must start
+  // from their own entry HP, even when they share a root target ledger.
+  if(atomicHpMain&&root&&root.targetId!==frame.targetId&&!writer&&!ledger.openTargetInterval&&uid&&hpBefore>0&&
+     Number.isFinite(hpBefore)&&domain?.kind==='potential'&&domain.id&&domain.klass&&
+     enclosing&&enclosing.length<=ATOMIC_MAX_STACK&&
+     !enclosing.some(parent=>parent!==scope&&atomicTargetKey(parent.target)===frame.targetId)){
+   frame.targetIntervalOpening={cid:domain.id,hp:hpBefore,debit:ledger.totalHpDebit,heal:ledger.totalHpHeal,
+    rebase:ledger.totalMaxHpRebase,unattributed:ledger.unattributedHpDebit,writers:ledger.completedHpWriters,
+    finishWriters:ledger.terminalHpWriters,zeroChildren:ledger.postFinishZeroFrames,zeroExits:ledger.postFinishZeroExits,
+    finishCallbacks:0,writerAttempts:0,lifecycleChanged:false,foreignWriter:false,maxHpWriter:false};
+   ledger.openTargetInterval=frame.targetIntervalOpening;
+   tx.hasTargetInterval=true;
+  }
   // A recorded OnFinish can settle the debit before the setter returns.
   // Permit a child observing that same terminal zero. Other pending setter
   // overlaps still invalidate continuity.
   if(writer){
    if(atomicFinishedWriterMatches(writer,tx,frame,hpBefore)){
-    ledger.postFinishWitness??={cid:writer.evidence.target,uid:writer.uid,when:writer.atomicFinishWhen};
+    ledger.postFinishWitness??={cid:writer.evidence.target,uid:writer.uid,when:writer.atomicFinishWhen,
+     ownerFrameId:writer.atomicOwnerId,finishSequence:writer.atomicFinishSequence};
     tx.hasPostFinishZeroChild=true;
     frame.postFinishZeroChild=true;
     frame.postFinishTargetCid=writer.evidence.target;
@@ -1206,7 +1231,7 @@ function atomicEmitHpCommit(tx,scope,end){
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
-function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid){
+function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid,targetClass=null){
  const {scope,targetId,uid}=frame;
  if(!uid||!sameAtomicScope(end)||!sameMitigationTime(scope.when,end))return null;
  try{
@@ -1214,9 +1239,36 @@ function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid
   // target address to read the object later from the root callback.
   const target=scope.mod.add(0x10).readPointer();
   if(atomicTargetKey(target)!==targetId||damageTargetUid(target)!==uid)return null;
+  if(targetClass&&!target.readPointer().equals(targetClass))return null;
   if(terminalCid!==undefined&&(!matchesOpeningAutoChessScope(scope,end)||targetKey(target)!==terminalCid))return null;
   return targetHp(target);
  }catch(e){return null;}
+}
+function atomicObserveTargetIntervalExit(frame,ledger,end){
+ const opening=frame.targetIntervalOpening,witness=ledger.postFinishWitness;
+ if(!opening||!witness||witness.ownerFrameId!==frame.frameId||witness.uid!==frame.uid||
+    witness.cid!==opening.cid||!Number.isSafeInteger(witness.finishSequence)||
+    witness.finishSequence<=frame.entrySequence||!(frame.atomicHpDebit>0))return;
+ const hpAfter=atomicModifierClosingHp(frame,end,opening.cid,frame.scope.settlementDomainEntry.klass);
+ const debit=ledger.totalHpDebit-opening.debit;
+ const zeroChildren=ledger.postFinishZeroFrames-opening.zeroChildren;
+ const zeroExits=ledger.postFinishZeroExits-opening.zeroExits;
+ const tolerance=Math.max(ATOMIC_EPSILON,opening.hp*1e-6);
+ let issue=null;
+ if(hpAfter===null)issue='closing_hp_unavailable';
+ else if(hpAfter!==0)issue='closing_hp_nonzero';
+ else if(ledger.crossThreadDirty||opening.foreignWriter||frame.scope.nestedCrossThreadActivity)issue='cross_thread';
+ else if(ledger.hpDiscontinuity||!ledger.consistentUid||opening.lifecycleChanged||opening.finishCallbacks!==1)
+  issue='hp_discontinuous';
+ else if(enemyHpWrites.has(frame.targetId))issue='writer_open';
+ else if(!(zeroChildren>0&&zeroExits===zeroChildren))issue='zero_child_unverified';
+ else if(opening.writerAttempts!==1||opening.maxHpWriter||ledger.completedHpWriters!==opening.writers+1||
+         ledger.terminalHpWriters!==opening.finishWriters+1||ledger.totalHpHeal!==opening.heal||
+         ledger.totalMaxHpRebase!==opening.rebase||ledger.unattributedHpDebit!==opening.unattributed||
+         !Number.isFinite(debit)||debit<=0||Math.abs(opening.hp-debit)>tolerance||
+         Math.abs(frame.atomicHpDebit-debit)>tolerance)issue='allocation_mismatch';
+ frame.targetHpInterval={version:1,finish_sequence:witness.finishSequence,hp_before:opening.hp,hp_after:hpAfter,
+  hp_debit:Number.isFinite(debit)?debit:null,zero_child_frames:zeroChildren,zero_child_exits:zeroExits,issue};
 }
 // Hook A exit: pop frame. When the root frame closes, run the single
 // conservation check per touched target and attach the certificate to each
@@ -1235,7 +1287,14 @@ function atomicFrameExit(scope,end){
   if(atomicModifierClosingHp(frame,end)!==0)ledger.hpDiscontinuity??='post_finish_child_exit';
   else if(frame.postFinishZeroChild)ledger.postFinishZeroExits++;
  }
- if(frame.parentFrameId!==0)return;
+ if(frame.parentFrameId!==0){
+  if(frame.targetIntervalOpening&&ledger?.openTargetInterval===frame.targetIntervalOpening){
+   ledger.openTargetInterval=null;
+   atomicObserveTargetIntervalExit(frame,ledger,end);
+   frame.targetIntervalOpening=null;
+  }
+  return;
+ }
  if(tx.stack.length){
   tx.incompleteCause??='stack_order';
   if(atomicHpMain){
@@ -1327,6 +1386,9 @@ function atomicFrameExit(scope,end){
   if(shadowNotes>=ATOMIC_MAX_SHADOW_NOTES){hpContextDropped++;continue;}
   shadowNotes++;
   const stamp=event.native_autochess_scope;
+  const interval=frame.targetHpInterval;
+  const intervalBound=!overflowed&&interval&&frame.atomicEventBound&&frame.atomicHpEvent===event&&
+   interval.finish_sequence<event.sequence;
   // The journal owns retention and ACK. Its delivery watermark can be later
   // than the hit it describes; event_sequence always names the original hit.
   recordHpContext({kind:'atomic_settlement_shadow',version:1,root_frame_id:scope.atomicFrameId,
@@ -1337,7 +1399,8 @@ function atomicFrameExit(scope,end){
    damage_type:event.damage_type,legacy_complete:event.settlement_complete===true,legacy_hp_loss:event.amount,
    nominal_amount:event.nominal_amount??null,effective_hp_loss:frame.atomicHpDebit,
    observed_shield_loss:frame.atomicShieldDebit,hp_verified:hpVerified,
-   frame_attribution_verified:ledger.frame_attribution_issue===null,shield_verified:false,ledger});
+   frame_attribution_verified:ledger.frame_attribution_issue===null,shield_verified:false,ledger,
+   ...(intervalBound?{target_hp_interval:interval}:{})});
  }
  atomicEmitHpCommit(tx,scope,end);
 }
@@ -2662,8 +2725,10 @@ function recordEnemyFinish(when,label,evidence,atomicWriter){
     scope.frame===when.frame&&scope.game_time===when.game_time)&&!omitNonCombatEvent(when))
   enemyStateUnknown=true;
  const event=record(null,'enemy_finish',0,when,{method:label},evidence);
- if(atomicWriter&&Number.isSafeInteger(event?.sequence)&&sameNativeEventScope(when,event))
+ if(atomicWriter&&Number.isSafeInteger(event?.sequence)&&sameNativeEventScope(when,event)){
   atomicWriter.atomicFinishWhen=when;
+  if(label==='Enemy.OnFinish')atomicWriter.atomicFinishSequence=event.sequence;
+ }
  return event;
 }
 function beginEnemyHook(label) {
@@ -3447,7 +3512,7 @@ function installEnemyEntryHooks() {
    onEnter(args){
     try{
      if(atomicTransactions.size)
-      atomicInvalidatePostFinishTarget(args[0].toString(),'post_finish_recycled');
+      atomicObserveTargetActivity(args[0].toString(),'post_finish_recycled');
 // @research-hp:recycle-fast-return
      if(!awaitingEnemyTile.size&&!enemyBirthProofs.size&&!enemyHealthPhases.size&&!pendingEnemyRebirth.size&&!enemyHpWrites.size)return;
      const object=args[0],uid=object.add(0x18).readU32();
@@ -3478,7 +3543,7 @@ function installEnemyPhaseHook() {
     if(stopped||fatal)return;
     try{
       const enemy=args[0];
-      atomicInvalidatePostFinishTarget(enemy.toString(),'post_finish_fake_death');
+      atomicObserveTargetActivity(enemy.toString(),'post_finish_fake_death');
       const when=time(),uid=enemy.add(0x18).readU32();
       refreshEnemyEntryFrame(when.frame);
       if(pendingEnemyRebirth.has(uid))return;
@@ -3506,7 +3571,7 @@ function installEnemyPhaseHook() {
     if(stopped||fatal)return;
     try{
      const enemy=args[0];
-     atomicInvalidatePostFinishTarget(enemy.toString(),'post_finish_reborn');
+     atomicObserveTargetActivity(enemy.toString(),'post_finish_reborn');
      const when=time();
      refreshEnemyEntryFrame(when.frame);
      this.uid=enemy.add(0x18).readU32();enemyBirthProofs.delete(this.uid);
@@ -3583,7 +3648,7 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   const enemy=enemyOverride??args[0],key=enemy.toString();
   if(enemy.isNull())return;
   const cause=attributeChange?'post_finish_max_hp_setter':'post_finish_hp_setter';
-  atomicInvalidatePostFinishTarget(key,cause);
+  atomicObserveTargetActivity(key,cause,receiver.threadId);
   noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
   const existing=enemyHpWrites.get(key);
   if(existing){
@@ -3724,7 +3789,7 @@ function installEnemyStateHooks() {
     try{
      const enemy=args[0];
      if(enemy.isNull())return;
-     atomicInvalidatePostFinishTarget(enemy.toString(),'post_finish_repeated');
+     atomicObserveTargetActivity(enemy.toString(),'post_finish_repeated');
      if(!isEnemy(enemy))return;
      const when=time(),uid=enemy.add(0x18).readU32();
      refreshEnemyEntryFrame(when.frame);
@@ -3763,7 +3828,7 @@ function installEnemyStateHooks() {
       try{
        const trap=args[0];
        if(trap.isNull()||isEnemy(trap)||!stageTrapId(trap))return;
-       atomicInvalidatePostFinishTarget(trap.toString(),'post_finish_repeated');
+       atomicObserveTargetActivity(trap.toString(),'post_finish_repeated');
        const uid=trap.add(0x18).readU32(),reason=args[1].toInt32();
        if(!reason||trap.add(0x158).readS32()!==reason)return;
        const when=time();

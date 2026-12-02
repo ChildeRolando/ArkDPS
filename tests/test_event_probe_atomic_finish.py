@@ -219,3 +219,94 @@ def test_qualifying_zero_child_requires_continuity_after_the_original_setter_ret
     resolved = atomic_hp_resolutions(report['events'], 8, 1)
     assert resolved == {note['event_sequence']: note['effective_hp_loss'] if cause is None else None
                         for note in notes}
+
+
+@pytest.mark.parametrize('case', ['valid', 'after_child'])
+def test_cross_target_interval_uses_only_its_own_owned_edges(reports, case):
+    from desktop_bridge import _shadow_diagnostics
+
+    report = reports['crossTargetIntervals'][case]
+    assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
+    parent, earlier, lethal = report['notes']
+    assert parent['parent_frame_id'] == 0
+    assert earlier['target_uid'] == lethal['target_uid'] == '502'
+    assert earlier['event_sequence'] < lethal['event_sequence']
+    assert earlier['effective_hp_loss'] == 40
+    assert lethal['ledger']['hp_before'] == 120
+    assert lethal['ledger']['total_hp_debit'] == 120
+    assert lethal['ledger']['hp_after'] is None
+    assert lethal['ledger']['hp_issue'] == 'closing_hp_unavailable'
+    assert 'target_hp_interval' not in parent and 'target_hp_interval' not in earlier
+    finish, = [event for event in report['events'] if event['kind'] == 'enemy_finish']
+    assert finish['proof']['method'] == 'Enemy.OnFinish'
+    assert earlier['event_sequence'] < finish['sequence'] < lethal['event_sequence']
+    assert lethal['target_hp_interval'] == {
+        'version': 1, 'finish_sequence': finish['sequence'],
+        'hp_before': 80, 'hp_after': 0, 'hp_debit': 80,
+        'zero_child_frames': 1, 'zero_child_exits': 1, 'issue': None,
+    }
+    projected, = _shadow_diagnostics({'hp_context': [lethal]}, limit=1)
+    assert projected['target_hp_interval'] == lethal['target_hp_interval']
+    assert projected['hp_verified'] is False
+
+    hit = next(event for event in report['events'] if event['sequence'] == lethal['event_sequence'])
+    assert hit['amount'] == 0
+    assert 'target_hp_interval' not in hit['proof']
+    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+        parent['event_sequence']: 30,
+        earlier['event_sequence']: None,
+        lethal['event_sequence']: None,
+    }
+    if case == 'after_child':
+        assert report['events'] == reports['crossTargetIntervals']['valid']['events']
+
+
+@pytest.mark.parametrize('case, issue', [
+    ('leave_nonzero', 'closing_hp_nonzero'),
+    ('inside_setter', 'hp_discontinuous'),
+    ('recycle_before_finish', 'hp_discontinuous'),
+    ('untracked_foreign_overlap', 'cross_thread'),
+])
+def test_cross_target_interval_rejects_a_conflicting_endpoint_or_in_scope_mutation(reports, case, issue):
+    from desktop_bridge import _shadow_diagnostics
+
+    report = reports['crossTargetIntervals'][case]
+    assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
+    parent, earlier, lethal = report['notes']
+    assert lethal['target_hp_interval']['issue'] == issue
+    assert 'target_hp_interval' not in earlier
+    projected, = _shadow_diagnostics({'hp_context': [lethal]}, limit=1)
+    assert projected['target_hp_interval']['issue'] == issue
+    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+        parent['event_sequence']: 30,
+        earlier['event_sequence']: None,
+        lethal['event_sequence']: None,
+    }
+
+
+def test_cross_target_interval_cannot_attach_after_the_lethal_target_uid_changes(reports):
+    report = reports['crossTargetIntervals']['leave_uid']
+    assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
+    parent, earlier = report['notes']
+    assert earlier['effective_hp_loss'] == 40
+    assert all('target_hp_interval' not in note for note in report['notes'])
+    assert any(event['kind'] == 'damage' and event['amount'] == 80 for event in report['events'])
+    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+        parent['event_sequence']: 30,
+        earlier['event_sequence']: None,
+    }
+
+
+def test_cross_target_interval_cannot_skip_an_untracked_same_target_parent(reports):
+    report = reports['crossTargetIntervals']['untracked_same_target_parent']
+    assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
+    parent, earlier, lethal = report['notes']
+    assert lethal['target_uid'] == earlier['target_uid'] == '502'
+    assert lethal['effective_hp_loss'] == 80
+    assert lethal['ledger']['post_finish_zero_exit_frames'] == 1
+    assert 'target_hp_interval' not in lethal
+    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+        parent['event_sequence']: 30,
+        earlier['event_sequence']: None,
+        lethal['event_sequence']: None,
+    }

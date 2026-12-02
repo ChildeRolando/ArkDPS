@@ -138,10 +138,10 @@ function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,d
  return {platform,owned,replay,notes,events,childSequence,
    legacyUnchanged:batch.events.every(e=>!('atomic_settlement' in e)),counts};
 }
-function crossTargetFinish(nativePcLayout){
+function crossTargetFinish(nativePcLayout,intervalCase=null){
  const {f,source,explicit,enemy}=harness({main:true,nativePcLayout});
  const a=enemy('enemy_9029_acfnc_2',501),b=enemy('enemy_9017_achunt',502);
- f.write(a.add(0x40),fixed(100));f.write(b.add(0x40),fixed(80));
+ f.write(a.add(0x40),fixed(100));f.write(b.add(0x40),fixed(intervalCase?120:80));
  const held=require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,a,b],
   {hpWriters:true,finishWitnesses:true});
  const apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity),
@@ -152,12 +152,52 @@ function crossTargetFinish(nativePcLayout){
   last={threadId:1},death={threadId:1};
  apply.onEnter.call(outer,[a,parent]);hp.onEnter.call(first,[a]);
  f.write(a.add(0x40),fixed(70));f.write(parent.add(0x48),fixed(-30));hp.onLeave.call(first);
- apply.onEnter.call(nested,[b,child]);hp.onEnter.call(last,[b]);
+ if(intervalCase){
+  // Preserve the earlier same-target sibling outside the lethal child. Its
+  // observed debit belongs to the root ledger but not the later interval.
+  const sibling=f.modifier(explicit,b,40,0,2),call={threadId:1},write={threadId:1};
+  apply.onEnter.call(call,[b,sibling]);hp.onEnter.call(write,[b]);
+  f.write(b.add(0x40),fixed(80));f.write(sibling.add(0x48),fixed(-40));
+  hp.onLeave.call(write);apply.onLeave.call(call);
+ }
+ const openUntrackedModifier=threadId=>{
+  // Type 4 still occupies the raw target stack, but receives no atomic frame.
+  const call={threadId};
+  apply.onEnter.call(call,[b,f.modifier(source,b,0,0,4)]);
+  if(call.atomicFrameId!==undefined||!call.target?.equals(b))
+   throw new Error('expected an untracked ApplyModifier for the lethal target');
+  return call;
+ };
+ let wrapper=intervalCase==='untracked_same_target_parent'?openUntrackedModifier(1):null;
+ apply.onEnter.call(nested,[b,child]);
+ if(intervalCase==='untracked_foreign_overlap')wrapper=openUntrackedModifier(2);
+ if(intervalCase==='recycle_before_finish'){
+  // Keep the object's fixture identity stable to test that the lifecycle
+  // edge itself rejects the interval, even before its first writer.
+  const recycle=f.callback('OnRecycle',f.bObject);
+  recycle.onEnter.call({threadId:1},[b]);
+ }
+ hp.onEnter.call(last,[b]);
  f.write(b.add(0x40),fixed(0));f.write(child.add(0x48),fixed(-80));f.write(b.add(0x158),2);
  finish.onEnter.call(death,[b,f.ptr(2)]);
  apply.onEnter.call(followup,[b,zero]);apply.onLeave.call(followup);
  finish.onLeave.call(death);hp.onLeave.call(last);
- apply.onLeave.call(nested);apply.onLeave.call(outer);
+ if(intervalCase==='inside_setter'){
+  for(const value of [1,0]){
+   const write={threadId:1};
+   hp.onEnter.call(write,[b]);f.write(b.add(0x40),fixed(value));hp.onLeave.call(write);
+  }
+ }
+ if(intervalCase==='leave_nonzero')f.write(b.add(0x40),fixed(1));
+ if(intervalCase==='leave_uid')f.write(b.add(0x18),503);
+ apply.onLeave.call(nested);
+ if(wrapper)apply.onLeave.call(wrapper);
+ if(intervalCase==='leave_nonzero')f.write(b.add(0x40),fixed(0));
+ if(intervalCase==='leave_uid')f.write(b.add(0x18),502);
+ // The existing plan cannot observe B at A's exit. A valid child interval
+ // remains valid while this later change prevents treating it as root closure.
+ if(intervalCase==='after_child')f.write(b.add(0x40),fixed(123));
+ apply.onLeave.call(outer);
  const replay=held.finish(),batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
  return {replay,events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow')};
 }
@@ -189,5 +229,10 @@ if(require.main===module){
  ].map(afterReturn=>[afterReturn,
   run({main:true,owned:true,postFinish:'zero',afterReturn,nativePcLayout:process.argv[2]?JSON.parse(process.argv[2]):undefined})]));
  reports.crossTarget=crossTargetFinish(process.argv[2]?JSON.parse(process.argv[2]):undefined);
+ reports.crossTargetIntervals=Object.fromEntries([
+  'valid','after_child','leave_nonzero','leave_uid','inside_setter',
+  'untracked_same_target_parent','recycle_before_finish','untracked_foreign_overlap',
+ ].map(intervalCase=>[intervalCase,
+  crossTargetFinish(process.argv[2]?JSON.parse(process.argv[2]):undefined,intervalCase)]));
  console.log(JSON.stringify(reports));
 }

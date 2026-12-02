@@ -162,6 +162,41 @@ def _shadow_diagnostics(batch, *, limit):
             return value
         return None
 
+    def target_interval(note):
+        raw = note.get('target_hp_interval')
+        parent, uid = note.get('parent_frame_id'), note.get('target_uid')
+        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] != 1
+                or type(parent) is not int or not note['root_frame_id'] <= parent < note['frame_id']
+                or not isinstance(uid, str) or re.fullmatch(r'[1-9][0-9]{0,9}', uid) is None
+                or int(uid) > 0xffffffff):
+            return None
+        finish, entries, exits = (raw.get(key) for key in (
+            'finish_sequence', 'zero_child_frames', 'zero_child_exits'))
+        if (type(finish) is not int or not 0 < finish < note['event_sequence']
+                or type(entries) is not int or not 0 < entries <= MAX_FRAMES
+                or type(exits) is not int or not 0 <= exits <= entries):
+            return None
+        before, after, debit = (number(raw.get(key)) for key in ('hp_before', 'hp_after', 'hp_debit'))
+        issue = raw.get('issue')
+        if ('issue' not in raw or 'hp_after' not in raw or 'hp_debit' not in raw
+                or before is None or before <= 0 or (after is None and raw['hp_after'] is not None)
+                or (after is not None and after < 0) or (debit is None and raw['hp_debit'] is not None)
+                or (debit is not None and debit < 0)
+                or issue not in (None, 'closing_hp_unavailable', 'closing_hp_nonzero', 'cross_thread',
+                                 'hp_discontinuous', 'writer_open', 'zero_child_unverified', 'allocation_mismatch')):
+            return None
+        if (issue == 'closing_hp_unavailable' and after is not None
+                or issue == 'closing_hp_nonzero' and (after is None or after == 0)):
+            return None
+        if issue is None:
+            frame_debit = number(note.get('effective_hp_loss'))
+            tolerance = max(.05, before * 1e-6)
+            if (after != 0 or entries != exits or debit is None or debit <= 0 or frame_debit is None
+                    or frame_debit <= 0 or abs(before - debit) > tolerance or abs(frame_debit - debit) > tolerance):
+                return None
+        return dict(version=1, finish_sequence=finish, hp_before=before, hp_after=after, hp_debit=debit,
+                    zero_child_frames=entries, zero_child_exits=exits, issue=issue)
+
     for note in batch['hp_context']:
         if len(rows) >= limit:
             break
@@ -229,12 +264,16 @@ def _shadow_diagnostics(batch, *, limit):
             frame_issue = None if frame_verified else 'incomplete_diagnostic'
         ledger.update(allocation, frame_attribution_issue=frame_issue)
         source, uid = note.get('source'), note.get('target_uid')
-        rows.append(dict({key: number(note.get(key)) for key in fields}, version=1,
+        row = dict({key: number(note.get(key)) for key in fields}, version=1,
             source=source if isinstance(source, str) and re.fullmatch(r'(?:char|token)_[a-zA-Z0-9_]{1,100}', source) else None,
             target_uid=uid if isinstance(uid, str) and re.fullmatch(r'[1-9][0-9]{0,9}', uid) else None,
             hp_verified=hp_verified, frame_attribution_verified=frame_verified,
             shield_verified=False, legacy_complete=note.get('legacy_complete') is True,
-            ledger=dict(ledger, hp_issue=issue)))
+            ledger=dict(ledger, hp_issue=issue))
+        interval = target_interval(note)
+        if interval is not None:
+            row['target_hp_interval'] = interval
+        rows.append(row)
     return rows
 
 

@@ -111,6 +111,44 @@ def test_zero_child_counts_use_the_v8_frame_bound():
     assert 'post_finish_zero_frames' not in projected(note)['ledger']
 
 
+def interval_note():
+    note = complete_note()
+    note.update(frame_id=4, parent_frame_id=2, hp_verified=False)
+    note['ledger'].update(hp_after=None, observed_hp_drop=None, hp_issue='closing_hp_unavailable')
+    note['target_hp_interval'] = dict(version=1, finish_sequence=2, hp_before=40, hp_after=0, hp_debit=40,
+                                     zero_child_frames=1, zero_child_exits=1, issue=None)
+    return note
+
+
+def test_target_interval_projection_keeps_the_verified_local_endpoints_separate():
+    note = interval_note()
+    note['target_hp_interval']['pointer'] = '0xbad'
+    result = projected(note)
+    assert result['target_hp_interval'] == interval_note()['target_hp_interval']
+    assert result['hp_verified'] is result['frame_attribution_verified'] is False
+    assert result['ledger']['hp_after'] is None
+
+
+@pytest.mark.parametrize('change', [
+    dict(version=True), dict(finish_sequence=3), dict(hp_after=1), dict(hp_debit=41),
+    dict(zero_child_exits=0), dict(issue='untrusted'), dict(issue='closing_hp_unavailable'),
+])
+def test_target_interval_projection_drops_inconsistent_claims(change):
+    note = interval_note()
+    note['target_hp_interval'].update(change)
+    assert 'target_hp_interval' not in projected(note)
+
+
+@pytest.mark.parametrize('change', [
+    dict(parent_frame_id=1), dict(parent_frame_id=4), dict(parent_frame_id=10**40),
+    dict(target_uid=None), dict(target_uid='not-an-instance'), dict(target_uid='4294967296'),
+])
+def test_target_interval_projection_requires_a_valid_parent_and_target_uid(change):
+    note = interval_note()
+    note.update(change)
+    assert 'target_hp_interval' not in projected(note)
+
+
 @pytest.mark.parametrize('count', [0, 3, True, '1', None])
 def test_post_finish_exit_count_stays_within_the_retained_entry_count(count):
     note = complete_note()
