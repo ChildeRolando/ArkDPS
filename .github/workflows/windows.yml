@@ -50,7 +50,7 @@ jobs:
           $packages = @(Get-ChildItem -File -Path 'runtime/ci-build/ArkDPS-*-win-x64.zip')
           if ($packages.Count -ne 1) { throw 'Expected one full portable candidate ZIP.' }
           $failed = @()
-          foreach ($suite in 'terminal-handoff', 'shutdown-receipts', 'queue-recovery', 'transport-recovery') {
+          foreach ($suite in 'terminal-handoff', 'shutdown-receipts', 'queue-recovery', 'transport-recovery', 'replay-recovery') {
             python -B tools/ci_windows_native_validation.py --suite $suite --fixture . --fixture-sha $env:GITHUB_SHA --candidate . --candidate-sha $env:GITHUB_SHA --package $packages[0].FullName --output "runtime/ci-recovery-validation/$suite"
             if ($LASTEXITCODE -ne 0) { $failed += $suite }
           }

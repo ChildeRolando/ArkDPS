@@ -262,6 +262,7 @@ KEY_EVENTS = {
     'event_capture_segment': ('reason', 'revision', 'previous_feed', 'feed', 'queue_reset'),
     'event_capture_control': ('supported', 'requested_paused', 'paused', 'state', 'revision'),
     'native_hook_transport_recovery': ('op', 'outcome', 'native_pipe_failure'),
+    'native_replay_recovery_required': ('generation', 'runtime_failure'),
     'native_hook_request_failed': ('op', 'error_type', 'win32_error', 'code', 'response_bytes',
                                    'response_limit', 'requested_event_count', 'replay_hook_id', 'replay_edge',
                                    'replay_ticket', 'replay_role_id', 'replay_checkpoint', 'replay_field_id',
@@ -643,6 +644,11 @@ class DesktopCaptureJournal:
                 data = dict(code='saved_notice_failed')
             if kind == 'native_hook_request_failed':
                 data = sanitize_sampling_failure(data)
+            if kind == 'native_replay_recovery_required':
+                if (type(data) is not dict or type(data.get('generation')) is not int
+                        or not 1 <= data['generation'] <= 2**53 - 1):
+                    return
+                data = _event_fields(data, KEY_EVENTS[kind])
             if kind == 'native_hook_transport_recovery':
                 if (not isinstance(data, dict) or data.get('outcome') not in
                         ('attempting', 'recovered', 'retry', 'rejected')):

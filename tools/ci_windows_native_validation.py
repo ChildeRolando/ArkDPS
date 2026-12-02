@@ -18,6 +18,7 @@ SUITES = {
     'shutdown-receipts': ('native_shutdown_receipts_owned.py', True, ('fatal', 'fatal-dropped', 'stop')),
     'queue-recovery': ('native_queue_recovery_owned.py', False, ('queue-recovery',)),
     'transport-recovery': ('native_transport_recovery_owned.py', False, ('transport-recovery',)),
+    'replay-recovery': ('native_replay_recovery_owned.py', False, ('replay-recovery',)),
 }
 
 PACKAGE_DLL = 'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'
@@ -122,14 +123,23 @@ def validate_suite(suite, fixture, candidate, output, receipt, binary):
         case_args = [case] if suite == 'shutdown-receipts' else []
         result = capture(command + case_args, fixture, output, case, timeout=90)
         results[case] = result
-        if result['exit_code'] != 0 or not takes_baseline:
+        if result['exit_code'] != 0:
+            continue
+        if not takes_baseline and suite != 'replay-recovery':
             continue
 
         try:
             report = json.loads((output / result['stdout']).read_text(encoding='utf-8'))
             if report['dll_sha256'] != receipt['dll_sha256']:
                 raise ValueError('Fixture reported a different DLL')
-            if suite == 'terminal-handoff':
+            if suite == 'replay-recovery':
+                if report['status'] != 'pass':
+                    raise ValueError('Replay recovery fixture did not report a pass')
+                expected = {'error', 'null', 'unprintable', 'partial-append'}
+                if set(report['cases']) != expected or any(
+                        row['status'] != 'pass' for row in report['cases'].values()):
+                    raise ValueError('Replay recovery receipt is missing a passing callback scenario')
+            elif suite == 'terminal-handoff':
                 if report['status'] != 'pass':
                     raise ValueError('Fixture did not report a pass')
                 result['first_completion_queries'] = [row['first_completion_query'] for row in report['old_client_io']]

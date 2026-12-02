@@ -4137,6 +4137,10 @@ function __arkdpsResetCaptureQueue(){
   throw Error('event producer cannot reset its queue');
  const floor=eventStore.discardRetained();
  __arkdpsPublicationJournal.resetRetained(floor);
+ // Append can commit before a later callback operation fails. Continue from
+ // the authoritative store floor even when the local sequence assignment did
+ // not finish. Discarding that interval is distinct from acknowledging it.
+ sequence=floor;
  resetCaptureContexts('native_queue_reset');
  active=0;captureCallbacks=0;activeHooks.clear();
  queueRecoveryPending=false;

@@ -120,7 +120,9 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 
 ### ArkPie 恢复候选包
 
-用 `gh workflow run windows.yml --ref <候选分支> -f arkpie_recovery_validation=true` 构建并验收同一便携 ZIP。Windows CI 从完整 ZIP 取出 ArkPie DLL 和构建清单，核对发行清单的源提交及包内 Python 观察器与候选源码的一致性，然后运行 `terminal-handoff`、`shutdown-receipts`、`queue-recovery` 和 `transport-recovery`。
+用 `gh workflow run windows.yml --ref <候选分支> -f arkpie_recovery_validation=true` 构建并验收同一便携 ZIP。Windows CI 从完整 ZIP 取出 ArkPie DLL 和构建清单，核对发行清单的源提交及包内 Python 观察器与候选源码的一致性，然后运行 `terminal-handoff`、`shutdown-receipts`、`queue-recovery`、`transport-recovery` 和 `replay-recovery`。
+
+`replay-recovery` 在自有进程中触发普通回调异常、空值异常、不可格式化异常和部分追加后异常，验证队列换代、真实 ACK 与丢弃下界、旧窗口失效、同进程新事件和两次断管续接。真实原生读取边界违规继续验证为致命故障。此夹具验证包内 DLL 的恢复路径，实机异常的具体触发条件仍需对应日志证据。
 
 `windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
 

@@ -56,7 +56,7 @@ def record_display(record):
     if unverified:
         display.update(scope_warning=AUTOCHESS_SNAPSHOT_LABEL, labels=(*display['labels'], AUTOCHESS_SNAPSHOT_LABEL))
     if capture_segment:
-        warning = ('事件队列曾发生溢出，逐次统计仅覆盖本片段' if segment_reason == 'native_event_queue_reset'
+        warning = ('事件队列曾重置，逐次统计仅覆盖本片段' if segment_reason == 'native_event_queue_reset'
                    else '手动暂停事件采集；逐次统计仅覆盖本片段')
         display.update(capture_segment_label=f'采样片段 · {CAPTURE_SEGMENTS[segment_reason]}',
                        capture_warning=warning, labels=(*display['labels'], warning))

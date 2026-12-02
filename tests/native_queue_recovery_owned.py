@@ -33,7 +33,7 @@ const contract={schema_version:1,complete:true,name:'owned.queue.recovery',addre
 const commands=COMMANDS;
 let commandIndex=0, emitNext=false, structuralFailure=false;
 const hook=Interceptor.attach(address,{arkdpsName:'owned.queue.recovery',arkdpsCaptureContract:contract,onEnter(){},onLeave(){
- if(structuralFailure) throw new Error('owned replay failure');
+ if(structuralFailure) __read(0n,1);
  if(!emitNext)return;
  emitNext=false;
  try{ownedCanonicalStore.append({sequence:ownedCanonicalStore.sequence+1});}

@@ -1,0 +1,161 @@
+"""Recover callback replay failures through the packaged DLL in owned processes."""
+
+from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from event_probe import ObserverReadRetry
+from native_owned_event_store import empty_store_source
+from native_owned_transport import select_owned_recovery
+from native_queue_recovery_owned import check_old_ack, observe, open_pipe, read_one, resume
+from native_pc.native_event_runtime.smoke import Fixture, export_offsets
+from native_pc.native_hook_source import NativeRequestRejected
+
+
+CASES = ('error', 'null', 'unprintable', 'partial-append')
+
+
+def replay_source(binary, mode):
+    source = empty_store_source() + r'''
+const address=Process.getModuleByName('ArkDPS.NativeEvents.dll').base.add(OFFSET);
+const contract={schema_version:1,complete:true,name:'owned.replay.recovery',address:address.toString(),
+ abi:'win64-gp',profile:'owned',arg_count:1,arg_mask:1,globals:[],fields:[],max_bytes:1024,max_reads:16,required_projections:[]};
+const commands=[MODE,'emit','emit','structural'];
+let commandIndex=0,pending='none';
+const hook=Interceptor.attach(address,{arkdpsName:'owned.replay.recovery',arkdpsCaptureContract:contract,
+ onEnter(){},onLeave(){
+  const command=pending;pending='none';
+  if(command==='emit'||command==='partial-append')
+   ownedCanonicalStore.append({sequence:ownedCanonicalStore.sequence+1});
+  if(command==='error'||command==='partial-append')throw new Error('owned callback failure');
+  if(command==='null')throw null;
+  if(command==='unprintable')throw {toString(){throw new Error('PRIVATE_CALLBACK_DETAIL');}};
+  // Direct native reads violate the replay-owned boundary and poison ingress.
+  if(command==='structural')__read(0n,1);
+ }});
+ownedCanonicalStore.append({sequence:1});
+globalThis.__arkdpsResetCaptureQueue=()=>{
+ const floor=ownedCanonicalStore.discardRetained();
+ __arkdpsPublicationJournal.resetRetained(floor);
+ pending='none';
+ return floor;
+};
+globalThis.__arkdpsOnClosedRecord=record=>{
+ const sequence=ownedCanonicalStore.sequence,after=__arkdpsPublicationJournal.publishedThrough;
+ const snapshot=ownedCanonicalStore.snapshot(after,sequence);
+ const mark={sequence,epoch:1,frame:1,game_time:1/30,active:0,active_hooks:[],error:null,stopped:false,
+  native_capture_scope_mode_epoch:record.facts.scope_mode_epoch};
+ return {mark,acknowledged:ownedCanonicalStore.acknowledged,events_after:after,events_through:sequence,
+  events:snapshot.events,hp_context:snapshot.hp_context,read_fields:{frame:1},terminal_read:null};
+};
+globalThis.__arkdpsPublicationServed=n=>ownedCanonicalStore.served(n);
+rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCanonicalStore.ack(n),
+ captureControlStatus(){
+  if(commandIndex>=commands.length)throw new Error('unexpected owned status request');
+  pending=commands[commandIndex++];return {ready:true};
+ }};
+send({ready:true,fixture:'owned-replay-recovery'});
+'''
+    return source.replace('OFFSET', str(export_offsets(binary)['ArkDpsTestInteger'])).replace('MODE', json.dumps(mode))
+
+
+def run_case(binary, mode):
+    with TemporaryDirectory(prefix='arkdps-replay-recovery-') as temporary:
+        fixture = Fixture(Path(temporary), binary)
+        pipe = None
+        try:
+            fixture.configure(source=replay_source(binary, mode))
+            original = fixture.command('load')['code']
+            pipe = open_pipe(fixture)
+            hello = pipe.request('initialize', token=fixture.token)
+            select_owned_recovery(pipe, hello)
+            installed = fixture.command('snapshot')['code']
+            assert installed != original
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                first = observe(pipe, fixture, executor)
+                old_token = read_one(pipe, first, 1)
+                first_ack = pipe.request('ack', sequence=1)
+                assert first_ack['acknowledged'] == 1 and first_ack['queue_epoch'] == 1
+                assert pipe.request('capture_status')['ready']
+                failure = observe(pipe, fixture, executor)
+                assert failure['mark_retry_reason'] == 'native_queue_recovery_required', failure
+                assert failure['native_queue_failure_code'] == 11, failure
+                assert failure['native_queue_generation'] == 1 and not failure['stopped'], failure
+                assert fixture.command('snapshot')['code'] == installed
+                reset = pipe.request('queue_reset', generation=1)['native_queue_reset']
+                floor = 2 if mode == 'partial-append' else 1
+                assert reset == dict(version=1, generation=2, sequence=floor), reset
+                assert pipe.request('queue_reset', generation=1)['native_queue_reset'] == reset
+                check_old_ack(pipe, floor, 1, 2, first_ack)
+                stale = pipe.request('read', publication_token=old_token, after=0, through=1)
+                assert stale.get('mark_retry_reason') == 'native_publication_token_expired', stale
+
+                # Replacing the transport must retain the new queue generation
+                # and last actual ACK, including a partial append discarded at reset.
+                pipe.close()
+                pipe = open_pipe(fixture)
+                continued = resume(pipe, fixture, 2, 1)
+                assert continued['queue_epoch'] == 2 and continued['sequence_floor'] == floor, continued
+                assert continued['acknowledged'] == 1 and continued['delivered'] == floor, continued
+                assert fixture.command('snapshot')['code'] == installed
+                assert pipe.request('capture_status')['ready']
+                next_mark = observe(pipe, fixture, executor)
+                read_one(pipe, next_mark, floor + 1)
+                next_ack = pipe.request('ack', sequence=floor + 1)
+                assert next_ack['acknowledged'] == floor + 1 and next_ack['queue_epoch'] == 2, next_ack
+
+                pipe.close()
+                pipe = open_pipe(fixture)
+                resumed = resume(pipe, fixture, 2, floor + 1)
+                assert resumed['queue_epoch'] == 2 and resumed['acknowledged'] == floor + 1, resumed
+                assert pipe.request('capture_status')['ready']
+                last_mark = observe(pipe, fixture, executor)
+                read_one(pipe, last_mark, floor + 2)
+                final_ack = pipe.request('ack', sequence=floor + 2)
+                assert final_ack['acknowledged'] == floor + 2 and final_ack['queue_epoch'] == 2, final_ack
+                assert fixture.command('snapshot')['code'] == installed
+
+                # A proven live-access violation remains fatal after successful recovery.
+                assert pipe.request('capture_status')['ready']
+                fixture.command('benchmark', count=1)
+                try:
+                    pipe.request('queue_reset', generation=2)
+                except RuntimeError as error:
+                    assert not isinstance(error, (ObserverReadRetry, NativeRequestRejected)), repr(error)
+                    fatal = getattr(error, 'runtime_failure', None)
+                    assert fatal is not None and fatal['native_failure_code'] == 8, repr(error)
+                    assert fatal['record']['edge'] == 1, fatal
+                else:
+                    raise AssertionError('native live replay access accepted as recoverable')
+                deadline = time.monotonic() + 4
+                while fixture.command('snapshot')['code'] != original:
+                    assert time.monotonic() < deadline, 'fatal native violation left the hook installed'
+                    time.sleep(.01)
+            return dict(status='pass', process=fixture.identity, failure=failure, reset=reset,
+                        last_actual_ack_before_reset=1, resumed_after_reset=continued,
+                        resumed_same_epoch=resumed, final_ack=final_ack['acknowledged'],
+                        same_installed_hook=True, structural_failure=fatal)
+        finally:
+            if pipe is not None:
+                pipe.close()
+            fixture.close()
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, required=True)
+    binary = parser.parse_args().binary.resolve()
+    cases = {mode: run_case(binary, mode) for mode in CASES}
+    print(json.dumps(dict(status='pass', dll_sha256=sha256(binary.read_bytes()).hexdigest(), cases=cases), indent=2))
+
+
+if __name__ == '__main__':
+    main()

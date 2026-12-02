@@ -31,6 +31,31 @@ def test_optional_finite_diagnostics_retained(cause, kind):
     assert sanitize_native_runtime_failure(data) == data
 
 
+@pytest.mark.parametrize('step', [1, 2, 3, 4])
+def test_replay_substep_survives_diagnostic_filter(step):
+    data = dict(failure(), replay_step=step)
+    assert sanitize_native_runtime_failure(data) == data
+
+
+@pytest.mark.parametrize('step', [True, 0, 5, 'private'])
+def test_invalid_replay_substep_does_not_enter_diagnostic(step):
+    assert sanitize_native_runtime_failure(dict(failure(), replay_step=step)) == failure()
+
+
+@pytest.mark.parametrize('label,retained', [
+    ('Character.OnSkillFinish', True), ('Enemy.OnFinish', True),
+    ('PRIVATE_PATH_AND_TOKEN', False), ('Character.OnSkillFinish\nPRIVATE', False),
+    (None, False), (1, False),
+])
+def test_runtime_hook_name_uses_the_finite_label_set(label, retained):
+    expected = failure()
+    if retained:
+        expected['record']['hook'] = label
+    data = failure()
+    data['record']['hook'] = label
+    assert sanitize_native_runtime_failure(data) == expected
+
+
 @pytest.mark.parametrize('key,value', [
     ('version', True), ('version', 2), ('ticket', '018078444'),
     ('ticket', str(2**64)), ('ticket', 18078444), ('hook_id', True),
@@ -89,3 +114,38 @@ def test_finite_gap_survives_normal_and_debug_capture_without_message(tmp_path, 
     assert 'PRIVATE_PATH_AND_TOKEN' not in text
     row, = [r for r in map(json.loads, text.splitlines()) if r['kind'] == 'native_hook_request_failed']
     assert row['data']['runtime_failure'] == expected
+
+
+@pytest.mark.parametrize('debug', [False, True])
+def test_replay_recovery_first_cause_survives_normal_and_debug_journal(tmp_path, debug):
+    expected = dict(failure(), cause=3, replay_step=3)
+    expected['record']['hook'] = 'Character.OnSkillFinish'
+    data = deepcopy(expected)
+    data['message'] = 'PRIVATE_PATH_AND_TOKEN'
+    data['record']['address'] = 'PRIVATE_PATH_AND_TOKEN'
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+            header=lambda source, **kwargs: dict(kind='log_header', data=kwargs),
+            debug_mode=debug) as journal:
+        journal.write('native_replay_recovery_required', dict(
+            generation=7, runtime_failure=data, message='PRIVATE_PATH_AND_TOKEN'))
+    log, = tmp_path.glob('wpf-*.jsonl')
+    text = log.read_text(encoding='utf-8')
+    assert 'PRIVATE_PATH_AND_TOKEN' not in text
+    row, = [r for r in map(json.loads, text.splitlines())
+            if r['kind'] == 'native_replay_recovery_required']
+    assert row['data']['generation'] == 7
+    assert row['data']['runtime_failure'] == expected
+    assert set(row['data']) <= {'generation', 'runtime_failure', 'utc'}
+
+
+@pytest.mark.parametrize('debug', [False, True])
+@pytest.mark.parametrize('generation', [True, 0, 2**53, 'PRIVATE_PATH_AND_TOKEN'])
+def test_replay_recovery_rejects_invalid_generation(tmp_path, debug, generation):
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+            header=lambda source, **kwargs: dict(kind='log_header', data=kwargs),
+            debug_mode=debug) as journal:
+        journal.write('native_replay_recovery_required', dict(generation=generation,
+                                                            runtime_failure=failure()))
+    for log in tmp_path.glob('wpf-*.jsonl'):
+        assert all(row['kind'] != 'native_replay_recovery_required'
+                   for row in map(json.loads, log.read_text(encoding='utf-8').splitlines()))

@@ -4,7 +4,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),{isProxy}=require('util').types;
 const c=vm.createContext({isProxy});
 vm.runInContext(`
-let status=0,poison=false,lease=true,live=0,endCalls=0,prefixCalls=0;
+ let status=0,poison=false,lease=true,live=0,endCalls=0,prefixCalls=0,structuralMarks=0;
 function __read(){live++;throw Error('LIVE');}function __pid(){return 1;}function __nativeActive(){return 0;}
 function __nativeOwnedLease(ticket){return lease&&ticket==='17';}
 function __nativeOwnedStatus(){return status;}
@@ -12,6 +12,7 @@ function __nativeOwnedPoint(role,cp){return cp===0?((1<<24)|7):(9<<16);}
 function __nativeOwnedRead(role,cp,id,address,size){if(cp!==0||role!=='body'||address!==4096n){status=9;poison=true;return;}status=0;const b=new ArrayBuffer(size);if(size)new Uint8Array(b)[0]=251;return b;}
 function __nativeOwnedScalar(role,cp,id,address,kind){if(cp!==0||role!=='body'||address!==4096n||kind!==0){status=9;poison=true;return;}status=0;return 251;}
 function __nativeReplayHealthy(){return !poison;}
+ function __nativeMarkReplayStructural(){structuralMarks++;}
 function header(edge=0,closed=0){const b=new ArrayBuffer(176),v=new DataView(b);v.setBigUint64(0,17n,true);v.setBigUint64(8,9007199254740993n,true);v.setBigUint64(7*8,2n,true);v.setBigUint64(8*8,3n,true);v.setBigUint64(17*8,31n,true);v.setBigUint64(18*8,BigInt(edge),true);v.setBigUint64(19*8,BigInt(closed),true);return b;}
 function argumentsBytes(count){const b=new ArrayBuffer(count*8),v=new DataView(b);for(let i=0;i<count;i++)v.setBigUint64(i*8,i===0?0xffffffffffffffffn:BigInt(i),true);return b;}
 function rejects(fn){try{fn();return false;}catch(error){return true;}}
@@ -29,10 +30,33 @@ globalThis.leaveFacts={sameReceiver:leave[3]===receiver,thread:receiver.threadId
 globalThis.retained={invocation:entry[0].invocation_id,epoch:entry[0].facts.mode_epoch,scopeEpoch:entry[0].facts.scope_mode_epoch,args:receiver.args.map(p=>p.toString())};
 globalThis.failures=[];
 function failure(name,operation){const before=endCalls,thrown=rejects(operation);failures.push({name,thrown,ends:endCalls-before,active:__arkdpsReplayActive()});status=0;poison=false;}
-failure('callback',()=>__arkdpsReplayDispatch(header(),()=>{throw Error('callback failed');},{},argumentsBytes(1),1,prefix,0n));
+ let coerced=0;
+ const unusualError={get toString(){coerced++;throw Error('unexpected error formatting');}};
+ const beforeCallback=endCalls,beforeCallbackPrefix=prefixCalls;
+ globalThis.failedCallback=__arkdpsReplayDispatch(header(1,1),()=>{throw unusualError;},{},0n,0,prefix);
+ globalThis.callbackFacts={sameError:failedCallback[6]===unusualError,ends:endCalls-beforeCallback,
+  active:__arkdpsReplayActive(),prefixCalls:prefixCalls-beforeCallbackPrefix,coerced};
+ globalThis.undefinedCallback=__arkdpsReplayDispatch(header(1,1),()=>{throw undefined;},{},0n,0,prefix);
 failure('prefix',()=>__arkdpsReplayDispatch(header(1,1),()=>{},{},0n,0,()=>{throw Error('prefix failed');}));
 failure('arguments',()=>__arkdpsReplayDispatch(header(),()=>{},{},argumentsBytes(1),2,prefix,0n));
-failure('masked-read',()=>__arkdpsReplayDispatch(header(),args=>args[1],{},argumentsBytes(3),1,prefix,0n));
+ globalThis.maskedRead=__arkdpsReplayDispatch(header(),args=>args[1],{},argumentsBytes(3),1,prefix,0n);
+ const beforeAllocationMark=structuralMarks,ErrorConstructor=Error;
+ Error=function(){throw undefined;};
+ try{
+  globalThis.markerAfterAllocationFailure=__arkdpsReplayDispatch(header(1,1),()=>{
+   try{__arkdpsReplayGap('captured argument unavailable');}catch(ignored){}
+  },{},0n,0,prefix);
+ }finally{Error=ErrorConstructor;}
+ globalThis.nativeAllocationMarks=structuralMarks-beforeAllocationMark;
+ const beforeGraphFailure=structuralMarks;
+ failure('graph-publication',()=>__arkdpsReplayDispatch(header(1,1),()=>{
+  __arkdpsReplayDisallowQueueRecovery();throw Error('graph publication failed');
+ },{},0n,0,prefix));
+ globalThis.graphFailureMarks=structuralMarks-beforeGraphFailure;
+ const countedEnd=__arkdpsReplayEnd;
+ __arkdpsReplayEnd=compact=>{countedEnd(compact);throw Error('replay cleanup failed');};
+ failure('cleanup',()=>__arkdpsReplayDispatch(header(1,1),()=>{throw Error('callback failed');},{},0n,0,prefix));
+ __arkdpsReplayEnd=countedEnd;
 const healthy=__nativeReplayHealthy;__nativeReplayHealthy=undefined;
 failure('health-missing',()=>__arkdpsReplayDispatch(header(),()=>{throw Error('callback must not run');},{},argumentsBytes(1),1,prefix,0n));__nativeReplayHealthy=healthy;
 __nativeReplayHealthy=()=>1;failure('health-type',()=>__arkdpsReplayDispatch(header(),()=>{},{},argumentsBytes(1),1,prefix,0n));__nativeReplayHealthy=healthy;
@@ -40,6 +64,9 @@ lease=false;failure('lease',()=>__arkdpsReplayDispatch(header(),()=>{},{},argume
 const beforePoisonPrefix=prefixCalls;
 globalThis.poisoned=__arkdpsReplayDispatch(header(1,1),()=>{__nativeOwnedRead('body',99,-1,4096n,1);__nativeOwnedScalar('body',0,-1,4096n,0);},{},0n,0,prefix);
 globalThis.poisonFacts={prefixCalls:prefixCalls-beforePoisonPrefix,lastStatus:status,active:__arkdpsReplayActive()};poison=false;status=0;
+ globalThis.poisonedThrow=__arkdpsReplayDispatch(header(1,1),()=>{
+  __nativeOwnedRead('body',99,-1,4096n,1);throw Error('callback with native poison');
+ },{},0n,0,prefix);poison=false;status=0;
 const beforeGapPrefix=prefixCalls;
 globalThis.caughtGap=__arkdpsReplayDispatch(header(1,1),()=>{try{__arkdpsReplayGap('caught own structure');}catch(ignored){}},{},0n,0,prefix);
 globalThis.gapPrefixCalls=prefixCalls-beforeGapPrefix;
@@ -59,7 +86,15 @@ assert.deepEqual(Array.from(c.entryFacts.args),['0xffffffffffffffff','0x1','0x2'
 assert.equal(c.leave[2],true);assert.equal(c.leave[1].value,251);assert.equal(c.leaveFacts.result,'0xfedcba9876543210');assert.equal(c.leaveFacts.active,false);assert.equal(c.leaveFacts.endCalls,2);assert.equal(c.leaveFacts.prefixCalls,1);
 assert.equal(c.retained.invocation,'9007199254740993');assert.equal(c.retained.epoch,2);assert.equal(c.retained.scopeEpoch,3);
 for(const item of c.failures){assert(item.thrown,item.name);assert.equal(item.active,false,item.name);assert.equal(item.ends,item.name==='lease'?0:1,item.name);}
+ assert.equal(c.failedCallback[2],false);assert.equal(c.failedCallback[4],null);assert.equal(c.failedCallback[5],1);
+ assert.deepEqual(JSON.parse(JSON.stringify(c.callbackFacts)),{sameError:true,ends:1,active:false,prefixCalls:0,coerced:0});
+ assert.equal(c.undefinedCallback[5],1);assert.equal(c.undefinedCallback[6],undefined);
+ assert.equal(c.maskedRead[2],false);assert.equal(c.maskedRead[5],undefined);assert.equal(c.maskedRead[7],true);assert.deepEqual(Array.from(c.maskedRead[4].codes),[18]);
+ assert.equal(c.markerAfterAllocationFailure[1],undefined);assert.equal(c.markerAfterAllocationFailure[2],false);
+ assert.equal(c.markerAfterAllocationFailure[5],undefined);assert.equal(c.markerAfterAllocationFailure[7],true);assert.equal(c.nativeAllocationMarks,1);
+ assert.equal(c.graphFailureMarks,1);
 assert.equal(c.poisoned[2],false);assert.equal(c.poisoned[1],undefined);assert.equal(c.poisonFacts.prefixCalls,0);assert.equal(c.poisonFacts.lastStatus,0);assert.equal(c.poisonFacts.active,false);
+ assert.equal(c.poisonedThrow[2],false);assert.equal(c.poisonedThrow[5],undefined);
 assert.equal(c.caughtGap[2],false);assert.equal(c.gapPrefixCalls,0);
 for(const item of c.small){assert(item.array);assert.equal(item.proxy,false);assert.equal(item.keys.length,item.count);assert(item.stable);if(item.descriptor)assert.deepEqual(JSON.parse(JSON.stringify(item.descriptor)),{writable:true,enumerable:true,configurable:true});}
 assert.deepEqual(Array.from(c.large),[true,true,true]);assert.equal(c.liveCount,0);
@@ -74,7 +109,7 @@ vm.runInContext(`globalThis.metadataGap=__arkdpsReplayDispatch(header(1,1),()=>{
  try{__arkdpsReplayGap('unverified cold metadata 0xDEADBEEF:8');}catch(ignored){}
 },{},0n,0,prefix);`,c,{filename:'event-probe.js'});
 assert.equal(c.entry.length,4);assert.equal(c.leave.length,4);
-assert.equal(c.metadataGap.length,5);assert.equal(c.metadataGap[2],false);
+ assert.equal(c.metadataGap.length,8);assert.equal(c.metadataGap[2],false);assert.equal(c.metadataGap[7],true);
 assert.equal(c.metadataGap[4].metadata_read_size,8);
 assert.deepEqual(Array.from(c.metadataGap[4].codes),[1]);
 assert(c.metadataGap[4].frames.some(f=>f[0]===1&&f[1]>0));

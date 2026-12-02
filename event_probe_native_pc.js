@@ -240,6 +240,7 @@ let nativeCaptureScopeRevision=0;
 const nativeCaptureScopes=new Map();
 function publishNativeCaptureScope(){
  if(globalThis.arkdpsNativeAsyncCapture!==true)return;
+ __arkdpsReplayDisallowQueueRecovery();
  if(typeof __publishCaptureScope!=='function')throw new Error('native scope publisher unavailable');
  const revision=++nativeCaptureScopeRevision;
  if(!Number.isSafeInteger(revision))throw new Error('native capture scope revision exhausted');
@@ -927,6 +928,7 @@ function publishNativeCapturePublication(binding,capturedRecord=null){
  const body=nativeAutoBodyCache?.body;
  if(!binding)return;
  if(binding.native_autochess_context&&(binding.native_autochess_context.status!=='available'||!body?.allInputsGuarded||!body.read?.guards))return;
+ __arkdpsReplayDisallowQueueRecovery();
  if(!binding.native_autochess_context){
   const roots=['controller','native','logger','stats','level'].map(k=>binding.native_identity[k]).join(':');
   const graph=nativeCaptureScopeGraph({autochess:false,identity:binding.native_identity,roots,scopeGuards:[],addresses:{}},nativeAutoStage,clock,++nativeCaptureScopeRevision);
@@ -1108,7 +1110,7 @@ function capturedWarmInactivePoint(graph){
  if(roots.some(field=>!field)||clocks.some(field=>!field)||roots[0].guard_id!==roots[1].guard_id||clocks[0].guard_id!==clocks[1].guard_id)return null;
  const header=nativeWarmInactiveHeaders.get(graph),compiled=header?compileCapturedScopeReads(graph):null;
  const readHeader=header?((side,when)=>{
-  if(__arkdpsReplay.structural.length)return null;
+  if(__arkdpsReplay.structuralFailed||__arkdpsReplay.structural.length)return null;
   const index=side==='open'?0:1,roles=['scope.open.2','scope.close.2',
    'scope.stage_text.before','scope.stage_text.after',...header.guards.flat(),
    ...['controller.class','controller.native','controller.logger','controller.level','native.owner',
@@ -1130,7 +1132,7 @@ function capturedWarmInactivePoint(graph){
    return __arkdpsReplayWitness(states[index].role,()=>controller.add(0x228).readS32());
   }));
  },side=>__arkdpsReplayWitness(clocks[side==='open'?0:1].role,()=>checkedNativeView(clockAddress,12)),readHeader);
- if(__arkdpsReplay.structural.length||point?.noncombat_header&&__arkdpsReplay.native&&
+ if(__arkdpsReplay.structuralFailed||__arkdpsReplay.structural.length||point?.noncombat_header&&__arkdpsReplay.native&&
     (typeof __nativeReplayHealthy!=='function'||__nativeReplayHealthy()!==true))return null;
  return point;
 }
@@ -1258,7 +1260,7 @@ function prepareCapturedColdBinding(record){
   // A burst of proven cleanup must not spend a graph revision per callback.
   let inactive=null;
   __arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,false,point=>{inactive=point;},true));
-  if(inactive?.frame===0&&inactive.game_time===0&&__arkdpsReplay.structural.length===0&&
+  if(inactive?.frame===0&&inactive.game_time===0&&!__arkdpsReplay.structuralFailed&&__arkdpsReplay.structural.length===0&&
      (!__arkdpsReplay.native||__nativeReplayHealthy()===true)){
    rememberInactive(inactive);
    if(nativeInactiveRecords.has(record)){
@@ -1269,6 +1271,7 @@ function prepareCapturedColdBinding(record){
  }
  // Never validate an old body's addresses against a newly discovered scope.
  // Its complete tree was copied in THIS native record, under fresh roots/clock.
+ __arkdpsReplayDisallowQueueRecovery();
  discardAutoChessBody();nativeAutoCache=null;
  nativeCaptureColdRebuilding=true;
  try{

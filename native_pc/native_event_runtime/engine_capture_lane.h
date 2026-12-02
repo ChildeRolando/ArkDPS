@@ -28,10 +28,11 @@ inline std::uint64_t pin_mode_entry(std::atomic<unsigned>& active,
 }
 enum class LaneFault : unsigned { none=0, thread_identity=1, threads_full=2, depth_full=3, queue_full=4,
     invalid_stack=5, replay_structure=6, invalid_record=7, live_replay_access=8, publication_failure=9,
-    retention_full=10 };
+    retention_full=10, replay_exception=11 };
 inline bool recoverable_queue_fault(unsigned fault) noexcept {
     return fault==static_cast<unsigned>(LaneFault::queue_full)
-        || fault==static_cast<unsigned>(LaneFault::retention_full);
+        || fault==static_cast<unsigned>(LaneFault::retention_full)
+        || fault==static_cast<unsigned>(LaneFault::replay_exception);
 }
 inline void record_lane_fault(std::atomic<unsigned>& failure,LaneFault fault,
                               std::atomic<unsigned>* terminal_failure=nullptr) noexcept {

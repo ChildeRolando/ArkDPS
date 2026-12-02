@@ -262,7 +262,10 @@ def sanitize_native_runtime_failure(data):
                 or type(record.get('hook_id')) is not int or not 0 <= record['hook_id'] <= 511
                 or type(record.get('edge')) is not int or record['edge'] not in (0, 1)):
             return None
+        label = record.get('hook')
         record = {key: record[key] for key in ('ticket', 'hook_id', 'edge')}
+        if type(label) is str and label in _ASYNC_HOOK_LABELS:
+            record['hook'] = label
     lines = []
     for item in data['script_lines']:
         if (type(item) is not dict or type(item.get('source')) is not int
@@ -272,6 +275,8 @@ def sanitize_native_runtime_failure(data):
         lines.append({key: item[key] for key in ('source', 'line')})
     result = dict(version=1, stage=data['stage'], cause=data['cause'],
                   json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
+    if type(data.get('replay_step')) is int and 1 <= data['replay_step'] <= 4:
+        result['replay_step'] = data['replay_step']
     kind = data.get('exception_kind')
     if (type(kind) is int and kind in (0, 1, 2)
             and (kind != 1 or data['cause'] == 1)

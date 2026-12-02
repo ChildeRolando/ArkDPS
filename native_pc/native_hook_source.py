@@ -1492,6 +1492,15 @@ class NativeHookEventProbe:
             if type(generation) is not int or generation != self._native_queue_generation:
                 raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
+            if result.get('native_queue_failure_code') == 11:
+                from metrics import sanitize_native_runtime_failure
+                failure = sanitize_native_runtime_failure(result.get('runtime_failure'))
+                if self._timing_sink is not None:
+                    try:
+                        self._timing_sink('native_replay_recovery_required', dict(
+                            generation=generation, runtime_failure=failure))
+                    except Exception:
+                        pass
             raise ObserverReadRetry('ArkPie 原生事件队列等待恢复')
         if operation == 'mark' and isinstance(result, dict):
             self._audit_capture_pressure(result)
