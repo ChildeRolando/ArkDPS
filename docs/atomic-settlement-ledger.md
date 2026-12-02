@@ -112,4 +112,18 @@ dev.12 只允许在同一事务、线程、已认证时钟和 scope 内，目标
 
 ## dev.13：客户端 2.8.01 兼容
 
-以 rc.55 的正式提交 `51b021c` 同步官服 PC 和 MuMu 2.8.01 的构建指纹与采集布局。PC 的 ArkPie 和 Frida 通过同一已验证构建选择角色 UID、敌人入场和卫戍布局。开发包继续用 `--version 1.0.0 --dev-label 13 --atomic-hp-main`，沿用 dev.12 的 v8 生产、消费与实机验收口径。rc.55 的普通路径实测涵盖 LS-1（官服 PC ArkPie）和 LS-5（MuMu），本候选还需实机验证卫戍交接与逐击账本。 [rc.55 发布记录](https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.55)
+以 rc.55 的正式提交 `51b021c` 同步官服 PC 和 MuMu 2.8.01 的构建指纹与采集布局。PC 的 ArkPie 和 Frida 通过同一已验证构建选择角色 UID、敌人入场和卫戍布局。开发包继续用 `--version 1.0.0 --dev-label 13 --atomic-hp-main`，沿用 dev.12 的 v8 生产、消费与实机验收口径。rc.55 的普通路径实测涵盖 LS-1（官服 PC ArkPie）和 LS-5（MuMu）。 [rc.55 发布记录](https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.55)
+
+### ArkPie 实机对账
+
+2026-12-02 至 12-03，dev.13 / `5c3caef` 在官服 PC 2.8.01 的 `win-x64:814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81` 完成卫戍试打。证据为本机 `E:/Desktop/ArkDPS/collector/runtime/captures` 下 `wpf-20261202-150939-515076-6173dfd598374f59a14e9ebf32e14e74` 的第 000003–000010 段，复核范围 534695430 字节。前两段已轮转，第 7 回合前半段只有归档汇总。第 8–15 回合用于逐击和战绩对账，保留日志的业务序号仍有缺位。
+
+产品校验器在保留前缀解析到 4116 笔待提交命中与 4089 条根提交。4089 笔经认证的 HP 均与原始和桌面影子诊断一致。15 笔与旧事件金额不同，按小局和角色 UID 在 7 条归档角色账中逐笔汇总，保存金额均吻合 canonical HP。27 笔回退分属 5 个根，原因均为缺少独立关闭端点。保留的逐击诊断没有 `hp_discontinuous`。日志哈希和逐回合对账汇总保存在工作区 `runtime/atomic-ledger-dev13/arkpie-canonical-hp-live-reconciliation.json`。
+
+第 7–15 回合的 9 条有命中归档均为 `finished`，另有 16 条零命中片段保持 `gap`。第 11 回合第 53 代从零点建立覆盖，旧游标 4761，后继窗口开启于 4777、关闭于 4784。原始分页完整覆盖 4762–4784。用同一产品归约器回放，只替换旧关闭判定得到 `gap`，dev.13 得到与实机一致的 `finished`。两次回放均保留 120 笔命中、154224 HP 和旧回合截止时间。第 13 回合的 569 笔也完整归档。
+
+第 000003–000008 段中有 10 个已认证根同时具备终点 setter、同钟同目标的 HP 为零离场证据，以及零扣血且无业务命中的同目标法伤子帧，其中 6 个涉及仇白。第 10 回合的根 1638 将 1344.815975 HP 记入物理帧，法伤子帧为零。日志可确认这种结算形态，仍缺 setter 返回边和子帧进入边的先后证据，无法证明每次都命中 dev.12 新增的在途 writer 分支。
+
+### Frida 调试
+
+同一候选切换至官服 PC Frida 后，调试模式记录观察者已就绪。其后约 93 秒内的 457 次 `mark` 请求均未产生可接纳水位，其中 456 次为 `ObserverReadRetry`，另一次为 `CallbackBusyMark`，耗时中位数为 1.05 毫秒。宿主独立采样两次报 `battle_object_class_mismatch`（第 000010 段第 2130、2132 行），本段没有接受战局样本或事件批次，因而没有进入 v8 入账。ArkPie 运行中也有 5 次相同的暂时中断。Frida 的请求回执仅记录异常类型，仍缺导致持续拒收的具体来源。进一步定位需要保留有限的 producer、transport 和 host binding 拒收原因，战局对象和事件水位的准入条件仍按原有证据校验。
