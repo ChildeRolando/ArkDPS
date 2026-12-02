@@ -1493,7 +1493,6 @@ class NativeHookEventProbe:
                 raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
             if result.get('native_queue_failure_code') == 11:
-                from metrics import sanitize_native_runtime_failure
                 failure = sanitize_native_runtime_failure(result.get('runtime_failure'))
                 if self._timing_sink is not None:
                     try:
