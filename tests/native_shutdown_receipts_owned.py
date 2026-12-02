@@ -91,7 +91,10 @@ def fatal_case(fixture, binary, *, drop, historical=False):
         except ObserverReadRetry as exc:
             assert drop and not hasattr(exc, 'runtime_failure')
         except RuntimeError as exc:
-            assert not drop and exc.runtime_failure == wire['runtime_failure']
+            from metrics import sanitize_native_runtime_failure
+            # Owned fixture labels are intentionally outside the product hook
+            # allowlist. Compare the same finite diagnostic the client admits.
+            assert not drop and exc.runtime_failure == sanitize_native_runtime_failure(wire['runtime_failure'])
         else:
             raise AssertionError('a fatal projection produced a successful mark')
         first = wire['runtime_failure']
