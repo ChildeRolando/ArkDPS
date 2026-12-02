@@ -184,6 +184,13 @@ def _shadow_diagnostics(batch, *, limit):
         if issue not in ('transaction_incomplete', 'cross_thread', 'hp_discontinuous',
                          'closing_hp_unavailable', 'hp_residual'):
             issue = None if hp_verified else 'incomplete_diagnostic'
+        cause = raw.get('hp_discontinuity_cause')
+        if issue == 'hp_discontinuous' and cause in (
+                'hp_before_mismatch', 'max_hp_before_mismatch', 'writer_context_changed',
+                'max_hp_lifecycle_close', 'pending_writer_overlap', 'post_finish_repeated',
+                'post_finish_recycled', 'post_finish_fake_death', 'post_finish_reborn',
+                'post_finish_hp_setter', 'post_finish_max_hp_setter', 'post_finish_child_exit'):
+            ledger['hp_discontinuity_cause'] = cause
         # These counts localize an observed terminal writer. They do not take
         # part in the damage/conservation calculation or become event fields.
         for key in ('completed_hp_writers', 'terminal_hp_writers', 'fake_death_hp_writers'):
@@ -194,6 +201,9 @@ def _shadow_diagnostics(batch, *, limit):
         if (type(post_finish) is int and 0 < post_finish <= 64
                 and ledger.get('terminal_hp_writers', 0) > 0):
             ledger['post_finish_zero_frames'] = post_finish
+            post_finish_exit = raw.get('post_finish_zero_exit_frames')
+            if type(post_finish_exit) is int and 0 < post_finish_exit <= post_finish:
+                ledger['post_finish_zero_exit_frames'] = post_finish_exit
         # HP endpoint conservation does not prove all debits have a frame and
         # a distinct canonical event. Recheck that separate diagnostic fact;
         # old notes lacking it remain HP-only, never silently upgraded.

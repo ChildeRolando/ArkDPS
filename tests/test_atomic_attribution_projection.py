@@ -75,6 +75,27 @@ def test_attribution_never_overrides_failed_hp_conservation():
     assert row['hp_verified'] is row['frame_attribution_verified'] is False
 
 
+def test_hp_discontinuity_cause_requires_a_matching_issue_and_known_label():
+    note = complete_note()
+    ledger = note['ledger']
+    ledger['hp_discontinuity_cause'] = 'post_finish_child_exit'
+    assert 'hp_discontinuity_cause' not in projected(note)['ledger']
+    ledger['hp_issue'] = 'hp_discontinuous'
+    assert projected(note)['ledger']['hp_discontinuity_cause'] == 'post_finish_child_exit'
+    ledger['hp_discontinuity_cause'] = 'raw source 0x123'
+    assert 'hp_discontinuity_cause' not in projected(note)['ledger']
+
+
+@pytest.mark.parametrize('count', [0, 3, True, '1', None])
+def test_post_finish_exit_count_stays_within_the_retained_entry_count(count):
+    note = complete_note()
+    note['ledger'].update(terminal_hp_writers=1, post_finish_zero_frames=2,
+                          post_finish_zero_exit_frames=count)
+    assert 'post_finish_zero_exit_frames' not in projected(note)['ledger']
+    note['ledger']['post_finish_zero_exit_frames'] = 2
+    assert projected(note)['ledger']['post_finish_zero_exit_frames'] == 2
+
+
 @pytest.mark.parametrize('value', [1, 'true', False, None])
 def test_attribution_flag_requires_literal_true(value):
     note = complete_note()

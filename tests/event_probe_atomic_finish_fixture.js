@@ -61,14 +61,18 @@ function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,d
   if(postFinish==='uid')f.write(target.add(0x18),502);
   if(postFinish==='nonzero')f.write(target.add(0x40),fixed(1));
   apply.onEnter.call(callback,[target,followup]);
-  if(postFinish==='setter'||postFinish==='rebase'){
-   const setter=postFinish==='setter'?hp:f.callback('OnAttributeDirty',f.entity);
+  if(['setter','setter_then_fake_death','rebase'].includes(postFinish)){
+   const setter=postFinish==='rebase'?f.callback('OnAttributeDirty',f.entity):hp;
    const write={threadId:1};
    setter.onEnter.call(write,[target,f.ptr(0),f.ptr(fixed(1500))]);
    setter.onLeave.call(write);
   }
+  if(postFinish==='leave_nonzero')f.write(target.add(0x40),fixed(1));
+  if(postFinish==='leave_uid')f.write(target.add(0x18),502);
   apply.onLeave.call(callback);
-  if(postFinish==='fake_after_child')fakeDeath();
+  if(postFinish==='leave_nonzero')f.write(target.add(0x40),fixed(0));
+  if(postFinish==='leave_uid')f.write(target.add(0x18),501);
+  if(['fake_after_child','setter_then_fake_death'].includes(postFinish))fakeDeath();
   if(postFinish==='uid')f.write(target.add(0x18),501);
   if(postFinish==='nonzero')f.write(target.add(0x40),fixed(0));
  }
@@ -96,6 +100,29 @@ function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,d
  return {platform,owned,replay,notes,events,childSequence,
    legacyUnchanged:batch.events.every(e=>!('atomic_settlement' in e)),counts};
 }
+function crossTargetFinish(nativePcLayout){
+ const {f,source,explicit,enemy}=harness({main:true,nativePcLayout});
+ const a=enemy('enemy_9029_acfnc_2',501),b=enemy('enemy_9017_achunt',502);
+ f.write(a.add(0x40),fixed(100));f.write(b.add(0x40),fixed(80));
+ const held=require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,a,b],
+  {hpWriters:true,finishWitnesses:true});
+ const apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity),
+  finish=f.callback('OnFinish',f.enemyClass);
+ const parent=f.modifier(source,a,30,0,1),child=f.modifier(explicit,b,80,0,2),
+  zero=f.modifier(source,b,1,0,2);
+ const outer={threadId:1},nested={threadId:1},followup={threadId:1},first={threadId:1},
+  last={threadId:1},death={threadId:1};
+ apply.onEnter.call(outer,[a,parent]);hp.onEnter.call(first,[a]);
+ f.write(a.add(0x40),fixed(70));f.write(parent.add(0x48),fixed(-30));hp.onLeave.call(first);
+ apply.onEnter.call(nested,[b,child]);hp.onEnter.call(last,[b]);
+ f.write(b.add(0x40),fixed(0));f.write(child.add(0x48),fixed(-80));f.write(b.add(0x158),2);
+ finish.onEnter.call(death,[b,f.ptr(2)]);
+ apply.onEnter.call(followup,[b,zero]);apply.onLeave.call(followup);
+ finish.onLeave.call(death);hp.onLeave.call(last);
+ apply.onLeave.call(nested);apply.onLeave.call(outer);
+ const replay=held.finish(),batch=f.context.rpc.exports.readEvents(0,f.mark().sequence);
+ return {replay,events:batch.events,notes:batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow')};
+}
 module.exports={run};
 if(require.main===module){
  const reports={};
@@ -111,8 +138,12 @@ if(require.main===module){
   direct:run({direct:true,postFinish:'zero'}),off:run({wire:false,postFinish:'zero'}),
   owned:run({owned:true,main:true,postFinish:'zero'}),
   ...(process.argv[2]?{owned_pc_2801:run({owned:true,main:true,postFinish:'zero',nativePcLayout:JSON.parse(process.argv[2])})}:{}),
-  invalid:Object.fromEntries(['thread','uid','nonzero','setter','rebase','fake_death','fake_after_finish','fake_after_child']
+  invalid:Object.fromEntries(['thread','uid','nonzero','setter','rebase','fake_death','fake_after_finish',
+   'fake_after_child','setter_then_fake_death']
    .map(fault=>[fault,run({main:true,postFinish:fault})])),
  };
+ reports.postFinishBadExit=Object.fromEntries(['leave_nonzero','leave_uid'].map(fault=>[fault,
+  run({main:true,owned:true,postFinish:fault,nativePcLayout:process.argv[2]?JSON.parse(process.argv[2]):undefined})]));
+ reports.crossTarget=crossTargetFinish(process.argv[2]?JSON.parse(process.argv[2]):undefined);
  console.log(JSON.stringify(reports));
 }

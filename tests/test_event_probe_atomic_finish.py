@@ -127,15 +127,51 @@ def test_post_finish_child_at_zero_does_not_invalidate_the_recorded_terminal_wri
         assert frames[-1]['event_sequence'] is None
 
 
-@pytest.mark.parametrize('fault', ['thread', 'uid', 'nonzero', 'setter', 'rebase', 'fake_death',
-                                   'fake_after_finish', 'fake_after_child'])
-def test_post_finish_child_rejects_changed_identity_or_an_unobserved_followup_write(reports, fault):
+@pytest.mark.parametrize('fault,cause', [
+    ('thread', None), ('uid', 'pending_writer_overlap'), ('nonzero', 'pending_writer_overlap'),
+    ('setter', 'post_finish_hp_setter'), ('rebase', 'post_finish_max_hp_setter'),
+    ('fake_death', 'pending_writer_overlap'), ('fake_after_finish', 'pending_writer_overlap'),
+    ('fake_after_child', 'post_finish_fake_death'),
+    ('setter_then_fake_death', 'post_finish_hp_setter'),
+])
+def test_post_finish_child_rejects_changed_identity_or_an_unobserved_followup_write(reports, fault, cause):
+    from desktop_bridge import _shadow_diagnostics
+
     report = reports['postFinish']['invalid'][fault]
     parent = next(note for note in report['notes'] if note['parent_frame_id'] == 0)
     assert parent['hp_verified'] is False
+    assert parent['ledger'].get('hp_discontinuity_cause') == cause
+    projected, = _shadow_diagnostics({'hp_context': [parent]}, limit=1)
+    assert projected['ledger'].get('hp_discontinuity_cause') == cause
     # A later contradiction can reject the root after a qualifying child.
     if fault == 'fake_after_child':
         assert parent['ledger']['post_finish_zero_frames'] == 1
     resolutions = atomic_hp_resolutions(report['events'], 8, 1)
     assert parent['event_sequence'] in resolutions
     assert all(hp is None for hp in resolutions.values())
+
+@pytest.mark.parametrize('fault', ['leave_nonzero', 'leave_uid'])
+def test_owned_post_finish_child_requires_its_own_zero_hp_exit(reports, fault):
+    report = reports['postFinishBadExit'][fault]
+    parent = next(note for note in report['notes'] if note['parent_frame_id'] == 0)
+    assert parent['ledger']['hp_after'] == 0
+    assert parent['ledger']['post_finish_zero_frames'] == 1
+    assert parent['hp_verified'] is False
+    assert parent['ledger']['hp_discontinuity_cause'] == 'post_finish_child_exit'
+    resolved = atomic_hp_resolutions(report['events'], 8, 1)
+    assert resolved[parent['event_sequence']] is None
+    assert report['replay']['late_live_reads'] == 0
+
+
+def test_cross_target_exit_is_observed_without_substituting_for_root_close(reports):
+    report = reports['crossTarget']
+    parent, child = sorted(report['notes'], key=lambda note: note['target_uid'])
+    assert parent['hp_verified'] is True
+    assert child['ledger']['post_finish_zero_frames'] == 1
+    assert child['ledger']['post_finish_zero_exit_frames'] == 1
+    assert child['ledger']['hp_after'] is None
+    assert child['ledger']['hp_issue'] == 'closing_hp_unavailable'
+    assert atomic_hp_resolutions(report['events'], 8, 1) == {
+        parent['event_sequence']: 30, child['event_sequence']: None,
+    }
+    assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
