@@ -4,13 +4,13 @@
 const {harness,shadowHits}=require('./event_probe_atomic_ledger_fixture.js');
 const vm=require('node:vm');
 const fixed=x=>BigInt(Math.round(x*4294967296));
-function run({platform='native_pc',owned=false,wire=true,fault=null,direct=false,repeat=false,recycle=false}={}){
- const {f,source,explicit,enemy}=harness({platform,wire});
+function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,direct=false,repeat=false,recycle=false,postFinish=null}={}){
+ const {f,source,explicit,enemy}=harness({platform,wire,main});
  const target=enemy('enemy_9029_acfnc_2',501);
  f.write(target.add(0x40),fixed(1261.131514661247));
  const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,target],{hpWriters:true,finishWitnesses:true}):null;
  const apply=f.callback('ApplyModifier',f.entity),hp=f.callback(direct?'SetHpInternalDirectly':'SetHpInternal',f.entity),
-  finish=f.callback('OnFinish',f.enemyClass);
+  finish=f.callback(postFinish==='fake_death'?'DoFakeDeath':'OnFinish',f.enemyClass);
  const parent=f.modifier(source,target,1500,0,1),child=f.modifier(explicit,target,344.22299949172884,0,3);
  const outer={threadId:1},nested={threadId:1},first={threadId:1},last={threadId:1},death={threadId:1};
  apply.onEnter.call(outer,[target,parent]);
@@ -20,7 +20,7 @@ function run({platform='native_pc',owned=false,wire=true,fault=null,direct=false
  const childSequence=f.mark().sequence;
  // Early read/ACK cannot lose the later root's final shadow receipt.
  const early=f.context.rpc.exports.readEvents(0,childSequence);
- f.context.rpc.exports.ackEvents(childSequence);
+ if(!main)f.context.rpc.exports.ackEvents(childSequence);
  const attribute={threadId:1};
  const dirty=fault==='attribute'?f.callback('OnAttributeDirty',f.entity):null;
  if(dirty)dirty.onEnter.call(attribute,[target,f.ptr(0),f.ptr(fixed(1500))]);
@@ -47,6 +47,31 @@ function run({platform='native_pc',owned=false,wire=true,fault=null,direct=false
   f.write(target.add(0x40),fixed(0));
  }
  finish.onEnter.call(death,[target,f.ptr(2)]);
+ if(postFinish){
+  // OnFinish can trigger another modifier before the original HP setter
+  // returns. The child enters at the observed terminal HP and spends none.
+  const callback={threadId:postFinish==='thread'?2:1};
+  const followup=f.modifier(explicit,target,1,0,2);
+  const fakeDeath=()=>{
+   const hook=f.callback('DoFakeDeath',f.enemyClass),call={threadId:1};
+   hook.onEnter.call(call,[target,f.ptr(0)]);
+   hook.onLeave.call(call);
+  };
+  if(postFinish==='fake_after_finish')fakeDeath();
+  if(postFinish==='uid')f.write(target.add(0x18),502);
+  if(postFinish==='nonzero')f.write(target.add(0x40),fixed(1));
+  apply.onEnter.call(callback,[target,followup]);
+  if(postFinish==='setter'||postFinish==='rebase'){
+   const setter=postFinish==='setter'?hp:f.callback('OnAttributeDirty',f.entity);
+   const write={threadId:1};
+   setter.onEnter.call(write,[target,f.ptr(0),f.ptr(fixed(1500))]);
+   setter.onLeave.call(write);
+  }
+  apply.onLeave.call(callback);
+  if(postFinish==='fake_after_child')fakeDeath();
+  if(postFinish==='uid')f.write(target.add(0x18),501);
+  if(postFinish==='nonzero')f.write(target.add(0x40),fixed(0));
+ }
  if(repeat){const again={threadId:1};finish.onEnter.call(again,[target,f.ptr(2)]);finish.onLeave.call(again);}
  if(recycle){
   // The pool can erase an instance during OnFinish, before the HP setter
@@ -67,7 +92,8 @@ function run({platform='native_pc',owned=false,wire=true,fault=null,direct=false
  const mark=f.mark(),batch=f.context.rpc.exports.readEvents(childSequence,mark.sequence);
  const notes=batch.hp_context.filter(n=>n.kind==='atomic_settlement_shadow');
  const counts=JSON.parse(vm.runInContext('JSON.stringify(atomicLedgerQuality())',f.context));
- return {platform,owned,replay,notes,events:[...early.events,...batch.events],childSequence,
+ const events=main?f.context.rpc.exports.readEvents(0,mark.sequence).events:[...early.events,...batch.events];
+ return {platform,owned,replay,notes,events,childSequence,
    legacyUnchanged:batch.events.every(e=>!('atomic_settlement' in e)),counts};
 }
 module.exports={run};
@@ -80,5 +106,12 @@ if(require.main===module){
     .map(fault=>[fault,run({platform,fault})]))};
  }
  reports.owned=run({owned:true});
+ reports.postFinish={
+  native_pc:run({postFinish:'zero'}),mumu:run({platform:'mumu',postFinish:'zero'}),
+  direct:run({direct:true,postFinish:'zero'}),off:run({wire:false,postFinish:'zero'}),
+  owned:run({owned:true,main:true,postFinish:'zero'}),
+  invalid:Object.fromEntries(['thread','uid','nonzero','setter','rebase','fake_death','fake_after_finish','fake_after_child']
+   .map(fault=>[fault,run({main:true,postFinish:fault})])),
+ };
  console.log(JSON.stringify(reports));
 }

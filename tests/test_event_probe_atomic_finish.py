@@ -9,6 +9,8 @@ import subprocess
 
 import pytest
 
+from atomic_hp import atomic_hp_resolutions
+
 ROOT = Path(__file__).resolve().parents[1]
 CHILD = 344.22299949172884
 PARENT = 916.9085151695181
@@ -91,3 +93,36 @@ def test_real_terminal_notes_reach_the_desktop_projection_with_witness_counts(re
     assert all(note['ledger']['terminal_hp_writers'] == 1 for note in projected)
     assert all(note['ledger']['completed_hp_writers'] == 2 for note in projected)
     assert sum(note['effective_hp_loss'] for note in projected) == pytest.approx(TOTAL)
+
+
+@pytest.mark.parametrize('case', ['native_pc', 'mumu', 'direct', 'owned'])
+def test_post_finish_child_at_zero_does_not_invalidate_the_recorded_terminal_write(reports, case):
+    report = reports['postFinish'][case]
+    notes = report['notes']
+    assert len(notes) == 2
+    assert all(note['hp_verified'] and note['frame_attribution_verified'] for note in notes)
+    assert sum(note['effective_hp_loss'] for note in notes) == pytest.approx(TOTAL)
+    assert all(note['ledger']['terminal_hp_writers'] == 1 for note in notes)
+    if case == 'native_pc':
+        assert report['events'] == reports['postFinish']['off']['events']
+    if case == 'owned':
+        assert report['replay']['late_live_reads'] == 0
+        assert all(report['replay']['complete'])
+        finish = next(event for event in report['events'] if event['kind'] == 'enemy_finish')
+        assert finish['native_autochess_scope']['status'] == 'available'
+        assert finish['native_autochess_scope']['phase'] == 4
+        assert sum(atomic_hp_resolutions(report['events'], 8, 1).values()) == pytest.approx(TOTAL)
+        frames = report['events'][-1]['proof']['atomic_hp_commit']['frames']
+        assert [frame['hp_loss'] for frame in frames] == pytest.approx([PARENT, CHILD, 0])
+        assert frames[-1]['event_sequence'] is None
+
+
+@pytest.mark.parametrize('fault', ['thread', 'uid', 'nonzero', 'setter', 'rebase', 'fake_death',
+                                   'fake_after_finish', 'fake_after_child'])
+def test_post_finish_child_rejects_changed_identity_or_an_unobserved_followup_write(reports, fault):
+    report = reports['postFinish']['invalid'][fault]
+    parent = next(note for note in report['notes'] if note['parent_frame_id'] == 0)
+    assert parent['hp_verified'] is False
+    resolutions = atomic_hp_resolutions(report['events'], 8, 1)
+    assert parent['event_sequence'] in resolutions
+    assert all(hp is None for hp in resolutions.values())
