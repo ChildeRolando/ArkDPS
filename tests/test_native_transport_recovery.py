@@ -144,10 +144,68 @@ def test_lost_queue_reset_reply_reuses_receipt_without_acknowledging_discarded_e
         sequence_floor=20) if operation == 'resume' else dict(native_queue_reset=reset, queue_epoch=2))
     probe.pipe_factory = lambda *_args, **_kwargs: new_pipe
     assert probe.recover_event_queue() == reset and probe.queue_recovery_generation is None
-    assert probe._cursor_lifetime is not lifetime and probe._committed_sequence == 20
+    assert probe._cursor_lifetime is not lifetime
+    assert probe._native_queue_floor == 20
+    assert probe._committed_sequence == probe._acknowledged_sequence == 4
     assert probe.commit_events(20) is True
     assert new_pipe.calls == [('resume', dict(token='fixture-token', ack_lower=4, ack_upper=4,
         queue_epoch=1)), ('queue_reset', {'generation': 1})]
+
+
+@pytest.mark.parametrize('changes', [
+    {},
+    {'sequence_floor': 121, 'delivered': 121},
+    {'acknowledged': 119},
+    {'committed': 121},
+])
+def test_resume_after_reset_before_the_first_new_page(changes, monkeypatch):
+    original = TestPipe(lambda *_: dict(
+        native_queue_reset=dict(version=1, generation=2, sequence=120), queue_epoch=2))
+    probe = configured_probe(original)
+    monkeypatch.setattr(probe.binding, 'bind', lambda operation, result: result)
+    probe._committed_sequence = probe._acknowledged_sequence = 100
+    probe.queue_recovery_generation = 1
+    probe.recover_event_queue()
+    lifetime = probe._cursor_lifetime
+    original._poisoned = True
+
+    resumed = dict(acknowledged=100, delivered=120, queue_epoch=2, sequence_floor=120)
+    resumed.update({key: value for key, value in changes.items() if key != 'committed'})
+    probe._committed_sequence = committed = changes.get('committed', 100)
+    replacement = TestPipe(lambda operation, args: receipt(**resumed) if operation == 'resume'
+        else dict(after=args['after'], through=args['through'], events=[dict(sequence=121)], queue_epoch=2))
+    probe.pipe_factory = lambda *_args, **_kwargs: replacement
+    if changes:
+        with pytest.raises(ObserverReadRetry, match='游标'):
+            probe.read_through(121)
+        assert replacement.handle is None and [name for name, _ in replacement.calls] == ['resume']
+    else:
+        assert probe.read_through(121)['events'] == [dict(sequence=121)]
+        assert replacement.calls == [
+            ('resume', dict(token='fixture-token', ack_lower=100, ack_upper=100, queue_epoch=2)),
+            ('read', dict(after=120, through=121)),
+        ]
+    assert probe._cursor_lifetime is lifetime
+    assert probe._native_queue_generation == 2 and probe._native_queue_floor == 120
+    assert probe._committed_sequence == committed and probe._acknowledged_sequence == 100
+
+
+def test_lost_reset_reply_must_match_the_floor_proved_on_resume():
+    original = TestPipe(lambda *_: original.drop())
+    probe = configured_probe(original)
+    probe._committed_sequence = probe._acknowledged_sequence = 100
+    probe.queue_recovery_generation = 1
+    lifetime = probe._cursor_lifetime
+    with pytest.raises(ObserverReadRetry):
+        probe.recover_event_queue()
+    replacement = TestPipe(lambda operation, _: receipt(acknowledged=100, delivered=120,
+        queue_epoch=2, sequence_floor=120) if operation == 'resume' else dict(
+        native_queue_reset=dict(version=1, generation=2, sequence=121), queue_epoch=2))
+    probe.pipe_factory = lambda *_args, **_kwargs: replacement
+    with pytest.raises(StreamGap):
+        probe.recover_event_queue()
+    assert probe._cursor_lifetime is lifetime and probe.queue_recovery_generation == 1
+    assert probe._native_queue_generation == 1 and probe._native_queue_floor == 0
 
 
 def test_explicit_stop_resumes_poisoned_pipe_and_uses_real_stop_receipt():

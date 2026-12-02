@@ -1953,13 +1953,22 @@ class BattleSessions:
         self._archived = True
         self.state = 'ended'
 
-    def next_capture_segment(self, reason, feed_id, *, queue_reset=None):
+    def queue_recovery_gap(self, queue_reset):
+        stream = self.adapter.event_stream if self.adapter is not None else None
+        through = queue_reset['sequence']
+        if stream is not None and type(stream.sequence) is int and stream.sequence < through:
+            return dict(after=stream.sequence, through=through)
+        return None
+
+    def next_capture_segment(self, reason, feed_id, *, queue_reset=None, queue_gap=None):
         """Shared live/replay boundary for a partial observation."""
         if (reason not in ('event_capture_paused', 'event_capture_resumed', 'native_event_queue_reset')
                 or not isinstance(feed_id, str) or not feed_id or feed_id == self.feed_id):
             raise ValueError('invalid capture segment boundary')
         self._close_event_gap(reason)
         self.metadata['capture_segment'] = dict(reason=reason, complete=False)
+        if queue_gap is not None:
+            self.metadata['capture_segment']['queue_gap'] = queue_gap
         self._archive(reason)
         successor = BattleSessions(feed_id)
         successor._archives.extend(self.pop_archives())
@@ -2702,17 +2711,20 @@ class BattleRuntime:
             raise RuntimeError('原生事件队列恢复未切换游标')
         old_scope = ((self.sessions.latest_sample or {}).get('autochess_context') or {}).get('identity')
         self.observer_retired(observer)
-        boundary = self._switch_capture_segment('native_event_queue_reset', queue_reset=receipt)
+        gap = self.sessions.queue_recovery_gap(receipt)
+        boundary = self._switch_capture_segment('native_event_queue_reset', queue_reset=receipt, queue_gap=gap)
+        if gap is not None:
+            boundary['queue_gap'] = gap
         if old_scope is not None:
             self.feed._queue_reset_origin = (observer, cursor, receipt['sequence'], deepcopy(old_scope))
         return boundary
 
-    def _switch_capture_segment(self, reason, *, queue_reset=None):
+    def _switch_capture_segment(self, reason, *, queue_reset=None, queue_gap=None):
         previous_feed = self.feed.id
         # Only the host observation namespace changes. Acquired game identities
         # remain untouched, and the existing durable history queue retains ownership.
         feed = BattleFeed()
-        sessions = self.sessions.next_capture_segment(reason, feed.id, queue_reset=queue_reset)
+        sessions = self.sessions.next_capture_segment(reason, feed.id, queue_reset=queue_reset, queue_gap=queue_gap)
         self.feed, self.sessions = feed, sessions
         self.view = BattleView(self.sessions)
         self._accepted_event_observer = None

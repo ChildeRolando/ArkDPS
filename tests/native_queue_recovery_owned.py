@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,6 +20,7 @@ from native_pc.native_hook_source import NativePipe, NativeRequestRejected
 
 
 FAULT_CODES = {'raw': 4, 'retained': 10}
+ORDERS = (('retained', 'raw'), ('raw', 'retained'))
 
 
 def recovery_source(binary, order):
@@ -130,7 +132,10 @@ def trigger_fault(pipe, fixture, executor, fault):
         count = 50_000
         while not status.done():
             assert fixture.command('benchmark', count=count)['total'] == 650 * count
-        assert status.result()['ready']
+        reply = status.result()
+        if reply.get('mark_retry_reason') == 'native_queue_recovery_required':
+            return reply
+        assert reply['ready']
     else:
         assert pipe.request('capture_status')['ready']
     return observe(pipe, fixture, executor)
@@ -142,8 +147,10 @@ def check_old_ack(pipe, sequence, old_epoch, new_epoch, acknowledged_before_rese
     except NativeRequestRejected as rejection:
         assert rejection.code == 'request_rejected' and not pipe._poisoned
     else:
+        watermarks = ('acknowledged', 'queue_epoch')
         raise AssertionError(json.dumps(dict(sequence=sequence, old_epoch=old_epoch, new_epoch=new_epoch,
-            acknowledged_before_reset=acknowledged_before_reset, old_ack_reply=reply)))
+            acknowledged_before_reset={key: acknowledged_before_reset.get(key) for key in watermarks},
+            old_ack_reply={key: reply.get(key) for key in watermarks})))
 
 
 def run_order(binary, order):
@@ -195,7 +202,7 @@ def run_order(binary, order):
                         assert stale.get('mark_retry_reason') == 'native_publication_token_expired', stale
                     check_old_ack(pipe, floor, epoch, epoch + 1, ack)
                     evidence.append(dict(fault=fault, code=gap.get('native_queue_failure_code'), receipt=reset,
-                                         ack=ack, continued=before_receipt, same_installed_hook=True))
+                                         ack=ack['acknowledged'], continued=before_receipt, same_installed_hook=True))
                     pipe.close()
                     pipe = open_pipe(fixture)
                     check_rejection(pipe, 'resume', 'resume_rejected', token=fixture.token,
@@ -230,7 +237,7 @@ def run_order(binary, order):
                     assert time.monotonic() < deadline, 'fatal replay fault left the hook installed'
                     time.sleep(.01)
             assert [row['code'] for row in evidence] == [FAULT_CODES[fault] for fault in order], evidence
-            return dict(order=order, process=fixture.identity, transitions=evidence, final_ack=final_ack,
+            return dict(order=order, process=fixture.identity, transitions=evidence, final_ack=final_ack['acknowledged'],
                         structural_failure=structural_diagnostic)
         finally:
             if pipe is not None:
@@ -242,5 +249,13 @@ if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     binary = parser.parse_args().binary.resolve()
-    print(json.dumps([run_order(binary, order) for order in (
-        ('retained', 'raw'), ('raw', 'retained'))], indent=2))
+    scenarios = {}
+    for order in ORDERS:
+        name = '-then-'.join(order)
+        try:
+            scenarios[name] = dict(exit_code=0, **run_order(binary, order))
+        except Exception:
+            traceback.print_exc()
+            scenarios[name] = dict(exit_code=1)
+    print(json.dumps(scenarios, indent=2))
+    sys.exit(int(any(case['exit_code'] for case in scenarios.values())))

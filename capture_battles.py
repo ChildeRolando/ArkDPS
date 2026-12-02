@@ -417,13 +417,17 @@ def _replay_capture_segment(sessions, data, seen_feeds):
             or data.get('previous_feed') != sessions.feed_id
             or not isinstance(data.get('feed'), str) or data['feed'] in seen_feeds):
         raise ValueError('invalid capture segment handoff')
+    queue_reset, queue_gap = data.get('queue_reset'), data.get('queue_gap')
     if data.get('reason') == 'native_event_queue_reset':
-        if 'revision' in data or not native_queue_reset_receipt(data.get('queue_reset')):
+        if 'revision' in data or not native_queue_reset_receipt(queue_reset):
             raise ValueError('invalid capture segment handoff')
-    elif ('queue_reset' in data or type(data.get('revision')) is not int
+        if 'queue_gap' in data and (queue_gap is None or not _same_json(queue_gap, sessions.queue_recovery_gap(queue_reset))):
+            raise ValueError('invalid capture segment queue gap')
+    elif ('queue_reset' in data or 'queue_gap' in data or type(data.get('revision')) is not int
           or not 1 <= data['revision'] <= 2147483647):
         raise ValueError('invalid capture segment handoff')
-    successor = sessions.next_capture_segment(data.get('reason'), data['feed'], queue_reset=data.get('queue_reset'))
+    successor = sessions.next_capture_segment(data.get('reason'), data['feed'], queue_reset=queue_reset,
+                                              queue_gap=queue_gap)
     seen_feeds.add(successor.feed_id)
     return successor
 
