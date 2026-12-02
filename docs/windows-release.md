@@ -115,6 +115,8 @@ gh run download <RUN_ID> --repo ChildeRolando/ArkDPS --name windows-native-valid
 
 使用触发返回的运行链接取回回执。`results.json` 记录两端实际提交、夹具和 DLL 的 SHA-256、构建退出码及每个场景的退出码和日志文件名。每个场景的 stdout、stderr 和 DLL 构建清单随回执上传。一次失败仍保留已生成的回执。
 
+共享分支当前提供上述入口。工作流进入主分支后可改用 `--ref main`。PR #84 现有的 ARK-33 夹具固定用 `805939a93ffd4785060ee0df305ac764eb49fe09` 构建 DLL。该配对用于基线取证，新的只读诊断能力随对应实现候选验收。
+
 | 套件 | 适用范围 |
 | --- | --- |
 | `terminal-handoff` | ARK-32 终局返回、续接和次局 ACK。回执单独记录取消首查，`995` 为已完成，`996` 为仍在途。 |
