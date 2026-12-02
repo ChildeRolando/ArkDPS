@@ -71,6 +71,58 @@ def _number(value, name, *, nullable=False):
              f'invalid {name}')
 
 
+def _validate_hp_evidence(lane, statistics):
+    if not isinstance(lane, dict) or 'hp_evidence' not in lane:
+        return
+    _require(type(statistics.get('damage_settlement_version')) is int
+             and statistics['damage_settlement_version'] == 8
+             and type(statistics.get('atomic_hp_settlement_version')) is int
+             and statistics['atomic_hp_settlement_version'] == 3,
+             'HP evidence requires capability three')
+    evidence = lane['hp_evidence']
+    count_fields = ('observed_hits', 'canonical_hits', 'legacy_complete_hits', 'unverified_hits', 'missing_hits')
+    amount_fields = ('canonical_hp_damage', 'legacy_complete_hp_damage', 'unverified_hp_damage')
+    _require(isinstance(evidence, dict)
+             and set(evidence) == {'version', *count_fields, *amount_fields}
+             and type(evidence['version']) is int and evidence['version'] == 1,
+             'invalid HP evidence fields')
+    for field in count_fields:
+        _require(type(evidence[field]) is int and evidence[field] >= 0, 'invalid HP evidence ' + field)
+    for field in amount_fields:
+        _number(evidence[field], 'HP evidence ' + field)
+    _require(sum(evidence[field] for field in ('canonical_hits', 'legacy_complete_hits', 'unverified_hits'))
+             == evidence['observed_hits'], 'HP evidence hit sum differs')
+    _require(type(lane.get('observed_hits')) is int
+             and evidence['observed_hits'] + evidence['missing_hits'] == lane['observed_hits'],
+             'HP evidence observed hit count differs')
+    for prefix in ('canonical', 'legacy_complete', 'unverified'):
+        _require(evidence[prefix + '_hits'] != 0 or evidence[prefix + '_hp_damage'] == 0,
+                 'HP evidence amount without source hits')
+    _number(lane.get('known_hp_damage'), 'HP evidence known HP damage')
+    total = math.fsum(evidence[field] for field in amount_fields)
+    _require((total == 0) == (lane['known_hp_damage'] == 0)
+             and math.isclose(total, lane['known_hp_damage'], rel_tol=1e-12, abs_tol=1e-7),
+             'HP evidence HP sum differs')
+
+
+def _validate_statistics_hp_evidence(statistics):
+    for row in statistics.get('rows', {}).values():
+        if not isinstance(row, dict):
+            continue
+        for scope in (row, row.get('boss_damage')):
+            if isinstance(scope, dict):
+                _validate_hp_evidence(scope, statistics)
+                for field in ('settled_damage', 'partial_damage'):
+                    _validate_hp_evidence(scope.get(field), statistics)
+                settled, partial = scope.get('settled_damage'), scope.get('partial_damage')
+                if (isinstance(settled, dict) and isinstance(partial, dict)
+                        and 'hp_evidence' in settled and 'hp_evidence' in partial):
+                    _require(settled['hp_evidence'] == partial['hp_evidence'],
+                             'mirrored HP evidence differs')
+                if (isinstance(settled, dict) and 'hp_evidence' in scope and 'hp_evidence' in settled):
+                    _require(scope['hp_evidence'] == settled['hp_evidence'], 'mirrored HP evidence differs')
+
+
 def _date(value):
     _require(isinstance(value, str), 'invalid timestamp')
     try:
@@ -340,6 +392,7 @@ def _validate_multiplayer(payload, battle_id, duration, *, prefix_terminal_time_
             actors = player.get('actor_ledgers')
             _require(isinstance(rows, dict) and isinstance(actors, list),
                      'invalid multiplayer actor rows')
+            _validate_statistics_hp_evidence(stats)
             actor_keys = set()
             for actor in actors:
                 _require(isinstance(actor, dict), 'invalid multiplayer actor')
@@ -667,6 +720,7 @@ class BattleRecord:
             _number(stats['coverage_start'], 'coverage_start')
             _require(stats['coverage_start'] <= data['duration'], 'coverage starts after end')
             _require(isinstance(stats['rows'], dict), 'invalid statistics rows')
+            _validate_statistics_hp_evidence(stats)
             _number(stats['overkill_damage'], 'overkill_damage', nullable=True)
             _require(type(stats['overkill_coverage_complete']) is bool,
                      'invalid overkill_coverage_complete')
