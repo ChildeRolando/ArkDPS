@@ -1,0 +1,135 @@
+name: Windows native terminal handoff
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-native-terminal-handoff.yml
+      - tests/native_pipe_handoff_owned.py
+      - tests/native_terminal_handoff_owned.py
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full commit SHA of the ArkPie recovery candidate to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  terminal-handoff:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      FIXTURE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # ARK-32 proves the recovery protocol on its original product baseline.
+      CANDIDATE_SHA: ${{ inputs.candidate_sha || '805939a93ffd4785060ee0df305ac764eb49fe09' }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Prepare receipt
+        shell: pwsh
+        run: |
+          if ($env:CANDIDATE_SHA -notmatch '\A[0-9a-f]{40}\z') {
+            throw 'candidate_sha must be a full Git commit SHA'
+          }
+          $receiptDir = Join-Path $env:RUNNER_TEMP 'native-terminal-handoff'
+          New-Item -ItemType Directory -Path $receiptDir | Out-Null
+          [ordered]@{
+            fixture_sha = $env:FIXTURE_SHA
+            candidate_sha = $env:CANDIDATE_SHA
+            runner_os = [Environment]::OSVersion.VersionString
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $receiptDir 'inputs.json')
+          "RECEIPT_DIR=$receiptDir" >> $env:GITHUB_ENV
+          "CANDIDATE_DLL=$(Join-Path $env:RUNNER_TEMP 'ArkDPS.NativeEvents.dll')" >> $env:GITHUB_ENV
+
+      - name: Check out fixture
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIXTURE_SHA }}
+          persist-credentials: false
+
+      - name: Check out recovery candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        id: setup-python
+        with:
+          python-version: '3.10.10'
+          architecture: x64
+
+      - name: Add Windows native backend compiler
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+
+      - name: Build recovery DLL
+        shell: pwsh
+        working-directory: candidate
+        run: |
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE_SHA) {
+            throw 'Recovery checkout did not match the requested commit'
+          }
+          python -B -m native_pc.native_event_runtime.build --output "$env:CANDIDATE_DLL"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Get-FileHash -LiteralPath $env:CANDIDATE_DLL -Algorithm SHA256).Hash.ToLowerInvariant() |
+            Set-Content -LiteralPath (Join-Path $env:RECEIPT_DIR 'dll.sha256')
+
+      - name: Run product fixture and record cancellation evidence
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          if ((git rev-parse HEAD) -ne $env:FIXTURE_SHA) {
+            throw 'Fixture checkout did not match the requested commit'
+          }
+          $stdout = Join-Path $env:RECEIPT_DIR 'fixture.stdout.json'
+          $stderr = Join-Path $env:RECEIPT_DIR 'fixture.stderr.log'
+          python -B tests/native_terminal_handoff_owned.py --baseline candidate --binary "$env:CANDIDATE_DLL" > $stdout 2> $stderr
+          $fixtureExit = $LASTEXITCODE
+          Set-Content -LiteralPath (Join-Path $env:RECEIPT_DIR 'fixture.exit-code.txt') -Value $fixtureExit
+          Get-Content -LiteralPath $stdout
+          Get-Content -LiteralPath $stderr
+          if ($fixtureExit -ne 0) { exit $fixtureExit }
+
+          $receipt = Get-Content -LiteralPath $stdout -Raw | ConvertFrom-Json
+          $expectedHash = Get-Content -LiteralPath (Join-Path $env:RECEIPT_DIR 'dll.sha256')
+          if ($receipt.status -ne 'pass' -or $receipt.dll_sha256 -ne $expectedHash) {
+            throw 'Fixture did not report a pass for the built DLL'
+          }
+          $queries = @($receipt.old_client_io | ForEach-Object { $_.first_completion_query })
+          $pending = $queries -contains 996
+          @(
+            '### Native terminal handoff'
+            "- Fixture commit: $env:FIXTURE_SHA"
+            "- Recovery commit: $env:CANDIDATE_SHA"
+            "- DLL SHA-256: $expectedHash"
+            "- Fixture exit code: $fixtureExit"
+            "- First completion queries: $($queries -join ', ')"
+            "- Pending after cancellation observed: $pending"
+          ) >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Measure single and same-name pipe handoff
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($case in @('single', 'multiple', 'late-shared')) {
+            $stdout = Join-Path $env:RECEIPT_DIR "$case.stdout.json"
+            $stderr = Join-Path $env:RECEIPT_DIR "$case.stderr.log"
+            python -B tests/native_pipe_handoff_owned.py $case > $stdout 2> $stderr
+            $caseExit = $LASTEXITCODE
+            Set-Content -LiteralPath (Join-Path $env:RECEIPT_DIR "$case.exit-code.txt") -Value $caseExit
+            Get-Content -LiteralPath $stdout, $stderr
+            $failed = $failed -or ($caseExit -ne 0)
+          }
+          if ($failed) { throw 'A named-pipe handoff case failed' }
+
+      - name: Upload handoff receipt
+        if: always() && env.RECEIPT_DIR != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-terminal-handoff
+          path: ${{ env.RECEIPT_DIR }}
+          if-no-files-found: error

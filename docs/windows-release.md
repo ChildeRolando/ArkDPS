@@ -104,6 +104,14 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 全量 pytest → 构建 WPF → 生成便携候选 ZIP → `verify_wpf.py` → `verify_wpf_package.py` →
 下载并校验已发布 rc.48 的 SHA-256 → 构建更高版本号的验收包并运行 `verify_hot_update.py` → 上传私有候选 artifact。rc.48 和更高版本号的验收包留在 CI 工作目录，候选 artifact 包含本次候选的完整包、增量包及验收回执。
 
+### ArkPie 终局续接
+
+相关 PR 会运行 [Windows native terminal handoff](../.github/workflows/windows-native-terminal-handoff.yml)。它用 PR 的夹具和 ARK-32 的固定恢复基线构建并测试自有进程。复核其他恢复候选时，在 Actions 手动运行该工作流并填写完整 `candidate_sha`。
+
+执行器用 `gh pr checks <PR>` 找到 `terminal-handoff` 的运行链接，再用 `gh run download <RUN_ID> --name native-terminal-handoff` 取回夹具提交、恢复提交、DLL 哈希、JSON、标准错误和退出码。回填对应运行链接及实测结果。退出码 `0` 证明产品夹具通过。首个完成查询为 `995` 时取消已完成，为 `996` 时观察到了仍在途的旧 I/O。
+
+同一回执也包含 `single`、`multiple`、`late-shared` 的独立 JSON、标准错误和退出码。对照四个时点时使用各例的 `terminal_ms`、`recovery_attempt_ms`、`old_io_completed_ms` 与 `first_next_sample_ms`，时间以该例的单调时钟起点计。
+
 ## 许可与分发边界
 
 完整本地许可和上游来源见 `LICENSE` / `THIRD_PARTY.md`，非 MIT，包含非商业限制。

@@ -109,6 +109,119 @@ DLL 在操作提交和交付水位更新时都须确认管道仍持有当前所�
 | 安排旧 I/O 正常迟到或以取消完成，在交接屏障两侧发操作 | 迟到完成可回收原资源，无权交付旧页面或推进 ACK。旧管道的读、ACK、模式控制均无权影响新连接，原尾部未知。 |
 | 原夹具主动断管、16 秒健康暂停、连续小局 | 主动断管只作为已知对照。健康暂停可继续，下一局使用同来源同世代并取得有效首样本。 |
 
+### ARK-32 隔离复现结果
+
+在 Windows build 26200、Python 3.10.10 上，将[出站管道夹具](../tests/native_pipe_handoff_owned.py)复制到准确基线 `805939a93ffd4785060ee0df305ac764eb49fe09` 的 `tests/`。以下运行的夹具 SHA-256 为 `4d49d633d84d9d55eb7ffc1925dfd724d78c79c0a5dba70326278cbca997dd48`。从基线根目录逐次运行 `python -B tests/native_pipe_handoff_owned.py <case>`。夹具预设 500 ms 终局预算、150 ms 计时容差及终局返回后 2 秒的恢复上限。表中时间以每例的起点计，记录的是观察到完成的时间。
+
+| 场景 | 终局返回（ms） | 首次恢复尝试（ms） | 观察到旧 I/O 完成（ms） | 次局首个有效夹具样本（ms） |
+| --- | ---: | ---: | ---: | ---: |
+| `single`，1 MiB 出站写入，旧客户端停止读 | 510.494 | 510.543，首次打开返回 231 | 510.647，取消完成 995 | 510.774，同名重新接入 |
+| `late`，异名双管，旧读正常迟到 | 515.279 | 515.305 | 515.505，正常完成 | 515.491 |
+| `pause`，原连接空闲 16 秒 | 无 | 无 | 无在途旧 I/O | 16002.264，仍用原连接 |
+| `multiple` 和 `late-shared`，同名第二实例 | 到达夹具终局超时 | 第二次 `CreateNamedPipe` 返回 5 | 无交接计时 | 无 |
+
+单实例请求取消前的真实非阻塞查询为 996。请求取消后首查为 995，另重复八次，首查均为 995。`delayed-cancel` 用受控 Windows 调用驱动基线的实际 `NativePipe._io` 与 `close()`。模拟时钟显示 500 ms 后请求取消，I/O 包装层在 1500 ms 返回，首次关闭在 2500 ms 返回且保留缓冲区、`OVERLAPPED`、事件与管道句柄，完成通知后按事件、管道顺序释放。基线的六个定向 pytest 文件合计 178 项通过。
+
+夹具将原局前缀序号 1 和 ACK 1 保留在账本。撤销旧凭证后，次局序号 2 在同一自有进程、同一夹具来源和世代验证入账，随后 ACK 2。异名对照让旧回复复用同一请求号并在新样本后实际完成，夹具拒绝旧回复和旧 ACK，原局尾部仍为未知。双向客户端 `CreateFile` 以及同名第二实例在 Multica 运行器返回 Windows error 5。已用普通与 `LOCAL` 名称、创建者专用 DACL 及最小客户端写权限复核。
+
+Roland 在独立 Windows x64 PowerShell（build 26200、Python 3.10.10 x64）从 `f89c33e` 复跑。同名 `multiple` 在约 502.3 ms 得到次局夹具样本，旧写随后以 995 完成。`late-shared` 在约 510.6 ms 得到次局夹具样本，迟到回复与旧 ACK 均被拒。独立双向预检还验证了两条同名 Win32 双向实例同时在线且分别可读写。
+
+托管 Windows build 20348、Python 3.10.10 x64 从夹具提交 `49b15e6` 运行同一出站夹具。三例退出码均为 0，stderr 为空。四个时点沿用上表口径，原始 JSON 位于 `native-terminal-handoff` 回执。 [托管回执](https://github.com/ChildeRolando/ArkDPS/actions/runs/46825519936)
+
+| 场景 | 终局返回（ms） | 首次恢复尝试（ms） | 观察到旧 I/O 完成（ms） | 次局首个有效夹具样本（ms） |
+| --- | ---: | ---: | ---: | ---: |
+| `single`，单实例旧写阻塞 | 488.861 | 488.896，首次打开返回 231 | 489.040，取消完成 995 | 489.211 |
+| `multiple`，同名双实例旧写阻塞 | 501.122 | 501.156，首次打开成功 | 501.432，取消完成 995 | 501.381 |
+| `late-shared`，同名双实例旧读迟到 | 504.226 | 504.260 | 504.514，正常完成 | 504.494 |
+
+本轮单实例在确认退役后 0.171 ms 交付首样本。双实例的首样本分别早于旧 I/O 完成 0.051 ms 和 0.020 ms，验证了退役与交付可重叠。`late-shared` 验证了复用请求号的旧回复和旧 ACK 均被夹具账本拒绝。数值为单次观察，用于比较交接顺序。
+
+目标 DLL 从恢复基线 `805939a93ffd4785060ee0df305ac764eb49fe09` 构建，SHA-256 为 `7189753562af88e65d83376d3c447bf9f65d01f01bcfc727f420aa495547ea68`。[产品路径夹具](../tests/native_terminal_handoff_owned.py)复用该基线的自有子进程。它在真实终局读提交后让自有回调跨过截止时间，记录 `CancelIoEx` 返回后的首个非阻塞完成查询。996 证明查询时仍在途，995 证明查询时取消已完成。续接后验证原 ACK 2 保留，未交付 ACK 3 被拒，同一子进程的下一次回调产生序号 3，读出后才 ACK 3。
+
+夹具通过 `NativeHookEventProbe.read_terminal_tail` 发起终局读取，并用产品探针恢复连接。宿主负例在交接前保留旧战局的起始区间，并注入一条缺少已入账依据的旧作用域待确认 ACK 3。新连接交付次局序号 3 后，旧读经 `NativeHookEventProbe.read_round_start_range` 因区间已入账被拒，旧 ACK 经 `BattleRuntime.settle_event_ack` 因战局已变更被拒。此时 DLL 已可接受 ACK 3。夹具核对两个连接的请求号均未变化、宿主和 DLL 的 ACK 仍为 2、原终局仍为未知，随后由当前所有者提交并核验 ACK 3。回执的 `stale_host_dispatch` 记录两项准入结果及请求号。
+
+同一托管运行的产品夹具 `49b15e6` 配对恢复基线 `805939a`。DLL SHA-256 为 `e746d4a24a43e8dc0be4a12691f63a43f34634342d841a31e263ce26f13021af`，退出码为 0，stderr 为空。终局 489.476 ms 返回未知，489.740 ms 发起恢复，489.369 ms 观察到旧客户端 I/O 完成，首查为 995。960.206 ms 同一子进程交付次局序号 3。这次历史回执验证了旧 `NativePipe` 的直接请求准入，以及原前缀 1–2、世代 1 和 ACK 2 的保留。当前探针读出后确认 ACK 3。 [产品回执](https://github.com/ChildeRolando/ArkDPS/actions/runs/46825519936)
+
+在独立 Windows 会话中，先将 `$baseline` 指向准确恢复基线工作树，将 `$dll` 指向其 `runtime/native-pc/native-event-runtime/ArkDPS.NativeEvents.dll`。从本 PR 工作树根目录运行以下命令，回填 JSON 与退出码。
+
+```powershell
+python -B tests/native_terminal_handoff_owned.py --baseline $baseline --binary $dll
+```
+
+Roland 于 2026-12-02 在独立 Windows x64 PowerShell 运行 `46f1ec6` 的产品夹具，配对恢复基线 `805939a` 和上述 DLL。退出码为 0，stderr 为空。终局在 500.528 ms 返回未知，500.667 ms 首次尝试恢复，926.639 ms 在同一采集进程交付序号 3 并随后 ACK 3。原前缀 1–2、队列世代 1 和 ACK 2 保留。提前 ACK 3 被拒，钩子在切换期间持续在线，显式停止后已静默。取消返回为 500.466 ms，500.485 ms 首查返回 995，提供了真实取消完成证据。
+
+<details>
+<summary>独立 Windows 会话的原始 JSON 回执</summary>
+
+```json
+{
+  "dll_sha256": "7189753562af88e65d83376d3c447bf9f65d01f01bcfc727f420aa495547ea68",
+  "process": {
+    "pid": 32596,
+    "created": 134406636265607460
+  },
+  "previous_prefix": [
+    1,
+    2
+  ],
+  "terminal_return_ms": 500.528,
+  "terminal_outcome": "unknown",
+  "first_recovery_attempt_ms": 500.667,
+  "resume": {
+    "acknowledged": 2,
+    "delivered": 2,
+    "queue_epoch": 1,
+    "sequence_floor": 0,
+    "transport_resume_version": 1
+  },
+  "first_valid_next_sample_ms": 926.639,
+  "next_event": {
+    "phase": "next",
+    "sequence": 3
+  },
+  "next_ack": 3,
+  "status": "pass",
+  "old_client_io": [
+    {
+      "cancel_return_ms": 500.466,
+      "cancel_error": 0,
+      "completion_observed_ms": 500.485,
+      "completion_status": 995,
+      "completed_bytes": 0,
+      "first_completion_query": 995
+    }
+  ]
+}
+```
+
+</details>
+
+### ARK-32 实测取消后的在途窗口
+
+在 Windows build 26200 上，[Win32 竞态夹具](../tests/native_pipe_cancel_race_owned.cpp)令真实 1 MiB 管道读写先挂起，再并发启动对端传输和取消。夹具在 `CancelIoEx` 返回后直接用 `GetOverlappedResult(..., FALSE)` 查询同一个 `OVERLAPPED`。返回 996 时等待该操作的事件，再查询最终状态。操作、缓冲区、事件和句柄保持存活至完成。以下为同一可执行文件的连续三次运行，每次数 4,096 次服务端写和 4,096 次客户端读。
+
+| 运行 | 服务端旧写在取消成功后首查 996 | 客户端旧读在取消成功后首查 996 |
+| --- | ---: | ---: |
+| 1 | 23 | 0 |
+| 2 | 29 | 0 |
+| 3 | 28 | 3 |
+| 合计 | 80 / 12,288 | 3 / 12,288 |
+
+第一次运行的旧写 trial 98 与第三次运行的旧读 trial 1900 均记录 `cancel=0 first_query=996 final=0 bytes=1048576`。这两笔操作在取消调用成功后仍在途，随后完成了正常传输。另外观测到 6 次取消返回 1168 后首查 996，表中的成功取消计数只计 `cancel=0`。台账同时保留产品场景的 995，以及这些受控对端竞态产生的真实 996。
+
+```powershell
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -o ark32_pipe_cancel_probe.exe tests/native_pipe_cancel_race_owned.cpp
+.\ark32_pipe_cancel_probe.exe
+```
+
+本次夹具源文件 SHA-256 为 `4d5ec9dae0c8642c18c3a08f5159d4f1a0a31a45d5247584f74bab2973b3a05b`，实测二进制 SHA-256 为 `67cd3375a011cd57fbd49e94f7823da507c37beb1421094c92a532a7ea4164e5`。三次退出码均为 0，计数随线程调度变化。
+
+### ARK-32 清理与交接方案
+
+下一实现候选先保留单实例。终局截止后立即解绑旧请求并回报未知。原连接的退役工作由独立 I/O 所有者处理，持有具体操作及其缓冲区、事件和句柄，发起取消后在恢复预算内查询完成状态。只有确认完成后才断开和重用该实例。应用状态或取消返回值均不能作为释放依据。超预算时保留退役所有权，限制退役对象积压，并报告传输不可用。任一步均不调用 `FlushFileBuffers` 等待对端读完。
+
+若真实测试证实单实例退役无法满足恢复预算，再评估同名多实例。DLL 必须先原子撤销旧实例的业务资格，再按已验证的来源、世代和游标授予新实例消费权。共享状态发布与 ACK 推进均检查当前实例资格。旧完成只能回收原资源。续等终局需满足 ARK-31 的原请求授权。此实验以 Protocol 1 的恢复合同为约束，交接身份计划由两端各自的连接对象承载。独立 Windows 会话已覆盖同名多实例夹具与带 DLL 的单实例同源续接。真实在途窗口支持把 I/O 退役与终局截止分开处理，实施候选再验证产品路径的恢复上限。
+
 ## ARK-35 双上限分页与交付
 
 发送前综合协商的字节预算和事件数预算，从同一发布凭证的 `after` 开始选取不越过 `through` 的最长连续前缀。候选续页须表达实际页尾、下一游标和是否还有数据。字节预算以最终 UTF-8 帧为准，计入信封、分页元数据、JSON 转义、附带上下文及换行符。基线的 8 MiB 硬上限针对换行前 JSON 字节，候选还必须满足这个传输限制。协商的具体默认值和上限由 ARK-31 / ARK-35 的配对和成本对照决定。
@@ -152,6 +265,7 @@ DLL 仅在整个连续页面写出后推进已交付水位。Python 还需关联
 | --- | --- |
 | 已有隔离通过 | `805939a` 的定向回归和既有最终 DLL 隔离报告覆盖超大回复拒绝与后续小页、16 秒暂停、主动关管后同源续接、单次规范化保留容量重置及丢失回执、显式停用丢回执。另有首个原生发布失败可见的负例回执。rc.53 第 12 回合只记录原生发布失败，首因未保存。 |
 | ARK-30 复核 | 恢复树的 `test_native_transport_recovery.py`、`test_native_queue_recovery_lifecycle.py`、`test_native_same_source_rescan.py` 共 49 项通过。两项现有 DLL 隔离脚本本轮均在打开命名管道时遇到 Windows error 5，本轮隔离复跑无结果。 |
+| ARK-32 隔离通过 | 真实出站管道覆盖单实例旧写阻塞、迟到和 16 秒暂停。独立 Windows 会话通过同名交接夹具、双向实例预检、ArkPie DLL 同源次局续接及真实取消完成（995）。Win32 竞态夹具在服务端写和客户端读上观测到取消成功后仍在途（996）。受控完成覆盖基线额外等待与资源保留。 |
 | 候选新增通过 | 待子票实际执行后填写。每行记录候选提交、DLL 与夹具哈希、配对版本、受控故障及负例、真实请求/响应和断言。涉及时间时记录阶段耗时，涉及覆盖时关联 live、回放和历史。 |
 | 实机未验证 | 隔离新增用例通过后，另行确认候选版本、游戏版本、实机安排及负责人员。至少覆盖终局续接、连续小局和长暂停，记录首因、缺口、恢复耗时和次局首个有效样本。 |
 
