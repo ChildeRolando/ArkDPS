@@ -234,6 +234,16 @@ Json response_limit_error(std::size_t bytes, const std::string& operation, const
     return error;
 }
 
+std::string legacy_rejection(const Json& error) {
+    if (error.at("code") != "response_too_large")
+        return error.value("diagnostic", std::string("native runtime request rejected"));
+    auto message = "response_too_large; bytes=" + error.at("bytes").dump()
+        + "; limit=" + error.at("limit").dump();
+    if (error.contains("requested_event_count"))
+        message += "; requested_event_count=" + error.at("requested_event_count").dump();
+    return message;
+}
+
 bool equal_token(const std::string& left, const std::string& right) {
     unsigned difference = static_cast<unsigned>(left.size() ^ right.size());
     for (std::size_t i = 0; i < right.size(); ++i)
@@ -244,7 +254,8 @@ bool equal_token(const std::string& left, const std::string& right) {
 Json hello(std::uint64_t queue_epoch) {
     auto ready=parse(arkdps::readiness());
     Json reply{{"provider", "arkdps-native-hooks"}, {"protocol", 1}, {"capture_pause_version", 1},{"ready",ready}};
-    reply.update({{"transport_resume_version", 1}, {"queue_epoch", queue_epoch}});
+    reply.update({{"transport_resume_version", 1}, {"transport_resume_select_version", 1},
+                  {"queue_epoch", queue_epoch}});
     if(ready.value("native_mark_scheduler_version",Json())==1&&ready.value("mode_control_version",Json())==1)
         reply.update({{"native_mark_scheduler_version",1},{"mode_control_version",1}});
     return reply;
@@ -419,6 +430,7 @@ bool producer_failed() noexcept {
 
 struct Source {
     bool initialized = false;
+    bool resume_enabled = false;
     bool mutex_owned = false;
     HANDLE mutex = nullptr;
     std::uint64_t queue_epoch = 0;
@@ -538,16 +550,20 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
     std::string pending, line;
     std::uint64_t expected = 1;
     bool authenticated = false;
+    bool selection_open = false;
     std::uint64_t receipt_generation = 0;
+    const auto disconnected = [&] {
+        return source.initialized && !source.resume_enabled ? ConnectionEnd::stop : ConnectionEnd::reconnect;
+    };
     for (;;) {
         const auto timeout = source.stop_receipt ? source.transport_wait() : io_timeout;
         if (!timeout) return ConnectionEnd::stop;
         const auto read = read_line(pipe, pending, line, timeout);
-        if (read == ReadResult::disconnected) return ConnectionEnd::reconnect;
+        if (read == ReadResult::disconnected) return disconnected();
         if (read == ReadResult::idle) {
             if (source.stop_receipt) return ConnectionEnd::stop;
             if (!authenticated) return ConnectionEnd::reconnect;
-            if (producer_failed()) return ConnectionEnd::stop;
+            if (!source.resume_enabled || producer_failed()) return ConnectionEnd::stop;
             continue; // A paused or otherwise idle owner keeps its pipe and source.
         }
 
@@ -557,6 +573,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
         std::optional<std::uint64_t> delivered;
         std::string operation;
         Json request;
+        bool enable_resume_after_reply = false;
         try {
             const auto parse_started = arkdps::timing_begin();
             request = parse(line);
@@ -587,8 +604,10 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                     initialize_source(source, config, security, request);
                     phase = "readiness";
                     result = hello(source.queue_epoch);
+                    selection_open = true;
                 } else {
                     if (operation != "resume") throw SafeError("runtime already authenticated");
+                    if (!source.resume_enabled) throw SafeError("transport recovery was not selected");
                     phase = "resume";
                     const auto state = recovery_state();
                     if (!state.healthy) throw std::runtime_error("native producer is not recoverable");
@@ -599,7 +618,8 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                         authenticated = true;
                         const auto epoch = request.at("queue_epoch").get<std::uint64_t>();
                         if (epoch != state.queue_epoch) receipt_generation = epoch;
-                        result = {{"transport_resume_version", 1}, {"queue_epoch", state.queue_epoch},
+                        result = {{"transport_resume_version", 1}, {"transport_resume_select_version", 1},
+                            {"queue_epoch", state.queue_epoch},
                             {"acknowledged", state.acknowledged}, {"delivered", source.wire_delivered},
                             {"sequence_floor", state.sequence_floor}};
                     }
@@ -610,10 +630,24 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                 throw SafeError("previous queue epoch authorizes only its reset receipt");
             } else if (!stop_only && (operation == "initialize" || operation == "resume" || request.contains("token"))) {
                 throw SafeError("runtime already authenticated");
+            } else if (operation == "select_transport_resume") {
+                if (!selection_open || request.size() != 4
+                        || !request.contains("transport_resume_version")
+                        || !request.at("transport_resume_version").is_number_unsigned()
+                        || request.at("transport_resume_version") != 1
+                        || !request.contains("queue_epoch") || !request.at("queue_epoch").is_number_unsigned()
+                        || request.at("queue_epoch") != source.queue_epoch)
+                    throw SafeError("invalid transport recovery selection");
+                selection_open = false;
+                result = {{"transport_resume_version", 1}, {"queue_epoch", source.queue_epoch}};
+                enable_resume_after_reply = true;
             } else if (operation == "hello") {
                 phase = "readiness";
                 result = hello(source.queue_epoch);
             } else {
+                selection_open = false;
+                if (operation == "queue_reset" && !source.resume_enabled)
+                    throw SafeError("transport recovery was not selected");
                 for (const char* known : {"mark", "read", "terminal_read", "ack", "stop", "capture_control",
                                          "capture_status", "configure_mode"})
                     if (operation == known) phase = known;
@@ -659,9 +693,9 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                 }
             }
         } catch (const SafeError& error) {
-            if (!source.initialized || !authenticated) {
+            if (!source.initialized || !authenticated || !source.resume_enabled) {
                 write_line(pipe, Json{{"id", id}, {"error", error.what()}});
-                return source.initialized ? ConnectionEnd::reconnect : ConnectionEnd::stop;
+                return !authenticated || source.resume_enabled ? ConnectionEnd::reconnect : ConnectionEnd::stop;
             }
             if (id.is_null()) return ConnectionEnd::reconnect;
             result = {{"native_request_error", {{"code", "request_rejected"}, {"diagnostic", error.what()}}}};
@@ -671,7 +705,8 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                 try { diagnostic = safe_diagnostic(error.what(), phase); } catch (...) {}
             }
             const bool initial_failure = !source.initialized || operation == "initialize";
-            if (initial_failure || (authenticated && operation == "stop") || producer_failed()) {
+            if (initial_failure || (authenticated && (!source.resume_enabled || operation == "stop"))
+                    || producer_failed()) {
                 write_line(pipe, authenticated || phase == std::string_view("resume")
                     ? diagnostic_reply(id, diagnostic) : Json{{"id", id}, {"error", diagnostic}});
                 return ConnectionEnd::stop;
@@ -680,18 +715,27 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
             result = {{"native_request_error", {{"code", "request_rejected"}, {"diagnostic", diagnostic}}}};
         } catch (...) {
             // The pipe may be replaced, but an unknown request outcome never grants delivery or ACK.
-            return source.initialized && operation != "initialize" && !source.stop_attempted && !producer_failed()
+            return source.initialized && source.resume_enabled && operation != "initialize"
+                && !source.stop_attempted && !producer_failed()
                 ? ConnectionEnd::reconnect : ConnectionEnd::stop;
         }
 
         bool written = false;
         try {
+            if (!source.resume_enabled && result.contains("native_request_error")) {
+                write_line(pipe, Json{{"id", id}, {"error", legacy_rejection(result.at("native_request_error"))}});
+                return ConnectionEnd::stop;
+            }
             const auto encode_started = arkdps::timing_begin();
             auto wire_response = Json{{"id", id}, {"result", std::move(result)}}.dump();
             arkdps::timing_transport(1, encode_started, wire_response.size());
             if (wire_response.size() > wire_limit) {
-                wire_response = Json{{"id", id}, {"result", {{"native_request_error",
-                    response_limit_error(wire_response.size(), operation, request)}}}}.dump();
+                auto error = response_limit_error(wire_response.size(), operation, request);
+                if (!source.resume_enabled) {
+                    write_line(pipe, Json{{"id", id}, {"error", legacy_rejection(error)}});
+                    return ConnectionEnd::stop;
+                }
+                wire_response = Json{{"id", id}, {"result", {{"native_request_error", std::move(error)}}}}.dump();
                 delivered.reset();
             }
             const auto write_started = arkdps::timing_begin();
@@ -700,7 +744,8 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
             arkdps::timing_transport(2, write_started, wire_bytes);
         } catch (...) {} // This connection cannot certify delivery; keep the capture owner available.
         if (source.stop_attempted && !source.stop_receipt) return ConnectionEnd::stop;
-        if (!written) return ConnectionEnd::reconnect;
+        if (!written) return disconnected();
+        if (enable_resume_after_reply) source.resume_enabled = true;
         if (delivered) source.wire_delivered = (std::max)(source.wire_delivered, *delivered);
         ++expected;
     }

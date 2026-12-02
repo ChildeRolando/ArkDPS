@@ -118,6 +118,12 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 
 同一回执也包含 `single`、`multiple`、`late-shared` 的独立 JSON、标准错误和退出码。对照四个时点时使用各例的 `terminal_ms`、`recovery_attempt_ms`、`old_io_completed_ms` 与 `first_next_sample_ms`，时间以该例的单调时钟起点计。
 
+### ArkPie 恢复候选包
+
+用 `gh workflow run windows.yml --ref <候选分支> -f arkpie_recovery_validation=true` 构建并验收同一便携 ZIP。Windows CI 从完整 ZIP 取出 ArkPie DLL 和构建清单，核对发行清单的源提交及包内 Python 观察器与候选源码的一致性，然后运行 `terminal-handoff`、`shutdown-receipts`、`queue-recovery` 和 `transport-recovery`。
+
+`windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
+
 ## 许可与分发边界
 
 完整本地许可和上游来源见 `LICENSE` / `THIRD_PARTY.md`，非 MIT，包含非商业限制。

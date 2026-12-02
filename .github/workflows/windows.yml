@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      arkpie_recovery_validation:
+        description: Validate the portable candidate's ArkPie recovery suites
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -37,6 +42,19 @@ jobs:
         run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
       - name: Build WPF portable package (the only distribution entry)
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
+      - name: Verify packaged ArkPie recovery
+        if: github.event_name == 'workflow_dispatch' && inputs.arkpie_recovery_validation
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $packages = @(Get-ChildItem -File -Path 'runtime/ci-build/ArkDPS-*-win-x64.zip')
+          if ($packages.Count -ne 1) { throw 'Expected one full portable candidate ZIP.' }
+          $failed = @()
+          foreach ($suite in 'terminal-handoff', 'shutdown-receipts', 'queue-recovery', 'transport-recovery') {
+            python -B tools/ci_windows_native_validation.py --suite $suite --fixture . --fixture-sha $env:GITHUB_SHA --candidate . --candidate-sha $env:GITHUB_SHA --package $packages[0].FullName --output "runtime/ci-recovery-validation/$suite"
+            if ($LASTEXITCODE -ne 0) { $failed += $suite }
+          }
+          if ($failed.Count) { throw "Packaged ArkPie recovery failed: $($failed -join ', ')" }
       - name: Verify WPF source acceptance
         run: python acceptance/verify_wpf.py --output runtime/wpf-source
       - name: Verify WPF portable package
@@ -77,6 +95,7 @@ jobs:
             runtime/ci-build/*.sha256
             runtime/ci-build/*.acceptance.json
             runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json
+            runtime/ci-recovery-validation/
             runtime/wpf-source/
             runtime/package-validation/
             runtime/update-validation/receipt.json

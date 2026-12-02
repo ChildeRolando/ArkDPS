@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from native_owned_event_store import empty_store_source
+from native_owned_transport import select_owned_recovery
 from native_transport_recovery_owned import check_rejection
 from event_probe import ObserverReadRetry
 from native_pc.native_event_runtime.smoke import Fixture, export_offsets
@@ -165,6 +166,7 @@ def run_order(binary, order):
             pipe = open_pipe(fixture)
             initialized = pipe.request('initialize', token=fixture.token, event_queue_memory_mib=512)
             assert initialized['queue_epoch'] == 1
+            select_owned_recovery(pipe, initialized)
             installed = fixture.command('snapshot')['code']
             assert installed != original
             with ThreadPoolExecutor(max_workers=1) as executor:

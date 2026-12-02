@@ -387,8 +387,9 @@ def test_terminal_raw_diagnostics_never_enter_terminal_bind_or_saved_raw(monkeyp
     p.binding = SimpleNamespace(bind_terminal_mark=lambda raw: dict(raw))
     assert p.read_terminal_mark() == dict(ok=True) and p.last_terminal_response == dict(ok=True)
     def acquire(observer, request, after, **kwargs):
-        for op in ('mark', 'terminal_read', 'mark'):
-            assert request(op) == dict(ok=True)
+        assert request('mark') == dict(ok=True)
+        assert request('terminal_read', after=after, through=after + 1) == dict(ok=True)
+        assert request('mark') == dict(ok=True)
         return 'complete'
     monkeypatch.setattr(module, 'acquire_native_terminal_tail', acquire)
     assert p.read_terminal_tail(0) == 'complete'

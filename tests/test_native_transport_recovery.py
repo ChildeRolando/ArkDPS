@@ -1,6 +1,7 @@
 """Transport replacement retains the native producer and owned event cursor."""
 from copy import deepcopy
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,7 +9,7 @@ from event_observer import ObserverStatus
 from event_probe import ObserverReadRetry
 from event_stream import StreamGap
 from native_pc import native_hook_source as native
-from test_native_pc_native_hooks import collector
+from test_native_pc_native_hooks import collector, setup_probe
 from test_native_pipe_failure_origins import pipe_with_reply
 
 
@@ -45,8 +46,9 @@ def configured_probe(pipe):
 
 
 def receipt(*, acknowledged=0, delivered=0, queue_epoch=1, sequence_floor=0):
-    return dict(transport_resume_version=1, acknowledged=acknowledged, delivered=delivered,
-                queue_epoch=queue_epoch, sequence_floor=sequence_floor)
+    return dict(transport_resume_version=1, transport_resume_select_version=1,
+                acknowledged=acknowledged, delivered=delivered, queue_epoch=queue_epoch,
+                sequence_floor=sequence_floor)
 
 
 def test_typed_oversized_reply_and_local_request_validation_keep_the_pipe():
@@ -86,17 +88,142 @@ def test_ack_reply_lost_then_reconnects_to_same_producer_without_reset():
         ack_upper=9, queue_epoch=1)), ('ack', {'sequence': 9})]
 
 
-def test_initialize_reply_lost_reads_hello_from_resumed_instance():
+def test_initialize_reply_lost_does_not_resume_an_unselected_source():
     original = TestPipe(lambda *_: original.drop())
     probe = configured_probe(original)
     probe._transport_endpoint = None
     probe._native_queue_generation = None
-    hello = dict(transport_resume_version=1, queue_epoch=1, provider='controlled-owner')
-    replacement = TestPipe(lambda operation, _: receipt() if operation == 'resume' else hello)
-    probe.pipe_factory = lambda *_args, **_kwargs: replacement
-    assert probe._initialize_transport('owned-pipe', 'fixture-token', native.BUILD_ID) == hello
+    probe.pipe_factory = lambda *_args, **_kwargs: pytest.fail('unselected source attempted to reconnect')
+    with pytest.raises(OSError, match='controlled broken pipe'):
+        probe._initialize_transport('fixture-token')
     assert [operation for operation, _ in original.calls] == ['initialize']
-    assert [operation for operation, _ in replacement.calls] == ['resume', 'hello']
+    assert probe._transport_endpoint is None
+
+
+def test_close_preserves_pipe_owned_by_an_inflight_request():
+    pipe = pipe_with_reply(b'')
+    closed = []
+    pipe.kernel = SimpleNamespace(CloseHandle=closed.append)
+    pipe._pending = None
+    with pipe._lock:
+        with pytest.raises(RuntimeError, match='request is still active'):
+            pipe.close()
+        assert pipe.handle == 1 and closed == []
+    pipe.close()
+    assert pipe.handle is None and closed == [1]
+
+
+@pytest.mark.parametrize('hello', [{}, {'transport_resume_version': 2}])
+def test_verified_legacy_hello_does_not_select_resume(hello):
+    pipe = TestPipe(lambda *_: pytest.fail('legacy source attempted selection'))
+    assert configured_probe(pipe)._select_transport_resume(hello) is None
+    assert pipe.calls == []
+
+
+@pytest.mark.parametrize('hello', [
+    {'transport_resume_version': 1, 'queue_epoch': 1},
+    {'transport_resume_version': None},
+    {'transport_resume_version': True},
+    {'transport_resume_version': 0},
+    {'transport_resume_select_version': 1},
+    {'transport_resume_version': 1, 'transport_resume_select_version': False, 'queue_epoch': 1},
+    {'transport_resume_version': 1, 'transport_resume_select_version': 2, 'queue_epoch': 1},
+    {'transport_resume_version': 1, 'transport_resume_select_version': 1, 'queue_epoch': False},
+])
+def test_missing_malformed_or_contradictory_selection_advertisement_is_rejected(hello):
+    pipe = TestPipe(lambda *_: pytest.fail('invalid source attempted selection'))
+    with pytest.raises(RuntimeError, match='恢复协议'):
+        configured_probe(pipe)._select_transport_resume(hello)
+    assert pipe.calls == []
+
+
+@pytest.mark.parametrize('echo', [1, 2, True])
+def test_selection_requires_same_epoch_echo(echo):
+    pipe = TestPipe(lambda *_: dict(transport_resume_version=1, queue_epoch=echo))
+    probe = configured_probe(pipe)
+    hello = dict(transport_resume_version=1, transport_resume_select_version=1, queue_epoch=1)
+    if type(echo) is int and echo == 1:
+        assert probe._select_transport_resume(hello) == 1
+    else:
+        with pytest.raises(RuntimeError, match='恢复协议'):
+            probe._select_transport_resume(hello)
+    assert pipe.calls == [('select_transport_resume', dict(transport_resume_version=1, queue_epoch=1))]
+
+
+@pytest.mark.parametrize('failure', [OSError(109, 'controlled lost selection reply'),
+                                     native.NativeRequestRejected('request_rejected')])
+def test_failed_selection_does_not_grant_resume(failure):
+    def fail(*_):
+        raise failure
+
+    pipe = TestPipe(fail)
+    probe = configured_probe(pipe)
+    probe._transport_endpoint = None
+    probe._native_queue_generation = None
+    hello = dict(transport_resume_version=1, transport_resume_select_version=1, queue_epoch=1)
+    with pytest.raises(type(failure)):
+        probe._select_transport_resume(hello)
+    assert probe._transport_endpoint is None and not probe.can_restore_owned_transport()
+    assert [operation for operation, _ in pipe.calls] == ['select_transport_resume']
+
+
+def test_startup_lost_selection_retains_stop_only_authority_until_quiet_receipt(setup_probe):
+    make, loaders, pipes = setup_probe
+    probe = make()
+    first_pipe_factory = probe.pipe_factory
+    stop_only = TestPipe(lambda *_: dict(native_quiet=True, active=0))
+    stop_available = False
+
+    def open_pipe(name, pid, *, timeout=None):
+        if timeout is not None:
+            if not stop_available:
+                raise OSError(2, 'controlled unavailable cleanup pipe')
+            return stop_only
+        original = first_pipe_factory(name, pid)
+        original.hello.update(transport_resume_version=1, transport_resume_select_version=1, queue_epoch=1)
+        original_request = original.request
+
+        def request(operation, **args):
+            if operation == 'initialize':
+                return original_request(operation, **args)
+            original.calls.append((operation, args))
+            raise ObserverReadRetry('controlled lost selection reply')
+
+        original.request = request
+        return original
+
+    probe.pipe_factory = open_pipe
+    with pytest.raises(ObserverReadRetry, match='lost selection reply'):
+        probe.start()
+    assert probe.status is ObserverStatus.FAILED and not probe.hook_disable_confirmed
+    assert probe._loader is loaders[0] and probe._pipe is pipes[0]
+    assert probe._transport_endpoint is None and not probe.can_restore_owned_transport()
+    assert probe._startup_cleanup_endpoint is not None
+    expected_token = pipes[0].calls[0][1]['token']
+
+    stop_available = True
+    probe.stop()
+    assert stop_only.calls == [('stop', {'token': expected_token})]
+    assert probe.status is ObserverStatus.STOPPED and probe.hook_disable_confirmed
+    assert probe._startup_cleanup_endpoint is None and probe._loader is None and probe._pipe is None
+
+
+def test_terminal_deadline_does_not_charge_more_than_one_recovery_budget(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(native, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    original = TestPipe(lambda *_: pytest.fail('retired pipe was reused'))
+    original._poisoned = True
+    probe = configured_probe(original)
+
+    def reconnect(_name, _pid, *, timeout):
+        assert timeout == .5
+        clock[0] += timeout
+        return TestPipe(lambda *_: pytest.fail('resume was issued after terminal deadline'))
+
+    probe.pipe_factory = reconnect
+    with pytest.raises(ObserverReadRetry, match='恢复原生通信管道'):
+        probe._raw_request('mark', timeout=.5)
+    assert probe._pipe is original and probe.status is ObserverStatus.READY
 
 
 def test_resume_unavailable_preserves_live_owner_and_rejects_unproved_cursor():

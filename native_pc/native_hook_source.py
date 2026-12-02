@@ -398,10 +398,11 @@ class NativePipe:
                 self.handle = handle
                 break
             error = ctypes.get_last_error()
-            if error not in (2, 231) or time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if error not in (2, 231) or remaining <= 0:
                 raise OSError(error, 'native observer pipe is unavailable')
-            self.kernel.WaitNamedPipeW(name, 50)
-            time.sleep(.01)
+            self.kernel.WaitNamedPipeW(name, max(1, min(50, int(remaining * 1000))))
+            time.sleep(max(0, min(.01, deadline - time.monotonic())))
         owner = wintypes.DWORD()
         if not self.kernel.GetNamedPipeServerProcessId(self.handle, ctypes.byref(owner)) or owner.value != pid:
             self.close()
@@ -423,12 +424,12 @@ class NativePipe:
                 remaining = max(0, int((deadline - time.monotonic()) * 1000))
                 status = self.kernel.WaitForSingleObject(event, remaining)
                 if status != 0:
-                    self.kernel.CancelIoEx(self.handle, ctypes.byref(overlap))
-                    if self.kernel.WaitForSingleObject(event, 1000) != 0:
-                        # Never free an OVERLAPPED or buffer still owned by Windows.
-                        self._pending = (buffer, overlap, event)
-                        event = None
                     self._poisoned = True
+                    # Cancellation is a request. The retired connection holds
+                    # these objects until the event confirms actual completion.
+                    self._pending = (buffer, overlap, event, transferred)
+                    event = None
+                    self.kernel.CancelIoEx(self.handle, ctypes.byref(overlap))
                     raise ObserverReadRetry('native observer pipe I/O timed out; connection cannot be reused')
                 if not self.kernel.GetOverlappedResult(self.handle, ctypes.byref(overlap),
                                                        ctypes.byref(transferred), False):
@@ -546,17 +547,21 @@ class NativePipe:
                 raise
 
     def close(self):
-        if self.handle is None:
-            return
-        if self._pending is not None:
-            _buffer, overlap, event = self._pending
-            self.kernel.CancelIoEx(self.handle, ctypes.byref(overlap))
-            if self.kernel.WaitForSingleObject(event, 1000) != 0:
-                raise RuntimeError('native observer pipe cancellation is still pending')
-            self.kernel.CloseHandle(event)
-            self._pending = None
-        self.kernel.CloseHandle(self.handle)
-        self.handle = None
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError('native observer pipe request is still active')
+        try:
+            if self.handle is None:
+                return
+            if self._pending is not None:
+                _buffer, _overlap, event, _transferred = self._pending
+                if self.kernel.WaitForSingleObject(event, 0) != 0:
+                    raise RuntimeError('native observer pipe cancellation is still pending')
+                self.kernel.CloseHandle(event)
+                self._pending = None
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+        finally:
+            self._lock.release()
 
 
 def native_hook_binary(root, *, _read_capture=None):
@@ -932,6 +937,7 @@ class NativeHookEventProbe:
         self._owned_process_instance = None
         self._transport_failure = None
         self._transport_endpoint = None
+        self._startup_cleanup_endpoint = None
         self._transport_retry_at = 0.0
         self._resume_pipe = None
         self._native_queue_generation = None
@@ -1080,21 +1086,38 @@ class NativeHookEventProbe:
                 and (isinstance(error, (OSError, ObserverReadRetry))
                      or (failure is not None and failure['stage'] != 'server')))
 
-    def _initialize_transport(self, pipe_name, token, source_build):
-        try:
-            return self._pipe.request('initialize', token=token, timeout=20,
-                                      event_queue_memory_mib=self.configured_event_queue_memory_mib)
-        except Exception as exc:
-            if (not self._interrupted_transport(exc) or not isinstance(self._pipe, NativePipe)
-                    or not self._pipe._poisoned or not self.owns_live_process()):
-                raise
-            # The startup command may have succeeded before its reply vanished.
-            # Confirm that exact instance over a new pipe. Never initialize twice.
-            self._transport_endpoint = (pipe_name, token, source_build)
-            self._native_queue_generation = 1
-            if not self._restore_transport(self._pipe):
-                raise
-            return self._pipe.request('hello', timeout=self.reconnect_timeout)
+    def _initialize_transport(self, token):
+        return self._pipe.request('initialize', token=token, timeout=20,
+                                  event_queue_memory_mib=self.configured_event_queue_memory_mib)
+
+    def _select_transport_resume(self, hello):
+        version = hello.get('transport_resume_version')
+        selection = hello.get('transport_resume_select_version')
+        mismatch = 'ArkPie 原生会话恢复协议不匹配'
+        if 'transport_resume_version' not in hello:
+            if 'transport_resume_select_version' in hello:
+                raise RuntimeError(mismatch)
+            return None  # Verified older payload, with its original one-shot contract.
+        if type(version) is not int or not 1 <= version <= 2**53 - 1:
+            raise RuntimeError(mismatch)
+        if version != 1:
+            if 'transport_resume_select_version' in hello:
+                raise RuntimeError(mismatch)
+            return None
+
+        epoch = hello.get('queue_epoch')
+        if (type(selection) is not int or selection != 1
+                or type(epoch) is not int or not 1 <= epoch <= 2**53 - 1):
+            raise RuntimeError(mismatch)
+        if not self.owns_live_process():
+            raise RuntimeError('ArkPie 原游戏进程身份已变化')
+        reply = self._pipe.request('select_transport_resume', timeout=self.request_timeout,
+                                   transport_resume_version=1, queue_epoch=epoch)
+        if (type(reply.get('transport_resume_version')) is not int
+                or reply['transport_resume_version'] != 1
+                or type(reply.get('queue_epoch')) is not int or reply['queue_epoch'] != epoch):
+            raise RuntimeError(mismatch)
+        return epoch
 
     def start(self):
         if self.status != ObserverStatus.STOPPED or self._attempted:
@@ -1157,17 +1180,18 @@ class NativeHookEventProbe:
                         raise self._loader.load_error
             self._pipe = self.pipe_factory(pipe_name, process.pid)
             self.hook_disable_confirmed = False
-            hello = self._initialize_transport(pipe_name, token, diagnostics.version_actual)
+            hello = self._initialize_transport(token)
             if (hello.get('provider') != PROVIDER or type(hello.get('protocol')) is not int
                     or hello['protocol'] != PROTOCOL or not isinstance(hello.get('ready'), dict)
                     or hello['ready'].get('ready') is not True or hello['ready'].get('arch') != 'x64'):
                 raise RuntimeError('ArkPie 实时组件握手或架构不匹配')
-            resume_version = hello.get('transport_resume_version')
-            if resume_version is not None or self._transport_endpoint is not None:
-                epoch = hello.get('queue_epoch')
-                if (type(resume_version) is not int or resume_version != 1
-                        or type(epoch) is not int or not 1 <= epoch <= 2**53-1):
-                    raise RuntimeError('ArkPie 原生会话恢复协议不匹配')
+            selection = hello.get('transport_resume_select_version')
+            if type(selection) is int and selection == 1 and self.owns_live_process():
+                # A selection reply lost after the DLL writes it can leave the
+                # source resident. Keep cleanup authority separate from resume.
+                self._startup_cleanup_endpoint = (pipe_name, token, diagnostics.version_actual)
+            epoch = self._select_transport_resume(hello)
+            if epoch is not None:
                 self._transport_endpoint = (pipe_name, token, diagnostics.version_actual)
                 self._native_queue_generation = epoch
             queue_version = hello['ready'].get('event_queue_memory_version')
@@ -1215,11 +1239,12 @@ class NativeHookEventProbe:
             self.status = ObserverStatus.READY
             # Server has consumed the immutable startup configuration.
             self._config.unlink(missing_ok=True)
+            self._startup_cleanup_endpoint = None
         except BaseException as exc:
             self.error = str(exc)
             self.status = ObserverStatus.FAILED
             try:
-                if self._transport_endpoint is None:
+                if self._transport_endpoint is None and self._startup_cleanup_endpoint is None:
                     self._release()
                 else:
                     self.stop()
@@ -1228,13 +1253,17 @@ class NativeHookEventProbe:
             self.status = ObserverStatus.FAILED
             raise
 
-    def _restore_transport(self, prior):
+    def _restore_transport(self, prior, *, deadline=None):
         """Replace the pipe while preserving the observer and admitted cursor."""
         if prior is not self._pipe or not self.can_restore_owned_transport():
             return False
         if time.monotonic() < self._transport_retry_at:
             return False
-        self._transport_retry_at = time.monotonic() + self.reconnect_interval
+        now = time.monotonic()
+        self._transport_retry_at = now + self.reconnect_interval
+        recovery_deadline = now + self.reconnect_timeout
+        if deadline is not None:
+            recovery_deadline = min(recovery_deadline, deadline)
         pipe_name, token, _ = self._transport_endpoint
         lifetime = self._cursor_lifetime
         lower, upper = self._acknowledged_sequence, self._committed_sequence
@@ -1245,16 +1274,23 @@ class NativeHookEventProbe:
                 self._resume_pipe.close()
                 self._resume_pipe = None
             prior.close()
-            candidate = self.pipe_factory(pipe_name, self._owned_process_instance[0],
-                                          timeout=self.reconnect_timeout)
+            remaining = recovery_deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            candidate = self.pipe_factory(pipe_name, self._owned_process_instance[0], timeout=remaining)
+            remaining = recovery_deadline - time.monotonic()
+            if remaining <= 0:
+                return False
             result = candidate.request('resume', token=token, ack_lower=lower, ack_upper=upper,
-                                       queue_epoch=epoch, timeout=self.reconnect_timeout)
+                                       queue_epoch=epoch, timeout=remaining)
             acknowledged, delivered, resumed_epoch, floor = (result.get(key) for key in
                 ('acknowledged', 'delivered', 'queue_epoch', 'sequence_floor'))
             valid_epoch = (resumed_epoch == epoch or self.queue_recovery_generation == epoch
                            and self._queue_reset_attempted == epoch and resumed_epoch == epoch + 1)
             if (type(result.get('transport_resume_version')) is not int
                     or result['transport_resume_version'] != 1
+                    or type(result.get('transport_resume_select_version')) is not int
+                    or result['transport_resume_select_version'] != 1
                     or any(type(value) is not int or not 0 <= value <= 2**53-1
                            for value in (acknowledged, delivered, resumed_epoch, floor))
                     or not valid_epoch or not lower <= acknowledged <= upper
@@ -1331,16 +1367,21 @@ class NativeHookEventProbe:
                     arguments['native_timing'] = dict(version=1, enabled=enabled, snapshot=report_timing)
                 # Retain this until a matching disable ACK, including lost replies.
                 self._native_timing_may_be_enabled |= enabled
+        deadline = None if timeout is None else time.monotonic() + timeout
         pipe, lifetime = self._pipe, self._cursor_lifetime
         intact_pipe = (isinstance(pipe, NativePipe) and pipe.handle is not None
                        and pipe._poisoned is False)
         try:
             if self.can_restore_owned_transport():
-                if not self._restore_transport(self._pipe):
+                if not self._restore_transport(self._pipe, deadline=deadline):
                     raise ObserverReadRetry('ArkPie 正在恢复原生通信管道')
                 pipe = self._pipe
                 intact_pipe = True
                 self._audit_transport_recovery(operation, 'recovered')
+            if deadline is not None:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise ObserverReadRetry('ArkPie 原生请求已到截止时间')
             if operation == 'queue_reset':
                 self._queue_reset_attempted = arguments['generation']
             result = self._pipe.request(operation,
@@ -1358,6 +1399,8 @@ class NativeHookEventProbe:
                 raise RuntimeError('ArkPie 拒绝当前事件确认位置') from exc
             raise
         except BaseException as exc:
+            if isinstance(exc, ObserverReadRetry) and timeout is not None and timeout <= 0:
+                raise  # The outer terminal deadline expired without another pipe request.
             resource_or_lifecycle = (not can_contain_feature_failure(exc)
                                      or isinstance(exc, RecursionError))
             failure = getattr(exc, 'native_pipe_failure', None)
@@ -1845,7 +1888,7 @@ class NativeHookEventProbe:
                     raise ObserverReadRetry('ArkPie 关闭前无法连回原生服务')
             self._require_quiet_stop(self._pipe.request('stop', timeout=2))
         except Exception as exc:
-            endpoint = self._transport_endpoint
+            endpoint = self._transport_endpoint or self._startup_cleanup_endpoint
             if (endpoint is None or not can_contain_feature_failure(exc)
                     or not self.owns_live_process()
                     or self.collector.diagnostics.version_actual != endpoint[2]):
@@ -1868,14 +1911,15 @@ class NativeHookEventProbe:
 
     def stop(self):
         stop_error = None
+        cleanup_endpoint = self._transport_endpoint or self._startup_cleanup_endpoint
         terminated = self._confirmed_owned_process_exit()
         if terminated:
             # This is process-lifetime proof, not a fabricated native active=0
             # reply. No resident callbacks remain in this verified old birth.
             self.hook_disable_confirmed = True
-        elif ((self._started or self._transport_endpoint is not None)
+        elif ((self._started or cleanup_endpoint is not None)
               and self._pipe is not None and not self.hook_disable_confirmed
-              and (self.status == ObserverStatus.READY or self._transport_endpoint is not None)):
+              and (self.status == ObserverStatus.READY or cleanup_endpoint is not None)):
             try:
                 self._confirm_stop()
                 self.hook_disable_confirmed = True
@@ -1886,7 +1930,7 @@ class NativeHookEventProbe:
                 if self._confirmed_owned_process_exit():
                     self.hook_disable_confirmed = True
                     stop_error = None
-        if stop_error is not None and self._transport_endpoint is not None:
+        if stop_error is not None and cleanup_endpoint is not None:
             self.cleanup_errors['hooks'] = str(stop_error)
             raise stop_error
         self._transport_failure = None
@@ -1895,6 +1939,7 @@ class NativeHookEventProbe:
         self.status = ObserverStatus.STOPPED
         self._release()
         self._transport_endpoint = None
+        self._startup_cleanup_endpoint = None
         if stop_error:
             self.cleanup_errors['hooks'] = str(stop_error)
             raise stop_error

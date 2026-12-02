@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from native_owned_event_store import empty_store_source
+from native_owned_transport import select_owned_recovery
 from event_probe import ObserverReadRetry
 from native_pc.native_event_runtime.smoke import Fixture, export_offsets
 from native_pc.native_hook_source import NativePipe, NativeRequestRejected
@@ -86,7 +87,58 @@ def stop_without_reading_reply(pipe):
         raise AssertionError('stop response was not dropped')
 
 
+def check_unselected_connection(binary, scenario):
+    """Keep the legacy first-read and rejected selection paths on their own child."""
+    with TemporaryDirectory(prefix='arkdps-native-unselected-') as temporary:
+        fixture = Fixture(Path(temporary), binary)
+        pipe = None
+        try:
+            fixture.configure(source=fixture_source(binary))
+            original = fixture.command('load')['code']
+            pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
+            hello = pipe.request('initialize', token=fixture.token)
+            selection_version = hello.get('transport_resume_select_version')
+            assert type(selection_version) is int and selection_version == 1, hello
+            assert fixture.command('snapshot')['code'] != original
+            if scenario == 'omitted':
+                publication = publish_mark(pipe, fixture)
+                first = pipe.request('read', publication_token=publication, after=0, through=1)
+                assert [event['sequence'] for event in first['events']] == [1], first
+                operation = 'read'
+                arguments = dict(publication_token=publication, after=0, through=12)
+                expected_error = 'response_too_large'
+            else:
+                if scenario == 'late':
+                    publish_mark(pipe, fixture)
+                operation = 'select_transport_resume'
+                arguments = dict(transport_resume_version=2 if scenario == 'wrong-version' else 1,
+                                 queue_epoch=2 if scenario == 'wrong-epoch' else 1)
+                expected_error = 'invalid transport recovery selection'
+            try:
+                pipe.request(operation, **arguments)
+            except RuntimeError as error:
+                failure = error.native_pipe_failure
+                assert failure['stage'] == 'server' and failure['reason'] == 'runtime_error', failure
+                assert str(error).startswith(expected_error), error
+                assert pipe._poisoned
+            else:
+                raise AssertionError(f'unselected connection accepted {scenario}')
+            deadline = time.monotonic() + 4
+            while fixture.command('snapshot')['code'] != original:
+                assert time.monotonic() < deadline, f'unselected connection kept hooks after {scenario}'
+                time.sleep(.01)
+            assert fixture.process.poll() is None
+            return dict(error_envelope='top_level', disconnected=True, retired=True,
+                        ordinary_read_succeeded=scenario == 'omitted')
+        finally:
+            if pipe is not None:
+                pipe.close()
+            fixture.close()
+
+
 def run(binary):
+    unselected = {scenario: check_unselected_connection(binary, scenario)
+                  for scenario in ('omitted', 'late', 'wrong-version', 'wrong-epoch')}
     with TemporaryDirectory(prefix='arkdps-native-transport-') as temporary:
         fixture = Fixture(Path(temporary), binary)
         pipe = None
@@ -96,6 +148,7 @@ def run(binary):
             pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
             hello = pipe.request('initialize', token=fixture.token)
             assert hello['transport_resume_version'] == 1 and hello['queue_epoch'] == 1
+            selection = select_owned_recovery(pipe, hello)
             assert fixture.command('snapshot')['code'] != original
 
             publication = publish_mark(pipe, fixture)
@@ -120,6 +173,8 @@ def run(binary):
                             ack_lower=3, ack_upper=3, queue_epoch=1)
             receipt = pipe.request('resume', token=fixture.token, ack_lower=0, ack_upper=2, queue_epoch=1)
             assert receipt['transport_resume_version'] == 1 and receipt['queue_epoch'] == 1, receipt
+            selection_version = receipt.get('transport_resume_select_version')
+            assert type(selection_version) is int and selection_version == 1, receipt
             assert receipt['acknowledged'] == receipt['delivered'] == 2, receipt
             assert fixture.command('snapshot')['code'] != original
             # The retained source's ACK and publication views survive a replacement pipe.
@@ -142,7 +197,9 @@ def run(binary):
             pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
             assert pipe.request('stop', token=fixture.token) == stop
             return dict(oversized_reply_rejected=True, unsent_ack_rejected=True, skipped_read_rejected=True,
-                        paused_for_seconds=16, same_source_resume=receipt, lost_stop_reply_recovered=True)
+                        paused_for_seconds=16, transport_selection=selection,
+                        same_source_resume=receipt, lost_stop_reply_recovered=True,
+                        unselected_transport=unselected)
         finally:
             if pipe is not None:
                 pipe.close()
