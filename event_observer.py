@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from connection import VersionStatus
 from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
-                         ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail,
+                         ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail, native_pc_event_source,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
 
@@ -428,7 +428,8 @@ class NativePcFridaObserver(FridaEventObserver):
         self.binding.reset()
         assembled = assemble_probe_source('native_pc')
         self._probe_source_manifest = assembled.audit()
-        return self._with_autochess_setting(assembled.source)
+        source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)
+        return self._with_autochess_setting(source)
 
     def _request(self, operation, *, timeout=None, **arguments):
         result = super()._request(operation, timeout=timeout, **arguments)

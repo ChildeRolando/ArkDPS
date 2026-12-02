@@ -159,6 +159,44 @@ def runtime(monkeypatch, tmp_path):
                               pause=pause, key_set=key_set, key_list=key_list)
 
 
+def test_2801_binds_its_own_class_table_vm_state_and_getters(runtime, monkeypatch):
+    from native_pc.pc_runtime_layout import PC_2801_LAYOUT
+
+    root, api, p = runtime
+    monkeypatch.setattr(battle.access, 'verify_build', lambda _root: (
+        {'known_build': True, 'source_build': battle.access.PC_2801_BUILD_ID},
+        [('known_code', 0x1000, b'known')]))
+    api.put(api.base + 0x90EA918, '<Qi', 123, 1)
+    api.put(api.base + 0x912B000, '<BB', 1, 0)
+    api.put(api.base + 0x912B388, '<i', 1)
+    fields = (*battle.BATTLE_FIELDS[:-2], (247, '__Hotfix0_get_isPaused', 0x4B8),
+              (248, '__Hotfix0_get_speedLevel', 0x4C0))
+    klass = api.klass('BattleController', 'Torappu.Battle', 529, fields)
+    table = api.allocate((10261 + 1) * 8)
+    api.put(api.base + 0x912AC88, '<Q', table)
+    api.put(api.base + 0x8C73AC8, '<Q', 0x20000001)
+    api.put(table + 10261 * 8, '<Q', klass)
+    api.put(klass + battle.CLASS_PARENT, '<Q', p['parent'])
+    api.put(klass + battle.CLASS_STATICS, '<Q', p['clock'])
+    api.put(p['controller'], '<Q', klass)
+    api.put(p['clock'] + 0x490, '<Q', api.allocate())
+    api.put(p['clock'] + 0x4C0, '<Q', api.allocate())
+
+    def extra(_read, context):
+        assert context['pc_runtime_layout'] is PC_2801_LAYOUT
+        assert context['class_definition_table_slot'] == api.base + 0x912AC88
+        return {}
+
+    with battle.NativePcBattleProbe(root, api) as probe:
+        assert not probe.observer_boot_ready()
+        api.put(api.base + 0x90EA918, '<Qi', 0, 0)
+        assert probe.observer_boot_ready()
+        report = probe.sample(extra_reader=extra)
+    assert report['status'] == 'sample_available'
+    assert report['sample']['pause_status'] == 'available'
+    assert report['sample']['speed_reason'] == 'speed_getter_override_present'
+
+
 def test_observer_waits_for_checked_class_and_statics_before_attach(runtime):
     root, api, p = runtime
     with battle.NativePcBattleProbe(root, api) as probe:

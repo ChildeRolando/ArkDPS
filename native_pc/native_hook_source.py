@@ -26,7 +26,7 @@ import time
 from connection import VersionStatus
 from event_observer import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
-                         assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail,
+                         assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range,
                          request_capture_pause, check_cursor_lifetime,
                          finite_message_number as _finite_number,
@@ -131,7 +131,7 @@ NATIVE_HOOK_REQUIRED_SOURCES = (
     'native_pc/__init__.py', 'native_pc/event_source.py', 'native_pc/internal_entry.py',
     'native_pc/internal_event_source.py', 'native_pc/native_hook_source.py',
     'native_pc/native_hook_runtime.py', 'native_pc/windows_dll_loader.py',
-    'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
+    'native_pc/pc_runtime_layout.py', 'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
     'native_pc/probe_native_pc_rows.py',
     'event_probe_native_pc.js', 'event_probe_runtime.js', 'event_probe_autochess.js', 'event_probe_store.js',
 )
@@ -695,7 +695,8 @@ class PreparedNativeHooks:
                 raise RuntimeError('原生已校验载荷类型、源码目录、环境或字节摘要不匹配')
             self.material = material
             image, self._image_sha256 = material.image, material.image_sha256
-            self._assembled, self._source = material.assembled, material.source
+            self._assembled = material.assembled
+            self._source = native_pc_event_source(material.source, source_build)
             self._loader = self.loader_factory(self.process_instance[0])
             self._identity()
             self._loader.cancelled = lambda: self.cancelled()
@@ -749,7 +750,7 @@ class PreparedNativeHooks:
             # Preferences use the existing typed mark control, not a weaker
             # source comparison or a rewrite of already consumed config bytes.
             _, requested_source = _native_source(probe.root, None)
-            if requested_source != self._source:
+            if native_pc_event_source(requested_source, self.source_build) != self._source:
                 raise RuntimeError('原生预加载的探针源码或采集参数已变化，不能重新初始化或加载')
             if (sha256(self._config.read_bytes()).hexdigest() != self._config_sha256
                     or sha256(self._staged.read_bytes()).hexdigest() != self._image_sha256):
@@ -1039,6 +1040,7 @@ class NativeHookEventProbe:
                 if not isinstance(build_manifest, dict) or build_manifest.get('sha256') != image_sha256:
                     raise RuntimeError('ArkPie 实时 DLL 在准备期间改变，请重新构建后重试。')
                 assembled, source = _native_source(self.root, self._autochess_enabled)
+                source = native_pc_event_source(source, diagnostics.version_actual)
                 nonce, token = secrets.token_hex(16), secrets.token_hex(32)
                 folder = self.runtime_dir / nonce
                 folder.mkdir(parents=True, exist_ok=False)

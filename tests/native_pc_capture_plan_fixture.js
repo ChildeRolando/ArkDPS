@@ -33,6 +33,12 @@ console.log('PASS_CAPTURE_SCOPE_GRAPH independent singleton/owner/clock/account 
 
 const frozenHp=context.nativeCapturePlan('hp.Entity.SetHpInternal',{toString:()=> '0x9000'},{...meta,immutable_class_parents:true});assert(frozenHp.fields.every(f=>!f.name.includes('lineage')));assert.equal(frozenHp.fields.length,11);assert(frozenHp.fields.find(f=>f.name==='hp.identity'&&f.bytes===0x1c));assert(frozenHp.fields.find(f=>f.name==='hp.closing'&&f.offset===0x18&&f.bytes===0x30));assert(frozenHp.fields.filter(f=>f.tier==='changed').length===2);
 const rawModifier=context.nativeCapturePlan('Entity.ApplyModifier',{toString:()=> '0x9000'},meta),frozenModifier=context.nativeCapturePlan('Entity.ApplyModifier',{toString:()=> '0x9000'},{...meta,immutable_class_parents:true});assert(frozenModifier.fields.length<rawModifier.fields.length);
+const shifted={...meta,character_data_offset:0x558,enemy_tile_offset:0x398};
+const shiftedModifier=context.nativeCapturePlan('Entity.ApplyModifier',{toString:()=> '0x9000'},shifted);
+assert(shiftedModifier.fields.some(f=>f.name.endsWith('.data')&&f.pointer_offsets.includes(0x558)));
+assert(!shiftedModifier.fields.some(f=>f.pointer_offsets.includes(0x538)));
+const shiftedBirth=context.nativeCapturePlan('enemy entry Born',{toString:()=> '0x9000'},shifted);
+assert(shiftedBirth.fields.some(f=>f.name==='actor.tile'&&f.offset===0x398));
 console.log('PASS_CAPTURE_FROZEN_LINEAGE modifier '+rawModifier.fields.length+' -> '+frozenModifier.fields.length+' fields; HP exact 11-field plan/no cached live object values');
 
 // Fake capability API checks only the source compatibility gate. It is not

@@ -142,7 +142,7 @@ function __arkdpsPrepareColdMetadata(meta){
  const ns='Torappu.Battle.AutoChess',classes={...meta.found};
  const specs=[
   ['SingletonHost','',1,[[0,'m_instStore',0x10,[21]]]],
-  ['AutoChessGameManager',ns,152,[[12,'gameStatus',0x38,[18]],[13,'dataCenter',0x40,[18]]]],
+  ['AutoChessGameManager',ns,nativePcEventLayout.autoChessGameManagerFieldCount,[[12,'gameStatus',0x38,[18]],[13,'dataCenter',0x40,[18]]]],
   ['AutoChessGameStatus',ns,62,[[0,'m_stateModel',0x10,[18]]]],
   ['AutoChessGameStateModel','',13,[[0,'m_stateMachine',0x18,[18]]]],
   ['AutoChessGameStateMachine','',13,[[1,'<gameCurrentStateId>k__BackingField',0x5c,[17]]]],
@@ -158,9 +158,9 @@ function __arkdpsPrepareColdMetadata(meta){
  const layouts={};
  for(const [name,space,count,spec]of specs){classes[name]=need(name,space);layouts[name]=layout(classes[name],name,space,count,spec);}
  concrete(layouts.BattleCharacterData.prefabKey); // Also freeze System.String identity/parent.
- layout(classes.BattleController,'BattleController','Torappu.Battle',515,[[110,'m_singletonHost',0x2e8,[18]]]);
- layout(classes.BattleController,'BattleController','Torappu.Battle',515,[[100,'<unitManager>k__BackingField',0x2c0,[18]]]);
- layout(classes.Character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',0x538,[18]]]);
+ layout(classes.BattleController,'BattleController','Torappu.Battle',nativePcEventLayout.battleControllerFieldCount,[[110,'m_singletonHost',0x2e8,[18]]]);
+ layout(classes.BattleController,'BattleController','Torappu.Battle',nativePcEventLayout.battleControllerFieldCount,[[100,'<unitManager>k__BackingField',0x2c0,[18]]]);
+ layout(classes.Character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterDataOffset,[18]]]);
  const bspec=[[1,'<instanceUid>k__BackingField',0x18,[9]],[3,'<playerSide>k__BackingField',0x20,[17]],
   [4,'<inited>k__BackingField',0x24,[2]],[5,'<borned>k__BackingField',0x25,[2]],[6,'<isDisappeared>k__BackingField',0x26,[2]]];
  layout(classes.BObject,'BObject','Torappu.Battle',9,bspec);
@@ -208,7 +208,7 @@ function __arkdpsBuildColdCapturePlan(metadata){
  const manager=typed('AutoChessGameManager',[16],8,[status,center],{max_visits:32,allow_null:true});
  const dict=object([0x10],48,[object([0x18],32),array([],0x20,0x18,24,32,1,[manager],{skip_negative_i32_offset:0})]);
  const host=typed('SingletonHost',[0x2e8],8,[dict]);
- const character=object([0],40,[data([0x538],128)],{gate:'class_set',expected_classes:__arkdpsColdAssignableClasses(klass('Character')),max_visits:128,local_fail_boundary:true});
+ const character=object([0],40,[data([characterDataOffset],128)],{gate:'class_set',expected_classes:__arkdpsColdAssignableClasses(klass('Character')),max_visits:128,local_fail_boundary:true});
  const container=object([0x18],36,[arrayHeader(1),array([],0x20,0x10,8,128,1,[character])]);
  const units=typed('UnitManager',[0x2c0],8,[container],{local_fail_boundary:true});
  // Minimal header is bracketed independently of the optional players/body.

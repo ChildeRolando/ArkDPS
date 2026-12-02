@@ -35,7 +35,9 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     candidate&&typeof candidate==='object'&&Object.keys(LEGACY_ANDROID_FIXTURE_LAYOUT).every(k=>Number.isInteger(candidate[k]))?
       candidate:LEGACY_ANDROID_FIXTURE_LAYOUT;
   const physicalLogger=physicalLayout?.logger??loggerOffset,physicalState=physicalLayout?.state??0x228;
-  const physicalCharacterData=physicalLayout?.characterData??0x538,physicalEnemyTile=physicalLayout?.enemyTile??0x360;
+  const nativePcLayout=platform==='native_pc'?globals.arkdpsNativePcEventLayout:null;
+  const physicalCharacterData=physicalLayout?.characterData??nativePcLayout?.characterData??0x538;
+  const physicalEnemyTile=physicalLayout?.enemyTile??nativePcLayout?.enemyTile??0x360;
   let next = 0x10000;
   const memory = new Map();
   const methods = new Map();

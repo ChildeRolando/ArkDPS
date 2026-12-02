@@ -18,7 +18,7 @@ FIXTURE_REQUIRED = (
     'native_pc/__init__.py', 'native_pc/event_source.py', 'native_pc/internal_entry.py',
     'native_pc/internal_event_source.py', 'native_pc/native_hook_source.py',
     'native_pc/native_hook_runtime.py', 'native_pc/windows_dll_loader.py',
-    'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
+    'native_pc/pc_runtime_layout.py', 'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
     'native_pc/probe_native_pc_rows.py',
     'event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_runtime.js', 'event_probe_autochess.js',
 )

@@ -3,9 +3,15 @@
 // hand-recorded metadata or replacement autoLayout/identity resolver.
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const {world}=require('./native_pc_autochess_context_fixture.js');
-const f=world({fixtureOptions:{roundResetMethod:true,settlement:true,enemyHpState:true}}),P=f.ptr(0).constructor,c=f.context;
+const pcLayout=process.argv.includes('--pc-2801')?
+ {characterData:0x558,enemyTile:0x398,battleControllerFieldCount:529,autoChessGameManagerFieldCount:151}:undefined;
+const f=world({fixtureOptions:{roundResetMethod:true,settlement:true,enemyHpState:true,
+ globals:{arkdpsNativePcEventLayout:pcLayout}}}),P=f.ptr(0).constructor,c=f.context;
+const characterData=pcLayout?.characterData??0x538;
+assert.equal(f.messages.at(-1).source_character_uid_ready,true);
+assert.equal(f.messages.at(-1).enemy_entry_ready,true);
 f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));
-f.klass('Character','Torappu.Battle',356,[[78,'<data>k__BackingField',0x538,18]],f.unitClass,f.character);
+f.klass('Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterData,18]],f.unitClass,f.character);
 f.klass('BObject','Torappu.Battle',9,[[1,'<instanceUid>k__BackingField',0x18,9],[3,'<playerSide>k__BackingField',0x20,17],[4,'<inited>k__BackingField',0x24,2],[5,'<borned>k__BackingField',0x25,2],[6,'<isDisappeared>k__BackingField',0x26,2]],f.ptr(0),f.bObject);
 f.klass('BattleCharacterData','Torappu.Battle',36,[[4,'prefabKey',0x50,14],[8,'uniqueId',0x6c,9],[14,'isToken',0x90,2],[15,'isPredefined',0x91,2],[18,'tokenOrHostKey',0x98,14],[19,'tokenOrHostUniqueId',0xa0,9]],f.ptr(0),f.characterData);
 for(const data of f.roleData)f.write(data,f.characterData);
@@ -21,8 +27,8 @@ const name=k=>original.readCString.call(original.readPointer.call(k.add(0x10)));
 const only=n=>[...all.values()].find(k=>name(k)===n);
 const stringClass=only('String'),host=original.readPointer.call(f.controller.add(0x2e8)),manager=original.readPointer.call(f.controller.add(0x2c0)),container=original.readPointer.call(manager.add(0x18));
 const arrayClass=f.klass('Unit[]','Torappu.Battle',0);all.set(arrayClass.toString(),arrayClass);
-const live=f.unit('char_shared',55),liveItems=f.alloc();f.write(live,f.character);f.write(live.add(0x538),f.roleData[0]);f.write(live.add(0x24),1);f.write(live.add(0x25),1);f.write(live.add(0x26),0);f.write(live.add(0x20),1);f.write(liveItems,arrayClass);f.write(liveItems.add(0x18),1);f.write(liveItems.add(0x20),live);f.write(container.add(0x10),liveItems);f.write(container.add(0x20),1);
-const token=f.unit('token_sample',56),tokenData=f.data('token_sample',998,{isToken:true,hostKey:'char_shared',hostUid:101});f.write(tokenData,f.characterData);f.write(token,f.character);f.write(token.add(0x538),tokenData);f.write(token.add(0x20),1);f.write(token.add(0x24),1);f.write(token.add(0x25),1);f.write(token.add(0x26),0);f.write(liveItems.add(0x28),token);f.write(liveItems.add(0x18),2);f.write(container.add(0x20),2);
+const live=f.unit('char_shared',55),liveItems=f.alloc();f.write(live,f.character);f.write(live.add(characterData),f.roleData[0]);f.write(live.add(0x24),1);f.write(live.add(0x25),1);f.write(live.add(0x26),0);f.write(live.add(0x20),1);f.write(liveItems,arrayClass);f.write(liveItems.add(0x18),1);f.write(liveItems.add(0x20),live);f.write(container.add(0x10),liveItems);f.write(container.add(0x20),1);
+const token=f.unit('token_sample',56),tokenData=f.data('token_sample',998,{isToken:true,hostKey:'char_shared',hostUid:101});f.write(tokenData,f.characterData);f.write(token,f.character);f.write(token.add(characterData),tokenData);f.write(token.add(0x20),1);f.write(token.add(0x24),1);f.write(token.add(0x25),1);f.write(token.add(0x26),0);f.write(liveItems.add(0x28),token);f.write(liveItems.add(0x18),2);f.write(container.add(0x20),2);
 const status=original.readPointer.call(f.manager.add(0x38)),model=original.readPointer.call(status.add(0x10));
 const battle=original.readPointer.call(f.center.add(0xe8)),playerModel=original.readPointer.call(f.center.add(0xf8));
 const groups=f.roleList,refs=f.roles[0][1];

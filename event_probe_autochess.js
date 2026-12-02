@@ -110,6 +110,7 @@ function autoLayout(k,name,namespace,count,specs,check=null){
  const cacheKey=k.toString()+':'+JSON.stringify(specs);
  if(nativeAutoLayouts.has(cacheKey))return nativeAutoLayouts.get(cacheKey);
  const actualCount=k.add(0x124).readU16(),reflected=probeAdapter.autoChessReflected===true;
+ count=probeAdapter.autoChessFieldCounts?.[name]??count;
  if(reflected?(actualCount<1||actualCount>1000):actualCount!==count)throw new Error('AutoChess field count '+name);
  const table=k.add(0x80).readPointer(),out={};
  if(table.isNull())throw new Error('AutoChess field metadata unavailable '+name);

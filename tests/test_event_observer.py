@@ -6,6 +6,7 @@ import pytest
 from connection import VersionStatus
 from collection_session import CollectionSession
 from event_observer import FridaEventObserver, NativePcFridaObserver, ObserverReadRetry, ObserverStatus
+from native_pc.probe_native_pc import BUILD_ID
 
 
 def collector(status):
@@ -188,6 +189,7 @@ def test_native_baseline_reads_only_the_watermark_before_releasing_the_prefix(mo
 
 def native_collector():
     value = collector(VersionStatus.COMPATIBLE)
+    value.diagnostics.version_actual = BUILD_ID
     value.process = SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True)
     return value
 

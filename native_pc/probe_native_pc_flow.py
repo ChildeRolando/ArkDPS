@@ -27,10 +27,11 @@ metadata prefixes, reference/value bytes and strings are reread before return.
 import struct
 
 from . import probe_native_pc_presence as presence
+from .pc_runtime_layout import LEGACY_PC_LAYOUT
 
 
-FLOW_TYPE_INDEX = 1327
-BUNDLE_TYPE_INDEX = 1334
+FLOW_TYPE_INDEX = LEGACY_PC_LAYOUT.flow_type_index
+BUNDLE_TYPE_INDEX = LEGACY_PC_LAYOUT.scene_bundle_type_index
 MAX_READ_CALLS = 256
 MAX_READ_BYTES = 32 * 1024
 MAX_SCENE_UNITS = 256
@@ -39,8 +40,15 @@ TYPE_STRING = 0x0E
 TYPE_VALUETYPE = 0x11
 TYPE_CLASS = 0x12
 TYPE_VAR = 0x13
-FLOW_FIELDS = ((4, 'm_isTransiting', 0x20, (TYPE_BOOL,), False),
-               (5, 'm_sceneBundle', 0x28, (TYPE_VALUETYPE,), False))
+
+
+def _flow_fields(layout):
+    first = layout.flow_transition_field_index
+    return ((first, 'm_isTransiting', 0x20, (TYPE_BOOL,), False),
+            (first + 1, 'm_sceneBundle', 0x28, (TYPE_VALUETYPE,), False))
+
+
+FLOW_FIELDS = _flow_fields(LEGACY_PC_LAYOUT)
 SINGLETON_FIELDS = ((0, 's_instance', 0, (TYPE_VAR, TYPE_CLASS), True),)
 BUNDLE_FIELDS = ((0, 'fromScene', 0x10, (TYPE_STRING,), False),
                  (1, 'toScene', 0x18, (TYPE_STRING,), False),
@@ -129,14 +137,15 @@ def capture_game_flow(read, context):
     try:
         presence.require(isinstance(context, dict) and 'class_definition_table_slot' in context,
                          'game_flow_class_table_slot_missing')
+        layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
         slot = presence.pointer(context['class_definition_table_slot'])
         table = reader.ref(slot, nullable=True, guard=True)
         presence.require(table != 0, 'game_flow_class_table_uninitialized')
-        klass = reader.ref(table + FLOW_TYPE_INDEX * 8, nullable=True, guard=True)
-        bundle_class = reader.ref(table + BUNDLE_TYPE_INDEX * 8, nullable=True, guard=True)
+        klass = reader.ref(table + layout.flow_type_index * 8, nullable=True, guard=True)
+        bundle_class = reader.ref(table + layout.scene_bundle_type_index * 8, nullable=True, guard=True)
         presence.require(klass != 0 and bundle_class != 0, 'game_flow_class_uninitialized')
         reader.require_identity(klass, 'GameFlowController', 'Torappu')
-        reader.fields(klass, 76, FLOW_FIELDS)
+        reader.fields(klass, layout.flow_field_count, _flow_fields(layout))
         parent = reader.ref(klass + presence.CLASS_PARENT, guard=True)
         reader.require_identity(parent, 'SingletonMonoBehaviour`1', 'Torappu')
         reader.fields(parent, 2, SINGLETON_FIELDS)

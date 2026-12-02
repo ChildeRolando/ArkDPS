@@ -84,8 +84,10 @@ def test_hash_mismatch_is_explicit(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(('exe', 'metadata', 'expected_build'), [
     (b'official exe', b'official metadata', build_gate.BUILD_ID),
+    (b'updated official exe', b'updated official metadata', build_gate.PC_2801_BUILD_ID),
     (b'Bilibili exe', b'Bilibili metadata', 'win-x64:fixture-bilibili'),
     (b'official exe', b'Bilibili metadata', None),
+    (b'updated official exe', b'official metadata', None),
 ])
 def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, metadata, expected_build):
     exe_path = 'Arknights.exe'
@@ -98,6 +100,7 @@ def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, m
 
     monkeypatch.setattr(build_gate, 'KNOWN_BUILDS', {
         build_gate.BUILD_ID: hashes(b'official exe', b'official metadata'),
+        build_gate.PC_2801_BUILD_ID: hashes(b'updated official exe', b'updated official metadata'),
         'win-x64:fixture-bilibili': hashes(b'Bilibili exe', b'Bilibili metadata'),
     })
     for name, content in {exe_path: exe, dll_path: dll, metadata_path: metadata}.items():
@@ -105,7 +108,13 @@ def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, m
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     code = b'x' * build_gate.CODE_SIZE
-    monkeypatch.setattr(build_gate, 'read_pe', lambda _: (0x8664, b'header', code))
+    reads = []
+
+    def read_pe(path, *, code_rva=build_gate.CODE_RVA):
+        reads.append((path.name, code_rva))
+        return 0x8664, b'header', code
+
+    monkeypatch.setattr(build_gate, 'read_pe', read_pe)
 
     build, samples = build_gate.verify_build(tmp_path)
 
@@ -113,8 +122,12 @@ def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, m
     assert build.get('source_build') == expected_build
     if expected_build is None:
         assert samples is None
+        assert not reads
     else:
-        assert samples == [('pe_header', 0, b'header'), ('known_code', build_gate.CODE_RVA, code)]
+        expected_rva = (build_gate.PC_2801_CODE_RVA if expected_build == build_gate.PC_2801_BUILD_ID
+                        else build_gate.CODE_RVA)
+        assert samples == [('pe_header', 0, b'header'), ('known_code', expected_rva, code)]
+        assert reads == [(exe_path, build_gate.CODE_RVA), (dll_path, expected_rva)]
 
 
 def test_pe_sample_uses_rva_mapping_instead_of_file_offset(tmp_path):

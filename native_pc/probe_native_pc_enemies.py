@@ -24,20 +24,32 @@ Attributes.GetValue and an unverified cached-value representation; omit it.
 import struct
 
 from . import probe_native_pc_presence as presence
+from .pc_runtime_layout import LEGACY_PC_LAYOUT
 
 
 MAX_ENEMIES = 128
 MAX_READ_CALLS = 512
 MAX_READ_BYTES = 64 * 1024
 ENEMIES = 0x20
-ENEMY_DATA = 0x530
+ENEMY_DATA = LEGACY_PC_LAYOUT.enemy_data[1]
 ENTITY_HP = 0x40
 ENTITY_ID = 0x148
 HP_GETTER_OVERRIDE = 0x268
 MANAGER_FIELDS = ((2, '<enemies>k__BackingField', ENEMIES),)
-ENEMY_FIELDS = ((104, '<data>k__BackingField', ENEMY_DATA),)
-ENTITY_FIELDS = ((2, 'm_hp', ENTITY_HP),
-                 (125, '__Hotfix0_get_hp', HP_GETTER_OVERRIDE))
+
+
+def _enemy_fields(layout):
+    index, offset = layout.enemy_data
+    return ((index, '<data>k__BackingField', offset),)
+
+
+def _entity_fields(layout):
+    return ((2, 'm_hp', ENTITY_HP),
+            (layout.hp_getter_field_index, '__Hotfix0_get_hp', HP_GETTER_OVERRIDE))
+
+
+ENEMY_FIELDS = _enemy_fields(LEGACY_PC_LAYOUT)
+ENTITY_FIELDS = _entity_fields(LEGACY_PC_LAYOUT)
 ENTITY_ID_FIELDS = ((37, '<id>k__BackingField', ENTITY_ID),)
 DATA_FIELDS = ((2, 'key', 0x20),)
 ENEMY_PREFIX_GUARDS = ((0, 8), (0x10, 0x27), (ENTITY_HP, ENTITY_HP + 8))
@@ -50,8 +62,8 @@ LIMITATIONS = (
 
 
 class EnemyRead(presence.CheckedRead):
-    def __init__(self, read):
-        super().__init__(read)
+    def __init__(self, read, *, layout=LEGACY_PC_LAYOUT):
+        super().__init__(read, layout=layout)
         self.enemy_data = {}
         self.enemy_prefixes = []
 
@@ -83,10 +95,10 @@ class EnemyRead(presence.CheckedRead):
         entity = lineage[-3]
         uses_enemy_data = len(lineage) > len(expected) and self.is_class(lineage[-5], 'Enemy')
         if uses_enemy_data:
-            self.fields(lineage[-5], 408, ENEMY_FIELDS)
+            self.fields(lineage[-5], self.layout.enemy_field_count, _enemy_fields(self.layout))
         else:
-            self.fields(entity, 410, ENTITY_ID_FIELDS)
-        self.fields(entity, 410, ENTITY_FIELDS)
+            self.fields(entity, self.layout.entity_field_count, ENTITY_ID_FIELDS)
+        self.fields(entity, self.layout.entity_field_count, _entity_fields(self.layout))
         self.fields(lineage[-2], 9, presence.OBJECT_FIELDS)
         statics = self.ref(entity + presence.native.CLASS_STATICS,
                            nullable=True, guard=True)
@@ -134,11 +146,12 @@ def capture_enemies(read, context):
     empty collection is different from an unavailable collection. max_hp stays
     None, so consumers must retain unknown HP ratios and stage HP totals.
     """
-    reader = EnemyRead(read)
+    layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
+    reader = EnemyRead(read, layout=layout)
     try:
         battle = presence.pointer(context['battle_controller'])
         klass = reader.expect_class(battle, 'BattleController')
-        reader.fields(klass, 515, presence.BATTLE_FIELDS)
+        reader.fields(klass, layout.battle_field_count, presence.BATTLE_FIELDS)
         side, = struct.unpack('<i', reader.guarded(battle + presence.BATTLE_SIDE, 4))
         manager = reader.ref(battle + presence.BATTLE_UNIT_MANAGER, guard=True)
         klass = reader.expect_class(manager, 'UnitManager')
@@ -168,7 +181,7 @@ def capture_enemies(read, context):
             presence.require(all(flag in (0, 1) for flag in (inited, borned, disappeared)),
                              'enemy_lifecycle_flags')
             if uses_enemy_data:
-                data = reader.ref(address + ENEMY_DATA, guard=True)
+                data = reader.ref(address + layout.enemy_data[1], guard=True)
                 key = reader.enemy_key(data)
             else:
                 key = reader.actor_id(reader.ref(address + ENTITY_ID, guard=True))

@@ -1,5 +1,14 @@
 // ArkDPS event probe adapter v1; loaded with event_probe_runtime.js.
 if(Process.platform!=='windows'||Process.arch!=='x64')throw new Error('Windows x64 process required');
+const nativePcEventLayout=globalThis.arkdpsNativePcEventLayout===undefined?
+ {characterData:0x538,enemyTile:0x360,battleControllerFieldCount:515,autoChessGameManagerFieldCount:152}:
+ globalThis.arkdpsNativePcEventLayout;
+if(!nativePcEventLayout||typeof nativePcEventLayout!=='object'||Object.keys(nativePcEventLayout).length!==4||
+ ['characterData','enemyTile'].some(name=>{
+  const offset=nativePcEventLayout[name];return !Number.isInteger(offset)||offset<0x10||offset>0x2000||offset%8!==0;
+ })||['battleControllerFieldCount','autoChessGameManagerFieldCount'].some(name=>{
+  const count=nativePcEventLayout[name];return !Number.isInteger(count)||count<1||count>1000;
+ }))throw new Error('invalid verified PC event layout');
 function classFieldOffsets(k){
  const n=k.add(0x124).readU16(),seen={};
  if(n>1000)throw new Error('invalid field metadata');
@@ -180,6 +189,7 @@ function prepareNativeCaptureMetadata(meta){
  if(!stringClass||stringClass.isNull()||className(stringClass)!=='String'||stringClass.add(0x18).readPointer().readCString()!=='System')
   throw new Error('capture String metadata unavailable');
  nativeCaptureMetadata={clock:meta.clock,string_class:stringClass.toString(),coalesce_enemy_hp:coalesceEnemyHp,collect_enemy_hp_changes:collectEnemyHpChanges,skill_offsets:{...meta.skillF},
+  character_data_offset:nativePcEventLayout.characterData,enemy_tile_offset:nativePcEventLayout.enemyTile,
   skill_wait:meta.skillCastStateMethods?.wait??null,attack_type_offset:meta.mitigationMethods?.damageType??null,
   factory_addresses:meta.mitigationMethods?.factories?.map(x=>x.toString())??[],
   classes:Object.fromEntries(Object.entries(meta.found).filter(([,v])=>v&&!v.isNull()).map(([k,v])=>[k,v.toString()]))};
@@ -384,6 +394,9 @@ const probeAdapter={
  },
  captureRead(role,read){return typeof __arkdpsReplayWitness==='function'?__arkdpsReplayWitness(role,read):read();},
  moduleName:'GameAssembly.dll',imageSizeType:'size_t',requiredClasses:['LevelData'],allowNullClassRows:true,
+ characterDataOffset:nativePcEventLayout.characterData,enemyTileOffset:nativePcEventLayout.enemyTile,
+ autoChessFieldCounts:{BattleController:nativePcEventLayout.battleControllerFieldCount,
+  AutoChessGameManager:nativePcEventLayout.autoChessGameManagerFieldCount},
  controllerFields:{s_fixedFrameCnt:0x14,s_fixedPlayTime:0x18,m_logger:0xe0,m_levelData:0x160,m_state:0x228},
  validateClasses(found){expectFields(found.LevelData,{levelId:0x18});nativeControllerClass=found.BattleController;},
  validateTerminalController(){},terminalRequired:true,loggerOffset:0xe0,levelOffset:0x160,
@@ -437,6 +450,7 @@ const probeAdapter={
 // Capture plans are compiled before native hooks enable. No live values are
 // inferred here: pointers below identify read roots, never ownership or amounts.
 function nativeCapturePlan(name,address,metadata){
+ const characterDataOffset=metadata.character_data_offset??0x538,enemyTileOffset=metadata.enemy_tile_offset??0x360;
  const normalized=name.replace(/^hp\./,'').replace(/^enemy entry /,'Enemy.');
  const fields=[],globals=[metadata.clock.toString()];let next=1;
  const add=(phase,role,root,index,path,offset,bytes,extra={})=>{
@@ -458,17 +472,17 @@ function nativeCapturePlan(name,address,metadata){
   // Data UID is a distinct optional domain: foreign non-Characters must not
   // become attributed merely because this address happens to be readable.
   if(dataProof){
-  add(phase,role+'.data',root,index,[...path,0x538],0,8,{required:false});
-  add(phase,role+'.data',root,index,[...path,0x538],0x6c,4,{required:false});
+  add(phase,role+'.data',root,index,[...path,characterDataOffset],0,8,{required:false});
+  add(phase,role+'.data',root,index,[...path,characterDataOffset],0x6c,4,{required:false});
   if(dataProof!=='uid'){
   // Token/form fields are copied independently of actor attribution; only the
   // existing reducer may validate their same-scope membership and host proof.
-  add(phase,role+'.data.flags',root,index,[...path,0x538],0x90,2,{required:false});
-  add(phase,role+'.data.host_uid',root,index,[...path,0x538],0xa0,4,{required:false});
-  add(phase,role+'.data.cid_pointer',root,index,[...path,0x538],0x50,8,{required:false});
-  add(phase,role+'.data.host_pointer',root,index,[...path,0x538],0x98,8,{required:false});
-  add(phase,role+'.data.cid',root,index,[...path,0x538,0x50],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
-  add(phase,role+'.data.host',root,index,[...path,0x538,0x98],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
+  add(phase,role+'.data.flags',root,index,[...path,characterDataOffset],0x90,2,{required:false});
+  add(phase,role+'.data.host_uid',root,index,[...path,characterDataOffset],0xa0,4,{required:false});
+  add(phase,role+'.data.cid_pointer',root,index,[...path,characterDataOffset],0x50,8,{required:false});
+  add(phase,role+'.data.host_pointer',root,index,[...path,characterDataOffset],0x98,8,{required:false});
+  add(phase,role+'.data.cid',root,index,[...path,characterDataOffset,0x50],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
+  add(phase,role+'.data.host',root,index,[...path,characterDataOffset,0x98],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
   add(phase,role+'.player_side',root,index,path,0x20,4,{required:false});
   }
   }
@@ -536,7 +550,7 @@ function nativeCapturePlan(name,address,metadata){
    'attributes.count':[['u32',0]],'attributes.slot0':[['u64',0],['u64',8],['u8',0x10]]};
   for(const field of fields){const values=observationValues[field.name];if(values)field.observation={name:field.name,values:values.map(([kind,offset])=>({kind,offset}))};}
  }else if(['Enemy.Born','Enemy._UpdatePlayerSideAndMapLayer','Enemy.DoFakeDeath','Enemy.DoReborn','Enemy.OnFinish','Entity.OnFinish','BObject.OnRecycle','Character.Born'].includes(normalized)){
-  profile='lifecycle';for(const phase of ['entry','leave']){clock(phase);entity(phase,'actor',0,[],false,null,normalized==='Character.Born');add(phase,'actor.tile',phase==='entry'?'arg':'entry_ref',0,[],0x360,8,{required:false});add(phase,'actor.finish_reason',phase==='entry'?'arg':'entry_ref',0,[],0x158,4,{required:false});}
+  profile='lifecycle';for(const phase of ['entry','leave']){clock(phase);entity(phase,'actor',0,[],false,null,normalized==='Character.Born');add(phase,'actor.tile',phase==='entry'?'arg':'entry_ref',0,[],enemyTileOffset,8,{required:false});add(phase,'actor.finish_reason',phase==='entry'?'arg':'entry_ref',0,[],0x158,4,{required:false});}
   if(normalized==='Enemy.Born'||normalized==='Enemy._UpdatePlayerSideAndMapLayer')attr('leave',0,true);
  }else if(normalized==='BasicSkill.OnCastFinish'){
   profile='skill_cast';for(const phase of ['entry','leave']){clock(phase);skill(phase,0);}
@@ -1200,7 +1214,7 @@ function capturedActorDataPoint(scope){
   const source=scope.mod.readPointer();
   if(source.isNull()||!scope.nativeModifierSource?.equals(source))return null;
   const klass=source.readPointer();if(!isCharacterSourceClass(klass)||!__arkdpsCapturedAssignable(ptr(nativeCaptureMetadata.classes.BObject),klass))return null;
-  const entity_cid=entityId(source),instance_uid=source.add(0x18).readU32(),data=source.add(0x538).readPointer();
+  const entity_cid=entityId(source),instance_uid=source.add(0x18).readU32(),data=source.add(characterDataOffset).readPointer();
   if(!instance_uid||data.isNull()||entity_cid!==scope.source)return null;
   const dataClass=data.readPointer();if(!dataClass.equals(sourceCharacterClasses.data))return null;
   const data_uid=data.add(0x6c).readU32(),token=data.add(0x90).readU8(),predefined=data.add(0x91).readU8();

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from copy import deepcopy
 from hashlib import sha256
+import json
 from pathlib import Path
 from math import isfinite
 import re
@@ -78,6 +79,19 @@ def assemble_probe_source(platform, *, directory=None, read_file=None):
                                 digest(adapter), digest(runtime), digest(source),
                                 context_name, sha256(context_bytes).hexdigest(), digest(context),
                                 store_name, sha256(store_bytes).hexdigest(), digest(store))
+
+
+def native_pc_event_source(source, source_build):
+    """Bind the submitted program to the event geometry of its verified PC build."""
+    from native_pc.pc_runtime_layout import LEGACY_PC_LAYOUT, layout_for_build
+
+    profile = layout_for_build(source_build)
+    if profile is None:
+        raise RuntimeError('PC 事件探针缺少已验证的客户端布局')
+    layout = profile.event_layout()
+    if layout == LEGACY_PC_LAYOUT.event_layout():
+        return source
+    return 'globalThis.arkdpsNativePcEventLayout = ' + json.dumps(layout, separators=(',', ':')) + ';\n' + source
 
 
 class ObserverReadRetry(RuntimeError):

@@ -7,6 +7,7 @@ const sourcePath=path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__
 
 function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=false,unknownToken=false,tokenCount=1,rolesPerPlayer=1,fixtureOptions={},platform='native_pc'}={}){
  const actualSource=platform==='mumu'?path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..'),'event_probe_android2791.js'):sourcePath;
+ const nativePcLayout=platform==='native_pc'?fixtureOptions.globals?.arkdpsNativePcEventLayout:null;
  const f=fixture({platform,sourcePath:actualSource,...fixtureOptions}),zero=f.ptr(0),NS='Torappu.Battle.AutoChess';
  const adapter=vm.runInContext('probeAdapter',f.context);
  const ownedClasses=new Map();
@@ -117,7 +118,7 @@ function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=fa
  const viewFields=[];
  if(viewMode&&Object.hasOwn(viewMode,'in_step_mode'))viewFields.push([5,'<inStepMode>k__BackingField',0x1c,2]);
  if(viewMode&&Object.hasOwn(viewMode,'enable_view_multi_battle'))viewFields.push([7,'<enableViewMultiBattle>k__BackingField',0x1e,2]);
- const manager=obj(klass('AutoChessGameManager',NS,152,[[12,'gameStatus',0x38,18],[13,'dataCenter',0x40,18],...viewFields]));
+ const manager=obj(klass('AutoChessGameManager',NS,nativePcLayout?.autoChessGameManagerFieldCount??152,[[12,'gameStatus',0x38,18],[13,'dataCenter',0x40,18],...viewFields]));
  f.write(manager.add(0x38),status);f.write(manager.add(0x40),center);
  if(viewMode&&Object.hasOwn(viewMode,'in_step_mode'))f.write(manager.add(0x1c),Number(viewMode.in_step_mode));
  if(viewMode&&Object.hasOwn(viewMode,'enable_view_multi_battle'))f.write(manager.add(0x1e),Number(viewMode.enable_view_multi_battle));
@@ -134,7 +135,7 @@ function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=fa
  f.write(container.add(0x10),zero);f.write(container.add(0x20),0);
  const unitManager=obj(klass('UnitManager','Torappu.Battle',7,[[1,'<characters>k__BackingField',0x18,21]]));
  f.write(unitManager.add(0x18),container);
- klass('BattleController','Torappu.Battle',515,
+ klass('BattleController','Torappu.Battle',nativePcLayout?.battleControllerFieldCount??515,
   [[0,'m_state',fixtureOptions.stateMetadataOffset??(f.androidBattleLayout?.state??0x228),fixtureOptions.stateMetadataKind??8],
    [1,'m_logger',fixtureOptions.loggerMetadataOffset??(f.androidBattleLayout?.logger??0xe0),18],
    [2,'m_levelData',f.androidBattleLayout?.level??0x160,18],
@@ -151,7 +152,7 @@ function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=fa
    [4,'<inited>k__BackingField',0x24,2],[5,'<borned>k__BackingField',0x25,2],
    [6,'<isDisappeared>k__BackingField',0x26,2]]);
   const entity=klass('Entity','Torappu.Battle',410,[],bObject),unit=klass('Unit','Torappu.Battle',10,[],entity);
-  const characterDataOffset=f.androidBattleLayout?.characterData??0x538;
+  const characterDataOffset=f.androidBattleLayout?.characterData??nativePcLayout?.characterData??0x538;
   const character=klass('Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterDataOffset,18]],unit);
   const array=obj(klass('Unit[]','Torappu.Battle',0));f.write(array.add(0x18),tokenCount);
   for(let i=0;i<tokenCount;i++){
