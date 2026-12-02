@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from atomic_hp import atomic_hp_resolutions
+from native_pc.pc_runtime_layout import PC_2801_LAYOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 CHILD = 344.22299949172884
@@ -19,7 +20,8 @@ TOTAL = CHILD + PARENT
 
 @pytest.fixture(scope='module')
 def reports():
-    result = subprocess.run(['node', 'tests/event_probe_atomic_finish_fixture.js'], cwd=ROOT,
+    result = subprocess.run(['node', 'tests/event_probe_atomic_finish_fixture.js',
+                             json.dumps(PC_2801_LAYOUT.event_layout())], cwd=ROOT,
                             text=True, capture_output=True, encoding='utf-8', timeout=60, check=True)
     return json.loads(result.stdout)
 
@@ -95,7 +97,7 @@ def test_real_terminal_notes_reach_the_desktop_projection_with_witness_counts(re
     assert sum(note['effective_hp_loss'] for note in projected) == pytest.approx(TOTAL)
 
 
-@pytest.mark.parametrize('case', ['native_pc', 'mumu', 'direct', 'owned'])
+@pytest.mark.parametrize('case', ['native_pc', 'mumu', 'direct', 'owned', 'owned_pc_2801'])
 def test_post_finish_child_at_zero_does_not_invalidate_the_recorded_terminal_write(reports, case):
     report = reports['postFinish'][case]
     notes = report['notes']
@@ -105,13 +107,16 @@ def test_post_finish_child_at_zero_does_not_invalidate_the_recorded_terminal_wri
     assert all(note['ledger']['terminal_hp_writers'] == 1 for note in notes)
     if case == 'native_pc':
         assert report['events'] == reports['postFinish']['off']['events']
-    if case == 'owned':
+    if case in ('owned', 'owned_pc_2801'):
         assert report['replay']['late_live_reads'] == 0
         assert all(report['replay']['complete'])
         finish = next(event for event in report['events'] if event['kind'] == 'enemy_finish')
         assert finish['native_autochess_scope']['status'] == 'available'
         assert finish['native_autochess_scope']['phase'] == 4
-        assert sum(atomic_hp_resolutions(report['events'], 8, 1).values()) == pytest.approx(TOTAL)
+        resolutions = atomic_hp_resolutions(report['events'], 8, 1)
+        adopted_by_actor = {event['source_character_uid']: resolutions[event['sequence']]
+                            for event in report['events'] if event['kind'] == 'damage_settlement'}
+        assert adopted_by_actor == {301: pytest.approx(PARENT), 101: pytest.approx(CHILD)}
         frames = report['events'][-1]['proof']['atomic_hp_commit']['frames']
         assert [frame['hp_loss'] for frame in frames] == pytest.approx([PARENT, CHILD, 0])
         assert frames[-1]['event_sequence'] is None

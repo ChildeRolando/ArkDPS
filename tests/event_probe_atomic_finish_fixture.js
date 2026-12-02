@@ -4,8 +4,8 @@
 const {harness,shadowHits}=require('./event_probe_atomic_ledger_fixture.js');
 const vm=require('node:vm');
 const fixed=x=>BigInt(Math.round(x*4294967296));
-function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,direct=false,repeat=false,recycle=false,postFinish=null}={}){
- const {f,source,explicit,enemy}=harness({platform,wire,main});
+function run({platform='native_pc',owned=false,wire=true,main=false,fault=null,direct=false,repeat=false,recycle=false,postFinish=null,nativePcLayout}={}){
+ const {f,source,explicit,enemy}=harness({platform,wire,main,nativePcLayout});
  const target=enemy('enemy_9029_acfnc_2',501);
  f.write(target.add(0x40),fixed(1261.131514661247));
  const held=owned?require('./interleaved_parent_owned_callbacks.js').install(f,[source,explicit,target],{hpWriters:true,finishWitnesses:true}):null;
@@ -110,6 +110,7 @@ if(require.main===module){
   native_pc:run({postFinish:'zero'}),mumu:run({platform:'mumu',postFinish:'zero'}),
   direct:run({direct:true,postFinish:'zero'}),off:run({wire:false,postFinish:'zero'}),
   owned:run({owned:true,main:true,postFinish:'zero'}),
+  ...(process.argv[2]?{owned_pc_2801:run({owned:true,main:true,postFinish:'zero',nativePcLayout:JSON.parse(process.argv[2])})}:{}),
   invalid:Object.fromEntries(['thread','uid','nonzero','setter','rebase','fake_death','fake_after_finish','fake_after_child']
    .map(fault=>[fault,run({main:true,postFinish:fault})])),
  };

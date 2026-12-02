@@ -12,15 +12,16 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
-function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE}={}){
+function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout}={}){
   const f=world({platform,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-    globals:{arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main}}});
+    globals:{arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main,arkdpsNativePcEventLayout:nativePcLayout}}});
   f.write(f.roleData[0].add(0x50),f.text(explicitCid));
   f.write(f.roleData[2].add(0x50),f.text(sourceCid));
   f.clock(30,fixed(1));f.mark();
   const source=f.unit(sourceCid,10),explicit=f.unit(explicitCid,11);
-  f.write(source.add(0x538).readPointer().add(0x6c),301);
-  f.write(explicit.add(0x538).readPointer().add(0x6c),101);
+  const characterDataOffset=nativePcLayout?.characterData??0x538;
+  f.write(source.add(characterDataOffset).readPointer().add(0x6c),301);
+  f.write(explicit.add(characterDataOffset).readPointer().add(0x6c),101);
   const apply=f.callback('ApplyModifier',f.entity), hp=f.callback('SetHpInternal',f.entity);
   const writeHp=(target,value,{threadId=1}={})=>{
     const call={threadId};hp.onEnter.call(call,[target]);
