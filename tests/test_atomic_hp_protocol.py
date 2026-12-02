@@ -111,6 +111,15 @@ def test_pending_hit_cannot_be_normalized_without_its_canonical_receipt():
     with pytest.raises(ValueError):event_processing_payload(prefix()[0])
 
 
+def test_null_pending_marker_cannot_turn_a_v8_hit_into_a_legacy_hit():
+    hit = prefix()[0]
+    hit['proof']['atomic_hp_pending'] = None
+    with pytest.raises(ValueError, match='invalid pending marker'):
+        resolve([hit])
+    with pytest.raises(ValueError, match='no validated canonical root receipt'):
+        event_processing_payload(hit)
+
+
 def test_huge_json_integer_is_a_protocol_rejection_not_an_overflow_exception():
     events=prefix()
     events[-1]['proof']['atomic_hp_commit']['targets'][0]['total_hp_debit']=10**400

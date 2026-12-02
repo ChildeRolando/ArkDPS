@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from connection import VersionStatus
 from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
                          ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail, native_pc_event_source,
+                         native_pc_producer_retry_diagnostic,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
 
@@ -437,8 +438,13 @@ class NativePcFridaObserver(FridaEventObserver):
         source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)
         return self._with_autochess_setting(source)
 
-    def _request(self, operation, *, timeout=None, **arguments):
+    def _request(self, operation, *, timeout=None, _timing_failure=None, **arguments):
+        if _timing_failure is not None:
+            _timing_failure['stage'] = 'transport'
         result = super()._request(operation, timeout=timeout, **arguments)
+        if _timing_failure is not None:
+            _timing_failure['stage'] = 'host_binding'
+            _timing_failure.update(native_pc_producer_retry_diagnostic(operation, result) or {})
         return self.binding.bind(operation, result)
 
     def remember_verified_mark(self, sample, mark):

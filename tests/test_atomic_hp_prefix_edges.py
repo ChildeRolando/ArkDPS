@@ -50,6 +50,40 @@ def test_a_future_commit_beyond_the_requested_watermark_cannot_supply_hp(produce
     assert observer.ack_calls==[0] and not capture.adapter.statistics.settled
 
 
+@pytest.mark.parametrize('fault,reason', [
+    ('missing_between_hit_and_commit', 'event sequence gap'),
+    ('missing_after_commit', 'event sequence does not reach the bounded watermark'),
+    ('reversed_clock', 'event batch clock is out of order'),
+    ('outside_snapshot_clock', 'event record does not match the bounded watermark'),
+])
+def test_mumu_preflights_the_complete_v8_prefix_before_any_hp_entry(producer, fault, reason):
+    report = producer['mumu']['gravel']['adopted']
+    _, observer, capture, records = ordinary(report, 'mumu')
+    commit = records[-1]
+    assert commit['kind'] == 'atomic_hp_commit'
+    if fault == 'missing_between_hit_and_commit':
+        commit['sequence'] += 1
+        observer.sequence = commit['sequence']
+    elif fault == 'missing_after_commit':
+        observer.sequence += 1
+    else:
+        # An unmarked control record can disrupt its surrounding prefix without
+        # changing a valid hit/commit pair's references or clocks.
+        frame, when = commit['frame'], commit['game_time']
+        if fault == 'reversed_clock':
+            frame, when = frame - 1, when - .01
+        else:
+            frame, when = frame + 1, when + .01
+        observer.sequence += 1
+        records.append(dict(sequence=observer.sequence, frame=frame, game_time=when,
+                            source=None, kind='enemy_heal', amount=0))
+
+    with pytest.raises(StreamGap, match=reason):
+        capture.sample()
+    assert not capture.adapter.statistics.settled
+    assert observer.ack_calls == [0]
+
+
 @pytest.mark.parametrize('bad_start',[False,True])
 def test_retained_ordinary_zero_origin_validates_hp_receipts_before_starting(bad_start):
     sample,batch,mark,records,roster=fixture()

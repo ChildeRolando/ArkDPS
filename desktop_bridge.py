@@ -190,6 +190,10 @@ def _shadow_diagnostics(batch, *, limit):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= 9007199254740991:
                 ledger[key] = value
+        post_finish = raw.get('post_finish_zero_frames')
+        if (type(post_finish) is int and 0 < post_finish <= 64
+                and ledger.get('terminal_hp_writers', 0) > 0):
+            ledger['post_finish_zero_frames'] = post_finish
         # HP endpoint conservation does not prove all debits have a frame and
         # a distinct canonical event. Recheck that separate diagnostic fact;
         # old notes lacking it remain HP-only, never silently upgraded.

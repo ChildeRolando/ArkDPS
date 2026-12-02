@@ -533,10 +533,11 @@ class LiveEventCapture:
             contract = contract_for(self.observer, sample, drained.get('probe_contract'))
             self.contract = contract
             contract.validate_binding(sample, mark)
-            if tail is None or not tail['resetting']:
-                contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream)
             version = drained.get('partial_damage_version')
             atomic_mode = type(version) is int and version == 8
+            if tail is None or not tail['resetting']:
+                contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream,
+                                        require_complete_prefix=atomic_mode)
             if self._atomic_hp_mode is not None and self._atomic_hp_mode != atomic_mode:
                 raise StreamGap('atomic HP capability changed within a capture')
             if atomic_mode and (not isinstance(mark, dict) or type(mark.get('partial_damage_version')) is not int

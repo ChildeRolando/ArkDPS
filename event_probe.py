@@ -281,8 +281,7 @@ def event_processing_payload(record, *, atomic_hp=None):
     """
     payload = dict(record)
     proof = payload.pop('proof', None)
-    marker = proof.get('atomic_hp_pending') if isinstance(proof, dict) else None
-    if marker is not None:
+    if isinstance(proof, dict) and 'atomic_hp_pending' in proof:
         if not isinstance(atomic_hp, dict) or record.get('sequence') not in atomic_hp:
             raise StreamGap('atomic HP hit has no validated canonical root receipt')
         hp = atomic_hp[record['sequence']]
@@ -2104,6 +2103,42 @@ def autochess_root_failure(mark):
     return f'AutoChess {guard}: {reason.strip().splitlines()[0]}'[:200]
 
 
+_PC_PRODUCER_RETRY_STEPS = (
+    'root_identity', 'controller_state', 'stage_metadata', 'closing_guard', 'clock', 'clock_stamp',
+)
+_PC_PRODUCER_RETRY_GUARDS = (
+    'controller_class_unavailable', 'singleton_parent_missing', 'singleton_statics_missing',
+    'singleton_empty', 'controller_class_mismatch', 'native_missing', 'native_owner_mismatch',
+    'logger_missing', 'logger_class_mismatch', 'logger_owner_mismatch', 'level_missing',
+    'level_class_mismatch', 'stats_missing', 'stats_class_mismatch', 'clock_changed',
+)
+
+
+def native_pc_producer_retry_diagnostic(operation, reply):
+    """Project a producer retry into fixed labels for the request audit only."""
+    if (operation not in ('mark', 'read') or not isinstance(reply, dict)
+            or reply.get('error') or reply.get('stopped') or not reply.get('retry')):
+        return None
+    diagnostic = dict(stage='producer', reason='retry')
+    binding = reply.get('autochess_binding_diagnostic')
+    if isinstance(binding, dict) and binding.get('status') == 'unavailable':
+        step, guard = binding.get('step'), binding.get('guard')
+        if type(step) is str and step in _PC_PRODUCER_RETRY_STEPS:
+            diagnostic['step'] = step
+        if type(guard) is str and guard in _PC_PRODUCER_RETRY_GUARDS:
+            diagnostic['guard'] = guard
+        if 'step' in diagnostic or 'guard' in diagnostic:
+            diagnostic['reason'] = 'binding_unavailable'
+            return diagnostic
+    if type(reply.get('active')) is int and reply['active'] > 0:
+        diagnostic['reason'] = ('callback_pending_at_start'
+                                if reply.get('mark_retry_reason') == 'callback_pending_at_start'
+                                else 'callback_busy')
+    elif operation == 'mark' and type(reply.get('native_frame')) is int:
+        diagnostic['reason'] = 'mark_clock_unavailable'
+    return diagnostic
+
+
 def autochess_scope_detail(evidence):
     """Expose failed proof separately from fields that qualify a sample."""
     for name in ('after', 'before'):
@@ -2168,8 +2203,8 @@ class ProbeContract:
     def validate_binding(self, sample, *payloads):
         pass
 
-    def validate_batch(self, sample, through, batch, *, stream=None):
-        if not self.strict_batches:
+    def validate_batch(self, sample, through, batch, *, stream=None, require_complete_prefix=False):
+        if not (self.strict_batches or require_complete_prefix):
             return
         self.validate_binding(sample, batch)
         if batch.get('error') or batch.get('stopped'):
@@ -2180,6 +2215,8 @@ class ProbeContract:
         after = stream.sequence if stream is not None else through
         baseline = stream.baseline_sequence if stream is not None else through
         verified, last_record = after, None
+        prior_frame = stream.frame if require_complete_prefix and stream is not None else None
+        prior_time = stream.game_time if prior_frame is not None else None
         for event in events:
             if not isinstance(event, dict):
                 raise StreamGap('invalid bounded event record')
@@ -2198,6 +2235,11 @@ class ProbeContract:
             if number > verified:
                 if number != verified + 1:
                     raise StreamGap('event sequence gap')
+                if require_complete_prefix:
+                    if prior_frame is not None and (frame < prior_frame or time < prior_time
+                            or frame == prior_frame and time != prior_time):
+                        raise StreamGap('event batch clock is out of order')
+                    prior_frame, prior_time = frame, time
                 verified = number
             last_record = event
         if verified != through:

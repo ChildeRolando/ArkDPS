@@ -43,6 +43,7 @@ def assert_terminal_debits(report):
     assert ledger['observed_hp_drop'] == pytest.approx(ledger['accounted_hp_drop'])
     assert ledger['terminal_hp_writers'] == 1
     assert ledger['completed_hp_writers'] == 2
+    assert 'post_finish_zero_frames' not in ledger
     assert report['counts']['transactions_open'] == 0
     assert report['legacyUnchanged'] is True
 
@@ -99,12 +100,16 @@ def test_real_terminal_notes_reach_the_desktop_projection_with_witness_counts(re
 
 @pytest.mark.parametrize('case', ['native_pc', 'mumu', 'direct', 'owned', 'owned_pc_2801'])
 def test_post_finish_child_at_zero_does_not_invalidate_the_recorded_terminal_write(reports, case):
+    from desktop_bridge import _shadow_diagnostics
+
     report = reports['postFinish'][case]
     notes = report['notes']
     assert len(notes) == 2
     assert all(note['hp_verified'] and note['frame_attribution_verified'] for note in notes)
     assert sum(note['effective_hp_loss'] for note in notes) == pytest.approx(TOTAL)
     assert all(note['ledger']['terminal_hp_writers'] == 1 for note in notes)
+    projected = _shadow_diagnostics({'hp_context': notes}, limit=2)
+    assert [note['ledger']['post_finish_zero_frames'] for note in projected] == [1, 1]
     if case == 'native_pc':
         assert report['events'] == reports['postFinish']['off']['events']
     if case in ('owned', 'owned_pc_2801'):
@@ -128,6 +133,9 @@ def test_post_finish_child_rejects_changed_identity_or_an_unobserved_followup_wr
     report = reports['postFinish']['invalid'][fault]
     parent = next(note for note in report['notes'] if note['parent_frame_id'] == 0)
     assert parent['hp_verified'] is False
+    # A later contradiction can reject the root after a qualifying child.
+    if fault == 'fake_after_child':
+        assert parent['ledger']['post_finish_zero_frames'] == 1
     resolutions = atomic_hp_resolutions(report['events'], 8, 1)
     assert parent['event_sequence'] in resolutions
     assert all(hp is None for hp in resolutions.values())

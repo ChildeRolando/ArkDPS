@@ -917,6 +917,7 @@ function atomicTouchTarget(tx,targetId,hp,shield){
   unattributedHpDebit:0,attributedHpDebit:0,eventBoundHpDebit:0,unboundHpDebit:0,
   frameCount:0,outsideFrames:0,outsideEnemyDomain:false,
   hasUnclockedShield:false,crossThreadDirty:false,completedHpWriters:0,terminalHpWriters:0,fakeDeathHpWriters:0,
+  postFinishZeroFrames:0,
   // Set when a setter reports an HP-before that differs from the last observed
   // HP-after for this target: a write happened with no observed setter between
   // them (unhooked path), so conservation cannot be honestly certified.
@@ -1126,7 +1127,10 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
   // Permit a child observing that same terminal zero. Other pending setter
   // overlaps still invalidate continuity.
   if(writer){
-   if(atomicFinishedWriterMatches(writer,tx,frame,hpBefore))writer.atomicFinishOverlap=true;
+   if(atomicFinishedWriterMatches(writer,tx,frame,hpBefore)){
+    writer.atomicFinishOverlap=true;
+    ledger.postFinishZeroFrames++;
+   }
    else ledger.hpDiscontinuous=true;
   }
   tx.frames.set(frame.frameId,frame);
@@ -1270,7 +1274,8 @@ function atomicFrameExit(scope,end){
    total_maxhp_rebase:ledger.totalMaxHpRebase,observed_hp_drop:observed,
    accounted_hp_drop:accounted,overflowed:tx.overflowed,hp_issue:issue,
    completed_hp_writers:ledger.completedHpWriters,terminal_hp_writers:ledger.terminalHpWriters,
-   fake_death_hp_writers:ledger.fakeDeathHpWriters};
+   fake_death_hp_writers:ledger.fakeDeathHpWriters,
+   ...(ledger.postFinishZeroFrames>0?{post_finish_zero_frames:ledger.postFinishZeroFrames}:{})};
  }
  for(const frame of tx.frames.values()){
   const targetLedger=atomicFindTarget(tx,frame.targetId),ledger=targetLedger?.audit,event=frame.scope.settlementRecord;

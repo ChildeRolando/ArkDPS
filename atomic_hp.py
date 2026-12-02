@@ -211,9 +211,9 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
             continue
         previous = event
         proof = event.get('proof')
-        marker = proof.get(PENDING) if isinstance(proof, dict) else None
+        has_marker = isinstance(proof, dict) and PENDING in proof
         commit = event.get('kind') == COMMIT
-        if marker is None and not commit:
+        if not has_marker and not commit:
             continue
         _require(enabled and _integer(event.get('sequence')), 'undeclared atomic HP input')
         _require(_integer(event.get('frame'), zero=True) and _number(event.get('game_time'), positive=True),
@@ -222,6 +222,7 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
             _commit(event, pending, resolutions)
             closed_roots.add(event['proof'][COMMIT]['root_frame_id'])
             continue
+        marker = proof[PENDING]
         _require(event.get('kind') == 'damage_settlement' and isinstance(marker, dict)
                  and marker.keys() == {'version', 'root_frame_id', 'frame_id'}
                  and type(marker['version']) is int and marker['version'] == 1
