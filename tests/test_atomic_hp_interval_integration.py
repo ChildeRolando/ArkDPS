@@ -15,6 +15,7 @@ from event_stream import StreamGap
 from multiplayer_battle import MultiplayerBattleStatistics
 from native_pc.pc_runtime_layout import PC_2801_LAYOUT
 from roster import CharacterEntry
+from test_atomic_hp_interval_protocol import _prefix
 from test_atomic_hp_main_integration import ordinary, quality
 from test_multiplayer_native_context import consume, context, member, player
 from test_native_pc_terminal_tail import owned_battle
@@ -122,6 +123,45 @@ def test_invalid_canonical_interval_cannot_adopt_a_valid_shadow_or_advance_ack(i
     assert capture.adapter.event_stream.sequence == 0
     assert observer.ack_calls == [0]
     assert observer.acknowledged < control['sequence']
+
+
+@pytest.mark.parametrize('entry_sequence', [0, 1], ids=['before-accepted', 'at-accepted'])
+def test_ordinary_interval_entry_is_bounded_by_the_previously_acknowledged_prefix(entry_sequence):
+    events, body, interval = _prefix()
+    interval['entry_sequence'] = entry_sequence
+    # Leave a genuine target observation in the earlier acknowledged batch,
+    # without a pending hit to carry over from that batch.
+    body['frames'].pop(1)
+    target = body['targets'][1]
+    target.update(hp_before=8, total_hp_debit=8, attributed_hp_debit=8, event_bound_hp_debit=8)
+    events[0] = dict(sequence=1, frame=30, game_time=1, source=None, kind='enemy_enter', amount=0,
+                     target=interval['target_cid'], target_instance=target['target_uid'], hp_after=8,
+                     proof={'method': 'Born'})
+    report = dict(events=events, mark=dict(frame=30, game_time=1, sequence=5),
+                  batch=dict(partial_damage_version=8, atomic_hp_settlement_version=2,
+                             quality_contract_version=1, source_attribution_version=1))
+    _, observer, capture, records = ordinary(report, 'native_pc')
+    observer.records = records[:1]
+    observer.sequence = 1
+    capture.sample()
+    assert observer.ack_calls == [0, 1]
+    assert capture.adapter.event_stream.sequence == 1
+    assert not capture.adapter.statistics.settled
+
+    observer.records = records[1:]
+    observer.sequence = 5
+    if entry_sequence == 0:
+        with pytest.raises(StreamGap, match='interval entry precedes the fresh prefix'):
+            capture.sample()
+        assert not capture.adapter.statistics.settled
+        assert capture.adapter.event_stream.sequence == observer.acknowledged == 1
+        assert observer.ack_calls == [0, 1]
+    else:
+        result = capture.sample()
+        settled = result['rows']['char_test']['settled_damage']
+        assert settled['known_hp_damage'] == 13 and settled['observed_hits'] == 2
+        assert capture.adapter.event_stream.sequence == observer.acknowledged == 5
+        assert observer.ack_calls == [0, 1, 5]
 
 
 @pytest.mark.parametrize('mode', ['all', 'local'])

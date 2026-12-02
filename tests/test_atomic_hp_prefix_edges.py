@@ -5,13 +5,16 @@ import pytest
 
 from atomic_hp import atomic_hp_resolutions
 from event_capture import LiveEventCapture, read_event_batch, source_attribution_batch
+from event_probe import verified_partial_scope_prefix
 from event_stream import StreamGap
 from multiplayer_battle import MultiplayerBattleStatistics
+from test_atomic_hp_interval_protocol import _prefix as interval_prefix
 from test_atomic_hp_main_integration import producer, ordinary, quality
 from test_atomic_hp_protocol import prefix
 from test_atomic_hp_replay_protocol import replay_with_replaced_literal
 from test_multiplayer_native_context import consume, context, member, stamp
 from test_native_battle_start_prefix import fixture, Observer
+from test_retained_partial_scope_prefix import acquired
 
 
 @pytest.mark.parametrize('platform',['native_pc','mumu'])
@@ -175,6 +178,56 @@ def test_player_preflight_rejects_future_commit_before_applying_any_player_hp(pr
     consume(meter,1,records,sequence=records[-2]['sequence'],native=native(1),quality=q)
     assert sum(m.hp for player in meter._players.values() for m in player.statistics.settled.values())==0
     assert meter._sequence==0
+
+
+@pytest.mark.parametrize('entry_sequence', [0, 1], ids=['before-retained', 'at-retained'])
+def test_retained_partial_prefix_bounds_interval_entry_for_world_and_players(monkeypatch, entry_sequence):
+    source, sample, roster, evidence = acquired(monkeypatch)
+    drain, mark = evidence['drain'], evidence['after']
+    page, = evidence['partial_scope_prefix']['pages']
+    first_hit, = drain['events']
+    events, body, interval = interval_prefix()
+    # The earlier hit is outside this scope's retained suffix.
+    events.pop(0)
+    body['frames'].pop(1)
+    target = body['targets'][1]
+    target.update(hp_before=8, total_hp_debit=8, attributed_hp_debit=8, event_bound_hp_debit=8)
+    interval['entry_sequence'] = entry_sequence
+    actor = dict(source=first_hit['source'], source_character_uid=first_hit['source_character_uid'])
+    for event in events:
+        event.update(frame=first_hit['frame'], game_time=first_hit['game_time'],
+                     native_autochess_scope=deepcopy(first_hit['native_autochess_scope']))
+        if event['kind'] == 'damage_settlement':
+            event.update(actor)
+    for frame in body['frames']:
+        frame.update(actor)
+
+    through = events[-1]['sequence']
+    for envelope in (evidence['before'], mark, drain, page['batch']):
+        envelope.update(partial_damage_version=8, atomic_hp_settlement_version=2)
+    evidence['before']['sequence'] = mark['sequence'] = evidence['sequence'] = page['through'] = through
+    drain['events'], page['batch']['events'] = events, deepcopy(events)
+    retained = verified_partial_scope_prefix(sample, evidence, previous_sequence=1)
+    assert retained['after'] == 1
+
+    capture = LiveEventCapture(source.collector, source.observer)
+    capture.adapter.update(sample, roster, **source_attribution_batch(drain, 1, through, sample=sample, mark=mark))
+    meter = MultiplayerBattleStatistics()
+    meter.consume(sample, roster, through, drain, mark=mark, partial_prefix=evidence)
+    if entry_sequence == 0:
+        with pytest.raises(StreamGap, match='interval entry precedes the fresh prefix'):
+            capture.ingest(sample, roster, through, drain, mark=mark, partial_prefix=evidence)
+        assert capture.baseline_sequence is None and not capture.adapter.statistics.settled
+        assert meter._sequence is None and all(not player.statistics.settled for player in meter._players.values())
+        assert 'atomic HP: interval entry precedes the fresh prefix' in meter.result()['reasons']
+    else:
+        result = capture.ingest(sample, roster, through, drain, mark=mark, partial_prefix=evidence)
+        assert {uid: row['amount'] for uid, row in result['enemy_damage']['by_uid'].items()} == {'501': 8, '502': 5}
+        assert capture.adapter.event_stream.sequence == meter._sequence == through
+        player_ledgers = [actor['ledger'] for player in meter.result()['players'] for actor in player['actor_ledgers']]
+        assert sum(lane['known_hp_damage'] for lane in player_ledgers) == 13
+        assert sum(lane['observed_hits'] for lane in player_ledgers) == 2
+    assert source.commits == [0, 1]
 
 
 def test_healing_and_zero_unpublished_frames_are_not_added_as_damage(producer):

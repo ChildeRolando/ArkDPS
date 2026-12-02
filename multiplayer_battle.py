@@ -1260,18 +1260,6 @@ class MultiplayerBattleStatistics:
         if self._settlement_version is not None and capability != self._atomic_hp_capability:
             self.gap('atomic HP capability changed within a capture')
             return
-        try:
-            if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
-                                   or e['sequence'] > sequence for e in drained.get('events', ())):
-                raise ValueError('atomic HP requires a bounded root-complete prefix')
-            hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
-                accepted_sequence=self._sequence if self._baseline is not None else None,
-                baseline_sequence=self._baseline or 0, receipts=self._received)
-        except (ValueError, TypeError) as exc:
-            self.gap(str(exc))
-            return
-        if not self._successor_tail:
-            self._settlement_quality(sample, quality)
         from event_probe import verified_partial_scope_prefix
         partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
         if partial_prefix is not None and partial is None:
@@ -1279,6 +1267,19 @@ class MultiplayerBattleStatistics:
         if partial is not None and (self._baseline is not None or partial_prefix.get('drain') != drained
                 or partial_prefix.get('sequence') != sequence or partial_prefix.get('after') != mark):
             raise StreamGap('retained partial prefix is not this initial multiplayer window')
+        try:
+            if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
+                                   or e['sequence'] > sequence for e in drained.get('events', ())):
+                raise ValueError('atomic HP requires a bounded root-complete prefix')
+            hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
+                accepted_sequence=self._sequence if self._baseline is not None else None,
+                baseline_sequence=partial['after'] if partial is not None else self._baseline or 0,
+                receipts=self._received)
+        except (ValueError, TypeError) as exc:
+            self.gap(str(exc))
+            return
+        if not self._successor_tail:
+            self._settlement_quality(sample, quality)
         if self._baseline is None:
             self._now, self._frame = sample['game_time'], sample['frame']
             self._start = self._now

@@ -114,7 +114,8 @@ def _verify_hit_identity(original, node, target):
              and node['damage_type'] in (1, 2, 3, 5), 'verified hit identity changed')
 
 
-def _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions):
+def _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions,
+                       fresh_floor):
     intervals = body['intervals']
     _require(type(intervals) is list and len(intervals) <= len(nodes), 'invalid interval bound')
     if not intervals:
@@ -147,7 +148,9 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
                  and after == 0 and debit == before - after == node['hp_loss'],
                  'interval HP does not conserve')
         entered, exited, number = (interval[key] for key in ('entry_sequence', 'exit_sequence', 'finish_sequence'))
-        _require(_integer(entered, zero=True) and _integer(exited) and _integer(number)
+        _require(_integer(entered, zero=True), 'invalid interval entry sequence')
+        _require(entered >= fresh_floor, 'interval entry precedes the fresh prefix')
+        _require(_integer(exited) and _integer(number)
                  and entered < number < node['event_sequence'] <= exited < record['sequence']
                  and number not in used_finishes,
                  'invalid or repeated interval finish')
@@ -235,7 +238,7 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
         stack.extend((child, True) for child in children_by_parent.get(frame_id, ()))
 
 
-def _commit(record, pending, resolutions, version, finishes, target_observations, used_finishes):
+def _commit(record, pending, resolutions, version, finishes, target_observations, used_finishes, fresh_floor):
     proof = record.get('proof')
     body = proof.get(COMMIT) if isinstance(proof, dict) else None
     allowed = {'sequence', 'frame', 'game_time', 'source', 'kind', 'amount', 'proof'}
@@ -311,7 +314,8 @@ def _commit(record, pending, resolutions, version, finishes, target_observations
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
                      'frame sum does not conserve')
     if version == 2:
-        _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions)
+        _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions,
+                           fresh_floor)
     del pending[root]
 
 
@@ -337,6 +341,9 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
         return {}
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
     _require(type(commit_version) is int and commit_version in (1, 2), 'unsupported commit capability')
+    fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
+    if commit_version == 2:
+        _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')
     pending, resolutions, closed_roots = {}, {}, set()
     finishes, target_observations, used_finishes = {}, {}, set()
     previous = None
@@ -374,7 +381,8 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
         _require(_integer(event.get('frame'), zero=True) and _number(event.get('game_time'), positive=True),
                  'invalid atomic event clock')
         if commit:
-            _commit(event, pending, resolutions, commit_version, finishes, target_observations, used_finishes)
+            _commit(event, pending, resolutions, commit_version, finishes, target_observations, used_finishes,
+                    fresh_floor)
             closed_roots.add(event['proof'][COMMIT]['root_frame_id'])
             continue
         marker = proof[PENDING]

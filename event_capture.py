@@ -547,14 +547,6 @@ class LiveEventCapture:
                     or any(type(e.get('sequence')) is not int or e['sequence'] > sequence
                            for e in drained.get('events', ()) if isinstance(e, dict))):
                 raise StreamGap('atomic HP requires a complete declared bounded window')
-            try:
-                prior_stream = self.adapter.event_stream
-                hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
-                    accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
-                    baseline_sequence=prior_stream.baseline_sequence if prior_stream is not None else 0,
-                    receipts=prior_stream.received if prior_stream is not None else None)
-            except ValueError as exc:
-                raise StreamGap(str(exc)) from exc
             from event_probe import verified_partial_scope_prefix
             partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
             if partial_prefix is not None and partial is None:
@@ -563,6 +555,15 @@ class LiveEventCapture:
                     or partial_prefix.get('drain') != drained or partial_prefix.get('sequence') != sequence
                     or partial_prefix.get('after') != mark):
                 raise StreamGap('retained partial prefix is not this initial captured window')
+            try:
+                prior_stream = self.adapter.event_stream
+                hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
+                    accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
+                    baseline_sequence=(partial['after'] if partial is not None else
+                                       prior_stream.baseline_sequence if prior_stream is not None else 0),
+                    receipts=prior_stream.received if prior_stream is not None else None)
+            except ValueError as exc:
+                raise StreamGap(str(exc)) from exc
             if self.baseline_sequence is None:
                 origin = verified_native_battle_start(sample, drained, mark)
                 if origin is not None and partial is not None:

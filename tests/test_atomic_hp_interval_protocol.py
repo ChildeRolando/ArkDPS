@@ -232,10 +232,27 @@ def test_one_interval_can_use_a_finish_only_in_its_fresh_prefix():
     events.pop(0)
     body['frames'].pop(1)
     options = dict(accepted_sequence=2, receipts={2: events[0]})
-    with pytest.raises(ValueError, match='matching terminal observation'):
+    with pytest.raises(ValueError, match='interval entry precedes the fresh prefix'):
         atomic_hp_resolutions(events, 8, 2, **options)
     with pytest.raises(ValueError, match='matching terminal observation'):
         _resolve(events[1:])
+
+
+@pytest.mark.parametrize('watermark', ['accepted', 'baseline'])
+def test_interval_entry_cannot_precede_the_fresh_prefix_floor(watermark):
+    events, body, interval = _prefix()
+    entry = dict(_finish(1), kind='enemy_enter', proof={'method': 'Born'})
+    events[0] = entry
+    body['frames'].pop(1)
+    if watermark == 'accepted':
+        options = dict(accepted_sequence=1, receipts={1: entry})
+    else:
+        options = dict(baseline_sequence=1)
+        events.pop(0)
+    assert atomic_hp_resolutions(events, 8, 2, **options) == {3: 8, 4: 5}
+    interval['entry_sequence'] = 0
+    with pytest.raises(ValueError, match='interval entry precedes the fresh prefix'):
+        atomic_hp_resolutions(events, 8, 2, **options)
 
 
 def test_version_two_denies_intervals_on_incomplete_roots():
