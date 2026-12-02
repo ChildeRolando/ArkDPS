@@ -5,11 +5,13 @@ import struct
 import pytest
 
 from native_pc import probe_native_pc_flow as flow
+from native_pc.pc_runtime_layout import LEGACY_PC_LAYOUT, PC_2801_LAYOUT
 from test_probe_native_pc_presence import Memory
 
 
 @pytest.fixture
-def fixture():
+def fixture(request):
+    layout = getattr(request, 'param', LEGACY_PC_LAYOUT)
     mem, p = Memory(), {}
 
     def typed_class(name, count, fields, namespace):
@@ -23,7 +25,9 @@ def fixture():
             p[field + '_type'] = type_ref
         return klass
 
-    p['flow_class'] = typed_class('GameFlowController', 76, flow.FLOW_FIELDS, 'Torappu')
+    shift = layout.flow_transition_field_index - LEGACY_PC_LAYOUT.flow_transition_field_index
+    fields = tuple((index + shift, *spec) for index, *spec in flow.FLOW_FIELDS)
+    p['flow_class'] = typed_class('GameFlowController', layout.flow_field_count, fields, 'Torappu')
     p['parent'] = typed_class('SingletonMonoBehaviour`1', 2, flow.SINGLETON_FIELDS, 'Torappu')
     p['ancestor'] = mem.klass('MonoBehaviour', namespace='UnityEngine')
     p['bundle_class'] = typed_class('SceneBundle', 3, flow.BUNDLE_FIELDS, 'Torappu')
@@ -34,8 +38,8 @@ def fixture():
     mem.put(p['bundle_class'] + flow.presence.CLASS_PARENT, '<Q', p['bundle_parent'])
     p['slot'], p['table'], p['statics'] = mem.allocate(), mem.allocate(0x4000), mem.allocate()
     mem.put(p['slot'], '<Q', p['table'])
-    mem.put(p['table'] + flow.FLOW_TYPE_INDEX * 8, '<Q', p['flow_class'])
-    mem.put(p['table'] + flow.BUNDLE_TYPE_INDEX * 8, '<Q', p['bundle_class'])
+    mem.put(p['table'] + layout.flow_type_index * 8, '<Q', p['flow_class'])
+    mem.put(p['table'] + layout.scene_bundle_type_index * 8, '<Q', p['bundle_class'])
     mem.put(p['parent'] + flow.presence.native.CLASS_STATICS, '<Q', p['statics'])
     p['object'] = mem.obj(p['flow_class'])
     p['native'] = mem.allocate()
@@ -46,9 +50,10 @@ def fixture():
     p['target'] = mem.string('battle_finish', p['string_class'])
     mem.put(p['object'] + 0x20, '<B7xQQQ', 1, p['source'], p['target'], p['param'])
     mem.reads.clear()
-    return mem, {'class_definition_table_slot': p['slot']}, p
+    return mem, {'class_definition_table_slot': p['slot'], 'pc_runtime_layout': layout}, p
 
 
+@pytest.mark.parametrize('fixture', [LEGACY_PC_LAYOUT, PC_2801_LAYOUT], ids=['legacy', '2.8.01'], indirect=True)
 def test_raw_transition_is_guarded_and_contains_no_outcome_or_addresses(fixture):
     mem, context, p = fixture
     result = flow.capture_game_flow(mem.read, context)

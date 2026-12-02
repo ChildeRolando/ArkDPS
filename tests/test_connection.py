@@ -411,14 +411,16 @@ def test_manual_override_resolution(adb_path):
     target = conn.resolve_target(conn.ConnectionConfig(serial='manual:1'), fake)
     assert target.serial == 'manual:1'
     assert target.source == 'manual'
-    assert target.diagnostics.version_status is conn.VersionStatus.COMPATIBLE
+    assert target.diagnostics.version_status is conn.VersionStatus.UNKNOWN
+    assert target.diagnostics.version_actual == '2.7.91'
 
 
-def test_manual_override_reports_version_mismatch_without_publishing(adb_path):
+def test_manual_override_reports_a_new_version_with_build_check_pending(adb_path):
     fake = FakeAdb(versions={'manual:1': '2.7.80'})
     target = conn.resolve_target(conn.ConnectionConfig(serial='manual:1'), fake)
     assert target.diagnostics.connection_ok
-    assert target.diagnostics.version_status is conn.VersionStatus.INCOMPATIBLE
+    assert target.diagnostics.version_status is conn.VersionStatus.UNKNOWN
+    assert target.diagnostics.version_actual == '2.7.80'
 
 
 def test_manual_override_unreachable(adb_path):
@@ -556,13 +558,13 @@ def test_missing_android_id_does_not_hide_an_accessible_instance(adb_path):
     assert result.devices[0].instance_id == 'hw-1'
 
 
-def test_collectable_gate_refuses_incompatible_version(adb_path):
+def test_transport_probe_does_not_claim_collection_compatibility(adb_path):
     fake = FakeAdb(versions={'manual:1': '2.7.80'})
     target = conn.resolve_target(conn.ConnectionConfig(serial='manual:1'), fake)
     assert target.collectable is False
     with pytest.raises(conn.ConnectionUnavailable) as exc:
         target.require_collectable()
-    assert exc.value.diagnostics.version_status is conn.VersionStatus.INCOMPATIBLE
+    assert exc.value.diagnostics.version_status is conn.VersionStatus.UNKNOWN
 
 
 def test_same_forward_left_by_previous_process_is_adopted():
@@ -602,9 +604,9 @@ def test_manual_unregistered_tcp_address_connects_once(adb_path):
                 return conn.CommandResult(1, '', "device 'localhost:16384' not found")
             return super().__call__(args, timeout)
 
-    fake = Unregistered(versions={'localhost:16384': conn.EXPECTED_GAME_VERSION})
+    fake = Unregistered(versions={'localhost:16384': '2.7.91'})
     target = conn.resolve_target(conn.ConnectionConfig(serial='localhost:16384'), fake)
-    assert target.collectable
+    assert target.diagnostics.connection_ok
     assert sum('connect' in call for call in fake.calls) == 1
 
 

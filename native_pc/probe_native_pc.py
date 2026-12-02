@@ -35,13 +35,24 @@ BILIBILI_FILES = {
         'e58fb854ae519bc22f7d8bc7ac83502425a51b896a907a3374f5215202f9caa5',
 }
 BILIBILI_BUILD_ID = 'win-x64:' + BILIBILI_FILES['GameAssembly.dll']
+PC_2801_FILES = {
+    'Arknights.exe':
+        'ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a',
+    'GameAssembly.dll':
+        '814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81',
+    'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat':
+        'b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084',
+}
+PC_2801_BUILD_ID = 'win-x64:' + PC_2801_FILES['GameAssembly.dll']
 # Keep each three-file set intact. The Bilibili build uses the existing probe
 # layouts for the compatibility test and still needs live capture validation.
-KNOWN_BUILDS = {BUILD_ID: KNOWN_FILES, BILIBILI_BUILD_ID: BILIBILI_FILES}
+KNOWN_BUILDS = {BUILD_ID: KNOWN_FILES, BILIBILI_BUILD_ID: BILIBILI_FILES,
+                PC_2801_BUILD_ID: PC_2801_FILES}
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 READ_ACCESS = 0x0400 | 0x0010  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
 STILL_ACTIVE = 259
 CODE_RVA = 0x744680  # BattleLogger._CreateVerboseRecorder in this exact build.
+PC_2801_CODE_RVA = 0x753470  # BattleLogger._CreateVerboseRecorder in V080.
 CODE_SIZE = 32
 
 
@@ -60,7 +71,7 @@ def same_path(left, right):
     return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
 
 
-def read_pe(path):
+def read_pe(path, *, code_rva=CODE_RVA):
     """Return just the disk bytes used by the two fixed memory comparisons."""
     with path.open('rb') as stream:
         header = stream.read(64)
@@ -81,8 +92,8 @@ def read_pe(path):
         for index in range(sections):
             _, rva, raw_size, raw_offset = struct.unpack_from(
                 '<4I', table, index * 40 + 8)
-            if rva <= CODE_RVA and CODE_RVA + CODE_SIZE <= rva + raw_size:
-                stream.seek(raw_offset + CODE_RVA - rva)
+            if rva <= code_rva and code_rva + CODE_SIZE <= rva + raw_size:
+                stream.seek(raw_offset + code_rva - rva)
                 code = stream.read(CODE_SIZE)
                 break
         return machine, header, code
@@ -114,14 +125,15 @@ def verify_build(root, *, known_files=None):
     if not build['known_build']:
         return build, None
     exe_machine, _, _ = read_pe(root / 'Arknights.exe')
-    machine, header, code = read_pe(root / 'GameAssembly.dll')
+    code_rva = PC_2801_CODE_RVA if source_build == PC_2801_BUILD_ID else CODE_RVA
+    machine, header, code = read_pe(root / 'GameAssembly.dll', code_rva=code_rva)
     build['amd64'] = exe_machine == machine == 0x8664
     if not build['amd64'] or code is None or len(code) != CODE_SIZE:
         build['known_build'] = False
         return build, None
     if source_build is not None:
         build['source_build'] = source_build
-    return build, [('pe_header', 0, header), ('known_code', CODE_RVA, code)]
+    return build, [('pe_header', 0, header), ('known_code', code_rva, code)]
 
 
 class ProcessEntry(ctypes.Structure):

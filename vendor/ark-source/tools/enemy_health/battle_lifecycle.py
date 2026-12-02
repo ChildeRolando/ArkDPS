@@ -7,6 +7,7 @@ before accepting a sample. A failure is unknown, never an observed null slot.
 import struct
 
 from tools.enemy_health import game_structs as gs
+from tools.enemy_health.android_runtime_build import CERTIFIED_ANDROID_BUILDS
 from tools.stage_global_state.memory import MemoryAccess, ReadFailure
 
 # Verified against the official Android 2.7.91 result and abandon controls.
@@ -15,26 +16,7 @@ FINISHED_RESULTS = {1: 'victory', 2: 'defeat'}
 SQUAD_PAGE = ('SquadPage', 'Torappu.UI')
 
 
-# Official Android 2.7.91 ARM64 libil2cpp.so. These writable, file-backed slots
-# match full class scans and are filled by IL2CPP with this process's addresses.
-_BUILD_NOTE_RVA = 0x3980
-_BUILD_NOTE = bytes.fromhex(
-    '040000001400000003000000474e550077700271cee91e0d79e4e78f302a20b6aa54e6f9')
-_CLASS_SLOT_RVAS = {
-    'BattleController': 0xCF2E378,
-    'GameFlowController': 0xCF37258,
-    'SquadPage': 0xCF4AC00,
-}
-
-# The same build's il2cpp_image_get_class implementation looks up already
-# materialized classes through this type-definition table. In the lobby
-# its entries are populated before the individual usage slots are resolved.
-_CLASS_DEFINITION_TABLE_RVA = 0xD38B4B8
-_CLASS_DEFINITION_INDICES = {
-    'BattleController': 10186,
-    'GameFlowController': 1328,
-    'SquadPage': 18479,
-}
+_DEFAULT_BUILD = CERTIFIED_ANDROID_BUILDS[0]
 
 
 class LifecycleTracker:
@@ -81,13 +63,14 @@ class LifecycleTracker:
 class LifecycleReader:
     """Small live reads on the supplied memory channel; no heap rescans."""
 
-    def __init__(self, memory, battle_klass, flow_klass, locate_squads=None):
+    def __init__(self, memory, battle_klass, flow_klass, locate_squads=None, *, build=_DEFAULT_BUILD):
         self.m = memory
         self.battle_klass = battle_klass
         self.flow_klass = flow_klass
         self.battle_slot = self._slot(battle_klass, ('BattleController', 'Torappu.Battle'))
         self.flow_slot = self._slot(flow_klass, ('GameFlowController', 'Torappu'))
         self.locate_squads = locate_squads
+        self.reference_version = build.reference_version
         self.squad_page = None
         self.squad_args = None
         self.launch_pending = False
@@ -181,7 +164,7 @@ class LifecycleReader:
                         stage = self._string(stage_ptr)
                         if stage and m.pointer(slot) == stage_ptr:
                             metadata = dict(stage_id=stage,
-                                            evidence='native.LevelData.levelId:Android2.7.91')
+                                            evidence=f'native.LevelData.levelId:Android{self.reference_version}')
                     except (ReadFailure, UnicodeError):
                         pass
                 result = struct.unpack_from('<i', block, RESULT_OFFSET)[0]
@@ -193,7 +176,7 @@ class LifecycleReader:
                             m.integer(bc + RESULT_OFFSET) != result):
                         raise ReadFailure('binding_changed')
                     metadata = dict(metadata or {}, outcome=outcome)
-                    evidence = 'native.BattleController.m_result+GameFlow:Android2.7.91'
+                    evidence = f'native.BattleController.m_result+GameFlow:Android{self.reference_version}'
                     if metadata.get('evidence'):
                         evidence = metadata['evidence'] + '+' + evidence
                     metadata['evidence'] = evidence
@@ -236,19 +219,21 @@ class LifecycleReader:
                     raise ReadFailure('binding_changed')
         if self.practice and self.practice[:2] == (battle, stage):
             metadata['practice'] = self.practice[2]
-            metadata['evidence'] += '+native.SquadPage.Params.isPractice:Android2.7.91'
+            metadata['evidence'] += f'+native.SquadPage.Params.isPractice:Android{self.reference_version}'
         return dict(battle=battle, ready=ready, transiting=bool(raw[0x20]),
                     source=source, target=target, state=state, metadata=metadata)
 
 
-def _read_lifecycle_class_slots(memory, namespaces):
-    offsets = [_CLASS_SLOT_RVAS[name] for name in namespaces]
+def verify_loaded_android_build(memory, build):
+    """Verify the mapped image before reading any layout-dependent state."""
+    offsets = [slot[0] for slot in build.class_slots.values()]
+    note_rva, note = build.build_note_rva, build.build_note
     module = [region for region in memory.mc.regions if region[3].endswith('/libil2cpp.so')]
     # MuMu can map several read-only copies. Only the loaded image has
     # these slot RVAs inside a writable segment of the same file.
     bases = [
         base for base, end, perms, path in module
-        if 'r' in perms and base + _BUILD_NOTE_RVA + len(_BUILD_NOTE) <= end
+        if 'r' in perms and base + note_rva + len(note) <= end
         and any(name == path and 'rw' in flags and
                 lo <= base + min(offsets) and base + max(offsets) + 8 <= hi
                 for lo, hi, flags, name in module)
@@ -256,19 +241,26 @@ def _read_lifecycle_class_slots(memory, namespaces):
     if len(bases) != 1:
         raise ReadFailure('class_slot_image_unavailable')
     base = bases[0]
-    if memory.read_code(base + _BUILD_NOTE_RVA, len(_BUILD_NOTE)) != _BUILD_NOTE:
+    if memory.read_code(base + note_rva, len(note)) != note:
         raise ReadFailure('class_slot_build_mismatch')
+    return base
+
+
+def _read_lifecycle_class_slots(memory, namespaces, build, *, base=None):
+    if base is None:
+        base = verify_loaded_android_build(memory, build)
+    offsets = [build.class_slots[name][0] for name in namespaces]
     values = memory.read_many([(base + offset, 8) for offset in offsets], structural_check=True)
     addresses = [struct.unpack('<Q', raw)[0] for raw in values]
     # The low bit marks an unresolved usage token, not a live pointer.
     pending = [(index, name) for index, name in enumerate(namespaces) if addresses[index] & 1]
     if pending:
-        table_slot = base + _CLASS_DEFINITION_TABLE_RVA
+        table_slot = base + build.class_table_rva
         if not memory.mc.is_ptr(table_slot + 7):
             raise ReadFailure('class_definition_table_unavailable')
         raw, = memory.read_many([(table_slot, 8)], structural_check=True)
         table, = struct.unpack('<Q', raw)
-        entries = [table + 8 * _CLASS_DEFINITION_INDICES[name] for _, name in pending]
+        entries = [table + 8 * build.class_slots[name][1] for _, name in pending]
         if (table & 7 or not memory.mc.is_ptr(table) or
                 any(not memory.mc.is_ptr(entry + 7) for entry in entries)):
             raise ReadFailure('class_definition_table_unavailable')
@@ -286,7 +278,7 @@ def _read_lifecycle_class_slots(memory, namespaces):
     return classes
 
 
-def _bind_lifecycle(memory, battle_klass, locator, classes):
+def _bind_lifecycle(memory, battle_klass, locator, classes, build):
     if battle_klass is None:
         battles = [addr for addr, name in classes.items() if name == 'BattleController']
         if len(battles) != 1:
@@ -308,7 +300,7 @@ def _bind_lifecycle(memory, battle_klass, locator, classes):
             locator._channel = None
 
     squad_lookup = locate_squads if squads and locator is not None else None
-    return LifecycleReader(memory, battle_klass, flows[0], squad_lookup)
+    return LifecycleReader(memory, battle_klass, flows[0], squad_lookup, build=build)
 
 
 def observer_scene_reason(sample):
@@ -320,7 +312,7 @@ def observer_scene_reason(sample):
     return 'scene_not_ready'
 
 
-def observer_boot_reason(mc, channel):
+def observer_boot_reason(mc, channel, *, build=_DEFAULT_BUILD):
     """Check the verified class slots without scanning the heap."""
     memory = MemoryAccess(mc, channel)
     try:
@@ -328,8 +320,8 @@ def observer_boot_reason(mc, channel):
         # versioned class slots and let the caller retry without a heap scan.
         classes = _read_lifecycle_class_slots(memory, {
             'GameFlowController': 'Torappu', 'BattleController': 'Torappu.Battle',
-        })
-        sample = _bind_lifecycle(memory, None, None, classes).sample()
+        }, build)
+        sample = _bind_lifecycle(memory, None, None, classes, build).sample()
     except ReadFailure as exc:
         return exc.reason
     except UnicodeError:
@@ -342,16 +334,19 @@ def observer_boot_ready(mc, channel):
     return observer_boot_reason(mc, channel) is None
 
 
-def locate_lifecycle(mc, battle_klass, locator, *, channel=None):
+def locate_lifecycle(mc, battle_klass, locator, *, channel=None, build=None):
     """Locate singleton slots using the verified build metadata when available."""
     namespaces = {'GameFlowController': 'Torappu', SQUAD_PAGE[0]: SQUAD_PAGE[1]}
     if battle_klass is None:
         namespaces['BattleController'] = 'Torappu.Battle'
+    if build is not None and channel is None:
+        channel = mc.channel()
     if channel is not None:
         memory = MemoryAccess(mc, channel)
+        base = verify_loaded_android_build(memory, build) if build is not None else None
         try:
-            classes = _read_lifecycle_class_slots(memory, namespaces)
-            reader = _bind_lifecycle(memory, battle_klass, locator, classes)
+            classes = _read_lifecycle_class_slots(memory, namespaces, build or _DEFAULT_BUILD, base=base)
+            reader = _bind_lifecycle(memory, battle_klass, locator, classes, build or _DEFAULT_BUILD)
         except (OSError, RuntimeError):
             locator._status('[定位] 构建元数据未通过校验，使用批量扫描')
         else:
@@ -364,4 +359,4 @@ def locate_lifecycle(mc, battle_klass, locator, *, channel=None):
         del namespaces[SQUAD_PAGE[0]]
         classes = locator.scan_class_metadata(namespaces) or {}
     memory = MemoryAccess(mc, mc.channel() if channel is None else channel)
-    return _bind_lifecycle(memory, battle_klass, locator, classes)
+    return _bind_lifecycle(memory, battle_klass, locator, classes, build or _DEFAULT_BUILD)

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from connection import VersionStatus
 from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
-                         ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail,
+                         ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail, native_pc_event_source,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
 
@@ -108,7 +108,7 @@ class FridaEventObserver:
         from collector import android_event_layout
 
         assembled = assemble_probe_source('mumu')
-        layout = android_event_layout()
+        layout = android_event_layout(getattr(self.collector, 'android_build', None))
         self._probe_source_manifest = dict(assembled.audit(), android_battle_layout=layout)
         prefix = 'globalThis.arkdpsAndroidBattleLayout = ' + json.dumps(layout, separators=(',', ':')) + ';\n'
         return self._with_autochess_setting(prefix + assembled.source)
@@ -150,7 +150,7 @@ class FridaEventObserver:
         diagnostics = self.collector.diagnostics
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
             self.status = ObserverStatus.INCOMPATIBLE
-            raise RuntimeError('a version-checked collector connection is required')
+            raise RuntimeError('a build-checked collector connection is required')
         self.status = ObserverStatus.ATTACHING
         self.error = None
         self.ready.clear()
@@ -434,7 +434,8 @@ class NativePcFridaObserver(FridaEventObserver):
         self.binding.reset()
         assembled = assemble_probe_source('native_pc')
         self._probe_source_manifest = assembled.audit()
-        return self._with_autochess_setting(assembled.source)
+        source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)
+        return self._with_autochess_setting(source)
 
     def _request(self, operation, *, timeout=None, **arguments):
         result = super()._request(operation, timeout=timeout, **arguments)

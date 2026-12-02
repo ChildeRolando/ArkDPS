@@ -7,25 +7,32 @@ import pytest
 import collector  # Initialize the vendored imports used by the projection.
 from enemy_telemetry import NativeEnemyObservations
 from native_pc import probe_native_pc_enemies as enemies
+from native_pc.pc_runtime_layout import LEGACY_PC_LAYOUT, PC_2801_LAYOUT
 from test_probe_native_pc_presence import Memory
 
 
 @pytest.fixture
-def fixture():
+def fixture(request):
+    layout = getattr(request, 'param', LEGACY_PC_LAYOUT)
     mem = Memory()
     p = {}
-    p['battle_class'] = mem.klass('BattleController', 515, enemies.presence.BATTLE_FIELDS)
+    p['battle_class'] = mem.klass('BattleController', layout.battle_field_count, enemies.presence.BATTLE_FIELDS)
     p['manager_class'] = mem.klass('UnitManager', 7, enemies.MANAGER_FIELDS)
     container_class = mem.klass('UnorderedArray`1', 3, enemies.presence.CONTAINER_FIELDS,
                                 namespace='Torappu')
     visual = mem.klass('VisualObject')
     obj = mem.klass('BObject', 9, enemies.presence.OBJECT_FIELDS, visual)
-    p['entity_class'] = mem.klass('Entity', 410, (*enemies.ENTITY_FIELDS, *enemies.ENTITY_ID_FIELDS), obj)
+    entity_fields = ((2, 'm_hp', enemies.ENTITY_HP),
+                     (layout.hp_getter_field_index, '__Hotfix0_get_hp', enemies.HP_GETTER_OVERRIDE))
+    p['entity_class'] = mem.klass('Entity', layout.entity_field_count,
+                                  (*entity_fields, *enemies.ENTITY_ID_FIELDS), obj)
     p['statics'] = mem.allocate()
     mem.put(p['entity_class'] + enemies.presence.native.CLASS_STATICS, '<Q', p['statics'])
     unit = mem.klass('Unit', parent=p['entity_class'])
     p['unit_class'] = unit
-    p['enemy_class'] = mem.klass('Enemy', 408, enemies.ENEMY_FIELDS, unit)
+    data_index, data_offset = layout.enemy_data
+    p['enemy_class'] = mem.klass('Enemy', layout.enemy_field_count,
+                                 ((data_index, '<data>k__BackingField', data_offset),), unit)
     p['data_class'] = mem.klass('EnemyData', 18, enemies.DATA_FIELDS, namespace='')
     string = mem.klass('String', namespace='System')
     p['string_class'] = string
@@ -43,10 +50,10 @@ def fixture():
     for index, address in enumerate(p['objects']):
         mem.put(address + 0x10, '<Q', mem.allocate())
         mem.put(address + 0x18, '<IiiBBB', 101 + index, 2, 2, 1, 1, 0)
-        mem.put(address + enemies.ENEMY_DATA, '<Q', p['data'])
+        mem.put(address + data_offset, '<Q', p['data'])
         mem.put(address + enemies.ENTITY_HP, '<q', int((1000.5 - index * 250) * (1 << 32)))
     mem.put(p['array'] + 0x20, '<QQ', *p['objects'])
-    return mem, {'battle_controller': p['battle']}, p
+    return mem, {'battle_controller': p['battle'], 'pc_runtime_layout': layout}, p
 
 
 def dense_fixture(fixture, count):
@@ -90,13 +97,13 @@ def test_merged_reads_preserve_baseline_payload_and_every_guarded_byte(fixture, 
     optimized_type = enemies.EnemyRead
 
     class Baseline(LegacyEnemyRead):
-        def __init__(self, read):
-            super().__init__(read)
+        def __init__(self, read, *, layout):
+            super().__init__(read, layout=layout)
             readers.append(self)
 
     class Optimized(optimized_type):
-        def __init__(self, read):
-            super().__init__(read)
+        def __init__(self, read, *, layout):
+            super().__init__(read, layout=layout)
             readers.append(self)
 
     monkeypatch.setattr(enemies, 'EnemyRead', Baseline)
@@ -188,6 +195,7 @@ def test_data_key_cache_is_exact_per_pointer_and_rebuilt_each_transaction(fixtur
     assert [row['enemy_key'] for row in second] == ['enemy_1001_soldier'] * 2
 
 
+@pytest.mark.parametrize('fixture', [LEGACY_PC_LAYOUT, PC_2801_LAYOUT], ids=['legacy', '2.8.01'], indirect=True)
 def test_distinct_instances_with_shared_enemy_key_have_current_hp_only(fixture):
     mem, context, p = fixture
     result = enemies.capture_enemies(mem.read, context)

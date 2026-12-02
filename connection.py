@@ -6,8 +6,8 @@ reboots an emulator, kills the adb server or modifies existing forwards.
 
 GUI code consumes :class:`ConnectionDiagnostics`; the JSON config store keeps
 user choices across launches. Detection and statistics compatibility are
-reported separately: an accessible device does not imply a supported game
-version, and a version mismatch never publishes fabricated counters.
+reported separately: the transport probe can display the installed version,
+and the collector verifies the actual runtime build before reading counters.
 """
 from __future__ import annotations
 
@@ -60,17 +60,6 @@ _MUMU_UNINSTALL_KEY = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MuMu
 # MuMu 12 exposes each instance through a loopback port; multi-instance ports
 # are spaced by 32. The emulator-* alias is deduplicated by instance id.
 _MUMU_PORT = re.compile(r'^127\.0\.0\.1:(\d+)$')
-
-
-def _manifest_version() -> str | None:
-    path = ROOT / 'vendor' / 'ark-source' / 'game_data' / 'manifest.json'
-    try:
-        return json.loads(path.read_text(encoding='utf-8')).get('android_game_version')
-    except (OSError, ValueError):
-        return None
-
-
-EXPECTED_GAME_VERSION = _manifest_version()
 
 
 class DetectionStatus(str, Enum):
@@ -198,7 +187,7 @@ class ConnectionDiagnostics:
     error: str = ''
     connection_ok: bool = False
     version_status: VersionStatus = VersionStatus.UNKNOWN
-    version_expected: str | None = EXPECTED_GAME_VERSION
+    version_expected: str | None = None
     version_actual: str | None = None
     platform: str = 'mumu'
     native_game_root: str | None = None
@@ -714,7 +703,7 @@ class ConnectionTarget:
                 self.diagnostics.version_status is VersionStatus.COMPATIBLE)
 
     def require_collectable(self) -> None:
-        """Raise before any counter is read when the version is unsupported."""
+        """Require affirmative compatibility evidence in these diagnostics."""
         if not self.diagnostics.connection_ok:
             raise ConnectionUnavailable('连接不可用：' + self.diagnostics.message,
                                         self.diagnostics)
@@ -806,21 +795,19 @@ def resolve_configured(config: ConnectionConfig,
     raise ConnectionUnavailable(result.message or '没有可用连接', diag)
 
 
-def _parse_version(output: str) -> str | None:
+def parse_game_version(output: str) -> str | None:
     match = re.search(r'versionName=([^\s]+)', output)
     return match.group(1) if match else None
 
 
 def check_version(adb: str, serial: str, runner: Runner | None = None,
                   expected: str | None = None) -> VersionReport:
-    """Probe connection and game version independently.
+    """Probe the ADB connection and report the Android package version.
 
-    connection_ok reflects adb reachability and game installation. The version
-    status is separate so the GUI can say "connected but unsupported" while
-    refusing to display counters.
+    An explicit expected value compares version labels for diagnostics. Normal
+    target resolution leaves compatibility pending for the collector.
     """
     run = runner or SubprocessRunner()
-    expected = expected or EXPECTED_GAME_VERSION
     try:
         probe = _run(run, [adb, '-s', serial, 'shell', 'true'], 8.0)
     except CommandError as exc:
@@ -839,11 +826,14 @@ def check_version(adb: str, serial: str, runner: Runner | None = None,
     if package.returncode != 0 or not package.stdout.strip():
         return VersionReport(VersionStatus.NOT_INSTALLED, expected, None,
                              message='设备已连接，但未找到明日方舟客户端。', connection_ok=True)
-    actual = _parse_version(package.stdout)
+    actual = parse_game_version(package.stdout)
     if not actual:
         return VersionReport(VersionStatus.UNKNOWN, expected, None,
                              message='设备已连接，但无法解析游戏版本。', connection_ok=True)
-    if expected and actual != expected:
+    if expected is None:
+        return VersionReport(VersionStatus.UNKNOWN, None, actual,
+                             message='已读取游戏版本；连接采集时将核对客户端构建。', connection_ok=True)
+    if actual != expected:
         return VersionReport(VersionStatus.INCOMPATIBLE, expected, actual,
                              message=f'当前仅验证 Android {expected}，检测到 {actual}；'
                                      '拒绝读取统计，需更新适配。', connection_ok=True)

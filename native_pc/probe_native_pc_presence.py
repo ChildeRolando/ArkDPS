@@ -11,6 +11,7 @@ import re
 import struct
 
 from . import probe_native_pc_battle as native
+from .pc_runtime_layout import LEGACY_PC_LAYOUT
 
 
 MAX_ENTITIES = 128
@@ -29,7 +30,7 @@ BATTLE_SIDE = 0x18
 BATTLE_UNIT_MANAGER = 0x2C0
 MANAGER_CHARACTERS = 0x18
 CONTAINER_HEADER = 0x10
-CHARACTER_DATA = 0x538
+CHARACTER_DATA = LEGACY_PC_LAYOUT.character_data_offset
 ACTOR_ID = re.compile(r'[A-Za-z0-9_#.-]+')
 
 # Optional research extension only. Ordinary presence keeps its original
@@ -37,33 +38,36 @@ ACTOR_ID = re.compile(r'[A-Za-z0-9_#.-]+')
 MAX_LIFETIME_INSTANCES = 4
 MAX_LIFETIME_READ_CALLS = 256
 MAX_LIFETIME_READ_BYTES = 32 * 1024
-CHARACTER_CREATED_TIME = 0x398
-CHARACTER_DEAD_TIME = 0x3A0
+_LEGACY_LIFETIME = LEGACY_PC_LAYOUT.lifetime
+CHARACTER_CREATED_TIME = _LEGACY_LIFETIME.created_time_offset
+CHARACTER_DEAD_TIME = CHARACTER_CREATED_TIME + 8
 ENTITY_FINISH_REASON = 0x158
-FP_TYPE_INDEX = 39085
-FINISH_REASON_TYPE_INDEX = 10311
+FP_TYPE_INDEX = _LEGACY_LIFETIME.fixed_type_index
+FINISH_REASON_TYPE_INDEX = _LEGACY_LIFETIME.finish_reason_type_index
 TYPE_I4 = 0x08
 TYPE_I8 = 0x0A
 TYPE_VALUETYPE = 0x11
-FIELD_TYPE_TABLE_RVA = 0x7F16AC0
-CREATED_DEAD_FIELD_TYPE = 54452
-FINISH_REASON_FIELD_TYPE = 98015
-FP_VALUE_FIELD_TYPE = 60349
-ENUM_VALUE_FIELD_TYPE = 60333
-FIELD_TYPE_RVAS = {
-    CREATED_DEAD_FIELD_TYPE: 0x8D60CE8,
-    FINISH_REASON_FIELD_TYPE: 0x8D4A1D8,
-    FP_VALUE_FIELD_TYPE: 0x8D98088,
-    ENUM_VALUE_FIELD_TYPE: 0x8D96048,
-}
-LIFETIME_CHARACTER_FIELDS = (
-    (42, 'm_createdTime', CHARACTER_CREATED_TIME, TYPE_VALUETYPE, CREATED_DEAD_FIELD_TYPE),
-    (43, 'm_deadTime', CHARACTER_DEAD_TIME, TYPE_VALUETYPE, CREATED_DEAD_FIELD_TYPE),
-)
-LIFETIME_ENTITY_FIELDS = (
-    (39, '<finishReason>k__BackingField', ENTITY_FINISH_REASON,
-     TYPE_VALUETYPE, FINISH_REASON_FIELD_TYPE),
-)
+FIELD_TYPE_TABLE_RVA = _LEGACY_LIFETIME.field_type_table_rva
+CREATED_DEAD_FIELD_TYPE = _LEGACY_LIFETIME.created_dead_field_type[0]
+FINISH_REASON_FIELD_TYPE = _LEGACY_LIFETIME.finish_reason_field_type[0]
+FP_VALUE_FIELD_TYPE = _LEGACY_LIFETIME.fixed_value_field_type[0]
+ENUM_VALUE_FIELD_TYPE = _LEGACY_LIFETIME.enum_value_field_type[0]
+FIELD_TYPE_RVAS = {index: _LEGACY_LIFETIME.type_rva(index) for index in (
+    CREATED_DEAD_FIELD_TYPE, FINISH_REASON_FIELD_TYPE, FP_VALUE_FIELD_TYPE, ENUM_VALUE_FIELD_TYPE)}
+
+
+def _lifetime_character_fields(layout):
+    return ((42, 'm_createdTime', layout.created_time_offset, TYPE_VALUETYPE, layout.created_dead_field_type[0]),
+            (43, 'm_deadTime', layout.created_time_offset + 8, TYPE_VALUETYPE, layout.created_dead_field_type[0]))
+
+
+def _lifetime_entity_fields(layout):
+    return ((39, '<finishReason>k__BackingField', ENTITY_FINISH_REASON,
+             TYPE_VALUETYPE, layout.finish_reason_field_type[0]),)
+
+
+LIFETIME_CHARACTER_FIELDS = _lifetime_character_fields(_LEGACY_LIFETIME)
+LIFETIME_ENTITY_FIELDS = _lifetime_entity_fields(_LEGACY_LIFETIME)
 
 # Exact same hash-gated disk pair as above: metadata v29 typedef11491 Character
 # has 356 fields; typedef10318 Entity has 410. DLL tables at RVA0x87CE000
@@ -117,8 +121,9 @@ def pointer(value, nullable=False):
 
 
 class CheckedRead:
-    def __init__(self, read):
+    def __init__(self, read, *, layout=LEGACY_PC_LAYOUT):
         self.source = read
+        self.layout = layout
         self.calls = self.bytes_requested = 0
         self.guards = []
         self.known_classes = {}
@@ -230,7 +235,7 @@ class CheckedRead:
         character = next((klass for klass in lineage[:-4] if self.is_class(klass, 'Character')), None)
         if character is not None:
             require(character == lineage[-5], 'presence_character_inheritance')
-            self.fields(character, 356, CHARACTER_FIELDS)
+            self.fields(character, 356, ((78, '<data>k__BackingField', self.layout.character_data_offset),))
         self.lineages[original_class] = character
         return character
 
@@ -300,8 +305,8 @@ class LifetimeRead(CheckedRead):
             require(owner == klass and offset == expected_offset and
                     self.guarded(name_ref, len(name) + 1) == name.encode('ascii') + b'\0',
                     'presence_lifetime_field_layout')
-            slot_rva = FIELD_TYPE_TABLE_RVA + type_index * 8
-            type_rva = FIELD_TYPE_RVAS[type_index]
+            slot_rva = self.layout.lifetime.field_type_table_rva + type_index * 8
+            type_rva = self.layout.lifetime.type_rva(type_index)
             require(slot_rva + 8 <= module_size and type_rva + 12 <= module_size,
                     'presence_lifetime_module_range')
             # The matched FieldDef's registered Il2CppType preserves its
@@ -317,7 +322,9 @@ class LifetimeRead(CheckedRead):
 
 
 def _capture_lifetime(read, context, subject, candidates, membership_guards):
-    reader = LifetimeRead(read)
+    layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
+    lifetime = layout.lifetime
+    reader = LifetimeRead(read, layout=layout)
     try:
         require(type(subject) is str and subject.startswith('char_') and
                 len(subject) <= MAX_ID_UNITS and ACTOR_ID.fullmatch(subject),
@@ -334,16 +341,16 @@ def _capture_lifetime(read, context, subject, candidates, membership_guards):
             base, module_size = module
             pointer(base)
             class_slot = context['class_definition_table_slot']
-            require(class_slot == base + native.CLASS_DEFINITION_TABLE_RVA and
-                    native.CLASS_DEFINITION_TABLE_RVA + 8 <= module_size,
+            require(class_slot == base + layout.class_definition_table_rva and
+                    layout.class_definition_table_rva + 8 <= module_size,
                     'presence_lifetime_module_range')
             table = reader.ref(class_slot, nullable=True, guard=True)
             require(table != 0, 'presence_lifetime_class_table_uninitialized')
             for index, name, namespace, count, fields, parent_name in (
-                (FP_TYPE_INDEX, 'FP', 'Torappu', 42,
-                 ((0, '_serializedValue', 0x10, TYPE_I8, FP_VALUE_FIELD_TYPE),), 'ValueType'),
-                (FINISH_REASON_TYPE_INDEX, 'FinishReason', '', 14,
-                 ((0, 'value__', 0x10, TYPE_I4, ENUM_VALUE_FIELD_TYPE),), 'Enum'),
+                (lifetime.fixed_type_index, 'FP', 'Torappu', 42,
+                 ((0, '_serializedValue', 0x10, TYPE_I8, lifetime.fixed_value_field_type[0]),), 'ValueType'),
+                (lifetime.finish_reason_type_index, 'FinishReason', '', 14,
+                 ((0, 'value__', 0x10, TYPE_I4, lifetime.enum_value_field_type[0]),), 'Enum'),
             ):
                 klass = reader.ref(table + index * 8, nullable=True, guard=True)
                 require(klass != 0, 'presence_lifetime_class_uninitialized')
@@ -354,14 +361,14 @@ def _capture_lifetime(read, context, subject, candidates, membership_guards):
                         'presence_lifetime_value_inheritance')
             for address, uid, character in candidates:
                 require(reader.is_class(character, 'Character'), 'presence_lifetime_class_identity')
-                reader.typed_fields(character, 356, LIFETIME_CHARACTER_FIELDS, module)
+                reader.typed_fields(character, 356, _lifetime_character_fields(lifetime), module)
                 unit = reader.ref(character + CLASS_PARENT, guard=True)
                 require(reader.is_class(unit, 'Unit'), 'presence_lifetime_character_inheritance')
                 entity = reader.ref(unit + CLASS_PARENT, guard=True)
                 require(reader.is_class(entity, 'Entity'), 'presence_lifetime_character_inheritance')
-                reader.typed_fields(entity, 410, LIFETIME_ENTITY_FIELDS, module)
+                reader.typed_fields(entity, layout.entity_field_count, _lifetime_entity_fields(lifetime), module)
                 finish_reason, = struct.unpack('<i', reader.guarded(address + ENTITY_FINISH_REASON, 4))
-                created, dead = struct.unpack('<qq', reader.guarded(address + CHARACTER_CREATED_TIME, 16))
+                created, dead = struct.unpack('<qq', reader.guarded(address + lifetime.created_time_offset, 16))
                 witnesses.append({'instance_uid': uid, 'finish_reason': finish_reason,
                                   'created_time_raw': created, 'dead_time_raw': dead})
             reader.validate()
@@ -400,11 +407,12 @@ def capture_presence(read, context, *, lifetime_subject=None):
     exact activity/death/removal timestamps. Omission preserves the original
     acquisition and JSON. The enclosing same-frame callback is still required.
     """
-    reader = CheckedRead(read)
+    layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
+    reader = CheckedRead(read, layout=layout)
     try:
         battle = pointer(context['battle_controller'])
         klass = reader.expect_class(battle, 'BattleController')
-        reader.fields(klass, 515, BATTLE_FIELDS)
+        reader.fields(klass, layout.battle_field_count, BATTLE_FIELDS)
         side, = struct.unpack('<i', reader.guarded(battle + BATTLE_SIDE, 4))
         manager = reader.ref(battle + BATTLE_UNIT_MANAGER, guard=True)
         klass = reader.expect_class(manager, 'UnitManager')
@@ -438,7 +446,7 @@ def capture_presence(read, context, *, lifetime_subject=None):
             if character is None:
                 non_characters += 1
                 continue
-            data = reader.ref(address + CHARACTER_DATA, guard=True)
+            data = reader.ref(address + layout.character_data_offset, guard=True)
             row = {
                 'instance_uid': uid, 'side': entity_side, 'player_side': player_side,
                 'inited': bool(inited), 'borned': bool(borned),

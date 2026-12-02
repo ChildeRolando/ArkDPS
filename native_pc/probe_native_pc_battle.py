@@ -13,18 +13,19 @@ import sys
 import time
 
 from . import probe_native_pc as access
+from .pc_runtime_layout import LEGACY_PC_LAYOUT, layout_for_build
 
 
-BATTLE_CLASS_SLOT_RVA = 0x8B0FC40
-CLASS_DEFINITION_TABLE_RVA = 0x8FD7890
-BATTLE_TYPE_INDEX = 10185
+BATTLE_CLASS_SLOT_RVA = LEGACY_PC_LAYOUT.battle_class_slot_rva
+CLASS_DEFINITION_TABLE_RVA = LEGACY_PC_LAYOUT.class_definition_table_rva
+BATTLE_TYPE_INDEX = LEGACY_PC_LAYOUT.battle_type_index
 # This exact build's Runtime::Init holds this Baselib recursive lock until its
 # final work has completed (owner/depth cleared at RVAs 0x435035/0x43503C).
 # The done byte alone is early (written at 0x434D6A); the reference count alone
 # is also early. Shutdown holds the same lock and sets the adjacent byte.
-RUNTIME_INIT_LOCK_RVA = 0x8F97EC8  # uint64 Baselib thread ID, then signed depth
-RUNTIME_INIT_FLAGS_RVA = 0x8FD7C00  # initialized, shutting down: individual bools
-RUNTIME_INIT_COUNT_RVA = 0x8FD7F88  # signed initialization reference count
+RUNTIME_INIT_LOCK_RVA = LEGACY_PC_LAYOUT.runtime_init_lock_rva
+RUNTIME_INIT_FLAGS_RVA = LEGACY_PC_LAYOUT.runtime_init_flags_rva
+RUNTIME_INIT_COUNT_RVA = LEGACY_PC_LAYOUT.runtime_init_count_rva
 CLASS_PARENT = 0x58
 CLASS_STATICS = 0xB8
 CLASS_FIELDS = 0x80
@@ -38,8 +39,8 @@ BATTLE_SLOW_FLAG = 0x234
 BATTLE_PAUSE = 0x280
 BATTLE_ORIGIN_TIME_SCALE = 0x288
 BATTLE_READ_SIZE = BATTLE_ORIGIN_TIME_SCALE + 4
-PAUSE_GETTER_OVERRIDE = 0x490
-SPEED_GETTER_OVERRIDE = 0x498
+PAUSE_GETTER_OVERRIDE = LEGACY_PC_LAYOUT.pause_getter[1]
+SPEED_GETTER_OVERRIDE = LEGACY_PC_LAYOUT.speed_getter[1]
 LEVEL_ID = 0x18
 LOGGER_CONTROLLER = 0x18
 LOGGER_STATS = 0x30
@@ -57,15 +58,22 @@ GUARD_BYTE_RESERVE = 16 * 1024
 
 # Declared field indices and offsets come from the matching metadata v29 and
 # its GameAssembly field-offset table. Runtime FieldInfo records re-check them.
-BATTLE_FIELDS = (
+_COMMON_BATTLE_FIELDS = (
     (5, 's_fixedFrameCnt', CLOCK_FRAME), (6, 's_fixedPlayTime', CLOCK_TIME),
     (42, 'm_logger', BATTLE_LOGGER), (58, 'm_levelData', BATTLE_LEVEL),
     (80, 'm_state', BATTLE_STATE), (81, 'm_result', BATTLE_RESULT),
     (82, 'm_speedLevel', BATTLE_SPEED), (83, 'm_speedLevelSlowFlag', BATTLE_SLOW_FLAG),
     (89, 'm_pauseState', BATTLE_PAUSE), (90, 'm_originTimeScale', BATTLE_ORIGIN_TIME_SCALE),
-    (242, '__Hotfix0_get_isPaused', PAUSE_GETTER_OVERRIDE),
-    (243, '__Hotfix0_get_speedLevel', SPEED_GETTER_OVERRIDE),
 )
+
+
+def _battle_fields_contract(layout):
+    return (*_COMMON_BATTLE_FIELDS,
+            (layout.pause_getter[0], '__Hotfix0_get_isPaused', layout.pause_getter[1]),
+            (layout.speed_getter[0], '__Hotfix0_get_speedLevel', layout.speed_getter[1]))
+
+
+BATTLE_FIELDS = _battle_fields_contract(LEGACY_PC_LAYOUT)
 LEVEL_FIELDS = ((1, 'levelId', LEVEL_ID),)
 PAUSE_FIELDS = ((0, 'm_keys', 0x10),)
 KEY_SET_FIELDS = ((0, 'm_items', 0x10),)
@@ -215,6 +223,9 @@ class NativePcBattleProbe:
             except (OSError, ValueError):
                 raise ResearchFailure('unsupported_build', 'build_check_failed') from None
             _require(fixed_samples is not None, 'build_fingerprint_mismatch', 'unsupported_build')
+            self.layout = layout_for_build(self.build.get('source_build'))
+            _require(self.layout is not None, 'build_layout_unavailable', 'unsupported_build')
+            self._battle_fields_contract = _battle_fields_contract(self.layout)
             self._require_process_alive()
             modules = self.api.modules(self.handle)
             _require(len(modules) == 1, 'module_not_unique', 'module_unavailable')
@@ -226,11 +237,11 @@ class NativePcBattleProbe:
                 self._module_range(rva, len(expected))
                 _require(self.reader.read(self.base + rva, len(expected)) == expected,
                          'module_bytes_mismatch', 'unsupported_build')
-            self._module_range(BATTLE_CLASS_SLOT_RVA, 8)
-            self._module_range(CLASS_DEFINITION_TABLE_RVA, 8)
-            self._module_range(RUNTIME_INIT_LOCK_RVA, 12)
-            self._module_range(RUNTIME_INIT_FLAGS_RVA, 2)
-            self._module_range(RUNTIME_INIT_COUNT_RVA, 4)
+            self._module_range(self.layout.battle_class_slot_rva, 8)
+            self._module_range(self.layout.class_definition_table_rva, 8)
+            self._module_range(self.layout.runtime_init_lock_rva, 12)
+            self._module_range(self.layout.runtime_init_flags_rva, 2)
+            self._module_range(self.layout.runtime_init_count_rva, 4)
             self._require_process_alive()
         except access.ApiFailure as error:
             self.close()
@@ -281,12 +292,12 @@ class NativePcBattleProbe:
                  'module_range_mismatch')
 
     def _resolve_battle_class(self):
-        klass = self.reader.u64(self.base + BATTLE_CLASS_SLOT_RVA)
+        klass = self.reader.u64(self.base + self.layout.battle_class_slot_rva)
         if klass & 1:
-            table = self.reader.pointer(self.base + CLASS_DEFINITION_TABLE_RVA)
+            table = self.reader.pointer(self.base + self.layout.class_definition_table_rva)
             if not table:
                 return 0
-            klass = self.reader.pointer(table + BATTLE_TYPE_INDEX * 8)
+            klass = self.reader.pointer(table + self.layout.battle_type_index * 8)
         _require(klass == 0 or (klass % 8 == 0 and 0x10000 <= klass <= MAX_POINTER),
                  'invalid_class_pointer')
         return klass
@@ -297,7 +308,7 @@ class NativePcBattleProbe:
             raise ResearchFailure('waiting_game_init', 'battle_class_uninitialized')
         if self._battle_class is None:
             self.reader.require_class(klass, 'BattleController', 'Torappu.Battle')
-            self.reader.verify_fields(klass, 515, BATTLE_FIELDS)
+            self.reader.verify_fields(klass, self.layout.battle_field_count, self._battle_fields_contract)
             parent = self.reader.pointer(klass + CLASS_PARENT)
             self.reader.require_class(parent, 'SingletonMonoBehaviour`1', 'Torappu')
             self._battle_class = klass
@@ -310,10 +321,10 @@ class NativePcBattleProbe:
         return klass, parent, singleton_fields, clock_fields
 
     def _observer_runtime_state(self):
-        initialized, shutdown = self.reader.read(self.base + RUNTIME_INIT_FLAGS_RVA, 2)
+        initialized, shutdown = self.reader.read(self.base + self.layout.runtime_init_flags_rva, 2)
         _require(initialized in (0, 1) and shutdown in (0, 1), 'invalid_runtime_init_flags')
-        owner, depth = struct.unpack('<Qi', self.reader.read(self.base + RUNTIME_INIT_LOCK_RVA, 12))
-        count, = struct.unpack('<i', self.reader.read(self.base + RUNTIME_INIT_COUNT_RVA, 4))
+        owner, depth = struct.unpack('<Qi', self.reader.read(self.base + self.layout.runtime_init_lock_rva, 12))
+        count, = struct.unpack('<i', self.reader.read(self.base + self.layout.runtime_init_count_rva, 4))
         # The owner is a Baselib thread ID, not an address. Nonzero is busy.
         _require(depth >= 0, 'invalid_runtime_init_lock_depth')
         return initialized, shutdown, owner, depth, count
@@ -341,12 +352,13 @@ class NativePcBattleProbe:
                 if (exc.status == 'unsupported_layout' and exc.reason == 'field_table_missing'
                         and self._battle_class is None):
                     # _binding has checked BattleController identity and its
-                    # exact 515-field count before discovering a null lazy
+                    # exact build's field count before discovering a null lazy
                     # fields table. Recheck that narrow condition; never turn
                     # populated-but-invalid metadata into a readiness wait.
                     klass = self._resolve_battle_class()
                     self.reader.require_class(klass, 'BattleController', 'Torappu.Battle')
-                    _require(struct.unpack('<H', self.reader.read(klass + CLASS_FIELD_COUNT, 2))[0] == 515,
+                    count, = struct.unpack('<H', self.reader.read(klass + CLASS_FIELD_COUNT, 2))
+                    _require(count == self.layout.battle_field_count,
                              'field_count_mismatch')
                     if self.reader.pointer(klass + CLASS_FIELDS):
                         self._binding()  # A table published meanwhile must pass every original check.
@@ -405,8 +417,9 @@ class NativePcBattleProbe:
         # EnableStateWithKey<BattlePauseKey>. Delegate overrides remain unknown.
         reader = self.reader
         try:
-            override_bytes = reader.read(clock_fields + PAUSE_GETTER_OVERRIDE, 8)
-            guards = [(clock_fields + PAUSE_GETTER_OVERRIDE, override_bytes)]
+            override_address = clock_fields + self.layout.pause_getter[1]
+            override_bytes = reader.read(override_address, 8)
+            guards = [(override_address, override_bytes)]
             if struct.unpack('<Q', override_bytes)[0]:
                 return None, None, 'pause_getter_override_present', guards
             wrapper, = struct.unpack_from('<Q', raw, BATTLE_PAUSE)
@@ -452,8 +465,9 @@ class NativePcBattleProbe:
         slow = raw[BATTLE_SLOW_FLAG]
         speed_reason = None
         try:
-            override = self.reader.read(clock_fields + SPEED_GETTER_OVERRIDE, 8)
-            guards.append((clock_fields + SPEED_GETTER_OVERRIDE, override))
+            override_address = clock_fields + self.layout.speed_getter[1]
+            override = self.reader.read(override_address, 8)
+            guards.append((override_address, override))
             if struct.unpack('<Q', override)[0]:
                 speed_reason = 'speed_getter_override_present'
         except (ResearchFailure, access.ApiFailure):
@@ -488,11 +502,12 @@ class NativePcBattleProbe:
         reader = self.reader
         klass, parent, singleton_fields, clock_fields = self._binding()
         battle = reader.pointer(singleton_fields)
-        class_table_slot = self.base + CLASS_DEFINITION_TABLE_RVA
+        context = {'class_definition_table_slot': self.base + self.layout.class_definition_table_rva,
+                   'pc_runtime_layout': self.layout}
         if not battle:
             extra = {}
             if idle_reader is not None:
-                extra = idle_reader(reader.read_optional, {'class_definition_table_slot': class_table_slot})
+                extra = idle_reader(reader.read_optional, context)
             _require(type(extra) is dict and not extra.keys() & {'status', 'reason', 'research_only'},
                      'invalid_idle_sample')
             # A null singleton ends a battle only after its complete binding
@@ -538,13 +553,12 @@ class NativePcBattleProbe:
         _require(0 <= game_time <= 864000, 'invalid_logic_clock')
         extra = {}
         if extra_reader is not None:
-            extra = extra_reader(reader.read_optional, {'battle_controller': battle, 'battle_native': native,
+            extra = extra_reader(reader.read_optional, {**context, 'battle_controller': battle, 'battle_native': native,
                                               'battle_state': state, 'battle_logger': logger,
                                               'battle_stats': stats, 'level_data': level, 'frame': frame,
                                               'game_time': game_time,
                                               'stage_id': metadata['stage_id'],
                                               'stage_status': metadata['stage_status'],
-                                              'class_definition_table_slot': class_table_slot,
                                               'game_assembly_range': (self.base, self.module_size)})
             _require(type(extra) is dict, 'invalid_extra_sample')
         # Every mutable source used above is re-read inside the same logic-clock bracket.

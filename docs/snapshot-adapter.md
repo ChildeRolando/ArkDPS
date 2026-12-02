@@ -123,6 +123,8 @@ MuMu 12 / Android 2.7.91，1-7 演习实测（MAA Copilot 固定部署，非代�
 
 `battle_history.py` 定义 `schema_version=1` 的 `BattleRecord`。每份 JSON 保留战局 ID、代次、结束原因、元信息与证据、冻结 `statistics`、最后可靠原生快照和事件能力。`duration` 等于最后可靠的游戏时钟端点；`observed_at` 来自最后样本的 UTC 墙钟，没有来源时为 `null`；`recorded_at` 是生成摘要的 UTC 时间。它们不推测未观察到的开局日期或真实终局时间。
 
+手动暂停或恢复逐次采集产生的战绩可含 `metadata.capture_segment`。其中 `reason` 为 `event_capture_paused`（事件暂停）或 `event_capture_resumed`（事件恢复），`complete: false` 表示该记录仅覆盖一个采样片段。同一原生战局可产生多个片段，历史页按片段显示并标注暂停或恢复。JSON 导出保留该元信息，并附加 `display.capture_segment_label` 和 `display.capture_warning`。普通战绩及旧记录可缺少该字段。
+
 `policies` 固定伤害含过量、治疗含过量、实际盾吸收、最多 5 秒近期窗口、独立伤害/治疗接敌并集（1.5 秒尾窗）及可靠归属口径。原始数值不舍入；召唤 `sources`、未映射和冲突诊断完整保留。每行保留累计完整性、近期窗口、事件/护盾覆盖起止。`snapshot_intervals` 记录已接受的快照连续区间，断档后恢复另开区间；终局短读也关闭旧区间。旧交接没有区间历史时保持 `null`。这些区间仅表示采集可靠范围，不能把此前护盾或缺失事件填成零，也不表示每个来源字段都完整；逐行完整性和缺失字段诊断仍须同时读取。
 
 正常窗口和 `app.py --capture-seconds` 共用 `CollectionSession`，把确认离场/换局/进程退出后的冻结结果写入 `runtime/history/`。稳定结算快照和停止插件本身仍不会伪造结束。诊断采样 JSONL 保留，旧日志缺少新字段时仍可重放，新日志严格核对区间。

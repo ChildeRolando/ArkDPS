@@ -141,15 +141,41 @@ def test_explicit_reconnect_bypasses_still_allocated_hint(tmp_path,force):
     import json
     from types import SimpleNamespace
     from collector import Collector
+    from tools.enemy_health.android_runtime_build import CERTIFIED_ANDROID_BUILDS
+
+    build = CERTIFIED_ANDROID_BUILDS[0]
+    package = 'com.hypergryph.arknights'
+    library = '/data/app/test/lib/arm64/libil2cpp.so'
+    base = 0x7000000000
+    slots = [rva for rva, _ in build.class_slots.values()]
+
+    def shell(command, timeout):
+        if command == f'dumpsys package {package}':
+            return f'versionName={build.reference_version}'
+        if command == f'pm path {package}':
+            return 'package:/data/app/test/base.apk'
+        if command.startswith('set -o pipefail;'):
+            return f'{build.il2cpp_sha256}  -\n{build.metadata_sha256}  -\n'
+        assert command == 'cat /proc/sys/kernel/random/boot_id /proc/1/stat'
+        return 'boot\n1 (Arknights) ' + '0 ' * 19 + '2'
+
+    def read_build_note(requests, *, force_live, remember):
+        assert requests == [(base + build.build_note_rva, len(build.build_note))]
+        assert force_live and not remember
+        return [build.build_note]
+
     c=Collector.__new__(Collector)
     c.log=lambda _:None
     c.cache_path=tmp_path/'hint.json'
     c.cache_path.write_text(json.dumps(dict(pid=1,birth=['boot',2],bc=123)))
     scans=[]
-    mc=SimpleNamespace(pid=1,process_instance=('boot',2),package='com.hypergryph.arknights',
-        shell=lambda *a,**kw:'versionName=2.7.91',channel=lambda:object(),
-        is_ptr=lambda p:bool(p),read_klass_name=lambda p:'BattleController',read_ptr=lambda p:789)
-    c.core=SimpleNamespace(mc=mc,bc_addr=0,connect=lambda:None,_resolve_battle_clock=lambda:True)
+    mc = SimpleNamespace(pid=1, process_instance=('boot', 2), package=package, shell=shell,
+                         _pid_for_known_package=lambda: (package, 1),
+                         channel=lambda: SimpleNamespace(batch_read=read_build_note),
+                         regions=[(base, base + min(slots), 'r--p', library),
+                                  (base + min(slots), base + max(slots) + 8, 'rw-p', library)])
+    c.core = SimpleNamespace(mc=mc, bc_addr=0, connect=lambda: None,
+                             _resolve_battle_clock=lambda: True, select_android_layout=lambda _: None)
     def scan():
         scans.append(True)
         c.core.bc_addr=456

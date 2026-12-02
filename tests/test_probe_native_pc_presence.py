@@ -5,6 +5,7 @@ import struct
 import pytest
 
 from acceptance import probe_native_pc_presence as presence
+from native_pc.pc_runtime_layout import LEGACY_PC_LAYOUT, PC_2801_LAYOUT
 
 
 class Memory:
@@ -61,17 +62,19 @@ class Memory:
 
 
 @pytest.fixture
-def fixture():
+def fixture(request):
+    layout = getattr(request, 'param', LEGACY_PC_LAYOUT)
     mem = Memory()
     classes = {}
-    classes['battle'] = mem.klass('BattleController', 515, presence.BATTLE_FIELDS)
+    classes['battle'] = mem.klass('BattleController', layout.battle_field_count, presence.BATTLE_FIELDS)
     classes['manager'] = mem.klass('UnitManager', 7, presence.MANAGER_FIELDS)
     classes['container'] = mem.klass('UnorderedArray`1', 3, presence.CONTAINER_FIELDS, namespace='Torappu')
     classes['visual'] = mem.klass('VisualObject')
     classes['object'] = mem.klass('BObject', 9, presence.OBJECT_FIELDS, classes['visual'])
     classes['entity'] = mem.klass('Entity', parent=classes['object'])
     classes['unit'] = mem.klass('Unit', parent=classes['entity'])
-    classes['character'] = mem.klass('Character', 356, presence.CHARACTER_FIELDS, classes['unit'])
+    classes['character'] = mem.klass('Character', 356, ((78, '<data>k__BackingField',
+                                                         layout.character_data_offset),), classes['unit'])
     classes['enemy'] = mem.klass('Enemy', parent=classes['unit'])
     classes['data'] = mem.klass('BattleCharacterData', 36, presence.DATA_FIELDS)
     classes['string'] = mem.klass('String', namespace='System')
@@ -92,13 +95,14 @@ def fixture():
     cameras = [mem.obj(classes['character']) for _ in range(2)]
     for index, address in enumerate(cameras):
         mem.put(address + 0x18, '<IiiBBB', 100 + index, 1, 1, 1, 1, 0)
-        mem.put(address + presence.CHARACTER_DATA, '<Q', data)
+        mem.put(address + layout.character_data_offset, '<Q', data)
     mem.put(array + presence.ARRAY_DATA, '<QQ', *cameras)
-    return mem, {'battle_controller': battle}, dict(
+    return mem, {'battle_controller': battle, 'pc_runtime_layout': layout}, dict(
         classes=classes, battle=battle, manager=manager, container=container,
         array=array, data=data, cameras=cameras, host_key=host_key, token_key=token_key)
 
 
+@pytest.mark.parametrize('fixture', [LEGACY_PC_LAYOUT, PC_2801_LAYOUT], ids=['legacy', '2.8.01'], indirect=True)
 def test_two_scene_cameras_preserve_shared_data_and_distinct_instance_uids(fixture):
     mem, context, p = fixture
     result = presence.capture_presence(mem.read, context)

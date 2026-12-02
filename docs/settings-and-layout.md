@@ -28,6 +28,8 @@ PC 后端显示为 Frida 和 ArkPie，均提供三步启动引导及可展开的
   "theme": "lone-trail",
   "event_observation": true,
   "multiplayer_enabled": false,
+  "debug_mode": false,
+  "performance_diagnostics": false,
   "side_mode": false,
   "gui": {"x": 60, "y": 70, "width": 1000, "height": 760},
   "panels": [
@@ -49,6 +51,7 @@ PC 后端显示为 Frida 和 ArkPie，均提供三步启动引导及可展开的
 - 备份移动失败时仍可使用默认布局，但明确提示“原文件备份失败”，并禁止该 `LayoutStore` 后续保存，避免锁定稍后解除后覆盖未备份原件；用户先备份原文件、解除锁定并重启，再恢复正常保存。
 - 首次 GUI 默认尺寸也按当前工作区夹取，避免小屏幕下操作区落到屏外。
 - 首次启动只创建“伤害 / 总伤 / DPS”面板，且不打开 HUD。
+- `debug_mode` 和 `performance_diagnostics` 分别保存调试日志与性能计时开关。两者均为布尔值，首次启动及缺少相应字段的旧布局均默认关闭。
 - `side_mode` 保存主窗口的侧边吸附开关，旧布局默认关闭。侧边窗口的位置和高度跟随 MuMu，`gui` 继续保存完整主面板的物理矩形。
 - `multiplayer_enabled` 保存 PC 的「统计卫戍队友DPS」开关。官服和 B 服都支持，首次使用及旧布局默认关闭。PC 防御的队友伤害依赖游戏提供多战场视野，开关从下一小局生效。MuMu 及其它端的防御固定统计本家，切回 PC 时恢复原设置。协防按当前已验证协防战场的参战干员统计，不受此开关影响；关闭四家详情后也不会过滤掉协防对象的干员。准备阶段仍可回看上一场本家防御。
 - HUD 透明度可从 0%（不透明）调到 100%（完全透明）。布局中的 `opacity` 保存不透明度，范围 0–1。坐标绝对值上限 100000，尺寸上限 20000。

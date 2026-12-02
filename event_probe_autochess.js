@@ -110,6 +110,7 @@ function autoLayout(k,name,namespace,count,specs,check=null){
  const cacheKey=k.toString()+':'+JSON.stringify(specs);
  if(nativeAutoLayouts.has(cacheKey))return nativeAutoLayouts.get(cacheKey);
  const actualCount=k.add(0x124).readU16(),reflected=probeAdapter.autoChessReflected===true;
+ count=probeAdapter.autoChessFieldCounts?.[name]??count;
  if(reflected?(actualCount<1||actualCount>1000):actualCount!==count)throw new Error('AutoChess field count '+name);
  const table=k.add(0x80).readPointer(),out={};
  if(table.isNull())throw new Error('AutoChess field metadata unavailable '+name);
@@ -440,7 +441,7 @@ function captureAutoCharacterFormPoint(scope,when,stamp){
   if(!isCharacterSourceClass(klass)||!enemyEntryConfig.assignable(enemyEntryConfig.bObject,klass))return;
   const entity_cid=read.text(read.p(source.add(0x148))),instance_uid=read.u(source.add(0x18));
   if(entity_cid!==scope.source||!instance_uid)return;
-  const data=read.p(source.add(0x538));
+  const data=read.p(source.add(characterDataOffset));
   if(data.isNull())return;
   const dataClass=read.p(data);
   if(!dataClass.equals(sourceCharacterClasses.data))return;
@@ -497,7 +498,7 @@ function autoTokenHostEvidence(scope,when){
   if(source.isNull()||!scope.nativeModifierSource?.equals(source))return;
   const klass=read.p(source);
   if(!isCharacterSourceClass(klass)||!enemyEntryConfig.assignable(enemyEntryConfig.bObject,klass))return;
-  const data=read.p(source.add(0x538));
+  const data=read.p(source.add(characterDataOffset));
   if(data.isNull()||!read.p(data).equals(sourceCharacterClasses.data))return;
   const {cid,data_uid,is_token,host_key,host_uid}=autoData(data,read);
   if(!is_token||cid!==scope.source||data_uid!==scope.sourceCharacterUid||
@@ -592,7 +593,7 @@ function readAutoChess(identity,frame,fixed){
     try{
      const {character,bObject}=autoBattleClassLineage(read.p(unit));
      if(!character){liveCharacterDataUids=null;lifecycleInstances=null;continue;}
-     read.layout(unit,autoLayout(character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',0x538,[18]]]));
+     read.layout(unit,autoLayout(character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterDataOffset,[18]]]));
      const row=autoData(read.p(read.at(unit,'<data>k__BackingField')),read);
      if(liveCharacterDataUids){
       if(!bObject||liveCharacterDataUids.has(row.data_uid))liveCharacterDataUids=null;
@@ -900,7 +901,7 @@ function captureAutoChessPresence(mark){
      player_side=read.i(read.at(unit,'<playerSide>k__BackingField'));
     if(!instance_uid||instances.has(instance_uid)||player_side<0||player_side>4)return point;
     instances.add(instance_uid);
-    read.layout(unit,autoLayout(lineage.character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',0x538,[18]]],check));
+    read.layout(unit,autoLayout(lineage.character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterDataOffset,[18]]],check));
     const {cid,data_uid,is_token}=autoData(read.p(read.at(unit,'<data>k__BackingField')),read),member=members.get(data_uid);
     if(!is_token&&member?.cid===cid&&member.player_side===player_side)
      units.push({cid,data_uid,instance_uid,player_side});

@@ -11,6 +11,7 @@ import pytest
 from connection import VersionStatus
 from event_observer import FridaEventObserver, NativePcFridaObserver, ObserverStatus
 from event_probe import assemble_probe_source
+from native_pc.probe_native_pc import BUILD_ID, PC_2801_BUILD_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -132,9 +133,9 @@ def test_amount_skill_and_settlement_logic_has_one_shared_owner():
             assert event_field not in source
 
 
-@pytest.mark.parametrize("platform", ["mumu", "native_pc"])
+@pytest.mark.parametrize(("platform", "source_build"), [("mumu", None), ("native_pc", BUILD_ID), ("native_pc", PC_2801_BUILD_ID)])
 @pytest.mark.parametrize("load_failure", [False, True])
-def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, platform, load_failure):
+def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, platform, source_build, load_failure):
     loaded = []
     class Script:
         is_destroyed = False
@@ -168,7 +169,7 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
     monkeypatch.setenv("ARKDPS_TRACE_HP_CONTEXT", "1")
     monkeypatch.setenv("ARKDPS_COALESCE_ENEMY_HP", "0")
     collector = SimpleNamespace(diagnostics=SimpleNamespace(
-        connection_ok=True, version_status=VersionStatus.COMPATIBLE),
+        connection_ok=True, version_status=VersionStatus.COMPATIBLE, version_actual=source_build),
         process=SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True),
         core=SimpleNamespace(mc=SimpleNamespace(pid=123)))
     observer = NativePcFridaObserver(collector) if platform == "native_pc" else FridaEventObserver(collector, "owned")
@@ -184,6 +185,11 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
     assembled = assemble_probe_source(platform)
     assert {key: manifest[key] for key in assembled.audit()} == assembled.audit()
     assert loaded[0].startswith("globalThis.arkdpsCoalesceEnemyHp = false;\n")
+    layout_prefix = 'globalThis.arkdpsNativePcEventLayout = '
+    layouts = [json.loads(line[len(layout_prefix):-1]) for line in loaded[0].splitlines()
+               if line.startswith(layout_prefix)]
+    assert layouts == ([dict(characterData=0x558, enemyTile=0x398, battleControllerFieldCount=529,
+                             autoChessGameManagerFieldCount=151)] if source_build == PC_2801_BUILD_ID else [])
     assert manifest["submitted_sha256"] == hashlib.sha256(loaded[0].encode()).hexdigest()
     assert manifest["submitted_sha256"] != manifest["assembled_sha256"]
     # A second producer ready notification cannot erase or replace provenance.

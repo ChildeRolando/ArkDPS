@@ -8,14 +8,11 @@ Only the last UI page-stack entry is considered; cached pages are not searched.
 import struct
 
 from . import probe_native_pc_flow as flow
+from .pc_runtime_layout import LEGACY_PC_LAYOUT
 
 presence = flow.presence
-CONTROLLER_TYPE_INDEX = 16863
-STACK_ELEMENT_TYPE_INDEX = 16842
-PAGE_TYPE_INDEX = 16892
-SQUAD_TYPE_INDEX = 18477
-PARAMS_TYPE_INDEX = 18476
-STAGE_TYPE_INDEX = 9929
+(CONTROLLER_TYPE_INDEX, STACK_ELEMENT_TYPE_INDEX, PAGE_TYPE_INDEX,
+ SQUAD_TYPE_INDEX, PARAMS_TYPE_INDEX, STAGE_TYPE_INDEX) = LEGACY_PC_LAYOUT.practice_type_indices
 MAX_STACK = 64
 MAX_CAPACITY = 4096
 MAX_READ_CALLS = 512
@@ -47,17 +44,18 @@ def capture_practice_selection(read, context):
     try:
         presence.require(isinstance(context, dict) and 'class_definition_table_slot' in context,
                          'practice_selection_class_table_slot_missing')
+        layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
         table = reader.ref(presence.pointer(context['class_definition_table_slot']), nullable=True, guard=True)
         presence.require(table != 0, 'practice_selection_class_table_uninitialized')
         classes = {}
-        for key, index, name, namespace, count, fields in (
-            ('controller', CONTROLLER_TYPE_INDEX, 'UIPageController', 'Torappu.UI', 108, CONTROLLER_FIELDS),
-            ('stack', STACK_ELEMENT_TYPE_INDEX, 'StackElmt', '', 3, STACK_FIELDS),
-            ('page', PAGE_TYPE_INDEX, 'UIPage', 'Torappu.UI', 93, PAGE_FIELDS),
-            ('squad', SQUAD_TYPE_INDEX, 'SquadPage', 'Torappu.UI', 8, ()),
-            ('params', PARAMS_TYPE_INDEX, 'Params', '', 16, PARAMS_FIELDS),
-            ('stage', STAGE_TYPE_INDEX, 'BattleStageInfo', 'Torappu.Battle', 21, STAGE_FIELDS),
-        ):
+        for index, (key, name, namespace, count, fields) in zip(layout.practice_type_indices, (
+            ('controller', 'UIPageController', 'Torappu.UI', 108, CONTROLLER_FIELDS),
+            ('stack', 'StackElmt', '', 3, STACK_FIELDS),
+            ('page', 'UIPage', 'Torappu.UI', 93, PAGE_FIELDS),
+            ('squad', 'SquadPage', 'Torappu.UI', 8, ()),
+            ('params', 'Params', '', 16, PARAMS_FIELDS),
+            ('stage', 'BattleStageInfo', 'Torappu.Battle', 21, STAGE_FIELDS),
+        )):
             klass = reader.ref(table + index * 8, nullable=True, guard=True)
             presence.require(klass != 0, 'practice_selection_class_uninitialized')
             reader.require_identity(klass, name, namespace)

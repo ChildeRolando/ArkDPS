@@ -419,7 +419,7 @@ def test_android_archive_records_source_from_its_verified_collector(verified, me
     if verified:
         assert stored['platform'] == 'android'
         assert stored['source_build'] == 'android:2.7.91'
-        expected_evidence = 'android_stage' if metadata else 'android_package_version'
+        expected_evidence = 'android_stage' if metadata else 'android_runtime_build'
         assert stored['evidence'] == expected_evidence
         assert observation.sample['battle_metadata']['platform'] == 'android'
     else:

@@ -9,6 +9,7 @@ import json
 import math
 import re
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -16,32 +17,36 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 VENDOR = ROOT / 'vendor' / 'ark-source'
 sys.path.insert(0, str(VENDOR))
+from tools.enemy_health.android_runtime_build import (CERTIFIED_ANDROID_BUILDS, certified_android_build,
+                                                       read_android_fingerprint)
 from tools.enemy_health import game_structs as gs
 from tools.enemy_health.enemy_reader import EnemyReader
 from tools.enemy_health.memcore import TcpChannel
-from tools.stage_global_state.memory import ReadFailure
+from tools.stage_global_state.memory import MemoryAccess, ReadFailure
 from tools.deploy_tracker.ak_deploy_reader import DeployTrackerReader, LOGGER_CONTROLLER
 from character_catalog import load_character_names
 from enemy_telemetry import EnemyTelemetry
 from connection import (ConnectionDiagnostics, DetectionStatus, VersionStatus,
-                        EXPECTED_GAME_VERSION, ForwardRegistry)
+                        ForwardRegistry, parse_game_version)
 from roster import RosterReader, RosterSnapshot, RosterUnavailable
 
 DEFAULT_ADB = r'C:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe'
 DEFAULT_SERIAL = '127.0.0.1:16384'
 PORT = 27381
 # Unity native object's managed back-reference, verified against the current
-# Android 2.7.91 runtime. connect() gates versions before using this layout.
+# Android runtime. connect() verifies the build before using this layout.
 NATIVE_MANAGED_REFERENCE = 0x28
 
 
-def android_event_layout() -> dict[str, int]:
+def android_event_layout(build=None) -> dict[str, int]:
     """Expose the effective package layout used by the guarded collector."""
+    build = build or CERTIFIED_ANDROID_BUILDS[0]
     fields = gs.BattleControllerFields
     return dict(native=fields.UNITY_CACHED_PTR, nativeOwner=NATIVE_MANAGED_REFERENCE,
                 logger=fields.M_LOGGER, loggerOwner=LOGGER_CONTROLLER,
                 stats=gs.BattleLoggerFields.STATS, level=fields.LEVEL_DATA,
-                state=fields.M_STATE, levelId=gs.LevelDataFields.LEVEL_ID)
+                state=fields.M_STATE, levelId=gs.LevelDataFields.LEVEL_ID,
+                characterData=build.character_data_offset, enemyTile=build.enemy_tile_offset)
 
 
 class SampleUnavailable(RuntimeError):
@@ -139,11 +144,12 @@ class Collector:
         self._lifecycle_reader = None
         self._lifecycle_maps_refresh_at = float('-inf')
         self.observer_boot_reason = None
+        self.android_build = None
         self.adb_path = adb
         self.serial = serial
         self.diagnostics = ConnectionDiagnostics(
             status=DetectionStatus.NO_INSTANCE, adb_path=adb,
-            selected_serial=serial, version_expected=EXPECTED_GAME_VERSION)
+            selected_serial=serial, version_expected=None)
 
     def _valid_battle(self, bc):
         mc=self.core.mc
@@ -177,6 +183,7 @@ class Collector:
         self.log('正在连接 MuMu…')
         self._lifecycle_reader = None
         self.observer_boot_reason = None
+        self.android_build = None
         self.core.bc_addr = 0
         if not hasattr(self, 'enemy_telemetry'):
             self.enemy_telemetry = EnemyTelemetry(self.core, log=self.log)
@@ -190,30 +197,44 @@ class Collector:
         self.serial = getattr(self, 'serial', None)
         self.diagnostics.adb_path = self.adb_path
         self.diagnostics.selected_serial = self.serial
+        self.diagnostics.version_status = VersionStatus.UNKNOWN
+        self.diagnostics.version_actual = None
+        self.diagnostics.version_expected = None
+        self.diagnostics.details = {}
+        self.diagnostics.code = None
         if not self.core.mc.process_instance:
             self.diagnostics.connection_ok = False
             raise SampleUnavailable('无法验证游戏进程身份，请重试连接')
         self.diagnostics.connection_ok = True
         self.diagnostics.status = DetectionStatus.READY_UNIQUE
         package_info = self.core.mc.shell(f'dumpsys package {self.core.mc.package}', timeout=10)
-        version = re.search(r'versionName=([^\s]+)', package_info)
-        expected = EXPECTED_GAME_VERSION or json.loads(
-            (VENDOR / 'game_data/manifest.json').read_text(encoding='utf-8'))['android_game_version']
-        if not version:
-            self.diagnostics.version_status = VersionStatus.UNKNOWN
+        actual = parse_game_version(package_info)
+        if not actual:
             self.diagnostics.message = '已连接，但无法解析游戏版本；拒绝读取统计'
             raise UnsupportedVersion(self.diagnostics.message, self.diagnostics)
-        actual = version.group(1)
         self.diagnostics.version_actual = actual
-        if actual != expected:
+        try:
+            fingerprint = read_android_fingerprint(self.core.mc.shell, self.core.mc.package)
+        except (OSError, subprocess.TimeoutExpired):
+            fingerprint = None
+        if fingerprint is None:
+            self.diagnostics.code = 'android_build_unreadable'
+            self.diagnostics.message = f'已连接 Android {actual}，暂时无法核对客户端构建。'
+            raise UnsupportedVersion(self.diagnostics.message, self.diagnostics)
+        build = certified_android_build(fingerprint)
+        if build is None:
             self.diagnostics.version_status = VersionStatus.INCOMPATIBLE
+            self.diagnostics.code = 'android_build_unsupported'
             self.diagnostics.message = (
-                f'当前仅验证 Android {expected}，检测到 {actual}；需更新适配后再读取')
-            raise UnsupportedVersion(
-                f'当前仅验证 Android {expected}，检测到 {actual}；需更新适配后再读取',
-                self.diagnostics)
+                f'已连接 Android {actual}，此客户端构建需要更新采集适配。')
+            raise UnsupportedVersion(self.diagnostics.message, self.diagnostics)
+        self._check_process_identity()
+        self.core.select_android_layout(build.reference_version)
+        self.android_build = build
         self.diagnostics.version_status = VersionStatus.COMPATIBLE
-        self.core.read_instance_uids = actual == '2.7.91'
+        self.diagnostics.version_expected = build.reference_version
+        self.diagnostics.message = '客户端构建校验通过。'
+        self.core.read_instance_uids = True
         self.core._chan = self.core.mc.channel()
         self.last_pid_check = time.monotonic()
         if lifecycle:
@@ -229,14 +250,31 @@ class Collector:
         locator = DeployTrackerReader(self.core.mc)
         try:
             self._lifecycle_reader = locate_lifecycle(
-                self.core.mc, None, locator, channel=self.core._chan)
+                self.core.mc, None, locator, channel=self.core._chan, build=self.android_build)
+        except ReadFailure as exc:
+            if exc.reason == 'class_slot_build_mismatch':
+                self._reject_loaded_build()
+            raise
         finally:
             locator.close()
+
+    def _reject_loaded_build(self):
+        self.diagnostics.version_status = VersionStatus.INCOMPATIBLE
+        self.diagnostics.code = 'android_loaded_build_mismatch'
+        self.diagnostics.message = '运行中的游戏构建与已验证的安装包不同，请重启游戏后重连。'
+        raise UnsupportedVersion(self.diagnostics.message, self.diagnostics)
 
     def locate_battle(self, force=False):
         """Locate after a version-checked connection, allowing pre-battle hooks."""
         if self.diagnostics.version_status != VersionStatus.COMPATIBLE:
             raise UnsupportedVersion('版本未通过校验，拒绝定位战局', self.diagnostics)
+        from tools.enemy_health.battle_lifecycle import verify_loaded_android_build
+        try:
+            verify_loaded_android_build(MemoryAccess(self.core.mc, self.core._chan), self.android_build)
+        except ReadFailure as exc:
+            if exc.reason == 'class_slot_build_mismatch':
+                self._reject_loaded_build()
+            raise SampleUnavailable('等待游戏采集库加载并通过校验') from exc
         self.core.bc_addr = 0
         hint = None
         try:
@@ -379,7 +417,7 @@ class Collector:
         if (getattr(diagnostics, 'version_status', None) == VersionStatus.COMPATIBLE
                 and diagnostics.version_actual and observation.get('battle') is not None):
             metadata = dict(observation.get('metadata') or {})
-            metadata.setdefault('evidence', 'android_package_version')
+            metadata.setdefault('evidence', 'android_runtime_build')
             metadata.update(platform='android', source_build=f'android:{diagnostics.version_actual}')
             return dict(observation, metadata=metadata)
         return observation
@@ -392,7 +430,9 @@ class Collector:
         # The first connection can precede the libil2cpp mapping and the heaps
         # holding the scene controller. Refresh only during bounded boot polls.
         mc.reload_maps()
-        self.observer_boot_reason = observer_boot_reason(mc, self.core._chan)
+        self.observer_boot_reason = observer_boot_reason(mc, self.core._chan, build=self.android_build)
+        if self.observer_boot_reason == 'class_slot_build_mismatch':
+            self._reject_loaded_build()
         if self.observer_boot_reason is not None:
             return False
         self._check_process_identity()
@@ -459,7 +499,8 @@ class Collector:
             if not self.core.bc_addr or not static_fields:
                 raise RosterUnavailable('战局或逻辑时钟尚未定位')
             self._roster_reader = RosterReader(
-                self.core.mc, self.core.bc_addr, static_fields, self.log)
+                self.core.mc, self.core.bc_addr, static_fields, self.log,
+                character_data_offset=self.android_build.character_data_offset)
         return self._roster_reader.read(max_attempts=max_attempts)
 
     def close(self):

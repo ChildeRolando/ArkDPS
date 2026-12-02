@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
-const context=vm.createContext({ptr:x=>({toString:()=>x,isNull:()=>x==='0x0'})});
+const context=vm.createContext({ptr:x=>({toString:()=>x,isNull:()=>x==='0x0'}),characterDataOffset:0x538});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../native_pc/native_event_runtime/cold_plan.js'),'utf8'),context);
 const result=vm.runInContext(`
 const names=['BattleController','SingletonHost','AutoChessGameManager','AutoChessGameStatus','AutoChessGameStateModel',

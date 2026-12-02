@@ -5,11 +5,13 @@ import struct
 import pytest
 
 from native_pc import probe_native_pc_practice as practice
+from native_pc.pc_runtime_layout import LEGACY_PC_LAYOUT, PC_2801_LAYOUT
 from test_probe_native_pc_presence import Memory
 
 
 @pytest.fixture
-def fixture():
+def fixture(request):
+    layout = getattr(request, 'param', LEGACY_PC_LAYOUT)
     mem, p = Memory(), {}
 
     def klass(key, name, count=0, fields=(), namespace=''):
@@ -45,9 +47,7 @@ def fixture():
     mem.put(p['params_class'] + 0x50, '<Q', p['squad_class'])
     p['slot'], p['table'], p['statics'] = mem.allocate(), mem.allocate(0x25000), mem.allocate()
     mem.put(p['slot'], '<Q', p['table'])
-    for name, index in [('controller', practice.CONTROLLER_TYPE_INDEX), ('stack', practice.STACK_ELEMENT_TYPE_INDEX),
-                        ('page', practice.PAGE_TYPE_INDEX), ('squad', practice.SQUAD_TYPE_INDEX),
-                        ('params', practice.PARAMS_TYPE_INDEX), ('stage', practice.STAGE_TYPE_INDEX)]:
+    for name, index in zip(('controller', 'stack', 'page', 'squad', 'params', 'stage'), layout.practice_type_indices):
         mem.put(p['table'] + index * 8, '<Q', p[name + '_class'])
     mem.put(p['singleton_class'] + practice.presence.native.CLASS_STATICS, '<Q', p['statics'])
     for name, type_name in [('controller', 'controller'), ('list', 'list'), ('array', 'array'),
@@ -69,10 +69,11 @@ def fixture():
     p['stage'] = mem.string('main_01-07', p['string_class'])
     mem.put(p['args'] + 0x48, '<Q', p['stage'])
     mem.reads.clear()
-    return mem, {'class_definition_table_slot': p['slot']}, p
+    return mem, {'class_definition_table_slot': p['slot'], 'pc_runtime_layout': layout}, p
 
 
 @pytest.mark.parametrize('value', [0, 1])
+@pytest.mark.parametrize('fixture', [LEGACY_PC_LAYOUT, PC_2801_LAYOUT], ids=['legacy', '2.8.01'], indirect=True)
 def test_only_current_stack_top_selection_is_exported(fixture, value):
     mem, context, p = fixture
     mem.put(p['args'] + 0x28, '<B', value)

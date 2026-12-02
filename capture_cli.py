@@ -12,6 +12,7 @@ import sys
 import time
 
 from collection_session import CollectionSession
+from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB
 from battle_history import BattleHistory
 from event_capture import CaptureRetry
 from log_context import LogContext
@@ -204,8 +205,11 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
             journal.flush()
 
         audit('metadata', metadata)
+        queue_memory_mib = getattr(args, 'event_queue_memory_mib', None)
+        if queue_memory_mib is None:
+            queue_memory_mib = DEFAULT_EVENT_QUEUE_MEMORY_MIB
         session_options = dict(frida_remote=args.frida_remote, audit=audit,
-                               event_queue_memory_mib=getattr(args, 'event_queue_memory_mib', 1024))
+                               event_queue_memory_mib=queue_memory_mib)
         regeneration = None
         pc_source = PcEventSource(state_dir, observer_factory=native_pc_observer_factory, collector_root=root)
         if platform == 'native_pc':

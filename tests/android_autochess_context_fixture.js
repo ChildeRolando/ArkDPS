@@ -58,7 +58,7 @@ function assertUnknown(f){
 // historical default constants. The primary host integration passes its own
 // effective production layout through --effective-layout instead of this copy.
 const CURRENT_ANDROID_LAYOUT=Object.freeze({native:16,nativeOwner:40,logger:224,loggerOwner:24,
- stats:48,level:352,state:552,levelId:24});
+ stats:48,level:352,state:552,levelId:24,characterData:0x538,enemyTile:0x360});
 function configuredWorld(layout,mode='all',sourceLayout=layout,options={}){
  const f=owned(mode,{fixtureOptions:{...options,androidBattleLayout:layout,unitManagerOffset:0x2c0,
   globals:{arkdpsAndroidBattleLayout:sourceLayout}}});
@@ -282,6 +282,11 @@ check('actual_reflected_non_pc_field_offsets_and_noncontiguous_scope_guards',()=
  // Closing per-field guards follow the actual Android layout, not PC bulk offsets.
  f.write(address(f,accounts[0],'uid'),f.text('009999999'));
  stamp=f.stamp();assert.equal(stamp.native_autochess_scope.status,'unknown');
+
+ const shifted=owned('local',{token:true,fixtureOptions:{androidBattleLayout:{...CURRENT_ANDROID_LAYOUT,
+  characterData:0x558,enemyTile:0x398},unitManagerOffset:0x2c0}});
+ const token=packet(shifted).memberships.find(row=>row.cid==='token_shared');
+ assert(token);assert.equal(token.data_uid,999);assert.equal(token.host_uid,101);
 });
 
 check('phase_enum_names_literal_type_value_and_export_fail_closed',()=>{

@@ -109,3 +109,7 @@ dev.11 中 13 笔连续性未认证的命中均带有已经闭合的致死 sette
 dev.12 只允许在同一事务、线程、已认证时钟和 scope 内，目标 ID 与 UID 均相同的帧观察已记录的终点零值。必须有实际保留的 `enemy_finish`，离场记录仍不能替独立根关闭 HP。后续有新的 setter 或 MaxHP 重设尝试、再次生命周期关闭或对象回收时，相关连续性按保守规则处理。离线覆盖普通 PC、MuMu、直接 setter 与 ArkPie owned AutoChess v8。有效子帧扣血为零，根提交保留两笔原有扣血归属，无额外命中，负例继续回退旧分量。
 
 `tools/package_windows.py --version 1.0.0 --dev-label 12 --atomic-hp-main` 用同一受控 v8 开关生成下一候选。实机复查从零开始的小局遇到后继窗口内新增事件时是否完整归档，以及致死 setter 尚未返回的零 HP 子帧是否正确认证。缺独立关闭端点的跨目标 HP 继续回退，盾、名义和溢出继续使用各自的证据门禁。公开路径的切换仍需新的实机回执。
+
+## dev.13：客户端 2.8.01 兼容
+
+以 rc.55 的正式提交 `51b021c` 同步官服 PC 和 MuMu 2.8.01 的构建指纹与采集布局。PC 的 ArkPie 和 Frida 通过同一已验证构建选择角色 UID、敌人入场和卫戍布局。开发包继续用 `--version 1.0.0 --dev-label 13 --atomic-hp-main`，沿用 dev.12 的 v8 生产、消费与实机验收口径。rc.55 的普通路径实测涵盖 LS-1（官服 PC ArkPie）和 LS-5（MuMu），本候选还需实机验证卫戍交接与逐击账本。 [rc.55 发布记录](https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.55)

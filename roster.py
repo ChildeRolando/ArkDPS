@@ -7,8 +7,8 @@ so they can be attributed to the host that created them. Two entities can
 share one token data entry, therefore attribution is per statistic key, never
 per live entity.
 
-Offsets below were verified on Android 2.7.91 (MuMu 12) against IL2CPP field
-metadata and live memory. The battle-controller layout is re-checked before
+The common offsets below were verified against Android IL2CPP field metadata
+and live memory. The battle-controller layout is re-checked before
 use, so a drifted layout fails closed instead of guessing owners. Reads are
 grouped in a frame-guarded device-side transaction; a frame change rejects the
 whole roster snapshot.
@@ -186,7 +186,8 @@ def check_battle_layout(mc, bc_addr: int) -> int | None:
     return None
 
 
-def build_operations(bc_addr: int, player_side_offset=None) -> tuple[list[tuple], dict]:
+def build_operations(bc_addr: int, player_side_offset=None, *,
+                     character_data_offset=CHARACTER_DATA) -> tuple[list[tuple], dict]:
     """Build the roster transaction and the indices needed to parse it."""
     ops = _Ops()
     bc = ops.direct(bc_addr, BATTLE_CONTROLLER_UNIT_MANAGER + 0x30)
@@ -237,7 +238,7 @@ def build_operations(bc_addr: int, player_side_offset=None) -> tuple[list[tuple]
         classes = []
         for index in range(MAX_LIVE_UNITS):
             slot_offset = index * 8
-            data_ptr = ops.deref(items_index, slot_offset, CHARACTER_DATA, 8)
+            data_ptr = ops.deref(items_index, slot_offset, character_data_offset, 8)
             data = ops.deref(data_ptr, 0, 0, BATTLE_CHARACTER_READ_SIZE)
             key = ops.deref(data, BATTLE_CHARACTER_PREFAB_KEY, 0,
                             IL2CPP_STRING_CHARS + MAX_STRING_CHARS * 2)
@@ -362,12 +363,14 @@ def parse_results(results: list[bytes | None], layout: dict,
 class RosterReader:
     """Frame-guarded roster reader bound to one battle controller."""
 
-    def __init__(self, mc, bc_addr: int, static_fields: int, status=None):
+    def __init__(self, mc, bc_addr: int, static_fields: int, status=None, *,
+                 character_data_offset=CHARACTER_DATA):
         self.mc = mc
         self.bc_addr = bc_addr
         self.static_fields = static_fields
         self.status = status
         self.verified = False
+        self.character_data_offset = character_data_offset
 
     def verify(self) -> None:
         self.player_side_offset = check_battle_layout(self.mc, self.bc_addr)
@@ -376,7 +379,8 @@ class RosterReader:
     def read(self, max_attempts: int = 8) -> RosterSnapshot:
         if not self.verified:
             self.verify()
-        operations, layout = build_operations(self.bc_addr, getattr(self, 'player_side_offset', None))
+        operations, layout = build_operations(self.bc_addr, self.player_side_offset,
+                                              character_data_offset=self.character_data_offset)
         guard_addr = self.static_fields + CLOCK_FRAME_OFFSET
         values, guard = self.mc.channel().guarded_transaction_read(
             operations, guard_addr, guard_size=4, max_attempts=max_attempts)

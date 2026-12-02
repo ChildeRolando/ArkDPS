@@ -690,7 +690,8 @@ def test_preparation_loads_without_vm_or_pipe_then_adopts_after_vm_gate(prepared
     assert prepared.diagnostics()['prepared'] is True
     assert prepared.diagnostics()['source_build'] == source_build
     config = loaders[0].config
-    assert config['source'].startswith('globalThis.arkdpsCoalesceEnemyHp = false;\n')
+    expected_prefix = module.native_pc_event_source('globalThis.arkdpsCoalesceEnemyHp = false;\n', source_build)
+    assert config['source'].startswith(expected_prefix)
     assert config['token'] not in json.dumps(prepared.diagnostics())
     not_ready = make_probe(prepared, initialized=False, build=source_build)
     with pytest.raises(RuntimeError, match='IL2CPP'):
@@ -710,7 +711,7 @@ def test_preparation_loads_without_vm_or_pipe_then_adopts_after_vm_gate(prepared
 
 def test_preparation_cannot_be_adopted_with_another_registered_pc_build(prepared_setup):
     prepare, make_probe, state, loaders, pipes = prepared_setup
-    official, bilibili = module.access.KNOWN_BUILDS
+    official, bilibili = module.access.BUILD_ID, module.access.BILIBILI_BUILD_ID
     state.build = bilibili
     prepared = prepare().prepare((42, 100))
     assert prepared.diagnostics()['source_build'] == bilibili
