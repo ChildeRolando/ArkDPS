@@ -288,6 +288,71 @@ def test_resets_without_an_accepted_page_keep_queue_gaps(tmp_path, later_floors)
     assert replay_journal(legacy_journal)['archives'] == 2
 
 
+def test_resets_after_archive_carry_all_gaps_into_the_next_scope(tmp_path):
+    source, session, observer, history, journal = _owned_reset_session(tmp_path)
+    source.advance(0)
+    previous_scope = session.read()['multiplayer']['scope']
+    source.advance(1)
+    source.advance(1, [source.scoped_hit(1, 3, 75)])
+    session.read()
+
+    source.native_phase = 3
+    source.autochess_epoch += 1
+    source.advance(1.5)
+    with pytest.raises(CaptureRetry, match='lifecycle: preparing'):
+        session.read()
+    previous, = history.list_recent().records
+    previous = previous.to_dict()
+    assert 'capture_segment' not in previous['metadata']
+    assert previous['last_sample']['multiplayer']['players'][2]['observed_damage'] == 75
+
+    source.native_phase = 4
+    source.native_round += 1
+    source.autochess_epoch += 1
+    for epoch, floor in ((1, 2), (2, 3)):
+        source.advance(floor)
+        source.advance(floor, [source.scoped_hit(floor, 3, 900)])
+        observer.queue_recovery_generation = epoch
+        with pytest.raises(CaptureRetry, match='事件队列已恢复'):
+            session.read()
+        assert observer._native_queue_floor == floor
+        assert observer._native_queue_generation == epoch + 1
+        assert observer._committed_sequence == observer._acknowledged_sequence == 1
+    assert source.commits == [1]
+    assert [row['queue_gap'] for kind, row in journal if kind == 'event_capture_segment'] == [
+        dict(after=1, through=2), dict(after=2, through=3)]
+    assert [record.to_dict() for record in history.list_recent().records] == [previous]
+
+    source.advance(4)
+    source.advance(4, [source.scoped_hit(4, 3, 30)])
+    live = session.read()['multiplayer']
+    assert live['scope'] != previous_scope
+    assert live['players'][2]['observed_damage'] == 30
+    player = session.read()['multiplayer']['players'][2]
+    assert player['observed_damage'] == 30
+    assert player['coverage_complete'] is False
+    assert source.commits == [1, 4]
+    segment = dict(reason='native_event_queue_reset', complete=False,
+                   opening_queue_gap=dict(after=1, through=3))
+    assert session.runtime.sessions.live()['metadata']['capture_segment'] == segment
+
+    session.runtime.process_changed()
+    session._drain_archives()
+    records = {record.battle_id: record.to_dict() for record in history.list_recent().records}
+    assert records.pop(previous['battle_id']) == previous
+    recovered, = records.values()
+    assert recovered['metadata']['capture_segment'] == segment
+    assert recovered['last_sample']['multiplayer']['players'][2]['observed_damage'] == 30
+
+    final = session.runtime.sessions.live()
+    session.audit('lifecycle_summary', final)
+    replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
+                              for kind, data in journal)
+    assert replayed['archives'] == 2
+    assert replayed['last_state'] == final
+    assert replayed['last_state']['metadata']['capture_segment'] == segment
+
+
 def test_snapshot_between_resets_does_not_replace_the_verified_floor(tmp_path):
     source, session, observer, history, journal = _owned_reset_session(tmp_path)
     source.advance(0)

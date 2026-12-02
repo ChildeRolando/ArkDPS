@@ -1924,8 +1924,9 @@ class BattleSessions:
         return True
 
     def _archive(self, reason, *, successor=None):
+        """Return whether this call queued a new archive."""
         if self.adapter is None or self._archived:
-            return
+            return False
         if successor is not None:
             self._finish_at_verified_watermark(successor)
         self._close_unverified_event_end()
@@ -1954,6 +1955,7 @@ class BattleSessions:
             event_error=self.event_error, snapshot_intervals=self.snapshot_intervals)))
         self._archived = True
         self.state = 'ended'
+        return True
 
     def queue_recovery_gap(self, queue_reset):
         stream = self.adapter.event_stream if self.adapter is not None else None
@@ -1973,14 +1975,14 @@ class BattleSessions:
         segment.update(reason=reason, complete=False)
         if queue_gap is not None:
             segment['queue_gap'] = queue_gap
-        self._archive(reason)
+        archived = self._archive(reason)
         successor = BattleSessions(feed_id)
         successor._archives.extend(self.pop_archives())
         successor.capture_segment_reason = reason
         if queue_reset is not None:
             successor.capture_segment_queue_floor = queue_reset['sequence']
-            if self.adapter is None:
-                # Keep proven loss until a fragment exists to record it.
+            if not archived:
+                # Carry proven loss when this handoff produced no archive to record it.
                 opening_gap = self.capture_segment_opening_queue_gap
                 if queue_gap is not None:
                     if opening_gap is not None and opening_gap['through'] == queue_gap['after']:
