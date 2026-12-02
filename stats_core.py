@@ -2101,9 +2101,10 @@ class Statistics:
         }
         if self.settlement_enabled and self.damage_settlement_version == 8:
             result['damage_settlement_version'] = 8
-            if self.atomic_hp_settlement_version == 2:
-                result['atomic_hp_settlement_version'] = 2
-                result['hp_settlement_basis'] = 'atomic_hp_v2_or_legacy_fallback'
+            if self.atomic_hp_settlement_version in (2, 3):
+                capability = int(self.atomic_hp_settlement_version)
+                result['atomic_hp_settlement_version'] = capability
+                result['hp_settlement_basis'] = f'atomic_hp_v{capability}_or_legacy_fallback'
             else:
                 result['hp_settlement_basis'] = 'atomic_hp_v1_or_legacy_fallback'
         if not self.event_terminal_time_known:

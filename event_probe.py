@@ -1176,7 +1176,7 @@ def atomic_hp_settlement_capability(source):
         return None
     wire = source.get('partial_damage_version')
     capability = source.get('atomic_hp_settlement_version')
-    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2):
+    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3):
         return capability
     return None
 

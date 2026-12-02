@@ -295,15 +295,15 @@ def pending_atomic_battle(capability=1):
 
 
 @pytest.mark.parametrize('new_hits', [False, True])
-@pytest.mark.parametrize('capability', [1, 2])
+@pytest.mark.parametrize('capability', [1, 2, 3])
 def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(new_hits, capability):
     from test_atomic_hp_protocol import prefix
 
     current, runtime, observer, records, calls, closed, _ = pending_atomic_battle(capability)
     if new_hits:
         records.extend(prefix())
-        if capability == 2:
-            records[-1]['proof']['atomic_hp_commit'].update(version=2, intervals=[])
+        if capability in (2, 3):
+            records[-1]['proof']['atomic_hp_commit'].update(version=capability, intervals=[])
         for record in records:
             record['game_time'] = 10.
     closed[0] = True
@@ -318,6 +318,11 @@ def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(ne
     assert archive['metadata']['terminal_ack_status'] == 'confirmed'
     assert archive['metadata']['final_counter_status'] == ('unknown' if new_hits else 'verified_at_final_watermark')
     assert archive['statistics']['damage_settlement_version'] == 8
+    assert archive['statistics']['hp_settlement_basis'] == f'atomic_hp_v{capability}_or_legacy_fallback'
+    if capability == 1:
+        assert 'atomic_hp_settlement_version' not in archive['statistics']
+    else:
+        assert archive['statistics']['atomic_hp_settlement_version'] == capability
     assert runtime.sessions.adapter.event_stream.sequence == len(records)
     # The synthetic hits have no matching roster UIDs. Their HP is retained in
     # the unassigned ledger while the control receipt advances the stream.
