@@ -1516,6 +1516,7 @@ class BattleSessions:
         self.capture_segment_reason = None
         self.capture_segment_queue_floor = None
         self.capture_segment_opening_queue_gap = None
+        self._had_nonzero_event_watermark = False
 
     def _consume_multiplayer(self, observation, sequence, drained, mark):
         # The acquisition owner has already accepted this barrier. Player views
@@ -1960,9 +1961,9 @@ class BattleSessions:
     def queue_recovery_gap(self, queue_reset):
         stream = self.adapter.event_stream if self.adapter is not None else None
         after = stream.sequence if stream is not None else self.capture_segment_queue_floor
-        if (after is None and self.adapter is None and self.capture_segment_reason is None
+        if (after is None and not self._had_nonzero_event_watermark and self.capture_segment_reason is None
                 and queue_reset['generation'] == 2):
-            # The initial ArkPie queue starts at generation 1 with a zero floor.
+            # A snapshot can publish before the initial queue acquires an event watermark.
             after = 0
         through = queue_reset['sequence']
         if type(after) is int and after < through:
@@ -1983,6 +1984,9 @@ class BattleSessions:
         successor = BattleSessions(feed_id)
         successor._archives.extend(self.pop_archives())
         successor.capture_segment_reason = reason
+        stream = self.adapter.event_stream if self.adapter is not None else None
+        successor._had_nonzero_event_watermark = (
+            self._had_nonzero_event_watermark or (stream is not None and stream.sequence > 0))
         if queue_reset is not None:
             successor.capture_segment_queue_floor = queue_reset['sequence']
             if not archived:
@@ -2377,6 +2381,8 @@ class BattleSessions:
                         self.__dict__.update(installed)
                     return consumed
                 self._archive('new_battle', successor=observation)
+                if previous_stream is not None and previous_stream.sequence > 0:
+                    self._had_nonzero_event_watermark = True
                 previous_multiplayer = self.multiplayer
                 bootstrap = pending_bootstrap
                 bootstrap_error = None

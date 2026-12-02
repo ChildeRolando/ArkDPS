@@ -386,18 +386,28 @@ def test_snapshot_between_resets_does_not_replace_the_verified_floor(tmp_path):
     assert replayed['archives'] == 2
 
 
-def test_resets_before_first_sample_keep_the_initial_queue_gap(tmp_path):
+@pytest.mark.parametrize('first_snapshot', [False, True], ids=['preparing', 'snapshot-only'])
+def test_resets_before_first_event_baseline_keep_the_initial_queue_gap(tmp_path, monkeypatch, first_snapshot):
     source, session, observer, history, journal = _owned_reset_session(tmp_path)
-    source.native_phase = 3
     source.advance(0)
-    with pytest.raises(CaptureRetry, match='lifecycle: preparing'):
-        session.read()
-    assert session.runtime.sessions.adapter is None
+    if first_snapshot:
+        def reject_baseline(*args, **kwargs):
+            raise StreamGap('first event baseline could not be verified')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(observer, 'read_baseline', reject_baseline)
+            session.read()
+        assert session.runtime.sessions.adapter.event_stream is None
+    else:
+        source.native_phase = 3
+        with pytest.raises(CaptureRetry, match='lifecycle: preparing'):
+            session.read()
+        assert session.runtime.sessions.adapter is None
+        source.native_phase = 4
+        source.autochess_epoch += 1
     assert observer._native_queue_generation == 1
     assert observer._native_queue_floor == observer._committed_sequence == observer._acknowledged_sequence == 0
 
-    source.native_phase = 4
-    source.autochess_epoch += 1
     for epoch in (1, 2):
         source.advance(epoch)
         source.advance(epoch, [source.scoped_hit(epoch, 3, 900)])
@@ -408,9 +418,15 @@ def test_resets_before_first_sample_keep_the_initial_queue_gap(tmp_path):
         assert observer._native_queue_floor == epoch
         assert observer._committed_sequence == observer._acknowledged_sequence == 0
     assert source.commits == []
-    assert not history.list_recent().records
     assert [row.get('queue_gap') for kind, row in journal if kind == 'event_capture_segment'] == [
         dict(after=0, through=1), dict(after=1, through=2)]
+    records = history.list_recent().records
+    if first_snapshot:
+        initial, = records
+        assert initial.metadata['capture_segment'] == dict(reason='native_event_queue_reset', complete=False,
+                                                           queue_gap=dict(after=0, through=1))
+    else:
+        assert not records
 
     source.advance(3)
     source.advance(3, [source.scoped_hit(3, 3, 30)])
@@ -420,18 +436,56 @@ def test_resets_before_first_sample_keep_the_initial_queue_gap(tmp_path):
         assert player['coverage_complete'] is False
     assert source.commits == [3]
     segment = dict(reason='native_event_queue_reset', complete=False,
-                   opening_queue_gap=dict(after=0, through=2))
+                   opening_queue_gap=dict(after=int(first_snapshot), through=2))
     assert session.runtime.sessions.live()['metadata']['capture_segment'] == segment
 
     session.runtime.process_changed()
     session._drain_archives()
-    record, = history.list_recent().records
-    assert record.metadata['capture_segment'] == segment
+    records = history.list_recent().records
+    assert len(records) == 1 + int(first_snapshot)
+    record, = [record for record in records if record.metadata['capture_segment'] == segment]
     assert record.to_dict()['last_sample']['multiplayer']['players'][2]['observed_damage'] == 30
     final = session.runtime.sessions.live()
     session.audit('lifecycle_summary', final)
     replayed = replay_product(json.dumps({'kind': kind, 'data': data}, default=json_value)
                               for kind, data in journal)
-    assert replayed['archives'] == 1
+    assert replayed['archives'] == len(records)
     assert replayed['last_state'] == final
     assert replayed['last_state']['metadata']['capture_segment'] == segment
+
+
+def test_snapshot_only_successor_cannot_reset_the_gap_start_to_zero(tmp_path):
+    source, session, observer, history, journal = _owned_reset_session(tmp_path)
+    source.advance(0)
+    session.read()
+    source.advance(1)
+    source.advance(1, [source.scoped_hit(1, 3, 75)])
+    session.read()
+    accepted = next(row for kind, row in reversed(journal) if kind == 'lifecycle_observation')
+
+    source.native_phase = 3
+    source.autochess_epoch += 1
+    source.advance(1.5)
+    with pytest.raises(CaptureRetry, match='lifecycle: preparing'):
+        session.read()
+    previous, = history.list_recent().records
+    previous = previous.to_dict()
+
+    sessions = session.runtime.sessions
+    generation = sessions.preparing_generation
+    snapshot = replace(accepted, generation=generation, sequence=sessions.sequence + 1, events=None,
+                       sample=dict(accepted.sample, session=f'{sessions.feed_id}:{generation}'))
+    assert session.runtime._consume(snapshot)
+    assert sessions.adapter.event_stream is None
+    assert source.commits == [1]
+
+    source.advance(3)
+    source.advance(3, [source.scoped_hit(2, 3, 900)])
+    observer.queue_recovery_generation = 1
+    with pytest.raises(CaptureRetry, match='事件队列已恢复'):
+        session.read()
+    reset, = [row for kind, row in journal if kind == 'event_capture_segment']
+    assert reset['queue_reset']['sequence'] == 2
+    assert reset.get('queue_gap', {}).get('after') != 0
+    assert source.commits == [1]
+    assert previous in [record.to_dict() for record in history.list_recent().records]
