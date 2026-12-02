@@ -86,6 +86,31 @@ def test_hp_discontinuity_cause_requires_a_matching_issue_and_known_label():
     assert 'hp_discontinuity_cause' not in projected(note)['ledger']
 
 
+def test_transaction_capacity_cause_requires_a_bounded_known_label_and_overflow():
+    note = complete_note()
+    ledger = note['ledger']
+    ledger['transaction_incomplete_cause'] = 'target_capacity'
+    assert 'transaction_incomplete_cause' not in projected(note)['ledger']
+    ledger.update(hp_issue='transaction_incomplete', overflowed=True)
+    row = projected(note)
+    assert row['ledger']['transaction_incomplete_cause'] == 'target_capacity'
+    assert row['hp_verified'] is row['frame_attribution_verified'] is False
+    ledger['transaction_incomplete_cause'] = 'untrusted details'
+    assert 'transaction_incomplete_cause' not in projected(note)['ledger']
+
+
+def test_zero_child_counts_use_the_v8_frame_bound():
+    from atomic_hp import MAX_FRAMES
+
+    note = complete_note()
+    counts = dict(terminal_hp_writers=1, post_finish_zero_frames=MAX_FRAMES,
+                  post_finish_zero_exit_frames=MAX_FRAMES)
+    note['ledger'].update(counts)
+    assert projected(note)['ledger']['post_finish_zero_exit_frames'] == MAX_FRAMES
+    note['ledger']['post_finish_zero_frames'] += 1
+    assert 'post_finish_zero_frames' not in projected(note)['ledger']
+
+
 @pytest.mark.parametrize('count', [0, 3, True, '1', None])
 def test_post_finish_exit_count_stays_within_the_retained_entry_count(count):
     note = complete_note()

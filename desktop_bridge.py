@@ -22,6 +22,7 @@ import time
 import traceback
 from uuid import uuid4
 
+from atomic_hp import MAX_FRAMES
 from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, NATIVE_AUTOCHESS_CHARACTER_LABEL,
                                native_local_player as _native_local_player, valid_player_uid)
 from battle_history import BattleHistory, HistoryResult
@@ -184,6 +185,11 @@ def _shadow_diagnostics(batch, *, limit):
         if issue not in ('transaction_incomplete', 'cross_thread', 'hp_discontinuous',
                          'closing_hp_unavailable', 'hp_residual'):
             issue = None if hp_verified else 'incomplete_diagnostic'
+        incomplete_cause = raw.get('transaction_incomplete_cause')
+        if (issue == 'transaction_incomplete' and raw.get('overflowed') is True
+                and incomplete_cause in ('target_capacity', 'frame_capacity', 'stack_capacity',
+                                         'stack_order', 'target_unavailable')):
+            ledger['transaction_incomplete_cause'] = incomplete_cause
         cause = raw.get('hp_discontinuity_cause')
         if issue == 'hp_discontinuous' and cause in (
                 'hp_before_mismatch', 'max_hp_before_mismatch', 'writer_context_changed',
@@ -199,7 +205,7 @@ def _shadow_diagnostics(batch, *, limit):
             if type(value) is int and 0 <= value <= 9007199254740991:
                 ledger[key] = value
         post_finish = raw.get('post_finish_zero_frames')
-        if (type(post_finish) is int and 0 < post_finish <= 64
+        if (type(post_finish) is int and 0 < post_finish <= MAX_FRAMES
                 and ledger.get('terminal_hp_writers', 0) > 0):
             ledger['post_finish_zero_frames'] = post_finish
             post_finish_exit = raw.get('post_finish_zero_exit_frames')

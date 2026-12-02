@@ -9,8 +9,8 @@ import re
 
 MAX_EVENTS = 100000
 MAX_ROOTS = 8
-MAX_FRAMES = 64
-MAX_TARGETS = 16
+MAX_FRAMES = 8192
+MAX_TARGETS = 2048
 MAX_SAFE = 9007199254740991
 PENDING = 'atomic_hp_pending'
 COMMIT = 'atomic_hp_commit'
@@ -114,6 +114,7 @@ def _commit(record, pending, resolutions):
              and _integer(body['root_frame_id']) and type(body['complete']) is bool, 'invalid root receipt')
     root = body['root_frame_id']
     _require(root in pending, 'receipt has no pending original hits')
+    hits, _ = pending[root]
     targets, frames = body['targets'], body['frames']
     _require(type(targets) is list and 0 < len(targets) <= MAX_TARGETS
              and type(frames) is list and 0 < len(frames) <= MAX_FRAMES, 'receipt exceeds bounds')
@@ -160,7 +161,7 @@ def _commit(record, pending, resolutions):
         _require(_integer(number) and number < record['sequence'] and number not in referenced,
                  'invalid or repeated hit reference')
         referenced.add(number)
-        original = pending[root].get(number)
+        original = hits.get(number)
         _require(original is not None and _same_clock_scope(original, record), 'missing or crossed original')
         marker = original['proof'][PENDING]
         _require(marker['frame_id'] == node['frame_id'], 'frame reference changed')
@@ -176,7 +177,7 @@ def _commit(record, pending, resolutions):
                      and type(node['damage_type']) is int and node['damage_type'] in (1, 2, 3, 5),
                      'verified hit identity changed')
         resolutions[number] = hp if target['verified'] else None
-    _require(referenced == pending[root].keys(), 'receipt omits pending hits')
+    _require(referenced == hits.keys(), 'receipt omits pending hits')
     for index, target in enumerate(targets):
         if target['verified']:
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
@@ -242,11 +243,13 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
         _require(_number(event.get('amount'), positive=True), 'invalid original HP placeholder')
         root = marker['root_frame_id']
         _require(root not in closed_roots, 'closed root was reused')
-        hits = pending.setdefault(root, {})
+        hits, frame_ids = pending.setdefault(root, ({}, set()))
+        frame_id = marker['frame_id']
         _require(len(pending) <= MAX_ROOTS and len(hits) < MAX_FRAMES
-                 and event['sequence'] not in resolutions
-                 and all(x['proof'][PENDING]['frame_id'] != marker['frame_id'] for x in hits.values()),
+                 and event['sequence'] not in resolutions and event['sequence'] not in hits
+                 and frame_id not in frame_ids,
                  'pending roots or frames exceed bounds')
         hits[event['sequence']] = event
+        frame_ids.add(frame_id)
     _require(not pending, 'bounded prefix ends before root commit')
     return resolutions

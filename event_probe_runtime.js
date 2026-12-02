@@ -892,7 +892,9 @@ const activeApplyScopes=new Map();
 // Shadow facts share the bounded HP-context journal, not the statistics wire.
 // The modifier capture plan already owns the target HP and identity on both
 // edges. A target without an independent root-close observation is diagnostic only.
-const ATOMIC_MAX_STACK=32,ATOMIC_MAX_FRAMES=64,ATOMIC_MAX_TARGETS=16,ATOMIC_TX_LIMIT=8;
+const ATOMIC_MAX_STACK=32,ATOMIC_TX_LIMIT=8;
+const ATOMIC_MAX_FRAMES=atomicHpMain?8192:64,ATOMIC_MAX_TARGETS=atomicHpMain?2048:16;
+const ATOMIC_MAX_SHADOW_NOTES=256;
 const ATOMIC_EPSILON=0.05;
 let atomicFrameSequence=0;
 // Root transactions keyed by settlement scope so a per-frame certificate can
@@ -902,16 +904,15 @@ let atomicHpPendingFrames=0;
 function sameAtomicScope(when){return !!when&&when.settlementScope===damageSettlementScope;}
 function atomicTargetKey(target){return target&&!target.isNull()?target.toString():null;}
 function atomicFindTarget(tx,targetId){
- if(!tx||!targetId)return null;
- for(const ledger of tx.targets)if(ledger.targetId===targetId)return ledger;
- return null;
+ return tx?.targets.get(targetId)??null;
 }
 function atomicTouchTarget(tx,targetId,hp,shield){
  if(!targetId)return null;
  const existing=atomicFindTarget(tx,targetId);
  if(existing)return existing;
- if(tx.targets.length>=ATOMIC_MAX_TARGETS){tx.overflowed=true;return null;}
- const ledger={targetId,hpBefore:Number.isFinite(hp)?hp:null,hpAfter:Number.isFinite(hp)?hp:null,
+ if(tx.targets.size>=ATOMIC_MAX_TARGETS){tx.incompleteCause??='target_capacity';return null;}
+ const ledger={targetId,index:tx.targets.size,uid:null,consistentUid:true,
+  hpBefore:Number.isFinite(hp)?hp:null,hpAfter:Number.isFinite(hp)?hp:null,
   shieldBefore:Number.isFinite(shield)?shield:null,shieldAfter:Number.isFinite(shield)?shield:null,
   totalHpDebit:0,totalHpHeal:0,totalMaxHpRebase:0,totalShieldDebit:0,totalShieldGain:0,
   unattributedHpDebit:0,attributedHpDebit:0,eventBoundHpDebit:0,unboundHpDebit:0,
@@ -921,12 +922,12 @@ function atomicTouchTarget(tx,targetId,hp,shield){
   // Keep the first continuity failure for diagnostics and certification.
   hpDiscontinuity:null,
   lastHpAfter:Number.isFinite(hp)?hp:null};
- tx.targets.push(ledger);return ledger;
+ tx.targets.set(targetId,ledger);return ledger;
 }
 function atomicTopFrameForTarget(tx,targetId){
  const raw=activeApplyScopes.get(tx.thread);
  if(!raw)return null;
- if(raw.length>ATOMIC_MAX_STACK){tx.overflowed=true;return null;}
+ if(raw.length>ATOMIC_MAX_STACK){tx.incompleteCause??='stack_capacity';return null;}
  for(let i=raw.length-1;i>=0;i--){
   const call=raw[i];
   // A foreign or untracked frame shields its ancestor from misattribution.
@@ -955,8 +956,8 @@ function atomicRootTransactionFor(when,thread){
  let tx=atomicTransactions.get(key);
  if(!tx){
   if(atomicTransactions.size>=ATOMIC_TX_LIMIT){atomicLedgerOverflowed++;return null;}
-  tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:[],
-   enteredAt:when.game_time,overflowed:false};atomicTransactions.set(key,tx);
+  tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:new Map(),
+   enteredAt:when.game_time,incompleteCause:null};atomicTransactions.set(key,tx);
  }
  return tx;
 }
@@ -1113,16 +1114,24 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
   if(fatal)return;
   const tx=atomicRootTransactionFor(scope.when,threadId);
   if(!tx)return;
-  if(tx.overflowed||tx.stack.length>=ATOMIC_MAX_STACK||tx.frames.size>=ATOMIC_MAX_FRAMES){
-   tx.overflowed=true;return;
-  }
+  if(tx.incompleteCause!==null)return;
+  if(tx.stack.length>=ATOMIC_MAX_STACK){tx.incompleteCause='stack_capacity';return;}
+  if(tx.frames.size>=ATOMIC_MAX_FRAMES){tx.incompleteCause='frame_capacity';return;}
   const target=scope.target;
   const frame={frameId:++atomicFrameSequence,
    parentFrameId:tx.stack.at(-1)?.frameId??0,targetId:atomicTargetKey(target),uid:damageTargetUid(target),
    source:scope.source??null,sourceCharacterUid:scope.sourceCharacterUid??null,damageType,entrySequence:sequence,
    atomicHpDebit:0,atomicShieldDebit:0,scope};
   const ledger=atomicTouchTarget(tx,frame.targetId,hpBefore,shieldBefore);
-  if(!ledger){tx.overflowed=true;if(!tx.stack.length)atomicTransactions.delete(atomicTxKey(scope.when,threadId));return;}
+  if(!ledger){
+   tx.incompleteCause??='target_unavailable';
+   if(!tx.stack.length)atomicTransactions.delete(atomicTxKey(scope.when,threadId));
+   return;
+  }
+  frame.targetIndex=ledger.index;
+  const uid=frame.uid?String(frame.uid):null;
+  if(ledger.uid!==null&&uid!==ledger.uid)ledger.consistentUid=false;
+  ledger.uid??=uid;
   if(atomicMarkForeignWrites(frame.targetId,threadId))ledger.crossThreadDirty=true;
   const writer=enemyHpWrites.get(frame.targetId);
   // A recorded OnFinish can settle the debit before the setter returns.
@@ -1175,17 +1184,12 @@ function atomicEmitHpCommit(tx,scope,end){
     !sameNativeEventScope(frame.atomicHpEvent,end))){
   fatal='atomic HP root crossed its clock or scope';return;
  }
- const number=value=>Number.isFinite(value)?value:null;
- const targets=tx.targets.map(ledger=>{
-  let uid=null,consistent=true;
-  for(const frame of tx.frames.values())if(frame.targetId===ledger.targetId){
-   const value=frame.uid?String(frame.uid):null;
-   if(uid!==null&&value!==uid)consistent=false;
-   uid??=value;
-  }
+ const number=value=>Number.isFinite(value)?value:null,complete=tx.incompleteCause===null;
+ const targets=Array.from(tx.targets.values(),ledger=>{
+  const uid=ledger.uid;
   const a=ledger.audit;
   return {target_instance:ledger.targetId,target_uid:uid,
-   verified:!tx.overflowed&&!ledger.outsideEnemyDomain&&consistent&&uid!==null&&
+   verified:complete&&!ledger.outsideEnemyDomain&&ledger.consistentUid&&uid!==null&&
     a.hp_issue===null&&a.frame_attribution_issue===null,
    hp_before:number(a.hp_before),hp_after:number(a.hp_after),total_hp_debit:number(a.total_hp_debit),
    total_hp_heal:number(a.total_hp_heal),total_maxhp_rebase:number(a.total_maxhp_rebase),
@@ -1193,12 +1197,12 @@ function atomicEmitHpCommit(tx,scope,end){
    unattributed_hp_debit:number(a.unattributed_hp_debit),unbound_hp_debit:number(a.unbound_hp_debit)};
  });
  const frames=Array.from(tx.frames.values(),frame=>({frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,
-  target_index:tx.targets.findIndex(ledger=>ledger.targetId===frame.targetId),
+  target_index:frame.targetIndex,
   event_sequence:frame.atomicHpEvent?.sequence??null,source:frame.source,
   source_character_uid:frame.sourceCharacterUid,target_uid:frame.uid?String(frame.uid):null,
   damage_type:frame.damageType,hp_loss:number(frame.atomicHpDebit)}));
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:1,root_frame_id:scope.atomicFrameId,complete:!tx.overflowed,targets,frames}});
+  version:1,root_frame_id:scope.atomicFrameId,complete,targets,frames}});
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
@@ -1223,7 +1227,7 @@ function atomicFrameExit(scope,end){
  const frame=tx?.frames.get(scope.atomicFrameId);
  if(!frame)return;
  if(tx.stack.at(-1)===frame)tx.stack.pop();
- else tx.overflowed=true;
+ else tx.incompleteCause??='stack_order';
  const ledger=atomicFindTarget(tx,frame.targetId);
  if(ledger&&frame.postFinishTargetCid!==undefined){
   // A zero entry can be followed by a contradictory owned exit even if
@@ -1233,7 +1237,7 @@ function atomicFrameExit(scope,end){
  }
  if(frame.parentFrameId!==0)return;
  if(tx.stack.length){
-  tx.overflowed=true;
+  tx.incompleteCause??='stack_order';
   if(atomicHpMain){
    atomicTransactions.delete(key);fatal='atomic HP root did not close its stack';return;
   }
@@ -1243,7 +1247,8 @@ function atomicFrameExit(scope,end){
   ledger.closingHp=atomicModifierClosingHp(frame,end,ledger.postFinishWitness?.cid);
   if(ledger.postFinishWitness&&ledger.closingHp!==0)ledger.hpDiscontinuity??='post_finish_root_exit';
  }
- if(tx.overflowed)atomicLedgerOverflowed++;
+ const overflowed=tx.incompleteCause!==null;
+ if(overflowed)atomicLedgerOverflowed++;
  const boundFramesBySequence=new Map();
  for(const frame of tx.frames.values()){
   frame.atomicEventMatched=atomicFrameEventMatches(frame);
@@ -1267,11 +1272,11 @@ function atomicFrameExit(scope,end){
   if(frame.atomicEventBound)ledger.eventBoundHpDebit+=frame.atomicHpDebit;
   else ledger.unboundHpDebit+=frame.atomicHpDebit;
  }
- for(const ledger of tx.targets){
+ for(const ledger of tx.targets.values()){
   const observed=Number.isFinite(ledger.hpBefore)&&Number.isFinite(ledger.closingHp)
    ?ledger.hpBefore-ledger.closingHp:null;
   const accounted=ledger.totalHpDebit-ledger.totalHpHeal-ledger.totalMaxHpRebase;
-  const issue=tx.overflowed?'transaction_incomplete':ledger.crossThreadDirty?'cross_thread':
+  const issue=overflowed?'transaction_incomplete':ledger.crossThreadDirty?'cross_thread':
    ledger.hpDiscontinuity?'hp_discontinuous':observed===null?'closing_hp_unavailable':
    Math.abs(observed-accounted)>Math.max(ATOMIC_EPSILON,Math.abs(accounted)*1e-6)?'hp_residual':null;
   const tolerance=Math.max(ATOMIC_EPSILON,Math.abs(ledger.totalHpDebit)*1e-6);
@@ -1297,13 +1302,15 @@ function atomicFrameExit(scope,end){
    frame_attribution_issue:attributionIssue,hp_before:ledger.hpBefore,hp_after:ledger.closingHp??null,
    total_hp_debit:ledger.totalHpDebit,total_hp_heal:ledger.totalHpHeal,
    total_maxhp_rebase:ledger.totalMaxHpRebase,observed_hp_drop:observed,
-   accounted_hp_drop:accounted,overflowed:tx.overflowed,hp_issue:issue,
+   accounted_hp_drop:accounted,overflowed,hp_issue:issue,
+   ...(overflowed?{transaction_incomplete_cause:tx.incompleteCause}:{}),
    completed_hp_writers:ledger.completedHpWriters,terminal_hp_writers:ledger.terminalHpWriters,
    fake_death_hp_writers:ledger.fakeDeathHpWriters,
    ...(issue==='hp_discontinuous'?{hp_discontinuity_cause:ledger.hpDiscontinuity}:{}),
    ...(ledger.postFinishZeroFrames>0?{post_finish_zero_frames:ledger.postFinishZeroFrames}:{}),
    ...(ledger.postFinishZeroExits>0?{post_finish_zero_exit_frames:ledger.postFinishZeroExits}:{})};
  }
+ let shadowNotes=0;
  for(const frame of tx.frames.values()){
   const targetLedger=atomicFindTarget(tx,frame.targetId),ledger=targetLedger?.audit,event=frame.scope.settlementRecord;
   if(targetLedger&&!targetLedger.outsideEnemyDomain&&!frame.atomicEventBound&&frame.atomicHpDebit>0)
@@ -1315,6 +1322,10 @@ function atomicFrameExit(scope,end){
   }
   const hpVerified=ledger.hp_issue===null;
   if(hpVerified)atomicLedgerConservedFrames++;else atomicLedgerUnconservedFrames++;
+  // Large roots can publish all their diagnostics at a single watermark.
+  // Bound this optional payload without reducing the canonical receipt.
+  if(shadowNotes>=ATOMIC_MAX_SHADOW_NOTES){hpContextDropped++;continue;}
+  shadowNotes++;
   const stamp=event.native_autochess_scope;
   // The journal owns retention and ACK. Its delivery watermark can be later
   // than the hit it describes; event_sequence always names the original hit.
@@ -1885,7 +1896,7 @@ function markShieldUnknown(frame,target){
 function atomicMarkUnclockedShield(targetId){
  if(!atomicLedgerWire)return;
  for(const tx of atomicTransactions.values()){
-  if(targetId===null){for(const ledger of tx.targets)ledger.hasUnclockedShield=true;continue;}
+  if(targetId===null){for(const ledger of tx.targets.values())ledger.hasUnclockedShield=true;continue;}
   const ledger=atomicFindTarget(tx,targetId);
   if(ledger)ledger.hasUnclockedShield=true;
  }
