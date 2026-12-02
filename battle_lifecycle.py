@@ -642,7 +642,7 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                 or successor['game_time'] <= previous['game_time']):
             return False
         before, after = evidence['before'], evidence['after']
-        end_sequence = stream.sequence
+        opening_sequence = end_sequence = stream.sequence
         if evidence['sequence'] != stream.sequence:
             # Do not advance the old cursor or synthesize a mark. The canonical
             # bounded page proof must cover every later sequence and assign it
@@ -654,6 +654,11 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                                                      previous_sequence=stream.sequence) is None):
                 return False
             end_sequence = evidence['sequence']
+            # The pages also cover output produced between the two marks.
+            # The opening mark may trail the closing mark inside that suffix.
+            opening_sequence = before['sequence']
+            if type(opening_sequence) is not int or not stream.sequence <= opening_sequence <= end_sequence:
+                return False
         # The proved sequence excludes any old tail. Callback activity may advance
         # without output; the independent window must still be quiet,
         # monotone and closed, with every identity and quality guard unchanged.
@@ -662,7 +667,7 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
                 or type(evidence['sequence']) is not int or evidence['sequence'] != end_sequence
                 or not _closed_callback_epoch_window(mark, before, after)):
             return False
-        for fence, sequence in ((mark, stream.sequence), (before, end_sequence), (after, end_sequence)):
+        for fence, sequence in ((mark, stream.sequence), (before, opening_sequence), (after, end_sequence)):
             if (type(fence.get('active')) is not int or fence['active'] != 0
                     or fence.get('active_hooks') != [] or fence.get('stopped') is not False
                     or fence['error'] is not None or fence.get('retry', False) is not False

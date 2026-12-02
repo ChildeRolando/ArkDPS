@@ -6,7 +6,7 @@ import pytest
 
 from battle_lifecycle import BattleSessions
 from capture_battles import observation_from_json
-from event_probe import reset_probe_cursor, StreamGap
+from event_probe import reset_probe_cursor, StreamGap, verified_partial_scope_prefix
 from event_capture import CaptureRetry
 from test_autochess_scope_end import OwnedScopeEnd, old_local
 from test_pc_serial_clock_reset_end import CollectorClockBattle
@@ -65,7 +65,38 @@ def test_current_only_suffix_closes_old_scope_without_transferring_damage_or_clo
     assert reconstructed.multiplayer.result() == source.runtime.sessions.multiplayer.result()
 
 
-@pytest.mark.parametrize('fault', ['missing_proof', 'missing_page', 'foreign_event', 'sequence', 'source', 'active'])
+def test_successor_output_between_marks_still_proves_old_scope_closure(case, monkeypatch):
+    value, calls = case
+    source = value.fixture
+    value.advance(1.5, phase=4, next_round=True, amount=25)
+    mark = source.observer.mark
+
+    def opening_mark():
+        opening = mark()
+        monkeypatch.setattr(source.observer, 'mark', mark)
+        value.advance(1.5, amount=50)
+        return opening
+
+    monkeypatch.setattr(source.observer, 'mark', opening_mark)
+    result = source.poll()
+    assert result.kind == 'sample'
+    assert result.autochess_successor['before']['sequence'] == 2
+    assert result.autochess_successor['after']['sequence'] == 3
+    assert result.events['partial_scope_prefix']['after'] == 1
+    assert calls == [(1, 3)]
+
+    archive, = source.runtime.sessions.pop_archives()
+    assert archive['event_status'] == 'finished'
+    assert old_local(archive)['observed_damage'] == 300
+    assert archive['last_sample']['game_time'] == 1
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+    assert source.commits[-1] == 3
+    assert list(replay(value.records).pop_archives()) == [archive]
+
+
+@pytest.mark.parametrize('fault', [
+    'missing_proof', 'missing_page', 'foreign_event', 'sequence', 'source', 'active', 'before_old_cursor',
+])
 def test_current_suffix_cannot_certify_old_retirement_without_its_exact_raw_proof(case, fault):
     value, _ = case
     source = value.fixture
@@ -86,6 +117,10 @@ def test_current_suffix_cannot_certify_old_retirement_without_its_exact_raw_proo
         raw['autochess_successor']['before']['native_generation'] += 1
     elif fault == 'active':
         raw['autochess_successor']['after']['active'] = 1
+    elif fault == 'before_old_cursor':
+        for opening in (events['before'], raw['autochess_successor']['before']):
+            opening.update(sequence=0, epoch=opening['epoch'] - 1)
+        assert verified_partial_scope_prefix(raw['sample'], events, previous_sequence=1) is not None
     sessions = replay(prior)
     try:
         sessions.consume(observation_from_json(raw))
