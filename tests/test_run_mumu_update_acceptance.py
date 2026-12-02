@@ -44,3 +44,16 @@ def test_forward_must_belong_to_selected_emulator(monkeypatch):
     binding.stdout = '127.0.0.1:16416 tcp:27043 tcp:27042\n'
     with pytest.raises(RuntimeError, match='existing ADB forward to the chosen test instance'):
         runner._verify_target('adb', serial, '127.0.0.1:27043')
+
+
+def test_copilot_job_does_not_start_for_a_different_native_stage(tmp_path):
+    resource = tmp_path / 'resource' / 'Arknights-Tile-Pos'
+    resource.mkdir(parents=True)
+    index = {
+        'wk_kc_5': {'code': 'LS-5', 'levelId': 'obt/weekly/level_weekly_killcost_5'},
+        'wk_melee_5': {'code': 'CE-5', 'levelId': 'obt/weekly/level_weekly_melee_5'},
+    }
+    (resource / 'overview.json').write_text(json.dumps(index), encoding='utf-8')
+    runner._check_job_stage(tmp_path, 'LS-5', 'Obt/Weekly/level_weekly_killcost_5')
+    with pytest.raises(RuntimeError, match='differs from the expected native stage'):
+        runner._check_job_stage(tmp_path, 'CE-5', 'Obt/Weekly/level_weekly_killcost_5')

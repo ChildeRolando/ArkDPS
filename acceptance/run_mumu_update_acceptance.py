@@ -108,6 +108,18 @@ def _stop(process, stop_file):
         process.wait(timeout=5)
 
 
+def _check_job_stage(maa, label, expected_stage):
+    overview = _json(maa / 'resource' / 'Arknights-Tile-Pos' / 'overview.json')
+    _require(isinstance(overview, dict), 'MAA stage overview is invalid')
+    label = label.casefold()
+    stages = {stage['levelId'].casefold() for stage in overview.values()
+              if isinstance(stage, dict) and isinstance(stage.get('levelId'), str)
+              and any(isinstance(value, str) and value.casefold() == label
+                      for value in (stage.get(key) for key in ('code', 'name', 'stageId', 'levelId')))}
+    _require(stages == {expected_stage.casefold()},
+             'Copilot stage is ambiguous or differs from the expected native stage in MAA resources')
+
+
 def _verify_target(adb, serial, frida_remote):
     sys.path.insert(0, str(ROOT))
     from connection import detect_instances
@@ -120,8 +132,8 @@ def _verify_target(adb, serial, frida_remote):
     forwards = subprocess.run([str(adb), 'forward', '--list'], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, encoding='utf-8', timeout=8,
                               check=True, creationflags=NO_WINDOW)
-    bindings = [row for line in forwards.stdout.splitlines() if len(row := line.split()) == 3
-                and row[1] == f'tcp:{port}']
+    rows = (line.split() for line in forwards.stdout.splitlines())
+    bindings = [row for row in rows if len(row) == 3 and row[1] == f'tcp:{port}']
     _require(len(bindings) == 1 and bindings[0][0] in matches[0].serials
              and bindings[0][2].startswith('tcp:'),
              'The Frida endpoint must be an existing ADB forward to the chosen test instance')
@@ -188,7 +200,7 @@ def _maa_worker(config_path):
             _require(task and instance.start(), 'MaaCore failed to start the pinned Copilot job')
             while instance.running() and not (stop.exists() or failed.is_set()):
                 time.sleep(.2)
-            _require(not (stop.exists() or failed.is_set()) and completed.wait(2),
+            _require(completed.wait(2) and not (stop.exists() or failed.is_set()),
                      'MaaCore did not confirm task completion')
         finally:
             instance.stop()
@@ -216,6 +228,7 @@ def run(args):
     _require(isinstance(job_metadata, dict) and isinstance(job_metadata.get('stage_name'), str)
              and bool(job_metadata['stage_name'].strip()) and isinstance(job_metadata.get('actions'), list)
              and bool(job_metadata['actions']), 'Copilot job must declare one stage and a nonempty action sequence')
+    _check_job_stage(maa, job_metadata['stage_name'], args.stage)
 
     output.mkdir(parents=True, exist_ok=False)
     capture_dir = output / 'capture'
