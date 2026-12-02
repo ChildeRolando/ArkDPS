@@ -235,13 +235,13 @@ def test_healing_and_zero_unpublished_frames_are_not_added_as_damage(producer):
     # Root-close resolution requires a real producer commit; removing it must
     # fail the whole prefix rather than yield a partial HP allocation.
     with pytest.raises(ValueError,match='root commit'):
-        atomic_hp_resolutions(healed['events'][:-1],8,3)
-    assert atomic_hp_resolutions(healed['events'],8,3)=={1:5}
+        atomic_hp_resolutions(healed['events'][:-1],8,4)
+    assert atomic_hp_resolutions(healed['events'],8,4)=={1:5}
     target=healed['events'][-1]['proof']['atomic_hp_commit']['targets'][0]
     assert target['hp_before']==100 and target['hp_after']==102
     assert target['total_hp_heal']==7 and target['total_hp_debit']==5
-    assert atomic_hp_resolutions(producer['allocation']['unpublished_zero']['events'],8,3)=={1:5}
-    assert set(atomic_hp_resolutions(producer['allocation']['foreign']['events'],8,3).values())=={None}
+    assert atomic_hp_resolutions(producer['allocation']['unpublished_zero']['events'],8,4)=={1:5}
+    assert set(atomic_hp_resolutions(producer['allocation']['foreign']['events'],8,4).values())=={None}
 
 
 def test_positive_owned_hp_without_any_hit_degrades_quality_instead_of_certifying_zero(producer):

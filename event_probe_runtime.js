@@ -1000,13 +1000,23 @@ function atomicHpWrite(targetId,hpBefore,hpAfter,threadId){
      Math.abs(ledger.lastHpAfter-hpBefore)>Math.max(ATOMIC_EPSILON,Math.abs(ledger.lastHpAfter)*1e-6))
    ledger.hpDiscontinuity??='hp_before_mismatch';
   const delta=hpAfter-hpBefore,owner=atomicTopFrameForTarget(tx,targetId);
-  if(delta<0){ledger.totalHpDebit+=-delta;if(owner)owner.atomicHpDebit+=-delta;else ledger.unattributedHpDebit+=-delta;}
-  else if(delta>0){ledger.totalHpHeal+=delta;}
+  if(delta<0){
+   ledger.totalHpDebit+=-delta;
+   if(owner){
+    if(atomicHpMain&&owner.atomicHpDebit===0)for(const ancestor of tx.stack)
+     if(ancestor!==owner&&ancestor.targetId===targetId)ancestor.componentPositiveChild=true;
+    owner.atomicHpDebit+=-delta;
+   }else ledger.unattributedHpDebit+=-delta;
+  }
+  else if(delta>0){
+   ledger.totalHpHeal+=delta;
+   if(atomicHpMain)ledger.componentActivityEpoch=(ledger.componentActivityEpoch??0)+1;
+  }
   ledger.hpAfter=hpAfter;ledger.lastHpAfter=hpAfter;
  }catch(e){/* Atomic accounting never blocks the ordinary HP path. */}
 }
 // Hook C: genuine shield absorption; booked separately from damage frames.
-function atomicShieldWrite(targetId,shieldBefore,shieldAfter,threadId){
+function atomicShieldWrite(targetId,shieldBefore,shieldAfter,threadId,exactScope=null){
  if(!atomicLedgerWire||stopped||fatal||!enemyDamageReady||!targetId)return;
  if(!Number.isFinite(shieldBefore)||!Number.isFinite(shieldAfter))return;
  try{
@@ -1019,11 +1029,124 @@ function atomicShieldWrite(targetId,shieldBefore,shieldAfter,threadId){
   // Absorbed shield uses the blackboard's absolute value, so the first
   // observed write fixes both endpoints for this root transaction.
   if(ledger.shieldBefore===null)ledger.shieldBefore=shieldBefore;
-  const delta=shieldAfter-shieldBefore,owner=atomicTopFrameForTarget(tx,targetId);
+  const delta=shieldAfter-shieldBefore,owner=atomicHpMain?
+   (exactScope?.atomicFrameId!==undefined?tx.frames.get(exactScope.atomicFrameId):null):atomicTopFrameForTarget(tx,targetId);
   if(delta<0){ledger.totalShieldDebit+=-delta;if(owner)owner.atomicShieldDebit+=-delta;}
   else if(delta>0)ledger.totalShieldGain+=delta;
   ledger.shieldAfter=shieldAfter;
  }catch(e){/* Shield accounting is diagnostic until accepted. */}
+}
+// These receipts prove only positive decrements of individually observed
+// shield layers. Missing callbacks cannot certify zero or a target total.
+function atomicShieldComponentIssue(layer,reason){
+ if(!layer)return;
+ layer.issue??=reason;
+ for(const frame of layer.frames)frame.shieldComponentIssue??=reason;
+}
+function atomicShieldComponentIdentity(call){
+ const b=call.shieldBuffRef,m=call.shieldModifierRef,s=m.readPointer(),t=m.add(0x10).readPointer();
+ if(!b||b.isNull()||s.isNull()||t.isNull())throw new Error('shield identity unavailable');
+ const value={buff:b.toString(),buffClass:b.readPointer().toString(),buffUid:b.add(0x218).readU32(),
+  buffKey:str(b.add(0x208).readPointer()),buffSource:b.add(0x18).readPointer().toString(),
+  blackboard:b.add(0xb8).readPointer().toString(),hasShield:b.add(0x27c).readU8(),
+  source:s.toString(),sourceClass:s.readPointer().toString(),sourceUid:s.add(0x18).readU32(),
+  target:t.toString(),targetClass:t.readPointer().toString(),targetUid:t.add(0x18).readU32(),
+  targetType:m.add(0x60).readS32(),type:m.add(0x68).readS32(),cancel:m.add(0x70).readS32(),amount:fp(m.add(0x30))};
+ const bs=b.add(0x18).readPointer();
+ if(bs.isNull())throw new Error('shield source unavailable');
+ value.buffSourceClass=bs.readPointer().toString();value.buffSourceUid=bs.add(0x18).readU32();
+ const scope=call.shieldScope,a=scope?.settlementAnchor;
+ if(value.buffClass==='0x0'||!value.buffUid||!value.buffKey||value.buffKey.length>200||value.hasShield!==1||
+    value.blackboard!==call.bb.toString()||!value.buffSourceUid||value.buffSourceClass==='0x0'||
+    !value.sourceUid||!value.targetUid||value.sourceClass==='0x0'||value.targetClass==='0x0'||
+    value.source!==scope?.nativeModifierSource?.toString()||value.target!==scope?.target?.toString()||
+    value.targetUid!==scope?.settlementTargetUid||value.targetType!==0||![1,2,3,5].includes(value.type)||
+    ![0,3].includes(value.cancel)||!Number.isFinite(value.amount)||value.amount<0||
+    a&&(value.sourceUid!==a.sourceUid||value.targetUid!==a.targetUid||value.type!==a.type||
+        value.sourceClass!==a.sourceClass.toString()||value.targetClass!==a.targetClass.toString()))
+  throw new Error('shield identity changed');
+ return value;
+}
+function atomicShieldComponentBegin(call,buffRef){
+ if(!atomicHpMain||!call.settlementShield||call.shieldScope?.atomicFrameId===undefined)return;
+ const scope=call.shieldScope,tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid)),frame=tx?.frames.get(scope.atomicFrameId);
+ if(!frame||tx.thread!==call.tid||frame.targetId!==call.damageTarget?.toString())return;
+ if((tx.shieldComponentAttempts??0)>=8192){
+  frame.shieldComponentIssue??='shield_component_capacity';
+  // Keep all auxiliary state bounded too. An unexamined later reuse cannot
+  // leave an earlier receipt for the same layer certified.
+  for(const other of atomicTransactions.values())
+   atomicShieldComponentIssue(other.shieldComponentLayers?.get(call.bb.toString()),'shield_component_capacity');
+  return;
+ }
+ tx.shieldComponentAttempts=(tx.shieldComponentAttempts??0)+1;
+ call.shieldBuffRef=buffRef;
+ try{
+  const identity=atomicShieldComponentIdentity(call),id=call.bb.toString();
+  if(identity.cancel!==0)throw new Error('shield incoming already cancelled');
+  tx.shieldComponentLayers??=new Map();
+  let layer=tx.shieldComponentLayers.get(id);
+  if(!layer){
+   if(tx.shieldComponentLayers.size>=8192){frame.shieldComponentIssue??='shield_layer_capacity';return;}
+   layer={identity,frames:new Set(),pending:null,after:null,issue:null};tx.shieldComponentLayers.set(id,layer);
+  }
+  layer.frames.add(frame);
+  if(layer.identity.buff!==identity.buff||layer.identity.buffUid!==identity.buffUid||layer.identity.buffClass!==identity.buffClass||
+     layer.identity.buffKey!==identity.buffKey||layer.identity.buffSource!==identity.buffSource||
+     layer.identity.buffSourceUid!==identity.buffSourceUid||layer.identity.buffSourceClass!==identity.buffSourceClass||
+     layer.identity.target!==identity.target||layer.identity.targetUid!==identity.targetUid||layer.identity.targetClass!==identity.targetClass)
+   atomicShieldComponentIssue(layer,'shield_layer_reused');
+  if(layer.pending)atomicShieldComponentIssue(layer,'shield_layer_overlap');
+  if(layer.after!==null&&Math.abs(layer.after-call.before)>0.01)
+   atomicShieldComponentIssue(layer,call.before>layer.after?'shield_layer_gain':'shield_layer_discontinuity');
+  // The same layer cannot be owned by concurrent roots on different threads.
+  for(const other of atomicTransactions.values()){
+   if(other===tx)continue;
+   const foreign=other.shieldComponentLayers?.get(id);
+   if(foreign){atomicShieldComponentIssue(foreign,'shield_layer_cross_thread');atomicShieldComponentIssue(layer,'shield_layer_cross_thread');}
+  }
+  const hold={tx,frame,layer,identity,entryOrder:tx.componentOrder=(tx.componentOrder??0)+1};
+  call.shieldComponent=hold;
+  if(!layer.pending)layer.pending=hold;
+ }catch(e){frame.shieldComponentIssue??='shield_component_entry_unavailable';}
+}
+function atomicShieldComponentEnd(call,after,end){
+ const hold=call.shieldComponent;if(!hold)return;
+ const {tx,frame,layer,identity:before}=hold;
+ try{
+  const afterIdentity=atomicShieldComponentIdentity(call);
+  const exitOrder=tx.componentOrder=(tx.componentOrder??0)+1;
+  if(atomicTransactions.get(atomicTxKey(call.shieldScope.when,call.tid))!==tx||
+     tx.frames.get(call.shieldScope.atomicFrameId)!==frame||!sameMitigationTime(call.when,end)||layer.pending!==hold)
+   throw new Error('shield callback owner changed');
+  for(const key of Object.keys(before))if(!['amount','cancel'].includes(key)&&before[key]!==afterIdentity[key])
+   throw new Error('shield callback identity changed');
+  const absorbed=call.before-after,tolerance=0.01;
+  if(!Number.isFinite(after)||after<0||!Number.isFinite(absorbed)||absorbed<=0||
+     Math.abs(absorbed-call.amount)>tolerance||absorbed>before.amount+tolerance||
+     !(call.amount>0)||call.amount>call.before||call.amount>before.amount||
+     afterIdentity.amount>before.amount+tolerance||
+     Math.min(Math.abs(afterIdentity.amount-before.amount),Math.abs(afterIdentity.amount-(before.amount-absorbed)))>tolerance||
+     afterIdentity.cancel!==before.cancel&&!(before.cancel===0&&afterIdentity.cancel===3&&afterIdentity.amount<=tolerance))
+   throw new Error('shield callback decrement changed');
+  layer.after=after;
+  if(layer.issue){frame.shieldComponentIssue??=layer.issue;return;}
+  if((tx.shieldComponentCount??0)>=8192){frame.shieldComponentIssue??='shield_component_capacity';return;}
+  (frame.shieldLayers??=[]).push({version:1,layer_id:call.bb.toString(),buff_uid:before.buffUid,buff_key:before.buffKey,
+   entry_order:hold.entryOrder,exit_order:exitOrder,before:call.before,after,absorbed:call.amount,incoming:before.amount});
+  tx.shieldComponentCount=(tx.shieldComponentCount??0)+1;
+ }catch(e){atomicShieldComponentIssue(layer,'shield_component_close_unavailable');}
+ finally{if(layer.pending===hold)layer.pending=null;call.shieldComponent=null;}
+}
+function atomicShieldComponentAbort(call){
+ const hold=call.shieldComponent;if(!hold)return;
+ atomicShieldComponentIssue(hold.layer,'shield_component_unclosed');
+ if(hold.layer.pending===hold)hold.layer.pending=null;
+ call.shieldComponent=null;
+}
+function atomicShieldComponentFacts(frame){
+ if(!atomicHpMain||!frame||frame.shieldComponentIssue||!frame.shieldLayers?.length)return null;
+ return frame.shieldLayers.map(layer=>({...layer}));
 }
 // Hook C': MaxHP rebase moves HP without being damage; conserve separately.
 function atomicMaxHpRebase(targetId,hpBefore,hpAfter,threadId){
@@ -1042,6 +1165,7 @@ function atomicMaxHpRebase(targetId,hpBefore,hpAfter,threadId){
   if(ledger.lastHpAfter!==null&&Math.abs(ledger.lastHpAfter-hpBefore)>ATOMIC_EPSILON)
    ledger.hpDiscontinuity??='max_hp_before_mismatch';
   ledger.totalMaxHpRebase+=hpAfter-hpBefore;ledger.hpAfter=hpAfter;
+  if(atomicHpMain)ledger.componentActivityEpoch=(ledger.componentActivityEpoch??0)+1;
   ledger.lastHpAfter=hpAfter;
  }catch(e){/* MaxHP rebase accounting is diagnostic until accepted. */}
 }
@@ -1101,6 +1225,11 @@ function atomicObserveTargetActivity(key,cause,thread=null){
  // An open target interval also tracks activity before its terminal witness.
  if(!atomicTransactions.size)return;
  for(const tx of atomicTransactions.values()){
+  const componentLedger=atomicHpMain?atomicFindTarget(tx,key):null;
+  if(componentLedger){
+   if(cause==='post_finish_repeated')componentLedger.componentFinishCount=(componentLedger.componentFinishCount??0)+1;
+   else if(cause!=='post_finish_hp_setter')componentLedger.componentActivityEpoch=(componentLedger.componentActivityEpoch??0)+1;
+  }
   if(!tx.hasPostFinishZeroChild&&!tx.hasTargetInterval)continue;
   const ledger=atomicFindTarget(tx,key);
   if(ledger?.postFinishWitness)ledger.hpDiscontinuity??=cause;
@@ -1139,6 +1268,10 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
    return;
   }
   frame.targetIndex=ledger.index;
+  if(atomicHpMain){
+   frame.componentActivityEpoch=ledger.componentActivityEpoch??0;
+   frame.componentFinishCount=ledger.componentFinishCount??0;
+  }
   const uid=frame.uid?String(frame.uid):null;
   if(ledger.uid!==null&&uid!==ledger.uid)ledger.consistentUid=false;
   ledger.uid??=uid;
@@ -1204,6 +1337,71 @@ function atomicHpPendingFrame(scope){
  const tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid)),frame=tx?.frames.get(scope.atomicFrameId);
  return frame?.scope===scope?{tx,frame}:null;
 }
+// Read each invocation's borrowed pointers only at its own return. The root
+// later publishes detached scalars and rechecks shared layer invalidations.
+function atomicCaptureComponentFacts(frame,ledger,end){
+ if(!atomicHpMain||!ledger||!frame.atomicHpEvent)return;
+ const scope=frame.scope,hit=frame.atomicHpEvent;
+ try{
+  if(!stableSettlementAnchor(scope,end)||scope.outputAmbiguous||scope.settlementAmbiguous||
+     scope.nestedCrossThreadActivity||!matchesOpeningAutoChessScope(scope,end)||
+     !Number.isSafeInteger(hit.source_instance_uid)||hit.source_instance_uid<=0||
+     verifiedSourceInstance(scope)!==hit.source_instance_uid)return;
+  const shield=atomicShieldComponentFacts(frame),amount=fp(scope.mod.add(0x30)),type=frame.damageType,
+   cancel=scope.mod.add(0x70).readS32();
+  const first=shield?.length?shield.reduce((earliest,layer)=>layer.entry_order<earliest.entry_order?layer:earliest):null;
+  const fullyBlocked=first&&amount===0&&frame.atomicHpDebit===0&&
+   Math.abs(shield.reduce((sum,layer)=>sum+layer.absorbed,0)-first.incoming)<=.01;
+  if(cancel!==0&&!(cancel===3&&fullyBlocked))return;
+  let nominal=null,mitigation=null;
+  // The return can already be a post-shield remainder. A bare positive value
+  // therefore proves no nominal amount without an independent formula match.
+  if(first&&!scope.numericShieldUnknown&&!scope.unmatchedShield&&!scope.unclockedShield){
+   const incoming=first.incoming;
+   if(Number.isFinite(incoming)&&incoming>0){
+    nominal={method:'shield_incoming',amount:incoming,cancel_reason:0};
+    const pair=shieldMitigationEvidence(scope,type,incoming);
+    if(pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
+   }
+  }else if(cancel===0&&!shield?.length&&Number.isFinite(amount)&&amount>0&&scope.mitigation?.after===amount){
+   const pair=mitigationEvidence(scope,type,amount);
+   if(pair){nominal={method:'formula_matched_return',amount,cancel_reason:0};
+    mitigation={before:pair.mitigation_before,after:pair.mitigation_after};}
+  }
+  const knownShield=Math.max(Number.isFinite(hit.shield_absorbed)?hit.shield_absorbed:0,
+   shield?.reduce((sum,layer)=>sum+layer.absorbed,0)??0);
+  if(nominal&&(nominal.amount+.01<Math.max(frame.atomicHpDebit,hit.amount)+knownShield||
+     mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal.amount))){nominal=null;mitigation=null;}
+  let terminal=null;
+  if(!frame.componentPositiveChild&&!ledger.crossThreadDirty&&ledger.consistentUid&&
+     frame.componentActivityEpoch===(ledger.componentActivityEpoch??0)){
+   const domain=scope.settlementDomainEntry;
+   const after=atomicModifierClosingHp(frame,end,domain?.id,domain?.klass);
+   const finishes=(ledger.componentFinishCount??0)-frame.componentFinishCount;
+   if(after>0&&finishes===0)terminal={state:'alive',finish_sequence:null};
+   else if(after===0&&finishes===1){
+    const finish=frame.componentFinish;
+    if(finish&&finish.uid===frame.uid&&finish.cid===domain?.id&&finish.hpBefore===frame.atomicHpDebit&&
+       frame.atomicHpDebit>0&&sameMitigationTime(scope.when,finish.when)&&matchesOpeningAutoChessScope(scope,finish.when)&&
+       finish.finishSequence>frame.entrySequence&&finish.finishSequence<hit.sequence)
+     terminal={state:'finished',finish_sequence:finish.finishSequence};
+   }
+  }
+  if(nominal||shield?.length||terminal)frame.componentFact={version:1,frame_id:frame.frameId,
+   entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
+   source_instance_uid:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal};
+ }catch(e){/* Missing component evidence cannot invalidate an independent HP fact. */}
+}
+function atomicComponentUtf8Bytes(value){
+ let bytes=0;
+ for(let i=0;i<value.length;i++){
+  const code=value.charCodeAt(i);
+  if(code<0x80)bytes++;else if(code<0x800)bytes+=2;
+  else if(code>=0xd800&&code<=0xdbff&&i+1<value.length&&value.charCodeAt(i+1)>=0xdc00&&value.charCodeAt(i+1)<=0xdfff){bytes+=4;i++;}
+  else bytes+=3;
+ }
+ return bytes;
+}
 function atomicEmitHpCommit(tx,scope,end){
  if(!atomicHpMain)return;
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
@@ -1242,8 +1440,22 @@ function atomicEmitHpCommit(tx,scope,end){
    target_cid:frame.scope.settlementDomainEntry.id,hp_before:interval.hp_before,hp_after:interval.hp_after,
    hp_debit:interval.hp_debit,zero_child_frame_ids:frame.targetIntervalZeroFrames});
  }
+ const components=[],intervalOwners=new Set(intervals.map(interval=>interval.frame_id));
+ let componentBytes=2,componentOmitted=0;
+ if(complete)for(const frame of tx.frames.values()){
+  if(!frame.componentFact||!frame.atomicEventBound||frame.atomicHpEvent!==frame.scope.settlementRecord)continue;
+  const ledger=atomicFindTarget(tx,frame.targetId);
+  if(ledger.outsideEnemyDomain||!ledger.consistentUid)continue;
+  const fact={...frame.componentFact,shield_layers:atomicShieldComponentFacts(frame)};
+  if(fact.nominal?.method==='shield_incoming'&&!fact.shield_layers?.length){fact.nominal=null;fact.mitigation=null;}
+  if(!((frame.parentFrameId===0&&targets[frame.targetIndex].verified)||intervalOwners.has(frame.frameId)))fact.terminal=null;
+  if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal)continue;
+  const bytes=atomicComponentUtf8Bytes(JSON.stringify(fact))+(components.length?1:0);
+  if(componentBytes+bytes>2*1024*1024){componentOmitted++;continue;}
+  components.push(fact);componentBytes+=bytes;
+ }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:3,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals}});
+  version:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
@@ -1354,6 +1566,7 @@ function atomicFrameExit(scope,end){
    atomicObserveTargetIntervalExit(tx,frame,ledger,end);
    frame.targetIntervalOpening=null;
   }
+  atomicCaptureComponentFacts(frame,ledger,end);
   return;
  }
  if(tx.stack.length){
@@ -1367,6 +1580,7 @@ function atomicFrameExit(scope,end){
   ledger.closingHp=atomicModifierClosingHp(frame,end,ledger.postFinishWitness?.cid);
   if(ledger.postFinishWitness&&ledger.closingHp!==0)ledger.hpDiscontinuity??='post_finish_root_exit';
  }
+ atomicCaptureComponentFacts(frame,ledger,end);
  const overflowed=tx.incompleteCause!==null;
  if(overflowed)atomicLedgerOverflowed++;
  const boundFramesBySequence=new Map();
@@ -2791,6 +3005,8 @@ function recordEnemyFinish(when,label,evidence,atomicWriter){
   if(label==='Enemy.OnFinish'){
    atomicWriter.atomicFinishSequence=event.sequence;
    const owner=atomicWriter.atomicTx?.frames.get(atomicWriter.atomicOwnerId);
+   if(atomicHpMain&&owner)owner.componentFinish={uid:atomicWriter.uid,cid:evidence.target,when,
+    finishSequence:event.sequence,hpBefore:atomicWriter.hpBefore};
    if(owner?.targetIntervalOpening)
     owner.targetIntervalFinish={uid:atomicWriter.uid,cid:evidence.target,when,finishSequence:event.sequence};
   }
@@ -4263,6 +4479,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       this.settlementShield=true;
      else this.shieldScope.numericShieldUnknown=true;
     }
+    atomicShieldComponentBegin(this,s[s.length-1]);
     try{this.source=entityId(this.buff.source);}catch(e){this.source=null;}
     // A non-player shield still absorbs damage dealt to that target, so the
     // hit's overkill cannot claim the absorbed part as its own excess.
@@ -4476,11 +4693,12 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     }else{
      const after=dynamic(this.bb);
      if(!Number.isFinite(after)||after<0||Math.abs(this.before-after-this.amount)>0.01){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;return;}
+     atomicShieldComponentEnd(this,after,end);
      if(this.settlementShield){
       this.shieldScope.firstShieldIncoming??=this.incoming;
       this.shieldScope.numericShield=(this.shieldScope.numericShield||0)+this.amount;
       // The verified blackboard decrement is a real shield debit for this hit.
-      atomicShieldWrite(this.damageTarget?this.damageTarget.toString():null,this.before,after,this.tid);
+      atomicShieldWrite(this.damageTarget?this.damageTarget.toString():null,this.before,after,this.tid,this.shieldScope);
      }
      if(!this.legacyShield)return;
      try{record(this.source,'shield_absorbed',this.amount,end,{method:this.name,buff:this.buff.key,before:this.before,after,incoming:this.incoming},undefined,this.sourceCharacterUid);}catch(e){fatal=String(e);}
@@ -4495,6 +4713,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     }
     else{shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;}
    }finally{
+    atomicShieldComponentAbort(this);
     if(this.name==='Entity.ApplyModifier'){
      const raw=activeApplyScopes.get(this.tid);
      const index=raw?.lastIndexOf(this)??-1;
@@ -4673,7 +4892,7 @@ function eventQuality(frame){
   unknown_sources:[...unknownSources],engagement_unknown_sources:[...engagementUnknownSources],
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
-  ...(atomicHpMain?{atomic_hp_settlement_version:3,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
+  ...(atomicHpMain?{atomic_hp_settlement_version:4,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,

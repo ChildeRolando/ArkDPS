@@ -141,16 +141,16 @@ def test_invalid_hp_cannot_be_classified_as_canonical(hp):
     assert lane['known_hp_damage'] == 0
 
 
-@pytest.mark.parametrize('version, capability', [(7, 0), (8, 1), (8, 2), (8, 3)])
-def test_only_capability_three_exports_hp_evidence_for_normal_and_boss_rows(version, capability):
+@pytest.mark.parametrize('version, capability', [(7, 0), (8, 1), (8, 2), (8, 3), (8, 4)])
+def test_capability_three_and_four_export_hp_evidence_for_normal_and_boss_rows(version, capability):
     stats = statistics(version, capability)
     record(stats, proof=True, complete=False, target='enemy_1506_patrt')
     normal = stats._settlement_row('char_a')
     boss = stats._settlement_row('char_a', boss=True)
     assert normal['known_hp_damage'] == boss['known_hp_damage'] == 40
-    assert ('hp_evidence' in normal) is (version == 8 and capability == 3)
-    assert ('hp_evidence' in boss) is (version == 8 and capability == 3)
-    if version == 8 and capability == 3:
+    assert ('hp_evidence' in normal) is (version == 8 and capability in (3, 4))
+    assert ('hp_evidence' in boss) is (version == 8 and capability in (3, 4))
+    if version == 8 and capability in (3, 4):
         assert normal['hp_evidence'] == boss['hp_evidence']
         assert normal['hp_evidence']['canonical_hp_damage'] == 40
         assert normal['complete'] is boss['complete'] is False

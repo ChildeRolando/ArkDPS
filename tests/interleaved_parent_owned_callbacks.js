@@ -3,7 +3,7 @@
 // and TLS-like parent checkpoint, then the production bridge consumes bytes.
 const vm=require('vm'),assert=require('assert/strict');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
-function install(f,actors,{hpWriters=false,finishWitnesses=false}={}){
+function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheckpoints=false}={}){
  const c=f.context;
  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
  f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
@@ -36,7 +36,8 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false}={}){
     facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:700,parent_checkpoints:[]}};
    c.callbackThread=call.threadId;
    const parentFields=plan.fields.filter(field=>field.phase==='checkpoint');
-   const parents=parentFields.length?vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c):[];
+   const omit=omitParentCheckpoints&&label==='Entity.ApplyModifier'&&edge==='entry';
+   const parents=parentFields.length&&!omit?vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c):[];
    for(const parent of parents){
     if(parent===call)continue;
     const checkpoint=record.facts.parent_checkpoints.length+1;
@@ -54,7 +55,10 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false}={}){
     for(const state of record.fields)if(state.checkpoint===missing.checkpoint&&state.field_id===missing.field_id)state.status='missing_plan_field';
    }
    h.replay(record,()=>hook[edge==='entry'?'onEnter':'onLeave'].call(call,...(edge==='entry'?[args]:[])));
-   complete.push(c.fixtureSummary.complete);assert(c.fixtureSummary.complete,JSON.stringify(c.fixtureSummary));
+   complete.push(c.fixtureSummary.complete);
+   if(!c.fixtureSummary.complete&&omitParentCheckpoints)
+    assert.deepEqual(Array.from(c.fixtureSummary.structural_gaps),['missing exact parent checkpoint']);
+   else assert(c.fixtureSummary.complete,JSON.stringify(c.fixtureSummary));
   };
   return {onEnter(args){return invoke('entry',this,args);},onLeave(){return invoke('leave',this);}};
  };

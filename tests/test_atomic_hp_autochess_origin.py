@@ -12,15 +12,17 @@ from test_event_probe_round_start_contract import inputs
 
 
 @pytest.mark.parametrize('platform',['native_pc','android'])
-@pytest.mark.parametrize('capability',[1,2,3])
+@pytest.mark.parametrize('capability',[1,2,3,4])
 def test_v8_retained_zero_origin_reaches_both_world_and_player_owners(platform,capability):
     records=prefix()
     for e in records:
         e['sequence']+=41
         if e['kind']=='damage_settlement':e['source']='char_zero';e['source_character_uid']=301
     body=records[-1]['proof']['atomic_hp_commit']
-    if capability in (2, 3):
+    if capability in (2, 3, 4):
         body.update(version=capability, intervals=[])
+    if capability == 4:
+        body.update(components=[], component_omitted=0)
     for node in body['frames']:
         node['event_sequence']+=41;node['source']='char_zero';node['source_character_uid']=301
     sample,drained,mark=inputs(platform,events=records)

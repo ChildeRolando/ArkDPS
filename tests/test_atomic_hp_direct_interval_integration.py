@@ -53,7 +53,7 @@ def test_direct_interval_adopts_at_the_original_hit_without_shadow_or_raw_mutati
     report = direct_reports[case]
     _, observer, capture, records = ordinary(report, 'mumu' if case == 'mumu' else 'native_pc')
     control, body = raw_commit(records)
-    assert body['version'] == report['mark']['atomic_hp_settlement_version'] == 3
+    assert body['version'] == report['mark']['atomic_hp_settlement_version'] == 4
     assert len(body['intervals']) == (2 if case == 'death' else 1)
     assert all(interval['version'] == 2 and interval['zero_child_frame_ids'] == []
                for interval in body['intervals'])
@@ -71,7 +71,7 @@ def test_direct_interval_adopts_at_the_original_hit_without_shadow_or_raw_mutati
     raw = deepcopy(records)
     first = capture.sample()
     assert_direct_damage(first, case)
-    assert first['hp_settlement_basis'] == 'atomic_hp_v3_or_legacy_fallback'
+    assert first['hp_settlement_basis'] == 'atomic_hp_v4_or_legacy_fallback'
     observer.records = deepcopy(records)
     assert capture.sample() == first
     assert records == raw and observer.acknowledged == control['sequence']
@@ -87,7 +87,7 @@ def test_direct_owned_interval_rejects_identity_and_in_scope_changes(direct_repo
     if report['mark'].get('error'):
         assert not commits
     else:
-        resolved = atomic_hp_resolutions(report['events'], 8, 3)
+        resolved = atomic_hp_resolutions(report['events'], 8, 4)
         child_hits = [event['sequence'] for event in report['events']
                       if event['kind'] == 'damage_settlement' and event.get('source') == INTERVAL_CID]
         assert all(resolved[number] is None for number in child_hits)

@@ -30,8 +30,10 @@ def lane(data):
     return data['statistics']['rows']['a']['settled_damage']
 
 
-def test_new_hp_source_summary_survives_save_and_readback_without_changing_other_fields(tmp_path):
+@pytest.mark.parametrize('capability', [3, 4])
+def test_new_hp_source_summary_survives_save_and_readback_without_changing_other_fields(tmp_path, capability):
     data = summary()
+    data['statistics']['atomic_hp_settlement_version'] = capability
     saved = BattleRecord.from_dict(data)
     history = BattleHistory(tmp_path)
     assert history.save(saved).written
@@ -219,11 +221,12 @@ def test_direct_boss_hp_evidence_and_nested_settlement_must_match_when_both_pres
         BattleRecord.from_dict(data)
 
 
-def test_native_player_rows_validate_hp_evidence_at_their_own_statistics_capability(tmp_path):
+@pytest.mark.parametrize('capability', [3, 4])
+def test_native_player_rows_validate_hp_evidence_at_their_own_statistics_capability(tmp_path, capability):
     data = native_record()
     player = data['last_sample']['multiplayer']['players'][2]
     stats = player['statistics']
-    stats.update(damage_settlement_version=8, atomic_hp_settlement_version=3)
+    stats.update(damage_settlement_version=8, atomic_hp_settlement_version=capability)
     actor, = player['actor_ledgers']
     target = actor['ledger']
     hp = target['known_hp_damage']

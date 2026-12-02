@@ -147,7 +147,7 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
     for interval in intervals:
         _require(isinstance(interval, dict) and interval.keys() == fields
                  and type(interval['version']) is int
-                 and interval['version'] in ((1, 2) if body['version'] == 3 else (1,))
+                 and interval['version'] in ((1, 2) if body['version'] in (3, 4) else (1,))
                  and _integer(interval['frame_id']), 'invalid interval fields')
         direct = interval['version'] == 2
         owner = interval['frame_id']
@@ -273,7 +273,8 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
         stack.extend((child, True) for child in children_by_parent.get(frame_id, ()))
 
 
-def _commit(record, pending, resolutions, version, finishes, target_observations, used_finishes, fresh_floor):
+def _commit(record, pending, resolutions, components, version, finishes, target_observations,
+            used_finishes, component_finishes, fresh_floor):
     proof = record.get('proof')
     body = proof.get(COMMIT) if isinstance(proof, dict) else None
     allowed = {'sequence', 'frame', 'game_time', 'source', 'kind', 'amount', 'proof'}
@@ -281,8 +282,10 @@ def _commit(record, pending, resolutions, version, finishes, target_observations
              and isinstance(proof, dict) and proof.keys() == {'method', COMMIT}
              and proof['method'] == COMMIT, 'invalid receipt envelope')
     fields = {'version', 'root_frame_id', 'complete', 'targets', 'frames'}
-    if version in (2, 3):
+    if version in (2, 3, 4):
         fields.add('intervals')
+    if version == 4:
+        fields.update(('components', 'component_omitted'))
     _require(record.get('source') is None and type(record.get('amount')) is int
              and record['amount'] == 0 and isinstance(body, dict)
              and body.keys() == fields and type(body['version']) is int and body['version'] == version
@@ -348,15 +351,21 @@ def _commit(record, pending, resolutions, version, finishes, target_observations
         if target['verified']:
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
                      'frame sum does not conserve')
-    if version in (2, 3):
+    if version in (2, 3, 4):
         _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions,
                            fresh_floor)
+    if version == 4:
+        # This independent component axis shares the one validated HP tree.
+        # Nothing is reduced or acknowledged until the whole prefix passes.
+        from atomic_components import resolve_components
+        components.update(resolve_components(record, body, nodes, hits, resolutions, finishes,
+            target_observations, used_finishes, component_finishes, fresh_floor))
     del pending[root]
 
 
-def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequence=None,
-                          baseline_sequence=0, receipts=None):
-    """Return only numeric HP overrides (None means explicit legacy fallback).
+def atomic_settlement_resolutions(events, version, commit_version=None, *, accepted_sequence=None,
+                                  baseline_sequence=0, receipts=None):
+    """Return HP overrides and trusted component decisions from one preflight.
 
     A complete bounded prefix is validated first. No raw record is changed and
     no money is reduced until every pending hit has a matching root receipt.
@@ -373,14 +382,15 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
                 proof = event.get('proof')
                 _require(event.get('kind') != COMMIT
                          and not (isinstance(proof, dict) and PENDING in proof), 'undeclared atomic HP input')
-        return {}
+        return {}, {}
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
-    _require(type(commit_version) is int and commit_version in (1, 2, 3), 'unsupported commit capability')
+    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4), 'unsupported commit capability')
     fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
-    if commit_version in (2, 3):
+    if commit_version in (2, 3, 4):
         _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')
-    pending, resolutions, closed_roots = {}, {}, set()
+    pending, resolutions, components, closed_roots = {}, {}, {}, set()
     finishes, target_observations, used_finishes = {}, {}, set()
+    component_finishes = {}
     previous = None
     for event in events:
         _require(isinstance(event, dict), 'invalid event')
@@ -397,7 +407,7 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
             continue
         previous = event
         kind = event.get('kind')
-        if commit_version in (2, 3) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
+        if commit_version in (2, 3, 4) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
             number = event['sequence']
             if kind == 'enemy_finish':
                 _require(number not in finishes, 'repeated terminal observation')
@@ -416,8 +426,8 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
         _require(_integer(event.get('frame'), zero=True) and _number(event.get('game_time'), positive=True),
                  'invalid atomic event clock')
         if commit:
-            _commit(event, pending, resolutions, commit_version, finishes, target_observations, used_finishes,
-                    fresh_floor)
+            _commit(event, pending, resolutions, components, commit_version, finishes, target_observations,
+                    used_finishes, component_finishes, fresh_floor)
             closed_roots.add(event['proof'][COMMIT]['root_frame_id'])
             continue
         marker = proof[PENDING]
@@ -437,4 +447,11 @@ def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequ
         hits[event['sequence']] = event
         frame_ids.add(frame_id)
     _require(not pending, 'bounded prefix ends before root commit')
-    return resolutions
+    return resolutions, components
+
+
+def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequence=None,
+                          baseline_sequence=0, receipts=None):
+    """Compatibility API: numeric HP overrides, after the complete preflight."""
+    return atomic_settlement_resolutions(events, version, commit_version,
+        accepted_sequence=accepted_sequence, baseline_sequence=baseline_sequence, receipts=receipts)[0]

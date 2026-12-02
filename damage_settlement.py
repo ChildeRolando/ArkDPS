@@ -123,7 +123,7 @@ class DamageSettlement:
             self.recent.popleft()
 
     def result(self, start, now, end, *, stream_complete, missing_hits=0, live=True, boss=False,
-               include_overkill=False, include_hp_evidence=False):
+               include_overkill=False, include_hp_evidence=False, independent_overkill=False):
         begin = max(start, now - 5)
         recent = [hit for hit in self.recent
                   if (begin < hit[0] or begin == start == hit[0]) and hit[0] <= end]
@@ -215,7 +215,8 @@ class DamageSettlement:
             result['hp_evidence'] = dict(version=1, observed_hits=self.hits,
                                          **self.hp_evidence, missing_hits=missing_hits)
         if include_overkill:
-            overkill_complete = complete and self.overkill_hits == hits
+            overkill_complete = ((stream_complete and missing_hits == 0) if independent_overkill else complete)
+            overkill_complete = overkill_complete and self.overkill_hits == hits
             result.update(
                 overkill_damage=self.overkill if overkill_complete else None,
                 observed_overkill_damage=self.overkill if self.overkill_hits else None,

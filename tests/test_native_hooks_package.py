@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import zipfile
+import subprocess
+import sys
 
 import pytest
 
@@ -20,6 +22,24 @@ HEAD = 'a' * 40
 def test_canonical_event_store_is_in_every_backend_package_inventory():
     assert package.BACKEND.count('event_probe_store.js') == 1
     assert (ROOT / 'event_probe_store.js').is_file()
+
+
+def test_bounded_settlement_readers_are_both_in_the_backend_package_inventory():
+    for module in ('atomic_hp.py', 'atomic_components.py'):
+        assert package.BACKEND.count(module) == 1
+        assert (ROOT / module).is_file()
+
+
+def test_bounded_readers_import_in_an_isolated_collector_directory(tmp_path):
+    for module in ('atomic_hp.py', 'atomic_components.py'):
+        (tmp_path / module).write_bytes((ROOT / module).read_bytes())
+    code = ('import sys; sys.path.insert(0, sys.argv[1]); '
+            'from atomic_hp import atomic_settlement_resolutions; '
+            'from atomic_components import ComponentResolution; '
+            'assert atomic_settlement_resolutions([], 8, 4) == ({}, {}); '
+            'assert ComponentResolution(None, None, None, None, False).terminal is None')
+    subprocess.run([sys.executable, '-I', '-c', code, str(tmp_path)], cwd=tmp_path, check=True,
+                   capture_output=True, text=True, timeout=10)
 
 
 def test_archive_variant_preserves_existing_names():
@@ -355,7 +375,7 @@ def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(t
     assert env.verifications[0][1] == dict(internal_backend=False)
     assert release['frida'] is None and release['frida_wheel_sha256'] is None and release['native_pc_gadget'] is None
     assert not any(key in release for key in ('frida_server', 'update_protocol', 'native_pc_event_backend', 'internal_event_backend'))
-    for name in ('app.py', 'desktop_launcher.py', 'release_identity.py',
+    for name in ('app.py', 'desktop_launcher.py', 'release_identity.py', 'atomic_hp.py', 'atomic_components.py',
                  'native_pc/native_hook_source.py', 'native_pc/native_hook_runtime.py', 'native_pc/internal_event_source.py'):
         assert 'collector/' + name in files
     assert all('cache-secret' not in name and 'cached.dll' not in name for name in files)

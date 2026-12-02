@@ -42,6 +42,7 @@ def check_splash(report, target_count):
     hits = {event["sequence"]: event for event in events if event["kind"] == "damage_settlement"}
     hit_count = 1 + (target_count - 1) * 3
     settle = root_commit(events)
+    assert report['mark']['atomic_hp_settlement_version'] == settle['version'] == 4
     assert report["mark"]["overflowed_transactions"] == 0
     assert report["mark"]["atomic_hp_pending_frames"] == 0
     assert len(hits) == len(settle["frames"]) == hit_count
@@ -62,7 +63,7 @@ def check_splash(report, target_count):
             assert target["total_hp_debit"] == pytest.approx(3)
             assert target["unattributed_hp_debit"] == target["unbound_hp_debit"] == 0
     before = deepcopy(events)
-    resolved = atomic_hp_resolutions(events, 8, 3)
+    resolved = atomic_hp_resolutions(events, 8, 4)
     assert resolved.keys() == hits.keys()
     assert resolved.pop(root_seq) == pytest.approx(ROOT_HP)
     assert resolved == {frame["event_sequence"]: 1 for frame in children}
@@ -149,7 +150,8 @@ def test_v8_roots_beyond_capacity_keep_legacy_amounts(case, limit, cause):
         event["kind"] == "damage_settlement" and "atomic_hp_pending" not in event["proof"]
         for event in events
     )
-    resolved = atomic_hp_resolutions(events, 8, 3)
+    assert report['mark']['atomic_hp_settlement_version'] == settle['version'] == 4
+    resolved = atomic_hp_resolutions(events, 8, 4)
     assert resolved
     assert all(value is None for value in resolved.values())
     assert {note["ledger"]["transaction_incomplete_cause"] for note in report["notes"]} == {

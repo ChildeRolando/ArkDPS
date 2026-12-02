@@ -1,0 +1,208 @@
+"""Independent component facts from the bounded canonical settlement reader.
+
+The validated HP tree and raw hits belong to atomic_hp. This module validates
+only the additional component axis and returns immutable consumer decisions;
+it keeps no receipts, event cache or second damage ledger.
+"""
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+import json
+import re
+
+MAX_COMPONENT_BYTES = 2 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class ComponentResolution:
+    nominal: float | None
+    shield: float | None
+    mitigation: tuple | None
+    terminal: str | None
+    shield_total_known: bool
+
+
+def resolve_components(record, body, nodes, hits, hp, finishes, observations, used_finishes,
+                       component_finishes, fresh_floor):
+    # Import at call time: atomic_hp owns shared primitive and identity checks.
+    from atomic_hp import MAX_FRAMES, _integer, _number, _require, _same_clock_scope, _verify_hit_identity
+
+    facts = body['components']
+    omitted = body['component_omitted']
+    _require(type(facts) is list and len(facts) <= MAX_FRAMES
+             and _integer(omitted, zero=True) and len(facts) + omitted <= len(nodes),
+             'invalid component bound')
+    try:
+        size = len(json.dumps(facts, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8'))
+    except (ValueError, TypeError, OverflowError, UnicodeError, RecursionError) as exc:
+        raise ValueError('atomic HP: invalid component serialization') from exc
+    _require(size <= MAX_COMPONENT_BYTES, 'component byte budget exceeded')
+    if not facts:
+        return {}
+
+    # One linear tree walk indexes positive descendants. No HP proof is rerun.
+    children, starts, ends, positives = {}, {}, {}, {}
+    for frame_id, node in nodes.items():
+        children.setdefault(node['parent_frame_id'], []).append(frame_id)
+    stack = [(body['root_frame_id'], True)]
+    position = 0
+    while stack:
+        frame_id, entering = stack.pop()
+        if not entering:
+            ends[frame_id] = position
+            continue
+        starts[frame_id] = position
+        node = nodes[frame_id]
+        if _number(node['hp_loss'], positive=True) and node['hp_loss'] > 0:
+            positives.setdefault(node['target_index'], []).append(position)
+        position += 1
+        stack.append((frame_id, False))
+        stack.extend((child, True) for child in reversed(children.get(frame_id, ())))
+    intervals = {interval['frame_id']: interval for interval in body['intervals']}
+    own_finishes = {interval['finish_sequence']: interval['frame_id'] for interval in body['intervals']
+                    if interval['finish_sequence'] is not None}
+    layers, result, owners = {}, {}, set()
+    total_layers = 0
+    fields = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
+              'source_instance_uid', 'nominal', 'mitigation', 'shield_layers', 'terminal'}
+    layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
+                    'before', 'after', 'absorbed', 'incoming'}
+    for fact in facts:
+        _require(type(fact) is dict and fact.keys() == fields and type(fact['version']) is int
+                 and fact['version'] == 1 and _integer(fact['frame_id']), 'invalid component fields')
+        owner = fact['frame_id']
+        node = nodes.get(owner)
+        _require(node is not None and owner not in owners, 'invalid or repeated component owner')
+        owners.add(owner)
+        target = body['targets'][node['target_index']]
+        hit = hits.get(node['event_sequence'])
+        _require(hit is not None and target['target_uid'] is not None, 'component lacks original hit')
+        _verify_hit_identity(hit, node, target)
+        _require(_same_clock_scope(hit, record), 'crossed component clock or scope')
+        entered, exited = fact['entry_sequence'], fact['exit_sequence']
+        _require(_integer(entered, zero=True) and entered >= fresh_floor and _integer(exited)
+                 and entered < node['event_sequence'] <= exited < record['sequence'],
+                 'invalid component sequence bounds')
+        _require(isinstance(fact['target_cid'], str) and 0 < len(fact['target_cid']) <= 128
+                 and fact['target_cid'] == hit.get('target')
+                 and _integer(fact['source_instance_uid'])
+                 and type(hit.get('source_instance_uid')) is int
+                 and fact['source_instance_uid'] == hit['source_instance_uid'], 'component identity changed')
+
+        nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
+        if nominal is not None:
+            _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason'}
+                     and nominal['method'] in ('formula_matched_return', 'shield_incoming')
+                     and _number(nominal['amount'], positive=True) and nominal['amount'] > 0
+                     and type(nominal['cancel_reason']) is int and nominal['cancel_reason'] == 0,
+                     'invalid nominal component')
+        if pair is not None:
+            _require(type(pair) is dict and pair.keys() == {'before', 'after'} and nominal is not None
+                     and _number(pair['before'], positive=True) and _number(pair['after'], positive=True)
+                     and pair['before'] >= pair['after'] == nominal['amount'], 'invalid mitigation component')
+        if nominal is not None and nominal['method'] == 'formula_matched_return':
+            _require(pair is not None, 'nominal return lacks independent formula match')
+
+        observed_shield = None
+        if shield is not None:
+            _require(type(shield) is list and len(shield) <= MAX_FRAMES, 'invalid shield component bound')
+            total_layers += len(shield)
+            _require(total_layers <= MAX_FRAMES, 'root shield layer budget exceeded')
+            observed_shield = 0.0 if shield else None
+            for layer in shield:
+                _require(type(layer) is dict and layer.keys() == layer_fields
+                         and type(layer['version']) is int and layer['version'] == 1
+                         and isinstance(layer['layer_id'], str)
+                         and re.fullmatch(r'0x[0-9a-fA-F]{1,16}', layer['layer_id'])
+                         and int(layer['layer_id'], 16) > 0
+                         and _integer(layer['buff_uid']) and isinstance(layer['buff_key'], str)
+                         and 0 < len(layer['buff_key']) <= 200
+                         and _integer(layer['entry_order']) and _integer(layer['exit_order'])
+                         and layer['entry_order'] < layer['exit_order']
+                         and all(_number(layer[key], positive=True)
+                                 for key in ('before', 'after', 'absorbed', 'incoming'))
+                         and layer['absorbed'] > 0 and layer['absorbed'] <= layer['before']
+                         and layer['absorbed'] <= layer['incoming']
+                         and layer['before'] >= layer['after']
+                         and abs(layer['before'] - layer['after'] - layer['absorbed']) <= .01,
+                         'invalid shield layer receipt')
+                key = int(layer['layer_id'], 16)
+                identity = (layer['buff_uid'], layer['buff_key'], target['target_uid'])
+                bucket = layers.setdefault(key, (identity, []))
+                _require(bucket[0] == identity, 'shield layer identity changed')
+                bucket[1].append(layer)
+                observed_shield += layer['absorbed']
+            _require(observed_shield is None or _number(observed_shield, positive=True), 'shield sum overflow')
+        if nominal is not None and nominal['method'] == 'shield_incoming':
+            _require(shield is not None and len(shield) > 0
+                     and nominal['amount'] == min(shield, key=lambda layer: layer['entry_order'])['incoming'],
+                     'nominal incoming lacks first owned shield receipt')
+        old_shield = hit.get('shield_absorbed')
+        selected_shield = old_shield if _number(old_shield, positive=True) else None
+        if observed_shield is not None:
+            # Positive receipts certify an observed lower bound. Preserve a
+            # larger old amount; never turn an empty receipt set into zero.
+            selected_shield = max(selected_shield or 0.0, observed_shield)
+        resolved_hp = hp[node['event_sequence']]
+        known_hp = resolved_hp if resolved_hp is not None else hit['amount']
+        if nominal is not None:
+            _require(nominal['amount'] + .01 >= known_hp + (selected_shield or 0.0),
+                     'nominal component contradicts known effective damage')
+        shield_complete = (hit.get('settlement_complete') is True and resolved_hp is not None
+                           and resolved_hp == hit['amount'] and _number(old_shield, positive=True)
+                           and (observed_shield is None or observed_shield <= old_shield + .01))
+
+        state = None
+        if terminal is not None:
+            _require(type(terminal) is dict and terminal.keys() == {'state', 'finish_sequence'}
+                     and terminal['state'] in ('alive', 'finished') and body['complete']
+                     and resolved_hp is not None, 'invalid terminal component')
+            interval = intervals.get(owner)
+            if owner == body['root_frame_id'] and target['verified']:
+                # Root closing HP is an aggregate. Intervening healing or
+                # MaxHP rebase cannot certify this hit's own terminal state.
+                # Isolated intervals retain their own independently closed
+                # window even when another part of the root later heals.
+                _require(target['total_hp_heal'] == 0 and target['total_maxhp_rebase'] == 0,
+                         'terminal root includes heal or rebase')
+            after = (target['hp_after'] if owner == body['root_frame_id'] and target['verified']
+                     else interval['hp_after'] if interval is not None else None)
+            _require(_number(after, positive=True), 'terminal lacks independent own HP closing')
+            index = positives.get(node['target_index'], ())
+            _require(bisect_left(index, ends[owner]) == bisect_right(index, starts[owner]),
+                     'terminal borrows a positive same-target descendant')
+            state, finish_number = terminal['state'], terminal['finish_sequence']
+            target_observations = observations.get(target['target_uid'], ())
+            begin, stop = bisect_right(target_observations, entered), bisect_right(target_observations, exited)
+            if state == 'alive':
+                _require(after > 0 and finish_number is None and begin == stop, 'contradictory alive component')
+            else:
+                _require(after == 0 and resolved_hp > 0 and _integer(finish_number)
+                         and entered < finish_number < node['event_sequence']
+                         and finish_number not in component_finishes
+                         and (finish_number not in used_finishes or own_finishes.get(finish_number) == owner),
+                         'invalid or repeated component finish')
+                finish = finishes.get(finish_number)
+                proof = finish.get('proof') if finish is not None else None
+                _require(type(proof) is dict and proof.get('method') == 'Enemy.OnFinish'
+                         and finish.get('source', False) is None
+                         and type(finish.get('amount')) is int and finish['amount'] == 0
+                         and type(finish.get('finish_reason')) is int and finish['finish_reason'] != 0
+                         and finish.get('target_instance') == target['target_uid']
+                         and finish.get('target_uid', target['target_uid']) == target['target_uid']
+                         and finish.get('target') == fact['target_cid']
+                         and _number(finish.get('hp_after'), positive=True) and finish['hp_after'] == 0
+                         and _same_clock_scope(finish, hit)
+                         and stop - begin == 1 and target_observations[begin] == finish_number,
+                         'component lacks matching terminal observation')
+                component_finishes[finish_number] = owner
+        result[node['event_sequence']] = ComponentResolution(
+            nominal['amount'] if nominal is not None else None, selected_shield,
+            (pair['before'], pair['after']) if pair is not None else None, state, shield_complete)
+
+    for _, receipts in layers.values():
+        receipts.sort(key=lambda layer: layer['entry_order'])
+        for left, right in zip(receipts, receipts[1:]):
+            _require(left['exit_order'] <= right['entry_order']
+                     and abs(left['after'] - right['before']) <= .01,
+                     'overlapping, repeated or disconnected shield layer receipts')
+    return result

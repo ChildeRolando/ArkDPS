@@ -14,6 +14,7 @@ from math import isclose, isfinite
 from boss_catalog import classify_boss
 from damage_settlement import DamageSettlement, observed_amount, extend_activity
 from deployment_lifecycle import DeploymentLifecycle
+from atomic_components import ComponentResolution
 from source_classification import classify_unmapped_source
 
 # Native DamageType values used by the verified 2.7.91 event probe.
@@ -418,10 +419,14 @@ class Statistics:
 
     def record_damage_settlement(self, when, state, owner, actor, source, target, target_uid, instance,
                                  hp, shield, complete, kind, nominal, before, after, *, killed=None,
-                                 settled_after_nested_kill=False, world_only=False, hp_evidence=None):
+                                 settled_after_nested_kill=False, world_only=False, hp_evidence=None,
+                                 damage_components=None):
         """Record each confirmed component, preserving independently verified neighbors."""
         if hp_evidence is not None and type(hp_evidence) is not bool:
             raise ValueError('invalid HP evidence flag')
+        if damage_components is not None and (type(damage_components) is not ComponentResolution
+                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version != 4):
+            raise ValueError('invalid component decision')
         if self.legacy_observation_mode:
             # A legacy-only declaration and a native settlement certificate
             # cannot describe the same observer stream. Retain prior facts,
@@ -441,6 +446,15 @@ class Statistics:
             return
         if source is not None and classify_unmapped_source(source) is not None:
             return
+        if damage_components is not None:
+            if damage_components.nominal is not None:
+                nominal = damage_components.nominal
+            if damage_components.shield is not None:
+                if observed_amount(shield) and damage_components.shield > shield + .01:
+                    complete = False
+                shield = damage_components.shield
+            if damage_components.mitigation is not None:
+                before, after = damage_components.mitigation
         hp_valid = observed_amount(hp)
         shield_valid = observed_amount(shield)
         hp_evidence = hp_evidence if hp_valid else None
@@ -464,6 +478,16 @@ class Statistics:
                     overkill = residual
                 elif residual <= 0.01:
                     overkill = 0.0
+        if damage_components is not None:
+            if damage_components.terminal == 'alive':
+                overkill = 0.0
+            elif damage_components.terminal == 'finished':
+                # A positive layer sum is only a lower bound. A lethal excess
+                # needs the retained complete legacy shield, unchanged HP and
+                # an independently closed terminal observation for this hit.
+                overkill = (max(0.0, nominal - hp - shield)
+                    if damage_components.shield_total_known and hp_valid and nominal is not None
+                    and shield_valid else None)
         if state != 'local' or owner is None or not valid_target:
             if world_only:
                 self.observe_enemy_damage(complete=False)
@@ -493,7 +517,9 @@ class Statistics:
             if source is not None and element:
                 self.discard_settlement_bar(target_uid)
             return
-        if self.mitigation_probe_incomplete or nominal is None or not self._mitigation_pair(nominal, before, after):
+        independent_pair = damage_components is not None and damage_components.mitigation is not None
+        if ((self.mitigation_probe_incomplete and not independent_pair)
+                or nominal is None or not self._mitigation_pair(nominal, before, after)):
             before = after = None
         if source is None and element and nominal is not None:
             self.settlement_supplements[owner] = self.settlement_supplements.get(owner, 0.0) + nominal
@@ -552,8 +578,10 @@ class Statistics:
         row = meter.result(self.event_coverage_start, self.now, end, stream_complete=stream_complete,
                            missing_hits=missing, live=self.end_time is None and self.event_terminal_time_known, boss=boss,
                            include_overkill=self.damage_settlement_version >= 7,
+                           independent_overkill=(self.damage_settlement_version == 8
+                                                 and self.atomic_hp_settlement_version == 4),
                            include_hp_evidence=(self.damage_settlement_version == 8
-                                                and self.atomic_hp_settlement_version == 3))
+                                                and self.atomic_hp_settlement_version in (3, 4)))
         if not self.event_terminal_time_known:
             row['observed_dps'] = None
             row['terminal_time_known'] = False
@@ -2108,7 +2136,7 @@ class Statistics:
         }
         if self.settlement_enabled and self.damage_settlement_version == 8:
             result['damage_settlement_version'] = 8
-            if self.atomic_hp_settlement_version in (2, 3):
+            if self.atomic_hp_settlement_version in (2, 3, 4):
                 capability = int(self.atomic_hp_settlement_version)
                 result['atomic_hp_settlement_version'] = capability
                 result['hp_settlement_basis'] = f'atomic_hp_v{capability}_or_legacy_fallback'

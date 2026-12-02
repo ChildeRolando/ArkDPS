@@ -70,7 +70,7 @@ def test_interval_receipt_adopts_through_ordinary_capture_without_shadow_notes(i
         assert report['replay']['late_live_reads'] == 0 and all(report['replay']['complete'])
     _, observer, capture, records = ordinary(report, 'mumu' if case == 'mumu' else 'native_pc')
     control, body = raw_commit(records)
-    assert report['mark']['atomic_hp_settlement_version'] == body['version'] == 3
+    assert report['mark']['atomic_hp_settlement_version'] == body['version'] == 4
     interval, = (item for item in body['intervals'] if item['version'] == 1)
     direct, = (item for item in body['intervals'] if item['version'] == 2)
     assert direct['hp_before'] == 120 and direct['hp_after'] == 80 and direct['hp_debit'] == 40
@@ -250,7 +250,7 @@ def terminal_history_roundtrip(report, tmp_path):
     collector.lifecycle['battle'] = None
     end = runtime.poll(collector, observer)
     assert end.events['drain']['events'] == raw and records == raw
-    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 3
+    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == report['mark']['atomic_hp_settlement_version']
     assert [call for call in calls if call[0] == 'ack'] == [('ack', len(records))]
     archive, = runtime.sessions.pop_archives()
     assert archive['event_status'] == 'finished'

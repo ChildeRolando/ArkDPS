@@ -170,8 +170,8 @@ def test_state3_destroy_tail_is_journaled_then_consumed_then_ack_without_native_
     runtime.record = lambda observation: order.append('journal:' + observation.kind)
     accept = BattleStatisticsAdapter.accept_event
     monkeypatch.setattr(BattleStatisticsAdapter, 'accept_event',
-        lambda self, hp_evidence=None, /, **event:
-            (order.append('event:' + str(event['sequence'])), accept(self, hp_evidence, **event))[1])
+        lambda self, hp_evidence=None, damage_components=None, /, **event:
+            (order.append('event:' + str(event['sequence'])), accept(self, hp_evidence, damage_components, **event))[1])
     commit = observer.commit_events
     observer.commit_events = lambda sequence: (order.append('ack:' + str(sequence)), commit(sequence))[1]
     monkeypatch.setattr(BattleStatisticsAdapter, 'update',
@@ -296,15 +296,17 @@ def pending_atomic_battle(capability=1):
 
 
 @pytest.mark.parametrize('new_hits', [False, True])
-@pytest.mark.parametrize('capability', [1, 2, 3])
+@pytest.mark.parametrize('capability', [1, 2, 3, 4])
 def test_v8_terminal_destroy_tail_keeps_raw_fence_separate_from_hp_capability(new_hits, capability):
     from test_atomic_hp_protocol import prefix
 
     current, runtime, observer, records, calls, closed, _ = pending_atomic_battle(capability)
     if new_hits:
         records.extend(prefix())
-        if capability in (2, 3):
+        if capability in (2, 3, 4):
             records[-1]['proof']['atomic_hp_commit'].update(version=capability, intervals=[])
+        if capability == 4:
+            records[-1]['proof']['atomic_hp_commit'].update(components=[], component_omitted=0)
         for record in records:
             record['game_time'] = 10.
     closed[0] = True

@@ -12,7 +12,7 @@ from test_pc_serial_clock_reset_end import CollectorClockBattle
 from test_atomic_hp_protocol import prefix
 
 
-@pytest.fixture(params=[1,2,3])
+@pytest.fixture(params=[1,2,3,4])
 def case(monkeypatch,request):
     import test_autochess_scope_end
     capability=request.param
@@ -30,8 +30,10 @@ def case(monkeypatch,request):
                 control=deepcopy(prefix()[-1]);control.update(sequence=e['sequence']+1,frame=e['frame'],game_time=e['game_time'])
                 control['native_autochess_scope']=deepcopy(e['native_autochess_scope'])
                 body=control['proof']['atomic_hp_commit'];body['root_frame_id']=root
-                if capability in (2, 3):
+                if capability in (2, 3, 4):
                     body.update(version=capability, intervals=[])
+                if capability == 4:
+                    body.update(components=[], component_omitted=0)
                 body['targets']=[dict(target_instance=e['target_instance'],target_uid=e['target_uid'],verified=True,
                     hp_before=1000,hp_after=1000-hp,total_hp_debit=hp,total_hp_heal=0,total_maxhp_rebase=0,
                     attributed_hp_debit=hp,event_bound_hp_debit=hp,unattributed_hp_debit=0,unbound_hp_debit=0)]

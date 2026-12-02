@@ -563,20 +563,31 @@ function nativeCapturePlan(name,address,metadata){
   profile='buff';clock('entry');clock('leave',true);
  }else if(normalized==='BlockDamage._AssignDynamicVar'){
   profile='shield';
-  add('entry','buff.key_pointer','parent_ref',0,[],0x208,8,{required:false});
-  add('entry','buff.key','parent_ref',0,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
-  add('entry','buff.source','parent_ref',0,[],0x18,8,{required:false});add('entry','buff.shield','parent_ref',0,[],0x27c,1,{required:false});
-  entity('entry','buff.source_actor',0,[0x18],true,'parent_ref','uid',{born:false,hp:false});
   for(const phase of ['entry','leave']){
    clock(phase);const root=phase==='entry'?'arg':'entry_ref';
+   // The Buff is held by this callback's native TLS parent until its return.
+   // Copy both identities here; a later parent/child replay cannot supply them.
+   for(const [name,offset,bytes] of [['class',0,8],['source',0x18,8],['blackboard',0xb8,8],['key_pointer',0x208,8],['uid',0x218,4],['shield',0x27c,1]])
+    add(phase,'buff.'+name,'parent_ref',0,[],offset,bytes,{required:false});
+   add(phase,'buff.key','parent_ref',0,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
+   entity(phase,'buff.source_actor',0,[0x18],true,'parent_ref','uid',{born:false,hp:false});
    if(phase==='entry'){
     add(phase,'modifier.target',root,2,[],0x10,8);
     add(phase,'modifier.amount',root,2,[],0x30,8);
     add(phase,'modifier.target.uid',root,2,[0x10],0x18,4,{required:false});
    }
+   // Missing component identity affects shield evidence, never HP settlement.
+   for(const [offset,bytes] of [[0,8],[0x10,8],[0x30,8],[0x60,4],[0x68,4],[0x70,4]])
+    add(phase,'shield.modifier',root,2,[],offset,bytes,{required:false});
+   entity(phase,'shield.source',2,[0],true,null,false,{born:false,hp:false});
+   entity(phase,'shield.target',2,[0x10],true,null,false,{born:false,hp:false});
+   // Count alone cannot detect an entries-array replacement with the same
+   // number of keys. Independently bracket the held array pointer as well.
+   add(phase,'blackboard.array_open',root,1,[],0x10,8,{guard_id:3,guard_side:'before'});
    const count=add(phase,'blackboard.count',root,1,[],0x18,4,{guard_id:2,guard_side:'before'});
    add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,stop_utf16_literal:'dynamic',guard_id:2,guard_side:'member'});
    add(phase,'blackboard.close',root,1,[],0x18,4,{guard_id:2,guard_side:'after'});
+   add(phase,'blackboard.array_close',root,1,[],0x10,8,{guard_id:3,guard_side:'after'});
   }
  }else if(normalized.startsWith('BattleFormula.')||normalized==='AttackInfo.GetFinalAtk'||normalized==='Modifier.NewDamageModifierAfterCalculate'){
   // Formula candidates never stamp event scope or attribute a player. Keep

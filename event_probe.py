@@ -307,6 +307,7 @@ def event_processing_payload(record, *, atomic_hp=None):
     # replay record, but never forward diagnostics to the statistics API.
     payload.pop('atomic_settlement', None)
     payload.pop('hp_evidence', None)
+    payload.pop('damage_components', None)
     if payload.get('kind') == 'elemental_bar':
         marker = proof.get('native_enemy_bar_birth') if isinstance(proof, dict) else None
         if (isinstance(marker, dict) and marker.keys() == {'version', 'sequence_after_born', 'epoch_after_born', 'modifier_enter_epoch'}
@@ -1177,7 +1178,7 @@ def atomic_hp_settlement_capability(source):
         return None
     wire = source.get('partial_damage_version')
     capability = source.get('atomic_hp_settlement_version')
-    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3):
+    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3, 4):
         return capability
     return None
 

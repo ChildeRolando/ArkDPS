@@ -21,7 +21,7 @@ from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, co
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
-from atomic_hp import atomic_hp_provenance, atomic_hp_resolutions
+from atomic_hp import atomic_hp_provenance, atomic_settlement_resolutions
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
 
@@ -1271,7 +1271,7 @@ class MultiplayerBattleStatistics:
             if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
                                    or e['sequence'] > sequence for e in drained.get('events', ())):
                 raise ValueError('atomic HP requires a bounded root-complete prefix')
-            hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
+            hp_resolutions, components = atomic_settlement_resolutions(drained.get('events', ()), version, capability,
                 accepted_sequence=self._sequence if self._baseline is not None else None,
                 baseline_sequence=partial['after'] if partial is not None else self._baseline or 0,
                 receipts=self._received)
@@ -1391,7 +1391,7 @@ class MultiplayerBattleStatistics:
                     world_receipt = (self._native_mode and (event['kind'] in ENEMY_STATE_KINDS
                         or event['kind'] == 'elemental_burst' and event.get('source') is None))
                     player.stream.accept(None, unresolved_source_keys, skip_scope or world_receipt, False,
-                        state == 'owned' and not entry.is_token, hp_evidence,
+                        state == 'owned' and not entry.is_token, hp_evidence, components.get(event['sequence']),
                         session=player.statistics.session,
                         settlement_identity=identity, replay_record=event, **payload)
                 if self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':

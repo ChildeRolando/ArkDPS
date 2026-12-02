@@ -55,7 +55,7 @@ SHARED_EXTRA = {'licenses/' + FRIDA_SERVER_LICENSE_NAME}
 # WPF client renders every surface itself.
 TK_MARKERS = ('tkinter', '_tkinter', '/tcl', 'tcl/', 'tk8.', 'tcl8.', 'tk86t', 'tcl86t')
 BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', 'battle_share.py', 'boss_catalog.py',
-           'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py', 'atomic_hp.py',
+           'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py', 'atomic_hp.py', 'atomic_components.py',
            'deployment_lifecycle.py',
            'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_observer.py', 'event_probe.py', 'event_stream.py',
            'frida_provision.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
@@ -709,9 +709,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
             '确认可用后退出游戏，再退出 ArkDPS。\n')
     if atomic_hp_main:
-        readme += ('\nAtomic HP v8 development preview\n'
-            'Canonical root commits resolve HP at the original hit sequence. Raw events stay immutable.\n'
-            'Only verified HP is adopted; shield, nominal, skill evidence and overkill keep their own rules.\n'
+        readme += ('\nAtomic ledger v8 development preview (capability 4)\n'
+            'Canonical root commits resolve independently proved components at the original hit sequence. Raw events stay immutable.\n'
+            'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
+            'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
             'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
             'Enable debug mode before battle; keep captures and history for comparison.\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
@@ -854,7 +855,7 @@ def main():
     parser.add_argument('--atomic-ledger-wire', action='store_true',
                         help='test build: run and journal the shadow atomic settlement ledger by default')
     parser.add_argument('--atomic-hp-main', action='store_true',
-                        help='development-only v8 canonical HP-component adoption; requires --dev-label')
+                        help='development-only v8 independent ledger components; requires --dev-label')
     parser.add_argument('--dev-label',
                         help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()

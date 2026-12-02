@@ -3,7 +3,7 @@
 The observer must serialize marks with callback entry/exit and retain numbered
 records until the host has committed the corresponding watermark.
 """
-from atomic_hp import atomic_hp_provenance, atomic_hp_resolutions
+from atomic_hp import atomic_hp_provenance, atomic_settlement_resolutions
 from collections import deque
 from copy import deepcopy
 
@@ -557,7 +557,7 @@ class LiveEventCapture:
                 raise StreamGap('retained partial prefix is not this initial captured window')
             try:
                 prior_stream = self.adapter.event_stream
-                hp_resolutions = atomic_hp_resolutions(drained.get('events', ()), version, capability,
+                hp_resolutions, components = atomic_settlement_resolutions(drained.get('events', ()), version, capability,
                     accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
                     baseline_sequence=(partial['after'] if partial is not None else
                                        prior_stream.baseline_sequence if prior_stream is not None else 0),
@@ -570,7 +570,7 @@ class LiveEventCapture:
                     raise StreamGap('retained partial prefix cannot replace a verified zero origin')
                 if origin is not None:
                     try:
-                        hp_resolutions = atomic_hp_resolutions(origin[1], version, capability)
+                        hp_resolutions, components = atomic_settlement_resolutions(origin[1], version, capability)
                     except ValueError as exc:
                         raise StreamGap(str(exc)) from exc
                 self.baseline_sequence = 0 if origin is not None else partial['after'] if partial is not None else sequence
@@ -650,7 +650,7 @@ class LiveEventCapture:
                     # before this frame's roster could change its attribution.
                     continue
                 payload = event_processing_payload(event, atomic_hp=hp_resolutions)
-                self.adapter.accept_event(atomic_hp_provenance(event, hp_resolutions),
+                self.adapter.accept_event(atomic_hp_provenance(event, hp_resolutions), components.get(event['sequence']),
                                           session=sample['session'], refresh_result=False,
                                           replay_record=event if contract.raw_replay or atomic_mode else None, **payload)
             self._atomic_hp_capability = capability

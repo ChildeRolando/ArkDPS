@@ -10,6 +10,7 @@ from math import isfinite
 
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
+from atomic_components import ComponentResolution
 from event_probe import BarrierBusy, StreamGap, contract_for
 
 
@@ -122,7 +123,7 @@ class EventStream:
         for key in source_keys or (source,):
             self.statistics.mark_settlement_skill_unassigned(key, method, reason)
 
-    def accept(self, verified_skill_end_owner=None, unresolved_source_keys=(), skip_scope=False, world_only=False, verified_body_source=False, hp_evidence=None, /, *, session, sequence, frame,
+    def accept(self, verified_skill_end_owner=None, unresolved_source_keys=(), skip_scope=False, world_only=False, verified_body_source=False, hp_evidence=None, damage_components=None, /, *, session, sequence, frame,
                game_time, source, kind, amount,
                target=None, real_delta=None, hp_before=None, hp_after=None,
                killed=None, target_type=None, damage_type=None,
@@ -172,6 +173,10 @@ class EventStream:
                 or type(self.statistics.damage_settlement_version) is not int
                 or self.statistics.damage_settlement_version != 8):
             self._fail('invalid consumer HP evidence decision')
+        if damage_components is not None and (type(damage_components) is not ComponentResolution
+                or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
+                or self.statistics.atomic_hp_settlement_version != 4):
+            self._fail('invalid consumer component decision')
         if kind == 'atomic_hp_commit':
             if (type(self.statistics.damage_settlement_version) is not int
                     or self.statistics.damage_settlement_version != 8 or source is not None
@@ -271,7 +276,7 @@ class EventStream:
                     game_time, state, owner, actor, source, target, target_uid, target_instance, amount, shield_absorbed,
                     settlement_complete, damage_type, nominal_amount, mitigation_before, mitigation_after,
                     killed=killed, settled_after_nested_kill=settled_after_nested_kill,
-                    world_only=world_only, hp_evidence=hp_evidence)
+                    world_only=world_only, hp_evidence=hp_evidence, damage_components=damage_components)
             elif world_only and kind == 'elemental_bar':
                 # The ordinary settlement-bar reducer below owns the witness;
                 # a shared world has no actor engagement or legacy damage row.
