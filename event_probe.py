@@ -2405,7 +2405,71 @@ def contract_for(probe=None, sample=None, descriptor=None):
     return contract
 
 
-def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None):
+_ATOMIC_PUBLICATION_PAGE_EVENTS = 512
+_ATOMIC_PUBLICATION_PAGES = 256
+_ATOMIC_PUBLICATION_BYTES = 32 * 1024 * 1024
+
+
+def atomic_publication_supports_pages(mark):
+    publication = mark.get('native_publication')
+    return (type(mark.get('partial_damage_version')) is int and mark['partial_damage_version'] == 8
+            and type(mark.get('atomic_hp_settlement_version')) is int and mark['atomic_hp_settlement_version'] == 1
+            and isinstance(publication, dict) and type(publication.get('bounded_read_version')) is int
+            and publication['bounded_read_version'] == 1 and isinstance(publication.get('token'), str))
+
+
+def read_atomic_publication_pages(request, operation, after, through, publication):
+    """Assemble one bounded v8 prefix from the same immutable publication."""
+    if (type(after) is not int or type(through) is not int
+            or not 0 <= after <= through or through - after > _ROUND_START_PREFIX_LIMIT):
+        raise StreamGap('invalid bounded atomic HP publication range')
+    cursor = after
+    events, contexts = [], []
+    envelope = None
+    size = 0
+    token = publication['token']
+    terminal = operation == 'terminal_read'
+    for _ in range(_ATOMIC_PUBLICATION_PAGES):
+        requested = min(cursor + _ATOMIC_PUBLICATION_PAGE_EVENTS, through)
+        options = dict(publication_token=token, bounded_read_version=1)
+        if terminal:
+            options['terminal_through'] = through
+        page = request(operation, after=cursor, through=requested, **options)
+        if isinstance(page, dict) and page.get('retry') and not (page.get('error') or page.get('stopped')):
+            retry = TerminalReadRetry if terminal else ObserverReadRetry
+            raise retry('bounded atomic HP publication page is unavailable')
+        if (not isinstance(page, dict) or page.get('error') or page.get('stopped')
+                or not NativePcBinding._same(page.get('bounded_read_version'), 1)
+                or not NativePcBinding._same(page.get('native_publication'), publication)
+                or not NativePcBinding._same(page.get('after'), cursor)
+                or type(page.get('through')) is not int
+                or not cursor <= page['through'] <= requested
+                or (cursor < through and page['through'] == cursor)
+                or not isinstance(page.get('events'), list) or not isinstance(page.get('hp_context'), list)
+                or len(page['events']) != page['through'] - cursor):
+            raise StreamGap('bounded atomic HP publication page changed its source or range')
+        if any(not isinstance(event, dict) or not NativePcBinding._same(event.get('sequence'), sequence)
+               for sequence, event in enumerate(page['events'], cursor + 1)):
+            raise StreamGap('bounded atomic HP publication page is not contiguous')
+        evidence = {key: value for key, value in page.items()
+                    if key not in ('after', 'through', 'events', 'hp_context', 'bounded_read_version')}
+        if envelope is None:
+            envelope = evidence
+        elif not NativePcBinding._same(evidence, envelope):
+            raise StreamGap('bounded atomic HP publication page changed its watermark or quality')
+        size += len(json.dumps(page['events'], ensure_ascii=True, allow_nan=False, separators=(',', ':')))
+        size += len(json.dumps(page['hp_context'], ensure_ascii=True, allow_nan=False, separators=(',', ':')))
+        if size > _ATOMIC_PUBLICATION_BYTES:
+            raise StreamGap('bounded atomic HP publication exceeds the prefix byte budget')
+        events.extend(page['events'])
+        contexts.extend(page['hp_context'])
+        cursor = page['through']
+        if cursor == through:
+            return dict(envelope, after=after, through=through, events=events, hp_context=contexts)
+    raise StreamGap('bounded atomic HP publication exceeds the page limit')
+
+
+def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None, page_atomic=False):
     """Read one replayable final prefix under two identical real destroy fences."""
     observer.last_terminal_response = None
     observer.last_terminal_batch = None
@@ -2425,7 +2489,10 @@ def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None)
     publication = opening.get('native_publication')
     token = ({'publication_token': publication['token']}
              if isinstance(publication, dict) and isinstance(publication.get('token'), str) else {})
-    raw_batch = request('terminal_read', after=after, through=through, **token)
+    if page_atomic and atomic_publication_supports_pages(opening):
+        raw_batch = read_atomic_publication_pages(request, 'terminal_read', after, through, publication)
+    else:
+        raw_batch = request('terminal_read', after=after, through=through, **token)
     observer.last_terminal_batch = deepcopy(raw_batch)
     batch = observer.binding.bind_terminal_tail_batch(raw_batch, opening, after)
     raw = request('mark', **options)

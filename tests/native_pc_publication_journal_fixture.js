@@ -134,4 +134,47 @@ for(const mutate of [
  const q=new Journal(),published=q.publish(wide,projection(0));
  check(published.native_publication.closed_ticket==='18446744073709551615');
 }
+function atomicProjection(j,values,notes=[]){
+ for(const value of values)j.ownerStore.append(value);
+ for(const [sequence,note] of notes)j.ownerStore.appendContext(sequence,note);
+ const p=projection(values.length);
+ p.hp_context=j.ownerStore.snapshot(0,values.length).hp_context;
+ const capability={partial_damage_version:8,atomic_hp_settlement_version:1};
+ Object.assign(p.mark,capability,{damage_settlement_scope:1});
+ Object.assign(p.read_fields,capability);
+ p.mark.terminal_boundary={sequence:p.mark.sequence,epoch:p.mark.epoch,frame:p.mark.frame,
+  game_time:p.mark.game_time,damage_settlement_scope:1};
+ p.terminal_read={...p.mark,retry:false,terminal_only:true,terminal_read_version:1,
+  after:0,through:values.length,events:p.events};
+ return j.publish(record(1),p);
+}
+{
+ const j=new Journal();
+ // Each shaped value fits a page. Together they would exceed the pipe even
+ // without count overflow; their shadow notes follow the same watermarks.
+ const data='x'.repeat(4194304);
+ const m=atomicProjection(j,[{sequence:1,data},{sequence:2,data}],[[1,{note:'a'}],[2,{note:'b'}]]);
+ const request={operation:'terminal_read',publication_token:m.native_publication.token,
+  bounded_read_version:1,terminal_through:2,after:0,through:2};
+ const serve=n=>j.ownerStore.served(n);
+ check(m.native_publication.bounded_read_version===1);
+ check(j.read({...request,terminal_through:1},serve).retry===true&&j.readThrough===0);
+ const first=j.read(request,serve);
+ check(first.through===1&&first.terminal_boundary.sequence===2&&first.events.length===1);
+ check(first.hp_context.length===1&&first.hp_context[0].note==='a'&&j.readThrough===1);
+ check(Buffer.byteLength(JSON.stringify(first))<=6*1024*1024);
+ check(j.ack(2,()=>{throw Error('cannot ACK before closing page');}).error!=null);
+ const last=j.read({...request,after:1},serve);
+ check(last.through===2&&last.terminal_boundary.sequence===2&&last.events.length===1);
+ check(last.hp_context.length===1&&last.hp_context[0].note==='b');
+ check(Buffer.byteLength(JSON.stringify(last))<=6*1024*1024);
+ check(j.ack(2,n=>j.ownerStore.ack(n)).acknowledged===2);
+}
+{
+ const j=new Journal(),m=atomicProjection(j,[{sequence:1,data:'界'.repeat(2100000)}]);
+ const page=j.read({operation:'read',publication_token:m.native_publication.token,
+  bounded_read_version:1,after:0,through:1},n=>j.ownerStore.served(n));
+ check(page.native_publication_failure&&j.readThrough===0);
+ check(j.ack(1,()=>{throw Error('unprocessable page must not ACK');}).error!=null);
+}
 process.stdout.write(JSON.stringify({checks,live_reads:0,live_calls:0})+'\n');

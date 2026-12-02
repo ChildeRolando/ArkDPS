@@ -28,7 +28,8 @@ from event_observer import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range,
-                         request_capture_pause, check_cursor_lifetime,
+                         request_capture_pause, check_cursor_lifetime, atomic_publication_supports_pages,
+                         read_atomic_publication_pages,
                          finite_message_number as _finite_number,
                          reject_message_constant as _reject_constant,
                          unique_message_fields as _unique_fields)
@@ -896,6 +897,7 @@ class NativeHookEventProbe:
         self._native_timing_may_be_enabled = False
         self._native_timing_confirmed = False
         self._publication_token = None
+        self._atomic_publication = None
         self.configured_event_queue_memory_mib = DEFAULT_EVENT_QUEUE_MEMORY_MIB
         self.effective_event_queue_memory_mib = None
         self._queue_memory_supported = False
@@ -1257,10 +1259,10 @@ class NativeHookEventProbe:
         return result
 
     @timed('native_request_and_binding')
-    def _request(self, operation, *, timeout=None, **arguments):
+    def _request(self, operation, *, timeout=None, bind_read=True, **arguments):
         requested_publication = None
         if operation == 'read' and self._publication_token is not None:
-            requested_publication = self._publication_token
+            requested_publication = arguments.get('publication_token', self._publication_token)
             arguments['publication_token'] = requested_publication
 
         def bind(raw):
@@ -1278,13 +1280,16 @@ class NativeHookEventProbe:
                     # Binding can yield before returning to mark(). Keep the
                     # still-unfulfilled producer request across that retry.
                     self._sample_request = request if resumable else None
-            result = self.binding.bind(operation, raw)
+            result = (raw if operation == 'read' and not bind_read and not raw.get('retry')
+                      else self.binding.bind(operation, raw))
             if operation in ('mark', 'read') and not any(result.get(key) for key in ('retry', 'error', 'stopped')):
                 publication = result.get('native_publication')
                 if publication is not None or 'native_async_capture' in result:
                     token = self._validated_publication_token(result)
                     if operation == 'mark':
                         self._publication_token = token
+                        self._atomic_publication = (deepcopy(publication)
+                                                    if atomic_publication_supports_pages(result) else None)
                     elif token != requested_publication:
                         raise RuntimeError('PC 异步采集读取更换了已选定的发布前缀')
             result.pop('native_async_capture', None)
@@ -1470,7 +1475,7 @@ class NativeHookEventProbe:
                       else self._raw_request(operation, **arguments))
             result.pop('native_async_capture', None)
             return result
-        return acquire_native_terminal_tail(self, request, after, deadline=deadline)
+        return acquire_native_terminal_tail(self, request, after, deadline=deadline, page_atomic=True)
 
     def read_through(self, sequence):
         return self._read_range(self._committed_sequence, sequence)
@@ -1485,6 +1490,26 @@ class NativeHookEventProbe:
         return self._read_range(after, through)
 
     def _read_range(self, after, through):
+        publication = self._atomic_publication
+        if publication is not None and publication['token'] == self._publication_token:
+            if self._ack_error:
+                raise RuntimeError(self._ack_error)
+            deadline = time.monotonic() + self.request_timeout
+            lifetime = self._cursor_lifetime
+
+            def request(operation, **arguments):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ObserverReadRetry('bounded atomic HP publication read timed out')
+                check_cursor_lifetime(self, lifetime)
+                page = self._request(operation, timeout=remaining, bind_read=False, **arguments)
+                check_cursor_lifetime(self, lifetime)
+                return page
+
+            batch = read_atomic_publication_pages(request, 'read', after, through, publication)
+            result = self.binding.bind('read', batch)
+            check_cursor_lifetime(self, lifetime)
+            return result
         return read_probe_range(self, after, through)
 
     def commit_events(self, sequence):
