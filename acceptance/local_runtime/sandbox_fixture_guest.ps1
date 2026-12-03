@@ -135,6 +135,7 @@ function Invoke-JobFixture([string]$Case, [string]$Directory) {
         ArgumentList = @($Case, $marker)
         RedirectStandardOutput = $stdout
         RedirectStandardError = $stderr
+        WindowStyle = 'Hidden'
         PassThru = $true
     }
     $process = Start-Process @options

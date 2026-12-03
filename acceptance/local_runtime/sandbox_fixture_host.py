@@ -117,7 +117,7 @@ def arguments(run, run_id, manifest_sha):
     bootstrap = powershell_bootstrap(run_id, manifest_sha)
     encoded = base64.b64encode(bootstrap.encode('utf-16-le')).decode('ascii')
     shell = r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
-    command = f'{shell} -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}'
+    command = f'{shell} -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}'
     return {
         'list': ['list', '--raw'],
         'start': ['start', '--id', run_id, '--config', xml, '--raw'],
