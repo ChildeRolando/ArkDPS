@@ -19,5 +19,5 @@ def test_retained_caches_retire_without_changing_events_or_ack(platform):
         status="PASS_RETENTION_LIFETIME", platform=platform, rounds=100,
         canonical_events=200, delayed_formula_consumers=True,
         inflight_batch_preserved=True, pointer_reuse_isolated=True,
-        diagnostics_pure=True, journal_counters=True, eager_reset=True,
+        diagnostics_pure=True, journal_counters=True, reset_interruption_idempotent=True, eager_reset=True,
     )

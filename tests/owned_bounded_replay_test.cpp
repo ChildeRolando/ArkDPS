@@ -276,6 +276,64 @@ static void worker_dispatch_ownership(JSContext* c) {
  assert(native_allocation_failures==8&&runtime.lanes->failure.load()==0);
  JS_FreeValue(c,runtime.dispatch);runtime.dispatch=JS_UNDEFINED;
 }
+static void queue_reset_ledger(JSContext* c) {
+ auto& runtime=state();runtime.initialized=true;
+ for(unsigned stage:{1u,2u})for(unsigned reason:{1u,2u})for(bool callback:{false,true}) {
+  CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};
+  runtime.lanes=std::make_unique<CaptureLanes>(limits);runtime.lanes->poison(LaneFault::replay_exception);
+  runtime.fatal.clear();runtime.reset_failure={};runtime.resource_abort_kind=stage==1?1:0;
+  runtime.acknowledged_sequence=1;runtime.delivered_sequence=runtime.published_sequence=2;
+  runtime.runtime_failure=callback?Json{{"version",1},{"stage",6},{"cause",3},{"json_exception_id",0},
+   {"record",{{"ticket","41"},{"hook_id",0},{"edge",0}}},{"script_lines",Json::array()}}:Json(nullptr);
+  const auto original=runtime.runtime_failure;
+  const std::string expression=reason==1?"(()=>{throw Error('controlled reset failure');})":"(()=>false)";
+  runtime.queue_reset=JS_Eval(c,expression.data(),expression.size(),"reset-ledger.js",JS_EVAL_TYPE_GLOBAL);
+  runtime.resource_abort=stage==1?JS_DupValue(c,runtime.queue_reset):JS_UNDEFINED;
+  bool failed=false;try{arkdps::reset_queue_on_worker(runtime,{{"operation","queue_reset"},{"generation",1}});}catch(const std::runtime_error&){failed=true;}
+  assert(failed&&runtime.queue_epoch==1&&runtime.acknowledged_sequence==1&&runtime.lanes->terminal_failure.load()==6);
+  assert(runtime.runtime_failure==original&&runtime.reset_failure.stage==stage&&runtime.reset_failure.reason==reason);
+  assert(runtime.reset_failure.exception_kind==0&&!JS_HasException(c));
+  remember_reset_failure(runtime,stage==1?2:1,reason==1?2:1,2);
+  auto diagnostic=runtime.runtime_failure;append_reset_failure(diagnostic,runtime);
+  assert(diagnostic.at("reset_failure")==Json({{"version",1},{"stage",stage},{"reason",reason},{"exception_kind",0}}));
+  assert(diagnostic.at("stage")== (callback?6:11)&&diagnostic.at("cause")== (callback?3:4));
+  if(!callback)assert(diagnostic.at("record").is_null());
+  JS_FreeValue(c,runtime.queue_reset);runtime.queue_reset=JS_UNDEFINED;
+  JS_FreeValue(c,runtime.resource_abort);runtime.resource_abort=JS_UNDEFINED;
+ }
+}
+static void vm_failure_scope_guards(JSContext* c) {
+ auto& runtime=state();auto& owner=owned::binding();const std::vector<std::string> wrong_roles;
+ assert(owned::begin(nullptr,0,nullptr,0,nullptr,0,runtime.configurations.roles,41,Error::ok)==Error::ok);
+ runtime.replay_header.ticket=41;runtime.replay_active=true;owner.vm_failure=true;
+ auto accepted=js_replay_vm_failure(c,JS_UNDEFINED,0,nullptr);
+ assert(JS_IsBool(accepted)&&JS_ToBool(c,accepted)==1&&runtime.replay_vm_failure);JS_FreeValue(c,accepted);
+ for(unsigned guard=0;guard<10;++guard) {
+  owner.active=true;runtime.replay_active=true;owner.vm_failure=true;owner.ticket=41;
+  owner.roles=&runtime.configurations.roles;owner.error=Error::ok;runtime.replay_unsafe=false;
+  runtime.graph_commit={};runtime.replay_fault={};runtime.lanes->terminal_failure.store(0);runtime.replay_vm_failure=false;
+  switch(guard) {
+   case 0:owner.active=false;break;
+   case 1:runtime.replay_active=false;break;
+   case 2:owner.ticket=42;break;
+   case 3:owner.roles=&wrong_roles;break;
+   case 4:owner.error=Error::missing_plan_field;break;
+   case 5:runtime.replay_unsafe=true;break;
+   case 6:runtime.graph_commit.kind=1;break;
+   case 7:runtime.replay_fault.site=1;break;
+   case 8:runtime.lanes->terminal_failure.store(6);break;
+   case 9:owner.vm_failure=false;break;
+  }
+  const auto rejected=js_replay_vm_failure(c,JS_UNDEFINED,0,nullptr);
+  assert(JS_IsBool(rejected)&&JS_ToBool(c,rejected)==0&&!runtime.replay_vm_failure);JS_FreeValue(c,rejected);
+ }
+ runtime.lanes->terminal_failure.store(0);runtime.replay_unsafe=false;runtime.graph_commit={};runtime.replay_fault={};
+ owned::end();assert(owned::begin(nullptr,0,nullptr,0,nullptr,0,runtime.configurations.roles,41,Error::ok)==Error::ok);
+ runtime.replay_active=true;runtime.replay_vm_failure=false;
+ const auto rebound=js_replay_vm_failure(c,JS_UNDEFINED,0,nullptr);
+ assert(JS_IsBool(rebound)&&JS_ToBool(c,rebound)==0&&!runtime.replay_vm_failure);JS_FreeValue(c,rebound);
+ owned::end();runtime.replay_active=false;runtime.replay_header={};
+}
 int main(int argc,char** argv){
  const std::string test_mode=argc>1?argv[1]:"normal";const bool fault=test_mode=="fault";
  const bool resource_case=test_mode.rfind("resource-",0)==0;resource_test_mode=test_mode;
@@ -289,7 +347,9 @@ int main(int argc,char** argv){
  const bool capture_budget=test_mode=="capture-budget-recovery";
  const bool bare_exception=test_mode=="bare-exception";
  const bool legacy_owned_copy=test_mode=="owned-copy-legacy-poison";
- const bool owned_copy=test_mode=="owned-copy-recovery"||copy_envelope||legacy_owned_copy;
+ const bool secondary=test_mode=="provider-secondary-recovery"||test_mode=="provider-secondary-structural";
+ const bool secondary_structural=test_mode=="provider-secondary-structural";
+ const bool owned_copy=test_mode=="owned-copy-recovery"||copy_envelope||legacy_owned_copy||secondary;
  const bool binding_fault=test_mode=="lease"||test_mode=="health"||test_mode=="nativefault"||test_mode=="mode"||test_mode=="phase"||test_mode=="root"||test_mode=="cp"||test_mode=="hook"||test_mode=="status";
  const bool changed_health=test_mode=="false-health";
  const bool malformed=test_mode=="early"||test_mode=="pending"||test_mode=="string"||test_mode=="nan";
@@ -297,10 +357,12 @@ int main(int argc,char** argv){
  assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
  owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},!owned_copy);
- if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership") {
+ if(secondary_structural)vm_failure_scope_guards(c);
+ if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership"||test_mode=="queue-reset-ledger") {
   if(test_mode=="provider-diagnostic-identity")provider_diagnostic_identity(c);
   else if(test_mode=="worker-retention-diagnostics")worker_retention_diagnostics(c);
-  else worker_dispatch_ownership(c);
+  else if(test_mode=="worker-dispatch-ownership")worker_dispatch_ownership(c);
+  else queue_reset_ledger(c);
   std::cout<<"PASS_OWNED_BATCH "<<test_mode<<" finite diagnostics retain ownership and never authorize recovery\n";return 0;
  }
  if(test_mode=="graph-commit-proof"){
@@ -332,6 +394,12 @@ int main(int argc,char** argv){
   bridge.replace(at,before.size(),"if(compact===true){__resourceLimit(0);return complete;}");
  }
  script(c,bridge);
+ if(secondary) {
+  std::ifstream producer_file("event_probe_runtime.js");const std::string producer((std::istreambuf_iterator<char>(producer_file)),{});
+  const auto from=producer.find("function reportEventRecordFailure(");const auto to=producer.find("function omitNonCombatEvent(",from);
+  assert(from!=std::string::npos&&to!=std::string::npos);
+  script(c,"let fatal=null;globalThis.arkdpsNativeAsyncCapture=true;globalThis.secondaryFault=true;globalThis.secondaryStructural="+std::string(secondary_structural?"true":"false")+";"+producer.substr(from,to-from));
+ }
  runtime.replay_dispatch=JS_GetPropertyStr(c,global,"__arkdpsReplayDispatch");runtime.replay_batch=JS_GetPropertyStr(c,global,"__arkdpsReplayBatch");
  runtime.resource_abort=JS_GetPropertyStr(c,global,"__arkdpsAbortReplayResourceFailure");
  if(malformed){
@@ -363,6 +431,7 @@ int main(int argc,char** argv){
   }if(inject===2)__ownedInvalidate(2);},
   onEnter(args){this.write={actor:args[0]};steps.push('generic-e');if(ownedCopy){
    try{__arkdpsReplayPoint('body',()=>args[0].add(64).readByteArray(8));}catch(error){steps.push('copy-unavailable');}
+   if(globalThis.secondaryFault){if(globalThis.secondaryStructural)__ownedInvalidate(2);try{throw new TypeError('secondary after native conversion failure');}catch(error){reportEventRecordFailure(error);}}
   }},onLeave(){if(!this.write)throw Error('lost write');steps.push('generic-l');}
  };
  )");
@@ -371,9 +440,14 @@ int main(int argc,char** argv){
  const auto enqueue=[&](unsigned ticket,Phase phase,unsigned invocation,bool publication=false){capture_point(runtime.hooks[0]->capture_plan,memory,lane.snapshot,phase);RecordHeader h{};h.ticket=ticket;h.invocation=invocation;h.phase=phase;h.args[0]=memory.root();h.arg_mask=1;h.depth=1;h.thread_id=GetCurrentThreadId();h.thread_birth=1;h.mode_epoch=5;h.scope_mode_epoch=5;h.active=1;h.active_after=phase==Phase::leave?0:1;h.closed_after=phase==Phase::leave;h.publication_request=publication?1:0;assert(runtime.lanes->publish(lane,h));runtime.lanes->reserved.store(ticket);};
  enqueue(1,Phase::entry,1);enqueue(2,Phase::leave,1);if(fault)enqueue(3,Phase::entry,2);else{enqueue(3,Phase::entry,2);enqueue(4,Phase::leave,2,true);}
  if(recoverable||allocation||bare_exception||owned_copy||capture_budget||resource_case){
-  script(c,"globalThis.resetQueue=()=>{steps.length=0;retained=retainedRecord=retainedMode=null;recoverableFault=false;return 2;};");
+  script(c,"globalThis.resetQueue=()=>{"+std::string(secondary?"if(fatal)throw Error('event producer cannot reset its queue');secondaryFault=false;":"")+"steps.length=0;retained=retainedRecord=retainedMode=null;recoverableFault=false;return 2;};");
   runtime.queue_reset=JS_GetPropertyStr(c,global,"resetQueue");
   runtime.published_sequence=2;runtime.delivered_sequence=2;runtime.acknowledged_sequence=1;
+ }
+ if(secondary_structural) {
+  fail_owned_copy=true;assert(!drain_captures_with_batch(true));
+  assert(runtime.lanes->terminal_failure.load()==6&&!queue_recovery_pending(runtime)&&runtime.processed_ticket==0&&runtime.acknowledged_sequence==1);
+  std::cout<<"PASS_OWNED_BATCH provider-secondary-structural native integrity fault still wins over a proven conversion failure\n";return 0;
  }
  if(resource_case){
   if(test_mode=="resource-arguments"||test_mode=="resource-cleanup-stack"||test_mode=="resource-abort-oom"){
@@ -409,9 +483,11 @@ int main(int argc,char** argv){
     resource_reset_original=JS_DupValue(c,reset_slot);JS_FreeValue(c,reset_slot);reset_slot=JS_NewCFunction(c,resource_reset_retry,"resourceResetRetry",0);
     const auto retry=Json::parse(arkdps::reset_queue_on_worker(runtime,Json{{"operation","queue_reset"},{"generation",1}}));
     assert(retry.at("retry")==true&&runtime.queue_epoch==1&&runtime.acknowledged_sequence==1&&queue_recovery_pending(runtime));
+   assert(retry.at("runtime_failure").at("reset_failure")==Json({{"version",1},{"stage",test_mode=="resource-abort-oom"?1:2},{"reason",1},{"exception_kind",1}}));
    }
    const auto reset=Json::parse(arkdps::reset_queue_on_worker(runtime,Json{{"operation","queue_reset"},{"generation",1}}));
    assert(reset.at("native_queue_reset")==Json({{"version",1},{"generation",2},{"sequence",2}}));
+   assert(!runtime.reset_failure.reason);
    assert(runtime.acknowledged_sequence==1&&runtime.processed_ticket==4&&!queue_recovery_pending(runtime));
    script(c,"if(__arkdpsReplayActive())throw Error('old bridge frame survived reset');");
    enqueue(5,Phase::entry,5);enqueue(6,Phase::leave,5);
@@ -475,6 +551,7 @@ int main(int argc,char** argv){
    assert(!fail_owned_copy&&runtime.processed_ticket==0&&runtime.batch_issued==0);
    assert(failure.at("replay_step")==3&&failure.at("record").at("ticket")=="1");
    assert(failure.at("vm_failure")==true);
+   if(secondary){assert(failure.at("provider_failure").at("exception_kind")==1&&failure.at("provider_failure").at("operation")==4);script(c,"if(fatal!==null)throw Error('secondary failure poisoned producer');");}
    script(c,"if(steps.join(',')!=='generic-e,copy-unavailable')throw Error('business catch did not receive allocation failure');");
   }else if(allocation){
    assert(runtime.processed_ticket==0&&runtime.batch_issued==0&&runtime.batch_finalized==0);

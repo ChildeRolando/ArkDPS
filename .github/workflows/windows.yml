@@ -102,6 +102,9 @@ jobs:
             runtime/ci-recovery-validation/
             runtime/ci-native-engine-audit/**/*.log
             runtime/ci-native-engine-audit/**/receipt.json
+            runtime/ci-native-engine-audit/inactive-retention/*.stdout.json
+            runtime/ci-native-engine-audit/inactive-retention/*.stderr.txt
+            runtime/ci-native-engine-audit/inactive-retention/old-backref.*.txt
             runtime/ci-native-engine-audit/results.json
             runtime/ci-native-engine-audit/config-allocation.xml
             runtime/wpf-source/

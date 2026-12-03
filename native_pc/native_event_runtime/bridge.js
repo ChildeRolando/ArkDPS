@@ -509,6 +509,13 @@ function __arkdpsClaimEventRecordFailure(error,invalidAmount=false){
  const replay=__arkdpsReplay;
  if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||replay.structuralFailed||replay.queueRecoveryUnsafe===true)return false;
  if(replay.recordFailure&&replay.recordError===error)return true;
+ // A caught conversion can make later operations throw a different error.
+ // Native proof is sticky only for this current owned record; do not let that
+ // secondary error poison the producer and prevent its already-required reset.
+ if(typeof __arkdpsNativeVmFailure==='function'&&__arkdpsNativeVmFailure()===true){
+  if(!replay.recordFailure){replay.recordFailure=true;replay.recordError=error;}
+  return true;
+ }
  if(!invalidAmount&&(error===undefined||replay.unavailableReadError!==error))return false;
  // The caller cannot finish this record. Recover its queue without publishing the partial reduction.
  if(!replay.recordFailure){replay.recordFailure=true;replay.recordError=error;}

@@ -87,6 +87,7 @@ struct Runtime {
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
     nlohmann::json publication_failure = nullptr; // Worker-owned immutable first failure numbers.
     nlohmann::json runtime_failure = nullptr; // Worker-owned, bounded first drain failure only.
+    struct ResetFailure {unsigned stage=0,reason=0,exception_kind=0;} reset_failure;
     nlohmann::json pending_retirement = nullptr;
     unsigned drain_stage = 0;
     bool drain_record_valid = false;
@@ -179,11 +180,25 @@ bool queue_recovery_pending(const Runtime& runtime) noexcept {
         && replay_integrity_clean(runtime)
         && arkdps::capture::recoverable_queue_fault(runtime.lanes->failure.load(std::memory_order_acquire));
 }
+void append_reset_failure(nlohmann::json& diagnostic,const Runtime& runtime) noexcept {
+    if(!runtime.reset_failure.reason)return;
+    try {
+        if(!diagnostic.is_object())diagnostic={{"version",1},{"stage",11},{"cause",4},
+            {"json_exception_id",0},{"record",nullptr},{"script_lines",nlohmann::json::array()}};
+        const auto& reset=runtime.reset_failure;
+        diagnostic["reset_failure"]={{"version",1},{"stage",reset.stage},{"reason",reset.reason},
+            {"exception_kind",reset.exception_kind}};
+    } catch(...) {} // Secondary reset evidence cannot overwrite the original failure.
+}
+void remember_reset_failure(Runtime& runtime,unsigned stage,unsigned reason,unsigned kind=0) noexcept {
+    if(!runtime.reset_failure.reason)runtime.reset_failure={stage,reason,kind};
+}
 std::string queue_recovery_retry(const Runtime& runtime) {
     auto reply=nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},
         {"mark_retry_reason","native_queue_recovery_required"},{"native_queue_generation",runtime.queue_epoch},
         {"native_queue_failure_code",runtime.lanes->failure.load(std::memory_order_acquire)}};
-    if(runtime.runtime_failure.is_object())reply["runtime_failure"]=runtime.runtime_failure;
+    auto diagnostic=runtime.runtime_failure;append_reset_failure(diagnostic,runtime);
+    if(diagnostic.is_object())reply["runtime_failure"]=std::move(diagnostic);
     return reply.dump();
 }
 std::uint64_t sampling_replay_limit(Runtime& runtime) noexcept {
@@ -990,7 +1005,10 @@ JSValue js_mark_replay_structural(JSContext*,JSValueConst,int count,JSValueConst
     return JS_UNDEFINED;
 }
 JSValue js_replay_vm_failure(JSContext*,JSValueConst,int,JSValueConst*) {
-    auto& runtime=state();const bool failed=arkdps::owned_js::binding().vm_failure;
+    auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+    const bool failed=runtime.replay_active&&owner.active&&owner.vm_failure
+        &&owner.ticket==runtime.replay_header.ticket&&owner.roles==&runtime.configurations.roles
+        &&!arkdps::capture::OwnedReplayView::structural(owner.error)&&replay_integrity_clean(runtime);
     if(failed)runtime.replay_vm_failure=true;
     return JS_NewBool(runtime.context,failed);
 }
@@ -2733,9 +2751,10 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
     clear_replay_failure(runtime);
     if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
     JS_RunGC(runtime.runtime);
-    const auto reset_resource_exception=[&](JSValue answer) {
+    const auto reset_resource_exception=[&](JSValue answer,unsigned stage) {
         if(!JS_IsException(answer))return false;
         auto error=JS_GetException(c);const auto kind=JS_ArkDpsResourceErrorKind(c,error);JS_FreeValue(c,error);
+        remember_reset_failure(runtime,stage,1,kind==1||kind==2?static_cast<unsigned>(kind):0);
         if(kind!=1&&kind!=2)return false;
         latch_vm_resource(c,static_cast<unsigned>(kind));return true;
     };
@@ -2746,15 +2765,16 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
             runtime.resource_abort_armed=true;
             aborted=JS_Call(c,runtime.resource_abort,JS_UNDEFINED,0,nullptr);
         }
-        if(reset_resource_exception(aborted))return queue_recovery_retry(runtime);
+        if(reset_resource_exception(aborted,1))return queue_recovery_retry(runtime);
         const bool valid_abort=JS_IsBool(aborted)&&JS_ToBool(c,aborted)==1;JS_FreeValue(c,aborted);
         if(!valid_abort) {
+            remember_reset_failure(runtime,1,2);
             runtime.lanes->poison(LaneFault::replay_structure);fail("native resource recovery could not retire the bridge context");
             throw std::runtime_error(runtime.fatal);
         }
     }
     auto reply=JS_Call(c,runtime.queue_reset,JS_UNDEFINED,0,nullptr);
-    if(reset_resource_exception(reply))return queue_recovery_retry(runtime);
+    if(reset_resource_exception(reply,2))return queue_recovery_retry(runtime);
     double value=0;
     const bool valid=JS_IsNumber(reply) && JS_ToFloat64(c,&value,reply)==0
         && std::isfinite(value) && value==std::floor(value) && value<=9007199254740991.0
@@ -2762,6 +2782,7 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
                                                  runtime.published_sequence,runtime.sequence_floor}));
     JS_FreeValue(c,reply);
     if (!valid) {
+        remember_reset_failure(runtime,2,2);
         if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
         runtime.lanes->poison(LaneFault::replay_structure);
         fail("native queue recovery could not close the obsolete reducer");
@@ -2790,6 +2811,7 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
     JS_FreeValue(c,runtime.sampling_record);
     runtime.sampling_record=JS_UNDEFINED;
     runtime.runtime_failure=nullptr;
+    runtime.reset_failure={};
     runtime.resource_abort_kind=0;runtime.resource_abort_ticket=0;runtime.resource_abort_nonce=0;
     runtime.replay_step=0;
     runtime.lanes->failure.store(0,std::memory_order_relaxed);
@@ -3165,7 +3187,7 @@ std::string publication_failure_diagnostic() {
 }
 std::string runtime_failure_diagnostic() {
     return state().worker.submit([] {
-        auto& runtime=state();auto diagnostic=runtime.runtime_failure;
+        auto& runtime=state();auto diagnostic=runtime.runtime_failure;append_reset_failure(diagnostic,runtime);
         const auto terminal=runtime.lanes?runtime.lanes->terminal_failure.load(std::memory_order_acquire):0;
         // Preserve the original cause while exposing a later terminal fault.
         if(diagnostic.is_object()&&terminal)diagnostic["terminal_failure_code"]=terminal;

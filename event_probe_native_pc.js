@@ -1095,14 +1095,14 @@ function nativeInactiveToken(record){
 }
 function rememberNativeInactiveSample(when,record,point){
  const token=nativeInactiveToken(record);
- if(!token||!point||point.token!==token||point.record!==record||!nativeInactivePointAllowed(point)||
+ if(!token||!point||nativeInactiveRecords.get(record)!==point||point.token!==token||!nativeInactivePointAllowed(point)||
     !when||point.frame!==when.frame||point.game_time!==when.game_time)return false;
  nativeInactiveSamples.set(when,point);return true;
 }
 function omitNativeInactiveEvent(when){
  if(!when||typeof when!=='object')return false;
  const point=nativeInactiveSamples.get(when);
- return !!point&&point.token===nativeInactiveToken(point.record)&&point.frame===when.frame&&
+ return !!point&&__arkdpsReplayActive()&&point.token===nativeInactiveToken(__arkdpsReplayRecord())&&point.frame===when.frame&&
   point.game_time===when.game_time&&nativeInactivePointAllowed(point);
 }
 // Activity needs no retired logger/level/member data. It still requires two
@@ -1232,7 +1232,10 @@ function capturedNativeScopePoint(when){
  }
  if(state===closingState&&[0,1].includes(state)){
   const token=nativeInactiveToken(record);
-  if(token)rememberNativeInactiveSample(when,record,{record,token,state,frame:when.frame,game_time:when.game_time});
+  if(token){
+   const point={token,state,frame:when.frame,game_time:when.game_time};nativeInactiveRecords.set(record,point);
+   rememberNativeInactiveSample(when,record,point);
+  }
   return null;
  }
  if(!graph.context.autochess){if(state!==2&&state!==3)return null;return undefined;}
@@ -1246,7 +1249,10 @@ function capturedNativeScopePoint(when){
   // Only a declared, positively closed inactive state may supersede a failed
   // full roster/retired-root comparison. Structural replay failures stay sticky.
   try{const token=nativeInactiveToken(record),point=token?capturedWarmInactivePoint(graph):null;
-   if(point&&rememberNativeInactiveSample(when,record,{...point,record,token}))return null;
+   if(point){
+    const owned={...point,token};nativeInactiveRecords.set(record,owned);
+    if(rememberNativeInactiveSample(when,record,owned))return null;
+   }
   }catch(inactiveError){/* Preserve the original rejection and replay gaps. */}
   noteCapturedScopeRejection(when,record,3,error);
   throw error;
@@ -1296,7 +1302,9 @@ function prepareCapturedColdBinding(record){
  if(nativeCaptureColdRebuilding)__arkdpsReplayGap('recursive cold binding');
  const rememberInactive=point=>{
   const token=nativeInactiveToken(record);
-  if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
+  // QuickJS weak maps strongly mark their values. A record back-reference
+  // would keep the weak key alive even after an explicit cycle collection.
+  if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,token});
  };
  if(record.facts.zero_finish_cold===true&&record.edge==='entry'&&record.publication_request==='0'){
   // A burst of proven cleanup must not spend a graph revision per callback.
@@ -1326,7 +1334,7 @@ function prepareCapturedColdBinding(record){
   if(__arkdpsReplayRecordFailed()){discardCandidate();return null;}
   if(!binding&&!nativeInactiveRecords.has(record)){
    try{const token=nativeInactiveToken(record),point=token?capturedColdInactivePoint():null;
-    if(point&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
+    if(point&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,token});
    }catch(inactiveError){/* Missing or changed activity evidence remains unknown. */}
   }
   if(__arkdpsReplayRecordFailed()){discardCandidate();return null;}

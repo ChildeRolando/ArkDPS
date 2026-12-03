@@ -13,9 +13,11 @@ import xml.etree.ElementTree as ET
 
 from native_pc.native_event_runtime import build as hook_build
 
-ENGINE_CASE_COUNTS = {'bounded': 55, 'sampling': 8}
+ENGINE_CASE_COUNTS = {'bounded': 58, 'sampling': 8}
 REQUIRED_DIAGNOSTIC_CASES = {'provider-diagnostic-identity', 'worker-retention-diagnostics',
-                             'worker-dispatch-ownership'}
+                             'worker-dispatch-ownership', 'provider-secondary-recovery',
+                             'provider-secondary-structural', 'queue-reset-ledger'}
+INACTIVE_RETENTION_CASES = {'cold-inactive', 'warm-inactive', 'prepared-hp', 'sampling-publication'}
 
 
 def validate_engine_receipt(suite, path):
@@ -28,6 +30,42 @@ def validate_engine_receipt(suite, path):
     names = {row['case'] for row in cases}
     if len(names) != len(cases) or (suite == 'bounded' and not REQUIRED_DIAGNOSTIC_CASES <= names):
         raise ValueError('Native engine case identities differ: ' + suite)
+    return len(cases)
+
+
+def validate_inactive_retention_receipt(path):
+    report = json.loads(path.read_text(encoding='utf-8'))
+    cases = report.get('cases')
+    negative = report.get('negative_control')
+    if (type(report.get('version')) is not int or report['version'] != 1
+            or report.get('suite') != 'inactive-retention'
+            or report.get('pass') is not True
+            or type(report.get('rounds')) is not int or report['rounds'] != 100
+            or type(report.get('records_per_round')) is not int or report['records_per_round'] != 1000
+            or not isinstance(cases, list) or len(cases) != len(INACTIVE_RETENTION_CASES)
+            or any(not isinstance(row, dict) or row.get('pass') is not True
+                   or not isinstance(row.get('case'), str) for row in cases)
+            or {row['case'] for row in cases} != INACTIVE_RETENTION_CASES
+            or not isinstance(negative, dict) or negative.get('pass') is not True
+            or type(negative.get('exit_code')) is not int or negative['exit_code'] == 0
+            or negative.get('detected_growth') is not True):
+        raise ValueError('Native inactive retention receipt is incomplete')
+    fields = ('malloc_size', 'memory_used_size', 'malloc_count', 'object_count',
+              'shape_count', 'array_count', 'atom_count', 'string_count')
+    for row in cases:
+        if row.get('rounds') != 100 or row.get('records_per_round') != 1000:
+            raise ValueError('Native inactive retention workload differs')
+        for key in ('baseline', 'last_after_gc', 'max_after_gc'):
+            memory = row.get(key)
+            if (not isinstance(memory, dict) or any(type(memory.get(field)) is not int
+                    or not 0 <= memory[field] <= 2**53 - 1 for field in fields)
+                    or memory['object_count'] == 0):
+                raise ValueError('Native inactive retention measurements are missing')
+        for key in ('last_after_gc', 'max_after_gc'):
+            memory = row[key]
+            if (memory['malloc_size'] > row['baseline']['malloc_size'] + 65536
+                    or memory['object_count'] > row['baseline']['object_count'] + 128):
+                raise ValueError('Native inactive retention did not reach a plateau')
     return len(cases)
 
 
@@ -118,6 +156,13 @@ def validate(cache, output, receipt):
             if not passed:receipt['suites']['config-allocation']=1
         receipt['suites']['quickjs-lazy'] = validate_quickjs_lazy(
             stage, output / 'quickjs-lazy', compiler, env, receipt['quickjs_patch_sha256'])
+        command = [sys.executable, '-B', str(hook_build.ROOT / 'tests/build_native_inactive_retention.py'),
+                   '--stage', str(stage), '--output', str(output / 'inactive-retention'),
+                   '--compiler', compiler]
+        receipt['suites']['inactive-retention'] = run_suite(command, output / 'inactive-retention.log', env)
+        if receipt['suites']['inactive-retention'] == 0:
+            receipt['inactive_retention_cases'] = validate_inactive_retention_receipt(
+                output / 'inactive-retention/receipt.json')
     return int(any(receipt['suites'].values()))
 
 

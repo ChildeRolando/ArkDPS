@@ -136,7 +136,8 @@ def validate_suite(suite, fixture, candidate, output, receipt, binary):
                 if report['status'] != 'pass':
                     raise ValueError('Replay recovery fixture did not report a pass')
                 expected = {'error', 'null', 'unprintable', 'partial-append',
-                            'provider-vm', 'provider-vm-swallowed', 'dispatch-entry-vm'}
+                            'provider-vm', 'provider-vm-swallowed', 'provider-vm-secondary',
+                            'dispatch-entry-vm'}
                 if set(report['cases']) != expected or any(
                         row['status'] != 'pass' for row in report['cases'].values()):
                     raise ValueError('Replay recovery receipt is missing a passing callback scenario')

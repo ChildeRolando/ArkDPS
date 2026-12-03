@@ -132,6 +132,45 @@ const journalState=journal.state('JSON.stringify({marks:__arkdpsPublicationJourn
 const journalCounts=journal.diagnostics();assert.equal(journalCounts.journal_marks,1);assert(journalCounts.journal_metadata_bytes>0);
 assert.equal(journal.state('JSON.stringify({marks:__arkdpsPublicationJournal.marks,metadata:__arkdpsPublicationJournal.metadataBytes})'),journalState);
 
+// Interrupt after each committed reset stage, then retry the real producer
+// reset. The discard floor stays monotonic and is never promoted to an ACK.
+// This is a JS transaction control; actual OOM identity is tested by C++.
+for(const stage of ['discard','journal','contexts']){
+ const w=world();w.clock(30);const p=w.target(70);
+ for(let n=0;n<3;n++)w.shield(p);
+ w.f.context.rpc.exports.readEvents(0,1);assert.equal(w.f.context.rpc.exports.ackEvents(1).acknowledged,1);
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../native_pc/native_event_runtime/publication.js'),'utf8'),w.f.context);
+ w.f.context.auditResetStage=stage;
+ w.state(`__arkdpsPublicationJournal.bindStore(eventStore.view());
+  const resetPublication=__arkdpsPublicationJournal.publish({version:1,edge:'leave',ticket:'1',
+   activity_begin:'2',activity_end:'3',closed_after:true,active_after:0},__arkdpsSnapshotPublication(rpc.exports.mark()));
+  if(resetPublication.retry||resetPublication.error)throw Error('reset publication unavailable');
+  globalThis.auditStageOriginal=auditResetStage==='discard'?eventStore.discardRetained:
+   auditResetStage==='journal'?__arkdpsPublicationJournal.resetRetained:resetCaptureContexts;
+  globalThis.auditStageOnce=true;
+  globalThis.auditStageWrapper=function(...args){
+   const result=auditStageOriginal.apply(this,args);
+   if(auditStageOnce){auditStageOnce=false;throw Error('owned reset interruption');}return result;
+  };
+  if(auditResetStage==='discard')eventStore.discardRetained=auditStageWrapper;
+  else if(auditResetStage==='journal')__arkdpsPublicationJournal.resetRetained=auditStageWrapper;
+  else resetCaptureContexts=auditStageWrapper;
+  globalThis.arkdpsNativeAsyncCapture=true;`);
+ try{
+  assert.throws(()=>w.state('__arkdpsResetCaptureQueue()'),/owned reset interruption/);
+  assert.equal(w.state('eventStore.acknowledged'),1);
+  assert.equal(w.state('__arkdpsResetCaptureQueue()'),3);assert.equal(w.state('__arkdpsResetCaptureQueue()'),3);
+  assert.equal(w.state('eventStore.acknowledged'),1);assert.equal(w.state('eventStore.retainedFloor'),3);
+  assert.equal(w.state('sequence'),3);assert.equal(w.state('__arkdpsPublicationJournal.publishedThrough'),3);
+  assert.equal(w.state('queue.length'),0);assert.equal(w.state('__arkdpsPublicationJournal.marks.length'),0);
+  assert.equal(w.state('fatal'),null);assert.equal(w.state('stopped'),false);
+ }finally{
+  w.state(`if(auditResetStage==='discard')delete eventStore.discardRetained;
+   else if(auditResetStage==='journal')delete __arkdpsPublicationJournal.resetRetained;
+   else resetCaptureContexts=auditStageOriginal;`);
+ }
+}
+
 // Force a real reset during source initialization, before the later helper
 // definitions/listener installation. This catches declaration-order regressions.
 const tempParent=path.resolve(os.tmpdir()),temp=fs.mkdtempSync(path.join(tempParent,'arkdps-retention-startup-'));
@@ -148,4 +187,4 @@ try{
  const early=world(path.join(temp,adapter));assert.equal(early.state('damageSettlementScope'),1);assert.equal(early.diagnostics().formula_threads,0);
 }finally{assert.equal(path.dirname(temp),tempParent);fs.rmSync(temp,{recursive:true,force:true});}
 console.log(JSON.stringify({status:'PASS_RETENTION_LIFETIME',platform,rounds:100,canonical_events:queued,
- delayed_formula_consumers:true,inflight_batch_preserved:true,pointer_reuse_isolated:true,diagnostics_pure:true,journal_counters:true,eager_reset:true}));
+ delayed_formula_consumers:true,inflight_batch_preserved:true,pointer_reuse_isolated:true,diagnostics_pure:true,journal_counters:true,reset_interruption_idempotent:true,eager_reset:true}));

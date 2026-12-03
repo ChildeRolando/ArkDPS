@@ -1,7 +1,7 @@
 'use strict';
 // Fixed-boundary fake native provider. This tests fused dispatch ordering and
 // cleanup, not native throughput or a substitute business reducer.
-const fs=require('fs'),vm=require('vm'),assert=require('assert'),{isProxy}=require('util').types;
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{isProxy}=require('util').types;
 const c=vm.createContext({isProxy});
 vm.runInContext(`
  let status=0,poison=false,lease=true,live=0,endCalls=0,prefixCalls=0,structuralMarks=0;
@@ -153,7 +153,7 @@ const firstError={},markers=[];
 let pendingGraph=null,publicationFailure=null,scopeFailure=null,candidateRejected=false,wrongConfirmation=false;
 function __pid(){return 1;}
 function __nativeReplayHealthy(){return nativeHealthy;}
-function __nativeReplayVmFailure(){return vmFailure;}
+function __nativeReplayVmFailure(){return vmFailure&&lease&&!dirty;}
 function __nativeReplayVmCallFailure(){return callFailure;}
 function __nativeSamplingCheckpoint(record){return record===samplingOwner;}
 function __nativeMarkReplayStructural(...detail){markers.push(detail);}
@@ -357,3 +357,51 @@ for(const [key,expected] of Object.entries({
  graphSampleRetry:[null,true,false,true],graphUnknownRejection:[null,true,true,[2,1,0,0]],
  graphWrongConfirmation:[null,true,true,[2,2,0,0]]
 }))assert.deepEqual(JSON.parse(JSON.stringify(sealed[key])),expected,key);
+
+// The producer's real failure reporter must not turn a downstream error in an
+// already-native-failed record into a permanent producer fatal. Native proof,
+// the current lease and all structural guards remain independently required.
+const producerRuntime=fs.readFileSync('event_probe_runtime.js','utf8');
+const reporter=producerRuntime.slice(producerRuntime.indexOf('function reportEventRecordFailure('),
+ producerRuntime.indexOf('function omitNonCombatEvent('));
+vm.runInContext(`fatal=null;globalThis.arkdpsNativeAsyncCapture=true;`+reporter+`
+scopeFailure=null;publicationFailure=null;dirty=false;lease=true;nativeHealthy=true;
+unknown=false;unavailable=false;wrongConfirmation=false;vmFailure=false;callFailure=false;
+const secondaryError=new TypeError('secondary after native conversion failure');
+const afterNativeFailure=dispatch(()=>{
+ try{ptr(4096n).readByteArray(8);}catch(ignored){}
+ reportEventRecordFailure(secondaryError);
+});
+globalThis.secondaryNativeFailureFacts=[fatal,afterNativeFailure[5],afterNativeFailure[6]===firstError];
+fatal=null;vmFailure=false;callFailure=false;
+dispatch(()=>reportEventRecordFailure(secondaryError));
+globalThis.unprovenSecondaryFatal=fatal!==null;
+fatal=null;vmFailure=false;callFailure=false;
+dispatch(()=>{
+ try{ptr(4096n).readByteArray(8);}catch(ignored){}
+ try{__arkdpsReplayGap('same record structure');}catch(ignored){}
+ reportEventRecordFailure(secondaryError);
+});
+globalThis.structuralSecondaryFatal=fatal!==null;
+fatal=null;vmFailure=false;callFailure=false;dirty=false;
+try{dispatch(()=>{
+ try{ptr(4096n).readByteArray(8);}catch(ignored){}
+ __arkdpsReplayDisallowQueueRecovery();
+ reportEventRecordFailure(secondaryError);
+});}catch(ignored){}
+globalThis.unsafeSecondaryFatal=fatal!==null;
+fatal=null;vmFailure=false;callFailure=false;dirty=false;
+dispatch(()=>{
+ try{ptr(4096n).readByteArray(8);}catch(ignored){}
+ lease=false;
+ reportEventRecordFailure(secondaryError);
+});
+globalThis.revokedSecondaryFatal=fatal!==null;
+lease=true;fatal=null;vmFailure=false;callFailure=false;
+globalThis.retiredSecondaryRejected=__arkdpsClaimEventRecordFailure(secondaryError)===false;
+dispatch(()=>reportEventRecordFailure(firstError));
+globalThis.nextRecordSecondaryFatal=fatal!==null;
+`,sealed);
+assert.deepEqual(JSON.parse(JSON.stringify(sealed.secondaryNativeFailureFacts)),[null,1,true]);
+for(const key of ['unprovenSecondaryFatal','structuralSecondaryFatal','unsafeSecondaryFatal',
+ 'revokedSecondaryFatal','retiredSecondaryRejected','nextRecordSecondaryFatal'])assert.equal(sealed[key],true,key);

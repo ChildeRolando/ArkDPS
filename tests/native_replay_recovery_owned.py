@@ -22,11 +22,15 @@ from metrics import sanitize_native_async_capture, sanitize_native_runtime_failu
 
 
 CASES = ('error', 'null', 'unprintable', 'partial-append', 'provider-vm', 'provider-vm-swallowed',
-         'dispatch-entry-vm')
+         'provider-vm-secondary', 'dispatch-entry-vm')
 
 
 def replay_source(binary, mode):
-    source = empty_store_source() + r'''
+    runtime = (ROOT / 'event_probe_runtime.js').read_text(encoding='utf-8')
+    start = runtime.index('function reportEventRecordFailure(')
+    reporter = runtime[start:runtime.index('function omitNonCombatEvent(', start)]
+    source = (empty_store_source() + '\nlet fatal=null;globalThis.arkdpsNativeAsyncCapture=true;\n'
+              + reporter + r'''
 const address=Process.getModuleByName('ArkDPS.NativeEvents.dll').base.add(OFFSET);
 const providerMode=MODE.startsWith('provider-vm'),owned=providerMode?Memory.alloc(8192):null;
 const ownedAddress=providerMode?Number(owned.value):0;
@@ -38,6 +42,7 @@ const contract={schema_version:1,complete:true,name:'owned.replay.recovery',addr
 const commands=[MODE,'emit','emit','structural'];
 let commandIndex=0,pending='none',providerWarmRead=false,providerReadThrew=false,providerReadReturned=false;
 let providerPostFailureRead=false,heapFillBytes=0;
+let secondaryAttempted=false,secondaryThrown=false;
 let dispatchArmed=false,dispatchConstructorAttempted=false,dispatchConstructorSucceeded=false;
 let dispatchCallbackEntered=false,dispatchEntryTicket=null;
 if(MODE==='dispatch-entry-vm'){
@@ -80,7 +85,9 @@ const hook=Interceptor.attach(address,{arkdpsName:'owned.replay.recovery',arkdps
      }
     }
     try{
-     const result=__nativeOwnedRead('body',0,1,ownedAddress,8192);
+     const result=command==='provider-vm-secondary'
+      ?__arkdpsReplayPoint('body',()=>ptr(ownedAddress).readByteArray(8192))
+      :__nativeOwnedRead('body',0,1,ownedAddress,8192);
      providerReadReturned=result instanceof ArrayBuffer;
     }catch(error){
      providerReadThrew=true;
@@ -89,6 +96,12 @@ const hook=Interceptor.attach(address,{arkdpsName:'owned.replay.recovery',arkdps
    }finally{fillers.length=0;}
    if(command==='provider-vm-swallowed')
     providerPostFailureRead=__nativeOwnedScalar('body',0,1,ownedAddress,0)===0;
+   if(command==='provider-vm-secondary'){
+    secondaryAttempted=true;
+    const secondary=new TypeError('owned secondary after native conversion');
+    try{reportEventRecordFailure(secondary);}
+    catch(error){secondaryThrown=error===secondary;throw error;}
+   }
   }
   if(command==='emit'||command==='partial-append')
    ownedCanonicalStore.append({sequence:ownedCanonicalStore.sequence+1});
@@ -100,6 +113,7 @@ const hook=Interceptor.attach(address,{arkdpsName:'owned.replay.recovery',arkdps
  }});
 ownedCanonicalStore.append({sequence:1});
 globalThis.__arkdpsResetCaptureQueue=()=>{
+ if(fatal)throw Error('event producer cannot reset its queue');
  const floor=ownedCanonicalStore.discardRetained();
  __arkdpsPublicationJournal.resetRetained(floor);
  pending='none';
@@ -124,10 +138,11 @@ rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCano
   pending=commands[commandIndex++];
   if(pending==='dispatch-entry-vm')dispatchArmed=true;
   return {ready:true,providerWarmRead,providerReadThrew,providerReadReturned,providerPostFailureRead,heapFillBytes,
+   secondaryAttempted,secondaryThrown,producerFatal:fatal!==null,
    dispatchConstructorAttempted,dispatchConstructorSucceeded,dispatchCallbackEntered,dispatchEntryTicket};
  }};
 send({ready:true,fixture:'owned-replay-recovery'});
-'''
+''')
     return source.replace('OFFSET', str(export_offsets(binary)['ArkDpsTestInteger'])).replace('MODE', json.dumps(mode))
 
 
@@ -236,6 +251,9 @@ def run_case(binary, mode):
                     assert not armed['providerReadReturned'] and armed['heapFillBytes'] > 500 * 1024 * 1024, armed
                     if mode == 'provider-vm-swallowed':
                         assert armed['providerPostFailureRead'], armed
+                    if mode == 'provider-vm-secondary':
+                        assert armed['secondaryAttempted'] and armed['secondaryThrown'], armed
+                        assert armed['producerFatal'] is False, armed
                 if mode == 'dispatch-entry-vm':
                     assert armed['dispatchConstructorAttempted'] and not armed['dispatchConstructorSucceeded'], armed
                     assert not armed['dispatchCallbackEntered'] and armed['heapFillBytes'] > 500 * 1024 * 1024, armed

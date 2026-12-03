@@ -255,7 +255,7 @@ def _sanitize_native_runtime_gap(data, record):
 def sanitize_native_runtime_failure(data):
     """Finite runtime failure location, without script text or record contents."""
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
-            or type(data.get('stage')) is not int or not 1 <= data['stage'] <= 10
+            or type(data.get('stage')) is not int or not 1 <= data['stage'] <= 11
             or type(data.get('cause')) is not int or not 1 <= data['cause'] <= 4
             or type(data.get('json_exception_id')) is not int
             or not (data['json_exception_id'] == 0 or 100 <= data['json_exception_id'] <= 599)
@@ -286,6 +286,16 @@ def sanitize_native_runtime_failure(data):
         lines.append({key: item[key] for key in ('source', 'line')})
     result = dict(version=1, stage=data['stage'], cause=data['cause'],
                   json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
+    reset = data.get('reset_failure')
+    if (type(reset) is dict and type(reset.get('version')) is int and reset['version'] == 1
+            and type(reset.get('stage')) is int and reset['stage'] in (1, 2)
+            and type(reset.get('reason')) is int and reset['reason'] in (1, 2)
+            and type(reset.get('exception_kind')) is int and reset['exception_kind'] in (0, 1, 2)
+            and (reset['reason'] == 1 or reset['exception_kind'] == 0)):
+        # A later recovery failure supplements the original record failure.
+        # These labels are evidence only; none grants recovery or ACK authority.
+        result['reset_failure'] = {key: reset[key] for key in
+                                   ('version', 'stage', 'reason', 'exception_kind')}
     if type(data.get('replay_step')) is int and 1 <= data['replay_step'] <= 4:
         result['replay_step'] = data['replay_step']
     if data.get('vm_failure') is True:

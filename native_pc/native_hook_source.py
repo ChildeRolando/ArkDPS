@@ -1515,7 +1515,8 @@ class NativeHookEventProbe:
             if self._timing_sink is None:
                 return
             data = dict(op=operation if operation in ('mark', 'read', 'terminal_read', 'ack',
-                        'queue_reset', 'stop', 'capture_control') else 'other', outcome=outcome)
+                        'queue_reset', 'stop', 'capture_control', 'capture_status', 'configure_mode')
+                        else 'other', outcome=outcome)
             if error is not None:
                 detail = sanitize_native_pipe_failure(getattr(error, 'native_pipe_failure', None))
                 if detail is not None:
@@ -1602,7 +1603,8 @@ class NativeHookEventProbe:
             if self._timing_sink is not None:
                 try:
                     diagnostic = dict(
-                        op=operation if operation in ('mark', 'read', 'ack', 'terminal_read', 'stop', 'capture_control') else 'other',
+                        op=operation if operation in ('mark', 'read', 'ack', 'terminal_read', 'stop',
+                            'capture_control', 'queue_reset', 'capture_status', 'configure_mode') else 'other',
                         error_type=type(exc).__name__,
                         win32_error=getattr(exc, 'winerror', None) or getattr(exc, 'errno', None),
                         utc=datetime.now(timezone.utc).isoformat())
