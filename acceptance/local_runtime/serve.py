@@ -1,0 +1,361 @@
+"""Run the pinned ARK-40 local server and verify it with a synthetic account."""
+
+import argparse
+from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
+from datetime import datetime, timedelta, timezone
+from difflib import unified_diff
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+from zipfile import ZipFile
+
+
+PIN = '7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62'
+JAR = 'hypergryph-v 0.5.3.0 Beta.jar'
+JAR_SHA = '8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47'
+MYSQL_ZIP_SHA = '28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4d'
+SERVER_ZIP_SHA = '5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c'
+WINDOWS_ASSETS = '26-11-27-15-08-30-14016618'
+WINDOWS_ASSETS_MANIFEST_SHA = '050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0'
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def require_hash(path, expected):
+    if sha256(path) != expected:
+        raise ValueError(f'Checksum mismatch for {path.name}')
+
+
+def write_json(path, contents):
+    path.write_text(json.dumps(contents, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def extract(archive_path, prefix, destination, include):
+    with ZipFile(archive_path) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir() or not entry.filename.startswith(prefix):
+                continue
+            name = PurePosixPath(entry.filename[len(prefix):])
+            if name.is_absolute() or '..' in name.parts or any(':' in p or '\\' in p for p in name.parts):
+                raise ValueError(f'Unexpected archive path {name}')
+            if include(name):
+                output = destination.joinpath(*name.parts)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(entry) as source, output.open('wb') as target:
+                    shutil.copyfileobj(source, target)
+
+
+def new_ports():
+    with socket.socket() as db, socket.socket() as http:
+        for probe in (db, http):
+            probe.bind(('127.0.0.1', 0))
+        return db.getsockname()[1], http.getsockname()[1]
+
+
+def loopback_jar(server_zip, original, javac, work):
+    package = 'com/hypergryph/arknights/'
+    beans = ('game/autochessRoom/RoomServer', 'game/autochessBattle/AutoChessBattleServer')
+    patches = {bean: ('public void afterPropertiesSet() throws Exception {',
+                      'public void afterPropertiesSet() throws Exception {\n'
+                      '        if (Boolean.getBoolean("ark40.loopback")) { return; }') for bean in beans}
+    patches['http'] = ('        Connector httpConnector = initiateHttpConnector();\n'
+                       '        allowBracketChars(httpConnector);\n'
+                       '        tomcat.addAdditionalTomcatConnectors(httpConnector);',
+                       '        if (!Boolean.getBoolean("ark40.loopback")) {\n'
+                       '            Connector httpConnector = initiateHttpConnector();\n'
+                       '            allowBracketChars(httpConnector);\n'
+                       '            tomcat.addAdditionalTomcatConnectors(httpConnector);\n'
+                       '        }')
+    patches['asset/official'] = ('        File file = new File(dir, fileName);',
+                                 '        File file = new File(dir, fileName);\n'
+                                 '        if (Boolean.getBoolean("ark40.loopback") && (!file.isFile() || file.length() == 0)) {\n'
+                                 '            response.sendError(HttpStatus.NOT_FOUND.value());\n'
+                                 '            return;\n'
+                                 '        }')
+    build = work / 'loopback-build'
+    originals = build / 'dependencies'
+    extract(original, 'BOOT-INF/', originals, lambda p: p.parts[0] in {'classes', 'lib'})
+    changes = []
+    sources = []
+    with ZipFile(server_zip) as archive:
+        for name, (before, after) in patches.items():
+            relative = package + name + '.java'
+            source = archive.read(f'LocalArknights-{PIN}/src/main/java/{relative}').decode('utf-8')
+            if source.count(before) != 1:
+                raise ValueError(f'Expected one loopback patch site in {relative}')
+            patched = source.replace(before, after)
+            changes.extend(unified_diff(source.splitlines(keepends=True), patched.splitlines(keepends=True),
+                                        f'a/{relative}', f'b/{relative}'))
+            output = build / 'src' / relative
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(patched, encoding='utf-8')
+            sources.append(str(output))
+    (work / 'loopback-source.diff').write_text(''.join(changes), encoding='utf-8')
+    compiled = build / 'compiled'
+    compiled.mkdir()
+    subprocess.run([str(javac), '--release', '17', '-parameters', '-encoding', 'UTF-8', '-cp',
+                    f'{originals / "classes"};{originals / "lib" / "*"}', '-d', str(compiled), *sources],
+                   timeout=60, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    replacements = {'BOOT-INF/classes/' + p.relative_to(compiled).as_posix(): p
+                    for p in compiled.rglob('*.class')}
+    result = original.with_name('ark40-localarknights-loopback.jar')
+    with ZipFile(original) as archive, ZipFile(result, 'w') as output:
+        if not replacements.keys() <= set(archive.namelist()):
+            raise ValueError('Local fixture would add unexpected classes to upstream JAR')
+        for entry in archive.infolist():
+            patch = replacements.get(entry.filename)
+            output.writestr(entry, patch.read_bytes() if patch else archive.read(entry))
+    return result
+
+
+def set_endpoints(config, host_url, port):
+    config['server'].update(url=host_url, ip='127.0.0.1', http=port, https=port, port=port,
+                            enableServer=True, captcha=False, GMKey=secrets.token_hex(24))
+    config['assets'].update(cdnBase='http://127.0.0.1:1/disabled', enableRedirect=False,
+                            redirectUrl='', localFiles=[])
+    config['battle']['debug'] = False
+    for channel in config['network']['configs'].values():
+        for key, value in channel['network'].items():
+            if isinstance(value, str) and value.startswith(('http://', 'https://', '{server}')):
+                path = urlsplit(value.replace('{server}', host_url).replace('{port}', str(port))).path
+                channel['network'][key] = host_url + path
+
+
+def start(stack, command, log, cwd, *, env=None):
+    output = stack.enter_context(log.open('wb'))
+    process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                               stdout=output, stderr=subprocess.STDOUT,
+                               creationflags=subprocess.CREATE_NO_WINDOW, env=env)
+    stack.callback(stop, process)
+    return process
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        process.wait(timeout=15)
+
+
+def shutdown_database(process, admin, defaults):
+    result = subprocess.run([str(admin), f'--defaults-file={defaults}', 'shutdown'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode == 0:
+        process.wait(timeout=15)
+
+
+def identity(process):
+    times = [wintypes.FILETIME() for _ in range(4)]
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    if not kernel.GetProcessTimes(int(process._handle), *(ctypes.byref(t) for t in times)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    ticks = times[0].dwLowDateTime + (times[0].dwHighDateTime << 32)
+    started = datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ticks // 10)
+    return {'pid': process.pid, 'created_utc': started.isoformat()}
+
+
+def wait_for(process, ready, label, timeout=75):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f'{label} process exited with {process.returncode}')
+        if ready():
+            return
+        time.sleep(0.5)
+    raise TimeoutError(f'{label} failed to become ready within {timeout} seconds')
+
+
+def request(port, path, data=None, *, raw=False, status=200):
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+    try:
+        if data is None:
+            conn.request('GET', path)
+        else:
+            conn.request('POST', path, json.dumps(data), {'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        if response.status != status:
+            raise RuntimeError(f'{path} returned HTTP {response.status}')
+        body = response.read()
+        return body if raw else json.loads(body)
+    finally:
+        conn.close()
+
+
+def listener_addresses(pid):
+    rows = subprocess.run(['netstat', '-ano'], capture_output=True, text=True,
+                          timeout=10, check=True).stdout.splitlines()
+    return sorted({fields[1] for row in rows for fields in [row.split()]
+                   if len(fields) == 5 and fields[0] == 'TCP' and fields[4] == str(pid)
+                   and fields[2] in {'0.0.0.0:0', '[::]:0'}})
+
+
+def run(java, inputs, resource_manifest, run_root):
+    mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
+    require_hash(mysql_zip, MYSQL_ZIP_SHA)
+    require_hash(server_zip, SERVER_ZIP_SHA)
+    run_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix='run-', dir=run_root))
+    print(f'Run artifacts: {work}', flush=True)
+    server, mysql, database = work / 'server', work / 'mysql', work / 'database'
+    extract(mysql_zip, 'mysql-8.0.46-winx64/', mysql,
+            lambda p: p.parts[0] in {'bin', 'lib', 'share'} and p.suffix != '.pdb')
+    extract(server_zip, f'LocalArknights-{PIN}/LocalArknights_rootlocation/', server,
+            lambda p: str(p) in {'config.json', JAR} or
+            (p.parts[0] == 'data' and not re.search(r'\.bak(?:_|$)|\.before\d+\.json$', p.name)))
+    require_hash(server / JAR, JAR_SHA)
+    local_jar = loopback_jar(server_zip, server / JAR, java.with_name('javac.exe'), work)
+    if resource_manifest:
+        require_hash(resource_manifest, WINDOWS_ASSETS_MANIFEST_SHA)
+        asset_dir = server / 'assets' / WINDOWS_ASSETS / 'direct'
+        asset_dir.mkdir(parents=True)
+        shutil.copyfile(resource_manifest, asset_dir / 'hot_update_list.json')
+
+    db_port, port = new_ports()
+    url = f'http://127.0.0.1:{port}'
+    db_user, db_password, root_password = 'ark40', secrets.token_hex(18), secrets.token_hex(18)
+    config_path = server / 'config.json'
+    config = json.loads(config_path.read_text(encoding='utf-8-sig'))
+    set_endpoints(config, url, port)
+    config['database'].update(host='127.0.0.1', port=db_port, dbname='ark40',
+                              user=db_user, password=db_password)
+    write_json(config_path, config)
+    bootstrap = work / 'mysql-init.sql'
+    bootstrap.write_text(f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{root_password}';\n"
+                         "CREATE DATABASE ark40 CHARACTER SET utf8mb4;\n"
+                         f"CREATE USER 'ark40'@'localhost' IDENTIFIED BY '{db_password}';\n"
+                         "GRANT ALL ON ark40.* TO 'ark40'@'localhost';\n", encoding='ascii')
+    account_file = work / 'mysql-client.ini'
+    account_file.write_text(f'[client]\nuser={db_user}\npassword={db_password}\n'
+                            f'host=127.0.0.1\nport={db_port}\nprotocol=TCP\n', encoding='ascii')
+    admin_file = work / 'mysql-root.ini'
+    admin_file.write_text(account_file.read_text(encoding='ascii').replace(f'user={db_user}', 'user=root')
+                          .replace(db_password, root_password), encoding='ascii')
+    bin_path = mysql / 'bin'
+    options = [str(bin_path / 'mysqld.exe'), '--no-defaults', '--no-monitor',
+               f'--basedir={mysql}', f'--datadir={database}']
+    with (work / 'database-init.log').open('wb') as log:
+        subprocess.run([*options, '--initialize-insecure', '--console'], stdout=log, stderr=subprocess.STDOUT,
+                       timeout=70, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    receipt = {'runtime_ready': False, 'client_ready': False, 'localarknights_commit': PIN,
+               'upstream_jar_sha256': JAR_SHA, 'loopback_jar_sha256': sha256(local_jar),
+               'database_target': f'127.0.0.1:{db_port}', 'service_target': url}
+    db = app = None
+    try:
+        with ExitStack() as stack:
+            db = start(stack, [*options, '--console', '--bind-address=127.0.0.1', f'--port={db_port}',
+                               '--mysqlx=OFF', '--skip-log-bin', f'--init-file={bootstrap}'],
+                       work / 'database.log', work)
+            db_cli = [str(bin_path / 'mysql.exe'), f'--defaults-file={account_file}', 'ark40',
+                      '--batch', '--skip-column-names']
+
+            def db_query(query):
+                return subprocess.run([*db_cli, '-e', query], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+
+            wait_for(db, lambda: db_query('SELECT 1').returncode == 0, 'MySQL')
+            receipt['database'] = identity(db)
+            receipt['mysql_version'] = db_query('SELECT VERSION()').stdout.strip()
+            receipt['database']['listeners'] = listener_addresses(db.pid)
+            if receipt['database']['listeners'] != [f'127.0.0.1:{db_port}']:
+                raise RuntimeError('Could not prove MySQL listener is owned and bound only to loopback')
+            stack.callback(shutdown_database, db, bin_path / 'mysqladmin.exe', admin_file)
+
+            java_env = os.environ.copy()
+            for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
+                java_env.pop(name, None)
+            app = start(stack, [str(java), '-Dfile.encoding=UTF-8', '-Dark40.loopback=true', '-jar', str(local_jar),
+                                '--server.address=127.0.0.1'], work / 'server.log', server, env=java_env)
+            receipt['service'] = identity(app)
+
+            def app_ready():
+                try:
+                    reply = request(port, '/')
+                    return 'configs' in json.loads(reply['content']) and db_query('SELECT 1 FROM account LIMIT 0').returncode == 0
+                except OSError:
+                    return False
+
+            wait_for(app, app_ready, 'LocalArknights')
+            receipt['service']['listeners'] = listener_addresses(app.pid)
+            if receipt['service']['listeners'] != [f'127.0.0.1:{port}']:
+                raise RuntimeError('Could not prove LocalArknights listener is owned and bound only to loopback')
+
+            phone = '00000000000'
+            password = secrets.token_urlsafe(24)
+            registered = request(port, '/user/register', {'account': phone, 'password': password, 'smsCode': '000000'})
+            logged_in = request(port, '/user/auth/v1/token_by_phone_password', {'phone': phone, 'password': password})
+            rejected = request(port, '/user/auth/v1/token_by_phone_password', {'phone': phone, 'password': 'wrong'})
+            account_count = db_query('SELECT COUNT(*) FROM account')
+            receipt.update(registration_result=registered.get('result'), login_status=logged_in.get('status'),
+                           wrong_password_status=rejected.get('status'),
+                           account_count=int(account_count.stdout.strip()))
+            if (registered.get('result') != 0 or logged_in.get('status') != 0 or not logged_in.get('data', {}).get('token')
+                    or rejected.get('status') != 1 or receipt['account_count'] != 1):
+                raise RuntimeError('Synthetic account registration, login or database row was not verified')
+            write_json(work / 'test-account.private.json', {'phone': phone, 'password': password})
+            dump = work / 'account-baseline.private.sql'
+            with dump.open('wb') as stream:
+                subprocess.run([str(bin_path / 'mysqldump.exe'), f'--defaults-file={account_file}',
+                                '--no-tablespaces', '--single-transaction', 'ark40'], stdout=stream,
+                               stderr=subprocess.DEVNULL, timeout=30, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            receipt['database_snapshot_sha256'] = sha256(dump)
+
+            network = json.loads(request(port, '/')['content'])
+            endpoints = network['configs']['V080']['network']
+            receipt['advertised_core_targets'] = {key: endpoints.get(key) for key in ('gs', 'u8', 'hv', 'hu')}
+            for target in receipt['advertised_core_targets'].values():
+                if not target or urlsplit(target).hostname != '127.0.0.1' or urlsplit(target).port != port:
+                    raise RuntimeError('Local service advertised a non-local core endpoint')
+            receipt['service_healthy'] = True
+            receipt['local_account_verified'] = True
+            version = request(port, '/config/prod/official/Windows/version')
+            receipt['advertised_windows_client'] = version['clientVersion']
+            receipt['advertised_windows_resources'] = version['resVersion']
+            if version['clientVersion'] != '2.8.01' or version['resVersion'] != WINDOWS_ASSETS:
+                raise RuntimeError('Unexpected version returned by the local service')
+            asset_path = f'/assetbundle/official/Windows/assets/{WINDOWS_ASSETS}'
+            if resource_manifest:
+                data = request(port, asset_path + '/hot_update_list.json', raw=True)
+                receipt['served_resource_manifest_sha256'] = hashlib.sha256(data).hexdigest()
+                if receipt['served_resource_manifest_sha256'] != WINDOWS_ASSETS_MANIFEST_SHA:
+                    raise RuntimeError('Resource manifest response did not match the staged file')
+            request(port, asset_path + '/ark40-absent.dat', raw=True, status=404)
+            receipt['missing_asset_status'] = 404
+    except Exception as error:
+        receipt['error'] = str(error)
+        raise
+    finally:
+        receipt['owned_process_exit_codes'] = {label: process.poll() for label, process in
+                                               (('database', db), ('service', app)) if process is not None}
+        write_json(work / 'service-receipt.json', receipt)
+    print(json.dumps(receipt, indent=2), flush=True)
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--java', required=True, type=Path, help='Path to local java.exe, JDK 17 or newer')
+    cli.add_argument('--inputs', type=Path, required=True, help='Directory containing the two pinned archives')
+    cli.add_argument('--run-root', type=Path, required=True, help='Directory for fresh run artifacts')
+    cli.add_argument('--resource-manifest', type=Path, help='Copy of the pinned Windows hot_update_list.json')
+    args = cli.parse_args()
+    run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
+        args.run_root.resolve())
