@@ -230,6 +230,18 @@ if not asst.set_instance_option(InstanceOptionType.adblite_enabled, '1'):
 - 守门干员的练度、技能和阵容会改变接敌时序；换了配置就重新预检，不要复用旧结论。
 - 本手册不覆盖所有召唤体系、特殊护盾、游戏/模拟器重启后的恢复。
 
+## ARK-41 PC 沙箱文件准备
+
+在仓库根目录用本机 Python 运行。`--inputs` 指向 ARK-39 原件目录，内含预检 JSON、复现说明、SK-5 回放及两份固定 ZIP。客户端继续使用 `D:\ArkDPS-ARK40\CN-2.8.01\game`。省略 `--output-name` 会在同一实验根下生成唯一目录。
+
+```powershell
+python -m acceptance.prepare_ark41 --inputs <ARK-39原件目录>
+```
+
+`prepare-result.json` 记录身份、逐名排除项、A/B 插件集合和两组各自的未来命令。`inventory.json` 记录落盘文件摘要。A 组含 `web_bridge.dll` 和 `BetterBattle.dll`，B 组另外含 `damage_meter.dll`，两组各有独立的候选包和空采集目录。失败时保留退出码与错误。已分配目录内的失败另写 `prepare-failure.json`，重试须使用新目录。
+
+`prepared_only` 仅确认文件准备。执行与运行时状态保持未就绪，正常终局未验证。现场须等 ARK-39 的实机 go 和获准的 ARK-40 LocalArknights 隔离配置。PID、进程出生、场景世代与采集范围由届时的实际运行填报。
+
 ## 相关文档
 
 - [文档导航](README.md)
