@@ -200,6 +200,9 @@ def _shadow_diagnostics(batch, *, limit):
             'ActionUtil.__Hotfix0_RunActions', 'BlockDamage.__Hotfix0_Execute',
             'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
             'BlockDamage.__Hotfix0_get_damageMask', 'BlockDamage.__Hotfix0_get_showShieldUI',
+            'IsBlackboardZero.__Hotfix0_get_allowedSource', 'IsBlackboardZero.__Hotfix0_Execute',
+            'Blackboard.__Hotfix0_GetFpOrDefault', 'Blackboard.__Hotfix0_TryGetFP',
+            'Blackboard.__Hotfix0__TryGetNumber',
             'Buff.__Hotfix0_OnTakeDamage', 'Buff.__Hotfix0__IsActionValid', 'Buff.__Hotfix0__RunActions',
             'Buff.__Hotfix0__RunActionsCore', 'BuffContainer.__Hotfix0_OnTakeDamage',
             'DefaultGameMode.__Hotfix0_OnEntityApplyModifier', 'DefaultGameMode.__Hotfix0_OnFinalizeEntityDamage',
@@ -234,8 +237,13 @@ def _shadow_diagnostics(batch, *, limit):
         elif raw['reason'] is None:
             return None
         # This detached note localizes a capture gate, never a total receipt.
-        return {key: raw.get(key) for key in ('version', 'status', 'reason', 'stage', 'entry_zero',
+        result = {key: raw.get(key) for key in ('version', 'status', 'reason', 'stage', 'entry_zero',
                     'amount', 'blocks_opened', 'blocks_closed', 'layers', 'gate', 'action_class_index')}
+        classes = raw.get('action_classes')
+        if (type(classes) is list and len(classes) <= 64
+                and all(value is None or type(value) is int and 0 <= value <= 65535 for value in classes)):
+            result['action_classes'] = list(classes)
+        return result
 
     def target_interval(note):
         raw = note.get('target_hp_interval')

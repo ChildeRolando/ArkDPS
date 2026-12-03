@@ -116,6 +116,8 @@ const ATOMIC_SHIELD_TOTAL_SPECS=[
 ];
 const ATOMIC_SHIELD_TOTAL_BUFF_GATES={__Hotfix0_OnTakeDamage:0x3f8,__Hotfix0__RunActions:0x680,__Hotfix0__RunActionsCore:0x688,__Hotfix0__IsActionValid:0x210};
 const ATOMIC_SHIELD_TOTAL_BLOCK_GATES={__Hotfix0_Execute:0x18,__Hotfix0__AssignDynamicVar:0x20,__Hotfix0_get_allowedSource:0,__Hotfix0_get_showShieldUI:8,__Hotfix0_get_damageMask:0x10};
+const ATOMIC_SHIELD_TOTAL_PREDICATE_GATES={__Hotfix0_get_allowedSource:0,__Hotfix0_Execute:8};
+const ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES={__Hotfix0_GetFpOrDefault:0xf0,__Hotfix0_TryGetFP:0xb0,__Hotfix0__TryGetNumber:0x160};
 function atomicQualifiedClass(klass){
  const parent=api('il2cpp_class_get_declaring_type','pointer',['pointer'])(klass);
  return parent.isNull()?[classNamespace(klass),className(klass)].filter(Boolean).join('.'):
@@ -143,7 +145,25 @@ function resolveAtomicShieldTotalMethods(classes){
     !uniqueMethod(action,'get_executeCondition',0).equals(il.base.add(0x1095430)))throw new Error('platform_unverified');
  const array=api('il2cpp_array_class_get','pointer',['pointer','uint'])(action,1);
  if(array.isNull())throw new Error('readiness_unavailable');
+ // Missing/unsupported predicate metadata removes only that action domain.
+ // Existing exact BlockDamage arrays retain their independently proven path.
+ let predicateClass=null;
+ try{
+  const predicate=classes.IsBlackboardZero,blackboard=classes.Blackboard;
+  if(predicate&&blackboard&&atomicQualifiedClass(predicate)==='Torappu.Battle.Action.Nodes.IsBlackboardZero'&&
+     atomicQualifiedClass(blackboard)==='Torappu.Blackboard'){
+   expectFields(predicate,ATOMIC_SHIELD_TOTAL_PREDICATE_GATES);
+   expectFields(blackboard,ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES);
+   if(uniqueMethod(predicate,'get_allowedSource',0).equals(il.base.add(0x10ec3b0))&&
+      uniqueMethod(predicate,'Execute',3).equals(il.base.add(0x10ec240))&&
+      uniqueMethod(blackboard,'GetFpOrDefault',3).equals(il.base.add(0x2379e60))&&
+      uniqueMethod(blackboard,'TryGetFP',2).equals(il.base.add(0x237a910))&&
+      uniqueMethod(blackboard,'_TryGetNumber',2).equals(il.base.add(0x237b0b0)))predicateClass=predicate;
+  }
+ }catch(_){/* No predicate authority; unrelated component/Block domains remain. */}
  return {hooks,classes,actionArrayClass:array,actionClass:action,blockClass:block,blockAddress:atomicShieldCopyMethod,
+  predicateClass,predicateAddress:il.base.add(0x10ec240),predicateHotfix:ATOMIC_SHIELD_TOTAL_PREDICATE_GATES,
+  blackboardHotfix:ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES,
   dispatchAddress:il.base.add(0x4bc60),blockHotfix:ATOMIC_SHIELD_TOTAL_BLOCK_GATES,buffHotfix:ATOMIC_SHIELD_TOTAL_BUFF_GATES};
 }
 const ATOMIC_SHIELD_TOTAL_ROOT_GATES={
@@ -155,6 +175,8 @@ function atomicShieldTotalFail(frame,reason,stage,gate=null,actionClassIndex=nul
  state.reason=reason;state.stage=stage==='container_getter'?'getter':['unknown_action_util','reset_action'].includes(stage)?'action_util':stage;
  state.gate=gate;state.action_class_index=Number.isSafeInteger(actionClassIndex)&&actionClassIndex>=0&&actionClassIndex<65536?actionClassIndex:null;
  state.status=reason==='platform_unverified'||reason==='readiness_unavailable'?'unavailable':'unverified';
+ const action=frame.shieldTotalState?.stack.findLast(call=>call.totalDescriptor.role==='action_util');
+ if(action?.totalActionClasses)state.action_classes=[...action.totalActionClasses];
 }
 function atomicShieldTotalReject(reason,gate=null,actionClassIndex=null){throw {atomicShieldTotalReason:reason,atomicShieldTotalGate:gate,atomicShieldTotalActionClassIndex:actionClassIndex};}
 function atomicShieldTotalCaught(frame,error,stage,fallback='capture_unavailable'){
@@ -284,7 +306,9 @@ function atomicShieldTotalRole(call,args,descriptor){
    if(top!=='unit'||state.counts.getter!==1||state.counts.animator||!call.totalReceiver.equals(state.animator))atomicShieldTotalReject('tail_order');
   }else if(role==='action_util'){
    call.totalSnapshot=args[descriptor.snapshotArg];call.totalActions=args[descriptor.arrayArg];
-   call.totalEmptyActions=atomicShieldTotalActionCount(call.totalActions)===0;
+   const count=atomicShieldTotalActionCount(call.totalActions);
+   call.totalActionClasses=atomicShieldTotalActionClasses(call.totalActions,count);
+   call.totalEmptyActions=count===0;
    if(call.totalEmptyActions){
     // Stock RunActions returns true without executing a node when this exact
     // array is empty. It can occur in other Buff events outside OnTakeDamage.
@@ -304,9 +328,12 @@ function atomicShieldTotalRole(call,args,descriptor){
    if(args[0].toInt32()!==6){call.totalFrame=null;return;}
    const parent=state.stack.at(-1);
    call.totalNode=args[1];call.totalSnapshot=args[4];
-   if(parent?.totalDescriptor.role!=='action_util'||!call.totalSnapshot.equals(parent.totalSnapshot)||
-      call.totalNode.isNull()||!call.totalNode.readPointer().equals(atomicShieldTotalMethods.blockClass)||
-      !call.totalNode.readPointer().add(0x1a0).readPointer().equals(atomicShieldTotalMethods.blockAddress))atomicShieldTotalReject('action_unverified');
+   if(parent?.totalDescriptor.role!=='action_util'||!call.totalSnapshot.equals(parent.totalSnapshot))atomicShieldTotalReject('action_unverified');
+   call.totalActionKind=atomicShieldTotalActionNode(call.totalNode);
+   if(call.totalActionKind==='predicate'){
+    atomicShieldTotalPredicateGuards();
+    if(!sameMitigationTime(scope.when,call.totalWhen)||!matchesOpeningAutoChessScope(scope,call.totalWhen))atomicShieldTotalReject('clock_changed');
+   }
    call.totalDispatchOpened=frame.shieldTotalCapture.blocks_opened;
    call.totalDispatchRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
    if(call.totalDispatchRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
@@ -314,7 +341,11 @@ function atomicShieldTotalRole(call,args,descriptor){
   if(state.stack.length>=64)atomicShieldTotalReject('capacity');
   call.totalEntryRaw=descriptor.modifierArg!==undefined?fixedBits(call.totalModifier.add(0x50).readS64()):null;
   state.stack.push(call);call.totalEntered=true;
- }catch(e){atomicShieldTotalCaught(frame,e,role);}
+ }catch(e){
+  const first=!frame.shieldTotalCapture.reason;
+  atomicShieldTotalCaught(frame,e,role);
+  if(first&&call.totalActionClasses)frame.shieldTotalCapture.action_classes=[...call.totalActionClasses];
+ }
 }
 function atomicShieldTotalRoleExit(call,result){
  const frame=call.totalFrame;if(!frame||!call.totalEntered)return;
@@ -360,9 +391,18 @@ function atomicShieldTotalRoleExit(call,result){
    }else atomicShieldTotalActions(call.totalActions);
    state.actionPending--;
   }else if(role==='action_dispatch'){
-   if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened+1||
-      frame.shieldTotalCapture.blocks_closed!==frame.shieldTotalCapture.blocks_opened||
-      fixedBits(call.totalSnapshot.add(0x70).readS64())!==state.raw)atomicShieldTotalReject('block_unclosed');
+   if(atomicShieldTotalActionNode(call.totalNode)!==call.totalActionKind)atomicShieldTotalReject('action_unverified');
+   if(call.totalActionKind==='predicate'){
+    // The stock predicate reads Blackboard and returns a bool. It neither
+    // receives a Modifier in its reader chain nor opens a numeric Block.
+    atomicShieldTotalPredicateGuards();
+    if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
+    if(![0,1].includes(result.toInt32()&255))atomicShieldTotalReject('action_unverified');
+    if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened||state.raw!==call.totalDispatchRaw||
+       fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalDispatchRaw)atomicShieldTotalReject('aggregate_changed');
+   }else if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened+1||
+     frame.shieldTotalCapture.blocks_closed!==frame.shieldTotalCapture.blocks_opened||
+     fixedBits(call.totalSnapshot.add(0x70).readS64())!==state.raw)atomicShieldTotalReject('block_unclosed');
   }
   if(call.totalEntryRaw!==null&&!['unit','entity','buff_container'].includes(role)&&
      fixedBits(call.totalModifier.add(0x50).readS64())!==call.totalEntryRaw)atomicShieldTotalReject('aggregate_changed');
@@ -380,15 +420,39 @@ function atomicShieldTotalArrayHeader(array){
  const view=checkedNativeView(array,0x20);
  return Array.from(new Uint8Array(view.buffer,view.byteOffset,view.byteLength));
 }
+function atomicShieldTotalActionClasses(array,count){
+ // Diagnostic only: use the same owned class slots as the admission gate.
+ // Missing class evidence remains null and can never authorize an action.
+ return Array.from({length:count},(_,i)=>{
+  try{const node=array.add(0x20+i*8).readPointer(),klass=node.isNull()?null:node.readPointer();
+   const index=klass?atomicShieldTotalClassIndices.get(klass.toString()):null;
+   return Number.isSafeInteger(index)&&index>=0&&index<65536?index:null;
+  }catch(_){return null;}
+ });
+}
+function atomicShieldTotalPredicateGuards(){
+ const plan=atomicShieldTotalMethods;
+ atomicShieldTotalGuard(plan.predicateClass,plan.predicateHotfix);
+ atomicShieldTotalGuard(plan.classes.Blackboard,plan.blackboardHotfix);
+}
+function atomicShieldTotalActionNode(node){
+ const plan=atomicShieldTotalMethods,klass=node?.isNull()===false?node.readPointer():null;
+ const kind=klass?.equals(plan.blockClass)?'block':plan.predicateClass&&klass?.equals(plan.predicateClass)?'predicate':null;
+ const execute=kind==='block'?plan.blockAddress:plan.predicateAddress;
+ const allowed=kind==='block'?0x116e760:0x10ec3b0;
+ if(!kind||!klass.add(0x1a0).readPointer().equals(execute)||
+    !klass.add(0x180).readPointer().equals(il.base.add(allowed))||!klass.add(0x190).readPointer().equals(il.base.add(0x1095430)))
+  atomicShieldTotalReject('action_unverified',null,klass?atomicShieldTotalClassIndices.get(klass.toString()):null);
+ return kind;
+}
 function atomicShieldTotalActions(array){
  const plan=atomicShieldTotalMethods,count=atomicShieldTotalActionCount(array);
+ let predicate=false;
  for(let i=0;i<count;i++){
   const node=array.add(0x20+i*8).readPointer();
-  const klass=node.isNull()?null:node.readPointer();
-  if(!klass||!klass.equals(plan.blockClass)||!klass.add(0x1a0).readPointer().equals(plan.blockAddress)||
-     !klass.add(0x180).readPointer().equals(il.base.add(0x116e760))||!klass.add(0x190).readPointer().equals(il.base.add(0x1095430)))
-   atomicShieldTotalReject('action_unverified',null,klass?atomicShieldTotalClassIndices.get(klass.toString()):null);
+  if(atomicShieldTotalActionNode(node)==='predicate')predicate=true;
  }
+ if(predicate)atomicShieldTotalPredicateGuards();
 }
 function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
  if(!atomicShieldTotal||!plan)return;
@@ -753,7 +817,7 @@ try{
   'Character','BasicSkill','SkillData',...probeAdapter.requiredClasses]);const found={};
  const enemyClasses=new Set(['Enemy','BObject','Attributes']);
  const optionalClasses=new Set([...enemyClasses,'BattleFormula','Ability']);
- const totalNames=atomicShieldTotal?new Set([...ATOMIC_SHIELD_TOTAL_SPECS.map(s=>s.full.split('.').at(-1)),'ActionNode','BlockDamage']):null;
+ const totalNames=atomicShieldTotal?new Set([...ATOMIC_SHIELD_TOTAL_SPECS.map(s=>s.full.split('.').at(-1)),'ActionNode','BlockDamage','IsBlackboardZero','Blackboard']):null;
  if(observeSourceCharacterUid)optionalClasses.add('BattleCharacterData');
  for(let i=0,n=classCount(im);i<n;i++){
   // A null row cannot be named. Required classes are still checked below;
@@ -763,7 +827,8 @@ try{
   const name=className(k);
   if(totalNames?.has(name)){
    const full=atomicQualifiedClass(k),spec=ATOMIC_SHIELD_TOTAL_SPECS.find(s=>s.full===full);
-   const key=spec?.key??(full==='Torappu.Battle.Action.ActionNode'?'ActionNode':full==='Torappu.Battle.Action.Nodes.BlockDamage'?'BlockDamage':null);
+   const key=spec?.key??({'Torappu.Battle.Action.ActionNode':'ActionNode','Torappu.Battle.Action.Nodes.BlockDamage':'BlockDamage',
+    'Torappu.Battle.Action.Nodes.IsBlackboardZero':'IsBlackboardZero','Torappu.Blackboard':'Blackboard'}[full]??null);
    if(key){if(key in atomicShieldTotalClasses)atomicShieldTotalClasses[key]=null;else atomicShieldTotalClasses[key]=k;}
   }
   if(!wanted.has(name)&&!optionalClasses.has(name))continue;

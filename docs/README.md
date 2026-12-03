@@ -20,6 +20,7 @@
 - [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — 已通过：完整 TW-8 的纯盾新凭证、实际角色技能金额、终局及保存回放。
 - [dev.26 集中验收](atomic-ledger-dev26-acceptance.md) — 独立普通名义、原生完整数值盾与明确零，一场 TW-8 核对实际入账和保存。
 - [dev.27 集中补验](atomic-ledger-dev27-acceptance.md) — 修复真实回调顺序、辅助水位扰动和晚终局尾段后，一场 TW-8 核对完整总盾、持续消费与保存。
+- [dev.28 完整正盾补验](atomic-ledger-dev28-acceptance.md) — 保留 dev.27 已通过项目，补齐只读判定节点后，以一场 TW-8 验证完整正盾实际入账与保存。
 - [按业务消费者裁剪原生伤害取证](native-capture-demand.md) — 全伤害/公式钩子字段账、逐边取证合同、计数与混合负载验证。
 - [HP 叶子事实组研究合同](native-hp-leaf-facts-contract.md) — 已移出产品装配的研究原型、原断言与未完成边界。
 

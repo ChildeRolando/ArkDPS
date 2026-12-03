@@ -585,7 +585,7 @@ function nativeCapturePlan(name,address,metadata){
    }
    if(d.role==='action_dispatch'){
     add(phase,'total.action',root,1,[],0,8,{required:false});
-    add(phase,'total.action.virtual',root,1,[0],0x1a0,8,{required:false});
+    add(phase,'total.action.virtual',root,1,[0],0x180,0x28,{required:false});
     add(phase,'total.snapshot_extra',root,4,[],0x70,8,{required:false});
    }
   }
@@ -735,6 +735,9 @@ function nativeCapturePlan(name,address,metadata){
   };
   if(totalDescriptor){guard(totalDescriptor.key,totalDescriptor.hotfix);
    for(const [key,fields]of Object.entries(totalDescriptor.guards??{}))guard(key,fields);}
+  if(total.predicateClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
+   guard('IsBlackboardZero',total.predicateHotfix);guard('Blackboard',total.blackboardHotfix);
+  }
   if(normalized==='Entity.ApplyModifier'){
    for(const phase of ['entry','leave']){
     const root=phase==='entry'?'arg':'entry_ref';

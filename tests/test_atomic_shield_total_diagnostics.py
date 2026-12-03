@@ -68,6 +68,8 @@ def test_a_missing_optional_field_drops_only_the_note_instead_of_crashing_shadow
     'ActionNode.__Hotfix0_get_executeCondition','ActionUtil.__Hotfix0_CheckExecute','ActionUtil.__Hotfix0_RunActions',
     'BlockDamage.__Hotfix0_Execute','BlockDamage.__Hotfix0__AssignDynamicVar','BlockDamage.__Hotfix0_get_allowedSource',
     'BlockDamage.__Hotfix0_get_damageMask','BlockDamage.__Hotfix0_get_showShieldUI','Buff.__Hotfix0_OnTakeDamage',
+    'IsBlackboardZero.__Hotfix0_get_allowedSource','IsBlackboardZero.__Hotfix0_Execute',
+    'Blackboard.__Hotfix0_GetFpOrDefault','Blackboard.__Hotfix0_TryGetFP','Blackboard.__Hotfix0__TryGetNumber',
     'Buff.__Hotfix0__IsActionValid','Buff.__Hotfix0__RunActions','Buff.__Hotfix0__RunActionsCore',
     'BuffContainer.__Hotfix0_OnTakeDamage','DefaultGameMode.__Hotfix0_OnEntityApplyModifier',
     'DefaultGameMode.__Hotfix0_OnFinalizeEntityDamage','EmptyAnimator.__Hotfix0_OnTakeDamage',
@@ -92,6 +94,30 @@ def test_action_class_index_is_a_bounded_metadata_index_not_a_pointer(index):
                                       action_class_index=index)
     row, = _shadow_diagnostics({'hp_context':[note]},limit=1)
     assert row['shield_total_capture']['action_class_index'] == index
+
+
+@pytest.mark.parametrize('classes',[[],[14150,14520,None],[0,65535]*32])
+def test_complete_action_class_list_is_bounded_detached_diagnostic_only(classes):
+    note = _shadow()
+    note['shield_total_capture'] = dict(diagnostic(),status='unverified',reason='action_unverified',
+                                      action_classes=classes)
+    original = deepcopy(note)
+    row, = _shadow_diagnostics({'hp_context':[note]},limit=1)
+    assert row['shield_total_capture']['action_classes'] == classes
+    assert row['shield_verified'] is False and note == original
+    row['shield_total_capture']['action_classes'].append(1)
+    assert note == original
+
+
+@pytest.mark.parametrize('classes',[None,True,'0xdead',[True],[-1],[65536],[1.5],[{}],[[1]],[1]*65])
+def test_invalid_action_class_list_drops_only_the_extra_detail(classes):
+    note = _shadow()
+    note['shield_total_capture'] = dict(diagnostic(),status='unverified',reason='action_unverified',
+                                      action_classes=classes)
+    row, = _shadow_diagnostics({'hp_context':[note]},limit=1)
+    assert 'action_classes' not in row['shield_total_capture']
+    assert row['shield_total_capture']['reason'] == 'action_unverified'
+    assert row['event_sequence'] == 3 and row['shield_verified'] is False
 
 
 def test_verified_diagnostic_cannot_supply_a_missing_canonical_total():
