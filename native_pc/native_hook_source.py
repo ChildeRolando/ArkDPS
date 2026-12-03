@@ -17,7 +17,9 @@ from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib
 from collection_failures import can_contain_feature_failure
 from pathlib import Path, PurePosixPath
 from metrics import (timed, diagnostic_enabled, sanitize_native_async_capture, NATIVE_CAPTURE_RETRY_REASONS,
-                     sanitize_native_pipe_failure, sanitize_native_runtime_failure)
+                     sanitize_native_pipe_failure, sanitize_native_runtime_failure,
+                     sanitize_native_vm_memory, sanitize_native_retained_state,
+                     sanitize_native_source_diagnostics, NATIVE_RECOVERY_COUNTERS)
 import re
 import secrets
 from threading import Lock
@@ -975,6 +977,79 @@ class NativeHookEventProbe:
         self._capture_status_next = 0.0
         self._opening_pressure = None
         self._waiting_pressure = None
+        self._diagnostic_identity = None
+        self._diagnostic_recovery = dict.fromkeys(NATIVE_RECOVERY_COUNTERS, 0)
+        self._diagnostic_vm = self._diagnostic_retained = None
+        self._diagnostic_runtime_failure = self._diagnostic_pipe_failure = None
+        self._diagnostic_runtime_failure_epoch = self._diagnostic_pipe_failure_epoch = None
+        self._diagnostic_runtime_failure_utc = self._diagnostic_pipe_failure_utc = None
+        self._diagnostic_next = 0.
+
+    def _prepare_diagnostic_identity(self):
+        identity = self._owned_process_instance
+        if identity != self._diagnostic_identity:
+            self._diagnostic_identity = identity
+            self._diagnostic_recovery = dict.fromkeys(NATIVE_RECOVERY_COUNTERS, 0)
+            self._diagnostic_vm = self._diagnostic_retained = None
+            self._diagnostic_runtime_failure = self._diagnostic_pipe_failure = None
+            self._diagnostic_runtime_failure_epoch = self._diagnostic_pipe_failure_epoch = None
+            self._diagnostic_runtime_failure_utc = self._diagnostic_pipe_failure_utc = None
+            self._diagnostic_next = 0.
+
+    def _note_recovery(self, family, outcome):
+        try:
+            self._prepare_diagnostic_identity()
+            key = f'{family}_{outcome}'
+            self._diagnostic_recovery[key] = min(2**53 - 1, self._diagnostic_recovery[key] + 1)
+        except Exception:
+            pass  # Even diagnostic allocation failure cannot affect recovery.
+
+    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None, force=False):
+        """Cache bounded worker measurements; never request a sample or grant an ACK."""
+        try:
+            self._prepare_diagnostic_identity()
+            if type(snapshot) is dict:
+                vm = sanitize_native_vm_memory(snapshot.get('vm_memory'))
+                retained = sanitize_native_retained_state(snapshot.get('retained_state'))
+                if vm is not None:
+                    self._diagnostic_vm = vm
+                if retained is not None:
+                    self._diagnostic_retained = retained
+            if runtime_failure is not None:
+                clean = sanitize_native_runtime_failure(runtime_failure)
+                if clean is not None and clean != self._diagnostic_runtime_failure:
+                    observed = datetime.now(timezone.utc).isoformat()
+                    self._diagnostic_runtime_failure = clean
+                    self._diagnostic_runtime_failure_epoch = self._native_queue_generation
+                    self._diagnostic_runtime_failure_utc = observed
+            if pipe_failure is not None:
+                clean = sanitize_native_pipe_failure(pipe_failure)
+                if clean is not None and clean != self._diagnostic_pipe_failure:
+                    observed = datetime.now(timezone.utc).isoformat()
+                    self._diagnostic_pipe_failure = clean
+                    self._diagnostic_pipe_failure_epoch = self._native_queue_generation
+                    self._diagnostic_pipe_failure_utc = observed
+            now = time.monotonic()
+            if self._timing_sink is None or (not force and now < self._diagnostic_next):
+                return
+            identity = self._diagnostic_identity
+            if type(identity) not in (tuple, list) or len(identity) != 2:
+                return
+            data = sanitize_native_source_diagnostics(dict(version=1, pid=identity[0],
+                process_created_filetime=identity[1], queue_epoch=self._native_queue_generation,
+                utc=datetime.now(timezone.utc).isoformat(),
+                recovery=self._diagnostic_recovery, vm_memory=self._diagnostic_vm,
+                retained_state=self._diagnostic_retained, last_runtime_failure=self._diagnostic_runtime_failure,
+                last_runtime_failure_epoch=self._diagnostic_runtime_failure_epoch,
+                last_runtime_failure_utc=self._diagnostic_runtime_failure_utc,
+                last_pipe_failure=self._diagnostic_pipe_failure,
+                last_pipe_failure_epoch=self._diagnostic_pipe_failure_epoch,
+                last_pipe_failure_utc=self._diagnostic_pipe_failure_utc))
+            if data is not None:
+                self._timing_sink('native_source_diagnostics', data)
+                self._diagnostic_next = now + 10.
+        except Exception:
+            pass  # No payload/formatting/sink failure, including OOM, owns the source.
 
     def set_event_queue_memory_mib(self, value):
         value = event_queue_memory_mib(value)
@@ -1011,7 +1086,10 @@ class NativeHookEventProbe:
         finally:
             self._opening_pressure = None
             for report in reports:
-                self._record_capture_pressure(*report, **classification)
+                try:
+                    self._record_capture_pressure(*report, **classification)
+                except Exception:
+                    pass
 
     def _audit_capture_pressure(self, result):
         # Counts already travel with each reply. This does not enable callback
@@ -1101,6 +1179,8 @@ class NativeHookEventProbe:
             return False
         deadline = time.monotonic() + self.reconnect_timeout
         candidate = None
+        recovered = False
+        self._note_recovery('transport', 'attempts')
         try:
             prior.close()
             remaining = deadline - time.monotonic()
@@ -1124,6 +1204,7 @@ class NativeHookEventProbe:
                     or self._committed_sequence != 0 or self._acknowledged_sequence != 0 or self._ack_error):
                 return False
             self._pipe, candidate = candidate, None
+            recovered = True
             self._audit_transport_recovery('select_transport_resume', 'recovered')
             return True
         except (OSError, ObserverReadRetry) as error:
@@ -1138,6 +1219,8 @@ class NativeHookEventProbe:
                 raise
             return False
         finally:
+            self._note_recovery('transport', 'successes' if recovered else 'failures')
+            self._audit_source_diagnostics(force=True)
             if candidate is not None:
                 self._resume_pipe = candidate
                 try:
@@ -1357,6 +1440,8 @@ class NativeHookEventProbe:
         lower, upper = self._acknowledged_sequence, self._committed_sequence
         epoch = self._native_queue_generation
         candidate = None
+        recovered = False
+        self._note_recovery('transport', 'attempts')
         try:
             if self._resume_pipe is not None:
                 self._resume_pipe.close()
@@ -1393,6 +1478,7 @@ class NativeHookEventProbe:
             self._pipe, candidate = candidate, None
             self._queue_reset_resume_floor = floor if resumed_epoch != epoch else None
             self._transport_retry_at = 0.0
+            recovered = True
             return True
         except NativeRequestRejected as exc:
             if exc.code == 'resume_rejected':
@@ -1408,6 +1494,8 @@ class NativeHookEventProbe:
                 return False
             raise
         finally:
+            self._note_recovery('transport', 'successes' if recovered else 'failures')
+            self._audit_source_diagnostics(force=True)
             if candidate is not None:
                 # Windows can still own a cancelled buffer on the candidate.
                 # Keep its handle until a later poll or stop can finish closing.
@@ -1420,15 +1508,18 @@ class NativeHookEventProbe:
                     self._resume_pipe = None
 
     def _audit_transport_recovery(self, operation, outcome, error=None):
-        if self._timing_sink is None:
-            return
-        data = dict(op=operation if operation in ('mark', 'read', 'terminal_read', 'ack',
-                    'queue_reset', 'stop', 'capture_control') else 'other', outcome=outcome)
-        if error is not None:
-            detail = sanitize_native_pipe_failure(getattr(error, 'native_pipe_failure', None))
-            if detail is not None:
-                data['native_pipe_failure'] = detail
+        if outcome == 'retry':
+            self._note_recovery('transport', 'retries')
         try:
+            self._audit_source_diagnostics(pipe_failure=getattr(error, 'native_pipe_failure', None), force=True)
+            if self._timing_sink is None:
+                return
+            data = dict(op=operation if operation in ('mark', 'read', 'terminal_read', 'ack',
+                        'queue_reset', 'stop', 'capture_control') else 'other', outcome=outcome)
+            if error is not None:
+                detail = sanitize_native_pipe_failure(getattr(error, 'native_pipe_failure', None))
+                if detail is not None:
+                    data['native_pipe_failure'] = detail
             self._timing_sink('native_hook_transport_recovery', data)
         except Exception:
             pass  # Diagnostics do not own pipe recovery.
@@ -1494,10 +1585,11 @@ class NativeHookEventProbe:
             resource_or_lifecycle = (not can_contain_feature_failure(exc)
                                      or isinstance(exc, RecursionError))
             failure = getattr(exc, 'native_pipe_failure', None)
+            self._audit_source_diagnostics(runtime_failure=getattr(exc, 'runtime_failure', None),
+                                           pipe_failure=failure, force=True)
             if (not resource_or_lifecycle and self.can_restore_owned_transport()
                     and self._interrupted_transport(exc)):
-                if failure is not None:
-                    self._audit_transport_recovery(operation, 'retry', exc)
+                self._audit_transport_recovery(operation, 'retry', exc)
                 raise ObserverReadRetry('ArkPie 正在恢复原生通信管道') from exc
             self.status = ObserverStatus.FAILED
             if ((intact_pipe or self._transport_endpoint is not None)
@@ -1582,6 +1674,8 @@ class NativeHookEventProbe:
             if type(generation) is not int or generation != self._native_queue_generation:
                 raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
+            self._audit_source_diagnostics(result.get('native_async_capture'),
+                runtime_failure=result.get('runtime_failure'), force=True)
             if result.get('native_queue_failure_code') == 11:
                 failure = sanitize_native_runtime_failure(result.get('runtime_failure'))
                 if self._timing_sink is not None:
@@ -1592,7 +1686,11 @@ class NativeHookEventProbe:
                         pass
             raise ObserverReadRetry('ArkPie 原生事件队列等待恢复')
         if operation == 'mark' and isinstance(result, dict):
-            self._audit_capture_pressure(result)
+            self._audit_source_diagnostics(result.get('native_async_capture'))
+            try:
+                self._audit_capture_pressure(result)
+            except Exception:
+                pass
             control = result.get('native_timing_control')
             if isinstance(control, dict) and control.get('version') == 1 and type(control.get('enabled')) is bool:
                 self._native_timing_confirmed = control['enabled']
@@ -1617,28 +1715,38 @@ class NativeHookEventProbe:
         generation = self.queue_recovery_generation
         if generation is None:
             return None
-        result = self._raw_request('queue_reset', generation=generation)
-        if result.get('retry') is True:
-            raise ObserverReadRetry('ArkPie 正在等待原生队列排空')
-        reset = result.get('native_queue_reset')
-        if (not native_queue_reset_receipt(reset) or reset['generation'] != generation + 1
-                or reset['sequence'] < max(self._committed_sequence, self._native_queue_floor)
-                or (self._queue_reset_resume_floor is not None
-                    and reset['sequence'] != self._queue_reset_resume_floor)):
-            raise StreamGap('ArkPie 队列恢复回执与当前游标不一致')
-        self._native_queue_generation = reset['generation']
-        self._native_queue_floor = reset['sequence']
-        self.queue_recovery_generation = None
-        self._queue_reset_attempted = None
-        self._queue_reset_resume_floor = None
-        committed, acknowledged = self._committed_sequence, self._acknowledged_sequence
-        reset_probe_cursor(self)
-        self._committed_sequence, self._acknowledged_sequence = committed, acknowledged
-        self.binding.reset()
-        self._publication_token = self._terminal_sample_request = self._sample_request = None
-        self.cancel_sampling_confirmation()
-        self.last_terminal_response = self.last_terminal_batch = None
-        return reset
+        self._note_recovery('queue', 'attempts')
+        outcome = 'failures'
+        try:
+            result = self._raw_request('queue_reset', generation=generation)
+            if result.get('retry') is True:
+                raise ObserverReadRetry('ArkPie 正在等待原生队列排空')
+            reset = result.get('native_queue_reset')
+            if (not native_queue_reset_receipt(reset) or reset['generation'] != generation + 1
+                    or reset['sequence'] < max(self._committed_sequence, self._native_queue_floor)
+                    or (self._queue_reset_resume_floor is not None
+                        and reset['sequence'] != self._queue_reset_resume_floor)):
+                raise StreamGap('ArkPie 队列恢复回执与当前游标不一致')
+            self._native_queue_generation = reset['generation']
+            self._native_queue_floor = reset['sequence']
+            self.queue_recovery_generation = None
+            self._queue_reset_attempted = None
+            self._queue_reset_resume_floor = None
+            committed, acknowledged = self._committed_sequence, self._acknowledged_sequence
+            reset_probe_cursor(self)
+            self._committed_sequence, self._acknowledged_sequence = committed, acknowledged
+            self.binding.reset()
+            self._publication_token = self._terminal_sample_request = self._sample_request = None
+            self.cancel_sampling_confirmation()
+            self.last_terminal_response = self.last_terminal_batch = None
+            outcome = 'successes'
+            return reset
+        except ObserverReadRetry:
+            outcome = 'retries'
+            raise
+        finally:
+            self._note_recovery('queue', outcome)
+            self._audit_source_diagnostics(force=True)
 
     def _read_wire_range(self, operation, *, timeout=None, **arguments):
         """Retry a large wire reply in contiguous pages of the same journal entry."""
@@ -1706,6 +1814,8 @@ class NativeHookEventProbe:
         request = self._read_wire_range if operation == 'read' else self._raw_request
 
         def bind(raw):
+            async_protocol = 'native_async_capture' in raw
+            raw.pop('native_async_capture', None)
             if operation == 'mark' and self._sampling_supported:
                 request = raw.get('native_sample_request')
                 if request is not None and (not isinstance(request, str)
@@ -1723,7 +1833,7 @@ class NativeHookEventProbe:
             result = self.binding.bind(operation, raw)
             if operation in ('mark', 'read') and not any(result.get(key) for key in ('retry', 'error', 'stopped')):
                 publication = result.get('native_publication')
-                if publication is not None or 'native_async_capture' in result:
+                if publication is not None or async_protocol:
                     token = self._validated_publication_token(result)
                     if operation == 'mark':
                         self._publication_token = token

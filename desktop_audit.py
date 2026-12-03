@@ -14,7 +14,8 @@ from collection_failures import can_contain_feature_failure
 from event_probe import native_queue_reset_receipt, sanitize_stream_gap_failure
 from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
                      sanitize_native_runtime_failure,
-                     sanitize_native_publication_failure, NATIVE_CAPTURE_RETRY_REASONS)
+                     sanitize_native_publication_failure, sanitize_native_source_diagnostics,
+                     NATIVE_CAPTURE_RETRY_REASONS)
 
 
 ENEMY_STATE_DELTA = 'desktop_enemy_state_delta_v1'
@@ -263,6 +264,7 @@ KEY_EVENTS = {
     'event_capture_control': ('supported', 'requested_paused', 'paused', 'state', 'revision'),
     'native_hook_transport_recovery': ('op', 'outcome', 'native_pipe_failure'),
     'native_replay_recovery_required': ('generation', 'runtime_failure'),
+    'native_source_diagnostics': None,  # Source-bound finite counters, including normal-mode VM samples.
     'native_hook_request_failed': ('op', 'error_type', 'win32_error', 'code', 'response_bytes',
                                    'response_limit', 'requested_event_count', 'replay_hook_id', 'replay_edge',
                                    'replay_ticket', 'replay_role_id', 'replay_checkpoint', 'replay_field_id',
@@ -512,6 +514,7 @@ class DesktopCaptureJournal:
         self.debug_enabled = debug_mode if callable(debug_mode) else lambda: debug_mode
         self._detailed = None
         self._last_key_events = {}
+        self._native_diagnostic_checkpoint = None
         self.writer = DesktopAuditWriter(self._emit)
 
     def __enter__(self):
@@ -579,6 +582,13 @@ class DesktopCaptureJournal:
     def _emit(self, record):
         payload = self._encode(record)
         if self.stream is None:
+            if self._native_diagnostic_checkpoint is not None and record['kind'] != 'native_source_diagnostics':
+                try:
+                    checkpoint = self._encode(dict(kind='native_source_diagnostics_checkpoint',
+                                                   data=self._native_diagnostic_checkpoint))
+                    payload = checkpoint + payload
+                except Exception:
+                    pass  # Optional rotation evidence cannot break a gameplay record.
             payload = self._encode(self.header('desktop_capture', debug_mode=self._detailed)) + payload
         if len(payload) > self.total_bytes:
             raise OSError('单条采集记录超出目录容量上限')
@@ -630,6 +640,11 @@ class DesktopCaptureJournal:
                 data = sanitize_native_hook_startup(data, event=kind)
                 if data is None:
                     return
+            elif kind == 'native_source_diagnostics':
+                data = sanitize_native_source_diagnostics(data)
+                if data is None:
+                    return
+                self._native_diagnostic_checkpoint = data
             elif kind in ('performance_timing', 'native_performance_timing', 'native_capture_pressure'):
                 data = _performance_fields(kind, data)
                 if data is None:
@@ -707,7 +722,8 @@ class DesktopCaptureJournal:
                     if self._last_key_events.get(kind) == data:
                         return
                     self._last_key_events[kind] = data.copy()
-                if not native_startup and kind != 'capture_health':
+                if (not native_startup and kind != 'capture_health'
+                        and not (kind == 'native_source_diagnostics' and 'utc' in data)):
                     data['utc'] = datetime.now(timezone.utc).isoformat()
             if self.size >= self.segment_bytes:
                 self._close_segment()

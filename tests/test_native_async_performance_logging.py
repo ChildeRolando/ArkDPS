@@ -364,7 +364,7 @@ def test_only_one_second_reports_and_stats_face_has_no_async_but_validates_token
     for _ in range(3):
         result = p.mark()
         assert 'native_async_capture' not in result and 'native_timing' not in result
-    assert seen == [True]*3 and len(records) == 2
+    assert seen == [False]*3 and len(records) == 2
     assert records[0][1]['async_capture']['available']
     p._performance_enabled = lambda: False
     monkeypatch.setattr(module.time, 'perf_counter', lambda: pytest.fail('disabled diagnostics read clock'))

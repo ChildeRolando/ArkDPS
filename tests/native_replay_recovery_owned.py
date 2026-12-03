@@ -18,6 +18,7 @@ from native_owned_transport import select_owned_recovery
 from native_queue_recovery_owned import check_old_ack, observe, open_pipe, read_one, resume
 from native_pc.native_event_runtime.smoke import Fixture, export_offsets
 from native_pc.native_hook_source import NativeRequestRejected
+from metrics import sanitize_native_async_capture, sanitize_native_runtime_failure
 
 
 CASES = ('error', 'null', 'unprintable', 'partial-append', 'provider-vm', 'provider-vm-swallowed',
@@ -113,6 +114,10 @@ globalThis.__arkdpsOnClosedRecord=record=>{
   events:snapshot.events,hp_context:snapshot.hp_context,read_fields:{frame:1},terminal_read:null};
 };
 globalThis.__arkdpsPublicationServed=n=>ownedCanonicalStore.served(n);
+globalThis.__arkdpsRetentionDiagnostics=()=>({version:1,
+ event_count:ownedCanonicalStore.events.length,context_count:ownedCanonicalStore.contexts.length,
+ event_bytes:ownedCanonicalStore.retainedBytes,journal_marks:__arkdpsPublicationJournal.marks.length,
+ journal_metadata_bytes:__arkdpsPublicationJournal.metadataBytes});
 rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCanonicalStore.ack(n),
  captureControlStatus(){
   if(commandIndex>=commands.length)throw new Error('unexpected owned status request');
@@ -124,6 +129,29 @@ rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCano
 send({ready:true,fixture:'owned-replay-recovery'});
 '''
     return source.replace('OFFSET', str(export_offsets(binary)['ArkDpsTestInteger'])).replace('MODE', json.dumps(mode))
+
+
+def memory_evidence(mark, epoch, identity):
+    """Verify the DLL's worker snapshot without treating a cached epoch as new."""
+    state = mark['native_async_capture']
+    memory, retained = state['vm_memory'], state['retained_state']
+    assert state['queue_epoch'] == epoch, state
+    assert memory['version'] == 1 and memory['available'] is True, memory
+    assert type(memory['sample_id']) is int and memory['sample_id'] > 0, memory
+    assert memory['qpc_frequency'] > 0 and memory['sampled_at_qpc'] > 0, memory
+    assert memory['duration_us'] >= 0 and memory['malloc_limit'] == 512 * 1024 * 1024, memory
+    assert 0 < memory['malloc_size'] < memory['malloc_limit'], memory
+    assert memory['memory_used_size'] > 0 and memory['object_count'] > 0, memory
+    assert retained['version'] == 1 and retained['js_available'] is True, retained
+    assert retained['sample_id'] == memory['sample_id'], (memory, retained)
+    assert retained['queue_epoch'] == memory['queue_epoch'] <= epoch, (memory, retained, epoch)
+    assert all(type(retained[key]) is int and retained[key] >= 0 for key in
+               ('event_count', 'context_count', 'event_bytes', 'journal_marks',
+                'journal_metadata_bytes', 'configuration_count', 'role_count',
+                'receiver_count', 'replay_depth')), retained
+    sanitized = sanitize_native_async_capture(state, identity=(identity['pid'], identity['created']))
+    assert sanitized['vm_memory'] == memory and sanitized['retained_state'] == retained, sanitized
+    return dict(queue_epoch=epoch, vm_memory=memory, retained_state=retained)
 
 
 def run_case(binary, mode):
@@ -140,6 +168,7 @@ def run_case(binary, mode):
             assert installed != original
             with ThreadPoolExecutor(max_workers=1) as executor:
                 first = observe(pipe, fixture, executor)
+                opening_memory = memory_evidence(first, 1, fixture.identity)
                 old_token = read_one(pipe, first, 1)
                 first_ack = pipe.request('ack', sequence=1)
                 assert first_ack['acknowledged'] == 1 and first_ack['queue_epoch'] == 1
@@ -148,7 +177,17 @@ def run_case(binary, mode):
                 assert failure.get('mark_retry_reason') == 'native_queue_recovery_required', (mode, failure)
                 assert failure['native_queue_failure_code'] == 11, failure
                 if mode.startswith('provider-vm'):
-                    assert failure['runtime_failure'].get('vm_failure') is True, failure
+                    diagnostic = failure['runtime_failure']
+                    assert diagnostic.get('vm_failure') is True, failure
+                    provider = diagnostic['provider_failure']
+                    assert provider['version'] == 1 and provider['exception_kind'] == 1, provider
+                    assert provider['operation'] == 4, provider  # Actual owned bytes-copy allocation.
+                    assert provider['ticket'] == diagnostic['record']['ticket'], provider
+                    assert int(provider['lease_nonce']) > 0, provider
+                    assert provider['malloc_size'] > 500 * 1024 * 1024, provider
+                    assert sanitize_native_runtime_failure(diagnostic)['provider_failure'] == provider
+                elif mode != 'dispatch-entry-vm':
+                    assert 'provider_failure' not in failure['runtime_failure'], failure
                 if mode == 'dispatch-entry-vm':
                     diagnostic = failure['runtime_failure']
                     assert diagnostic.get('vm_exception_kind') == 1 and diagnostic.get('vm_failure') is True, failure
@@ -175,6 +214,7 @@ def run_case(binary, mode):
                 armed = pipe.request('capture_status')
                 assert armed['ready']
                 next_mark = observe(pipe, fixture, executor)
+                resumed_memory = memory_evidence(next_mark, 2, fixture.identity)
                 read_one(pipe, next_mark, floor + 1)
                 next_ack = pipe.request('ack', sequence=floor + 1)
                 assert next_ack['acknowledged'] == floor + 1 and next_ack['queue_epoch'] == 2, next_ack
@@ -185,6 +225,8 @@ def run_case(binary, mode):
                 assert resumed['queue_epoch'] == 2 and resumed['acknowledged'] == floor + 1, resumed
                 assert pipe.request('capture_status')['ready']
                 last_mark = observe(pipe, fixture, executor)
+                final_memory = memory_evidence(last_mark, 2, fixture.identity)
+                assert final_memory['vm_memory']['sample_id'] >= opening_memory['vm_memory']['sample_id']
                 read_one(pipe, last_mark, floor + 2)
                 final_ack = pipe.request('ack', sequence=floor + 2)
                 assert final_ack['acknowledged'] == floor + 2 and final_ack['queue_epoch'] == 2, final_ack
@@ -220,6 +262,7 @@ def run_case(binary, mode):
                         last_actual_ack_before_reset=1, resumed_after_reset=continued,
                         resumed_same_epoch=resumed, final_ack=final_ack['acknowledged'],
                         same_installed_hook=True, structural_failure=fatal,
+                        runtime_memory=dict(opening=opening_memory, after_reset=resumed_memory, final=final_memory),
                         provider_vm=armed if mode.startswith('provider-vm') else None,
                         dispatch_vm=armed if mode == 'dispatch-entry-vm' else None)
         finally:
