@@ -129,10 +129,14 @@ def test_zero_native_return_without_a_real_shield_receipt_cannot_create_zero_nom
 
 @pytest.mark.parametrize('case', ['cancel', 'reuse', 'source_uid', 'target_uid', 'source_cid', 'clock', 'extra_output'])
 @pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
-def test_cancel_reuse_and_own_identity_or_clock_change_cannot_certify_components(reports, platform, case):
+def test_legacy_cancel_and_common_identity_failure_withhold_their_own_axes(reports, platform, case):
     report = reports[platform][case]
     fact = root_fact(report)
-    assert fact is None or all(fact[field] is None for field in ('nominal', 'mitigation', 'shield_layers', 'terminal'))
+    if case == 'cancel':
+        assert fact['nominal'] is fact['mitigation'] is fact['shield_layers'] is None
+        assert fact['terminal'] == dict(state='alive', finish_sequence=None)
+    else:
+        assert fact is None or all(fact[field] is None for field in ('nominal', 'mitigation', 'shield_layers', 'terminal'))
 
 
 @pytest.mark.parametrize('case', ['nominal_below_hp', 'nominal_below_hp_shield'])

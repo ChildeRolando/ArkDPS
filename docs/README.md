@@ -17,7 +17,7 @@
 - [原子结算账本](atomic-settlement-ledger.md) — 调用栈与真实掉血分账、影子门禁、不可变 canonical 根提交及受控 v8 HP 接入。
 - [dev.23 集中验收](atomic-ledger-dev23-acceptance.md) — 独立名义、公式、盾层及终态完成离线链路后的场景、通过标准与留存位置。
 - [dev.24 集中补验](atomic-ledger-dev24-acceptance.md) — 仅补真实盾复制链、跨普通局零点及独立终局累计证书。
-- [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — dev.24 已通过链路保留，只验实际纯吸盾的新凭证及同场保存对账。
+- [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — 已通过：完整 TW-8 的纯盾新凭证、实际角色技能金额、终局及保存回放。
 - [按业务消费者裁剪原生伤害取证](native-capture-demand.md) — 全伤害/公式钩子字段账、逐边取证合同、计数与混合负载验证。
 - [HP 叶子事实组研究合同](native-hp-leaf-facts-contract.md) — 已移出产品装配的研究原型、原断言与未完成边界。
 

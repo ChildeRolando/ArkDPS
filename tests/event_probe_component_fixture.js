@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const {harness} = require('./event_probe_atomic_ledger_fixture.js');
 const fixed = value => BigInt(Math.round(value * 4294967296));
 
-function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc'} = {}) {
+function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null} = {}) {
   const {f, source, explicit, enemy} = harness({main: true, platform,
     nativePcLayout: platform === 'native_pc' ? nativePcLayout : undefined});
   f.installSyntheticMitigation();
@@ -75,7 +75,7 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
     const write = {threadId: 1}; hp.onEnter.call(write, [target]);
     f.write(target.add(0x40), fixed(originalHp - actual));
     f.write(modifier.add(0x48), fixed(-actual));
-    if (mode === 'own_finishes') {
+    if (mode === 'own_finishes' && terminalFault !== 'missing_finish') {
       f.write(target.add(0x158), 2);
       const death = {threadId: 1}; finish.onEnter.call(death, [target, f.ptr(2)]);
       finish.onLeave.call(death);
@@ -116,6 +116,25 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
       const call = {threadId: 1}; output.onEnter.call(call, [source, modifier]); output.onLeave.call(call);
     }
   }
+  if (terminalFault === 'cancel') f.write(modifier.add(0x70), 5);
+  if (terminalFault === 'legacy_ambiguous') {
+    const output = f.callback('OnAfterOutputDamage', f.entity);
+    for (const value of [amount, amount + 1]) {
+      f.write(modifier.add(0x30), fixed(value));
+      const call = {threadId: 1}; output.onEnter.call(call, [source, modifier]); output.onLeave.call(call);
+    }
+    f.write(modifier.add(0x30), fixed(amount));
+  }
+  if (terminalFault === 'optional_amount') vm.runInContext(`
+    const beforeTerminalFault = atomicCaptureComponentFacts;
+    atomicCaptureComponentFacts = function(frame, ledger, end) {
+      const beforeFp = fp;
+      fp = function(address) {
+        if (address.equals(frame.scope.mod.add(0x30))) throw Error('optional nominal amount unavailable');
+        return beforeFp(address);
+      };
+      try { return beforeTerminalFault(frame, ledger, end); } finally { fp = beforeFp; }
+    };`, f.context);
   apply.onLeave.call(outer);
   skill('skill_end');
   const replay = held?.finish(), mark = f.mark(), batch = f.context.rpc.exports.readEvents(0, mark.sequence);

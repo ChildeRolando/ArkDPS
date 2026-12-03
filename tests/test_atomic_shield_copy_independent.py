@@ -62,7 +62,8 @@ def test_closed_layer_is_independent_of_later_cancel_or_legacy_output_ambiguity(
     fact, = facts.values()
     assert list(amounts.values()) == [hp]
     assert fact.shield == shield
-    assert fact.nominal is fact.mitigation is fact.terminal is None
+    assert fact.nominal is fact.mitigation is None
+    assert fact.terminal == 'alive'
     assert report['mark']['atomic_shield_copy_diagnostics']['linked_layers'] == 1
     if variant == 'old_ambiguity':
         assert report['callback_pipeline']['output_ambiguous'] is True

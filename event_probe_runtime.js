@@ -1653,10 +1653,18 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    shield?.reduce((sum,layer)=>sum+layer.absorbed,0)??0);
   if(nominal&&(nominal.amount+.01<Math.max(frame.atomicHpDebit,hit.amount)+knownShield||
      mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal.amount))){nominal=null;mitigation=null;}
+  }
+  }catch(e){capture.details_status='optional_unavailable';}
+  // Terminal HP owns a separate axis. Reuse this callback's already-read
+  // root closing point or its independently closed interval; a nominal read
+  // failure or legacy output ambiguity cannot erase either endpoint.
   if(!frame.componentPositiveChild&&!ledger.crossThreadDirty&&ledger.consistentUid&&
      frame.componentActivityEpoch===(ledger.componentActivityEpoch??0)){
    const domain=scope.settlementDomainEntry;
-   const after=atomicModifierClosingHp(frame,end,domain?.id,domain?.klass);
+   const interval=frame.targetHpInterval;
+   const root=frame.parentFrameId===0;
+   const after=root&&ledger.totalHpHeal===0&&ledger.totalMaxHpRebase===0?ledger.closingHp:
+    !root&&interval?.issue===null?interval.hp_after:null;
    const finishes=(ledger.componentFinishCount??0)-frame.componentFinishCount;
    if(after>0&&finishes===0)terminal={state:'alive',finish_sequence:null};
    else if(after===0&&finishes===1){
@@ -1667,8 +1675,6 @@ function atomicCaptureComponentFacts(frame,ledger,end){
      terminal={state:'finished',finish_sequence:finish.finishSequence};
    }
   }
-  }
-  }catch(e){capture.details_status='optional_unavailable';}
   if(nominal||shield?.length||terminal)frame.componentFact={version:1,frame_id:frame.frameId,
    entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
    source_instance_uid:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal};
