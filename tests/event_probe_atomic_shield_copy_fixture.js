@@ -78,9 +78,9 @@ function run(mode='partial',{owned=false,platform='native_pc',main=true,variant=
  // callback may subsequently alter cancellation or expose legacy outputs.
  if(variant==='late_number')f.write(mod.add(0x70),4);
  if(variant==='late_unknown')f.write(mod.add(0x70),5);
- if(variant==='old_ambiguity'){
+ if(variant==='old_ambiguity'||variant==='single_output'){
   const output=f.callback('OnAfterOutputDamage',f.entity);
-  for(const value of [remaining,remaining+1]){
+  for(const value of variant==='single_output'?[remaining]:[remaining,remaining+1]){
    f.write(mod.add(0x30),fixed(value));
    const call={threadId:1};output.onEnter.call(call,[source,mod]);output.onLeave.call(call);
   }

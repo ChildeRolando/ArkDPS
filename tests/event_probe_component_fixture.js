@@ -5,8 +5,8 @@ const vm = require('node:vm');
 const {harness} = require('./event_probe_atomic_ledger_fixture.js');
 const fixed = value => BigInt(Math.round(value * 4294967296));
 
-function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null} = {}) {
-  const {f, source, explicit, enemy} = harness({main: true, platform,
+function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null, main = true} = {}) {
+  const {f, source, explicit, enemy} = harness({main, platform,
     nativePcLayout: platform === 'native_pc' ? nativePcLayout : undefined});
   f.installSyntheticMitigation();
   const target = enemy('enemy_component_root', 501), other = enemy('enemy_component_child', 502);
@@ -117,9 +117,9 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
     }
   }
   if (terminalFault === 'cancel') f.write(modifier.add(0x70), 5);
-  if (terminalFault === 'legacy_ambiguous') {
+  if (terminalFault === 'legacy_ambiguous' || terminalFault === 'single_output') {
     const output = f.callback('OnAfterOutputDamage', f.entity);
-    for (const value of [amount, amount + 1]) {
+    for (const value of terminalFault === 'single_output' ? [amount] : [amount, amount + 1]) {
       f.write(modifier.add(0x30), fixed(value));
       const call = {threadId: 1}; output.onEnter.call(call, [source, modifier]); output.onLeave.call(call);
     }

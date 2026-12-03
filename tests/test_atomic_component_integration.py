@@ -132,7 +132,14 @@ def test_zero_native_return_without_a_real_shield_receipt_cannot_create_zero_nom
 def test_legacy_cancel_and_common_identity_failure_withhold_their_own_axes(reports, platform, case):
     report = reports[platform][case]
     fact = root_fact(report)
-    if case == 'cancel':
+    if case == 'extra_output':
+        # These two output callbacks have identical values/identity and the
+        # producer treats them as one selected output, not an ambiguity.
+        assert fact['nominal'] == dict(method='formula_matched_return', amount=40, cancel_reason=0)
+        assert fact['mitigation'] == dict(before=80, after=40)
+        assert fact['shield_layers'] is None
+        assert fact['terminal'] == dict(state='alive', finish_sequence=None)
+    elif case == 'cancel':
         assert fact['nominal'] is fact['mitigation'] is fact['shield_layers'] is None
         assert fact['terminal'] == dict(state='alive', finish_sequence=None)
     else:

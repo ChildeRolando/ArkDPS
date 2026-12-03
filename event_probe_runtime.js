@@ -1591,9 +1591,13 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
 }
 // Bind only the held canonical hit identity, not a pointer reread or amount
 // inferred from legacy settlement. Sequence allocation is not publication/ACK.
-function atomicFrameEventMatches(frame){
- const event=frame.scope.settlementRecord;
+function atomicOriginalEvent(frame){
+ return atomicHpMain?frame.atomicHpEvent:frame.scope.settlementRecord;
+}
+function atomicFrameEventMatches(frame,rootFrameId){
+ const event=atomicOriginalEvent(frame),marker=event?.proof?.atomic_hp_pending;
  return event?.kind==='damage_settlement'&&Number.isSafeInteger(event.sequence)&&
+  (!atomicHpMain||marker?.version===1&&marker.frame_id===frame.frameId&&marker.root_frame_id===rootFrameId)&&
   event.sequence>frame.entrySequence&&event.sequence<=sequence&&
   event.target_instance===frame.targetId&&event.target_uid===String(frame.uid)&&
   (event.source??null)===frame.source&&(event.source_character_uid??null)===frame.sourceCharacterUid&&
@@ -1602,9 +1606,39 @@ function atomicFrameEventMatches(frame){
 // Canonical, root-close evidence is distinct from the diagnostic journal.
 // Original hits are immutable and retain their original sequence/skill order.
 function atomicHpPendingFrame(scope){
- if(!atomicHpMain||!scope.tracksModifier||scope.atomicFrameId===undefined)return null;
+ if(!atomicHpMain||!scope?.tracksModifier||scope.atomicFrameId===undefined)return null;
  const tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid)),frame=tx?.frames.get(scope.atomicFrameId);
  return frame?.scope===scope?{tx,frame}:null;
+}
+// A legacy output object supplies its raw fields, never the Apply frame's
+// authority. Only the still-held lexical Apply caller can grant that binding.
+function atomicOutputPendingFrame(owner,output,target,identity,type,when){
+ if(!atomicHpMain)return null;
+ try{
+  const pending=atomicHpPendingFrame(owner),a=owner?.settlementAnchor;
+  if(!pending||owner.name!=='Entity.ApplyModifier'||owner.atomicHpReturn!==when||output.modifierScope!==owner||
+     pending.tx.thread!==owner.tid||output.tid!==owner.tid||pending.tx.stack.at(-1)!==pending.frame||
+     output.name!=='Entity.OnAfterOutputDamage'||!output.mod?.equals(owner.mod)||
+     !output.nativeModifierSource?.equals(owner.nativeModifierSource)||
+     output.source!==pending.frame.source||
+     output.sourceCharacterUid!==pending.frame.sourceCharacterUid||
+     !Number.isSafeInteger(owner.nativeSourceInstanceUid)||owner.nativeSourceInstanceUid<=0||
+     output.nativeSourceInstanceUid!==owner.nativeSourceInstanceUid||
+     captureInvocationRead(owner,()=>verifiedSourceInstance(owner))!==owner.nativeSourceInstanceUid||
+     !target?.equals(owner.target)||!output.target?.equals(owner.target)||
+     type!==pending.frame.damageType||!a||identity.target!==a.targetId||
+     identity.target_uid!==String(pending.frame.uid)||identity.target_instance!==pending.frame.targetId||
+     !sameMitigationTime(output.when,when)||!sameMitigationTime(owner.when,when)||
+     !sameAtomicScope(owner.when)||!matchesOpeningAutoChessScope(owner,when)||
+     !stableSettlementAnchor(owner,when))throw new Error('atomic output owner changed');
+  return pending;
+ }catch(e){
+  const current=output?.modifierScope;
+  if(current?.atomicHpReturn===when&&current.tracksModifier&&current.mod&&damageModifier(output.tid,current.mod)===current)
+   try{noteSettlementProofGap(current,when,'atomic HP output owner binding unavailable');}catch(e){/* Diagnostic only. */}
+  else markDamageSettlementUnknown(when,'atomic HP output owner binding unavailable');
+  return null;
+ }
 }
 // Read each invocation's borrowed pointers only at its own return. The root
 // later publishes detached scalars and rechecks shared layer invalidations.
@@ -1651,8 +1685,13 @@ function atomicCaptureComponentFacts(frame,ledger,end){
   }
   const knownShield=Math.max(Number.isFinite(hit.shield_absorbed)?hit.shield_absorbed:0,
    shield?.reduce((sum,layer)=>sum+layer.absorbed,0)??0);
-  if(nominal&&(nominal.amount+.01<Math.max(frame.atomicHpDebit,hit.amount)+knownShield||
-     mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal.amount))){nominal=null;mitigation=null;}
+  if(nominal&&nominal.amount+.01<Math.max(frame.atomicHpDebit,hit.amount)+knownShield){nominal=null;mitigation=null;}
+  else if(mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal?.amount)){
+   mitigation=null;
+   // The owned incoming value proves its own nominal amount. The v4 formula
+   // method still needs an admissible pair; it cannot borrow that authority.
+   if(nominal?.method!=='shield_incoming')nominal=null;
+  }
   }
   }catch(e){capture.details_status='optional_unavailable';}
   // Terminal HP owns a separate axis. Reuse this callback's already-read
@@ -1719,7 +1758,7 @@ function atomicEmitHpCommit(tx,scope,end){
  const intervals=[];
  if(complete)for(const frame of tx.frames.values()){
   const interval=frame.targetHpInterval,ledger=atomicFindTarget(tx,frame.targetId);
-  if(!interval||interval.issue!==null||!frame.atomicEventBound||frame.atomicHpEvent!==frame.scope.settlementRecord||
+  if(!interval||interval.issue!==null||!frame.atomicEventBound||
      ledger.outsideEnemyDomain||!ledger.consistentUid||targets[frame.targetIndex].verified||
      (interval.finish_sequence!==null&&interval.finish_sequence>=frame.atomicHpEvent.sequence)||
      frame.atomicHpEvent.sequence>frame.targetIntervalExitSequence)continue;
@@ -1731,7 +1770,7 @@ function atomicEmitHpCommit(tx,scope,end){
  const components=[],intervalOwners=new Set(intervals.map(interval=>interval.frame_id));
  let componentBytes=2,componentOmitted=0;
  if(complete)for(const frame of tx.frames.values()){
-  if(!frame.componentFact||!frame.atomicEventBound||frame.atomicHpEvent!==frame.scope.settlementRecord)continue;
+  if(!frame.componentFact||!frame.atomicEventBound)continue;
   const ledger=atomicFindTarget(tx,frame.targetId);
   if(ledger.outsideEnemyDomain||!ledger.consistentUid)continue;
   const fact={...frame.componentFact,shield_layers:atomicShieldComponentFacts(frame)};
@@ -1873,8 +1912,8 @@ function atomicFrameExit(scope,end){
  if(overflowed)atomicLedgerOverflowed++;
  const boundFramesBySequence=new Map();
  for(const frame of tx.frames.values()){
-  frame.atomicEventMatched=atomicFrameEventMatches(frame);
-  const event=frame.scope.settlementRecord;
+  frame.atomicEventMatched=atomicFrameEventMatches(frame,scope.atomicFrameId);
+  const event=atomicOriginalEvent(frame);
   frame.atomicEventBound=frame.atomicEventMatched&&event.frame===frame.scope.when.frame&&
    event.game_time===frame.scope.when.game_time&&
    queueSettlementScopes.get(event)===frame.scope.when.settlementScope&&matchesOpeningAutoChessScope(frame.scope,event);
@@ -1934,7 +1973,7 @@ function atomicFrameExit(scope,end){
  }
  let shadowNotes=0;
  for(const frame of tx.frames.values()){
-  const targetLedger=atomicFindTarget(tx,frame.targetId),ledger=targetLedger?.audit,event=frame.scope.settlementRecord;
+  const targetLedger=atomicFindTarget(tx,frame.targetId),ledger=targetLedger?.audit,event=atomicOriginalEvent(frame);
   if(targetLedger&&!targetLedger.outsideEnemyDomain&&!frame.atomicEventBound&&frame.atomicHpDebit>0)
    atomicUnboundHpFrames++;
   // Retain already-negative clock/scope diagnostics for an exact canonical
@@ -3330,8 +3369,15 @@ function knownNonEnemyTarget(target){
  const key=targetKey(target);
  return key&&!key.startsWith('enemy_')&&!key.startsWith('trap_');
 }
-function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,reduction,identity,type,nested=false,unverified=false,killed,evidenceMethod,hpEvidence,nativeModifierAmount,targetCheckpoint,outputCheckpoint}={}) {
+function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,reduction,identity,type,nested=false,unverified=false,killed,evidenceMethod,hpEvidence,nativeModifierAmount,targetCheckpoint,outputCheckpoint,atomicOwner=null}={}) {
  if(!enemyDamageReady||scope.source&&!own(scope.source))return;
+ const emitted=atomicHpMain&&scope.settlementRecordEmitted?scope.settlementRecord:null;
+ if(emitted&&!emitted.proof?.atomic_hp_pending){
+  // A failed earlier lease still published one immutable raw observation.
+  // Reusing that emitter cannot add a second hit or retrofit its marker.
+  markDamageSettlementUnknown(when,'atomic HP original was already emitted without a binding');
+  return emitted;
+ }
  const qualification=settlementScopeQualification(scope,when,target);
  if(qualification==='outside')return;
  if(qualification==='unknown'){noteSettlementProofGap(scope,when,'unverified enemy settlement domain');return;}
@@ -3365,7 +3411,9 @@ function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,
     real_delta:real,cancel_reason:0,target_type:0});
   }
   const proof={method:scope.name,settlement_wire_version:2};if(evidenceMethod)proof.evidence_method=evidenceMethod;
-  const atomicPending=atomicHpPendingFrame(scope);
+  const atomicPending=atomicOwner&&atomicOwner!==scope?
+   atomicOutputPendingFrame(atomicOwner,scope,target,actualTarget,damageType,when):atomicHpPendingFrame(scope);
+  if(atomicPending?.frame.atomicHpEvent){fatal='atomic HP frame emitted multiple original hits';return;}
   if(atomicPending)proof.atomic_hp_pending={version:1,root_frame_id:atomicPending.tx.frames.values().next().value.frameId,
    frame_id:atomicPending.frame.frameId};
   if(hpEvidence)Object.assign(proof,{type:damageType,target:0});
@@ -3387,7 +3435,6 @@ function damageSettlement(scope,target,real,when,{nominal,shield,complete=false,
          {...evidence,...reduction},scope.sourceCharacterUid);
   if(event){scope.settlementRecordEmitted=true;scope.settlementRecord=event;}
   if(atomicPending&&Number.isSafeInteger(event?.sequence)){
-   if(atomicPending.frame.atomicHpEvent){fatal='atomic HP frame emitted multiple original hits';return event;}
    atomicPending.frame.atomicHpEvent=event;atomicHpPendingFrames++;
   }
   return event;
@@ -3401,7 +3448,7 @@ function flushOutputSettlement(scope,when) {
  const output=scope.outputSettlement;
  if(output){
   const event=damageSettlement(output,output.target,output.real,when,{identity:output.settlementIdentity,
-                   type:output.settlementType});
+                   type:output.settlementType,atomicOwner:scope});
   if(event)scope.settlementRecordEmitted=true;
  }
  scope.outputSettlement=null;
@@ -3540,6 +3587,7 @@ function settleDamage(scope,target,when,amount,type,reduction,exactEvidence=null
  if(scope.settlementFailureReason)recipient.settlementFailureReason=scope.settlementFailureReason;
  if(scope.nestedSettlementFailure)recipient.nestedSettlementFailure=scope.nestedSettlementFailure;
  const event=damageSettlement(recipient,target,settledReal,when,{nominal,shield:absorbed,type,nested,unverified,killed,
+                   atomicOwner:scope,
                    identity:output?.settlementIdentity,reduction:pair,hpEvidence:capturedHp||nested&&scope.nestedParentSettlementProof?exactEvidence:undefined,nativeModifierAmount:amount,
                    targetCheckpoint:(targetCommit||nested&&scope.nestedParentSettlementProof)&&hit?.commit?.returned?
                     {version:1,method:'Unit.OnTakeDamage',returned:true,source:scope.source,source_character_uid:scope.sourceCharacterUid,
@@ -4813,6 +4861,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     }
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
     const end=endStamp=time();
+    if(atomicHpMain&&this.name==='Entity.ApplyModifier'&&this.tracksModifier)this.atomicHpReturn=end;
     if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);return;}
     if(this.shieldCopyAssign){atomicShieldCopyAssignExit(this,end);return;}
     if(this.skillStart||this.skillEnd){
@@ -5030,10 +5079,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(raw?.length===0)activeApplyScopes.delete(this.tid);
     }
     if(this.tracksModifier){
-     try{finalizeModifierSettlement(this,endStamp);}
-     finally{
-      if(this.atomicFrameId!==undefined)atomicFrameExit(this,endStamp);
-     }
+     try{
+      try{finalizeModifierSettlement(this,endStamp);}
+      finally{if(this.atomicFrameId!==undefined)atomicFrameExit(this,endStamp);}
+     }finally{if(atomicHpMain)this.atomicHpReturn=null;}
      leaveModifier(this);
     }
     if(this.started){active--;const left=(activeHooks.get(this.name)||1)-1;if(left>0)activeHooks.set(this.name,left);else activeHooks.delete(this.name);}
