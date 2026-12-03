@@ -1098,7 +1098,8 @@ function atomicShieldComponentIdentity(call){
     !value.sourceUid||!value.targetUid||value.sourceClass==='0x0'||value.targetClass==='0x0'||
     value.source!==scope?.nativeModifierSource?.toString()||value.target!==scope?.target?.toString()||
     value.targetUid!==scope?.settlementTargetUid||value.targetType!==0||![1,2,3,5].includes(value.type)||
-    ![0,3].includes(value.cancel)||!Number.isFinite(value.amount)||value.amount<0||
+    !(value.cancel===0||value.cancel===3||call.shieldCopyContext===true&&value.cancel===4)||
+    !Number.isFinite(value.amount)||value.amount<0||
     a&&(value.sourceUid!==a.sourceUid||value.targetUid!==a.targetUid||value.type!==a.type||
         value.sourceClass!==a.sourceClass.toString()||value.targetClass!==a.targetClass.toString()))
   throw new Error('shield identity changed');
@@ -1173,7 +1174,8 @@ function atomicShieldComponentEnd(call,after,end){
      !(call.amount>0)||call.amount>call.before||call.amount>before.amount||
      afterIdentity.amount>before.amount+tolerance||
      Math.min(Math.abs(afterIdentity.amount-before.amount),Math.abs(afterIdentity.amount-(before.amount-call.amount)))>tolerance||
-     afterIdentity.cancel!==before.cancel&&!(before.cancel===0&&afterIdentity.cancel===3&&afterIdentity.amount<=tolerance))
+     afterIdentity.cancel!==before.cancel&&!(before.cancel===0&&afterIdentity.amount<=tolerance&&
+       (afterIdentity.cancel===3||call.shieldCopyContext===true&&afterIdentity.cancel===4&&afterIdentity.amount===0)))
    throw new Error('shield callback decrement changed');
   layer.after=after;
   if(layer.issue){frame.shieldComponentIssue??=layer.issue;return;}
@@ -1365,7 +1367,7 @@ function atomicShieldExecuteExit(call,end){
        Math.abs(call.shieldCopyAssignmentInput-call.before)>.01||after!==Math.fround(call.shieldCopyAssignmentInput-debit))||
      !v2&&Math.abs(observed-call.amount)>.01||
      Math.abs(identity.amount-(call.incoming-call.amount))>.01||
-     !(identity.cancel===0||identity.cancel===3&&identity.amount===0))throw new Error('copy debit changed');
+     !(identity.cancel===0||[3,4].includes(identity.cancel)&&identity.amount===0))throw new Error('copy debit changed');
   atomicShieldComponentEnd(call,after,end);
   if(parent.frame.shieldComponentIssue)throw new Error('copy receipt failed');
   parent.frame.shieldCopyPending=(parent.frame.shieldCopyPending??0)+1;
@@ -1386,7 +1388,7 @@ function atomicShieldBuffExit(call,end){
    bb:parent.buff.add(0xb8).readPointer(),shieldScope:parent.scope,shieldCopyContext:true});
   if(!atomicShieldCopySame(parent.before,identity)||Math.abs(identity.amount-parent.remaining)>.01||
      Math.abs(parent.before.amount-parent.absorbed-identity.amount)>.01||
-     !(identity.cancel===0||identity.cancel===3&&identity.amount===0))throw new Error('Buff copy writeback changed');
+     !(identity.cancel===0||[3,4].includes(identity.cancel)&&identity.amount===0))throw new Error('Buff copy writeback changed');
   parent.frame.shieldCopyPending-=parent.children.length;
   parent.scope.firstShieldIncoming??=parent.before.amount;
   parent.scope.numericShield=(parent.scope.numericShield??0)+parent.absorbed;
@@ -1609,18 +1611,30 @@ function atomicHpPendingFrame(scope){
 function atomicCaptureComponentFacts(frame,ledger,end){
  if(!atomicHpMain||!ledger||!frame.atomicHpEvent)return;
  const scope=frame.scope,hit=frame.atomicHpEvent;
+ // This bounded per-frame note reuses values read below at the owned return.
+ // It never authorizes a component or replaces the immutable hit/commit.
+ const capture=frame.componentCapture={version:1,identity_verified:false,amount:null,cancel:null,
+  shield_layers:frame.shieldLayers?.length??0,shield_issue:frame.shieldComponentIssue??null,
+  shield_pending:frame.shieldCopyPending??0,details_status:'identity_unverified'};
  try{
-  if(!stableSettlementAnchor(scope,end)||scope.outputAmbiguous||scope.settlementAmbiguous||
-     scope.nestedCrossThreadActivity||!matchesOpeningAutoChessScope(scope,end)||
+  if(!stableSettlementAnchor(scope,end)||scope.nestedCrossThreadActivity||!matchesOpeningAutoChessScope(scope,end)||
      !Number.isSafeInteger(hit.source_instance_uid)||hit.source_instance_uid<=0||
      verifiedSourceInstance(scope)!==hit.source_instance_uid)return;
-  const shield=atomicShieldComponentFacts(frame),amount=fp(scope.mod.add(0x30)),type=frame.damageType,
-   cancel=scope.mod.add(0x70).readS32();
+  capture.identity_verified=true;
+  const shield=atomicShieldComponentFacts(frame),type=frame.damageType;
+  let nominal=null,mitigation=null,terminal=null;
+  try{
+  const amount=fp(scope.mod.add(0x30));capture.amount=Number.isFinite(amount)?amount:null;
+  const cancel=scope.mod.add(0x70).readS32();capture.cancel=cancel;
   const first=shield?.length?shield.reduce((earliest,layer)=>layer.entry_order<earliest.entry_order?layer:earliest):null;
   const fullyBlocked=first&&amount===0&&frame.atomicHpDebit===0&&
    Math.abs(shield.reduce((sum,layer)=>sum+layer.absorbed,0)-first.incoming)<=.01;
-  if(cancel!==0&&!(cancel===3&&fullyBlocked))return;
-  let nominal=null,mitigation=null;
+  // A layer owns its earlier closed absorption independently of later
+  // cancellation or ambiguity in legacy target/output certificates. Those
+  // decisions may withhold the other axes, never erase that layer.
+  capture.details_status=scope.outputAmbiguous||scope.settlementAmbiguous?'legacy_ambiguous':
+   cancel===0||[3,4].includes(cancel)&&fullyBlocked?'eligible':'cancel_unverified';
+  if(capture.details_status==='eligible'){
   // The return can already be a post-shield remainder. A bare positive value
   // therefore proves no nominal amount without an independent formula match.
   if(first&&!scope.numericShieldUnknown&&!scope.unmatchedShield&&!scope.unclockedShield){
@@ -1639,7 +1653,6 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    shield?.reduce((sum,layer)=>sum+layer.absorbed,0)??0);
   if(nominal&&(nominal.amount+.01<Math.max(frame.atomicHpDebit,hit.amount)+knownShield||
      mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal.amount))){nominal=null;mitigation=null;}
-  let terminal=null;
   if(!frame.componentPositiveChild&&!ledger.crossThreadDirty&&ledger.consistentUid&&
      frame.componentActivityEpoch===(ledger.componentActivityEpoch??0)){
    const domain=scope.settlementDomainEntry;
@@ -1654,6 +1667,8 @@ function atomicCaptureComponentFacts(frame,ledger,end){
      terminal={state:'finished',finish_sequence:finish.finishSequence};
    }
   }
+  }
+  }catch(e){capture.details_status='optional_unavailable';}
   if(nominal||shield?.length||terminal)frame.componentFact={version:1,frame_id:frame.frameId,
    entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
    source_instance_uid:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal};
@@ -1942,6 +1957,7 @@ function atomicFrameExit(scope,end){
    nominal_amount:event.nominal_amount??null,effective_hp_loss:frame.atomicHpDebit,
    observed_shield_loss:frame.atomicShieldDebit,hp_verified:hpVerified,
    frame_attribution_verified:ledger.frame_attribution_issue===null,shield_verified:false,ledger,
+   ...(frame.componentCapture?{component_capture:{...frame.componentCapture}}:{}),
    ...(intervalBound?{target_hp_interval:interval}:{})});
  }
  atomicEmitHpCommit(tx,scope,end);

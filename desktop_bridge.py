@@ -162,6 +162,29 @@ def _shadow_diagnostics(batch, *, limit):
             return value
         return None
 
+    def component_capture(note):
+        # Diagnostics explain a producer decision; they never authorize money.
+        raw = note.get('component_capture')
+        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] != 1
+                or type(raw.get('identity_verified')) is not bool
+                or any(type(raw.get(key)) is not int or not 0 <= raw[key] <= 8192
+                       for key in ('shield_layers', 'shield_pending'))
+                or raw.get('details_status') not in ('identity_unverified', 'legacy_ambiguous',
+                       'cancel_unverified', 'eligible', 'optional_unavailable')):
+            return None
+        amount, cancel, issue = (raw.get(key) for key in ('amount', 'cancel', 'shield_issue'))
+        if (amount is not None and number(amount) is None
+                or cancel is not None and (type(cancel) is not int or not -(2**31) <= cancel < 2**31)
+                or issue is not None and issue not in (
+                    'shield_component_capacity', 'shield_layer_capacity', 'shield_layer_reused',
+                    'shield_layer_overlap', 'shield_layer_gain', 'shield_layer_discontinuity',
+                    'shield_layer_cross_thread', 'shield_component_entry_unavailable',
+                    'shield_component_close_unavailable', 'shield_component_unclosed',
+                    'shield_copy_unverified', 'shield_copy_capacity', 'unrepresented_resource_change')):
+            return None
+        return {key: raw.get(key) for key in ('version', 'identity_verified', 'amount', 'cancel',
+                    'shield_layers', 'shield_issue', 'shield_pending', 'details_status')}
+
     def target_interval(note):
         raw = note.get('target_hp_interval')
         parent, uid = note.get('parent_frame_id'), note.get('target_uid')
@@ -281,6 +304,9 @@ def _shadow_diagnostics(batch, *, limit):
         interval = target_interval(note)
         if interval is not None:
             row['target_hp_interval'] = interval
+        capture = component_capture(note)
+        if capture is not None:
+            row['component_capture'] = capture
         rows.append(row)
     return rows
 

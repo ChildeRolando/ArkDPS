@@ -33,3 +33,14 @@ dev.23 的 LS-4 已通过普通名义／公式、终态、canonical HP、角色�
 ## 保留证据
 
 保留本轮完整 `ArkDPS/collector/runtime/captures/wpf-*.jsonl` 和对应 `ArkDPS/collector/runtime/history/*.json`。验收前先冻结完整前缀、长度和 SHA-256；本次 dev.23 已物理留存的两场不会被新验收覆盖。
+
+## 2026-12-03 实机结果：部分通过
+
+候选 `3bfd626`，官服 PC 2.8.01／ArkPie，实载 DLL SHA-256 `0256ed0128e2aa5bff7df89b54e750f8e57cfea42850c4867d560c4cda9a4a55`。两场均为 TW-8。冻结两段完整 JSONL 前缀共 120872348 字节及两份战绩，清单与摘要见 `runtime/atomic-ledger-dev24/live-frozen/preservation.json`。
+
+- 跨局零点通过：第二场真实 v2 Playing 帧 0 起点为 2360，精确等于首场已确认的最终水位；第二场 2361–5137 共 2777 条记录连续，没有拼入首场事件。
+- 最终累计通过：两份战绩均保留自身 `Destroy.leave` 新累计，分别绑定最终序号 2360 和 5137，ACK confirmed、累计 verified、finished/victory。第二场真实产品回放调用一次终局累计修订，revision 409→410；读数本身未改变，不宣称修订增加了金额。
+- 第二场完整消费及保存通过：263 个批次全部通过正式预检，实际 ACK 请求全部成功；统计、完整生命周期回放、归档和战绩读回严格 JSON 一致。首场在保存后才开启调试，故只有战绩及已确认水位支持，不宣称首场逐事件原始回放通过，也不要求重复已经由第二场证明的链路。
+- 数值盾仅混合命中通过：8 条新正盾层均为 dynamic／absorbed 的盾＋HP；另有 17 笔实际纯吸盾，HP 为 0 且旧 raw 正盾合计 4950.290042877197，但没有新组件凭证。这是实现缺口，不是未覆盖。旧盾金额仍保留并入账，没有把缺证改成零，也没有借诊断计数补造逐笔凭证。fixed 输入／incoming 扣计数本次未覆盖。
+
+正式回执为 `runtime/atomic-ledger-dev24/dev24-live-lifecycle-assessment.json` 与 `dev24-live-component-amounts.json`。纯盾失败、同目标混合成功及唯一 HP 回退的完整原始窗口另存 `dev24-pure-shield-window.json`。本轮不将部分通过升级为整个组件阶段通过；先以冻结材料修复并离线验证，再决定需要的新现场事实。

@@ -1,0 +1,696 @@
+{
+  "format": 1,
+  "source_head": "3bfd62615a1df68ff502edc2784047e72ccf8bfc",
+  "source_preservation_sha256": "476ebaae54a154d724b5436c23db16bd0d4577cdee8507d0bc7d1b620c568bdd",
+  "source_window_sha256": "ee4cee744d683b0f9ecbdaf224e22c6716dbe88e692b1b523ad34e36f2af4dc2",
+  "limitations": "Original frozen scalar events only. Missing callback observations are not reconstructed. Consumer tests isolate each admitted hit and do not claim complete skill-window replay.",
+  "cases": [
+    {
+      "hit_sequence": 3215,
+      "baseline_sequence": 3214,
+      "origin": {
+        "part": "wpf-20261203-002428-942865-852066158c784a8e97177533a9094b8b-part-000001.jsonl",
+        "line": 1869,
+        "byte_offset": 39929549,
+        "jsonl_line_sha256": "bbe7612db7636ef46c007724de5056a141dd751aa5052425251e6dd7fca82443",
+        "complete_prefix_sha256": "4873ac1c9439e4c9d403ca7a9a4043c98914e895bc991a48db256c729f2e943e"
+      },
+      "original_batch_after": 3214,
+      "events_sha256": "a5225a14fcfabe244d6017c2630cddd45388e08a3764d80cd9fcef738934ebb6",
+      "shadow": [
+        {
+          "damage_type": 2,
+          "effective_hp_loss": 0,
+          "event_sequence": 3215,
+          "frame": 3089,
+          "frame_attribution_verified": true,
+          "frame_id": 1382,
+          "game_time": 102.96656847000122,
+          "hp_verified": true,
+          "kind": "atomic_settlement_shadow",
+          "ledger": {
+            "accounted_hp_drop": 0,
+            "attributed_hp_debit": 0,
+            "completed_hp_writers": 0,
+            "event_bound_hp_debit": 0,
+            "fake_death_hp_writers": 0,
+            "frame_attribution_issue": null,
+            "hp_after": 15000,
+            "hp_before": 15000,
+            "hp_issue": null,
+            "observed_hp_drop": 0,
+            "overflowed": false,
+            "terminal_hp_writers": 0,
+            "total_hp_debit": 0,
+            "total_hp_heal": 0,
+            "total_maxhp_rebase": 0,
+            "unattributed_hp_debit": 0,
+            "unbound_hp_debit": 0
+          },
+          "legacy_complete": false,
+          "legacy_hp_loss": 0,
+          "nominal_amount": null,
+          "observed_shield_loss": 210.77203369140625,
+          "parent_frame_id": 0,
+          "phase": null,
+          "root_frame_id": 1382,
+          "round": null,
+          "shield_verified": false,
+          "source": "char_4152_morphs",
+          "source_character_uid": 2147484063,
+          "target_uid": "1275",
+          "version": 1
+        }
+      ],
+      "events": [
+        {
+          "amount": 0,
+          "damage_type": 2,
+          "frame": 3089,
+          "game_time": 102.96656847000122,
+          "kind": "damage_settlement",
+          "proof": {
+            "atomic_hp_pending": {
+              "frame_id": 1382,
+              "root_frame_id": 1382,
+              "version": 1
+            },
+            "method": "Entity.ApplyModifier",
+            "native_modifier_observation": {
+              "amount": 0,
+              "method": "Entity.ApplyModifier",
+              "version": 1
+            },
+            "settlement_unknown_reason": "target settlement identity or clock changed",
+            "settlement_wire_version": 2
+          },
+          "sequence": 3215,
+          "settlement_complete": false,
+          "shield_absorbed": 210.77203369140625,
+          "source": "char_4152_morphs",
+          "source_character_uid": 2147484063,
+          "source_instance_uid": 1076,
+          "target": "enemy_1091_mdhmmr",
+          "target_instance": "0x133fb3800",
+          "target_uid": "1275"
+        },
+        {
+          "amount": 0,
+          "frame": 3089,
+          "game_time": 102.96656847000122,
+          "kind": "atomic_hp_commit",
+          "proof": {
+            "atomic_hp_commit": {
+              "complete": true,
+              "component_omitted": 0,
+              "components": [],
+              "frames": [
+                {
+                  "damage_type": 2,
+                  "event_sequence": 3215,
+                  "frame_id": 1382,
+                  "hp_loss": 0,
+                  "parent_frame_id": 0,
+                  "source": "char_4152_morphs",
+                  "source_character_uid": 2147484063,
+                  "target_index": 0,
+                  "target_uid": "1275"
+                }
+              ],
+              "intervals": [],
+              "root_frame_id": 1382,
+              "targets": [
+                {
+                  "attributed_hp_debit": 0,
+                  "event_bound_hp_debit": 0,
+                  "hp_after": 15000,
+                  "hp_before": 15000,
+                  "target_instance": "0x133fb3800",
+                  "target_uid": "1275",
+                  "total_hp_debit": 0,
+                  "total_hp_heal": 0,
+                  "total_maxhp_rebase": 0,
+                  "unattributed_hp_debit": 0,
+                  "unbound_hp_debit": 0,
+                  "verified": true
+                }
+              ],
+              "version": 4
+            },
+            "method": "atomic_hp_commit"
+          },
+          "sequence": 3216,
+          "source": null
+        }
+      ]
+    },
+    {
+      "hit_sequence": 3233,
+      "baseline_sequence": 3232,
+      "origin": {
+        "part": "wpf-20261203-002428-942865-852066158c784a8e97177533a9094b8b-part-000001.jsonl",
+        "line": 1876,
+        "byte_offset": 40275575,
+        "jsonl_line_sha256": "07cda8b885153986dfd51cf3ad8b8a2a5528e47114a2263245584c9d37616deb",
+        "complete_prefix_sha256": "4873ac1c9439e4c9d403ca7a9a4043c98914e895bc991a48db256c729f2e943e"
+      },
+      "original_batch_after": 3228,
+      "events_sha256": "596d69691736fb32fcdf9283b13846519e2426b00afd95a5cb8d3135d1c1cede",
+      "shadow": [
+        {
+          "damage_type": 2,
+          "effective_hp_loss": 0,
+          "event_sequence": 3233,
+          "frame": 3118,
+          "frame_attribution_verified": true,
+          "frame_id": 1391,
+          "game_time": 103.93323421478271,
+          "hp_verified": true,
+          "kind": "atomic_settlement_shadow",
+          "ledger": {
+            "accounted_hp_drop": 0,
+            "attributed_hp_debit": 0,
+            "completed_hp_writers": 0,
+            "event_bound_hp_debit": 0,
+            "fake_death_hp_writers": 0,
+            "frame_attribution_issue": null,
+            "hp_after": 15000,
+            "hp_before": 15000,
+            "hp_issue": null,
+            "observed_hp_drop": 0,
+            "overflowed": false,
+            "terminal_hp_writers": 0,
+            "total_hp_debit": 0,
+            "total_hp_heal": 0,
+            "total_maxhp_rebase": 0,
+            "unattributed_hp_debit": 0,
+            "unbound_hp_debit": 0
+          },
+          "legacy_complete": false,
+          "legacy_hp_loss": 0,
+          "nominal_amount": null,
+          "observed_shield_loss": 421.5440673828125,
+          "parent_frame_id": 0,
+          "phase": null,
+          "root_frame_id": 1391,
+          "round": null,
+          "shield_verified": false,
+          "source": "char_4152_morphs",
+          "source_character_uid": 2147484063,
+          "target_uid": "1275",
+          "version": 1
+        }
+      ],
+      "events": [
+        {
+          "amount": 0,
+          "damage_type": 2,
+          "frame": 3118,
+          "game_time": 103.93323421478271,
+          "kind": "damage_settlement",
+          "proof": {
+            "atomic_hp_pending": {
+              "frame_id": 1391,
+              "root_frame_id": 1391,
+              "version": 1
+            },
+            "method": "Entity.ApplyModifier",
+            "native_modifier_observation": {
+              "amount": 0,
+              "method": "Entity.ApplyModifier",
+              "version": 1
+            },
+            "settlement_unknown_reason": "target settlement identity or clock changed",
+            "settlement_wire_version": 2
+          },
+          "sequence": 3233,
+          "settlement_complete": false,
+          "shield_absorbed": 421.5440673828125,
+          "source": "char_4152_morphs",
+          "source_character_uid": 2147484063,
+          "source_instance_uid": 1076,
+          "target": "enemy_1091_mdhmmr",
+          "target_instance": "0x133fb3800",
+          "target_uid": "1275"
+        },
+        {
+          "amount": 0,
+          "frame": 3118,
+          "game_time": 103.93323421478271,
+          "kind": "atomic_hp_commit",
+          "proof": {
+            "atomic_hp_commit": {
+              "complete": true,
+              "component_omitted": 0,
+              "components": [],
+              "frames": [
+                {
+                  "damage_type": 2,
+                  "event_sequence": 3233,
+                  "frame_id": 1391,
+                  "hp_loss": 0,
+                  "parent_frame_id": 0,
+                  "source": "char_4152_morphs",
+                  "source_character_uid": 2147484063,
+                  "target_index": 0,
+                  "target_uid": "1275"
+                }
+              ],
+              "intervals": [],
+              "root_frame_id": 1391,
+              "targets": [
+                {
+                  "attributed_hp_debit": 0,
+                  "event_bound_hp_debit": 0,
+                  "hp_after": 15000,
+                  "hp_before": 15000,
+                  "target_instance": "0x133fb3800",
+                  "target_uid": "1275",
+                  "total_hp_debit": 0,
+                  "total_hp_heal": 0,
+                  "total_maxhp_rebase": 0,
+                  "unattributed_hp_debit": 0,
+                  "unbound_hp_debit": 0,
+                  "verified": true
+                }
+              ],
+              "version": 4
+            },
+            "method": "atomic_hp_commit"
+          },
+          "sequence": 3234,
+          "source": null
+        }
+      ]
+    },
+    {
+      "hit_sequence": 3249,
+      "baseline_sequence": 3247,
+      "origin": {
+        "part": "wpf-20261203-002428-942865-852066158c784a8e97177533a9094b8b-part-000001.jsonl",
+        "line": 1892,
+        "byte_offset": 40949740,
+        "jsonl_line_sha256": "135db2029aca25db644d56fcc0ccff68add7986df95423e235bc0ba85bcd4553",
+        "complete_prefix_sha256": "4873ac1c9439e4c9d403ca7a9a4043c98914e895bc991a48db256c729f2e943e"
+      },
+      "original_batch_after": 3246,
+      "events_sha256": "cfc18a38861ade0250e41d5d760a0a9129bbcb37720c10a954a6e9766fa09fda",
+      "shadow": [
+        {
+          "damage_type": 2,
+          "effective_hp_loss": 106.91180092771538,
+          "event_sequence": 3249,
+          "frame": 3147,
+          "frame_attribution_verified": true,
+          "frame_id": 1398,
+          "game_time": 104.89989995956421,
+          "hp_verified": true,
+          "kind": "atomic_settlement_shadow",
+          "ledger": {
+            "accounted_hp_drop": 5106.911800927715,
+            "attributed_hp_debit": 106.91180092771538,
+            "completed_hp_writers": 3,
+            "event_bound_hp_debit": 106.91180092771538,
+            "fake_death_hp_writers": 0,
+            "frame_attribution_issue": null,
+            "hp_after": 9893.088199072285,
+            "hp_before": 15000,
+            "hp_issue": null,
+            "observed_hp_drop": 5106.911800927715,
+            "overflowed": false,
+            "terminal_hp_writers": 0,
+            "total_hp_debit": 106.91180092771538,
+            "total_hp_heal": 0,
+            "total_maxhp_rebase": -5000,
+            "unattributed_hp_debit": 0,
+            "unbound_hp_debit": 0
+          },
+          "legacy_complete": false,
+          "legacy_hp_loss": 0,
+          "nominal_amount": null,
+          "observed_shield_loss": 1157.316162109375,
+          "parent_frame_id": 0,
+          "phase": null,
+          "root_frame_id": 1398,
+          "round": null,
+          "shield_verified": false,
+          "source": "char_4152_morphs",
+          "source_character_uid": 2147484063,
+          "target_uid": "1275",
+          "version": 1
+        }
+      ],
+      "events": [
+        {
+          "amount": 0,
+          "enemy_max_hp": 10000,
+          "frame": 3147,
+          "game_time": 104.89989995956421,
+          "hp_after": 10000,
+          "hp_before": 15000,
+          "kind": "enemy_hp",
+          "proof": {
+            "method": "Entity.OnAttributeDirty"
+          },
+          "sequence": 3248,
+          "source": null,
+          "target": "enemy_1091_mdhmmr",
+          "target_instance": "1275"
+        },
+        {
+          "amount": 0,
+          "damage_type": 2,
+          "frame": 3147,
+          "game_time": 104.89989995956421,
+          "kind": "damage_settlement",
+          "proof": {
+            "atomic_hp_pending": {
+              "frame_id": 1398,
+              "root_frame_id": 1398,
+              "version": 1
+            },
+            "method": "Entity.ApplyModifier",
+            "native_modifier_observation": {
+              "amount": 106.91180092771538,
+              "method": "Entity.ApplyModifier",
+              "version": 1
+            },
+            "settlement_unknown_reason": "target settlement final HP proof unavailable",
+            "settlement_wire_version": 2
+          },
+          "sequence": 3249,
+          "settlement_complete": false,
+          "shield_absorbed": 1157.316162109375,
+          "source": "char_4152_morphs",
+          "source_character_uid": 2147484063,
+          "source_instance_uid": 1076,
+          "target": "enemy_1091_mdhmmr",
+          "target_instance": "0x133fb3800",
+          "target_uid": "1275"
+        },
+        {
+          "amount": 0,
+          "frame": 3147,
+          "game_time": 104.89989995956421,
+          "kind": "atomic_hp_commit",
+          "proof": {
+            "atomic_hp_commit": {
+              "complete": true,
+              "component_omitted": 0,
+              "components": [
+                {
+                  "entry_sequence": 3247,
+                  "exit_sequence": 3249,
+                  "frame_id": 1398,
+                  "mitigation": {
+                    "after": 1264.2279630370904,
+                    "before": 1806.039987564087
+                  },
+                  "nominal": {
+                    "amount": 1264.2279630370904,
+                    "cancel_reason": 0,
+                    "method": "shield_incoming"
+                  },
+                  "shield_layers": [
+                    {
+                      "absorbed": 1157.316162109375,
+                      "after": 0,
+                      "assignment_input": 1157.316162109375,
+                      "before": 1157.316162109375,
+                      "buff_key": "mdhmmr_shield[c]",
+                      "buff_uid": 2936,
+                      "debit_mode": "absorbed",
+                      "entry_order": 1,
+                      "exit_order": 2,
+                      "incoming": 1264.2279630370904,
+                      "layer_id": "0x2fe5c91e0",
+                      "source_mode": "dynamic",
+                      "version": 2
+                    }
+                  ],
+                  "source_instance_uid": 1076,
+                  "target_cid": "enemy_1091_mdhmmr",
+                  "terminal": null,
+                  "version": 1
+                }
+              ],
+              "frames": [
+                {
+                  "damage_type": 2,
+                  "event_sequence": 3249,
+                  "frame_id": 1398,
+                  "hp_loss": 106.91180092771538,
+                  "parent_frame_id": 0,
+                  "source": "char_4152_morphs",
+                  "source_character_uid": 2147484063,
+                  "target_index": 0,
+                  "target_uid": "1275"
+                }
+              ],
+              "intervals": [],
+              "root_frame_id": 1398,
+              "targets": [
+                {
+                  "attributed_hp_debit": 106.91180092771538,
+                  "event_bound_hp_debit": 106.91180092771538,
+                  "hp_after": 9893.088199072285,
+                  "hp_before": 15000,
+                  "target_instance": "0x133fb3800",
+                  "target_uid": "1275",
+                  "total_hp_debit": 106.91180092771538,
+                  "total_hp_heal": 0,
+                  "total_maxhp_rebase": -5000,
+                  "unattributed_hp_debit": 0,
+                  "unbound_hp_debit": 0,
+                  "verified": true
+                }
+              ],
+              "version": 4
+            },
+            "method": "atomic_hp_commit"
+          },
+          "sequence": 3250,
+          "source": null
+        }
+      ]
+    },
+    {
+      "hit_sequence": 4596,
+      "baseline_sequence": 4594,
+      "origin": {
+        "part": "wpf-20261203-002428-942865-852066158c784a8e97177533a9094b8b-part-000002.jsonl",
+        "line": 701,
+        "byte_offset": 29988396,
+        "jsonl_line_sha256": "df77e6171c61e6a0e5c8712892b64d7a1276cc55f65e0e36a1903acaa86d9d49",
+        "complete_prefix_sha256": "a79d726e470f5fdd64a090f41b3e63e1393df1c8f4417ce380afd47f4fe52040"
+      },
+      "original_batch_after": 4516,
+      "events_sha256": "c00cda8febe9b1a3ead302ebd16d71ef1d9a2eea26c113f6892cc33b1adaa565",
+      "shadow": [
+        {
+          "damage_type": 1,
+          "effective_hp_loss": 1446.4021544521675,
+          "event_sequence": 4596,
+          "frame": 6832,
+          "frame_attribution_verified": false,
+          "frame_id": 1962,
+          "game_time": 227.73311614990234,
+          "hp_verified": false,
+          "kind": "atomic_settlement_shadow",
+          "ledger": {
+            "accounted_hp_drop": 1446.4021544521675,
+            "attributed_hp_debit": 1446.4021544521675,
+            "completed_hp_writers": 1,
+            "event_bound_hp_debit": 1446.4021544521675,
+            "fake_death_hp_writers": 0,
+            "frame_attribution_issue": "hp_unverified",
+            "hp_after": 0,
+            "hp_before": 1446.4021544521675,
+            "hp_discontinuity_cause": "post_finish_max_hp_setter",
+            "hp_issue": "hp_discontinuous",
+            "observed_hp_drop": 1446.4021544521675,
+            "overflowed": false,
+            "post_finish_zero_exit_frames": 3,
+            "post_finish_zero_frames": 3,
+            "terminal_hp_writers": 1,
+            "total_hp_debit": 1446.4021544521675,
+            "total_hp_heal": 0,
+            "total_maxhp_rebase": 0,
+            "unattributed_hp_debit": 0,
+            "unbound_hp_debit": 0
+          },
+          "legacy_complete": false,
+          "legacy_hp_loss": 0,
+          "nominal_amount": null,
+          "observed_shield_loss": 0,
+          "parent_frame_id": 0,
+          "phase": null,
+          "root_frame_id": 1962,
+          "round": null,
+          "shield_verified": false,
+          "source": "char_4145_ulpia",
+          "source_character_uid": 2147483954,
+          "target_uid": "1482",
+          "version": 1
+        }
+      ],
+      "events": [
+        {
+          "amount": 0,
+          "finish_reason": 2,
+          "frame": 6832,
+          "game_time": 227.73311614990234,
+          "hp_after": 0,
+          "kind": "enemy_finish",
+          "proof": {
+            "method": "Enemy.OnFinish"
+          },
+          "sequence": 4595,
+          "source": null,
+          "target": "enemy_1511_mdrock",
+          "target_instance": "1482"
+        },
+        {
+          "amount": 0,
+          "damage_type": 1,
+          "frame": 6832,
+          "game_time": 227.73311614990234,
+          "kind": "damage_settlement",
+          "proof": {
+            "atomic_hp_pending": {
+              "frame_id": 1962,
+              "root_frame_id": 1962,
+              "version": 1
+            },
+            "method": "Entity.ApplyModifier",
+            "native_modifier_observation": {
+              "amount": 3755.400043606758,
+              "method": "Entity.ApplyModifier",
+              "version": 1
+            },
+            "nested_settlement_detail": {
+              "child_target_type": 0,
+              "child_type": 2,
+              "parent_target_stage": "returned",
+              "reason": "missing_parent_checkpoint",
+              "stage": "child_entry",
+              "verified_children": 0
+            },
+            "settlement_unknown_reason": "nested modifier changed target settlement scope",
+            "settlement_wire_version": 2
+          },
+          "sequence": 4596,
+          "settlement_complete": false,
+          "shield_absorbed": null,
+          "source": "char_4145_ulpia",
+          "source_character_uid": 2147483954,
+          "source_instance_uid": 1034,
+          "target": "enemy_1511_mdrock",
+          "target_instance": "0x2ccdd8000",
+          "target_uid": "1482"
+        },
+        {
+          "amount": 0,
+          "frame": 6832,
+          "game_time": 227.73311614990234,
+          "kind": "atomic_hp_commit",
+          "proof": {
+            "atomic_hp_commit": {
+              "complete": true,
+              "component_omitted": 0,
+              "components": [
+                {
+                  "entry_sequence": 4594,
+                  "exit_sequence": 4596,
+                  "frame_id": 1962,
+                  "mitigation": {
+                    "after": 3755.400043606758,
+                    "before": 4755.400043606758
+                  },
+                  "nominal": {
+                    "amount": 3755.400043606758,
+                    "cancel_reason": 0,
+                    "method": "formula_matched_return"
+                  },
+                  "shield_layers": null,
+                  "source_instance_uid": 1034,
+                  "target_cid": "enemy_1511_mdrock",
+                  "terminal": null,
+                  "version": 1
+                }
+              ],
+              "frames": [
+                {
+                  "damage_type": 1,
+                  "event_sequence": 4596,
+                  "frame_id": 1962,
+                  "hp_loss": 1446.4021544521675,
+                  "parent_frame_id": 0,
+                  "source": "char_4145_ulpia",
+                  "source_character_uid": 2147483954,
+                  "target_index": 0,
+                  "target_uid": "1482"
+                },
+                {
+                  "damage_type": 2,
+                  "event_sequence": null,
+                  "frame_id": 1963,
+                  "hp_loss": 0,
+                  "parent_frame_id": 1962,
+                  "source": "char_4082_qiubai",
+                  "source_character_uid": 2147483916,
+                  "target_index": 0,
+                  "target_uid": "1482"
+                },
+                {
+                  "damage_type": 2,
+                  "event_sequence": null,
+                  "frame_id": 1964,
+                  "hp_loss": 0,
+                  "parent_frame_id": 1962,
+                  "source": "char_4082_qiubai",
+                  "source_character_uid": 2147483916,
+                  "target_index": 0,
+                  "target_uid": "1482"
+                },
+                {
+                  "damage_type": 2,
+                  "event_sequence": null,
+                  "frame_id": 1965,
+                  "hp_loss": 0,
+                  "parent_frame_id": 1962,
+                  "source": "char_4082_qiubai",
+                  "source_character_uid": 2147483916,
+                  "target_index": 0,
+                  "target_uid": "1482"
+                }
+              ],
+              "intervals": [],
+              "root_frame_id": 1962,
+              "targets": [
+                {
+                  "attributed_hp_debit": 1446.4021544521675,
+                  "event_bound_hp_debit": 1446.4021544521675,
+                  "hp_after": 0,
+                  "hp_before": 1446.4021544521675,
+                  "target_instance": "0x2ccdd8000",
+                  "target_uid": "1482",
+                  "total_hp_debit": 1446.4021544521675,
+                  "total_hp_heal": 0,
+                  "total_maxhp_rebase": 0,
+                  "unattributed_hp_debit": 0,
+                  "unbound_hp_debit": 0,
+                  "verified": false
+                }
+              ],
+              "version": 4
+            },
+            "method": "atomic_hp_commit"
+          },
+          "sequence": 4597,
+          "source": null
+        }
+      ]
+    }
+  ]
+}

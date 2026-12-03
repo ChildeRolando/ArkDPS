@@ -374,3 +374,25 @@ TW-8 最终事件水位 4372，但最后独立累计读数对应 4369；尾部 4
 生产源仍只在实际持有点产生事实，C++ 只按声明计划复制，Python 同一有界预检和原 `Statistics` 持有金额，事件消费后才 ACK。`terminal_counters.py` 是原 native snapshot 入口的可选凭证读取器，不放进 HP 树、不保存第二账本、不把事件推作 native counter。抽出的 `_counter_rows` 同时服务普通快照和终局修订，防止陷阱／召唤在新路径采用另一套归属。新 receipt／零点均显式版本化，旧源、旧战绩和默认 v7 不补证。最终源码与包、DLL、关联回归及兼容回放摘要登记在 `runtime/atomic-ledger-dev24/offline-validation.json`。
 
 额外字段和 C++ 捕获成本已有离线记录，但没有据此宣称游戏 FPS 或交互式 WPF 验收通过。新事实的现场标准见 [dev.24 集中补验](atomic-ledger-dev24-acceptance.md)：同一会话先正常结束任意短普通关，再接 TW-8，只补盾、第二局真实零点及独立最终累计。通过前不启用公开默认路径或删除仍有分量使用的旧拓扑证据。
+
+## dev.24 两场 TW-8 验收与纯盾轴收口
+
+2026-12-03，候选 `3bfd626`，官服 PC 2.8.01／ArkPie。冻结两段完整 JSONL 前缀共 120872348 字节及两份战绩；来源与摘要登记于 `runtime/atomic-ledger-dev24/live-frozen/preservation.json`，总回执为 `live-acceptance.json`。
+
+第二场真实 v2 帧 0 起点为 2360，精确等于首场已确认终局水位，之后 2361–5137 共 2777 条完整新局记录连续。两份战绩均 finished/victory、ACK confirmed，且自身 Destroy 返回边的新累计分别认证到 2360／5137。第二场真实产品回放确实执行一次终局累计修订，revision 409→410；读数相同，只刷新凭证和最终有效状态。263 批正式预检和实际 ACK 全部通过，统计、技能、完整生命周期、归档与战绩读回严格 JSON 一致。首场保存后才开启调试，只以其战绩和已确认水位支持跨局验证，不宣称首场原始逐事件回放。
+
+第二场有 964 笔原命中、963 笔 canonical HP。唯一回退 seq4596/root1962 在自身致死后观察到 MaxHP writer，`post_finish_max_hp_setter` 使 HP 认证不足；保持 HP／过量未知，仅采用独立名义及公式，未借相邻根的 HP。原始窗口及独立审计见 `dev24-pure-shield-window.json` 和 `dev24-hp-fallback-assessment.json`。
+
+数值盾整体仍为部分通过：8 笔 mixed 新凭证均为 dynamic／absorbed；17 笔实际纯吸盾的旧 raw 正盾合计 4950.290042877197 仍正常入账，却没有自己的新组件凭证。这是实现失败而非形态未覆盖。累计 linked 计数不能替代逐击凭证；本场 fixed／incoming 模式未出现。`tests/fixtures/atomic/dev24-tw8-components.json` 留存原纯盾、同目标 mixed 及 HP 回退的不可变完整单根，生产修复不得倒补旧凭证。
+
+### 离线修复及变更控制
+
+匹配同构建的磁盘元数据与机器码独立确认 `CancelReason.BLOCKED_WITH_DAMAGE_NUMBER=4`，Execute 自身有 Cancel(3) 和 Cancel(4) 两条全挡分支。旧桥只允许 3；此外，`atomicCaptureComponentFacts` 在旧 output／settlement 歧义、最终取消或可选读取失败时整函数返回，会连已经自行闭合的正盾层一并丢弃。实际生产夹具已重现这些故障。冻结日志没有保存每笔最终取消值和具体早退原因，故不能宣称这 17 笔各自经过哪条失败门，也不从诊断计数回填事实。
+
+修复保留原攻击者、来源实例 UID、目标、Modifier、时钟与 scope 的公共绑定，之后各轴独立：已闭合盾层不再依赖旧整笔输出判定；不明取消、旧输出歧义或可选终值读取失败仍不授权名义／公式／终态。明确的码 4 仅在复制上下文、实际正吸收、全挡零余量及 Snapshot／原 Modifier 写回闭合下获准。资源预算、Assign FP 算术、层下界语义、HP 验证、事件／ACK 和业务金额所有者不变。
+
+现有能力 4 的逐帧 shadow 另保留有界 `component_capture`，只使用本次自身返回边已读的标量，记录取消值、层数／pending／issue、身份及静态筛选状态；桌面原诊断白名单过滤类型、有限数、容量及静态原因。没有新增游戏读取、根提交金额字段或第二套账本，诊断不能授权入账。旧 v7 不产生新诊断字段，旧缺证继续未知。
+
+验证由原生产回调的 PC／MuMu／owned 夹具、纯／混合、真实 Unit 包裹、直接码 4、较晚取消变化、未知取消、旧歧义、缺可选读及身份／漏返回反例覆盖。原角色统计、终局 ACK、原始观测回放和战绩读回沿用同一业务链路；旧实机单根和旧默认形状分别检查。109 份相关测试中 3729 项通过、5 项条件跳过：首次唯一失败是本机已知 g++ 无诊断退出，改用已验证的 GNU-target Clang 运行原 C++／Python 检查通过，未改断言。独立审查另有 508 项通过，4 种删除／越权 mutation 全部被断言拦住。初始失败日志、原检查重跑和最终源码摘要均保留于 `runtime/atomic-ledger-dev25/source-validation.json` 引用的证据，未将失败覆盖掉。此改动只收口已有盾轴边界，未引入架构级抽象或更改公开默认路径。
+
+新盾关闭事实仍须现场产生；[dev.25 清单](atomic-ledger-dev25-acceptance.md)只要求沿用打法完成一场 TW-8，集中核验实际纯吸盾的新凭证和同场保存。已经通过的 LS-4、跨局零点、最终累计不要求重复试打；下一阶段旧证据退役仍以各分量实际采用和对账证据为前提。
