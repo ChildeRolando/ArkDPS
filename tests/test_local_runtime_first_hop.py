@@ -15,6 +15,7 @@ from acceptance.local_runtime.serve import CORE_TARGETS, WINDOWS_BOOTSTRAP, writ
 
 
 pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='uses Windows process creation identity')
+ORIGINAL_URL = 'https://game-config.hypergryph.com/api/remote_config/1/prod/default/Windows/network_config'
 VERSION_TEMPLATE = '/owned-fixture/config/{0}/version'
 VERSION_PATH = '/owned-fixture/config/Windows/version'
 
@@ -64,17 +65,20 @@ def save(tmp_path, result, requests):
     write_json(tmp_path / 'receipt.json', {**result, 'server_requests': requests})
 
 
-def test_registered_process_consumes_bootstrap_and_uses_its_version_url(tmp_path, monkeypatch):
+def test_registered_process_routes_original_url_then_uses_advertised_version_url(tmp_path, monkeypatch):
     monkeypatch.setenv('HTTP_PROXY', 'http://127.0.0.1:1')
+    monkeypatch.setenv('HTTPS_PROXY', 'http://127.0.0.1:1')
     monkeypatch.setenv('NO_PROXY', '')
     with loopback_server() as (port, requests):
-        result = first_hop.run_fixture(port)
+        result = first_hop.run_fixture(port, request_url=ORIGINAL_URL)
     save(tmp_path, result, requests)
 
     client = result['client']
     assert result['client_exit_code'] == 0
     assert result['real_client_verified'] is result['runtime_ready'] is False
     assert client['config_accepted'] is True
+    assert client['bootstrap_route'] == {'requested_url': ORIGINAL_URL,
+                                        'resolved_url': f'http://127.0.0.1:{port}{WINDOWS_BOOTSTRAP}'}
     assert client['process'] == client['registration']['process']
     assert client['process']['creation_filetime'] > 0
     assert client['process']['fixture_sha256'] == first_hop.sha256(first_hop.SCRIPT)
@@ -118,6 +122,7 @@ def test_registration_rejections_before_network(tmp_path, monkeypatch, key, valu
     assert result['client_exit_code'] == 1
     assert result['client']['failure'] == reason
     assert result['client']['attempted_paths'] == requests == []
+    assert 'bootstrap_route' not in result['client']
 
 
 def test_registration_cannot_be_replayed_into_another_process(tmp_path, monkeypatch):
@@ -143,8 +148,26 @@ def test_missing_local_listener_fails_without_fallback(tmp_path):
     save(tmp_path, result, [])
     assert result['client_exit_code'] == 1
     assert '10061' in result['client']['failure']
+    assert result['client']['bootstrap_route']['requested_url'] == ORIGINAL_URL
     assert result['client']['attempted_paths'] == [WINDOWS_BOOTSTRAP]
     assert result['client']['http'] == []
+
+
+@pytest.mark.parametrize('target', [
+    'https://unknown.example.invalid' + WINDOWS_BOOTSTRAP,
+    'https://ak-conf.hypergryph.com/config/prod/official/network_config',
+    ORIGINAL_URL.replace('network_config', 'remote_config'),
+    ORIGINAL_URL + '?extra=1',
+    'http://127.0.0.1:1' + WINDOWS_BOOTSTRAP,
+], ids=['unknown-host', 'embedded-legacy-route', 'sdk-route', 'query', 'direct-loopback'])
+def test_unrecognized_bootstrap_target_is_rejected_before_network(tmp_path, target):
+    with loopback_server() as (port, requests):
+        result = first_hop.run_fixture(port, request_url=target)
+    save(tmp_path, {**result, 'input_url': target}, requests)
+    assert result['client_exit_code'] == 1
+    assert result['client']['failure'] == 'unrecognized_bootstrap_target'
+    assert 'bootstrap_route' not in result['client']
+    assert result['client']['attempted_paths'] == result['client']['http'] == requests == []
 
 
 @pytest.mark.parametrize(('override', 'redirect', 'reason'), [

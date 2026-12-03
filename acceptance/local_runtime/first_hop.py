@@ -1,4 +1,4 @@
-"""Exercise a local first hop with a cooperative, owned Windows process."""
+"""Exercise pre-transport bootstrap routing in an owned Windows process."""
 
 import argparse
 import hashlib
@@ -27,6 +27,9 @@ LEASE_NS = 15 * 10**9
 BODY_LIMIT = 128 * 1024
 TRACE_HEADER = 'X-ArkDPS-Fixture'
 VERSION = '2.8.01'
+# The installed build includes this dynamic config service base. The Windows route
+# below is the candidate served by LocalArknights, pending a client trace.
+DYNAMIC_BOOTSTRAP_URL = f'https://game-config.hypergryph.com{WINDOWS_BOOTSTRAP}'
 
 
 def process_identity(pid, handle):
@@ -52,6 +55,25 @@ def check_lease(registration):
     expires = registration.get('expires_ns')
     if type(expires) is not int or not now < expires <= now + LEASE_NS:
         raise ValueError('expired_or_invalid_registration')
+
+
+def route_bootstrap(request_url, registration, observed):
+    """Resolve the one Windows bootstrap candidate before opening a socket."""
+    if not isinstance(registration, dict) or not isinstance(registration.get('process'), dict):
+        raise ValueError('invalid_registration')
+    expected = registration['process']
+    if any(expected.get(key) != observed[key] for key in ('pid', 'creation_filetime', 'image')):
+        raise ValueError('process_identity_mismatch')
+    if any(expected.get(key) != observed[key] for key in ('image_sha256', 'fixture_sha256')):
+        raise ValueError('build_identity_mismatch')
+    check_lease(registration)
+    port, trace = registration.get('port'), registration.get('trace')
+    if (type(port) is not int or not 1 <= port <= 65535
+            or not isinstance(trace, str) or not re.fullmatch('[0-9a-f]{32}', trace)):
+        raise ValueError('invalid_registration')
+    if request_url != DYNAMIC_BOOTSTRAP_URL:
+        raise ValueError('unrecognized_bootstrap_target')
+    return f'http://127.0.0.1:{port}{WINDOWS_BOOTSTRAP}'
 
 
 def local_path(url, port):
@@ -106,22 +128,16 @@ def run_client():
             raise ValueError('unregistered_process')
         if len(raw) > 8192:
             raise ValueError('invalid_registration')
-        registration = json.loads(raw)
-        if not isinstance(registration, dict) or not isinstance(registration.get('process'), dict):
+        request = json.loads(raw)
+        if not isinstance(request, dict) or not isinstance(request.get('registration'), dict):
             raise ValueError('invalid_registration')
+        registration = request['registration']
         receipt['registration'] = registration
-        expected = registration['process']
-        observed = receipt['process']
-        if any(expected.get(key) != observed[key] for key in ('pid', 'creation_filetime', 'image')):
-            raise ValueError('process_identity_mismatch')
-        if any(expected.get(key) != observed[key] for key in ('image_sha256', 'fixture_sha256')):
-            raise ValueError('build_identity_mismatch')
-        check_lease(registration)
-        port, trace = registration.get('port'), registration.get('trace')
-        if (type(port) is not int or not 1 <= port <= 65535
-                or not isinstance(trace, str) or not re.fullmatch('[0-9a-f]{32}', trace)):
-            raise ValueError('invalid_registration')
-        config = get_local_json(WINDOWS_BOOTSTRAP, port, trace, receipt)
+        request_url = request.get('request_url')
+        local_url = route_bootstrap(request_url, registration, receipt['process'])
+        receipt['bootstrap_route'] = {'requested_url': request_url, 'resolved_url': local_url}
+        port, trace = registration['port'], registration['trace']
+        config = get_local_json(local_path(local_url, port), port, trace, receipt)
         if config.get('funcVer') != 'V080':
             raise ValueError('unexpected_bootstrap_version')
         targets = {role: config.get(role) for role in CORE_TARGETS}
@@ -141,7 +157,7 @@ def run_client():
     return 0 if receipt['config_accepted'] else 1
 
 
-def run_fixture(port):
+def run_fixture(port, *, request_url=DYNAMIC_BOOTSTRAP_URL):
     image = Path(sys.executable).resolve(strict=True)
     image_hash, fixture_hash = sha256(image), sha256(SCRIPT)
     with subprocess.Popen([str(image), '-I', '-B', '-S', str(SCRIPT), '--client'], stdin=subprocess.PIPE,
@@ -149,7 +165,8 @@ def run_fixture(port):
                           creationflags=subprocess.CREATE_NO_WINDOW) as child:
         try:
             registration = register(child, image, port, image_hash, fixture_hash)
-            raw = json.dumps(registration).encode('utf-8') if registration is not None else b''
+            request = {'registration': registration, 'request_url': request_url}
+            raw = json.dumps(request).encode('utf-8') if registration is not None else b''
             stdout, stderr = child.communicate(raw, timeout=12)
         except BaseException:
             child.kill()
