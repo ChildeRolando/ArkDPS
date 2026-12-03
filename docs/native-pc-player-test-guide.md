@@ -88,7 +88,7 @@ DNS Client 服务、代理 broker、ACE 驱动或服务、COM/启动器代发和
 2. 只为副本 `Arknights.exe`、`PlatformProcess.exe`、`QtWebEngineProcess.exe`、`CefView\CefViewWing.exe` 保留审查通过的路径和哈希。Stage A 动态 WFP 守卫只适用于自有夹具。真实客户端须先取得下文独立于控制器和守卫的网络边界，再关闭 DNS 与共享组件门槛。
 3. 在启动前打开监督者专用的文件/注册表/进程跟踪。例如用已获准的 Microsoft Sysinternals Process Monitor，使用仅本轮所有者可读的独立 backing PML。配置保留短窗口的进程创建/退出及测试路径、相关进程的 `CreateFile`、`ReadFile`、`RegOpenKey`、`RegQueryValue` 元数据。保留一份过滤配置，按进程树和实际出生清理导出，使用缺文件和共享状态访问来判断启动依赖。发现工具需要加载未批准的驱动或写入全局选项时停止并单列权限。原 PML 不随工单分享。[Process Monitor](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon)
 4. 在同一已提升测试 SID 的交互会话，通过 `CreateProcessW(CREATE_SUSPENDED)` 对上述唯一签名 EXE 创建一次进程。应用名用完整路径，工作目录为 `game`，参数仅 `-logFile "<本轮专用目录>\unity.log"`。在创建调用中用 `PROC_THREAD_ATTRIBUTE_JOB_LIST` 关联无 breakaway、`KILL_ON_JOB_CLOSE` 的自有 Job。核对 Job 成员身份并保存进程句柄、PID、`GetProcessTimes` 创建时间、会话、映像与 SID，随后才可调用 `ResumeThread`。关联或核对失败时保持边界并清理挂起的自有句柄。当前脚本只启动自有夹具，真实控制器仍待审查。获准后只创建一次，最多观察 20 秒，不进行桌面操作或登录。[Windows 进程创建属性](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
-5. 对照进程树与 Job 内成员，按 UTC 和原句柄出生时间识别每个 SDK 子进程。保存配置打开与读取结果（含 `NAME NOT FOUND`）、首个本轮 connect ID 的 classify-drop（时间、映像、协议、目的地址和端口）、日志路径和状态变更。允许把网络事件关联到 PID 仅当该时刻相同映像路径只有一个已知进程，或另有逐连接 PID 证据；归属有歧义、缺过滤事件、未知子进程或共享写入时终止窗口并标记证据不足。导出的回执去掉账号、命令行私密数据、请求正文及注册表值。数据交给 ARK-50 用来定位适配入口。
+5. 对照进程树与 Job 内成员，按 UTC 和原句柄出生时间识别每个 SDK 子进程。保存配置打开与读取结果（含 `NAME NOT FOUND`）、日志路径、状态变更及所选边界下首个可归属的网络失败。WFP 路线保留本轮 connect filter ID 和 classify-drop，含时间、映像、协议、目的地址和端口。无网 Sandbox 路线保存该来宾的网卡与路由证据，结合于同轮采到的套接字、解析或应用错误，记录 UTC、错误码、可用的协议及目标、实际归属。来宾边界无需产生 WFP filter ID。只有唯一同路径进程或逐连接 PID 证据时才归属。归属有歧义、没有可归属失败、出现未知子进程或共享写入时终止窗口并标记证据不足。导出中去掉账号、私密命令行、请求正文及注册表值。数据交给 ARK-50 定位适配入口。构建准入、PID/出生、真实首跳与正常终局仍按原门槛验收。
 6. 优先请求本轮窗口正常关闭，等待时间计入 20 秒。随后结束本轮自有 Job，按下文确认所有受控进程退出，才可撤销独立边界。无法确认则保持边界。保留失败证据，按句柄清理本轮进程和独立运行数据。输出 `bootstrap_observation` 状态、未取到的证据和 `runtime_ready=false`。
 
 #### Stage B 的退出与出站边界
@@ -118,7 +118,7 @@ python -B acceptance/local_runtime/verify_bootstrap_lifecycle.py --fixture $fixt
 
 #### 本机状态与共享通道的最小证据
 
-普通权限盘点中，HKCU profile 与当前 token SID 的已加载 hive 一致。Unity 产品键和默认 LocalLow 目录候选已存在。副本包含 PlatformProcess、QtWebEngineProcess 和 CefViewWing。Dnscache 与 WinHttpAutoProxySvc 是已运行的独立服务进程，BITS 已登记且当前停止。ACE-GAME 和 ACE-BASE 是已登记且当前停止的内核驱动。DNS Client、WinHTTP 和内核进程事件 provider 可以枚举，DNS Operational 日志未启用。已找到 Sandbox 程序文件且 vmcompute 正在运行。普通权限的 `Win32_OptionalFeature` 查询返回 CIM 资源不可访问，Sandbox 功能启用与来宾可用性仍待核实。
+普通权限盘点中，HKCU profile 与当前 token SID 的已加载 hive 一致。Unity 产品键和默认 LocalLow 目录候选已存在。副本包含 PlatformProcess、QtWebEngineProcess 和 CefViewWing。Dnscache 与 WinHttpAutoProxySvc 是已运行的独立服务进程，BITS 已登记且当前停止。ACE-GAME 和 ACE-BASE 是已登记且当前停止的内核驱动。DNS Client、WinHTTP 和内核进程事件 provider 可以枚举，DNS Operational 日志未启用。监督者后来经正常工具通道确认 `Containers-DisposableClientVM` 已启用、hypervisor 存在、物理内存约 63.1 GiB、Sandbox 0.8.114.0 已安装且 `wsb list --raw` 返回空数组。执行器环境中 CIM 和 WSB 本地服务调用受限。无桌面连接的来宾执行仍待实际验收。
 
 | 缺项 | 以后需要的最小观测 |
 | --- | --- |
@@ -126,7 +126,47 @@ python -B acceptance/local_runtime/verify_bootstrap_lifecycle.py --fixture $fixt
 | DNS | 在隔离边界内用自有 requester 和自有 resolver 发送唯一测试名，核对 DNS Client 事件的发起 PID、时间、nonce、实际传输方与请求结果。运行前后以 `sc.exe queryex Dnscache` 对照服务 PID。per-call resolver 只覆盖自有夹具的调用形态。无法关联真实代发时保持证据不足。 |
 | SDK、WinHTTP 及其他 broker | 使用单次短时的进程、文件、网络记录，按根进程出生、Job roster、映像路径、服务 PID 与连接时序关联 SDK 子进程、WinHTTP 自动代理、RPC/COM/命名管道和 ACE 服务或驱动启动。宿主方案中发现未受约束的 broker 即停止。无网来宾方案仍须采到首个拒绝和归属，才能交付观察回执。 |
 
-只读盘点既不发送 DNS 请求，也不启动 ETW 会话。下一步优先只读确认已有离线来宾功能，或由监督者选择本机专用 profile 加规则跨进程保留的窄范围验证。此前 `bootstrap_observation=not_executed`，`runtime_ready=false`，ARK-39 继续等待。[Windows Sandbox 隔离配置](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file) · [Windows DNS Client 服务](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-dns-client)
+只读盘点不发送 DNS 请求或启动 ETW 会话。下面的来宾工作包用于检验本机已有 Sandbox 的自有夹具边界。本机原生与专用 profile 仍是另一条候选路线。[Windows DNS Client 服务](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-dns-client)
+
+#### 无桌面连接的 Sandbox 自有夹具
+
+在宿主用已审查的 Stage B C++ 源编译 GUI 子系统、静态工具链运行库的 `bootstrap_lifecycle_fixture.exe`，复核 SHA-256。宿主的 Python 仅负责准备和监督。以下准备命令生成新 GUID 与只读输入快照，不调用 WSB。从仓库根执行，将 `$fixture` 与 `$fixtureSha` 设置为已审查的自有 EXE 及其 SHA-256。
+
+```powershell
+python -B acceptance/local_runtime/sandbox_fixture_host.py prepare --fixture $fixture --fixture-sha256 $fixtureSha
+python -B acceptance/local_runtime/test_sandbox_fixture_plan.py -v
+```
+
+每轮只映射 `D:\ArkDPS-ARK40\CN-2.8.01\runs\wsb-<GUID>\input` 中固定的 PowerShell 脚本、EXE 和 manifest，且该映射只读。唯一可写映射是同轮新建的空 `output`，宿主计划及 CLI 日志所在的 `host` 不映射。准备阶段保存两方实际路径与固定 XML 到 `host/plan.json`，禁用网络、剪贴板、音视频与打印重定向和 vGPU，内存为 4096 MiB。XML 没有 LogonCommand。[Windows Sandbox 配置](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
+
+计划里的 `cli` 为当前用户 WindowsApps 下的 `wsb.exe`，四个参数数组如下。配置 XML 与完整的 `-c` 字符串各占一个参数。审阅 `bootstrap_plaintext` 即可核对编码命令所包含的来宾操作。
+
+| 操作 | 参数数组 | 单次限时 |
+| --- | --- | --- |
+| 启动前及回读 | `["list","--raw"]` | 8 秒 |
+| 启动 | `["start","--id",GUID,"--config",XML,"--raw"]` | 90 秒 |
+| 来宾执行 | `["exec","--id",GUID,"-c",COMMAND,"-r","System","-d","C:\\","--raw"]` | 120 秒 |
+| 精确清理 | `["stop","--id",GUID,"--raw"]` | 30 秒 |
+
+`COMMAND` 用来宾内置的 Windows PowerShell，使用 `-NoLogo -NoProfile -NonInteractive -EncodedCommand`。它先核对 manifest 哈希，再只复制两个固定输入到 `C:\ArkDpsWsb-Local-<GUID>` 并逐个核对哈希，随后从该本地目录执行。来宾不下载安装运行库或 Python。控制器不会调用 connect 或依赖来宾进程的 CLI 标准输出。[Windows Sandbox CLI](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli)
+
+后续执行仅由监督者在已验证可访问 WSB 服务的正常工具通道进行。审阅计划与哈希后，使用 prepare 输出的 `$runId` 和 `$planSha`。日常只执行第一条。第二条仅用于宿主中断或清理未确认后的同 GUID 恢复。
+
+```powershell
+python -B acceptance/local_runtime/sandbox_fixture_host.py execute --run-id $runId --plan-sha256 $planSha
+python -B acceptance/local_runtime/sandbox_fixture_host.py recover --run-id $runId --plan-sha256 $planSha
+```
+
+启动前 list 必须解析成功并为空，已有实例时退出且发不出 start 或 stop。用独占文件记录空列表和新 GUID 的启动意图。exec 需要成功的 start 回执明确返回同一 GUID，且第二次 list 仅显示该实例。若 start 超时、返回其他 ID 或回执格式未知，跳过 exec。恢复仅针对原请求 GUID，且只在 start 正确确认它或后续 list 明确列出它时可 stop。最多五次 list 回读、两次精确 stop，轮询间隔为两秒，请求 GUID 连续两次确认为不在列表才满足清理回读。其他实例由原所有者管理。命令超时只回收本次 CLI 调用，不能推断其服务端动作已取消。没有明确归属或回读失败时保存失败和启动意图，后续先复核原 GUID；系统强制结束宿主进程后同样使用原计划复核，不能自动接管其他实例。
+
+| 输出 | 通过条件或用途 |
+| --- | --- |
+| `host/plan.json`、`start-intent.json`、`start-ack.json` | 固定参数、输入清单哈希、唯一 GUID、空基线及已辨认的 start ID。 |
+| `host/cli-*/NN-*.json`、`host/run-receipt.json` | 原始 stdout/stderr、退出码或超时。最终通过需来宾回执有效及 cleanup.status 为 `absent_confirmed`。未知状态保留为 `start_outcome_uncertain` 或 `cleanup_unconfirmed`。 |
+| `output/guest-receipt.json` | schema 1、GUID、输入哈希、System SID、会话/构建、本地标记独立且删除、IPv4/IPv6 网卡与活动路由、四组回环 TCP/UDP 正对照、两组自有 Job PID/出生/退出与文件标记时序。只读查询无法完成、出现非回环路径或缺证据均失败。 |
+| `output/bootstrap-error.txt`、`guest-error.txt`、`*.stdout.json`、`*.stderr.txt` | 保留相应阶段错误及子进程记录。WSB 无 stdout 回传时从映射输出取证。映射不可用时保留宿主 CLI 失败回执。 |
+
+报告的无外网路径来自禁网配置与来宾活动接口和路由枚举，回环正对照仅发往 127.0.0.1 和 ::1。文件 marker 仍只证明存活见证者内的进程顺序。来宾 System 自测不包含图形用户会话、GPU、原签名客户端、ACE、真实首跳或终局验收。`bootstrap_observation=not_executed`，`runtime_ready=false`，ARK-39 继续等待。原始路线仍为 LocalArknights 与当前 PC 客户端。
 
 ## ArkDPS 本机 Frida 探针
 
