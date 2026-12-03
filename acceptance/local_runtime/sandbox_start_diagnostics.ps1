@@ -36,11 +36,15 @@ function Get-ChannelEvidence([string]$Name) {
         $row['metadata_error_id'] = $_.FullyQualifiedErrorId
         $row['metadata_error'] = $_.Exception.Message
     }
-    $filter = @{ LogName = $Name; StartTime = $from; EndTime = $to }
+    $fromText = $from.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $toText = $to.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $predicate = "TimeCreated[@SystemTime >= '$fromText' and @SystemTime <= '$toText']"
     $shared = $Name -in @('System', 'Application')
-    if ($shared) { $filter.Level = @(1, 2, 3) }
+    if ($shared) { $predicate = "(Level=1 or Level=2 or Level=3) and $predicate" }
+    $query = "*[System[$predicate]]"
+    $row['query_xpath'] = $query
     try {
-        $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 201 -ErrorAction Stop)
+        $events = @(Get-WinEvent -LogName $Name -FilterXPath $query -MaxEvents 201 -ErrorAction Stop)
         $row.query_status = 'read'
     } catch {
         if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') {
@@ -53,15 +57,32 @@ function Get-ChannelEvidence([string]$Name) {
     }
     $row.scanned = $events.Count
     $row['truncated'] = $events.Count -gt 200
+    # Validate the actual UTC range before relevance filtering or truncation.
+    foreach ($event in $events) {
+        try {
+            [xml]$timeXml = $event.ToXml()
+            $timeNode = $timeXml.SelectSingleNode("//*[local-name()='System']/*[local-name()='TimeCreated']")
+            if (-not $timeNode) { throw 'Missing raw SystemTime' }
+            $eventTime = [Xml.XmlConvert]::ToDateTimeOffset($timeNode.GetAttribute('SystemTime')).UtcDateTime
+            if ($eventTime -lt $from -or $eventTime -gt $to) { throw 'Event outside requested UTC interval' }
+        } catch {
+            $row.query_status = 'query_time_invalid'
+            $row['query_time_error'] = $_.Exception.Message
+            return $row
+        }
+    }
     foreach ($event in ($events | Select-Object -First 200)) {
         $raw = $event.ToXml()
+        [xml]$xml = $raw
+        $timeNode = $xml.SelectSingleNode("//*[local-name()='System']/*[local-name()='TimeCreated']")
+        $rawSystemTime = $timeNode.GetAttribute('SystemTime')
+        $eventUtc = [Xml.XmlConvert]::ToDateTimeOffset($rawSystemTime).UtcDateTime
         $matchedId = [regex]::IsMatch($raw, $idPattern, 'IgnoreCase')
         $matchedHresult = $raw -match '80370106|2151088390|HCS_E_UNEXPECTED_EXIT'
         if ($shared -and -not ($matchedId -or $matchedHresult -or
                     $event.ProviderName -match $subject -or $raw -match $subject)) {
             continue
         }
-        [xml]$xml = $raw
         $correlation = $xml.SelectSingleNode("//*[local-name()='System']/*[local-name()='Correlation']")
         $fields = [ordered]@{}
         foreach ($field in $xml.SelectNodes("//*[local-name()='EventData']/*[local-name()='Data'] | //*[local-name()='UserData']//*[not(*)]")) {
@@ -79,7 +100,8 @@ function Get-ChannelEvidence([string]$Name) {
         $activityId = if ($correlation) { $correlation.GetAttribute('ActivityID') }
         $relatedActivityId = if ($correlation) { $correlation.GetAttribute('RelatedActivityID') }
         $row.events += [ordered]@{
-            utc = $event.TimeCreated.ToUniversalTime().ToString('o')
+            utc = $eventUtc.ToString('o')
+            raw_system_time = $rawSystemTime
             provider = $event.ProviderName
             event_id = $event.Id
             record_id = $event.RecordId
