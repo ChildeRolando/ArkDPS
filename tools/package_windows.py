@@ -335,7 +335,7 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
 
 
 def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False, expected_atomic_hp_main=False,
-                                expected_atomic_nominal_result=False):
+                                expected_atomic_nominal_result=False, expected_atomic_shield_total=False):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
@@ -350,6 +350,9 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
     if expected_atomic_nominal_result:
         script += ('from native_pc.internal_entry import atomic_nominal_result\n'
                    'assert atomic_nominal_result(Path.cwd() / "collector") is True\n')
+    if expected_atomic_shield_total:
+        script += ('from native_pc.internal_entry import atomic_shield_total\n'
+                   'assert atomic_shield_total(Path.cwd() / "collector") is True\n')
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
                    check=True, capture_output=True, encoding='utf-8', timeout=30)
     commands = ('hello', 'snapshot', 'quit')
@@ -377,6 +380,8 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
                 desktop_started=False, atomic_ledger_wire=expected_atomic, atomic_hp_main=expected_atomic_hp_main)
     if expected_atomic_nominal_result:
         receipt['atomic_nominal_result'] = True
+    if expected_atomic_shield_total:
+        receipt['atomic_shield_total'] = True
     return receipt
 
 
@@ -508,7 +513,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=True,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
-          atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, dev_label=None):
+          atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
+          dev_label=None):
     if not RELEASE_VERSION.fullmatch(version) or any(
             int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
         raise ValueError('Use a version such as 1.0.0 or 1.0.0-rc.1')
@@ -520,6 +526,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('atomic nominal result must be a boolean')
     if atomic_nominal_result and (atomic_hp_main is not True or dev_label is None):
         raise ValueError('atomic nominal result requires atomic HP main mode and a labeled development build')
+    if type(atomic_shield_total) is not bool:
+        raise ValueError('atomic shield total must be a boolean')
+    if atomic_shield_total and (atomic_hp_main is not True or atomic_nominal_result is not True or dev_label is None):
+        raise ValueError('atomic shield total requires atomic HP main and nominal result modes and a labeled development build')
     if atomic_hp_main:
         if dev_label is None or not with_events or internal_backend or with_native_hooks or with_native_events:
             raise ValueError('atomic HP main mode requires a labeled standard event development build')
@@ -720,7 +730,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
             '确认可用后退出游戏，再退出 ArkDPS。\n')
     if atomic_hp_main:
-        readme += (f'\nAtomic ledger v8 development preview (capability {5 if atomic_nominal_result else 4})\n'
+        readme += (f'\nAtomic ledger v8 development preview (capability {6 if atomic_shield_total else 5 if atomic_nominal_result else 4})\n'
             'Canonical root commits resolve independently proved components at the original hit sequence. Raw events stay immutable.\n'
             'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
             'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
@@ -728,6 +738,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             'Enable debug mode before battle; keep captures and history for comparison.\n')
         if atomic_nominal_result:
             readme += 'Ordinary formula nominal results use the separate development proof; legacy proof rules remain available.\n'
+        if atomic_shield_total:
+            readme += 'Shield totals use independently closed native cumulative endpoints; positive layer receipts remain lower bounds.\n'
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     root_names = {entry.name for entry in bundle.iterdir()}
     if root_names != PACKAGE_ROOT:
@@ -757,6 +769,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if atomic_nominal_result:
         from native_pc.internal_entry import ATOMIC_NOMINAL_RESULT_KEY
         manifest[ATOMIC_NOMINAL_RESULT_KEY] = True
+    if atomic_shield_total:
+        from native_pc.internal_entry import ATOMIC_SHIELD_TOTAL_KEY
+        manifest[ATOMIC_SHIELD_TOTAL_KEY] = True
     if dev_label is not None:
         # A development build is not a release: keep the baseline version (no
         # rc number consumed), tag it, and tell the desktop to disable in-app
@@ -827,6 +842,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                     atomic_options['expected_atomic_hp_main'] = True
                 if atomic_nominal_result:
                     atomic_options['expected_atomic_nominal_result'] = True
+                if atomic_shield_total:
+                    atomic_options['expected_atomic_shield_total'] = True
                 receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment, **atomic_options)}
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
@@ -876,6 +893,8 @@ def main():
                         help='development-only v8 independent ledger components; requires --dev-label')
     parser.add_argument('--atomic-nominal-result', action='store_true',
                         help='development-only formula nominal proof; requires --atomic-hp-main and --dev-label')
+    parser.add_argument('--atomic-shield-total', action='store_true',
+                        help='development-only complete shield proof; requires --atomic-nominal-result, --atomic-hp-main and --dev-label')
     parser.add_argument('--dev-label',
                         help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()
@@ -889,7 +908,8 @@ def main():
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
           native_hook_cache=args.native_hook_cache,
           atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
-          **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}))
+          **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
+          **({'atomic_shield_total': True} if args.atomic_shield_total else {}))
 
 
 if __name__=='__main__':

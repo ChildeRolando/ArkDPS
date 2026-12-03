@@ -175,7 +175,7 @@ class EventStream:
             self._fail('invalid consumer HP evidence decision')
         if damage_components is not None and (type(damage_components) is not ComponentResolution
                 or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
-                or self.statistics.atomic_hp_settlement_version not in (4, 5)):
+                or self.statistics.atomic_hp_settlement_version not in (4, 5, 6)):
             self._fail('invalid consumer component decision')
         if kind == 'atomic_hp_commit':
             if (type(self.statistics.damage_settlement_version) is not int

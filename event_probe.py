@@ -1178,7 +1178,7 @@ def atomic_hp_settlement_capability(source):
         return None
     wire = source.get('partial_damage_version')
     capability = source.get('atomic_hp_settlement_version')
-    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3, 4, 5):
+    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3, 4, 5, 6):
         return capability
     return None
 
@@ -1267,7 +1267,7 @@ def verified_native_battle_start(sample, drained, mark):
             or not isinstance(contract, NativePcProbeContract) or sample.get('autochess_context')
             or not isinstance(mark, dict) or native_battle_start_boundary(mark) != point
             or point['version'] == 2 and (any(type(wire.get('partial_damage_version')) is not int
-                or wire['partial_damage_version'] != 8 or atomic_hp_settlement_capability(wire) not in (4, 5)
+                or wire['partial_damage_version'] != 8 or atomic_hp_settlement_capability(wire) not in (4, 5, 6)
                 for wire in (drained, mark))
                 or atomic_hp_settlement_capability(drained) != atomic_hp_settlement_capability(mark))
             or drained.get('events') != [] or drained.get('error') or drained.get('retry') or drained.get('stopped')

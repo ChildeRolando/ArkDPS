@@ -15,6 +15,7 @@ NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
 ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
 ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
 ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
+ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
 # A development build carries this label instead of an rc version. The desktop
 # treats it as a non-release and disables in-app update.
 DEV_BUILD_LABEL_KEY = 'dev_build_label'
@@ -59,6 +60,23 @@ def atomic_nominal_result(root):
         label = manifest.get(DEV_BUILD_LABEL_KEY)
         if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
             raise ValueError('atomic nominal result requires a labeled development build')
+    return True
+
+
+def atomic_shield_total(root):
+    """Enable complete shield proofs only with both development capabilities."""
+    import os
+    manifest = portable_manifest(Path(root))
+    requested = (manifest is not None and manifest.get(ATOMIC_SHIELD_TOTAL_KEY) is True
+                 or os.environ.get('ARKDPS_ATOMIC_SHIELD_TOTAL') == '1')
+    if not requested:
+        return False
+    if not atomic_hp_main(root) or not atomic_nominal_result(root):
+        raise ValueError('atomic shield total requires atomic HP main and nominal result modes')
+    if manifest is not None:
+        label = manifest.get(DEV_BUILD_LABEL_KEY)
+        if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
+            raise ValueError('atomic shield total requires a labeled development build')
     return True
 
 

@@ -27,6 +27,15 @@ class ComponentResolution:
     mitigation: tuple | None
     terminal: str | None
     shield_total_known: bool
+    shield_total_authority: str | None = None
+
+
+def _nonnegative_fixed_bits(value):
+    if type(value) is str and re.fullmatch(r'0|[1-9][0-9]{0,18}', value):
+        raw = int(value)
+        if raw <= (1 << 63) - 1:
+            return raw
+    return None
 
 
 def resolve_components(record, body, nodes, hits, hp, finishes, observations, used_finishes,
@@ -76,8 +85,11 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                     'before', 'after', 'absorbed', 'incoming'}
     layer_v2_fields = layer_fields | {'source_mode', 'debit_mode', 'assignment_input'}
     for fact in facts:
-        _require(type(fact) is dict and fact.keys() == fields and type(fact['version']) is int
-                 and fact['version'] in ((1, 2) if body['version'] == 5 else (1,))
+        _require(type(fact) is dict, 'invalid component fields')
+        fact_version = fact.get('version')
+        allowed_versions = (1, 2, 3) if body['version'] == 6 else (1, 2) if body['version'] == 5 else (1,)
+        _require(type(fact_version) is int and fact_version in allowed_versions
+                 and fact.keys() == (fields | {'shield_total'} if fact_version == 3 else fields)
                  and _integer(fact['frame_id']), 'invalid component fields')
         owner = fact['frame_id']
         node = nodes.get(owner)
@@ -99,7 +111,8 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                  and fact['source_instance_uid'] == hit['source_instance_uid'], 'component identity changed')
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        if fact['version'] == 2:
+        if fact_version == 2 or (fact_version == 3 and type(nominal) is dict
+                                and nominal.get('method') == 'formula_matched_result'):
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
                      and nominal['method'] == 'formula_matched_result'
                      and _number(nominal['amount'], positive=True) and nominal['amount'] > 0
@@ -185,12 +198,46 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
             _require(shield is not None and len(shield) > 0
                      and nominal['amount'] == min(shield, key=lambda layer: layer['entry_order'])['incoming'],
                      'nominal incoming lacks first owned shield receipt')
+        native_total = None
+        if fact_version == 3:
+            total = fact['shield_total']
+            total_fields = {'method', 'entry_bits', 'return_bits', 'amount', 'block_count', 'layer_bits'}
+            _require(type(total) is dict and total.keys() == total_fields
+                     and body['complete']
+                     and node['damage_type'] in (1, 2, 3) and node['source'] is not None
+                     and fact['target_cid'].startswith(('enemy_', 'trap_'))
+                     and total['method'] == 'modifier_extra_data' and total['entry_bits'] == '0'
+                     and _nonnegative_fixed_bits(total['entry_bits']) == 0
+                     and _nonnegative_fixed_bits(total['return_bits']) is not None
+                     and _number(total['amount'], positive=True)
+                     and float(int(total['return_bits'])) / 4294967296 == total['amount']
+                     and _integer(total['block_count'], zero=True) and total['block_count'] <= MAX_FRAMES
+                     and type(total['layer_bits']) is list
+                     and len(total['layer_bits']) == len(shield or ())
+                     and len(total['layer_bits']) <= total['block_count'], 'invalid shield total component')
+            raw_sum = 0
+            for receipt, layer in zip(total['layer_bits'], shield or ()):
+                raw = _nonnegative_fixed_bits(receipt.get('absorbed_bits')) if type(receipt) is dict else None
+                _require(type(receipt) is dict and receipt.keys() == {'layer_id', 'entry_order', 'absorbed_bits'}
+                         and receipt['layer_id'] == layer['layer_id']
+                         and type(receipt['entry_order']) is int and receipt['entry_order'] == layer['entry_order']
+                         and raw is not None and raw > 0
+                         and float(raw) / 4294967296 == layer['absorbed'], 'invalid shield total layer reference')
+                raw_sum += raw
+            _require(raw_sum <= (1 << 63) - 1 and raw_sum == int(total['return_bits']),
+                     'shield total contradicts closed numeric layers')
+            native_total = total['amount']
         old_shield = hit.get('shield_absorbed')
         selected_shield = old_shield if _number(old_shield, positive=True) else None
         if observed_shield is not None:
             # Positive receipts certify an observed lower bound. Preserve a
             # larger old amount; never turn an empty receipt set into zero.
             selected_shield = max(selected_shield or 0.0, observed_shield)
+        if native_total is not None:
+            # The native endpoint owns this exact amount, including zero.
+            # Old raw facts remain immutable; a larger legacy amount cannot
+            # replace the independently closed total with a lower bound.
+            selected_shield = native_total
         resolved_hp = hp[node['event_sequence']]
         known_hp = resolved_hp if resolved_hp is not None else hit['amount']
         if nominal is not None:
@@ -199,6 +246,8 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
         shield_complete = (hit.get('settlement_complete') is True and resolved_hp is not None
                            and resolved_hp == hit['amount'] and _number(old_shield, positive=True)
                            and (observed_shield is None or observed_shield <= old_shield + .01))
+        if native_total is not None:
+            shield_complete = True
 
         state = None
         if terminal is not None:
@@ -246,7 +295,8 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                 component_finishes[finish_number] = owner
         result[node['event_sequence']] = ComponentResolution(
             nominal['amount'] if nominal is not None else None, selected_shield,
-            (pair['before'], pair['after']) if pair is not None else None, state, shield_complete)
+            (pair['before'], pair['after']) if pair is not None else None, state, shield_complete,
+            'modifier_extra_data' if native_total is not None else None)
 
     for _, receipts in layers.values():
         receipts.sort(key=lambda layer: layer['entry_order'])

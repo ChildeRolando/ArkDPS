@@ -185,10 +185,63 @@ def _shadow_diagnostics(batch, *, limit):
         return {key: raw.get(key) for key in ('version', 'identity_verified', 'amount', 'cancel',
                     'shield_layers', 'shield_issue', 'shield_pending', 'details_status')}
 
+    def shield_total_capture(note):
+        raw = note.get('shield_total_capture')
+        reasons = ('platform_unverified', 'readiness_unavailable', 'entry_unavailable', 'entry_nonzero',
+            'identity_changed', 'clock_changed', 'tail_missing', 'tail_order', 'hotfix_unverified',
+            'virtual_unverified', 'receiver_changed', 'unbound_block', 'unsupported_block',
+            'block_unclosed', 'assign_missing', 'assignment_changed', 'aggregate_changed', 'raw_overflow',
+            'layer_mismatch', 'writer_observed', 'action_unverified', 'capture_unavailable', 'capacity',
+            'unbound_original')
+        stages = ('apply', 'unit', 'entity', 'sp', 'buff_container', 'buff', 'block', 'assign',
+            'mode_pre', 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util',
+            'action_dispatch', 'lua', 'constructor', 'assign_modifier', 'emit')
+        gates = ('ActionNode.__Hotfix0_get_executeCondition', 'ActionUtil.__Hotfix0_CheckExecute',
+            'ActionUtil.__Hotfix0_RunActions', 'BlockDamage.__Hotfix0_Execute',
+            'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
+            'BlockDamage.__Hotfix0_get_damageMask', 'BlockDamage.__Hotfix0_get_showShieldUI',
+            'Buff.__Hotfix0_OnTakeDamage', 'Buff.__Hotfix0__IsActionValid', 'Buff.__Hotfix0__RunActions',
+            'Buff.__Hotfix0__RunActionsCore', 'BuffContainer.__Hotfix0_OnTakeDamage',
+            'DefaultGameMode.__Hotfix0_OnEntityApplyModifier', 'DefaultGameMode.__Hotfix0_OnFinalizeEntityDamage',
+            'EmptyAnimator.__Hotfix0_OnTakeDamage', 'Entity.__Hotfix0_ApplyModifier',
+            'Entity.__Hotfix0_DoApplyModifier', 'Entity.__Hotfix0_IsUnhurtableWithModifier',
+            'Entity.__Hotfix0_OnAfterOutputDamage', 'Entity.__Hotfix0_OnAppliedModifier',
+            'Entity.__Hotfix0_OnTakeDamage', 'Entity.__Hotfix0__OnApplyingModifier',
+            'Entity.__Hotfix0__OnBeforeApplyingModifier', 'Entity.__Hotfix0__VerifyAbilityDamageMiss',
+            'Entity.__Hotfix0_get_buffContainer', 'MeshAnimator.__Hotfix0_OnTakeDamage',
+            'Modifier.__Hotfix0_get_isCancelled', 'Modifier.__Hotfix0_get_source', 'Modifier.__Hotfix0_get_target',
+            'SpController.__Hotfix0_OnTakeDamage', 'SpineAnimator.__Hotfix0_OnTakeDamage',
+            'SpineAnimator.__Hotfix0__CheckShowDamageFlash', 'Unit.__Hotfix0_OnTakeDamage', 'Unit.__Hotfix0_get_animator')
+        if (type(raw) is not dict or type(raw.get('version')) is not int or raw['version'] != 1
+                or any(key not in raw for key in ('status', 'reason', 'stage', 'entry_zero', 'amount',
+                                                  'blocks_opened', 'blocks_closed', 'layers', 'gate', 'action_class_index'))
+                or raw.get('status') not in ('verified', 'unverified', 'unavailable')
+                or raw.get('reason') is not None and raw['reason'] not in reasons
+                or raw.get('stage') is not None and raw['stage'] not in stages
+                or raw.get('entry_zero') is not None and type(raw['entry_zero']) is not bool
+                or raw.get('amount') is not None and number(raw['amount']) is None
+                or raw['gate'] is not None and raw['gate'] not in gates
+                or raw['action_class_index'] is not None and (type(raw['action_class_index']) is not int
+                    or not 0 <= raw['action_class_index'] <= 65535)
+                or any(type(raw.get(key)) is not int or not 0 <= raw[key] <= 8192
+                       for key in ('blocks_opened', 'blocks_closed', 'layers'))
+                or raw['blocks_closed'] > raw['blocks_opened'] or raw['layers'] > raw['blocks_closed']):
+            return None
+        if raw['status'] == 'verified':
+            if (raw['reason'] is not None or raw['entry_zero'] is not True
+                    or raw['amount'] is None or raw['amount'] < 0 or raw['blocks_opened'] != raw['blocks_closed']):
+                return None
+        elif raw['reason'] is None:
+            return None
+        # This detached note localizes a capture gate, never a total receipt.
+        return {key: raw.get(key) for key in ('version', 'status', 'reason', 'stage', 'entry_zero',
+                    'amount', 'blocks_opened', 'blocks_closed', 'layers', 'gate', 'action_class_index')}
+
     def target_interval(note):
         raw = note.get('target_hp_interval')
         parent, uid = note.get('parent_frame_id'), note.get('target_uid')
         if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] not in (1, 2)
+                or type(note.get('event_sequence')) is not int
                 or type(parent) is not int or not note['root_frame_id'] <= parent < note['frame_id']
                 or not isinstance(uid, str) or re.fullmatch(r'[1-9][0-9]{0,9}', uid) is None
                 or int(uid) > 0xffffffff):
@@ -234,7 +287,12 @@ def _shadow_diagnostics(batch, *, limit):
         if (not isinstance(note, dict) or note.get('kind') != 'atomic_settlement_shadow'
                 or type(note.get('version')) is not int or note['version'] != 1
                 or any(type(note.get(key)) is not int or not 0 < note[key] <= 9007199254740991
-                       for key in ('event_sequence', 'frame_id', 'root_frame_id'))):
+                       for key in ('frame_id', 'root_frame_id'))):
+            continue
+        total_capture = shield_total_capture(note)
+        bound_event = type(note.get('event_sequence')) is int and 0 < note['event_sequence'] <= 9007199254740991
+        if not bound_event and not ('event_sequence' in note and note['event_sequence'] is None
+                and total_capture is not None and total_capture['status'] != 'verified'):
             continue
         raw = note.get('ledger')
         if not isinstance(raw, dict):
@@ -283,7 +341,7 @@ def _shadow_diagnostics(batch, *, limit):
         allocation = {key: number(raw.get(key)) for key in ('attributed_hp_debit',
             'event_bound_hp_debit', 'unattributed_hp_debit', 'unbound_hp_debit')}
         tolerance = max(.05, abs(ledger['total_hp_debit'] or 0)*1e-6)
-        frame_verified = (hp_verified and note.get('frame_attribution_verified') is True
+        frame_verified = (bound_event and hp_verified and note.get('frame_attribution_verified') is True
             and raw.get('frame_attribution_issue') is None
             and all(value is not None and value >= 0 for value in allocation.values())
             and allocation['unattributed_hp_debit'] == allocation['unbound_hp_debit'] == 0
@@ -307,6 +365,8 @@ def _shadow_diagnostics(batch, *, limit):
         capture = component_capture(note)
         if capture is not None:
             row['component_capture'] = capture
+        if total_capture is not None:
+            row['shield_total_capture'] = total_capture
         rows.append(row)
     return rows
 

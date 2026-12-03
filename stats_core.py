@@ -425,7 +425,11 @@ class Statistics:
         if hp_evidence is not None and type(hp_evidence) is not bool:
             raise ValueError('invalid HP evidence flag')
         if damage_components is not None and (type(damage_components) is not ComponentResolution
-                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version not in (4, 5)):
+                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version not in (4, 5, 6)
+                or damage_components.shield_total_authority is not None and (
+                    self.atomic_hp_settlement_version != 6
+                    or damage_components.shield_total_authority != 'modifier_extra_data'
+                    or damage_components.shield_total_known is not True)):
             raise ValueError('invalid component decision')
         if self.legacy_observation_mode:
             # A legacy-only declaration and a native settlement certificate
@@ -447,6 +451,12 @@ class Statistics:
         if source is not None and classify_unmapped_source(source) is not None:
             return
         if damage_components is not None:
+            if (damage_components.shield_total_authority == 'modifier_extra_data'
+                    and observed_amount(shield) and damage_components.shield != shield):
+                # Older whole-hit and nominal/pair facts may have depended on
+                # the replaced shield amount. Re-adopt only independent axes.
+                complete = False
+                nominal = before = after = None
             if damage_components.nominal is not None:
                 nominal = damage_components.nominal
             if damage_components.shield is not None:
@@ -482,9 +492,9 @@ class Statistics:
             if damage_components.terminal == 'alive':
                 overkill = 0.0
             elif damage_components.terminal == 'finished':
-                # A positive layer sum is only a lower bound. A lethal excess
-                # needs the retained complete legacy shield, unchanged HP and
-                # an independently closed terminal observation for this hit.
+                # Positive layers alone are a lower bound. Lethal excess
+                # needs an independently closed total (or the retained legacy
+                # complete total), known HP/nominal and this hit's own finish.
                 overkill = (max(0.0, nominal - hp - shield)
                     if damage_components.shield_total_known and hp_valid and nominal is not None
                     and shield_valid else None)
@@ -579,9 +589,9 @@ class Statistics:
                            missing_hits=missing, live=self.end_time is None and self.event_terminal_time_known, boss=boss,
                            include_overkill=self.damage_settlement_version >= 7,
                            independent_overkill=(self.damage_settlement_version == 8
-                                                 and self.atomic_hp_settlement_version in (4, 5)),
+                                                 and self.atomic_hp_settlement_version in (4, 5, 6)),
                            include_hp_evidence=(self.damage_settlement_version == 8
-                                                and self.atomic_hp_settlement_version in (3, 4, 5)))
+                                                and self.atomic_hp_settlement_version in (3, 4, 5, 6)))
         if not self.event_terminal_time_known:
             row['observed_dps'] = None
             row['terminal_time_known'] = False
@@ -2136,7 +2146,7 @@ class Statistics:
         }
         if self.settlement_enabled and self.damage_settlement_version == 8:
             result['damage_settlement_version'] = 8
-            if self.atomic_hp_settlement_version in (2, 3, 4, 5):
+            if self.atomic_hp_settlement_version in (2, 3, 4, 5, 6):
                 capability = int(self.atomic_hp_settlement_version)
                 result['atomic_hp_settlement_version'] = capability
                 result['hp_settlement_basis'] = f'atomic_hp_v{capability}_or_legacy_fallback'

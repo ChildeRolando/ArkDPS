@@ -70,6 +70,8 @@ def test_interval_only_changes_its_original_hit_and_preserves_the_wire():
 def test_commit_version_must_match_its_exact_declared_capability():
     events, body, _ = _prefix()
     with pytest.raises(ValueError, match='unsupported commit capability'):
+        atomic_hp_resolutions(events, 8, 7)
+    with pytest.raises(ValueError, match='invalid root receipt'):
         atomic_hp_resolutions(events, 8, 6)
     with pytest.raises(ValueError, match='invalid root receipt'):
         atomic_hp_resolutions(events, 8, 5)

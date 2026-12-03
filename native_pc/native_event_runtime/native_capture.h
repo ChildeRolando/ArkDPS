@@ -31,6 +31,7 @@ struct ProjectionNode {
     std::uint8_t ancestry_depth = 0;
     std::uint32_t class_set_begin = 0, class_set_count = 0;
     bool allow_null = false;
+    bool inline_items = false;
     std::uint16_t max_units = 0;
     std::uint32_t count_offset = 0, items_offset = 0, data_offset = 0;
     std::uint16_t element_bytes = 0, max_count = 0;

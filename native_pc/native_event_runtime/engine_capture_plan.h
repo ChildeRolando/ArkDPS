@@ -170,6 +170,12 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         node.max_units=plan_uint(value.value("max_units",nlohmann::json(0)),max_string_units);
         node.count_offset=plan_uint(value.value("count_offset",nlohmann::json(0)),UINT32_MAX);
         node.items_offset=plan_uint(value.value("items_offset",nlohmann::json(0)),UINT32_MAX);
+        if (value.contains("inline_items")) {
+            if (!value.at("inline_items").is_boolean()) throw std::runtime_error("invalid projection inline items flag");
+            node.inline_items=value.at("inline_items").get<bool>();
+            if (node.inline_items && (node.kind != ProjectionKind::array || node.items_offset != 0))
+                throw std::runtime_error("inline items requires an array without an items pointer offset");
+        }
         node.data_offset=plan_uint(value.value("data_offset",nlohmann::json(0)),UINT32_MAX);
         node.element_bytes=plan_uint(value.value("element_bytes",nlohmann::json(0)),max_element_bytes);
         node.max_count=plan_uint(value.value("max_count",nlohmann::json(0)),max_array_elements);

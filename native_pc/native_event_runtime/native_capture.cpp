@@ -236,9 +236,10 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         std::uintptr_t count_address = 0, items_address = 0, items = 0;
         std::uint32_t count = 0;
         if (!address_add(address, node.count_offset, count_address)
-            || !address_add(address, node.items_offset, items_address)) return finish(Error::bounds);
+            || (!node.inline_items && !address_add(address, node.items_offset, items_address))) return finish(Error::bounds);
         if ((error = own(count_address, &count, 4)) != Error::ok
-            || (error = own(items_address, &items, 8)) != Error::ok) return finish(error);
+            || (!node.inline_items && (error = own(items_address, &items, 8)) != Error::ok)) return finish(error);
+        if (node.inline_items) items = address;
         if (count > node.max_count) return finish(Error::invalid_length);
         if (count && !items) return finish(Error::missing_root);
         for (std::size_t i = 0; i < count; ++i) {
@@ -317,6 +318,7 @@ Error projection_budget(const HookCapturePlan& plan, std::uint16_t index, std::s
         || (node.gate != TypeGate::class_set && (node.class_set_begin || node.class_set_count))
         || (node.gate == TypeGate::ancestor && (!node.ancestry_depth || node.ancestry_depth > 10))
         || node.parent_byte_offset < -1
+        || (node.inline_items && (node.kind != ProjectionKind::array || node.items_offset != 0))
         || node.skip_negative_i32_offset < -1
         || (node.skip_negative_i32_offset >= 0 && (node.kind != ProjectionKind::array
             || static_cast<std::size_t>(node.skip_negative_i32_offset) + 4 > node.element_bytes))) return Error::invalid_plan;
@@ -343,7 +345,9 @@ Error projection_budget(const HookCapturePlan& plan, std::uint16_t index, std::s
     } else if (node.kind == ProjectionKind::array) {
         if (!node.element_bytes || node.element_bytes > max_element_bytes || !node.max_count || node.max_count > max_array_elements)
             return Error::invalid_plan;
-        local_bytes += 12; local_reads += 2; local_segments += 2;
+        local_bytes += node.inline_items ? 4 : 12;
+        local_reads += node.inline_items ? 1 : 2;
+        local_segments += node.inline_items ? 1 : 2;
         budget.bytes += visits * node.max_count * node.element_bytes * 2;
         budget.reads += visits * node.max_count * 2;
         budget.segments += visits * node.max_count;

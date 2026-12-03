@@ -77,8 +77,8 @@ def _validate_hp_evidence(lane, statistics):
     _require(type(statistics.get('damage_settlement_version')) is int
              and statistics['damage_settlement_version'] == 8
              and type(statistics.get('atomic_hp_settlement_version')) is int
-             and statistics['atomic_hp_settlement_version'] in (3, 4, 5),
-             'HP evidence requires capability three, four or five')
+             and statistics['atomic_hp_settlement_version'] in (3, 4, 5, 6),
+             'HP evidence requires capability three, four, five or six')
     evidence = lane['hp_evidence']
     count_fields = ('observed_hits', 'canonical_hits', 'legacy_complete_hits', 'unverified_hits', 'missing_hits')
     amount_fields = ('canonical_hp_damage', 'legacy_complete_hp_damage', 'unverified_hp_damage')

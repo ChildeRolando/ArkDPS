@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from event_capture import CaptureRetry, LiveEventCapture, read_terminal_mark
@@ -524,7 +526,9 @@ def test_probe_records_hp_evidence_only_after_onleave():
     js = assemble_probe_source('mumu').source
     start = js.index('for(const m of cfg.methods.filter(shouldObserveCallback))')
     production = js[start:js.index('\ninstallEnemyEntryHooks();', start)]
-    enter, leave = production.split('onLeave(){', 1)
+    # Return-value consumers may name the callback argument; the boundary
+    # still separates entry work from the owned return evidence below.
+    enter, leave = re.split(r'\bonLeave\([^)]*\)\{', production, maxsplit=1)
     assert 'hp_damage' not in enter
     assert 'recordHpContext(' not in enter
     clock_guard = 'if(!sameMitigationTime(end,this.when))'

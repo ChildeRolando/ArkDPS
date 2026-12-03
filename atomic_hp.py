@@ -147,7 +147,7 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
     for interval in intervals:
         _require(isinstance(interval, dict) and interval.keys() == fields
                  and type(interval['version']) is int
-                 and interval['version'] in ((1, 2) if body['version'] in (3, 4, 5) else (1,))
+                 and interval['version'] in ((1, 2) if body['version'] in (3, 4, 5, 6) else (1,))
                  and _integer(interval['frame_id']), 'invalid interval fields')
         direct = interval['version'] == 2
         owner = interval['frame_id']
@@ -282,9 +282,9 @@ def _commit(record, pending, resolutions, components, version, finishes, target_
              and isinstance(proof, dict) and proof.keys() == {'method', COMMIT}
              and proof['method'] == COMMIT, 'invalid receipt envelope')
     fields = {'version', 'root_frame_id', 'complete', 'targets', 'frames'}
-    if version in (2, 3, 4, 5):
+    if version in (2, 3, 4, 5, 6):
         fields.add('intervals')
-    if version in (4, 5):
+    if version in (4, 5, 6):
         fields.update(('components', 'component_omitted'))
     _require(record.get('source') is None and type(record.get('amount')) is int
              and record['amount'] == 0 and isinstance(body, dict)
@@ -351,10 +351,10 @@ def _commit(record, pending, resolutions, components, version, finishes, target_
         if target['verified']:
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
                      'frame sum does not conserve')
-    if version in (2, 3, 4, 5):
+    if version in (2, 3, 4, 5, 6):
         _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions,
                            fresh_floor)
-    if version in (4, 5):
+    if version in (4, 5, 6):
         # This independent component axis shares the one validated HP tree.
         # Nothing is reduced or acknowledged until the whole prefix passes.
         from atomic_components import resolve_components
@@ -384,9 +384,9 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
                          and not (isinstance(proof, dict) and PENDING in proof), 'undeclared atomic HP input')
         return {}, {}
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
-    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5), 'unsupported commit capability')
+    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6), 'unsupported commit capability')
     fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
-    if commit_version in (2, 3, 4, 5):
+    if commit_version in (2, 3, 4, 5, 6):
         _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')
     pending, resolutions, components, closed_roots = {}, {}, {}, set()
     finishes, target_observations, used_finishes = {}, {}, set()
@@ -407,7 +407,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
             continue
         previous = event
         kind = event.get('kind')
-        if commit_version in (2, 3, 4, 5) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
+        if commit_version in (2, 3, 4, 5, 6) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
             number = event['sequence']
             if kind == 'enemy_finish':
                 _require(number not in finishes, 'repeated terminal observation')

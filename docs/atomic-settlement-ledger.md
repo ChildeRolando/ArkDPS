@@ -4,9 +4,9 @@
 
 ## 当前推进位置
 
-2026-12-03，已完成并验收普通／跨目标 HP、独立名义／公式、正盾层、终态及终局保存链路；LS-4 与 dev.25 完整 TW-8 的现场结论保留。离线已实现原命中唯一绑定、v4 入盾名义／减伤分离、显式 v5 普通公式结果凭证，并继续解除旧输出及减伤前值歧义对新名义的连带限制，回执见本文末节。新 v5 尚未作为实机或默认路径验收。
+2026-12-03，已完成并验收普通／跨目标 HP、独立名义／公式、正盾层及终局保存链路；LS-4 与 dev.25 完整 TW-8 的现场结论保留。后续离线完成独立终态、原命中唯一绑定、v4 入盾名义／减伤分离、v5 普通公式结果，以及 v6 原生完整数值盾／明确零从捕获到入账、ACK 和保存的链路。v5／v6 新凭证集中于 dev.26，尚待现场产生，不能将旧日志补成新能力。
 
-仍有实际消费者的旧证据不按整块删除：v4 普通公式保留原 pair 要求，v5 新凭证不追补旧记录；正致死过量仍需完整总盾而非正层下界。下一项是找到完整总盾的权威来源后再增加独立凭证，保持旧版本严格语义与已有 fallback；不通过放宽旧 pair、裸返回值、无异常诊断或残差来替代缺证。公开默认路径的切换另行放行。
+仍有实际消费者的旧证据不按整块删除：v4 普通公式保留原 pair 要求，v5 新凭证不追补旧记录；正致死过量仍需独立 HP、名义、终态和完整总盾，正层下界不够。下一门槛是 [dev.26 集中实机验收](atomic-ledger-dev26-acceptance.md)；通过后再按各分量实际采用范围裁剪旧证据。未知动作、虚调用、热更新或缺关闭继续回退，公开默认路径的切换另行放行。
 
 ### v5 普通公式名义凭证的离线范围
 
@@ -16,12 +16,12 @@
 
 ## 证据如何流动
 
-- 共享探针的 `ApplyModifier` 声明线程、来源和作用目标；HP setter 按当前线程最近的目标匹配帧记账，MaxHP 重设单独计。护盾回调可提供已观测扣盾值，但目前没有独立的护盾总量端点，`shield_verified` 保持 `false`。
+- 共享探针的 `ApplyModifier` 声明线程、来源和作用目标；HP setter 按当前线程最近的目标匹配帧记账，MaxHP 重设单独计。旧护盾回调只提供已观测扣盾值，影子字段 `shield_verified` 保持 `false`；新增 v6 总量端点由独立 canonical 组件授权，范围见末节，不以此诊断字段入账。
 - 根帧关闭时，对根目标使用原有 modifier 采集计划里**拥有的退出边** HP、目标引用和 UID，与进入 HP 和已观测流水对账。`hp_verified` 要求独立关闭观测及 `hp_before - hp_after == Σ扣血 - Σ治疗 - ΣMaxHP重设`。跨线程重叠、流水断档、容量溢出和残差均不发成功判定。跨目标若缺根关闭时的独立端点，明确记录 `closing_hp_unavailable`；不会晚读已退出的子帧指针。
 - 根关闭后才输出 `atomic_settlement_shadow`，以 `event_sequence` 关联原结算、以 `root_frame_id` 关联根事务。它进入既有 `hp_context` 诊断通道，沿用同一保留、字节预算和 ACK 回收，不创建新业务事件序号。诊断的交付水位可能晚于原事件；若没有后续可交付的稳定水位，不能承诺该笔诊断落盘。原生 publication 不需另设缓存或装饰器。
 - `desktop_bridge` 从实际 lifecycle drain 投影无指针诊断，调试模式下单次运行最多 20000 笔，达上限写标记。旧内测包在业务事件上附加的 `atomic_settlement` 不会被转成统计参数。原有金额、回合归属、重读和成员校验均不变。
 
-## 内测与放行条件
+## 早期影子阶段的内测与放行条件（历史）
 
 `tools/package_windows.py --version 1.0.0 --dev-label <n> --atomic-ledger-wire` 生成开发内测包，不占用 RC，不连接更新渠道。包清单包含 `atomic_ledger_wire: true`，不需手工传环境变量。源码运行仍可显式设置 `ARKDPS_ATOMIC_LEDGER_WIRE=1`。
 
@@ -494,3 +494,25 @@ native owned 计划只在新开关下增加普通公式 source.entry UID 与 att
 新增 111 个永久回归用同一真实回调输入在旧生产端得到 50 个业务失败、61 项通过，再验证新行为；包括身份／raw／clock／取消／lease／预算错误、重复公式、真正两个 Apply、技能 FSM、世界与精确玩家、ACK、保存及原始 observation 回放。120 份关联测试共 4364 项通过、5 项条件跳过；独立审查另有 231 项通过，恢复两个旧耦合的 mutation 均在真实回调、正式预检、技能入账和 ACK 成功后由业务断言拦住。旧测试中 3 个歧义负例改成对应名义有证／pair 未知／整体未知的完整正例，其他身份与唯一性负例保留。
 
 代码范围限于已有 JS 组件捕获与其测试，原合约、native 计划、DLL 与 Python 金额／历史所有者不变。阶段证据、源码摘要及独立审查登记于 `runtime/atomic-ledger-shield-total-research/remaining/`；完整总盾的取证并行推进，不能以名义成功代替总盾。
+
+## v6 开发范围：原生数值盾累计与明确零
+
+进一步的同构建机器码取证修正了先前对 `extraData` 的未知边界：BlockDamage 的本地 Modifier 位于 RSP+0x30，RBP=RSP+0x100，故 `[RBP-0x80]` 是其 unboxed+0x50 的 `extraData`。原生以实际 absorbed 参数做 FP64 整数加法写回该槽，经 Snapshot／Buff 整块传回原 Modifier，取消码 4 的 UI 直接读取此槽。构造将它清零，复制／Split 会继承它；无资源阻挡也可能累加，Lua 可改写，RecalculateDamage 会以新结构覆写 Snapshot。因此它是可用的原生累计端点，但单次裸终值仍不足以授权数值盾总量。证据及可复跑代码在 `runtime/atomic-ledger-shield-total-research/authority/` 与 `dispatch/`。
+
+本阶段新增严格开发开关 `atomic_shield_total`，依赖 v5 与 HP main，启用才声明 capability／commit 6。新组件 v3 沿用原绑定字段并加 `shield_total`：`method=modifier_extra_data`、`entry_bits`、`return_bits`、`amount`、`block_count`、`layer_bits`。开口 bits 必须为零，最终值为非负 signed64 Q32，金额严格等于其转换值；每条正层另以原 `layer_id`／`entry_order` 关联真实 Assign absorbed bits，原位精确加和与原生终值交叉核对。金额取原生字段，正层和仅用于核对。旧 v1／v2 组件及 capability≤5 保留原义，不接受此字段。
+
+只授权已验证 stock numeric／zero 区间：自身 Apply、Unit／Entity、实际模式与必要尾部、自身 Buff／Execute／Assign／Snapshot 边均须闭合，实际虚表实现及 hotfix 门受指纹约束；纯盾取消关闭不要求不存在的 Animator 调用。所有 BlockDamage 必须归属且数值模式有证；无资源、未知动作／虚调用／热更新、Lua 改写、原 Apply 开口继承非零累计、重置／重用、跨线程、漏返回、溢出或必要读取失败均只撤总盾。已验证的原结构／Snapshot／Assign 复制边是正常证明链的一部分。零也须原生初末零及完整区间，空正层列表不能替代此证明。
+
+Python 继续整批先验后账；新原生总量可精确替换旧 shield，包括更小或零。旧已知数值与新总量不同时撤旧整笔及依赖旧量的名义／pair，再采用自身独立组件；旧盾未知时仅补缺，不连带清除已有且预算成立的独立名义／pair。旧 raw 和全局未知不变。正致死过量继续要求独立 HP、名义、自身终态和完整总盾，不用下界残差。实现只延伸原捕获、组件预检、单一 Stats／DamageSettlement 与历史链路，没有新业务写者或跨批缓存。
+
+### dev.26 离线收口与现场门槛
+
+131 份相关测试最终 4770 项通过、5 项条件跳过，包含 142 项新业务链正反例；正数、纯盾、多层、明确零、父子继承隔离、技能、玩家 UID、共享世界、整批拒收、终局 ACK、保存及原始重放均覆盖。首次扩大回归的唯一失败是旧测试只识别无参数 `onLeave()`，在业务断言之前切割源码失败；测试改为识别可带返回参数的同一回调，原时序断言保留。原失败及修复后 402 项定向回归和最终广集分别保留，没有覆盖失败记录。
+
+producer／配置、Python 金额／诊断、C++ 机械复制分别独立审查；三个 producer 及三个消费者 mutation 均在正式回调或 reader、真实技能统计及 ACK 成功后被业务断言拦住。默认 v7／v4／v5 的 354 份完整生产报告精确一致；新 `inline_items` 只为已证明的 ActionNode[] 内联几何提供机械复制，未设置与显式 false 的旧快照字节和读取次数精确一致。C++ 不解释盾业务；完整 U64 数组长度仍由 producer 独立限于 64。
+
+24 份实际安装捕获计划经过真实 native 编译器，450 个真实 owned 回调阶段和两个 64 槽机械容量样本经原捕获实现重走，必要字段无失败，最大 57 字段／332 段／4732 字节／654 次读。真实 Prepare 枚举并封存新增 15 个唯一类、覆盖 19 个 method specs；通用冷计划字节不变，冷回放无 live 读取或 API 调用。27 项原生回归保留原断言；本机 GNU-target Clang 测试 EXE 的默认栈问题先以未改旧源码复现，再仅为测试 EXE 设置 16 MiB 栈，产品 DLL 的栈和业务逻辑未改。同源 DLL `9c35ed58391289e26a0d5fad8b5b7e53631c01dc17c5eb086dc14640cbd8de42` 重建后与 23 份源码、依赖和许可证逐项一致。
+
+旧 dev.25 的 952 条观测、能力 3 的 423 条、能力 2 的 1499 条继续原结论。旧原始记录及业务统计不归一化、不补证；审计中仅剔除新增的空 `shield_total_authority` 字段、源码／运行元数据，并排序原差异字段名列表。每次新保存自动生成的 `recorded_at` 不做跨运行文件字节相同声明，各次自身完整保存读回仍精确一致；首场缺录、14 个旧缺终态和两处旧展示 DPS 的 1 ULP 差异继续保留。
+
+精确源码、独立审查、初始失败、原生安装／冷启动、DLL、回放和构建证据登记于 `runtime/atomic-ledger-native-shield-total/offline-validation.json` 及同目录包回执。新开关、能力传播、native 分页和同源 DLL 一起交付 [dev.26 集中验收](atomic-ledger-dev26-acceptance.md)。剩余门槛是人工重启游戏、使用本包打一场 TW-8，取得独立普通名义、完整正盾及明确零的实际入账和保存证据；旧日志无法补录。通过后才能按已采用分量继续裁剪仍有消费者的旧证据，公开默认路径仍未切换。
