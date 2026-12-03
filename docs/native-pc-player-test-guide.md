@@ -16,8 +16,8 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 - 客户端预检重新校验测试副本的三个文件，为预置覆盖资源建立 SHA-256 清单，再用隐藏窗口测试桌面和挂起的 `CreateProcessW` 测试客户端创建。游戏线程在创建成功时保持挂起至清理，预检回执始终保留 `runtime_ready=false`。
 - 服务脚本启动独立数据库和 Java 进程，按 PID 核对回环监听。它验证本地配置、账号注册、正确与错误密码登录、Windows 版本端点、清单字节与缺资源 404。每次生成新工作目录、数据库和合成账号，退出时仅清理该轮自有服务。复位使用同一条命令重新初始化，保留上一次回执；`*.private.*`、连接配置和原始服务器日志含测试凭据，分享时使用脱敏的 `service-receipt.json`、`client-receipt.json` 与派生差异。
-- 实测热更新资源为 `26-11-27-15-08-30-14016618`，内置资源为 `26-11-22-02-54-32-24526330`。当前工作区空间小于内置资源的 25.76 GB，已复制三文件和热更新覆盖包。还需在有空间的受控目录准备完整基础资源和应用依赖。
-- 隐藏窗口能在执行器桌面创建，前台输入桌面未切换。独立客户端副本的清单声明 `requireAdministrator`，`CreateProcessW` 返回 740，尚无游戏 PID。继续前需由监督者安排对指定测试副本的单次提权启动，并确认该构建可用的进程专属本地端点配置及状态隔离。当前服务端回环通路已实测，客户端连接、断网冷启动和正常 FinishGame 均未验收。运行回执见 ARK-40 附件。
+- 已在批准的 `D:\ArkDPS-ARK40\CN-2.8.01\game` 完成冻结集合的复制和逐文件 SHA-256 读回。共 16,011 文件、30,454,800,578 字节，热更新为 `26-11-27-15-08-30-14016618`，内置资源为 `26-11-22-02-54-32-24526330`。安装元数据的静态判定见下。
+- 上一阶段在执行器桌面创建了自有隐藏窗口，前台输入桌面保持原状。独立客户端的清单声明 `requireAdministrator`，挂起创建返回 740。客户端连接、断网冷启动和正常 FinishGame 仍待验收。回执见 ARK-40 附件。
 
 ### 启动前工作包
 
@@ -30,9 +30,66 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 固定服务端首跳为 `http://127.0.0.1:31040/api/remote_config/1/prod/default/Windows/network_config`。真实 HTTP 响应已核对 `V080` 及 `gs`、`u8`、`hv`、`hu` 四项回环地址。`--hold-seconds` 给后续启动留出前台取证窗口。该窗口从服务检查成功后起算，最长 600 秒，结束时清理本轮自有服务。
 
-启动前必须确认这个构建支持的、仅对测试进程生效的首跳选择方法，并独立验证游戏和所有实际联网子进程的出站约束。静态清单用 `FwpmGetAppIdFromFileName0` 核对原安装和已有测试副本的 WFP 应用 ID 不同。WFP 路径身份可用于限定出站防护。改变连接目标另需受支持的客户端入口或已获批的重定向设施。当前 `config.ini` 是不透明安装文件，随附 Webview 配置也未提供已证实的 2.8.01 首跳覆盖。外网约束须先使用自有探针验证回环放行和其他 IPv4、IPv6、DNS 出站拒绝，再绑定准备启动的可执行文件及子进程路径。遇到无法隔离的共享组件、无法验证的地址或缺失的覆盖配置，保持启动关闭。[WFP 应用路径](https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-condition-identifiers-) · [Windows 连接重定向要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/using-bind-or-connect-redirection)
+### ARK-40 冷启动观察工作包
 
-工作包批准后，在已确认隔离状态的测试 Windows 用户上下文通过正常 UAC 启动原签名 `Arknights.exe`。工作目录是独立副本的 `game`。保留现有指纹门禁、身份签名与 manifest。Unity 的 `-logFile` 指向本轮目录，首跳参数须来自已验证的客户端配置。留存实际进程句柄、PID、UTC 出生时间、完整可执行路径、同轮子进程、Unity 日志、服务端回执与实际连接。结束时用原句柄和出生信息识别自有进程，先正常关闭，再由有权操作该副本的执行者处理仍存活的自有 PID。保留失败现场，移除本轮临时防护后才进入下一轮。共享服务和原安装由现有使用者管理。[Windows UAC 启动](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process?view=powershell-5.1) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
+`bootstrap_observation` 用于确认当前签名客户端的冷启动行为与首跳，先于 ARK-50 的真实首跳接入。观察窗口内停用本地服务、使用空白测试状态、不登录、不加载 adapter 或采集插件。即使观察成功，`runtime_ready=false`，ARK-39 仍等待真实本地就绪回执。
+
+#### 冻结输入与三项元数据
+
+| 文件 | 静态判定 | 本轮决定 |
+| --- | --- | --- |
+| `game_files` | 2,309,952 字节，不透明二进制。启动器 1.6.0 的 `Games.exe` 引用该名称，所扫客户端/SDK 无字面引用。 | 按启动器文件清单候选排除在直接启动输入之外。用打开文件事件复核。 |
+| `verify_files` | 1,478,064 字节，不透明二进制。同一启动器二进制引用该名称，所扫客户端/SDK 无字面引用。 | 按启动器校验清单候选排除在直接启动输入之外。用打开文件事件复核。 |
+| `config.ini` | 176 字节、非 UTF-8，未匹配常见 INI 节。字面引用也仅见于启动器 `Games.exe`。内容和客户端必要性未定。 | 保持缺席。若观测到读取失败影响启动，只接受固定同版干净发行件或可溯源的正式生成器。 |
+
+以上是类型和归属推断。扫描覆盖指定 EXE/DLL 的 ASCII 与 UTF-16LE 字面名称，动态生成路径和间接读取仍待取证。两份已固定服务端 ZIP 和冻结资源索引都没有三项元数据。官方 PC 指引提供启动器下载路径，未提供可从现有清单还原这三项的格式或固定 2.8.01 净包。当前可重复核对的必需输入是准入三文件、基础与热更新清单及其随附负载。禁止用原安装的未知 `config.ini`、账号数据库、启动器缓存、SDK 私有目录或猜测的空文件补齐。计划回执输出文件形态及已知名称命中数项。[官方 PC 安装指引](https://ak.hypergryph.com/news/0717)
+
+以下命令从仓库根执行。`$freeze` 指向 ARK-40 资源读回附件中的 `ark40-source-sha256.json`，`$inputs` 指向两份固定服务端 ZIP 所在目录。`$work` 是当前执行者专用的、已存在的回执目录。
+
+```powershell
+$gameRoot = 'D:\games\Hypergryph Launcher\games\Arknights'
+$launcher = 'D:\games\Hypergryph Launcher\1.6.0'
+$script = 'acceptance/local_runtime/bootstrap_observation.py'
+$helper = Join-Path $work 'bootstrap_wfp.exe'
+python -B $script plan --source $gameRoot --launcher $launcher --freeze $freeze `
+  --archive "$inputs/localarknights.zip" --archive "$inputs/mysql-8.0.46-winx64.zip" `
+  --receipt "$work/bootstrap-plan.json"
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -municode -static `
+  acceptance/local_runtime/bootstrap_wfp.cpp -o $helper -lfwpuclnt -lrpcrt4 -lws2_32
+python -B $script fixture --helper $helper --run-root $work
+```
+
+普通权限夹具持有自有监听 socket 和子进程句柄。它用实际 TCP/UDP 回执覆盖 IPv4/IPv6 回环 53，并可用两个 `--local-address <本机网卡数字地址>` 参数扩展到本机单播接口。每个目标先绑定监听再拨号，53 端口上的探针载荷为随机回显字节。它还读取两份同哈希夹具的不同 WFP 路径身份，并实测 Job 最后一个句柄关闭能让自有挂起编排的子进程退出。资源与 App ID 核对属于静态门禁。
+
+#### A. 单独批准规则与自有夹具
+
+经批准后从本机已升权控制台运行下列命令。仅包含新工作目录里的自有 `target\bootstrap_wfp.exe`，同字节的 `control\bootstrap_wfp.exe` 为未命中对照。添加上面的两个 `--local-address` 参数覆盖非回环本机接口。此次普通权限执行没有安装规则。
+
+```powershell
+python -B $script fixture --helper $helper --run-root $work --with-rules
+python -B $script fixture --helper $helper --run-root $work --with-rules --force-probe-failure
+```
+
+第一条必须得到 `fixture_guard_pass=true`。它先测有响应的监听，再装 WFP 动态事务。规则期间必须同时看到目标监听收不到请求、该地址族的本轮 connect 过滤器记录同协议和同端口的 classify-drop、未命中对照仍可通信。回滚后须查询到四条 ID 和子层已不存在，且同路径新进程恢复通信。第二条预期退出非零，验收读取该轮 `fixture-receipt.json` 的 `rollback_confirmed=true`，并保留两轮回执。有失败、超时或事件缺失就停止。夹具通过仅适用于实测套接字与规则。
+
+守卫用 `FWPM_CONDITION_ALE_APP_ID` 匹配完整设备映像路径，按 `ALE_AUTH_CONNECT_V4/V6` 无目的地例外阻断出站。两个 `ALE_AUTH_RECV_ACCEPT` 层一并拒绝测试进程接收入站连接，避免经测试监听口建立双向流。IPv4、IPv6、回环、常规 UDP/TCP 53 以及进程直接发送的 DoH、DoT 和代理连接都在规则定义范围。守卫不启用全局 WFP 日志选项，事件采集已关闭时拒绝安装。正常结束先读取本轮 filter ID 的拒绝事件，再关闭动态引擎并读回删除结果。父管道关闭或固定 45 秒到期同样触发原生会话关闭。超时回收只使用守卫的原进程句柄。[WFP 路径条件](https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-condition-identifiers-) · [动态 WFP 会话](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)
+
+DNS Client 服务、代理 broker、ACE 驱动或服务、COM/启动器代发和借用现有子进程可能由别的映像或内核发起。路径阻断无法覆盖这些请求，直接 53 夹具也未测试 Windows DNS resolver 的代发。阶段 B 前须用自有程序和受控解析目标证明所选状态边界能阻止代发，或用该构建的确切证据排除每条共享通道。仅观察不到失败日志、仅看到 App ID 或事后发现未知进程都不能放行。一起复核同 SID 的命名管道、全局互斥体、WinHTTP/系统代理与已有服务复用。发现无法隔离的共享组件时，保留停止决策，无需变更系统 DNS、代理、证书或 ACE。[Windows DNS Client](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-dns-client) · [ALE 流与重新授权](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-re-authorization)
+
+#### B. 守卫通过后单独批准一次原签名客户端观察
+
+优先采用已在该构建验证的进程专用数据目录或已有专用 Windows profile。Unity `-logFile` 只定向 Unity 日志。独立工作目录和子进程环境变量可以影响路径解析，但本机夹具实测 HKCU 仍读到原用户 profile。要分别核实 Unity 与 SDK 的 HKCU、LocalAppData、Roaming、Credential Manager、缓存、崩溃/SDK 日志，以及 HKLM 和 ProgramData 的共享写入。当前未知 SDK 范围，因此默认启动关闭。AppContainer 有独立存储机制，当前客户端的 `requireAdministrator` 与 SDK 兼容性仍需自有等价夹具证明。[应用清单的权限语义](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests) · [AppContainer profile](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createappcontainerprofile)
+
+如无等效隔离且需新建本机测试用户，单独批准新建 `ArkDPS40Obs`。由监督者交互输入仅该测试用户的密码，例如 `New-LocalUser -Name ArkDPS40Obs -Password (Read-Host -AsSecureString)`。使用测试账户登录并加载其 profile，首先以自有程序验证 SID、HKCU、已知目录、SDK 日志落点和无同步账户。只有启动阶段需要管理员组时才把该测试 SID 临时加入内置管理员组（组 SID `S-1-5-32-544`），重新登录后在同一测试 SID 下接受正常提升。用其他管理员凭据提升会切换用户上下文，应停止。回滚时先停止自有 Job、退出该 SID 的会话、移除临时组成员，再通过 `Win32_UserProfile` 仅删除预先记下的 SID 所在的未加载且非 Special 的新 profile，最后 `Remove-LocalUser -SID $testSid`。保留回执并验证该 SID 与 profile 已移除。若程序必须修改 HKLM、ProgramData 或共用 ACE，停止该本机方案的观察。此前不创建账户或改变权限。[Windows 用户配置加载](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createprocesswithlogonw) · [UAC 用户与权限](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/user-account-control)
+
+阶段 A 和 B 可共用同一测试 SID 的一次正常控制台提权，前提是两项分别获批、profile 与共享边界提前全部核验，且 A 完成回滚和证据复核之后才为 B 新开守卫。单独批准 A 不授权启动 B。B 的获批对象及动作如下。
+
+1. 重新运行 `plan`，对照冻结读回、三文件 SHA-256、实际签名和发布者。固定 EXE 为 `D:\ArkDPS-ARK40\CN-2.8.01\game\Arknights.exe`，SHA-256 为 `ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a`。用 `Get-AuthenticodeSignature -LiteralPath $exe` 核对签名、`Valid` 和签名者指纹 `2B366F397E64A9494A553B70004E8CA1AAE02B9D`。测试副本路径、SID、签名、构建或清单不符即停止。
+2. 只为副本 `Arknights.exe`、`PlatformProcess.exe`、`QtWebEngineProcess.exe`、`CefView\CefViewWing.exe` 保留审查通过的路径和哈希。监督进程可通过重定向的 stdin 管道运行 `bootstrap_wfp.exe hold-blocks 60 <这四个完整路径>`，等待 `active` 和 16 条过滤器 ID。该命令只管理规则。运行真实客户端前，仍须关闭上面 DNS 与共享组件门槛，并验证控制器丢失时能在出站保护撤销前终止所有自有进程。动态 WFP 到期与 Job 退出各有生命周期，本工作包未证明两者在控制器崩溃时的顺序。
+3. 在启动前打开监督者专用的文件/注册表/进程跟踪。例如用已获准的 Microsoft Sysinternals Process Monitor，使用仅本轮所有者可读的独立 backing PML。配置保留短窗口的进程创建/退出及测试路径、相关进程的 `CreateFile`、`ReadFile`、`RegOpenKey`、`RegQueryValue` 元数据。保留一份过滤配置，按进程树和实际出生清理导出，使用缺文件和共享状态访问来判断启动依赖。发现工具需要加载未批准的驱动或写入全局选项时停止并单列权限。原 PML 不随工单分享。[Process Monitor](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon)
+4. 在同一已提升测试 SID 的交互会话，通过 `CreateProcessW(CREATE_SUSPENDED)` 对上述唯一签名 EXE 创建一次进程。应用名用完整路径，工作目录为 `game`，参数仅 `-logFile "<本轮专用目录>\unity.log"`。在 `ResumeThread` 之前绑定无 breakaway、`KILL_ON_JOB_CLOSE` 的自有 Job 并保存进程句柄、PID、`GetProcessTimes` 创建时间、会话、映像与 SID。参考原生夹具的挂起与 Job 顺序。若加入 Job 失败，直接终止挂起的自有句柄。当前脚本没有启动游戏的入口，待前置条件满足后审查该控制器。授权边界为上面的单次创建，最多观察 20 秒，不进行桌面操作或登录。[Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
+5. 对照进程树与 Job 内成员，按 UTC 和原句柄出生时间识别每个 SDK 子进程。保存配置打开与读取结果（含 `NAME NOT FOUND`）、首个本轮 connect ID 的 classify-drop（时间、映像、协议、目的地址和端口）、日志路径和状态变更。允许把网络事件关联到 PID 仅当该时刻相同映像路径只有一个已知进程，或另有逐连接 PID 证据；归属有歧义、缺过滤事件、未知子进程或共享写入时终止窗口并标记证据不足。导出的回执去掉账号、命令行私密数据、请求正文及注册表值。数据交给 ARK-50 用来定位适配入口。
+6. 优先请求本轮窗口正常关闭，等待时间计入 20 秒。随后用自有 Job 句柄结束剩余成员并确认全部退出，再结束捕获、关闭守卫 stdin 并验证规则和子层移除。保留该轮失败证据，清理本轮独立 profile/运行数据。无需按 PID 名称或产品名称清理其他进程。输出 `bootstrap_observation` 状态、未取到的证据和 `runtime_ready=false`。
 
 ## ArkDPS 本机 Frida 探针
 
