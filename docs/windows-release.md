@@ -124,7 +124,7 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 
 `replay-recovery` 在自有进程中触发普通回调异常、空值异常、不可格式化异常、部分追加后异常、有效原生数据的 VM 复制分配失败，以及业务吞掉同类分配异常，验证队列换代、真实 ACK 与丢弃下界、旧窗口失效、同进程新事件和两次断管续接。分配案例使用实际 512 MiB QuickJS 堆上限和有效采集字节，原生复制失败后才释放测试填充。另一个 `dispatch-entry-vm` 案例在 packed record 构造前真实耗尽 VM 堆，要求业务回调未进入、原生异常身份可验证，随后沿同一钩子换代并继续确认新事件。真实原生读取边界违规继续验证为致命故障。此夹具验证包内 DLL 的恢复路径，实机异常的具体触发条件仍需对应日志证据。
 
-同一开关还运行原生引擎审计门禁，从固定摘要的离线缓存重新编译 QuickJS，执行 55 项受控回放、8 项采样发布、四组 QuickJS 属性及资源身份测试，以及配置分配回滚测试。55项包括原生provider异常身份与识别时堆快照、worker诊断节流/失败隔离/旧世代快照、请求转换异常的JS值释放。结果在 `ci-native-engine-audit/` 中保留源码摘要、实际执行回执、日志和配置测试的 JUnit 结果，配置测试必须实际通过，跳过不算通过。包内队列套件另以真实 257 层调用和 17 个存活线程验证容量换代后的正常返回与继续收集；管道套件覆盖首次恢复选择回包丢失后的认证续接。
+同一开关还运行原生引擎审计门禁，从固定摘要的离线缓存重新编译 QuickJS，执行 58 项受控回放、8 项采样发布、四组 QuickJS 属性及资源身份测试、四组生产 JS 百轮生命周期测试，以及配置分配回滚测试。58项包括原生provider异常身份与识别时堆快照、worker诊断节流/失败隔离/旧世代快照、请求转换异常的JS值释放、同记录继发错误及结构负例和首次reset失败诊断。结果在 `ci-native-engine-audit/` 中保留源码摘要、实际执行回执、日志和配置测试的 JUnit 结果，配置测试必须实际通过，跳过不算通过。包内队列套件另以真实 257 层调用和 17 个存活线程验证容量换代后的正常返回与继续收集；管道套件覆盖首次恢复选择回包丢失后的认证续接。
 
 `windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
 
@@ -133,6 +133,20 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 记录的 `utc` 是宿主发布诊断的时间，VM的实际采样时刻仍为 `sampled_at_qpc/qpc_frequency`。最近原生/管道失败摘要各自保留首次观测的epoch和UTC；重复发布不刷新原故障归属，换代后的checkpoint也不能把旧首因冒充新世代故障。
 
 `runtime_failure.provider_failure` 保存有限转换操作、首个原生异常类型、ticket/lease nonce；真实内存或栈资源错误可带识别当时的 `malloc_size`，它不是分配峰值。实际ZIP内回放夹具同时核对健康期VM快照、provider真实OOM首因和finally释放填充前的堆占用，随后验证同钩子恢复与原ACK约束。完整大局的VM趋势、覆盖/战绩对账和受控断管仍需用户实机验收；收口条件见[恢复合同](arkpie-recovery-protocol-plan.md#完成判据)。
+
+### 实机受控断管
+
+`368a14b` 原始便携 ZIP 没有断管按钮，也没有随包的触发脚本。独立入口为 [trigger_native_pipe_disconnect.py](../tools/trigger_native_pipe_disconnect.py)；它不修改便携包、DLL、来源程序或恢复协议。可将 Python 脚本及[命令入口](../tools/trigger_native_pipe_disconnect.cmd)复制到已解压的 `ArkDPS-1.0.0-rc.56-win-x64` 文件夹旁；命令入口亦可接收已解压的 `ArkDPS` 根目录作为首个参数。
+
+默认只检查目标；添加 `--disconnect` 才触发一次实际断管：
+
+```powershell
+& '<ArkDPS根目录>\python\python.exe' -I tools/trigger_native_pipe_disconnect.py --package-root '<ArkDPS根目录>' --disconnect
+```
+
+先正常采集并开启「调试模式」，在实际战斗产生事件时运行一次。保持游戏与 ArkDPS 都不重启，继续战斗15–30秒，不点击暂停、停止或手动重连。记录必须同时证明管道恢复成功及其后的真实新事件、ACK和同一来源；注入成功不等于恢复通过。准备阶段没有新事件时延后判断，不将其误报断流。
+
+工具从新鲜来源诊断、已配置游戏路径、精确候选Python路径及已校验staged DLL确定目标，拒绝不唯一、身份变化或过期目标；不读取认证token。它只复制服务器管道句柄，在本地副本调用[DisconnectNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-disconnectnamedpipe)，随后仅释放自己的资源，不使用 `DUPLICATE_CLOSE_SOURCE`，也不发送stop。元数据查询限制在自己的有界子进程内，超时不试断其它管道。Windows会丢弃管道内未读字节，续读及真实ACK边界由产品原有恢复协议保证，不能宣称传输字节无损。
 
 ## 许可与分发边界
 
