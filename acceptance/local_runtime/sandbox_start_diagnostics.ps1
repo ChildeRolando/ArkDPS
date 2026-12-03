@@ -27,6 +27,32 @@ function Find-HostComponent([string]$Name, [scriptblock]$Query) {
     }
 }
 
+function Get-EventTemplates($Channels) {
+    $events = @($Channels | ForEach-Object { $_.events } | Where-Object { $null -ne $_ })
+    foreach ($group in ($events | Group-Object { $_['provider'] })) {
+        try {
+            $providerMetadata = Get-WinEvent -ListProvider $group.Name -ErrorAction Stop
+            $templates = @($providerMetadata.Events | Where-Object {
+                $definition = $_
+                $group.Group | Where-Object { $_.event_id -eq $definition.Id -and $_.event_version -eq $definition.Version }
+            } | Select-Object Id, Version, Template, Description)
+            [ordered]@{
+                provider = $group.Name
+                provider_guid = [string]$providerMetadata.Id
+                status = 'read'
+                templates = $templates
+            }
+        } catch {
+            [ordered]@{
+                provider = $group.Name
+                status = 'unreadable'
+                error_id = $_.FullyQualifiedErrorId
+                error = $_.Exception.Message
+            }
+        }
+    }
+}
+
 function Get-ChannelEvidence([string]$Name) {
     $row = [ordered]@{ name = $Name; enabled = $null; query_status = 'unreadable'; scanned = 0; events = @() }
     try {
@@ -62,8 +88,10 @@ function Get-ChannelEvidence([string]$Name) {
         try {
             [xml]$timeXml = $event.ToXml()
             $timeNode = $timeXml.SelectSingleNode("//*[local-name()='System']/*[local-name()='TimeCreated']")
-            if (-not $timeNode) { throw 'Missing raw SystemTime' }
-            $eventTime = [Xml.XmlConvert]::ToDateTimeOffset($timeNode.GetAttribute('SystemTime')).UtcDateTime
+            if (-not $timeNode -or -not $timeNode.HasAttribute('SystemTime')) { throw 'Missing raw SystemTime' }
+            $systemTime = $timeNode.GetAttribute('SystemTime')
+            if ($systemTime -notmatch '(Z|[+-]\d{2}:\d{2})$') { throw 'Raw SystemTime has no UTC offset' }
+            $eventTime = [Xml.XmlConvert]::ToDateTimeOffset($systemTime).UtcDateTime
             if ($eventTime -lt $from -or $eventTime -gt $to) { throw 'Event outside requested UTC interval' }
         } catch {
             $row.query_status = 'query_time_invalid'
@@ -84,6 +112,10 @@ function Get-ChannelEvidence([string]$Name) {
             continue
         }
         $correlation = $xml.SelectSingleNode("//*[local-name()='System']/*[local-name()='Correlation']")
+        $providerNode = $xml.SelectSingleNode("//*[local-name()='System']/*[local-name()='Provider']")
+        $versionNode = $xml.SelectSingleNode("//*[local-name()='System']/*[local-name()='Version']")
+        $providerGuid = if ($providerNode) { $providerNode.GetAttribute('Guid') }
+        $eventVersion = if ($versionNode) { [int]$versionNode.InnerText }
         $fields = [ordered]@{}
         foreach ($field in $xml.SelectNodes("//*[local-name()='EventData']/*[local-name()='Data'] | //*[local-name()='UserData']//*[not(*)]")) {
             $key = if ($field.HasAttribute('Name')) { $field.GetAttribute('Name') } else { $field.LocalName }
@@ -100,10 +132,13 @@ function Get-ChannelEvidence([string]$Name) {
         $activityId = if ($correlation) { $correlation.GetAttribute('ActivityID') }
         $relatedActivityId = if ($correlation) { $correlation.GetAttribute('RelatedActivityID') }
         $row.events += [ordered]@{
-            utc = $eventUtc.ToString('o')
+            utc = $eventUtc.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
             raw_system_time = $rawSystemTime
+            raw_xml = $raw
             provider = $event.ProviderName
+            provider_guid = $providerGuid
             event_id = $event.Id
+            event_version = $eventVersion
             record_id = $event.RecordId
             level = $event.Level
             activity_id = $activityId
@@ -143,6 +178,7 @@ $channels = @(
     'Microsoft-Windows-Hyper-V-Compute-Operational', 'Microsoft-Windows-Hyper-V-Worker-Admin',
     'Microsoft-Windows-Hyper-V-Worker-Operational', 'Microsoft-Windows-Hyper-V-Hypervisor-Admin'
 )
+$channelEvidence = @($channels | ForEach-Object { Get-ChannelEvidence $_ })
 $data = [ordered]@{
     run_id = $RunId.ToString()
     related_ids = @($RelatedId | ForEach-Object { $_.ToString() })
@@ -152,6 +188,7 @@ $data = [ordered]@{
     query_to_utc = $to.ToString('o')
     collected_utc = [DateTime]::UtcNow.ToString('o')
     components = $components
-    channels = @($channels | ForEach-Object { Get-ChannelEvidence $_ })
+    channels = $channelEvidence
+    provider_templates = @(Get-EventTemplates $channelEvidence)
 }
 $data | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $Receipt -Encoding UTF8

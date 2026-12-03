@@ -172,7 +172,7 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py recover --run-id $run
 
 2026-12-03 23:02:53–23:03:04（+08:00）的监督轮次 `2ee5de8a-90e3-46b8-9b70-e25efe7bd249` 返回原生退出码 2151088390，即 `0x80370106`（`HCS_E_UNEXPECTED_EXIT`）。stdout 为空，失败发生于 start，exec 尚未调用。旧回执的 JSON 解析错误遮住了原生首错，旧 CLI 日志已经对本地化 stderr 作过有损解码。五次自动回读与监督者额外一次回读均为空，所有权与清理维持 `start_outcome_uncertain`。该错误表项只描述 VM/容器意外退出，当前证据无法归因到组件、权限、映射或 LocalArknights。保留原轮次及 CLI 文件供复核。[HCS HRESULT 表](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcshresult)
 
-监督者可以对原始时间窗口执行以下只读查询。脚本在起止两侧各加一分钟，记录现有 Application、System、Hyper-V Compute、Worker 与 Hypervisor 查询状态和命中。检查当前 Sandbox 包、可选组件、hypervisor 与相关服务。命中事件保留 RecordID、ActivityID、RelatedActivityID 与可抽取的内部 Compute/VM ID，晚于该窗口确认的关联 ID 可以通过 `-RelatedId` 提供给同一查询。WSB 请求 GUID 和内部 ComputeID 分别作为证据记录。当前执行器日志读取结果包含 `NoMatchingEventsFound` 和通道元数据访问受限，保留两种状态及查询窗口。服务当前状态与空结果都无法说明事故时健康程度。[Host Compute Service 现有日志](https://learn.microsoft.com/en-us/virtualization/windowscontainers/troubleshooting#host-compute-service)
+只读脚本在起止两侧各加一分钟，用 UTC 带 Z 的 XPath 查询现有 Application、System、Hyper-V Compute、Worker 与 Hypervisor。任何读回事件缺少原 XML 时间或越出窗口时，该通道记为 `query_time_invalid`。保留实际 XPath、选中事件的原 XML、RecordID、ActivityID、RelatedActivityID、provider GUID、版本及可读的 provider 模板。后续发现的关联 ID 可通过 `-RelatedId` 提供给同一查询。最早回执的 `FilterHashtable` 把 UTC 值按本地时间解释，早查八小时。其窗口结论已经撤回。原回执和通道权限/启用元数据保留。[Host Compute Service 现有日志](https://learn.microsoft.com/en-us/virtualization/windowscontainers/troubleshooting#host-compute-service)
 
 ```powershell
 & ./acceptance/local_runtime/sandbox_start_diagnostics.ps1 -Receipt $newReceiptPath
@@ -185,6 +185,12 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py prepare-unmapped --ba
 ```
 
 监督者审查后可在正常工具通道用上节的 `execute --run-id $runId --plan-sha256 $planSha` 运行生成的 start-only 计划。start 前需要空列表，成功需明确返回本轮 GUID，且 list 只见本轮 GUID。只有已确认归属的本轮 GUID 才可 stop。两次读回缺席方可确认该运行已清理。超时或异常继续保留启动意图与回执，后续仅对同一计划使用 recover。若无映射启动成功，可排除本机在本次条件下连最小禁网来宾也无法启动的判断，映射交互值得单独核查。若仍出现同一 HRESULT，可确认映射不是该错误在这次观察中出现的必要条件。一次对照不足以锁定映射路径或底层组件，也不验证来宾 exec、原生客户端、图形或 ACE。
+
+2026-12-03 的映射轮和无映射轮均已由监督者完成管理员只读 UTC 重读。两轮各保留 20 条 Compute、Worker、VSmb 事件。Worker 18500 后分别经 263.164 ms 与 157.020 ms 报告 18515 来宾发起重置，之后 HCS 通知为 `0xC0370106`。创建或启动的 `0xC0370103` 为异步 pending，终止的 `0xC0370110` 为 already stopped。事件中的 Compute SystemId 与 Worker 18500/18515 的 VmId 一致。WSB 请求 GUID 与内部身份目前只有轮次及时间关联。3086 渲染出的异常 GUID 可解为内部 ID 的 UTF-16LE 前八字符，只用于诊断呈现疑点。18515 模板只有 VmName 和 VmId，尚无触发重置的组件、bugcheck 或启动原因。无映射轮也创建 Windows 自有 os 和 SharedMemory$ VSmb 端点。用户目录映射的缺席可以复现故障，系统内部端点的出现没有给出故障原因。
+
+下一取证工作包将一次无映射禁网启动与一段宿主 ETW 对齐。优先使用本机已枚举的 Compute、Chipset、CrashDump 及其频道关键词，避免整套 WPR、网络包、进程清单、账户枚举和转储。以 WSB CLI 的 UTC、Compute SystemId、Worker VmId 和 ActivityID 建链。相同内部 ID 或明确关联的 ActivityID 可以将前置错误配对到该 VM。仅有时间吻合时标记为时间关联。公开 Host Compute Service 文档区分 guest crash 通知和系统退出，guest 未送达 crash 报告时不能用空结果排除 bugcheck。[微软 HCS 诊断](https://learn.microsoft.com/en-us/virtualization/windowscontainers/troubleshooting#host-compute-service) · [HCS CrashReport 字段](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#crashreport)
+
+工作包中的 `sandbox_reset_trace_guard.py` 固定唯一的临时 ETW 会话与保存路径，预查和收尾只核对本轮名称。环形 ETL 上限 16 MiB。开始创建时起算 25 秒，看到本轮 WSB 首个 start 回执后最多留一秒通知尾窗。超时、异常和取消均尝试停止已确认归属的会话，并读回列表与精确名称。WSB 仍由原普通令牌的 start-only 控制器负责归属和清理，两个状态分别记账。活动 ETW、一次 Sandbox 启动及其新时窗受保护事件的读回需按工作包的具体范围交监督者审批。已完成的两个窗口只读授权无需重复。此计划准备完成时尚未运行，`bootstrap_observation=not_executed`、`runtime_ready=false`。
 
 ## ArkDPS 本机 Frida 探针
 
