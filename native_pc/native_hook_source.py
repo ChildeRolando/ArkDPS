@@ -1489,6 +1489,8 @@ class NativeHookEventProbe:
                 raise
             return False
         except RuntimeError as exc:
+            if isinstance(exc, RecursionError) or not can_contain_feature_failure(exc):
+                raise
             if (candidate is None or (getattr(exc, 'native_pipe_failure', None)
                                      and exc.native_pipe_failure['stage'] != 'server')):
                 return False

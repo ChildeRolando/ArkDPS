@@ -369,6 +369,55 @@ def test_resume_unavailable_preserves_live_owner_and_rejects_unproved_cursor():
     assert candidate.handle is None and [name for name, _ in candidate.calls] == ['resume']
 
 
+@pytest.mark.parametrize('phase', ['open', 'resume'])
+@pytest.mark.parametrize('error_type', [RuntimeError, RecursionError], ids=['pipe-runtime', 'recursion'])
+def test_transport_restore_preserves_recursion_but_retries_pipe_runtime_errors(phase, error_type):
+    original = TestPipe(lambda *_: pytest.fail('retired pipe was reused'))
+    original._poisoned = True
+    probe = configured_probe(original)
+    probe._committed_sequence = probe._acknowledged_sequence = 8
+    lifetime = probe._cursor_lifetime
+    error = error_type('controlled transport restoration failure')
+    operations = []
+    candidate = None
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    def reconnect(*_args, **_kwargs):
+        nonlocal candidate
+        if phase == 'open':
+            raise error
+        # Exercise NativePipe's failure tagging without real I/O: a resume
+        # request fault is attached to its non-server write phase.
+        candidate = pipe_with_reply(b'')
+        candidate._io = fail
+        candidate.close = lambda: setattr(candidate, 'handle', None)
+        request = candidate.request
+        def record(operation, **arguments):
+            operations.append(operation)
+            return request(operation, **arguments)
+        candidate.request = record
+        return candidate
+
+    probe.pipe_factory = reconnect
+    expected = RecursionError if error_type is RecursionError else ObserverReadRetry
+    with pytest.raises(expected) as caught:
+        probe._raw_request('mark')
+    if error_type is RecursionError:
+        assert caught.value is error
+        assert probe.status is ObserverStatus.FAILED
+    else:
+        assert probe.status is ObserverStatus.READY
+    if phase == 'resume':
+        assert error.native_pipe_failure['stage'] == 'write'
+        assert candidate.handle is None
+    assert operations == ([] if phase == 'open' else ['resume'])
+    assert original.calls == [] and probe._pipe is original
+    assert probe._cursor_lifetime is lifetime
+    assert probe._committed_sequence == probe._acknowledged_sequence == 8
+
+
 def test_lost_queue_reset_reply_reuses_receipt_without_acknowledging_discarded_events():
     def original_request(operation, _arguments):
         if operation == 'mark':
