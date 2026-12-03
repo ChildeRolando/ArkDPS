@@ -290,7 +290,7 @@ def test_async_summary_is_strict_bounded_and_identity_bound():
 
 @pytest.mark.parametrize('change', [
     lambda x: x.update(version=True), lambda x: x.update(active=float('nan')),
-    lambda x: x.update(reserved_ticket=2**64), lambda x: x.update(failure_code=10),
+    lambda x: x.update(reserved_ticket=2**64), lambda x: x.update(failure_code=15),
     lambda x: x.update(captured_prefix_lag_records=0),
     lambda x: x.update(lane_metrics=x['lane_metrics']*17),
     lambda x: x.update(lane_metrics=x['lane_metrics']*2),
@@ -299,6 +299,13 @@ def test_invalid_async_top_is_unavailable_without_zero_fill(change):
     raw = raw_async(); change(raw)
     result = clean(raw)
     assert result['available'] is False and 'reserved_ticket' not in result
+
+
+@pytest.mark.parametrize('code', [10, 11, 12, 13, 14])
+def test_current_native_fault_codes_survive_pressure_logging(code):
+    raw = raw_async(); raw['failure_code'] = code
+    result = clean(raw)
+    assert result['available'] is True and result['failure_code'] == code
 
 
 @pytest.mark.parametrize('change', [
