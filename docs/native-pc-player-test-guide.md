@@ -85,11 +85,48 @@ DNS Client 服务、代理 broker、ACE 驱动或服务、COM/启动器代发和
 阶段 A 和 B 可共用同一测试 SID 的一次正常控制台提权，前提是两项分别获批、profile 与共享边界提前全部核验，且 A 完成回滚和证据复核之后才为 B 新开守卫。单独批准 A 不授权启动 B。B 的获批对象及动作如下。
 
 1. 重新运行 `plan`，对照冻结读回、三文件 SHA-256、实际签名和发布者。固定 EXE 为 `D:\ArkDPS-ARK40\CN-2.8.01\game\Arknights.exe`，SHA-256 为 `ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a`。用 `Get-AuthenticodeSignature -LiteralPath $exe` 核对签名、`Valid` 和签名者指纹 `2B366F397E64A9494A553B70004E8CA1AAE02B9D`。测试副本路径、SID、签名、构建或清单不符即停止。
-2. 只为副本 `Arknights.exe`、`PlatformProcess.exe`、`QtWebEngineProcess.exe`、`CefView\CefViewWing.exe` 保留审查通过的路径和哈希。监督进程可通过重定向的 stdin 管道运行 `bootstrap_wfp.exe hold-blocks 60 <这四个完整路径>`，等待 `active` 和 16 条过滤器 ID。该命令只管理规则。运行真实客户端前，仍须关闭上面 DNS 与共享组件门槛，并验证控制器丢失时能在出站保护撤销前终止所有自有进程。动态 WFP 到期与 Job 退出各有生命周期，本工作包未证明两者在控制器崩溃时的顺序。
+2. 只为副本 `Arknights.exe`、`PlatformProcess.exe`、`QtWebEngineProcess.exe`、`CefView\CefViewWing.exe` 保留审查通过的路径和哈希。Stage A 动态 WFP 守卫只适用于自有夹具。真实客户端须先取得下文独立于控制器和守卫的网络边界，再关闭 DNS 与共享组件门槛。
 3. 在启动前打开监督者专用的文件/注册表/进程跟踪。例如用已获准的 Microsoft Sysinternals Process Monitor，使用仅本轮所有者可读的独立 backing PML。配置保留短窗口的进程创建/退出及测试路径、相关进程的 `CreateFile`、`ReadFile`、`RegOpenKey`、`RegQueryValue` 元数据。保留一份过滤配置，按进程树和实际出生清理导出，使用缺文件和共享状态访问来判断启动依赖。发现工具需要加载未批准的驱动或写入全局选项时停止并单列权限。原 PML 不随工单分享。[Process Monitor](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon)
-4. 在同一已提升测试 SID 的交互会话，通过 `CreateProcessW(CREATE_SUSPENDED)` 对上述唯一签名 EXE 创建一次进程。应用名用完整路径，工作目录为 `game`，参数仅 `-logFile "<本轮专用目录>\unity.log"`。在 `ResumeThread` 之前绑定无 breakaway、`KILL_ON_JOB_CLOSE` 的自有 Job 并保存进程句柄、PID、`GetProcessTimes` 创建时间、会话、映像与 SID。参考原生夹具的挂起与 Job 顺序。若加入 Job 失败，直接终止挂起的自有句柄。当前脚本没有启动游戏的入口，待前置条件满足后审查该控制器。授权边界为上面的单次创建，最多观察 20 秒，不进行桌面操作或登录。[Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
+4. 在同一已提升测试 SID 的交互会话，通过 `CreateProcessW(CREATE_SUSPENDED)` 对上述唯一签名 EXE 创建一次进程。应用名用完整路径，工作目录为 `game`，参数仅 `-logFile "<本轮专用目录>\unity.log"`。在创建调用中用 `PROC_THREAD_ATTRIBUTE_JOB_LIST` 关联无 breakaway、`KILL_ON_JOB_CLOSE` 的自有 Job。核对 Job 成员身份并保存进程句柄、PID、`GetProcessTimes` 创建时间、会话、映像与 SID，随后才可调用 `ResumeThread`。关联或核对失败时保持边界并清理挂起的自有句柄。当前脚本只启动自有夹具，真实控制器仍待审查。获准后只创建一次，最多观察 20 秒，不进行桌面操作或登录。[Windows 进程创建属性](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
 5. 对照进程树与 Job 内成员，按 UTC 和原句柄出生时间识别每个 SDK 子进程。保存配置打开与读取结果（含 `NAME NOT FOUND`）、首个本轮 connect ID 的 classify-drop（时间、映像、协议、目的地址和端口）、日志路径和状态变更。允许把网络事件关联到 PID 仅当该时刻相同映像路径只有一个已知进程，或另有逐连接 PID 证据；归属有歧义、缺过滤事件、未知子进程或共享写入时终止窗口并标记证据不足。导出的回执去掉账号、命令行私密数据、请求正文及注册表值。数据交给 ARK-50 用来定位适配入口。
-6. 优先请求本轮窗口正常关闭，等待时间计入 20 秒。随后用自有 Job 句柄结束剩余成员并确认全部退出，再结束捕获、关闭守卫 stdin 并验证规则和子层移除。保留该轮失败证据，清理本轮独立 profile/运行数据。无需按 PID 名称或产品名称清理其他进程。输出 `bootstrap_observation` 状态、未取到的证据和 `runtime_ready=false`。
+6. 优先请求本轮窗口正常关闭，等待时间计入 20 秒。随后结束本轮自有 Job，按下文确认所有受控进程退出，才可撤销独立边界。无法确认则保持边界。保留失败证据，按句柄清理本轮进程和独立运行数据。输出 `bootstrap_observation` 状态、未取到的证据和 `runtime_ready=false`。
+
+#### Stage B 的退出与出站边界
+
+Stage A 的 `hold-blocks` 在管道收到结束信号、管道断开或 TTL 到期后会进入 `FwpmEngineClose0`。guard 自身被终止或 RPC 会话失效时，BFE 也会自动清理动态对象。另一条路径的 `KILL_ON_JOB_CLOSE`、`TerminateJobObject` 和每个成员进程退出没有和 BFE 同步的 API。即便让 guard 持有 Job 句柄，强制终止 guard 仍可同时触发 RPC rundown 与 Job 句柄清理，Windows 未承诺先完成进程退出。延长 TTL 或事后收到 Job 通知也无法约束这个顺序。Stage B 停用这条网络边界路线。[WFP 动态对象寿命](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management) · [Job 终止和通知语义](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [进程退出确认](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-process)
+
+`bootstrap_lifecycle_fixture.cpp` 实际创建 Windows Job、根进程及继承 Job 的子进程。模拟控制器和 guard 在 Job 外，可分别按原句柄强制终止。无网络夹具用新文件标记代表独立边界，释放权仅在见证进程。停止进程准入后，正常结束或按 Job 终止，等待根和子进程句柄发出退出信号，再查 `JobObjectBasicAccountingInformation.ActiveProcesses == 0`，最后移除标记。回执记录创建与退出 FILETIME、单调计数和释放瞬间的活动进程数。累计 `TotalProcesses` 仅作诊断。
+
+从仓库根执行，仅运行新编译的 Stage B 自有夹具。将 `$work` 指向执行者可写的回执目录。
+
+```powershell
+$fixture = Join-Path $work 'bootstrap_lifecycle_fixture.exe'
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -municode -mwindows -static `
+  acceptance/local_runtime/bootstrap_lifecycle_fixture.cpp -o $fixture
+python -B acceptance/local_runtime/verify_bootstrap_lifecycle.py --fixture $fixture --run-root $work
+& ./acceptance/local_runtime/bootstrap_stage_b_inventory.ps1 -Receipt "$work/stage-b-inventory.json"
+```
+
+正例覆盖正常结束、控制器异常、guard 异常与超时，要求 `drained < release`。反例 `early-release` 在 guard 被终止后先移除标记，须观测到根进程和子进程仍活着，随后按 Job 恢复清理，预期退出码 3。`proof-withheld` 清理进程后保持标记，预期退出码 4。控制台子系统构建曾把两个 `conhost.exe` 一并纳入 Job，成员核对因此失败并保留标记。使用上述 GUI 子系统构建后，六种场景各匹配预期三次。回执保留早期失败、反例及清理结果。真实网络边界仍待授权与独立验证。
+
+可分别审查两条路线。签名客户端的单次启动另行批准。
+
+| 路线 | 边界与成本 | 最小下一步 |
+| --- | --- | --- |
+| 已可用的本机 Windows Sandbox 或已有无网来宾 | 从创建开始关闭来宾联网，或使用无虚拟网卡的既有来宾。同一实例全程维持无外网路径，销毁后结束边界。HKCU、共享 DNS、代理和 SDK 均留在来宾。需要额外约 28.36 GiB 负载空间及运行余量。GPU、签名构建图形启动、guest ACE 条件仍未知。 | 监督者先只读核对 `Containers-DisposableClientVM` 启用状态。已启用时，仅批准一次自有程序的 `.wsb` 启动，配置 `<Networking>Disable</Networking>`、禁用剪贴板和设备重定向，只映射夹具来源为只读。核对来宾无联网网卡和无 IPv4/IPv6 外部默认路由，再跑自有父子进程。以后如获准观察游戏，再映射批准的 D 盘测试输入为只读并在来宾中复核副本。需要共享回执时可单独批准一个空的输出映射。 |
+| 本机原生与专用 profile | 最小的规则寿命改动是用非动态 WFP 子层和每轮 GUID，规则可跨控制器或 guard 进程退出保留，失败代价是副本的阻断可能残留。静态对象会随 BFE 停止而消失，持久对象也在 BFE 启动时装载。专用 HKCU 无法控制共享 DNS、代理或驱动。 | 仅在接受上述边界且有专用 profile 与共享通道证明时，单独审查自有对象事务的崩溃试验。事先写入 GUID 查询清单，标准回滚只在准入停止、Job 零成员和持有句柄均确认退出后按 GUID 删除。见证进程消失或证据缺失时保持阻断。若要求覆盖 BFE 丢失或不可穷尽的共享通道，采用无外网来宾边界。 |
+
+#### 本机状态与共享通道的最小证据
+
+普通权限盘点中，HKCU profile 与当前 token SID 的已加载 hive 一致。Unity 产品键和默认 LocalLow 目录候选已存在。副本包含 PlatformProcess、QtWebEngineProcess 和 CefViewWing。Dnscache 与 WinHttpAutoProxySvc 是已运行的独立服务进程，BITS 已登记且当前停止。ACE-GAME 和 ACE-BASE 是已登记且当前停止的内核驱动。DNS Client、WinHTTP 和内核进程事件 provider 可以枚举，DNS Operational 日志未启用。已找到 Sandbox 程序文件且 vmcompute 正在运行。普通权限的 `Win32_OptionalFeature` 查询返回 CIM 资源不可访问，Sandbox 功能启用与来宾可用性仍待核实。
+
+| 缺项 | 以后需要的最小观测 |
+| --- | --- |
+| HKCU、SDK 本地状态 | 在获准的空白测试 profile 用自有程序比对 token SID、HKCU、Local/Roaming/LocalLow，确认旧 profile 标记不可见。在受控观察中仅导出产品路径有关的文件和注册表操作元数据，核对 SDK、缓存、日志与凭据访问落点。出现旧 profile、HKLM 或 ProgramData 共享写入即停止。 |
+| DNS | 在隔离边界内用自有 requester 和自有 resolver 发送唯一测试名，核对 DNS Client 事件的发起 PID、时间、nonce、实际传输方与请求结果。运行前后以 `sc.exe queryex Dnscache` 对照服务 PID。per-call resolver 只覆盖自有夹具的调用形态。无法关联真实代发时保持证据不足。 |
+| SDK、WinHTTP 及其他 broker | 使用单次短时的进程、文件、网络记录，按根进程出生、Job roster、映像路径、服务 PID 与连接时序关联 SDK 子进程、WinHTTP 自动代理、RPC/COM/命名管道和 ACE 服务或驱动启动。宿主方案中发现未受约束的 broker 即停止。无网来宾方案仍须采到首个拒绝和归属，才能交付观察回执。 |
+
+只读盘点既不发送 DNS 请求，也不启动 ETW 会话。下一步优先只读确认已有离线来宾功能，或由监督者选择本机专用 profile 加规则跨进程保留的窄范围验证。此前 `bootstrap_observation=not_executed`，`runtime_ready=false`，ARK-39 继续等待。[Windows Sandbox 隔离配置](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file) · [Windows DNS Client 服务](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-dns-client)
 
 ## ArkDPS 本机 Frida 探针
 
