@@ -29,6 +29,8 @@ MYSQL_ZIP_SHA = '28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4
 SERVER_ZIP_SHA = '5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c'
 WINDOWS_ASSETS = '26-11-27-15-08-30-14016618'
 WINDOWS_ASSETS_MANIFEST_SHA = '050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0'
+WINDOWS_BOOTSTRAP = '/api/remote_config/1/prod/default/Windows/network_config'
+CORE_TARGETS = ('gs', 'u8', 'hv', 'hu')
 
 
 def sha256(path):
@@ -63,10 +65,10 @@ def extract(archive_path, prefix, destination, include):
                     shutil.copyfileobj(source, target)
 
 
-def new_ports():
+def new_ports(http_port):
     with socket.socket() as db, socket.socket() as http:
-        for probe in (db, http):
-            probe.bind(('127.0.0.1', 0))
+        http.bind(('127.0.0.1', http_port))
+        db.bind(('127.0.0.1', 0))
         return db.getsockname()[1], http.getsockname()[1]
 
 
@@ -209,7 +211,8 @@ def listener_addresses(pid):
                    and fields[2] in {'0.0.0.0:0', '[::]:0'}})
 
 
-def run(java, inputs, resource_manifest, run_root):
+def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=0):
+    db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
     require_hash(server_zip, SERVER_ZIP_SHA)
@@ -230,7 +233,6 @@ def run(java, inputs, resource_manifest, run_root):
         asset_dir.mkdir(parents=True)
         shutil.copyfile(resource_manifest, asset_dir / 'hot_update_list.json')
 
-    db_port, port = new_ports()
     url = f'http://127.0.0.1:{port}'
     db_user, db_password, root_password = 'ark40', secrets.token_hex(18), secrets.token_hex(18)
     config_path = server / 'config.json'
@@ -321,10 +323,15 @@ def run(java, inputs, resource_manifest, run_root):
 
             network = json.loads(request(port, '/')['content'])
             endpoints = network['configs']['V080']['network']
-            receipt['advertised_core_targets'] = {key: endpoints.get(key) for key in ('gs', 'u8', 'hv', 'hu')}
+            receipt['advertised_core_targets'] = {key: endpoints.get(key) for key in CORE_TARGETS}
             for target in receipt['advertised_core_targets'].values():
                 if not target or urlsplit(target).hostname != '127.0.0.1' or urlsplit(target).port != port:
                     raise RuntimeError('Local service advertised a non-local core endpoint')
+            bootstrap_reply = request(port, WINDOWS_BOOTSTRAP)
+            if (bootstrap_reply.get('funcVer') != 'V080'
+                    or {key: bootstrap_reply.get(key) for key in CORE_TARGETS} != receipt['advertised_core_targets']):
+                raise RuntimeError('Windows bootstrap disagreed with the verified local core endpoints')
+            receipt['server_bootstrap_url'] = url + WINDOWS_BOOTSTRAP
             receipt['service_healthy'] = True
             receipt['local_account_verified'] = True
             version = request(port, '/config/prod/official/Windows/version')
@@ -340,6 +347,14 @@ def run(java, inputs, resource_manifest, run_root):
                     raise RuntimeError('Resource manifest response did not match the staged file')
             request(port, asset_path + '/ark40-absent.dat', raw=True, status=404)
             receipt['missing_asset_status'] = 404
+            if hold_seconds:
+                print(f'Local service and account verified at {url}. Holding for {hold_seconds} seconds.', flush=True)
+                # The ready probe here belongs to the server. It does not assert any client state.
+                deadline = time.monotonic() + hold_seconds
+                while time.monotonic() < deadline:
+                    if app.poll() is not None or db.poll() is not None:
+                        raise RuntimeError('An owned process exited during the requested hold')
+                    time.sleep(min(1, max(0, deadline - time.monotonic())))
     except Exception as error:
         receipt['error'] = str(error)
         raise
@@ -356,6 +371,10 @@ if __name__ == '__main__':
     cli.add_argument('--inputs', type=Path, required=True, help='Directory containing the two pinned archives')
     cli.add_argument('--run-root', type=Path, required=True, help='Directory for fresh run artifacts')
     cli.add_argument('--resource-manifest', type=Path, help='Copy of the pinned Windows hot_update_list.json')
+    cli.add_argument('--http-port', type=int, default=0, help='Fixed loopback service port, or 0 to allocate one')
+    cli.add_argument('--hold-seconds', type=int, default=0, help='Keep the verified runtime alive in this foreground run')
     args = cli.parse_args()
+    if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
+        cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
-        args.run_root.resolve())
+        args.run_root.resolve(), http_port=args.http_port, hold_seconds=args.hold_seconds)

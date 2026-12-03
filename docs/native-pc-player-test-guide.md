@@ -19,6 +19,21 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 - 实测热更新资源为 `26-11-27-15-08-30-14016618`，内置资源为 `26-11-22-02-54-32-24526330`。当前工作区空间小于内置资源的 25.76 GB，已复制三文件和热更新覆盖包。还需在有空间的受控目录准备完整基础资源和应用依赖。
 - 隐藏窗口能在执行器桌面创建，前台输入桌面未切换。独立客户端副本的清单声明 `requireAdministrator`，`CreateProcessW` 返回 740，尚无游戏 PID。继续前需由监督者安排对指定测试副本的单次提权启动，并确认该构建可用的进程专属本地端点配置及状态隔离。当前服务端回环通路已实测，客户端连接、断网冷启动和正常 FinishGame 均未验收。运行回执见 ARK-40 附件。
 
+### 启动前工作包
+
+`acceptance/local_runtime/plan_client.py` 只读核对源客户端、已有测试副本和候选目标卷。`--include-files` 输出计划负载与副本缺件的逐文件清单。容量按文件逻辑字节计，在负载之外为运行和回滚保留 20 GiB。持久账号状态、下载缓存、日志和 PDB 不计入基础负载。安装元数据单独列出，只有确认来自同版干净发行输入才可复制。测试副本保持独立文件，避免指向现有安装的符号链接、联接和硬链接。
+
+```powershell
+python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $approvedRoot --include-files
+python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs --run-root runtime/ark40 --resource-manifest $manifest --http-port 31040 --hold-seconds 300
+```
+
+固定服务端首跳为 `http://127.0.0.1:31040/api/remote_config/1/prod/default/Windows/network_config`。真实 HTTP 响应已核对 `V080` 及 `gs`、`u8`、`hv`、`hu` 四项回环地址。`--hold-seconds` 给后续启动留出前台取证窗口。该窗口从服务检查成功后起算，最长 600 秒，结束时清理本轮自有服务。
+
+启动前必须确认这个构建支持的、仅对测试进程生效的首跳选择方法，并独立验证游戏和所有实际联网子进程的出站约束。静态清单用 `FwpmGetAppIdFromFileName0` 核对原安装和已有测试副本的 WFP 应用 ID 不同。WFP 路径身份可用于限定出站防护。改变连接目标另需受支持的客户端入口或已获批的重定向设施。当前 `config.ini` 是不透明安装文件，随附 Webview 配置也未提供已证实的 2.8.01 首跳覆盖。外网约束须先使用自有探针验证回环放行和其他 IPv4、IPv6、DNS 出站拒绝，再绑定准备启动的可执行文件及子进程路径。遇到无法隔离的共享组件、无法验证的地址或缺失的覆盖配置，保持启动关闭。[WFP 应用路径](https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-condition-identifiers-) · [Windows 连接重定向要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/using-bind-or-connect-redirection)
+
+工作包批准后，在已确认隔离状态的测试 Windows 用户上下文通过正常 UAC 启动原签名 `Arknights.exe`。工作目录是独立副本的 `game`。保留现有指纹门禁、身份签名与 manifest。Unity 的 `-logFile` 指向本轮目录，首跳参数须来自已验证的客户端配置。留存实际进程句柄、PID、UTC 出生时间、完整可执行路径、同轮子进程、Unity 日志、服务端回执与实际连接。结束时用原句柄和出生信息识别自有进程，先正常关闭，再由有权操作该副本的执行者处理仍存活的自有 PID。保留失败现场，移除本轮临时防护后才进入下一轮。共享服务和原安装由现有使用者管理。[Windows UAC 启动](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process?view=powershell-5.1) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
+
 ## ArkDPS 本机 Frida 探针
 
 当前源码已接入 ArkDPS 自己的 Windows x64 Frida 探针和启动管理。先以管理员权限启动 ArkDPS、选择官服 PC 并启用观察者，再正常启动游戏。等待观察者就绪后进入战斗。2026-11-22 已完成 CE-5 的逐次伤害、直接治疗、闪灵吸盾及技能窗口对账，普通 worker 已验证重连和清理。组件按游戏进程生命周期保留。[加载方式与实机覆盖](event-capture.md#arkdps-本机-frida-探针)
