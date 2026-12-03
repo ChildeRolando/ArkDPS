@@ -21,6 +21,7 @@ from stats_core import ENEMY_STATE_KINDS, Statistics
 from event_stream import EventStream, StreamGap
 from event_probe import native_autochess_context_bound, native_autochess_event_baseline
 from source_classification import classify_unmapped_source
+from terminal_counters import ROW_FIELDS, TerminalCounterResolution
 
 DAMAGE_TYPES = ('physical', 'arts', 'true', 'elemental')
 SOURCE_EVENTS = frozenset({
@@ -323,7 +324,7 @@ class BattleStatisticsAdapter:
         self.last_roster_frame = roster.frame
         self.session_switches += 1
 
-    def start_events(self, *, session, frame, sequence, allow_late_baseline=False, retained_zero_origin=False,
+    def start_events(self, zero_origin_sequence=None, /, *, session, frame, sequence, allow_late_baseline=False, retained_zero_origin=False,
                      retained_partial_prefix=None):
         """Start at the guarded frame, normally the initial native baseline."""
         reasons = []
@@ -338,8 +339,12 @@ class BattleStatisticsAdapter:
         late = self.last_game_time != self.coverage_start
         if type(retained_zero_origin) is not bool:
             reasons.append('retained zero origin must be an explicit boolean')
-        elif retained_zero_origin and (type(sequence) is not int or sequence != 0 or late):
+        elif retained_zero_origin and (type(sequence) is not int
+                or sequence != (0 if zero_origin_sequence is None else zero_origin_sequence) or late):
             reasons.append('retained native zero origin requires the initial uncommitted prefix')
+        if zero_origin_sequence is not None and (not retained_zero_origin or type(zero_origin_sequence) is not int
+                or not 0 <= zero_origin_sequence <= 9007199254740991):
+            reasons.append('invalid trusted native zero-origin baseline')
         if late and not allow_late_baseline:
             reasons.append(f'time {self.last_game_time} != coverage start {self.coverage_start}')
         partial = retained_partial_prefix
@@ -854,45 +859,7 @@ class BattleStatisticsAdapter:
         self.last_roster_frame = roster.frame
         if self.event_stream is not None and blocked and not self.source_attribution:
             self.event_stream.stop()
-        counters: dict[str, dict[str, float]] = {}
-        types_update: dict[str, dict[str, float]] = {}
-        roster_keys = {entry.cid for entry in roster.entries}
-        for row in sample.get('rows', ()):
-            cid = row.get('id')
-            if not isinstance(cid, str) or not cid:
-                continue
-            owner = self.owner_map.owners.get(cid, self.source_aliases.get(cid))
-            if owner is None or cid in blocked or owner in blocked:
-                counter = _counter(row)
-                if counter is not None:
-                    self.unattributed_output[cid] = counter
-                # Ambiguous or conflicting keys may still hide team output;
-                # only a key with no owner evidence at all can be classified.
-                classified = (classify_unmapped_source(cid, roster_keys)
-                              if owner is None and cid not in blocked else None)
-                if classified is None:
-                    self.unknown_sources.add(cid)
-                    self.non_team_sources.pop(cid, None)
-                else:
-                    self.non_team_sources[cid] = classified
-                    self.unknown_sources.discard(cid)
-                continue
-            counter = _counter(row)
-            if counter is None:
-                self.missing_fields.add(cid)
-                continue
-            if not self._register(cid, owner):
-                continue
-            self.non_team_sources.pop(cid, None)
-            if self.source_attribution:
-                self.unknown_sources.discard(cid)
-            counters[cid] = counter
-            name = row.get('name')
-            if cid == owner and name and name != owner:
-                self.presented_names[owner] = name
-            damage_types = _types(row)
-            if damage_types is not None:
-                types_update[cid] = damage_types
+        counters, types_update = self._counter_rows(sample.get('rows', ()), roster, blocked)
         if not counters and sample.get('rows') and not self.source_attribution:
             raise MappingUnavailable('统计条目存在但无法可靠归属；拒绝发布')
         if terminal:
@@ -979,6 +946,69 @@ class BattleStatisticsAdapter:
         self.last_result = self.statistics.result()
         self.finished_session = self.session
         return self.last_result
+
+    def _counter_rows(self, rows, roster, blocked):
+        """One owner/exclusion path for normal and owned terminal snapshots."""
+        counters: dict[str, dict[str, float]] = {}
+        types_update: dict[str, dict[str, float]] = {}
+        roster_keys = {entry.cid for entry in roster.entries}
+        for row in rows:
+            cid = row.get('id')
+            if not isinstance(cid, str) or not cid:
+                continue
+            owner = self.owner_map.owners.get(cid, self.source_aliases.get(cid))
+            if owner is None or cid in blocked or owner in blocked:
+                counter = _counter(row)
+                if counter is not None:
+                    self.unattributed_output[cid] = counter
+                # Ambiguous or conflicting keys may still hide team output;
+                # only a key with no owner evidence at all can be classified.
+                classified = (classify_unmapped_source(cid, roster_keys)
+                              if owner is None and cid not in blocked else None)
+                if classified is None:
+                    self.unknown_sources.add(cid)
+                    self.non_team_sources.pop(cid, None)
+                else:
+                    self.non_team_sources[cid] = classified
+                    self.unknown_sources.discard(cid)
+                continue
+            counter = _counter(row)
+            if counter is None:
+                self.missing_fields.add(cid)
+                continue
+            if not self._register(cid, owner):
+                continue
+            self.non_team_sources.pop(cid, None)
+            if self.source_attribution:
+                self.unknown_sources.discard(cid)
+            counters[cid] = counter
+            name = row.get('name')
+            if cid == owner and name and name != owner:
+                self.presented_names[owner] = name
+            damage_types = _types(row)
+            if damage_types is not None:
+                types_update[cid] = damage_types
+        return counters, types_update
+
+    def revise_terminal_counters(self, resolution, /):
+        """Apply an independently validated final snapshot, never cached rows."""
+        if (type(resolution) is not TerminalCounterResolution or self.statistics is None
+                or self.statistics.end_time is not None or resolution.frame != self.last_frame
+                or resolution.game_time != self.last_game_time
+                or self._pending_terminal_clock != (self.session, resolution.frame, resolution.game_time)):
+            raise AdapterError('终局累计证书与当前待关闭端点不符')
+        blocked = self.owner_map.unknown_token_cids | self.owner_map.ambiguous_cids | self.mapping_conflicts
+        rows = [dict(zip(ROW_FIELDS, fields)) for fields in resolution.rows]
+        counters, types = self._counter_rows(rows, self.last_roster, blocked)
+        if not counters and rows and not self.source_attribution:
+            raise MappingUnavailable('统计条目存在但无法可靠归属；拒绝发布')
+        if not self.statistics.sources.keys() <= counters.keys():
+            raise AdapterError('终局累计缺少此前已观察的统计键')
+        changed = self.statistics.revise_pending_totals(self.last_game_time, counters)
+        self.last_types.update(types)
+        self.types_current = set(types)
+        self.snapshot_revision += 1
+        return changed
 
     @staticmethod
     def _present_owners(roster: RosterSnapshot) -> set[str]:

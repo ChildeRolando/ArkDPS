@@ -161,9 +161,11 @@ def read_event_batch(observer, sequence, *, baseline=False):
                 if point is not None and isinstance(contract, NativePcProbeContract):
                     committed = getattr(observer, '_committed_sequence', None)
                     read_range = getattr(observer, 'read_round_start_range', None)
-                    if type(committed) is int and committed == 0 and callable(read_range) and sequence <= _ROUND_START_PREFIX_LIMIT:
+                    start = point['sequence']
+                    if (type(committed) is int and committed == start and callable(read_range)
+                            and type(sequence) is int and start <= sequence <= start + _ROUND_START_PREFIX_LIMIT):
                         records = []
-                        for after in range(0, sequence, _ROUND_START_READ_SIZE):
+                        for after in range(start, sequence, _ROUND_START_READ_SIZE):
                             through = min(sequence, after + _ROUND_START_READ_SIZE)
                             page = read_range(after, through)
                             if not isinstance(page, dict) or page.get('error') or page.get('stopped'):
@@ -178,8 +180,8 @@ def read_event_batch(observer, sequence, *, baseline=False):
                                 raise StreamGap('native battle-start prefix binding or range changed')
                             records.extend(page['events'])
                         batch = dict(batch, native_battle_start_events=records,
-                                     native_battle_start_read_after=0, native_battle_start_read_through=sequence,
-                                     native_battle_start_committed_sequence=0,
+                                     native_battle_start_read_after=start, native_battle_start_read_through=sequence,
+                                     native_battle_start_committed_sequence=start,
                                      native_battle_start_events_complete=True)
         elif hasattr(observer, 'read_through'):
             batch = observer.read_through(sequence)
@@ -350,7 +352,7 @@ def source_attribution_batch(drained, after, through, *, sample=None, mark=None)
         except StreamGap:
             return {}  # Ingestion reports the invalid prefix; it grants no ownership here.
         if origin is not None:
-            after, events = 0, origin[1]
+            after, events = origin[0]['sequence'], origin[1]
     return dict(source_attribution=True, settlement_version=drained.get('partial_damage_version'),
                 source_events=(
         event for event in events
@@ -570,11 +572,13 @@ class LiveEventCapture:
                     raise StreamGap('retained partial prefix cannot replace a verified zero origin')
                 if origin is not None:
                     try:
-                        hp_resolutions, components = atomic_settlement_resolutions(origin[1], version, capability)
+                        hp_resolutions, components = atomic_settlement_resolutions(origin[1], version, capability,
+                            baseline_sequence=origin[0]['sequence'])
                     except ValueError as exc:
                         raise StreamGap(str(exc)) from exc
-                self.baseline_sequence = 0 if origin is not None else partial['after'] if partial is not None else sequence
-                self.adapter.start_events(session=sample['session'], frame=sample['frame'],
+                self.baseline_sequence = origin[0]['sequence'] if origin is not None else partial['after'] if partial is not None else sequence
+                self.adapter.start_events(origin[0]['sequence'] if origin is not None else None,
+                                          session=sample['session'], frame=sample['frame'],
                                           sequence=self.baseline_sequence, allow_late_baseline=allow_late_baseline,
                                           retained_zero_origin=origin is not None, retained_partial_prefix=partial)
                 if origin is not None:

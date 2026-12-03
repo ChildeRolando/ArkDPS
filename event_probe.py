@@ -1214,16 +1214,29 @@ def native_battle_start_boundary(payload):
     point = payload.get('initial_boundary') if isinstance(payload, dict) else None
     if not isinstance(point, dict):
         return None
-    if (set(point) != {'version', 'source', 'method', 'phase', 'state', 'hooks_ready',
+    version = point.get('version')
+    fields = {'version', 'source', 'method', 'phase', 'state', 'hooks_ready',
             'native_identity', 'native_stage_id', 'native_generation', 'native_process_pid',
             'native_frame', 'native_fixed_time', 'frame', 'game_time', 'sequence', 'epoch',
             'active', 'damage_settlement_scope'}
-            or type(point.get('version')) is not int or point['version'] != 1
+    if type(version) is int and version == 2:
+        fields |= {'acknowledged_sequence', 'previous_native_generation', 'previous_damage_settlement_scope'}
+    if (set(point) != fields
+            or type(version) is not int or version not in (1, 2)
             or point.get('source') != 'native-pc-producer'
             or point.get('method') != 'BattleController.set_state' or point.get('phase') != 'leave'
             or type(point.get('state')) is not int or point['state'] != 2 or point.get('hooks_ready') is not True
             or any(type(point.get(key)) is not int or point[key] != 0
-                   for key in ('native_frame', 'frame', 'sequence', 'active'))
+                   for key in ('native_frame', 'frame', 'active'))
+            or type(point.get('sequence')) is not int or not 0 <= point['sequence'] <= 9007199254740991
+            or (version == 1 and point['sequence'] != 0)
+            or (version == 2 and (point['sequence'] <= 0
+                or type(point.get('acknowledged_sequence')) is not int
+                or point['acknowledged_sequence'] != point['sequence']
+                or any(type(point.get(previous)) is not int or type(point.get(current)) is not int
+                       or not 0 <= point[previous] < point[current]
+                       for previous, current in (('previous_native_generation', 'native_generation'),
+                                                ('previous_damage_settlement_scope', 'damage_settlement_scope')))))
             or type(point.get('game_time')) not in (int, float) or point['game_time'] != 0
             or point.get('native_fixed_time') != '0'
             or any(type(point.get(key)) is not int or point[key] < 0
@@ -1247,11 +1260,15 @@ def verified_native_battle_start(sample, drained, mark):
     if not isinstance(drained, dict) or not any(key in drained for key in fields):
         return None
     point = native_battle_start_boundary(drained)
+    start = point['sequence'] if point is not None else None
     metadata = sample.get('battle_metadata') or {}
     contract = contract_for(sample=sample, descriptor=drained.get('probe_contract'))
     if (point is None or metadata.get('platform') != 'native_pc' or type(sample.get('state')) is not int or sample['state'] != 2
             or not isinstance(contract, NativePcProbeContract) or sample.get('autochess_context')
             or not isinstance(mark, dict) or native_battle_start_boundary(mark) != point
+            or point['version'] == 2 and any(type(wire.get(key)) is not int or wire[key] != expected
+                for wire in (drained, mark)
+                for key, expected in (('partial_damage_version', 8), ('atomic_hp_settlement_version', 4)))
             or drained.get('events') != [] or drained.get('error') or drained.get('retry') or drained.get('stopped')
             or mark.get('error') or mark.get('retry') or mark.get('stopped')
             or type(mark.get('active')) is not int or mark['active'] != 0 or mark.get('active_hooks') != []
@@ -1260,21 +1277,21 @@ def verified_native_battle_start(sample, drained, mark):
                    for key in (*_ROUND_START_BINDING, 'damage_settlement_scope'))
             or point['native_stage_id'] != metadata.get('stage_id')
             or type(mark.get('epoch')) is not int or mark['epoch'] < point['epoch']
-            or type(mark.get('sequence')) is not int or not 0 <= mark['sequence'] <= _ROUND_START_PREFIX_LIMIT
+            or not _round_start_integer(mark.get('sequence')) or not start <= mark['sequence'] <= start + _ROUND_START_PREFIX_LIMIT
             or not _native_pc_mark_binding_valid(sample, mark)
             or any(type(drained.get(key)) is not int or drained[key] != expected for key, expected in (
-                ('native_battle_start_read_after', 0), ('native_battle_start_read_through', mark['sequence']),
-                ('native_battle_start_committed_sequence', 0)))
+                ('native_battle_start_read_after', start), ('native_battle_start_read_through', mark['sequence']),
+                ('native_battle_start_committed_sequence', start)))
             or drained.get('native_battle_start_events_complete') is not True):
         raise StreamGap('invalid native battle-start producer fence')
     contract.validate_binding(sample, mark, drained)
     from event_stream import baseline_barrier
     baseline_barrier(mark, sample, mark, contract=contract)
     records = drained.get('native_battle_start_events')
-    if not isinstance(records, list) or len(records) != mark['sequence']:
+    if not isinstance(records, list) or len(records) != mark['sequence'] - start:
         raise StreamGap('incomplete native battle-start prefix')
     previous_frame, previous_time = 0, 0
-    for number, record in enumerate(records, 1):
+    for number, record in enumerate(records, start + 1):
         if (not isinstance(record, dict) or type(record.get('sequence')) is not int or record['sequence'] != number
                 or type(record.get('frame')) is not int or not previous_frame <= record['frame'] <= sample['frame']
                 or type(record.get('game_time')) not in (int, float) or not isfinite(record['game_time'])

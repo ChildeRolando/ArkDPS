@@ -52,6 +52,19 @@ const links=new Map([
  [dictionary.toString()+':_entries',entryArray],
  [player.list.toString()+':_items',player.array],[group.list.toString()+':_items',group.array],[refs.toString()+':_items',refArray],
 ]);
+const terminalCounterMetadata=process.env.ARKDPS_CAPTURE_TERMINAL_COUNTERS_METADATA;
+if(terminalCounterMetadata==='ready'){
+ const stats=klass('BattleStats','',systemObject),summary=klass('CharAdvancedStats','',systemObject);
+ klass('BattleLogger','Torappu.Battle',systemObject);
+ const counterRows=generic(klass('KeyValuePair`2','System.Collections.Generic',systemObject),summary);
+ const typed=klass('List`1','System.Collections.Generic',systemObject),array=klass('Single[]','System',systemObject);
+ elements.set(counterRows.list.toString(),element(counterRows.pair));
+ links.set(stats.toString()+':charAdvancedStats',counterRows.dict);
+ links.set(summary.toString()+':outputDamageByTypeTotal',typed);
+ links.set(counterRows.list.toString()+':_items',counterRows.array);
+ links.set(counterRows.pair.toString()+':value',summary);
+ links.set(typed.toString()+':_items',array);
+}
 let classification=false;
 const apiTable={
  il2cpp_class_is_assignable_from:()=>{if(classification==='throw')throw Error('owned missing assignability');return classification;},
@@ -73,10 +86,15 @@ const context=vm.createContext({ArrayBuffer,DataView,Uint8Array,domain,ptr,Memor
   }));
  },__arkdpsReplayActive:()=>replaying,__arkdpsReplayGap:message=>{throw Error('GAP '+message);}});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../native_pc/native_event_runtime/cold_plan.js'),'utf8'),context);
+if(terminalCounterMetadata)context.arkdpsAtomicHpMain=true;
 context.meta={found,clock:object,mitigationMethods:{damageType:0x18,factories:[alloc(),alloc()]},skillCastStateMethods:{wait:0x98}};
 const metadata=vm.runInContext('__arkdpsPrepareColdMetadata(meta)',context);
 assert.equal(metadata.cold_metadata_ready,true);
 assert.equal(metadata.classes.AutoChessGameManager,found.AutoChessGameManager.toString());
+if(terminalCounterMetadata){
+ assert.equal(!!metadata.terminal_counter_types,terminalCounterMetadata==='ready');
+ if(terminalCounterMetadata!=='ready')assert(metadata.terminal_counter_setup_rejection.length>0&&metadata.terminal_counter_setup_rejection.length<=160);
+}
 // Run the production adapter setup, rather than only its builder in isolation.
 const skillData=klass('SkillData','Torappu.Battle',systemObject),fieldTable=alloc(),prefabName=alloc(),prefabType=alloc(),systemNamespace=alloc();
 write(prefabName,'prefabKey');write(fieldTable,prefabName);write(fieldTable.add(8),prefabType);types.set(prefabType.toString(),string);
@@ -116,7 +134,10 @@ if(process.argv[2]){
  context.NativePointer=Pointer;context.NativeInteger=class{};
  vm.runInContext(bridge.slice(bridge.indexOf('function __integer('),bridge.indexOf('class NativeInteger')),context);
  vm.runInContext(adapter.slice(adapter.indexOf('function nativeCapturePlan(')),context);
- const names=require('./fixtures/native_capture/hook-names.json');
+ const names=[...require('./fixtures/native_capture/hook-names.json')];
+ if(process.env.ARKDPS_CAPTURE_SHIELD_COPY==='1'){
+  context.adapterMetadata.atomic_shield_copy=true;names.push('BlockDamage.Execute');
+ }
  const capabilities={version:1,raw_collection:'all',lowered_projections:['live_scope_guards','same_point_class_ancestry','open_parent_checkpoint','token_host_and_character_form','full_native_binding','current_buff_and_blackboard_keys','consumer_edge_evidence']};
  const plans=[];
  for(const name of names){
@@ -129,4 +150,6 @@ if(process.argv[2]){
  }
  fs.writeFileSync(process.argv[2],JSON.stringify({kind:'owned metadata production Prepare/Builder/finalizer compiler oracle; fake capabilities only',hook_names:names.length,contracts:plans.length,plans},null,2));
 }
-process.stdout.write(JSON.stringify({metadata_ready:true,generic_instantiations:2,replay_live_reads:reads-before.reads,replay_native_calls:calls-before.calls})+'\n');
+process.stdout.write(JSON.stringify({metadata_ready:true,generic_instantiations:terminalCounterMetadata==='ready'?3:2,
+ ...(terminalCounterMetadata?{terminal_counter_ready:!!metadata.terminal_counter_types,terminal_counter_setup_rejection:metadata.terminal_counter_setup_rejection}:{}),
+ replay_live_reads:reads-before.reads,replay_native_calls:calls-before.calls})+'\n');

@@ -196,6 +196,29 @@ def test_state3_destroy_tail_is_journaled_then_consumed_then_ack_without_native_
     assert not runtime.sessions.pop_archives()
 
 
+def test_skill_only_destroy_tail_does_not_certify_cached_native_counters():
+    # dev.23 TW-8 closed with three skill ends after the last native counter
+    # snapshot. A tail with no damage is not an independent counter read.
+    current, runtime, observer, records, calls, closed = pending_battle()
+    records.extend(dict(sequence=number, frame=31, game_time=11., source='a',
+                        kind='skill_end', amount=1, proof=dict(method=method))
+                   for number, method in enumerate(
+                       ('Character.OnSkillFinish', 'BasicSkill.OnCastFinish', 'Character.OnAfterSkill'), 2))
+    closed[0] = True
+    current.lifecycle['battle'] = None
+    final = runtime.poll(current, observer)
+    assert final.kind == 'end'
+    archive, = runtime.sessions.pop_archives()
+    assert archive['event_status'] == 'finished'
+    assert archive['metadata']['terminal_ack_status'] == 'confirmed'
+    assert archive['metadata']['event_source_final_watermark']['sequence'] == 4
+    assert archive['metadata']['native_counter_watermark']['sequence'] == 1
+    assert archive['metadata']['final_counter_status'] == 'unknown'
+    assert not archive['statistics']['totals_complete']
+    assert runtime.sessions.adapter.statistics.sources['a']['values']['damage'] == 20.
+    assert runtime.sessions.adapter.event_stream.sequence == 4
+
+
 def test_lost_terminal_ack_retries_same_ticket_without_ordinary_mark_binding_or_double_consumption(monkeypatch):
     current, runtime, observer, records, calls, closed = pending_battle()
     records.append(damage(2, 3.))

@@ -360,9 +360,15 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         ||profile=="skill_transition"||profile=="buff"||profile=="shield"||profile=="formula"||profile=="boundary";
     const bool consumer_edges=(required_mask&64u)!=0;
     const auto hook_name=source.value("name",std::string());
+    const bool buff_writeback=source.value("shield_copy_writeback",false);
+    if(buff_writeback&&(profile!="buff"||hook_name!="Buff.OnTakeDamage"||result.plan->arg_count!=2||result.plan->arg_mask!=3))
+        throw std::runtime_error("shield copy writeback lacks the exact borrowed Buff Modifier");
+    const bool shield_resources=source.value("shield_resource_modes",false);
+    if(shield_resources&&(profile!="shield"||hook_name!="BlockDamage.Execute"||result.plan->arg_count!=4||result.plan->arg_mask!=11))
+        throw std::runtime_error("shield resource modes lack the exact Execute Snapshot");
     const bool finish_callback=profile=="lifecycle"&&(hook_name=="Enemy.OnFinish"||hook_name=="Entity.OnFinish");
     const bool target_callback=hook_name=="Unit.OnTakeDamage"||hook_name=="Entity.OnTakeDamage";
-    const bool shield_callback=profile=="shield"&&hook_name=="BlockDamage._AssignDynamicVar";
+    const bool shield_callback=profile=="shield"&&(hook_name=="BlockDamage._AssignDynamicVar"||hook_name=="BlockDamage.Execute");
     if(consumer_edges && !((profile=="buff"&&hook_name=="Buff.OnTakeDamage")
             ||(profile=="modifier"&&target_callback)||shield_callback||(profile=="formula"&&
             (hook_name=="BattleFormula.CalculateDamage"||hook_name=="BattleFormula.CalculateDamageNoEvent"
@@ -469,7 +475,7 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             ||cold.fields[2].kind!=Kind::projection_tree || !cold.fields[0].required || cold.fields[1].required
             ||!cold.fields[2].required ||cold.fields[0].projection_root!=cold.fields[2].projection_root)
             throw std::runtime_error("cold native binding is not independently bracketed");
-        unsigned clocks=0,publication_clocks=0;bool gated_class=false,parent=false,host=false,cid=false,flags=false,buff=false,keys=false;
+        unsigned clocks=0,publication_clocks=0,shield_mode_fields=0,shield_key_edges=0;bool gated_class=false,parent=false,host=false,cid=false,flags=false,buff=false,keys=false;
         for(unsigned i=0;i<source.at("fields").size();++i){
             const auto& value=source.at("fields")[i];const auto& field=result.plan->fields[i];
             const auto role=value.at("role").get<std::string>(),name=value.value("name",std::string());
@@ -495,13 +501,37 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             cid|=name=="source.data.cid"&&field.kind==Kind::utf16;
             flags|=name=="source.data.flags"&&field.bytes==2;
             buff|=field.root==Root::parent_ref&&field.root_index==0;
-            keys|=field.kind==Kind::utf16_array&&field.stop_at_dynamic;
+            const bool full_shield_keys=shield_resources&&name=="blackboard.entries"
+                &&field.root_index==1&&field.depth==1&&field.pointer_offsets[0]==0x10&&field.offset==0x20
+                &&field.max_count==128&&field.element_bytes==24&&field.element_pointer_offset==0;
+            keys|=field.kind==Kind::utf16_array&&(field.stop_at_dynamic||full_shield_keys);
+            if(shield_resources&&(field.phase==Phase::entry||field.phase==Phase::leave)){
+                const bool opening=field.phase==Phase::entry;
+                const auto root=opening?Root::arg:Root::entry_ref;
+                if(full_shield_keys&&field.kind==Kind::utf16_array&&field.root==root&&!field.stop_at_dynamic)
+                    shield_key_edges|=opening?1u:2u;
+                unsigned bit=0;
+                if(field.kind==Kind::bytes&&field.root==root&&field.depth==0&&role=="body"){
+                    if(field.root_index==0){
+                        if(name=="shield.node"&&field.offset==0&&field.bytes==8)bit=1;
+                        if(name=="shield.mode_dynamic"&&field.offset==0x18&&field.bytes==1)bit=2;
+                        if(name=="shield.mode_negative"&&field.offset==0x19&&field.bytes==1)bit=4;
+                        if(name=="shield.mode_fixed"&&field.offset==0x1a&&field.bytes==1)bit=8;
+                    }
+                    if(name=="shield.snapshot_buff"&&field.root_index==3&&field.offset==0x10&&field.bytes==8)bit=16;
+                }
+                bit<<=opening?0:5;
+                if(shield_mode_fields&bit)throw std::runtime_error("duplicated shield resource owner field");
+                shield_mode_fields|=bit;
+            }
         }
+        if(shield_resources&&(shield_mode_fields!=1023u||shield_key_edges!=3u))
+            throw std::runtime_error("shield modes lack exact node, Snapshot and full resource keys on both edges");
         for(unsigned i=0;i<cold.projection_count;++i)gated_class|=cold.projections[i].gate!=TypeGate::none&&cold.projections[i].expected_class;
         if((required_mask&1u)&&clocks!=(sampling?48u:15u))
             throw std::runtime_error(sampling?"live sample lacks independent checkpoint clocks":"live scope lacks independent entry/leave clocks");
         if(consumer_edges) {
-            const unsigned expected=profile=="buff"?12u:hook_name=="BattleFormula.CalculateDamageInternal"?15u:0u;
+            const unsigned expected=profile=="buff"&&!buff_writeback?12u:hook_name=="BattleFormula.CalculateDamageInternal"?15u:0u;
             if(clocks!=15u || publication_clocks!=expected)
                 throw std::runtime_error("consumer clocks do not match callback/publication boundaries");
         }

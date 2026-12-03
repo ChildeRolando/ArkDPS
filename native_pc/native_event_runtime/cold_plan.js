@@ -174,9 +174,26 @@ function __arkdpsPrepareColdMetadata(meta){
  list(concrete(group.value));
  const unordered=concrete(layouts.UnitManager['<characters>k__BackingField']);
  const u=layout(unordered,'UnorderedArray`1','Torappu',3,[[0,'m_items',0x10,[29]],[2,'<count>k__BackingField',0x20,[8]]]);concrete(u.m_items);
+ let terminalCounterTypes=null,terminalCounterSetupRejection=null;
+ if(globalThis.arkdpsAtomicHpMain===true){
+  try{
+  // Setup-only verification for the optional owned Destroy counter leaf.
+  // The regular cold tree deliberately keeps its existing header-only shape.
+  const stats=need('BattleStats',''),summary=need('CharAdvancedStats',''),logger=need('BattleLogger','Torappu.Battle');
+  const s=layout(stats,'BattleStats','',44,[[5,'charAdvancedStats',0x30,[21]],[23,'totalHeal',0xb8,[12]],[24,'totalDamage',0xbc,[12]]]);
+  const c=layout(summary,'CharAdvancedStats','',12,[[2,'outputDamageTotal',0x20,[12]],[5,'outputDamageByTypeTotal',0x38,[21]]]);
+  layout(logger,'BattleLogger','Torappu.Battle',46,[[4,'m_controller',0x18,[18]],[7,'m_stats',0x30,[18]]]);
+  const rows=concrete(s.charAdvancedStats),types=concrete(c.outputDamageByTypeTotal),r=list(rows,true);
+  const pair=generic(r._items.data);
+  layout(pair,'KeyValuePair`2','System.Collections.Generic',2,[[0,'key',0x10,[14]],[1,'value',0x18,[18]]]);
+  list(types);
+  terminalCounterTypes=Object.fromEntries(Object.entries({stats,summary,logger,rows,types}).map(([key,k])=>[key,k.toString()]));
+  }catch(error){terminalCounterSetupRejection=('counter_layout_not_ready:'+String(error?.message??error)).slice(0,160);}
+ }
  __arkdpsSealClassHierarchy(parents);
  return {classes:Object.fromEntries(Object.entries(classes).filter(([,k])=>k&&!k.isNull()).map(([name,k])=>[name,k.toString()])),
-  cold_metadata_ready:true};
+  cold_metadata_ready:true,...(globalThis.arkdpsAtomicHpMain===true?{terminal_counter_setup_rejection:terminalCounterSetupRejection}:{}),
+  ...(terminalCounterTypes?{terminal_counter_types:terminalCounterTypes}:{})};
 }
 function __arkdpsBuildColdCapturePlan(metadata){
  if(metadata.cold_metadata_ready!==true)throw new Error('cold capture metadata was not verified');

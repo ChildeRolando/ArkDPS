@@ -58,6 +58,15 @@ int main(int argc,char** argv){
    if(plan["profile"]=="shield") {
       bad=plan;auto& fields=bad["fields"];
       fields.erase(std::remove_if(fields.begin(),fields.end(),[](const auto& f){return f.at("kind")=="utf16_array";}),fields.end());reject(bad);
+      if(plan.value("shield_resource_modes",false)){
+          bad=plan;bad.erase("shield_resource_modes");reject(bad);
+          bad=plan;bad["arg_mask"]=10;reject(bad);
+          for(const auto& name:{"shield.node","shield.mode_dynamic","shield.mode_negative","shield.mode_fixed","shield.snapshot_buff"}){
+              bad=plan;auto& typed=bad["fields"];
+              typed.erase(std::remove_if(typed.begin(),typed.end(),[&](const auto& f){return f.value("name",std::string())==name&&f.at("phase")=="leave";}),typed.end());reject(bad);
+          }
+          bad=plan;for(auto& field:bad["fields"])if(field.value("name",std::string())=="blackboard.entries")field["max_count"]=127;reject(bad);
+      }
    }
    if(plan["profile"]=="boundary") {bad=plan;bad.erase("entry_roots");reject(bad);}
    if(plan["profile"]=="hp") {

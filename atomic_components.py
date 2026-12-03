@@ -8,8 +8,16 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import json
 import re
+from struct import pack, unpack
 
 MAX_COMPONENT_BYTES = 2 * 1024 * 1024
+
+
+def _float32(value):
+    try:
+        return unpack('<f', pack('<f', value))[0]
+    except OverflowError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,7 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
               'source_instance_uid', 'nominal', 'mitigation', 'shield_layers', 'terminal'}
     layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
                     'before', 'after', 'absorbed', 'incoming'}
+    layer_v2_fields = layer_fields | {'source_mode', 'debit_mode', 'assignment_input'}
     for fact in facts:
         _require(type(fact) is dict and fact.keys() == fields and type(fact['version']) is int
                  and fact['version'] == 1 and _integer(fact['frame_id']), 'invalid component fields')
@@ -109,8 +118,9 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
             _require(total_layers <= MAX_FRAMES, 'root shield layer budget exceeded')
             observed_shield = 0.0 if shield else None
             for layer in shield:
-                _require(type(layer) is dict and layer.keys() == layer_fields
-                         and type(layer['version']) is int and layer['version'] == 1
+                _require(type(layer) is dict and type(layer.get('version')) is int
+                         and layer['version'] in (1, 2)
+                         and layer.keys() == (layer_fields if layer['version'] == 1 else layer_v2_fields)
                          and isinstance(layer['layer_id'], str)
                          and re.fullmatch(r'0x[0-9a-fA-F]{1,16}', layer['layer_id'])
                          and int(layer['layer_id'], 16) > 0
@@ -119,12 +129,30 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                          and _integer(layer['entry_order']) and _integer(layer['exit_order'])
                          and layer['entry_order'] < layer['exit_order']
                          and all(_number(layer[key], positive=True)
-                                 for key in ('before', 'after', 'absorbed', 'incoming'))
+                                 for key in ('before', 'absorbed', 'incoming'))
                          and layer['absorbed'] > 0 and layer['absorbed'] <= layer['before']
-                         and layer['absorbed'] <= layer['incoming']
-                         and layer['before'] >= layer['after']
-                         and abs(layer['before'] - layer['after'] - layer['absorbed']) <= .01,
+                         and layer['absorbed'] <= layer['incoming'],
                          'invalid shield layer receipt')
+                if layer['version'] == 1:
+                    _require(_number(layer['after'], positive=True)
+                             and layer['before'] >= layer['after']
+                             and abs(layer['before'] - layer['after'] - layer['absorbed']) <= .01,
+                             'invalid shield layer receipt')
+                else:
+                    # The dynamic assignment may debit the entire incoming
+                    # amount and become negative. Only the captured absorbed
+                    # argument supplies shield damage, never this counter delta.
+                    _require(type(layer['source_mode']) is str and layer['source_mode'] in ('dynamic', 'fixed')
+                             and type(layer['debit_mode']) is str and layer['debit_mode'] in ('absorbed', 'incoming')
+                             and layer['before'] > 0 and _float32(layer['before']) == layer['before']
+                             and _number(layer['after']) and _float32(layer['after']) == layer['after']
+                             and _number(layer['assignment_input']) and layer['assignment_input'] > 0
+                             and layer['absorbed'] <= layer['assignment_input']
+                             and (layer['debit_mode'] == 'incoming' or layer['after'] >= 0)
+                             and abs(layer['assignment_input'] - layer['before']) <= .01
+                             and layer['after'] == _float32(layer['assignment_input'] - layer[
+                                 'absorbed' if layer['debit_mode'] == 'absorbed' else 'incoming']),
+                             'invalid shield layer v2 receipt')
                 key = int(layer['layer_id'], 16)
                 identity = (layer['buff_uid'], layer['buff_key'], target['target_uid'])
                 bucket = layers.setdefault(key, (identity, []))
@@ -202,7 +230,11 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
     for _, receipts in layers.values():
         receipts.sort(key=lambda layer: layer['entry_order'])
         for left, right in zip(receipts, receipts[1:]):
+            # V2 dynamic reads the very same stored Float32 output. A fresh
+            # fixed input may differ; the V1 tolerance remains unchanged.
+            continuous = (abs(left['after'] - right['before']) <= .01 if right['version'] == 1 else
+                          right['source_mode'] == 'fixed' or left['after'] == right['before'])
             _require(left['exit_order'] <= right['entry_order']
-                     and abs(left['after'] - right['before']) <= .01,
+                     and continuous,
                      'overlapping, repeated or disconnected shield layer receipts')
     return result

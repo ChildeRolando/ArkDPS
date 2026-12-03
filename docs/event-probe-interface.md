@@ -195,3 +195,10 @@ Sessions 只消费已取得的事务，不调用 observer。初始化用 anchor 
 普通审计 `native_hook_request_failed` 保留 `replay_hook_id/edge/ticket/role_id/checkpoint/field_id/gap_count`、`metadata_read_size`、点分隔 `replay_reason_codes` 和 `replay_script_lines`（文件码1=event-probe，2=native-bridge）。field=-1表示自动选择；role=0表示未映射。原因码1..19依次为：cold metadata缺失、冻结metadata缺失、cold class identity、witness、optional字段、parent checkpoint、point、read、冲突观察、native structural、无效几何、禁止写/调用/分配、mode epoch、lease、provider、ancestry、cold binding、参数、health；0为未分类，30为未附加JS缺口的失败，31为归约完整但receiver对象/identity不匹配。不会传token、地址、原始异常文本、原始stack或源代码。
 
 这些字段定位失败发生位置，不证明缺失字段的业务根因。失败回执不取代native独立poison验证，planned unreadable/changed_guard的既有处理不变。
+
+
+## 受控普通 PC 的第二局真实零点
+
+能力 4 的普通 PC 源可以在真实 `BattleController.set_state` 返回 Playing、双边时钟均为帧 0 时提供 `initial_boundary.version=2`。它的 `sequence` 是新局实际开始时的全局业务水位，不要求整个观察者重置为零；`acknowledged_sequence` 必须等于该水位，入口与返回序号不变，上一 generation／settlement scope 均已明确前进，且没有活动回调。`previous_native_generation`、`previous_damage_settlement_scope` 记录实际入口标量，不借旧局记录作新局事件。
+
+读取器还必须已经确认同一开始水位，只读取 `(start_sequence, current_sequence]` 的完整连续新 scope 前缀。上限是相对 100000 笔，并保留 JS 安全整数、分页绑定、时钟、身份和原始记录检查；canonical HP 的 fresh floor 同步该开始水位。真实起点通过内部位置参数进入原适配器，不由原始字段或 `retained_zero_origin=True` 单独授权。默认 v7 与能力 1/2/3 不采用 v2；旧 version 1 的全局零序号契约不变。以前缺证的录制不会因新 parser 自动补证。

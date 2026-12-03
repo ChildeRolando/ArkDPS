@@ -78,19 +78,27 @@ function captureNativeInitialBoundary(invocation){
    return reject('controller_mismatch');
   if(invocation.nativeStateController.add(0x228).readS32()!==2)return reject('not_playing');
   if(binding.native_frame!==0||binding.native_fixed_time!=='0')return reject('not_frame_zero');
-  if(sequence!==0)return reject('events_precede_initial_boundary');
+  const observedSequence=sequence,transition=invocation.nativeInitialTransition;
+  if(observedSequence!==0&&(!atomicHpMain||!transition||transition.sequence!==observedSequence||
+     transition.acknowledged!==observedSequence||eventStore.acknowledged!==observedSequence||
+     !Number.isSafeInteger(transition.generation)||binding.native_generation<=transition.generation||
+     !Number.isSafeInteger(transition.scope)||damageSettlementScope<=transition.scope))
+   return reject('events_precede_initial_boundary');
   const observedEpoch=epoch,observedScope=damageSettlementScope;
   const after=nativeBinding();
-  if(!after||after.native_frame!==0||after.native_fixed_time!=='0'||active||sequence!==0
+  if(!after||after.native_frame!==0||after.native_fixed_time!=='0'||active||sequence!==observedSequence
+     ||observedSequence!==0&&eventStore.acknowledged!==observedSequence
      ||epoch!==observedEpoch||damageSettlementScope!==observedScope
      ||!sameNativeInitialScope(after,{...binding,damage_settlement_scope:observedScope})
      ||invocation.nativeStateController.add(0x228).readS32()!==2)
    return reject('initial_observation_changed');
-  nativeInitialBoundary=Object.freeze({version:1,source:'native-pc-producer',method:'BattleController.set_state',
+  nativeInitialBoundary=Object.freeze({version:observedSequence===0?1:2,source:'native-pc-producer',method:'BattleController.set_state',
    phase:'leave',state:2,hooks_ready:true,native_identity:Object.freeze({...after.native_identity}),
    native_stage_id:after.native_stage_id,native_generation:after.native_generation,
    native_process_pid:after.native_process_pid,native_frame:0,native_fixed_time:'0',
-   frame:0,game_time:0,sequence:0,epoch:observedEpoch,active:0,damage_settlement_scope:observedScope});
+   frame:0,game_time:0,sequence:observedSequence,epoch:observedEpoch,active:0,damage_settlement_scope:observedScope,
+   ...(observedSequence!==0?{acknowledged_sequence:observedSequence,
+    previous_native_generation:transition.generation,previous_damage_settlement_scope:transition.scope}:{})});
   countNativeInitial('captured');nativeInitialDiagnostics.last_rejection=null;
  }catch(e){reject('initial_observation_unreadable');}
 }
@@ -189,6 +197,7 @@ function prepareNativeCaptureMetadata(meta){
  if(!stringClass||stringClass.isNull()||className(stringClass)!=='String'||stringClass.add(0x18).readPointer().readCString()!=='System')
   throw new Error('capture String metadata unavailable');
  nativeCaptureMetadata={clock:meta.clock,string_class:stringClass.toString(),coalesce_enemy_hp:coalesceEnemyHp,collect_enemy_hp_changes:collectEnemyHpChanges,skill_offsets:{...meta.skillF},
+  atomic_shield_copy:meta.atomic_shield_copy===true,
   character_data_offset:nativePcEventLayout.characterData,enemy_tile_offset:nativePcEventLayout.enemyTile,
   skill_wait:meta.skillCastStateMethods?.wait??null,attack_type_offset:meta.mitigationMethods?.damageType??null,
   factory_addresses:meta.mitigationMethods?.factories?.map(x=>x.toString())??[],
@@ -356,6 +365,12 @@ function prepareNativeCaptureHook(address,callbacks){
 
 }
 const probeAdapter={
+ captureTerminalCounters:captureNativeTerminalCounters,
+ terminalCounterReadiness(){
+  const ready=!!nativeCaptureMetadata?.terminal_counter_types;
+  return {ready,setup_rejection:ready?null:nativeCaptureMetadata?.terminal_counter_setup_rejection??
+   (globalThis.arkdpsNativeAsyncCapture===true?'counter_layout_not_ready':'native_owned_capture_unavailable')};
+ },
  capturedTerminalRecord:capturedNativeTerminalRecord,
  verifiedSamplingCheckpoint(record){
   return typeof __arkdpsVerifiedSamplingCheckpoint==='function'&&__arkdpsVerifiedSamplingCheckpoint(record)===true;
@@ -430,6 +445,10 @@ const probeAdapter={
  },
  enterTerminalStateHook(invocation,args){
   beginEnemyHook('BattleController.set_state');invocation.nativeStateHook=true;
+  // This entry witness precedes the owned playing transition and its scope
+  // reset. A later global sequence alone cannot establish a fresh zero point.
+  invocation.nativeInitialTransition=atomicHpMain?Object.freeze({sequence,acknowledged:eventStore.acknowledged,
+   generation:nativeGeneration,scope:damageSettlementScope}):null;
   try{invocation.nativePreviousState=args[0].add(0x228).readS32();}catch(e){invocation.nativePreviousState=null;}
  },
  observeTerminalState(args,state,identity){
@@ -452,7 +471,7 @@ const probeAdapter={
 function nativeCapturePlan(name,address,metadata){
  const characterDataOffset=metadata.character_data_offset??0x538,enemyTileOffset=metadata.enemy_tile_offset??0x360;
  const normalized=name.replace(/^hp\./,'').replace(/^enemy entry /,'Enemy.');
- const fields=[],globals=[metadata.clock.toString()];let next=1;
+ const fields=[],globals=[metadata.clock.toString()];let next=1,counterProjections=null;
  const add=(phase,role,root,index,path,offset,bytes,extra={})=>{
   const field={field_id:next++,phase,role:extra.guard_id?role:(phase==='checkpoint'?'parent.body':'body'),name:role,root,root_index:index,pointer_offsets:[...path],offset,bytes,kind:'bytes',guard_id:0,guard_side:'none',required:true,...extra};
   fields.push(field);return field.field_id;
@@ -496,6 +515,19 @@ function nativeCapturePlan(name,address,metadata){
    if(origin||offset!==0x80)add(phase,'modifier',root,index,[],offset,bytes);
   if(source)entity(phase,'source',index,[0],true,null,sourceData,{born:false,hp:false});
   entity(phase,'target',index,[0x10],true,null,false,{born:false});
+ };
+ const shieldBuff=(phase,root,index=0)=>{
+  for(const [name,offset,bytes] of [['class',0,8],['source',0x18,8],['blackboard',0xb8,8],['key_pointer',0x208,8],['uid',0x218,4],['shield',0x27c,1]])
+   add(phase,'buff.'+name,root,index,[],offset,bytes,{required:false});
+  add(phase,'buff.key',root,index,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
+  entity(phase,'buff.source_actor',index,[0x18],true,root,'uid',{born:false,hp:false});
+ };
+ const shieldModifier=(phase,index,base=0)=>{
+  const root=phase==='entry'?'arg':'entry_ref';
+  for(const [offset,bytes] of [[0,8],[0x10,8],[0x30,8],[0x60,4],[0x68,4],[0x70,4]])
+   add(phase,'shield.modifier',root,index,[],base+offset,bytes,{required:false});
+  entity(phase,'shield.source',index,[base],true,null,false,{born:false,hp:false});
+  entity(phase,'shield.target',index,[base+0x10],true,null,false,{born:false,hp:false});
  };
  const attr=(phase,index,entryAll=false)=>{
   const root=phase==='entry'?'arg':'entry_ref',path=[0xb0,0x68];
@@ -560,32 +592,35 @@ function nativeCapturePlan(name,address,metadata){
  }else if(normalized==='Buff.OnTakeDamage'){
   // This callback owns only the opaque Buff stack and its opening time.
   // BlockDamage copies the Buff/blackboard at its own child checkpoint.
-  profile='buff';clock('entry');clock('leave',true);
- }else if(normalized==='BlockDamage._AssignDynamicVar'){
+  profile='buff';clock('entry');clock('leave',!metadata.atomic_shield_copy);
+  if(metadata.atomic_shield_copy)for(const phase of ['entry','leave']){
+   shieldBuff(phase,phase==='entry'?'arg':'entry_ref');shieldModifier(phase,1);
+  }
+ }else if(normalized==='BlockDamage._AssignDynamicVar'||normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy){
   profile='shield';
   for(const phase of ['entry','leave']){
    clock(phase);const root=phase==='entry'?'arg':'entry_ref';
+   if(normalized==='BlockDamage.Execute'){
+    add(phase,'shield.node',root,0,[],0,8,{required:false});
+    for(const [name,offset] of [['dynamic',0x18],['negative',0x19],['fixed',0x1a]])
+     add(phase,'shield.mode_'+name,root,0,[],offset,1,{required:false});
+    add(phase,'shield.snapshot_buff',root,3,[],0x10,8,{required:false});
+   }
    // The Buff is held by this callback's native TLS parent until its return.
    // Copy both identities here; a later parent/child replay cannot supply them.
-   for(const [name,offset,bytes] of [['class',0,8],['source',0x18,8],['blackboard',0xb8,8],['key_pointer',0x208,8],['uid',0x218,4],['shield',0x27c,1]])
-    add(phase,'buff.'+name,'parent_ref',0,[],offset,bytes,{required:false});
-   add(phase,'buff.key','parent_ref',0,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
-   entity(phase,'buff.source_actor',0,[0x18],true,'parent_ref','uid',{born:false,hp:false});
-   if(phase==='entry'){
+   shieldBuff(phase,'parent_ref');
+   if(phase==='entry'&&normalized==='BlockDamage._AssignDynamicVar'){
     add(phase,'modifier.target',root,2,[],0x10,8);
     add(phase,'modifier.amount',root,2,[],0x30,8);
     add(phase,'modifier.target.uid',root,2,[0x10],0x18,4,{required:false});
    }
    // Missing component identity affects shield evidence, never HP settlement.
-   for(const [offset,bytes] of [[0,8],[0x10,8],[0x30,8],[0x60,4],[0x68,4],[0x70,4]])
-    add(phase,'shield.modifier',root,2,[],offset,bytes,{required:false});
-   entity(phase,'shield.source',2,[0],true,null,false,{born:false,hp:false});
-   entity(phase,'shield.target',2,[0x10],true,null,false,{born:false,hp:false});
+   shieldModifier(phase,normalized==='BlockDamage.Execute'?3:2,normalized==='BlockDamage.Execute'?0x20:0);
    // Count alone cannot detect an entries-array replacement with the same
    // number of keys. Independently bracket the held array pointer as well.
    add(phase,'blackboard.array_open',root,1,[],0x10,8,{guard_id:3,guard_side:'before'});
    const count=add(phase,'blackboard.count',root,1,[],0x18,4,{guard_id:2,guard_side:'before'});
-   add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,stop_utf16_literal:'dynamic',guard_id:2,guard_side:'member'});
+   add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,...(normalized==='BlockDamage.Execute'?{}:{stop_utf16_literal:'dynamic'}),guard_id:2,guard_side:'member'});
    add(phase,'blackboard.close',root,1,[],0x18,4,{guard_id:2,guard_side:'after'});
    add(phase,'blackboard.array_close',root,1,[],0x10,8,{guard_id:3,guard_side:'after'});
   }
@@ -634,6 +669,15 @@ function nativeCapturePlan(name,address,metadata){
     add(phase,'terminal.old_logger_stats','entry_ref',8,[],0x30,8,{required:false});
     add(phase,'terminal.old_stage_pointer','entry_ref',9,[],0x18,8,{required:false});
     add(phase,'terminal.stage_text','entry_ref',9,[0x18],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false,role:'terminal.stage_text'});
+    if(metadata.terminal_counter_types){
+     counterProjections=nativeTerminalCounterProjections(metadata);
+     add(phase,'terminal.counter_clock_open','global_slot',0,[],0,12,{guard_id:5,guard_side:'before',required:false});
+     add(phase,'terminal.counter_singleton_open','absolute',0,[0x58,0xb8],0,8,{absolute_address:metadata.classes.BattleController,guard_id:6,guard_side:'before',required:false});
+     add(phase,'terminal.counter_open','entry_ref',0,[],0,0,{kind:'projection_tree',projection_root:0,guard_id:4,guard_side:'before',required:false});
+     add(phase,'terminal.counter_close','entry_ref',0,[],0,0,{kind:'projection_tree',projection_root:0,guard_id:4,guard_side:'after',required:false});
+     add(phase,'terminal.counter_singleton_close','absolute',0,[0x58,0xb8],0,8,{absolute_address:metadata.classes.BattleController,guard_id:6,guard_side:'after',required:false});
+     add(phase,'terminal.counter_clock_close','global_slot',0,[],0,12,{guard_id:5,guard_side:'after',required:false});
+    }
    }
 
   }
@@ -641,12 +685,13 @@ function nativeCapturePlan(name,address,metadata){
  let argMask=1,argCount=1;
  const argumentsFor=(count,mask=(1<<count)-1)=>{argCount=count;argMask=mask;};
  if(profile==='modifier')argumentsFor(2);
+ else if(profile==='buff'&&metadata.atomic_shield_copy)argumentsFor(2);
  else if(normalized==='Entity.OnAttributeDirty')argumentsFor(3);
  else if(['Enemy.OnFinish','Entity.OnFinish','BattleController.set_state'].includes(normalized))argumentsFor(2);
  else if(profile==='skill_cast')argumentsFor(3,5);
  else if(normalized==='Character.OnAfterSkill')argumentsFor(3);
  else if(normalized==='BattleController.OnCharacterFinished')argumentsFor(3,6);
- else if(profile==='shield')argumentsFor(5,22);
+ else if(profile==='shield')argumentsFor(normalized==='BlockDamage.Execute'?4:5,normalized==='BlockDamage.Execute'?11:metadata.atomic_shield_copy?31:22);
  else if(normalized==='BattleFormula.CalculateDamage')argumentsFor(5);
  else if(normalized==='BattleFormula.CalculateDamageNoEvent')argumentsFor(3);
  else if(normalized==='BattleFormula.CalculateDamageInternal')argumentsFor(4,9);
@@ -655,9 +700,11 @@ function nativeCapturePlan(name,address,metadata){
   if(overload<0)throw new Error('unverified factory overload address');argumentsFor(overload+8,overload===0?183:367);
  }
  return {schema_version:1,complete:false,raw_collection:'all',name:normalized,address:address.toString(),abi:'win64-gp',profile,arg_count:argCount,arg_mask:argMask,
-  globals,fields,max_bytes:profile==='shield'?131072:65536,max_reads:4096,
+  globals,fields,...(counterProjections?{projections:counterProjections}:{}),max_bytes:counterProjections?1048576:profile==='shield'?131072:65536,max_reads:counterProjections?65536:4096,
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
   metadata:{classes:metadata.classes,skill_offsets:metadata.skill_offsets,attack_type_offset:metadata.attack_type_offset},
+  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
+  ...(normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy?{shield_resource_modes:true}:{}),
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
   ...(metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
   ...(normalized==='BattleController.set_state'?{force_cold_boundary:{phase:'leave',condition:'arg_equals',arg_index:1,value:2}}:{}),
@@ -667,6 +714,84 @@ function nativeCapturePlan(name,address,metadata){
   // reject installation until it can capture them, never ignore or sync-fallback.
   required_projections:[...(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage')?['consumer_edge_evidence']:['live_scope_guards']),
    'same_point_class_ancestry',...(profile==='modifier'?['open_parent_checkpoint',...(!normalized.endsWith('.OnTakeDamage')?['token_host_and_character_form']:[])]:[]),...(profile==='boundary'?['full_native_binding']:[]),...(profile==='shield'?['current_buff_and_blackboard_keys']:[])]};
+}
+function nativeTerminalCounterProjections(metadata){
+ const kinds=metadata.terminal_counter_types;
+ const object=(path,bytes,children=[],extra={})=>({kind:'object',pointer_offsets:path,offset:0,bytes,max_visits:1,children,...extra});
+ const scalar=(offset,bytes,visits=1)=>object([],bytes,[],{offset,max_visits:visits});
+ const typed=(klass,path,bytes,children=[],extra={})=>object(path,bytes,children,{gate:'exact',expected_class:klass,...extra});
+ const array=(bytes,count,visits,children=[])=>({kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,
+  items_offset:0x10,data_offset:0x20,element_bytes:bytes,max_count:count,max_visits:visits,children});
+ const text={kind:'utf16',pointer_offsets:[0],offset:0,bytes:0,max_visits:128,
+  expected_class:metadata.string_class,max_units:110,children:[]};
+ const types=typed(kinds.types,[0x38],32,[object([0x10],32,[],{max_visits:128}),array(4,6,128)],{max_visits:128});
+ const summary=typed(kinds.summary,[8],8,[scalar(0x20,4,128),types],{max_visits:128});
+ const pair=object([],16,[text,summary],{max_visits:128});
+ const rows=typed(kinds.rows,[0x30],32,[object([0x10],32,[],{allow_null:true}),array(16,128,1,[pair])]);
+ const stats=typed(kinds.stats,[0x30],8,[scalar(0xb8,8),rows]);
+ const logger=typed(kinds.logger,[0xe0],0x38,[stats]);
+ const root=typed(metadata.classes.BattleController,[],0x18,[object([0x10],48),logger,object([0x160],8),scalar(0x228,4)]);
+ const projections=[];
+ function flatten(node,index=0){
+  const {children,...value}=node,begin=projections.length;
+  for(const child of children)projections.push(null);
+  projections[index]={...value,child_begin:begin,child_count:children.length};
+  children.forEach((child,i)=>flatten(child,begin+i));
+ }
+ projections.push(null);flatten(root);return projections;
+}
+function captureNativeTerminalCounters(candidate){
+ if(globalThis.arkdpsAtomicHpMain!==true||!nativeCaptureMetadata?.terminal_counter_types)return null;
+ const kinds=nativeCaptureMetadata.terminal_counter_types;
+ const witness=(role,read)=>{
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return read();
+  const fact=__arkdpsReplayOptional(role,read);
+  if(!fact.available)throw new Error('counter_field_or_guard_unavailable:'+role);
+  return fact.value;
+ };
+ const check=(condition,reason='counter_snapshot_inconsistent')=>{if(!condition)throw new Error(reason);};
+ const number=value=>Number.isFinite(value)&&Math.abs(value)<=1e15;
+ const exactClass=(pointer,klass)=>check(pointer&&!pointer.isNull()&&pointer.readPointer().toString()===klass,'counter_class_unavailable');
+ const decode=()=>{
+  const controller=ptr(candidate.controller),identity=terminalIdentity(controller,nativeControllerClass);
+  check(identity&&['controller','native','logger','stats','level'].every(key=>identity[key]===candidate[key]),'counter_owner_changed');
+  check(controller.add(0x228).readS32()===3,'counter_state_unfinished');
+  const stats=ptr(identity.stats);exactClass(stats,kinds.stats);
+  const globalHeal=stats.add(0xb8).readFloat(),globalTotal=stats.add(0xbc).readFloat();
+  check(number(globalHeal)&&number(globalTotal),'counter_value_invalid');
+  const container=stats.add(0x30).readPointer();exactClass(container,kinds.rows);
+  const count=container.add(0x18).readS32(),array=container.add(0x10).readPointer();
+  check(Number.isSafeInteger(count)&&count>=0&&count<=128&&(!array.isNull()||count===0),'counter_list_invalid');
+  if(!array.isNull())check(Number(array.add(0x18).readU64().toString())>=count,'counter_list_invalid');
+  const rows=[],keys=new Set();
+  for(let i=0;i<count;i++){
+   const pair=array.add(0x20+i*16),key=pair.readPointer(),summary=pair.add(8).readPointer();
+   const id=str(key);check(typeof id==='string'&&id.length>0&&id.length<=110&&/^[A-Za-z0-9_#.-]+$/.test(id)&&!keys.has(id),'counter_row_invalid');keys.add(id);
+   exactClass(summary,kinds.summary);const raw=summary.add(0x20).readFloat();check(number(raw),'counter_value_invalid');
+   const types=summary.add(0x38).readPointer();exactClass(types,kinds.types);
+   const typeArray=types.add(0x10).readPointer();check(types.add(0x18).readS32()===6&&!typeArray.isNull(),'counter_list_invalid');
+   check(Number(typeArray.add(0x18).readU64().toString())>=6,'counter_list_invalid');
+   const values=Array.from({length:6},(_,j)=>typeArray.add(0x20+j*4).readFloat());
+   check(values.every(value=>number(value)&&value>=0),'counter_typed_value_invalid');
+   rows.push({id,physical:values[1],arts:values[2],true:values[3],healing:values[4],elemental:values[5],
+    damage:values[1]+values[2]+values[3]+values[5],raw_output:raw});
+  }
+  return {rows,global_total:globalTotal,global_heal:globalHeal};
+ };
+ const clockAt=role=>witness(role,()=>{const view=checkedNativeView(clock,12);return [view.getUint32(0,true),view.getBigInt64(4,true).toString()];});
+ const singletonAt=role=>witness(role,()=>nativeControllerClass.add(0x58).readPointer().add(0xb8).readPointer().readPointer().toString());
+ const opening=clockAt('terminal.counter_clock_open');
+ const singleton=singletonAt('terminal.counter_singleton_open');
+ check(singleton==='0x0'||singleton===candidate.controller,'counter_singleton_changed');
+ const before=witness('terminal.counter_open',decode),after=witness('terminal.counter_close',decode);
+ check(singletonAt('terminal.counter_singleton_close')===singleton,'counter_singleton_changed');
+ const closing=clockAt('terminal.counter_clock_close');
+ check(opening[0]===candidate.frame&&opening[1]===candidate.native_fixed_time&&JSON.stringify(opening)===JSON.stringify(closing),'counter_clock_changed');
+ check(JSON.stringify(before)===JSON.stringify(after),'counter_snapshot_changed');
+ const keys=['frame','game_time','sequence','epoch','active','damage_settlement_scope','native_frame','native_fixed_time',
+  'native_generation','native_process_pid','native_identity','native_stage_id'];
+ return JSON.parse(JSON.stringify({version:1,method:'BattleController.Destroy.leave',
+  ...Object.fromEntries(keys.map(key=>[key,candidate[key]])),...before}));
 }
 // Publish only the already verified address/expected graph. The callback still
 // This is a compatibility gate, not an assertion that native lowering exists.

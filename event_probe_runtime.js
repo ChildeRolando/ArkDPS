@@ -85,6 +85,7 @@ let autoChessRoundResetMethod=null;
 let sourceCharacterClasses=null,settlementCharacterClass=null;
 let skillCastStateMethods=null,skillCastStateReady=false;
 let characterLifecycleMethods=null,characterLifecycleBornReady=false,characterLifecycleFinishedReady=false;
+let atomicShieldCopyMethod=null,atomicShieldCopyClass=null;
 function characterLifecycleReady(){return !!characterLifecycleMethods&&characterLifecycleBornReady&&characterLifecycleFinishedReady;}
 let nativeSkillCastInvocation=0;const nativeSkillCastCalls=new Map();
 function uniqueMethod(klass,name,argCount) {
@@ -97,6 +98,37 @@ function uniqueMethod(klass,name,argCount) {
  if(matches.length!==1||matches[0].isNull()||Process.findModuleByAddress(matches[0])?.name!==il.name)
   throw new Error('missing or ambiguous method '+name);
  return matches[0];
+}
+function resolveAtomicShieldCopyMethod(block,buff,modifier){
+ const argc=api('il2cpp_method_get_param_count','uint',['pointer']),
+  param=api('il2cpp_method_get_param','pointer',['pointer','uint']),
+  from=api('il2cpp_class_from_type','pointer',['pointer']),
+  byref=api('il2cpp_type_is_byref','bool',['pointer']),
+  declaring=api('il2cpp_class_get_declaring_type','pointer',['pointer']),
+  valueType=api('il2cpp_class_is_valuetype','bool',['pointer']),
+  valueSize=api('il2cpp_class_value_size','int',['pointer','pointer']),sizeOut=Memory.alloc(4);
+ const method=(owner,name,count)=>{
+  const rows=classMethods(owner,'invalid shield copy metadata').filter(m=>m.add(0x20).readPointer().equals(owner)&&
+   m.add(0x18).readPointer().readCString()===name&&argc(m)===count);
+  if(rows.length!==1)throw new Error('ambiguous shield copy method '+name);
+  return rows[0];
+ };
+ const execute=method(block,'Execute',3),assign=method(block,'_AssignDynamicVar',4),take=method(buff,'OnTakeDamage',1);
+ const input=param(take,0),copy=param(assign,1),snapshotType=param(execute,2),snapshot=from(snapshotType),owner=declaring(snapshot);
+ if(!byref(input)||!from(input).equals(modifier)||byref(copy)||!from(copy).equals(modifier)||
+    !byref(snapshotType)||className(snapshot)!=='Snapshot'||className(owner)!=='Context'||classNamespace(owner)!=='Torappu.Battle')
+  throw new Error('unsupported shield copy signature');
+ for(const index of [2,3]){
+  const type=param(assign,index),klass=from(type);
+  if(byref(type)||klass.isNull()||className(klass)!=='FP'||classNamespace(klass)!=='Torappu'||!valueType(klass)||valueSize(klass,sizeOut)!==8)
+   throw new Error('unsupported shield fixed-point argument');
+ }
+ // Value-type metadata includes the object header; native payload does not.
+ expectFields(snapshot,{source:0x10,target:0x18,buff:0x20,ability:0x28,modifier:0x30});
+ expectFields(block,{_useDynamicVar:0x18,_allowNegativeDynamicVar:0x19,_useFixedValue:0x1a});
+ const address=execute.readPointer();
+ if(address.isNull()||Process.findModuleByAddress(address)?.name!==il.name)throw new Error('unverified shield Execute address');
+ return address;
 }
 function resolveAutoChessRoundReset(controller){
  const name='ClearRunTimeData',argc=api('il2cpp_method_get_param_count','uint',['pointer']);
@@ -383,6 +415,10 @@ try{
   }
  }
  for(const key of ['Entity.ApplyModifier','Buff.OnTakeDamage','BlockDamage._AssignDynamicVar'])if(!cfg.methods.some(m=>m.owner+'.'+m.name===key))throw new Error('required method missing '+key);
+ if(atomicHpMain&&cfg.methods.some(m=>m.owner==='BlockDamage'&&m.name==='Execute')){
+  try{atomicShieldCopyMethod=resolveAtomicShieldCopyMethod(found.BlockDamage,found.Buff,found.Modifier);atomicShieldCopyClass=found.BlockDamage;}
+  catch(e){cfg.atomicShieldCopyError=String(e);}
+ }
  const skillStarts=cfg.methods.filter(m=>m.owner==='Character'&&['OnSkillStart','SwitchToSkillState','OnSkillCastSucceed','OnToggleSkillStart','OnSkillRetriggered'].includes(m.name));
  const skillEnds=cfg.methods.filter(m=>m.owner==='Character'&&['OnSkillFinish','SwitchOutFromSkillState','OnAfterSkill'].includes(m.name));
  cfg.skillReady=skillStarts.length>0&&skillEnds.length>0;
@@ -390,7 +426,8 @@ try{
   const finished=uniqueMethod(found.BattleController,'OnCharacterFinished',2);
   cfg.methods.push({owner:'BattleController',name:'OnCharacterFinished',address:finished.toString()});
  }catch(e){cfg.skillFinishError=String(e);}
- if(typeof probeAdapter.prepareCaptureMetadata==='function')probeAdapter.prepareCaptureMetadata({found,clock,skillF,mitigationMethods,skillCastStateMethods,characterLifecycleMethods,enemyEntryConfig,enemyStateMethods,terminalMethods});
+ if(typeof probeAdapter.prepareCaptureMetadata==='function')probeAdapter.prepareCaptureMetadata({found,clock,skillF,mitigationMethods,skillCastStateMethods,characterLifecycleMethods,enemyEntryConfig,enemyStateMethods,terminalMethods,
+  atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null});
 } finally {api('il2cpp_thread_detach','void',['pointer'])(thread);}
 // A callback increments epoch on entry and remains active until its native
 // invocation returns. RPC marks are serialized with these JS callbacks.
@@ -1053,11 +1090,11 @@ function atomicShieldComponentIdentity(call){
   target:t.toString(),targetClass:t.readPointer().toString(),targetUid:t.add(0x18).readU32(),
   targetType:m.add(0x60).readS32(),type:m.add(0x68).readS32(),cancel:m.add(0x70).readS32(),amount:fp(m.add(0x30))};
  const bs=b.add(0x18).readPointer();
- if(bs.isNull())throw new Error('shield source unavailable');
- value.buffSourceClass=bs.readPointer().toString();value.buffSourceUid=bs.add(0x18).readU32();
+ value.buffSourceClass=bs.isNull()?null:bs.readPointer().toString();value.buffSourceUid=bs.isNull()?null:bs.add(0x18).readU32();
  const scope=call.shieldScope,a=scope?.settlementAnchor;
- if(value.buffClass==='0x0'||!value.buffUid||!value.buffKey||value.buffKey.length>200||value.hasShield!==1||
-    value.blackboard!==call.bb.toString()||!value.buffSourceUid||value.buffSourceClass==='0x0'||
+ if(value.buffClass==='0x0'||!value.buffUid||!value.buffKey||value.buffKey.length>200||
+    !(value.hasShield===1||call.shieldCopyContext===true&&value.hasShield===0)||
+    value.blackboard!==call.bb.toString()||!bs.isNull()&&(!value.buffSourceUid||value.buffSourceClass==='0x0')||
     !value.sourceUid||!value.targetUid||value.sourceClass==='0x0'||value.targetClass==='0x0'||
     value.source!==scope?.nativeModifierSource?.toString()||value.target!==scope?.target?.toString()||
     value.targetUid!==scope?.settlementTargetUid||value.targetType!==0||![1,2,3,5].includes(value.type)||
@@ -1097,7 +1134,10 @@ function atomicShieldComponentBegin(call,buffRef){
      layer.identity.target!==identity.target||layer.identity.targetUid!==identity.targetUid||layer.identity.targetClass!==identity.targetClass)
    atomicShieldComponentIssue(layer,'shield_layer_reused');
   if(layer.pending)atomicShieldComponentIssue(layer,'shield_layer_overlap');
-  if(layer.after!==null&&Math.abs(layer.after-call.before)>0.01)
+  // Both copied dynamic endpoints are the same physical F32 slot. Only FP
+  // args3 conversion uses a tolerance; it cannot hide a resource reset.
+  if(layer.after!==null&&call.shieldCopyModes?.source!=='fixed'&&
+     (call.shieldCopyModes?.source==='dynamic'?layer.after!==call.before:Math.abs(layer.after-call.before)>0.01))
    atomicShieldComponentIssue(layer,call.before>layer.after?'shield_layer_gain':'shield_layer_discontinuity');
   // The same layer cannot be owned by concurrent roots on different threads.
   for(const other of atomicTransactions.values()){
@@ -1121,19 +1161,26 @@ function atomicShieldComponentEnd(call,after,end){
    throw new Error('shield callback owner changed');
   for(const key of Object.keys(before))if(!['amount','cancel'].includes(key)&&before[key]!==afterIdentity[key])
    throw new Error('shield callback identity changed');
-  const absorbed=call.before-after,tolerance=0.01;
-  if(!Number.isFinite(after)||after<0||!Number.isFinite(absorbed)||absorbed<=0||
-     Math.abs(absorbed-call.amount)>tolerance||absorbed>before.amount+tolerance||
+  const absorbed=call.before-after,tolerance=0.01,modes=call.shieldCopyModes;
+  const v2=call.shieldCopyAssignCount===1;
+  const debit=v2?(modes.debit==='incoming'?before.amount:call.amount):call.amount;
+  if(!Number.isFinite(after)||!v2&&after<0||!Number.isFinite(call.amount)||call.amount<=0||
+     !v2&&(!Number.isFinite(absorbed)||absorbed<=0||Math.abs(absorbed-call.amount)>tolerance)||
+     v2&&(!Number.isFinite(call.shieldCopyAssignmentInput)||call.shieldCopyAssignmentInput<=0||
+       call.amount>call.shieldCopyAssignmentInput||Math.fround(call.before)!==call.before||Math.fround(after)!==after||
+       modes.debit==='absorbed'&&after<0||Math.abs(call.shieldCopyAssignmentInput-call.before)>tolerance||
+       after!==Math.fround(call.shieldCopyAssignmentInput-debit))||
      !(call.amount>0)||call.amount>call.before||call.amount>before.amount||
      afterIdentity.amount>before.amount+tolerance||
-     Math.min(Math.abs(afterIdentity.amount-before.amount),Math.abs(afterIdentity.amount-(before.amount-absorbed)))>tolerance||
+     Math.min(Math.abs(afterIdentity.amount-before.amount),Math.abs(afterIdentity.amount-(before.amount-call.amount)))>tolerance||
      afterIdentity.cancel!==before.cancel&&!(before.cancel===0&&afterIdentity.cancel===3&&afterIdentity.amount<=tolerance))
    throw new Error('shield callback decrement changed');
   layer.after=after;
   if(layer.issue){frame.shieldComponentIssue??=layer.issue;return;}
   if((tx.shieldComponentCount??0)>=8192){frame.shieldComponentIssue??='shield_component_capacity';return;}
-  (frame.shieldLayers??=[]).push({version:1,layer_id:call.bb.toString(),buff_uid:before.buffUid,buff_key:before.buffKey,
-   entry_order:hold.entryOrder,exit_order:exitOrder,before:call.before,after,absorbed:call.amount,incoming:before.amount});
+  (frame.shieldLayers??=[]).push({version:v2?2:1,layer_id:call.bb.toString(),buff_uid:before.buffUid,buff_key:before.buffKey,
+   entry_order:hold.entryOrder,exit_order:exitOrder,before:call.before,after,absorbed:call.amount,incoming:before.amount,
+   ...(v2?{source_mode:modes.source,debit_mode:modes.debit,assignment_input:call.shieldCopyAssignmentInput}:{})});
   tx.shieldComponentCount=(tx.shieldComponentCount??0)+1;
  }catch(e){atomicShieldComponentIssue(layer,'shield_component_close_unavailable');}
  finally{if(layer.pending===hold)layer.pending=null;call.shieldComponent=null;}
@@ -1145,8 +1192,228 @@ function atomicShieldComponentAbort(call){
  call.shieldComponent=null;
 }
 function atomicShieldComponentFacts(frame){
- if(!atomicHpMain||!frame||frame.shieldComponentIssue||!frame.shieldLayers?.length)return null;
+ if(!atomicHpMain||!frame||frame.shieldComponentIssue||frame.shieldCopyPending>0||!frame.shieldLayers?.length)return null;
  return frame.shieldLayers.map(layer=>({...layer}));
+}
+// A by-value Action Snapshot is linked by its enclosing Buff's exact borrowed
+// Modifier and verified writeback. Matching a target alone never creates it.
+const atomicShieldBuffScopes=new Map();
+const atomicShieldCopyDiagnostics={buff_windows:0,buff_windows_closed:0,execute_windows:0,assign_windows:0,positive_layers:0,linked_layers:0,rejections:0,source_unknown:0,skipped_unowned:0,reasons:{},samples:[]};
+function atomicShieldCopyCount(key){atomicShieldCopyDiagnostics[key]=Math.min(1000000,atomicShieldCopyDiagnostics[key]+1);}
+function atomicShieldCopyQuality(){return {atomic_shield_copy_ready:atomicShieldCopyMethod!==null,
+ atomic_shield_copy_error:cfg.atomicShieldCopyError??null,atomic_shield_copy_diagnostics:{...atomicShieldCopyDiagnostics,
+  pending_buff_windows:Array.from(atomicShieldBuffScopes.values()).reduce((sum,stack)=>sum+stack.length,0),
+  reasons:{...atomicShieldCopyDiagnostics.reasons},samples:atomicShieldCopyDiagnostics.samples.map(sample=>({...sample}))}};}
+function atomicShieldCopyReject(parent,reason,call=null){
+ if(parent){parent.issue??=reason;parent.scope.numericShieldUnknown=true;parent.frame.shieldComponentIssue??='shield_copy_unverified';}
+ atomicShieldCopyCount('rejections');
+ const reasons=atomicShieldCopyDiagnostics.reasons;reasons[reason]=Math.min(1000000,(reasons[reason]??0)+1);
+ if(atomicShieldCopyDiagnostics.samples.length<16)atomicShieldCopyDiagnostics.samples.push({reason,
+  frame:call?.when?.frame??parent?.when.frame??null,game_time:call?.when?.game_time??parent?.when.game_time??null,
+  target_uid:parent?.before?.targetUid??null,frame_id:parent?.frame?.frameId??null,
+  incoming:call?.incoming??parent?.before?.amount??null,before:call?.before??null,after:call?.shieldCopyAfter??null});
+}
+function atomicShieldCopySame(left,right){
+ return Object.keys(left).every(key=>['amount','cancel'].includes(key)||left[key]===right[key]);
+}
+function atomicShieldResource(bb,key){
+ const count=captureRead('blackboard.count',()=>bb.add(0x18).readS32());
+ if(count<0||count>128)throw new Error('shield resource table unavailable');
+ return captureRead('blackboard.entries',()=>{
+  const array=bb.add(0x10).readPointer();if(array.isNull())throw new Error('shield resource table unavailable');
+  let value=null;
+  for(let index=0;index<count;index++){
+   const slot=array.add(0x20+index*24);
+   if(str(slot.readPointer())!==key)continue;
+   if(value!==null)throw new Error('ambiguous shield resource key');
+   value=slot.add(8).readFloat();
+   if(!Number.isFinite(value))throw new Error('invalid shield resource value');
+  }
+  return value;
+ });
+}
+function atomicShieldResourceModes(node){
+ const dynamic=node.add(0x18).readU8(),negative=node.add(0x19).readU8(),fixed=node.add(0x1a).readU8();
+ if(![dynamic,negative,fixed].every(value=>value===0||value===1))throw new Error('invalid shield resource modes');
+ return {source:dynamic?'dynamic':fixed?'fixed':null,debit:negative?'incoming':'absorbed',dynamic,negative,fixed};
+}
+function atomicShieldBuffEnter(call,args){
+ if(!atomicHpMain||atomicShieldCopyMethod===null)return;
+ atomicShieldCopyCount('buff_windows');
+ if(!args[1]||args[1].isNull())return;
+ const scope=damageModifier(call.tid,args[1]);
+ // This bridge belongs to the enemy-damage ledger. Other attack domains keep
+ // the independent legacy player-shield callback and its original amount.
+ if(!scope||scope.settlementDomainEntry?.kind!=='potential'||scope.mitigationModifierReused)return;
+ let overlapping=false;
+ for(const parent of atomicShieldBuffScopes.get(call.tid)??[])if(parent.active){
+  atomicShieldCopyReject(parent,'nested_buff_execute',call);overlapping=true;
+ }
+ if(overlapping)return;
+ try{
+  const tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid)),frame=tx?.frames.get(scope.atomicFrameId);
+  if(!frame||activeApplyScopes.get(call.tid)?.at(-1)!==scope)return;
+  const before=atomicShieldComponentIdentity({shieldBuffRef:args[0],shieldModifierRef:args[1],
+   bb:args[0].add(0xb8).readPointer(),shieldScope:scope,shieldCopyContext:true});
+  if(before.cancel!==0||!(before.amount>0)||!sameMitigationTime(scope.when,call.when))return;
+  const stack=atomicShieldBuffScopes.get(call.tid)??[];
+  if(stack.length>=32){frame.shieldComponentIssue??='shield_copy_capacity';atomicShieldCopyReject(null,'buff_capacity',call);return;}
+  const parent={scope,frame,tx,buff:args[0],modifier:args[1],before,when:call.when,remaining:before.amount,
+   absorbed:0,children:[],active:null,issue:null};
+  stack.push(parent);atomicShieldBuffScopes.set(call.tid,stack);call.atomicShieldBuff=parent;
+  if(before.buffSourceClass===null)atomicShieldCopyCount('source_unknown');
+ }catch(e){atomicShieldCopyReject(null,'buff_open_unavailable',call);}
+}
+function atomicShieldExecuteEnter(call,args){
+ atomicShieldCopyCount('execute_windows');
+ const parent=atomicShieldBuffScopes.get(call.tid)?.at(-1);
+ const buff=stacks.get(call.tid)?.at(-1);
+ if(!parent||!buff?.equals(parent.buff)||activeApplyScopes.get(call.tid)?.at(-1)!==parent.scope){
+  const scope=activeApplyScopes.get(call.tid)?.at(-1),tx=scope&&atomicTransactions.get(atomicTxKey(scope.when,scope.tid));
+  if(tx?.frames.has(scope?.atomicFrameId)&&scope.settlementDomainEntry?.kind==='potential')
+   atomicShieldCopyReject(null,'execute_owner_unavailable',call);
+  else atomicShieldCopyCount('skipped_unowned');
+  call.ignore=true;return;
+ }
+ call.shieldCopyParent=parent;call.shieldScope=parent.scope;call.shieldBuffRef=parent.buff;
+ call.bb=args[1];call.shieldModifierRef=args[3].add(0x20);call.damageTarget=parent.scope.target;call.shieldCopyContext=true;
+ call.shieldExecuteNode=args[0];
+ call.shieldExecuteSnapshot=args[3];
+ try{
+  if(parent.issue||parent.active||parent.children.length>=8192)throw new Error('copy overlap or capacity');
+  if(!call.shieldExecuteNode.readPointer().equals(atomicShieldCopyClass))throw new Error('unverified BlockDamage node');
+  // Context source/target are not attacker authority. Its Buff reference must
+  // identify this lexical owner; the embedded Modifier proves damage identity.
+  if(!call.shieldExecuteSnapshot.add(0x10).readPointer().equals(parent.buff))throw new Error('foreign Snapshot Buff');
+  const identity=atomicShieldComponentIdentity(call);
+  if(!atomicShieldCopySame(parent.before,identity)||identity.cancel!==0||identity.amount!==parent.remaining)
+   throw new Error('copy identity or incoming changed');
+  call.shieldCopyModes=atomicShieldResourceModes(call.shieldExecuteNode);
+  call.before=call.shieldCopyModes.source?atomicShieldResource(call.bb,call.shieldCopyModes.source==='fixed'?'value':'dynamic'):null;
+  call.incoming=identity.amount;call.shieldCopyOpening=identity;
+  call.settlementShield=true;call.shieldCopyAssignCount=0;call.shieldCopyAssignAmount=0;
+  if(call.before!==null&&call.before>=0){
+   atomicShieldComponentBegin(call,parent.buff);
+   if(!call.shieldComponent)throw new Error('copy component unavailable');
+  }
+  parent.active=call;
+ }catch(e){atomicShieldCopyReject(parent,'execute_open_unavailable',call);call.ignore=true;}
+}
+function atomicShieldCopyAssignEnter(call,args){
+ const parent=atomicShieldBuffScopes.get(call.tid)?.at(-1),execute=parent?.active;
+ if(!execute||activeApplyScopes.get(call.tid)?.at(-1)!==parent.scope||!stacks.get(call.tid)?.at(-1)?.equals(parent.buff))return false;
+ call.shieldCopyAssign=execute;call.shieldScope=parent.scope;call.shieldBuffRef=parent.buff;
+ call.bb=args[1];call.shieldModifierRef=args[2];call.damageTarget=parent.scope.target;call.shieldCopyContext=true;
+ atomicShieldCopyCount('assign_windows');
+ try{
+  const identity=atomicShieldComponentIdentity(call);
+  call.before=execute.before;call.amount=fixedArg(args[4]);call.incoming=identity.amount;
+  call.shieldCopyAssignmentInput=fixedArg(args[3]);
+  if(!args[0].equals(execute.shieldExecuteNode)||!call.bb.equals(execute.bb)||!atomicShieldCopySame(execute.shieldCopyOpening,identity)||
+     identity.amount!==execute.incoming||identity.cancel!==0||!Number.isFinite(call.amount)||call.amount<0||
+     !Number.isFinite(call.shieldCopyAssignmentInput)||call.shieldCopyAssignmentInput<0||
+     call.amount>call.shieldCopyAssignmentInput||
+     (call.before===null?call.amount!==0||call.shieldCopyAssignmentInput!==0:Math.abs(call.shieldCopyAssignmentInput-call.before)>.01)||
+     call.amount>(call.before??0)||call.amount>identity.amount||execute.shieldCopyAssignCount!==0)
+   throw new Error('unclosed copy assign');
+  call.shieldCopyAssignOpening=identity;
+ }catch(e){atomicShieldCopyReject(parent,'assign_open_unavailable',call);call.ignore=true;}
+ return true;
+}
+function atomicShieldCopyAssignExit(call,end){
+ const execute=call.shieldCopyAssign,parent=execute.shieldCopyParent;
+ try{
+  const identity=atomicShieldComponentIdentity(call),after=dynamic(call.bb);
+  const debit=execute.shieldCopyModes.debit==='incoming'?call.incoming:call.amount;
+  if(parent.active!==execute||!sameMitigationTime(call.when,end)||!atomicShieldCopySame(call.shieldCopyAssignOpening,identity)||
+     identity.amount!==call.incoming||identity.cancel!==0||after!==Math.fround(call.shieldCopyAssignmentInput-debit)||
+     execute.shieldCopyModes.debit==='absorbed'&&after<0)
+   throw new Error('copy assign changed');
+  execute.shieldCopyAssignCount++;execute.shieldCopyAssignAmount=call.amount;
+  execute.shieldCopyAssignmentInput=call.shieldCopyAssignmentInput;
+ }catch(e){atomicShieldCopyReject(parent,'assign_close_unavailable',call);}
+}
+function atomicShieldExecuteExit(call,end){
+ const parent=call.shieldCopyParent;if(!parent)return;
+ try{
+  const identity=atomicShieldComponentIdentity(call),modes=atomicShieldResourceModes(call.shieldExecuteNode);
+  const after=atomicShieldResource(call.bb,'dynamic');
+  call.shieldCopyAfter=after;
+  if(parent.active!==call||parent.issue||!sameMitigationTime(call.when,end)||
+     !call.shieldExecuteNode.readPointer().equals(atomicShieldCopyClass)||
+     !call.shieldExecuteSnapshot.add(0x10).readPointer().equals(parent.buff)||
+     JSON.stringify(modes)!==JSON.stringify(call.shieldCopyModes)||
+     activeApplyScopes.get(call.tid)?.at(-1)!==parent.scope||!atomicShieldCopySame(call.shieldCopyOpening,identity))
+   throw new Error('copy Execute changed');
+  const observed=call.before!==null&&after!==null?call.before-after:null;
+  const needsAssign=modes.source==='fixed'||modes.debit==='incoming',v2=call.shieldCopyAssignCount===1;
+  if(modes.source==='fixed'&&atomicShieldResource(call.bb,'value')!==call.before)throw new Error('fixed shield input changed');
+  call.amount=v2?call.shieldCopyAssignAmount:!needsAssign&&observed!==null?observed:null;
+  if(call.amount===0||modes.source===null||call.before===null&&identity.amount===call.incoming){
+   if(identity.amount!==call.incoming||identity.cancel!==0)throw new Error('nonnumeric block changed modifier');
+   const hold=call.shieldComponent;
+   if(hold){
+    if(after!==null&&after!==call.before)atomicShieldComponentIssue(hold.layer,'unrepresented_resource_change');
+    if(hold.layer.pending===hold)hold.layer.pending=null;call.shieldComponent=null;
+   }
+   return;
+  }
+  const debit=modes.debit==='incoming'?call.incoming:call.amount;
+  if(!(call.amount>0)||after===null||call.before===null||call.amount>call.before||call.amount>call.incoming||
+     needsAssign&&!v2||v2&&(!(call.shieldCopyAssignmentInput>0)||call.amount>call.shieldCopyAssignmentInput||
+       Math.fround(call.before)!==call.before||Math.fround(after)!==after||modes.debit==='absorbed'&&after<0||
+       Math.abs(call.shieldCopyAssignmentInput-call.before)>.01||after!==Math.fround(call.shieldCopyAssignmentInput-debit))||
+     !v2&&Math.abs(observed-call.amount)>.01||
+     Math.abs(identity.amount-(call.incoming-call.amount))>.01||
+     !(identity.cancel===0||identity.cancel===3&&identity.amount===0))throw new Error('copy debit changed');
+  atomicShieldComponentEnd(call,after,end);
+  if(parent.frame.shieldComponentIssue)throw new Error('copy receipt failed');
+  parent.frame.shieldCopyPending=(parent.frame.shieldCopyPending??0)+1;
+  parent.children.push({amount:call.amount});
+  parent.absorbed+=call.amount;parent.remaining=identity.amount;atomicShieldCopyCount('positive_layers');
+ }catch(e){atomicShieldCopyReject(parent,'execute_close_unavailable',call);parent.frame.shieldComponentIssue??='shield_copy_unverified';}
+ finally{if(parent.active===call)parent.active=null;}
+}
+function atomicShieldBuffExit(call,end){
+ const parent=call.atomicShieldBuff;if(!parent)return;
+ atomicShieldCopyCount('buff_windows_closed');
+ const stack=atomicShieldBuffScopes.get(call.tid);
+ try{
+  if(stack?.at(-1)!==parent||parent.active||parent.issue||!sameMitigationTime(parent.when,end)||
+     activeApplyScopes.get(call.tid)?.at(-1)!==parent.scope)throw new Error('Buff copy window changed');
+  if(!parent.children.length)return;
+  const identity=atomicShieldComponentIdentity({shieldBuffRef:parent.buff,shieldModifierRef:parent.modifier,
+   bb:parent.buff.add(0xb8).readPointer(),shieldScope:parent.scope,shieldCopyContext:true});
+  if(!atomicShieldCopySame(parent.before,identity)||Math.abs(identity.amount-parent.remaining)>.01||
+     Math.abs(parent.before.amount-parent.absorbed-identity.amount)>.01||
+     !(identity.cancel===0||identity.cancel===3&&identity.amount===0))throw new Error('Buff copy writeback changed');
+  parent.frame.shieldCopyPending-=parent.children.length;
+  parent.scope.firstShieldIncoming??=parent.before.amount;
+  parent.scope.numericShield=(parent.scope.numericShield??0)+parent.absorbed;
+  // Resource slots can reset or carry debt. Their total drop is not damage.
+  // Only the proven actual absorption enters the existing frame flow.
+  parent.frame.atomicShieldDebit+=parent.absorbed;
+  const ledger=atomicFindTarget(parent.tx,parent.before.target);
+  if(ledger)ledger.totalShieldDebit+=parent.absorbed;
+  atomicShieldCopyDiagnostics.linked_layers=Math.min(1000000,atomicShieldCopyDiagnostics.linked_layers+parent.children.length);
+ }catch(e){
+  atomicShieldCopyReject(parent,'buff_close_unavailable',call);
+  if(parent.children.length){parent.frame.shieldComponentIssue??='shield_copy_unverified';parent.scope.numericShieldUnknown=true;}
+ }finally{
+  if(stack?.at(-1)===parent)stack.pop();else if(stack){const index=stack.indexOf(parent);if(index>=0)stack.splice(index,1);}
+  if(stack?.length===0)atomicShieldBuffScopes.delete(call.tid);
+  call.atomicShieldBuff=null;
+ }
+}
+function atomicShieldBuffAbort(call){
+ const parent=call.atomicShieldBuff;if(!parent)return;
+ atomicShieldCopyCount('buff_windows_closed');atomicShieldCopyReject(parent,'buff_return_unavailable',call);
+ if(parent.children.length)parent.frame.shieldComponentIssue??='shield_copy_unverified';
+ if(parent.active){atomicShieldComponentAbort(parent.active);parent.active=null;}
+ const stack=atomicShieldBuffScopes.get(call.tid),index=stack?.indexOf(parent)??-1;
+ if(index>=0)stack.splice(index,1);
+ if(stack?.length===0)atomicShieldBuffScopes.delete(call.tid);
+ call.atomicShieldBuff=null;
 }
 // Hook C': MaxHP rebase moves HP without being damage; conserve separately.
 function atomicMaxHpRebase(targetId,hpBefore,hpAfter,threadId){
@@ -4278,7 +4545,8 @@ function installSkillCastStateHook(){
   hooks.push(hook);skillCastStateReady=true;
  }catch(e){cfg.skillCastStateError=String(e);}
 }
-function shouldObserveCallback({owner,name}){
+function shouldObserveCallback({owner,name,address}){
+ if(owner==='BlockDamage'&&name==='Execute')return atomicHpMain&&atomicShieldCopyMethod!==null&&ptr(address).equals(atomicShieldCopyMethod);
  if(owner==='Entity'&&['ApplyModifier','OnAfterOutputDamage'].includes(name)
     ||owner==='Unit'&&name==='OnTakeDamage'
     ||owner==='Buff'&&name==='OnTakeDamage'
@@ -4294,6 +4562,8 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
    active++;epoch++;this.callbackEpoch=epoch;this.started=true;this.name=m.owner+'.'+m.name;this.tid=this.threadId;
    activeHooks.set(this.name,(activeHooks.get(this.name)||0)+1);
    if(this.name==='Entity.ApplyModifier'){
+    if(atomicHpMain)for(const parent of atomicShieldBuffScopes.get(this.tid)??[])
+     if(parent.active)atomicShieldCopyReject(parent,'intervening_modifier',this);
     let raw=activeApplyScopes.get(this.tid);
     if(raw){
      // The independent-writer certificate requires an unnested raw call,
@@ -4332,7 +4602,12 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     // Nested modifier bookkeeping compares the clock and settlement generation.
     // The published hit receives its own freshly verified scope at settlement.
     this.when=time(false,false);
-    if(this.name==='Buff.OnTakeDamage'){const s=stacks.get(this.tid)||[];s.push(args[0]);stacks.set(this.tid,s);this.pushed=true;return;}
+    if(this.name==='Buff.OnTakeDamage'){
+     atomicShieldBuffEnter(this,args);
+     const s=stacks.get(this.tid)||[];s.push(args[0]);stacks.set(this.tid,s);this.pushed=true;return;
+    }
+    if(this.name==='BlockDamage.Execute'){this.shieldCopyExecute=true;atomicShieldExecuteEnter(this,args);return;}
+    if(this.name==='BlockDamage._AssignDynamicVar'&&atomicHpMain&&atomicShieldCopyAssignEnter(this,args))return;
     if(this.name.endsWith('.OnAfterOutputDamage')){
      // args[0] is the hidden IL2CPP `this` receiver; modifier is args[1].
      this.mod=args[1];
@@ -4506,9 +4781,18 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
   onLeave(){
    let endStamp;
    try{
-    if(this.pushed){const s=stacks.get(this.tid);s.pop();if(!s.length)stacks.delete(this.tid);return;}
+    if(this.pushed){
+     try{if(this.atomicShieldBuff)atomicShieldBuffExit(this,time(false,false));}
+     finally{
+      atomicShieldBuffAbort(this);
+      const s=stacks.get(this.tid);s.pop();if(!s.length)stacks.delete(this.tid);
+     }
+     return;
+    }
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
     const end=endStamp=time();
+    if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);return;}
+    if(this.shieldCopyAssign){atomicShieldCopyAssignExit(this,end);return;}
     if(this.skillStart||this.skillEnd){
      if(this.ignore)return;
      if(!this.source){skillUnknown=true;return;}
@@ -4714,6 +4998,9 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     else{shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;}
    }finally{
     atomicShieldComponentAbort(this);
+    if(this.shieldCopyExecute&&this.shieldCopyParent?.active===this){
+     atomicShieldCopyReject(this.shieldCopyParent,'execute_return_unavailable',this);this.shieldCopyParent.active=null;
+    }
     if(this.name==='Entity.ApplyModifier'){
      const raw=activeApplyScopes.get(this.tid);
      const index=raw?.lastIndexOf(this)??-1;
@@ -4741,7 +5028,14 @@ installEnemyStateHooks();
 installMitigationHooks();
 installSkillCastStateHook();
 let terminalBoundary=null,terminalGeneration=0;
-const terminalDiagnostics={destroy_entered:0,destroy_left:0,candidates:0,captured:0,rejected:0,invalidated:0,last_rejection:null};
+const terminalDiagnostics={destroy_entered:0,destroy_left:0,candidates:0,captured:0,rejected:0,invalidated:0,last_rejection:null,
+ ...(atomicHpMain?{counter_attempts:0,counter_captured:0,counter_rejected:0,counter_last_rejection:null}:{})};
+function terminalCounterQuality(){
+ if(!atomicHpMain||typeof probeAdapter.terminalCounterReadiness!=='function')return {};
+ return {terminal_counter_snapshot_version:1,terminal_counter_diagnostics:{version:1,...probeAdapter.terminalCounterReadiness(),
+  attempts:terminalDiagnostics.counter_attempts,captured:terminalDiagnostics.counter_captured,
+  rejected:terminalDiagnostics.counter_rejected,last_rejection:terminalDiagnostics.counter_last_rejection}};
+}
 function countTerminalDiagnostic(key){terminalDiagnostics[key]=Math.min(1000000,terminalDiagnostics[key]+1);}
 function rejectTerminal(reason){countTerminalDiagnostic('rejected');terminalDiagnostics.last_rejection=reason;}
 // IL2CPP class metadata is immutable for this attached process. Cache only
@@ -4866,7 +5160,17 @@ function installTerminalHooks(){
      const stamp=time(true);
      if(stamp?.frame===candidate.frame&&stamp.game_time===candidate.game_time&&
         stamp.settlementScope===candidate.damage_settlement_scope){
-       terminalBoundary=candidate;countTerminalDiagnostic('captured');terminalDiagnostics.last_rejection=null;
+       let counters=null;
+       if(atomicHpMain&&typeof probeAdapter.captureTerminalCounters==='function'){
+        countTerminalDiagnostic('counter_attempts');
+        try{counters=probeAdapter.captureTerminalCounters(candidate);}
+        catch(e){terminalDiagnostics.counter_last_rejection=String(e?.message??e).slice(0,160);}
+        if(counters){countTerminalDiagnostic('counter_captured');terminalDiagnostics.counter_last_rejection=null;}
+        else{countTerminalDiagnostic('counter_rejected');terminalDiagnostics.counter_last_rejection??=
+         probeAdapter.terminalCounterReadiness?.().setup_rejection??'counter_witness_unavailable';}
+       }
+       terminalBoundary=counters?{...candidate,terminal_counter_snapshot:counters}:candidate;
+       countTerminalDiagnostic('captured');terminalDiagnostics.last_rejection=null;
       }else rejectTerminal('destroy_clock_changed');
     }catch(e){rejectTerminal('destroy_leave_unreadable');}
    }
@@ -4892,7 +5196,7 @@ function eventQuality(frame){
   unknown_sources:[...unknownSources],engagement_unknown_sources:[...engagementUnknownSources],
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
-  ...(atomicHpMain?{atomic_hp_settlement_version:4,atomic_hp_pending_frames:atomicHpPendingFrames}:{}),
+  ...(atomicHpMain?{atomic_hp_settlement_version:4,atomic_hp_pending_frames:atomicHpPendingFrames,...atomicShieldCopyQuality(),...terminalCounterQuality()}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,
@@ -5003,7 +5307,7 @@ function resetCaptureContexts(){
  // that could bridge an unobserved interval is discarded at the new segment.
 // @research-hp:boundary-12
  resetDamageSettlementScope();
- stacks.clear();nativeSkillCastCalls.clear();activeModifiers.clear();activeApplyScopes.clear();
+ stacks.clear();atomicShieldBuffScopes.clear();nativeSkillCastCalls.clear();activeModifiers.clear();activeApplyScopes.clear();
  formulaScopes.clear();pendingFormulaDamage.clear();activeDamageFactories.clear();
  shieldByFrame.clear();shieldUnknownByFrame.clear();enemyHpWrites.clear();
  awaitingEnemyTile.clear();enemyBirthProofs.clear();enemyHealthPhases.clear();pendingEnemyRebirth.clear();

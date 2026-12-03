@@ -13,9 +13,9 @@ function installOwnedShield(f,actors,{missingUid=false}={}){
  let serial=100000;
  f.callback=(name,owner)=>{
   const callback=original(name,owner),isBuff=name==='OnTakeDamage'&&owner.equals(f.buffClass),
-   isBlock=name==='_AssignDynamicVar'&&owner.equals(f.blockDamage);
+   isBlock=['_AssignDynamicVar','Execute'].includes(name)&&owner.equals(f.blockDamage);
   if(!isBuff&&!isBlock)return callback;
-  c.shieldPlanLabel=isBuff?'Buff.OnTakeDamage':'BlockDamage._AssignDynamicVar';
+  c.shieldPlanLabel=isBuff?'Buff.OnTakeDamage':'BlockDamage.'+name;
   const plan=vm.runInContext('nativeCapturePlan(shieldPlanLabel,ptr(1),nativeCaptureMetadata)',c);
   const invoke=(edge,call,args)=>{
    let stack=buffs.get(call.threadId);if(!stack){stack=[];buffs.set(call.threadId,stack);}

@@ -20,6 +20,7 @@ import uuid
 from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autochess_scope_id,
                                native_autochess_event_identity)
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, AdapterError, MappingUnavailable
+from terminal_counters import terminal_counter_resolution
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
@@ -2080,6 +2081,14 @@ class BattleSessions:
             self.capture.contract.validate_batch(sample, sequence, drained, stream=stream)
             ingest_mark = terminal_tail_ingest_mark(
                 sample, anchor, mark, evidence.get('terminal_raw_mark'), drained)
+            fresh_counters, counter_error = None, None
+            try:
+                fresh_counters = terminal_counter_resolution(sample, mark,
+                    evidence.get('terminal_raw_mark') or {}, drained)
+            except (ValueError, TypeError, OverflowError) as exc:
+                # Counter evidence is an optional snapshot axis. Reject its
+                # certificate without erasing an independently valid event tail.
+                counter_error = str(exc)
             final_adapter = deepcopy(self.adapter)
             final_capture = deepcopy(self.capture)
             final_capture.adapter = final_adapter
@@ -2089,10 +2098,22 @@ class BattleSessions:
                 settlement_version=attribution.get('settlement_version'))
             final_capture.ingest(sample, final_adapter.last_roster, sequence, drained, mark=ingest_mark)
             advanced = sequence != stream.sequence or mark['epoch'] != anchor['epoch']
-            if advanced:
+            counters_applied = False
+            if fresh_counters is not None:
+                counter_adapter = deepcopy(final_adapter)
+                try:
+                    counter_adapter.revise_terminal_counters(fresh_counters)
+                except (AdapterError, ValueError, OverflowError) as exc:
+                    counter_error = str(exc)
+                else:
+                    final_adapter = counter_adapter
+                    final_capture.adapter = final_adapter
+                    counters_applied = True
+            if (advanced or counter_error is not None) and not counters_applied:
                 # These are genuine later callbacks, not a fresh native total.
                 final_adapter.statistics.invalidate_snapshots()
                 final_adapter.types_current.clear()
+            if advanced:
                 # The optional player reducer has its own frame-bound counter
                 # admission. Do not silently finish its old prefix without the
                 # newly consumed source records or re-feed cached CID totals.
@@ -2104,7 +2125,13 @@ class BattleSessions:
             self.capture.terminal_pending = False
             self.metadata['terminal_pending'] = False
             self.metadata['event_source_final_watermark'] = deepcopy(mark)
-            self.metadata['final_counter_status'] = 'unknown' if advanced else 'verified_at_final_watermark'
+            self.metadata['final_counter_status'] = ('verified_at_final_watermark'
+                if counters_applied or not advanced and counter_error is None else 'unknown')
+            if counters_applied:
+                self.metadata['native_counter_watermark'] = deepcopy(mark)
+                self.metadata['terminal_counter_source'] = 'BattleController.Destroy.leave'
+            if counter_error is not None:
+                self.metadata['terminal_counter_error'] = counter_error
             self.metadata['event_source_prefix_complete'] = True
             self.metadata['terminal_ack_status'] = 'pending'
             return True

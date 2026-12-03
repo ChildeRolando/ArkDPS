@@ -29,7 +29,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
   fieldApiLeavesTableNull = false, fieldApiStalls = false, lazySkillMethods = false,
   methodCountMismatch = false, methodIteratorMismatch = false, methodOwnerMismatch = false,
   methodApiLeavesTableNull = false, methodApiStalls = false, globals = {},
-  loggerMetadataOffset, stateMetadataOffset, androidBattleLayout} = {}) {
+  loggerMetadataOffset, stateMetadataOffset, androidBattleLayout, shieldExecute = false} = {}) {
   const candidate=androidBattleLayout??globals.arkdpsAndroidBattleLayout;
   const physicalLayout=platform==='native_pc'?null:
     candidate&&typeof candidate==='object'&&Object.keys(LEGACY_ANDROID_FIXTURE_LAYOUT).every(k=>Number.isInteger(candidate[k]))?
@@ -135,8 +135,9 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     '<instanceUid>k__BackingField': 0x218, '<hasShield>k__BackingField': 0x27c,
   }, {OnTakeDamage: 1});
   klass('BuffContainer', '', {});
-  const blockDamage = klass('BlockDamage', '', {}, {_AssignDynamicVar: 4});
-  klass('Modifier', 'Torappu.Battle', {
+  const blockDamage = klass('BlockDamage', '', shieldExecute?{
+    _useDynamicVar:0x18,_allowNegativeDynamicVar:0x19,_useFixedValue:0x1a}: {}, {_AssignDynamicVar: 4,...(shieldExecute?{Execute:3}:{})});
+  const modifierClass = klass('Modifier', 'Torappu.Battle', {
     m_source: 0x10, m_target: 0x20, m_originalSource: 0x30, m_value: 0x40, realDelta: 0x58,
     '<targetType>k__BackingField': 0x70, '<damageType>k__BackingField': 0x78, '<cancelReason>k__BackingField': 0x80,
   });
@@ -177,6 +178,22 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     return t;
   }
   let abilityClass=null,castSkillClass=null;
+  if(shieldExecute){
+    const owner=klass('Context','Torappu.Battle',{}),snapshot=klass('Snapshot','',{
+      source:0x10,target:0x18,buff:0x20,ability:0x28,modifier:typeof shieldExecute==='object'&&shieldExecute.badOffset?0x38:0x30});
+    skillCastDeclaring.set(snapshot.toString(),owner);
+    const snapshotType=type('Snapshot','',{klassPointer:snapshot,valueType:true,size:0x100,byRef:true});
+    const reference=type('Modifier','Torappu.Battle',{klassPointer:modifierClass,valueType:true,byRef:true});
+    const value=type('Modifier','Torappu.Battle',{klassPointer:modifierClass,valueType:true});
+    const options=typeof shieldExecute==='object'?shieldExecute:{};
+    const fp=type(options.wrongFpName?'Int64':'FP',options.wrongFpNamespace?'Other':'Torappu',{valueType:!options.notFpValue,size:options.wrongFpSize?4:8,byRef:!!options.fpByRef});
+    for(const method of methodTables.get(blockDamage.toString()).records){
+      const name=method.add(0x18).readPointer().readCString();
+      skillCastMethodTypes.set(method.toString(),{parameters:name==='Execute'?[value,value,snapshotType]:[value,value,fp,fp],flags:0});
+    }
+    for(const method of methodTables.get(buffClass.toString()).records)
+      skillCastMethodTypes.set(method.toString(),{parameters:[reference],flags:0});
+  }
   if(skillCastState){
     const options=typeof skillCastState==='object'?skillCastState:{};
     abilityClass=klass('Ability','Torappu.Battle',{});
@@ -286,7 +303,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
       return methodIteratorMismatch&&k.equals(basicSkill)?methodTables.get(entity.toString()).records[0]:metadata.records[index];
     },
   };
-  if(skillCastState||roundResetMethod)Object.assign(exports,{
+  if(skillCastState||roundResetMethod||shieldExecute)Object.assign(exports,{
     il2cpp_class_from_type:t=>skillCastTypeInfo.get(t.toString()).klass,
     il2cpp_type_is_byref:t=>!!skillCastTypeInfo.get(t.toString()).byRef,
     il2cpp_class_get_namespace:k=>k.add(0x18).readPointer(),
