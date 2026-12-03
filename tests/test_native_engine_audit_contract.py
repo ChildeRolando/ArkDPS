@@ -1,9 +1,17 @@
 """Hosted native validation must retain the new real-engine negative cases."""
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
 
-from tools.ci_windows_native_engine_audit import validate_engine_receipt
+# The vendor has its own concrete `tools` package. Load the repository CLI by
+# its owned path so test collection order cannot select the vendor namespace.
+_path = Path(__file__).resolve().parents[1] / 'tools/ci_windows_native_engine_audit.py'
+_spec = importlib.util.spec_from_file_location('arkdps_ci_native_engine_contract', _path)
+_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_module)
+validate_engine_receipt = _module.validate_engine_receipt
 
 
 def receipt(tmp_path):
