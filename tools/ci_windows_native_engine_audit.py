@@ -13,6 +13,23 @@ import xml.etree.ElementTree as ET
 
 from native_pc.native_event_runtime import build as hook_build
 
+ENGINE_CASE_COUNTS = {'bounded': 55, 'sampling': 8}
+REQUIRED_DIAGNOSTIC_CASES = {'provider-diagnostic-identity', 'worker-retention-diagnostics',
+                             'worker-dispatch-ownership'}
+
+
+def validate_engine_receipt(suite, path):
+    report = json.loads(path.read_text(encoding='utf-8'))
+    cases = report.get('cases')
+    if (not isinstance(cases, list) or len(cases) != ENGINE_CASE_COUNTS[suite]
+            or any(not isinstance(row, dict) or row.get('pass') is not True
+                   or not isinstance(row.get('case'), str) or not row['case'] for row in cases)):
+        raise ValueError('Native engine case receipt is incomplete: ' + suite)
+    names = {row['case'] for row in cases}
+    if len(names) != len(cases) or (suite == 'bounded' and not REQUIRED_DIAGNOSTIC_CASES <= names):
+        raise ValueError('Native engine case identities differ: ' + suite)
+    return len(cases)
+
 
 def stage_inputs(cache, stage, compiler, env, log):
     for archive in hook_build.ARCHIVES:
@@ -81,11 +98,14 @@ def validate(cache, output, receipt):
         with (output / 'stage.log').open('wb') as log:
             minhook, receipt['quickjs_patch_sha256'] = stage_inputs(cache, stage, str(c_compiler), env, log)
         env['ARKDPS_NATIVE_JSON_HEADER'] = str(stage / 'json.hpp')
+        receipt['case_counts'] = {}
         for suite in ('bounded', 'sampling'):
             command = [sys.executable, '-B', str(runner), '--fixture', suite, '--stage', str(stage),
                        '--minhook-header', str(minhook), '--output', str(output / suite), '--compiler', compiler,
                        '--optimization','O2']
             receipt['suites'][suite] = run_suite(command, output / f'{suite}.log', env)
+            if receipt['suites'][suite] == 0:
+                receipt['case_counts'][suite] = validate_engine_receipt(suite, output / suite / 'receipt.json')
         junit = output / 'config-allocation.xml'
         command = [sys.executable, '-B', '-m', 'pytest', 'tests/test_native_capture_config_allocation.py',
                    '-q', '-rs', '--assert=plain','--junitxml',str(junit)]

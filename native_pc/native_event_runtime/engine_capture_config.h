@@ -254,6 +254,7 @@ public:
     const CaptureConfiguration* find(std::uint64_t id) const noexcept {
         const auto found=by_id_.find(id);return found==by_id_.end()?nullptr:found->second;
     }
+    std::size_t retained_count() const noexcept {return owned_.size();}
     // Caller owns the worker and proves this epoch was never made available to
     // producer pins. Published epochs require the normal quiescent retirement.
     void discard_unpublished_epoch(std::uint64_t epoch) noexcept {

@@ -17,6 +17,17 @@ constexpr unsigned read_plan_slots=32, read_batch_bytes=16384;
 static_assert(16+read_plan_slots*16+read_plan_slots*(12+capture::max_string_units*2)<=read_batch_bytes,"owned read batch output bound");
 static_assert(16+read_plan_slots*16+(read_plan_slots+1)*(12+capture::max_string_units*2)<=read_batch_bytes,"graph projected output plus one static scratch bound");
 using ReadProgram=capture::OwnedReadProgram;
+enum class ConversionOperation : unsigned {
+    number=1,role_string=2,address_string=3,bytes_copy=4,scalar_value=5,
+    graph_result=6,observation_string=7,hp_packet=8,hp_token=9,
+    hp_signature=10,graph_kind=11,lease_ticket=12,install=13
+};
+struct ProviderFailure {
+    std::uint64_t ticket=0,lease_nonce=0;
+    unsigned exception_kind=0,operation=0;
+    std::uint64_t malloc_size=0;
+    bool memory_available=false;
+};
 struct Binding {
     capture::OwnedReplayView view;
     capture::OwnedRoleIndex role_index;
@@ -29,6 +40,7 @@ struct Binding {
     bool concurrent = false;
     bool js_exception = false;
     bool vm_failure = false;
+    ProviderFailure provider_failure;
     std::uint64_t lease_calls=0,status_calls=0,hp_typed_issued=0;
     const capture::CaptureConfiguration* configuration=nullptr;
     std::uint64_t scope_revision=0,publication_revision=0,graph_mode=0;
@@ -91,7 +103,7 @@ inline capture::Error begin(const void* segments,std::size_t segment_count,
     owner.active=false;
     if(owner.lease_nonce==UINT64_MAX){error(capture::Error::invalid_plan);return owner.error;}
     ++owner.lease_nonce;
-    owner.js_exception=false;owner.vm_failure=false;owner.configuration=nullptr;owner.hp_plan=nullptr;owner.hp_issued=false;
+    owner.js_exception=false;owner.vm_failure=false;owner.provider_failure={};owner.configuration=nullptr;owner.hp_plan=nullptr;owner.hp_issued=false;
     owner.error=owner.view.initialize(segments,segment_count,fields,field_count,payload,payload_bytes,
                                      static_cast<std::uint16_t>(roles.size()),record_error);
     owner.active=owner.error==capture::Error::ok;
@@ -105,24 +117,46 @@ struct Lease {
     Lease()=default;Lease(const Lease&)=delete;Lease& operator=(const Lease&)=delete;
     ~Lease(){end();}
 };
-inline void conversion_exception() noexcept {
+inline void conversion_exception(JSContext* c,ConversionOperation operation) noexcept {
     auto& owner=binding();owner.js_exception=true;owner.vm_failure=true;
+    // Diagnostic only: restore the exact pending value before a business catch
+    // can consume it. First conversion identity never grants recovery rights.
+    if(owner.active&&!owner.provider_failure.operation) {
+        unsigned kind=0;
+        JSMemoryUsage memory{};
+        if(JS_HasException(c)) {
+            auto value=JS_GetException(c);
+            const int native_kind=JS_ArkDpsResourceErrorKind(c,value);
+            if(native_kind==1||native_kind==2) {
+                kind=static_cast<unsigned>(native_kind);
+                // Failure-only, before a JS catch/finally can release the load.
+                // This is an observation, not an allocation high-water mark.
+                JS_ComputeMemoryUsage(JS_GetRuntime(c),&memory);
+            }
+            JS_Throw(c,value);
+        }
+        owner.provider_failure={owner.ticket,owner.lease_nonce,kind,static_cast<unsigned>(operation)};
+        if(kind&&memory.malloc_size>=0) {
+            owner.provider_failure.malloc_size=static_cast<std::uint64_t>(memory.malloc_size);
+            owner.provider_failure.memory_available=true;
+        }
+    }
 }
 inline JSValue unavailable() noexcept { return binding().js_exception ? JS_EXCEPTION : JS_UNDEFINED; }
-inline JSValue allocated(JSValue result) noexcept {
-    if (JS_IsException(result)) conversion_exception();
+inline JSValue allocated(JSContext* c,JSValue result,ConversionOperation operation) noexcept {
+    if (JS_IsException(result)) conversion_exception(c,operation);
     return result;
 }
 inline bool number(JSContext* c,JSValueConst value,double& out,double minimum,double maximum) noexcept {
     if (!JS_IsNumber(value)) return false;
-    if (JS_ToFloat64(c,&out,value)<0) {conversion_exception();return false;}
+    if (JS_ToFloat64(c,&out,value)<0) {conversion_exception(c,ConversionOperation::number);return false;}
     return std::isfinite(out) && std::floor(out)==out && minimum<=out && out<=maximum;
 }
 inline std::uint16_t role(JSContext* c,JSValueConst value) noexcept {
     auto& owner=binding();
     if (!owner.active || !owner.roles || !JS_IsString(value)) {error(capture::Error::missing_plan_field);return 0;}
     std::size_t length=0;const auto* name=JS_ToCStringLen(c,&length,value);
-    if (!name) {conversion_exception();return 0;}
+    if (!name) {conversion_exception(c,ConversionOperation::role_string);return 0;}
     if (!owner.role_index.ensure(*owner.roles)) {
         JS_FreeCString(c,name);error(capture::Error::invalid_plan);return 0;
     }
@@ -142,7 +176,7 @@ inline bool address(JSContext* c,JSValueConst value,std::uintptr_t& out) noexcep
     }
     if (!JS_IsBigInt(c,value)) return false;
     std::size_t length=0;const auto* text=JS_ToCStringLen(c,&length,value);
-    if (!text) {conversion_exception();return false;}
+    if (!text) {conversion_exception(c,ConversionOperation::address_string);return false;}
     std::uint64_t integer=0;
     const auto parsed=std::from_chars(text,text+length,integer);
     const bool exact=length>0 && length<=20 && parsed.ec==std::errc{}
@@ -178,7 +212,7 @@ inline JSValue bytes(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     error(result.error);
     if (result.error!=capture::Error::ok) return JS_UNDEFINED;
     if (binding().concurrent) {error(capture::Error::changed_guard);return JS_UNDEFINED;}
-    return allocated(JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(result.data),size));
+    return allocated(c,JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(result.data),size),ConversionOperation::bytes_copy);
 }
 inline JSValue scalar(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     binding().js_exception=false;Request point;double operation=0;
@@ -190,13 +224,13 @@ inline JSValue scalar(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     if (result.error!=capture::Error::ok) return JS_UNDEFINED;
     if (binding().concurrent) {error(capture::Error::changed_guard);return JS_UNDEFINED;}
     switch(kind){
-    case 0: {std::uint8_t v;std::memcpy(&v,result.data,1);return allocated(JS_NewUint32(c,v));}
-    case 1: {std::uint16_t v;std::memcpy(&v,result.data,2);return allocated(JS_NewUint32(c,v));}
-    case 2: {std::uint32_t v;std::memcpy(&v,result.data,4);return allocated(JS_NewUint32(c,v));}
-    case 3: {std::int32_t v;std::memcpy(&v,result.data,4);return allocated(JS_NewInt32(c,v));}
-    case 4: {std::uint64_t v;std::memcpy(&v,result.data,8);return allocated(JS_NewBigUint64(c,v));}
-    case 5: {std::int64_t v;std::memcpy(&v,result.data,8);return allocated(JS_NewBigInt64(c,v));}
-    default:{float v;std::memcpy(&v,result.data,4);return allocated(JS_NewFloat64(c,v));}
+    case 0: {std::uint8_t v;std::memcpy(&v,result.data,1);return allocated(c,JS_NewUint32(c,v),ConversionOperation::scalar_value);}
+    case 1: {std::uint16_t v;std::memcpy(&v,result.data,2);return allocated(c,JS_NewUint32(c,v),ConversionOperation::scalar_value);}
+    case 2: {std::uint32_t v;std::memcpy(&v,result.data,4);return allocated(c,JS_NewUint32(c,v),ConversionOperation::scalar_value);}
+    case 3: {std::int32_t v;std::memcpy(&v,result.data,4);return allocated(c,JS_NewInt32(c,v),ConversionOperation::scalar_value);}
+    case 4: {std::uint64_t v;std::memcpy(&v,result.data,8);return allocated(c,JS_NewBigUint64(c,v),ConversionOperation::scalar_value);}
+    case 5: {std::int64_t v;std::memcpy(&v,result.data,8);return allocated(c,JS_NewBigInt64(c,v),ConversionOperation::scalar_value);}
+    default:{float v;std::memcpy(&v,result.data,4);return allocated(c,JS_NewFloat64(c,v),ConversionOperation::scalar_value);}
     }
 }
 // Read the exact current owned point without committing its error. Callers
@@ -292,7 +326,7 @@ inline JSValue execute_read_batch(JSContext* c,const ReadProgram& plan,unsigned 
     if(first_error!=capture::Error::ok){owner.graph_failure=first_index;error(first_error);return JS_UNDEFINED;}
     put(12,static_cast<std::uint32_t>(cursor-head));error(capture::Error::ok);
     if(primitives){
-        JSValue result=JS_NewArray(c);if(JS_IsException(result)){conversion_exception();return result;}
+        JSValue result=JS_NewArray(c);if(JS_IsException(result)){conversion_exception(c,ConversionOperation::graph_result);return result;}
         unsigned at=0,slot=0;bool failed=false;
         const auto append=[&](JSValue value){if(JS_IsException(value)){failed=true;return;}if(JS_DefinePropertyValueUint32(c,result,at++,value,JS_PROP_ENUMERABLE)<0)failed=true;};
         append(JS_NewUint32(c,1));append(JS_NewUint32(c,plan.fields.size()));append(JS_NewUint32(c,checkpoint));append(JS_NewFloat64(c,static_cast<double>(owner.graph_mode)));
@@ -311,10 +345,10 @@ inline JSValue execute_read_batch(JSContext* c,const ReadProgram& plan,unsigned 
                 else {std::int64_t value;std::memcpy(&value,data,8);append(JS_NewBigInt64(c,value));}
             }
         }
-        if(failed||JS_DefinePropertyValueStr(c,result,"__arkdpsGraphLayout",JS_NewStringLen(c,plan.typed_layout.data(),plan.typed_layout.size()),0)<0||JS_DefinePropertyValueStr(c,result,"length",JS_NewUint32(c,at),0)<0||JS_PreventExtensions(c,result)<0){JS_FreeValue(c,result);conversion_exception();return JS_EXCEPTION;}
+        if(failed||JS_DefinePropertyValueStr(c,result,"__arkdpsGraphLayout",JS_NewStringLen(c,plan.typed_layout.data(),plan.typed_layout.size()),0)<0||JS_DefinePropertyValueStr(c,result,"length",JS_NewUint32(c,at),0)<0||JS_PreventExtensions(c,result)<0){JS_FreeValue(c,result);conversion_exception(c,ConversionOperation::graph_result);return JS_EXCEPTION;}
         return result;
     }
-    return allocated(JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(output.data()),cursor));
+    return allocated(c,JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(output.data()),cursor),ConversionOperation::graph_result);
 }
 inline void bind_hp_observation(const capture::CompiledPlan* plan,capture::Phase phase,std::uintptr_t root,
                                 std::uint32_t checkpoint,std::uint64_t mode=0) noexcept {
@@ -335,7 +369,7 @@ inline JSValue observation_string(JSContext* c,const std::byte* bytes) {
         else if(unit<2048){encoded[cursor++]=static_cast<char>(0xc0|(unit>>6));encoded[cursor++]=static_cast<char>(0x80|(unit&63));}
         else {encoded[cursor++]=static_cast<char>(0xe0|(unit>>12));encoded[cursor++]=static_cast<char>(0x80|((unit>>6)&63));encoded[cursor++]=static_cast<char>(0x80|(unit&63));}
     }
-    return allocated(JS_NewStringLen(c,encoded.data(),cursor));
+    return allocated(c,JS_NewStringLen(c,encoded.data(),cursor),ConversionOperation::observation_string);
 }
 // Raw facts and their individual statuses are collected once by the same
 // reader. Collection does not demand a field or commit its error; source use
@@ -361,7 +395,7 @@ inline JSValue prepare_hp_observation(JSContext* c) {
     release_hp_packet();
     const auto& fields=owner.hp_plan->hp_observations[owner.hp_phase==capture::Phase::entry?0:1];
     RawHpObservation raw;collect_hp_observation({owner.view,*owner.roles,owner.role_index,owner.concurrent},fields,owner.hp_root,owner.hp_checkpoint,raw);
-    JSValue result=JS_NewArray(c);if(JS_IsException(result)){conversion_exception();return result;}
+    JSValue result=JS_NewArray(c);if(JS_IsException(result)){conversion_exception(c,ConversionOperation::hp_packet);return result;}
     unsigned cursor=0;bool failed=false;
     const auto put=[&](JSValue value){if(JS_IsException(value)){failed=true;return;}
         if(JS_DefinePropertyValueUint32(c,result,cursor++,value,JS_PROP_ENUMERABLE)<0)failed=true;};
@@ -384,7 +418,7 @@ inline JSValue prepare_hp_observation(JSContext* c) {
         }
     }
     if(failed||JS_DefinePropertyValueStr(c,result,"length",JS_NewUint32(c,cursor),0)<0||JS_PreventExtensions(c,result)<0){
-        JS_FreeValue(c,result);conversion_exception();return JS_EXCEPTION;
+        JS_FreeValue(c,result);conversion_exception(c,ConversionOperation::hp_packet);return JS_EXCEPTION;
     }
     owner.hp_packet_context=c;owner.hp_packet=JS_DupValue(c,result);owner.hp_issued=true;
     owner.hp_packet_plan=owner.hp_plan;owner.hp_packet_configuration=owner.configuration;
@@ -401,7 +435,7 @@ inline bool retain_hp_frame(JSContext* c) {
     auto& owner=binding();const auto nonce=owner.lease_nonce;
     const auto mark_exception=[&] {
         if(owner.active&&owner.lease_nonce==nonce&&owner.hp_packet_context==c&&owner.hp_issued)
-            conversion_exception();
+            conversion_exception(c,ConversionOperation::hp_token);
         else error(capture::Error::invalid_plan);
     };
     auto global=JS_GetGlobalObject(c);const auto atom=JS_NewAtom(c,"__arkdpsHpIoToken");JSPropertyDescriptor descriptor{};
@@ -465,7 +499,7 @@ inline JSValue hp_observation(JSContext* c,JSValueConst,int count,JSValueConst* 
             const auto& layout=owner.hp_plan->hp_io_layouts[owner.hp_phase==capture::Phase::entry?0:1];
             if(!layout.supported)return JS_NULL;
             std::size_t length=0;const auto* text=JS_ToCStringLen(c,&length,args[4]);
-            if(!text){conversion_exception();return JS_EXCEPTION;}
+            if(!text){conversion_exception(c,ConversionOperation::hp_signature);return JS_EXCEPTION;}
             const bool same=std::string_view(text,length)==layout.signature;JS_FreeCString(c,text);
             if(!same){error(capture::Error::invalid_plan);return JS_UNDEFINED;}
             if(!retain_hp_frame(c))return unavailable();
@@ -502,7 +536,7 @@ inline JSValue graph_batch(JSContext* c,int count,JSValueConst* args,bool check)
         if(!owner.js_exception)error(capture::Error::invalid_plan);
         return unavailable();
     }
-    const auto* kind=JS_ToCString(c,args[0]);if(!kind){conversion_exception();return JS_EXCEPTION;}
+    const auto* kind=JS_ToCString(c,args[0]);if(!kind){conversion_exception(c,ConversionOperation::graph_kind);return JS_EXCEPTION;}
     const bool scope=std::string_view(kind)=="scope",publication=std::string_view(kind)=="publication";
     JS_FreeCString(c,kind);
     const auto* graph=scope?owner.configuration->scope.get():publication?owner.configuration->publication.get():nullptr;
@@ -560,7 +594,7 @@ inline JSValue lease(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     auto& owner=binding();++owner.lease_calls;owner.js_exception=false;
     if(count!=1 || !owner.active || !JS_IsString(args[0])) {error(capture::Error::invalid_plan);return JS_FALSE;}
     std::size_t length=0;const auto* text=JS_ToCStringLen(c,&length,args[0]);
-    if(!text) {conversion_exception();return JS_EXCEPTION;}
+    if(!text) {conversion_exception(c,ConversionOperation::lease_ticket);return JS_EXCEPTION;}
     char expected[20];const auto encoded=std::to_chars(expected,expected+sizeof expected,owner.ticket);
     const bool matches=encoded.ec==std::errc{} && std::string_view(text,length)==std::string_view(expected,encoded.ptr-expected);JS_FreeCString(c,text);
     if(!matches) error(capture::Error::invalid_plan);
@@ -598,6 +632,6 @@ inline void install(JSContext* c,void(*poison)() noexcept,bool sealed=true,bool 
     if(!failed&&JS_PreventExtensions(c,bundle)<0)failed=true;
     if(!failed&&sealed){if(JS_DefinePropertyValueStr(c,global,"__nativeOwnedProvider",bundle,JS_PROP_ENUMERABLE)<0)failed=true;bundle=JS_UNDEFINED;}
     JS_FreeValue(c,bundle);JS_FreeValue(c,global);
-    if(failed){conversion_exception();throw std::runtime_error("native owned provider installation failed");}
+    if(failed){conversion_exception(c,ConversionOperation::install);throw std::runtime_error("native owned provider installation failed");}
 }
 } // namespace arkdps::owned_js

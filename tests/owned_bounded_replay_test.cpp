@@ -165,6 +165,117 @@ static void graph_commit_proof(JSContext* c){
  assert(!confirm(1,3)&&runtime.replay_unsafe&&!runtime.lanes->terminal_failure.load());
  runtime.replay_active=false;owned::end();clear_replay_failure(runtime);
 }
+static void provider_diagnostic_identity(JSContext* c) {
+ auto& runtime=state();
+ const std::vector<std::string> roles;
+ for(unsigned kind:{1u,2u,0u,3u,4u}) {
+  assert(owned::begin(nullptr,0,nullptr,0,nullptr,0,roles,41,Error::ok)==Error::ok);
+  const auto nonce=owned::binding().lease_nonce;
+  if(kind==1) {JS_SetMemoryLimit(runtime.runtime,1);assert(JS_IsException(JS_NewObject(c)));JS_SetMemoryLimit(runtime.runtime,512ull*1024*1024);}
+  else if(kind==2) {const auto function=JS_Eval(c,"(()=>0)",7,"stack-identity.js",JS_EVAL_TYPE_GLOBAL);assert(JS_IsFunction(c,function));JS_UpdateStackTop(runtime.runtime);JS_SetMaxStackSize(runtime.runtime,1);const auto answer=JS_Call(c,function,JS_UNDEFINED,0,nullptr);assert(JS_IsException(answer));JS_SetMaxStackSize(runtime.runtime,256*1024);JS_FreeValue(c,function);}
+  else if(kind==0) {auto error=JS_NewError(c);assert(JS_SetPropertyStr(c,error,"message",JS_NewString(c,"out of memory"))>=0);JS_Throw(c,error);}
+  else if(kind==3)JS_Throw(c,JS_NULL);
+  const bool pending=JS_HasException(c);
+  const auto original=pending?JS_GetException(c):JS_UNDEFINED;
+  if(pending)JS_Throw(c,JS_DupValue(c,original));
+  owned::conversion_exception(c,owned::ConversionOperation::bytes_copy);
+  assert(JS_HasException(c)==pending);
+  if(pending) {
+   const auto after=JS_GetException(c);assert(JS_VALUE_GET_TAG(after)==JS_VALUE_GET_TAG(original));
+   if(JS_IsObject(after))assert(JS_VALUE_GET_PTR(after)==JS_VALUE_GET_PTR(original));
+   JS_FreeValue(c,after);
+  }
+  JS_FreeValue(c,original);
+  const auto first=owned::binding().provider_failure;
+  if(first.ticket!=41||first.lease_nonce!=nonce||first.operation!=4||first.exception_kind!=(kind<3?kind:0))
+   std::cerr<<"provider case="<<kind<<" observed_kind="<<first.exception_kind<<" operation="<<first.operation<<" ticket="<<first.ticket<<" nonce="<<first.lease_nonce<<" expected_nonce="<<nonce<<"\n";
+  assert(first.ticket==41&&first.lease_nonce==nonce&&first.operation==4&&first.exception_kind==(kind<3?kind:0));
+  // A subsequent real resource failure cannot overwrite an earlier unknown.
+  JS_SetMemoryLimit(runtime.runtime,1);assert(JS_IsException(JS_NewObject(c)));JS_SetMemoryLimit(runtime.runtime,512ull*1024*1024);
+  owned::conversion_exception(c,owned::ConversionOperation::scalar_value);
+  assert(owned::binding().provider_failure.operation==4&&owned::binding().provider_failure.exception_kind==first.exception_kind);
+  JS_FreeValue(c,JS_GetException(c));owned::end();
+  runtime.runtime_failure=nullptr;runtime.drain_record_valid=true;runtime.drain_ticket=41;runtime.replay_header.ticket=41;
+  remember_runtime_failure(runtime,nullptr);
+  assert(runtime.runtime_failure.at("provider_failure").at("exception_kind")==first.exception_kind);
+  assert(runtime.runtime_failure.at("provider_failure").at("ticket")=="41"&&runtime.lanes->failure.load()==0);
+  clear_replay_failure(runtime);assert(!owned::binding().provider_failure.operation);
+  runtime.runtime_failure=nullptr;remember_runtime_failure(runtime,nullptr);
+  assert(!runtime.runtime_failure.contains("provider_failure"));
+ }
+ assert(owned::begin(nullptr,0,nullptr,0,nullptr,0,roles,42,Error::ok)==Error::ok);
+ assert(!owned::binding().provider_failure.operation);owned::end();
+}
+static void worker_retention_diagnostics(JSContext* c) {
+ auto& runtime=state();runtime.initialized=true;JS_SetMemoryLimit(runtime.runtime,512ull*1024*1024);
+ script(c,"globalThis.diagnosticCalls=0;globalThis.diagnosticGetters=0;globalThis.diagnosticReader=()=>{diagnosticCalls++;return {version:1,event_count:7,event_bytes:13,formula_threads:1};};");
+ auto global=JS_GetGlobalObject(c);
+ script(c,"Object.defineProperty(globalThis,'__arkdpsRetentionDiagnostics',{configurable:true,get(){diagnosticGetters++;throw Error('optional discovery');}});");
+ capture_retention_diagnostics(runtime,global);assert(JS_IsUndefined(runtime.retention_diagnostics)&&!JS_HasException(c));
+ script(c,"Object.defineProperty(globalThis,'__arkdpsRetentionDiagnostics',{configurable:true,value:diagnosticReader});");
+ auto original_capture_error=JS_NewError(c);JS_Throw(c,JS_DupValue(c,original_capture_error));
+ capture_retention_diagnostics(runtime,global);assert(JS_IsUndefined(runtime.retention_diagnostics));
+ const auto captured_error=JS_GetException(c);assert(JS_VALUE_GET_PTR(captured_error)==JS_VALUE_GET_PTR(original_capture_error));
+ JS_FreeValue(c,captured_error);JS_FreeValue(c,original_capture_error);
+ capture_retention_diagnostics(runtime,global);assert(JS_IsFunction(c,runtime.retention_diagnostics));
+ runtime.receivers[0][0].receiver=JS_NewObject(c);runtime.replay_depth[0]=1;
+ sample_retention_on_worker(runtime);
+ assert(runtime.retention.sample_id==1&&runtime.retention.memory_available&&runtime.retention.js_available);
+ assert(runtime.retention.receiver_count==1&&runtime.retention.replay_depth==1&&runtime.retention.role_count==0);
+ assert(runtime.retention.qpc_frequency>0&&runtime.retention.sampled_at_qpc>0);
+ Json wire;append_retention_diagnostics(wire,runtime);
+ assert(wire.at("vm_memory").at("malloc_limit")==512ull*1024*1024&&wire.at("retained_state").at("event_count")==7);
+ assert(!wire.at("retained_state").contains("context_count"));
+ sample_retention_on_worker(runtime);assert(runtime.retention.sample_id==1);
+ runtime.queue_epoch=2;runtime.next_retention_sample={};
+ auto original=JS_NewError(c);JS_Throw(c,JS_DupValue(c,original));
+ sample_retention_on_worker(runtime);assert(runtime.retention.sample_id==1);
+ auto after=JS_GetException(c);assert(JS_VALUE_GET_PTR(after)==JS_VALUE_GET_PTR(original));JS_FreeValue(c,after);JS_FreeValue(c,original);
+ wire=Json::object();append_retention_diagnostics(wire,runtime);
+ assert(wire.at("vm_memory").at("queue_epoch")==1&&wire.at("retained_state").at("queue_epoch")==1);
+ JS_FreeValue(c,runtime.retention_diagnostics);
+ const std::string throwing="(()=>{throw Error('diagnostic only');})";
+ runtime.retention_diagnostics=JS_Eval(c,throwing.data(),throwing.size(),"retention-throw.js",JS_EVAL_TYPE_GLOBAL);
+ assert(JS_IsFunction(c,runtime.retention_diagnostics));sample_retention_on_worker(runtime);
+ assert(runtime.retention.sample_id==2&&!runtime.retention.js_available&&!JS_HasException(c));
+ assert(runtime.retention.queue_epoch==2&&runtime.lanes->failure.load()==0&&runtime.fatal.empty());
+ JS_FreeValue(c,runtime.retention_diagnostics);
+ const std::string getter="(()=>({version:1,get event_count(){diagnosticGetters++;return 5;},secret:'not exported'}))";
+ runtime.retention_diagnostics=JS_Eval(c,getter.data(),getter.size(),"retention-getter.js",JS_EVAL_TYPE_GLOBAL);
+ runtime.next_retention_sample={};sample_retention_on_worker(runtime);
+ assert(runtime.retention.sample_id==3&&runtime.retention.js_available&&!runtime.retention.js_present);
+ script(c,"if(diagnosticCalls!==1||diagnosticGetters!==0)throw Error('diagnostic cadence/getter changed');");
+ runtime.next_retention_sample={};JS_SetMemoryLimit(runtime.runtime,1);sample_retention_on_worker(runtime);JS_SetMemoryLimit(runtime.runtime,512ull*1024*1024);
+ assert(!runtime.retention.js_available&&!JS_HasException(c)&&runtime.lanes->failure.load()==0);
+ JS_FreeValue(c,runtime.retention_diagnostics);runtime.retention_diagnostics=JS_UNDEFINED;
+ script(c,"globalThis.diagnosticLargeGraph=Array.from({length:100000},(_,uid)=>({uid,hp:1000,position:[uid%12,uid%9]}));");
+ runtime.next_retention_sample={};sample_retention_on_worker(runtime);
+ assert(runtime.retention.memory_available&&runtime.retention.memory.obj_count>200000&&!JS_HasException(c));
+ std::cout<<"NATIVE_DIAGNOSTIC_SAMPLE malloc="<<runtime.retention.memory.malloc_size<<" objects="<<runtime.retention.memory.obj_count
+  <<" duration_us="<<runtime.retention.duration_us<<"\n";
+ script(c,"diagnosticLargeGraph=null;");JS_RunGC(runtime.runtime);
+ JS_FreeValue(c,runtime.receivers[0][0].receiver);runtime.receivers[0][0]={};runtime.replay_depth[0]=0;
+ JS_FreeValue(c,global);
+}
+static JSValue dispatch_allocation_probe(JSContext* c,JSValueConst,int,JSValueConst*) {
+ std::array<char,4096> text{};text.fill('x');auto value=JS_NewStringLen(c,text.data(),text.size());
+ assert(!JS_IsException(value));fail_next_native_allocation=true;return value;
+}
+static void worker_dispatch_ownership(JSContext* c) {
+ auto& runtime=state();runtime.dispatch=JS_NewCFunction(c,dispatch_allocation_probe,"ownedDispatch",1);
+ JS_RunGC(runtime.runtime);JSMemoryUsage before{};JS_ComputeMemoryUsage(runtime.runtime,&before);
+ for(unsigned i=0;i<8;++i) {
+  bool failed=false;try{dispatch_request(runtime,"{}");}catch(const std::bad_alloc&){failed=true;}
+  assert(failed&&!fail_next_native_allocation&&!JS_HasException(c));
+ }
+ JS_RunGC(runtime.runtime);JSMemoryUsage after{};JS_ComputeMemoryUsage(runtime.runtime,&after);
+ assert(after.str_count==before.str_count&&after.memory_used_size==before.memory_used_size);
+ // An orphan C-held string is absent from the GC object walk. The allocator
+ // counters must also return to baseline, otherwise lost JSValue refs leak.
+ assert(after.malloc_count==before.malloc_count&&after.malloc_size==before.malloc_size);
+ assert(native_allocation_failures==8&&runtime.lanes->failure.load()==0);
+ JS_FreeValue(c,runtime.dispatch);runtime.dispatch=JS_UNDEFINED;
+}
 int main(int argc,char** argv){
  const std::string test_mode=argc>1?argv[1]:"normal";const bool fault=test_mode=="fault";
  const bool resource_case=test_mode.rfind("resource-",0)==0;resource_test_mode=test_mode;
@@ -186,6 +297,12 @@ int main(int argc,char** argv){
  assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
  owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},!owned_copy);
+ if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership") {
+  if(test_mode=="provider-diagnostic-identity")provider_diagnostic_identity(c);
+  else if(test_mode=="worker-retention-diagnostics")worker_retention_diagnostics(c);
+  else worker_dispatch_ownership(c);
+  std::cout<<"PASS_OWNED_BATCH "<<test_mode<<" finite diagnostics retain ownership and never authorize recovery\n";return 0;
+ }
  if(test_mode=="graph-commit-proof"){
   graph_commit_proof(c);JS_FreeContext(c);JS_FreeRuntime(runtime.runtime);
   std::cout<<"PASS_OWNED_BATCH graph commit exact kind/revision/ticket/single-use and real stringify OOM rollback\n";return 0;

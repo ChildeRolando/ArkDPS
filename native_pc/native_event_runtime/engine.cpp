@@ -117,6 +117,16 @@ struct Runtime {
     arkdps::capture::RecordHeader replay_header;
     JSValue replay_dispatch = JS_UNDEFINED, replay_batch = JS_UNDEFINED, batch_advance = JS_UNDEFINED;
     JSValue resource_abort=JS_UNDEFINED;
+    JSValue retention_diagnostics=JS_UNDEFINED;
+    struct RetentionDiagnostics {
+        bool sampled=false,memory_available=false,js_available=false,pending_retirement=false;
+        std::uint64_t sample_id=0,queue_epoch=0,sampled_at_qpc=0,qpc_frequency=0,duration_us=0;
+        std::uint64_t configuration_count=0,role_count=0,receiver_count=0,replay_depth=0;
+        JSMemoryUsage memory{};
+        std::array<std::uint64_t,14> js_counts{};
+        std::uint16_t js_present=0;
+    } retention;
+    std::chrono::steady_clock::time_point next_retention_sample{};
     std::size_t deferred_record_size=0;
     std::uint64_t batch_calls=0,batch_issued=0,batch_finalized=0,batch_barriers=0,single_replayed=0;
     unsigned maximum_batch_edges=0;
@@ -302,6 +312,15 @@ void remember_runtime_failure(Runtime& runtime,const std::exception* error) noex
             {"checkpoint",fault.checkpoint},{"field_id",fault.field},{"owned_status",fault.owned_status},
             {"vm_failure",fault.vm_failure}};
         if(runtime.replay_vm_failure||arkdps::owned_js::binding().vm_failure)runtime.runtime_failure["vm_failure"]=true;
+        const auto& owner=arkdps::owned_js::binding();const auto& provider=owner.provider_failure;
+        if(provider.operation&&provider.lease_nonce==owner.lease_nonce&&provider.ticket==runtime.replay_header.ticket
+                &&(!runtime.drain_record_valid||provider.ticket==runtime.drain_ticket)) {
+            runtime.runtime_failure["provider_failure"]={{"version",1},{"exception_kind",provider.exception_kind},
+                {"ticket",std::to_string(provider.ticket)},{"lease_nonce",std::to_string(provider.lease_nonce)},
+                {"operation",provider.operation}};
+            if(provider.exception_kind&&provider.memory_available)
+                runtime.runtime_failure["provider_failure"]["malloc_size"]=provider.malloc_size;
+        }
         if(runtime.vm_exception_kind>=1&&runtime.vm_exception_kind<=2)runtime.runtime_failure["vm_exception_kind"]=runtime.vm_exception_kind;
         if(runtime.vm_exception_kind>=1&&runtime.vm_exception_kind<=2)runtime.runtime_failure["vm_memory_bytes"]=runtime.vm_memory_bytes;
         const auto native_code=runtime.lanes?runtime.lanes->failure.load(std::memory_order_acquire):0;
@@ -1211,6 +1230,7 @@ arkdps::capture::RecordHeader decode_replay_record_header(const std::byte* bytes
     return header;
 }
 void clear_replay_failure(Runtime& runtime) {
+    arkdps::owned_js::binding().provider_failure={};
     JS_FreeValue(runtime.context,runtime.certified_replay_error);
     runtime.certified_replay_error=JS_UNDEFINED;runtime.certified_replay_failure=false;
     runtime.certified_replay_ticket=0;runtime.replay_unsafe=false;runtime.replay_vm_failure=false;
@@ -1608,16 +1628,122 @@ void replay_record(const std::byte* bytes,std::size_t length) {
 }
 
 // Called only on the single consumer worker, after native captures are drained.
+struct ScopedJsValue final {
+    JSContext* context;JSValue value;
+    ScopedJsValue(JSContext* c,JSValue owned):context(c),value(owned){}
+    ScopedJsValue(const ScopedJsValue&)=delete;
+    ScopedJsValue& operator=(const ScopedJsValue&)=delete;
+    ~ScopedJsValue(){JS_FreeValue(context,value);}
+};
 std::string dispatch_request(Runtime& runtime, const std::string& json) {
     if (!runtime.context) throw std::runtime_error("native runtime has no JavaScript context");
     JS_UpdateStackTop(runtime.runtime);
-    auto argument = JS_NewStringLen(runtime.context, json.data(), json.size());
-    auto value = JS_Call(runtime.context, runtime.dispatch, JS_UNDEFINED, 1, &argument);
-    JS_FreeValue(runtime.context, argument);
-    if (JS_IsException(value)) throw std::runtime_error(exception(runtime.context));
-    auto result = string(runtime.context, value);
-    JS_FreeValue(runtime.context, value);
-    return result;
+    ScopedJsValue argument(runtime.context,JS_NewStringLen(runtime.context,json.data(),json.size()));
+    if(JS_IsException(argument.value))throw std::runtime_error(exception(runtime.context));
+    ScopedJsValue value(runtime.context,JS_Call(runtime.context,runtime.dispatch,JS_UNDEFINED,1,&argument.value));
+    if(JS_IsException(value.value))throw std::runtime_error(exception(runtime.context));
+    return string(runtime.context,value.value);
+}
+
+constexpr const char* retention_count_names[]{"event_count","context_count","event_bytes","journal_marks",
+    "journal_metadata_bytes","formula_threads","formula_candidates","shield_frames","shield_targets",
+    "shield_unknown_frames","shield_unknown_targets","scope_graphs","publication_graphs","mode_entries"};
+constexpr std::uint64_t diagnostic_max_integer=9007199254740991ULL;
+void capture_retention_diagnostics(Runtime& runtime,JSValueConst global) noexcept {
+    auto* c=runtime.context;
+    if(JS_HasException(c)||!JS_IsUndefined(runtime.retention_diagnostics))return;
+    const auto atom=JS_NewAtom(c,"__arkdpsRetentionDiagnostics");
+    if(atom!=JS_ATOM_NULL) {
+        const auto value=own_data_property(c,global,atom);JS_FreeAtom(c,atom);
+        if(JS_IsFunction(c,value))runtime.retention_diagnostics=value;else JS_FreeValue(c,value);
+    }
+    // Optional discovery owns only exceptions created after the entry check.
+    if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+}
+// 0 absent, 1 finite own data property, -1 invalid. Accessors are never invoked.
+int retention_count(JSContext* c,JSValueConst object,const char* name,std::uint64_t& result) noexcept {
+    const auto atom=JS_NewAtom(c,name);if(atom==JS_ATOM_NULL)return -1;
+    const auto value=own_data_property(c,object,atom);JS_FreeAtom(c,atom);
+    double numeric=0;const bool absent=JS_IsUndefined(value);
+    const bool valid=JS_IsNumber(value)&&JS_ToFloat64(c,&numeric,value)==0&&std::isfinite(numeric)
+        &&numeric>=0&&numeric<=diagnostic_max_integer&&std::floor(numeric)==numeric;
+    JS_FreeValue(c,value);
+    if(JS_HasException(c))return -1;
+    if(valid)result=static_cast<std::uint64_t>(numeric);
+    return absent?0:valid?1:-1;
+}
+void sample_retention_on_worker(Runtime& runtime) noexcept {
+    auto* c=runtime.context;
+    if(!runtime.initialized||!runtime.runtime||!c||runtime.replay_active
+            ||arkdps::owned_js::binding().active||JS_HasException(c))return;
+    const auto now=std::chrono::steady_clock::now();
+    if(now<runtime.next_retention_sample||runtime.retention.sample_id==diagnostic_max_integer)return;
+    runtime.next_retention_sample=now+std::chrono::seconds(10);
+    Runtime::RetentionDiagnostics next;
+    next.sampled=true;next.sample_id=runtime.retention.sample_id+1;next.queue_epoch=runtime.queue_epoch;
+    LARGE_INTEGER frequency{},started{},finished{};
+    if(!QueryPerformanceFrequency(&frequency)||frequency.QuadPart<=0||!QueryPerformanceCounter(&started)
+            ||started.QuadPart<0||static_cast<std::uint64_t>(started.QuadPart)>diagnostic_max_integer
+            ||static_cast<std::uint64_t>(frequency.QuadPart)>diagnostic_max_integer)return;
+    next.sampled_at_qpc=static_cast<std::uint64_t>(started.QuadPart);next.qpc_frequency=static_cast<std::uint64_t>(frequency.QuadPart);
+    JS_ComputeMemoryUsage(runtime.runtime,&next.memory);
+    next.memory_available=true;
+    for(const auto number:{next.memory.malloc_size,next.memory.memory_used_size,next.memory.malloc_limit,
+            next.memory.obj_count,next.memory.atom_count,next.memory.shape_count,next.memory.array_count,
+            next.memory.binary_object_count,next.memory.binary_object_size})
+        if(number<0||static_cast<std::uint64_t>(number)>diagnostic_max_integer)next.memory_available=false;
+    next.configuration_count=runtime.configurations.retained_count();next.role_count=runtime.configurations.roles.size();
+    next.pending_retirement=!runtime.pending_retirement.is_null();
+    for(std::size_t lane=0;lane<runtime.receivers.size();++lane) {
+        next.replay_depth+=runtime.replay_depth[lane];
+        for(const auto& call:runtime.receivers[lane])if(!JS_IsUndefined(call.receiver))++next.receiver_count;
+    }
+    // The captured helper only reads counters. A diagnostic exception belongs
+    // to this call; an already-pending business exception was excluded above.
+    if(JS_IsFunction(c,runtime.retention_diagnostics)) {
+        JS_UpdateStackTop(runtime.runtime);
+        const auto value=JS_Call(c,runtime.retention_diagnostics,JS_UNDEFINED,0,nullptr);
+        std::uint64_t version=0;
+        bool valid=!JS_IsException(value)&&JS_IsObject(value)&&retention_count(c,value,"version",version)==1&&version==1;
+        if(valid)for(unsigned i=0;i<std::size(retention_count_names);++i) {
+            const auto found=retention_count(c,value,retention_count_names[i],next.js_counts[i]);
+            if(found<0){valid=false;break;}
+            if(found>0)next.js_present|=static_cast<std::uint16_t>(1u<<i);
+        }
+        JS_FreeValue(c,value);
+        if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+        next.js_available=valid;if(!valid)next.js_present=0;
+    }
+    if(QueryPerformanceCounter(&finished)&&finished.QuadPart>=started.QuadPart) {
+        const auto duration=static_cast<long double>(finished.QuadPart-started.QuadPart)*1000000/frequency.QuadPart;
+        next.duration_us=static_cast<std::uint64_t>((std::min)(duration,static_cast<long double>(diagnostic_max_integer)));
+    }
+    runtime.retention=next;
+}
+void append_retention_diagnostics(nlohmann::json& state,const Runtime& runtime) noexcept {
+    try {
+        const auto& value=runtime.retention;
+        nlohmann::json memory{{"version",1},{"available",value.sampled&&value.memory_available}};
+        if(value.sampled&&value.memory_available) {
+            memory.update({{"sample_id",value.sample_id},{"queue_epoch",value.queue_epoch},{"sampled_at_qpc",value.sampled_at_qpc},
+                {"qpc_frequency",value.qpc_frequency},{"duration_us",value.duration_us},
+                {"malloc_size",value.memory.malloc_size},{"memory_used_size",value.memory.memory_used_size},
+                {"malloc_limit",value.memory.malloc_limit},{"object_count",value.memory.obj_count},
+                {"atom_count",value.memory.atom_count},{"shape_count",value.memory.shape_count},
+                {"array_count",value.memory.array_count},{"binary_object_count",value.memory.binary_object_count},
+                {"binary_object_size",value.memory.binary_object_size}});
+        }
+        nlohmann::json retained{{"version",1},{"js_available",value.sampled&&value.js_available}};
+        if(value.sampled) {
+            retained.update({{"sample_id",value.sample_id},{"queue_epoch",value.queue_epoch},
+                {"configuration_count",value.configuration_count},{"role_count",value.role_count},
+                {"receiver_count",value.receiver_count},{"replay_depth",value.replay_depth},
+                {"pending_retirement",value.pending_retirement}});
+            if(value.js_available)for(unsigned i=0;i<std::size(retention_count_names);++i)
+                if(value.js_present&(1u<<i))retained[retention_count_names[i]]=value.js_counts[i];
+        }
+        state["vm_memory"]=std::move(memory);state["retained_state"]=std::move(retained);
+    } catch(...) {} // Observability cannot change producer health or ACK state.
 }
 
 void queue_capture_hooks(Runtime& runtime, bool paused) {
@@ -2278,6 +2404,7 @@ void initialize_on_worker(const std::string& source) {
         runtime.mode_state=JS_GetPropertyStr(c,global,"__arkdpsCaptureModeState");
         runtime.mode_install=JS_GetPropertyStr(c,global,"__arkdpsInstallCaptureMode");
         runtime.graph_retire=JS_GetPropertyStr(c,global,"__arkdpsRetireCaptureGraphs");
+        capture_retention_diagnostics(runtime,global);
         if (JS_IsFunction(c,runtime.mode_state)) {
             auto mode=JS_Call(c,runtime.mode_state,JS_UNDEFINED,0,nullptr);
             if (JS_IsException(mode)) throw std::runtime_error(exception(c));
@@ -2733,7 +2860,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     }
     auto async_state=[&] {
         const auto reserved=runtime.lanes->reserved.load(std::memory_order_acquire);
-        nlohmann::json state{{"version",1},{"reserved_ticket",reserved},
+        nlohmann::json state{{"version",1},{"queue_epoch",runtime.queue_epoch},{"reserved_ticket",reserved},
             {"processed_ticket",runtime.processed_ticket},{"closed_ticket",runtime.closed_ticket},
             {"replay_lease_calls",arkdps::owned_js::binding().lease_calls},{"replay_status_calls",arkdps::owned_js::binding().status_calls},
             {"replay_health_calls",runtime.replay_health_calls},{"controlled_finish_checks",runtime.controlled_finish_checks},
@@ -2765,6 +2892,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 &&runtime.closed_ticket==runtime.sampling_cut_header.ticket}};
         state["event_queue_memory"]=queue_memory_json(*runtime.lanes);
         state["queue_failure"]=queue_failure_json(*runtime.lanes);
+        append_retention_diagnostics(state,runtime);
         state["batch_fallback_reasons"]={{"unsupported_plan",runtime.replay_fallbacks[1]},{"methods_unavailable",runtime.replay_fallbacks[2]},
             {"argument_contract",runtime.replay_fallbacks[3]},{"missing_root",runtime.replay_fallbacks[4]},{"parent_or_nested",runtime.replay_fallbacks[5]},
             {"concurrent",runtime.replay_fallbacks[6]},{"cold_or_publication",runtime.replay_fallbacks[7]}};
@@ -3003,7 +3131,7 @@ void initialize(const std::string& source, std::uint32_t event_queue_memory_mib)
         state().lanes=std::make_unique<capture::CaptureLanes>(lane_config);
         state().ingress.store(state().lanes.get(),std::memory_order_release);
         initialize_on_worker(source);
-    },drain_captures);
+    },[] {sample_retention_on_worker(state());return drain_captures();});
     runtime.worker.wait_initialized();
 }
 std::string readiness() {
