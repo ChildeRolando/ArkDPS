@@ -1670,6 +1670,12 @@ function atomicCaptureComponentFacts(frame,ledger,end){
   // decisions may withhold the other axes, never erase that layer.
   capture.details_status=scope.outputAmbiguous||scope.settlementAmbiguous?'legacy_ambiguous':
    cancel===0||[3,4].includes(cancel)&&fullyBlocked?'eligible':'cancel_unverified';
+  // V5 owns a unique formula result and its exact Apply entry/return bits.
+  // Older output certificates still control their own optional pair, not
+  // this separate nominal proof. A post-shield remainder cannot use it.
+  const matched=atomicNominalResult&&cancel===0&&!shield?.length&&Number.isFinite(amount)&&amount>0&&
+   scope.mitigation?.after===amount?atomicFormulaNominalMatch(scope,frame,hit,end,amount):null;
+  if(matched)nominal={method:'formula_matched_result',amount,cancel_reason:0,match:matched};
   if(capture.details_status==='eligible'){
   // The return can already be a post-shield remainder. A bare positive value
   // therefore proves no nominal amount without an independent formula match.
@@ -1681,15 +1687,17 @@ function atomicCaptureComponentFacts(frame,ledger,end){
     if(pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
    }
   }else if(cancel===0&&!shield?.length&&Number.isFinite(amount)&&amount>0&&scope.mitigation?.after===amount){
-   const matched=atomicNominalResult?atomicFormulaNominalMatch(scope,frame,hit,end,amount):null;
    let pair=null;
    if(matched){
-    nominal={method:'formula_matched_result',amount,cancel_reason:0,match:matched};
     try{pair=mitigationEvidence(scope,type,amount);}catch(e){/* The matched result owns nominal independently. */}
    }else pair=mitigationEvidence(scope,type,amount);
    if(!nominal&&pair&&!scope.mitigation.nominalDirect)nominal={method:'formula_matched_return',amount,cancel_reason:0};
    if(nominal&&pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
   }
+  }
+  }catch(e){capture.details_status='optional_unavailable';}
+  // Every surviving nominal, including one retained after an optional read
+  // failure, must cover all independently known effective damage.
   const knownShield=Math.max(Number.isFinite(hit.shield_absorbed)?hit.shield_absorbed:0,
    shield?.reduce((sum,layer)=>sum+layer.absorbed,0)??0);
   if(nominal&&nominal.amount+.01<Math.max(frame.atomicHpDebit,hit.amount)+knownShield){nominal=null;mitigation=null;}
@@ -1699,8 +1707,6 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    // method still needs an admissible pair; it cannot borrow that authority.
    if(nominal?.method!=='shield_incoming'&&nominal?.method!=='formula_matched_result')nominal=null;
   }
-  }
-  }catch(e){capture.details_status='optional_unavailable';}
   // Terminal HP owns a separate axis. Reuse this callback's already-read
   // root closing point or its independently closed interval; a nominal read
   // failure or legacy output ambiguity cannot erase either endpoint.
@@ -3838,7 +3844,7 @@ function finishDamageFormula(result){
  const after=Number(raw)/4294967296;
  if(!mitigationDamageType(type)||!Number.isFinite(after)||after<0)return;
  if(scope.source.isNull()&&raw===0n&&scope.beforeRaw===0n)return;
- if(atomicNominalResult&&scope.nominalEntry&&!scope.conflict)try{
+ if(atomicNominalResult&&scope.nominalEntry)try{
   const entry=scope.nominalEntry;
   if(type===entry.type&&scope.source.add(0x18).readU32()===entry.sourceUid&&
      scope.target.add(0x18).readU32()===entry.targetUid)scope.nominalMatch=entry;
@@ -3849,7 +3855,7 @@ function finishDamageFormula(result){
  if(type===5||scope.conflict||type!==scope.type||!Number.isFinite(scope.before)||scope.before<=0){
   if(scope.sourceId&&type!==5)
    noteMitigationDiagnostic('formula_missing_pre',scope.sourceId,scope.when,{after},null);
-  if(atomicNominalResult&&scope.nominalMatch&&!scope.conflict&&[1,2,3].includes(type)){
+  if(atomicNominalResult&&scope.nominalMatch&&[1,2,3].includes(type)){
    scope.before=undefined;scope.beforeRaw=undefined;scope.type=type;
    rememberFormulaDamage(scope,raw,after);return;
   }

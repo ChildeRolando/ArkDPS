@@ -31,7 +31,7 @@ POSITIVES = ('ordinary','amplified','missing_before','before_type')
 NEGATIVES = ('no_formula','formula_ambiguous','entry_mismatch','closing_remainder',
     'final_bit_mismatch','formula_source_uid','formula_target_uid','reused_source_uid',
     'reused_target_uid','source_uid','target_uid','formula_type','return_type',
-    'cancel','optional_read','legacy_ambiguous','wrong_return_lease','flags','optional_pair_below_hp')
+    'cancel','optional_read','wrong_return_lease','flags','optional_pair_below_hp')
 ENVIRONMENTS = ('native_pc','mumu','owned')
 
 
@@ -49,7 +49,7 @@ for(const environment of ['native_pc','mumu','owned']){
 }
 process.stdout.write(JSON.stringify(result));
 """
-    result = subprocess.run(['node','-e',script,json.dumps(POSITIVES+NEGATIVES+('optional_pair',))],cwd=ROOT,
+    result = subprocess.run(['node','-e',script,json.dumps(POSITIVES+NEGATIVES+('optional_pair','legacy_ambiguous'))],cwd=ROOT,
         capture_output=True,text=True,encoding='utf-8',timeout=60)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -159,6 +159,23 @@ def test_missing_or_conflicting_formula_identity_raw_or_return_never_grants_nomi
     if mode=='final_bit_mismatch':
         assert report['inputs']['formula_bits'] != report['inputs']['return_bits']
         assert int(report['inputs']['formula_bits'])/(1<<32) == int(report['inputs']['return_bits'])/(1<<32)
+
+
+@pytest.mark.parametrize('environment',ENVIRONMENTS)
+def test_legacy_output_ambiguity_keeps_its_unknown_without_erasing_the_v5_match(reports,environment):
+    report = reports[environment+':legacy_ambiguous']
+    hp,components = resolve(report); _,root,fact = root_fact(report)
+    decision = components[root['event_sequence']]
+    assert hp[root['event_sequence']] == 30
+    assert decision.nominal == 40 and decision.mitigation is None
+    assert fact['nominal']['method'] == 'formula_matched_result'
+    assert fact['nominal']['match']['formula_bits'] == str(40*(1<<32))
+    hit = next(event for event in report['events'] if event['sequence']==root['event_sequence'])
+    assert hit['settlement_complete'] is False and hit.get('nominal_amount') is None
+    observer,capture,records = ordinary(report,'mumu' if environment=='mumu' else 'native_pc')
+    raw = deepcopy(records)
+    assert_root_lane(capture.sample()['rows'][ROOT_CID]['settled_damage'],'legacy_ambiguous')
+    assert observer.acknowledged == report['mark']['sequence'] and records == raw
 
 
 @pytest.mark.parametrize('environment',ENVIRONMENTS)
