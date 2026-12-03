@@ -2,8 +2,10 @@
 
 import argparse
 import base64
+from datetime import datetime, timezone
 import hashlib
 import json
+import locale
 from pathlib import Path
 import re
 import shutil
@@ -113,17 +115,53 @@ try {{
 
 
 def arguments(run, run_id, manifest_sha):
-    xml = config_xml(run)
     bootstrap = powershell_bootstrap(run_id, manifest_sha)
     encoded = base64.b64encode(bootstrap.encode('utf-16-le')).decode('ascii')
     shell = r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
     command = f'{shell} -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}'
+    commands = lifecycle_arguments(run_id, config_xml(run))
+    commands['execute'] = ['exec', '--id', run_id, '-c', command, '-r', 'System', '-d', 'C:\\', '--raw']
+    return commands, bootstrap
+
+
+def lifecycle_arguments(run_id, xml):
     return {
         'list': ['list', '--raw'],
         'start': ['start', '--id', run_id, '--config', xml, '--raw'],
-        'execute': ['exec', '--id', run_id, '-c', command, '-r', 'System', '-d', 'C:\\', '--raw'],
         'stop': ['stop', '--id', run_id, '--raw'],
-    }, bootstrap
+    }
+
+
+def unmapped_xml(failed_plan, failed_run):
+    failed_id = failed_plan['run_id']
+    expected = lifecycle_arguments(failed_id, config_xml(failed_run))
+    if failed_plan['cli'] != str(WSB) or any(
+        failed_plan['arguments'][operation] != args or failed_plan['timeouts_seconds'][operation] != LIMITS[operation]
+        for operation, args in expected.items()
+    ):
+        raise ValueError('Failed plan does not match the mapped lifecycle contract')
+    root = ET.fromstring(failed_plan['arguments']['start'][4])
+    root.remove(root.find('MappedFolders'))
+    return ET.tostring(root, encoding='unicode')
+
+
+def read_sealed_plan(run_id, expected_sha):
+    run = run_paths(run_id)
+    secure_dir(run / 'host')
+    plan_path = run / 'host' / 'plan.json'
+    own_file(plan_path)
+    if sha256(plan_path) != expected_sha.lower():
+        raise ValueError('Prepared plan SHA-256 mismatch')
+    plan = read_json(plan_path)
+    if plan['schema'] != 1 or plan['run_id'] != run_id:
+        raise ValueError('Unexpected plan schema or run GUID')
+    return plan, run
+
+
+def save_plan(run, plan):
+    destination = run / 'host' / 'plan.json'
+    write_json(destination, plan)
+    print(json.dumps({'plan': str(destination), 'plan_sha256': sha256(destination), 'run_id': plan['run_id']}, indent=2))
 
 
 def prepare(fixture, expected_sha):
@@ -153,9 +191,23 @@ def prepare(fixture, expected_sha):
         'manifest_sha256': sha256(manifest), 'bootstrap_plaintext': bootstrap,
         'runtime_ready': False, 'bootstrap_observation': 'not_executed',
     }
-    destination = run / 'host' / 'plan.json'
-    write_json(destination, plan)
-    print(json.dumps({'plan': str(destination), 'plan_sha256': sha256(destination), 'run_id': run_id}, indent=2))
+    save_plan(run, plan)
+
+
+def prepare_unmapped(baseline_id, baseline_sha):
+    baseline, failed_run = read_sealed_plan(baseline_id, baseline_sha)
+    xml = unmapped_xml(baseline, failed_run)
+    run_id = str(uuid.uuid4())
+    run = run_paths(run_id)
+    run.mkdir()
+    (run / 'host').mkdir()
+    commands = lifecycle_arguments(run_id, xml)
+    save_plan(run, {
+        'schema': 1, 'kind': 'unmapped-start', 'run_id': run_id, 'cli': str(WSB), 'arguments': commands,
+        'timeouts_seconds': {operation: LIMITS[operation] for operation in commands},
+        'baseline_run_id': baseline_id, 'baseline_plan_sha256': baseline_sha.lower(),
+        'runtime_ready': False, 'bootstrap_observation': 'not_executed',
+    })
 
 
 def parse_id(value):
@@ -185,6 +237,33 @@ def start_id(output):
     return parse_id(result)
 
 
+def record_output(record, stream, raw):
+    record[f'{stream}_b64'] = base64.b64encode(raw).decode('ascii')
+    encodings = ['utf-8-sig', locale.getpreferredencoding(False), 'mbcs', 'oem']
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        encodings.insert(0, 'utf-16')
+    for encoding in encodings:
+        try:
+            record[stream] = raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        record[f'{stream}_encoding'] = encoding
+        return
+    record[stream] = raw.decode('utf-8', errors='backslashreplace')
+    record[f'{stream}_encoding'] = 'utf-8 (escaped bytes)'
+
+
+def start_status(result):
+    exit_code = result['exit']
+    exit_hex = f'0x{exit_code & 0xFFFFFFFF:08X}' if exit_code is not None else None
+    hresult = None
+    for candidate in (exit_hex, *re.findall(r'0x8037[0-9a-fA-F]{4}\b', result.get('stderr', ''), re.IGNORECASE)):
+        if candidate and candidate.upper().startswith('0X8037'):
+            hresult = '0x' + candidate[2:].upper()
+            break
+    return {'exit': exit_code, 'exit_hex': exit_hex, 'hresult': hresult, 'cli_error': result.get('error')}
+
+
 class Cli:
     def __init__(self, plan, run):
         self.plan = plan
@@ -195,18 +274,23 @@ class Cli:
     def call(self, operation):
         self.sequence += 1
         record = {'operation': operation, 'exit': None, 'stdout': '', 'stderr': '', 'error': None}
+        record['started_utc'] = datetime.now(timezone.utc).isoformat()
+        stdout = stderr = b''
         try:
             result = subprocess.run(
                 [self.plan['cli'], *self.plan['arguments'][operation]],
                 capture_output=True, timeout=LIMITS[operation], creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            record.update(exit=result.returncode, stdout=result.stdout.decode('utf-8-sig', errors='replace'),
-                          stderr=result.stderr.decode('utf-8-sig', errors='replace'))
+            record['exit'] = result.returncode
+            stdout, stderr = result.stdout, result.stderr
         except subprocess.TimeoutExpired as error:
-            record.update(error='timeout', stdout=(error.stdout or b'').decode('utf-8-sig', errors='replace'),
-                          stderr=(error.stderr or b'').decode('utf-8-sig', errors='replace'))
+            record['error'] = 'timeout'
+            stdout, stderr = error.stdout or b'', error.stderr or b''
         except OSError as error:
             record['error'] = str(error)
+        record['finished_utc'] = datetime.now(timezone.utc).isoformat()
+        record_output(record, 'stdout', stdout)
+        record_output(record, 'stderr', stderr)
         write_json(self.logs / f'{self.sequence:02d}-{operation}.json', record)
         return record
 
@@ -246,17 +330,19 @@ def release(cli, run_id, acknowledged, attempts=5, pause=time.sleep, seen=False)
 
 
 def load_plan(run_id, expected_sha):
-    run = run_paths(run_id)
-    secure_dir(run / 'host')
-    plan_path = run / 'host' / 'plan.json'
-    own_file(plan_path)
-    if sha256(plan_path) != expected_sha.lower():
-        raise ValueError('Prepared plan SHA-256 mismatch')
-    plan = read_json(plan_path)
-    commands, bootstrap = arguments(run, run_id, plan['manifest_sha256'])
-    if (plan['run_id'] != run_id or plan['cli'] != str(WSB) or plan['arguments'] != commands or
-            plan['bootstrap_plaintext'] != bootstrap or plan['timeouts_seconds'] != LIMITS or
-            not re.fullmatch('[0-9a-f]{64}', plan['manifest_sha256'])):
+    plan, run = read_sealed_plan(run_id, expected_sha)
+    if plan.get('kind') == 'unmapped-start':
+        baseline, failed_run = read_sealed_plan(plan['baseline_run_id'], plan['baseline_plan_sha256'])
+        commands = lifecycle_arguments(run_id, unmapped_xml(baseline, failed_run))
+    else:
+        manifest_sha = plan['manifest_sha256']
+        if not re.fullmatch('[0-9a-f]{64}', manifest_sha):
+            raise ValueError('Invalid input manifest hash')
+        commands, bootstrap = arguments(run, run_id, manifest_sha)
+        if plan['bootstrap_plaintext'] != bootstrap:
+            raise ValueError('Prepared guest bootstrap differs from the fixed contract')
+    if (plan['cli'] != str(WSB) or plan['arguments'] != commands or
+            plan['timeouts_seconds'] != {operation: LIMITS[operation] for operation in commands}):
         raise ValueError('Prepared plan violates the fixed command contract')
     return plan, run
 
@@ -319,7 +405,8 @@ def validate_guest(data, run_id, files):
 
 def execute(plan, run):
     run_id = plan['run_id']
-    expected = check_inputs(run, plan)
+    unmapped = plan.get('kind') == 'unmapped-start'
+    expected = None if unmapped else check_inputs(run, plan)
     cli = Cli(plan, run)
     host = run / 'host'
     first = cli.list()
@@ -334,20 +421,32 @@ def execute(plan, run):
                'bootstrap_observation': 'not_executed'}
     try:
         start = cli.call('start')
-        acknowledged = start_id(start['stdout']) == run_id
-        if start['exit'] != 0 or not acknowledged:
+        receipt['start'] = start_status(start)
+        if start['exit'] != 0:
+            status = receipt['start']
+            detail = (f"HRESULT={status['hresult']}" if status['hresult']
+                      else status['exit_hex'] or status['cli_error'] or 'no exit code')
+            raise ValueError(f"wsb start failed (exit={status['exit']}, {detail}); see CLI logs")
+        try:
+            acknowledged = start_id(start['stdout']) == run_id
+        except ValueError as error:
+            raise ValueError('wsb start exited 0 but its stdout did not contain a recognized ID') from error
+        if not acknowledged:
             raise ValueError('start did not confirm the requested ID')
         write_json(host / 'start-ack.json', {'run_id': run_id})
         if cli.list() != [run_id]:
             raise ValueError('Post-start list did not show exactly the requested Sandbox')
         listed = True
         write_json(host / 'start-ack.json', {'run_id': run_id, 'listed': True})
-        if cli.call('execute')['exit'] != 0:
-            raise ValueError('System exec failed or timed out; see CLI and mapped output')
-        guest = run / 'output' / 'guest-receipt.json'
-        own_file(guest)
-        validate_guest(read_json(guest), run_id, expected)
-        receipt['status'] = 'fixture_passed'
+        if unmapped:
+            receipt['status'] = 'unmapped_start_observed'
+        else:
+            if cli.call('execute')['exit'] != 0:
+                raise ValueError('System exec failed or timed out; see CLI and mapped output')
+            guest = run / 'output' / 'guest-receipt.json'
+            own_file(guest)
+            validate_guest(read_json(guest), run_id, expected)
+            receipt['status'] = 'fixture_passed'
     except (OSError, ValueError, KeyError, TypeError) as error:
         receipt['error'] = str(error)
     finally:
@@ -356,7 +455,7 @@ def execute(plan, run):
             receipt['status'] = 'failed'
         write_json(host / 'run-receipt.json', receipt)
     print(json.dumps(receipt, indent=2))
-    return int(receipt['status'] != 'fixture_passed')
+    return int(receipt['status'] == 'failed')
 
 
 def recover(plan, run):
@@ -379,6 +478,9 @@ def main():
     staging = modes.add_parser('prepare', help='static staging only, never calls wsb')
     staging.add_argument('--fixture', type=Path, required=True)
     staging.add_argument('--fixture-sha256', required=True)
+    control = modes.add_parser('prepare-unmapped', help='static start-only comparison, never calls wsb')
+    control.add_argument('--baseline-run-id', required=True)
+    control.add_argument('--baseline-plan-sha256', required=True)
     for mode in ('execute', 'recover'):
         action = modes.add_parser(mode)
         action.add_argument('--run-id', required=True)
@@ -386,6 +488,9 @@ def main():
     args = cli.parse_args()
     if args.mode == 'prepare':
         prepare(args.fixture, args.fixture_sha256)
+        return 0
+    if args.mode == 'prepare-unmapped':
+        prepare_unmapped(args.baseline_run_id, args.baseline_plan_sha256)
         return 0
     plan, run = load_plan(args.run_id, args.plan_sha256)
     return (execute if args.mode == 'execute' else recover)(plan, run)

@@ -148,7 +148,7 @@ python -B acceptance/local_runtime/test_sandbox_fixture_plan.py -v
 | 来宾执行 | `["exec","--id",GUID,"-c",COMMAND,"-r","System","-d","C:\\","--raw"]` | 120 秒 |
 | 精确清理 | `["stop","--id",GUID,"--raw"]` | 30 秒 |
 
-`COMMAND` 用来宾内置的 Windows PowerShell，使用 `-NoLogo -NoProfile -NonInteractive -EncodedCommand`。它先核对 manifest 哈希，再只复制两个固定输入到 `C:\ArkDpsWsb-Local-<GUID>` 并逐个核对哈希，随后从该本地目录执行。来宾不下载安装运行库或 Python。控制器不会调用 connect 或依赖来宾进程的 CLI 标准输出。[Windows Sandbox CLI](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli)
+`COMMAND` 用来宾内置的 Windows PowerShell，使用 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand`。执行策略仅用于这一来宾 PowerShell 进程。它先核对 manifest 哈希，再只复制两个固定输入到 `C:\ArkDpsWsb-Local-<GUID>` 并逐个核对哈希，随后从该本地目录执行。原生自有夹具通过 `Start-Process -WindowStyle Hidden` 启动。来宾使用内置运行库。控制器通过映射输出取证。[Windows Sandbox CLI](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli) · [Windows PowerShell 进程级执行策略](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe)
 
 后续执行仅由监督者在已验证可访问 WSB 服务的正常工具通道进行。审阅计划与哈希后，使用 prepare 输出的 `$runId` 和 `$planSha`。日常只执行第一条。第二条仅用于宿主中断或清理未确认后的同 GUID 恢复。
 
@@ -162,11 +162,29 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py recover --run-id $run
 | 输出 | 通过条件或用途 |
 | --- | --- |
 | `host/plan.json`、`start-intent.json`、`start-ack.json` | 固定参数、输入清单哈希、唯一 GUID、空基线及已辨认的 start ID。 |
-| `host/cli-*/NN-*.json`、`host/run-receipt.json` | 原始 stdout/stderr、退出码或超时。最终通过需来宾回执有效及 cleanup.status 为 `absent_confirmed`。未知状态保留为 `start_outcome_uncertain` 或 `cleanup_unconfirmed`。 |
+| `host/cli-*/NN-*.json`、`host/run-receipt.json` | 实际调用 UTC 起止、原始 stdout/stderr 的 Base64、可读解码和退出码或超时。先记录 start 的退出码与 HRESULT，退出码为零时再解析返回 ID。夹具通过需来宾回执有效及 cleanup.status 为 `absent_confirmed`。未知状态保留为 `start_outcome_uncertain` 或 `cleanup_unconfirmed`。 |
 | `output/guest-receipt.json` | schema 1、GUID、输入哈希、System SID、会话/构建、本地标记独立且删除、IPv4/IPv6 网卡与活动路由、四组回环 TCP/UDP 正对照、两组自有 Job PID/出生/退出与文件标记时序。只读查询无法完成、出现非回环路径或缺证据均失败。 |
 | `output/bootstrap-error.txt`、`guest-error.txt`、`*.stdout.json`、`*.stderr.txt` | 保留相应阶段错误及子进程记录。WSB 无 stdout 回传时从映射输出取证。映射不可用时保留宿主 CLI 失败回执。 |
 
 报告的无外网路径来自禁网配置与来宾活动接口和路由枚举，回环正对照仅发往 127.0.0.1 和 ::1。文件 marker 仍只证明存活见证者内的进程顺序。来宾 System 自测不包含图形用户会话、GPU、原签名客户端、ACE、真实首跳或终局验收。`bootstrap_observation=not_executed`，`runtime_ready=false`，ARK-39 继续等待。原始路线仍为 LocalArknights 与当前 PC 客户端。
+
+#### Sandbox start 意外退出后的诊断与无映射对照
+
+2026-12-03 23:02:53–23:03:04（+08:00）的监督轮次 `2ee5de8a-90e3-46b8-9b70-e25efe7bd249` 返回原生退出码 2151088390，即 `0x80370106`（`HCS_E_UNEXPECTED_EXIT`）。stdout 为空，失败发生于 start，exec 尚未调用。旧回执的 JSON 解析错误遮住了原生首错，旧 CLI 日志已经对本地化 stderr 作过有损解码。五次自动回读与监督者额外一次回读均为空，所有权与清理维持 `start_outcome_uncertain`。该错误表项只描述 VM/容器意外退出，当前证据无法归因到组件、权限、映射或 LocalArknights。保留原轮次及 CLI 文件供复核。[HCS HRESULT 表](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcshresult)
+
+监督者可以对原始时间窗口执行以下只读查询。脚本在起止两侧各加一分钟，记录现有 Application、System、Hyper-V Compute、Worker 与 Hypervisor 查询状态和命中。检查当前 Sandbox 包、可选组件、hypervisor 与相关服务。命中事件保留 RecordID、ActivityID、RelatedActivityID 与可抽取的内部 Compute/VM ID，晚于该窗口确认的关联 ID 可以通过 `-RelatedId` 提供给同一查询。WSB 请求 GUID 和内部 ComputeID 分别作为证据记录。当前执行器日志读取结果包含 `NoMatchingEventsFound` 和通道元数据访问受限，保留两种状态及查询窗口。服务当前状态与空结果都无法说明事故时健康程度。[Host Compute Service 现有日志](https://learn.microsoft.com/en-us/virtualization/windowscontainers/troubleshooting#host-compute-service)
+
+```powershell
+& ./acceptance/local_runtime/sandbox_start_diagnostics.ps1 -Receipt $newReceiptPath
+```
+
+证据仍不足时可审查一次无映射对照。先从原计划的 SHA-256 复核实际失败轮的 XML 和 WSB 参数，再生成新 GUID。WSB 路径、禁网、全部重定向关闭、vGPU 关闭、4096 MiB 与启动/清理限时继承原轮。XML 的唯一变化是删除含两项宿主目录的 `MappedFolders`。新计划只含 list、start、stop 三组参数；没有 exec 或 connect。以下为静态准备命令。
+
+```powershell
+python -B acceptance/local_runtime/sandbox_fixture_host.py prepare-unmapped --baseline-run-id 2ee5de8a-90e3-46b8-9b70-e25efe7bd249 --baseline-plan-sha256 882b6f406fccda97bf607164bbd2ac83b5eb21ed2edf5199bf63e3f3b29b07f1
+```
+
+监督者审查后可在正常工具通道用上节的 `execute --run-id $runId --plan-sha256 $planSha` 运行生成的 start-only 计划。start 前需要空列表，成功需明确返回本轮 GUID，且 list 只见本轮 GUID。只有已确认归属的本轮 GUID 才可 stop。两次读回缺席方可确认该运行已清理。超时或异常继续保留启动意图与回执，后续仅对同一计划使用 recover。若无映射启动成功，可排除本机在本次条件下连最小禁网来宾也无法启动的判断，映射交互值得单独核查。若仍出现同一 HRESULT，可确认映射不是该错误在这次观察中出现的必要条件。一次对照不足以锁定映射路径或底层组件，也不验证来宾 exec、原生客户端、图形或 ACE。
 
 ## ArkDPS 本机 Frida 探针
 
