@@ -198,6 +198,7 @@ function prepareNativeCaptureMetadata(meta){
   throw new Error('capture String metadata unavailable');
  nativeCaptureMetadata={clock:meta.clock,string_class:stringClass.toString(),coalesce_enemy_hp:coalesceEnemyHp,collect_enemy_hp_changes:collectEnemyHpChanges,skill_offsets:{...meta.skillF},
   atomic_shield_copy:meta.atomic_shield_copy===true,
+  ...(meta.atomic_nominal_result===true?{atomic_nominal_result:true}:{}),
   character_data_offset:nativePcEventLayout.characterData,enemy_tile_offset:nativePcEventLayout.enemyTile,
   skill_wait:meta.skillCastStateMethods?.wait??null,attack_type_offset:meta.mitigationMethods?.damageType??null,
   factory_addresses:meta.mitigationMethods?.factories?.map(x=>x.toString())??[],
@@ -649,8 +650,9 @@ function nativeCapturePlan(name,address,metadata){
    }
    else{
     actor(phase,'target',0,phase==='entry',true);
-    actor(phase,'source',1,phase==='entry',phase==='leave',true);
-    if(phase==='leave')add(phase,'attack.type',root,normalized.endsWith('NoEvent')?2:4,[],metadata.attack_type_offset,4);
+    actor(phase,'source',1,phase==='entry',phase==='leave'||metadata.atomic_nominal_result===true,true);
+    if(phase==='leave'||metadata.atomic_nominal_result===true)
+     add(phase,'attack.type',root,normalized.endsWith('NoEvent')?2:4,[],metadata.attack_type_offset,4);
    }
   }
  }else if(['BattleController.set_state','BattleController.Destroy','BattleController.ClearRunTimeData'].includes(normalized)){

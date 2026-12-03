@@ -59,7 +59,7 @@ def terminal_counter_resolution(sample, fence, raw, drained):
     _require(all(type(envelope.get('partial_damage_version')) is int
                  and envelope['partial_damage_version'] == 8
                  and type(envelope.get('atomic_hp_settlement_version')) is int
-                 and envelope['atomic_hp_settlement_version'] == 4
+                 and envelope['atomic_hp_settlement_version'] in (4, 5)
                  and type(envelope.get('terminal_counter_snapshot_version')) is int
                  and envelope['terminal_counter_snapshot_version'] == 1 for envelope in (raw, drained)),
              'undeclared controlled counter capability')

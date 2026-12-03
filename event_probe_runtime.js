@@ -7,6 +7,7 @@ const traceNestedParent=globalThis.arkdpsTraceNestedParent===true;
 // Independent opt-ins: v7 shadow evidence and the controlled v8 HP path.
 // Main-path HP uses canonical root receipts, never the diagnostic journal.
 const atomicHpMain=globalThis.arkdpsAtomicHpMain===true;
+const atomicNominalResult=atomicHpMain&&globalThis.arkdpsAtomicNominalResult===true;
 const atomicLedgerWire=globalThis.arkdpsAtomicLedgerWire===true||atomicHpMain;
 // @research-hp:configuration
 // Product HP telemetry is snapshot-based; these are fixed capability facts.
@@ -427,7 +428,8 @@ try{
   cfg.methods.push({owner:'BattleController',name:'OnCharacterFinished',address:finished.toString()});
  }catch(e){cfg.skillFinishError=String(e);}
  if(typeof probeAdapter.prepareCaptureMetadata==='function')probeAdapter.prepareCaptureMetadata({found,clock,skillF,mitigationMethods,skillCastStateMethods,characterLifecycleMethods,enemyEntryConfig,enemyStateMethods,terminalMethods,
-  atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null});
+  atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,
+  ...(atomicNominalResult?{atomic_nominal_result:true}:{})});
 } finally {api('il2cpp_thread_detach','void',['pointer'])(thread);}
 // A callback increments epoch on entry and remains active until its native
 // invocation returns. RPC marks are serialized with these JS callbacks.
@@ -1679,9 +1681,14 @@ function atomicCaptureComponentFacts(frame,ledger,end){
     if(pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
    }
   }else if(cancel===0&&!shield?.length&&Number.isFinite(amount)&&amount>0&&scope.mitigation?.after===amount){
-   const pair=mitigationEvidence(scope,type,amount);
-   if(pair){nominal={method:'formula_matched_return',amount,cancel_reason:0};
-    mitigation={before:pair.mitigation_before,after:pair.mitigation_after};}
+   const matched=atomicNominalResult?atomicFormulaNominalMatch(scope,frame,hit,end,amount):null;
+   let pair=null;
+   if(matched){
+    nominal={method:'formula_matched_result',amount,cancel_reason:0,match:matched};
+    try{pair=mitigationEvidence(scope,type,amount);}catch(e){/* The matched result owns nominal independently. */}
+   }else pair=mitigationEvidence(scope,type,amount);
+   if(!nominal&&pair&&!scope.mitigation.nominalDirect)nominal={method:'formula_matched_return',amount,cancel_reason:0};
+   if(nominal&&pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
   }
   const knownShield=Math.max(Number.isFinite(hit.shield_absorbed)?hit.shield_absorbed:0,
    shield?.reduce((sum,layer)=>sum+layer.absorbed,0)??0);
@@ -1690,7 +1697,7 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    mitigation=null;
    // The owned incoming value proves its own nominal amount. The v4 formula
    // method still needs an admissible pair; it cannot borrow that authority.
-   if(nominal?.method!=='shield_incoming')nominal=null;
+   if(nominal?.method!=='shield_incoming'&&nominal?.method!=='formula_matched_result')nominal=null;
   }
   }
   }catch(e){capture.details_status='optional_unavailable';}
@@ -1714,7 +1721,7 @@ function atomicCaptureComponentFacts(frame,ledger,end){
      terminal={state:'finished',finish_sequence:finish.finishSequence};
    }
   }
-  if(nominal||shield?.length||terminal)frame.componentFact={version:1,frame_id:frame.frameId,
+  if(nominal||shield?.length||terminal)frame.componentFact={version:nominal?.method==='formula_matched_result'?2:1,frame_id:frame.frameId,
    entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
    source_instance_uid:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal};
  }catch(e){/* Missing component evidence cannot invalidate an independent HP fact. */}
@@ -1782,7 +1789,7 @@ function atomicEmitHpCommit(tx,scope,end){
   components.push(fact);componentBytes+=bytes;
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
+  version:atomicNominalResult?5:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
 }
@@ -3702,7 +3709,9 @@ function rememberUnique(hits,key,candidate){
 function rememberFormulaDamage(scope,raw,after){
  mitigationCounts.formula_candidates++;
  const batch=formulaBatch(scope.tid,scope.when,true);
- const candidate={raw,before:scope.before,beforeRaw:scope.beforeRaw,after,source:scope.source,target:scope.target,type:scope.type};
+ const candidate={raw,before:scope.before,beforeRaw:scope.beforeRaw,after,source:scope.source,target:scope.target,type:scope.type,
+  ...(atomicNominalResult&&!scope.source.isNull()&&[1,2,3].includes(scope.type)?{nominalDirect:true}:{}),
+  ...(atomicNominalResult&&scope.nominalMatch?{nominalMatch:scope.nominalMatch}:{})};
  if(scope.source.isNull()){
   const key=unownedFormulaKey(scope.target,scope.targetUid,scope.type,raw)+scope.beforeRaw;
   rememberUnique(batch.unowned,key,candidate);
@@ -3749,10 +3758,27 @@ function captureMitigation(scope,source){
  if(!mitigationDamageType(type)||(source.isNull()&&type!==5))return;
  const raw=fixedBits(scope.mod.add(0x30).readS64());
  scope.mitigation=takeFormulaDamage(scope,source,type,raw);
+ if(atomicNominalResult){
+  const matched=scope.mitigation?.nominalMatch;
+  if(matched&&matched.sourceUid===scope.nativeSourceInstanceUid&&matched.targetUid===scope.settlementTargetUid&&
+     matched.sourceId===scope.source&&matched.targetId===scope.settlementDomainEntry?.id&&
+     scope.mitigation.type===type)scope.atomicNominalEntryBits=raw;
+ }
+}
+function atomicFormulaNominalMatch(scope,frame,hit,end,amount){
+ const result=scope.mitigation,matched=result?.nominalMatch,raw=scope.atomicNominalEntryBits;
+ if(!matched||scope.atomicHpReturn!==end||scope.mitigationModifierReused||![1,2,3].includes(frame.damageType)||
+    !sameMitigationTime(scope.when,end)||result.type!==frame.damageType||raw===undefined||raw<=0n||
+    result.raw!==raw||fixedBits(scope.mod.add(0x30).readS64())!==raw||Number(raw)/4294967296!==amount||
+    matched.sourceUid!==hit.source_instance_uid||matched.targetUid!==frame.uid||
+    matched.sourceId!==frame.source||matched.targetId!==hit.target||
+    !result.source.equals(scope.nativeModifierSource)||!result.target.equals(scope.target))return null;
+ return {formula_bits:String(result.raw),entry_bits:String(raw),return_bits:String(raw),
+  source_instance_uid:matched.sourceUid,target_uid:String(matched.targetUid),damage_type:result.type};
 }
 function mitigationEvidence(scope,type,amount,verifiedShield=false){
  const result=scope.mitigation;
- if(!result)return null;
+ if(!result||!Number.isFinite(result.before)||result.before<=0)return null;
  if(scope.mitigationModifierReused||result.type!==type||scope.mod.add(0x60).readS32()!==0||
     !Number.isFinite(amount)||amount<0||
     !result.source.equals(scope.mod.readPointer())||!result.target.equals(scope.mod.add(0x10).readPointer())||
@@ -3784,7 +3810,9 @@ function beginDamageFormula(invocation,target,source,attack,eligible,nested){
  invocation.entered=true;
  formulaScopes.set(invocation.tid,null);
  pendingFormulaDamage.get(invocation.tid)?.postFormulaAttacks.delete(attack.toString());
- if(!eligible||target.isNull()||attack.isNull()||source.equals(target)||!mitigationTargetId(target))return;
+ if(!eligible||target.isNull()||attack.isNull()||source.equals(target))return;
+ const targetId=mitigationTargetId(target);
+ if(!targetId)return;
  let sourceId=null,targetUid=null;
  if(source.isNull()){
   if(!mitigationFactoryReady)return;
@@ -3795,6 +3823,10 @@ function beginDamageFormula(invocation,target,source,attack,eligible,nested){
   if(!own(sourceId))return;
  }
  const scope={tid:invocation.tid,source,sourceId,target,targetUid,attack,when:time(false,false),outer:!nested};
+ if(atomicNominalResult&&sourceId)try{
+  const type=attack.add(mitigationMethods.damageType).readS32(),sourceUid=source.add(0x18).readU32(),uid=target.add(0x18).readU32();
+  if([1,2,3].includes(type)&&sourceUid&&uid)scope.nominalEntry={type,sourceUid,targetUid:uid,sourceId,targetId};
+ }catch(e){/* Optional formula identity cannot authorize a nominal result. */}
  invocation.formula=scope;
  formulaScopes.set(invocation.tid,scope);
  mitigationCounts.formula_scopes++;
@@ -3806,12 +3838,21 @@ function finishDamageFormula(result){
  const after=Number(raw)/4294967296;
  if(!mitigationDamageType(type)||!Number.isFinite(after)||after<0)return;
  if(scope.source.isNull()&&raw===0n&&scope.beforeRaw===0n)return;
+ if(atomicNominalResult&&scope.nominalEntry&&!scope.conflict)try{
+  const entry=scope.nominalEntry;
+  if(type===entry.type&&scope.source.add(0x18).readU32()===entry.sourceUid&&
+     scope.target.add(0x18).readU32()===entry.targetUid)scope.nominalMatch=entry;
+ }catch(e){/* The original mitigation path keeps its own eligibility. */}
  // Type 5 HP settlements use the final GetFinalAtk result carried by the
  // damage factory. CalculateElementDamage also serves elemental buildup,
  // which is a separate event and must never supply this pair.
  if(type===5||scope.conflict||type!==scope.type||!Number.isFinite(scope.before)||scope.before<=0){
   if(scope.sourceId&&type!==5)
    noteMitigationDiagnostic('formula_missing_pre',scope.sourceId,scope.when,{after},null);
+  if(atomicNominalResult&&scope.nominalMatch&&!scope.conflict&&[1,2,3].includes(type)){
+   scope.before=undefined;scope.beforeRaw=undefined;scope.type=type;
+   rememberFormulaDamage(scope,raw,after);return;
+  }
   // Some producers call GetFinalAtk on the original AttackInfo only after
   // the outer formula returns. Its nested calculations can change type.
   // Keep the final type and return value for the subsequent factory call.
@@ -5267,7 +5308,7 @@ function eventQuality(frame){
   unknown_sources:[...unknownSources],engagement_unknown_sources:[...engagementUnknownSources],
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
-  ...(atomicHpMain?{atomic_hp_settlement_version:4,atomic_hp_pending_frames:atomicHpPendingFrames,...atomicShieldCopyQuality(),...terminalCounterQuality()}:{}),
+  ...(atomicHpMain?{atomic_hp_settlement_version:atomicNominalResult?5:4,atomic_hp_pending_frames:atomicHpPendingFrames,...atomicShieldCopyQuality(),...terminalCounterQuality()}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,

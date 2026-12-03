@@ -77,7 +77,8 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
     layer_v2_fields = layer_fields | {'source_mode', 'debit_mode', 'assignment_input'}
     for fact in facts:
         _require(type(fact) is dict and fact.keys() == fields and type(fact['version']) is int
-                 and fact['version'] == 1 and _integer(fact['frame_id']), 'invalid component fields')
+                 and fact['version'] in ((1, 2) if body['version'] == 5 else (1,))
+                 and _integer(fact['frame_id']), 'invalid component fields')
         owner = fact['frame_id']
         node = nodes.get(owner)
         _require(node is not None and owner not in owners, 'invalid or repeated component owner')
@@ -98,7 +99,27 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                  and fact['source_instance_uid'] == hit['source_instance_uid'], 'component identity changed')
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        if nominal is not None:
+        if fact['version'] == 2:
+            _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
+                     and nominal['method'] == 'formula_matched_result'
+                     and _number(nominal['amount'], positive=True) and nominal['amount'] > 0
+                     and type(nominal['cancel_reason']) is int and nominal['cancel_reason'] == 0,
+                     'invalid nominal component')
+            match = nominal['match']
+            match_fields = {'formula_bits', 'entry_bits', 'return_bits', 'source_instance_uid',
+                            'target_uid', 'damage_type'}
+            _require(type(match) is dict and match.keys() == match_fields
+                     and all(type(match[key]) is str and re.fullmatch(r'[1-9][0-9]{0,18}', match[key])
+                             for key in ('formula_bits', 'entry_bits', 'return_bits'))
+                     and match['formula_bits'] == match['entry_bits'] == match['return_bits']
+                     and int(match['formula_bits']) <= (1 << 63) - 1
+                     and float(int(match['formula_bits'])) / 4294967296 == nominal['amount']
+                     and type(match['source_instance_uid']) is int
+                     and match['source_instance_uid'] == fact['source_instance_uid']
+                     and type(match['target_uid']) is str and match['target_uid'] == target['target_uid']
+                     and type(match['damage_type']) is int and match['damage_type'] in (1, 2, 3)
+                     and match['damage_type'] == node['damage_type'], 'invalid formula match component')
+        elif nominal is not None:
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason'}
                      and nominal['method'] in ('formula_matched_return', 'shield_incoming')
                      and _number(nominal['amount'], positive=True) and nominal['amount'] > 0

@@ -4,9 +4,15 @@
 
 ## 当前推进位置
 
-2026-12-03，已完成并验收普通／跨目标 HP、独立名义／公式、正盾层、终态及终局保存链路；LS-4 与 dev.25 完整 TW-8 的现场结论保留。本轮继续收口原命中的唯一 canonical 绑定，以及现有 v4 可表达的入盾名义／减伤分离，完整离线回执见本文末节。
+2026-12-03，已完成并验收普通／跨目标 HP、独立名义／公式、正盾层、终态及终局保存链路；LS-4 与 dev.25 完整 TW-8 的现场结论保留。本轮离线完成原命中的唯一 canonical 绑定、v4 入盾名义／减伤分离，并继续实现显式 v5 普通公式结果凭证，完整离线回执见本文末节。新 v5 尚未作为实机或默认路径验收。
 
-仍有实际消费者的旧证据不按整块删除：普通公式尚缺可独立采用的名义结果凭证，正致死过量仍需完整总盾而非正层下界。下一项合约工作应分别表达这两类事实，保持旧版本严格语义与已有 fallback；不通过放宽旧 pair、裸返回值、无异常诊断或残差来替代缺证。公开默认路径的切换另行放行。
+仍有实际消费者的旧证据不按整块删除：v4 普通公式保留原 pair 要求，v5 新凭证不追补旧记录；正致死过量仍需完整总盾而非正层下界。下一项是找到完整总盾的权威来源后再增加独立凭证，保持旧版本严格语义与已有 fallback；不通过放宽旧 pair、裸返回值、无异常诊断或残差来替代缺证。公开默认路径的切换另行放行。
+
+### v5 普通公式名义凭证的离线范围
+
+新凭证沿用现有 Apply／公式捕获和 canonical 组件机制，不另设账本或跨批关联。显式开发开关才发布 capability／commit v5；默认 v7 和原 v4 继续原义。普通公式的唯一结果必须在 Apply 入口以原 FP64 bits 消费匹配，公式进出及 Apply 的来源／目标 UID、类型、时钟与 scope 闭合，自身退出再次核对相同 bits；没有结果、歧义、身份变化或扣盾余量均不能用裸返回值替代。新组件 v2 的 `formula_matched_result` 另带可预检的 match 标量；旧 v4 不接收此凭证。减伤 pair 仅在自己数值域成立时采用，缺 before 或 before<after 不连带抹掉独立名义。
+
+必要变更限于共享 producer、owned source-entry UID 计划、原 capability 传播及预检、原 Stats／历史能力门和开发包开关；publication 的允许版本随之更新并重建同源 DLL。金额、技能 FSM、玩家归属、历史业务所有者不变。新反例须先在正式预检失败，再验证真实回调到统计／ACK／战绩的完整链路；旧版本冻结回放不补证。完整总盾的权威端点另行取证，本项不以正层求和宣称总盾。
 
 ## 证据如何流动
 
@@ -452,3 +458,27 @@ main 的匹配、根帧序号、区间、组件、影子及质量现在统一读
 默认 v7 在 PC／MuMu／owned 的完整生产报告与 `a27ba02` 严格一致，包括原事件、mark、影子及 replay 形状。dev.25 的 952 条原观测及完整第二场统计／技能／终局／战绩保持原结论；首场只比较同一缺录后缀，报告的诊断字段名列表可排序，业务 JSON 与原始观测不做归一化。能力 3 的 423 条观测和能力 2 的 1499 条观测／14 份归档仍兼容，旧 25 份战绩不补证；旧展示 DPS 的两处 1 ULP 差异在同 seed 的旧基线也存在。
 
 范围限于同一生产端和其回归，canonical 预检、唯一 `Statistics`／`DamageSettlement` 写者、归属与历史所有权不变，没有第二账本、跨批次缓存或新架构抽象。新证据仍在原事件发布前形成，原始旧记录不可追补；所有拒收继续先于金额与 ACK。有限 producer／owned 反例、原行／SHA 的冻结输入和独立回放使失败可定位；最终源码与回执登记于 `runtime/atomic-ledger-original-hit/offline-validation.json`。本阶段保留旧完整盾与 fallback 的实际用途，复用已有捕获字段离线收口，不新增实机要求。
+
+## v5：普通公式结果独立于减伤前值
+
+从 `78c00ee` 继续，以相同实际公式／Apply 回调重现普通 20→40 和缺少 GetFinalAtk 前值两类反例：旧 v4 已能采用原命中的 canonical HP30，名义仍未知。新版本不修改这份旧合约；仅显式 `atomic_nominal_result` 开发开关与 `atomic_hp_main` 同开时声明 capability／commit 5。源码可同时设置 `ARKDPS_ATOMIC_NOMINAL_RESULT=1` 与原 main 环境开关；开发包使用 `--atomic-hp-main --atomic-nominal-result --dev-label <n>`。已安装正式包不能通过环境变量升级，新参数也要求严格布尔、main 和开发标签。false 时原源前缀、包清单和回执形状不变，没有产品设置项。
+
+### 事实、预检与版本隔离
+
+新普通结果使用组件 `version:2`，`nominal.method=formula_matched_result`，并带 `match`：`formula_bits`、`entry_bits`、`return_bits`、`source_instance_uid`、`target_uid`、`damage_type`。三份 bits 都是正 signed-64 Q32 十进制字符串，必须原位严格相等，换算值与 amount 严格相同；源实例、目标 UID 和类型绑定原帧／原命中。只支持普通 1／2／3 型，不扩大元素／factory 域。v4 不接受组件 v2 或新 method；v5 中旧盾／factory／终态仍用原组件 v1，原 `formula_matched_return` 继续必须有合法 pair。
+
+唯一公式结果在原有有界候选中，于 Apply 入口按 raw bits 消费一次。公式进出来源／目标 UID、类型及原时钟闭合，Apply 的 UID／CID、类型、flags 和稳定 anchor 再核对；仅 Apply 自身退出令牌允许最后一次 exact bits 匹配。Modifier 被复用、输出歧义、未知取消、缺／重复公式候选、入口或出口值变化均不能给新名义。浮点投影相等但 FP64 原 bits 不同也拒绝。新 v5 direct 候选失败不会再绕回旧 pointer-only method；原版本业务及旧 raw fallback 保持原义。
+
+nominal 可以独立于 missing before 或 before<after；有效 pair 仍按 before≥after==nominal 采用。GetFinalAtk 的类型若不同于外层公式进出类型，不能借该 before 构造 pair；本身闭合的普通结果仍可给名义。可选 pair 读取异常仅留下 pair 未知，HP＋已知盾的金额预算仍必经，不因异常跳过。自身终态、正盾层、整体／来源未知继续各守原证据域。
+
+native owned 计划只在新开关下增加普通公式 source.entry UID 与 attack.entry type，各 4 字节；已有 target 进出、source 退出、FP64 与 Apply 计划复用，没有晚读或新结构解释。publication 增加 capability 5 的有界分页声明，因此必须使用本阶段同源重建 DLL，不能复用 dev.25 DLL 冒充兼容；C++ 捕获／传输实现没有业务变更。
+
+### 验证及后续边界
+
+真实 PC／MuMu／owned 夹具覆盖正常、放大、缺前值、前值类型不同，以及身份／bits／类型／取消／flags／lease／预算反例。名义进入原角色技能 FSM、all／local 精确玩家 UID、共享世界、终局 ACK、战绩保存读回及原始 observation 重放；能力 5 的 fresh Destroy 累计另验证从旧缓存 0 修订到伤害 55／治疗 7，最终水位 3 后 ACK，保存及重放完全一致。混合 v4／v5 的 anchor／raw／drain、过期或异场 counter 证书不能修订累计。
+
+119 份最终关联测试共 4253 项通过、5 项条件跳过；120 项新业务、33 项预检与传输、11 项 fresh counter 用例包含在此集合内。首次唯一失败是旧测试把新 v5 当不支持版本，现将该反例更新为 v6，并新增 v5 配旧提交仍须拒收的断言；原失败日志保留。消费者独立审查另有 143 项通过和 2 个 reader mutation，producer／配置独立审查另有 74 项通过和 3 个实际回调→预检→入账→ACK 后被业务断言拦住的 mutation，没有把自己的实现测试算作独立审查。
+
+默认 v7／v4 的 144 份完整生产报告与 `78c00ee` 精确相同；dev.25 的 952 条旧观测、能力 3 的 423 条和能力 2 的 1499 条旧观测继续原结论。首场缺录、14 个旧缺终态和两处既有 1 ULP 展示差异不补证。同源 DLL 通过 PE／23 份源码／依赖／许可摘要校验；本机 Clang 初次链接缺 std::once TLS 符号，使用与 MinGW 运行库一致的 emulated TLS 后构建通过，保留原失败日志，未改 C++ 或业务断言。新源码与独立审查、编译／payload 校验、回放摘要登记于 `runtime/atomic-ledger-formula-nominal/offline-validation.json`；本阶段仍是离线实现，不宣称新现场、FPS、默认切换或发布验收。
+
+总盾取证沿同构建 metadata 和机器码追到原金额来源：当前 raw `shield_absorbed` 来自逐层实际吸收量的受控累加；已验 Unit／Output 签名及 BlockDamage 链没有独立的原生合计参数或返回值。`Modifier.extraData` 等语义尚未证明，不能据此声称整个客户端不存在其他来源。取证见同目录 `shield-total-source-audit.json`；正层下界、无回调／无错误或 nominal−HP 都不能授权总盾与正致死过量。旧完整盾仍有真实消费者，继续保留。后续先完成权威 aggregate 或整段穷尽关闭的取证和离线实现，再合并新名义与总盾的必要现场范围给集中包，不要求重复已验项目，也不为缺凭证单独发诊断试打包。

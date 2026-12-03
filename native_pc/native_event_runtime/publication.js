@@ -156,7 +156,7 @@ class ArkdpsPublicationJournal {
   const token=ticket.toString()+':'+(this.serial+1);
   const fence={version:1,token,closed_ticket:ticket.toString(),activity_begin:begin.toString(),
    activity_end:end.toString(),sequence:m.sequence,epoch:m.epoch,terminal_verified,
-   ...(m.partial_damage_version===8&&(m.atomic_hp_settlement_version===1||m.atomic_hp_settlement_version===2||m.atomic_hp_settlement_version===3||m.atomic_hp_settlement_version===4)?{bounded_read_version:1}:{}),
+   ...(m.partial_damage_version===8&&[1,2,3,4,5].includes(m.atomic_hp_settlement_version)?{bounded_read_version:1}:{}),
    ...(sampling?{kind:'sampling_checkpoint',sampling_serial:sample.toString(),sample_request:record.publication_request}:{})};
   const mark=this.own({...m,native_publication:fence}),fields=this.own(p.read_fields);
   // The source store owns normalized events and ACK. Retain only certificates.

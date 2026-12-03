@@ -173,7 +173,9 @@ class FridaEventObserver:
                     source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
             if os.environ.get('ARKDPS_COALESCE_ENEMY_HP') == '0':
                 source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
-            from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main
+            from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main, atomic_nominal_result
+            if atomic_nominal_result(Path(__file__).resolve().parent):
+                source = 'globalThis.arkdpsAtomicNominalResult = true;\n' + source
             if atomic_hp_main(Path(__file__).resolve().parent):
                 source = 'globalThis.arkdpsAtomicHpMain = true;\n' + source
             if atomic_ledger_wire(Path(__file__).resolve().parent):

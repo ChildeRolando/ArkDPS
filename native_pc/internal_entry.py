@@ -14,6 +14,7 @@ NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
 # journal; a bare environment variable remains an independent override.
 ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
 ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
+ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
 # A development build carries this label instead of an rc version. The desktop
 # treats it as a non-release and disables in-app update.
 DEV_BUILD_LABEL_KEY = 'dev_build_label'
@@ -42,6 +43,23 @@ def atomic_hp_main(root):
     manifest = portable_manifest(Path(root))
     return (manifest is not None and manifest.get(ATOMIC_HP_MAIN_KEY) is True
             or os.environ.get('ARKDPS_ATOMIC_HP_MAIN') == '1')
+
+
+def atomic_nominal_result(root):
+    """Opt into the next nominal proof only in an explicit development context."""
+    import os
+    manifest = portable_manifest(Path(root))
+    requested = (manifest is not None and manifest.get(ATOMIC_NOMINAL_RESULT_KEY) is True
+                 or os.environ.get('ARKDPS_ATOMIC_NOMINAL_RESULT') == '1')
+    if not requested:
+        return False
+    if not atomic_hp_main(root):
+        raise ValueError('atomic nominal result requires atomic HP main mode')
+    if manifest is not None:
+        label = manifest.get(DEV_BUILD_LABEL_KEY)
+        if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
+            raise ValueError('atomic nominal result requires a labeled development build')
+    return True
 
 
 def native_hook_package_profile(root):
