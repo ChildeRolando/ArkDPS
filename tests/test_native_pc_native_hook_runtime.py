@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess
 import sys
-from threading import Event
+from threading import Event, current_thread
 import time
 from types import SimpleNamespace
 
@@ -938,8 +938,9 @@ def test_unknown_old_lease_liveness_never_closes_or_rearms(env):
     env.api.rows[200] = env.row(clock.filetime + 5)
     clock.filetime += 10
     try:
-        with pytest.raises(module.access.ApiFailure):
+        with pytest.raises(RuntimeFailure) as error:
             runtime._step()
+        assert error.value.code == 'process_query_pending'
         assert runtime._lease == lease and runtime._prepared is prepared and not prepared._closed
         assert runtime.describe()['armed_filetime'] == old_fence
         assert len(env.factory.loads) == len(env.material_calls) == 1
@@ -973,10 +974,156 @@ def test_birth_read_failure_preserves_old_owner_and_fence(env, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(env.api, 'process_times', unavailable)
         clock.filetime += 10
-        with pytest.raises(module.access.ApiFailure):
+        with pytest.raises(RuntimeFailure) as error:
             runtime._step()
+        assert error.value.code == 'process_query_pending'
+        assert isinstance(error.value.__cause__, module.access.ApiFailure)
         assert runtime._lease == lease and runtime._prepared is prepared and not prepared._closed
         assert runtime.describe()['armed_filetime'] == old_fence and len(env.factory.loads) == 1
+
+
+@pytest.mark.parametrize('operation', ['open_process', 'process_times', 'exit_code', 'image_path'])
+@pytest.mark.parametrize('code', [5, 299])
+def test_ready_lease_query_failure_recovers_without_reloading(env, monkeypatch, operation, code):
+    runtime = arm(env)
+    lease = ready(env, runtime)
+    owner, prepared = runtime._lease, runtime._prepared
+    generation, fence = runtime.describe()['ready_generation'], runtime.describe()['armed_filetime']
+    original = getattr(env.api, operation)
+    blocked = [True]
+
+    def query(*arguments):
+        if blocked[0]:
+            raise module.access.ApiFailure(operation, code)
+        return original(*arguments)
+
+    monkeypatch.setattr(env.api, operation, query)
+    try:
+        pending = wait_for(runtime, lambda report: report['code'] == 'process_query_pending')
+        assert pending['status'] == 'waiting_for_process' and not runtime.is_failed
+        assert runtime._lease is owner and runtime._prepared is prepared and not prepared._closed
+        blocked[0] = False
+        recovered = wait_for(runtime, lambda report: report['status'] == 'ready')
+        assert runtime.wait_ready(0) == lease and recovered['code'] is None
+        assert recovered['ready_generation'] == generation and recovered['armed_filetime'] == fence
+        assert runtime._lease is owner and runtime._prepared is prepared
+        assert len(env.factory.loads) == len(env.material_calls) == 1 and prepared.close_calls == 0
+    finally:
+        blocked[0] = False
+
+
+def test_wait_ready_continues_its_deadline_when_its_own_query_is_unavailable(env, monkeypatch):
+    runtime = arm(env)
+    lease = ready(env, runtime)
+    prepared, caller = runtime._prepared, current_thread()
+    original = env.api.process_times
+    unavailable = [True]
+
+    def query(handle):
+        if current_thread() is caller and unavailable[0]:
+            unavailable[0] = False
+            raise module.access.ApiFailure('GetProcessTimes', 299)
+        return original(handle)
+
+    monkeypatch.setattr(env.api, 'process_times', query)
+    assert runtime.wait_ready(3) == lease
+    assert not unavailable[0] and runtime.status == module.RuntimeState.READY
+    assert runtime._prepared is prepared and len(env.factory.loads) == len(env.material_calls) == 1
+    assert runtime._query_pending_ready is None and prepared.close_calls == 0
+
+
+def test_query_before_adoption_retires_only_wrapper_and_reuses_verified_preparation(env, monkeypatch):
+    from collection_session import CollectionSession
+    runtime = arm(env)
+    lease = ready(env, runtime)
+    owner, prepared = runtime._lease, runtime._prepared
+    collector = SimpleNamespace(process=SimpleNamespace(
+        pid=lease['pid'], process_instance=(lease['pid'], lease['created'])))
+    current = CollectionSession(None, None, collector=collector)
+    observer = runtime.observer_factory(collector)
+    current.observer = observer
+    adopted = []
+    replacement = None
+
+    def adopt(self):
+        assert self.prepared is prepared and not prepared.claimed
+        prepared.claimed = True
+        self._attempted = self._started = True
+        self._owned_process_instance = lease['pid'], lease['created']
+        self.hook_disable_confirmed = False
+        self.status = ObserverStatus.READY
+        adopted.append(self)
+
+    monkeypatch.setattr(module.NativeHookEventProbe, 'start', adopt)
+    monkeypatch.setattr(observer, '_confirm_stop', lambda: pytest.fail('unadopted wrapper stopped the source'))
+    try:
+        env.api.denied.add(lease['pid'])
+        with pytest.raises(RuntimeFailure) as failure:
+            observer.start()
+        assert failure.value.code == 'process_query_pending' and not adopted
+        wait_for(runtime, lambda report: report['code'] == 'process_query_pending')
+        assert not observer._attempted and not observer._started and not prepared.claimed
+        assert observer._loader is observer._pipe is observer._config is None
+        assert current._retire_observer()
+        assert observer not in runtime._observers and not current._pending_observers
+        assert runtime._lease is owner and runtime._prepared is prepared and not prepared._closed
+        assert len(env.factory.loads) == 1 and prepared.close_calls == 0
+        env.api.denied.clear()
+        wait_for(runtime, lambda report: report['status'] == 'ready')
+        replacement = runtime.observer_factory(collector)
+        replacement.start()
+        assert adopted == [replacement] and replacement.prepared is prepared
+        assert replacement.status == ObserverStatus.READY and runtime._lease is owner
+        assert len(env.factory.loads) == len(env.material_calls) == 1
+    finally:
+        env.api.denied.clear()
+        if replacement is not None:
+            replacement.status = ObserverStatus.STOPPED
+            prepared.claimed = False
+
+
+@pytest.mark.parametrize('change', ['exited', 'recycled_birth'])
+def test_query_recovery_does_not_restore_dead_or_recycled_lease(env, change):
+    runtime = arm(env)
+    ready(env, runtime)
+    prepared = runtime._prepared
+    env.api.denied.add(100)
+    wait_for(runtime, lambda report: report['code'] == 'process_query_pending')
+    if change == 'exited':
+        env.api.rows[100].alive = False
+    else:
+        env.api.rows[100].created += 1
+    env.api.denied.clear()
+    wait_for(runtime, lambda report: report['status'] == 'waiting_for_process' and runtime._lease is None)
+    assert prepared._closed and len(env.factory.loads) == 1
+    assert runtime.status != module.RuntimeState.READY and runtime._query_pending_ready is None
+
+
+@pytest.mark.parametrize('source_healthy', [True, False])
+def test_query_recovery_requires_existing_source_to_remain_healthy(env, source_healthy):
+    runtime = arm(env)
+    lease = ready(env, runtime)
+    prepared = runtime._prepared
+    observer = runtime.observer_factory(SimpleNamespace(process=SimpleNamespace(
+        pid=lease['pid'], process_instance=(lease['pid'], lease['created']))))
+    observer.status = ObserverStatus.READY
+    observer._owned_process_instance = lease['pid'], lease['created']
+    prepared.claimed = True
+    try:
+        env.api.denied.add(100)
+        wait_for(runtime, lambda report: report['code'] == 'process_query_pending')
+        observer.status = ObserverStatus.READY if source_healthy else ObserverStatus.FAILED
+        env.api.denied.clear()
+        expected = 'ready' if source_healthy else 'process_failed'
+        wait_for(runtime, lambda report: report['status'] == expected)
+        assert runtime.code == (None if source_healthy else 'observer_cleanup_pending')
+        assert len(env.factory.loads) == 1
+        assert observer in runtime._observers and runtime._prepared is prepared and not prepared._closed
+        assert runtime._query_pending_ready is None
+    finally:
+        env.api.denied.clear()
+        observer.status = ObserverStatus.STOPPED
+        prepared.claimed = False
 
 
 def test_alive_observer_does_not_retire_lease_or_advance_fence(env):

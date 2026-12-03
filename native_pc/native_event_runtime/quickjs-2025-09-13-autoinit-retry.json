@@ -1,0 +1,59 @@
+{
+  "version": "2025-09-13",
+  "source_sha256": "f1c17b0c9bda1e7e7a3436f3b426085962d361294c5ada2a21b719ac39287170",
+  "hunks": [
+    {
+      "name": "JS_AutoInitProperty",
+      "before": [
+        "    val = func(realm, p, prop, pr->u.init.opaque);",
+        "    js_autoinit_free(ctx->rt, pr);",
+        "    prs->flags &= ~JS_PROP_TMASK;",
+        "    pr->u.value = JS_UNDEFINED;"
+      ],
+      "after": [
+        "    val = func(realm, p, prop, pr->u.init.opaque);",
+        "    /* The builtin descriptor still owns its realm and can retry. */",
+        "    if (id == JS_AUTOINIT_ID_PROP && JS_IsException(val))",
+        "        return -1;",
+        "    js_autoinit_free(ctx->rt, pr);",
+        "    prs->flags &= ~JS_PROP_TMASK;",
+        "    pr->u.value = JS_UNDEFINED;"
+      ]
+    },
+    {
+      "name": "JS_InstantiateFunctionListItem2",
+      "before": [
+        "    case JS_DEF_OBJECT:",
+        "        val = JS_NewObject(ctx);",
+        "        JS_SetPropertyFunctionList(ctx, val, e->u.prop_list.tab, e->u.prop_list.len);",
+        "        break;",
+        "    default:",
+        "        abort();",
+        "    }",
+        "    return val;",
+        "}"
+      ],
+      "after": [
+        "    case JS_DEF_OBJECT:",
+        "        val = JS_NewObject(ctx);",
+        "        if (JS_IsException(val))",
+        "            return val;",
+        "        if (JS_SetPropertyFunctionList(ctx, val, e->u.prop_list.tab, e->u.prop_list.len) < 0) {",
+        "            JS_FreeValue(ctx, val);",
+        "            return JS_EXCEPTION;",
+        "        }",
+        "        break;",
+        "    default:",
+        "        abort();",
+        "    }",
+        "    /* Builtin constructors can leave an exception and a partial value. */",
+        "    if (JS_HasException(ctx)) {",
+        "        JS_FreeValue(ctx, val);",
+        "        return JS_EXCEPTION;",
+        "    }",
+        "    return val;",
+        "}"
+      ]
+    }
+  ]
+}

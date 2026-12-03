@@ -5,6 +5,7 @@
 #include <iterator>
 static CompiledPlan* active_code;static CaptureConfigurations* active_config;static Memory* active_memory;static Snapshot* active_snapshot;
 static JSValue reenter(JSContext*,JSValueConst,int,JSValueConst*){begin(*active_code,*active_config,*active_memory,*active_snapshot);return JS_UNDEFINED;}
+static JSValue mark_structure(JSContext*,JSValueConst,int,JSValueConst*){owned::error(Error::invalid_plan);return JS_UNDEFINED;}
 static JSValue execute(JSContext* c,const std::string& text){
  auto value=JS_Eval(c,text.data(),text.size(),"opaque-io-test.js",JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(value)){auto error=JS_GetException(c);const auto* message=JS_ToCString(c,error);std::cerr<<(message?message:"JS exception")<<"\n";if(message)JS_FreeCString(c,message);JS_FreeValue(c,error);assert(false);}return value;
@@ -23,6 +24,7 @@ static std::string contract_json(const CompiledPlan& code,const CaptureConfigura
 }
 int main(int argc,char** argv){
  assert(argc==2);auto* runtime=JS_NewRuntime();auto* c=JS_NewContext(runtime);owned::install(c,[]()noexcept{poisoned=true;});
+ expose(c,"__nativeMarkReplayStructural",JS_NewCFunction(c,mark_structure,"__nativeMarkReplayStructural",4));
  std::ifstream input(argv[1]);std::string bridge((std::istreambuf_iterator<char>(input)),{});assert(!bridge.empty());bridge.resize(bridge.find("const Memory="));statement(c,bridge);
  Memory memory;memory.initialize();auto code=plan(memory);CaptureConfigurations config;config.intern(code);
  assert(code.hp_io_layouts[0].supported&&code.hp_io_layouts[1].supported);
@@ -37,6 +39,40 @@ int main(int argc,char** argv){
   capture_finalize(*snapshot);
  };
  const auto close=[&](){statement(c,"globalThis.summary=__arkdpsReplayEnd();");owned::end();};
+ JSValue packet=JS_UNDEFINED;
+ // Token accessor exceptions preserve a valid native lease. They must not
+ // become invalid-plan poison, including a real allocation failure in a getter.
+ for(const auto* property:{"ticket","hp_io_active"})for(const bool exhaust:{false,true}) {
+  open();packet=owned::prepare_hp_observation(c);assert(JS_IsObject(packet)&&!poisoned);
+  const std::string target=std::string("__arkdpsHpIoToken()")+(std::string(property)=="ticket"?".record":"");
+  const std::string body=exhaust?"new ArrayBuffer(8);return ":"throw new Error('owned token getter');return ";
+  statement(c,"Object.defineProperty("+target+",'"+property+"',{configurable:true,get(){"+body+(std::string(property)=="ticket"?"'17'":"true")+"}});");
+  if(exhaust)JS_SetMemoryLimit(runtime,1);
+  assert(!owned::retain_hp_frame(c));
+  assert(JS_HasException(c)&&owned::binding().vm_failure&&owned::binding().js_exception&&!poisoned);
+  assert(owned::binding().error==Error::ok);
+  JS_FreeValue(c,JS_GetException(c));JS_SetMemoryLimit(runtime,512*1024*1024);
+  statement(c,"Object.defineProperty("+target+",'"+property+"',{configurable:true,writable:true,value:"+(std::string(property)=="ticket"?"'17'":"true")+"});");
+  assert(owned::retain_hp_frame(c)&&!poisoned&&owned::binding().vm_failure);
+  JS_FreeValue(c,packet);close();
+ }
+ // Wide strings require a real VM allocation during C-string conversion.
+ // That allocation can fail before the wrong ticket itself can be rejected.
+ open();packet=owned::prepare_hp_observation(c);
+ statement(c,"__arkdpsHpIoToken().record.ticket='\\u0661\\u0667';");
+ JS_SetMemoryLimit(runtime,1);
+ assert(!owned::retain_hp_frame(c)&&JS_HasException(c)&&owned::binding().vm_failure&&!poisoned);
+ assert(owned::binding().error==Error::ok);
+ JS_FreeValue(c,JS_GetException(c));JS_SetMemoryLimit(runtime,512*1024*1024);
+ assert(!owned::retain_hp_frame(c)&&poisoned);
+ JS_FreeValue(c,packet);owned::end();statement(c,"__arkdpsReplay=null;");
+ // Successful getters still have to prove the exact ticket and active flag.
+ for(const auto* edit:{"__arkdpsHpIoToken().record.ticket='18'","__arkdpsHpIoToken().hp_io_active=false"}) {
+  open();packet=owned::prepare_hp_observation(c);statement(c,edit);
+  assert(!owned::retain_hp_frame(c)&&poisoned&&!owned::binding().vm_failure&&!JS_HasException(c));
+  JS_FreeValue(c,packet);owned::end();
+  statement(c,"__arkdpsReplay=null;");
+ }
  open();statement(c,"globalThis.io=__arkdpsOwnedHpObservation(contract,enemy);");
  assert(owned::binding().hp_typed_issued==1);ensure(c,"io instanceof __ArkDpsHpObservation");
  ensure(c,"Object.isFrozen(io)&&Object.isFrozen(Object.getPrototypeOf(io))&&Object.getPrototypeOf(Object.getPrototypeOf(io))===null&&io.constructor===__ArkDpsHpObservation&&!Reflect.set(io,'identity',()=>0)");
@@ -45,7 +81,7 @@ int main(int argc,char** argv){
  ensure(c,"(()=>{const s=io.id(enemy);return s.length===9&&[65,0,0x4e2d,0xd800,66,0xdfff,67,0xd83d,0xde00].every((v,i)=>s.charCodeAt(i)===v)})()");
  JS_RunGC(runtime);ensure(c,"io.identity(Number(enemy.value))[1]===73&&io.trapClass(enemy)===18446744073709551615n");
  // Reissue within one native/JS lease does not expire already recognized IO.
- auto packet=owned::prepare_hp_observation(c);JS_FreeValue(c,packet);ensure(c,"io.identity(enemy)[1]===73");
+ packet=owned::prepare_hp_observation(c);JS_FreeValue(c,packet);ensure(c,"io.identity(enemy)[1]===73");
  statement(c,"globalThis.savedIo=io;globalThis.summary=__arkdpsReplayEnd();");ensure(c,"reject(()=>io.identity(enemy))");assert(poisoned);owned::end();
  // No JS replay means no constructor token, even while native view is active.
  capture_point(code,memory,*snapshot);begin(code,config,memory,*snapshot);packet=owned::prepare_hp_observation(c);

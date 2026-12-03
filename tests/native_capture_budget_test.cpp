@@ -170,9 +170,60 @@ static void growth_and_trim(){
  initialize(*lane,128);for(unsigned i=2401;i<2501;++i){forbid_allocation=true;assert(lanes.publish(*lane,header(*lane,i)));forbid_allocation=false;}for(unsigned i=2401;i<2501;++i)consume(lanes,i);assert(lanes.failure==0);
  std::cout<<"{\"kind\":\"growth_trim\",\"peak_banks\":"<<peak<<",\"trimmed\":"<<after.trimmed<<",\"final_prepared\":"<<after.prepared_storage_bytes<<"}\n";
 }
-int main(){geometry();bounds();discard_quiescent_queue();partial_bank_revisit();preparation_backoff();
+static void capture_budget_scope(){
+ CaptureLanes::Config config;config.lane_queue={1,4096};config.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(config);auto* lane=lanes.current();initialize(*lane);
+ lane->snapshot.error=Error::budget_exhausted;
+ lane->snapshot.fields[0].error=Error::budget_exhausted;
+ forbid_allocation=true;assert(!lanes.publish(*lane,header(*lane,1)));forbid_allocation=false;
+ assert(lanes.failure==static_cast<unsigned>(LaneFault::capture_budget)&&!lanes.terminal_failure&&recoverable_queue_fault(lanes.failure));
+ assert(!lane->queue.head_ticket());
+ lanes.failure=0;lane->snapshot.field_count=1;lane->snapshot.fields[0].error=Error::bounds;
+ forbid_allocation=true;assert(!lanes.publish(*lane,header(*lane,2)));forbid_allocation=false;
+ assert(lanes.failure==static_cast<unsigned>(LaneFault::invalid_record)&&lanes.terminal_failure==static_cast<unsigned>(LaneFault::invalid_record));
+}
+static void owner_reset_and_admitted_identity(){
+ CaptureLanes::Config config;config.lane_queue={1,4096};config.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(config);auto* lane=lanes.current();assert(lane);const auto owner=lane->owner.load();const auto birth=lane->birth.load();
+ assert(!lanes.find_admitted_current());lane->depth=1;assert(lanes.find_admitted_current()==lane);
+ auto& orphan=*lanes.lanes[1];orphan.owner=owner;orphan.birth=birth+1;orphan.depth=1;
+ assert(!lanes.find_admitted_current());orphan.depth=0;assert(lanes.find_admitted_current()==lane);
+ orphan.owner=0;orphan.birth=0;
+ assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lane->depth=0;
+ lanes.enabled=true;assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lanes.enabled=false;
+ initialize(*lane);assert(lanes.publish(*lane,header(*lane,1)));
+ assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lanes.discard_quiescent();
+ const auto tag=lane->spill_owner_tag.load(),generation=lane->generation.load();
+ lane->worker_thread_handle=OpenThread(SYNCHRONIZE|THREAD_QUERY_LIMITED_INFORMATION,FALSE,owner);assert(lane->worker_thread_handle);
+ lane->worker_handle_tid=owner;lane->worker_handle_birth=birth;lane->spill_cursor.bank=0;lane->spill_cursor.owned[0]=1;
+ lanes.poison(LaneFault::threads_full);assert(!lanes.terminal_failure&&recoverable_queue_fault(lanes.failure));
+ forbid_allocation=true;assert(lanes.reset_quiescent_owners());forbid_allocation=false;
+ assert(lane->owner==0&&lane->birth==0&&lane->generation==generation+1&&lane->spill_owner_tag==tag+lane_count);
+ assert(!lane->worker_thread_handle&&!lane->worker_handle_tid&&!lane->worker_handle_birth);
+ assert(lane->spill_cursor.bank==CaptureSpillPool::no_bank&&!lane->spill_cursor.owned[0]&&!lane->spill_cursor.owned[1]);
+ lanes.failure=0;assert(lanes.current()==lane&&lane->birth==birth);
+ // Exhausted owner namespaces cannot alias a prior producer hint. Validate
+ // every lane before mutation so a late exhausted tag retires none of them.
+ lanes.lanes.back()->spill_owner_tag=CaptureSpillPool::owner_mask;
+ const auto intact=lane->spill_owner_tag.load();assert(!lanes.reset_quiescent_owners());
+ assert(lanes.failure==static_cast<unsigned>(LaneFault::owner_tag_exhausted)&&lanes.terminal_failure==static_cast<unsigned>(LaneFault::owner_tag_exhausted));
+ assert(lane->owner==owner&&lane->birth==birth&&lane->spill_owner_tag==intact);
+ assert(!recoverable_queue_fault(static_cast<unsigned>(LaneFault::owner_tag_exhausted)));
+ assert(recoverable_queue_fault(static_cast<unsigned>(LaneFault::depth_full))&&recoverable_queue_fault(static_cast<unsigned>(LaneFault::entry_unavailable)));
+ CaptureLanes overlapping(config);
+ for(auto& occupied:overlapping.lanes){occupied->owner=MAXDWORD;occupied->birth=1;}
+ overlapping.poison(LaneFault::queue_full);
+ assert(!overlapping.current()&&overlapping.failure==static_cast<unsigned>(LaneFault::queue_full));
+ assert(overlapping.owner_capacity_pending&&!overlapping.terminal_failure);
+ overlapping.enabled=true;assert(!overlapping.reset_quiescent_owners()&&overlapping.owner_capacity_pending);
+ overlapping.enabled=false;overlapping.discard_quiescent();
+ assert(overlapping.owner_capacity_pending);forbid_allocation=true;assert(overlapping.reset_quiescent_owners());forbid_allocation=false;
+ assert(!overlapping.owner_capacity_pending&&overlapping.failure==static_cast<unsigned>(LaneFault::queue_full));
+ assert(overlapping.current());
+}
+int main(){geometry();bounds();capture_budget_scope();owner_reset_and_admitted_identity();discard_quiescent_queue();partial_bank_revisit();preparation_backoff();
 #ifdef _WIN32
  writer_excludes_trim();
 #endif
- growth_and_trim();std::cout<<"PASS capture budget: geometry512/1024/2048/slot+byte/unprepared-fatal4/owned-revisit/backoff/busy-exclusion/grow-trim\n";return 0;
+ growth_and_trim();std::cout<<"PASS capture budget: geometry512/1024/2048/slot+byte/unprepared-recoverable4/owned-revisit/backoff/busy-exclusion/grow-trim\n";return 0;
 }

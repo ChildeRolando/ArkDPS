@@ -9,7 +9,7 @@ from event_observer import ObserverStatus
 from event_probe import ObserverReadRetry
 from event_stream import StreamGap
 from native_pc import native_hook_source as native
-from test_native_pc_native_hooks import collector, setup_probe
+from test_native_pc_native_hooks import Pipe, collector, setup_probe
 from test_native_pipe_failure_origins import pipe_with_reply
 
 
@@ -98,6 +98,126 @@ def test_initialize_reply_lost_does_not_resume_an_unselected_source():
         probe._initialize_transport('fixture-token')
     assert [operation for operation, _ in original.calls] == ['initialize']
     assert probe._transport_endpoint is None
+
+
+@pytest.mark.parametrize('resumed', ['accepted', 'not_selected', 'wrong_epoch', 'unproved_ack'])
+def test_lost_selection_reply_requires_authenticated_resume_before_ready(setup_probe, resumed):
+    make, loaders, _ = setup_probe
+    probe = make()
+    legacy = Pipe(r'\\.\pipe\ArkDPS.NativeEvents.42-fixture', 42)
+    legacy.hello.update(transport_resume_version=1, transport_resume_select_version=1, queue_epoch=1)
+    observed_status = []
+
+    def initial_request(operation, arguments):
+        if operation == 'stop':
+            return original.drop()
+        observed_status.append(probe.status)
+        if operation == 'initialize':
+            return legacy.request(operation, **arguments)
+        assert operation == 'select_transport_resume'
+        return original.drop()
+
+    def recover_request(operation, arguments):
+        observed_status.append(probe.status)
+        assert operation == 'resume'
+        assert probe._transport_endpoint is None and probe._native_queue_generation is None
+        assert arguments['ack_lower'] == arguments['ack_upper'] == 0 and arguments['queue_epoch'] == 1
+        assert arguments['token'] == legacy.calls[0][1]['token']
+        if resumed == 'not_selected':
+            raise native.NativeRequestRejected('resume_rejected')
+        return receipt(queue_epoch=2 if resumed == 'wrong_epoch' else 1,
+                       acknowledged=1 if resumed == 'unproved_ack' else 0)
+
+    original = TestPipe(initial_request)
+    replacement = TestPipe(recover_request)
+    cleanup = TestPipe(lambda operation, _: dict(native_quiet=True, active=0) if operation == 'stop'
+                       else pytest.fail('cleanup attempted an unproved operation'))
+    opened = []
+
+    def open_pipe(name, pid, *, timeout=None):
+        opened.append((name, pid))
+        return (original, replacement, cleanup)[len(opened) - 1]
+
+    probe.pipe_factory = open_pipe
+    lifetime = probe._cursor_lifetime
+    if resumed == 'accepted':
+        probe.start()
+        assert probe.status == ObserverStatus.READY and probe._started
+        assert probe._transport_endpoint is not None and probe._native_queue_generation == 1
+        assert probe._pipe is replacement and len(opened) == 2 and not loaders[0].closed
+    else:
+        with pytest.raises(OSError, match='controlled broken pipe'):
+            probe.start()
+        assert probe.status == ObserverStatus.FAILED and not probe._started
+        assert probe._transport_endpoint is None and probe._native_queue_generation is None
+        assert probe.hook_disable_confirmed and loaders[0].closed and len(opened) == 3
+        assert [operation for operation, _ in cleanup.calls] == ['stop']
+        assert replacement.handle is None
+    assert len(loaders) == 1 and original.handle is None
+    assert observed_status and all(status is ObserverStatus.ATTACHING for status in observed_status)
+    assert probe._cursor_lifetime is lifetime and probe._committed_sequence == probe._acknowledged_sequence == 0
+    assert [operation for operation, _ in original.calls] == ['initialize', 'select_transport_resume'] + (
+        [] if resumed == 'accepted' else ['stop'])
+    assert [operation for operation, _ in replacement.calls] == ['resume']
+    if resumed == 'accepted':
+        replacement.handler = lambda operation, _: dict(native_quiet=True, active=0) if operation == 'stop' else None
+        probe.stop()
+
+
+def test_selected_startup_control_reply_loss_resumes_without_publishing_early_ready(setup_probe):
+    make, loaders, _ = setup_probe
+    probe = make()
+    probe.set_autochess_setting(lambda: False)
+    legacy = Pipe(r'\\.\pipe\ArkDPS.NativeEvents.42-fixture', 42)
+    legacy.hello.update(transport_resume_version=1, transport_resume_select_version=1,
+                        queue_epoch=1, native_mark_scheduler_version=1, mode_control_version=1)
+    legacy.hello['ready']['native_sampling_version'] = 1
+    observed_status = []
+    desired = []
+
+    def initial_request(operation, arguments):
+        observed_status.append(probe.status)
+        if operation == 'initialize':
+            return legacy.request(operation, **arguments)
+        if operation == 'select_transport_resume':
+            return dict(transport_resume_version=1, queue_epoch=1)
+        assert operation == 'configure_mode'
+        desired.append(arguments['autochess_enabled'])
+        return original.drop()
+
+    def resumed_request(operation, arguments):
+        if operation != 'stop':
+            observed_status.append(probe.status)
+        if operation == 'resume':
+            assert arguments['ack_lower'] == arguments['ack_upper'] == 0
+            return receipt()
+        if operation == 'configure_mode':
+            desired.append(arguments['autochess_enabled'])
+            return dict(queue_epoch=1, mode_control_version=1, applied=True,
+                        mode_epoch=1, desired_mode='local')
+        assert operation == 'stop'
+        return dict(native_quiet=True, active=0)
+
+    original = TestPipe(initial_request)
+    replacement = TestPipe(resumed_request)
+    opened = []
+
+    def open_pipe(name, pid, *, timeout=None):
+        opened.append((name, pid))
+        return original if len(opened) == 1 else replacement
+
+    probe.pipe_factory = open_pipe
+    lifetime = probe._cursor_lifetime
+    probe.start()
+    assert probe.status == ObserverStatus.READY and probe._started
+    assert observed_status and all(status is ObserverStatus.ATTACHING for status in observed_status)
+    assert desired == [False, False]
+    assert len(opened) == 2 and len(loaders) == 1 and not loaders[0].closed
+    assert probe._pipe is replacement and original.handle is None
+    assert probe._cursor_lifetime is lifetime and probe._committed_sequence == probe._acknowledged_sequence == 0
+    assert not any(operation in ('stop', 'read', 'ack') for operation, _ in original.calls + replacement.calls)
+    assert [operation for operation, _ in replacement.calls] == ['resume', 'configure_mode']
+    probe.stop()
 
 
 def test_close_preserves_pipe_owned_by_an_inflight_request():

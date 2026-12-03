@@ -20,19 +20,47 @@ from native_pc.native_event_runtime.smoke import Fixture, export_offsets
 from native_pc.native_hook_source import NativeRequestRejected
 
 
-CASES = ('error', 'null', 'unprintable', 'partial-append')
+CASES = ('error', 'null', 'unprintable', 'partial-append', 'provider-vm', 'provider-vm-swallowed')
 
 
 def replay_source(binary, mode):
     source = empty_store_source() + r'''
 const address=Process.getModuleByName('ArkDPS.NativeEvents.dll').base.add(OFFSET);
+const providerMode=MODE.startsWith('provider-vm'),owned=providerMode?Memory.alloc(8192):null;
+const ownedAddress=providerMode?Number(owned.value):0;
+const fields=providerMode?[{field_id:1,phase:'leave',role:'body',root:'global_slot',root_index:0,
+ pointer_offsets:[],offset:0,bytes:8192,kind:'bytes',guard_id:0,guard_side:'none',required:true}]:[];
 const contract={schema_version:1,complete:true,name:'owned.replay.recovery',address:address.toString(),
- abi:'win64-gp',profile:'owned',arg_count:1,arg_mask:1,globals:[],fields:[],max_bytes:1024,max_reads:16,required_projections:[]};
+ abi:'win64-gp',profile:'owned',arg_count:1,arg_mask:1,globals:providerMode?[owned.toString()]:[],
+ fields,max_bytes:16384,max_reads:16,required_projections:[]};
 const commands=[MODE,'emit','emit','structural'];
-let commandIndex=0,pending='none';
+let commandIndex=0,pending='none',providerWarmRead=false,providerReadThrew=false,providerReadReturned=false;
+let providerPostFailureRead=false,heapFillBytes=0;
 const hook=Interceptor.attach(address,{arkdpsName:'owned.replay.recovery',arkdpsCaptureContract:contract,
  onEnter(){},onLeave(){
   const command=pending;pending='none';
+  if(command.startsWith('provider-vm')){
+   const warm=__nativeOwnedRead('body',0,1,ownedAddress,8192);
+   providerWarmRead=warm instanceof ArrayBuffer&&warm.byteLength===8192;
+   const fillers=[];
+   try{
+    for(const size of [1048576,65536,4096]){
+     for(;;){
+      try{fillers.push(new ArrayBuffer(size));heapFillBytes+=size;}
+      catch(limit){break;}
+     }
+    }
+    try{
+     const result=__nativeOwnedRead('body',0,1,ownedAddress,8192);
+     providerReadReturned=result instanceof ArrayBuffer;
+    }catch(error){
+     providerReadThrew=true;
+     if(command==='provider-vm')throw error;
+    }
+   }finally{fillers.length=0;}
+   if(command==='provider-vm-swallowed')
+    providerPostFailureRead=__nativeOwnedScalar('body',0,1,ownedAddress,0)===0;
+  }
   if(command==='emit'||command==='partial-append')
    ownedCanonicalStore.append({sequence:ownedCanonicalStore.sequence+1});
   if(command==='error'||command==='partial-append')throw new Error('owned callback failure');
@@ -60,7 +88,8 @@ globalThis.__arkdpsPublicationServed=n=>ownedCanonicalStore.served(n);
 rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCanonicalStore.ack(n),
  captureControlStatus(){
   if(commandIndex>=commands.length)throw new Error('unexpected owned status request');
-  pending=commands[commandIndex++];return {ready:true};
+  pending=commands[commandIndex++];
+  return {ready:true,providerWarmRead,providerReadThrew,providerReadReturned,providerPostFailureRead,heapFillBytes};
  }};
 send({ready:true,fixture:'owned-replay-recovery'});
 '''
@@ -86,8 +115,10 @@ def run_case(binary, mode):
                 assert first_ack['acknowledged'] == 1 and first_ack['queue_epoch'] == 1
                 assert pipe.request('capture_status')['ready']
                 failure = observe(pipe, fixture, executor)
-                assert failure['mark_retry_reason'] == 'native_queue_recovery_required', failure
+                assert failure.get('mark_retry_reason') == 'native_queue_recovery_required', (mode, failure)
                 assert failure['native_queue_failure_code'] == 11, failure
+                if mode.startswith('provider-vm'):
+                    assert failure['runtime_failure'].get('vm_failure') is True, failure
                 assert failure['native_queue_generation'] == 1 and not failure['stopped'], failure
                 assert fixture.command('snapshot')['code'] == installed
                 reset = pipe.request('queue_reset', generation=1)['native_queue_reset']
@@ -106,7 +137,8 @@ def run_case(binary, mode):
                 assert continued['queue_epoch'] == 2 and continued['sequence_floor'] == floor, continued
                 assert continued['acknowledged'] == 1 and continued['delivered'] == floor, continued
                 assert fixture.command('snapshot')['code'] == installed
-                assert pipe.request('capture_status')['ready']
+                armed = pipe.request('capture_status')
+                assert armed['ready']
                 next_mark = observe(pipe, fixture, executor)
                 read_one(pipe, next_mark, floor + 1)
                 next_ack = pipe.request('ack', sequence=floor + 1)
@@ -122,6 +154,11 @@ def run_case(binary, mode):
                 final_ack = pipe.request('ack', sequence=floor + 2)
                 assert final_ack['acknowledged'] == floor + 2 and final_ack['queue_epoch'] == 2, final_ack
                 assert fixture.command('snapshot')['code'] == installed
+                if mode.startswith('provider-vm'):
+                    assert armed['providerWarmRead'] and armed['providerReadThrew'], armed
+                    assert not armed['providerReadReturned'] and armed['heapFillBytes'] > 500 * 1024 * 1024, armed
+                    if mode == 'provider-vm-swallowed':
+                        assert armed['providerPostFailureRead'], armed
 
                 # A proven live-access violation remains fatal after successful recovery.
                 assert pipe.request('capture_status')['ready']
@@ -142,7 +179,8 @@ def run_case(binary, mode):
             return dict(status='pass', process=fixture.identity, failure=failure, reset=reset,
                         last_actual_ack_before_reset=1, resumed_after_reset=continued,
                         resumed_same_epoch=resumed, final_ack=final_ack['acknowledged'],
-                        same_installed_hook=True, structural_failure=fatal)
+                        same_installed_hook=True, structural_failure=fatal,
+                        provider_vm=armed if mode.startswith('provider-vm') else None)
         finally:
             if pipe is not None:
                 pipe.close()

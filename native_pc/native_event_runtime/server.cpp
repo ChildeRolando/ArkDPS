@@ -573,7 +573,6 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
         std::optional<std::uint64_t> delivered;
         std::string operation;
         Json request;
-        bool enable_resume_after_reply = false;
         try {
             const auto parse_started = arkdps::timing_begin();
             request = parse(line);
@@ -638,9 +637,11 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                         || !request.contains("queue_epoch") || !request.at("queue_epoch").is_number_unsigned()
                         || request.at("queue_epoch") != source.queue_epoch)
                     throw SafeError("invalid transport recovery selection");
+                // The authenticated selection is the client's recovery intent.
+                // A lost reply must remain discoverable by authenticated resume.
+                source.resume_enabled = true;
                 selection_open = false;
                 result = {{"transport_resume_version", 1}, {"queue_epoch", source.queue_epoch}};
-                enable_resume_after_reply = true;
             } else if (operation == "hello") {
                 phase = "readiness";
                 result = hello(source.queue_epoch);
@@ -704,7 +705,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
             if (authenticated || phase == std::string_view("resume")) {
                 try { diagnostic = safe_diagnostic(error.what(), phase); } catch (...) {}
             }
-            const bool initial_failure = !source.initialized || operation == "initialize";
+            const bool initial_failure = !source.initialized;
             if (initial_failure || (authenticated && (!source.resume_enabled || operation == "stop"))
                     || producer_failed()) {
                 write_line(pipe, authenticated || phase == std::string_view("resume")
@@ -715,7 +716,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
             result = {{"native_request_error", {{"code", "request_rejected"}, {"diagnostic", diagnostic}}}};
         } catch (...) {
             // The pipe may be replaced, but an unknown request outcome never grants delivery or ACK.
-            return source.initialized && source.resume_enabled && operation != "initialize"
+            return source.initialized && source.resume_enabled
                 && !source.stop_attempted && !producer_failed()
                 ? ConnectionEnd::reconnect : ConnectionEnd::stop;
         }
@@ -745,7 +746,6 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
         } catch (...) {} // This connection cannot certify delivery; keep the capture owner available.
         if (source.stop_attempted && !source.stop_receipt) return ConnectionEnd::stop;
         if (!written) return disconnected();
-        if (enable_resume_after_reply) source.resume_enabled = true;
         if (delivered) source.wire_delivered = (std::max)(source.wire_delivered, *delivered);
         ++expected;
     }
@@ -772,7 +772,13 @@ DWORD WINAPI worker(void* argument) {
             const auto connected = connect(pipe.value, timeout);
             if (connected == IoResult::completed) {
                 listener_failures = 0;
-                if (serve(pipe.value, source, config, security) == ConnectionEnd::stop) break;
+                try {
+                    if (serve(pipe.value, source, config, security) == ConnectionEnd::stop) break;
+                } catch (...) {
+                    // Framing/allocation failures outside a request retire only
+                    // this connection once recovery ownership was selected.
+                    if(!source.initialized||!source.resume_enabled||source.stop_attempted||producer_failed())break;
+                }
                 DisconnectNamedPipe(pipe.value);
             } else {
                 if (!source.initialized || (!source.stop_receipt && producer_failed())) break;

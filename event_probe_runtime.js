@@ -1886,7 +1886,12 @@ function record(source,kind,amount,when,proof,evidence,sourceUid){
 }
 function enqueueEvent(source,kind,amount,when,proof,evidence){
  if(stopped||fatal||queueRecoveryPending)return;
- if(!Number.isFinite(amount)||amount<0)throw new Error('invalid amount');
+ if(!Number.isFinite(amount)||amount<0){
+  const error=new Error('invalid amount');
+  if(globalThis.arkdpsNativeAsyncCapture===true&&typeof __arkdpsClaimEventRecordFailure==='function')
+   __arkdpsClaimEventRecordFailure(error,true);
+  throw error;
+ }
  const event={sequence:undefined,frame:when.frame,game_time:when.game_time,source,kind,amount,proof};
  if(evidence)Object.assign(event,evidence);
  // A delayed/coalesced record retains the scope observed with its own clock.
@@ -1913,7 +1918,7 @@ function enqueueEvent(source,kind,amount,when,proof,evidence){
  let retained;
  try{retained=eventStore.append(event);}catch(error){
   if(error instanceof ArkdpsEventCapacityError)reportEventCapacity(String(error.message||error));
-  else fatal=String(error.message||error);
+  else reportEventRecordFailure(error,true);
   return;
  }
  sequence=retained.sequence;
@@ -1923,6 +1928,11 @@ function enqueueEvent(source,kind,amount,when,proof,evidence){
 function reportEventCapacity(reason){
  if(typeof __nativeQueueRetentionExhausted==='function'&&__nativeQueueRetentionExhausted())queueRecoveryPending=true;
  else fatal=reason;
+}
+function reportEventRecordFailure(error,messageOnly=false){
+ if(globalThis.arkdpsNativeAsyncCapture===true&&typeof __arkdpsClaimEventRecordFailure==='function'&&
+    __arkdpsClaimEventRecordFailure(error))throw error;
+ fatal=String(messageOnly?(error?.message||error):error);
 }
 function omitNonCombatEvent(when){
  // Preparation and cleanup do not have a combat statistics owner. Decide
@@ -3037,7 +3047,7 @@ function installEnemyPhaseHook() {
        {target:eid,target_instance:String(uid),hp_before:this.hpBefore,hp_after:hp,
         phase_total_hp:phase.total,phase_count:phase.count,phase_from_birth:phase.fromBirth});
       enemyHealthPhases.set(uid,phase);
-     }catch(e){fatal=String(e);}
+     }catch(e){reportEventRecordFailure(e);}
     }catch(e){enemyPhaseUnknown=true;}
      finally{
       if(pendingEnemyRebirth.get(this.uid)==='restoring')pendingEnemyRebirth.delete(this.uid);
@@ -3676,7 +3686,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if((!enemyDamageReady||this.modifierScope?.settlementDomainEntry?.kind!=='potential')&&this.name==='Unit.OnTakeDamage'&&this.source&&own(this.source)&&this.target&&!this.target.isNull()&&Number.isFinite(this.amount)){
       const targetKeyValue=targetKey(this.target)||this.target.toString();
       const shield=shieldContextUnknown(end.frame,this.target)?null:shieldTotal(end.frame,this.target);
-      try{record(this.source,'hp_damage',this.amount,end,{method:this.name,type:this.mod.add(0x68).readS32(),target:this.mod.add(0x60).readS32()},{target:targetKeyValue,hp_before:this.hpBefore,shield_absorbed:shield,target_instance:this.target.toString(),target_type:this.mod.add(0x60).readS32(),damage_type:this.mod.add(0x68).readS32()},this.sourceCharacterUid);}catch(e){fatal=String(e);}
+      try{record(this.source,'hp_damage',this.amount,end,{method:this.name,type:this.mod.add(0x68).readS32(),target:this.mod.add(0x60).readS32()},{target:targetKeyValue,hp_before:this.hpBefore,shield_absorbed:shield,target_instance:this.target.toString(),target_type:this.mod.add(0x60).readS32(),damage_type:this.mod.add(0x68).readS32()},this.sourceCharacterUid);}catch(e){reportEventRecordFailure(e);}
      }
      const scope=this.modifierScope;
      if(this.name==='Entity.OnAfterOutputDamage'&&scope&&scope.targetHit
@@ -3708,7 +3718,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      const owned=this.source&&own(this.source);
      const amount=fp(this.mod.add(0x30));
      if(owned&&type===0&&targetType===5){
-      try{recordElementalBar(this,end,amount);}catch(e){fatal=String(e);}
+      try{recordElementalBar(this,end,amount);}catch(e){reportEventRecordFailure(e);}
       return;
      }
      if(type===5){
@@ -3733,7 +3743,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
          rememberNestedElementalKill(this,end,evidence);
         }catch(e){/* Independently verified burst remains queued. */}
         noteUnpairedSettlement(this,end,type,amount,evidence);
-       }catch(e){fatal=String(e);}
+       }catch(e){reportEventRecordFailure(e);}
       }else{
        if(owned)settleDamage(this,this.target,end,amount,type);
        else settleSourcelessBurst(this,evidence,end,amount);
@@ -3819,7 +3829,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       const instance=verifiedSourceInstance(this);if(instance)evidence={...evidence,source_instance_uid:instance};
       const event=record(this.source,kind,amount,end,proof,evidence,this.sourceCharacterUid);
       if(kind==='damage')noteUnpairedSettlement(this,end,type,amount,evidence);
-     }catch(e){fatal=String(e);}
+     }catch(e){reportEventRecordFailure(e);}
     }else{
      const after=dynamic(this.bb);
      if(!Number.isFinite(after)||after<0||Math.abs(this.before-after-this.amount)>0.01){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;return;}
@@ -3828,7 +3838,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       this.shieldScope.numericShield=(this.shieldScope.numericShield||0)+this.amount;
      }
      if(!this.legacyShield)return;
-     try{record(this.source,'shield_absorbed',this.amount,end,{method:this.name,buff:this.buff.key,before:this.before,after,incoming:this.incoming},undefined,this.sourceCharacterUid);}catch(e){fatal=String(e);}
+     try{record(this.source,'shield_absorbed',this.amount,end,{method:this.name,buff:this.buff.key,before:this.before,after,incoming:this.incoming},undefined,this.sourceCharacterUid);}catch(e){reportEventRecordFailure(e);}
      noteShield(this.when.frame,this.damageTarget,this.amount);
     }
    }catch(e){

@@ -42,8 +42,12 @@ jobs:
         run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
       - name: Build WPF portable package (the only distribution entry)
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
-      - name: Verify packaged ArkPie recovery
+      - name: Verify ArkPie native engine recovery boundaries
+        id: arkpie_engine_audit
         if: github.event_name == 'workflow_dispatch' && inputs.arkpie_recovery_validation
+        run: python -B -m tools.ci_windows_native_engine_audit
+      - name: Verify packaged ArkPie recovery
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.arkpie_recovery_validation && (steps.arkpie_engine_audit.outcome == 'success' || steps.arkpie_engine_audit.outcome == 'failure') }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -96,6 +100,10 @@ jobs:
             runtime/ci-build/*.acceptance.json
             runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json
             runtime/ci-recovery-validation/
+            runtime/ci-native-engine-audit/**/*.log
+            runtime/ci-native-engine-audit/**/receipt.json
+            runtime/ci-native-engine-audit/results.json
+            runtime/ci-native-engine-audit/config-allocation.xml
             runtime/wpf-source/
             runtime/package-validation/
             runtime/update-validation/receipt.json

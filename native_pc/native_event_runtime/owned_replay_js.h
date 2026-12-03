@@ -28,6 +28,7 @@ struct Binding {
     bool active = false;
     bool concurrent = false;
     bool js_exception = false;
+    bool vm_failure = false;
     std::uint64_t lease_calls=0,status_calls=0,hp_typed_issued=0;
     const capture::CaptureConfiguration* configuration=nullptr;
     std::uint64_t scope_revision=0,publication_revision=0,graph_mode=0;
@@ -90,7 +91,7 @@ inline capture::Error begin(const void* segments,std::size_t segment_count,
     owner.active=false;
     if(owner.lease_nonce==UINT64_MAX){error(capture::Error::invalid_plan);return owner.error;}
     ++owner.lease_nonce;
-    owner.js_exception=false;owner.configuration=nullptr;owner.hp_plan=nullptr;owner.hp_issued=false;
+    owner.js_exception=false;owner.vm_failure=false;owner.configuration=nullptr;owner.hp_plan=nullptr;owner.hp_issued=false;
     owner.error=owner.view.initialize(segments,segment_count,fields,field_count,payload,payload_bytes,
                                      static_cast<std::uint16_t>(roles.size()),record_error);
     owner.active=owner.error==capture::Error::ok;
@@ -98,14 +99,14 @@ inline capture::Error begin(const void* segments,std::size_t segment_count,
     return owner.error;
 }
 inline void end() noexcept {
-    invalidate_hp_token();release_hp_packet();release_graph_packet();auto& owner=binding();owner.active=false;owner.concurrent=false;owner.ticket=0;owner.roles=nullptr;owner.configuration=nullptr;owner.hp_plan=nullptr;owner.hp_issued=false;owner.view.reset();
+    invalidate_hp_token();release_hp_packet();release_graph_packet();auto& owner=binding();owner.active=false;owner.concurrent=false;owner.js_exception=false;owner.vm_failure=false;owner.ticket=0;owner.roles=nullptr;owner.configuration=nullptr;owner.hp_plan=nullptr;owner.hp_issued=false;owner.view.reset();
 }
 struct Lease {
     Lease()=default;Lease(const Lease&)=delete;Lease& operator=(const Lease&)=delete;
     ~Lease(){end();}
 };
 inline void conversion_exception() noexcept {
-    binding().js_exception=true;error(capture::Error::invalid_plan);
+    auto& owner=binding();owner.js_exception=true;owner.vm_failure=true;
 }
 inline JSValue unavailable() noexcept { return binding().js_exception ? JS_EXCEPTION : JS_UNDEFINED; }
 inline JSValue allocated(JSValue result) noexcept {
@@ -398,28 +399,42 @@ inline JSValue prepare_hp_observation(JSContext* c) {
 // that frame, so JS getters reject a native lifetime change without an FFI read.
 inline bool retain_hp_frame(JSContext* c) {
     auto& owner=binding();const auto nonce=owner.lease_nonce;
+    const auto mark_exception=[&] {
+        if(owner.active&&owner.lease_nonce==nonce&&owner.hp_packet_context==c&&owner.hp_issued)
+            conversion_exception();
+        else error(capture::Error::invalid_plan);
+    };
     auto global=JS_GetGlobalObject(c);const auto atom=JS_NewAtom(c,"__arkdpsHpIoToken");JSPropertyDescriptor descriptor{};
     const int found=JS_GetOwnProperty(c,&descriptor,global,atom);JS_FreeAtom(c,atom);JS_FreeValue(c,global);
-    if(found<0){conversion_exception();return false;}
+    if(found<0){mark_exception();return false;}
     if(found!=1){error(capture::Error::invalid_plan);return false;}
     const bool function=JS_IsFunction(c,descriptor.value)&&!(descriptor.flags&(JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE));
     JS_FreeValue(c,descriptor.getter);JS_FreeValue(c,descriptor.setter);
     if(!function){JS_FreeValue(c,descriptor.value);error(capture::Error::invalid_plan);return false;}
     JSValue token=JS_Call(c,descriptor.value,JS_UNDEFINED,0,nullptr);JS_FreeValue(c,descriptor.value);
-    if(JS_IsException(token)){conversion_exception();return false;}
+    if(JS_IsException(token)){mark_exception();return false;}
     if(!JS_IsObject(token)){JS_FreeValue(c,token);error(capture::Error::invalid_plan);return false;}
     auto record=JS_GetPropertyStr(c,token,"record");
     if(JS_IsException(record)||!JS_IsObject(record)){
         const bool exception=JS_IsException(record);JS_FreeValue(c,record);JS_FreeValue(c,token);
-        if(exception)conversion_exception();else error(capture::Error::invalid_plan);return false;
+        if(exception)mark_exception();else error(capture::Error::invalid_plan);return false;
     }
     auto ticket=JS_GetPropertyStr(c,record,"ticket");
-    auto active=JS_GetPropertyStr(c,token,"hp_io_active");
+    if(JS_IsException(ticket)) {
+        JS_FreeValue(c,record);JS_FreeValue(c,token);mark_exception();return false;
+    }
     std::size_t length=0;const auto* text=JS_IsString(ticket)?JS_ToCStringLen(c,&length,ticket):nullptr;
+    if(JS_IsString(ticket)&&!text) {
+        JS_FreeValue(c,ticket);JS_FreeValue(c,record);JS_FreeValue(c,token);mark_exception();return false;
+    }
     char expected[20];const auto encoded=std::to_chars(expected,expected+sizeof expected,owner.ticket);
     const bool same=text&&encoded.ec==std::errc{}&&std::string_view(text,length)==std::string_view(expected,encoded.ptr-expected);
     if(text)JS_FreeCString(c,text);
     JS_FreeValue(c,ticket);JS_FreeValue(c,record);
+    auto active=JS_GetPropertyStr(c,token,"hp_io_active");
+    if(JS_IsException(active)) {
+        JS_FreeValue(c,token);mark_exception();return false;
+    }
     const bool valid=same&&JS_IsBool(active)&&JS_ToBool(c,active)==1&&owner.active&&owner.lease_nonce==nonce&&owner.hp_packet_context==c&&owner.hp_issued;
     JS_FreeValue(c,active);
     if(!valid){JS_FreeValue(c,token);error(capture::Error::invalid_plan);return false;}

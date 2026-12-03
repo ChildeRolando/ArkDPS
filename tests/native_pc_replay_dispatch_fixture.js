@@ -143,3 +143,182 @@ globalThis.restoredPoint=[__arkdpsReplay.role,__arkdpsReplay.checkpoint,__arkdps
 globalThis.restoredPointEnd=__arkdpsReplayEnd();
 `,c);
 assert.deepEqual(Array.from(c.restoredPoint),['body',0,7]);assert.equal(c.restoredPointEnd.complete,true);
+
+const sealed=vm.createContext({});
+vm.runInContext(`
+let vmFailure=false,callFailure=false,nativeHealthy=true,lease=true,unknown=false,rejectCertificate=false,dirty=false;
+let unavailable=false,readStatus=0,expectedReadError,samplingOwner;
+let certificateCount=0,prefixCount=0;
+const firstError={},markers=[];
+let pendingGraph=null,publicationFailure=null,scopeFailure=null,candidateRejected=false,wrongConfirmation=false;
+function __pid(){return 1;}
+function __nativeReplayHealthy(){return nativeHealthy;}
+function __nativeReplayVmFailure(){return vmFailure;}
+function __nativeReplayVmCallFailure(){return callFailure;}
+function __nativeSamplingCheckpoint(record){return record===samplingOwner;}
+function __nativeMarkReplayStructural(...detail){markers.push(detail);}
+function __nativeReplayDisallowQueueRecovery(){dirty=true;}
+function __nativeCertifyReplayFailure(error){certificateCount++;return (error===firstError||error===undefined||error===expectedReadError)&&!rejectCertificate;}
+function __nativeGraphCandidateRejected(){
+ if(!candidateRejected||!dirty||pendingGraph!==null)return false;
+ candidateRejected=false;dirty=false;return true;
+}
+function __nativeConfirmGraphCommit(kind,epoch,revision){
+ if(wrongConfirmation||!dirty||pendingGraph?.kind!==kind||pendingGraph.graph.mode_epoch!==epoch||pendingGraph.graph.revision!==revision)return false;
+ pendingGraph=null;dirty=false;return true;
+}
+const native=Object.assign(Object.create(null),{version:1,__nativeOwnedNumericAddress:true,
+ __nativeOwnedLease(ticket){return lease&&ticket==='17';},__nativeOwnedStatus(){return readStatus;},
+ __nativeOwnedPoint(){return (1<<24)|3;},__nativeOwnedScalar(){return 3;},
+ __nativeOwnedRead(){if(unavailable){readStatus=8;return undefined;}if(unknown)throw firstError;vmFailure=true;callFailure=true;throw firstError;}});
+Object.defineProperty(globalThis,'__nativeOwnedProvider',{value:Object.freeze(native)});
+`,sealed);
+vm.runInContext(fs.readFileSync('native_pc/native_event_runtime/bridge.js','utf8'),sealed);
+vm.runInContext(`
+const headerBytes=new ArrayBuffer(176),headerView=new DataView(headerBytes);
+headerView.setBigUint64(0,17n,true);headerView.setBigUint64(144,1n,true);headerView.setBigUint64(152,1n,true);
+const replay=(after,raw=false)=>{
+ vmFailure=false;callFailure=false;
+ return __arkdpsReplayDispatch(headerBytes,()=>{
+  try{if(raw)native.__nativeOwnedRead();else ptr(4096).readByteArray(1);}catch(ignored){}
+  callFailure=false;after?.();
+ },{},0n,0,()=>{prefixCount++;});
+};
+const recovered=replay();
+const typed=[recovered[2],recovered[5],recovered[6]===firstError,recovered[7],__arkdpsReplayActive()];
+const rawRecovered=replay(undefined,true);
+vmFailure=false;callFailure=false;
+const rawUncaught=__arkdpsReplayDispatch(headerBytes,()=>native.__nativeOwnedRead(),{},0n,0,()=>{prefixCount++;});
+const staleProof=replay(()=>{
+ unknown=true;
+ try{ptr(4096).readByteArray(1);}catch(ignored){}finally{unknown=false;}
+});
+unknown=true;const structural=replay();unknown=false;
+const missingLease=replay(()=>{lease=false;});lease=true;
+function throws(run){try{run();return false;}catch(ignored){return true;}}
+const graphRejected=throws(()=>replay(__arkdpsReplayDisallowQueueRecovery));
+rejectCertificate=true;const certificateRejected=throws(()=>replay());
+globalThis.facts={typed,raw:[rawRecovered[2],rawRecovered[5],rawRecovered[6]],rawUncaught:rawUncaught[6]===firstError,
+ staleProof:[staleProof[2],staleProof[5],staleProof[7]],structural:[structural[2],structural[5],structural[7]],
+ missingLease:[missingLease[2],missingLease[5],missingLease[7]],graphRejected,certificateRejected,
+ certificateCount,prefixCount,markers,dirty};
+`,sealed);
+assert.deepEqual(JSON.parse(JSON.stringify(sealed.facts)),{
+ typed:[false,1,true,null,false],raw:[false,1,null],rawUncaught:true,staleProof:[false,null,true],
+ structural:[false,null,true],missingLease:[false,null,true],graphRejected:true,certificateRejected:true,
+ certificateCount:4,prefixCount:0,dirty:true,markers:[[3,1,0,0],[3,1,0,0],[3,2,0,0],[2,0,0,0],[3,5,0,0]]
+});
+
+const runtime=fs.readFileSync('event_probe_runtime.js','utf8');
+const recordFailureHandler=runtime.slice(runtime.indexOf('function enqueueEvent('),runtime.indexOf('function omitNonCombatEvent('));
+vm.runInContext('let fatal=null,stopped=false,queueRecoveryPending=false,sequence=12;globalThis.arkdpsNativeAsyncCapture=true;'+recordFailureHandler,sealed);
+vm.runInContext(`
+rejectCertificate=false;vmFailure=false;callFailure=false;unavailable=true;
+function essentialRead(){
+ try{ptr(4096).readByteArray(1);}catch(error){
+  expectedReadError=error;
+  try{reportEventRecordFailure(error);}catch(original){return original===error;}
+ }
+ return false;
+}
+const held=__arkdpsReplayDispatch(headerBytes,essentialRead,{},0n,0,()=>{prefixCount++;});
+globalThis.essential=[held[2],held[5],held[6]===expectedReadError,fatal,prefixCount];
+const optional=__arkdpsReplayDispatch(headerBytes,()=>{
+ try{ptr(4096).readByteArray(1);}catch(ignored){}
+},{},0n,0,()=>{prefixCount++;});
+globalThis.optional=[optional[2],optional[5],fatal,prefixCount];
+globalThis.arkdpsNativeAsyncCapture=false;
+const legacy=__arkdpsReplayDispatch(headerBytes,essentialRead,{},0n,0,()=>{prefixCount++;});
+globalThis.legacy=[legacy[2],legacy[5],fatal,prefixCount];
+globalThis.arkdpsNativeAsyncCapture=true;
+unavailable=false;readStatus=0;fatal=null;
+const invariant=__arkdpsReplayDispatch(headerBytes,()=>{
+ reportEventRecordFailure(Error('event store sequence gap'),true);
+},{},0n,0,()=>{prefixCount++;});
+globalThis.invariant=[invariant[5],fatal];
+fatal=null;
+function invalidAmount(amount){
+ let caught=null;
+ const result=__arkdpsReplayDispatch(headerBytes,()=>{
+  try{enqueueEvent('char_owned','damage',amount,{frame:10,game_time:1},null);}
+  catch(error){caught=error;expectedReadError=error;}
+ },{},0n,0,()=>{});
+ return [result[2],result[5],result[6]===caught,caught?.message,sequence,fatal];
+}
+globalThis.invalid=[invalidAmount(-1),invalidAmount(NaN)];
+globalThis.arkdpsNativeAsyncCapture=false;
+globalThis.invalidLegacy=invalidAmount(-1);
+samplingOwner={kind:'sampling_checkpoint',edge:'checkpoint',native_view:true,version:1,ticket:'17'};
+nativeHealthy=false;
+const marksBeforeSampling=markers.length;
+const sampling=__arkdpsSamplingDispatch(samplingOwner,()=>{throw Error('unhealthy checkpoint projected');});
+const rejectedSample=throws(()=>__arkdpsSamplingDispatch({...samplingOwner},()=>{}));
+lease=false;
+const rejectedLease=throws(()=>__arkdpsSamplingDispatch(samplingOwner,()=>{}));
+globalThis.sampling=[sampling[0],sampling[1],markers.length-marksBeforeSampling,rejectedSample,rejectedLease];
+`,sealed);
+for(const [key,expected] of Object.entries({
+ essential:[false,1,true,null,0],optional:[true,null,null,1],legacy:[true,null,'Error: native owned unreadable 8',2],
+ invariant:[null,'event store sequence gap'],sampling:[null,true,0,true,true],
+ invalid:[[false,1,true,'invalid amount',12,null],[false,1,true,'invalid amount',12,null]],
+ invalidLegacy:[true,null,false,'invalid amount',12,null]
+}))assert.deepEqual(JSON.parse(JSON.stringify(sealed[key])),expected,key);
+
+const graphAdapter=fs.readFileSync('event_probe_native_pc.js','utf8');
+const scopeCommit=graphAdapter.slice(graphAdapter.indexOf('function commitNativeCaptureScope('),graphAdapter.indexOf('function publishNativeCaptureScope('));
+const publicationCommit=graphAdapter.slice(graphAdapter.indexOf('function commitNativeCapturePublication('),graphAdapter.indexOf('function publishNativeCapturePublication('));
+vm.runInContext(scopeCommit+publicationCommit,sealed);
+vm.runInContext(`
+lease=true;nativeHealthy=true;readStatus=0;dirty=false;
+headerView.setBigUint64(19*8,1n,true);
+let nativeCaptureScopes=new Map(),nativeCapturePublications=new Map();
+let nativeCaptureScopeRevision=0,nativeCapturePublicationRevision=0;
+function publishGraph(kind,graph,failure){
+ if(failure!==null){candidateRejected=failure==='clean';throw firstError;}
+ pendingGraph={kind,graph};
+}
+globalThis.__publishCaptureScope=graph=>publishGraph(1,graph,scopeFailure);
+globalThis.__publishCapturePublication=graph=>publishGraph(2,graph,publicationFailure);
+function scope(revision){
+ const graph={mode_epoch:2,revision},scopes=new Map(nativeCaptureScopes);scopes.set(revision,graph);
+ commitNativeCaptureScope({graph,scopes});
+}
+function publication(revision){
+ const graph={mode_epoch:2,revision},publications=new Map(nativeCapturePublications);publications.set(revision,graph);
+ commitNativeCapturePublication({graph,publications});
+}
+const dispatch=(callback,prefix=()=>{})=>__arkdpsReplayDispatch(headerBytes,callback,{},0n,0,prefix);
+const markedBeforeGraph=markers.length;
+const cleanCommit=dispatch(()=>{scope(1);publication(1);throw firstError;});
+globalThis.graphFollowedByOrdinaryFailure=[cleanCommit[5],cleanCommit[6]===firstError,dirty,markers.length-markedBeforeGraph];
+
+const oldPublications=nativeCapturePublications;
+publicationFailure='clean';
+const cleanRejection=dispatch(()=>{},()=>{scope(2);publication(2);});
+globalThis.graphCleanRejection=[cleanRejection[5],cleanRejection[6]===firstError,dirty,nativeCaptureScopeRevision,
+ nativeCapturePublicationRevision,nativeCapturePublications===oldPublications,markers.length-markedBeforeGraph];
+publicationFailure=null;
+const cleanRetry=dispatch(()=>publication(2));
+globalThis.graphCleanRetry=[cleanRetry[2],dirty,nativeCaptureScopeRevision,nativeCapturePublicationRevision];
+
+scopeFailure='clean';
+const oldScopes=nativeCaptureScopes;
+samplingOwner={kind:'sampling_checkpoint',edge:'checkpoint',native_view:true,version:1,ticket:'17'};
+const sampleRetry=__arkdpsSamplingDispatch(samplingOwner,()=>{
+ try{scope(3);}catch(ignored){}return {partial:true};
+});
+globalThis.graphSampleRetry=[sampleRetry[0],sampleRetry[1],dirty,nativeCaptureScopes===oldScopes];
+
+scopeFailure='unknown';
+const unknownRejection=dispatch(()=>scope(3));
+globalThis.graphUnknownRejection=[unknownRejection[5],unknownRejection[7],dirty,markers.at(-1)];
+scopeFailure=null;dirty=false;wrongConfirmation=true;
+const wrongCommit=dispatch(()=>publication(3));
+globalThis.graphWrongConfirmation=[wrongCommit[5],wrongCommit[7],dirty,markers.at(-1)];
+`,sealed);
+for(const [key,expected] of Object.entries({
+ graphFollowedByOrdinaryFailure:[1,true,false,0],
+ graphCleanRejection:[1,true,false,2,1,true,0],graphCleanRetry:[true,false,2,2],
+ graphSampleRetry:[null,true,false,true],graphUnknownRejection:[null,true,true,[2,1,0,0]],
+ graphWrongConfirmation:[null,true,true,[2,2,0,0]]
+}))assert.deepEqual(JSON.parse(JSON.stringify(sealed[key])),expected,key);

@@ -3,6 +3,20 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <cstdlib>
+#include <new>
+static thread_local bool fail_next_native_allocation=false;
+static thread_local unsigned native_allocation_failures=0;
+__attribute__((noinline)) void* operator new(std::size_t size){
+ if(fail_next_native_allocation){fail_next_native_allocation=false;++native_allocation_failures;throw std::bad_alloc();}
+ if(auto* value=std::malloc(size?size:1))return value;
+ throw std::bad_alloc();
+}
+__attribute__((noinline)) void* operator new[](std::size_t size){return ::operator new(size);}
+__attribute__((noinline)) void operator delete(void* value)noexcept{std::free(value);}
+__attribute__((noinline)) void operator delete[](void* value)noexcept{std::free(value);}
+__attribute__((noinline)) void operator delete(void* value,std::size_t)noexcept{std::free(value);}
+__attribute__((noinline)) void operator delete[](void* value,std::size_t)noexcept{std::free(value);}
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type"
 #define main unused_hp_semantics_main
@@ -26,22 +40,121 @@ static JSValue invalidate_binding(JSContext*,JSValueConst,int,JSValueConst* args
 }
 static void script(JSContext* c,const std::string& text){auto result=JS_Eval(c,text.data(),text.size(),"owned-batch.js",JS_EVAL_TYPE_GLOBAL);if(JS_IsException(result))throw std::runtime_error(exception(c));JS_FreeValue(c,result);}
 static JSValue exception_without_pending_value(JSContext*,JSValueConst,int,JSValueConst*){return JS_EXCEPTION;}
+static JSValue arm_native_allocation_failure(JSContext*,JSValueConst,int,JSValueConst*){
+ assert(state().replay_active&&owned::binding().active);fail_next_native_allocation=true;return JS_UNDEFINED;
+}
+static bool fail_owned_copy=false;
+static bool fail_replay_envelope=false;
+static bool legacy_owned_copy_poison=false;
+static JSValue allocate_owned_copy(JSContext* c,JSValueConst receiver,int count,JSValueConst* args){
+ if(!fail_owned_copy)return owned::bytes(c,receiver,count,args);
+ fail_owned_copy=false;
+ auto good=owned::bytes(c,receiver,count,args);
+ std::size_t size=0;assert(JS_GetArrayBuffer(c,&size,good)&&size==8);
+ JS_FreeValue(c,good);
+ JS_SetMemoryLimit(JS_GetRuntime(c),1);
+ auto failed=owned::bytes(c,receiver,count,args);
+ assert(JS_IsException(failed)&&JS_HasException(c));
+ if(legacy_owned_copy_poison)owned::error(Error::invalid_plan);
+ else JS_SetMemoryLimit(JS_GetRuntime(c),std::numeric_limits<std::size_t>::max());
+ return failed;
+}
+static JSValue certify_replay_then_allocate(JSContext* c,JSValueConst receiver,int count,JSValueConst* args){
+ auto result=js_certify_replay_failure(c,receiver,count,args);
+ if(fail_replay_envelope&&JS_IsBool(result)&&JS_ToBool(c,result)==1){
+  fail_replay_envelope=false;
+  JS_SetMemoryLimit(JS_GetRuntime(c),1);
+ }
+ return result;
+}
+static void graph_commit_proof(JSContext* c){
+ auto& runtime=state();
+ const auto graph=[](unsigned revision){return Json{{"version",1},{"revision",revision},{"mode_epoch",0},
+  {"raw_collection","all"},{"available",false}};};
+ const auto js_graph=[&](const Json& value){const auto text=value.dump();auto result=JS_ParseJSON(c,text.data(),text.size(),"owned-graph.json");assert(!JS_IsException(result));return result;};
+ const auto confirm=[&](unsigned kind,unsigned revision){JSValue args[]{JS_NewInt32(c,kind),JS_NewInt32(c,0),JS_NewInt32(c,revision)};
+  auto result=js_confirm_graph_commit(c,JS_UNDEFINED,3,args);assert(JS_IsBool(result));const bool ok=JS_ToBool(c,result)==1;JS_FreeValue(c,result);return ok;};
+ runtime.configurations.publish(graph(1),false);
+ // A wrong-kind confirmation must be rejected even when that graph really
+ // exists at the requested epoch/revision in the current configuration.
+ runtime.configurations.publish(graph(2),true);
+ runtime.replay_unsafe=true;assert(confirm(2,2)&&runtime.replay_unsafe);
+ assert(owned::begin(nullptr,0,nullptr,0,nullptr,0,runtime.configurations.roles,41,Error::ok)==Error::ok);
+ runtime.replay_active=true;runtime.replay_header.ticket=41;
+ js_replay_disallow_recovery(c,JS_UNDEFINED,0,nullptr);assert(runtime.replay_unsafe);
+ auto candidate=js_graph(graph(2));auto result=js_publish_scope(c,JS_UNDEFINED,1,&candidate);
+ JS_FreeValue(c,candidate);assert(JS_IsUndefined(result));JS_FreeValue(c,result);
+ const auto* committed=runtime.configurations.pin(0);assert(committed&&committed->scope&&committed->scope->revision==2);
+ assert(!confirm(2,2)&&runtime.replay_unsafe);
+ assert(!confirm(1,1)&&runtime.replay_unsafe);
+ // A later valid lease cannot borrow an older replay's publication receipt.
+ owned::binding().ticket=runtime.replay_header.ticket=42;
+ assert(!confirm(1,2)&&runtime.replay_unsafe);
+ owned::binding().ticket=runtime.replay_header.ticket=41;
+ assert(confirm(1,2)&&!runtime.replay_unsafe);
+ js_replay_disallow_recovery(c,JS_UNDEFINED,0,nullptr);
+ assert(!confirm(1,2)&&runtime.replay_unsafe); // Single-use proof.
+ auto oversized=graph(3);oversized["owned_padding"]=std::string(8192,'x');candidate=js_graph(oversized);
+ JS_SetMemoryLimit(runtime.runtime,1);
+ result=js_publish_scope(c,JS_UNDEFINED,1,&candidate);
+ assert(JS_IsException(result)&&JS_HasException(c));
+ JS_SetMemoryLimit(runtime.runtime,std::numeric_limits<std::size_t>::max());
+ JS_FreeValue(c,JS_GetException(c));JS_FreeValue(c,candidate);JS_FreeValue(c,result);
+ assert(runtime.configurations.pin(0)==committed&&runtime.configurations.pin(0)->scope->revision==2);
+ assert(runtime.graph_candidate_rejected&&runtime.replay_vm_failure&&runtime.replay_unsafe);
+ assert(!runtime.lanes->failure.load()&&!runtime.lanes->terminal_failure.load());
+ auto rejected=js_graph_candidate_rejected(c,JS_UNDEFINED,0,nullptr);
+ assert(JS_IsBool(rejected)&&JS_ToBool(c,rejected)==1&&!runtime.replay_unsafe);JS_FreeValue(c,rejected);
+ js_replay_disallow_recovery(c,JS_UNDEFINED,0,nullptr);
+ rejected=js_graph_candidate_rejected(c,JS_UNDEFINED,0,nullptr);
+ assert(JS_IsBool(rejected)&&JS_ToBool(c,rejected)==0&&runtime.replay_unsafe);JS_FreeValue(c,rejected);
+ // Even an unchanged scope component is not a receipt for a different
+ // configuration owner that was installed after the native publication.
+ candidate=js_graph(graph(3));result=js_publish_scope(c,JS_UNDEFINED,1,&candidate);
+ JS_FreeValue(c,candidate);assert(JS_IsUndefined(result));JS_FreeValue(c,result);
+ runtime.configurations.publish(graph(3),true);
+ assert(!confirm(1,3)&&runtime.replay_unsafe&&!runtime.lanes->terminal_failure.load());
+ runtime.replay_active=false;owned::end();clear_replay_failure(runtime);
+}
 int main(int argc,char** argv){
  const std::string test_mode=argc>1?argv[1]:"normal";const bool fault=test_mode=="fault";
- const bool recoverable=test_mode=="callback-recovery";
+ const bool batch_envelope=test_mode=="callback-envelope-allocation";
+ const bool copy_envelope=test_mode=="owned-copy-envelope-allocation";
+ const bool diagnostic_allocation=test_mode=="callback-diagnostic-allocation";
+ const bool exception_allocation=test_mode=="callback-exception-allocation";
+ const bool native_diagnostic=diagnostic_allocation||exception_allocation;
+ const bool recoverable=test_mode=="callback-recovery"||batch_envelope||native_diagnostic;
  const bool allocation=test_mode=="allocation-recovery";
+ const bool capture_budget=test_mode=="capture-budget-recovery";
  const bool bare_exception=test_mode=="bare-exception";
+ const bool legacy_owned_copy=test_mode=="owned-copy-legacy-poison";
+ const bool owned_copy=test_mode=="owned-copy-recovery"||copy_envelope||legacy_owned_copy;
  const bool binding_fault=test_mode=="lease"||test_mode=="health"||test_mode=="nativefault"||test_mode=="mode"||test_mode=="phase"||test_mode=="root"||test_mode=="cp"||test_mode=="hook"||test_mode=="status";
  const bool changed_health=test_mode=="false-health";
  const bool malformed=test_mode=="early"||test_mode=="pending"||test_mode=="string"||test_mode=="nan";
  auto& runtime=state();runtime.runtime=JS_NewRuntime();runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
- owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);});
+ owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},!owned_copy);
+ if(test_mode=="graph-commit-proof"){
+  graph_commit_proof(c);JS_FreeContext(c);JS_FreeRuntime(runtime.runtime);
+  std::cout<<"PASS_OWNED_BATCH graph commit exact kind/revision/ticket/single-use and real stringify OOM rollback\n";return 0;
+ }
  auto global=JS_GetGlobalObject(c);function(c,global,"__nativeReplayHealthy",js_replay_healthy,0);function(c,global,"__pid",js_pid,0);function(c,global,"__nativeActive",js_active,0);if(test_mode=="no-cap"||test_mode=="bool-cap"||test_mode=="mutable-cap"){
   auto fn=JS_NewCFunction(c,js_batch_advance,"__nativeBoundedReplayAdvance",2);
   if(test_mode!="no-cap")assert(JS_DefinePropertyValueStr(c,fn,"arkdpsControlledFinish",test_mode=="bool-cap"?JS_TRUE:JS_NewInt32(c,1),test_mode=="mutable-cap"?JS_PROP_C_W_E:0)>=0);
   assert(JS_SetPropertyStr(c,global,"__nativeBoundedReplayAdvance",fn)>=0);
  }else install_controlled_advance(c,global);
+ if(native_diagnostic)function(c,global,"__ownedFailNextNativeAllocation",arm_native_allocation_failure,0);
+ if(owned_copy){
+  function(c,global,"__nativeOwnedRead",allocate_owned_copy,5);
+  function(c,global,"__nativeReplayVmFailure",js_replay_vm_failure,0);
+  function(c,global,"__nativeReplayVmCallFailure",js_replay_vm_call_failure,0);
+  function(c,global,"__nativeMarkReplayStructural",js_mark_replay_structural,4);
+  script(c,R"(Object.defineProperty(globalThis,'__nativeOwnedProvider',{value:Object.freeze(Object.assign(Object.create(null),{
+   version:1,__nativeOwnedNumericAddress:true,__nativeOwnedLease,__nativeOwnedRead,__nativeOwnedScalar,__nativeOwnedStatus,__nativeOwnedPoint
+  }))});)");
+ }
+ if(owned_copy||batch_envelope)function(c,global,"__nativeCertifyReplayFailure",certify_replay_then_allocate,1);
  runtime.batch_advance=JS_GetPropertyStr(c,global,"__nativeBoundedReplayAdvance");function(c,global,"__ownedInvalidate",invalidate_binding,1);
  std::ifstream stream("native_pc/native_event_runtime/bridge.js");std::string bridge((std::istreambuf_iterator<char>(stream)),{});assert(!bridge.empty());script(c,bridge);
  runtime.replay_dispatch=JS_GetPropertyStr(c,global,"__arkdpsReplayDispatch");runtime.replay_batch=JS_GetPropertyStr(c,global,"__arkdpsReplayBatch");
@@ -49,7 +162,7 @@ int main(int argc,char** argv){
   const auto expression=test_mode=="early"?"(()=>0)":test_mode=="pending"?"((advance,controller)=>{advance(controller,undefined);return 1;})":test_mode=="string"?"((original)=>(...args)=>{original(...args);return '3';})(__arkdpsReplayBatch)":"((original)=>(...args)=>{original(...args);return NaN;})(__arkdpsReplayBatch)";
   auto replacement=JS_Eval(c,expression,std::strlen(expression),"owned-malformed-batch.js",JS_EVAL_TYPE_GLOBAL);assert(JS_IsFunction(c,replacement));JS_FreeValue(c,runtime.replay_batch);runtime.replay_batch=replacement;
  }
- Memory memory;memory.initialize();auto hook=std::make_unique<Hook>();hook->capture_plan=plan(memory);hook->capture_plan.hp_normal=true;runtime.configurations.intern(hook->capture_plan);
+ Memory memory;memory.initialize();auto hook=std::make_unique<Hook>();hook->capture_plan=plan(memory);hook->capture_plan.hp_normal=!owned_copy;runtime.configurations.intern(hook->capture_plan);
  Json descriptors=Json::array();for(unsigned edge=0;edge<2;++edge)for(const auto& field:hook->capture_plan.hp_observations[edge]){
   Json values=Json::array();for(const auto& codec:field.values)values.push_back({{"kind",codec.kind==0?"u8":codec.kind==1?"u32":codec.kind==2?"u64":codec.kind==3?"i64":"utf16"},{"offset",codec.offset}});
   descriptors.push_back({{"phase",edge?"leave":"entry"},{"name",field.name},{"role",runtime.configurations.roles[field.raw.role_id-1]},{"kind",field.raw.kind?"utf16":"bytes"},{"bytes",field.raw.bytes},{"max_units",field.raw.max_units},{"observation",{{"name",field.name},{"values",values}}}});
@@ -57,42 +170,91 @@ int main(int argc,char** argv){
  const std::vector<std::string> invalid_names{"lease","health","nativefault","mode","phase","root","cp","hook","status","planned"};
  int injection=-1;for(unsigned i=0;i<invalid_names.size();++i)if(test_mode==invalid_names[i])injection=i;
  script(c,"globalThis.inject="+std::to_string(injection)+";globalThis.changedHealth="+(changed_health?"true":"false")
-     +";globalThis.recoverableFault="+(recoverable?"true":"false"));
+     +";globalThis.recoverableFault="+(recoverable?"true":"false")+";globalThis.ownedCopy="+(owned_copy?"true":"false")
+     +";globalThis.nativeDiagnosticFault="+std::to_string(diagnostic_allocation?1:exception_allocation?2:0));
  script(c,"globalThis.contract="+Json({{"address","0x9000"},{"fields",descriptors}}).dump()+";globalThis.fault="+(fault?"true":"false")+R"(;
  let steps=[],retained,retainedRecord,retainedMode;
  globalThis.callbacks={
   arkdpsDirectHpEntry(actor,io){if(!__arkdpsIsPreparedHpObservation(io,contract,actor))throw Error('brand');this.write={actor};if(io.identity(actor)[1]!==73)throw Error('uid');retained=io;retainedRecord=__arkdpsReplayRecord();retainedMode=__arkdpsReplayModeRecord();steps.push('e');if(inject>=0&&inject!==2)__ownedInvalidate(inject);if(changedHealth)globalThis.__nativeReplayHealthy=()=>false;},
-  arkdpsDirectHpLeave(io){if(!__arkdpsIsPreparedHpObservation(io,contract))throw Error('brand');if(fault){try{retained.identity(this.write.actor);}catch(ignored){}}else if(io.closing(this.write.actor)[0]!==73)throw Error('closing');if(retainedRecord.edge!=='entry'||retainedMode.edge!=='entry'||retainedMode.facts.mode_epoch!==5)throw Error('retained header');steps.push('l');if(recoverableFault)throw Error('callback failed after updating its state');if(inject===2)__ownedInvalidate(2);},
-  onEnter(args){this.write={actor:args[0]};steps.push('generic-e');},onLeave(){if(!this.write)throw Error('lost write');steps.push('generic-l');}
+  arkdpsDirectHpLeave(io){if(!__arkdpsIsPreparedHpObservation(io,contract))throw Error('brand');if(fault){try{retained.identity(this.write.actor);}catch(ignored){}}else if(io.closing(this.write.actor)[0]!==73)throw Error('closing');if(retainedRecord.edge!=='entry'||retainedMode.edge!=='entry'||retainedMode.facts.mode_epoch!==5)throw Error('retained header');steps.push('l');if(recoverableFault){
+   if(nativeDiagnosticFault){
+    const error=new Error(nativeDiagnosticFault===1?'':'x');Object.defineProperty(error,'stack',{value:''});
+    // QuickJS uses malloc, so this targets the next native C++ diagnostic
+    // allocation after callback failure proof, without failing the VM envelope.
+    __ownedFailNextNativeAllocation();throw error;
+   }
+   throw Error('callback failed after updating its state');
+  }if(inject===2)__ownedInvalidate(2);},
+  onEnter(args){this.write={actor:args[0]};steps.push('generic-e');if(ownedCopy){
+   try{__arkdpsReplayPoint('body',()=>args[0].add(64).readByteArray(8));}catch(error){steps.push('copy-unavailable');}
+  }},onLeave(){if(!this.write)throw Error('lost write');steps.push('generic-l');}
  };
  )");
  hook->callbacks=JS_GetPropertyStr(c,global,"callbacks");hook->direct_entry=JS_GetPropertyStr(c,hook->callbacks,"arkdpsDirectHpEntry");hook->direct_leave=JS_GetPropertyStr(c,hook->callbacks,"arkdpsDirectHpLeave");hook->direct_contract=JS_GetPropertyStr(c,global,"contract");runtime.hooks.push_back(std::move(hook));
  auto& lane=*runtime.lanes->lanes[0];lane.owner.store(GetCurrentThreadId());lane.birth.store(1);runtime.initialized=true;
  const auto enqueue=[&](unsigned ticket,Phase phase,unsigned invocation,bool publication=false){capture_point(runtime.hooks[0]->capture_plan,memory,lane.snapshot,phase);RecordHeader h{};h.ticket=ticket;h.invocation=invocation;h.phase=phase;h.args[0]=memory.root();h.arg_mask=1;h.depth=1;h.thread_id=GetCurrentThreadId();h.thread_birth=1;h.mode_epoch=5;h.scope_mode_epoch=5;h.active=1;h.active_after=phase==Phase::leave?0:1;h.closed_after=phase==Phase::leave;h.publication_request=publication?1:0;assert(runtime.lanes->publish(lane,h));runtime.lanes->reserved.store(ticket);};
  enqueue(1,Phase::entry,1);enqueue(2,Phase::leave,1);if(fault)enqueue(3,Phase::entry,2);else{enqueue(3,Phase::entry,2);enqueue(4,Phase::leave,2,true);}
- if(recoverable||allocation||bare_exception){
+ if(recoverable||allocation||bare_exception||owned_copy||capture_budget){
   script(c,"globalThis.resetQueue=()=>{steps.length=0;retained=retainedRecord=retainedMode=null;recoverableFault=false;return 2;};");
   runtime.queue_reset=JS_GetPropertyStr(c,global,"resetQueue");
   runtime.published_sequence=2;runtime.delivered_sequence=2;runtime.acknowledged_sequence=1;
  }
- if(bare_exception){
+ if(capture_budget){
+  Context context;context.args[0]=memory.root();context.args_valid=1;context.entry_refs=context.args;context.entry_valid=1;context.checkpoint=3;
+  assert(capture_begin(lane.snapshot,Phase::entry,context,1,1)==Error::ok);
+  assert(capture_append(*runtime.hooks[0]->capture_plan.plan,Phase::entry,context,Memory::read,&memory,lane.snapshot)==Error::budget_exhausted);
+  assert(capture_finalize(lane.snapshot)==Error::budget_exhausted);
+  RecordHeader rejected;rejected.ticket=5;rejected.lane=0;
+  assert(!runtime.lanes->publish(lane,rejected));runtime.lanes->reserved.store(5);
+  assert(runtime.lanes->failure.load()==static_cast<unsigned>(LaneFault::capture_budget)&&runtime.lanes->terminal_failure.load()==0);
+  assert(!drain_captures_with_batch(true)&&queue_recovery_pending(runtime));
+  const auto reset=Json::parse(arkdps::reset_queue_on_worker(runtime,{{"operation","queue_reset"},{"generation",1}}));
+  assert(reset.at("native_queue_reset").at("generation")==2&&runtime.processed_ticket==5&&runtime.acknowledged_sequence==1);
+  enqueue(6,Phase::entry,6);enqueue(7,Phase::leave,6);
+  for(unsigned poll=0;poll<4&&runtime.processed_ticket<7;++poll)drain_captures_with_batch(true);
+  assert(runtime.fatal.empty()&&runtime.lanes->failure.load()==0&&runtime.processed_ticket==7&&runtime.closed_ticket==7&&runtime.acknowledged_sequence==1);
+ }else if(bare_exception){
   JS_FreeValue(c,runtime.replay_batch);
   runtime.replay_batch=JS_NewCFunction(c,exception_without_pending_value,"bareException",4);
   assert(!JS_HasException(c));
   assert(!drain_captures_with_batch(true)&&!queue_recovery_pending(runtime));
   assert(runtime.lanes->terminal_failure.load()==static_cast<unsigned>(LaneFault::replay_structure));
   assert(runtime.processed_ticket==0&&runtime.batch_issued==0&&runtime.acknowledged_sequence==1);
- }else if(recoverable||allocation){
+ }else if(legacy_owned_copy){
+  fail_owned_copy=true;legacy_owned_copy_poison=true;
+  assert(!drain_captures_with_batch(true)&&!queue_recovery_pending(runtime));
+  JS_SetMemoryLimit(runtime.runtime,std::numeric_limits<std::size_t>::max());
+  assert(!fail_owned_copy&&runtime.processed_ticket==0&&runtime.acknowledged_sequence==1);
+  assert(runtime.lanes->terminal_failure.load()==static_cast<unsigned>(LaneFault::replay_structure));
+  const auto& failure=runtime.runtime_failure;
+  assert(failure.at("stage")==6&&failure.at("cause")==1&&failure.at("replay_step")==4);
+  assert(failure.at("native_failure_code")==6&&!failure.contains("replay_gap"));
+ }else if(recoverable||allocation||owned_copy){
   if(allocation)JS_SetMemoryLimit(runtime.runtime,1);
+  if(owned_copy)fail_owned_copy=true;
+  fail_replay_envelope=batch_envelope||copy_envelope;
   for(unsigned poll=0;poll<4&&!queue_recovery_pending(runtime);++poll)drain_captures_with_batch(true);
+  if(batch_envelope||copy_envelope){
+   assert(!fail_replay_envelope);
+   JS_SetMemoryLimit(runtime.runtime,std::numeric_limits<std::size_t>::max());
+  }
   assert(queue_recovery_pending(runtime));
   assert(!runtime.replay_active&&!owned::binding().active&&!replay_batch_state().pending);
   assert(runtime.closed_ticket==0&&runtime.lanes->terminal_failure.load()==0);
   auto retry=Json::parse(queue_recovery_retry(runtime));
   assert(retry.at("native_queue_failure_code")==static_cast<unsigned>(LaneFault::replay_exception));
   const auto& failure=retry.at("runtime_failure");
-  assert(failure.at("stage")==5&&failure.at("cause")==3);
-  if(allocation){
+  assert(failure.at("stage")== (owned_copy?6:5)&&failure.at("cause")== (native_diagnostic?1:3));
+  if(native_diagnostic){
+   assert(native_allocation_failures==1&&!fail_next_native_allocation&&runtime.replay_failure_proven);
+   assert(failure.at("exception_kind")==1&&failure.at("replay_step")==3&&failure.at("record").at("ticket")=="2");
+  }
+  if(owned_copy){
+   assert(!fail_owned_copy&&runtime.processed_ticket==0&&runtime.batch_issued==0);
+   assert(failure.at("replay_step")==3&&failure.at("record").at("ticket")=="1");
+   assert(failure.at("vm_failure")==true);
+   script(c,"if(steps.join(',')!=='generic-e,copy-unavailable')throw Error('business catch did not receive allocation failure');");
+  }else if(allocation){
    assert(runtime.processed_ticket==0&&runtime.batch_issued==0&&runtime.batch_finalized==0);
    assert(runtime.controlled_finish_checks==0);
    JS_SetMemoryLimit(runtime.runtime,std::numeric_limits<std::size_t>::max());
@@ -108,9 +270,10 @@ int main(int argc,char** argv){
   enqueue(5,Phase::entry,5);enqueue(6,Phase::leave,5);
   for(unsigned poll=0;poll<2&&runtime.processed_ticket<6;++poll)drain_captures_with_batch(true);
   assert(runtime.processed_ticket==6&&runtime.closed_ticket==6);
-  assert(runtime.batch_issued==(allocation?2u:4u)&&runtime.batch_finalized==(allocation?2u:3u));
+  assert(runtime.batch_issued==(owned_copy?0u:allocation?2u:4u)&&runtime.batch_finalized==(owned_copy?0u:allocation?2u:3u));
   assert(runtime.acknowledged_sequence==1);
-  script(c,"if(steps.join(',')!=='e,l')throw Error('batch did not resume after reset');");
+  script(c,owned_copy?"if(steps.join(',')!=='generic-e,generic-l')throw Error('single replay did not resume after reset');":
+   "if(steps.join(',')!=='e,l')throw Error('batch did not resume after reset');");
  }else{
  std::size_t first=0;assert(pop_replay_record(first));bool failed=false;try{replay_bounded_batch(first,std::chrono::steady_clock::now()+std::chrono::seconds(1),32);}catch(const std::exception& error){failed=true;if(malformed)assert(std::string(error.what()).find("incomplete bounded replay result")!=std::string::npos);else if(binding_fault)assert(std::string(error.what()).find("native capture failed: code=6")!=std::string::npos);else if(!changed_health)assert(std::string(error.what()).find("native_replay_gap:")!=std::string::npos);}
  if(binding_fault||changed_health){assert(failed);assert(runtime.processed_ticket==(test_mode=="nativefault"?1u:0u));}
@@ -128,6 +291,7 @@ int main(int argc,char** argv){
  owned::end();for(auto& calls:runtime.receivers)for(auto& call:calls){JS_FreeValue(c,call.receiver);call={};}
  for(auto& h:runtime.hooks){JS_FreeValue(c,h->callbacks);JS_FreeValue(c,h->direct_entry);JS_FreeValue(c,h->direct_leave);JS_FreeValue(c,h->direct_contract);}runtime.hooks.clear();
  JS_FreeValue(c,runtime.replay_dispatch);JS_FreeValue(c,runtime.replay_batch);JS_FreeValue(c,runtime.batch_advance);JS_FreeValue(c,runtime.queue_reset);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(runtime.runtime);
+ if(native_diagnostic)std::cout<<"Native diagnostic allocation failure hit once; same runtime reset and subsequent valid replay passed\n";
  std::cout<<"PASS_OWNED_BATCH actual engine/controller/owned view/QJS per-item lease/barrier/retained immutable/fault prefix\n";
  return 0;
 }

@@ -16,7 +16,7 @@ import os
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib
 from collection_failures import can_contain_feature_failure
 from pathlib import Path, PurePosixPath
-from metrics import (timed, sanitize_native_async_capture, NATIVE_CAPTURE_RETRY_REASONS,
+from metrics import (timed, diagnostic_enabled, sanitize_native_async_capture, NATIVE_CAPTURE_RETRY_REASONS,
                      sanitize_native_pipe_failure, sanitize_native_runtime_failure)
 import re
 import secrets
@@ -105,7 +105,8 @@ RUNTIME_SOURCES = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_
                    'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h',
                    'capture_queue.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
                    'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                   'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py')
+                   'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
+                   'quickjs-2025-09-13-autoinit-retry.json')
 NATIVE_HOOK_LICENSES = {
     'quickjs-LICENSE': '598fd7fc928e4350abce36e337ba5a1346923c5c692f5be92c3d8e29ddd7c18d',
     'minhook-LICENSE.txt': 'd5c2224982b0b95a16b098a561335fa93f3eaf4d0aa964b7843edb986df78dc8',
@@ -1090,6 +1091,62 @@ class NativeHookEventProbe:
         return self._pipe.request('initialize', token=token, timeout=20,
                                   event_queue_memory_mib=self.configured_event_queue_memory_mib)
 
+    def _recover_selection(self, prior, epoch):
+        endpoint = self._startup_cleanup_endpoint
+        lifetime = self._cursor_lifetime
+        if (endpoint is None or self.status != ObserverStatus.ATTACHING or self._started
+                or not isinstance(prior, NativePipe) or not prior._poisoned
+                or self._committed_sequence != 0 or self._acknowledged_sequence != 0 or self._ack_error
+                or not self.owns_live_process() or self.collector.diagnostics.version_actual != endpoint[2]):
+            return False
+        deadline = time.monotonic() + self.reconnect_timeout
+        candidate = None
+        try:
+            prior.close()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            candidate = self.pipe_factory(endpoint[0], self._owned_process_instance[0], timeout=remaining)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            reply = candidate.request('resume', token=endpoint[1], ack_lower=0, ack_upper=0,
+                                      queue_epoch=epoch, timeout=remaining)
+            if (not isinstance(reply, dict)
+                    or type(reply.get('transport_resume_version')) is not int or reply['transport_resume_version'] != 1
+                    or type(reply.get('transport_resume_select_version')) is not int or reply['transport_resume_select_version'] != 1
+                    or type(reply.get('queue_epoch')) is not int or reply['queue_epoch'] != epoch
+                    or type(reply.get('sequence_floor')) is not int or reply['sequence_floor'] != 0
+                    or type(reply.get('acknowledged')) is not int or reply['acknowledged'] != 0
+                    or type(reply.get('delivered')) is not int or not 0 <= reply['delivered'] <= 2**53 - 1
+                    or self._pipe is not prior or self._cursor_lifetime is not lifetime
+                    or self.status != ObserverStatus.ATTACHING or not self.owns_live_process()
+                    or self._committed_sequence != 0 or self._acknowledged_sequence != 0 or self._ack_error):
+                return False
+            self._pipe, candidate = candidate, None
+            self._audit_transport_recovery('select_transport_resume', 'recovered')
+            return True
+        except (OSError, ObserverReadRetry) as error:
+            if not can_contain_feature_failure(error):
+                raise
+            return False
+        except RuntimeError as error:
+            if isinstance(error, RecursionError) or not can_contain_feature_failure(error):
+                raise
+            detail = getattr(error, 'native_pipe_failure', None)
+            if detail is not None and detail['stage'] == 'server':
+                raise
+            return False
+        finally:
+            if candidate is not None:
+                self._resume_pipe = candidate
+                try:
+                    candidate.close()
+                except RuntimeError:
+                    pass
+                else:
+                    self._resume_pipe = None
+
     def _select_transport_resume(self, hello):
         version = hello.get('transport_resume_version')
         selection = hello.get('transport_resume_select_version')
@@ -1111,13 +1168,36 @@ class NativeHookEventProbe:
             raise RuntimeError(mismatch)
         if not self.owns_live_process():
             raise RuntimeError('ArkPie 原游戏进程身份已变化')
-        reply = self._pipe.request('select_transport_resume', timeout=self.request_timeout,
-                                   transport_resume_version=1, queue_epoch=epoch)
+        prior = self._pipe
+        try:
+            reply = prior.request('select_transport_resume', timeout=self.request_timeout,
+                                  transport_resume_version=1, queue_epoch=epoch)
+        except Exception as error:
+            if self._interrupted_transport(error) and self._recover_selection(prior, epoch):
+                return epoch
+            raise
         if (type(reply.get('transport_resume_version')) is not int
                 or reply['transport_resume_version'] != 1
                 or type(reply.get('queue_epoch')) is not int or reply['queue_epoch'] != epoch):
             raise RuntimeError(mismatch)
         return epoch
+
+    def _initial_preferences(self, options):
+        operation = 'configure_mode' if self._sampling_scheduler_supported else 'mark'
+        if self._transport_endpoint is None:
+            return self._pipe.request(operation, timeout=self.request_timeout, **options)
+        # The selected source already belongs to this observer. A lost initial
+        # control reply can reuse that owner before READY is published. The
+        # mode operation is idempotent for the same desired preference.
+        deadline = time.monotonic() + self.request_timeout + self.reconnect_timeout
+        while True:
+            remaining = max(0, deadline - time.monotonic())
+            try:
+                return self._raw_request(operation, timeout=min(self.request_timeout, remaining), **options)
+            except ObserverReadRetry:
+                if not self.can_restore_owned_transport() or remaining <= 0:
+                    raise
+                time.sleep(min(.01, remaining))
 
     def start(self):
         if self.status != ObserverStatus.STOPPED or self._attempted:
@@ -1187,8 +1267,9 @@ class NativeHookEventProbe:
                 raise RuntimeError('ArkPie 实时组件握手或架构不匹配')
             selection = hello.get('transport_resume_select_version')
             if type(selection) is int and selection == 1 and self.owns_live_process():
-                # A selection reply lost after the DLL writes it can leave the
-                # source resident. Keep cleanup authority separate from resume.
+                # The source may accept selection before its reply arrives.
+                # Only an authenticated resume can turn this cleanup authority
+                # into an admitted transport; the advertisement alone cannot.
                 self._startup_cleanup_endpoint = (pipe_name, token, diagnostics.version_actual)
             epoch = self._select_transport_resume(hello)
             if epoch is not None:
@@ -1218,8 +1299,7 @@ class NativeHookEventProbe:
                 # The bridge applies the preference before trying to acquire a
                 # watermark. A retry (e.g. no battle in the lobby) is harmless:
                 # this is only a control request, never a baseline, read or ACK.
-                initial = self._pipe.request('configure_mode' if self._sampling_scheduler_supported else 'mark',
-                                             timeout=self.request_timeout, **options)
+                initial = self._initial_preferences(options)
                 if initial.get('error') or initial.get('stopped'):
                     raise RuntimeError(initial.get('error') or 'native observer stopped before applying preferences')
                 if self._sampling_scheduler_supported:
@@ -1238,7 +1318,15 @@ class NativeHookEventProbe:
             self._started = True
             self.status = ObserverStatus.READY
             # Server has consumed the immutable startup configuration.
-            self._config.unlink(missing_ok=True)
+            try:
+                self._config.unlink(missing_ok=True)
+            except OSError as exc:
+                if not can_contain_feature_failure(exc):
+                    raise
+                self.cleanup_errors['config'] = str(exc)
+            else:
+                self._config = None
+                self.cleanup_errors.pop('config', None)
             self._startup_cleanup_endpoint = None
         except BaseException as exc:
             self.error = str(exc)
@@ -1347,7 +1435,9 @@ class NativeHookEventProbe:
 
     @timed('native_transport')
     def _raw_request(self, operation, *, timeout=None, **arguments):
-        if self.status != ObserverStatus.READY or self._pipe is None:
+        initial_control = (self.status == ObserverStatus.ATTACHING and not self._started
+            and self._transport_endpoint is not None and operation in ('configure_mode', 'mark'))
+        if (self.status != ObserverStatus.READY and not initial_control) or self._pipe is None:
             raise RuntimeError(self.error or 'native hook observer is not ready')
         if not self.collector.process.process_alive():
             raise RuntimeError('游戏进程已退出')
@@ -1357,7 +1447,7 @@ class NativeHookEventProbe:
             raise ObserverReadRetry('ArkPie 原生事件队列等待恢复')
         report_timing = False
         if operation == 'mark':
-            enabled = bool(self._performance_enabled())
+            enabled = diagnostic_enabled(self._performance_enabled)
             if enabled or self._native_timing_may_be_enabled:
                 now = time.perf_counter() if enabled else 0.0
                 report_timing = enabled and now >= self._performance_next_snapshot
@@ -1642,7 +1732,8 @@ class NativeHookEventProbe:
             result.pop('native_async_capture', None)
             return result
 
-        if self._timing_sink is None or (self._timing_enabled and not self._timing_enabled()):
+        if self._timing_sink is None or (self._timing_enabled is not None
+                and not diagnostic_enabled(self._timing_enabled)):
             return bind(request(operation, timeout=timeout, **arguments))
         started = time.perf_counter()
         received = raw = None
@@ -1868,7 +1959,14 @@ class NativeHookEventProbe:
             else:
                 self._loader = None
         if self._config is not None and self._loader is None:
-            self._config.unlink(missing_ok=True)
+            try:
+                self._config.unlink(missing_ok=True)
+            except OSError as exc:
+                if not can_contain_feature_failure(exc):
+                    raise
+                errors['config'] = str(exc)
+            else:
+                self._config = None
         self.cleanup_errors = errors
         if errors:
             raise RuntimeError('; '.join(f'{key}: {value}' for key, value in errors.items()))

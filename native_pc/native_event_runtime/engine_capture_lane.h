@@ -28,11 +28,16 @@ inline std::uint64_t pin_mode_entry(std::atomic<unsigned>& active,
 }
 enum class LaneFault : unsigned { none=0, thread_identity=1, threads_full=2, depth_full=3, queue_full=4,
     invalid_stack=5, replay_structure=6, invalid_record=7, live_replay_access=8, publication_failure=9,
-    retention_full=10, replay_exception=11 };
+    retention_full=10, replay_exception=11, capture_budget=12, entry_unavailable=13,
+    owner_tag_exhausted=14 };
 inline bool recoverable_queue_fault(unsigned fault) noexcept {
-    return fault==static_cast<unsigned>(LaneFault::queue_full)
+    return fault==static_cast<unsigned>(LaneFault::threads_full)
+        || fault==static_cast<unsigned>(LaneFault::depth_full)
+        || fault==static_cast<unsigned>(LaneFault::queue_full)
         || fault==static_cast<unsigned>(LaneFault::retention_full)
-        || fault==static_cast<unsigned>(LaneFault::replay_exception);
+        || fault==static_cast<unsigned>(LaneFault::replay_exception)
+        || fault==static_cast<unsigned>(LaneFault::capture_budget)
+        || fault==static_cast<unsigned>(LaneFault::entry_unavailable);
 }
 inline void record_lane_fault(std::atomic<unsigned>& failure,LaneFault fault,
                               std::atomic<unsigned>* terminal_failure=nullptr) noexcept {
@@ -197,10 +202,10 @@ public:
     void poison(LaneFault fault) noexcept {
         record_lane_fault(failure,fault,&terminal_failure);
     }
-    Lane* current() noexcept {
+    Lane* current(bool entry_unavailable=false) noexcept {
         FILETIME created{}, exited{}, kernel{}, user{};
         if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
-            poison(LaneFault::thread_identity); return nullptr;
+            poison(entry_unavailable?LaneFault::entry_unavailable:LaneFault::thread_identity); return nullptr;
         }
         const auto tid=GetCurrentThreadId();
         const auto birth=(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;
@@ -214,7 +219,21 @@ public:
                 return lane.get();
             }
         }
+        owner_capacity_pending.store(true,std::memory_order_release);
         poison(LaneFault::threads_full); return nullptr;
+    }
+    // A mode-1 leave is already admitted on this executing thread. Its TID
+    // cannot be reused while it is executing, so another OS birth query adds
+    // no authority. An orphan with the same TID makes ownership ambiguous.
+    Lane* find_admitted_current() noexcept {
+        const auto tid=GetCurrentThreadId();Lane* found=nullptr;
+        for(auto& lane:lanes) {
+            if(lane->owner.load(std::memory_order_acquire)!=tid||!lane->birth.load(std::memory_order_relaxed)
+                    ||!lane->depth.load(std::memory_order_acquire))continue;
+            if(found)return nullptr;
+            found=lane.get();
+        }
+        return found;
     }
     bool publish(Lane& lane, RecordHeader header) noexcept {
         if (header.lane>=lane_count || lanes[header.lane].get()!=&lane) { poison(LaneFault::invalid_record); return false; }
@@ -229,6 +248,15 @@ public:
         if (snapshot.segment_count>max_segments || snapshot.field_count>max_fields || snapshot.byte_count>max_bytes
             || header.parent_checkpoint_count>invocation_depth) {
             record_lane_fault(failure,LaneFault::invalid_record,terminal_failure);
+            return false;
+        }
+        if(snapshot.error==Error::budget_exhausted) {
+            for(unsigned i=0;i<snapshot.field_count;++i)
+                if(snapshot.fields[i].error!=Error::budget_exhausted&&structural_error(snapshot.fields[i].error)) {
+                    record_lane_fault(failure,LaneFault::invalid_record,terminal_failure);
+                    return false;
+                }
+            record_lane_fault(failure,LaneFault::capture_budget,terminal_failure);
             return false;
         }
         header.segment_count=snapshot.segment_count; header.field_count=snapshot.field_count;
@@ -360,7 +388,7 @@ public:
         }
         const auto next=static_cast<std::uint64_t>(tag)+lane_count;
         if (next>CaptureSpillPool::owner_mask) {
-            poison(LaneFault::threads_full); lane.owner.store(tid,std::memory_order_release); return false;
+            poison(LaneFault::owner_tag_exhausted); lane.owner.store(tid,std::memory_order_release); return false;
         }
         if (lane.worker_thread_handle) { CloseHandle(lane.worker_thread_handle); lane.worker_thread_handle=nullptr; }
         // This slot's metrics now belong only to its next birth/generation.
@@ -422,6 +450,34 @@ public:
         publication_attempts.store(0,std::memory_order_relaxed);
         minimum_publication_ticket.store(0,std::memory_order_relaxed);
     }
+    // Only after ingress closes, old writers return, and their queued bytes
+    // are discarded. Live threads can then acquire a fresh lane on next entry.
+    bool reset_quiescent_owners() noexcept {
+        if(enabled.load(std::memory_order_acquire)||!calls_quiescent())return false;
+        for(const auto& lane:lanes) {
+            const auto tag=lane->spill_owner_tag.load(std::memory_order_relaxed);
+            if(lane->queue.head_ticket()||spill_.has_owner_pending(tag))return false;
+            if(static_cast<std::uint64_t>(tag)+lane_count>CaptureSpillPool::owner_mask) {
+                poison(LaneFault::owner_tag_exhausted);return false;
+            }
+        }
+        for(auto& lane:lanes) {
+            if(lane->worker_thread_handle)CloseHandle(lane->worker_thread_handle);
+            lane->worker_thread_handle=nullptr;lane->worker_handle_tid=0;lane->worker_handle_birth=0;
+            lane->submitted.uncertain_records.store(0,std::memory_order_relaxed);
+            lane->submitted.records.store(0,std::memory_order_relaxed);lane->submitted.bytes.store(0,std::memory_order_relaxed);
+            lane->submitted.peak_records.store(0,std::memory_order_relaxed);lane->submitted.peak_bytes.store(0,std::memory_order_relaxed);
+            lane->consumed.records.store(0,std::memory_order_relaxed);lane->consumed.bytes.store(0,std::memory_order_relaxed);
+            lane->consumed.observed_pending_qpc=lane->consumed.observed_pending_ticket=0;
+            lane->consumed.last_age=lane->consumed.maximum_age=lane->consumed.age_samples=0;
+            lane->generation.fetch_add(1,std::memory_order_relaxed);
+            lane->spill_cursor=CaptureSpillPool::ProducerCursor{};
+            lane->spill_owner_tag.store(lane->spill_owner_tag.load(std::memory_order_relaxed)+lane_count,std::memory_order_relaxed);
+            lane->birth.store(0,std::memory_order_relaxed);lane->owner.store(0,std::memory_order_release);
+        }
+        owner_capacity_pending.store(false,std::memory_order_release);
+        return true;
+    }
     QueueMemoryStatus memory_status()const noexcept {
         QueueMemoryStatus s;s.enabled=config_.requested_budget_mib!=0;s.requested_budget_mib=config_.requested_budget_mib;
         s.budget_bytes=static_cast<std::uint64_t>(config_.requested_budget_mib)*1024*1024;
@@ -443,6 +499,9 @@ public:
     std::array<std::unique_ptr<Lane>, lane_count> lanes;
     std::atomic<unsigned> failure{0};
     std::atomic<unsigned> terminal_failure{0};
+    // Capacity is independent of the first diagnostic cause: an already
+    // admitted entry can exhaust owners after another recoverable fault.
+    std::atomic<bool> owner_capacity_pending{false};
     std::atomic<std::uint64_t> reserved{0};
     std::atomic<bool> enabled{false};
     // Host writes minimum then pending revision; worker clears only by CAS of

@@ -280,8 +280,8 @@ int main() {
     arena.set<std::uintptr_t>(72, Arena::base + 256); arena.set<std::uintptr_t>(88, Arena::base + 384);
     arena.set<std::uintptr_t>(256, 0x999); arena.set<std::uintptr_t>(384, 0x999);
     assert(validate_plan(p) == Error::ok);
-    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::bounds);
-    assert(read_snapshot(owned, 1, 7, 1, Arena::base + 64, &pointer, 8) == Error::bounds);
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::budget_exhausted);
+    assert(read_snapshot(owned, 1, 7, 1, Arena::base + 64, &pointer, 8) == Error::budget_exhausted);
     arena.set<std::uint32_t>(0, 3);
     assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::invalid_length);
     // Bounded ancestry is a layout gate only: unrelated short Unit objects
@@ -350,8 +350,8 @@ int main() {
     assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
     arena.set<std::uintptr_t>(256, 0x777);
     assert(capture_begin(owned, Phase::entry, c, 16, 4) == Error::ok);
-    assert(capture_append(p, Phase::entry, c, Arena::read, &arena, owned) == Error::bounds);
-    assert(capture_finalize(owned) == Error::bounds);
+    assert(capture_append(p, Phase::entry, c, Arena::read, &arena, owned) == Error::budget_exhausted);
+    assert(capture_finalize(owned) == Error::budget_exhausted);
     // A non-token's raw host pointer/UID is evidence, but its irrelevant
     // pointed-to host text must never be traversed.
     p.projection_count = 3; p.projections[0] = ProjectionNode{};
@@ -422,8 +422,8 @@ int main() {
     assert(capture_begin(owned, Phase::entry, c, 4, 1) == Error::ok);
     assert(capture_append(parent_plan, Phase::entry, parent_context, Arena::read, &arena, owned) == Error::ok);
     parent_context.checkpoint = 103;
-    assert(capture_append(parent_plan, Phase::entry, parent_context, Arena::read, &arena, owned) == Error::bounds);
-    assert(capture_finalize(owned) == Error::bounds && owned.read_count == 1);
+    assert(capture_append(parent_plan, Phase::entry, parent_context, Arena::read, &arena, owned) == Error::budget_exhausted);
+    assert(capture_finalize(owned) == Error::budget_exhausted && owned.read_count == 1);
     // Missing closing outer guard cannot authenticate an earlier body slice.
     assert(capture_begin(owned, Phase::entry, c, 64, 8) == Error::ok);
     assert(capture_append(p, Phase::entry, c, Arena::read, &arena, owned, 0, 2) == Error::ok);

@@ -250,6 +250,145 @@ def run_order(binary, order):
             fixture.close()
 
 
+def capacity_source(binary, function):
+    source = empty_store_source() + r'''
+const address=Process.getModuleByName('ArkDPS.NativeEvents.dll').base.add(OFFSET);
+const contract={schema_version:1,complete:true,name:'owned.capacity.recovery',address:address.toString(),
+ abi:'win64-gp',profile:'owned',arg_count:1,arg_mask:1,globals:[],fields:[],max_bytes:1024,max_reads:16,required_projections:[]};
+let emitNext=false;
+const hook=Interceptor.attach(address,{arkdpsName:'owned.capacity.recovery',arkdpsCaptureContract:contract,
+ onEnter(){},onLeave(){if(emitNext){emitNext=false;ownedCanonicalStore.append({sequence:ownedCanonicalStore.sequence+1});}}});
+ownedCanonicalStore.append({sequence:1});
+globalThis.__arkdpsResetCaptureQueue=()=>{
+ const floor=ownedCanonicalStore.discardRetained();
+ __arkdpsPublicationJournal.resetRetained(floor);
+ emitNext=false;
+ return floor;
+};
+globalThis.__arkdpsOnClosedRecord=record=>{
+ const sequence=ownedCanonicalStore.sequence,after=__arkdpsPublicationJournal.publishedThrough;
+ const snapshot=ownedCanonicalStore.snapshot(after,sequence);
+ return {mark:{sequence,epoch:1,frame:1,game_time:1/30,active:0,active_hooks:[],error:null,stopped:false,
+  native_capture_scope_mode_epoch:record.facts.scope_mode_epoch},acknowledged:ownedCanonicalStore.acknowledged,
+  events_after:after,events_through:sequence,events:snapshot.events,hp_context:snapshot.hp_context,
+  read_fields:{frame:1},terminal_read:null};
+};
+globalThis.__arkdpsPublicationServed=n=>ownedCanonicalStore.served(n);
+rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCanonicalStore.ack(n),
+ captureControlStatus(){emitNext=true;return {ready:true};}};
+send({ready:true,fixture:'owned-capacity-recovery'});
+'''
+    return source.replace('OFFSET', str(export_offsets(binary)['ArkDpsTest' + function]))
+
+
+def observe_capacity(pipe, fixture, executor, function, *, fresh_thread=False):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        pending = executor.submit(pipe.request, 'mark')
+        time.sleep(.02)
+        command, fields = ('call-recursive', {'depth': 0}) if function == 'Recursive' else ('call-slow', {'milliseconds': 1})
+        if function == 'Slow':
+            fields['fresh_thread'] = fresh_thread
+        result = fixture.command(command, **fields)
+        assert result['result'] == (1 if function == 'Recursive' else 124), result
+        mark = pending.result(timeout=5)
+        if not mark.get('retry') or mark.get('mark_retry_reason') == 'native_queue_recovery_required':
+            return mark
+    raise AssertionError('no publication after owned capacity recovery')
+
+
+def run_capacity(binary, kind):
+    function, fault = ('Recursive', 3) if kind == 'depth' else ('Slow', 2)
+    with TemporaryDirectory(prefix='arkdps-capacity-recovery-') as temporary:
+        fixture = Fixture(Path(temporary), binary)
+        pipe = None
+        try:
+            fixture.configure(source=capacity_source(binary, function))
+            original = fixture.command('load')['code']
+            pipe = open_pipe(fixture)
+            hello = pipe.request('initialize', token=fixture.token, event_queue_memory_mib=512)
+            select_owned_recovery(pipe, hello)
+            installed = fixture.command('snapshot')['code']
+            assert installed[function] != original[function]
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                first = observe_capacity(pipe, fixture, executor, function)
+                old_token = read_one(pipe, first, 1)
+                first_ack = pipe.request('ack', sequence=1)
+                assert first_ack['acknowledged'] == 1 and first_ack['queue_epoch'] == 1
+                if kind == 'depth':
+                    # depth=256 invokes 257 actual hooked entries/returns.
+                    result = fixture.command('call-recursive', depth=256)
+                    assert result == dict(depth=256, result=1 + 256 * 257 // 2), result
+                else:
+                    assert fixture.command('start-capacity-threads', count=17) == dict(started=17)
+                deadline = time.monotonic() + 5
+                while True:
+                    gap = pipe.request('mark')
+                    if gap.get('mark_retry_reason') == 'native_queue_recovery_required':
+                        break
+                    assert time.monotonic() < deadline, gap
+                    time.sleep(.01)
+                assert gap['native_queue_failure_code'] == fault and gap['native_queue_generation'] == 1, gap
+                assert not gap['stopped'] and fixture.command('snapshot')['code'] == installed
+                pending_reset = None
+                if kind == 'threads':
+                    during = fixture.command('capacity-thread-status')
+                    assert during['live'] == 17, during
+                    # Scheduling can delay the test driver until all Slow
+                    # calls returned. Always prove live-owner reset; also
+                    # validate the in-flight wait when that window is open.
+                    if during['completed'] < 17:
+                        pending_reset = pipe.request('queue_reset', generation=1)
+                        if 'native_queue_reset' in pending_reset:
+                            # The last caller can leave between status and
+                            # reset. Its success is a valid quiescent result.
+                            reset = pending_reset['native_queue_reset']
+                            pending_reset = None
+                        else:
+                            assert pending_reset.get('mark_retry_reason') == 'native_queue_recovery_required', pending_reset
+                    while True:
+                        after = fixture.command('capacity-thread-status')
+                        if after['completed'] == 17:
+                            break
+                        assert time.monotonic() < deadline, after
+                        time.sleep(.01)
+                    assert after['live'] == 17, after
+                reset = pipe.request('queue_reset', generation=1)['native_queue_reset']
+                assert reset == dict(version=1, generation=2, sequence=1), reset
+                assert pipe.request('queue_reset', generation=1)['native_queue_reset'] == reset
+                check_old_ack(pipe, 1, 1, 2, first_ack)
+                stale = pipe.request('read', publication_token=old_token, after=0, through=1)
+                assert stale.get('mark_retry_reason') == 'native_publication_token_expired', stale
+                assert pipe.request('capture_status')['ready']
+                # The fresh caller never owned a Slow lane, while all 17 old
+                # background callers remain alive. Only owner reset can make
+                # a lane available; terminated-thread reclaim cannot help.
+                resumed = observe_capacity(pipe, fixture, executor, function, fresh_thread=kind == 'threads')
+                read_one(pipe, resumed, 2)
+                final_ack = pipe.request('ack', sequence=2)
+                assert final_ack['acknowledged'] == 2 and final_ack['queue_epoch'] == 2
+                if kind == 'threads':
+                    assert fixture.command('capacity-thread-status') == dict(completed=17, live=17)
+                    returned = fixture.command('release-capacity-threads')['results']
+                    assert returned == [873] * 17, returned
+                assert fixture.command('snapshot')['code'] == installed
+                stopped = pipe.request('stop')
+                assert stopped['stopped'], stopped
+                deadline = time.monotonic() + 4
+                while fixture.command('snapshot')['code'] != original:
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+                return dict(process=fixture.identity, entries=257 if kind == 'depth' else 17,
+                            failure_code=fault, receipt=reset, final_ack=final_ack['acknowledged'],
+                            unchanged_hook=True, original_returns=True,
+                            live_callers_during_recovery=17 if kind == 'threads' else 0,
+                            reset_waited_for_admitted_returns=pending_reset is not None)
+        finally:
+            if pipe is not None:
+                pipe.close()
+            fixture.close()
+
+
 if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -262,5 +401,11 @@ if __name__ == '__main__':
         except Exception:
             traceback.print_exc()
             scenarios[name] = dict(exit_code=1)
+    for kind in ('depth', 'threads'):
+        try:
+            scenarios[kind + '-capacity'] = dict(exit_code=0, **run_capacity(binary, kind))
+        except Exception:
+            traceback.print_exc()
+            scenarios[kind + '-capacity'] = dict(exit_code=1)
     print(json.dumps(scenarios, indent=2))
     sys.exit(int(any(case['exit_code'] for case in scenarios.values())))

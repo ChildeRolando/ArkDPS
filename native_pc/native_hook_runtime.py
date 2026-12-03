@@ -149,6 +149,7 @@ class NativeHookRuntime:
         self._material_generation = 0
         self._material_preflight_seconds = None
         self._watch_generation = 0
+        self._query_pending_ready = None
 
     @property
     def is_pending(self):
@@ -165,7 +166,16 @@ class NativeHookRuntime:
             if self._cancel.is_set() and status not in (RuntimeState.STOPPING, RuntimeState.CLEANUP_PENDING, RuntimeState.CLOSED):
                 raise InterruptedError('ArkPie PC 启动已取消')
             self.status, self.code, self.error = status, code, error
+            if status != RuntimeState.WAITING_PROCESS or code != 'process_query_pending':
+                self._query_pending_ready = None
             self._condition.notify_all()
+
+    def _hold_process_query(self, error):
+        with self._condition:
+            if self.status == RuntimeState.READY:
+                self._query_pending_ready = self._lease, self._prepared
+            if self.status != RuntimeState.PROCESS_FAILED:
+                self._state(RuntimeState.WAITING_PROCESS, 'process_query_pending', str(error))
 
     @staticmethod
     def _preparation_snapshot(candidate):
@@ -352,6 +362,8 @@ class NativeHookRuntime:
         except access.ApiFailure as error:
             if error.code == 87:
                 return False
+            if error.code in (5, 299):
+                raise RuntimeFailure('process_query_pending', '尚不能核验旧 PC 进程状态，保留所有权') from error
             raise
         finally:
             if handle is not None:
@@ -413,9 +425,16 @@ class NativeHookRuntime:
                 if cancelled is not None and cancelled():
                     raise InterruptedError('ArkPie PC 启动等待已取消')
                 if self.status == RuntimeState.READY and self._lease is not None and self._material_ready:
-                    if not self._alive(self._lease):
-                        raise RuntimeFailure('process_changed', '已准备的 PC 进程实例已退出或变化')
-                    return dict(self._lease)
+                    try:
+                        alive = self._alive(self._lease)
+                    except RuntimeFailure as error:
+                        if error.code != 'process_query_pending':
+                            raise
+                        self._hold_process_query(error)
+                    else:
+                        if not alive:
+                            raise RuntimeFailure('process_changed', '已准备的 PC 进程实例已退出或变化')
+                        return dict(self._lease)
                 if self.is_failed:
                     raise RuntimeFailure(self.code or 'startup_failed', self.error or 'ArkPie PC 启动失败')
                 remaining = deadline - self.clock.monotonic()
@@ -503,10 +522,28 @@ class NativeHookRuntime:
             if self._alive(record):
                 prepared = self._prepared
                 expires = getattr(prepared, 'expires_at', None)
-                if (self.status == RuntimeState.READY and not self._observers and expires is not None
+                pending = self._query_pending_ready
+                pending_ready = (pending is not None and pending[0] is record and pending[1] is prepared)
+                if ((self.status == RuntimeState.READY or pending_ready) and not self._observers and expires is not None
                         and self.clock.monotonic() >= expires):
                     self._discard_unclaimed()
                     self._state(RuntimeState.PROCESS_FAILED, 'preparation_expired', '原生准备已过期，请正常重启游戏')
+                elif (pending_ready and self._material_ready and prepared is not None
+                        and getattr(prepared, '_prepared', False) and not getattr(prepared, '_closed', True)):
+                    with self._condition:
+                        # A stop or a different failure may have retired this
+                        # pending READY while the process query was in flight.
+                        if (self._lease is not record or self._prepared is not prepared
+                                or self._query_pending_ready is not pending
+                                or self.status != RuntimeState.WAITING_PROCESS or self.code != 'process_query_pending'):
+                            return
+                        if any(observer.status in (ObserverStatus.FAILED, ObserverStatus.INCOMPATIBLE)
+                               for observer in self._observers):
+                            self._state(RuntimeState.PROCESS_FAILED, 'observer_cleanup_pending', '原生观察者已失效，保留原所有权等待清理')
+                        elif all(observer.status == ObserverStatus.READY
+                                 and observer._owned_process_instance == (record['pid'], record['created'])
+                                 for observer in self._observers):
+                            self._state(RuntimeState.READY)
                 return
             with self._condition:
                 self._check_cancelled()
@@ -563,7 +600,7 @@ class NativeHookRuntime:
                 if self.status == RuntimeState.CLEANUP_PENDING:
                     pass
                 elif code == 'process_query_pending':
-                    self._state(RuntimeState.WAITING_PROCESS, code, str(error))
+                    self._hold_process_query(error)
                 else:
                     self._state(RuntimeState.PROCESS_FAILED if self._lease else RuntimeState.FAILED, code, str(error))
             self._cancel.wait(self.poll_seconds)

@@ -100,6 +100,14 @@ class CollectionSession:
         self._event_identity_only = getattr(self.collector, 'event_identity_only', False)
         self._snapshot_fallback_observer = None
 
+    def _audit_diagnostic(self, kind, data):
+        """Optional observer logging cannot decide source ownership or health."""
+        try:
+            self.audit(kind, data)
+        except Exception as error:
+            if not can_contain_feature_failure(error):
+                raise
+
     def enable_lifecycle(self, runtime=None):
         """Use ordered battle generations in the GUI and capture entry points."""
         if self.capture is not None:
@@ -138,7 +146,7 @@ class CollectionSession:
                 self.event_status, self.event_error = WAITING_GAME_INIT, None
                 self._next_boot_check = float('-inf')
                 if not self._finish_when_game_ready():
-                    self.audit('observer_waiting_game_init', {'pid': process.pid})
+                    self._audit_diagnostic('observer_waiting_game_init', {'pid': process.pid})
                 return
             self._finish_connect()
             return
@@ -150,7 +158,7 @@ class CollectionSession:
         self.event_status, self.event_error = WAITING_GAME_INIT, None
         self._next_boot_check = float('-inf')
         if not self._finish_when_game_ready():
-            self.audit('observer_waiting_game_init', {'pid': collector_process(self.collector).pid})
+            self._audit_diagnostic('observer_waiting_game_init', {'pid': collector_process(self.collector).pid})
 
     def _finish_when_game_ready(self):
         if self.event_status != WAITING_GAME_INIT:
@@ -174,12 +182,12 @@ class CollectionSession:
                                            if lifecycle_bound else 'lifecycle_unbound'),
                          lifecycle_ready=bool(fallback_ready))
             if probe != self._last_boot_probe:
-                self.audit('observer_game_init_probe', probe)
+                self._audit_diagnostic('observer_game_init_probe', probe)
                 self._last_boot_probe = probe
             if not fallback_ready:
                 return False
             source = 'lifecycle'
-        self.audit('observer_game_init_ready', {'pid': pid, 'source': source})
+        self._audit_diagnostic('observer_game_init_ready', {'pid': pid, 'source': source})
         self._finish_connect()
         return True
 
@@ -208,7 +216,7 @@ class CollectionSession:
             raise
         except (OSError, RuntimeError, UnicodeError) as exc:
             self._next_lifecycle_locate = time.monotonic() + _LIFECYCLE_LOCATE_RETRY
-            self.audit('observer_lifecycle_locate_retry', {
+            self._audit_diagnostic('observer_lifecycle_locate_retry', {
                 'pid': collector_process(self.collector).pid, 'reason': getattr(exc, 'reason', str(exc)),
             })
             raise CaptureRetry('等待游戏初始化') from exc
@@ -251,7 +259,7 @@ class CollectionSession:
         if not self._retire_observer():
             self.event_status = 'failed'
             self.event_error = '旧事件观察者尚未释放，请重试清理后重新连接'
-            self.audit('observer_attach_blocked', {
+            self._audit_diagnostic('observer_attach_blocked', {
                 'reason': self.event_error, 'pending_observers': len(self._pending_observers),
             })
             return False
@@ -284,7 +292,7 @@ class CollectionSession:
                 configure_performance(self.audit, enabled=self.performance_diagnostics)
             self.observer.start()
             self.event_status = 'ready'
-            self.audit('observer_ready', {
+            self._audit_diagnostic('observer_ready', {
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
             })
             return True
@@ -300,7 +308,7 @@ class CollectionSession:
             modes = getattr(self.observer, 'probe_modes', None)
             if isinstance(modes, dict) and isinstance(modes.get('probe_source'), dict):
                 failure['probe_source'] = dict(modes['probe_source'])
-            self.audit('observer_error', failure)
+            self._audit_diagnostic('observer_error', failure)
             self._retire_observer()
             return False
 
@@ -321,7 +329,7 @@ class CollectionSession:
                 pending.stop()
             except BaseException as cleanup:
                 self.cleanup_errors.setdefault('observer', []).append(str(cleanup))
-                self.audit('observer_cleanup_error', {'reason': str(cleanup), 'error_type': type(cleanup).__name__})
+                self._audit_diagnostic('observer_cleanup_error', {'reason': str(cleanup), 'error_type': type(cleanup).__name__})
                 if not isinstance(cleanup, Exception):
                     raise
             else:
@@ -345,7 +353,7 @@ class CollectionSession:
             self.observer, 'can_restart_in_process', True)
         if observer_ready or process_owned:
             if error or not observer_ready:
-                self.audit('observer_recovery_deferred', dict(
+                self._audit_diagnostic('observer_recovery_deferred', dict(
                     generation=generation, observer_status=status,
                     code='sample_rejected' if observer_ready else 'observer_unavailable',
                     can_restart_in_process=not process_owned))
@@ -355,7 +363,7 @@ class CollectionSession:
         old_status, old_error = self.event_status, error or self.event_error
         self._attach_observer()
         self.collector.event_capability = dict(status=self.event_status, error=self.event_error)
-        self.audit('observer_retry', dict(generation=generation, previous_status=old_status,
+        self._audit_diagnostic('observer_retry', dict(generation=generation, previous_status=old_status,
                                          previous_error=old_error, event_status=self.event_status,
                                          event_error=self.event_error))
         return True, self.observer
@@ -508,7 +516,7 @@ class CollectionSession:
         self.collector.event_capability = dict(status=self.event_status, error=self.event_error)
         self._pending_event_control = self._pause_tail = None
         self._snapshot_fallback_observer = observer
-        self.audit('observer_snapshot_fallback', dict(code='native_event_source_failed',
+        self._audit_diagnostic('observer_snapshot_fallback', dict(code='native_event_source_failed',
             event_status='failed', pid=observer._owned_process_instance[0],
             process_created_filetime=observer._owned_process_instance[1]))
         return True

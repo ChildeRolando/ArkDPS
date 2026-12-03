@@ -3,6 +3,7 @@
 'use strict';
 const __arkdpsConsumeSamplingPublication=typeof __arkdpsConsumeSamplingCheckpoint==='function'?__arkdpsConsumeSamplingCheckpoint:null;
 class ArkdpsPublicationCapacityError extends Error {}
+class ArkdpsPublicationProjectionError extends Error {}
 // These finite branch numbers describe rejection, never error text or payloads.
 const __arkdpsPublicationFailureCodes=Object.freeze({
  'sampling publication lacks native authority':1,'publication lacks a captured closed leave':2,
@@ -49,8 +50,13 @@ class ArkdpsPublicationJournal {
   const n=BigInt(value);if(n>0xffffffffffffffffn)throw new Error('raw capture ticket overflow');return n;
  }
  own(value){
-  const owned=ownProbeValue(value);
-  if(owned.bytes>this.maxBytes)throw Error('publication value exceeds byte budget');
+  let owned;
+  try{owned=ownProbeValue(value);}catch(error){
+   // Projection construction precedes journal commit. Invalid optional data
+   // cannot invalidate the retained canonical event prefix.
+   throw new ArkdpsPublicationProjectionError('publication projection unavailable');
+  }
+  if(owned.bytes>this.maxBytes)throw new ArkdpsPublicationProjectionError('publication value exceeds byte budget');
   return owned;
  }
  retry(reason){return {retry:true,error:null,stopped:false,events:[],hp_context:[],
@@ -98,7 +104,10 @@ class ArkdpsPublicationJournal {
   catch(error){
    if(error instanceof ArkdpsPublicationCapacityError&&typeof __nativeQueueRetentionExhausted==='function'
       &&__nativeQueueRetentionExhausted())return this.retry('native_queue_recovery_required');
-   return this.fail(error.message||error);
+   if(error instanceof ArkdpsPublicationProjectionError)return this.retry('native_publication_projection_unavailable');
+   if(typeof __nativePublicationResourceFailure==='function'&&__nativePublicationResourceFailure(error)===true)
+    return this.retry('native_publication_resource_unavailable');
+   return this.fail(error?.message||error);
   }
  }
  publishChecked(record,p,receiptOnly=false){
@@ -162,15 +171,16 @@ class ArkdpsPublicationJournal {
     throw new ArkdpsPublicationCapacityError('native publication retention budget exceeded');
   const published={token,mark:mark.value,fields:fields.value,terminal:terminal?.value??null,
    bytes:mark.bytes+fields.bytes+(terminal?.bytes??0)};
-  this.metadataBytes+=cost;
-  this.marks.push(published);
-  for(let i=0;i<retire;i++){const old=this.marks.shift();this.metadataBytes-=old.bytes;}
+  const marks=this.marks.slice(retire);marks.push(published);
+  const metadataBytes=this.metadataBytes+cost-evicted;
+  const result=receiptOnly?{retry:false,error:null,native_publication:fence,
+   native_capture_scope_mode_epoch:m.native_capture_scope_mode_epoch}:this.copy(published.mark);
+  // All cloning, array growth and reply allocation precede these ref swaps.
+  this.marks=marks;this.metadataBytes=metadataBytes;
   this.latest=published;this.rawClosed=ticket;if(sampling)this.samplingSerial=sample;this.publishedThrough=m.sequence;this.serial++;
   // The native worker only needs this bounded certificate. It never serves
   // this return value to a host: mark/read still use owned journal snapshots.
-  if(receiptOnly)return {retry:false,error:null,native_publication:fence,
-   native_capture_scope_mode_epoch:m.native_capture_scope_mode_epoch};
-  return this.copy(published.mark);
+  return result;
  }
  resetRetained(floor){
   if(this.failure||!this.integer(floor)||floor!==this.retainedFloor||floor<this.publishedThrough)

@@ -10,6 +10,17 @@ from functools import wraps
 _timing_window = ContextVar('arkdps_timing_window', default=None)
 
 
+def diagnostic_enabled(predicate):
+    """An unavailable diagnostic switch disables only this diagnostic read."""
+    try:
+        return bool(predicate())
+    except Exception as error:
+        from collection_failures import can_contain_feature_failure
+        if not can_contain_feature_failure(error):
+            raise
+        return False
+
+
 class TimingWindow:
     """Bounded, opt-in wall-time accounting; never called per damage event.
 
@@ -38,7 +49,7 @@ class TimingWindow:
 
     @contextmanager
     def batch(self):
-        if not self.enabled():
+        if not diagnostic_enabled(self.enabled):
             self.clear()
             yield
             return
@@ -277,14 +288,28 @@ def sanitize_native_runtime_failure(data):
                   json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
     if type(data.get('replay_step')) is int and 1 <= data['replay_step'] <= 4:
         result['replay_step'] = data['replay_step']
+    if data.get('vm_failure') is True:
+        result['vm_failure'] = True
+    fault = data.get('first_fault')
+    if (type(fault) is dict and type(fault.get('site')) is int and 1 <= fault['site'] <= 3
+            and type(fault.get('reason')) is int and 0 <= fault['reason'] <= 31
+            and type(fault.get('checkpoint')) is int and 0 <= fault['checkpoint'] <= 65535
+            and type(fault.get('field_id')) is int and -1 <= fault['field_id'] <= 65535
+            and type(fault.get('owned_status')) is int and 0 <= fault['owned_status'] <= 10
+            and type(fault.get('vm_failure')) is bool):
+        result['first_fault'] = {key: fault[key] for key in
+            ('site', 'reason', 'checkpoint', 'field_id', 'owned_status', 'vm_failure')}
     kind = data.get('exception_kind')
     if (type(kind) is int and kind in (0, 1, 2)
             and (kind != 1 or data['cause'] == 1)
             and (kind != 2 or data['cause'] == 3)):
         result['exception_kind'] = kind
     code = data.get('native_failure_code')
-    if type(code) is int and 1 <= code <= 9:
+    if type(code) is int and 1 <= code <= 14:
         result['native_failure_code'] = code
+    terminal = data.get('terminal_failure_code')
+    if type(terminal) is int and terminal in (1, 5, 6, 7, 8, 9, 14):
+        result['terminal_failure_code'] = terminal
     gap = _sanitize_native_runtime_gap(data.get('replay_gap'), record)
     if gap is not None:
         result['replay_gap'] = gap
@@ -364,7 +389,7 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     booleans = ('publication_ready', 'queue_age_available')
     if (any(not integer(data.get(key)) for key in numbers)
             or any(type(data.get(key)) is not bool for key in booleans)
-            or not integer(data['failure_code'], 9) or data['queue_age_qpc_frequency'] == 0
+            or not integer(data['failure_code'], 14) or data['queue_age_qpc_frequency'] == 0
             or not data['published_ticket'] <= data['closed_ticket'] <= data['processed_ticket'] <= data['reserved_ticket']
             or data['delivered_event_sequence'] > data['published_event_sequence']
             or data['captured_prefix_lag_records'] != data['reserved_ticket'] - data['processed_ticket']
@@ -384,7 +409,10 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         sampling = data['sampling']
         reasons = ('', 'sampling_plan_unavailable', 'sampling_callback_active', 'sampling_raw_prefix_open',
                    'sampling_native_activity_changed', 'sampling_terminal_activity_changed',
-                   'sampling_projection_not_ready', 'sampling_terminal_not_current', 'sampling_journal_not_ready')
+                   'sampling_projection_not_ready', 'sampling_terminal_not_current', 'sampling_journal_not_ready',
+                   'sampling_owned_vm_unavailable', 'sampling_publication_resource_unavailable',
+                   'native_publication_projection_unavailable', 'native_publication_resource_unavailable',
+                   'native_queue_recovery_required')
         def raw_decimal(value):
             return (type(value) is str and 1 <= len(value) <= 20 and value.isascii()
                     and value.isdecimal() and (value == '0' or value[0] != '0')

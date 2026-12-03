@@ -148,7 +148,24 @@ def run(binary):
             pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
             hello = pipe.request('initialize', token=fixture.token)
             assert hello['transport_resume_version'] == 1 and hello['queue_epoch'] == 1
-            selection = select_owned_recovery(pipe, hello)
+            original_io=pipe._io
+            def drop_selection_reply(operation, buffer, size, deadline):
+                if operation=='ReadFile':
+                    raise ObserverReadRetry('self-owned client lost its selection response')
+                return original_io(operation,buffer,size,deadline)
+            pipe._io=drop_selection_reply
+            try:
+                select_owned_recovery(pipe,hello)
+            except ObserverReadRetry:
+                assert pipe._poisoned
+            else:
+                raise AssertionError('selection response was not dropped')
+            pipe.close()
+            pipe=NativePipe(fixture.pipe_name,fixture.identity['pid'])
+            selection=pipe.request('resume',token=fixture.token,queue_epoch=1,ack_lower=0,ack_upper=0)
+            assert selection['queue_epoch']==1 and selection['acknowledged']==0 and selection['sequence_floor']==0,selection
+            assert fixture.command('snapshot')['code'] != original
+            check_rejection(pipe, 'initialize', 'request_rejected', token=fixture.token)
             assert fixture.command('snapshot')['code'] != original
 
             publication = publish_mark(pipe, fixture)
@@ -198,6 +215,7 @@ def run(binary):
             assert pipe.request('stop', token=fixture.token) == stop
             return dict(oversized_reply_rejected=True, unsent_ack_rejected=True, skipped_read_rejected=True,
                         paused_for_seconds=16, transport_selection=selection,
+                        lost_selection_reply_recovered=True,
                         same_source_resume=receipt, lost_stop_reply_recovered=True,
                         unselected_transport=unselected)
         finally:

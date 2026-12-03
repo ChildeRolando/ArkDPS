@@ -14,6 +14,36 @@ def failure():
                 record=dict(ticket='18078444', hook_id=1, edge=0), script_lines=[])
 
 
+def test_native_first_fault_is_retained_without_arbitrary_values():
+    first = dict(site=1, reason=8, checkpoint=2, field_id=-1, owned_status=0, vm_failure=True)
+    expected = dict(failure(), first_fault=first, vm_failure=True)
+    supplied = dict(expected, first_fault=dict(first, private='discarded'))
+    assert sanitize_native_runtime_failure(supplied) == expected
+
+
+@pytest.mark.parametrize('terminal', [1, 5, 6, 7, 8, 9, 14])
+def test_first_cause_and_later_terminal_fault_are_both_retained(terminal):
+    data = dict(failure(), native_failure_code=12, terminal_failure_code=terminal)
+    assert sanitize_native_runtime_failure(data) == data
+
+
+@pytest.mark.parametrize('terminal', [True, 0, 2, 3, 4, 10, 11, 12, 13, 15])
+def test_recoverable_or_invalid_code_cannot_be_a_terminal_fault(terminal):
+    data = dict(failure(), native_failure_code=14)
+    assert sanitize_native_runtime_failure(dict(data, terminal_failure_code=terminal)) == data
+
+
+@pytest.mark.parametrize('key,value', [
+    ('site', True), ('site', 0), ('site', 4), ('reason', -1), ('reason', 32),
+    ('checkpoint', False), ('checkpoint', 65536), ('field_id', -2), ('field_id', 65536),
+    ('owned_status', 11), ('vm_failure', 1),
+])
+def test_invalid_native_first_fault_keeps_base_diagnostic(key, value):
+    first = dict(site=1, reason=8, checkpoint=2, field_id=-1, owned_status=0, vm_failure=False)
+    first[key] = value
+    assert sanitize_native_runtime_failure(dict(failure(), first_fault=first)) == failure()
+
+
 def gap():
     return dict(version=1, ticket='18078444', hook_id=1, edge=0, role=65535,
                 checkpoint=65535, field_id=-1, gap_count=16,
@@ -84,7 +114,7 @@ def test_partial_gap_is_not_published(key):
 @pytest.mark.parametrize('key,value', [
     ('exception_kind', True), ('exception_kind', -1), ('exception_kind', 3),
     ('exception_kind', 2), ('native_failure_code', False),
-    ('native_failure_code', 0), ('native_failure_code', 10),
+    ('native_failure_code', 0), ('native_failure_code', 15),
 ])
 def test_invalid_optional_category_does_not_erase_base_failure(key, value):
     assert sanitize_native_runtime_failure(dict(failure(), **{key: value})) == failure()
