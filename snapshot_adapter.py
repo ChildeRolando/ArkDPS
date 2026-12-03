@@ -712,10 +712,28 @@ class BattleStatisticsAdapter:
             self.statistics.settlement_sides_known = len(self.settlement_sides) == 1
         self._bind_event_sources(roster, roster_map, events)
 
-    def bind_terminal_event_sources(self, sample, roster, *, source_events=(), settlement_version=None):
+    def bind_terminal_event_sources(self, sample, roster, *, source_events=(), settlement_version=None,
+                                    fresh_counters=None):
         """Use the cached guarded roster for tail identities, never for new counters."""
+        if fresh_counters is not None:
+            metadata = sample.get('battle_metadata') or {}
+            if (type(fresh_counters) is not TerminalCounterResolution or self.statistics is None
+                    or self.statistics.end_time is not None or self._events_only or self._character_counters
+                    or sample.get('autochess_context') or metadata.get('platform') != 'native_pc'
+                    or 'AUTOCHESS' in str(metadata.get('stage_id','')).upper()
+                    or sample.get('session') != self.session or roster is not self.last_roster
+                    or roster.frame != sample.get('frame')
+                    or (self.last_frame,self.last_game_time) != (sample.get('frame'),sample.get('game_time'))
+                    or fresh_counters.frame < self.last_frame or fresh_counters.game_time < self.last_game_time):
+                raise FrameMismatch('fresh terminal counter does not continue this open ordinary-PC adapter')
+            # The old physical sample and roster keep their original clocks.
+            # Only the independent certificate stages the existing final point.
+            self.last_frame, self.last_game_time = fresh_counters.frame, fresh_counters.game_time
+            self._pending_terminal_clock = self.session, self.last_frame, self.last_game_time
+            self.statistics.advance(self.last_game_time)
+            self.presence_complete = False
         if (self.statistics is None or self.statistics.end_time is not None
-                or self._pending_terminal_clock != (sample.get('session'), sample.get('frame'), sample.get('game_time'))
+                or fresh_counters is None and self._pending_terminal_clock != (sample.get('session'), sample.get('frame'), sample.get('game_time'))
                 or roster.frame != sample['frame']):
             raise FrameMismatch('terminal event sources require the pending guarded endpoint')
         if self.source_attribution:

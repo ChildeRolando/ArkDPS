@@ -2556,6 +2556,49 @@ def _terminal_tail_rejection_allows_read(source):
         None, 'producer_not_quiet', 'terminal_boundary_unavailable', 'terminal_fence_changed')
 
 
+def _fresh_terminal_counter_final(anchor, source):
+    """Authorize a later clock only from its own complete Destroy snapshot.
+
+    Identity still comes from the accepted owner. A counter packet supplies its
+    own clock and totals, never an inferred extension of the cached snapshot.
+    This is read admission; the full final batch must still pass preflight.
+    """
+    from terminal_counters import terminal_counter_resolution
+    candidate = source.get('terminal_boundary')
+    declaration = _terminal_atomic_hp_declaration(anchor, source)
+    if (not declaration or declaration['atomic_hp_settlement_version'] not in (4, 5, 6)
+            or not isinstance(candidate, dict) or not isinstance(candidate.get('terminal_counter_snapshot'), dict)
+            or anchor.get('native_autochess_context') is not None
+            or 'AUTOCHESS' in str(anchor.get('native_stage_id', '')).upper()):
+        raise RuntimeError('later terminal clock requires an independent ordinary-PC counter certificate')
+    clock = ('frame', 'game_time', 'native_frame', 'native_fixed_time')
+    if (any(key not in candidate or key not in source
+            or not NativePcBinding._same(candidate[key], source[key]) for key in clock)
+            or type(candidate['frame']) is not int or candidate['frame'] < anchor['frame']
+            or type(candidate['game_time']) not in (int, float) or not isfinite(candidate['game_time'])
+            or candidate['game_time'] < anchor['game_time']
+            or candidate['frame'] == anchor['frame'] and candidate['game_time'] != anchor['game_time']):
+        raise RuntimeError('fresh terminal counter clock is not a monotonic owned endpoint')
+    final = dict(anchor, **{key: candidate[key] for key in (*clock, 'sequence', 'epoch')})
+    # Keep the existing strict parser, including five roots and exact FP clock.
+    NativePcBinding._terminal_mark_valid(dict(final, active_hooks=[]))
+    boundary = NativePcBinding._bound_terminal(candidate, final)
+    ordinary = {'battle_metadata': {'platform': 'native_pc', 'stage_id': anchor['native_stage_id']}}
+    terminal_counter_resolution(ordinary, boundary, source, source)
+    return final
+
+
+def fresh_terminal_counter_tail(sample, anchor, fence, raw, drained):
+    """Recheck the new clock and both immutable counter mirrors at ingestion."""
+    from terminal_counters import terminal_counter_resolution
+    _terminal_atomic_hp_declaration(anchor, raw, drained)
+    for source in (raw, drained):
+        final = _fresh_terminal_counter_final(anchor, source)
+        if not NativePcBinding._same(NativePcBinding._bound_terminal(source['terminal_boundary'], final), fence):
+            raise StreamGap('fresh terminal counter tail changed its independently bound endpoint')
+    return terminal_counter_resolution(sample, fence, raw, drained)
+
+
 def terminal_tail_ingest_mark(sample, anchor, fence, raw, drained):
     """Attach verified source capability only to the private ingest mark."""
     capability = _terminal_atomic_hp_declaration(anchor, raw, drained)
@@ -2614,7 +2657,8 @@ class NativePcBinding:
                         'native_identity', 'native_stage_id', 'native_session', 'source_build')
     _roots = ('controller', 'native', 'logger', 'stats', 'level')
 
-    def _terminal_mark_valid(self, mark):
+    @classmethod
+    def _terminal_mark_valid(cls, mark):
         if (not isinstance(mark, dict) or mark.get('error') or mark.get('fatal') or mark.get('stopped')
                 or mark.get('retry') or any(type(mark.get(key)) is not int or mark[key] < 0
                     for key in ('frame', 'sequence', 'epoch', 'active', 'native_frame',
@@ -2623,10 +2667,10 @@ class NativePcBinding:
                 or mark['native_frame'] != mark['frame']):
             raise RuntimeError('terminal watermark is not a complete quiescent mark')
         roots = mark.get('native_identity')
-        if (not isinstance(roots, dict) or set(roots) != set(self._roots)
+        if (not isinstance(roots, dict) or set(roots) != set(cls._roots)
                 or any(not isinstance(roots[key], str) or re.fullmatch(r'0x[0-9a-fA-F]{1,16}', roots[key]) is None
                        or not 0x10000 <= int(roots[key], 16) <= 0x7FFFFFFFFFFF or int(roots[key], 16) % 8
-                       for key in self._roots)):
+                       for key in cls._roots)):
             raise RuntimeError('terminal watermark has no verified five-root identity')
         fixed = mark.get('native_fixed_time')
         if (not isinstance(fixed, str) or re.fullmatch(r'[0-9]{1,20}', fixed) is None
@@ -2789,6 +2833,10 @@ class NativePcBinding:
                 or type(result.get('epoch')) is not int or result['epoch'] != epoch):
             raise RuntimeError('terminal tail sequence or epoch is not a bounded continuation')
         final = dict(cached, sequence=sequence, epoch=epoch)
+        later_clock = any(candidate.get(key, cached[key]) != cached[key]
+                          for key in ('frame', 'game_time', 'native_frame', 'native_fixed_time'))
+        if later_clock:
+            final = _fresh_terminal_counter_final(cached, result)
         for key in (*self._terminal_fields, 'native_autochess_context'):
             if key in result and (key not in final or not self._same(result[key], final[key])):
                 raise RuntimeError('outer terminal tail response conflicts with the cached clock or scope')
@@ -2798,7 +2846,7 @@ class NativePcBinding:
             if ('native_process_created_filetime' in item
                     and not self._same(item['native_process_created_filetime'], birth[1])):
                 raise RuntimeError('terminal tail belongs to another process birth')
-        diagnostic = dict(status='verified', reason='guarded_clock_terminal_tail', terminal_only=True,
+        diagnostic = dict(status='verified', reason=('fresh_counter_terminal_tail' if later_clock else 'guarded_clock_terminal_tail'), terminal_only=True,
                           anchor_sequence=cached['sequence'], anchor_epoch=cached['epoch'])
         return dict(result, terminal_boundary=boundary, terminal_binding=diagnostic)
 

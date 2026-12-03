@@ -39,7 +39,8 @@ from event_probe import (CallbackBusyMark, MuMuAutoChessProbeContract, NativePcP
                          pending_scope_successor, verified_pending_scope_successor,
                          _verified_pending_scope_anchor,
                          settlement_source_quality_clear, settlement_failure_samples,
-                         probe_cursor_lifetime, check_cursor_lifetime, terminal_tail_ingest_mark)
+                         probe_cursor_lifetime, check_cursor_lifetime, terminal_tail_ingest_mark,
+                         fresh_terminal_counter_tail)
 from event_stream import StreamGap, BarrierBusy, baseline_barrier
 from panel_model import team_status
 from roster import RosterSnapshot
@@ -410,17 +411,35 @@ def _terminal_boundary(observer, capture=None, *, deadline=None):
     if observer is None:
         return {'terminal_diagnostic': {'status': 'missing', 'reason': 'no_observer'}}
     try:
-        if (capture is not None and getattr(capture, 'terminal_pending', False)
-                and not capture.closed and capture.adapter.event_stream is not None):
-            read_tail = getattr(observer, 'read_terminal_tail', None)
-            if not callable(read_tail):
-                raise StreamGap('pending terminal source cannot read its final prefix')
+        read_tail = getattr(observer, 'read_terminal_tail', None)
+        open_capture = (capture is not None and not capture.closed and capture.adapter.event_stream is not None
+                        and not capture.adapter.event_stream.closed)
+        pending = open_capture and getattr(capture, 'terminal_pending', False)
+        def tail():
             result = read_tail(capture.adapter.event_stream.sequence, deadline=deadline)
             contract = capture.contract
             result['probe_contract'] = contract.describe()
             result['drain']['probe_contract'] = contract.describe()
             return result
-        mark = read_terminal_mark(observer)
+        if pending:
+            if not callable(read_tail):
+                raise StreamGap('pending terminal source cannot read its final prefix')
+            return tail()
+        try:
+            # A same-clock independent fence keeps its original meaning even
+            # when this observer also supports reading a later event tail.
+            mark = read_terminal_mark(observer)
+        except Exception:
+            ordinary = (open_capture and callable(read_tail)
+                and getattr(capture, '_atomic_hp_capability', None) in (4, 5, 6)
+                and not capture.adapter._events_only and not capture.adapter._character_counters
+                and ((capture.last_sample or {}).get('battle_metadata') or {}).get('platform') == 'native_pc'
+                and 'AUTOCHESS' not in str(((capture.last_sample or {}).get('battle_metadata') or {}).get('stage_id','')).upper())
+            if not ordinary:
+                raise
+            # The strict tail reader must establish its own final packet and
+            # complete prefix. A failure here never falls back to a plain mark.
+            return tail()
     except Exception as error:
         # Departure remains certain. Record why its optional raw proof failed,
         # without converting a retry, transport fault, or unknown scope to success.
@@ -1830,7 +1849,7 @@ class BattleSessions:
         except (KeyError, TypeError, ValueError, AttributeError):
             return False
 
-    def _finish_at_verified_watermark(self, observation):
+    def _finish_at_verified_watermark(self, observation, *, fresh_counters=None):
         if (self.event_status != 'recording' or self._last_event_mark is None or
                 self.latest_sample is None):
             if self.event_status == 'recording':
@@ -1859,7 +1878,7 @@ class BattleSessions:
                     and not self._autochess_successor_matches_watermark(observation, stream)):
                 self._remember_final_boundary_failure(observation, stream, 'successor_unverified')
                 return False
-        elif not self._terminal_boundary_matches_watermark(observation, stream):
+        elif not self._terminal_boundary_matches_watermark(observation, stream, fresh_counters=fresh_counters):
             self._remember_final_boundary_failure(observation, stream, 'terminal_unverified')
             return False
         # The independently verified final source fence also ends the time
@@ -1917,7 +1936,7 @@ class BattleSessions:
                                          after.get('native_autochess_context') or {}),
                                         ('scope_key', 'phase', 'round', 'collection_mode')))
 
-    def _terminal_boundary_matches_watermark(self, observation, stream):
+    def _terminal_boundary_matches_watermark(self, observation, stream, *, fresh_counters=None):
         boundary = (observation.events or {}).get('terminal_boundary')
         if not isinstance(boundary, dict):
             return False
@@ -1927,6 +1946,14 @@ class BattleSessions:
             contract = self.capture.contract
             if not contract.terminal_identity_matches(sample, boundary):
                 return False
+            if fresh_counters is not None:
+                # Called only after the original final batch and counter revision
+                # succeeded transactionally on this same lifecycle adapter.
+                return (mark == boundary
+                    and (stream.sequence,stream.frame,stream.game_time) ==
+                        (fresh_counters.sequence,fresh_counters.frame,fresh_counters.game_time)
+                    and (mark['sequence'],mark['frame'],mark['game_time'],mark['epoch']) ==
+                        (fresh_counters.sequence,fresh_counters.frame,fresh_counters.game_time,fresh_counters.epoch))
             if (baseline_barrier(mark, sample, boundary, contract=contract) != stream.sequence or
                     stream.frame != boundary['frame'] or stream.game_time != boundary['game_time']):
                 return False
@@ -2050,19 +2077,29 @@ class BattleSessions:
         try:
             stream = self.adapter.event_stream
             sample = self.latest_sample
-            if (not getattr(self.capture, 'terminal_pending', False) or self.capture.closed
+            mark = evidence['after']
+            anchor = self._last_event_mark
+            later_clock = (mark.get('frame'),mark.get('game_time')) != (sample.get('frame'),sample.get('game_time'))
+            fresh_counters = (fresh_terminal_counter_tail(sample, anchor, mark,
+                evidence.get('terminal_raw_mark'), evidence['drain']) if later_clock else None)
+            if (not (getattr(self.capture, 'terminal_pending', False) or fresh_counters is not None) or self.capture.closed
                     or self.event_status != 'recording' or stream is None or stream.closed
-                    or self.adapter.statistics.end_time is not None or sample.get('state') != 3
+                    or self.adapter.statistics.end_time is not None or sample.get('state') not in ((2,3) if fresh_counters is not None else (3,))
                     or type(evidence.get('read_after')) is not int or evidence['read_after'] != stream.sequence):
                 raise StreamGap('terminal tail does not continue an open pending prefix')
-            mark = evidence['after']
+            # This private carrier bounds event clocks; it is not a collector
+            # snapshot and must not carry old rows, presence or read witnesses.
+            endpoint = (dict(session=sample['session'],
+                native_session=sample.get('native_session',sample['session']),
+                battle_metadata=deepcopy(sample.get('battle_metadata')),
+                frame=mark['frame'],game_time=mark['game_time'])
+                if fresh_counters is not None else sample)
             sequence = evidence['sequence']
             if (type(sequence) is not int or sequence < stream.sequence
-                    or baseline_barrier(evidence['before'], sample, mark,
+                    or baseline_barrier(evidence['before'], endpoint, mark,
                                         contract=self.capture.contract) != sequence
                     or evidence['terminal_boundary'] != mark):
                 raise StreamGap('terminal tail final fence changed')
-            anchor = self._last_event_mark
             if (baseline_barrier(anchor, sample, anchor, contract=self.capture.contract) != stream.sequence
                     or type(mark.get('epoch')) is not int or mark['epoch'] < anchor['epoch']
                     or (sequence > stream.sequence and mark['epoch'] <= anchor['epoch'])):
@@ -2070,6 +2107,8 @@ class BattleSessions:
             for key in ('native_frame', 'native_fixed_time', 'native_identity', 'native_generation',
                         'native_process_pid', 'native_stage_id', 'native_session', 'source_build',
                         'native_autochess_context', 'damage_settlement_scope'):
+                if fresh_counters is not None and key in ('native_frame','native_fixed_time'):
+                    continue
                 if (key in anchor) != (key in mark) or (key in anchor and anchor[key] != mark[key]):
                     raise StreamGap('terminal tail changed its independently verified clock or scope')
             drained = evidence['drain']
@@ -2078,13 +2117,14 @@ class BattleSessions:
                     or drained.get('active_hooks') != []
                     or drained.get('after') != stream.sequence or drained.get('through') != sequence):
                 raise StreamGap('terminal tail batch has no explicit bounded quiescent proof')
-            self.capture.contract.validate_batch(sample, sequence, drained, stream=stream)
+            self.capture.contract.validate_batch(endpoint, sequence, drained, stream=stream)
             ingest_mark = terminal_tail_ingest_mark(
                 sample, anchor, mark, evidence.get('terminal_raw_mark'), drained)
-            fresh_counters, counter_error = None, None
+            counter_error = None
             try:
-                fresh_counters = terminal_counter_resolution(sample, mark,
-                    evidence.get('terminal_raw_mark') or {}, drained)
+                if fresh_counters is None:
+                    fresh_counters = terminal_counter_resolution(sample, mark,
+                        evidence.get('terminal_raw_mark') or {}, drained)
             except (ValueError, TypeError, OverflowError) as exc:
                 # Counter evidence is an optional snapshot axis. Reject its
                 # certificate without erasing an independently valid event tail.
@@ -2095,8 +2135,12 @@ class BattleSessions:
             attribution = source_attribution_batch(drained, stream.sequence, sequence)
             final_adapter.bind_terminal_event_sources(sample, final_adapter.last_roster,
                 source_events=attribution.get('source_events', ()),
-                settlement_version=attribution.get('settlement_version'))
-            final_capture.ingest(sample, final_adapter.last_roster, sequence, drained, mark=ingest_mark)
+                settlement_version=attribution.get('settlement_version'),
+                **({'fresh_counters':fresh_counters} if later_clock else {}))
+            physical_sample = final_capture.last_sample
+            final_capture.ingest(endpoint, final_adapter.last_roster, sequence, drained, mark=ingest_mark)
+            if later_clock:
+                final_capture.last_sample = physical_sample
             advanced = sequence != stream.sequence or mark['epoch'] != anchor['epoch']
             counters_applied = False
             if fresh_counters is not None:
@@ -2120,7 +2164,8 @@ class BattleSessions:
                 self._multiplayer_call('gap', '终局尾部缺少独立的玩家累计修订')
             self.adapter, self.capture = final_adapter, final_capture
             self._last_event_mark = mark
-            if not self._finish_at_verified_watermark(observation):
+            if not self._finish_at_verified_watermark(observation,
+                    fresh_counters=fresh_counters if later_clock and counters_applied else None):
                 raise StreamGap('terminal tail does not reach the exact final source fence')
             self.capture.terminal_pending = False
             self.metadata['terminal_pending'] = False
@@ -2877,6 +2922,11 @@ class BattleRuntime:
             if ('drain' in evidence and stream is not None
                     and stream.sequence == evidence['sequence']
                     and (stream.frame == identity_sample['frame']
+                         or evidence.get('terminal_tail_version') == 1
+                         and self.sessions.metadata.get('final_counter_status') == 'verified_at_final_watermark'
+                         and self.sessions.metadata.get('native_counter_watermark') == evidence.get('after')
+                         and (stream.frame,stream.game_time) ==
+                             (evidence['after'].get('frame'),evidence['after'].get('game_time'))
                          or 'scope_successor_tail' in evidence
                          and stream.frame == evidence['drain']['events'][-1]['frame'])):
                 remember = getattr(observer, 'remember_verified_mark', None)
