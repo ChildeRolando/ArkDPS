@@ -419,3 +419,10 @@ QuickJS 本地补丁只接受固定源档的原始 `quickjs.c` 摘要 `f1c17b0c9
 资源恢复先关闭队列写入并等待安静，原生视图与接收者退休后，只有重置调用局部 armed 的原生权限，才允许清理对应失败 ticket/nonce 的桥接上下文。清理或 reducer 重置再次遇到确切资源异常时，保留旧世代、关闭写入及原真实 ACK，后续同代重试；合法 floor 回执后才提交原生换代。错误 ticket、nonce、结构或 unsafe 状态不获得清理权限。
 
 `vm_exception_kind` 仅保留 `1`（原生 OOM 对象）或 `2`（原生栈溢出对象）。配套 `vm_memory_bytes` 是原生识别该对象时的 QuickJS malloc_size；异常传播的 finally 可能已释放临时对象，它不是失败瞬间峰值，也不代表栈用量。它们作诊断记录，宿主不据此自行授予 ACK 或重置资格。真实引擎正负例由 `owned_bounded_replay_test.cpp` 执行；精确包内 DLL 另验证 `dispatch-entry-vm`，要求真实构造失败、业务回调未进入、同钩恢复与真实 ACK 延续。最终结果以同一候选的共享 Windows 回执及后续实机复验为准。
+
+
+### 组合故障优先级的负例
+
+复核新增恢复分支时，真实引擎负例另证实旧容量故障可能遮盖后来的未完成图提交或未认证 JS 异常：`queue_full=4` 先被锁存，通用 catch 据此提前返回，原先的 unsafe/commit 证据可能在 reset 中被清掉。真实 `js_mark_replay_structural` 原本已独立锁存 terminal，不属于该遗漏；存在缺口的是尚未锁存 terminal 的 unsafe、未确认提交，以及 single/batch 外壳的未认证异常。
+
+队列恢复资格现在同时要求完整性状态干净；已经观察到的 native header/topology 破坏、无证书且无确切资源身份的 single/batch 异常，须先锁存终局，旧容量标记不能覆盖。正常 native strong rejection 或已确认图提交仍在同一 worker 调用内清除 unsafe/commit，因此不受影响。对照记录在 `runtime/ark37-round8-ccc69be/combined-before-50/resource-soft-dirty.log`，补齐后的 52 项引擎结果在 `priority-final-52/receipt.json`，包含 pending batch 与 batch 起始的 null+旧容量负例。该组合缺口由本轮对照证实，不能据此归因用户旧实机回合。

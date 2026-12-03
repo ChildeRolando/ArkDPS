@@ -79,7 +79,10 @@ static JSValue resource_limit(JSContext*,JSValueConst,int count,JSValueConst* ar
 }
 static JSValue resource_dispatch(JSContext* c,JSValueConst,int count,JSValueConst* args){
  const bool first=resource_first;resource_first=false;
- if(first&&resource_test_mode=="resource-null")return JS_Throw(c,JS_NULL);
+ if(first&&(resource_test_mode=="resource-null"||resource_test_mode=="resource-soft-null"||resource_test_mode=="resource-batch-soft-null"||resource_test_mode=="resource-batch-start-null")){
+  if(resource_test_mode!="resource-null")state().lanes->poison(LaneFault::queue_full);
+  return JS_Throw(c,JS_NULL);
+ }
  if(first&&resource_test_mode=="resource-forged")return JS_ThrowInternalError(c,"out of memory");
  const bool nested=resource_test_mode=="resource-arguments"||resource_test_mode=="resource-end"
      ||resource_test_mode=="resource-batch-end"||resource_test_mode=="resource-cleanup-stack"
@@ -99,6 +102,8 @@ static JSValue resource_dispatch(JSContext* c,JSValueConst,int count,JSValueCons
   if(resource_test_mode=="resource-config")++owner.scope_revision;
   if(resource_test_mode=="resource-dirty")state().replay_unsafe=true;
   if(resource_test_mode=="resource-structural")state().replay_fault.site=1;
+  if(resource_test_mode=="resource-soft-dirty"){state().replay_unsafe=true;state().lanes->poison(LaneFault::queue_full);}
+  if(resource_test_mode=="resource-soft-graph"){state().graph_commit.kind=1;state().lanes->poison(LaneFault::queue_full);}
  }
  return answer;
 }
@@ -216,7 +221,7 @@ int main(int argc,char** argv){
   const auto expression=test_mode=="early"?"(()=>0)":test_mode=="pending"?"((advance,controller)=>{advance(controller,undefined);return 1;})":test_mode=="string"?"((original)=>(...args)=>{original(...args);return '3';})(__arkdpsReplayBatch)":"((original)=>(...args)=>{original(...args);return NaN;})(__arkdpsReplayBatch)";
   auto replacement=JS_Eval(c,expression,std::strlen(expression),"owned-malformed-batch.js",JS_EVAL_TYPE_GLOBAL);assert(JS_IsFunction(c,replacement));JS_FreeValue(c,runtime.replay_batch);runtime.replay_batch=replacement;
  }
- Memory memory;memory.initialize();auto hook=std::make_unique<Hook>();hook->capture_plan=plan(memory);hook->capture_plan.hp_normal=!owned_copy&&(!resource_case||test_mode=="resource-batch-end");runtime.configurations.intern(hook->capture_plan);
+ Memory memory;memory.initialize();auto hook=std::make_unique<Hook>();hook->capture_plan=plan(memory);hook->capture_plan.hp_normal=!owned_copy&&(!resource_case||test_mode=="resource-batch-end"||test_mode=="resource-batch-soft-null"||test_mode=="resource-batch-start-null");runtime.configurations.intern(hook->capture_plan);
  Json descriptors=Json::array();for(unsigned edge=0;edge<2;++edge)for(const auto& field:hook->capture_plan.hp_observations[edge]){
   Json values=Json::array();for(const auto& codec:field.values)values.push_back({{"kind",codec.kind==0?"u8":codec.kind==1?"u32":codec.kind==2?"u64":codec.kind==3?"i64":"utf16"},{"offset",codec.offset}});
   descriptors.push_back({{"phase",edge?"leave":"entry"},{"name",field.name},{"role",runtime.configurations.roles[field.raw.role_id-1]},{"kind",field.raw.kind?"utf16":"bytes"},{"bytes",field.raw.bytes},{"max_units",field.raw.max_units},{"observation",{{"name",field.name},{"values",values}}}});
@@ -263,12 +268,15 @@ int main(int argc,char** argv){
    script(c,"const savedEntry=callbacks.arkdpsDirectHpEntry;callbacks.arkdpsDirectHpEntry=function(...args){globalThis.savedState=__arkdpsControlledFrames.get(__arkdpsHpIoToken());globalThis.savedStateRecord=__arkdpsReplayRecord();return savedEntry.apply(this,args);};");
    JS_FreeValue(c,runtime.hooks[0]->direct_entry);runtime.hooks[0]->direct_entry=JS_GetPropertyStr(c,runtime.hooks[0]->callbacks,"arkdpsDirectHpEntry");
   }
-  auto& slot=test_mode=="resource-batch-end"?runtime.replay_batch:runtime.replay_dispatch;
-  resource_original=JS_DupValue(c,slot);JS_FreeValue(c,slot);slot=JS_NewCFunction(c,resource_dispatch,"resourceDispatch",test_mode=="resource-batch-end"?4:9);
+  const bool batch_wrapper=test_mode=="resource-batch-end"||test_mode=="resource-batch-start-null";
+  auto& slot=batch_wrapper?runtime.replay_batch:runtime.replay_dispatch;
+  resource_original=JS_DupValue(c,slot);JS_FreeValue(c,slot);slot=JS_NewCFunction(c,resource_dispatch,"resourceDispatch",batch_wrapper?4:9);
   for(unsigned poll=0;poll<4&&runtime.fatal.empty()&&!queue_recovery_pending(runtime);++poll)drain_captures_with_batch(true);
   const bool rejected=test_mode=="resource-null"||test_mode=="resource-forged"||test_mode=="resource-lease"
       ||test_mode=="resource-nonce"||test_mode=="resource-roles"||test_mode=="resource-config"
-      ||test_mode=="resource-dirty"||test_mode=="resource-structural";
+      ||test_mode=="resource-dirty"||test_mode=="resource-structural"
+      ||test_mode=="resource-soft-dirty"||test_mode=="resource-soft-graph"||test_mode=="resource-soft-null"
+      ||test_mode=="resource-batch-soft-null"||test_mode=="resource-batch-start-null";
   if(rejected){
    assert(!queue_recovery_pending(runtime)&&runtime.lanes->terminal_failure.load()==6&&!runtime.fatal.empty());
    assert(runtime.acknowledged_sequence==1&&runtime.processed_ticket==0);

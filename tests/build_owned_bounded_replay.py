@@ -95,6 +95,8 @@ def main():
                  'resource-cleanup-stack', 'resource-reset-oom', 'resource-abort-oom',
                  'resource-null', 'resource-forged', 'resource-lease', 'resource-nonce', 'resource-roles',
                  'resource-config', 'resource-dirty', 'resource-structural',
+                 'resource-soft-dirty', 'resource-soft-graph', 'resource-soft-null',
+                 'resource-batch-soft-null', 'resource-batch-start-null',
                  'early', 'pending', 'string', 'nan', 'lease', 'health', 'nativefault', 'mode', 'phase',
                  'root', 'cp', 'hook', 'status', 'planned', 'false-health', 'no-cap', 'bool-cap', 'mutable-cap']:
         run = subprocess.run([str(binary), case], cwd=ROOT, capture_output=True, text=True, timeout=10)
