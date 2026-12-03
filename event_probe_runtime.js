@@ -407,6 +407,10 @@ let damageSettlementUnlocalizedUnknown=false;
 const damageSettlementSourceIssues=new Map(),DAMAGE_SETTLEMENT_SOURCE_ISSUE_LIMIT=128;
 const damageSettlementFailureSamples=new Map(),DAMAGE_SETTLEMENT_FAILURE_SAMPLE_LIMIT=16;
 const enemyHpWrites=new Map();
+// Listener setup can observe a new scope before the helpers below are defined.
+// These owners must already exist when resetDamageSettlementScope runs.
+const shieldByFrame=new Map(),shieldUnknownByFrame=new Map();
+const formulaScopes=new Map(),pendingFormulaDamage=new Map(),activeDamageFactories=new Set();
 // Recoverable per-event gaps do not close the whole event stream.
 const unknownSources=new Set();
 const engagementUnknownSources=new Set();
@@ -505,6 +509,10 @@ function resetDamageSettlementScope(){
  damageSettlementSourceIssues.clear();
  damageSettlementFailureSamples.clear();
  damageSettlementController=null;
+ shieldByFrame.clear();shieldUnknownByFrame.clear();
+ // Receivers can still own an old batch. Retire only the lookup references,
+ // never its contents, so their normal return cleanup remains valid.
+ pendingFormulaDamage.clear();
 }
 function damageSettlementStamp(frame,game_time,withEventScope=true){
  // A Defense Protocol round can reuse the whole Unity battle object. Check
@@ -514,6 +522,8 @@ function damageSettlementStamp(frame,game_time,withEventScope=true){
   resetDamageSettlementScope();
  }
  const sample={frame,game_time,settlementScope:damageSettlementScope};
+ if(damageSettlementClock&&!sameMitigationTime(damageSettlementClock,sample))
+  for(const thread of pendingFormulaDamage.keys())retireFormulaThread(thread,sample);
  damageSettlementClock=sample;
  return withEventScope?stampEventScope(sample):sample;
 }
@@ -874,7 +884,6 @@ function directHealingProof(scope,amount){
  }catch(e){/* Raw settlement proof can retain partial observations. */}
  return result;
 }
-const shieldByFrame=new Map();
 // Modifier& is borrowed only during the same-thread ApplyModifier invocation.
 // The pointer may be reused later, so retain no target evidence after return.
 const activeModifiers=new Map();
@@ -1168,7 +1177,7 @@ function verifiedZeroCancellation(scope,hit,when,amount){
      scope.unclockedShield||(scope.numericShield??0)!==0||
      !stableSettlementAnchor(scope,when)||!targetSettlementIdentity(scope,hit,when,true)||
      settlementScopeQualification(scope,when,hit.target)!=='potential')return false;
-  const evidence=overkillEvidence(scope.mod,hit.target,hit.hpBefore,when.frame);
+  const evidence=overkillEvidence(scope.mod,hit.target,hit.hpBefore,when.frame,null,when.settlementScope);
   // The target return anchors identity; its amount can still be a proposal.
   // A late cancellation must prove the final native amount and HP instead.
   return evidence?.cancel_reason===3&&fp(scope.mod.add(0x30))===0&&evidence.real_delta===0&&
@@ -1231,7 +1240,7 @@ function verifiedMaxHpAdjustedSettlement(scope,hit,when){
     adjustment.hpBefore!==hit.hpBefore||adjustment.uid!==hit.uid)return null;
  // Begin the damage interval at the observed post-adjustment HP. The actual
  // final HP and the same Modifier's signed result still have to agree.
- const evidence=overkillEvidence(scope.mod,hit.target,adjustment.hpAfter,when.frame);
+ const evidence=overkillEvidence(scope.mod,hit.target,adjustment.hpAfter,when.frame,null,when.settlementScope);
  if(!evidence||!(evidence.real_delta<0)||evidence.cancel_reason!==0||evidence.shield_absorbed!==0||
     evidence.killed!==(evidence.hp_after===0))return null;
  evidence.target_max_hp_adjustment={version:1,method:'Entity.OnAttributeDirty',target_uid:String(adjustment.uid),
@@ -1263,7 +1272,7 @@ function verifiedTargetSettlement(scope,target,when,amount,type){
       !writer.target.equals(target)||writer.uid!==scope.settlementTargetUid||
       !sameMitigationTime(writer.when,when)||writer.hpBefore!==scope.hpBefore||
       targetHp(target)!==writer.hpAfter)return null;
-   const evidence=overkillEvidence(scope.mod,target,writer.hpBefore,when.frame,scope);
+   const evidence=overkillEvidence(scope.mod,target,writer.hpBefore,when.frame,scope,when.settlementScope);
    if(!evidence||evidence.hp_after!==writer.hpAfter||evidence.cancel_reason!==0||
       !Number.isFinite(amount)||amount<0||amount+0.01<-evidence.real_delta+(scope.numericShield||0)||
       fp(scope.mod.add(0x30))!==amount)return null;
@@ -1287,7 +1296,7 @@ function verifiedTargetSettlement(scope,target,when,amount,type){
   // OnTakeDamage can return before the engine commits HP and realDelta.
   // Its unique same-scope target/HP-before proof is checked again against
   // the final signed Modifier result and actual HP at ApplyModifier return.
-  let evidence=overkillEvidence(scope.mod,target,hit.hpBefore,when.frame,scope);
+  let evidence=overkillEvidence(scope.mod,target,hit.hpBefore,when.frame,scope,when.settlementScope);
   if(!evidence){
    const closed=verifiedClosedOutputSettlement(scope,when,amount,type);
    if(closed){scope.targetSettlementEvidence=closed;return closed;}
@@ -1343,7 +1352,7 @@ function verifiedClosedOutputSettlement(scope,when,amount,type){
      fp(scope.mod.add(0x30))!==amount||fp(scope.mod.add(0x48))!==evidence.real_delta||
      !scope.nativeModifierSource.add(characterDataOffset).readPointer().equals(closed.sourceData)||
      !Number.isFinite(hp)||hp<0||hp>evidence.hp_after||
-     shieldContextUnknown(when.frame,scope.target)||shieldTotal(when.frame,scope.target)!==0)return null;
+     shieldContextUnknown(when.frame,scope.target,when.settlementScope)||shieldTotal(when.frame,scope.target,when.settlementScope)!==0)return null;
   return evidence;
  });}catch(e){return null;}
 }
@@ -1403,8 +1412,8 @@ function recordTriggeringElementalBar(burst,when){
 }
 // Absorption observed in a frame but not verifiable for a target cannot prove
 // that a lethal hit's excess was not absorbed, so its overkill stays unknown.
-const shieldUnknownByFrame=new Map();
-function markShieldUnknown(frame,target){
+function markShieldUnknown(frame,target,ownerScope=damageSettlementScope){
+ if(ownerScope!==damageSettlementScope)return;
  if(!Number.isFinite(frame)){
   // A shield callback with no clock cannot certify zero for an open modifier.
   for(const modifiers of activeModifiers.values())
@@ -1415,15 +1424,16 @@ function markShieldUnknown(frame,target){
  if(!set){set=new Set();shieldUnknownByFrame.set(frame,set);if(shieldUnknownByFrame.size>300)for(const old of shieldUnknownByFrame.keys())if(old<frame-300)shieldUnknownByFrame.delete(old);}
  set.add(target&&!target.isNull()?target.toString():'*');
 }
-function shieldContextUnknown(frame,target){
+function shieldContextUnknown(frame,target,ownerScope=damageSettlementScope){
+ if(ownerScope!==damageSettlementScope)return true;
  const set=shieldUnknownByFrame.get(frame);
  return !!set&&(set.has('*')||(!!target&&!target.isNull()&&set.has(target.toString())));
 }
-function noteShield(frame,target,amount){if(!target||target.isNull())return;let map=shieldByFrame.get(frame);if(!map){map=new Map();shieldByFrame.set(frame,map);}const key=target.toString();map.set(key,(map.get(key)||0)+amount);if(shieldByFrame.size>300)for(const old of shieldByFrame.keys())if(old<frame-300)shieldByFrame.delete(old);}
-function shieldTotal(frame,target){const map=shieldByFrame.get(frame);return map&&target?(map.get(target.toString())||0):0;}
+function noteShield(frame,target,amount,ownerScope=damageSettlementScope){if(ownerScope!==damageSettlementScope||!target||target.isNull())return;let map=shieldByFrame.get(frame);if(!map){map=new Map();shieldByFrame.set(frame,map);}const key=target.toString();map.set(key,(map.get(key)||0)+amount);if(shieldByFrame.size>300)for(const old of shieldByFrame.keys())if(old<frame-300)shieldByFrame.delete(old);}
+function shieldTotal(frame,target,ownerScope=damageSettlementScope){if(ownerScope!==damageSettlementScope)return 0;const map=shieldByFrame.get(frame);return map&&target?(map.get(target.toString())||0):0;}
 // Only a fully verifiable HP settlement yields overkill evidence. Any missing or
 // contradictory field (shared with Python) leaves the metric unknown, never zero.
-function overkillEvidence(mod,targetPtr,hpBefore,frame,diagnosticScope=null){
+function overkillEvidence(mod,targetPtr,hpBefore,frame,diagnosticScope=null,ownerScope=damageSettlementScope){
  try{
   if(hpBefore===null||hpBefore===undefined||!targetPtr||targetPtr.isNull())return null;
   const hpAfter=targetHp(targetPtr),key=targetKey(targetPtr),real=fp(mod.add(0x48));
@@ -1435,7 +1445,7 @@ function overkillEvidence(mod,targetPtr,hpBefore,frame,diagnosticScope=null){
   // m_value is the incoming value before shield/block settlement (captured
   // frame 697: value 14, realDelta 0, HP unchanged, BlockDamage absorbed 14).
   // Python subtracts the verified absorption; an unverified frame sends none.
-  const absorbed=shieldContextUnknown(frame,targetPtr)?null:shieldTotal(frame,targetPtr);
+  const absorbed=shieldContextUnknown(frame,targetPtr,ownerScope)?null:shieldTotal(frame,targetPtr,ownerScope);
   return {target:key,real_delta:real,hp_before:hpBefore,hp_after:hpAfter,killed:hpAfter<=1e-6,
           target_type:mod.add(0x60).readS32(),damage_type:mod.add(0x68).readS32(),
           cancel_reason:mod.add(0x70).readS32(),shield_absorbed:absorbed};
@@ -1474,7 +1484,7 @@ function captureParentBeforeNestedSettlement(parent,child){
      child.mod.add(0x60).readS32()!==0||child.mod.add(0x70).readS32()!==0||
      damageTargetUid(child.target)!==hit.uid||!child.mod.add(0x10).readPointer().equals(hit.target)||
      parent.numericShieldUnknown||parent.unmatchedShield||parent.numericShield>0||
-     shieldContextUnknown(child.when.frame,hit.target)||shieldTotal(child.when.frame,hit.target)!==0)return null;
+     shieldContextUnknown(child.when.frame,hit.target,child.when.settlementScope)||shieldTotal(child.when.frame,hit.target,child.when.settlementScope)!==0)return null;
   const {real,hp,amount}=captureInvocationRead(parent,()=>({real:fp(parent.mod.add(0x48)),hp:targetHp(hit.target),amount:fp(parent.mod.add(0x30))}));
   // Target-callback return and HP commit are independent: it may return before
   // HP changes or stay active after the native debit. Classify the held HP and
@@ -1587,7 +1597,7 @@ function captureNestedSettlementStep(parent,child,checkpoint,hpBefore,previousRe
      child.mod.add(0x60).readS32()!==0||child.mod.add(0x70).readS32()!==0||
      damageTargetUid(child.target)!==checkpoint.uid||!child.mod.add(0x10).readPointer().equals(child.target)||
      parent.numericShieldUnknown||parent.unmatchedShield||parent.numericShield>0||
-     shieldContextUnknown(child.when.frame,child.target)||shieldTotal(child.when.frame,child.target)!==0)return null;
+     shieldContextUnknown(child.when.frame,child.target,child.when.settlementScope)||shieldTotal(child.when.frame,child.target,child.when.settlementScope)!==0)return null;
   const opening=stampEventScope({...child.when});
   if(!matchesOpeningAutoChessScope(parent,opening))return null;
   const targetId=commit.targetKey,targetClass=commit.targetClass;
@@ -1639,7 +1649,7 @@ function closeNestedSettlementStep(step,uid,when,evidence,noConsumption=false){
      evidence.killed!==(evidence.hp_after===0)||targetHp(target)!==(tree?tree.nodes.at(-1).step.hpAfter:evidence.hp_after)||
      Math.abs(hpBefore-evidence.hp_after+evidence.real_delta)>Math.max(0.01,Math.abs(evidence.real_delta)*1e-6)||
      fp(child.mod.add(0x48))!==evidence.real_delta||
-     shieldContextUnknown(when.frame,target)||shieldTotal(when.frame,target)!==0)return null;
+     shieldContextUnknown(when.frame,target,when.settlementScope)||shieldTotal(when.frame,target,when.settlementScope)!==0)return null;
   const closed=Object.freeze({...step,settlement:child.settlementRecord,hpAfter:evidence.hp_after,real:evidence.real_delta,
    ...(tree?{tree}:{})});
   return noConsumption||matchesNestedSettlementRecords(closed,uid,target,when)?closed:null;
@@ -1734,7 +1744,7 @@ function verifiedParentBeforeNestedSettlement(scope,target,when,amount,type){
      fp(scope.mod.add(0x30))!==amount||
      !Number.isFinite(amount)||amount+0.01<-parentReal||
      scope.numericShieldUnknown||scope.unmatchedShield||scope.numericShield>0||
-     shieldContextUnknown(when.frame,target)||shieldTotal(when.frame,target)!==0)return null;
+     shieldContextUnknown(when.frame,target,when.settlementScope)||shieldTotal(when.frame,target,when.settlementScope)!==0)return null;
   const finalHp=targetHp(target);
   const reject=()=>{
    scope.settlementObservedHp={hp_before:checkpoint.hpBefore,hp_after:finalHp,real_delta:parentReal};
@@ -1854,7 +1864,7 @@ function damageSettledAfterNestedKill(scope,when,amount){
  if(damageTargetUid(target)!==kill.uid||!target.equals(mod.add(0x10).readPointer())||
     !scope.nativeModifierSource.equals(mod.readPointer())||
     mod.add(0x70).readS32()!==0||parentReal!==0||parentAfter!==0||fp(mod.add(0x30))!==amount||
-    shieldContextUnknown(when.frame,target)||shieldTotal(when.frame,target)!==0)return null;
+    shieldContextUnknown(when.frame,target,when.settlementScope)||shieldTotal(when.frame,target,when.settlementScope)!==0)return null;
  // The outer modifier still has a settlement amount, but only the child's
  // HP changed. Do not attach the parent's pre-nesting target HP to this hit.
  scope.nestedParentSettlementProof={target_uid:String(kill.uid),ordering:'child_before_parent_zero',
@@ -2461,7 +2471,6 @@ function settleSourcelessBurst(scope,evidence,when,amount,reduction) {
 }
 // One optional observation joins the existing ApplyModifier damage event.
 let mitigationReady=false,mitigationNoEventReady=false,mitigationFactoryReady=false;
-const formulaScopes=new Map(),pendingFormulaDamage=new Map(),activeDamageFactories=new Set();
 const FORMULA_PENDING_LIMIT=256;
 // Cumulative observer counters. Each sample reason has its own small budget.
 const MITIGATION_SAMPLES_PER_REASON=2;
@@ -2531,6 +2540,12 @@ function formulaBatch(thread,when,create=false){
   pendingFormulaDamage.set(thread,batch);
  }
  return batch;
+}
+function retireFormulaThread(thread,when=damageSettlementClock){
+ const batch=pendingFormulaDamage.get(thread);
+ if(!batch||!when||formulaScopes.has(thread)||activeDamageFactories.has(thread))return;
+ if(batch.settlementScope<when.settlementScope||batch.settlementScope===when.settlementScope&&
+    (batch.frame<when.frame||batch.game_time<when.game_time))pendingFormulaDamage.delete(thread);
 }
 function rememberUnique(hits,key,candidate){
  if(hits.has(key))hits.set(key,null);
@@ -2669,6 +2684,7 @@ function restoreDamageFormula(){
  if(!this.entered)return;
  if(this.previous)formulaScopes.set(this.tid,this.previous);
  else formulaScopes.delete(this.tid);
+ retireFormulaThread(this.tid);
 }
 function enterDamageFactory(nativeArgs,index){
  if(activeDamageFactories.has(this.tid))return; // seven-argument wrapper can delegate to eight
@@ -2715,7 +2731,7 @@ function finishDamageFactory(){
  rememberUnique(factory.batch.factories,factory.key,factory.result);
 }
 function restoreDamageFactory(){
- if(this.enteredFactory)activeDamageFactories.delete(this.tid);
+ if(this.enteredFactory){activeDamageFactories.delete(this.tid);retireFormulaThread(this.tid);}
 }
 function installMitigationHooks(){
  if(!mitigationMethods)return;
@@ -3606,7 +3622,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     this.shieldScope=enemyDamageReady?shieldModifier(this.tid,this.shieldModifierRef,this.damageTarget,this.when):null;
     const s=stacks.get(this.tid)||[];
     if(!s.length){
-     shieldUnknown=true;markShieldUnknown(this.when.frame,null);
+     shieldUnknown=true;markShieldUnknown(this.when.frame,null,this.when.settlementScope);
      if(enemyDamageReady)markUnmatchedShield(this.tid,this.shieldModifierRef,this.damageTarget,this.when);
      this.ignore=true;return;
     }
@@ -3625,18 +3641,18 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     // hit's overkill cannot claim the absorbed part as its own excess.
     if(!own(this.source)){
      if(!this.source)shieldUnknown=true;
-     markShieldUnknown(this.when.frame,this.damageTarget);this.ignore=!this.settlementShield;return;
+     markShieldUnknown(this.when.frame,this.damageTarget,this.when.settlementScope);this.ignore=!this.settlementShield;return;
     }
-    if(this.buff.hasShield!==1||!['shining_s_2','catsld_t_1[core]'].includes(this.buff.key)){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);this.ignore=!this.settlementShield;return;}
+    if(this.buff.hasShield!==1||!['shining_s_2','catsld_t_1[core]'].includes(this.buff.key)){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget,this.when.settlementScope);this.ignore=!this.settlementShield;return;}
     this.legacyShield=true;
     this.sourceCharacterUid=sourceCharacterUid(this.buff.source,this.source);
     if(!this.settlementShield){this.before=dynamic(this.bb);this.amount=fixedArg(args[4]);this.incoming=fp(args[2].add(0x30));}
-    if(!Number.isFinite(this.before)||this.before<0||!Number.isFinite(this.incoming)||this.incoming<0){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);this.ignore=true;return;}
+    if(!Number.isFinite(this.before)||this.before<0||!Number.isFinite(this.incoming)||this.incoming<0){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget,this.when.settlementScope);this.ignore=true;return;}
    }catch(e){
     if(this.skillStart||this.skillEnd){skillUnknown=true;}
     else if(this.name==='Entity.ApplyModifier'){if(this.source&&own(this.source))unknownSources.add(this.source);else{skippedUnattributed++;}}
     else{
-     shieldUnknown=true;markShieldUnknown(this.when?this.when.frame:null,this.damageTarget);
+     shieldUnknown=true;markShieldUnknown(this.when?this.when.frame:null,this.damageTarget,this.when?.settlementScope);
      if(enemyDamageReady&&this.shieldModifierRef&&this.when)
       markUnmatchedShield(this.tid,this.shieldModifierRef,this.damageTarget,this.when);
     }
@@ -3685,7 +3701,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(!this.target||this.target.isNull())return;
      if((!enemyDamageReady||this.modifierScope?.settlementDomainEntry?.kind!=='potential')&&this.name==='Unit.OnTakeDamage'&&this.source&&own(this.source)&&this.target&&!this.target.isNull()&&Number.isFinite(this.amount)){
       const targetKeyValue=targetKey(this.target)||this.target.toString();
-      const shield=shieldContextUnknown(end.frame,this.target)?null:shieldTotal(end.frame,this.target);
+      const shield=shieldContextUnknown(end.frame,this.target,end.settlementScope)?null:shieldTotal(end.frame,this.target,end.settlementScope);
       try{record(this.source,'hp_damage',this.amount,end,{method:this.name,type:this.mod.add(0x68).readS32(),target:this.mod.add(0x60).readS32()},{target:targetKeyValue,hp_before:this.hpBefore,shield_absorbed:shield,target_instance:this.target.toString(),target_type:this.mod.add(0x60).readS32(),damage_type:this.mod.add(0x68).readS32()},this.sourceCharacterUid);}catch(e){reportEventRecordFailure(e);}
      }
      const scope=this.modifierScope;
@@ -3694,7 +3710,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
         &&scope.when.frame===end.frame&&scope.targetHit.target.equals(this.target)){
       if(scope.outputSeen)scope.outputAmbiguous=true;
       scope.outputSeen=true;
-      const measured=overkillEvidence(this.mod,this.target,scope.targetHit.hpBefore,end.frame);
+      const measured=overkillEvidence(this.mod,this.target,scope.targetHit.hpBefore,end.frame,null,end.settlementScope);
       const settled=measured||nonlethalSettlement(this.target,scope.targetHit.hpBefore,this.real,this.amount);
       if(settled&&Number.isFinite(this.amount)&&!scope.outputAmbiguous)
        scope.settlement={amount:this.amount,evidence:settled,method:this.name};
@@ -3723,7 +3739,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      }
      if(type===5){
       if(targetType!==0||(!owned&&!this.nativeSourceNull)||!mitigationTargetId(this.target))return;
-      const evidence=overkillEvidence(this.mod,this.target,this.hpBefore,end.frame);
+      const evidence=overkillEvidence(this.mod,this.target,this.hpBefore,end.frame,null,end.settlementScope);
       if(this.nativeSourceNull&&evidence?.cancel_reason===0){
        try{recordTriggeringElementalBar(this,end);}catch(e){/* Unverified parent; keep the settlement. */}
       }
@@ -3774,10 +3790,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
        damageInstance=hit.target.toString();
        proof.evidence_method=settlement.method;
       }else if(hit){
-       evidence=overkillEvidence(this.mod,hit.target,hit.hpBefore,end.frame);
+       evidence=overkillEvidence(this.mod,hit.target,hit.hpBefore,end.frame,null,end.settlementScope);
        damageInstance=hit.target.toString();
       }else{
-       evidence=overkillEvidence(this.mod,this.target,this.hpBefore,end.frame);
+       evidence=overkillEvidence(this.mod,this.target,this.hpBefore,end.frame,null,end.settlementScope);
       }
       if(!evidence){
        const target=hit?hit.target:this.target;
@@ -3832,14 +3848,14 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      }catch(e){reportEventRecordFailure(e);}
     }else{
      const after=dynamic(this.bb);
-     if(!Number.isFinite(after)||after<0||Math.abs(this.before-after-this.amount)>0.01){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;return;}
+     if(!Number.isFinite(after)||after<0||Math.abs(this.before-after-this.amount)>0.01){shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget,this.when.settlementScope);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;return;}
      if(this.settlementShield){
       this.shieldScope.firstShieldIncoming??=this.incoming;
       this.shieldScope.numericShield=(this.shieldScope.numericShield||0)+this.amount;
      }
      if(!this.legacyShield)return;
      try{record(this.source,'shield_absorbed',this.amount,end,{method:this.name,buff:this.buff.key,before:this.before,after,incoming:this.incoming},undefined,this.sourceCharacterUid);}catch(e){reportEventRecordFailure(e);}
-     noteShield(this.when.frame,this.damageTarget,this.amount);
+     noteShield(this.when.frame,this.damageTarget,this.amount,this.when.settlementScope);
     }
    }catch(e){
     if(this.skillStart||this.skillEnd){skillUnknown=true;}
@@ -3848,7 +3864,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       noteSettlementProofGap(this,endStamp,'modifier callback could not verify final settlement');
      if(this.source)unknownSources.add(this.source);else{skippedUnattributed++;}
     }
-    else{shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;}
+    else{shieldUnknown=true;markShieldUnknown(this.when.frame,this.damageTarget,this.when?.settlementScope);if(this.shieldScope)this.shieldScope.numericShieldUnknown=true;}
    }finally{
     if(this.name==='Entity.ApplyModifier'){
      const raw=activeApplyScopes.get(this.tid);
@@ -4227,6 +4243,24 @@ function __arkdpsRetireCaptureGraphs(bounds){
 function __arkdpsCaptureModeState(){
  if(typeof probeAdapter.captureModeState!=='function')throw new Error('capture mode control unsupported');
  return probeAdapter.captureModeState();
+}
+// Called by the native worker at a low frequency. Count retained JS owners
+// only: no game reads, cleanup, publication, cursor or ACK changes.
+function __arkdpsRetentionDiagnostics(){
+ const total=(owners,count)=>{let n=0;for(const value of owners.values())n+=count(value);return n;};
+ const result={version:1,event_count:eventStore.events.length,context_count:eventStore.contexts.length,
+  event_bytes:eventStore.retainedBytes,formula_threads:pendingFormulaDamage.size,
+  formula_candidates:total(pendingFormulaDamage,b=>b.hits.size+b.unowned.size+b.factories.size+b.postFormulaAttacks.size+b.postFormulaHits.size),
+  shield_frames:shieldByFrame.size,shield_targets:total(shieldByFrame,b=>b.size),
+  shield_unknown_frames:shieldUnknownByFrame.size,shield_unknown_targets:total(shieldUnknownByFrame,b=>b.size)};
+ if(typeof __arkdpsPublicationJournal==='object'){
+  result.journal_marks=__arkdpsPublicationJournal.marks.length;
+  result.journal_metadata_bytes=__arkdpsPublicationJournal.metadataBytes;
+ }
+ if(typeof nativeCaptureScopes==='object')result.scope_graphs=nativeCaptureScopes.size;
+ if(typeof nativeCapturePublications==='object')result.publication_graphs=nativeCapturePublications.size;
+ if(typeof nativeCaptureModeHistory==='object')result.mode_entries=nativeCaptureModeHistory.size;
+ return result;
 }
 function __arkdpsInstallCaptureMode(enabled,barrier){
  if(typeof probeAdapter.installCaptureMode!=='function')throw new Error('capture mode control unsupported');
