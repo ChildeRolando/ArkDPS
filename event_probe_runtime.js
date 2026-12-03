@@ -118,6 +118,14 @@ const ATOMIC_SHIELD_TOTAL_BUFF_GATES={__Hotfix0_OnTakeDamage:0x3f8,__Hotfix0__Ru
 const ATOMIC_SHIELD_TOTAL_BLOCK_GATES={__Hotfix0_Execute:0x18,__Hotfix0__AssignDynamicVar:0x20,__Hotfix0_get_allowedSource:0,__Hotfix0_get_showShieldUI:8,__Hotfix0_get_damageMask:0x10};
 const ATOMIC_SHIELD_TOTAL_PREDICATE_GATES={__Hotfix0_get_allowedSource:0,__Hotfix0_Execute:8};
 const ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES={__Hotfix0_GetFpOrDefault:0xf0,__Hotfix0_TryGetFP:0xb0,__Hotfix0__TryGetNumber:0x160};
+const ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS=[
+ {key:'FinishBuff',allowed:0x10fedf0,execute:0x10fecc0,mask:1,hotfix:{__Hotfix0_get_allowedSource:0}},
+ {key:'SwitchMode',allowed:0x111ab60,execute:0x111a940,mask:63,hotfix:{__Hotfix0_get_allowedSource:0}},
+ {key:'CreateEffect',allowed:0x1110ce0,execute:0x1110490,mask:63,hotfix:{__Hotfix0_get_allowedSource:0x18}},
+ {key:'FinishBuffsById',allowed:0x10ff980,execute:0x10ff690,mask:63,hotfix:{__Hotfix0_get_allowedSource:0}}
+];
+const ATOMIC_SHIELD_TOTAL_FLAG_GATES={__Hotfix0_get_allowedSource:0,__Hotfix0_Execute:8};
+const ATOMIC_SHIELD_TOTAL_MODIFIER_FLAG_GATES={__Hotfix0_SetSharedFlag:0x1d0,__Hotfix1_SetSharedFlag:0x1d8};
 function atomicQualifiedClass(klass){
  const parent=api('il2cpp_class_get_declaring_type','pointer',['pointer'])(klass);
  return parent.isNull()?[classNamespace(klass),className(klass)].filter(Boolean).join('.'):
@@ -161,9 +169,31 @@ function resolveAtomicShieldTotalMethods(classes){
       uniqueMethod(blackboard,'_TryGetNumber',2).equals(il.base.add(0x237b0b0)))predicateClass=predicate;
   }
  }catch(_){/* No predicate authority; unrelated component/Block domains remain. */}
+ const skippedActions=[];
+ for(const spec of ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS)try{
+  const klass=classes[spec.key];
+  if(!klass||atomicQualifiedClass(klass)!=='Torappu.Battle.Action.Nodes.'+spec.key)continue;
+  expectFields(klass,spec.hotfix);
+  if(uniqueMethod(klass,'get_allowedSource',0).equals(il.base.add(spec.allowed))&&
+     uniqueMethod(klass,'Execute',3).equals(il.base.add(spec.execute)))skippedActions.push({...spec,klass});
+ }catch(_){/* Unsupported getter domains remain unknown, never executable. */}
+ let setFlagClass=null;
+ try{
+  const klass=classes.SetSharedFlag;
+  if(klass&&atomicQualifiedClass(klass)==='Torappu.Battle.Action.Nodes.SetSharedFlag'){
+   expectFields(klass,{_sharedFlagIndex:0x10,...ATOMIC_SHIELD_TOTAL_FLAG_GATES});
+   expectFields(classes.Modifier,ATOMIC_SHIELD_TOTAL_MODIFIER_FLAG_GATES);
+   const overloads=classMethods(classes.Modifier).filter(m=>m.add(0x20).readPointer().equals(classes.Modifier)&&
+    m.add(0x18).readPointer().readCString()==='SetSharedFlag'&&api('il2cpp_method_get_param_count','uint',['pointer'])(m)===1);
+   if(uniqueMethod(klass,'get_allowedSource',0).equals(il.base.add(0x11c48e0))&&
+      uniqueMethod(klass,'Execute',3).equals(il.base.add(0x11c47c0))&&overloads.length===2&&
+      [0x953b20,0x953c30].every(rva=>overloads.some(m=>m.readPointer().equals(il.base.add(rva)))))setFlagClass=klass;
+  }
+ }catch(_){/* The separate flag-only helper domain is unavailable. */}
  return {hooks,classes,actionArrayClass:array,actionClass:action,blockClass:block,blockAddress:atomicShieldCopyMethod,
   predicateClass,predicateAddress:il.base.add(0x10ec240),predicateHotfix:ATOMIC_SHIELD_TOTAL_PREDICATE_GATES,
-  blackboardHotfix:ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES,
+  blackboardHotfix:ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES,skippedActions,setFlagClass,
+  setFlagHotfix:ATOMIC_SHIELD_TOTAL_FLAG_GATES,modifierFlagHotfix:ATOMIC_SHIELD_TOTAL_MODIFIER_FLAG_GATES,
   dispatchAddress:il.base.add(0x4bc60),blockHotfix:ATOMIC_SHIELD_TOTAL_BLOCK_GATES,buffHotfix:ATOMIC_SHIELD_TOTAL_BUFF_GATES};
 }
 const ATOMIC_SHIELD_TOTAL_ROOT_GATES={
@@ -308,35 +338,61 @@ function atomicShieldTotalRole(call,args,descriptor){
    call.totalSnapshot=args[descriptor.snapshotArg];call.totalActions=args[descriptor.arrayArg];
    const count=atomicShieldTotalActionCount(call.totalActions);
    call.totalActionClasses=atomicShieldTotalActionClasses(call.totalActions,count);
+   call.totalActionHeader=atomicShieldTotalArrayHeader(call.totalActions);
+   call.totalActionNodes=atomicShieldTotalActions(call.totalActions);
+   call.totalBlackboard=args[2];call.totalSourceType=args[1].toInt32()>>>0;
+   call.totalActionCursor=-1;call.totalPrevious=true;
    call.totalEmptyActions=count===0;
+   if(!sameMitigationTime(scope.when,call.totalWhen)||!matchesOpeningAutoChessScope(scope,call.totalWhen))atomicShieldTotalReject('clock_changed');
    if(call.totalEmptyActions){
     // Stock RunActions returns true without executing a node when this exact
     // array is empty. It can occur in other Buff events outside OnTakeDamage.
     // Its own captured Snapshot/header must remain unchanged; it cannot
     // authorize a layer, repair an earlier gap or borrow original pointers.
-    if(!sameMitigationTime(scope.when,call.totalWhen)||!matchesOpeningAutoChessScope(scope,call.totalWhen))atomicShieldTotalReject('clock_changed');
-    call.totalActionHeader=atomicShieldTotalArrayHeader(call.totalActions);
     call.totalActionRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
     call.totalActionBlocks=frame.shieldTotalCapture.blocks_opened;
     if(call.totalActionRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
    }else{
-    if(!state.buffPending||!call.totalSnapshot?.add(0x10).readPointer().equals(atomicShieldBuffScopes.get(call.tid)?.at(-1)?.buff))atomicShieldTotalReject('action_unverified');
-    atomicShieldTotalActions(call.totalActions);
+    const bound=state.buffPending&&call.totalSnapshot?.add(0x10).readPointer().equals(atomicShieldBuffScopes.get(call.tid)?.at(-1)?.buff);
+    call.totalAuxiliaryFlag=!bound&&count===1&&call.totalActionNodes[0].kind==='set_flag';
+    if(!bound&&!call.totalAuxiliaryFlag)atomicShieldTotalReject('action_unverified');
+    atomicShieldTotalSourceAllowed(call,call.totalActionNodes[0]);
+    if(call.totalAuxiliaryFlag){
+     call.totalActionRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
+     call.totalActionStateRaw=state.raw;call.totalActionFlags=call.totalSnapshot.add(0x5c).readU32();
+     call.totalActionBlocks=frame.shieldTotalCapture.blocks_opened;
+     call.totalActionClosed=frame.shieldTotalCapture.blocks_closed;
+    }
    }
    state.actionPending++;
   }else if(role==='action_dispatch'){
    if(args[0].toInt32()!==6){call.totalFrame=null;return;}
    const parent=state.stack.at(-1);
    call.totalNode=args[1];call.totalSnapshot=args[4];
-   if(parent?.totalDescriptor.role!=='action_util'||!call.totalSnapshot.equals(parent.totalSnapshot))atomicShieldTotalReject('action_unverified');
-   call.totalActionKind=atomicShieldTotalActionNode(call.totalNode);
+   if(parent?.totalDescriptor.role!=='action_util'||!call.totalSnapshot.equals(parent.totalSnapshot)||
+      !args[2].equals(parent.totalBlackboard)||(args[3].toInt32()>>>0)!==parent.totalSourceType)atomicShieldTotalReject('action_unverified');
+   const expected=parent.totalActionNodes[parent.totalActionCursor+1],actual=atomicShieldTotalActionNode(call.totalNode);
+   if(!expected||!expected.node.equals(call.totalNode)||!expected.klass.equals(actual.klass)||
+      !parent.totalPrevious||actual.kind==='skipped'||actual.kind==='set_flag'&&!parent.totalAuxiliaryFlag)
+    atomicShieldTotalReject('action_unverified',null,atomicShieldTotalClassIndices.get(actual.klass.toString()));
+   atomicShieldTotalSourceAllowed(parent,actual);
+   call.totalActionKind=actual.kind;call.totalActionParent=parent;parent.totalActionCursor++;
    if(call.totalActionKind==='predicate'){
     atomicShieldTotalPredicateGuards();
     if(!sameMitigationTime(scope.when,call.totalWhen)||!matchesOpeningAutoChessScope(scope,call.totalWhen))atomicShieldTotalReject('clock_changed');
    }
    call.totalDispatchOpened=frame.shieldTotalCapture.blocks_opened;
    call.totalDispatchRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
-   if(call.totalDispatchRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
+   call.totalDispatchStateRaw=state.raw;
+   if(call.totalActionKind==='set_flag'){
+    atomicShieldTotalGuard(atomicShieldTotalMethods.setFlagClass,atomicShieldTotalMethods.setFlagHotfix);
+    atomicShieldTotalGuard(atomicShieldTotalMethods.classes.Modifier,atomicShieldTotalMethods.modifierFlagHotfix);
+    if(!sameMitigationTime(scope.when,call.totalWhen)||!matchesOpeningAutoChessScope(scope,call.totalWhen))atomicShieldTotalReject('clock_changed');
+    call.totalFlagIndex=call.totalNode.add(0x10).readU16();
+    call.totalFlagBefore=call.totalSnapshot.add(0x5c).readU32();
+    call.totalFlagAfter=(call.totalFlagBefore|(1<<(call.totalFlagIndex&31)))>>>0;
+   }
+   if(!parent.totalAuxiliaryFlag&&call.totalDispatchRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
   }
   if(state.stack.length>=64)atomicShieldTotalReject('capacity');
   call.totalEntryRaw=descriptor.modifierArg!==undefined?fixedBits(call.totalModifier.add(0x50).readS64()):null;
@@ -381,28 +437,52 @@ function atomicShieldTotalRoleExit(call,result){
       (state.cancelled===true?(state.counts.getter??0)!==0||(state.counts.animator??0)!==0:
        state.cancelled===false?state.counts.getter!==1||state.counts.animator!==1:true))atomicShieldTotalReject('tail_missing');
   }else if(role==='action_util'){
+   if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
+   const count=atomicShieldTotalActionCount(call.totalActions);
+   call.totalActionClasses=atomicShieldTotalActionClasses(call.totalActions,count);
+   const nodes=atomicShieldTotalActions(call.totalActions);
+   if(atomicShieldTotalArrayHeader(call.totalActions).some((byte,i)=>byte!==call.totalActionHeader[i])||
+      nodes.length!==call.totalActionNodes.length||nodes.some((spec,i)=>!spec.node.equals(call.totalActionNodes[i].node)||
+       !spec.klass.equals(call.totalActionNodes[i].klass)))atomicShieldTotalReject('action_unverified');
    if(call.totalEmptyActions){
-    if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
-    if(atomicShieldTotalActionCount(call.totalActions)!==0||
-       atomicShieldTotalArrayHeader(call.totalActions).some((byte,i)=>byte!==call.totalActionHeader[i])||
-       (result.toInt32()&255)!==1)atomicShieldTotalReject('action_unverified');
+    if((result.toInt32()&255)!==1)atomicShieldTotalReject('action_unverified');
     if(fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalActionRaw||state.raw!==call.totalActionRaw||
        frame.shieldTotalCapture.blocks_opened!==call.totalActionBlocks)atomicShieldTotalReject('aggregate_changed');
-   }else atomicShieldTotalActions(call.totalActions);
+   }else{
+    const next=nodes[call.totalActionCursor+1];
+    if(next){
+     atomicShieldTotalSourceAllowed(call,next);
+     if(call.totalPrevious)atomicShieldTotalReject('action_unverified');
+    }
+    if((result.toInt32()&255)!==(next?0:Number(call.totalPrevious)))atomicShieldTotalReject('action_unverified');
+    if(call.totalAuxiliaryFlag&&(fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalActionRaw||
+       state.raw!==call.totalActionStateRaw||call.totalSnapshot.add(0x5c).readU32()!==call.totalActionFlags||
+       frame.shieldTotalCapture.blocks_opened!==call.totalActionBlocks||frame.shieldTotalCapture.blocks_closed!==call.totalActionClosed))
+     atomicShieldTotalReject('aggregate_changed');
+   }
    state.actionPending--;
   }else if(role==='action_dispatch'){
-   if(atomicShieldTotalActionNode(call.totalNode)!==call.totalActionKind)atomicShieldTotalReject('action_unverified');
-   if(call.totalActionKind==='predicate'){
-    // The stock predicate reads Blackboard and returns a bool. It neither
-    // receives a Modifier in its reader chain nor opens a numeric Block.
-    atomicShieldTotalPredicateGuards();
+   if(atomicShieldTotalActionNode(call.totalNode).kind!==call.totalActionKind)atomicShieldTotalReject('action_unverified');
+   const returned=result.toInt32()&255;
+   if(![0,1].includes(returned))atomicShieldTotalReject('action_unverified');
+   if(call.totalActionKind==='predicate'||call.totalActionKind==='set_flag'){
+    // The predicate only reads Blackboard. The singleton flag helper writes
+    // its own exact flag OR; neither dispatch may change either raw counter.
+    if(call.totalActionKind==='predicate')atomicShieldTotalPredicateGuards();
+    else{
+     atomicShieldTotalGuard(atomicShieldTotalMethods.setFlagClass,atomicShieldTotalMethods.setFlagHotfix);
+     atomicShieldTotalGuard(atomicShieldTotalMethods.classes.Modifier,atomicShieldTotalMethods.modifierFlagHotfix);
+     if(returned!==1||call.totalNode.add(0x10).readU16()!==call.totalFlagIndex||
+        call.totalSnapshot.add(0x5c).readU32()!==call.totalFlagAfter)atomicShieldTotalReject('action_unverified');
+     if(call.totalActionParent.totalAuxiliaryFlag)call.totalActionParent.totalActionFlags=call.totalFlagAfter;
+    }
     if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
-    if(![0,1].includes(result.toInt32()&255))atomicShieldTotalReject('action_unverified');
-    if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened||state.raw!==call.totalDispatchRaw||
+    if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened||state.raw!==call.totalDispatchStateRaw||
        fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalDispatchRaw)atomicShieldTotalReject('aggregate_changed');
    }else if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened+1||
      frame.shieldTotalCapture.blocks_closed!==frame.shieldTotalCapture.blocks_opened||
      fixedBits(call.totalSnapshot.add(0x70).readS64())!==state.raw)atomicShieldTotalReject('block_unclosed');
+   call.totalActionParent.totalPrevious=returned===1;
   }
   if(call.totalEntryRaw!==null&&!['unit','entity','buff_container'].includes(role)&&
      fixedBits(call.totalModifier.add(0x50).readS64())!==call.totalEntryRaw)atomicShieldTotalReject('aggregate_changed');
@@ -437,22 +517,32 @@ function atomicShieldTotalPredicateGuards(){
 }
 function atomicShieldTotalActionNode(node){
  const plan=atomicShieldTotalMethods,klass=node?.isNull()===false?node.readPointer():null;
- const kind=klass?.equals(plan.blockClass)?'block':plan.predicateClass&&klass?.equals(plan.predicateClass)?'predicate':null;
- const execute=kind==='block'?plan.blockAddress:plan.predicateAddress;
- const allowed=kind==='block'?0x116e760:0x10ec3b0;
+ const skipped=plan.skippedActions.find(spec=>klass?.equals(spec.klass));
+ const kind=klass?.equals(plan.blockClass)?'block':plan.predicateClass&&klass?.equals(plan.predicateClass)?'predicate':
+  plan.setFlagClass&&klass?.equals(plan.setFlagClass)?'set_flag':skipped?'skipped':null;
+ const allowed=kind==='block'?0x116e760:kind==='predicate'?0x10ec3b0:kind==='set_flag'?0x11c48e0:skipped?.allowed;
+ const execute=kind==='block'?plan.blockAddress:il.base.add(kind==='predicate'?0x10ec240:kind==='set_flag'?0x11c47c0:skipped?.execute??0);
  if(!kind||!klass.add(0x1a0).readPointer().equals(execute)||
     !klass.add(0x180).readPointer().equals(il.base.add(allowed))||!klass.add(0x190).readPointer().equals(il.base.add(0x1095430)))
   atomicShieldTotalReject('action_unverified',null,klass?atomicShieldTotalClassIndices.get(klass.toString()):null);
- return kind;
+ return {node,klass,kind,mask:skipped?.mask??63,skipped};
 }
 function atomicShieldTotalActions(array){
  const plan=atomicShieldTotalMethods,count=atomicShieldTotalActionCount(array);
- let predicate=false;
+ const nodes=[];
  for(let i=0;i<count;i++){
-  const node=array.add(0x20+i*8).readPointer();
-  if(atomicShieldTotalActionNode(node)==='predicate')predicate=true;
+  const spec=atomicShieldTotalActionNode(array.add(0x20+i*8).readPointer());nodes.push(spec);
+  if(spec.kind==='block')atomicShieldTotalGuard(plan.blockClass,{__Hotfix0_get_allowedSource:0});
+  if(spec.kind==='predicate')atomicShieldTotalPredicateGuards();
+  if(spec.kind==='skipped')atomicShieldTotalGuard(spec.klass,spec.skipped.hotfix);
+  if(spec.kind==='set_flag')atomicShieldTotalGuard(plan.setFlagClass,{__Hotfix0_get_allowedSource:0});
  }
- if(predicate)atomicShieldTotalPredicateGuards();
+ return nodes;
+}
+function atomicShieldTotalSourceAllowed(call,spec){
+ // A mismatch invokes DLog/ToString, not a no-op; that route has no authority.
+ if(((call.totalSourceType&spec.mask)>>>0)!==call.totalSourceType)
+  atomicShieldTotalReject('action_unverified',null,atomicShieldTotalClassIndices.get(spec.klass.toString()));
 }
 function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
  if(!atomicShieldTotal||!plan)return;
@@ -817,7 +907,8 @@ try{
   'Character','BasicSkill','SkillData',...probeAdapter.requiredClasses]);const found={};
  const enemyClasses=new Set(['Enemy','BObject','Attributes']);
  const optionalClasses=new Set([...enemyClasses,'BattleFormula','Ability']);
- const totalNames=atomicShieldTotal?new Set([...ATOMIC_SHIELD_TOTAL_SPECS.map(s=>s.full.split('.').at(-1)),'ActionNode','BlockDamage','IsBlackboardZero','Blackboard']):null;
+ const totalNames=atomicShieldTotal?new Set([...ATOMIC_SHIELD_TOTAL_SPECS.map(s=>s.full.split('.').at(-1)),
+  ...ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS.map(s=>s.key),'SetSharedFlag','ActionNode','BlockDamage','IsBlackboardZero','Blackboard']):null;
  if(observeSourceCharacterUid)optionalClasses.add('BattleCharacterData');
  for(let i=0,n=classCount(im);i<n;i++){
   // A null row cannot be named. Required classes are still checked below;
@@ -828,7 +919,8 @@ try{
   if(totalNames?.has(name)){
    const full=atomicQualifiedClass(k),spec=ATOMIC_SHIELD_TOTAL_SPECS.find(s=>s.full===full);
    const key=spec?.key??({'Torappu.Battle.Action.ActionNode':'ActionNode','Torappu.Battle.Action.Nodes.BlockDamage':'BlockDamage',
-    'Torappu.Battle.Action.Nodes.IsBlackboardZero':'IsBlackboardZero','Torappu.Blackboard':'Blackboard'}[full]??null);
+    'Torappu.Battle.Action.Nodes.IsBlackboardZero':'IsBlackboardZero','Torappu.Blackboard':'Blackboard',
+    ...Object.fromEntries([...ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS.map(s=>s.key),'SetSharedFlag'].map(key=>['Torappu.Battle.Action.Nodes.'+key,key]))}[full]??null);
    if(key){if(key in atomicShieldTotalClasses)atomicShieldTotalClasses[key]=null;else atomicShieldTotalClasses[key]=k;}
   }
   if(!wanted.has(name)&&!optionalClasses.has(name))continue;

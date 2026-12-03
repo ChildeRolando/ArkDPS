@@ -27,7 +27,6 @@ POSITIVES = {
     'pure': ('pure', {}, 40, 0, 40, 'alive', 0),
     'multilayer': ('multilayer', {}, 100, 70, 30, 'alive', 0),
     'false': ('mixed', {'predicateOutcome': False}, 40, 40, 0, 'alive', 0),
-    'skip': ('mixed', {'sourceType': 128}, 40, 40, 0, 'alive', 0),
     'false_lethal': ('mixed', {'predicateOutcome': False, 'lethal': True}, 40, 30, 0, 'finished', 10),
     'true_lethal': ('mixed', {'lethal': True}, 40, 30, 10, 'finished', 0),
 }
@@ -36,6 +35,7 @@ POSITIVES = {
 @pytest.fixture(scope='module')
 def reports():
     configurations = {name: [mode, options] for name, (mode, options, *_) in POSITIVES.items()}
+    configurations['source_mismatch'] = ['mixed', {'sourceType': 128}]
     configurations.update({name: ['mixed', {'predicateFault': name}] for name in FAULTS})
     configurations['unknown_after'] = ['unknown_action', {'predicateOutcome': False}]
     for fault in ('method', 'missing'):
@@ -80,9 +80,9 @@ def test_predicate_uses_its_real_bool_dispatch_and_only_executed_blocks_count(re
     predicate_entries = [row for row in report['trace'] if row['label'] == 'predicate_dispatch' and row['event'] == 'entry']
     block_entries = [row for row in report['trace'] if row['label'] == 'execute' and row['event'] == 'entry']
     assert len(block_entries) == expected_blocks
-    assert len(predicate_entries) == (0 if name == 'skip' else 2 if name == 'multilayer' else 1)
+    assert len(predicate_entries) == (2 if name == 'multilayer' else 1)
     returns = [int(row['result'], 16) & 255 for row in report['trace'] if row['label'] == 'action_util' and row['event'] == 'leave']
-    assert returns and all(value == (0 if name in ('false', 'skip', 'false_lethal') else 1) for value in returns)
+    assert returns and all(value == (0 if name in ('false', 'false_lethal') else 1) for value in returns)
     if name in ('false', 'false_lethal'):
         predicate_returns = [int(row['result'], 16) & 255 for row in report['trace']
             if row['label'] == 'predicate_dispatch' and row['event'] == 'leave']
@@ -92,6 +92,22 @@ def test_predicate_uses_its_real_bool_dispatch_and_only_executed_blocks_count(re
     lane = capture.sample()['rows'][ROOT_CID]['settled_damage']
     assert_lane(lane, nominal=nominal, hp=hp, shield=shield, overkill=overkill)
     assert observer.acknowledged == report['mark']['sequence'] and raw == before
+
+
+@pytest.mark.parametrize('owned', [False, True])
+def test_source_mismatch_is_an_unproven_native_error_path_instead_of_a_zero_certificate(reports, owned):
+    # The source128 certificate emitted by 51f0eba is preserved in
+    # runtime/atomic-ledger-dev28/action-array-before-fix.json as a bug witness.
+    # RunActions calls an unproven ToString/DLog chain on allowed mismatch.
+    report = checked(reports, owned, 'source_mismatch')
+    _, _, fact, hp, decision = resolve(report)
+    assert hp == 40 and decision.nominal == 40 and decision.shield == 0
+    assert 'shield_total' not in fact and decision.shield_total_authority is None
+    assert not any(row['event'] == 'entry' and row['label'] in ('execute', 'predicate_dispatch')
+                   for row in report['trace'])
+    observer, capture, _ = ordinary(report)
+    assert_lane(capture.sample()['rows'][ROOT_CID]['settled_damage'], nominal=40, hp=40, shield=0, overkill=0)
+    assert observer.acknowledged == report['mark']['sequence']
 
 
 @pytest.mark.parametrize('owned', [False, True])

@@ -575,6 +575,7 @@ function nativeCapturePlan(name,address,metadata){
    if(d.role==='action_util'){
     add(phase,'total.snapshot_buff',root,d.snapshotArg,[],0x10,8,{required:false});
     add(phase,'total.snapshot_extra',root,d.snapshotArg,[],0x70,8,{required:false});
+    add(phase,'total.snapshot_flags',root,d.snapshotArg,[],0x5c,4,{required:false});
     // Inline IL2CPP ActionNode[]: the native generic projection owns only
     // count-bounded slots, then each node's class and actual Execute slot.
     counterProjections=[{kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:1,child_count:1},
@@ -586,7 +587,9 @@ function nativeCapturePlan(name,address,metadata){
    if(d.role==='action_dispatch'){
     add(phase,'total.action',root,1,[],0,8,{required:false});
     add(phase,'total.action.virtual',root,1,[0],0x180,0x28,{required:false});
+    add(phase,'total.action.flag_index',root,1,[],0x10,2,{required:false});
     add(phase,'total.snapshot_extra',root,4,[],0x70,8,{required:false});
+    add(phase,'total.snapshot_flags',root,4,[],0x5c,4,{required:false});
    }
   }
  }else if(['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized)){
@@ -737,6 +740,13 @@ function nativeCapturePlan(name,address,metadata){
    for(const [key,fields]of Object.entries(totalDescriptor.guards??{}))guard(key,fields);}
   if(total.predicateClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
    guard('IsBlackboardZero',total.predicateHotfix);guard('Blackboard',total.blackboardHotfix);
+  }
+  if(totalDescriptor?.role==='action_util'){
+   guard('BlockDamage',{__Hotfix0_get_allowedSource:0});
+   for(const spec of total.skippedActions)guard(spec.key,spec.hotfix);
+  }
+  if(total.setFlagClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
+   guard('SetSharedFlag',total.setFlagHotfix);guard('Modifier',total.modifierFlagHotfix);
   }
   if(normalized==='Entity.ApplyModifier'){
    for(const phase of ['entry','leave']){
