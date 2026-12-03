@@ -169,7 +169,7 @@ def history_roundtrip(report, tmp_path):
 @pytest.fixture(scope='module')
 def reports():
     script = """
-const {run}=require('./tests/event_probe_shield_total_fixture.js'),result={};
+const {run}=require('./tests/event_probe_shield_total_order_fixture.js'),result={};
 const negativeModes=JSON.parse(process.argv[1]);
 for(const environment of ['native_pc','owned']){
  const options={platform:'native_pc',owned:environment==='owned'};

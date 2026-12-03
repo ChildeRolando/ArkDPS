@@ -224,7 +224,7 @@ function atomicShieldTotalIdentity(frame,mod,when){
   atomicShieldTotalReject('identity_changed');
 }
 function atomicShieldTotalRole(call,args,descriptor){
- call.totalDescriptor=descriptor;call.totalWhen=time();call.tid=call.threadId;
+ call.totalDescriptor=descriptor;call.tid=call.threadId;
  if(descriptor.role==='lua')atomicShieldTotalInvalidateOpen('writer_observed','lua');
  if(descriptor.role==='reset_action'||descriptor.role==='unknown_action_util')atomicShieldTotalInvalidateOpen('action_unverified','action_util',null,call.tid);
  if(descriptor.role==='constructor'||descriptor.role==='assign_modifier')
@@ -238,6 +238,7 @@ function atomicShieldTotalRole(call,args,descriptor){
  // tail owns the cancellation branch; incidental checks add no authority.
  if(role==='cancel'&&state.stack.at(-1)?.totalDescriptor.role!=='unit'){call.totalFrame=null;return;}
  try{
+  call.totalWhen=time();
   if(['lua','reset_action','unknown_action_util'].includes(role))atomicShieldTotalReject(role==='lua'?'writer_observed':'action_unverified');
   if(role==='constructor'||role==='assign_modifier'){
    if(args[descriptor.modifierArg]?.equals(scope.mod))atomicShieldTotalReject('writer_observed');
@@ -255,10 +256,12 @@ function atomicShieldTotalRole(call,args,descriptor){
   for(const [key,fields]of Object.entries(descriptor.guards??{}))atomicShieldTotalGuard(atomicShieldTotalMethods.classes[key],fields);
   const top=state.stack.at(-1)?.totalDescriptor.role;
   if(role==='mode_pre'){
-   if(state.stack.length||state.counts.mode_pre)atomicShieldTotalReject('tail_order');
+   // Apply invokes this gate AFTER _OnApplyingModifier/Unit closes and
+   // only when its cancellation check is false. Pure block returns early.
+   if(state.stack.length||state.counts.unit!==1||state.cancelled!==false||state.counts.mode_pre)atomicShieldTotalReject('tail_order');
    if(!args[descriptor.targetArg].equals(scope.target))atomicShieldTotalReject('receiver_changed');
   }else if(role==='unit'){
-   if(state.stack.length||state.counts.mode_pre!==1||state.counts.unit)atomicShieldTotalReject('tail_order');
+   if(state.stack.length||state.counts.mode_pre||state.counts.unit)atomicShieldTotalReject('tail_order');
    if(!call.totalReceiver.equals(scope.target))atomicShieldTotalReject('receiver_changed');
   }else if(role==='entity'){
    if(top!=='unit'||state.counts.entity||!call.totalReceiver.equals(scope.target))atomicShieldTotalReject('tail_order');
@@ -280,9 +283,22 @@ function atomicShieldTotalRole(call,args,descriptor){
   }else if(role==='animator'){
    if(top!=='unit'||state.counts.getter!==1||state.counts.animator||!call.totalReceiver.equals(state.animator))atomicShieldTotalReject('tail_order');
   }else if(role==='action_util'){
-   if(!state.buffPending||!args[descriptor.snapshotArg]?.add(0x10).readPointer().equals(atomicShieldBuffScopes.get(call.tid)?.at(-1)?.buff))atomicShieldTotalReject('action_unverified');
    call.totalSnapshot=args[descriptor.snapshotArg];call.totalActions=args[descriptor.arrayArg];
-   atomicShieldTotalActions(call.totalActions);
+   call.totalEmptyActions=atomicShieldTotalActionCount(call.totalActions)===0;
+   if(call.totalEmptyActions){
+    // Stock RunActions returns true without executing a node when this exact
+    // array is empty. It can occur in other Buff events outside OnTakeDamage.
+    // Its own captured Snapshot/header must remain unchanged; it cannot
+    // authorize a layer, repair an earlier gap or borrow original pointers.
+    if(!sameMitigationTime(scope.when,call.totalWhen)||!matchesOpeningAutoChessScope(scope,call.totalWhen))atomicShieldTotalReject('clock_changed');
+    call.totalActionHeader=atomicShieldTotalArrayHeader(call.totalActions);
+    call.totalActionRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
+    call.totalActionBlocks=frame.shieldTotalCapture.blocks_opened;
+    if(call.totalActionRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
+   }else{
+    if(!state.buffPending||!call.totalSnapshot?.add(0x10).readPointer().equals(atomicShieldBuffScopes.get(call.tid)?.at(-1)?.buff))atomicShieldTotalReject('action_unverified');
+    atomicShieldTotalActions(call.totalActions);
+   }
    state.actionPending++;
   }else if(role==='action_dispatch'){
    if(args[0].toInt32()!==6){call.totalFrame=null;return;}
@@ -334,7 +350,15 @@ function atomicShieldTotalRoleExit(call,result){
       (state.cancelled===true?(state.counts.getter??0)!==0||(state.counts.animator??0)!==0:
        state.cancelled===false?state.counts.getter!==1||state.counts.animator!==1:true))atomicShieldTotalReject('tail_missing');
   }else if(role==='action_util'){
-   atomicShieldTotalActions(call.totalActions);state.actionPending--;
+   if(call.totalEmptyActions){
+    if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
+    if(atomicShieldTotalActionCount(call.totalActions)!==0||
+       atomicShieldTotalArrayHeader(call.totalActions).some((byte,i)=>byte!==call.totalActionHeader[i])||
+       (result.toInt32()&255)!==1)atomicShieldTotalReject('action_unverified');
+    if(fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalActionRaw||state.raw!==call.totalActionRaw||
+       frame.shieldTotalCapture.blocks_opened!==call.totalActionBlocks)atomicShieldTotalReject('aggregate_changed');
+   }else atomicShieldTotalActions(call.totalActions);
+   state.actionPending--;
   }else if(role==='action_dispatch'){
    if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened+1||
       frame.shieldTotalCapture.blocks_closed!==frame.shieldTotalCapture.blocks_opened||
@@ -346,10 +370,18 @@ function atomicShieldTotalRoleExit(call,result){
  }catch(e){atomicShieldTotalCaught(frame,e,role);}
  finally{if(state.stack.at(-1)===call)state.stack.pop();call.totalClosed=true;}
 }
-function atomicShieldTotalActions(array){
+function atomicShieldTotalActionCount(array){
  const plan=atomicShieldTotalMethods;
  if(!array||array.isNull()||!array.readPointer().equals(plan.actionArrayClass))atomicShieldTotalReject('action_unverified');
  const count=Number(array.add(0x18).readU64().toString());if(!Number.isSafeInteger(count)||count<0||count>64)atomicShieldTotalReject('capacity');
+ return count;
+}
+function atomicShieldTotalArrayHeader(array){
+ const view=checkedNativeView(array,0x20);
+ return Array.from(new Uint8Array(view.buffer,view.byteOffset,view.byteLength));
+}
+function atomicShieldTotalActions(array){
+ const plan=atomicShieldTotalMethods,count=atomicShieldTotalActionCount(array);
  for(let i=0;i<count;i++){
   const node=array.add(0x20+i*8).readPointer();
   const klass=node.isNull()?null:node.readPointer();
@@ -372,12 +404,11 @@ function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
     shouldObserveCallback(m)&&(m.owner==='Unit'&&m.name==='OnTakeDamage'||m.owner==='Entity'&&m.name==='OnTakeDamage'));
    if(reused){descriptor.existing=reused.owner+'.'+reused.name;continue;}
    attached.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
-    onEnter(args){this.totalStarted=true;active++;epoch++;activeHooks.set(descriptor.name,(activeHooks.get(descriptor.name)??0)+1);
+    // These helpers cannot publish business events. A held Apply owns the
+    // JS fence; native physical callback/activity fences remain independent.
+    onEnter(args){
      try{atomicShieldTotalRole(this,args,descriptor);}catch(e){atomicShieldTotalFail(atomicShieldTotalCurrent(this.threadId),'capture_unavailable',descriptor.role);}},
-    onLeave(result){try{atomicShieldTotalRoleExit(this,result);}finally{if(this.totalStarted){
-     active--;const left=(activeHooks.get(descriptor.name)??1)-1;
-     if(left>0)activeHooks.set(descriptor.name,left);else activeHooks.delete(descriptor.name);
-    }}}}));
+    onLeave(result){atomicShieldTotalRoleExit(this,result);}}));
   }
   hooks.push(...attached);atomicShieldTotalReady=true;cfg.atomicShieldTotalReason=null;
  }catch(e){for(const hook of attached)hook.detach();cfg.atomicShieldTotalReason='readiness_unavailable';}
@@ -394,7 +425,11 @@ function atomicShieldTotalClose(frame,end){
    atomicShieldTotalReject('identity_changed');
   atomicShieldTotalRootGuards();
   atomicShieldTotalOriginalShape(frame);
-  if(state.stack.length||state.buffPending||state.actionPending||state.counts.unit!==1||state.counts.mode_pre!==1||
+  const cancel=scope.mod.add(0x70).readS32();
+  const closedBranch=state.cancelled===true?[3,4].includes(cancel)&&fixedBits(scope.mod.add(0x30).readS64())===0n&&
+   frame.atomicHpDebit===0&&(state.counts.mode_pre??0)===0:
+   state.cancelled===false&&cancel===0&&state.counts.mode_pre===1;
+  if(state.stack.length||state.buffPending||state.actionPending||state.counts.unit!==1||!closedBranch||
      capture.blocks_opened!==capture.blocks_closed)atomicShieldTotalReject('tail_missing');
   const raw=fixedBits(scope.mod.add(0x50).readS64());
   if(raw<0n||raw>0x7fffffffffffffffn||state.raw!==raw)atomicShieldTotalReject('aggregate_changed');
