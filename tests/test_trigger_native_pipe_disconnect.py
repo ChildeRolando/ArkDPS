@@ -1,6 +1,8 @@
 """Safety boundaries of the standalone injector; every OS action is faked."""
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -442,3 +444,92 @@ def test_diagnostic_utc_not_file_mtime_decides_the_latest_observation(tmp_path):
     os.utime(first, (100, 100))
     os.utime(second, (200, 200))
     assert tool._latest_diagnostic(tmp_path) == newer
+
+
+def _discovery_package(tmp_path):
+    package = tmp_path / "package"
+    game = tmp_path / "game"
+    paths = [package / "metadata", package / "python", game,
+             package / "collector/runtime/captures",
+             package / "collector/runtime/native-hook-sessions" / ("a" * 32)]
+    for path in paths:
+        path.mkdir(parents=True, exist_ok=True)
+    (game / "Arknights.exe").write_bytes(b"owned fake game, never executed")
+    (package / "python/python.exe").write_bytes(b"owned fake client, never executed")
+    dll = b"owned fake component, never loaded"
+    (paths[-1] / "ArkDPS.NativeEvents.dll").write_bytes(dll)
+    (package / "metadata/release.json").write_text(json.dumps(dict(
+        native_pc_native_hooks=dict(sha256=hashlib.sha256(dll).hexdigest()))), "utf-8")
+    (package / "collector/runtime/connection.json").write_text(
+        json.dumps(dict(native_game_root=str(game))), "utf-8")
+    return package, package / "collector/runtime/captures"
+
+
+def test_fresh_diagnostic_buried_by_busy_debug_tail_is_found_without_relaxing_age(tmp_path):
+    package, captures = _discovery_package(tmp_path)
+    old = _diagnostic("2026-12-03T23:11:00+00:00")
+    fresh = _diagnostic("2026-12-03T23:16:18.235902+00:00")
+    rows = [dict(kind="log_header", data={}),
+            dict(kind="native_source_diagnostics_checkpoint", data=old),
+            dict(kind="native_source_diagnostics", data=fresh),
+            dict(kind="lifecycle_observation", data={"synthetic_blob": "x" * (6 * 1024 * 1024)})]
+    (captures / "wpf-owned-part-000001.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n", "utf-8")
+    assert tool._latest_diagnostic(captures) == fresh
+    now = datetime(2026, 12, 3, 23, 16, 24, tzinfo=timezone.utc)
+    assert tool.discover_target(package, now=now).created_filetime == BIRTH
+    with pytest.raises(tool.SafetyError) as error:
+        tool.discover_target(package, now=datetime(2026, 12, 3, 23, 17, 19, tzinfo=timezone.utc))
+    assert error.value.reason == "diagnostics_stale"
+
+
+def test_diagnostic_row_crossing_reverse_chunk_boundary_is_not_lost(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "_DIAGNOSTIC_SCAN_CHUNK", 32768)
+    monkeypatch.setattr(tool, "_DIAGNOSTIC_ROW_LIMIT", 1024)
+    diagnostic = _diagnostic("2026-12-03T23:16:18+00:00")
+    row = json.dumps(dict(kind="native_source_diagnostics", data=diagnostic)).encode()
+    # Put the diagnostic's middle on the second logical chunk boundary,
+    # outside the checkpoint prefix and the first tail chunk's overlap.
+    tail = b"x" * (2 * tool._DIAGNOSTIC_SCAN_CHUNK - len(row) // 2) + b"\n"
+    (tmp_path / "wpf-owned.jsonl").write_bytes(b"x\n" * 9000 + row + b"\n" + tail)
+    assert tool._latest_diagnostic(tmp_path) == diagnostic
+
+
+def test_reverse_scan_has_shared_io_budget_and_does_not_decode_large_debug_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "_DIAGNOSTIC_SCAN_CHUNK", 4096)
+    monkeypatch.setattr(tool, "_DIAGNOSTIC_SCAN_BUDGET", 12288)
+    monkeypatch.setattr(tool, "_DIAGNOSTIC_ROW_LIMIT", 1024)
+    checkpoint = _diagnostic("2026-12-03T23:11:00+00:00")
+    hidden = _diagnostic("2026-12-03T23:16:18+00:00")
+    prefix = json.dumps(dict(kind="native_source_diagnostics_checkpoint", data=checkpoint)).encode() + b"\n"
+    (tmp_path / "wpf-owned.jsonl").write_bytes(
+        prefix + b"x\n" * 9000
+        + json.dumps(dict(kind="native_source_diagnostics", data=hidden)).encode() + b"\n"
+        + b'native_source_diagnostics' + b"x" * 50000 + b"\n")
+    original_open, original_json = Path.open, tool._json
+    read_amounts, decoded_sizes = [], []
+
+    class CountedFile:
+        def __init__(self, stream):
+            self.stream = stream
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+        def seek(self, *args):
+            return self.stream.seek(*args)
+        def read(self, amount=-1):
+            assert amount >= 0, "unbounded reads are not permitted"
+            read_amounts.append(amount)
+            return self.stream.read(amount)
+
+    def counted_json(text):
+        decoded_sizes.append(len(text))
+        return original_json(text)
+
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: CountedFile(original_open(self, *args, **kwargs)))
+    monkeypatch.setattr(tool, "_json", counted_json)
+    assert tool._latest_diagnostic(tmp_path) == checkpoint
+    assert sum(read_amounts) == 16384 + tool._DIAGNOSTIC_SCAN_BUDGET
+    assert decoded_sizes and max(decoded_sizes) <= tool._DIAGNOSTIC_ROW_LIMIT

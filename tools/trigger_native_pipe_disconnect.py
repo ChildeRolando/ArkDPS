@@ -442,15 +442,20 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+_DIAGNOSTIC_SCAN_CHUNK = 2 * 1024 * 1024
+_DIAGNOSTIC_SCAN_BUDGET = 64 * 1024 * 1024
+_DIAGNOSTIC_ROW_LIMIT = 64 * 1024
+
+
 def _latest_diagnostic(captures):
     _require(captures.is_dir(), 'diagnostics_unavailable')
     files = sorted(captures.glob('wpf-*.jsonl'), key=lambda x: (x.stat().st_mtime_ns, x.name), reverse=True)[:8]
-    budget = 2 * 1024 * 1024
+    budget = _DIAGNOSTIC_SCAN_BUDGET
     candidates = []
 
     def consider(rows):
         for row in rows:
-            if b'native_source_diagnostics' not in row:
+            if len(row) > _DIAGNOSTIC_ROW_LIMIT or b'native_source_diagnostics' not in row:
                 continue
             try:
                 value = _json(row.decode('utf-8'))
@@ -468,23 +473,37 @@ def _latest_diagnostic(captures):
             _require(utc.tzinfo is not None, 'diagnostics_invalid')
             candidates.append((utc, data))
 
+    # Checkpoints cost at most8 *16KiB in addition to the shared tail budget.
+    # A busy debug tail can exceed2MiB between the10-second VM diagnostics.
     for path in files:
-        size = path.stat().st_size
-        # Every rotated part starts with a header and finite diagnostic checkpoint.
-        # The latest2MiB can span less than one10-second sample interval.
         with path.open('rb') as stream:
             consider(stream.read(16384).splitlines()[:2])
-        amount = min(size, budget)
-        if amount <= 0:
-            continue
+
+    for path in files:
+        size = path.stat().st_size
+        end = size
         with path.open('rb') as stream:
-            stream.seek(size - amount)
-            data = stream.read(amount)
-        budget -= amount
-        rows = data.splitlines()
-        if size > amount and rows:
-            rows = rows[1:]
-        consider(rows)
+            while end > 0 and budget > 0:
+                # Overlap both edges by the finite diagnostic row limit. This
+                # recovers records split across chunks without retaining or
+                # decoding an arbitrarily large unrelated debug record.
+                read_end = min(size, end + _DIAGNOSTIC_ROW_LIMIT)
+                start = max(0, end - _DIAGNOSTIC_SCAN_CHUNK - _DIAGNOSTIC_ROW_LIMIT,
+                            read_end - budget)
+                stream.seek(start)
+                amount = read_end - start
+                data = stream.read(amount)
+                budget -= amount
+                rows = data.splitlines()
+                if start > 0 and rows:
+                    rows = rows[1:]
+                if read_end < size and rows and not data.endswith(b'\n'):
+                    rows = rows[:-1]
+                before = len(candidates)
+                consider(rows)
+                if len(candidates) > before:
+                    break
+                end = max(0, end - _DIAGNOSTIC_SCAN_CHUNK)
     _require(bool(candidates), 'diagnostics_unavailable')
     return max(candidates, key=lambda x: x[0])[1]
 
