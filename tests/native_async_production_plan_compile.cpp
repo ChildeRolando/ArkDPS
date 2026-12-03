@@ -59,8 +59,19 @@ int main(int argc,char** argv){
       bad=plan;auto& fields=bad["fields"];
       fields.erase(std::remove_if(fields.begin(),fields.end(),[](const auto& f){return f.at("kind")=="utf16_array";}),fields.end());reject(bad);
       if(plan.value("shield_resource_modes",false)){
+          // The optional source-type argument is captured as an opaque ABI value.
+          // Both existing 0/1/3 and diagnostic 0/1/2/3 recipes remain exact.
+          for(const auto mask:{11,15}){
+              auto compatible=plan;compatible["arg_mask"]=mask;
+              check(compile_plan(compatible,address).plan->arg_mask==mask);
+          }
           bad=plan;bad.erase("shield_resource_modes");reject(bad);
-          bad=plan;bad["arg_mask"]=10;reject(bad);
+          for(const auto mask:{0,1,3,7,10,12,13,14}){
+              bad=plan;bad["arg_mask"]=mask;reject(bad);
+          }
+          for(const auto count:{3,5}){
+              bad=plan;bad["arg_count"]=count;reject(bad);
+          }
           for(const auto& name:{"shield.node","shield.mode_dynamic","shield.mode_negative","shield.mode_fixed","shield.snapshot_buff"}){
               bad=plan;auto& typed=bad["fields"];
               typed.erase(std::remove_if(typed.begin(),typed.end(),[&](const auto& f){return f.value("name",std::string())==name&&f.at("phase")=="leave";}),typed.end());reject(bad);

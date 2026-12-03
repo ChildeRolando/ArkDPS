@@ -379,6 +379,25 @@ const probeAdapter={
  },
  prepareCaptureMetadata:prepareNativeCaptureMetadata,prepareCaptureHook:prepareNativeCaptureHook,publishCaptureScope:publishNativeCaptureScope,publishCapturePublication:publishNativeCapturePublication,capturedPublicationBinding:nativeCapturedPublicationBinding,
  configureAtomicShieldTotal(plan){if(nativeCaptureMetadata)nativeCaptureMetadata.atomic_shield_total=plan;},
+ diagnosticObserverAvailable(){
+  if(globalThis.arkdpsNativeAsyncCapture!==true)return true;
+  return typeof __nativeCaptureCapabilities==='function'&&__nativeCaptureCapabilities()?.diagnostic_observer_version===1;
+ },
+ captureTraceRead(role,read){
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return {available:true,value:read()};
+  const record=__arkdpsReplayRecord();
+  // A failed diagnostic point must not call ReplayGap or poison an existing
+  // money lease. Only a uniquely present, successful owned point is read.
+  if(record.native_view===true){
+   if(typeof __arkdpsNativePoint!=='function')return {available:false,value:null};
+   const point=__arkdpsNativePoint(role,record.checkpoint??0);
+   if((point>>>24)!==1||((point>>>16)&255)!==0)return {available:false,value:null};
+  }else{
+   const fields=(record.fields??[]).filter(field=>field.role===role&&(field.checkpoint??0)===(record.checkpoint??0));
+   if(fields.length!==1||fields[0].status!=='ok')return {available:false,value:null};
+  }
+  return __arkdpsReplayOptional(role,read);
+ },
  captureCharacterFormPoint:capturedCharacterFormPoint,captureTokenHostEvidence:capturedTokenHostEvidence,
  captureRootRead(side,read){
   if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()&&__arkdpsReplayRecord().facts?.cold_revision!==undefined)
@@ -476,7 +495,7 @@ function nativeCapturePlan(name,address,metadata){
  const normalized=name.replace(/^hp\./,'').replace(/^enemy entry /,'Enemy.');
  const fields=[],globals=[metadata.clock.toString()];let next=1,counterProjections=null;
  const total=metadata.atomic_shield_total;
- const totalDescriptor=total?.hooks.find(h=>h.name===name)??(name==='Total.action_dispatch'?total?.dispatchDescriptor:null);
+ const totalDescriptor=total?.hooks.find(h=>h.name===name)??total?.traceHooks?.find(h=>h.name===name)??(name==='Total.action_dispatch'?total?.dispatchDescriptor:null);
  const add=(phase,role,root,index,path,offset,bytes,extra={})=>{
   const field={field_id:next++,phase,role:extra.guard_id?role:(phase==='checkpoint'?'parent.body':'body'),name:role,root,root_index:index,pointer_offsets:[...path],offset,bytes,kind:'bytes',guard_id:0,guard_side:'none',required:true,...extra};
   fields.push(field);return field.field_id;
@@ -555,9 +574,10 @@ function nativeCapturePlan(name,address,metadata){
  };
  let profile;
  if(totalDescriptor){
-  profile='formula';
+  profile=totalDescriptor.role==='block_damage_observer'?'diagnostic_observer':'formula';
   for(const phase of ['entry','leave']){
    clock(phase);const root=phase==='entry'?'arg':'entry_ref',d=totalDescriptor;
+   if(d.role==='block_damage_observer')continue;
    if(d.modifierArg!==undefined&&!['constructor','assign_modifier'].includes(d.role)){
     modifier(phase,d.modifierArg,{source:true,sourceData:'uid',origin:false});
     add(phase,'total.extra',root,d.modifierArg,[],0x50,8,{required:false});
@@ -727,6 +747,50 @@ function nativeCapturePlan(name,address,metadata){
   }
  }else throw new Error('unplanned native hook '+name);
  if(total){
+  const traceRole=totalDescriptor?.role??({'Entity.ApplyModifier':'apply','Buff.OnTakeDamage':'buff','BlockDamage.Execute':'block','BlockDamage._AssignDynamicVar':'assign','Unit.OnTakeDamage':'unit','Entity.OnTakeDamage':'entity'}[normalized]);
+  const traceMod=traceRole==='block'?{index:3,offset:0x20}:traceRole==='assign'?{index:2,offset:0}:
+   traceRole==='action_util'?{index:3,offset:0x20}:traceRole==='action_dispatch'?{index:4,offset:0x20}:
+   ['apply','buff','unit','entity','sp','buff_container','block_damage_observer','animator'].includes(traceRole)?{index:1,offset:0}:
+   ['mode_pre','mode_finalize'].includes(traceRole)?{index:2,offset:0}:traceRole==='cancel'?{index:0,offset:0}:null;
+  for(const phase of ['entry','leave']){
+   const root=phase==='entry'?'arg':'entry_ref';
+   const trace=(name,index,offset,bytes,extra={})=>add(phase,name,root,index,[],offset,bytes,{required:false,role:name,...extra});
+   if(traceMod){
+    trace('trace.modifier',traceMod.index,traceMod.offset,0x78);
+    if(['apply','buff','block','assign','block_damage_observer'].includes(traceRole)){
+     for(const [key,offset]of [['source_uid',0],['target_uid',0x10]])
+      add(phase,'trace.'+key,root,traceMod.index,[traceMod.offset+offset],0x18,4,{required:false,role:'trace.'+key});
+    }
+   }
+   if(traceRole==='block')trace('trace.node',0,0,0x38);
+   if(traceRole==='action_dispatch')trace('trace.node',1,0,8);
+   const snapshot=traceRole==='block'||traceRole==='action_util'?3:traceRole==='action_dispatch'?4:null;
+   if(snapshot!==null)trace('trace.snapshot',snapshot,0,0x20);
+   if(traceRole==='action_util'){
+    counterProjections??=[];const at=counterProjections.length;
+    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,gate:'exact',expected_class:total.actionArrayClass.toString(),child_begin:at+1,child_count:1},
+     {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:8,max_count:64,max_visits:1,child_begin:at+2,child_count:1},
+     {kind:'object',pointer_offsets:[0],offset:0,bytes:8,max_visits:64,child_begin:0,child_count:0});
+    trace('trace.actions',0,0,0,{kind:'projection_tree',projection_root:at});
+   }
+   if(traceRole==='action_dispatch'&&total.predicateClass){
+    counterProjections??=[];const at=counterProjections.length;
+    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:8,max_visits:1,gate:'exact',expected_class:total.predicateClass.toString(),child_begin:at+1,child_count:1},
+     {kind:'utf16',pointer_offsets:[0x10],offset:0,bytes:0,max_visits:1,expected_class:metadata.string_class,max_units:200,child_begin:0,child_count:0});
+    trace('trace.predicate',1,0,0,{kind:'projection_tree',projection_root:at});
+    const count=trace('trace.bb.count',2,0x18,4,{guard_id:4,guard_side:'before'});
+    add(phase,'trace.bb.entries',root,2,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,
+     max_count:128,expected_class:metadata.string_class,max_units:200,guard_id:4,guard_side:'member',required:false,role:'trace.bb.entries'});
+    trace('trace.bb.close',2,0x18,4,{guard_id:4,guard_side:'after'});
+   }
+  }
+  if(traceRole==='block')for(const [owner,fields]of Object.entries(ATOMIC_SHIELD_TRACE_HOTFIX)){
+   const klass=total.classes[owner];if(!klass)continue;
+   let index=globals.indexOf(klass.toString());if(index<0){index=globals.length;globals.push(klass.toString());}
+   if(globals.length>16)throw new Error('trace global budget');
+   const offsets=Object.values(fields),start=Math.min(...offsets),bytes=Math.max(...offsets)+8-start;
+   for(const phase of ['entry','leave'])add(phase,'trace.hotfix.'+owner,'global_slot',index,[0xb8],start,bytes,{required:false,role:'trace.hotfix.'+owner});
+  }
   // Global roots name immutable setup classes; only their live static slots
   // are captured here. No hotfix lookup is performed after native return.
   const guard=(key,slots)=>{
@@ -785,7 +849,7 @@ function nativeCapturePlan(name,address,metadata){
  else if(profile==='skill_cast')argumentsFor(3,5);
  else if(normalized==='Character.OnAfterSkill')argumentsFor(3);
  else if(normalized==='BattleController.OnCharacterFinished')argumentsFor(3,6);
- else if(profile==='shield')argumentsFor(normalized==='BlockDamage.Execute'?4:5,normalized==='BlockDamage.Execute'?11:metadata.atomic_shield_copy?31:22);
+ else if(profile==='shield')argumentsFor(normalized==='BlockDamage.Execute'?4:5,normalized==='BlockDamage.Execute'?(total?.traceSourceTypeAvailable===true?15:11):metadata.atomic_shield_copy?31:22);
  else if(normalized==='BattleFormula.CalculateDamage')argumentsFor(5);
  else if(normalized==='BattleFormula.CalculateDamageNoEvent')argumentsFor(3);
  else if(normalized==='BattleFormula.CalculateDamageInternal')argumentsFor(4,9);
@@ -795,6 +859,7 @@ function nativeCapturePlan(name,address,metadata){
  }
  const totalOwnScope=total&&['Buff.OnTakeDamage','BlockDamage.Execute','BlockDamage._AssignDynamicVar','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized);
  const consumerEdges=!totalDescriptor&&!totalOwnScope&&(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage'));
+ if(totalDescriptor?.role==='block_damage_observer')for(const field of fields)field.required=false;
  return {schema_version:1,complete:false,raw_collection:'all',name:normalized,address:address.toString(),abi:'win64-gp',profile,arg_count:argCount,arg_mask:argMask,
   globals,fields,...(counterProjections?{projections:counterProjections}:{}),max_bytes:counterProjections?1048576:profile==='shield'?131072:65536,max_reads:counterProjections?65536:4096,
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
@@ -802,13 +867,13 @@ function nativeCapturePlan(name,address,metadata){
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
   ...(normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy?{shield_resource_modes:true}:{}),
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
-  ...(metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
+  ...(profile!=='diagnostic_observer'&&metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
   ...(normalized==='BattleController.set_state'?{force_cold_boundary:{phase:'leave',condition:'arg_equals',arg_index:1,value:2}}:{}),
   ...(normalized==='BattleController.ClearRunTimeData'?{force_cold_boundary:{phase:'leave',condition:'always'}}:{}),
   ...(normalized==='BattleController.Destroy'?{force_full_binding:{phase:'entry'}}:{}),
   // These producer checkpoints are mandatory profile operations. Engine must
   // reject installation until it can capture them, never ignore or sync-fallback.
-  required_projections:[...(consumerEdges?['consumer_edge_evidence']:['live_scope_guards']),
+  required_projections:profile==='diagnostic_observer'?[]:[...(consumerEdges?['consumer_edge_evidence']:['live_scope_guards']),
    'same_point_class_ancestry',...(profile==='modifier'?['open_parent_checkpoint',...(!normalized.endsWith('.OnTakeDamage')?['token_host_and_character_form']:[])]:[]),...(profile==='boundary'?['full_native_binding']:[]),...(profile==='shield'?['current_buff_and_blackboard_keys']:[])]};
 }
 function nativeTerminalCounterProjections(metadata){

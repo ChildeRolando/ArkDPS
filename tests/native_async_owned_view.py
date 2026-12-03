@@ -120,7 +120,7 @@ def run(binary, case):
             pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
             ready = pipe.request('initialize', token=fixture.token)
             capabilities = ready['ready']['capture_capabilities']
-            assert capabilities == dict(version=1, raw_collection='all', lowered_projections=[
+            assert capabilities == dict(version=1, raw_collection='all', diagnostic_observer_version=1, lowered_projections=[
                 'live_scope_guards', 'same_point_class_ancestry', 'open_parent_checkpoint',
                 'token_host_and_character_form', 'full_native_binding', 'current_buff_and_blackboard_keys', 'consumer_edge_evidence']), capabilities
             if case == 'positive':

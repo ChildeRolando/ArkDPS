@@ -1553,7 +1553,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     auto& call=lane->calls[lane->depth];
     call.hook=hook; call.mode_epoch=pinned_mode;
     call.apply_modifier=hook->capture_plan.apply_modifier; call.buff_damage=hook->capture_plan.buff_damage;
-    call.configuration=runtime.configurations.pin(pinned_mode);
+    call.configuration=hook->capture_plan.diagnostic_observer ? nullptr : runtime.configurations.pin(pinned_mode);
     callback_timer.stack_read();
     if (!capture_read(nullptr,frame->stack,&call.return_address,sizeof call.return_address)) { lanes.poison(LaneFault::invalid_stack); return hook->original; }
     const auto activity_begin=runtime.activity_generation.load(std::memory_order_acquire);
@@ -1633,11 +1633,8 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     header.return_value=frame->rax; header.return_address=call.return_address;
     header.scope_mode_epoch=runtime.capture_mode_epoch.load(std::memory_order_acquire);
     const auto requested=lanes.pending_publication.load(std::memory_order_acquire);
-    std::uint64_t unclaimed=0;
-    if (publication_claimable(requested,lanes.publication_attempts.load(std::memory_order_acquire),
-            runtime.active.load(std::memory_order_acquire))
-        && lanes.publication_claim.compare_exchange_strong(unclaimed,requested,std::memory_order_acq_rel)) {
-        lanes.publication_attempts.fetch_add(1,std::memory_order_relaxed);
+    if (claim_publication(hook->capture_plan,requested,runtime.active.load(std::memory_order_acquire),
+            lanes.publication_claim,lanes.publication_attempts)) {
         header.publication_request=requested;
     }
     header.captured_qpc=timing_state.enabled.load(std::memory_order_relaxed) ? ticks_now() : 0;

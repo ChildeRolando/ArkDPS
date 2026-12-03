@@ -14,7 +14,8 @@ inline constexpr std::array<const char*,7> capture_projection_names{{"live_scope
 inline nlohmann::json capture_capabilities(bool product_ready=false) {
     nlohmann::json names=nlohmann::json::array();
     if(product_ready)for(const auto* name:capture_projection_names)names.push_back(name);
-    return {{"version",1},{"raw_collection","all"},{"lowered_projections",std::move(names)}};
+    return {{"version",1},{"raw_collection","all"},{"lowered_projections",std::move(names)},
+        {"diagnostic_observer_version",1}};
 }
 
 struct ObservationValue {std::uint16_t offset=0;std::uint8_t kind=0;};
@@ -60,6 +61,7 @@ struct CompiledPlan {
     std::array<std::uint8_t,max_fields> field_stage{};
     std::array<bool,max_fields> publication_fields{};
     std::uint8_t ordinary_scope_edges=3;
+    bool diagnostic_observer=false;
     std::uint16_t zero_finish_clock_field=0;
     std::array<SavedEntryRoot, max_roots> entry_roots{};
     std::uint8_t entry_root_count=0;
@@ -361,6 +363,23 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         required_mask|=bit;
     }
     const auto profile=source.value("profile",std::string());
+    result.diagnostic_observer=profile=="diagnostic_observer";
+    if(result.diagnostic_observer) {
+        // A diagnostic edge owns only its callback fields and native topology.
+        // It cannot claim an existing business owner or attach shared graphs.
+        if(required_mask || result.apply_modifier || result.buff_damage || result.terminal_destroy
+                ||source.contains("hp_filter")||source.contains("entry_roots")||source.contains("cold_plan")
+                ||source.contains("force_cold_boundary")||source.contains("force_full_entry")
+                ||source.contains("force_full_binding")||source.contains("shield_copy_writeback")
+                ||source.contains("shield_resource_modes"))
+            throw std::runtime_error("diagnostic observer cannot claim business capture evidence");
+        for(unsigned i=0;i<result.plan->field_count;++i) {
+            const auto& field=result.plan->fields[i];
+            if(field.required || field.phase==Phase::checkpoint || field.root==Root::parent_ref
+                    ||result.publication_fields[i])
+                throw std::runtime_error("diagnostic observer requires optional own callback fields");
+        }
+    }
     const bool sampling=profile=="sampling_checkpoint";
     const bool production=sampling||profile=="modifier"||profile=="hp"||profile=="lifecycle"||profile=="skill_cast"
         ||profile=="skill_transition"||profile=="buff"||profile=="shield"||profile=="formula"||profile=="boundary";
@@ -370,7 +389,8 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
     if(buff_writeback&&(profile!="buff"||hook_name!="Buff.OnTakeDamage"||result.plan->arg_count!=2||result.plan->arg_mask!=3))
         throw std::runtime_error("shield copy writeback lacks the exact borrowed Buff Modifier");
     const bool shield_resources=source.value("shield_resource_modes",false);
-    if(shield_resources&&(profile!="shield"||hook_name!="BlockDamage.Execute"||result.plan->arg_count!=4||result.plan->arg_mask!=11))
+    if(shield_resources&&(profile!="shield"||hook_name!="BlockDamage.Execute"||result.plan->arg_count!=4
+            ||(result.plan->arg_mask!=11&&result.plan->arg_mask!=15)))
         throw std::runtime_error("shield resource modes lack the exact Execute Snapshot");
     const bool finish_callback=profile=="lifecycle"&&(hook_name=="Enemy.OnFinish"||hook_name=="Entity.OnFinish");
     const bool target_callback=hook_name=="Unit.OnTakeDamage"||hook_name=="Entity.OnTakeDamage";
@@ -382,7 +402,7 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
              ||hook_name=="Modifier.NewDamageModifierAfterCalculate"))))
         throw std::runtime_error("consumer edge evidence lacks a supported callback contract");
     if(consumer_edges&&(required_mask&1u))throw std::runtime_error("conflicting ordinary scope requirements");
-    result.ordinary_scope_edges=consumer_edges?(target_callback||shield_callback?2:0):3;
+    result.ordinary_scope_edges=result.diagnostic_observer?0:consumer_edges?(target_callback||shield_callback?2:0):3;
     const unsigned mandatory=(consumer_edges?66u:3u)|(sampling?16u:0u)
         |(profile=="modifier"?(target_callback?4u:12u):0u)|(profile=="boundary"?16u:0u)|(profile=="shield"?32u:0u);
     if(production && (required_mask&mandatory)!=mandatory)

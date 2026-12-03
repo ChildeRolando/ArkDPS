@@ -21,6 +21,15 @@ inline DirectHpReason direct_hp_reason(const CompiledPlan& plan,const RecordHead
 inline bool publication_claimable(std::uint64_t request,unsigned attempts,unsigned active) noexcept {
     return request && attempts<2 && active==1;
 }
+inline bool claim_publication(const CompiledPlan& plan,std::uint64_t request,unsigned active,
+                              std::atomic<std::uint64_t>& claim,std::atomic<unsigned>& attempts) noexcept {
+    if(plan.diagnostic_observer || !publication_claimable(request,attempts.load(std::memory_order_acquire),active))
+        return false;
+    std::uint64_t unclaimed=0;
+    if(!claim.compare_exchange_strong(unclaimed,request,std::memory_order_acq_rel))return false;
+    attempts.fetch_add(1,std::memory_order_relaxed);
+    return true;
+}
 // A physical root with no other active callback cannot begin inside a damage
 // settlement. Keep its transport boundaries so later nested callbacks and
 // concurrent activity remain visible; do not infer a C++ business scope.
@@ -70,6 +79,19 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 const CaptureConfiguration* config,
                                 ReadMemory reader, void* user,
                                 Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
+    if(base.diagnostic_observer) {
+        // Do not traverse or adopt warm, cold, parent or publication evidence,
+        // even when another owner has an outstanding publication request.
+        // Optional read/clock failures stay on their own field states. True
+        // malformed records/queue loss retain the ordinary global fail-closed path.
+        header.publication_request=header.configuration_id=header.scope_revision=header.publication_revision=header.cold_revision=0;
+        header.parent_checkpoint_count=0;header.scope_unavailable=true;
+        header.publication_captured=header.projection_candidate=header.zero_finish_cold=header.planned_hp_omission=false;
+        capture_begin(snapshot,phase,context,base.plan->max_bytes,base.plan->max_reads);
+        capture_append(*base.plan,phase,context,reader,user,snapshot);
+        capture_finalize(snapshot);
+        return;
+    }
     capture_begin(snapshot,phase,context,max_bytes,max_reads);
     InvocationState* invocation=lane && lane->depth ? &lane->calls[lane->depth-1] : nullptr;
     if(invocation && phase==Phase::entry)

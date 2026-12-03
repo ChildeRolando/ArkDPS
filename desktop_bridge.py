@@ -144,6 +144,131 @@ def _atomic_ledger_wire_enabled():
         return False
 
 
+_SHIELD_TOTAL_REASONS = ('platform_unverified', 'readiness_unavailable', 'entry_unavailable', 'entry_nonzero',
+ 'identity_changed', 'clock_changed', 'tail_missing', 'tail_order', 'hotfix_unverified',
+ 'virtual_unverified', 'receiver_changed', 'unbound_block', 'unsupported_block', 'block_unclosed',
+ 'assign_missing', 'assignment_changed', 'aggregate_changed', 'raw_overflow', 'layer_mismatch',
+ 'writer_observed', 'action_unverified', 'capture_unavailable', 'capacity', 'unbound_original')
+_SHIELD_TOTAL_STAGES = ('apply', 'unit', 'entity', 'sp', 'buff_container', 'buff', 'block', 'assign', 'mode_pre',
+ 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util', 'action_dispatch', 'lua', 'constructor',
+ 'assign_modifier', 'emit')
+
+_SHIELD_TRACE_ROLES = ('apply', 'buff', 'block', 'assign', 'entity', 'unit', 'sp', 'buff_container', 'container_getter',
+ 'mode_pre', 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util', 'unknown_action_util',
+ 'lua', 'constructor', 'assign_modifier', 'reset_action', 'action_dispatch', 'block_damage_observer')
+_SHIELD_TRACE_FIELDS = {'aliases': ['receiver', 'modifier', 'snapshot', 'node', 'blackboard', 'buff', 'source', 'target',
+             'returned', 'array'],
+ 'boolean_map': ['hotfixes'],
+ 'bounded_integer': {'array_count': [0, 64], 'slot': [0, 65535]},
+ 'byte': ['return_al', 'mode_dynamic', 'mode_negative', 'mode_fixed', 'filter_damage', 'show_number',
+          'use_source', 'filter_apply'],
+ 'class_indices64': ['node_classes'],
+ 'finite_number': ['dynamic_value', 'fixed_value', 'predicate_value'],
+ 'int32': ['type', 'target_type', 'delta_type', 'cancel', 'action_target_type'],
+ 'nullable_class_index': ['node_class_index'],
+ 'signed64_decimal': ['value_bits', 'extra_bits', 'resource_bits', 'absorbed_bits', 'fixed_time_bits'],
+ 'text200': ['predicate_key'],
+ 'unsigned32': ['cached_source_uid', 'cached_target_uid', 'source_uid', 'target_uid', 'flags', 'ignore_miss', 'ignore_cancel',
+                'source_type', 'damage_mask', 'apply_filter', 'clock_frame']}
+_SHIELD_TRACE_HOTFIXES = frozenset(('Modifier.__Hotfix0_get_targetType', 'Modifier.__Hotfix0_get_deltaType',
+ 'Modifier.__Hotfix0_set_deltaType', 'Modifier.__Hotfix0_get_isCancelled',
+ 'Modifier.__Hotfix0_get_isDamage', 'Modifier.__Hotfix0_get_target', 'Modifier.__Hotfix0_get_damageType',
+ 'Modifier.__Hotfix0_get_applyWay', 'Modifier.__Hotfix0_set_cancelReason',
+ 'Modifier.__Hotfix0_get_value', 'Modifier.__Hotfix0_set_value', 'Modifier.__Hotfix0_Cancel',
+ 'Modifier.__Hotfix0_CheckIgnoreCancel', 'Modifier.__Hotfix0__CheckIgnoreMiss',
+ 'Modifier.__Hotfix0_CheckSharedFlag', 'Blackboard.__Hotfix2_Assign', 'Blackboard.__Hotfix1_Assign',
+ 'Blackboard.__Hotfix0_GetFpOrDefault', 'Blackboard.__Hotfix0_TryGetFP',
+ 'Blackboard.__Hotfix0__TryGetNumber', 'Blackboard.__Hotfix0_GetStringOrDefault',
+ 'Blackboard.__Hotfix0_TryGetString', 'BlockDamage.__Hotfix0_Execute',
+ 'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
+ 'BlockDamage.__Hotfix0_get_showShieldUI', 'BlockDamage.__Hotfix0_get_damageMask'))
+
+
+def _project_shield_total_trace(raw):
+    """Validate detached instrumented-edge observations; never grant money authority."""
+    root_keys = {'version', 'domain', 'status', 'observer_ready', 'selection', 'selected',
+                 'root_dropped', 'bytes', 'aliases', 'edges'}
+    if type(raw) is not dict or set(raw) != root_keys:
+        return None
+
+    def integer(value, low, high):
+        return type(value) is int and low <= value <= high
+
+    def classes(value):
+        return (type(value) is list and len(value) <= 64
+                and all(item is None or integer(item, 0, 65535) for item in value))
+
+    selection, edges = raw['selection'], raw['edges']
+    selection_keys = {'reason', 'stage', 'node_class_index', 'positive_block', 'node_classes'}
+    if (type(raw['version']) is not int or raw['version'] != 1
+            or raw['domain'] != 'instrumented_edges_only'
+            or raw['status'] not in ('complete', 'truncated', 'unavailable')
+            or type(raw['observer_ready']) is not bool or type(raw['selected']) is not bool
+            or not integer(raw['root_dropped'], 0, 2147483647)
+            or not integer(raw['bytes'], 0, 65536) or not integer(raw['aliases'], 0, 4096)
+            or type(edges) is not list or len(edges) > 256
+            or type(selection) is not dict or not set(selection) <= selection_keys
+            or not selection_keys.difference({'node_classes'}) <= set(selection)
+            or selection['reason'] is not None and selection['reason'] not in _SHIELD_TOTAL_REASONS
+            or selection['stage'] is not None and selection['stage'] not in _SHIELD_TOTAL_STAGES
+            or selection['node_class_index'] is not None and not integer(selection['node_class_index'], 0, 65535)
+            or type(selection['positive_block']) is not bool
+            or 'node_classes' in selection and not classes(selection['node_classes'])):
+        return None
+    if (not raw['selected'] and (edges or raw['status'] != 'truncated' or raw['root_dropped'] == 0)
+            or raw['status'] == 'complete' and not raw['observer_ready']):
+        return None
+    edge_keys = {'order', 'invocation', 'parent', 'frame_id', 'role', 'edge', 'capture', 'observed'}
+    categories = {key: group for group, keys in _SHIELD_TRACE_FIELDS.items()
+                  for key in (keys if type(keys) is list else keys.keys())}
+    for order, edge in enumerate(edges, 1):
+        if (type(edge) is not dict or set(edge) != edge_keys or type(edge['order']) is not int
+                or edge['order'] != order or not integer(edge['invocation'], 1, 512)
+                or edge['parent'] is not None and not integer(edge['parent'], 1, 512)
+                or edge['frame_id'] is not None and not integer(edge['frame_id'], 1, 9007199254740991)
+                or edge['role'] not in _SHIELD_TRACE_ROLES or edge['edge'] not in ('entry', 'leave')
+                or edge['capture'] not in ('complete', 'unavailable')
+                or type(edge['observed']) is not dict or not set(edge['observed']) <= categories.keys()
+                or raw['status'] == 'complete' and edge['capture'] != 'complete'):
+            return None
+        for key, value in edge['observed'].items():
+            if value is None:
+                continue
+            group = categories[key]
+            if group == 'aliases':
+                valid = integer(value, 0, raw['aliases'])
+            elif group == 'signed64_decimal':
+                valid = (type(value) is str and re.fullmatch(r'(?:0|-?[1-9][0-9]{0,18})', value) is not None
+                         and -(2**63) <= int(value) < 2**63)
+            elif group in ('unsigned32', 'int32', 'byte', 'nullable_class_index'):
+                low, high = {'unsigned32': (0, 0xffffffff), 'int32': (-(2**31), 2**31-1),
+                             'byte': (0, 255), 'nullable_class_index': (0, 65535)}[group]
+                valid = integer(value, low, high)
+            elif group == 'bounded_integer':
+                valid = integer(value, *_SHIELD_TRACE_FIELDS[group][key])
+            elif group == 'finite_number':
+                valid = (type(value) is float and math.isfinite(value)
+                         or type(value) is int and -sys.float_info.max <= value <= sys.float_info.max)
+            elif group == 'text200':
+                valid = type(value) is str and len(value) <= 200
+            elif group == 'class_indices64':
+                valid = classes(value)
+            elif group == 'boolean_map':
+                valid = (type(value) is dict and set(value) <= _SHIELD_TRACE_HOTFIXES
+                         and all(item is None or type(item) is bool for item in value.values()))
+            else:
+                valid = False
+            if not valid:
+                return None
+    try:
+        # Enforce the actual wire size independently of the producer's conservative cost.
+        if len(json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')) > 65536:
+            return None
+    except (ValueError, UnicodeError, OverflowError):
+        return None
+    return deepcopy(raw)
+
+
 def _shadow_diagnostics(batch, *, limit):
     """Project bounded, pointer-free notes from the same batch as lifecycle replay."""
     if not isinstance(batch, dict) or not isinstance(batch.get('hp_context'), list):
@@ -187,15 +312,8 @@ def _shadow_diagnostics(batch, *, limit):
 
     def shield_total_capture(note):
         raw = note.get('shield_total_capture')
-        reasons = ('platform_unverified', 'readiness_unavailable', 'entry_unavailable', 'entry_nonzero',
-            'identity_changed', 'clock_changed', 'tail_missing', 'tail_order', 'hotfix_unverified',
-            'virtual_unverified', 'receiver_changed', 'unbound_block', 'unsupported_block',
-            'block_unclosed', 'assign_missing', 'assignment_changed', 'aggregate_changed', 'raw_overflow',
-            'layer_mismatch', 'writer_observed', 'action_unverified', 'capture_unavailable', 'capacity',
-            'unbound_original')
-        stages = ('apply', 'unit', 'entity', 'sp', 'buff_container', 'buff', 'block', 'assign',
-            'mode_pre', 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util',
-            'action_dispatch', 'lua', 'constructor', 'assign_modifier', 'emit')
+        reasons = _SHIELD_TOTAL_REASONS
+        stages = _SHIELD_TOTAL_STAGES
         gates = ('ActionNode.__Hotfix0_get_executeCondition', 'ActionUtil.__Hotfix0_CheckExecute',
             'ActionUtil.__Hotfix0_RunActions', 'BlockDamage.__Hotfix0_Execute',
             'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
@@ -293,6 +411,8 @@ def _shadow_diagnostics(batch, *, limit):
         return dict(version=raw['version'], finish_sequence=finish, hp_before=before, hp_after=after, hp_debit=debit,
                     zero_child_frames=entries, zero_child_exits=exits, issue=issue)
 
+    trace_roots = 0
+    trace_marker = False
     for note in batch['hp_context']:
         if len(rows) >= limit:
             break
@@ -379,6 +499,14 @@ def _shadow_diagnostics(batch, *, limit):
             row['component_capture'] = capture
         if total_capture is not None:
             row['shield_total_capture'] = total_capture
+        trace = _project_shield_total_trace(note.get('shield_total_trace'))
+        if trace is not None:
+            if trace['selected'] and trace_roots < 32:
+                row['shield_total_trace'] = trace
+                trace_roots += 1
+            elif not trace['selected'] and not trace_marker:
+                row['shield_total_trace'] = trace
+                trace_marker = True
         rows.append(row)
     return rows
 

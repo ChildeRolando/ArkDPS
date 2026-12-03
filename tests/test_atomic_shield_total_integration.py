@@ -1,4 +1,7 @@
-"""Actual v6 producer total-shield certificates through the business ledger.
+"""Synthetic v6 producer contracts through the actual business ledger.
+
+The inherited amounts and Assign order are not a native reachability oracle;
+passing these consumer tests does not establish a native positive-total chain.
 
 The new JavaScript fixture owns synthetic native inputs and invokes production
 callbacks. Deliberate legacy-wire overlays below test consumer compatibility;

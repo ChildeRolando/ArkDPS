@@ -1,4 +1,7 @@
 'use strict';
+// Synthetic contract/consumer fixture, not a native reachability oracle.
+// Its authored amounts and Assign-copy order are retained as audit evidence;
+// derived wrappers do not establish a complete native positive-total chain.
 // Extend only owned stand-in metadata before the unmodified production init.
 // No total readiness, receipt, capability or consumer decision is synthesized.
 const fs=require('node:fs'),vm=require('node:vm'),Module=require('node:module'),path=require('node:path');
@@ -162,7 +165,7 @@ function ownedDriver(h){
   skill_offsets:vm.runInContext('({...skillF})',c),factory_addresses:[]};
  for(const actor of [source,target])f.write(actor.add(0x148).readPointer(),f.ptr(classes.String));
  const held=require('./native_pc_owned_field_fixture.js').ownedFields(f,metadata);
- const failures=[],projectionFailures=[],ownedRead=c.__arkdpsOwnedRead;
+ const failures=[],projectionFailures=[],traceProjectionFailures=[],ownedRead=c.__arkdpsOwnedRead;
  c.__arkdpsOwnedRead=(address,size)=>{try{return ownedRead(address,size);}catch(error){
   failures.push({address:String(address),size,error:String(error)});throw error;}};
  c.totalFixtureClasses=f.totalClasses;
@@ -187,7 +190,19 @@ function ownedDriver(h){
    if(node.gate){own(p,8);const klass=held.old.readPointer.call(p).toString();
     const matched=node.gate==='exact'?klass===node.expected_class:node.expected_classes?.includes(klass);
     if(!matched)return;}
-   if(node.kind==='object'){
+   if(node.kind==='utf16'){
+    // Mirror native capture_string: own class/length, bound UTF16 units,
+    // copy exactly length*2 bytes, then close all three witnesses.
+    own(p,8);own(p.add(0x10),4);
+    assert.equal(held.old.readPointer.call(p).toString(),node.expected_class,'Projection string class');
+    const length=held.old.readS32.call(p.add(0x10));
+    assert(Number.isInteger(node.max_units)&&node.max_units>0&&node.max_units<=200,'Projection string cap');
+    assert(length>=0&&length<=node.max_units,'Projection string length');
+    const text=held.old.readUtf16String.call(p.add(0x14),length),bytes=new ArrayBuffer(length*2),view=new DataView(bytes);
+    for(let i=0;i<length;i++)view.setUint16(i*2,text.charCodeAt(i),true);
+    segments.push({field_id:field.field_id,role:field.role,checkpoint,address:p.add(0x14).toString(),bytes,status:'ok',guard_id:field.guard_id});
+    assert.equal(held.old.readUtf16String.call(p.add(0x14),length),text,'Projection string changed');
+   }else if(node.kind==='object'){
     if(node.bytes)own(p,node.bytes);for(let j=0;j<node.child_count;j++)visit(node.child_begin+j,p,depth+1);
    }else if(node.kind==='array'){
     own(p.add(node.count_offset),4);const count=held.old.readU32.call(p.add(node.count_offset));
@@ -204,7 +219,7 @@ function ownedDriver(h){
    assert(p,'Missing projection field root');for(const offset of field.pointer_offsets){copy(p.add(offset),8);p=held.old.readPointer.call(p.add(offset));}
    visit(field.projection_root,p.add(field.offset));
    return {segments,fields:[{field_id:field.field_id,role:field.role,checkpoint,status:'ok'}]};
-  }catch(error){projectionFailures.push({name:field.name,address:attempted?.toString(),size,error:String(error)});
+  }catch(error){(field.name.startsWith('trace.')?traceProjectionFailures:projectionFailures).push({name:field.name,address:attempted?.toString(),size,error:String(error)});
    for(const segment of segments)segment.status='unreadable';return {segments,fields:[{field_id:field.field_id,
    role:field.role,checkpoint,status:'field_unreadable',...(attempted?{attempted_address:attempted.toString(),attempted_size:size}:{})}]};}
  }
@@ -251,7 +266,8 @@ function ownedDriver(h){
   if(label==='buff'&&which==='leave')buffs.pop();
  }
  return {edge,finish(){const late=held.late();held.restore();return {complete,late_live_reads:late,
-  owned_read_failures:failures,projection_failures:projectionFailures};}};
+  owned_read_failures:failures,projection_failures:projectionFailures,
+  ...(traceProjectionFailures.length?{trace_projection_failures:traceProjectionFailures}:{})};}};
 }
 
 function run(mode='mixed',options={}){
