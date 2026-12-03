@@ -91,6 +91,10 @@ def main():
     for case in ['normal', 'fault', 'callback-recovery', 'allocation-recovery', 'capture-budget-recovery', 'graph-commit-proof', 'bare-exception', 'owned-copy-recovery',
                  'callback-envelope-allocation', 'owned-copy-envelope-allocation', 'owned-copy-legacy-poison',
                  'callback-diagnostic-allocation', 'callback-exception-allocation',
+                 'resource-entry', 'resource-arguments', 'resource-end', 'resource-batch-end', 'resource-stack',
+                 'resource-cleanup-stack', 'resource-reset-oom', 'resource-abort-oom',
+                 'resource-null', 'resource-forged', 'resource-lease', 'resource-nonce', 'resource-roles',
+                 'resource-config', 'resource-dirty', 'resource-structural',
                  'early', 'pending', 'string', 'nan', 'lease', 'health', 'nativefault', 'mode', 'phase',
                  'root', 'cp', 'hook', 'status', 'planned', 'false-health', 'no-cap', 'bool-cap', 'mutable-cap']:
         run = subprocess.run([str(binary), case], cwd=ROOT, capture_output=True, text=True, timeout=10)

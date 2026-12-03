@@ -20,7 +20,8 @@ from native_pc.native_event_runtime.smoke import Fixture, export_offsets
 from native_pc.native_hook_source import NativeRequestRejected
 
 
-CASES = ('error', 'null', 'unprintable', 'partial-append', 'provider-vm', 'provider-vm-swallowed')
+CASES = ('error', 'null', 'unprintable', 'partial-append', 'provider-vm', 'provider-vm-swallowed',
+         'dispatch-entry-vm')
 
 
 def replay_source(binary, mode):
@@ -36,8 +37,35 @@ const contract={schema_version:1,complete:true,name:'owned.replay.recovery',addr
 const commands=[MODE,'emit','emit','structural'];
 let commandIndex=0,pending='none',providerWarmRead=false,providerReadThrew=false,providerReadReturned=false;
 let providerPostFailureRead=false,heapFillBytes=0;
+let dispatchArmed=false,dispatchConstructorAttempted=false,dispatchConstructorSucceeded=false;
+let dispatchCallbackEntered=false,dispatchEntryTicket=null;
+if(MODE==='dispatch-entry-vm'){
+ const packed=__arkdpsPackedCaptureRecord;
+ __arkdpsPackedCaptureRecord=function(bytes){
+  if(!dispatchArmed)return packed(bytes);
+  const view=new DataView(bytes);
+  if(__arkdpsPackedNumber(view,18)!==0)return packed(bytes);
+  dispatchArmed=false;
+  dispatchEntryTicket=view.getBigUint64(0,true).toString();
+  const fillers=[],sizes=[1048576,65536,4096,256,64,16,8];
+  // Establish cleanup before consuming the VM heap. No provider operation or
+  // fabricated exception participates: the saved real constructor must fail.
+  try{
+   for(const size of sizes){
+    for(;;){
+     try{fillers.push(new ArrayBuffer(size));heapFillBytes+=size;}
+     catch(limit){break;}
+    }
+   }
+   dispatchConstructorAttempted=true;
+   const record=packed(bytes);
+   dispatchConstructorSucceeded=true;
+   return record;
+  }finally{fillers.length=0;}
+ };
+}
 const hook=Interceptor.attach(address,{arkdpsName:'owned.replay.recovery',arkdpsCaptureContract:contract,
- onEnter(){},onLeave(){
+ onEnter(){if(pending==='dispatch-entry-vm')dispatchCallbackEntered=true;},onLeave(){
   const command=pending;pending='none';
   if(command.startsWith('provider-vm')){
    const warm=__nativeOwnedRead('body',0,1,ownedAddress,8192);
@@ -89,7 +117,9 @@ rpc.exports={stop(){hook.detach();return {stopped:true};},ackEvents:n=>ownedCano
  captureControlStatus(){
   if(commandIndex>=commands.length)throw new Error('unexpected owned status request');
   pending=commands[commandIndex++];
-  return {ready:true,providerWarmRead,providerReadThrew,providerReadReturned,providerPostFailureRead,heapFillBytes};
+  if(pending==='dispatch-entry-vm')dispatchArmed=true;
+  return {ready:true,providerWarmRead,providerReadThrew,providerReadReturned,providerPostFailureRead,heapFillBytes,
+   dispatchConstructorAttempted,dispatchConstructorSucceeded,dispatchCallbackEntered,dispatchEntryTicket};
  }};
 send({ready:true,fixture:'owned-replay-recovery'});
 '''
@@ -119,6 +149,11 @@ def run_case(binary, mode):
                 assert failure['native_queue_failure_code'] == 11, failure
                 if mode.startswith('provider-vm'):
                     assert failure['runtime_failure'].get('vm_failure') is True, failure
+                if mode == 'dispatch-entry-vm':
+                    diagnostic = failure['runtime_failure']
+                    assert diagnostic.get('vm_exception_kind') == 1 and diagnostic.get('vm_failure') is True, failure
+                    assert diagnostic['record']['edge'] == 0, failure
+                    assert 'terminal_failure_code' not in diagnostic, failure
                 assert failure['native_queue_generation'] == 1 and not failure['stopped'], failure
                 assert fixture.command('snapshot')['code'] == installed
                 reset = pipe.request('queue_reset', generation=1)['native_queue_reset']
@@ -159,6 +194,11 @@ def run_case(binary, mode):
                     assert not armed['providerReadReturned'] and armed['heapFillBytes'] > 500 * 1024 * 1024, armed
                     if mode == 'provider-vm-swallowed':
                         assert armed['providerPostFailureRead'], armed
+                if mode == 'dispatch-entry-vm':
+                    assert armed['dispatchConstructorAttempted'] and not armed['dispatchConstructorSucceeded'], armed
+                    assert not armed['dispatchCallbackEntered'] and armed['heapFillBytes'] > 500 * 1024 * 1024, armed
+                    assert armed['dispatchEntryTicket'] == failure['runtime_failure']['record']['ticket'], (armed, failure)
+                    assert final_ack['acknowledged'] == 3
 
                 # A proven live-access violation remains fatal after successful recovery.
                 assert pipe.request('capture_status')['ready']
@@ -180,7 +220,8 @@ def run_case(binary, mode):
                         last_actual_ack_before_reset=1, resumed_after_reset=continued,
                         resumed_same_epoch=resumed, final_ack=final_ack['acknowledged'],
                         same_installed_hook=True, structural_failure=fatal,
-                        provider_vm=armed if mode.startswith('provider-vm') else None)
+                        provider_vm=armed if mode.startswith('provider-vm') else None,
+                        dispatch_vm=armed if mode == 'dispatch-entry-vm' else None)
         finally:
             if pipe is not None:
                 pipe.close()

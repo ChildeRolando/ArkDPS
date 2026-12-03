@@ -73,9 +73,9 @@ ARK-6 生命周期接入补入同一固定提交 `5734c30bf54780056ff75850538032
 `native_pc/native_event_runtime/build.py` 使用 [QuickJS 2025-09-13](https://bellard.org/quickjs/)（MIT）、
 [MinHook 1.3.4](https://github.com/TsudaKageyu/minhook/releases/tag/v1.3.4)（BSD 许可，含 HDE 声明）和
 [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3)（MIT）。构建期下载源档，固定 SHA-256 核验；
-原许可文本与来源摘要随 `ArkDPS.NativeEvents.dll`、构建清单及六份运行时源码一同进入标准便携包。加载前核对各文件与发布清单的摘要。
+原许可文本与来源摘要随 `ArkDPS.NativeEvents.dll`、构建清单、运行时源码与补丁一同进入标准便携包。加载前核对各文件与发布清单的摘要。
 
-QuickJS 带有本地[内建惰性属性恢复补丁](native_pc/native_event_runtime/quickjs-2025-09-13-autoinit-retry.json)：内建属性构造失败时保留可重试状态，未发布的部分值在失败时释放。补丁仅按固定版本、原始源码摘要及唯一片段应用，摘要随构建清单记录；上游许可原文保留不变。[故障范围与验证记录](docs/arkpie-recovery-protocol-plan.md#ark-37-全失败路径作用域复核2026-12-03)。
+QuickJS 带有本地[资源恢复补丁](native_pc/native_event_runtime/quickjs-2025-09-13-autoinit-retry.json)：内建属性构造失败时保留可重试状态，未发布的部分值在失败时释放；每个上下文预分配内存与栈耗尽异常，原生端按对象身份识别，避免错误构造再次耗尽内存后失去原始故障类别。补丁同时约束 C 源码与头文件的固定版本、原始摘要及唯一替换片段，摘要随构建清单记录；上游许可原文保留不变。[故障范围与验证记录](docs/arkpie-recovery-protocol-plan.md#ark-37-全失败路径作用域复核2026-12-03)。
 
 ## 已封存的 ARK-14 旧 Tk 候选运行时
 

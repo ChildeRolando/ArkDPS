@@ -68,6 +68,7 @@ int main(int argc,char** argv) {
     const bool missing_pending=mode=="missing_pending";
     const bool fail_on_entry=formatting_failure||resource_failure||missing_pending;
     auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
+    assert(JS_ArkDpsPrepareResourceErrors(c)==0);
     constexpr std::size_t product_heap_limit=512*1024*1024;
     JS_SetMemoryLimit(r.runtime,product_heap_limit);
     JS_SetMaxStackSize(r.runtime,256*1024);

@@ -1,8 +1,12 @@
 {
   "version": "2025-09-13",
-  "source_sha256": "f1c17b0c9bda1e7e7a3436f3b426085962d361294c5ada2a21b719ac39287170",
+  "source_sha256": {
+    "quickjs.c": "f1c17b0c9bda1e7e7a3436f3b426085962d361294c5ada2a21b719ac39287170",
+    "quickjs.h": "ad3455cafab56a036e5b94c8e6915e653a09f48e32e72cb66f0d0775047a7bb5"
+  },
   "hunks": [
     {
+      "target": "quickjs.c",
       "name": "JS_AutoInitProperty",
       "before": [
         "    val = func(realm, p, prop, pr->u.init.opaque);",
@@ -21,6 +25,7 @@
       ]
     },
     {
+      "target": "quickjs.c",
       "name": "JS_InstantiateFunctionListItem2",
       "before": [
         "    case JS_DEF_OBJECT:",
@@ -53,6 +58,206 @@
         "    }",
         "    return val;",
         "}"
+      ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "JSContext resource errors",
+      "before": [
+        "    JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];",
+        "    JSValue iterator_proto;"
+      ],
+      "after": [
+        "    JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];",
+        "    JSValue arkdps_out_of_memory;",
+        "    JSValue arkdps_stack_overflow;",
+        "    JSValue iterator_proto;"
+      ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "JS_NewContextRaw resource initialization",
+      "before": [
+        "    ctx = js_mallocz_rt(rt, sizeof(JSContext));",
+        "    if (!ctx)",
+        "        return NULL;",
+        "    ctx->header.ref_count = 1;"
+      ],
+      "after": [
+        "    ctx = js_mallocz_rt(rt, sizeof(JSContext));",
+        "    if (!ctx)",
+        "        return NULL;",
+        "    ctx->arkdps_out_of_memory = JS_UNDEFINED;",
+        "    ctx->arkdps_stack_overflow = JS_UNDEFINED;",
+        "    ctx->header.ref_count = 1;"
+      ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "JS_MarkContext resource errors",
+      "before": [
+        "    JS_MarkValue(rt, ctx->array_proto_values, mark_func);",
+        "    for(i = 0; i < JS_NATIVE_ERROR_COUNT; i++) {"
+      ],
+      "after": [
+        "    JS_MarkValue(rt, ctx->array_proto_values, mark_func);",
+        "    JS_MarkValue(rt, ctx->arkdps_out_of_memory, mark_func);",
+        "    JS_MarkValue(rt, ctx->arkdps_stack_overflow, mark_func);",
+        "    for(i = 0; i < JS_NATIVE_ERROR_COUNT; i++) {"
+      ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "JS_FreeContext resource errors",
+      "before": [
+        "    for(i = 0; i < JS_NATIVE_ERROR_COUNT; i++) {",
+        "        JS_FreeValue(ctx, ctx->native_error_proto[i]);",
+        "    }"
+      ],
+      "after": [
+        "    JS_FreeValue(ctx, ctx->arkdps_out_of_memory);",
+        "    JS_FreeValue(ctx, ctx->arkdps_stack_overflow);",
+        "    for(i = 0; i < JS_NATIVE_ERROR_COUNT; i++) {",
+        "        JS_FreeValue(ctx, ctx->native_error_proto[i]);",
+        "    }"
+      ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "JS_ThrowError2 resource marker preservation",
+      "before": [
+        "    if (unlikely(JS_IsException(obj))) {",
+        "        /* out of memory: throw JS_NULL to avoid recursing */",
+        "        obj = JS_NULL;",
+        "    } else {",
+        "        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message,",
+        "                               JS_NewString(ctx, buf),",
+        "                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);"
+      ],
+      "after": [
+        "    if (unlikely(JS_IsException(obj))) {",
+        "        if (JS_ArkDpsResourceErrorKind(ctx, ctx->rt->current_exception))",
+        "            return JS_EXCEPTION;",
+        "        /* out of memory: throw JS_NULL to avoid recursing */",
+        "        obj = JS_NULL;",
+        "    } else {",
+        "        JSValue message = JS_NewString(ctx, buf);",
+        "        if (JS_IsException(message) &&",
+        "            JS_ArkDpsResourceErrorKind(ctx, ctx->rt->current_exception)) {",
+        "            JS_FreeValue(ctx, obj);",
+        "            return JS_EXCEPTION;",
+        "        }",
+        "        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, message,",
+        "                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);",
+        "        if (JS_ArkDpsResourceErrorKind(ctx, ctx->rt->current_exception)) {",
+        "            JS_FreeValue(ctx, obj);",
+        "            return JS_EXCEPTION;",
+        "        }"
+      ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "resource error preparation, identity and throw",
+      "before": [
+        "JSValue JS_ThrowOutOfMemory(JSContext *ctx)",
+        "{",
+        "    JSRuntime *rt = ctx->rt;",
+        "    if (!rt->in_out_of_memory) {",
+        "        rt->in_out_of_memory = TRUE;",
+        "        JS_ThrowInternalError(ctx, \"out of memory\");",
+        "        rt->in_out_of_memory = FALSE;",
+        "    }",
+        "    return JS_EXCEPTION;",
+        "}",
+        "",
+        "static JSValue JS_ThrowStackOverflow(JSContext *ctx)",
+        "{",
+        "    return JS_ThrowInternalError(ctx, \"stack overflow\");",
+        "}"
+      ],
+      "after": [
+        "/* These internal errors are prepared before the ArkDPS worker replays. */",
+        "static JSValue js_arkdps_new_resource_error(JSContext *ctx, const char *message)",
+        "{",
+        "    JSValue error = JS_NewObjectProtoClass(ctx, ctx->native_error_proto[JS_INTERNAL_ERROR],",
+        "                                          JS_CLASS_ERROR);",
+        "    JSValue text;",
+        "    if (JS_IsException(error))",
+        "        return error;",
+        "    text = JS_NewString(ctx, message);",
+        "    if (JS_IsException(text) ||",
+        "        JS_DefinePropertyValue(ctx, error, JS_ATOM_message, text, JS_PROP_THROW) <= 0 ||",
+        "        JS_DefinePropertyValue(ctx, error, JS_ATOM_stack, JS_UNDEFINED, JS_PROP_THROW) <= 0 ||",
+        "        JS_PreventExtensions(ctx, error) <= 0) {",
+        "        JS_FreeValue(ctx, error);",
+        "        return JS_EXCEPTION;",
+        "    }",
+        "    return error;",
+        "}",
+        "",
+        "int JS_ArkDpsPrepareResourceErrors(JSContext *ctx)",
+        "{",
+        "    JSValue oom, stack;",
+        "    if (!JS_IsUndefined(ctx->arkdps_out_of_memory))",
+        "        return 0;",
+        "    oom = js_arkdps_new_resource_error(ctx, \"out of memory\");",
+        "    if (JS_IsException(oom))",
+        "        return -1;",
+        "    stack = js_arkdps_new_resource_error(ctx, \"stack overflow\");",
+        "    if (JS_IsException(stack)) {",
+        "        JS_FreeValue(ctx, oom);",
+        "        return -1;",
+        "    }",
+        "    ctx->arkdps_out_of_memory = oom;",
+        "    ctx->arkdps_stack_overflow = stack;",
+        "    return 0;",
+        "}",
+        "",
+        "int JS_ArkDpsResourceErrorKind(JSContext *ctx, JSValueConst value)",
+        "{",
+        "    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT)",
+        "        return 0;",
+        "    if (!JS_IsUndefined(ctx->arkdps_out_of_memory) &&",
+        "        JS_VALUE_GET_PTR(value) == JS_VALUE_GET_PTR(ctx->arkdps_out_of_memory))",
+        "        return 1;",
+        "    if (!JS_IsUndefined(ctx->arkdps_stack_overflow) &&",
+        "        JS_VALUE_GET_PTR(value) == JS_VALUE_GET_PTR(ctx->arkdps_stack_overflow))",
+        "        return 2;",
+        "    return 0;",
+        "}",
+        "",
+        "JSValue JS_ThrowOutOfMemory(JSContext *ctx)",
+        "{",
+        "    JSRuntime *rt = ctx->rt;",
+        "    if (!JS_IsUndefined(ctx->arkdps_out_of_memory))",
+        "        return JS_Throw(ctx, JS_DupValue(ctx, ctx->arkdps_out_of_memory));",
+        "    if (!rt->in_out_of_memory) {",
+        "        rt->in_out_of_memory = TRUE;",
+        "        JS_ThrowInternalError(ctx, \"out of memory\");",
+        "        rt->in_out_of_memory = FALSE;",
+        "    }",
+        "    return JS_EXCEPTION;",
+        "}",
+        "",
+        "static JSValue JS_ThrowStackOverflow(JSContext *ctx)",
+        "{",
+        "    if (!JS_IsUndefined(ctx->arkdps_stack_overflow))",
+        "        return JS_Throw(ctx, JS_DupValue(ctx, ctx->arkdps_stack_overflow));",
+        "    return JS_ThrowInternalError(ctx, \"stack overflow\");",
+        "}"
+      ]
+    },
+    {
+      "target": "quickjs.h",
+      "name": "resource error API",
+      "before": [
+        "JSValue JS_ThrowOutOfMemory(JSContext *ctx);"
+      ],
+      "after": [
+        "JSValue JS_ThrowOutOfMemory(JSContext *ctx);",
+        "int JS_ArkDpsPrepareResourceErrors(JSContext *ctx);",
+        "/* 0 = ordinary value, 1 = memory exhaustion, 2 = stack exhaustion. */",
+        "int JS_ArkDpsResourceErrorKind(JSContext *ctx, JSValueConst value);"
       ]
     }
   ]

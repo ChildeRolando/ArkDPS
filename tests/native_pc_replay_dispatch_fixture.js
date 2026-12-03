@@ -256,13 +256,48 @@ const rejectedSample=throws(()=>__arkdpsSamplingDispatch({...samplingOwner},()=>
 lease=false;
 const rejectedLease=throws(()=>__arkdpsSamplingDispatch(samplingOwner,()=>{}));
 globalThis.sampling=[sampling[0],sampling[1],markers.length-marksBeforeSampling,rejectedSample,rejectedLease];
+globalThis.samplingFaults=markers.slice(marksBeforeSampling);
 `,sealed);
 for(const [key,expected] of Object.entries({
  essential:[false,1,true,null,0],optional:[true,null,null,1],legacy:[true,null,'Error: native owned unreadable 8',2],
- invariant:[null,'event store sequence gap'],sampling:[null,true,0,true,true],
+ invariant:[null,'event store sequence gap'],sampling:[null,true,1,true,true],
  invalid:[[false,1,true,'invalid amount',12,null],[false,1,true,'invalid amount',12,null]],
  invalidLegacy:[true,null,false,'invalid amount',12,null]
 }))assert.deepEqual(JSON.parse(JSON.stringify(sealed[key])),expected,key);
+assert.deepEqual(JSON.parse(JSON.stringify(sealed.samplingFaults)),[[1,31,0,-1]]);
+
+const abortOwner=vm.createContext({});
+vm.runInContext(`
+ let allowResourceAbort=false,expectedResourceTicket='17';
+ function __pid(){return 1;}function __nativeActive(){return 0;}
+ function __nativeReplayResourceAbortAllowed(ticket){return allowResourceAbort&&(ticket===null||ticket===expectedResourceTicket);}
+ function __nativeOwnedLease(ticket){return ticket==='17';}
+ function __nativeOwnedStatus(){return 0;}
+ function __nativeOwnedRead(){}function __nativeOwnedScalar(){}function __nativeOwnedPoint(){}
+`,abortOwner);
+vm.runInContext(fs.readFileSync('native_pc/native_event_runtime/bridge.js','utf8'),abortOwner);
+vm.runInContext(`
+ const abortRecord={version:1,native_view:true,ticket:'17',edge:'entry',checkpoint:0};
+ __arkdpsReplayBegin(abortRecord);const escaped=__arkdpsHpIoToken();
+ const denied=__arkdpsAbortReplayResourceFailure();
+ const preserved=__arkdpsReplayActive()&&escaped.hp_io_active;
+ allowResourceAbort=true;
+ expectedResourceTicket='18';
+ const wrongTicketDenied=__arkdpsAbortReplayResourceFailure()===false&&__arkdpsReplayActive()&&escaped.hp_io_active;
+ expectedResourceTicket='17';
+ globalThis.__nativeReplayResourceAbortAllowed=()=>false;
+ const retired=__arkdpsAbortReplayResourceFailure();
+ const revoked=!__arkdpsReplayActive()&&escaped.hp_io_active===false;
+ __arkdpsReplayBegin(abortRecord);
+ try{__arkdpsReplayGap('native owned structural status');}catch(ignored){}
+ const dirtyDenied=__arkdpsAbortReplayResourceFailure()===false&&__arkdpsReplayActive();
+ __arkdpsReplayEnd(true);
+ __arkdpsReplayBegin(abortRecord);const unsafe=__arkdpsHpIoToken();unsafe.queueRecoveryUnsafe=true;
+ const unsafeDenied=__arkdpsAbortReplayResourceFailure()===false&&__arkdpsReplayActive()&&unsafe.hp_io_active;
+ __arkdpsReplayEnd(true);
+ globalThis.abortFacts=[denied,preserved,wrongTicketDenied,retired,revoked,dirtyDenied,unsafeDenied,__arkdpsAbortReplayResourceFailure()];
+`,abortOwner);
+assert.deepEqual(JSON.parse(JSON.stringify(abortOwner.abortFacts)),[false,true,true,true,true,true,true,true]);
 
 const graphAdapter=fs.readFileSync('event_probe_native_pc.js','utf8');
 const scopeCommit=graphAdapter.slice(graphAdapter.indexOf('function commitNativeCaptureScope('),graphAdapter.indexOf('function publishNativeCaptureScope('));

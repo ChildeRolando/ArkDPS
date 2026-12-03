@@ -397,10 +397,25 @@ ARK-32 用此合同验证 I/O 交接，ARK-34 用既有回执和候选验证跨�
 
 本轮已执行的宿主、Node 发布及相关所有权组合回归为 **551 passed**；其中 Node 的分配错误是受控模拟，不作为真实 QuickJS OOM 或游戏行为证据。表中的原生 C++、真实 DLL/管道新场景须由同一候选提交的共享 Windows CI 留存结果；单列测试入口不代表本轮已经运行通过。
 
-QuickJS 本地补丁只接受固定源档的原始 `quickjs.c` 摘要 `f1c17b0c9bda1e7e7a3436f3b426085962d361294c5ada2a21b719ac39287170`，两个替换片段均须唯一匹配。DLL 构建和引擎 CI 复用同一应用函数；补丁文件纳入运行时源码及构建清单摘要，不能把未补丁缓存对象与已补丁候选混用。该根因已在本轮自有进程首次 OOM 对照中确证，仍不等于已经证明用户旧实机回合的唯一原因。
+QuickJS 本地补丁只接受固定源档的原始 `quickjs.c` 摘要 `f1c17b0c9bda1e7e7a3436f3b426085962d361294c5ada2a21b719ac39287170`，C 源码与头文件各自核对原始摘要，每个替换片段均须唯一匹配。DLL 构建和引擎 CI 复用同一应用函数；补丁文件纳入运行时源码及构建清单摘要，不能把未补丁缓存对象与已补丁候选混用。该根因已在本轮自有进程首次 OOM 对照中确证，仍不等于已经证明用户旧实机回合的唯一原因。
 
 本地未补丁负例位于 `runtime/ark37-native-failure-audit/final-sampling-8-pass/sampling--journal-resource.log`，受控诊断副本为 `runtime/ark37-native-failure-audit/sampling-resource-debug/run4.log`：首调用返回异常且 pending 存在，异常值为 VM OOM 的 `null`；第二调用在 authority `consume` 报 `not a function`，journal serial、rawClosed、samplingSerial、发布、读及 ACK 水位均仍为零。这些是同一自有运行时的失败链记录，不能单独作为实机归因。
 
 补丁后本地验证已通过 31 项真实引擎回放、8 项采样发布。三类惰性属性各扫描 `0..4096` 字节余量，共 12,291 个预算点，779 次真实 OOM 均在恢复内存后从同一属性重试成功，包含函数自身的 name/length 和对象子属性完整性；同一夹具换回未补丁对象文件，在首次 OOM 后即失败。回执分别保留于 `runtime/ark37-native-failure-audit/patched-bounded-31/`、`patched-sampling-8/` 和 `runtime/ark37-quickjs-ci-gate-check/quickjs-lazy/`。共享 Windows 门禁还会从同一提交重编并保存这些专项结果，以及精确候选 ZIP 内 DLL 的五套恢复验证。
 
 本轮能证明上述过度升级路径存在，并能用固定输入和故障注入验证其作用域。用户实机第八回合中断的旧回执尚不足以唯一确定具体首因；不能把修复了 VM 转换、发布分配或图事务路径等同于已经证明该回合由其中某一条触发。实机候选仍须在游戏和 ArkDPS 都不重启的条件下验证恢复后继续收事件，同时保留真实缺口、原 ACK 及首因诊断。
+
+
+## ccc69be 第八回合复验与回放外壳资源边界（2026-12-03）
+
+用户再次报告第八回合中断。新候选的真实日志确认 `ccc69be`，原生进程出生身份持续相同。北京时间 09:58:12.507908，`BObject.OnRecycle` 的进入记录 `ticket=250619` 在 JS 分发期间失败，回执为 `stage=6/cause=3/replay_step=4`，没有 `first_fault`、`vm_failure` 或原始 `native_failure_code`，稍后查询追加的 `terminal_failure_code=6` 来自通用异常升级，不能反推此前已有具体结构损坏。完整管道回复为 289 字节；此前只有 14 条待归约记录，压力 `failure_code=0`。最后成功样本包含事件 `8199..8202`，紧随 ACK 成功；ACK 数值本身未直接写入该 timing 日志。固定行前缀及来源核验见本地 `runtime/ark37-round8-ccc69be/report.md`。原始正在增长的文件未改动。
+
+冻结的 ccc69be 引擎与真实 QuickJS 可以分别用分发入口内存不足和栈耗尽复现完全相同的诊断指纹，且业务回调均未进入。它们证明回放外壳资源失败仍被过度升级，不能唯一确定现场属于哪种资源异常。待修的空隙包括 packed record/Begin、入口参数以及成功 End 后的结果构造；只包住业务 callback 无法覆盖这些位置。
+
+固定版本 VM 为每个上下文准备两枚不可扩展的真实 Error 对象，message/stack 为只读属性。真正 OOM 或栈溢出由原生实现抛出这些对象；普通 Error 文案、裸 null 或其他上下文的对象不授予资源恢复权限。错误对象及必需消息本身构造失败时保留已有的资源身份；可选 backtrace 的失败不改变先前普通 Error 的类别。注册失败不部分提交，标记随上下文 GC 标记并在释放时回收。
+
+原生回放核对当前 ticket、nonce、plan、role、mode、配置和完整性后，才把确切 VM 资源异常归入队列恢复。未完成图提交、unsafe、结构首因、错误 lease 和 terminal fault 仍优先。JS 原生结构守卫在分配 Error 前记录有限首因，Begin 的候选状态全部准备完成后才发布，受控批次清理先撤销 state 引用再执行可能分配的容器操作。
+
+资源恢复先关闭队列写入并等待安静，原生视图与接收者退休后，只有重置调用局部 armed 的原生权限，才允许清理对应失败 ticket/nonce 的桥接上下文。清理或 reducer 重置再次遇到确切资源异常时，保留旧世代、关闭写入及原真实 ACK，后续同代重试；合法 floor 回执后才提交原生换代。错误 ticket、nonce、结构或 unsafe 状态不获得清理权限。
+
+`vm_exception_kind` 仅保留 `1`（原生 OOM 对象）或 `2`（原生栈溢出对象）。配套 `vm_memory_bytes` 是原生识别该对象时的 QuickJS malloc_size；异常传播的 finally 可能已释放临时对象，它不是失败瞬间峰值，也不代表栈用量。它们作诊断记录，宿主不据此自行授予 ACK 或重置资格。真实引擎正负例由 `owned_bounded_replay_test.cpp` 执行；精确包内 DLL 另验证 `dispatch-entry-vm`，要求真实构造失败、业务回调未进入、同钩恢复与真实 ACK 延续。最终结果以同一候选的共享 Windows 回执及后续实机复验为准。

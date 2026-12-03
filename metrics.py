@@ -290,6 +290,12 @@ def sanitize_native_runtime_failure(data):
         result['replay_step'] = data['replay_step']
     if data.get('vm_failure') is True:
         result['vm_failure'] = True
+    vm_kind = data.get('vm_exception_kind')
+    if type(vm_kind) is int and vm_kind in (1, 2):
+        result['vm_exception_kind'] = vm_kind
+        vm_memory = data.get('vm_memory_bytes')
+        if type(vm_memory) is int and 0 <= vm_memory <= 2**64 - 1:
+            result['vm_memory_bytes'] = vm_memory
     fault = data.get('first_fault')
     if (type(fault) is dict and type(fault.get('site')) is int and 1 <= fault['site'] <= 3
             and type(fault.get('reason')) is int and 0 <= fault['reason'] <= 31

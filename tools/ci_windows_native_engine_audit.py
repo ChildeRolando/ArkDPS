@@ -55,10 +55,10 @@ def validate_quickjs_lazy(stage, output, compiler, env, patch_hash):
     status = run_suite([str(binary)], log, env)
     if status:
         return status
-    if ('PASS_QUICKJS_LAZY_RETRY cases=3' not in log.read_text(encoding='utf-8').splitlines()
+    if ('PASS_QUICKJS_LAZY_RETRY cases=4' not in log.read_text(encoding='utf-8').splitlines()
             or sha256(source.read_bytes()).hexdigest() != source_hash):
         return 1
-    receipt = {'pass': True, 'case_count': 3, 'source_sha256': {source_name: source_hash},
+    receipt = {'pass': True, 'case_count': 4, 'source_sha256': {source_name: source_hash},
                'binary_sha256': sha256(binary.read_bytes()).hexdigest(), 'quickjs_patch_sha256': patch_hash,
                'command': command}
     (output / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')

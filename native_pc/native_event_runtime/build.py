@@ -109,17 +109,29 @@ def apply_quickjs_patch(quickjs, patch_bytes):
     patch = json.loads(patch_bytes)
     if (quickjs / 'VERSION').read_text(encoding='ascii').strip() != patch['version']:
         raise ValueError('QuickJS patch version mismatch')
-    source = quickjs / 'quickjs.c'
-    text = source.read_bytes()
-    if sha256(text).hexdigest() != patch['source_sha256']:
-        raise ValueError('QuickJS patch requires the pristine pinned source')
+    hashes = patch['source_sha256']
+    if set(hashes) != {'quickjs.c', 'quickjs.h'}:
+        raise ValueError('unexpected QuickJS patch targets')
+    pristine = {name: (quickjs / name).read_bytes() for name in hashes}
+    if any(sha256(text).hexdigest() != hashes[name] for name, text in pristine.items()):
+        raise ValueError('QuickJS patch requires the pristine pinned sources')
+    patched = pristine.copy()
     for hunk in patch['hunks']:
+        target = hunk['target']
+        if target not in patched:
+            raise ValueError(f'unexpected QuickJS patch target: {target}')
+        text = patched[target]
         before = ('\n'.join(hunk['before']) + '\n').encode('ascii')
         after = ('\n'.join(hunk['after']) + '\n').encode('ascii')
         if text.count(before) != 1:
             raise ValueError(f"QuickJS patch anchor is not unique: {hunk['name']}")
-        text = text.replace(before, after, 1)
-    source.write_bytes(text)
+        patched[target] = text.replace(before, after, 1)
+    if any(text == pristine[name] for name, text in patched.items()):
+        raise ValueError('QuickJS patch must update every target')
+    # Only now write the private build stage. A failed write abandons the
+    # stage before a compiler can use either file.
+    for name, text in patched.items():
+        (quickjs / name).write_bytes(text)
 
 
 def native_c_flags(quickjs, minhook_include):

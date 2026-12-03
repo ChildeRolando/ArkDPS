@@ -28,6 +28,7 @@ static JSValue eval(JSContext* c,const std::string& text,const char* file="event
 int main(int argc,char** argv) {
     const std::string mode=argc>1?argv[1]:"normal";
     auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
+    assert(JS_ArkDpsPrepareResourceErrors(c)==0);
     CaptureLanes::Config config;config.lane_queue={16,65536};config.spill={16,65536};
     r.lanes=std::make_unique<CaptureLanes>(config);r.initialized=true;
     owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);});

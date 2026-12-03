@@ -67,6 +67,50 @@ static JSValue certify_replay_then_allocate(JSContext* c,JSValueConst receiver,i
  }
  return result;
 }
+// Faults are injected only into this process's actual QuickJS calls.
+static std::string resource_test_mode;
+static JSValue resource_original=JS_UNDEFINED,resource_reset_original=JS_UNDEFINED;
+static bool resource_first=true,resource_limit_armed=true,resource_retry_armed=true;
+static JSValue resource_limit(JSContext*,JSValueConst,int count,JSValueConst* args){
+ if(!resource_limit_armed)return JS_UNDEFINED;
+ resource_limit_armed=false;std::int32_t kind=0;if(count)JS_ToInt32(state().context,&kind,args[0]);
+ if(kind==2)JS_SetMaxStackSize(state().runtime,1);else JS_SetMemoryLimit(state().runtime,1);
+ return JS_UNDEFINED;
+}
+static JSValue resource_dispatch(JSContext* c,JSValueConst,int count,JSValueConst* args){
+ const bool first=resource_first;resource_first=false;
+ if(first&&resource_test_mode=="resource-null")return JS_Throw(c,JS_NULL);
+ if(first&&resource_test_mode=="resource-forged")return JS_ThrowInternalError(c,"out of memory");
+ const bool nested=resource_test_mode=="resource-arguments"||resource_test_mode=="resource-end"
+     ||resource_test_mode=="resource-batch-end"||resource_test_mode=="resource-cleanup-stack"
+     ||resource_test_mode=="resource-abort-oom";
+ if(first&&!nested){
+  if(resource_test_mode=="resource-stack")JS_SetMaxStackSize(state().runtime,1);
+  else JS_SetMemoryLimit(state().runtime,1);
+ }
+ auto answer=JS_Call(c,resource_original,JS_UNDEFINED,count,args);
+ JS_SetMemoryLimit(state().runtime,std::numeric_limits<std::size_t>::max());
+ JS_SetMaxStackSize(state().runtime,256*1024);
+ if(first){
+  auto& owner=owned::binding();
+  if(resource_test_mode=="resource-lease")++owner.ticket;
+  if(resource_test_mode=="resource-nonce")++owner.lease_nonce;
+  if(resource_test_mode=="resource-roles")owner.roles=nullptr;
+  if(resource_test_mode=="resource-config")++owner.scope_revision;
+  if(resource_test_mode=="resource-dirty")state().replay_unsafe=true;
+  if(resource_test_mode=="resource-structural")state().replay_fault.site=1;
+ }
+ return answer;
+}
+static JSValue resource_reset_retry(JSContext* c,JSValueConst,int count,JSValueConst* args){
+ auto answer=JS_Call(c,resource_reset_original,JS_UNDEFINED,count,args);
+ if(resource_retry_armed&&!JS_IsException(answer)){
+  resource_retry_armed=false;JS_SetMemoryLimit(state().runtime,1);
+  auto failed=JS_NewObject(c);JS_SetMemoryLimit(state().runtime,std::numeric_limits<std::size_t>::max());
+  assert(JS_IsException(failed)&&JS_HasException(c));JS_FreeValue(c,answer);return failed;
+ }
+ return answer;
+}
 static void graph_commit_proof(JSContext* c){
  auto& runtime=state();
  const auto graph=[](unsigned revision){return Json{{"version",1},{"revision",revision},{"mode_epoch",0},
@@ -118,6 +162,7 @@ static void graph_commit_proof(JSContext* c){
 }
 int main(int argc,char** argv){
  const std::string test_mode=argc>1?argv[1]:"normal";const bool fault=test_mode=="fault";
+ const bool resource_case=test_mode.rfind("resource-",0)==0;resource_test_mode=test_mode;
  const bool batch_envelope=test_mode=="callback-envelope-allocation";
  const bool copy_envelope=test_mode=="owned-copy-envelope-allocation";
  const bool diagnostic_allocation=test_mode=="callback-diagnostic-allocation";
@@ -133,6 +178,7 @@ int main(int argc,char** argv){
  const bool changed_health=test_mode=="false-health";
  const bool malformed=test_mode=="early"||test_mode=="pending"||test_mode=="string"||test_mode=="nan";
  auto& runtime=state();runtime.runtime=JS_NewRuntime();runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
+ assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
  owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},!owned_copy);
  if(test_mode=="graph-commit-proof"){
@@ -145,6 +191,8 @@ int main(int argc,char** argv){
   assert(JS_SetPropertyStr(c,global,"__nativeBoundedReplayAdvance",fn)>=0);
  }else install_controlled_advance(c,global);
  if(native_diagnostic)function(c,global,"__ownedFailNextNativeAllocation",arm_native_allocation_failure,0);
+ if(resource_case)function(c,global,"__resourceLimit",resource_limit,1);
+ function(c,global,"__nativeReplayResourceAbortAllowed",js_replay_resource_abort_allowed,0);
  if(owned_copy){
   function(c,global,"__nativeOwnedRead",allocate_owned_copy,5);
   function(c,global,"__nativeReplayVmFailure",js_replay_vm_failure,0);
@@ -156,13 +204,19 @@ int main(int argc,char** argv){
  }
  if(owned_copy||batch_envelope)function(c,global,"__nativeCertifyReplayFailure",certify_replay_then_allocate,1);
  runtime.batch_advance=JS_GetPropertyStr(c,global,"__nativeBoundedReplayAdvance");function(c,global,"__ownedInvalidate",invalidate_binding,1);
- std::ifstream stream("native_pc/native_event_runtime/bridge.js");std::string bridge((std::istreambuf_iterator<char>(stream)),{});assert(!bridge.empty());script(c,bridge);
+ std::ifstream stream("native_pc/native_event_runtime/bridge.js");std::string bridge((std::istreambuf_iterator<char>(stream)),{});assert(!bridge.empty());
+ if(test_mode=="resource-end"||test_mode=="resource-batch-end"){
+  const std::string before="if(compact===true)return complete;";const auto at=bridge.find(before);assert(at!=std::string::npos);
+  bridge.replace(at,before.size(),"if(compact===true){__resourceLimit(0);return complete;}");
+ }
+ script(c,bridge);
  runtime.replay_dispatch=JS_GetPropertyStr(c,global,"__arkdpsReplayDispatch");runtime.replay_batch=JS_GetPropertyStr(c,global,"__arkdpsReplayBatch");
+ runtime.resource_abort=JS_GetPropertyStr(c,global,"__arkdpsAbortReplayResourceFailure");
  if(malformed){
   const auto expression=test_mode=="early"?"(()=>0)":test_mode=="pending"?"((advance,controller)=>{advance(controller,undefined);return 1;})":test_mode=="string"?"((original)=>(...args)=>{original(...args);return '3';})(__arkdpsReplayBatch)":"((original)=>(...args)=>{original(...args);return NaN;})(__arkdpsReplayBatch)";
   auto replacement=JS_Eval(c,expression,std::strlen(expression),"owned-malformed-batch.js",JS_EVAL_TYPE_GLOBAL);assert(JS_IsFunction(c,replacement));JS_FreeValue(c,runtime.replay_batch);runtime.replay_batch=replacement;
  }
- Memory memory;memory.initialize();auto hook=std::make_unique<Hook>();hook->capture_plan=plan(memory);hook->capture_plan.hp_normal=!owned_copy;runtime.configurations.intern(hook->capture_plan);
+ Memory memory;memory.initialize();auto hook=std::make_unique<Hook>();hook->capture_plan=plan(memory);hook->capture_plan.hp_normal=!owned_copy&&(!resource_case||test_mode=="resource-batch-end");runtime.configurations.intern(hook->capture_plan);
  Json descriptors=Json::array();for(unsigned edge=0;edge<2;++edge)for(const auto& field:hook->capture_plan.hp_observations[edge]){
   Json values=Json::array();for(const auto& codec:field.values)values.push_back({{"kind",codec.kind==0?"u8":codec.kind==1?"u32":codec.kind==2?"u64":codec.kind==3?"i64":"utf16"},{"offset",codec.offset}});
   descriptors.push_back({{"phase",edge?"leave":"entry"},{"name",field.name},{"role",runtime.configurations.roles[field.raw.role_id-1]},{"kind",field.raw.kind?"utf16":"bytes"},{"bytes",field.raw.bytes},{"max_units",field.raw.max_units},{"observation",{{"name",field.name},{"values",values}}}});
@@ -194,10 +248,53 @@ int main(int argc,char** argv){
  auto& lane=*runtime.lanes->lanes[0];lane.owner.store(GetCurrentThreadId());lane.birth.store(1);runtime.initialized=true;
  const auto enqueue=[&](unsigned ticket,Phase phase,unsigned invocation,bool publication=false){capture_point(runtime.hooks[0]->capture_plan,memory,lane.snapshot,phase);RecordHeader h{};h.ticket=ticket;h.invocation=invocation;h.phase=phase;h.args[0]=memory.root();h.arg_mask=1;h.depth=1;h.thread_id=GetCurrentThreadId();h.thread_birth=1;h.mode_epoch=5;h.scope_mode_epoch=5;h.active=1;h.active_after=phase==Phase::leave?0:1;h.closed_after=phase==Phase::leave;h.publication_request=publication?1:0;assert(runtime.lanes->publish(lane,h));runtime.lanes->reserved.store(ticket);};
  enqueue(1,Phase::entry,1);enqueue(2,Phase::leave,1);if(fault)enqueue(3,Phase::entry,2);else{enqueue(3,Phase::entry,2);enqueue(4,Phase::leave,2,true);}
- if(recoverable||allocation||bare_exception||owned_copy||capture_budget){
+ if(recoverable||allocation||bare_exception||owned_copy||capture_budget||resource_case){
   script(c,"globalThis.resetQueue=()=>{steps.length=0;retained=retainedRecord=retainedMode=null;recoverableFault=false;return 2;};");
   runtime.queue_reset=JS_GetPropertyStr(c,global,"resetQueue");
   runtime.published_sequence=2;runtime.delivered_sequence=2;runtime.acknowledged_sequence=1;
+ }
+ if(resource_case){
+  if(test_mode=="resource-arguments"||test_mode=="resource-cleanup-stack"||test_mode=="resource-abort-oom"){
+   const bool stack=test_mode!="resource-arguments";
+   script(c,std::string("const originalArguments=__arkdpsArguments;__arkdpsArguments=function(...args){__resourceLimit(")
+       +(stack?"2":"0")+");return originalArguments(...args);};");
+  }
+  if(test_mode=="resource-batch-end"){
+   script(c,"const savedEntry=callbacks.arkdpsDirectHpEntry;callbacks.arkdpsDirectHpEntry=function(...args){globalThis.savedState=__arkdpsControlledFrames.get(__arkdpsHpIoToken());globalThis.savedStateRecord=__arkdpsReplayRecord();return savedEntry.apply(this,args);};");
+   JS_FreeValue(c,runtime.hooks[0]->direct_entry);runtime.hooks[0]->direct_entry=JS_GetPropertyStr(c,runtime.hooks[0]->callbacks,"arkdpsDirectHpEntry");
+  }
+  auto& slot=test_mode=="resource-batch-end"?runtime.replay_batch:runtime.replay_dispatch;
+  resource_original=JS_DupValue(c,slot);JS_FreeValue(c,slot);slot=JS_NewCFunction(c,resource_dispatch,"resourceDispatch",test_mode=="resource-batch-end"?4:9);
+  for(unsigned poll=0;poll<4&&runtime.fatal.empty()&&!queue_recovery_pending(runtime);++poll)drain_captures_with_batch(true);
+  const bool rejected=test_mode=="resource-null"||test_mode=="resource-forged"||test_mode=="resource-lease"
+      ||test_mode=="resource-nonce"||test_mode=="resource-roles"||test_mode=="resource-config"
+      ||test_mode=="resource-dirty"||test_mode=="resource-structural";
+  if(rejected){
+   assert(!queue_recovery_pending(runtime)&&runtime.lanes->terminal_failure.load()==6&&!runtime.fatal.empty());
+   assert(runtime.acknowledged_sequence==1&&runtime.processed_ticket==0);
+  }else{
+   assert(queue_recovery_pending(runtime)&&runtime.lanes->failure.load()==11&&!runtime.lanes->terminal_failure.load());
+   const auto kind=(test_mode=="resource-stack"||test_mode=="resource-cleanup-stack"||test_mode=="resource-abort-oom")?2:1;
+   assert(runtime.runtime_failure.at("vm_exception_kind")==kind&&runtime.runtime_failure.at("record").at("ticket")=="1");
+   assert(runtime.processed_ticket==0&&runtime.acknowledged_sequence==1);
+   if(test_mode=="resource-batch-end")script(c,"if(savedState.item!==null||savedState.view!==null||savedState.record!==null||__arkdpsBatchAuthority.valid(savedState,savedStateRecord))throw Error('controlled authority escaped cleanup');");
+   if(test_mode=="resource-cleanup-stack"||test_mode=="resource-abort-oom")script(c,"if(!__arkdpsReplayActive())throw Error('missing pending cleanup frame');");
+   if(test_mode=="resource-reset-oom"||test_mode=="resource-abort-oom"){
+    auto& reset_slot=test_mode=="resource-abort-oom"?runtime.resource_abort:runtime.queue_reset;
+    resource_reset_original=JS_DupValue(c,reset_slot);JS_FreeValue(c,reset_slot);reset_slot=JS_NewCFunction(c,resource_reset_retry,"resourceResetRetry",0);
+    const auto retry=Json::parse(arkdps::reset_queue_on_worker(runtime,Json{{"operation","queue_reset"},{"generation",1}}));
+    assert(retry.at("retry")==true&&runtime.queue_epoch==1&&runtime.acknowledged_sequence==1&&queue_recovery_pending(runtime));
+   }
+   const auto reset=Json::parse(arkdps::reset_queue_on_worker(runtime,Json{{"operation","queue_reset"},{"generation",1}}));
+   assert(reset.at("native_queue_reset")==Json({{"version",1},{"generation",2},{"sequence",2}}));
+   assert(runtime.acknowledged_sequence==1&&runtime.processed_ticket==4&&!queue_recovery_pending(runtime));
+   script(c,"if(__arkdpsReplayActive())throw Error('old bridge frame survived reset');");
+   enqueue(5,Phase::entry,5);enqueue(6,Phase::leave,5);
+   for(unsigned poll=0;poll<4&&runtime.processed_ticket<6;++poll)drain_captures_with_batch(true);
+   assert(runtime.processed_ticket==6&&runtime.closed_ticket==6&&runtime.acknowledged_sequence==1&&runtime.fatal.empty());
+  }
+  std::cout<<"PASS_OWNED_BATCH "<<test_mode<<" exact resource boundary and ACK invariants\n";
+  return 0;
  }
  if(capture_budget){
   Context context;context.args[0]=memory.root();context.args_valid=1;context.entry_refs=context.args;context.entry_valid=1;context.checkpoint=3;
@@ -290,7 +387,7 @@ int main(int argc,char** argv){
  if(runtime.lanes->failure.load()==0){JSValue wrong[]{JS_NewObject(c),JS_UNDEFINED};auto rejected=js_batch_advance(c,JS_UNDEFINED,2,wrong);assert(JS_IsException(rejected)&&runtime.lanes->failure.load()==static_cast<unsigned>(LaneFault::replay_structure));auto ignored=JS_GetException(c);JS_FreeValue(c,ignored);JS_FreeValue(c,wrong[0]);}
  owned::end();for(auto& calls:runtime.receivers)for(auto& call:calls){JS_FreeValue(c,call.receiver);call={};}
  for(auto& h:runtime.hooks){JS_FreeValue(c,h->callbacks);JS_FreeValue(c,h->direct_entry);JS_FreeValue(c,h->direct_leave);JS_FreeValue(c,h->direct_contract);}runtime.hooks.clear();
- JS_FreeValue(c,runtime.replay_dispatch);JS_FreeValue(c,runtime.replay_batch);JS_FreeValue(c,runtime.batch_advance);JS_FreeValue(c,runtime.queue_reset);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(runtime.runtime);
+ JS_FreeValue(c,runtime.replay_dispatch);JS_FreeValue(c,runtime.replay_batch);JS_FreeValue(c,runtime.batch_advance);JS_FreeValue(c,runtime.queue_reset);JS_FreeValue(c,runtime.resource_abort);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(runtime.runtime);
  if(native_diagnostic)std::cout<<"Native diagnostic allocation failure hit once; same runtime reset and subsequent valid replay passed\n";
  std::cout<<"PASS_OWNED_BATCH actual engine/controller/owned view/QJS per-item lease/barrier/retained immutable/fault prefix\n";
  return 0;

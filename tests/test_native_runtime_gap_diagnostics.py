@@ -54,6 +54,57 @@ def test_old_runtime_diagnostic_is_unchanged():
     assert sanitize_native_runtime_failure(failure()) == failure()
 
 
+@pytest.mark.parametrize('kind', [1, 2])
+def test_native_vm_exception_identity_is_optional_and_finite(kind):
+    data = dict(failure(), cause=3, vm_failure=True, vm_exception_kind=kind)
+    assert sanitize_native_runtime_failure(data) == data
+
+
+@pytest.mark.parametrize('kind', [True, False, 0, 3, -1, 1.0, '1', None, {}, []])
+def test_invalid_vm_exception_identity_keeps_only_existing_diagnostic(kind):
+    assert sanitize_native_runtime_failure(dict(failure(), vm_exception_kind=kind)) == failure()
+
+
+@pytest.mark.parametrize('memory', [0, 512 * 1024**2, 2**64 - 1])
+def test_native_vm_memory_count_is_uint64_at_a_verified_exception_identity(memory):
+    data = dict(failure(), cause=3, vm_exception_kind=1, vm_memory_bytes=memory)
+    assert sanitize_native_runtime_failure(data) == data
+
+
+@pytest.mark.parametrize('memory', [True, False, -1, 2**64, 1.0, '1', None])
+def test_invalid_native_vm_memory_count_does_not_replace_exception_identity(memory):
+    data = dict(failure(), vm_exception_kind=2)
+    assert sanitize_native_runtime_failure(dict(data, vm_memory_bytes=memory)) == data
+
+
+@pytest.mark.parametrize('kind', [None, True, 0, 3])
+def test_vm_memory_count_without_valid_native_identity_is_not_resource_evidence(kind):
+    assert sanitize_native_runtime_failure(dict(failure(), vm_exception_kind=kind,
+        vm_memory_bytes=123456)) == failure()
+
+
+@pytest.mark.parametrize('debug', [False, True])
+@pytest.mark.parametrize('kind', [1, 2])
+@pytest.mark.parametrize('event', ['native_hook_request_failed', 'native_replay_recovery_required'])
+def test_native_vm_exception_identity_survives_both_journal_modes(tmp_path, debug, kind, event):
+    expected = dict(failure(), cause=3, vm_exception_kind=kind, vm_memory_bytes=123456)
+    data = dict(expected, raw_error='PRIVATE_VM_EXCEPTION_TEXT')
+    payload = dict(runtime_failure=data)
+    if event == 'native_replay_recovery_required':
+        payload['generation'] = 1
+    else:
+        payload['op'] = 'mark'
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+            header=lambda source, **kwargs: dict(kind='log_header', data=kwargs),
+            debug_mode=debug) as journal:
+        journal.write(event, payload)
+    log, = tmp_path.glob('wpf-*.jsonl')
+    text = log.read_text(encoding='utf-8')
+    row, = [row for row in map(json.loads, text.splitlines()) if row['kind'] == event]
+    assert row['data']['runtime_failure'] == expected
+    assert 'PRIVATE_VM_EXCEPTION_TEXT' not in text
+
+
 @pytest.mark.parametrize('cause,kind', [(1, 0), (1, 1), (3, 2)])
 def test_optional_finite_diagnostics_retained(cause, kind):
     data = dict(failure(), cause=cause, exception_kind=kind, native_failure_code=6,
