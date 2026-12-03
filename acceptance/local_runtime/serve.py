@@ -16,6 +16,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -211,7 +212,39 @@ def listener_addresses(pid):
                    and fields[2] in {'0.0.0.0:0', '[::]:0'}})
 
 
-def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=0):
+def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply, version):
+    fixture = request_client(port)
+    client = fixture['client']
+    trace = client.get('registration', {}).get('trace')
+    matching = []
+    if trace:
+        # The response can arrive before Tomcat finishes writing the access row.
+        access_log = work / 'first-hop-access.log'
+        deadline = time.monotonic() + 2
+        while True:
+            if access_log.is_file():
+                matching = [row for row in access_log.read_text(encoding='utf-8').splitlines()
+                            if row.startswith(trace + ' ')]
+            if len(matching) >= 2 or not client['config_accepted'] or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+
+    bootstrap = {key: bootstrap_reply[key] for key in ('funcVer', *CORE_TARGETS)}
+    fixture['localarknights'] = {'commit': PIN, 'service': service_receipt['service'], 'access_log_rows': matching,
+                                'loopback_jar_sha256': service_receipt['loopback_jar_sha256'],
+                                'bootstrap_response': bootstrap, 'version_response': version}
+    expected_access = [f'{trace} 127.0.0.1 GET {path} 200' for path in
+                       (WINDOWS_BOOTSTRAP, '/config/prod/official/Windows/version')]
+    fixture['correlated'] = (fixture['client_exit_code'] == 0 and client['config_accepted']
+                             and matching == expected_access and client['config'] == bootstrap
+                             and client['advertised_client'] == version['clientVersion'])
+    write_json(work / 'first-hop-fixture.json', fixture)
+    if not fixture['correlated']:
+        raise RuntimeError('Owned first-hop fixture request, response or server trace did not match')
+
+
+def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=0,
+        first_hop_fixture=False):
     db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
@@ -285,8 +318,21 @@ def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=
             java_env = os.environ.copy()
             for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
                 java_env.pop(name, None)
+            java_options = ['--server.address=127.0.0.1']
+            if first_hop_fixture:
+                if __package__ in (None, ''):
+                    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+                from acceptance.local_runtime.first_hop import TRACE_HEADER, run_fixture
+
+                java_options += ['--server.tomcat.accesslog.enabled=true',
+                                 f'--server.tomcat.accesslog.directory={work}',
+                                 '--server.tomcat.accesslog.prefix=first-hop-access',
+                                 '--server.tomcat.accesslog.suffix=.log',
+                                 '--server.tomcat.accesslog.rotate=false',
+                                 '--server.tomcat.accesslog.buffered=false',
+                                 f'--server.tomcat.accesslog.pattern=%{{{TRACE_HEADER}}}i %a %m %U %s']
             app = start(stack, [str(java), '-Dfile.encoding=UTF-8', '-Dark40.loopback=true', '-jar', str(local_jar),
-                                '--server.address=127.0.0.1'], work / 'server.log', server, env=java_env)
+                                *java_options], work / 'server.log', server, env=java_env)
             receipt['service'] = identity(app)
 
             def app_ready():
@@ -339,6 +385,9 @@ def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=
             receipt['advertised_windows_resources'] = version['resVersion']
             if version['clientVersion'] != '2.8.01' or version['resVersion'] != WINDOWS_ASSETS:
                 raise RuntimeError('Unexpected version returned by the local service')
+            if first_hop_fixture:
+                verify_fixture(run_fixture, port, work, receipt, bootstrap_reply, version)
+                receipt['first_hop_fixture_correlated'] = True
             asset_path = f'/assetbundle/official/Windows/assets/{WINDOWS_ASSETS}'
             if resource_manifest:
                 data = request(port, asset_path + '/hot_update_list.json', raw=True)
@@ -373,8 +422,10 @@ if __name__ == '__main__':
     cli.add_argument('--resource-manifest', type=Path, help='Copy of the pinned Windows hot_update_list.json')
     cli.add_argument('--http-port', type=int, default=0, help='Fixed loopback service port, or 0 to allocate one')
     cli.add_argument('--hold-seconds', type=int, default=0, help='Keep the verified runtime alive in this foreground run')
+    cli.add_argument('--first-hop-fixture', action='store_true', help='Correlate an owned fixture with server access logs')
     args = cli.parse_args()
     if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
         cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
-        args.run_root.resolve(), http_port=args.http_port, hold_seconds=args.hold_seconds)
+        args.run_root.resolve(), http_port=args.http_port, hold_seconds=args.hold_seconds,
+        first_hop_fixture=args.first_hop_fixture)

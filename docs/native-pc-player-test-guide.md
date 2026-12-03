@@ -34,6 +34,32 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 工作包批准后，在已确认隔离状态的测试 Windows 用户上下文通过正常 UAC 启动原签名 `Arknights.exe`。工作目录是独立副本的 `game`。保留现有指纹门禁、身份签名与 manifest。Unity 的 `-logFile` 指向本轮目录，首跳参数须来自已验证的客户端配置。留存实际进程句柄、PID、UTC 出生时间、完整可执行路径、同轮子进程、Unity 日志、服务端回执与实际连接。结束时用原句柄和出生信息识别自有进程，先正常关闭，再由有权操作该副本的执行者处理仍存活的自有 PID。保留失败现场，移除本轮临时防护后才进入下一轮。共享服务和原安装由现有使用者管理。[Windows UAC 启动](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process?view=powershell-5.1) · [Unity 日志参数](https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html)
 
+### ARK-50 进程专属首跳
+
+2026-12-03，对 ARK-40 已有测试副本重跑 `verify_build`，三文件指纹匹配 `native_pc/probe_native_pc.py` 的 `PC_2801_FILES`。目标为国服 Windows x64 2.8.01，`GameAssembly.dll` SHA-256 为 `814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81`。保留 ARK-40 工作包记录的原 manifest、签名与完整三文件指纹。
+
+| 候选或责任 | 当前证据 |
+| --- | --- |
+| 客户端构建配置与请求入口 | 固定构建的 IL2CPP 元数据中可见 `BuildNetworkConfigUrl`、`GetOverrideNetworkConfig`、`_FetchNetworkConfigFromGameConfig`、`_FetchNetworkConfigRoutine` 和 `UnityWebRequestAsyncOperation`。这些名称把排查范围缩到游戏配置与网络请求层。调用者、读取源、缓存优先级、首个请求所属进程及相对 SDK 启动的顺序仍待实机验证。随包 `config.ini`、Webview 配置和已记录的 Unity 启动参数中尚未找到经证实的版本专属入口。 |
+| SDK 与子进程 | 元数据含 `_FetchRemoteConfigRoutine`、`_InitSDKWhenRemoteConfigReady`。LocalArknights `app/api.java` 为 `remote_config` 提供独立 SDK 响应，`network_config` 发布包括 `u8`、`gs`、`hv`、`hu` 的网络配置。`PlatformProcess.exe`、`QtWebEngineProcess.exe` 和 `CefView\CefViewWing.exe` 是 ARK-40 库存候选。各进程实际连接、启动顺序和是否必需均待记录。 |
+| 现有 ArkFramework 插件 | 固定版本 `a2ae65f37282c9ba2d64b759ce918ecaa82be87d` 的 `framework_loader.cpp` 在目标存在后加载框架，再等待框架就绪信号。`framework.cpp` 在框架初始化后设置 `Ready`。两处时序均缺少首个联网请求之前完成的证据。BetterBattle 依然用于场景控制。 |
+| 进程级代理或 WFP | 现有 WFP App ID 取证支持按映像路径区分候选，实际出站规则仍待验证。Windows 连接重定向也属于独立机制。以当前本地 HTTP 服务为目标时，代理路径还需要证明游戏和 SDK 采用同一个覆盖入口，以及协议与 TLS 校验符合预期。 |
+
+[LocalArknights Windows 配置路由](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/src/main/java/com/hypergryph/arknights/app/api.java#L77) · [ArkFramework 加载时序](https://github.com/Mon4terTeam/ArkFramework/blob/a2ae65f37282c9ba2d64b759ce918ecaa82be87d/src/loader/framework_loader.cpp) · [ArkFramework 就绪信号](https://github.com/Mon4terTeam/ArkFramework/blob/a2ae65f37282c9ba2d64b759ce918ecaa82be87d/src/core/framework.cpp#L52)
+
+原型采用协作式启动配置。启动器创建自有夹具，用私有标准输入通道把端口、有效期和进程身份传给该次出生的子进程。夹具先以 Windows 进程句柄核对 PID、出生 FILETIME、映像路径、映像和夹具 SHA-256，再发 V080 首跳请求。它校验四个核心地址只使用获准的 `127.0.0.1` HTTP 端口，并实际使用返回的 `hv` 请求 Windows 版本。夹具的传输只创建到该端口的 IPv4 TCP 连接，按失败退出，无外网回退。该策略的实证范围为自有进程的请求路径。操作系统过滤、实际游戏和 SDK 出站仍待验证。
+
+```powershell
+python -B -m pytest tests/test_local_runtime_first_hop.py tests/test_native_pc_probe.py tests/test_no_legacy_tk.py -q --basetemp runtime/ark50-fixture-tests
+python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs --run-root runtime/ark50 --first-hop-fixture
+```
+
+测试目录保存逐场景 `receipt.json`。`--first-hop-fixture` 使用固定的 LocalArknights 派生 JAR 和自有数据库，由执行器在同一次前台运行中启动、验证及清理。`first-hop-fixture.json` 保存服务进程和夹具进程身份、两条带同一关联标识的服务访问记录、V080 核心配置、Windows 版本响应及客户端响应哈希。分享该回执和 `service-receipt.json` 即可复核，运行目录中的数据库和账号文件留本地。负例覆盖非本次出生、映像或构建错误、配置重放、未登记、过期、无监听、外部 IPv4/IPv6/域名、其他本地端口以及 HTTP 重定向。
+
+真实客户端的下一项最小实验是在 ARK-40 的完整隔离副本上做一次只观察的冷启动取证。先用自有探针在拟用的系统级隔离下验证只放行回环端口，单独核对 IPv4、IPv6、外部 DNS 和必需子进程。重新校验最终 `game\Arknights.exe` 的三文件和签名，先启动 LocalArknights 与进程/DNS/TCP 取证，再用正常 UAC 启动签名 2.8.01。以 PID、出生、映像路径和父子关系对齐 Unity 日志、配置访问与首次网络尝试，记录首次尝试之前哪一层读入了网络配置及 SDK 何时启动。若找到在首跳前读入的专用配置，只绑定该副本，并在第二次独立出生中用服务日志验证同一 PID 的首跳、响应消费和 SDK 连接。有更早的网络请求、共享联网进程或缺失证据时，停止该轮并保留第一个失败边界。
+
+复位时按持有的句柄和出生时间结束本轮测试进程，撤销本轮专用启动配置及临时出站规则，保留首次失败资料。当前证据等级为固定构建静态核验、自有夹具通过、真实客户端未验证。`runtime_ready=false`，ARK-39 的现场验收仍等待 ARK-40 的就绪证据。
+
 ## ArkDPS 本机 Frida 探针
 
 当前源码已接入 ArkDPS 自己的 Windows x64 Frida 探针和启动管理。先以管理员权限启动 ArkDPS、选择官服 PC 并启用观察者，再正常启动游戏。等待观察者就绪后进入战斗。2026-11-22 已完成 CE-5 的逐次伤害、直接治疗、闪灵吸盾及技能窗口对账，普通 worker 已验证重连和清理。组件按游戏进程生命周期保留。[加载方式与实机覆盖](event-capture.md#arkdps-本机-frida-探针)
