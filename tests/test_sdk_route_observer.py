@@ -267,3 +267,17 @@ def test_native_attach_failure_retains_precise_rpc_stage(monkeypatch):
         session.start()
     assert session.start_phase == 'device.attach_native'
     assert session.observer is None and session.reserved
+
+
+def test_observed_windows_query_has_an_explicit_platform_adapter():
+    original = 'https://launcher.hypergryph.com/api/game/get_latest?appcode=fixture&channel=default&version=80.0.0&platform=Windows&sub_channel=1&source=game'
+    value = {'schema':1,'candidate':True,'routes':[{'original':original,
+        'local':'http://127.0.0.1:18080/api/game/get_latest?platform=Windows'}]}
+    assert observer.policy_digest(value)
+    for fault in ('platform=Android','platform=Windows&token=secret'):
+        bad = copy.deepcopy(value)
+        bad['routes'][0]['local'] = 'http://127.0.0.1:18080/api/game/get_latest?'+fault
+        with pytest.raises(ValueError): observer.policy_digest(bad)
+    bad = copy.deepcopy(value)
+    bad['routes'][0]['original'] = original.replace('launcher.hypergryph.com','unregistered.invalid')
+    with pytest.raises(ValueError): observer.policy_digest(bad)

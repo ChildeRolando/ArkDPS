@@ -678,3 +678,7 @@ CE-5 固定波次 `42`、游戏重启后 1-7 从零开始和侧栏跟随均已�
 新鲜 feb159b8 实机已越过出生回执，三个模块验证安装且完整 READY；SDK.DataActionCallback 高频调用耗尽 2048 项事件预算，配置/版本尚未出现，不能计为接入成功。现对无返回值的时间观察入口保留前 8 次调用事件、精确 call_count/calls_summarized、末次 QPC 与已核实 index；配置/版本返回事件不采样，完整事件预算仍有界且溢出失败。真实原生 callback_burst 产生 10000 次调用，校核 8 条样本/9992 次汇总/末次 index=9999，随后同脚本配置、版本转换和本地响应消费仍可观测。选择 --case 只执行本轮相关回归；已有历史证据不改写。
 
 645a4988 轮普通 loader 成功，但在脚本创建前返回 Frida TransportError(timeout was reached)，根进程 12228 已退出；没有取得 SDK 配置/URL，不能将其解释为 ACE 拒绝。SDK controller 另留 sdk_session_stage/sdk_script_stage，区分 runtime readiness、认证端点、device.attach_native、create_script、load 和 armed 等阶段，不修改这些 API 的时限或安全条件。
+
+175b1887 实机取得 LoadExtraConfig(207 字符) 和唯一版本返回，未知目标按空策略拒绝；routerUrl 实际为空串，其他六个 SDK 网络字段缺席，不能从它们推断认证地址。版本目标为 launcher.hypergryph.com/api/game/get_latest，原始查询字段为 appcode/channel/version/platform/sub_channel/source。新增候选映射只精确匹配该完整原始字符串，显式适配到本轮回环同路径的 platform=Windows；其余查询字段保留在私有冻结 original 供对账，不作为本地服务器的查询参数。仅这一来源/路径/六字段次序允许该查询适配，不开放通用 query 或外部回退。原生 windows_query 场景在共享脚本转换后实际发出 platform=Windows 并消费回环响应，未知目标仍拒绝。
+
+当前 ARK-50 的完成范围为真实本地接入与可重建 local-ready；BetterBattle/ArkPie 共存验证由下游 ARK-39 承担，不作为本票的循环前置。

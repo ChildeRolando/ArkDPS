@@ -67,8 +67,13 @@ BOOL Ark50OwnedGet(const wchar_t* url, uint32_t chars, HttpReceipt* result) {
     parts.dwStructSize = sizeof(parts);
     parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = DWORD(-1);
     if (!WinHttpCrackUrl(url, chars, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTP ||
-        std::wstring(parts.lpszHostName, parts.dwHostNameLength) != loopback || parts.dwExtraInfoLength) return FALSE;
-    const std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
+        std::wstring(parts.lpszHostName, parts.dwHostNameLength) != loopback) return FALSE;
+    std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
+    if (parts.dwExtraInfoLength) {
+        const std::wstring query(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+        if (path != L"/api/game/get_latest" || query != L"?platform=Windows") return FALSE;
+        path += query;
+    }
     HttpHandle session{WinHttpOpen(L"Ark50OwnedFixture/1", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};
     if (!session.value || !WinHttpSetTimeouts(session.value, 2000, 2000, 2000, 2000)) return FALSE;
     HttpHandle connection{WinHttpConnect(session.value, loopback, parts.nPort, 0)};

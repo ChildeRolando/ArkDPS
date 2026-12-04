@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import queue
+import re
 from threading import Event, Timer
 import time
 from urllib.parse import urlsplit
@@ -20,6 +21,14 @@ def policy_digest(policy):
     return hashlib.sha256(canonical(policy)).hexdigest()
 
 
+def windows_version_adapter(original, local):
+    # The observed Windows launcher query is adapted to the server's platform
+    # selector. Other original fields remain in the exact-match frozen policy.
+    source = r'https://launcher\.hypergryph\.com/api/game/get_latest\?appcode=[A-Za-z0-9._%-]+&channel=[A-Za-z0-9._%-]+&version=[A-Za-z0-9._%-]+&platform=Windows&sub_channel=[A-Za-z0-9._%-]+&source=[A-Za-z0-9._%-]+'
+    target = r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/api/game/get_latest\?platform=Windows'
+    return re.fullmatch(source, original) is not None and re.fullmatch(target, local) is not None
+
+
 def validate_policy(policy):
     if (set(policy) != {'schema', 'candidate', 'routes'} or (type(policy['schema']) is not int or policy['schema'] != 1)
             or policy['candidate'] is not True or not isinstance(policy['routes'], list)
@@ -34,7 +43,8 @@ def validate_policy(policy):
                 or original.password or original.fragment or route['original'] in seen):
             raise ValueError('invalid_or_duplicate_original_target')
         if (local.scheme != 'http' or local.hostname != '127.0.0.1' or local.username or local.password
-                or not local.port or not 1 <= local.port <= 65535 or local.query or local.fragment
+                or not local.port or not 1 <= local.port <= 65535 or local.fragment
+                or (local.query and not windows_version_adapter(route['original'], route['local']))
                 or not local.path.startswith('/')):
             raise ValueError('invalid_loopback_target')
         seen.add(route['original'])

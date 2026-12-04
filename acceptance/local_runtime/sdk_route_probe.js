@@ -196,7 +196,10 @@ function installBoundary(moduleName, spec, address) {
                     if (Date.now() >= plan.expires_unix_ms) { block(result, 'expired_configuration'); return; }
                     const route = plan.policy.routes.find(item => item.original === value);
                     if (route === undefined) { block(result, 'unknown_original_target'); return; }
-                    if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_./%-]*$/.test(route.local)) {
+                    const plainLocal = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_./%-]*$/.test(route.local);
+                    const windowsQuery = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api\/game\/get_latest\?platform=Windows$/.test(route.local) &&
+                        /^https:\/\/launcher\.hypergryph\.com\/api\/game\/get_latest\?appcode=[A-Za-z0-9._%-]+&channel=[A-Za-z0-9._%-]+&version=[A-Za-z0-9._%-]+&platform=Windows&sub_channel=[A-Za-z0-9._%-]+&source=[A-Za-z0-9._%-]+$/.test(route.original);
+                    if (!plainLocal && !windowsQuery) {
                         block(result, 'invalid_loopback_target'); return;
                     }
                     result.replace(makeString(route.local));

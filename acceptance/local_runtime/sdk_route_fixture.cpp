@@ -70,7 +70,8 @@ int wmain(int argc, wchar_t** argv) {
     std::fflush(stdout);
     if (std::getchar() != 'R') return 5;
 
-    const std::wstring original = scenario == L"wrong_target" ? L"https://unregistered.invalid/version" :
+    const std::wstring original = scenario == L"windows_query" ?
+        L"https://launcher.hypergryph.com/api/game/get_latest?appcode=fixture&channel=default&version=80.0.0&platform=Windows&sub_channel=1&source=game" : scenario == L"wrong_target" ? L"https://unregistered.invalid/version" :
         L"https://ark50.fixture.invalid/version?appcode=80&source=synthetic";
     versionValue = Ark50StringNew(original.data(), int32_t(original.size()));
     std::wstring json = L"{\"gameConfig\":{\"channel\":\"synthetic\",\"env\":\"prod\"},\"nonce\":\"" + nonce + L"\"}";

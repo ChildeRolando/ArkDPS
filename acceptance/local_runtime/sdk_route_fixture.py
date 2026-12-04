@@ -22,7 +22,7 @@ from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
-         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst')
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query')
 EXPECTED = {'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
             'late_ready': 'entry_coverage_missing', 'wrong_build': 'module_identity_mismatch',
@@ -116,10 +116,10 @@ def one_case(frida, executable, gadget, work, case, policy):
                 if [row.get('index') for row in observed['events'] if row['kind'] == 'call' and row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
                     raise RuntimeError('native_action_index_missing')
                 converted = [row for row in observed['events'] if row['kind'] == 'converted']
-                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'local_unavailable'):
+                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'local_unavailable'):
                     if observed['failed'] is not None or len(converted) != 1:
                         raise RuntimeError('registered_original_not_converted')
-                    if case in ('positive', 'network_fields_privacy', 'callback_burst') and (native['consumed'] is not True or
+                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query') and (native['consumed'] is not True or
                             native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
                         raise RuntimeError('native_client_did_not_consume_local_response')
                     if case == 'local_unavailable' and native['consumed'] is not False:
@@ -212,11 +212,21 @@ def run(package, compiler, root, selected=None):
             'original': 'https://ark50.fixture.invalid/version?appcode=80&source=synthetic',
             'local': 'http://127.0.0.1:' + str(port) + '/ark50-fixture/shared'}]}
         for case in CASES:
-            if selected is None or case in selected:
+            if case != 'windows_query' and (selected is None or case in selected):
                 cases.append(one_case(frida, executable, gadget, work, case, policy))
         successes = sum(case['case'] in ('positive', 'network_fields_privacy', 'callback_burst') for case in cases)
         if requests != [{'method': 'GET', 'path': '/ark50-fixture/shared', 'status': 200, 'bytes': len(HTTP_BODY)}] * successes:
             raise RuntimeError('server_saw_missing_or_extra_requests')
+    query_requests = []
+    if selected is None or 'windows_query' in selected:
+        with http_fixture('/api/game/get_latest?platform=Windows') as (query_port, query_requests):
+            query_policy = {'schema':1,'candidate':True,'routes':[{
+                'original':'https://launcher.hypergryph.com/api/game/get_latest?appcode=fixture&channel=default&version=80.0.0&platform=Windows&sub_channel=1&source=game',
+                'local':'http://127.0.0.1:'+str(query_port)+'/api/game/get_latest?platform=Windows'}]}
+            cases.append(one_case(frida, executable, gadget, work, 'windows_query', query_policy))
+            if query_requests != [{'method':'GET','path':'/api/game/get_latest?platform=Windows',
+                                   'status':200,'bytes':len(HTTP_BODY)}]:
+                raise RuntimeError('windows_query_adapter_request_missing')
     if selected is None or 'local_unavailable' in selected:
         cases.append(one_case(frida, executable, gadget, work, 'local_unavailable', policy))
     capture_policy = {'schema': 1, 'candidate': True, 'routes': []}
@@ -228,7 +238,7 @@ def run(package, compiler, root, selected=None):
               'real_client_verified': False, 'source_sha256': sha256(Path(__file__).with_suffix('.cpp')),
               'shared_native_source_sha256': sha256(Path(__file__).with_name('frida_fixture.cpp')),
               'executable_sha256': sha256(executable), 'gadget_sha256': GADGET_SHA256,
-              'script_sha256': sha256(SCRIPT), 'server_requests': requests, 'cases': cases}
+              'script_sha256': sha256(SCRIPT), 'server_requests': requests, 'query_server_requests':query_requests, 'cases': cases}
     write_json(work / 'summary.json', result)
     print(json.dumps({'cases_passed': len(cases), 'script_sha256': result['script_sha256'], 'runtime_ready': False}), flush=True)
 
