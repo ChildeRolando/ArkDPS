@@ -115,7 +115,7 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
                 {
                     new
                     {
-                        tag_name = "v" + fixture.Version, draft = false, prerelease = fixture.Version.Candidate != 0,
+                        id = 1001, tag_name = "v" + fixture.Version, draft = false, prerelease = fixture.Version.Candidate != 0,
                         assets,
                     },
                 })),
@@ -185,8 +185,9 @@ public partial class MainWindow
 
         var handler = fixture.CreateReleaseHandler();
         using var http = new HttpClient(handler);
-        var updates = new ReleaseUpdates(http);
-        availableUpdate = await updates.Check(installed);
+        var updates = new ReleaseUpdates(http, allowTestRelease: true);
+        installedUpdateVersion = installed;
+        availableUpdate = (await updates.Check(installed)).Latest([]);
         if (availableUpdate is not { CanDownload: true } target || target.Version != fixture.Version)
             throw new InvalidOperationException("Offline update fixture did not resolve the requested release.");
         try
@@ -194,7 +195,7 @@ public partial class MainWindow
             try { await DownloadUpdateAsync(updates, host, target); }
             finally { handler.WriteDownloads(); }
         }
-        catch (InvalidDataException) when (fixture.Scenario == "tampered" && bridge.CanSend)
+        catch (UpdateAssetConflictException) when (fixture.Scenario == "tampered" && bridge.CanSend)
         {
             fixture.WriteResult("rejected", installed, protocol);
             await Quit();

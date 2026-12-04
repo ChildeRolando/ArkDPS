@@ -1,0 +1,26 @@
+<Window x:Class="ArkDPS.Desktop.UpdateNotesWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:ClassModifier="internal" Title="更新说明" Width="680" Height="610" MinWidth="360" MinHeight="320"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource Bg}" Foreground="{DynamicResource Ink}"
+        PreviewKeyDown="WindowPreviewKeyDown">
+ <Grid Margin="24,18,24,16">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/>
+   <RowDefinition Height="Auto"/>
+   <RowDefinition Height="*"/>
+   <RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <TextBlock x:Name="RangeTitle" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
+  <TextBlock x:Name="NotesStatus" Grid.Row="1" Margin="0,8,0,12" TextWrapping="Wrap"
+             AutomationProperties.LiveSetting="Polite"/>
+  <FlowDocumentScrollViewer x:Name="NotesReader" Grid.Row="2" IsToolBarVisible="False"
+                            VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                            AutomationProperties.Name="逐版更新说明" Focusable="True"/>
+  <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+   <Button x:Name="RetryNotes" Content="重试读取说明" Click="RetryClick" Margin="0,0,8,0"/>
+   <Button Content="关闭" Click="CloseClick" MinWidth="64"/>
+  </StackPanel>
+ </Grid>
+</Window>
