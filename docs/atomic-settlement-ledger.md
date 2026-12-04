@@ -632,3 +632,19 @@ CreateBuff 有真实创建和订阅副作用，新增其实际 Execute 参数、
 可执行不变量：`test_native_capture_leaf_bytes.py` 约束同等字节、守卫及正常读取次数；`test_shield_reentry_bulk.py` 验证严格能力、旧 DLL 和负例；`test_atomic_diagnostics_activation.py` 约束开发/正式打包入口；`test_atomic_diagnostics_isolation.py` 核对真实生成计划不含 trace 字段，正例仍实际产生完整盾金额，负例仍拒收，业务事件逐字节相同。强行打开 gate、能力宽松转换或偷偷增加逐字节读取应在对应专项失败。23 源新 DLL 的六个自有进程执行另留原始脚本与回执。
 
 下一候选为 [dev.31 性能修复检查](atomic-ledger-dev31-acceptance.md)，默认不启用额外诊断。现有旧 12 钩子设施不能证明当前完整原子链持续吞吐；局部基准改善不代表已恢复实机 FPS。完成离线回归和包校验后，人工只需一次首次接敌及持续交战检查，严重掉帧即停止，不再要求为了相同取证重复打完关卡。完整正盾与战绩门继续单列，不把性能复测自动算金额验收通过。
+
+## dev.31 再次失败：先重做采集粒度与完整成本门（2026-12-04）
+
+dev.31 的诊断开关关闭已由包内受钉住源码重新组装并与实机 submitted SHA 精确比对证明。TW-8 有效 265 个 DXGI 秒窗平均 20.49 FPS、中位 9、最低 1；原始队列峰值仅 2964 条/12.5 MiB、没有原生失败，说明上一轮改动解决了队列过载的一部分，却没有解决实机卡顿。已接受样本还出现 101.54 秒断档：期间 602 次 mark 成功、66 次 fresh retry，发布序号继续增加，交付卡在 1313，恢复末端才读取 1753 条事件。首批 barrier 反例明确记录 frame/epoch 跨越，不能按 read 证书过期修错方向，更不能删除同帧基线守卫让不一致累计入账。
+
+与同客户端旧包作自然对照：dev.29 的 TW-8 胜利记录 169 个完整秒窗平均 59.19、中位 60、最低 55，没有 native failure/fallback；但有 13 次短暂统计停更，最大恢复间隔 6.671 秒。这只证明其可临时恢复旧有表现，不证明完整护盾或零缺口。dev.31 不再是可试打候选，旧包、原始记录与两轮失败均保留。
+
+完整同步路径离线测量补上了之前只测 body 的盲区。普通关卡实际生产分支为 30 字段 warm scope；644 次 support 阶段 walk 均完整。固定预算中位：自身 body 29 次读取/14.59 微秒，scope 独占 44 次/22.79 微秒，完整 edge 73 次/37.43 微秒，含 producer enqueue 37.72 微秒；enqueue 单独约 0.18 微秒。普通生产案例单 Buff/root 仍有 288 条回调边、275 次完整 scope 复核，3 层为 880 条边/862 次。物理域外 helper 即使未留 record，仍先付 active 原子、lane/thread birth 等成本；当前 callback 样本没有覆盖这些未 bind 的开销，不能从队列记录数推断所有钩子成本。fixture 频率和计时不是现场精确加权占比。
+
+上一轮 reentry 微基准覆盖的只是小热点。Node 兼容 owned 路径的完整 root 测量显示，scope 复核占读请求约 71–76%，reentry 原先约占回调计时 6%，JSON 和 raw 副本比较远小于 scope；完整 root 波动足以淹没 reentry 的局部收益。这些不是实际 native_view 图包分支的 QuickJS 桥接次数，也没有排除发布、序列化及 host 工作。不能继续用这类局部数字批准实机包。
+
+**已排除的捷径：** runtime 副本将子调用 scope 换为 clock 加根绑定后，`buff_uid` 子窗口内 controller.native A→B→A、根开闭及 fixed clock 相同，原合同拒绝，简化合同却错误认证 total40；两边 owned 读取均完整。根端点相等不足以删掉子 scope，必须先取得实际函数体 effect/write-set 及所有外部 scope 写入者的排除或单调版本覆盖。getter 名字不能证明纯度，当前 byte-proof 尚未覆盖它们完整 effect。Context/Modifier 副本、Finish、枚举及副作用域继续保留原证明。
+
+接下来先做离线工作，不新增试打：以普通与 AutoChess 分列的完整 capture_scope_point、实际回放和 host 获取链作为成本门；按实际 getter 输入/返回/拓扑和副作用重新设计必要观测点，保留上述 ABA 负例；跨帧样本重试单独建回放反例。页内批量读取只可作为机械优化候选，不能通过跨开闭缓存、扩大已拥有字节、删除业务检查或关掉完整证明冒充等价修复；若收益只有 10–20%，不得据此再交付一个实机验收包。全链成本与正确性都通过后才安排新的集中人工门。
+
+证据：`runtime/incident-dev31-stutter/live-audit/{receipt.json,old-package-receipt.json}`、`native-cost/{analysis.md,receipt.json}`、`worker-macro/{receipt.json,structural-contract.md,scope-aba-counterexample.json}`。当前阶段仍未完成，不切换正式默认、不发布、不退役旧证据。

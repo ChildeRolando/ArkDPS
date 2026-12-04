@@ -16,7 +16,7 @@
 - [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md) — 按产品需求取消精确敌方回血指标，保留结算、关键事件与快照刷新；计划边界及严格水位。
 - [原子结算账本](atomic-settlement-ledger.md) — 调用栈与真实掉血分账、影子门禁、不可变 canonical 根提交及受控 v8 HP 接入。
 - [dev.30 验收记录](atomic-ledger-dev30-acceptance.md) — 两场 TW-8 严重掉帧并队列耗尽，实机失败，停止重复试打及发布。
-- [dev.31 性能修复检查](atomic-ledger-dev31-acceptance.md) — 独立关闭额外诊断，保留业务证明；离线成本、等价性与一次接敌检查的范围。
+- [dev.31 性能失败记录](atomic-ledger-dev31-acceptance.md) — 关闭诊断后仍严重掉帧并出现 101.54 秒成功样本断档，停止试打；保留离线范围与旧包恢复证据。
 - [dev.23 集中验收](atomic-ledger-dev23-acceptance.md) — 独立名义、公式、盾层及终态完成离线链路后的场景、通过标准与留存位置。
 - [dev.24 集中补验](atomic-ledger-dev24-acceptance.md) — 仅补真实盾复制链、跨普通局零点及独立终局累计证书。
 - [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — 已通过：完整 TW-8 的纯盾新凭证、实际角色技能金额、终局及保存回放。
