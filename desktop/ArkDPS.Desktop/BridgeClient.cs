@@ -112,7 +112,8 @@ internal sealed class BridgeClient : IAsyncDisposable
     public bool Connected => !process.HasExited;
     public bool CanSend => !closing && firstFault == null && Connected;
 
-    public BridgeClient(string root, string python, string[] arguments, string? stateDirectory = null)
+    public BridgeClient(string root, string python, string[] arguments, string? stateDirectory = null,
+        string? gameAssetManifests = null)
     {
         string directory = stateDirectory ?? Path.Combine(root, "runtime");
         Directory.CreateDirectory(directory);
@@ -138,6 +139,8 @@ internal sealed class BridgeClient : IAsyncDisposable
         start.ArgumentList.Add(Path.Combine(root, "desktop_bridge.py"));
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
         start.Environment["ARKDPS_DESKTOP_RUN_ID"] = DesktopLog.RunId;
+        if (gameAssetManifests is not null)
+            start.Environment["ARKDPS_GAME_ASSET_MANIFESTS"] = gameAssetManifests;
         process = new() { StartInfo = start, EnableRaisingEvents = true };
         process.ErrorDataReceived += (_, e) =>
         {

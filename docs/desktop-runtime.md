@@ -96,7 +96,11 @@ ArkPie 包校验与开发载荷读取每次最多请求 64 KiB，继续读取到
 - 重定位必须先成功释放旧会话；释放异常保留会话供重试。成功重试后的历史清理异常仍保留并令退出结果非零，不能把“当前句柄释放”误报为“本次没有清理失败”。每次 worker 运行以独占方式创建新的采集日志分段。
 - Python 保留原有单实例设备通道锁；明确的离线验收不占用该设备通道，必须指定独立配置目录。Tk 面板已封存（[ADR 0005](adr/0005-seal-legacy-tk.md)），`app.py` 只路由到 WPF 或无界面 `--capture-seconds`；`--legacy-tk`、`--acceptance-output`、`--self-test` 等旧参数由 argparse 明确报错退出，不会回退到其他界面。
 
-关卡名称由 Python 统一解析：`stage_names.py` 读取随包的 `vendor/ark-source/game_data/catalogs/stage_names.json`，把原生 `stage_id`（如 `Obt/Main/level_main_01-07`）翻译成玩家可读名称（`1-7`）。实时 `stage`、历史 `labels[0]`、PNG 与导出的 `display.stage` 共用同一解析；原始 `stage_id` 原样保留在历史、`stage_raw`、`stage_detail` 与导出中，UI 不改写它。目录缺失、无法解析或与 manifest `data_version` 不一致时，`warnings`/`history_notice` 明确提示版本问题并退回可读短码（如 `rogue6_1-3`），不显示内部路径，也不影响战绩读取。
+Python 的 `game_assets.py` 统一解析单位名称、头像定位与关卡名称。随包的 `assets/game-assets.json` 声明目录、图集及逐文件摘要。清单的 SHA-256 标识整份素材快照，采集数据包的 `data_version` 仍由采集器独立使用。启动时验证完整快照，主清单失效时尝试 `assets/game-assets.previous.json`，两者均不可用时使用最小空库。
+
+WPF 为本次启动保留素材清单及成员文件的共享读句柄。Python 在 `hello.game_assets` 中返回已选版本和图集描述，WPF 据此读取原生 ID 的图集坐标。重建 worker 沿用启动时固定的输入。已安装运行中的素材文件供读取，下一次启动才生效新快照。
+
+实时、历史排行及详情、搜索和 PNG 都使用这套展示解析。JSON 在原始战绩之外附加 `display.stage`、`display.units` 及适用时的 `display.multiplayer_units`。单位展示条目沿用原 owner 键，`cid` 与 `portrait_id` 来自可核实的原生身份。旧记录缺可靠身份时沿用保存名称。缺名的原生单位显示 ID，缺图使用占位，未收录关卡显示既有可读短码。素材问题只留在维护及构建域。历史和导出继续保留原始关卡 ID、归档内容、统计归属和数值，采集及历史读取诊断沿用原入口。
 
 `app.py` 是唯一入口：默认调用 `desktop_launcher.launch` 启动 WPF，`--capture-seconds` 走无界面采集；旧 Tk 自检/测量参数已移除。归档前的旧构建与自检契约见 `archive/legacy-tk/`，不继承其真实设备验收结论。
 
