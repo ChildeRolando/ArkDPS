@@ -215,7 +215,12 @@ def test_reviewed_alias_can_reuse_retained_stage_without_confirming_coverage(tmp
     coverage = result['coverage']['categories']['stage']
     assert coverage['matched'] == [] and coverage['missing'] == sorted([STAGE, alias])
     assert warnings(result)['unverified_target', alias]['fallback'] == 'previous_stage'
-    assert ('missing_name', alias) not in warnings(result)
+    if stage_name:
+        assert ('missing_name', alias) not in warnings(result)
+    else:
+        diagnostic = warnings(result)['missing_name', alias]
+        assert (diagnostic['field'], diagnostic['fallback'], diagnostic['age']) == (
+            'alias', 'short_code', 'new')
     assert game_assets.load_snapshot(old).version == old_version
 
 
@@ -313,7 +318,7 @@ def test_candidate_rejects_alias_retargeting_even_when_display_fields_match(tmp_
     candidate = tmp_path / 'candidate'
     result = update_game_assets(TARGET, [source], candidate)
     assert result['status'] == 'failed'
-    assert result['error'] == 'inconsistent stage alias: fixture_01#f#'
+    assert result['error'] == f'inconsistent stage name or fallback: {other}'
     assert not candidate.exists()
 
 
@@ -504,7 +509,15 @@ def test_reviewed_aliases_use_restored_native_targets(
     assert [snapshot.resolve_stage(ids[key]).name for key in keys] == expected_names
     assert [snapshot.resolve_stage(ids[key]).label for key in keys] == expected_labels
     diagnostics = {w['id']: w for w in result['warnings'] if w['code'] == 'missing_name'}
-    assert set(diagnostics) == {ids[key] if key in rejected else f'old_{key}' for key in keys}
+    expected_missing = {ids[key] if key in rejected else f'old_{key}' for key in keys}
+    if short_code_only:
+        expected_missing.update(ids[key] for key in keys if key not in rejected)
+        for key in set(keys) - set(rejected):
+            diagnostic = diagnostics[ids[key]]
+            assert (diagnostic['field'], diagnostic['fallback'], diagnostic['age']) == (
+                'alias', 'short_code', 'new')
+            assert result['sources'][diagnostic['sources'][0]]['availability'] == 'verified'
+    assert set(diagnostics) == expected_missing
     for key in rejected:
         diagnostic = diagnostics[ids[key]]
         assert diagnostic['fallback'] == 'previous_stage'

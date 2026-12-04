@@ -53,7 +53,7 @@ python tools/update_game_assets.py .\asset-request.json .\runtime\asset-candidat
 - `expected` 可提供 `operator`、`summon`、`enemy`、`device`、`npc`、`stage` 的预期 ID 列表。单位匹配需要目标资料证实名称和头像，关卡匹配需要证实名称和适用的别名。省略类别表示预期未知，回执给出 `null`。沿用旧映射可以继续展示，对应字段的目标覆盖仍待证实。关卡只有目录短码时保留该行及有效别名，读取时显示短码，同时报告缺名称，名称覆盖仍为部分或未证实。
 - `revisions` 包含修订 `version` 和 `edits`。每项填写 `category`、`id`、`basis` 和 `reviewed_by`，可修订 `name`、指定单位 `portrait` 的来源名称，或填写关卡 `alias_of` 的原生关卡 ID。已审核修订优先并随快照延续；再次提交审核项可修订已保存的值。审核别名可指向旧快照中只有目录短码的关卡，包括同批审核中恢复的目标；可读短码不代表名称覆盖已证实。
 
-候选目录须为新路径。可交付状态为 `updated`、`unchanged` 或 `degraded`。清单 SHA-256 即素材版本。回执包括按类差异和覆盖、来源、旧快照身份及逐项回退。候选目录内的 `update-report.json` 使用相对清单路径，供维护和构建审阅。校验失败时回执返回 `failed`，CLI 退出码为 1，回退到可用旧库或最小空库。上游省略旧 ID 时保留旧行及来源，包括缺名称、缺头像的合法空行；已有缺项继续标为原有问题。关卡冲突和拒绝别名修订的回退在全部映射处理后计算：旧原生关卡或旧别名目标提供名称或目录短码时，分别记录 `previous_stage` 或 `previous_alias`，否则记录 `short_code`；拒绝别名后实际使用本轮已验证的原生关卡时记录 `verified_stage`。先审阅回执，再选用候选。
+候选目录须为新路径。可交付状态为 `updated`、`unchanged` 或 `degraded`。清单 SHA-256 即素材版本。回执包括按类差异和覆盖、来源、旧快照身份及逐项回退。候选目录内的 `update-report.json` 使用相对清单路径，供维护和构建审阅。校验失败时回执返回 `failed`，CLI 退出码为 1，回退到可用旧库或最小空库。上游省略旧 ID 时保留旧行及来源，包括缺名称、缺头像的合法空行；已有缺项继续标为原有问题。关卡冲突和拒绝别名修订的回退在全部映射处理后计算：旧原生关卡或旧别名目标提供名称或目录短码时，分别记录 `previous_stage` 或 `previous_alias`，否则记录 `short_code`；拒绝别名后实际使用本轮已验证的原生关卡时记录 `verified_stage`。本轮验证或审核后生效的别名记录 `verified_alias`，仅沿用旧别名时记录 `previous_alias`。预期别名指向缺名目标时，单独报告该别名的 `missing_name`、来源和 `short_code` 回退；即使旧快照未保存该告警，也按旧别名的实际缺项判断为原有问题。候选校验通过 T01 读取器比较原生关卡的完整展示结果，包含短码、名称、实际标签和已知标志；名称相同、摘要自洽但短码错误的候选也必须隔离。先审阅回执，再选用候选。
 
 `tools/build_portraits.py`、`tools/build_enemy_portraits.py`、`tools/build_trap_names.py` 和 `tools/build_stage_names.py` 均使用同一请求文件和候选目录参数。旧的单表或单图集输出参数已由完整候选入口替代。
 

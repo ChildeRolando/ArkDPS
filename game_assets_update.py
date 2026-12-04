@@ -12,7 +12,7 @@ from game_asset_sources import (
     CATEGORIES, INPUT_TYPES, SHA256, decode_source, label, read_source, stage_claims, stage_id,
     unit_category,
 )
-from game_assets import MANIFESTS, UNIT_TYPES, _ID, _json, _member, _short_code, read_snapshot
+from game_assets import GameAssets, MANIFESTS, UNIT_TYPES, _ID, _json, _member, _short_code, read_snapshot
 
 
 _REVIEW_PRIORITY = 2**31
@@ -178,7 +178,10 @@ class _Previous:
                 record['inputs'] = {name: header['files'][name] for name in record['paths']
                                     if name in header['files']}
         warnings = {_warn_key(warning) for warning in header.get('warnings', [])}
-        warnings.update(_warn_key(warning) for warning in _missing(values, origins, {}, {}, set()))
+        stage_aliases = [native_id for category, native_id, field in values
+                        if (category, field) == ('stage', 'alias')]
+        warnings.update(_warn_key(warning) for warning in
+                        _missing(values, origins, {}, {'stage': stage_aliases}, set()))
         return dict(manifest=manifest, version=snapshot.version, values=values, origins=origins,
                     sources=sources, atlases=atlases, uncategorized_portraits=uncategorized,
                     warnings=warnings, invalid=False)
@@ -460,7 +463,7 @@ def _merge(claims, previous, records, warnings):
         if _has_stage_label(raw_key, values):
             warning['fallback'] = 'verified_stage' if raw_key in verified else 'previous_stage'
         elif alias_key in values and _has_stage_label(('stage', values[alias_key], 'display'), values):
-            warning['fallback'] = 'previous_alias'
+            warning['fallback'] = 'verified_alias' if alias_key in verified else 'previous_alias'
         else:
             warning['fallback'] = 'short_code'
     return values, origins, verified, conflicts
@@ -513,12 +516,21 @@ def _missing(values, origins, claims, expected, conflicts):
         for field in fields:
             key = category, native_id, field
             alias = category, native_id, 'alias'
-            if _has_value(key, values) or (category == 'stage' and alias in values):
+            if _has_value(key, values):
                 continue
-            if category == 'stage' and key not in claims and (alias in claims or alias in conflicts):
+            related = {ref for other in fields for ref in origins.get((category, native_id, other), ())}
+            if category == 'stage' and alias in values:
+                target = category, values[alias], 'display'
+                if native_id not in expected.get(category, ()) or _has_value(target, values):
+                    continue
+                if alias in claims and _choose(claims[alias])[0] != values[alias]:
+                    # A rejected alias already has a receipt for its attempted mapping.
+                    continue
+                key = alias
+                related.update((*origins.get(alias, ()), *origins.get(target, ())))
+            elif category == 'stage' and key not in claims and (alias in claims or alias in conflicts):
                 continue
             code = 'missing_name' if field == 'display' else 'missing_portrait'
-            related = {ref for other in fields for ref in origins.get((category, native_id, other), ())}
             _, proposed, _ = _choose(claims.get(key, ()))
             yield _warning(code, key, related | set(proposed), f'no usable {code.removeprefix("missing_")}',
                            _fallback(key, False))
@@ -627,6 +639,17 @@ def _provenance(origins):
     return provenance
 
 
+def _stage_rows(values):
+    aliases = {native_id: value for (category, native_id, field), value in values.items() if field == 'alias'}
+    stages = {}
+    for (category, native_id, field), value in values.items():
+        if (category, field) == ('stage', 'display'):
+            canonical = value[0]
+            stages[native_id] = value if canonical == native_id or aliases.get(canonical) == native_id else (
+                '', *value[1:])
+    return stages
+
+
 def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded):
     manifest = MANIFESTS[0]
     files = {}
@@ -652,13 +675,7 @@ def _write_candidate(root, target, values, origins, records, coverage, warnings,
         write(filename, _bytes(dict(schema_version=1, names=rows) if category == 'device' else rows))
     stage_catalog = 'assets/catalogs/stage.json'
     aliases = {native_id: value for (category, native_id, field), value in values.items() if field == 'alias'}
-    stages = {}
-    for (category, native_id, field), value in values.items():
-        if (category, field) == ('stage', 'display'):
-            canonical = value[0]
-            stages[native_id] = value if canonical == native_id or aliases.get(canonical) == native_id else (
-                '', *value[1:])
-    write(stage_catalog, _bytes(dict(schema_version=1, stages=stages, aliases=aliases)))
+    write(stage_catalog, _bytes(dict(schema_version=1, stages=_stage_rows(values), aliases=aliases)))
     atlases, portrait_locations = _portraits(values, previous, loaded, write)
     write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=_provenance(origins),
                                 unit_catalogs=unit_catalogs, unit_overrides={}, stage_catalog=stage_catalog,
@@ -681,6 +698,7 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
     for native_id, expected_location in portrait_locations.items():
         if snapshot.portrait_location(native_id) != expected_location:
             raise ValueError(f'inconsistent portrait reference: {native_id}')
+    expected_stages = GameAssets(version, stages=_stage_rows(values))
     for key, value in values.items():
         category, native_id, field = key
         _validate_source_refs(provenance[category][native_id][field], sources, native_id)
@@ -692,7 +710,7 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
             if stage_catalog['aliases'].get(native_id) != value or resolved != expected:
                 raise ValueError(f'inconsistent stage alias: {native_id}')
         elif category == 'stage':
-            if snapshot.resolve_stage(native_id).name != value[3]:
+            if snapshot.resolve_stage(native_id) != expected_stages.resolve_stage(native_id):
                 raise ValueError(f'inconsistent stage name or fallback: {native_id}')
         elif field == 'display':
             unit = snapshot.resolve_unit(native_id)
