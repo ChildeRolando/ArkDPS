@@ -18,6 +18,7 @@ node tools/review-loop/review-queue.mjs reconcile tools/review-loop/review.local
 
 - 编码执行器正常推送分支，把业务票置为 `in_review`（`--no-start`），并调用 `register-git <config> <工单编号或 UUID> refs/heads/<分支>`。只在此时明确关联分支；分支名和 PR 文字都不是工单归属证明。
 - `context <config> <工单>` 返回当前阶段、审核工作树、完整 base/head SHA、结果路径及上一轮发现。`status <config> <工单>` 回读已登记候选的状态和结果；`PASSED` 表示这个已登记候选通过，不表示已合并或已关票。主分支、候选或工单验收要求变化后，须登记新候选。
+- 已停止在 `NEEDS_ATTENTION` 的返修仍可通过 `context` 只读取得原交接；读取不会改变状态、重派任务或授予验收通过。
 - `retry <config> <工单>` 只用于能证明旧运行结束的失败评审，或确定尚未派发的准备失败。对未知派发结果，先检查 Multica 运行记录；不要删除队列状态来重发。停止调度并设置 `review.enabled: false` 即可停用，证据仍留在原目录。
 
 可用 `review.engine: "multi"` 和 `review.mode: "priority"` 设 Reviewer 池。`review.reviewers` 按优先顺序列出 `{ "key": "local", "agent_id": "<UUID>", "max_concurrency": 1 }`；每轮由首个有空位的 Reviewer 裁决，仍在 Multica 运行。单 Reviewer 配置用 `reviewer_id` 即可。工具不需要知道 Agent 使用哪个模型。

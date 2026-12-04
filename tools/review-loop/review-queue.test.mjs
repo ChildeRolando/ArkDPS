@@ -691,6 +691,60 @@ test('context rejects another agent or another run before revealing its result p
   await assert.rejects(reviewContext(f.config, f.issue.id, f.io, { run_id: 'old-run' }), /another run/);
   assert.equal((await reviewContext(f.config, f.issue.id, f.io, { agent_id: 'reviewer-a', run_id: f.history[0].id })).head_sha, HEAD);
 });
+
+async function stoppedFixFixture(t, engine = 'multica') {
+  const f = await nativeFixture(t);
+  f.config.review.engine = engine;
+  if (engine === 'multi') f.config.review.reviewers = [{ key: 'local', agent_id: 'reviewer' }];
+  f.io.prepare = async () => path.join(f.dir, 'worktrees/pr-53');
+  await f.register(); await runQueuedReview(f.config, 53, f.io);
+  await f.result(changes()); await runQueuedReview(f.config, 53, f.io);
+  f.history[0].status = 'completed';
+  await runQueuedReview(f.config, 53, f.io);
+  f.history.at(-1).status = 'completed';
+  assert.equal((await runQueuedReview(f.config, 53, f.io)).status, 'NEEDS_ATTENTION');
+  assert.equal((await f.ledger()).native.stage, 'fix');
+  return f;
+}
+
+for (const engine of ['multica', 'multi']) {
+  test(`${engine}: stopped fixer context exposes the retained handoff without changing or redispatching it`, async t => {
+    const f = await stoppedFixFixture(t, engine), job = await f.ledger();
+    const before = await readFile(f.file), result = await readFile(job.result_path);
+    const calls = structuredClone(f.calls), runs = structuredClone(f.history);
+    const context = await reviewContext(f.config, f.issue.id, f.io, {
+      agent_id: 'coder', run_id: f.history.at(-1).id, workspace_root: f.dir,
+    });
+    assert.equal(context.stage, 'fix');
+    assert.equal(context.head_sha, HEAD); assert.equal(context.base_sha, BASE);
+    assert.equal(context.branch, f.pr.head.ref); assert.equal(context.result_path, job.result_path);
+    assert.equal(context.previous_review.verdict, 'CHANGES_REQUIRED');
+    assert.equal(context.previous_review.findings[0].id, engine === 'multi' ? 'local/R1' : 'R1');
+    assert.deepEqual(await readFile(f.file), before);
+    assert.deepEqual(await readFile(job.result_path), result);
+    assert.deepEqual(f.calls, calls); assert.deepEqual(f.history, runs);
+  });
+}
+
+test('stopped fixer context retains terminal, unique task, workspace and actor boundaries', async t => {
+  const f = await stoppedFixFixture(t), job = await f.ledger();
+  await assert.rejects(reviewContext(f.config, f.issue.id, f.io, { agent_id: 'reviewer' }), /another reviewer/);
+  await assert.rejects(reviewContext(f.config, f.issue.id, f.io, { run_id: f.history[0].id }), /another run/);
+  await assert.rejects(reviewContext(f.config, f.issue.id, f.io, { workspace_root: path.join(f.dir, 'other') }), /outside the connector workspace/);
+  for (const status of ['DONE', 'PASSED', 'CLOSED_UNMERGED', 'CANDIDATE_CHANGED']) {
+    await writeFile(f.file, JSON.stringify({ ...job, status }));
+    await assert.rejects(reviewContext(f.config, f.issue.id, f.io), /no unique/);
+  }
+  await writeFile(f.file, JSON.stringify({ ...job, workspace_id: 'other-workspace' }));
+  await assert.rejects(reviewContext(f.config, f.issue.id, f.io), /no unique/);
+  await writeFile(f.file, JSON.stringify(job));
+  f.issue.workspace_id = 'other-workspace';
+  await assert.rejects(reviewContext(f.config, f.issue.id, f.io), /outside mapped/);
+  f.issue.workspace_id = f.config.workspace_id;
+  await writeFile(path.join(f.dir, 'review-queue/pr-54.json'), JSON.stringify({ ...job, pr_number: 54 }));
+  await assert.rejects(reviewContext(f.config, f.issue.id, f.io), /no unique/);
+});
+
 test('connector context uses a stable allowed root and rejects paths outside it', async t => {
   const f = await priorityFixture(t); await f.register(); await runQueuedReview(f.config, 53, f.io);
   const job = await f.ledger(); job.worktree = path.join(f.dir, 'worktrees/pr-53'); await writeFile(f.file, JSON.stringify(job));

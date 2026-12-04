@@ -803,7 +803,7 @@ export async function reviewContext(config, issueKey, io = makeReviewIO(config),
     let job;
     try { job = await json(path.join(directory(config), file)); } catch { continue; }
     if (belongs(config, job) && job.issue_id === issue.id && ['multica', MULTI_ENGINE].includes(job.engine)
-      && (!finished.has(job.status) || job.status === 'NEEDS_ATTENTION' && job.native?.stage === 'review')) jobs.push(job);
+      && (!finished.has(job.status) || job.status === 'NEEDS_ATTENTION' && ['review', 'fix'].includes(job.native?.stage))) jobs.push(job);
   }
   assert.equal(jobs.length, 1, 'no unique direct-review task for this issue');
   const job = jobs[0];
