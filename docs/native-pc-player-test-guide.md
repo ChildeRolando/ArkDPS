@@ -274,20 +274,64 @@ READY 之后，夹具创建随机标记文件并做 32 轮真实打开、读取�
 
 固定国服 2.8.01 旧实机日志经过 `U8Config._ValidateGameConfig`、`CreateGetLatestGameRequest` 和 `BuildGameUpdateV2ApiUrl`。版本 29 元数据中，`SDKInterfaceWIN.HGU8SDKLoadExtraConfig` 是接受 `Int32 index`、返回 `Void` 的 P/Invoke。托管 `LoadExtraConfig` 和 `PublicLoadExtraConfig` 返回 `String`。这为观察提供类型线索，配置来源与时序仍以实机样本为准。仅以属性权限打开专用副本中白名单内的文件，Win32 文件使用查询若失败则保留 NTSTATUS。原安装的 SDK 状态文件保存原位。旧首跳夹具仍用于路由回归，整票的 `runtime_ready` 由真实客户端对 LocalArknights 的请求、响应消费、SDK／资源链及 BetterBattle 就绪共同授予。[Windows 文件信息类](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
 
-#### 只读核对 SDK 路由声明
+#### SDK 配置与路由的磁盘数据流
+
+ARK-50 的磁盘分析使用元数据 v29 与 AMD64 PE，不加载 SDK、不打开进程，也不读取五项配置的内容。元数据 SHA-256 为 `b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084`，GameAssembly 为 `814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81`。下列地址都是对应模块的 RVA；报告中的 VA 使用 PE 首选基址 `0x180000000`，不是运行时地址。
+
+`inspect_lifecycle_metadata.py --profile sdk-routing` 保留原来的声明输出。新增 `inspect_sdk_routing_native.py` 校验代码模块名、方法数、每个方法指针的可执行区间，再用 image 内方法 token 的低 24 位减一查表，不能用全局方法定义索引充当槽位。泛型方法经 method spec、generic method table 和 code registration 映射。原生字段表补出字段偏移及 static 标志；值类型的偏移含 16 字节对象头，内联值负载须减去它。工具按 AMD64 chained unwind 合并拆开的函数片段，再核实调用指令边界，避免把初始化尾段误报为无名调用者。格式依据为 [Il2CppDumper 的注册结构](https://github.com/Perfare/Il2CppDumper/blob/master/Il2CppDumper/Il2Cpp/Il2CppClass.cs)、[方法 token 查表](https://github.com/Perfare/Il2CppDumper/blob/master/Il2CppDumper/Il2Cpp/Il2Cpp.cs) 和 [Microsoft x64 unwind](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)。工具只接受唯一通过校验的映射，失败时停止。
+
+从仓库根运行；`$evidence` 是已存在的独立输出目录，每个输出文件须尚不存在：
 
 ```powershell
-python -B tools/inspect_lifecycle_metadata.py $metadata --profile sdk-routing `
-  --sha256 b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084
+$game = 'D:/ArkDPS-ARK40/CN-2.8.01/game'
+$metadata = Join-Path $game 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat'
+$objdump = 'C:/Program Files/AMD/ROCm/6.2/bin/llvm-objdump.exe'
+python -B tools/inspect_sdk_routing_native.py $metadata (Join-Path $game 'GameAssembly.dll') `
+  --metadata-sha256 b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084 `
+  --native-sha256 814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81 `
+  --objdump $objdump --output (Join-Path $evidence 'sdk-routing-native.json')
+python -B tools/inspect_sdk_pe.py (Join-Path $game 'U8SDK.dll') `
+  --sha256 b2cca3f7338d43290dbd0edbaa93b2ac73f44b1ddd43ca515a61255f0d3a7bc9 `
+  --objdump $objdump --function-rva 0x64260 --function-rva 0x558b0 `
+  --function-rva 0x67e00 --function-rva 0x688c0 --function-rva 0x34710 `
+  --function-rva 0x4f600 --function-rva 0x4eab0 --function-rva 0x4f8d0 `
+  --output (Join-Path $evidence 'u8-native-dataflow.json')
+python -B tools/inspect_sdk_pe.py (Join-Path $game 'hgsdk.dll') `
+  --sha256 0a761f71682b48cfbed1ff322a2cc5d64e6fd5b11f0f214cb9edce474f44745b `
+  --objdump $objdump --function-rva 0x66e60 `
+  --output (Join-Path $evidence 'hg-native-dataflow.json')
 ```
 
-输出包括选中的托管方法定义索引、参数、标志和配置字段。v29 磁盘类型表无法为部分字段或参数解析类型名称时，保留原类型索引。同版 `U8SDK.dll` 的 PE 命名导出里可见 `HGU8SDKPreInit`，选中的 Windows 托管包装类型里未见同名声明。`HGU8SDKV2Init` 的参数声明为 `String env`，`HGU8SDKLoadExtraConfig` 的参数声明为 `Int32 index`，两者都返回 `Void`。现有报告尚无实际实参、旁路返回或回调证据。`ServerType.MOCK_SERVER` 声明值为 9，其实际选用条件仍待验证。
+报告包括输入及工具 SHA-256、类型字段、方法定义索引、参数、flags/static/PInvoke、模块注册、方法 RVA、指令及其引用。静态托管字符串默认只输出长度和摘要；SDK 路径只输出五项已知配置名称。报告维持 `runtime_ready=false`。
 
-PE 名称核对未为 `ConfirmExtraConfig`、`LoadExtraConfig` 或 `BuildGameUpdateV2ApiUrl` 给出可核实的 `GameAssembly` 原生映射。字段存在、方法声明和旧 Unity 日志分别作为证据保存。它们尚未建立配置值到有效路由的赋值、回退及首次请求时序。如能通过产品支持的诊断入口补证，应从新轮次启动前启用，用同一 PID、出生和构建对账初始化完成、配置生效及首次请求，保留现有 launch gate 和私有日志。只为重复观察登录界面而启动无法补齐这些证据。
+| GameAssembly 方法 | 定义索引 | RVA | 已核实的普通代码路径 |
+| --- | ---: | --- | --- |
+| `U8SDKInterface.PublicLoadExtraConfig` | 321490 | `0x58a8dd0` | 按实例虚表分派；此原生体与其他托管方法共享，不能无条件全局 hook 它 |
+| `SDKInterfaceWIN.LoadExtraConfig` | 321740 | `0x5e12810` | 注册 action，取得整数索引，调用 SDK，再返回闭包中的字符串 |
+| `SDKInterfaceWIN.HGU8SDKLoadExtraConfig` | 321738 | `0x5e11d20` | static PInvoke：`Int32 index → Void`，调用处也有内联 PInvoke |
+| `SDKInterfaceWIN.DataActionCallback` | 321712 | `0x5e112b0` | static：`(Int32 index, String paramValue) → Void`；按索引取出并删除 action，再调用它 |
+| `U8Config.ConfirmExtraConfig` | 232252 | `0x6b11e80` | 将 40 字节 `InitExtConfig` 负载存入 `m_extraConfig` |
+| `NetworkOptions._FindActiveRouter` | 231898 | `0x6b0b930` | 根据 serverType、enable 及缓存选择路由 |
+| `NetworkOptions.BuildGameUpdateV2ApiUrl` | 231901 | `0x6b0adf0` | 从有效路由取 `gameUpdateV2ApiUrl`，构造完整版本查询 URL |
+| `SDKInterfaceWIN.HGU8SDKV2Init` | 321721 | `0x5e123c0` | static PInvoke：`String env → Void` |
 
-2.8.01 安装资源内可见旧式配置 URL 和动态配置基址。LocalArknights 的旧式响应封装 `sign` 与 `content`，动态 Windows 路由提供扁平 V080。`serve.py --first-hop-fixture` 只验证自有夹具把动态候选转换成回环请求并消费 V080。真实 SDK 在该候选之前或之外发出的版本请求仍由实机证据确定。[固定 Windows 配置路由](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/src/main/java/com/hypergryph/arknights/app/api.java#L77)
+配置的正常路径为：`U8ExternalTools.InitSystemsWithExtConfig`（`0x2cc9d30`，包含 chained fragment `0x2cc9e1a`）在 `0x2cc9e3f` 调用 `PublicLoadExtraConfig`，在 `0x2cc9e51` 调用 `_HandleInitExtConfigs`（`0x2ccc320`），在 `0x2cc9e92` 调用 `ConfirmExtraConfig`。`_HandleInitExtConfigs` 的非空分支使用 `JsonConvert.DeserializeObject`；空串或解析异常返回 `InitExtConfig.EMPTY`。方法存在 XLua hotfix 分支，静态普通分支不能证明当次运行采用了它。
 
-PC 官方指引公开了启动和登录渠道。现有官方材料与固定构建的托管声明尚未确认可替换版本、认证或资源端点的入口及生效时序。LocalArknights 的固定版本 README 对应 CN Windows 2.8.01，部署说明限于服务端。本地证据用 `serve.py --resource-manifest … --first-hop-fixture` 重建。脚本在独立工作目录配置回环服务和合成账号，结束时回收本轮拥有的 Java 和 MySQL 进程。真实客户端验收仍需通过确认过的配置入口，在同一受守卫的客户端轮次对账发出的请求、服务端响应及客户端实际消费。 [PC 官方指引](https://ak.hypergryph.com/news/0717) · [固定 LocalArknights README](https://raw.githubusercontent.com/loongling/LocalArknights/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/README.md)
+若解析结果的 `networkOptions` 非空，非空 `routerUrl` 在 `0x2cc9f70` 交给 `Networker.OverrideNetworkRouterUrl`（`0x6ae9420`），写入 `Networker+0x50`；其余网络字段经 `ToNetworkConfig`（`0x6b0b780`）后，在 `0x2cca0c1` 交给 `OverrideNetworkOptions`（`0x6ae9260`）按服务器类型保存。这里没有发现向 `RouteConfig.gameUpdateV2ApiUrl` 赋值。版本 URL 的正常构造路径直接读取当前 RouteConfig 的 `+0x28`，因此仅替换 `networkOptions.routerUrl` 不足以证明版本首跳已转换。
+
+路由缓存只有在 `m_cachedActiveRouter` 非空、`m_cachedServerType == serverType` 且缓存条目 `enable` 为真时复用；否则扫描 routers 中第一个类型匹配且启用的条目，保存条目或 null 及当前类型。没有可用版本基址时，构造函数记录错误并返回空串。非空时调用 `CreateGetLatestGameRequest`（232154，`0x6b07e00`）和 `GetLatestGameRequest.MakeRequestUrl`（`0x6b08730`），追加的静态查询键为 `appcode/channel/version/platform/sub_channel/source`。尚未取得这些字段的实际值、HTTP 方法、响应结构或网络消费证据。
+
+SDK 的回传也已连到原生代码：Windows 包装在 `0x5e128e4` 调用 AddAction，以返回的整数调用 SDK 的 `HGU8SDKLoadExtraConfig`，随后直接读闭包的 `defaultValue` 返回，没有等待异步结果的代码。U8SDK 的同名导出为 `0x3d110`，传 index 到 `0x64260`；后者在 `0x646c7` 调用 `0x558b0`，该函数在 `0x55aaf` 调用 singleton `+0x8` 的回调。`HGU8SDKInitDatacallback`（`0x35220`）将两个回调保存到 `+0x8/+0x10`。托管回调按 index 找回委托，闭包方法 321771 将字符串写入闭包 `+0x10` 的 `defaultValue`。这是静态同步回传路径；实际 action 值、JSON 结构和异常分支仍须同一新 PID 实测。
+
+SDK 文件来源有以下磁盘引用：U8SDK `0x4f600` 拼出 `/U8Data/config/u8ExtraConfig.bin`，调用 `0x4eab0` 后把字符串写入配置 singleton `+0x470`；`0x64260` 后续读取同一偏移。`HGU8SDKInitLibrary` 在 `0x3e076` 调用 PreInit 实现 `0x67e00`，之后在 `0x3e07b` 经 `0x34710` 调用上述额外配置加载。PreInit 在 `0x67e63` 调用 `0x59a50`，其中有 `config.bin/config.gryph` 路径引用；V2Init 的内部实现也会调用它。hgsdk `0x69900` 引用另外两项 SDK 配置名称。它们证明源码路径及缓存关系；实际文件 API 的成功/失败、解码方式及读取先后尚未由运行事件核实，不能用这些引用宣称实际读过文件。
+
+`V2PublicInit<T>` 的泛型实现为 `0x48b5950`。调用者 `U8ExternalTools.<InitSDKWhenRemoteConfigReady>d__50.MoveNext`（`0x2cc2e70`）在 `0x2cc35e1` 取得 NetworkOptions.configuration，根据内联 `Configuration.devsdk`（负载 `+0x60`）选择静态字符串：false 为 `prod`，true 为 `stable`；在 `0x2cc364f` 传给 V2PublicInit。该泛型保存 env 并通过 InvokeNextFrame 调度闭包，`<V2PublicInit>b__2`（321597，`0x49703a0`）再将 env 分派到实例 V2Init，Windows 实现为 `0x5e135c0`。没有证据把 env 当成 URL 覆盖参数。
+
+后续最小测量入口选择唯一的 `SDKInterfaceWIN.LoadExtraConfig` 返回边界及 `BuildGameUpdateV2ApiUrl` 返回边界，分别取得配置结构与原始完整目标；同时记录 InitSystems/ConfirmExtraConfig、SDK 原生 InitLibrary/PreInit/LoadExtraConfig 的调用序号。不能只 hook 可能被内联跳过的 PInvoke stub。`HotUpdateViewController.<_OnStartCoroutine>d__41.MoveNext` 在 `0x1f288e5` 调用 InitSystems，先于其 `StartWorkflow`；登录启动协程也有调用，不能假定只有一次初始化。
+
+这份磁盘报告还不是运行观察器。下一实现须复用 `NativePcFridaRuntime` 的出生/构建/认证和普通 DLL loader，以 `create_script → handler → load` 安装窄脚本。必须先确认脚本 READY 早于 SDK InitLibrary；若加载已晚，标记初始化覆盖缺失，不能由后续命中补推早期时序。只使用经元数据证实的参数签名，值类型结构不猜 IL2CPP ABI；hgsdk 三项导出的完整原型仍未核实，只能先记调用时间。公开输出仅字段名、类型、长度/摘要及脱敏目标，账号数据留私有。先用自有原生夹具证明同一观察/适配逻辑，再接有新增测量目的的自有新轮次；保留一客户端启动锁和产品状态备份，不附着用户现有进程。
+
+当前尚无真实首跳目标、客户端消费本地响应或 BetterBattle 就绪证据，`runtime_ready=false`。`ServerType.MOCK_SERVER=9` 仅是枚举声明。原五项发行配置准备、2676171 的真实自有 Frida 夹具及历史失败回执保留。LocalArknights 只提供服务端，ArkFramework 提供加载与 IL2CPP 基础；客户端端点适配仍归 ARK-50 实现，不能改成等待上游入口、官服登录或新增用户权限的前置。[固定 LocalArknights README](https://raw.githubusercontent.com/loongling/LocalArknights/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/README.md)
 
 ## ArkDPS 本机 Frida 探针
 
