@@ -171,8 +171,44 @@ function installBoundary(moduleName, spec, address) {
             }
             state.coverage = covered ? 'covered' : 'missing';
             if (!covered) coverageMissing(moduleName, [spec.name], 'hook_activation_unconfirmed');
+            if (spec.argument_kind === 'version_response') {
+                try {
+                    const value = stringValue(args[spec.string_param]);
+                    let body = null;
+                    try { body = JSON.parse(value); } catch (_) { /* actual parse failure is evidence */ }
+                    const fields = Object.create(null);
+                    for (const key of ['code','action','state','version','updateType']) {
+                        if (body !== null && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body,key)) {
+                            const part = body[key];
+                            fields[key] = typeof part === 'number' ? part :
+                                typeof part === 'string' && /^[0-9.]{1,32}$/.test(part) ? part : { type:typeof part };
+                        }
+                    }
+                    event('version_response', {module:moduleName,name:spec.name,chars:value.length,
+                        sha256:digest(value),structure:shape(body,0),fields});
+                } catch (error) { fail('version_response_decode_failed'); }
+            }
+            if (spec.argument_kind === 'version_decision') {
+                try {
+                    // Frozen v29 HGLatestGameInfo class: Int32 +0x10, String
+                    // +0x18, Int32 action/updateType +0x20/+0x24, state +0x30.
+                    const info = args[spec.object_param];
+                    const region = Process.findRangeByAddress(info);
+                    if (info.isNull() || region === null || !region.protection.includes('r') ||
+                        info.add(0x34).compare(region.base.add(region.size)) > 0) throw new Error('invalid_result');
+                    const value = stringValue(info.add(0x18).readPointer());
+                    this.versionDecision = {module:moduleName,name:spec.name,code:info.add(0x10).readS32(),
+                        action:info.add(0x20).readS32(),updateType:info.add(0x24).readS32(),state:info.add(0x30).readS32(),
+                        version:/^[0-9.]{1,32}$/.test(value) ? value : {chars:value.length,sha256:digest(value)}};
+                } catch (error) { fail('version_decision_decode_failed'); }
+            }
+
         },
         onLeave(result) {
+            if (spec.return_int32 === true)
+                event('native_result', {module:moduleName,name:spec.name,value:result.toInt32()});
+            if (this.versionDecision !== undefined)
+                event('version_decision', Object.assign(this.versionDecision,{accepted:(result.toInt32() & 255) !== 0}));
             if (spec.return_kind === undefined) return;
             try {
                 if (Date.now() >= plan.expires_unix_ms) throw new Error('expired_configuration');

@@ -15,6 +15,10 @@ GAME_ENTRIES = {
     'Client.InitSystems': (0x2cc9d30, None),
     'Client.ConfirmExtraConfig': (0x6b11e80, None),
     'SDK.DataActionCallback': (0x5e112b0, None),
+    'SDK.LatestGameCallback': (0x1f2a080, None),
+    'Client.CheckGameInfoAction': (0x1f2b0d0, None),
+    'SDK.GetLatestGame': (0x6ac9380, None),
+    'SDK.GameUpdateInit': (0x6ac94e0, None),
 }
 STRING_EXPORTS = {'length': 'il2cpp_string_length', 'chars': 'il2cpp_string_chars',
                   'create': 'il2cpp_string_new_utf16', 'retain': 'il2cpp_gchandle_new',
@@ -23,6 +27,9 @@ FIXTURE_ENTRIES = {
     'SDK.InitLibrary': 'Ark50InitLibrary', 'SDK.PreInit': 'Ark50PreInit',
     'Client.InitSystems': 'Ark50InitSystems', 'Client.ConfirmExtraConfig': 'Ark50ConfirmConfig',
     'SDK.LoadExtraConfigNative': 'Ark50LoadSdk', 'SDK.DataActionCallback': 'Ark50DataCallback',
+    'SDK.LatestGameCallback': 'Ark50LatestGameCallback',
+    'SDK.GameUpdateInit': 'Ark50GameUpdateInit',
+    'Client.CheckGameInfoAction': 'Ark50CheckGameInfoAction',
     'SDK.LoadExtraConfig': 'Ark50LoadExtraConfig', 'Client.BuildVersionUrl': 'Ark50BuildVersionUrl',
 }
 
@@ -76,6 +83,12 @@ def game_descriptor(game, policy, expires_unix_ms):
             entry['return_kind'] = kind
         if name == 'SDK.DataActionCallback':
             entry['index_param'] = 0
+        if name == 'SDK.GameUpdateInit':
+            entry['return_int32'] = True
+        if name == 'SDK.LatestGameCallback':
+            entry.update(string_param=1, argument_kind='version_response')
+        if name == 'Client.CheckGameInfoAction':
+            entry.update(argument_kind='version_decision', object_param=0)
         assembly['entries'].append(entry)
     modules = [assembly]
     for filename, names in {
@@ -117,6 +130,12 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
             entry['sdk_init'] = True
         if name in ('SDK.LoadExtraConfigNative', 'SDK.DataActionCallback'):
             entry['index_param'] = 0
+        if name == 'SDK.GameUpdateInit':
+            entry['return_int32'] = True
+        if name == 'SDK.LatestGameCallback':
+            entry.update(string_param=1, argument_kind='version_response')
+        if name == 'Client.CheckGameInfoAction':
+            entry.update(argument_kind='version_decision', object_param=0)
         image['entries'].append(entry)
     result.update(modules=[image], file_prefixes=['sdk-'],
                   fixture_state={'module': image['name'], **pin_entry(pe, export='Ark50InitializationState')})

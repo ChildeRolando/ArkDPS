@@ -49,6 +49,19 @@ ReturnString* Ark50LoadExtraConfig() { markers += 7; return configValue; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 ReturnString* Ark50BuildVersionUrl() { markers += 11; return versionValue; }
 
+extern "C" __declspec(dllexport) __declspec(noinline)
+int32_t Ark50GameUpdateInit() { markers += 17; return 0; }
+
+struct LatestInfo {
+    void* klass; void* monitor; int32_t code; int32_t pad;
+    ReturnString* version; int32_t action; int32_t updateType;
+    ReturnString* updateInfo; int32_t state;
+};
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50LatestGameCallback(void*, ReturnString* data) { markers += data->length; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+bool Ark50CheckGameInfoAction(LatestInfo* data) { return data->code == 0 && data->action == 0; }
+
 #ifdef ARK50_RETURN_FIXTURE_EMBEDDED
 int Ark50SdkReturnFixtureMain(int argc, wchar_t** argv) {
 #else
@@ -104,6 +117,7 @@ int wmain(int argc, wchar_t** argv) {
     if (scenario == L"malformed_length") configValue->length = INT_MAX;
     if (scenario == L"callback_burst") for (int32_t index=0; index<10000; ++index) Ark50DataCallback(index);
     Ark50InitLibrary();
+    if (Ark50GameUpdateInit() != 0) return 11;
     Ark50InitSystems();
     Ark50LoadSdk(42);
     ReturnString* received = Ark50LoadExtraConfig();
@@ -114,6 +128,12 @@ int wmain(int argc, wchar_t** argv) {
     BOOL consumed = FALSE;
     if (target && target->length > 0 && target->length <= 65536)
         consumed = Ark50OwnedGet(target->chars, uint32_t(target->length), &http);
+    if (consumed) {
+        const std::wstring reply=L"{\"code\":0,\"action\":0,\"state\":0,\"version\":\"80.0.0\"}";
+        Ark50LatestGameCallback(nullptr,Ark50StringNew(reply.data(),int32_t(reply.size())));
+        LatestInfo info{}; info.version=Ark50StringNew(L"80.0.0",6);
+        if (!Ark50CheckGameInfoAction(&info)) return 10;
+    }
     std::printf("{\"nonce\":\"%ls\",\"file_ticks\":%llu,\"read_bytes\":%ld,\"handle\":\"0x%llx\","
         "\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
         static_cast<unsigned long long>(elapsed), long(count),

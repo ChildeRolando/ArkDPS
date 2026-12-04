@@ -515,7 +515,9 @@ def analyze(metadata_path, image_path, metadata_sha256, image_sha256, objdump):
         name = metadata.type_name(index)
         if name in {'Torappu.SDK.U8ExternalTools', 'Torappu.Network.Networker',
                     'Torappu.Network.Networker.Configuration', 'Torappu.Config.GetLatestGameRequest',
-                    'U8.SDK.SDKInterfaceWIN.<>c__DisplayClass35_0'}:
+                    'U8.SDK.SDKInterfaceWIN.<>c__DisplayClass35_0',
+                    'Torappu.SDK.HGLatestGameInfo','Torappu.SDK.HGGameUpdateInterface',
+                    'Torappu.UI.HotUpdate.GameUpdateSDK.Callback','Torappu.UI.HotUpdate.GameUpdateUtils'}:
             definition = metadata.types[index]
             related_types[name] = {
                 'type_definition_index': index, 'native_fields': metadata.fields(index),

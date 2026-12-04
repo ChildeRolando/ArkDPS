@@ -29,7 +29,7 @@ EXPECTED = {'empty_configuration': 'empty_configuration', 'malformed_length': 'm
             'wrong_module': 'module_identity_mismatch', 'wrong_birth': 'process_birth_mismatch',
             'expired_configuration': 'process_or_configuration_mismatch', 'empty_object': 'empty_configuration_shape',
             'candidate_capture_only': 'unknown_original_target', 'late_module': 'entry_coverage_missing'}
-CALLS = ('SDK.InitLibrary', 'SDK.PreInit', 'Client.InitSystems', 'SDK.LoadExtraConfigNative',
+CALLS = ('SDK.InitLibrary', 'SDK.PreInit', 'SDK.GameUpdateInit', 'Client.InitSystems', 'SDK.LoadExtraConfigNative',
          'SDK.LoadExtraConfig', 'Client.ConfirmExtraConfig', 'Client.BuildVersionUrl')
 
 
@@ -106,8 +106,11 @@ def one_case(frida, executable, gadget, work, case, policy):
                     if calls[:8] != ['SDK.DataActionCallback'] * 8:
                         raise RuntimeError('callback_first_samples_missing')
                     calls = calls[8:]
-                if calls != list(CALLS):
+                expected_calls = list(CALLS) + (['SDK.LatestGameCallback','Client.CheckGameInfoAction'] if native['consumed'] else [])
+                if calls != expected_calls:
                     raise RuntimeError('native_call_sequence_mismatch: ' + str(calls))
+                if [e['value'] for e in observed['events'] if e['kind']=='native_result' and e['name']=='SDK.GameUpdateInit'] != [0]:
+                    raise RuntimeError('native_update_init_result_missing')
                 files = [row for row in observed['events'] if row['kind'].startswith('file_')]
                 if ([row['kind'] for row in files] != ['file_open', 'file_read', 'file_close']
                         or any(row['handle'] != native['handle'] or row['succeeded'] is not True for row in files)
@@ -122,6 +125,11 @@ def one_case(frida, executable, gadget, work, case, policy):
                     if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query') and (native['consumed'] is not True or
                             native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
                         raise RuntimeError('native_client_did_not_consume_local_response')
+                    if native['consumed']:
+                        response = next(e for e in observed['events'] if e['kind']=='version_response')
+                        decision = next(e for e in observed['events'] if e['kind']=='version_decision')
+                        if response['fields'] != {'code':0,'action':0,'state':0,'version':'80.0.0'} or decision['accepted'] is not True or decision['version'] != '80.0.0':
+                            raise RuntimeError('native_version_consumption_boundary_missing')
                     if case == 'local_unavailable' and native['consumed'] is not False:
                         raise RuntimeError('unavailable_local_target_was_not_rejected')
                 elif (observed['failed'] != EXPECTED[case] or converted or native['consumed'] is not False):

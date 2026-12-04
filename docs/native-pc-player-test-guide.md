@@ -682,3 +682,5 @@ CE-5 固定波次 `42`、游戏重启后 1-7 从零开始和侧栏跟随均已�
 175b1887 实机取得 LoadExtraConfig(207 字符) 和唯一版本返回，未知目标按空策略拒绝；routerUrl 实际为空串，其他六个 SDK 网络字段缺席，不能从它们推断认证地址。版本目标为 launcher.hypergryph.com/api/game/get_latest，原始查询字段为 appcode/channel/version/platform/sub_channel/source。新增候选映射只精确匹配该完整原始字符串，显式适配到本轮回环同路径的 platform=Windows；其余查询字段保留在私有冻结 original 供对账，不作为本地服务器的查询参数。仅这一来源/路径/六字段次序允许该查询适配，不开放通用 query 或外部回退。原生 windows_query 场景在共享脚本转换后实际发出 platform=Windows 并消费回环响应，未知目标仍拒绝。
 
 当前 ARK-50 的完成范围为真实本地接入与可重建 local-ready；BetterBattle/ArkPie 共存验证由下游 ARK-39 承担，不作为本票的循环前置。
+
+566d36a0 实机版本映射已发生，测量覆盖完整，但当时未采得实际响应消费，不能仅凭 converted/READY 授予本地就绪。为下一有目的测量新增只读边界：GameUpdateSDK.Callback.onLatestGame(实例 String pData，RVA 0x1f2a080)，HGGameUpdateInterface.GetLatestGame(0x6ac9380)，Init(实例 String config、callback→Int32，0x6ac94e0，仅记返回码)，GameUpdateUtils.CheckGameInfoAction(static HGLatestGameInfo、context、options→Boolean，0x1f2b0d0)。后者只读 v29 已核实类字段 code+0x10、version+0x18、action+0x20、updateType+0x24、state+0x30；不读 updateInfo 或账号状态，不改 SDK 决策。回调公开仅结构/摘要及版本、code/action/state/updateType 白名单。新增字段/方法纳入现有磁盘报告 related_types；共享原生夹具实际调用等价边界校核。协议模式服务额外保存私有访问日志（时间、主机路径、状态和长度；不记查询/凭据），以便关联真实游戏轮次，不由访问 HTTP200 单独断言消费。

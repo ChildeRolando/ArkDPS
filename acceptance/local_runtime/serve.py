@@ -356,7 +356,7 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
             for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
                 java_env.pop(name, None)
             java_options = ['--server.address=127.0.0.1']
-            if first_hop_fixture:
+            if first_hop_fixture or protocol_fixture:
                 if __package__ in (None, ''):
                     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
                 from acceptance.local_runtime.first_hop import TRACE_HEADER, run_fixture
@@ -367,7 +367,8 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                                  '--server.tomcat.accesslog.suffix=.log',
                                  '--server.tomcat.accesslog.rotate=false',
                                  '--server.tomcat.accesslog.buffered=false',
-                                 f'--server.tomcat.accesslog.pattern=%{{{TRACE_HEADER}}}i %a %m %U %s']
+                                 ('--server.tomcat.accesslog.pattern=%{' + TRACE_HEADER + '}i %a %m %U %s' if first_hop_fixture
+                                  else '--server.tomcat.accesslog.pattern=%t %a %m %U %s %b')]
             app = start(stack, [str(java), '-Dfile.encoding=UTF-8', '-Dark40.loopback=true', '-jar', str(local_jar),
                                 *java_options], work / 'server.log', server, env=java_env)
             receipt['service'] = identity(app)
