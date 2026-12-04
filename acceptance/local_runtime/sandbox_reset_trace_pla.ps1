@@ -40,11 +40,12 @@ function Register-TraceCollector($Set, [string]$Registered, [string]$XmlText) {
     if ($Registered.StartsWith('Service\', [StringComparison]::Ordinal) -and
         $xml.SelectNodes('/DataCollectorSet/*[contains(local-name(), "DataCollector")]').Count -eq 1 -and
         $xml.SelectSingleNode('/DataCollectorSet/TraceDataCollector')) {
+        # Windows Commit also reports these two set-level keys relative to the DCS root.
         if (!$xml.SelectSingleNode('/DataCollectorSet/Task[node()] | /DataCollectorSet/TaskArguments[node()]')) {
-            $allowed += '/DataCollectorSet/TaskArguments'
+            $allowed += '/DataCollectorSet/TaskArguments', 'TaskArguments'
         }
         if ($xml.SelectSingleNode('/DataCollectorSet[SubdirectoryFormat="0" and not(SubdirectoryFormatPattern/node())]')) {
-            $allowed += '/DataCollectorSet/SubdirectoryFormatPattern'
+            $allowed += '/DataCollectorSet/SubdirectoryFormatPattern', 'SubdirectoryFormatPattern'
         }
         if ($xml.SelectSingleNode('/DataCollectorSet[SegmentMaxSize="16"]/TraceDataCollector[StreamMode="1" and LogCircular="1" and LogAppend="0" and LogOverwrite="0"]')) {
             # These exact set-rooted and collector-relative paths all identify the sole trace collector.

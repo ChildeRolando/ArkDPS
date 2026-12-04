@@ -1,13 +1,14 @@
 param(
     [Parameter(Mandatory)][string]$ProbeXml,
-    [Parameter(Mandatory)][string]$CaptureXml
+    [Parameter(Mandatory)][string]$CaptureXml,
+    [string]$HelperPath
 )
 
 $ErrorActionPreference = 'Stop'
-$helper = Join-Path $PSScriptRoot 'sandbox_reset_trace_pla.ps1'
+if (!$HelperPath) { $HelperPath = Join-Path $PSScriptRoot 'sandbox_reset_trace_pla.ps1' }
 $tokens = $null
 $errors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$errors)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($HelperPath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw "Invalid helper syntax: $errors" }
 
 # Load only the two functions under test. The native entry point is never executed.
@@ -96,6 +97,28 @@ $taskArgsPath = '/DataCollectorSet/TaskArguments'
 $patternPath = '/DataCollectorSet/SubdirectoryFormatPattern'
 $append = New-ValidationItem $appendPath $ignored
 
+# Replay the untouched create receipt before testing synthetic XPath forms.
+$receiptPath = Join-Path $PSScriptRoot 'fixtures/pla-native-1fde596-create.json'
+$receipt = [IO.File]::ReadAllText($receiptPath) | ConvertFrom-Json
+$nativeStderr = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($receipt.stderr_b64))
+$nativeItems = @(
+    foreach ($match in [regex]::Matches($nativeStderr,
+        '(?m)^Commit: (?<key>[^ \r\n]+) 0x(?<value>[0-9A-F]{8}) (?<description>[^\r\n]*\r\n) \((?:rejected|allowed ignored property)\)\r?$')) {
+        [pscustomobject]@{
+            Key = $match.Groups['key'].Value
+            Value = [uint32]::Parse($match.Groups['value'].Value, [Globalization.NumberStyles]::HexNumber)
+            Description = $match.Groups['description'].Value
+        }
+    }
+)
+if ($receipt.operation -cne 'create' -or $receipt.exit -ne 1 -or $receipt.stderr -cne $nativeStderr -or
+    ($nativeItems.Key -join '|') -cne 'TaskArguments|SubdirectoryFormatPattern|TraceDataCollector[1]/LogAppend') {
+    throw 'Unexpected native PLA create receipt'
+}
+$probe = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ProbeXml).Path)
+$nativeMap = [MockValueMap]::new($nativeItems)
+Test-Registration 'native Commit receipt replay' $probe $empty $nativeMap ''
+
 foreach ($path in $ProbeXml, $CaptureXml) {
     $xmlText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $path).Path)
     $allBenign = [MockValueMap]::new(@($append, (New-ValidationItem $taskArgsPath $ignored),
@@ -103,7 +126,6 @@ foreach ($path in $ProbeXml, $CaptureXml) {
     Test-Registration "three benign warnings in both stages ($path)" $xmlText $allBenign $allBenign ''
 }
 
-$probe = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ProbeXml).Path)
 foreach ($key in @(
     '/DataCollectorSet/Duration', '/DataCollectorSet/RootPath', '/DataCollectorSet/TraceDataCollector[1]/FileName',
     '/DataCollectorSet/TraceDataCollector[1]/SessionName', '/DataCollectorSet/TraceDataCollector[1]/StreamMode',
@@ -135,6 +157,16 @@ Test-Registration 'task present' ($probe.Replace('</DataCollectorSet>', '<Task>e
 Test-Registration 'pattern active' ($probe.Replace('<SubdirectoryFormat>0</SubdirectoryFormat>',
         '<SubdirectoryFormat>1</SubdirectoryFormat>')) (
     [MockValueMap]::new(@((New-ValidationItem $patternPath $ignored)))) $empty 'SetXml'
+Test-Registration 'native TaskArguments rejected when a task is present' (
+    $probe.Replace('</DataCollectorSet>', '<Task>example</Task></DataCollectorSet>')) $empty $nativeMap 'Commit'
+Test-Registration 'native SubdirectoryFormatPattern rejected when pattern is active' (
+    $probe.Replace('<SubdirectoryFormat>0</SubdirectoryFormat>', '<SubdirectoryFormat>1</SubdirectoryFormat>')) $empty $nativeMap 'Commit'
+foreach ($bad in (New-ValidationItem '/Other/TaskArguments' $ignored),
+    (New-ValidationItem 'SubdirectoryFormatPatternExtra' $ignored), (New-ValidationItem 'TaskArguments' $conflict),
+    (New-ValidationItem 'Duration' $ignored)) {
+    Test-Registration "native Commit mixed with $($bad.Key) $($bad.Value)" $probe $empty (
+        [MockValueMap]::new($nativeItems + $bad)) 'Commit'
+}
 Test-Registration 'direct Session namespace' $probe ([MockValueMap]::new(@($append))) $empty 'SetXml' 'Session\ARK40-mock'
 
 foreach ($key in '/DataCollectorSet/TraceDataCollector/LogAppend', 'TraceDataCollector[1]/LogAppend',
