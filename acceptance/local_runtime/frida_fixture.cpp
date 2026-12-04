@@ -71,7 +71,8 @@ BOOL Ark50OwnedGet(const wchar_t* url, uint32_t chars, HttpReceipt* result) {
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (parts.dwExtraInfoLength) {
         const std::wstring query(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-        if (path != L"/api/game/get_latest" || query != L"?platform=Windows") return FALSE;
+        if (!((path == L"/api/game/get_latest" && query == L"?platform=Windows") ||
+              (path == L"/app/v1/config" && query == L"?appCode=0123456789abcdef&platform=3"))) return FALSE;
         path += query;
     }
     HttpHandle session{WinHttpOpen(L"Ark50OwnedFixture/1", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};

@@ -287,3 +287,13 @@ def test_observed_windows_query_has_an_explicit_platform_adapter():
 def test_extra_config_patch_only_allows_a_pinned_loopback_root(router):
     value=policy(); value['extra_config']={'sha256':'a'*64,'router_url':router}
     with pytest.raises(ValueError): observer.policy_digest(value)
+
+
+def test_sdk_app_config_preserves_its_observed_required_query():
+    source='https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3'
+    local='http://127.0.0.1:18080/app/v1/config?appCode=0123456789abcdef&platform=3'
+    value={'schema':1,'candidate':True,'routes':[{'original':source,'local':local}]}
+    assert observer.policy_digest(value)
+    for bad in (local.split('?')[0],local.replace('platform=3','platform=2'),local+'&token=secret'):
+        value['routes'][0]['local']=bad
+        with pytest.raises(ValueError): observer.policy_digest(value)

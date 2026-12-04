@@ -124,6 +124,10 @@ function networkTargets(config) {
 }
 
 function localRouteAllowed(route) {
+    const sdkSource=/^https:\/\/as\.hypergryph\.com\/app\/v1\/config\?(appCode=[A-Za-z0-9_-]{16}&platform=[0-9])$/.exec(route.original);
+    const sdkLocal=/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/app\/v1\/config\?(.+)$/.exec(route.local);
+    if (sdkSource !== null && sdkLocal !== null && sdkSource[1] === sdkLocal[1]) return true;
+    if (sdkSource !== null && /^http:\/\/127\.0\.0\.1:[0-9]+\/app\/v1\/config(?:\?|$)/.test(route.local)) return false;
     if (/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_./%-]*$/.test(route.local)) return true;
     return /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api\/game\/get_latest\?platform=Windows$/.test(route.local) &&
         /^https:\/\/launcher\.hypergryph\.com\/api\/game\/get_latest\?appcode=[A-Za-z0-9._%-]+&channel=[A-Za-z0-9._%-]+&version=[A-Za-z0-9._%-]+&platform=Windows&sub_channel=[A-Za-z0-9._%-]+&source=[A-Za-z0-9._%-]+$/.test(route.original);

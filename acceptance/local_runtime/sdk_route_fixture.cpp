@@ -183,8 +183,8 @@ int wmain(int argc, wchar_t** argv) {
     BOOL consumed = FALSE;
     if (target && target->length > 0 && target->length <= 65536)
         consumed = Ark50OwnedGet(target->chars, uint32_t(target->length), &http);
-    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized") {
-        const std::string originalSdk="https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private" + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
+    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized" || scenario == L"qt_app_query") {
+        const std::string originalSdk=(scenario==L"qt_app_query" ? "https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3" : "https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private") + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
         QtFixtureValue request{std::make_shared<std::string>(originalSdk)};
         Ark50QtCreateRequest(nullptr,2,&request,nullptr);
         if (*request.text != originalSdk) return 14;

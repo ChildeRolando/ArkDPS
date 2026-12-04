@@ -36,7 +36,7 @@ def http_fixture(expected_path):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.client_address[0] != '127.0.0.1' or self.path != expected_path:
+            if self.client_address[0] != '127.0.0.1' or self.path not in ((expected_path,) if isinstance(expected_path,str) else expected_path):
                 self.send_error(404)
                 return
             requests.append({'method': self.command, 'path': self.path, 'status': 200, 'bytes': len(HTTP_BODY)})

@@ -29,6 +29,12 @@ def windows_version_adapter(original, local):
     return re.fullmatch(source, original) is not None and re.fullmatch(target, local) is not None
 
 
+def sdk_app_query_adapter(original,local):
+    source = re.fullmatch(r'https://as\.hypergryph\.com/app/v1/config\?(appCode=[A-Za-z0-9_-]{16}&platform=[0-9])',original)
+    target = re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/app/v1/config\?(.+)',local)
+    return source is not None and target is not None and source[1] == target[1]
+
+
 def validate_policy(policy):
     if (set(policy) not in ({'schema', 'candidate', 'routes'}, {'schema', 'candidate', 'routes', 'extra_config'}) or (type(policy['schema']) is not int or policy['schema'] != 1)
             or policy['candidate'] is not True or not isinstance(policy['routes'], list)
@@ -52,9 +58,13 @@ def validate_policy(policy):
             raise ValueError('invalid_or_duplicate_original_target')
         if (local.scheme != 'http' or local.hostname != '127.0.0.1' or local.username or local.password
                 or not local.port or not 1 <= local.port <= 65535 or local.fragment
-                or (local.query and not windows_version_adapter(route['original'], route['local']))
+                or (local.query and not (windows_version_adapter(route['original'], route['local'])
+                                       or sdk_app_query_adapter(route['original'], route['local'])))
                 or not local.path.startswith('/')):
             raise ValueError('invalid_loopback_target')
+        if (original.hostname == 'as.hypergryph.com' and original.path == '/app/v1/config'
+                and local.path == '/app/v1/config' and not sdk_app_query_adapter(route['original'],route['local'])):
+            raise ValueError('sdk_app_config_required_query_missing_or_changed')
         seen.add(route['original'])
 
 
