@@ -409,7 +409,7 @@ python -B acceptance/local_runtime/prepare_sdk_route.py --ttl-seconds 900
 
 当前同脚本原生矩阵为三模块 9 项及 SDK 返回 15 项，SHA `6243b9705b47773a767a0dc4ac60acce5a73097bfd13f4c575f703b3c2f424b1`。nested_init_load 的实际顺序为 A installed(53) → A first call(55) → B seen(58) → B installed(63) → 全目标 READY(65) → B first call(66)，随后原生消费者消费本地响应。恢复旧全局门禁会在这个实际原生场景失败，恢复源码后通过。预初始化 DLL 的原生计数在 Gadget 加载前已为1，真实缺口仍拒绝；两个 QPC 读数可处于同一计数 tick，程序顺序和独立计数仍保留，不虚构更细时间。目标未齐的真实版本调用也被拒绝。原生夹具退出后才释放脚本，失败路径同样按本轮句柄收尾。
 
-若已有明确授权且仍存活的临时管理员宿主，项目可用受限 Observe 入口提交新冻结 SDK 计划；这复用已确认继承令牌，不调用 invoke_host_direct.ps1 的 RunAs、不创建新管理员上下文。先确认该通道的 PID/出生/期限；只传 run_root/plan_sha256，不传任意命令，不公开 session config/token。response.ok/ExitCode 为 null 时须核对真实 stdout/stderr、host-bootstrap 和 SDK 回执；它不是客户端验收结论。宿主超时/死亡就停止新实机尝试，保留已拥有 root 的收尾证据。
+若已有明确授权且仍存活的临时管理员宿主，项目可用受限 Observe 入口提交新冻结 SDK 计划；这复用已确认继承令牌，不调用 invoke_host_direct.ps1 的 RunAs、不创建新管理员上下文。先确认该通道的 PID/出生/期限；只传 run_root/plan_sha256，不传任意命令，不公开 session config/token。response.ok/ExitCode 为 null 时须核对真实 stdout/stderr、host-bootstrap 和 SDK 回执；它不是客户端验收结论。宿主超时/死亡就停止新实机尝试，保留已拥有 root 的收尾证据。 普通调用者若在 WriteAllText 写 requests 临时文件时被拒绝，属于投递路径写范围失败，不等于 UAC/SDK 失败；请求目录为空且 attempt 不存在时该计划未消费。应恢复该已授权队列在当前任务的写范围，或由维护者通过同一 Observe 入口投递未消费计划，不绕过文件系统限制、不重弹 UAC。
 
 生命周期测试同时保留 2026-11-25 的 `e58fb8…` 历史快照，并为校验后 V080 新增 `b441c2…` 的独立磁盘快照。当前已核实的 D 副本按新 SHA 严格比较；不再将变化的原安装路径与旧快照强行判等，原构建准入表不变。
 
