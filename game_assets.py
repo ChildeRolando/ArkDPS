@@ -16,6 +16,7 @@ UNIT_TYPES = ('operator', 'summon', 'enemy', 'device', 'npc')
 _ID = re.compile(r'[A-Za-z0-9_#.-]{1,128}')
 _NATIVE_OWNER = re.compile(r'(?:char|token|enemy|trap|npc)_[A-Za-z0-9_.-]{1,123}')
 _SUFFIX = re.compile(r'[/\\]')
+_ATLAS_JSON_MAX_DEPTH = 64  # System.Text.Json default used by WPF when binding the index.
 _PNG_COLOR_TYPES = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)),
                     4: (2, (8, 16)), 6: (4, (8, 16))}
 _PNG_ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
@@ -38,6 +39,19 @@ def _reject_json_constant(token):
 def _json(raw):
     return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys,
                       parse_constant=_reject_json_constant)
+
+
+def _validate_atlas_depth(value, depth=1):
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return
+    if depth > _ATLAS_JSON_MAX_DEPTH:
+        raise ValueError('atlas index exceeds maximum JSON nesting depth')
+    for child in children:
+        _validate_atlas_depth(child, depth + 1)
 
 
 def _member(root, name):
@@ -302,6 +316,7 @@ def read_snapshot(root, manifest):
     atlases = header['atlases']
     for atlas in atlases:
         index = json_files[atlas['manifest']]
+        _validate_atlas_depth(index)
         cell, columns = index['cell_size'], index['columns']
         size = png_sizes.get(atlas['normal'])
         if size is None or png_sizes.get(atlas['muted']) != size:

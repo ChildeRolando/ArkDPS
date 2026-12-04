@@ -33,7 +33,7 @@ PNG = (b'\x89PNG\r\n\x1a\n'
        + png_chunk(b'IEND', b''))
 
 
-def write_snapshot(root, *, previous=False, name='当前阿米娅', cell_size=1):
+def write_snapshot(root, *, previous=False, name='当前阿米娅', cell_size=1, stage_name='当前关卡'):
     """Create independent paths so a damaged candidate cannot affect fallback."""
     base = 'assets/old' if previous else 'assets/new'
     inputs = {}
@@ -54,7 +54,7 @@ def write_snapshot(root, *, previous=False, name='当前阿米娅', cell_size=1)
         summon=write('summons.json', {'token_fixture': '同名单位'}),
         npc=write('npcs.json', {'npc_fixture': '同名单位'}))
     stages = write('stages.json', dict(schema_version=1, stages={
-        STAGE: ['test_01', 'ACTIVITY', 'TS-1', '当前关卡', '测试区域'],
+        STAGE: ['test_01', 'ACTIVITY', 'TS-1', stage_name, '测试区域'],
     }, aliases={'alt_test_01': STAGE}))
     atlas = dict(manifest=write('portraits.json', dict(cell_size=cell_size, columns=1,
                     portraits={OPERATOR: {'index': 0}})),
@@ -300,6 +300,49 @@ def test_atlas_with_matching_digest_requires_json_index_and_png_images(
     assert [atlas['manifest'] for atlas in snapshot.desktop_atlases()['atlases']] == (
         ['assets/old/portraits.json'] if with_previous else []
     )
+
+
+@pytest.mark.parametrize('depth', [64, 65])
+@pytest.mark.parametrize('with_previous', [False, True], ids=['no-previous', 'with-previous'])
+def test_atlas_index_depth_matches_wpf(assets_root, depth, with_previous):
+    previous_version = ''
+    if with_previous:
+        previous_version = write_snapshot(assets_root, previous=True, name='旧版本名称',
+                                          stage_name='旧版本关卡')
+    write_snapshot(assets_root)
+    path = assets_root / game_assets.MANIFESTS[0]
+    manifest = json.loads(path.read_bytes())
+    atlas, = manifest['atlases']
+    name = atlas['manifest']
+    index_path = assets_root / name
+    index = json.loads(index_path.read_bytes())
+    metadata = 0
+    for level in range(depth - 1):  # The index object is the first level.
+        metadata = {'item': metadata} if level % 2 else [metadata]
+    index['metadata'] = metadata
+    raw_index = json.dumps(index).encode()
+    index_path.write_bytes(raw_index)
+    manifest['files'][name] = sha256(raw_index).hexdigest()
+    raw_manifest = json.dumps(manifest).encode()
+    path.write_bytes(raw_manifest)
+
+    snapshot = game_assets.current()
+    if depth == 64:
+        assert snapshot.desktop_atlases() == dict(version=sha256(raw_manifest).hexdigest(), atlases=[atlas])
+        assert snapshot.resolve_unit(OPERATOR).name == '当前阿米娅'
+        assert snapshot.resolve_stage(STAGE).name == '当前关卡'
+        assert snapshot.portrait_location(OPERATOR) == (name, 0)
+    elif with_previous:
+        assert snapshot.version == previous_version
+        assert snapshot.resolve_unit(OPERATOR).name == '旧版本名称'
+        assert snapshot.resolve_stage(STAGE).name == '旧版本关卡'
+        assert snapshot.portrait_location(OPERATOR) == ('assets/old/portraits.json', 0)
+        assert snapshot.desktop_atlases()['atlases'][0]['manifest'] == 'assets/old/portraits.json'
+    else:
+        assert snapshot.desktop_atlases() == dict(version='', atlases=[])
+        assert snapshot.resolve_unit(OPERATOR).name == OPERATOR
+        assert snapshot.resolve_stage(STAGE).label == 'test_01'
+        assert snapshot.portrait_location(OPERATOR) is None
 
 
 def test_png_scanlines_accept_valid_interlaced_and_split_image_data():
