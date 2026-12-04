@@ -52,14 +52,17 @@ internal static class UpdatePackage
         string? sourceFingerprint = null)
     {
         if (sourceFingerprint != null)
-        {
-            string source = bundle + ".source";
-            RequirePlainFileIfPresent(source);
-            if (!ReleaseUpdate.IsSha256(sourceFingerprint) || !File.Exists(source) ||
-                new FileInfo(source).Length != sourceFingerprint.Length || File.ReadAllText(source) != sourceFingerprint)
-                throw new InvalidDataException("本地候选属于不同的发行资产。");
-        }
+            VerifyStagedSource(bundle, sourceFingerprint);
         VerifyReceipt(release, bundle, VerifyDirectory(bundle, release.Version, token));
+    }
+
+    internal static void VerifyStagedSource(string bundle, string? sourceFingerprint)
+    {
+        string source = bundle + ".source";
+        RequirePlainFileIfPresent(source);
+        if (sourceFingerprint == null || !ReleaseUpdate.IsSha256(sourceFingerprint) || !File.Exists(source) ||
+            new FileInfo(source).Length != sourceFingerprint.Length || File.ReadAllText(source) != sourceFingerprint)
+            throw new InvalidDataException("本地候选属于不同的发行资产。");
     }
 
     internal static void VerifyStagedLaunch(ReleaseUpdate release, string bundle) =>
@@ -74,6 +77,21 @@ internal static class UpdatePackage
             VerifyReceipt(update, bundle, Convert.ToHexStringLower(SHA256.HashData(manifest)));
             using var document = JsonDocument.Parse(manifest);
             string expected = document.RootElement.Get("files").Text(ReleaseNotes.PackagePath);
+            return await ReadReleaseNotes(update, bundle, expected, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            token.ThrowIfCancellationRequested();
+        }
+        return new(null, null, "无法读取或核实包内更新说明，区间内可能缺少内容。");
+    }
+
+    // Both staged previews and ready installed bundles use the same bounded, optional body reader.
+    internal static async Task<ReleaseNotesResult> ReadReleaseNotes(ReleaseUpdate update, string bundle,
+        string expected, CancellationToken token)
+    {
+        try
+        {
             if (!ReleaseUpdate.IsSha256(expected))
                 return new(null, null, "已校验的更新包未包含更新说明，区间内可能缺少内容。");
             string path = PackagePath(bundle, ReleaseNotes.PackagePath);
@@ -276,6 +294,25 @@ internal static class UpdatePackage
 
     internal static string VerifyDirectory(string bundle, ReleaseVersion version, CancellationToken token = default) =>
         VerifyDirectory(bundle, version, token, verifyPayload: true);
+
+    // Installed roots also contain mutable runtime and updater directories. Verify the declared payload only.
+    internal static void VerifyInstalledPayload(string bundle, ReleaseVersion version)
+    {
+        byte[] manifest = ReadManifest(bundle);
+        using var document = JsonDocument.Parse(manifest);
+        var files = ReadManifestFiles(document.RootElement, version, default, out _);
+        var directories = CheckBundleRoot(bundle);
+        long expanded = manifest.Length;
+        foreach (var (relative, hash) in files)
+        {
+            string path = PackagePath(bundle, relative);
+            RequirePlainParents(path, directories);
+            RequirePlainFileIfPresent(path);
+            using var stream = File.OpenRead(path);
+            expanded = CheckSize(relative, stream.Length, expanded);
+            RequireHash(stream, hash);
+        }
+    }
 
     private static string VerifyDirectory(string bundle, ReleaseVersion version, CancellationToken token, bool verifyPayload)
     {

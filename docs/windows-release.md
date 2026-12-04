@@ -63,6 +63,16 @@ WPF 更新前从通知或「设置 → 版本与更新」打开同一个说明�
 
 维护者先运行离线核验，从计划发布提交创建精确 Git 标签和 GitHub 草稿。草稿正文使用候选的 `ArkDPS-<版本>-release-body.md`，附件包括两个 ZIP、独立说明和三份对应的 `.sha256`。RC 草稿应标记为预发行。
 
+更新模块在共享 `collector/runtime/upgrade-history.json` 保存 schema 1 的成功运行身份（版本及运行发行清单 SHA-256）、完整离线说明快照和逐组已读标记。主窗、worker 握手、首份快照及现有 Proceed 提交完成后，才把来源区间、正文和新成功基准原子落盘并安排窗口；Probe、Recover 与未完成启动不推进该记录。A→B 未读后升级 B→C，本次仍为 `(B,C]`，此前未读通过窗口的通知组选项单独查看；关闭只确认已经实际呈现的组，退出应用或崩溃不代替关闭阅读窗口。同版恢复未读，降级隐藏更高版本内容。设置的「本次更新内容」只读取保存内容，不检查网络或发起安装；源版本目录裁剪不影响正文。
+
+降级后重新升级到同一发行包也创建新的通知 ID，保存本次安装区间。安装助手在既有 selection 提交时生成可选 `InstallationId`；说明记录把已处理的 `LastInstallationId`、成功身份与正文一起原子保存。失败回退保留高版成功身份后，未处理的新安装优先重放已验证绑定，依据实际来源判定升级：同包重装、同标签替换包，以及高于恢复版但低于旧成功记录的合法目标均保存本次区间并允许确认实际呈现的组；同版重启复用已处理事务。缺失或无效绑定不能仅凭新安装 ID 把降级变成升级。旧父更新器缺少此字段时继续使用成功身份、可靠来源或本版模式，不增加交接消息。窗口按最新通知 ID 区分本次与此前未读，不按相同目标发行包合并。runtime 路径对应的跨进程互斥覆盖记录读取、修改和原子提交，避免多个实例互相覆盖已读确认。说明文件超限、损坏或读取失败只形成正文缺口，不阻止已验证的就绪身份落盘或旧正文离线重看。
+
+显式 Recover、旧启动器识别出的恢复会话及普通手动降级会话均允许离线重看，关闭窗口不写入已读。没有可重放的新安装绑定时，就绪处理依据写入前的成功版本返回本会话的已读权限；普通手动降级仍保存实际成功基准，供之后的真实升级计算来源。隔离夹具检查打开、呈现及关闭后记录字节不变，并在回执标记 `recovery_notes_read_only_verified`。`verify_hot_update.py` 的 `manual_downgrade_read_only` 场景迁移含低版未读组的 runtime 后关闭说明；`recovery_same_package_reinstall` 在真实 DLL 损坏回退并修复后通过既有 Recover 子进程协议重进旧版，实际安装同一包，`reinstall_relaunch_deduplicated` 检查再次重启不新增通知。`recovery_replacement` 与 `recovery_lower_target` 分别从实际成功记录的同一检查点分叉，用独立临时 CHANGELOG/目录生成同标签替换包和较低目标的合成完整包，经实际发现、校验、Probe/Proceed 和窗口验收；各自的 `_relaunch` 检查关闭确认、离线重看与去重。回执记录变体包和清单摘要，原始候选不被改写。这些场景使用离线夹具重放恢复入口，不代表实机采集。
+
+读取已提交说明前先规范化运行目录，再沿用既有暂存 `.source` 凭据核对说明绑定。旧父进程可能在 JSON 交接中省略发现元数据，不能据此重新推导候选身份并丢弃原区间或已知缺口；绑定目标、正文摘要和暂存来源仍需一致。专项回归同时覆盖真实 `AppContext.BaseDirectory` 的尾部分隔符和旧序列化往返。
+
+旧父更新器不需要新增回执或字段：新版收到原 Proceed 后，使用已提交选择及已校验包内说明；来源优先取保存的成功运行身份，其次取能验证的 Previous 或原根包声明载荷。根包允许存在独立 runtime/更新控制目录，但每个声明载荷仍须通过原路径和摘要校验。没有可靠来源仅展示当前版日志一次，不展示内部基准状态。`UpgradeHistoryTests` 覆盖原子写入失败、连续未读、手动 runtime 迁移、目录独立正文、回滚/降级以及旧父无字段路径；隔离 `verify_hot_update.py` 另检查完整包、增量包和 rc.48 的真实跨进程窗口、未读恢复、关闭及离线重开，并保存 `process-*.notes.png` 与生命周期回执。合成验收不代表实机采集通过。
+
 ```powershell
 python tools/verify_windows_release.py verify-candidate --directory $packageDir --version $version --head $commit
 python tools/verify_windows_release.py verify-draft --directory $packageDir --version $version --head $commit --release-id $releaseId --receipt draft-receipt.json

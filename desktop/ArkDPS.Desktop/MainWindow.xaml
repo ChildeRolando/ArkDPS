@@ -489,6 +489,7 @@
         <WrapPanel>
          <TextBlock x:Name="InstalledVersion" Style="{StaticResource FieldLabel}" Margin="0,0,16,8" VerticalAlignment="Center"/>
          <Button x:Name="CheckUpdateButton" Content="检查更新" Click="CheckUpdateClick" Margin="0,0,8,8"/>
+         <Button x:Name="InstalledNotesButton" Content="本次更新内容" Click="ShowInstalledNotesClick" Visibility="Collapsed" Margin="0,0,8,8"/>
          <Button x:Name="UpdateAction" Click="UpdateActionClick" Visibility="Collapsed" Margin="0,0,8,8"/>
          <Button x:Name="UpdateNotesButton" Content="查看更新说明" Click="ShowUpdateClick" Visibility="Collapsed" Margin="0,0,8,8"/>
           <Button x:Name="SwitchUpdateButton" Click="SwitchUpdateClick" Visibility="Collapsed" Margin="0,0,8,8"/>
