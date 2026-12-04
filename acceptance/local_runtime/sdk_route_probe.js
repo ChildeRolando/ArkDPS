@@ -8,7 +8,7 @@ const handles = new Map();
 const pins = [];
 const hooks = [];
 const installed = new Set();
-const qt = Object.create(null), qtAddresses=Object.create(null);
+const qt = Object.create(null), qtAddresses=Object.create(null), managed=Object.create(null);
 let sdkInitialized=false, sdkLoginIssued=false, syntheticPostIssued=false, eventSource=null;
 const synthetic=plan.private_synthetic_identity;
 if (synthetic!==undefined && (Object.keys(synthetic).sort().join(',')!=='password,phone' ||
@@ -42,7 +42,7 @@ function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
     const row = Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details);
     events.push(row);
-    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','rejected'].includes(kind)) {
+    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','rejected'].includes(kind)) {
         try {
             const journal=new File(plan.private_journal_path,'a');
             try { journal.write(JSON.stringify(Object.assign({pid:Process.id,run_id:plan.run_id},row))+'\n'); journal.flush(); } finally { journal.close(); }
@@ -137,6 +137,11 @@ function networkTargets(config) {
 }
 
 function localRouteAllowed(route) {
+    if(new RegExp('^https://as[.]hypergryph[.]com/user/info/v1/basic(?:[?]|$)').test(route.original)) {
+        const source=new RegExp('^https://as[.]hypergryph[.]com/user/info/v1/basic[?](token=[a-f0-9]{32})$').exec(route.original);
+        const local=new RegExp('^http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}/user/info/v1/basic[?](.+)$').exec(route.local);
+        return source!==null && local!==null && source[1]===local[1];
+    }
     const sdkSource=/^https:\/\/as\.hypergryph\.com\/app\/v1\/config\?(appCode=[A-Za-z0-9_-]{16}&platform=[0-9])$/.exec(route.original);
     const sdkLocal=/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/app\/v1\/config\?(.+)$/.exec(route.local);
     if (sdkSource !== null && sdkLocal !== null && sdkSource[1] === sdkLocal[1]) return true;
@@ -175,6 +180,57 @@ function installQtApi(module, specs) {
             // Default preserves Interceptor callbacks; do not reactivate Stalker.
             traps:'default'});
     }
+}
+
+function installManagedApi(module,specs) {
+    const signatures={domain:['pointer',[]],assembly:['pointer',['pointer','pointer']],image:['pointer',['pointer']],
+        klass:['pointer',['pointer','pointer','pointer']],method:['pointer',['pointer','pointer','int']],
+        token:['uint32',['pointer']],flags:['uint32',['pointer','pointer']],count:['uint32',['pointer']],
+        object_class:['pointer',['pointer']],assignable:['bool',['pointer','pointer']],
+        invoke:['pointer',['pointer','pointer','pointer','pointer']],thread:['pointer',[]]};
+    for(const [key,spec] of Object.entries(specs)) {
+        if(signatures[key]===undefined) throw new Error('unknown_managed_sdk_api');
+        managed[key]=new NativeFunction(target(module,spec),...signatures[key],{scheduling:'cooperative'});
+    }
+}
+function invokeManagedSdkLogin(thread) {
+    if(synthetic===undefined || sdkLoginIssued || !sdkInitialized || !ready || failed!==null) return;
+    if(Date.now()>=plan.expires_unix_ms) { fail('expired_configuration'); return; }
+    try {
+        if(managed.thread().isNull()) throw new Error('managed_sdk_thread_not_attached');
+        const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Hypergryph.OneChannel.dll'));
+        if(assembly.isNull()) throw new Error('managed_sdk_assembly_unavailable');
+        const image=managed.image(assembly);
+        const base=managed.klass(image,Memory.allocUtf8String('U8.SDK'),Memory.allocUtf8String('U8SDKInterface'));
+        const win=managed.klass(image,Memory.allocUtf8String('U8.SDK'),Memory.allocUtf8String('SDKInterfaceWIN'));
+        if(base.isNull() || win.isNull()) throw new Error('managed_sdk_class_unavailable');
+        function method(name,token,isStatic) {
+            const result=managed.method(base,Memory.allocUtf8String(name),0), impl=Memory.alloc(4);
+            impl.writeU32(0);
+            if(result.isNull() || managed.token(result)!==token || managed.count(result)!==0 ||
+                ((managed.flags(result,impl)&16)!==0)!==isStatic) throw new Error('managed_sdk_method_identity_mismatch');
+            return result;
+        }
+        function invoke(method,object) {
+            const exception=Memory.alloc(8); exception.writePointer(ptr(0));
+            const result=managed.invoke(method,object,ptr(0),exception);
+            if(!exception.readPointer().isNull()) throw new Error('managed_sdk_invocation_exception');
+            return result;
+        }
+        const getter=method('get_Instance',100663601,true), login=method('PublicLogin',100663627,false);
+        const instance=invoke(getter,ptr(0));
+        if(instance.isNull()) throw new Error('managed_sdk_instance_unavailable');
+        const actual=managed.object_class(instance);
+        if(!actual.equals(win) || !managed.assignable(base,actual)) throw new Error('managed_sdk_instance_type_mismatch');
+        sdkLoginIssued=true;
+        event('normal_sdk_login_requested',{entry:'U8SDKInterface.PublicLogin',method_token:100663627,thread});
+        const promise=invoke(login,instance);
+        if(promise.isNull()) throw new Error('managed_sdk_login_promise_missing');
+        for(const value of [instance,promise]) {
+            const handle=api.retain(value,0); if(handle===0) throw new Error('managed_sdk_retention_failed'); pins.push(handle);
+        }
+        event('managed_sdk_login_invoked',{token:100663627,thread,promise_returned:true});
+    } catch(error) { event('managed_sdk_api_error',{code:error.message}); fail(error.message); }
 }
 
 function qtRequestUrl(request) {
@@ -317,6 +373,18 @@ function installBoundary(moduleName, spec, address) {
                     args[2]=this.qtOwnedRequest;
                 }
             }
+            if(spec.argument_kind==='managed_login_entry' && synthetic!==undefined) {
+                sdkLoginIssued=true; event('normal_sdk_login_observed',{entry:'U8SDKInterface.PublicLogin',thread:this.threadId});
+            }
+            if(spec.argument_kind==='sdk_async_callback') {
+                try {
+                    const value=args[spec.string_param].isNull() ? '' : stringValue(args[spec.string_param]);
+                    let body=null; try { body=JSON.parse(value); } catch(_) {}
+                    const status=Object.create(null);
+                    for(const key of ['code','result','status']) if(typeof body?.[key]==='number') status[key]=body[key];
+                    event('sdk_async_callback',{index:args[spec.index_param].toInt32(),chars:value.length,sha256:digest(value),structure:shape(body,0),status});
+                } catch(error) { fail('sdk_async_callback_decode_failed'); }
+            }
             if (spec.scalar_param !== undefined) {
                 const scalar=args[spec.scalar_param].toInt32();
                 event('sdk_stage',{module:moduleName,name:spec.name,value_kind:spec.scalar_kind,
@@ -401,18 +469,8 @@ function installBoundary(moduleName, spec, address) {
 
         },
         onLeave(result) {
-            if (this.sdkInitSuccess===true) {
-                sdkInitialized=true;
-                if (synthetic!==undefined && !sdkLoginIssued && ready && failed===null && Date.now()<plan.expires_unix_ms) {
-                    sdkLoginIssued=true;
-                    event('normal_sdk_login_requested',{entry:'HGU8SDKLogin',thread:this.threadId});
-                    setImmediate(()=>{
-                        if(!ready || failed!==null || Date.now()>=plan.expires_unix_ms) return;
-                        try { qtCall('sdk_login'); }
-                        catch(error) { event('synthetic_auth_api_error',{api:error.api,private_error:error.private_detail}); fail('normal_sdk_login_api_failed'); }
-                    });
-                }
-            }
+            if(this.sdkInitSuccess===true) sdkInitialized=true;
+            if(spec.name==='SDK.TickFrame') invokeManagedSdkLogin(this.threadId);
             if (this.sdkWidget!==undefined) postSyntheticIdentity(this.sdkWidget,this.threadId);
             if (this.qtOwnedRequest !== undefined && this.qtOwnedRequest !== null)
                 qtCall('request_destroy',this.qtOwnedRequest);
@@ -530,6 +588,7 @@ function installModule(module) {
         }
         phase('install_hooks');
         if (spec.qt_api !== undefined) installQtApi(module,spec.qt_api);
+        if (spec.managed_api!==undefined) installManagedApi(module,spec.managed_api);
         for (const [entry, address] of entries) installBoundary(spec.name, entry, address);
         installed.add(spec.name);
         state.stage = 'installed';

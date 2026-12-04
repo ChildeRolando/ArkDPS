@@ -89,6 +89,43 @@ void Ark50WidgetShow(void*) { ++sdkEventSource[3]; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 void Ark50SdkLogin() { InterlockedExchange(&loginRequested,1); }
 
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50LoginContinuation() { ++sdkEventSource[1]; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50NextFrameDispatch() { ++sdkEventSource[2]; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50ManagedInitSuccess() { ++sdkEventSource[3]; }
+static int managedBase,managedWin,managedOther,managedThreadTag,managedPromiseTag;
+struct ManagedObject { void* klass; };
+static ManagedObject managedSdk{&managedWin},managedForeign{&managedOther},managedPromise{&managedPromiseTag};
+struct ManagedMethod { unsigned token; bool isStatic; };
+static ManagedMethod managedGetter{100663601,true},managedLogin{100663627,false};
+static DWORD managedMainThread=0; static LONG managedInvokeCount=0;
+static bool managedWrongObject=false,managedWrongToken=false;
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_domain() { return &managedBase; }
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_assembly(void*,const char* name) { return std::strcmp(name,"Hypergryph.OneChannel.dll")==0 ? &managedBase : nullptr; }
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_image(void* p) { return p; }
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_klass(void*,const char* ns,const char* name) {
+    if(std::strcmp(ns,"U8.SDK")) return nullptr;
+    return std::strcmp(name,"U8SDKInterface")==0 ? &managedBase : std::strcmp(name,"SDKInterfaceWIN")==0 ? &managedWin : nullptr;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) ManagedMethod* Ark50Managed_method(void*,const char* name,int count) {
+    if(count) return nullptr; return std::strcmp(name,"get_Instance")==0 ? &managedGetter : std::strcmp(name,"PublicLogin")==0 ? &managedLogin : nullptr;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_token(ManagedMethod* m) { return m->token+(managedWrongToken ? 1 : 0); }
+extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_flags(ManagedMethod* m,unsigned* impl) { *impl=0; return m->isStatic ? 2198 : 134; }
+extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_count(ManagedMethod*) { return 0; }
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_object_class(ManagedObject* p) { return p->klass; }
+extern "C" __declspec(dllexport) __declspec(noinline) bool Ark50Managed_assignable(void* b,void* c) { return b==&managedBase && c==&managedWin; }
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_thread() { return GetCurrentThreadId()==managedMainThread ? &managedThreadTag : nullptr; }
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50PublicLogin(void* object) {
+    if(object!=&managedSdk) return nullptr; InterlockedIncrement(&managedInvokeCount); Ark50SdkLogin(); return &managedPromise;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_invoke(ManagedMethod* method,void* object,void* args,void** exception) {
+    *exception=nullptr; if(args) { *exception=&managedForeign; return nullptr; }
+    if(method==&managedGetter && !object) return managedWrongObject ? &managedForeign : &managedSdk;
+    if(method==&managedLogin) return Ark50PublicLogin(object); *exception=&managedForeign; return nullptr;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50ManagedFrame() { ++sdkEventSource[0]; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50TickFrame() { sdkEventSource[0]+=2; }
+
 struct ReturnString { void* klass; void* monitor; int32_t length; wchar_t chars[1]; };
 static ReturnString* configValue;
 static ReturnString* versionValue;
@@ -145,6 +182,7 @@ extern "C" __declspec(dllexport) __declspec(noinline)
 void Ark50HgAppConfig(void*, int error, void*) { markers += error+1; }
 extern "C" __declspec(dllexport) __declspec(noinline) void Ark50HgServerTime(void*, int error, void*) { markers += error+2; }
 extern "C" __declspec(dllexport) __declspec(noinline) void Ark50HgInitReady(void*, bool success) { markers += success ? 4 : 0; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50AsyncCallback(int index,ReturnString* value) { markers+=index+value->length; }
 extern "C" __declspec(dllexport) __declspec(noinline) void Ark50SdkMessage(ReturnString* tag, ReturnString* value) { markers += tag->length + value->length; }
 
 struct LatestInfo {
@@ -164,6 +202,8 @@ int wmain(int argc, wchar_t** argv) {
 #endif
     if (argc != 5 || !is_nonce(argv[2])) return 2;
     const std::wstring nonce(argv[2]), scenario(argv[4]);
+    managedMainThread=GetCurrentThreadId();
+    managedWrongObject=scenario==L"synthetic_wrong_object"; managedWrongToken=scenario==L"synthetic_wrong_method";
     if (scenario == L"late_ready") Ark50InitLibrary();
     const HMODULE gadget = LoadLibraryW(argv[1]);
     if (!gadget) { std::printf("{\"load_error\":%lu}\n", GetLastError()); return 3; }
@@ -232,8 +272,8 @@ int wmain(int argc, wchar_t** argv) {
     BOOL consumed = FALSE;
     if (target && target->length > 0 && target->length <= 65536)
         consumed = Ark50OwnedGet(target->chars, uint32_t(target->length), &http);
-    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized" || scenario == L"qt_app_query") {
-        const std::string originalSdk=(scenario==L"qt_app_query" ? "https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3" : "https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private") + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
+    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized" || scenario == L"qt_app_query" || scenario == L"qt_basic_query") {
+        const std::string originalSdk=(scenario==L"qt_basic_query" ? "https://as.hypergryph.com/user/info/v1/basic?token=0123456789abcdef0123456789abcdef" : scenario==L"qt_app_query" ? "https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3" : "https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private") + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
         QtFixtureValue request{std::make_shared<std::string>(originalSdk)};
         Ark50QtCreateRequest(nullptr,2,&request,nullptr);
         if (*request.text != originalSdk) return 14;
@@ -245,6 +285,9 @@ int wmain(int argc, wchar_t** argv) {
         unknownAuthTarget=scenario==L"synthetic_unknown";
         Ark50EventGet(sdkEventSource);
         Ark50HgAppConfig(nullptr,0,nullptr); Ark50HgServerTime(nullptr,0,nullptr); Ark50HgInitReady(nullptr,true);
+        Ark50ManagedFrame();
+        if(managedInvokeCount!=0) return 19; // Dispatcher leave is not the Unity tick boundary.
+        Ark50TickFrame();
         const ULONGLONG loginDeadline=GetTickCount64()+2000;
         while(!InterlockedCompareExchange(&loginRequested,0,0) && GetTickCount64()<loginDeadline) Sleep(1);
         if(loginRequested) Ark50WidgetShow(sdkEventSource);
@@ -266,15 +309,16 @@ int wmain(int argc, wchar_t** argv) {
         Ark50LatestGameCallback(nullptr,Ark50StringNew(reply.data(),int32_t(reply.size())));
         LatestInfo info{}; info.version=Ark50StringNew(L"80.0.0",6);
         if (!Ark50CheckGameInfoAction(&info)) return 10;
+        Ark50AsyncCallback(73,Ark50StringNew(LR"({"status":0})",12));
         if (scenario == L"router_override") {
             const std::wstring network=L"{\"funcVer\":\"V080\",\"gs\":\"http://127.0.0.1:18080/?token=network-secret\",\"as\":\"http://127.0.0.1:18080/\"}";
             if (!Ark50SetNetworkResponse(nullptr,Ark50StringNew(network.data(),int32_t(network.size())))) return 13;
         }
     }
     std::printf("{\"nonce\":\"%ls\",\"file_ticks\":%llu,\"read_bytes\":%ld,\"handle\":\"0x%llx\","
-        "\"auth_arguments\":%s,\"sdk_target_chars\":%llu,\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
+        "\"managed_invocations\":%ld,\"auth_arguments\":%s,\"sdk_target_chars\":%llu,\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
         static_cast<unsigned long long>(elapsed), long(count),
-        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), authArguments ? "true" : "false", static_cast<unsigned long long>(qtTargetChars), long(configChars),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), long(managedInvokeCount), authArguments ? "true" : "false", static_cast<unsigned long long>(qtTargetChars), long(configChars),
         consumed ? "true" : "false", http.status, http.bytes);
     std::fflush(stdout);
     return std::getchar() == 'Q' ? 0 : 9;

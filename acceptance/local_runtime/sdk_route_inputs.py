@@ -15,6 +15,13 @@ GAME_ENTRIES = {
     'Client.InitSystems': (0x2cc9d30, None),
     'Client.ConfirmExtraConfig': (0x6b11e80, None),
     'SDK.DataActionCallback': (0x5e112b0, None),
+    'SDK.ManagedFrame':(0x5e29ad0,None),
+    'SDK.TickFrame':(0x5e25de0,None),
+    'SDK.PublicLogin':(0x5e221e0,None),
+    'SDK.LoginContinuation':(98657936,None),
+    'SDK.NextFrameDispatch':(98702944,None),
+    'SDK.ManagedInitSuccess':(98697200,None),
+    'SDK.AsyncCallback':(0x5e10f70,None),
     'SDK.Message': (0x5e13550, None),
     'SDK.LatestGameCallback': (0x1f2a080, None),
     'Client.CheckGameInfoAction': (0x1f2b0d0, None),
@@ -37,6 +44,8 @@ FIXTURE_ENTRIES = {
     'Client.OverrideRouter': 'Ark50OverrideRouter',
     'Client.SetNetworkResponse': 'Ark50SetNetworkResponse',
     'SDK.QtCreateRequest': 'Ark50QtCreateRequest',
+    'SDK.LoginContinuation':'Ark50LoginContinuation','SDK.NextFrameDispatch':'Ark50NextFrameDispatch','SDK.ManagedInitSuccess':'Ark50ManagedInitSuccess',
+    'SDK.ManagedFrame':'Ark50ManagedFrame','SDK.TickFrame':'Ark50TickFrame','SDK.PublicLogin':'Ark50PublicLogin','SDK.AsyncCallback':'Ark50AsyncCallback',
     'SDK.ObjectDestroy':'Ark50ObjectDestroy','SDK.EventGet':'Ark50EventGet','SDK.EventPost':'Ark50EventPost','SDK.WidgetShow':'Ark50WidgetShow',
     'SDK.HgAppConfig':'Ark50HgAppConfig','SDK.HgServerTime':'Ark50HgServerTime','SDK.HgInitReady':'Ark50HgInitReady',
     'Client.CheckGameInfoAction': 'Ark50CheckGameInfoAction',
@@ -45,6 +54,9 @@ FIXTURE_ENTRIES = {
 
 
 OBSERVATION_OPTIONS = {
+    'SDK.ManagedFrame':{'argument_kind':'managed_frame'},'SDK.TickFrame':{'argument_kind':'managed_frame'},
+    'SDK.PublicLogin':{'argument_kind':'managed_login_entry'},
+    'SDK.AsyncCallback':{'argument_kind':'sdk_async_callback','string_param':1,'index_param':0},
     "SDK.ObjectDestroy":{"argument_kind":"sdk_object_destroy"},
     "SDK.EventGet":{"argument_kind":"sdk_event_source"},
     "SDK.EventPost":{"argument_kind":"sdk_event_post"},
@@ -79,6 +91,12 @@ OBSERVATION_OPTIONS = {
         "object_param": 0
     }
 }
+
+MANAGED_EXPORTS={
+    'domain':'il2cpp_domain_get','assembly':'il2cpp_domain_assembly_open','image':'il2cpp_assembly_get_image',
+    'klass':'il2cpp_class_from_name','method':'il2cpp_class_get_method_from_name','token':'il2cpp_method_get_token',
+    'flags':'il2cpp_method_get_flags','count':'il2cpp_method_get_param_count','object_class':'il2cpp_object_get_class',
+    'assignable':'il2cpp_class_is_assignable_from','invoke':'il2cpp_runtime_invoke','thread':'il2cpp_thread_current'}
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -123,6 +141,7 @@ def game_descriptor(game, policy, expires_unix_ms):
     result = common(policy, game, expires_unix_ms)
     assembly, pe = module(game / 'GameAssembly.dll', pins['GameAssembly.dll'])
     assembly['string_api'] = {name: pin_entry(pe, export=export) for name, export in STRING_EXPORTS.items()}
+    assembly['managed_api']={name:pin_entry(pe,export=export) for name,export in MANAGED_EXPORTS.items()}
     for name, (rva, kind) in GAME_ENTRIES.items():
         entry = {'name': name, **pin_entry(pe, rva=rva)}
         if kind:
@@ -202,6 +221,7 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
             entry['index_param'] = 0
         entry.update(OBSERVATION_OPTIONS.get(name, {}))
         image['entries'].append(entry)
+    image['managed_api']={name:pin_entry(pe,export='Ark50Managed_'+name) for name in MANAGED_EXPORTS}
     image['qt_api'] = {key:pin_entry(pe,export=export) for key,export in {
         'sdk_dispatch':'Ark50Dispatch','sdk_login':'Ark50SdkLogin','sdk_event_post':'Ark50EventPost','map_insert':'Ark50MapInsert','map_destroy':'Ark50MapDestroy',
         'bytes_from_utf8':'Ark50BytesUtf8','map_create':'Ark50MapCreate','inherits':'Ark50Inherits',

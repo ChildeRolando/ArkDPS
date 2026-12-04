@@ -4,7 +4,7 @@ import json
 import pytest
 
 from acceptance.local_runtime.prepare_sdk_route import freeze_synthetic_identity
-from acceptance.local_runtime.sdk_route_observer import validate_synthetic_identity
+from acceptance.local_runtime.sdk_route_observer import validate_synthetic_identity, validate_policy, public_receipt
 
 
 def test_frozen_private_identity_uses_controller_relative_contract(tmp_path):
@@ -28,3 +28,15 @@ def test_frozen_private_identity_uses_controller_relative_contract(tmp_path):
 def test_only_explicit_synthetic_identity_is_accepted(identity):
     with pytest.raises(ValueError,match='only_owned_synthetic_identity_allowed'):
         validate_synthetic_identity(identity)
+
+
+def test_sdk_basic_preserves_exact_token_query_privately():
+    token='0123456789abcdef0123456789abcdef'
+    source='https://as.hypergryph.com/user/info/v1/basic?token='+token
+    local='http://127.0.0.1:23996/user/info/v1/basic?token='+token
+    policy={'schema':1,'candidate':True,'routes':[{'original':source,'local':local}]}
+    validate_policy(policy)
+    for bad in [local.split('?')[0],local[:-1]+'0',local+'&other=1',local.replace('basic','elsewhere')]:
+        with pytest.raises(ValueError): validate_policy({**policy,'routes':[{'original':source,'local':bad}]})
+    assert public_receipt({'event_journal':[{'private_target':source,'target':source.split('?')[0]}]})=={
+        'event_journal':[{'target':source.split('?')[0]}]}

@@ -46,7 +46,8 @@ def freeze_synthetic_identity(source,run_root):
     assert_plain(source.resolve(strict=True))
     identity=validate_synthetic_identity(json.loads(source.read_text(encoding='utf-8')))
     target=run_root/'private-inputs'/'synthetic-account.json'
-    target.parent.mkdir(); target.write_text(json.dumps(identity),encoding='utf-8')
+    target.parent.mkdir(exist_ok=True)
+    with target.open('x',encoding='utf-8') as stream: json.dump(identity,stream)
     return target,{'path':target.relative_to(run_root).as_posix(),'sha256':sha256(target)}
 
 
@@ -105,14 +106,15 @@ def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None
         copied.append(dll)
         add_dispatch_helper(binding,dll)
         binding['synthetic_identity_file']=identity_spec
-    binding_path = run_root / 'sdk-route-binding.json'
+    binding_path = run_root / 'private-inputs' / 'sdk-route-binding.json'
+    binding_path.parent.mkdir(exist_ok=True)
     binding_path.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     copied.append(binding_path)
     python = PREPARED / 'python'
     python_paths = [path for path in python.iterdir() if path.suffix.lower() in ('.exe', '.dll', '.pyd', '.zip', '._pth')]
     python_paths += [python / 'Lib/site-packages/frida' / name for name in ('__init__.py', '_frida.pyd')]
     plan['sdk_route'] = {'schema': 1, 'candidate': True, 'game_root': str(GAME), 'python': str(python / 'python.exe'),
-        'entry': 'collector/acceptance/local_runtime/sdk_route_client.py', 'binding_file': binding_path.name,
+        'entry': 'collector/acceptance/local_runtime/sdk_route_client.py', 'binding_file': binding_path.relative_to(run_root).as_posix(),
         'expires_unix_ms': expires, 'policy_sha256': policy_hash, 'script_sha256': sha256(SCRIPT),
         'bundle_files': {str(path.relative_to(run_root)): sha256(path) for path in copied},
         'python_files': {str(path): sha256(path) for path in python_paths},
