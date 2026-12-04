@@ -2,11 +2,20 @@
 // This source is shared byte-for-byte by the owned native fixture and the client package.
 // The controller verifies launch handle/birth and hashes before supplying observerPlan.
 const plan = observerPlan;
+if (!Array.isArray(plan.modules) || !Array.isArray(plan.early_modules)) throw new Error('invalid_module_plan');
 const events = [];
 const handles = new Map();
 const pins = [];
 const hooks = [];
 const installed = new Set();
+const entryStates = new Map();
+const coverageGaps = [];
+for (const module of plan.modules) for (const entry of module.entries) {
+    const key = module.name.toLowerCase() + '!' + entry.name;
+    entryStates.set(key, { module: module.name, name: entry.name, sdk_init: entry.sdk_init === true,
+        return_kind: entry.return_kind || null, target_verified: false, installed_sequence: null,
+        first_call_sequence: null, call_count: 0, coverage: 'not_installed' });
+}
 let sequence = 0, armed = false, ready = false, failed = null, api = null, fixtureState = null;
 let installationStage = 'validate_process';
 const moduleStates = new Map(plan.modules.map(spec => [spec.name.toLowerCase(),
@@ -23,9 +32,11 @@ const clockBuffer = Memory.alloc(8);
 function stamp() { counter(clockBuffer); return clockBuffer.readU64().toString(); }
 function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
-    events.push(Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details));
+    const row = Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details);
+    events.push(row);
     if (kind.startsWith('module_') || kind === 'installation_stage')
         notify('sdk_route_progress', Object.assign({ kind }, details));
+    return row;
 }
 function fail(code) {
     if (failed !== null) return;
@@ -118,16 +129,43 @@ function block(result, code) {
     // The controller also stops only its retained launch handle on a fatal event.
     result.replace(makeString(''));
 }
-function installBoundary(spec, address) {
+function coverageMissing(module, names, evidence) {
+    for (const entry of entryStates.values()) {
+        if (entry.module.toLowerCase() === module.toLowerCase() && names.includes(entry.name)) entry.coverage = 'missing';
+    }
+    const gap = { module, entries: names, evidence };
+    const row = event('coverage_missing', gap);
+    coverageGaps.push(Object.assign({ sequence: row?.sequence }, gap));
+    fail('entry_coverage_missing');
+}
+function installBoundary(moduleName, spec, address) {
+    const state = entryStates.get(moduleName.toLowerCase() + '!' + spec.name);
+    state.target_verified = true;
+    function confirmActive(proof) {
+        if (state.installed_sequence !== null) return;
+        const row = event('entry_installed', { module: moduleName, name: spec.name, proof });
+        if (row === undefined) return;
+        state.installed_sequence = row.sequence;
+        state.coverage = 'await_first_call';
+    }
     hooks.push(Interceptor.attach(address, {
         onEnter(args) {
-            event('call', Object.assign({ name: spec.name, thread: this.threadId },
+            // A callback itself proves this verified hook is active, even if a
+            // concurrent call arrives before Interceptor.attach returns to JS.
+            confirmActive('interceptor_on_enter');
+            const covered = state.target_verified && state.installed_sequence !== null;
+            const row = event('call', Object.assign({ module: moduleName, name: spec.name, thread: this.threadId,
+                installed_sequence: state.installed_sequence, covered, sdk_init: state.sdk_init },
                 spec.index_param === undefined ? {} : { index: args[spec.index_param].toInt32() }));
-            if (spec.sdk_init && !ready) fail('late_ready');
+            state.call_count++;
+            if (state.first_call_sequence === null) state.first_call_sequence = row?.sequence ?? null;
+            state.coverage = covered ? 'covered' : 'missing';
+            if (!covered) coverageMissing(moduleName, [spec.name], 'hook_activation_unconfirmed');
         },
         onLeave(result) {
             if (spec.return_kind === undefined) return;
             try {
+                if (Date.now() >= plan.expires_unix_ms) throw new Error('expired_configuration');
                 if (api === null) throw new Error('string_api_unavailable');
                 const value = stringValue(result);
                 if (spec.return_kind === 'configuration') {
@@ -138,13 +176,13 @@ function installBoundary(spec, address) {
                         throw new Error('invalid_configuration_shape');
                     }
                     if (Object.keys(config).length === 0) throw new Error('empty_configuration_shape');
-                    event('configuration', Object.assign({ chars: value.length, sha256: digest(value), structure: shape(config, 0) },
+                    event('configuration', Object.assign({ module: moduleName, name: spec.name, chars: value.length, sha256: digest(value), structure: shape(config, 0) },
                         networkTargets(config)));
                     if (failed !== null) result.replace(makeString(''));
                 } else {
                     // Full original value goes only to the controller's private sink.
-                    event('version_url', { original: publicTarget(value), private_original: value });
-                    if (!ready || failed !== null) { block(result, failed || 'late_ready'); return; }
+                    event('version_url', { module: moduleName, name: spec.name, original: publicTarget(value), private_original: value });
+                    if (!ready || failed !== null) { block(result, failed || 'target_set_not_ready'); return; }
                     if (Date.now() >= plan.expires_unix_ms) { block(result, 'expired_configuration'); return; }
                     const route = plan.policy.routes.find(item => item.original === value);
                     if (route === undefined) { block(result, 'unknown_original_target'); return; }
@@ -160,10 +198,10 @@ function installBoundary(spec, address) {
             }
         },
     }));
+    confirmActive('interceptor_attach_returned');
 }
 function maybeReady() {
     if (!armed || failed !== null || ready || installed.size !== plan.modules.length) return;
-    if (fixtureState !== null && fixtureState() !== 0) { fail('late_ready'); return; }
     ready = true;
     event('ready', { policy_sha256: plan.policy_sha256 });
     installationStage = 'ready';
@@ -171,9 +209,10 @@ function maybeReady() {
 }
 function installModule(module) {
     const spec = plan.modules.find(item => item.name.toLowerCase() === module.name.toLowerCase());
-    event('module_seen', { name: module.name, matched: spec !== undefined });
+    event('module_seen', { name: module.name, matched: spec !== undefined, initial_presence: !armed });
     if (spec === undefined) return;
     const state = moduleStates.get(spec.name.toLowerCase());
+    state.initial_presence = !armed;
     if (installed.has(spec.name)) return;
     if (failed !== null) { state.stage = 'aborted_after_failure'; return; }
     function phase(stage) {
@@ -203,11 +242,25 @@ function installModule(module) {
         if (new Set(entries.map(item => item[1].toString())).size !== entries.length) {
             throw new Error('shared_entry_rejected');
         }
+        for (const [entry] of entries) entryStates.get(spec.name.toLowerCase() + '!' + entry.name).target_verified = true;
+        if (!armed && plan.early_modules.some(name => name.toLowerCase() === module.name.toLowerCase())) {
+            state.stage = 'coverage_missing';
+            coverageMissing(spec.name, spec.entries.map(entry => entry.name), 'initial_module_present');
+            return;
+        }
         if (plan.fixture_state?.module.toLowerCase() === module.name.toLowerCase()) {
             fixtureState = new NativeFunction(target(module, plan.fixture_state), 'uint32', []);
+            const initialCalls = fixtureState();
+            event('initial_entry_state', { module: spec.name, calls: initialCalls });
+            if (initialCalls !== 0) {
+                state.stage = 'coverage_missing';
+                coverageMissing(spec.name, spec.entries.filter(entry => entry.sdk_init).map(entry => entry.name),
+                    'initial_entry_state_nonzero');
+                return;
+            }
         }
         phase('install_hooks');
-        for (const [entry, address] of entries) installBoundary(entry, address);
+        for (const [entry, address] of entries) installBoundary(spec.name, entry, address);
         installed.add(spec.name);
         state.stage = 'installed';
         event('module_installed', { name: spec.name, sha256: spec.sha256 });
@@ -285,8 +338,8 @@ if (Process.platform !== 'windows' || Process.arch !== 'x64' || Process.id !== p
     Date.now() >= plan.expires_unix_ms || digest(JSON.stringify(plan.policy)) !== plan.policy_sha256) {
     throw new Error('process_or_configuration_mismatch');
 }
-// Existing SDK modules mean early export calls may have happened. No historical reset.
-if (plan.early_modules.some(name => Process.findModuleByName(name) !== null)) fail('late_ready');
+// Initial target presence is a per-module observation gap. Module callbacks
+// report it with the affected entries; absence of a future dependency is no gap.
 if (failed === null) {
     installationStage = 'install_file_hooks';
     event('installation_stage', { stage: installationStage });
@@ -304,7 +357,8 @@ if (failed === null) {
 }
 rpc.exports = {
     receipt() { return { watcher_armed: armed, ready, failed, installation_stage: installationStage,
-        modules: Array.from(moduleStates.values()), pending: pending(), pid: Process.id,
+        modules: Array.from(moduleStates.values()), entries: Array.from(entryStates.values()),
+        coverage_gaps: coverageGaps, pending: pending(), pid: Process.id,
         run_id: plan.run_id, policy_sha256: plan.policy_sha256, events }; },
     stop() {
         modules.detach();

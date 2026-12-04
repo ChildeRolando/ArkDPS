@@ -103,16 +103,57 @@ def test_partial_native_record_is_not_mistaken_for_a_failed_launch(tmp_path, mon
     assert client.wait_native_record(path, client.time.monotonic() + 1) == {'pid': 123, 'birth_filetime': 456}
 
 
-def test_ready_without_sdk_entries_or_url_is_not_complete_measurement():
+def covered_observation():
+    def entry(module, name, installed, first, **extra):
+        return {'module':module,'name':name,'installed_sequence':installed,'first_call_sequence':first,
+                'target_verified':True,'coverage':'covered','call_count':1,**extra}
+    return {'watcher_armed':True,'ready':True,'pending':[],'failed':None,'coverage_gaps':[],
+        'modules':[{'name':'SDK.dll','stage':'installed'},{'name':'GameAssembly.dll','stage':'installed'}],
+        'entries':[entry('SDK.dll','InitLibrary',2,3,sdk_init=True),
+                   entry('GameAssembly.dll','LoadExtraConfig',4,5,return_kind='configuration'),
+                   entry('GameAssembly.dll','BuildVersionUrl',7,8,return_kind='url')],
+        'events':[{'sequence':1,'kind':'watcher_armed'},
+                  {'sequence':6,'kind':'configuration','module':'GameAssembly.dll','name':'LoadExtraConfig'},
+                  {'sequence':9,'kind':'version_url','module':'GameAssembly.dll','name':'BuildVersionUrl'},
+                  {'sequence':10,'kind':'ready'}]}
+
+
+def test_ready_without_verified_entry_facts_is_not_complete_measurement():
     from acceptance.local_runtime.sdk_route_client import measurement_coverage
-    flags = measurement_coverage({'events': [{'sequence': 1, 'kind': 'ready'}]})
-    assert flags['measurement_complete'] is False
-    observed = {'events': [{'sequence': 1, 'kind': 'ready'},
-        {'sequence': 2, 'kind': 'call', 'name': 'HGU8SDKInitLibrary'},
-        {'sequence': 3, 'kind': 'configuration'}, {'sequence': 4, 'kind': 'version_url'}]}
+    assert measurement_coverage({'events':[{'sequence':1,'kind':'ready'}]})['measurement_complete'] is False
+
+
+def test_covered_sdk_call_before_full_target_ready_is_valid():
+    from acceptance.local_runtime.sdk_route_client import measurement_coverage
+    observed = covered_observation()
+    assert observed['entries'][0]['first_call_sequence'] < observed['events'][-1]['sequence']
     assert measurement_coverage(observed)['measurement_complete'] is True
-    observed['events'][1]['sequence'] = 0
+    observed['ready'] = False
+    observed['pending'] = ['future-sdk.dll']
+    flags = measurement_coverage(observed)
+    assert flags['early_sdk_entry_observed'] and not flags['measurement_complete']
+    assert flags['coverage_gaps'] == []
+
+
+@pytest.mark.parametrize('fault',['first_before_hook','unverified_target','known_gap','return_before_entry'])
+def test_entry_coverage_missing_or_unverified_is_not_repaired_by_global_ready(fault):
+    from acceptance.local_runtime.sdk_route_client import measurement_coverage
+    observed = covered_observation()
+    if fault == 'first_before_hook': observed['entries'][0]['first_call_sequence'] = 1
+    if fault == 'unverified_target': observed['entries'][0]['target_verified'] = False
+    if fault == 'known_gap': observed['coverage_gaps'] = [{'module':'SDK.dll','evidence':'initial_module_present'}]
+    if fault == 'return_before_entry': observed['events'][1]['sequence'] = 1
     assert measurement_coverage(observed)['measurement_complete'] is False
+
+
+def test_unobserved_optional_entry_stays_unknown_instead_of_inferred_missing():
+    from acceptance.local_runtime.sdk_route_client import measurement_coverage
+    observed = covered_observation()
+    observed['entries'].append({'module':'SDK.dll','name':'OptionalSetup','target_verified':True,
+        'installed_sequence':2,'first_call_sequence':None,'coverage':'await_first_call'})
+    result = measurement_coverage(observed)
+    assert result['measurement_complete'] and result['coverage_gaps'] == []
+    assert result['unobserved_entries'] == ['SDK.dll!OptionalSetup']
 
 
 def test_rebuild_command_uses_powershell_literal_paths_without_backslash_escaping():
@@ -146,7 +187,7 @@ def scripted_session(monkeypatch, kinds):
                     self.handler({'type':'error','description':'fixture JS exception'}, None)
                 else:
                     payload = {key:binding[key] for key in ('pid','run_id','policy_sha256')}
-                    payload.update(type=kind,code='late_ready')
+                    payload.update(type=kind,code='entry_coverage_missing')
                     self.handler({'type':'send','payload':payload}, None)
     return observer.SdkRouteScript(SimpleNamespace(create_script=lambda *a, **k: Script()), binding, frida=None)
 
@@ -160,7 +201,7 @@ def test_progress_before_armed_is_not_ready_or_a_protocol_error(monkeypatch):
     assert sdk.ready
 
 
-@pytest.mark.parametrize('kind, message', [('sdk_route_failed','late_ready'),('js_error','sdk_route_script_error')])
+@pytest.mark.parametrize('kind, message', [('sdk_route_failed','entry_coverage_missing'),('js_error','sdk_route_script_error')])
 def test_failed_or_js_error_before_armed_is_reported_immediately(monkeypatch, kind, message):
     sdk = scripted_session(monkeypatch, ['sdk_route_progress',kind])
     with pytest.raises(RuntimeError,match=message): sdk.start()

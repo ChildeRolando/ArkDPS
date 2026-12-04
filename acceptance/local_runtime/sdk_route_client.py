@@ -71,16 +71,33 @@ def wait_native_record(path, deadline):
 
 
 def measurement_coverage(observed):
+    entries = observed.get('entries', [])
     events = observed.get('events', [])
-    ready = [row['sequence'] for row in events if row['kind'] == 'ready']
-    initializers = [row['sequence'] for row in events if row['kind'] == 'call' and
-                    row.get('name') in ('HGU8SDKInitLibrary', 'HGU8SDKPreInit', 'SDK.PreInitBody',
-                                        'SDK.InitLibrary', 'SDK.PreInit')]
-    flags = {'early_sdk_entry_observed': bool(ready and initializers and min(initializers) > min(ready)),
-             'configuration_return_observed': any(row['kind'] == 'configuration' for row in events),
-             'first_version_return_observed': any(row['kind'] == 'version_url' for row in events)}
+    def covered(entry):
+        installed, first = entry.get('installed_sequence'), entry.get('first_call_sequence')
+        return (entry.get('target_verified') is True and entry.get('coverage') == 'covered'
+                and isinstance(installed, int) and isinstance(first, int) and 0 < installed < first)
+    called = [entry for entry in entries if entry.get('first_call_sequence') is not None]
+    def returned(kind, return_kind):
+        return any(row['kind'] == kind and any(covered(entry) and entry.get('return_kind') == return_kind
+            and row.get('name') == entry['name'] and row.get('module', '').lower() == entry['module'].lower()
+            and row['sequence'] > entry['first_call_sequence'] for entry in entries) for row in events)
+    flags = {
+        'watcher_armed': observed.get('watcher_armed') is True,
+        'all_target_hooks_ready': (observed.get('ready') is True and observed.get('pending') == []
+            and bool(observed.get('modules')) and all(row.get('stage') == 'installed' for row in observed['modules'])),
+        'early_sdk_entry_observed': any(entry.get('sdk_init') is True and covered(entry) for entry in entries),
+        'observed_entry_calls_covered': bool(called) and all(covered(entry) for entry in called)
+            and not observed.get('coverage_gaps'),
+        'configuration_return_observed': returned('configuration', 'configuration'),
+        'first_version_return_observed': returned('version_url', 'url'),
+        'no_recorded_failure': observed.get('failed') is None,
+    }
     return {**flags, 'measurement_complete': all(flags.values()),
-            'scope': 'Registered entry calls only; loader/static initialization before module notification is unproven.'}
+            'unobserved_entries': [entry['module'] + '!' + entry['name'] for entry in entries
+                                   if entry.get('first_call_sequence') is None],
+            'coverage_gaps': observed.get('coverage_gaps', []),
+            'scope': 'First observed calls after each verified hook; not proof of loader/static initialization before module notification.'}
 
 
 class BasicProcess(ctypes.Structure):

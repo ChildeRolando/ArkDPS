@@ -96,7 +96,7 @@ def game_descriptor(game, policy, expires_unix_ms):
             sdk['entries'].append({'name': 'SDK.PreInitBody', 'sdk_init': True,
                                    **pin_entry(pe, rva=0x67e00)})
         modules.append(sdk)
-    result.update(modules=modules, early_modules=['U8SDK.dll', 'hgsdk.dll'],
+    result.update(modules=modules, early_modules=['GameAssembly.dll', 'U8SDK.dll', 'hgsdk.dll'],
                   file_prefixes=['u8data/config/', 'sdkdata/'],
                   public_files=[name.lower() for name in json.loads((HERE / 'distribution_config_inputs.json').read_text())])
     return result

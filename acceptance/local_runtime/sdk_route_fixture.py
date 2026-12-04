@@ -25,10 +25,10 @@ CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 
          'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy')
 EXPECTED = {'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
-            'late_ready': 'late_ready', 'wrong_build': 'module_identity_mismatch',
+            'late_ready': 'entry_coverage_missing', 'wrong_build': 'module_identity_mismatch',
             'wrong_module': 'module_identity_mismatch', 'wrong_birth': 'process_birth_mismatch',
             'expired_configuration': 'process_or_configuration_mismatch', 'empty_object': 'empty_configuration_shape',
-            'candidate_capture_only': 'unknown_original_target', 'late_module': 'late_ready'}
+            'candidate_capture_only': 'unknown_original_target', 'late_module': 'entry_coverage_missing'}
 CALLS = ('SDK.InitLibrary', 'SDK.PreInit', 'Client.InitSystems', 'SDK.LoadExtraConfigNative',
          'SDK.LoadExtraConfig', 'Client.ConfirmExtraConfig', 'Client.BuildVersionUrl')
 
@@ -104,7 +104,7 @@ def one_case(frida, executable, gadget, work, case, policy):
                         or any(row['handle'] != native['handle'] or row['succeeded'] is not True for row in files)
                         or files[1]['bytes'] != native['read_bytes'] or native['nonce'] != nonce):
                     raise RuntimeError('actual_file_read_correlation_failed')
-                if [row.get('index') for row in observed['events'] if row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
+                if [row.get('index') for row in observed['events'] if row['kind'] == 'call' and row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
                     raise RuntimeError('native_action_index_missing')
                 converted = [row for row in observed['events'] if row['kind'] == 'converted']
                 if case in ('positive', 'network_fields_privacy', 'local_unavailable'):
@@ -152,6 +152,12 @@ def one_case(frida, executable, gadget, work, case, policy):
         raise
     finally:
         cleanup_errors = []
+        if child is not None and child.poll() is None:
+            try:
+                child.stdin.write(b'Q'); child.stdin.flush(); child.wait(timeout=5)
+            except Exception as error:
+                cleanup_errors.append('native_exit: ' + str(error))
+                child.kill(); child.wait(timeout=5)
         try:
             if observer is not None:
                 try: observer.close()

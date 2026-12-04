@@ -15,12 +15,13 @@ sys.path.insert(0, str(ROOT))
 from acceptance.local_runtime.frida_fixture import http_fixture, read_fixture_line, rpc, HTTP_BODY
 from acceptance.local_runtime.sdk_route_inputs import fixture_descriptor, module, pin_entry, sha256
 from acceptance.local_runtime.sdk_route_observer import SdkRouteScript, public_receipt, SCRIPT
+from acceptance.local_runtime.sdk_route_client import measurement_coverage
 from acceptance.local_runtime.serve import write_json
 from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('delayed_8s', 'missing_module', 'case_insensitive', 'nested_init_load',
-         'fingerprint_failure', 'entry_failure', 'js_exception')
+         'fingerprint_failure', 'entry_failure', 'js_exception', 'preinitialized_module', 'version_before_targets')
 
 
 def one_case(frida, work, executable, dlls, gadget, case, policy):
@@ -48,8 +49,8 @@ def one_case(frida, work, executable, dlls, gadget, case, policy):
             binding.update(pid=child.pid, created=str(birth), image_path=str(executable), run_id=nonce)
             for index, dll in enumerate(dlls):
                 spec, pe = module(dll, sha256(dll))
-                spec['entries'] = [{'name':'DelayedSDK.InitLibrary' if index == 0 else 'Dependency.Marker',
-                    'sdk_init':index == 0, **pin_entry(pe, export='Ark50DelayedInit')}]
+                spec['entries'] = [{'name':'DelayedSDK.InitLibrary' if index == 0 else 'DependentSDK.InitLibrary',
+                    'sdk_init':True, **pin_entry(pe, export='Ark50DelayedInit')}]
                 binding['modules'].append(spec)
             binding['early_modules'] = [d.name for d in dlls]
             if case == 'case_insensitive':
@@ -78,11 +79,12 @@ def one_case(frida, work, executable, dlls, gadget, case, policy):
                 if case == 'js_exception': raise AssertionError('expected_real_js_exception')
                 child.stdin.write(b'R'); child.stdin.flush()
                 observer.wait_ready(time.monotonic() + (15 if case == 'delayed_8s' else 3))
-                if case not in ('delayed_8s','case_insensitive'):
+                if case not in ('delayed_8s','case_insensitive','nested_init_load'):
                     raise AssertionError('negative_case_falsely_ready')
             except (RuntimeError, TimeoutError) as error:
                 result['wait_error'] = str(error)
-                expected = {'missing_module':'sdk_route_module_deadline', 'nested_init_load':'late_ready',
+                expected = {'missing_module':'sdk_route_module_deadline', 'preinitialized_module':'entry_coverage_missing',
+                    'version_before_targets':'target_set_not_ready',
                     'fingerprint_failure':'module_identity_mismatch', 'entry_failure':'entry_fingerprint_mismatch',
                     'js_exception':'sdk_route_script_error'}
                 if case not in expected or expected[case] not in str(error): raise
@@ -90,6 +92,15 @@ def one_case(frida, work, executable, dlls, gadget, case, policy):
                 if observer.script_error is None: raise AssertionError('missing_real_js_exception')
                 result['script_error'] = observer.script_error
                 result['observation'] = None
+            elif case == 'preinitialized_module':
+                observed = observer.receipt()
+                result['observation'] = public_receipt(observed)
+                if (observed['ready'] or observed['failed'] != 'entry_coverage_missing'
+                        or identity['initial_sdk_calls'] != 1 or not 0 < identity['preinit_qpc'] <= identity['gadget_load_qpc']
+                        or not observed['coverage_gaps'] or any(gap['module'].lower() != dlls[0].name.lower() for gap in observed['coverage_gaps'])):
+                    raise AssertionError('actual_pre_hook_call_not_rejected_per_module')
+                result['genuine_missed_first_call_proven'] = True
+                result['native_ordering'] = 'verified native call counter read before LoadLibrary(Gadget); QPC can tie at counter resolution'
             else:
                 native = read_fixture_line(child,output/'native.jsonl',1)
                 if native['nonce'] != nonce: raise AssertionError('native_nonce_mismatch')
@@ -98,7 +109,7 @@ def one_case(frida, work, executable, dlls, gadget, case, policy):
                     delay = (native['first_loaded']-native['load_begin'])/identity['qpc_frequency']
                     if delay <= 8: raise AssertionError('fixture_did_not_really_delay_load')
                     result['actual_load_delay_seconds'] = delay
-                if case in ('delayed_8s','case_insensitive'):
+                if case in ('delayed_8s','case_insensitive','nested_init_load'):
                     before = observer.receipt()
                     if not before['ready'] or before['pending'] or before['failed']:
                         raise AssertionError('full_ready_conditions_missing')
@@ -107,6 +118,9 @@ def one_case(frida, work, executable, dlls, gadget, case, policy):
                     if consumed['nonce'] != nonce or not consumed['consumed'] or consumed['http'] != {'status':200,'bytes':len(HTTP_BODY)}:
                         raise AssertionError('shared_native_adapter_consumption_failed')
                     result['consumption'] = consumed
+                    result['coverage'] = measurement_coverage(observer.receipt())
+                    if not result['coverage']['measurement_complete']:
+                        raise AssertionError('positive_entry_coverage_not_complete')
                 observed = observer.receipt()
                 result['observation'] = public_receipt(observed)
                 if case == 'missing_module':
@@ -114,10 +128,30 @@ def one_case(frida, work, executable, dlls, gadget, case, policy):
                         raise AssertionError('missing_module_not_distinguished')
                 if case == 'nested_init_load':
                     sequence = observed['events']
-                    init = next(e['sequence'] for e in sequence if e['kind']=='call' and e.get('name')=='DelayedSDK.InitLibrary')
-                    seen = next(e['sequence'] for e in sequence if e['kind']=='module_seen' and e['name'].lower()==dlls[1].name.lower())
-                    if init >= seen or observed['ready'] or observed['failed'] != 'late_ready' or not native['init_entered']:
-                        raise AssertionError('nested_initialization_order_was_not_refused')
+                    def first(kind, name):
+                        return next(e['sequence'] for e in sequence if e['kind']==kind and e.get('name','').lower()==name.lower())
+                    installed = first('module_installed',dlls[0].name)
+                    init = first('call','DelayedSDK.InitLibrary')
+                    seen = first('module_seen',dlls[1].name)
+                    dependent_installed = first('module_installed',dlls[1].name)
+                    dependent_init = first('call','DependentSDK.InitLibrary')
+                    ready = next(e['sequence'] for e in sequence if e['kind']=='ready')
+                    if not (installed < init < seen < dependent_installed < ready < dependent_init
+                            and observed['ready'] and observed['failed'] is None and not observed['coverage_gaps']
+                            and native['init_entered']):
+                        raise AssertionError('legal_nested_init_was_not_covered')
+                    for entry in observed['entries']:
+                        if entry['first_call_sequence'] is not None and not (entry['installed_sequence'] < entry['first_call_sequence'] and entry['coverage']=='covered'):
+                            raise AssertionError('first_call_precedes_its_own_hook')
+                    result['nested_sequence'] = {'sdk_installed':installed,'sdk_first_call':init,'dependency_seen':seen,
+                        'dependency_installed':dependent_installed,'all_target_ready':ready,'dependency_first_call':dependent_init}
+                if case == 'version_before_targets':
+                    early = read_fixture_line(child,output/'native.jsonl',2)
+                    if (early['nonce'] != nonce or early['early_target_chars'] != 0 or observed['ready']
+                            or observed['failed'] != 'target_set_not_ready' or observed['coverage_gaps']
+                            or any(e['kind']=='converted' for e in observed['events'])):
+                        raise AssertionError('early_version_boundary_did_not_fail_closed')
+                    result['early_return'] = early
                 if case in ('fingerprint_failure','entry_failure'):
                     if not any(e['kind']=='module_validation_failed' for e in observed['events']):
                         raise AssertionError('module_validation_stage_missing')
@@ -176,7 +210,7 @@ def run(package, compiler, root):
             'local':'http://127.0.0.1:'+str(port)+'/ark50-fixture/shared'}]}
         for case in CASES:
             results.append(one_case(frida,work,executable,dlls,gadget,case,policy))
-        if len(requests) != 2: raise AssertionError('only_full_ready_cases_may_consume')
+        if len(requests) != 3: raise AssertionError('only_full_ready_cases_may_consume')
     result = {'fixture_pass':all(c['pass'] for c in results),'runtime_ready':False,
         'script_sha256':sha256(SCRIPT),'source_sha256':sha256(source),'cases':results,'server_requests':requests,
         'executable_sha256':sha256(executable),'dll_sha256':{d.name:sha256(d) for d in dlls}}
