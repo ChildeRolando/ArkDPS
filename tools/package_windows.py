@@ -27,6 +27,7 @@ from native_pc.internal_entry import HOST_NAME, HOST_PATH
 sys.path.insert(0, str(ROOT / 'tools'))
 from frida_gadget_asset import stage_gadget, gadget_metadata
 import release_notes
+from game_assets_update import stage_game_assets
 from windows_manifest import verify_executable_manifest
 DEFAULT_VERSION = '1.0.0-rc.57'
 UPDATE_PROTOCOL = 1
@@ -497,7 +498,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=True,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
-          test_release_notes=False):
+          test_release_notes=False, game_assets_candidate=None):
     release_notes.version_key(version)
     head = candidate_head(ROOT)
     if with_native_hooks:
@@ -582,7 +583,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     stage_dotnet_runtime(dotnet_root, bundle / DOTNET_BUNDLE_PATH, dotnet_version)
     for name in BACKEND:
         shutil.copy2(ROOT / name, collector / name)
-    for name in ('assets', 'vendor', 'native_pc'):
+    for name in ('vendor', 'native_pc'):
         # The separately built ArkFramework DLL belongs to its host, outside the Python worker.
         ignored = ('__pycache__', '*.pyc')
         if name == 'native_pc':
@@ -602,6 +603,12 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             # cache must never leak it into a snapshot-only archive.
             ignored += ('frida',)
         shutil.copytree(ROOT / name, collector / name, ignore=shutil.ignore_patterns(*ignored))
+    asset_receipt = stage_game_assets(collector, previous_root=ROOT, candidate_root=game_assets_candidate)
+    icon = ROOT / 'assets/arkdps.ico'
+    if icon.is_file():
+        shutil.copy2(icon, collector / 'assets/arkdps.ico')
+    asset_report = collector / 'game-assets-build.json'
+    asset_report.write_text(json.dumps(asset_receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if with_host:
         host_path = bundle / HOST_PATH
         host_path.parent.mkdir()
@@ -703,6 +710,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         python_source=PYTHON_URL, python_archive_sha256=PYTHON_SHA256,
         frida=FRIDA_VERSION if with_events else None, frida_wheel_sha256=FRIDA_SHA256 if with_events else None,
         native_pc_gadget=gadget_metadata() if with_events else None,
+        game_assets=dict(version=asset_receipt['version'], report='collector/game-assets-build.json'),
         files={str(p.relative_to(bundle)).replace('\\','/'):digest(p) for p in sorted(bundle.rglob('*')) if p.is_file()})
     if with_events:
         if not with_native_events:
@@ -773,7 +781,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                         raw_evidence_directory=inputs.name)
         (output / (archive.name + '.acceptance.json')).write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    result = dict(bundle=str(bundle), archive=str(archive), sha256=sha256)
+    result = dict(bundle=str(bundle), archive=str(archive), sha256=sha256,
+                  game_assets_version=asset_receipt['version'], game_assets_report=str(asset_report),
+                  game_assets_status=asset_receipt['status'], game_assets_selection=asset_receipt['selection'])
     if 'update_shared_paths' in manifest:
         update_archive = output / update_archive_name(archive.name)
         staged_update = inputs / update_archive.name
@@ -796,6 +806,11 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         write_checksum(standalone, notes_sha256)
         result.update(release_notes=str(standalone), release_notes_sha256=notes_sha256,
                       release_body=str(release_body))
+    asset_evidence = output / (archive.name + '.game-assets.json')
+    asset_evidence.write_text(json.dumps(dict(head=head, version=version, game_assets=asset_receipt,
+        archive=archive.name, sha256=sha256, update_sha256=result.get('update_sha256')),
+        ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    result['game_assets_evidence'] = str(asset_evidence)
     print(json.dumps(result,ensure_ascii=False))
     return bundle
 
@@ -818,6 +833,8 @@ def main():
     parser.add_argument('--native-hook-cache', type=Path, help='reuse pinned native hook build dependencies')
     parser.add_argument('--test-release-notes', action='store_true',
                         help='use the isolated changelog and public catalog for the 999.0.0 CI bundle')
+    parser.add_argument('--game-assets-candidate', type=Path,
+                        help='isolated snapshot from the public asset updater; invalid input falls back with a build receipt')
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
     args=parser.parse_args()
     build(args.output.resolve(), version=args.version, python_zip=args.python_zip,
@@ -828,7 +845,8 @@ def main():
           internal_backend=args.internal_events, with_native_events=args.with_native_events,
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
-          native_hook_cache=args.native_hook_cache, test_release_notes=args.test_release_notes)
+          native_hook_cache=args.native_hook_cache, test_release_notes=args.test_release_notes,
+          game_assets_candidate=args.game_assets_candidate)
 
 
 if __name__=='__main__':

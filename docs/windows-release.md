@@ -51,6 +51,16 @@ worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还�
 
 已发布的便携包使用 `ArkDPS-<版本>-win-x64.zip` 命名，RC 在 GitHub 标为预发行。复现某个发布包时，切到该版本的构建提交，再按该提交的构建器参数与清单格式操作。构建器可用 `--version` 指定包版本。
 
+### 独立素材快照交付
+
+默认使用检出中的素材快照；维护候选通过 `--game-assets-candidate <候选根目录>` 选择，输入为公开素材更新接口生成的独立目录。素材模块在打包前验证整份名称、关卡、图集、来源引用、摘要和像素数据，再复制并复验。候选损坏时选择检出中的可用旧快照（含次级快照）；均不可用时生成最小空库。不会修改输入目录，也不会让坏候选的名称搭配旧头像生效。统计使用的首领分类文件不属于可覆盖的展示载荷。
+
+包内只激活 `collector/assets/game-assets.json` 指向的完整版本。发行清单 `game_assets.version` 为该清单内容 SHA-256；所有引用文件、来源声明与许可仍纳入发行文件摘要。`collector/game-assets-build.json` 保存实际选择、被拒候选、覆盖和维护告警，随应用层进入完整包与增量包。构建输出另有 `<完整ZIP文件名>.game-assets.json`，绑定源码 HEAD、素材版本、完整/增量 ZIP 摘要及相同构建回执。这些报告属于维护域，产品不读取其告警，不新增素材诊断入口。
+
+旧/部分素材允许构建成功；覆盖未证实仍报告 `degraded` 和 `expected: null`，成功打包不证明已覆盖最新游戏资源。增量共享策略保持协议 1：素材清单、名称、图集或坐标文件只要处于共享层，就必须逐项匹配**目标**摘要才能复用；任何缺失、损坏或变化均走既有完整包回退。重启后 Python 核对整份目标快照，WPF 固定同版文件并消费其图集描述，不热替换缓存。
+
+`python -m pytest tests/test_game_assets_package.py -q --basetemp runtime/asset-package-validation` 使用自有运行时替身运行真实打包/ZIP 路径和真实无窗口 Windows 更新器，覆盖仅名称、仅头像、仅关卡、坐标变化、共享文件缺失/损坏、完全相同素材、坏候选和首次空库回退。新进程验证 Python/WPF 目标版本、头像像素、历史/JSON 与离屏 PNG；场景目录的 `receipt.json`、`reader.stdout.txt`、`reader.stderr.txt` 和 `installed-target.png` 是离线证据。替身可验证载荷和读取一致性，不代表真实程序启动事务、UAC、游戏采集或交互验收通过；这些继续遵循现有隔离 Windows 发布门禁。
+
 ### 更新说明与发行回执
 
 [`CHANGELOG.md`](../CHANGELOG.md) 的二级版本标题界定正文，版本内的小节使用三级标题。[`tools/public_releases.json`](../tools/public_releases.json) 记录历史公开资格，包括精确版本、标签、标签提交、Release ID、发布时间和公开证据。曾公开后撤回时保留原记录，将状态改为 `withdrawn` 并加入撤回证据。缺乏公开证据的版本或区间留在 `unverified`。初始化以 GitHub 公开 Release 和标签为证，包括 CHANGELOG 缺正文的 rc.6。rc.12、rc.13 的撤回记录未证实曾公开，rc.14 与 rc.34 之间也缺乏完整的公开记录，均保留为缺口。

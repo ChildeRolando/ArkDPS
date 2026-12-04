@@ -1,0 +1,262 @@
+"""Real ZIP/manifest paths and the headless Windows updater, with owned runtimes."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import zipfile
+
+import pytest
+from PIL import Image
+
+from battle_history import BattleRecord
+from battle_share import json_bytes
+from desktop_bridge import DesktopState
+import game_assets
+from game_assets_update import stage_game_assets
+from sample_data import sample
+from test_battle_history import record
+from test_game_assets import OPERATOR, STAGE, write_snapshot
+from test_native_hooks_package import fake_build_environment, package, ROOT
+
+
+RUN = subprocess.run  # The package fixture replaces only the runtime build/launch calls.
+
+
+def rewrite(root, mutate):
+    path = root / game_assets.MANIFESTS[0]
+    header = json.loads(path.read_bytes())
+    mutate(header)
+    for name in header['files']:
+        header['files'][name] = sha256((root / name).read_bytes()).hexdigest()
+    path.write_text(json.dumps(header), encoding='utf-8')
+
+
+def test_reject_bad_candidate_select_previous_and_record_actual_bytes(tmp_path):
+    old, bad, bundle = (tmp_path / name for name in ('old', 'bad', 'bundle'))
+    version = write_snapshot(old)
+    write_snapshot(bad, name='must never ship')
+    (bad / 'assets/new/normal.png').write_bytes(b'broken')
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    receipt = stage_game_assets(bundle, previous_root=old, candidate_root=bad)
+    assert receipt['selection'] == 'previous_snapshot' and receipt['version'] == version
+    assert receipt['rejected'][0]['selection'] == 'candidate'
+    assert receipt['coverage']['expected'] is None and receipt['status'] == 'degraded'
+    assert game_assets.load_snapshot(bundle).resolve_unit(OPERATOR).name == '当前阿米娅'
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+    assert (bundle / 'assets/new/normal.png').read_bytes() != b'broken'
+
+
+def test_bad_primary_selects_secondary_and_first_install_serializes_minimum(tmp_path):
+    old, bundle = tmp_path / 'old', tmp_path / 'bundle'
+    version = write_snapshot(old, previous=True)
+    (old / game_assets.MANIFESTS[0]).write_bytes(b'broken')
+    receipt = stage_game_assets(bundle, previous_root=old)
+    assert receipt['selection'] == 'previous_snapshot' and receipt['version'] == version
+    assert not (bundle / game_assets.MANIFESTS[1]).exists()
+    empty = tmp_path / 'empty'
+    receipt = stage_game_assets(empty, previous_root=None, candidate_root=old)
+    assert receipt['selection'] == 'empty_catalog' and receipt['rejected']
+    library = game_assets.load_snapshot(empty)
+    assert library.version == receipt['version']
+    assert library.resolve_unit(OPERATOR).name == OPERATOR
+    assert not library.resolve_unit(OPERATOR).portrait_known
+    assert not library.resolve_stage(STAGE).known
+
+
+@pytest.mark.parametrize('fault', ['source', 'non_display', 'report'])
+def test_digest_consistent_invalid_candidate_cannot_replace_bundled_snapshot(tmp_path, fault):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    version = write_snapshot(old)
+    write_snapshot(candidate)
+    def damage(header):
+        if fault == 'source':
+            header['provenance'] = {'operator': {OPERATOR: {'display': ['missing-source']}}}
+        elif fault == 'report':
+            header['coverage'] = 'verified'
+        else:
+            name = 'vendor/ark-source/game_data/catalogs/enemy_handbook.json'
+            path = candidate / name
+            path.parent.mkdir(parents=True)
+            path.write_text('{}')
+            header['files'][name] = ''
+    rewrite(candidate, damage)
+    receipt = stage_game_assets(tmp_path / 'bundle', previous_root=old, candidate_root=candidate)
+    assert receipt['selection'] == 'previous_snapshot' and receipt['version'] == version
+
+
+@pytest.fixture(scope='module')
+def desktop_package_runner():
+    if os.name != 'nt':
+        pytest.skip('WPF package reader requires Windows')
+    command = ['dotnet', 'build', str(ROOT / 'desktop/ArkDPS.Desktop.Tests'),
+               '--configuration', 'Release', '--nologo']
+    result = RUN(command, cwd=ROOT, capture_output=True, encoding='utf-8')
+    assert result.returncode == 0, result.stdout + result.stderr
+    return ['dotnet', str(ROOT / 'desktop/ArkDPS.Desktop.Tests/bin/Release/net10.0-windows/ArkDPS.Desktop.Tests.dll')]
+
+
+def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None):
+    env = fake_build_environment(tmp_path, monkeypatch)
+    if bundled is not None:
+        stage_game_assets(env.root, previous_root=bundled)
+    # Real updater bootstrap validation still applies, even to owned text runtimes.
+    for name in ('hostpolicy.dll', 'coreclr.dll', 'System.Private.CoreLib.dll',
+                 'Microsoft.NETCore.App.deps.json', 'Microsoft.NETCore.App.runtimeconfig.json'):
+        (tmp_path / 'dotnet/shared/Microsoft.NETCore.App/10.0.0' / name).write_text(name)
+    for name in ('Microsoft.WindowsDesktop.App.deps.json', 'Microsoft.WindowsDesktop.App.runtimeconfig.json'):
+        (tmp_path / 'dotnet/shared/Microsoft.WindowsDesktop.App/10.0.0' / name).write_text(name)
+    wheel = tmp_path / 'frida.whl'
+    with zipfile.ZipFile(wheel, 'w') as stream:
+        stream.writestr('frida/__init__.py', '# owned fixture')
+    server, license_file = tmp_path / 'server.xz', tmp_path / 'COPYING'
+    server.write_bytes(b'owned-server')
+    license_file.write_bytes(b'owned-license')
+    (env.root / 'vendor/frida/COPYING').write_text('owned Gadget license')
+    monkeypatch.setattr(package, 'pinned_input', lambda path, **kw: path)
+    monkeypatch.setattr(package, 'check', lambda *a: None)
+    def gadget(destination, **kwargs):
+        destination.mkdir(parents=True)
+        (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
+    monkeypatch.setattr(package, 'stage_gadget', gadget)
+    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a: {'owned_stub': True})
+    notes = package.release_notes
+    fixture = ROOT / notes.TEST_INPUT
+    monkeypatch.setattr(notes, 'committed_notes', lambda root, version, head, **kw:
+                        notes.generate_notes((fixture / 'CHANGELOG.md').read_bytes(),
+                            (fixture / 'public_releases.json').read_bytes(), version, head, test=True))
+    output = tmp_path / 'output'
+    bundle = package.build(output, version=notes.TEST_VERSION, test_release_notes=True,
+        python_zip=env.python_zip, frida_wheel=wheel, frida_server=server,
+        frida_server_license=license_file, native_hook_dll=env.dll, game_assets_candidate=candidate)
+    return bundle, output
+
+
+@pytest.mark.parametrize('previous', [False, True])
+def test_full_package_records_real_fallback_and_never_ships_bad_candidate(tmp_path, monkeypatch, previous):
+    candidate, old = tmp_path / 'candidate', tmp_path / 'old'
+    write_snapshot(candidate, name='rejected name')
+    (candidate / 'assets/new/normal.png').write_bytes(b'bad candidate pixels')
+    old_version = write_snapshot(old) if previous else None
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if previous else None)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == ('previous_snapshot' if previous else 'empty_catalog')
+    assert receipt['rejected'] and receipt['status'] == 'degraded'
+    library = game_assets.load_snapshot(bundle / 'collector')
+    assert library.version == receipt['version']
+    if previous:
+        assert library.version == old_version
+    else:
+        assert not library.resolve_unit(OPERATOR).known
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        for name, digest in release['files'].items():
+            raw = archive.read('ArkDPS/' + name)
+            assert sha256(raw).hexdigest() == digest
+            assert raw != b'bad candidate pixels'
+
+
+def product_projection(root, library, monkeypatch):
+    original = game_assets.load_snapshot
+    monkeypatch.setattr(game_assets, 'load_snapshot', lambda **kwargs: library)
+    game_assets.current.cache_clear()
+    data = record(stage_id=STAGE).to_dict()
+    rows = data['statistics']['rows']
+    rows[OPERATOR] = dict(rows.pop('a'), name='saved old name')
+    archived = BattleRecord.from_dict(data)
+    state = DesktopState(root / 'state')
+    state.history.save(archived)
+    path = state.history.path_for(archived.battle_id)
+    before = path.read_bytes()
+    state.refresh_history()
+    live = sample()
+    live['statistics']['rows'] = rows
+    live['battle_metadata'] = {'stage_id': STAGE}
+    state.accept('sample', live)
+    snapshot = state.snapshot()
+    history = snapshot['history_selected']
+    assert snapshot['warnings'] == [] and snapshot['history_notice'] == ''
+    assert snapshot['stage'] == history['stage'] == library.resolve_stage(STAGE).label
+    for view in (snapshot['panels'][0], history['view']):
+        row = view['source'][OPERATOR]
+        assert row['name'] == library.resolve_unit(OPERATOR).name
+        entry = next(item for item in view['entries'] if item['owner_id'] == OPERATOR)
+        assert entry['value'] == rows[OPERATOR]['damage']
+    exported = json.loads(json_bytes(archived))
+    assert exported.pop('display')['stage']['catalog_version'] == library.version
+    assert exported == data and path.read_bytes() == before
+    monkeypatch.setattr(game_assets, 'load_snapshot', original)
+    game_assets.current.cache_clear()
+    return history
+
+
+@pytest.mark.parametrize('change,reuse', [('same', True), ('name', False), ('portrait', False),
+                                       ('stage', False), ('coordinates', False),
+                                       ('missing', False), ('corrupt', False)])
+def test_zip_update_uses_target_hashes_and_restarts_both_readers(
+        tmp_path, monkeypatch, desktop_package_runner, change, reuse):
+    candidate = tmp_path / 'candidate'
+    write_snapshot(candidate, name='目标名称' if change == 'name' else '当前阿米娅',
+                   stage_name='目标关卡' if change == 'stage' else '当前关卡')
+    pixel = [0, 0, 0, 0]
+    if change in ('portrait', 'coordinates'):
+        width = 2 if change == 'coordinates' else 1
+        image = Image.new('RGBA', (width, 1), (255, 0, 0, 255))
+        if width == 2:
+            image.putpixel((0, 0), (0, 0, 0, 0))
+        pixel = [0, 0, 255, 255]  # WPF Bgra32
+        raw = BytesIO()
+        image.save(raw, format='PNG')
+        for name in ('normal', 'muted'):
+            (candidate / f'assets/new/{name}.png').write_bytes(raw.getvalue())
+        if width == 2:
+            index = candidate / 'assets/new/portraits.json'
+            value = json.loads(index.read_bytes())
+            value['columns'], value['portraits'][OPERATOR]['index'] = 2, 1
+            index.write_text(json.dumps(value))
+        rewrite(candidate, lambda header: None)
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate)
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    selected = game_assets.load_snapshot(bundle / 'collector')
+    assert selected.version == release['game_assets']['version']
+    report = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert report['selection'] == 'candidate' and report['status'] == 'degraded'
+    assert report['coverage']['status'] == 'unverified'
+    # A different application version with the previous display snapshot.
+    donor = tmp_path / 'installed'
+    shutil.copytree(bundle, donor)
+    write_snapshot(donor / 'collector')
+    if change == 'missing':
+        (donor / 'collector/assets/new/normal.png').unlink()
+    elif change == 'corrupt':
+        (donor / 'collector/assets/new/normal.png').write_bytes(b'corrupt local atlas')
+    full = output / package.archive_name(release['version'], True)
+    layered = output / package.update_archive_name(full.name)
+    with zipfile.ZipFile(full) as archive, zipfile.ZipFile(layered) as delta:
+        assert archive.read('ArkDPS/metadata/release.json') == delta.read('ArkDPS/metadata/release.json')
+        for name, digest in release['files'].items():
+            assert sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+        assert 'ArkDPS/collector/game-assets-build.json' in delta.namelist()
+    request = tmp_path / 'case.json'
+    history = product_projection(tmp_path, selected, monkeypatch)
+    request.write_text(json.dumps(dict(full=str(full), layered=str(layered), donor=str(donor),
+        destination=str(tmp_path / 'installed-target'), version=release['version'], reuse=reuse,
+        hello=selected.desktop_atlases(), id=OPERATOR, pixel=pixel, history=history,
+        name=selected.resolve_unit(OPERATOR).name, stage=selected.resolve_stage(STAGE).label)), encoding='utf-8')
+    result = RUN([*desktop_package_runner, '--game-assets-package-case', str(request)],
+                 cwd=ROOT, capture_output=True, encoding='utf-8')
+    (tmp_path / 'reader.stdout.txt').write_text(result.stdout, encoding='utf-8')
+    (tmp_path / 'reader.stderr.txt').write_text(result.stderr, encoding='utf-8')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'package assets PASS' in result.stdout
+    restarted = game_assets.load_snapshot(tmp_path / 'installed-target/collector')
+    assert restarted.version == selected.version
+    assert restarted.resolve_unit(OPERATOR) == selected.resolve_unit(OPERATOR)
+    assert restarted.resolve_stage(STAGE) == selected.resolve_stage(STAGE)
+    (tmp_path / 'receipt.json').write_text(json.dumps(dict(scenario=change,
+        scope='owned-runtime ZIPs and real headless updater/readers; no game or desktop input',
+        asset_version=restarted.version, full_sha256=package.digest(full),
+        update_sha256=package.digest(layered), reused=reuse, reader_exit=result.returncode,
+        png_sha256=package.digest(tmp_path / 'installed-target.png')), indent=2), encoding='utf-8')

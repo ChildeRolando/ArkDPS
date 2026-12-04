@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 
 from game_asset_sources import (
@@ -787,3 +788,86 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
                                         field=None, action=warning['fallback']))
         result['error'] = str(error)
     return result
+
+
+def stage_game_assets(destination, *, previous_root, candidate_root=None):
+    """Stage one validated snapshot for a package, without modifying its sources.
+
+    The receipt belongs to the build domain. It describes the selected bytes,
+    including a rejected candidate and the actual previous/empty fallback.
+    """
+    destination = Path(destination)
+    rejected = []
+    choices = []
+    if candidate_root is not None:
+        choices.append((Path(candidate_root), MANIFESTS[0], 'candidate'))
+    if previous_root is not None:
+        choices.extend((Path(previous_root), manifest,
+                        'bundled' if candidate_root is None and manifest == MANIFESTS[0]
+                        else 'previous_snapshot') for manifest in MANIFESTS)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.package-assets-') as temporary:
+        staging = Path(temporary) / 'snapshot'
+        selected = None
+        for root, manifest, selection in choices:
+            try:
+                # Reuse the updater's source/provenance validation as well as
+                # the complete Python/WPF reader checks, then validate the copy.
+                previous = _Previous(None)
+                previous.root = root.resolve()
+                previous._load(manifest)
+                raw = _member(root, manifest).read_bytes()
+                header = _json(raw)
+                coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
+                if (not isinstance(coverage, dict) or coverage.get('status') not in
+                        ('verified', 'partial', 'unverified') or not isinstance(header.get('warnings', []), list)):
+                    raise ValueError('invalid asset coverage or warning report')
+                files = header['files']
+                legacy = {f'vendor/ark-source/game_data/catalogs/{name}_names.json'
+                          for name in ('char', 'enemy', 'trap', 'stage')}
+                for name in files:
+                    if (name in MANIFESTS or not (name.startswith('assets/') or name in legacy)):
+                        raise ValueError(f'non-display file in asset snapshot: {name}')
+                if staging.exists():
+                    shutil.rmtree(staging)
+                for name in [*files, manifest]:
+                    target = _member(staging, MANIFESTS[0] if name == manifest else name)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(raw if name == manifest else _member(root, name).read_bytes())
+                copied = _Previous(staging)
+                if copied.invalid or copied.version != _digest(raw):
+                    raise ValueError('asset snapshot changed during package staging')
+                selected = selection
+                break
+            except _BAD_INPUT as error:
+                rejected.append(dict(selection=selection, manifest=manifest, reason=str(error)))
+        if selected is None:
+            if staging.exists():
+                shutil.rmtree(staging)
+            result = update_game_assets({'version': 'minimal-package-fallback'}, [], staging)
+            if result['status'] == 'failed':
+                raise ValueError('cannot stage minimal game assets: ' + str(result['error']))
+            (staging / 'update-report.json').unlink()
+            selected = 'empty_catalog'
+            header = _json((staging / MANIFESTS[0]).read_bytes())
+        version = read_snapshot(staging, MANIFESTS[0]).version
+        warnings = list(header.get('warnings', []))
+        warnings.extend(_warning('snapshot_rejected', ('catalog', None, ''), [],
+                                 item['reason'], selected) for item in rejected)
+        coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
+        if coverage.get('status') != 'verified':
+            warnings.append(_warning('coverage_unverified', ('catalog', None, ''), [],
+                                     'target coverage is not proven', selected))
+        receipt = dict(version=version, manifest=MANIFESTS[0], manifest_sha256=version,
+                       selection=selected, rejected=rejected, coverage=coverage, warnings=warnings,
+                       status='degraded' if rejected or warnings else 'ready')
+        # The bundle is still private build staging. Only the canonical selected
+        # manifest is installed, so a broken secondary cannot win at restart.
+        for manifest in MANIFESTS:
+            (destination / manifest).unlink(missing_ok=True)
+        for path in staging.rglob('*'):
+            if path.is_file():
+                target = destination / path.relative_to(staging)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+        return receipt
