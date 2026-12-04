@@ -110,12 +110,15 @@ def test_real_async_installer_requires_exact_observer_capability_without_affecti
 
 
 @pytest.mark.parametrize('owned',[False,True])
-def test_disk_grounded_pure_schedule_is_diagnostic_only_and_retains_first_failure(reports,owned):
+def test_sparse_legacy_schedule_preserves_diagnostics_without_inventing_native_support(reports,owned):
     report=checked(reports,'pure',owned);shadow=note(report);trace=shadow['shield_total_trace']
     assert trace['domain']=='instrumented_edges_only'and trace['version']==1
     assert trace['status']==('complete'if owned else'unavailable')and trace['observer_ready']is True
-    assert shadow['shield_total_capture']['reason']=='aggregate_changed'and shadow['shield_total_capture']['stage']=='assign'
-    assert trace['selection']['reason']=='aggregate_changed'and trace['selection']['stage']=='assign'
+    # This deliberately sparse legacy driver has no Context/Core/support
+    # schedule. The first refusal must be readiness, before the old Assign
+    # expectation. Complete trace retention does not provide those missing facts.
+    assert shadow['shield_total_capture']['reason']=='readiness_unavailable'and shadow['shield_total_capture']['stage']=='block'
+    assert trace['selection']['reason']=='readiness_unavailable'and trace['selection']['stage']=='block'
     assert trace['selection']['positive_block']is True and trace['selected']is True
     business(report)
 
@@ -219,23 +222,36 @@ def test_duplicate_or_string_blackboard_slot_is_not_reconstructed_as_numeric_zer
     business(report)
 
 
-def test_existing_counterfactual_substitution_keeps_optional_trace_failure_out_of_business_capture(reports):
+def test_legacy_counterfactual_missing_authority_copy_is_isolated_from_basic_statistics(reports):
     # The legacy mixed fixture is intentionally retained as a consumer/guard
-    # counterfactual; it is NOT counted as a reachable native numeric branch.
+    # counterfactual; it is NOT counted as a reachable native numeric branch
+    # or an effective node-substitution guard mutation. It lacks the current
+    # opening authority-copy contract and must refuse at that earlier boundary.
     report=reports['legacy_counterfactual_node_substitution'];replay=report['replay']
     assert replay['projection_failures']==replay['owned_read_failures']==[]and replay['late_live_reads']==0
     assert len(replay['trace_projection_failures'])==2
     shadow=note(report);assert shadow['shield_total_trace']['status']=='unavailable'
-    assert shadow['shield_total_capture']['reason']=='action_unverified'
+    assert shadow['shield_total_capture']['reason']=='capture_unavailable'
+    assert shadow['shield_total_capture']['stage']=='apply'
+    # The incomplete combined group cannot identify one specific static
+    # slot. Preserve the actual failed capture point instead of guessing it.
+    assert shadow['shield_total_capture']['gate'] is None
+    witness=shadow['shield_total_trace']['failure_witness']
+    assert witness['check']=='capture_missing'and witness['status']=='unavailable'
+    assert witness['role']=='apply'and witness['point']=='entry'
+    assert witness['facts']==dict(requested_role='total.gates.Entity',status='unreadable',
+                                checkpoint=0,group_count=1,group_status=None)
     business(report,hp=30,shield=10)
 
 
 def test_byte_and_edge_capacity_are_explicit_and_never_serialize_native_pointers(reports):
     report=checked(reports,'edge_capacity');trace=note(report)['shield_total_trace']
     assert trace['status']=='truncated'and trace['selected']is True
-    assert len(trace['edges'])<=256 and trace['bytes']<=65536
-    assert len(json.dumps(trace,ensure_ascii=False,separators=(',',':')).encode('utf-8'))<=65536
-    assert trace['aliases']<=4096 and all(row['invocation']is None or 0<=row['invocation']<=512 for row in trace['edges'])
+    assert len(trace['edges'])<=512 and trace['bytes']<=256*1024
+    assert len(json.dumps(trace,ensure_ascii=False,separators=(',',':')).encode('utf-8'))<=256*1024
+    assert trace['retention']=='head_failure_tail'
+    assert trace['omitted_edges']==trace['edges'][-1]['order']-len(trace['edges'])>0
+    assert trace['aliases']<=4096 and all(1<=row['invocation']<=2048 for row in trace['edges'])
     assert '0x'not in json.dumps(trace)
     business(report)
 

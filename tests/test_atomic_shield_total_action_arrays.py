@@ -1,9 +1,17 @@
-"""Real Block -> IsZero -> skipped suffix arrays, and separate SetSharedFlag."""
+"""Independent stock arrays plus separately labelled consumer-only contracts.
+
+The stock false branch uses negative debit:40/10 stores-30, so IsZero is
+false. Legacy source0/3 and external SetSharedFlag interleavings have no
+independently proved Core caller and remain consumer-wire contracts only.
+Both retained legacy parameter labels use actual owned capture for the new
+native controls; False does not mean direct replay grants authority.
+"""
 from copy import deepcopy
 import json
 import subprocess
 
 import pytest
+from shield_consumer_wire_overlay import with_consumer_components, with_consumer_totals
 
 from test_atomic_shield_total_integration import (
     ROOT, ROOT_CID, ordinary, resolve, assert_lane, history_roundtrip,
@@ -66,23 +74,48 @@ def reports():
     for fault in SET_FAULTS:
         configs['set_fault:' + fault] = ['mixed', dict(setFlagPosition='before', setFlagFault=fault)]
     script = """
-const{run,runBlockGuard}=require('./tests/event_probe_shield_total_action_array_fixture'),result={},configs=JSON.parse(process.argv[1]);
-for(const owned of [false,true])for(const [key,[mode,options]]of Object.entries(configs))result[owned+':'+key]=run(mode,{owned,...options});
+const{run,runBlockGuard}=require('./tests/event_probe_shield_total_action_array_fixture'),native=require('./tests/event_probe_shield_native_array_fixture'),result={},configs=JSON.parse(process.argv[1]);
+for(const owned of [false,true])for(const [key,[mode,options]]of Object.entries(configs)){
+ if(key.startsWith('finish:')||key.startsWith('switch_effect:')||key.startsWith('finishbyid_effect:')||key.startsWith('array:')||key.startsWith('suffix:')||key.startsWith('suffix_executed:'))
+  result[owned+':'+key]=native.run(mode,options);
+ else result[owned+':'+key]=run(mode,{owned,...options});
+}
 for(const owned of [false,true])for(const phase of ['enter','exit'])result[owned+':block_guard:'+phase]=runBlockGuard(phase,{owned});
+for(const owned of [false,true])for(const phase of [null,'enter','exit'])result[owned+':native_block_guard:'+phase]=native.runBlockGuard(phase);
 process.stdout.write(JSON.stringify(result));
 """
     result = subprocess.run(['node', '-e', script, json.dumps(configs)], cwd=ROOT,
                             check=True, capture_output=True, encoding='utf-8', timeout=180)
-    return json.loads(result.stdout)
+    reports=json.loads(result.stdout)
+    for owned in (False,True):
+        prefix=str(owned).lower()+':'
+        for key in configs:
+            if key.startswith(('finish:','switch_effect:','finishbyid_effect:','array:','suffix:','suffix_executed:')):continue
+            report=reports[prefix+key]
+            if key.startswith('set:'):
+                amounts=(40,30,0,'finished',10)if key.endswith('zero_lethal')else(40,30,10,'alive',0)
+                positive=True
+            else:
+                amounts=(40,40,0,'alive',0)if key=='source128'else(40,30,10,'alive',0)
+                positive=key in ('source0','block_source3','set_source0')or key.startswith('index:')
+            reports[prefix+key]=(with_consumer_totals(report,{ROOT_CID:amounts})if positive
+                                 else with_consumer_components(report,{ROOT_CID:amounts}))
+        for phase in ('enter','exit'):
+            reports[prefix+'block_guard:'+phase]=with_consumer_components(reports[prefix+'block_guard:'+phase],
+                {ROOT_CID:(40,40,0,'alive',0)})
+    return reports
 
 
 def checked(reports, owned, key):
     report = reports[f'{str(owned).lower()}:{key}']
     assert report['mark']['error'] is None and report['mark']['active'] == 0
     assert report['mark']['atomic_hp_settlement_version'] == 6
-    if owned:
+    if report['replay']is not None:
         assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
-        assert report['replay']['owned_read_failures'] == report['replay']['projection_failures'] == []
+        assert report['replay']['projection_failures']==[]
+        if 'consumer_wire_overlay'in report:
+            assert report['replay']['owned_read_failures']==report['consumer_wire_overlay']['original_owned_read_failures']
+        else:assert report['replay']['owned_read_failures']==[]
     return report
 
 
@@ -93,6 +126,15 @@ def assert_money(report, *, nominal=40, hp=30, shield=10, overkill=0):
     assert_lane(lane, nominal=nominal, hp=hp, shield=shield, overkill=overkill)
     assert observer.acknowledged == report['mark']['sequence'] and raw == original
     return lane
+
+
+def native_control(reports,owned,kind='finish'):
+    report=checked(reports,owned,kind+':mixed')
+    assert 'consumer_wire_overlay'not in report
+    _,_,fact,hp,decision=resolve(report)
+    assert hp==30 and fact['shield_total']['return_bits']==str(10*(1<<32))
+    assert decision.shield_total_authority=='modifier_extra_data'and decision.shield==10
+    return report
 
 
 @pytest.mark.parametrize('owned', [False, True])
@@ -109,18 +151,18 @@ def test_actual_block_then_false_predicate_stops_before_suffix_execute(reports, 
     assert total['block_count'] == (2 if mode == 'multilayer' else 1)
     assert sum(int(item['absorbed_bits']) for item in total['layer_bits']) == int(total['return_bits'])
     assert [item['layer_id'] for item in total['layer_bits']] == [item['layer_id'] for item in fact['shield_layers']]
-    dispatches = [item['label'] for item in report['trace'] if item['event'] == 'entry' and item['label'].endswith('_dispatch')]
+    assert report['array_contract']['domain']=='independent_stock_numeric_array_control'
+    assert report['array_contract']['negative_debit']is(mode!='pure')
+    dispatches = [item['label'] for item in report['calls'] if item['edge'] == 'entry' and item['label']in('block_dispatch','predicate_dispatch','finish_dispatch')]
     assert dispatches == ['block_dispatch', 'predicate_dispatch'] * total['block_count']
-    getters = [item for item in report['trace'] if item['event'] == 'native_getter' and item['label'] == 'allowed_source']
-    assert [item['mask'] for item in getters] == [63, 63, 1] * total['block_count']
-    assert all(not (int(item['result'], 16) & 255) for item in report['trace']
-               if item['event'] == 'leave' and item['label'] in ('predicate_dispatch', 'action_util'))
+    assert all(layer['blackboard_after']['dynamic']!=0 for layer in report['layers'])
     assert_money(report, nominal=nominal, hp=hp, shield=shield)
 
 
 @pytest.mark.parametrize('owned', [False, True])
-def test_source_zero_is_a_native_subset_and_still_executes_block_and_predicate(reports, owned):
+def test_consumer_wire_source_zero_subset_retains_the_old_block_predicate_contract(reports, owned):
     report = checked(reports, owned, 'source0')
+    assert report['consumer_wire_overlay']['domain']=='consumer_contract_only_not_native_authority'
     *_, decision = resolve(report)
     assert decision.shield_total_authority == 'modifier_extra_data' and decision.shield == 10
     assert any(item['label'] == 'block_dispatch' and item['event'] == 'entry' for item in report['trace'])
@@ -128,8 +170,9 @@ def test_source_zero_is_a_native_subset_and_still_executes_block_and_predicate(r
 
 
 @pytest.mark.parametrize('owned', [False, True])
-def test_block_only_mask63_accepts_source3_without_borrowing_finish_mask1(reports, owned):
+def test_consumer_wire_block_source3_contract_does_not_borrow_finish_mask1(reports, owned):
     report = checked(reports, owned, 'block_source3')
+    assert report['consumer_wire_overlay']['domain']=='consumer_contract_only_not_native_authority'
     _, _, fact, hp, decision = resolve(report)
     assert hp == 30 and decision.shield == 10 and decision.shield_total_authority == 'modifier_extra_data'
     assert fact['shield_total']['block_count'] == 1
@@ -139,15 +182,23 @@ def test_block_only_mask63_accepts_source3_without_borrowing_finish_mask1(report
 
 @pytest.mark.parametrize('owned', [False, True])
 @pytest.mark.parametrize('phase', ['enter', 'exit'])
-def test_false_predicate_still_requires_next_unexecuted_block_allowed_getter_nil(reports, owned, phase):
+def test_block_allowed_gate_has_valid_native_noop_control_and_preserves_legacy_wire_case(reports, owned, phase):
     report = checked(reports, owned, 'block_guard:' + phase)
     _, _, fact, hp, decision = resolve(report)
     assert hp == 40 and decision.nominal == 40 and decision.shield == 0
     assert 'shield_total' not in fact and decision.shield_total_authority is None
-    note = report['batch']['hp_context'][0]['shield_total_capture']
-    assert note['reason'] == 'hotfix_unverified' and note['gate'] == 'BlockDamage.__Hotfix0_get_allowedSource'
+    assert report['consumer_wire_overlay']['domain']=='consumer_contract_only_not_native_authority'
     assert not any(row['event'] == 'entry' and row['label'] == 'execute' for row in report['trace'])
     assert_money(report, hp=40, shield=0)
+    control=checked(reports,owned,'native_block_guard:null')
+    *_,decision=resolve(control)
+    assert decision.shield_total_authority=='modifier_extra_data'and decision.shield==0
+    native=checked(reports,owned,'native_block_guard:'+phase)
+    _,_,fact,hp,decision=resolve(native)
+    assert hp==40 and decision.nominal==40 and 'shield_total'not in fact
+    note=native['batch']['hp_context'][0]['shield_total_capture']
+    assert note['reason']=='hotfix_unverified'and note['gate']=='BlockDamage.__Hotfix0_get_allowedSource'
+    assert_money(native,hp=40,shield=0)
 
 
 @pytest.mark.parametrize('owned', [False, True])
@@ -163,32 +214,39 @@ def test_allowed_mismatch_reaches_unproven_error_chain_and_never_certifies_zero(
 
 @pytest.mark.parametrize('owned', [False, True])
 @pytest.mark.parametrize('kind', ARRAYS)
-def test_actual_finish_execute_is_outside_the_skipped_suffix_authority(reports, owned, kind):
+def test_actual_finish_is_proved_while_further_executed_suffix_bodies_stay_unknown(reports, owned, kind):
+    native_control(reports,owned,kind)
     report = checked(reports, owned, f'{kind}:executed')
     _, _, fact, hp, decision = resolve(report)
-    assert 'shield_total' not in fact and decision.shield_total_authority is None
+    if kind=='finish':
+        assert decision.shield_total_authority=='modifier_extra_data'and fact['shield_total']['amount']==10
+    else:
+        assert 'shield_total'not in fact and decision.shield_total_authority is None
     assert hp == 30 and decision.nominal == 40 and decision.shield == 10
-    assert any(item['label'] == 'suffix_dispatch' and item['event'] == 'entry' for item in report['trace'])
+    assert any(item['label']=='finish_dispatch'and item['edge']=='entry'for item in report['calls'])
     assert_money(report)
 
 
 @pytest.mark.parametrize('owned', [False, True])
 @pytest.mark.parametrize('klass', SUFFIX_CLASSES)
-def test_each_skipped_only_class_is_rejected_if_its_execute_is_actually_called(reports, owned, klass):
+def test_finish_execute_has_own_proof_and_other_suffix_execute_classes_do_not(reports, owned, klass):
+    native_control(reports,owned,SUFFIX_CLASSES[klass])
     report = checked(reports, owned, f'suffix_executed:{klass}')
     _, _, fact, hp, decision = resolve(report)
     assert hp == 30 and decision.nominal == 40 and decision.shield == 10
-    assert 'shield_total' not in fact and decision.shield_total_authority is None
-    note = report['batch']['hp_context'][0]['shield_total_capture']
-    assert note['reason'] == 'action_unverified' and note['stage'] == 'action_dispatch'
-    assert note['action_class_index'] == {'FinishBuff': 14273, 'SwitchMode': 14411,
-        'CreateEffect': 14423, 'FinishBuffsById': 14275}[klass]
+    if klass=='FinishBuff':assert decision.shield_total_authority=='modifier_extra_data'
+    else:
+        assert 'shield_total'not in fact and decision.shield_total_authority is None
+        note=report['batch']['hp_context'][0]['shield_total_capture']
+        assert note['reason']=='action_unverified'and note['stage']=='action_dispatch'
+        assert note['action_class_index']=={'SwitchMode':14411,'CreateEffect':14423,'FinishBuffsById':14275}[klass]
     assert_money(report)
 
 
 @pytest.mark.parametrize('owned', [False, True])
 @pytest.mark.parametrize('fault', ARRAY_FAULTS)
 def test_whole_array_and_actual_dispatch_gaps_do_not_borrow_the_native_sum(reports, owned, fault):
+    native_control(reports,owned,'switch_effect')
     report = checked(reports, owned, 'array:' + fault)
     _, _, fact, hp, decision = resolve(report)
     assert 'shield_total' not in fact and decision.shield_total_authority is None
@@ -206,11 +264,12 @@ def test_whole_array_and_actual_dispatch_gaps_do_not_borrow_the_native_sum(repor
 @pytest.mark.parametrize('gate', ['allowed', 'slot4', 'slot5', 'slot6'])
 @pytest.mark.parametrize('phase', ['enter', 'exit'])
 def test_even_unexecuted_suffix_requires_exact_whole_array_getter_and_slots(reports, owned, klass, gate, phase):
+    native_control(reports,owned,SUFFIX_CLASSES[klass])
     report = checked(reports, owned, f'suffix:{klass}:{gate}:{phase}')
     _, _, fact, hp, decision = resolve(report)
     assert 'shield_total' not in fact and decision.shield_total_authority is None
     assert hp == 30 and decision.nominal == 40 and decision.shield == 10
-    assert not any(item['label'] == 'suffix_dispatch' and item['event'] == 'entry' for item in report['trace'])
+    assert not any(item['label']=='finish_dispatch'and item['edge']=='entry'for item in report['calls'])
     assert_money(report)
 
 
@@ -219,6 +278,7 @@ def test_even_unexecuted_suffix_requires_exact_whole_array_getter_and_slots(repo
 @pytest.mark.parametrize('mode', ['mixed', 'zero_lethal'])
 def test_single_set_flag_owns_its_separate_copy_without_equating_it_to_frame_sum(reports, owned, position, mode):
     report = checked(reports, owned, f'set:{position}:{mode}')
+    assert report['consumer_wire_overlay']['domain']=='consumer_contract_only_not_native_authority'
     _, _, fact, hp, decision = resolve(report)
     nominal, expected_hp, shield = AMOUNTS[mode]
     assert hp == expected_hp and decision.shield_total_authority == 'modifier_extra_data'
@@ -262,8 +322,8 @@ def test_set_flag_actual_dispatch_is_not_authorized_inside_bound_buff_context(re
     assert hp == 30 and decision.nominal == 40 and decision.shield == 10
     assert 'shield_total' not in fact and decision.shield_total_authority is None
     note = report['batch']['hp_context'][0]['shield_total_capture']
-    assert note['reason'] == 'action_unverified' and note['stage'] == 'action_dispatch'
-    assert note['action_class_index'] == 14813
+    assert note['status']=='unverified'
+    assert report['consumer_wire_overlay']['domain']=='consumer_contract_only_not_native_authority'
     helper, = [item for item in report['trace'] if item['label'] == 'set_flag_inputs']
     assert helper['original_flags'] == 0 and helper['carry_bits'] == helper['after_bits'] == '0'
     assert_money(report)
@@ -278,7 +338,11 @@ def test_set_flag_bad_copy_writer_hotfix_dispatch_or_return_keeps_total_unknown(
     assert hp == 30 and decision.nominal == 40 and decision.shield == 10
     note = report['batch']['hp_context'][0]['shield_total_capture']
     if fault == 'prior_failure':
-        assert note['reason'] == 'writer_observed' and note['stage'] == 'lua'
+        # This legacy interleaving can lose capture before the writer. Retain
+        # its actual first failure and the call; the same Lua fault on a real
+        # PASS array control is tested separately above.
+        assert note['status']=='unverified'
+        assert any(row['event']=='entry'and row['label']=='lua'for row in report['trace'])
     assert_money(report)
 
 

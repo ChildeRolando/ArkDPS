@@ -149,7 +149,8 @@ def test_layout_is_verified_and_legacy_does_not_install_copy_bridge(produced):
 
 def test_capture_plan_owns_the_full_return_clock_and_snapshot_geometry():
     script="""
-const fs=require('fs'),vm=require('vm'),c=vm.createContext({});
+// This isolated plan-geometry check has no configured source-reference plan.
+const fs=require('fs'),vm=require('vm'),c=vm.createContext({nativeSourceReferenceMetadata:null});
 const t=fs.readFileSync('event_probe_native_pc.js','utf8');vm.runInContext(t.slice(t.indexOf('function nativeCapturePlan(')),c);
 const m={clock:{toString:()=> '0x1'},string_class:'0x2',classes:{},immutable_class_parents:true};
 const make=(name,copy)=>c.nativeCapturePlan(name,{toString:()=> '0x3'},{...m,atomic_shield_copy:copy});

@@ -93,10 +93,70 @@ let skillCastStateMethods=null,skillCastStateReady=false;
 let characterLifecycleMethods=null,characterLifecycleBornReady=false,characterLifecycleFinishedReady=false;
 let atomicShieldCopyMethod=null,atomicShieldCopyClass=null;
 let atomicShieldTotalMethods=null,atomicShieldTotalReady=false;
+let atomicShieldChainReady=false;
+let atomicShieldChainReason=null;
 let atomicShieldTraceObserverReady=false;
 const atomicShieldTracePatterns=new Set();
 const atomicShieldTraceQuota={zero:0,failure:0,positive:0};
+const atomicShieldTraceDrafts=new WeakMap();
 let atomicShieldTraceRootDropped=0,atomicShieldTraceBudgetNoted=false;
+let atomicShieldTraceUnadmitted=null;
+let atomicSourceEndpointSamples=0,atomicSourceEndpointDropped=0;
+let atomicSourceReferenceClasses=null;
+function atomicSourceReferenceEnabled(){return atomicShieldTotal&&probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64';}
+function atomicReadSourceReference(modifier){
+ const unavailable={status:'unavailable',reason:'source_evidence_unavailable',check:'unconfigured',candidate:null,cached:null,fresh:null,nativePresent:null};
+ if(!atomicSourceReferenceEnabled())return null;
+ if(!atomicSourceReferenceClasses)return unavailable;
+ const gate=probeAdapter.captureAuthorityRead?.('total.source_getter',()=>atomicSourceReferenceClasses.Modifier.add(0xb8).readPointer().add(0xe8).readPointer().isNull());
+ if(!gate?.available)return {...unavailable,check:'getter_unavailable'};
+ if(gate.value!==true)return {...unavailable,check:'getter_replaced'};
+ const held=probeAdapter.captureAuthorityRead?.('total.source_reference',()=>{
+  const candidate=modifier.readPointer(),cached=modifier.add(8).readU32();
+  if(candidate.isNull())return {status:'invalid',reason:'source_null',check:'source_null',candidate,cached,fresh:null,nativePresent:null};
+  const klass=candidate.readPointer();
+  if(klass.isNull()||!immutableClassLineage(klass).some(item=>item.equals(atomicSourceReferenceClasses.Entity)))return {...unavailable,check:'lineage_unavailable'};
+  const fresh=candidate.add(0x18).readU32(),nativePresent=!candidate.add(0x10).readPointer().isNull();
+  const reason=cached!==fresh||fresh===0?'source_cached_uid':!nativePresent?'source_unity_invalid':null;
+  return {status:reason?'invalid':'valid',reason,check:reason??'valid',candidate,cached,fresh,nativePresent};
+ });return held?.available?held.value:{...unavailable,check:'reference_unavailable'};
+}
+function atomicUseSourceReference(call,modifier){
+ const reference=atomicReadSourceReference(modifier);if(!reference)return false;
+ call.atomicSourceReference=reference;call.sourceReferenceUnknown=reference.status!=='valid';
+ call.nativeModifierSource=reference.candidate;call.nativeSourceInstanceUid=reference.status==='valid'?reference.fresh:null;
+ call.nativeSourceNull=reference.status==='invalid';
+ if(reference.reason==='source_null'&&modifier.add(0x68).readS32()===5)call.sourceReferenceUnknown=false;
+ if(call.sourceReferenceUnknown){call.source=null;call.sourceCharacterUid=undefined;call.sourceReadFailed=false;}
+ else if(reference.status==='valid'){call.source=entityId(reference.candidate);call.sourceCharacterUid=sourceCharacterUid(reference.candidate,call.source);}
+ else{call.source=null;call.sourceCharacterUid=undefined;}
+ return true;
+}
+function atomicSourceEndpoint(call,end){
+ if(!atomicSourceReferenceEnabled()||!call.sourceReferenceUnknown)return;
+ if(atomicSourceEndpointSamples>=32){atomicSourceEndpointDropped++;return;}
+ try{
+  const closing=atomicReadSourceReference(call.mod),target=call.target;
+  const uid=target&&!target.isNull()?damageTargetUid(target):null,id=targetKey(target),current=targetHp(target);
+  const verified=uid!==null&&uid===call.sourceEndpointUid&&id===call.sourceEndpointId&&sameMitigationTime(call.when,end);
+  const opening=call.atomicSourceReference,row={kind:'source_identity_hp_endpoints',diagnostic_version:1,hook:'Entity.ApplyModifier',point:'leave',
+   frame:end.frame,game_time:end.game_time,source:null,reason:opening?.reason??'source_evidence_unavailable',target:id,target_uid:uid??null,
+   hp_before:Number.isFinite(call.hpBefore)?call.hpBefore:null,hp_current:Number.isFinite(current)?current:null,
+   observed_hp_drop:verified&&Number.isFinite(call.hpBefore)&&Number.isFinite(current)?call.hpBefore-current:null,hp_identity_verified:verified,
+   entry_cached_uid:opening?.cached??null,entry_fresh_uid:opening?.fresh??null,entry_native_present:opening?.nativePresent??null,
+   return_cached_uid:closing?.cached??null,return_fresh_uid:closing?.fresh??null,return_native_present:closing?.nativePresent??null,
+   entry_source_check:opening?.check??'unconfigured',return_source_check:closing?.check??'unconfigured'};
+  if(recordHpContext(row,false)){
+   atomicSourceEndpointSamples++;
+   if(atomicShieldTraceUnadmitted?.pattern==='source_identity_hp_endpoints:'+row.reason)atomicShieldTraceUnadmitted=null;
+  }else{
+   atomicSourceEndpointDropped++;
+   const owned=ownProbeValue(row);
+   if(owned.bytes<=256*1024)atomicShieldTraceUnadmitted={pattern:'source_identity_hp_endpoints:'+row.reason,value:Object.freeze({version:1,domain:'unadmitted_trace',
+    admission:stopped||fatal?'stopped':hpContext.length>=HP_CONTEXT_BUFFER_LIMIT?'count_budget':'byte_budget',sequence,context:owned.value})};
+  }
+ }catch(_){atomicSourceEndpointDropped++;}
+}
 const ATOMIC_SHIELD_TRACE_HOTFIX={
  Modifier:{__Hotfix0_get_targetType:0x98,__Hotfix0_get_deltaType:0xa8,__Hotfix0_set_deltaType:0xb0,__Hotfix0_get_isCancelled:0xb8,__Hotfix0_get_isDamage:0xc8,__Hotfix0_get_target:0xf0,__Hotfix0_get_damageType:0x100,__Hotfix0_get_applyWay:0x110,__Hotfix0_set_cancelReason:0x128,__Hotfix0_get_value:0x178,__Hotfix0_set_value:0x180,__Hotfix0_Cancel:0x198,__Hotfix0_CheckIgnoreCancel:0x1a0,__Hotfix0__CheckIgnoreMiss:0x1a8,__Hotfix0_CheckSharedFlag:0x1f8},
  Blackboard:{__Hotfix2_Assign:0x40,__Hotfix1_Assign:0x30,__Hotfix0_GetFpOrDefault:0xf0,__Hotfix0_TryGetFP:0xb0,__Hotfix0__TryGetNumber:0x160,__Hotfix0_GetStringOrDefault:0x108,__Hotfix0_TryGetString:0xc8},
@@ -119,7 +179,7 @@ function atomicShieldTraceAlias(state,p){
 function atomicShieldTraceInvocation(state,key){
  if(typeof key!=='string'||!/^\d{1,20}$/.test(key)||BigInt(key)<=0n||BigInt(key)>0xffffffffffffffffn)return null;
  let n=state.invocations.get(key);if(n!==undefined)return n;
- if(state.invocations.size>=512){state.truncated=true;return null;}
+ if(state.invocations.size>=2048){state.truncated=true;return null;}
  state.invocations.set(key,n=state.invocations.size+1);return n;
 }
 function atomicShieldTraceRead(edge,role,read){
@@ -146,32 +206,94 @@ function atomicShieldTraceBlackboard(edge,bb,prefix,predicateKey){
   }return out;
  });if(values)Object.assign(edge.observed,values);
 }
+function atomicShieldTraceTrim(state,maxCost=256*1024-8192){
+ while(state.edges.length>512||state.cost>maxCost){
+  const pinned=new Set([state.rootEntryOrder,state.failureOrder,...state.failureWindow??[],...state.focusClosing??[]]);
+  let index=state.edges.findIndex((edge,i)=>i<state.edges.length-1&&!pinned.has(edge.order));
+  if(index<0){
+   // Even pathological large failure windows stay bounded. The original
+   // failure and root entry remain; omitted context is explicitly declared.
+   if(state.focusClosing?.length){state.focusClosing.shift();continue;}
+   if(state.failureWindow?.length){state.failureWindow.shift();continue;}
+   index=state.edges.findIndex((edge,i)=>i<state.edges.length-1&&edge.order!==state.rootEntryOrder&&edge.order!==state.failureOrder);
+   if(index<0)index=state.edges.length-1;
+  }
+  const [removed]=state.edges.splice(index,1);state.cost-=JSON.stringify(removed).length*3+3;state.truncated=true;
+ }
+}
 function atomicShieldTraceEdge(call,side,result){
  const state=call.shieldTraceRoot;if(!state||!call.shieldTraceRole)return;
- if(state.edges.length>=256){state.truncated=true;return;}
- const edge={order:state.edges.length+1,invocation:call.shieldTraceInvocation,parent:call.shieldTraceParent,
+ const edge={order:++state.edgeOrder,invocation:call.shieldTraceInvocation,parent:call.shieldTraceParent,
   frame_id:call.atomicFrameId??call.shieldTraceFrameId??null,role:call.shieldTraceRole,edge:side,
   capture:call.shieldTraceParentKnown?'complete':'unavailable',observed:{}};
- const o=edge.observed,a=call.shieldTraceArgs,role=call.shieldTraceRole;
+ const o=edge.observed,a=call.shieldTraceArgs,role=call.shieldTraceRole,d=call.totalDescriptor;
  const alias=(key,p)=>{o[key]=atomicShieldTraceAlias(state,p);};
+ const classIndex=klass=>{const i=atomicShieldTotalClassIndices.get(klass.toString());return Number.isInteger(i)&&i>=0&&i<65536?i:null;};
+ const rva=address=>{const value=BigInt(address.toString())-BigInt(il.base.toString()),size=BigInt(il.size??0x100000000);return value>=0n&&value<size&&value<=0xffffffffn?Number(value):null;};
  const clockPoint=atomicShieldTraceRead(edge,'clock_close',()=>({clock_frame:clock.readU32(),fixed_time_bits:String(fixedBits(clock.add(4).readS64()))}));
  if(clockPoint)Object.assign(o,clockPoint);
  const m=role==='block'?a[3]?.add(0x20):role==='assign'?a[2]:role==='action_util'?a[3]?.add(0x20):
-  role==='action_dispatch'?a[4]?.add(0x20):['apply','buff','unit','entity','sp','buff_container','block_damage_observer','animator'].includes(role)?a[1]:
+  role==='action_dispatch'?a[4]?.add(0x20):['apply','buff','unit','entity','sp','buff_container','block_damage_observer','block_container','block_buff','context_modifier','animator'].includes(role)?a[1]:
   role==='mode_pre'||role==='mode_finalize'?a[2]:role==='cancel'?a[0]:null;
  if(m){
   alias('modifier',m);
   const v=atomicShieldTraceRead(edge,'trace.modifier',()=>({source:atomicShieldTraceAlias(state,m.readPointer()),
    target:atomicShieldTraceAlias(state,m.add(0x10).readPointer()),cached_source_uid:m.add(8).readU32(),cached_target_uid:m.add(0x18).readU32(),
    value_bits:String(fixedBits(m.add(0x30).readS64())),extra_bits:String(fixedBits(m.add(0x50).readS64())),
-   flags:m.add(0x3c).readU32(),ignore_miss:m.add(0x40).readU32(),ignore_cancel:m.add(0x44).readU32(),
-   target_type:m.add(0x60).readS32(),delta_type:m.add(0x64).readS32(),type:m.add(0x68).readS32(),cancel:m.add(0x70).readS32()}));
-  if(v)Object.assign(o,['apply','buff','block','assign','block_damage_observer'].includes(role)?v:
+   ignore_for_sp:m.add(0x38).readU8(),flags:m.add(0x3c).readU32(),ignore_miss:m.add(0x40).readU32(),ignore_cancel:m.add(0x44).readU32(),
+   target_type:m.add(0x60).readS32(),delta_type:m.add(0x64).readS32(),type:m.add(0x68).readS32(),apply_way:m.add(0x6c).readU32(),cancel:m.add(0x70).readS32()}));
+  if(v)Object.assign(o,['apply','buff','block','assign','block_damage_observer','block_container','block_buff','context_modifier'].includes(role)?v:
    {value_bits:v.value_bits,extra_bits:v.extra_bits,cancel:v.cancel,delta_type:v.delta_type});
-  if(['apply','buff','block','assign','block_damage_observer'].includes(role)){
+  if(['apply','buff','block','assign','block_damage_observer','block_container','block_buff','context_modifier'].includes(role)){
    o.source_uid=atomicShieldTraceRead(edge,'trace.source_uid',()=>m.readPointer().add(0x18).readU32());
    o.target_uid=atomicShieldTraceRead(edge,'trace.target_uid',()=>m.add(0x10).readPointer().add(0x18).readU32());
+   for(const [key,offset]of [['source',0],['target',0x10]]){
+    o[key+'_class_index']=atomicShieldTraceRead(edge,'trace.'+key+'_class',()=>classIndex(m.add(offset).readPointer().readPointer()));
+    o[key+'_id']=atomicShieldTraceRead(edge,'trace.'+key+'_id',()=>str(m.add(offset).readPointer().add(0x148).readPointer()));
+   }
+   o.source_character_uid=atomicShieldTraceRead(edge,'trace.source_character_uid',()=>m.readPointer().add(characterDataOffset).readPointer().add(0x6c).readU32());
   }
+ }
+ if(d?.support){
+  o.execute_rva=rva(d.address);
+  if(side==='leave'&&result!==undefined){
+   if(role==='buff_uid')o.return_u32=result.toInt32()>>>0;
+   if(d.maskOffset!==undefined)o.return_bits=String(BigInt.asIntN(64,BigInt(result.toString())));
+  }
+  if(d.genericGate!==undefined){
+   const key='DoubleBufferedList.__Hotfix0_'+d.method;
+   const present=atomicShieldTraceRead(edge,'trace.generic_nil',()=>!a[d.methodInfoArg].add(0x20).readPointer().add(0xc0).readPointer().readPointer().add(0xb8).readPointer().add(d.genericGate).readPointer().isNull());
+   o.hotfixes={[key]:present};
+  }
+  if(Object.keys(d.hotfix).length){
+   const values=atomicShieldTraceRead(edge,'trace.support_hotfix',()=>{
+    const blob=d.klass.add(0xb8).readPointer(),out={};for(const[key,offset]of Object.entries(d.hotfix))out[d.key+'.'+key]=!blob.add(offset).readPointer().isNull();return out;
+   });o.hotfixes=values??Object.fromEntries(Object.keys(d.hotfix).map(key=>[d.key+'.'+key,null]));
+  }
+  if(d.receiverArg!==undefined){
+   alias('receiver',a[d.receiverArg]);o.receiver_class_index=atomicShieldTraceRead(edge,'trace.support_receiver',()=>classIndex(a[d.receiverArg].readPointer()));
+  }
+  if(d.key==='Buff'&&d.receiverArg!==undefined){
+   alias('buff',a[d.receiverArg]);o.buff_key=atomicShieldTraceRead(edge,'trace.buff_key',()=>str(a[d.receiverArg].add(0x208).readPointer()));
+   o.buff_uid=atomicShieldTraceRead(edge,'trace.buff_uid',()=>a[d.receiverArg].add(0x218).readU32());
+  }
+  if(d.eventArg!==undefined)o.event_code=a[d.eventArg].toInt32();
+  if(d.guardArg!==undefined){const context=atomicShieldTraceRead(edge,'trace.context',()=>a[d.guardArg].readPointer());if(context)alias('context',context);}
+  if(role==='context_snapshot')alias('context',a[d.receiverArg]);
+  if(d.snapshotOutArg!==undefined||d.snapshotArg!==undefined){
+   const snapshot=a[d.snapshotOutArg??d.snapshotArg];alias('snapshot',snapshot);
+   if(side==='leave'||d.snapshotOutArg===undefined){
+    const output=atomicShieldTraceRead(edge,'trace.chain_snapshot',()=>({buff:atomicShieldTraceAlias(state,snapshot.add(0x10).readPointer()),
+     modifier:atomicShieldTraceAlias(state,snapshot.add(0x20)),value_bits:String(fixedBits(snapshot.add(0x50).readS64())),extra_bits:String(fixedBits(snapshot.add(0x70).readS64()))}));
+    if(output)Object.assign(o,output);
+   }
+  }
+  if(role==='unknown_action_execute'){
+   const node=a[d.receiverArg],fields=atomicShieldTraceRead(edge,'trace.action_fields',()=>({action_data:atomicShieldTraceAlias(state,node.add(0x10).readPointer()),
+    action_buff_owner:node.add(0x18).readS32(),action_use_special_source:node.add(0x1c).readU8(),action_special_source:node.add(0x20).readS32(),action_flags:node.add(0x24).readU32()}));
+   if(fields)Object.assign(o,fields);
+  }
+  if(d.slot!==undefined)o.virtual_rva=atomicShieldTraceRead(edge,'trace.virtual',()=>rva(a[d.receiverArg].readPointer().add(0x140+d.slot*16).readPointer()));
  }
  if(['apply','buff','unit','entity','sp','buff_container','block_damage_observer','getter','container_getter','animator','mode_pre','mode_finalize'].includes(role))alias('receiver',a[0]);
  if(['block','assign','action_util','action_dispatch'].includes(role)){
@@ -191,6 +313,7 @@ function atomicShieldTraceEdge(call,side,result){
    state.modeMask=(state.modeMask|(1<<key))>>>0;
   }
   if(role==='action_dispatch'){
+   o.virtual_rva=atomicShieldTraceRead(edge,'trace.virtual',()=>rva(node.readPointer().add(0x1a0).readPointer()));
    o.slot=a[0].toInt32()&65535;o.source_type=a[3].toInt32()>>>0;
    if(atomicShieldTotalMethods?.predicateClass&&v?.node_class_index===atomicShieldTotalClassIndices.get(atomicShieldTotalMethods.predicateClass.toString())){
     const key=atomicShieldTraceRead(edge,'trace.predicate',()=>str(node.add(0x10).readPointer()));o.predicate_key=key;
@@ -223,13 +346,18 @@ function atomicShieldTraceEdge(call,side,result){
  }
  if(side==='leave'&&result){
   if(['getter','container_getter'].includes(role))alias('returned',result);
-  else if(['block','action_util','action_dispatch','cancel','mode_pre'].includes(role))o.return_al=result.toInt32()&255;
+  else if(['block','action_util','action_dispatch','cancel','mode_pre','buff_valid','effect_ignore','effect_animator','finish_execute','buff_finish'].includes(role))o.return_al=result.toInt32()&255;
  }
  if(role==='block'&&side==='leave'&&o.value_bits!==undefined)
   state.closeMask|=BigInt(o.value_bits)===0n?1:2;
  const cost=JSON.stringify(edge).length*3+3;
- if(state.cost+cost>60000){state.truncated=true;return;}
  state.cost+=cost;state.edges.push(edge);if(edge.capture==='unavailable')state.unavailable=true;
+ if(role==='apply'&&side==='entry'&&state.rootEntryOrder===undefined)state.rootEntryOrder=edge.order;
+ if(state.failureOrder&&edge.order>state.failureOrder&&edge.order<=state.failureOrder+8)state.failureWindow.push(edge.order);
+ if(state.failureFrame===edge.frame_id&&side==='leave'&&['apply','buff','block','assign','action_util','buff_actions','buff_core','context_snapshot','context_dispose','block_damage_observer','block_container','block_buff'].includes(role)){
+  state.focusClosing.push(edge.order);if(state.focusClosing.length>16)state.focusClosing.shift();
+ }
+ atomicShieldTraceTrim(state);
 }
 function atomicShieldTraceEnter(call,args,role){
  if(!atomicShieldTotal)return;
@@ -244,6 +372,7 @@ function atomicShieldTraceEnter(call,args,role){
   call.shieldTraceInvocation=atomicShieldTraceInvocation(state,nativeId??String(++state.directInvocation));
   call.shieldTraceParentKnown=typeof record?.parent_invocation_id==='string';
   call.shieldTraceParent=atomicShieldTraceInvocation(state,record?.parent_invocation_id);
+  if(call.shieldTraceInvocation===null||record?.parent_invocation_id!=='0'&&call.shieldTraceParent===null)call.shieldTraceParentKnown=false;
   call.shieldTraceFrameId=role==='apply'?null:activeApplyScopes.get(call.threadId)?.at(-1)?.atomicFrameId??null;
   atomicShieldTraceEdge(call,'entry');
  }catch(_){if(call.shieldTraceRoot)call.shieldTraceRoot.unavailable=true;}
@@ -257,34 +386,70 @@ function atomicShieldTraceOpen(frame,tx){
  if(!atomicShieldTotal)return;
  const call=frame.scope,root=tx.stack[0];
  let state=root?.scope.shieldTraceRoot;
- if(!state)state={edges:[],aliases:new Map(),invocations:new Map(),cost:0,directInvocation:0,truncated:false,unavailable:false,positive:false,nodeClasses:null,modeMask:0,closeMask:0};
+ if(!state)state={edges:[],edgeOrder:0,failureWindow:[],focusClosing:[],aliases:new Map(),invocations:new Map(),cost:0,directInvocation:0,truncated:false,unavailable:false,positive:false,nodeClasses:null,modeMask:0,closeMask:0};
  call.shieldTraceRoot=state;
- if(frame.shieldTotalCapture?.reason&&!state.failure){state.failure={...frame.shieldTotalCapture};state.failureFrame=frame.frameId;}
+ const firstFailure=!!frame.shieldTotalCapture?.reason&&!state.failure;
+ if(firstFailure){state.failure={...frame.shieldTotalCapture};state.failureFrame=frame.frameId;state.failureWitness=frame.shieldFailureWitness;}
  if(!call.shieldTraceArgs&&call.shieldTraceOpeningArgs)atomicShieldTraceEnter(call,call.shieldTraceOpeningArgs,'apply');
+ if(firstFailure){state.failureOrder=state.edgeOrder;state.failureWindow=state.edges.slice(-8).map(edge=>edge.order);}
  call.shieldTraceFrameId=frame.frameId;
  const entry=state.edges.findLast(edge=>edge.invocation===call.shieldTraceInvocation&&edge.edge==='entry');if(entry)entry.frame_id=frame.frameId;
+}
+function atomicShieldWitnessPattern(witness){
+ if(!witness)return null;
+ const comparison=witness.comparison,changed=[];
+ if(comparison){const definition=ATOMIC_SHIELD_WITNESS_LAYOUTS[comparison.layout],logical=offset=>{
+   const span=definition.scalars.find(([start,size])=>offset>=start&&offset<start+size);return span?span[0]:offset;};
+  for(let offset=0;offset<definition.size;offset++)if(comparison.expected.hex.slice(offset*2,offset*2+2)!==comparison.actual.hex.slice(offset*2,offset*2+2))changed.push(logical(offset));
+  definition.lanes.forEach((offset,index)=>{if(comparison.expected.aliases[index]!==comparison.actual.aliases[index])changed.push(offset);});changed.sort((a,b)=>a-b);
+ }
+ const facts=witness.facts??{};
+ return[witness.check,witness.status,comparison?.layout??null,[...new Set(changed)],Object.keys(facts).sort(),facts.requested_role??null,facts.status??null,
+  ...[['entry_enabled','return_enabled'],['entry_count','return_count'],['entry_depth','return_depth'],['expected_alias','actual_alias'],['expected_code','actual_code'],['expected_uid','actual_uid'],['expected_key','actual_key'],
+   ['entry_class_alias','return_class_alias'],['entry_sync_alias','return_sync_alias'],['entry_bounds_alias','return_bounds_alias'],['expected_length','actual_length']].map(([left,right])=>left in facts&&right in facts?facts[left]===facts[right]:null)];
 }
 function atomicShieldTracePublish(frame){
  const state=frame.scope.shieldTraceRoot;if(!state)return null;
  const diagnostic=state.failure??frame.shieldTotalCapture??{},classes=state.failure?diagnostic.action_classes:state.nodeClasses;
  const selection={reason:diagnostic.reason??null,stage:diagnostic.stage??null,
-  node_class_index:diagnostic.action_class_index??null,positive_block:state.positive,...(classes?{node_classes:[...classes]}:{})};
+  node_class_index:diagnostic.action_class_index??null,positive_block:state.positive,...(classes?{node_classes:[...classes]}:{}),
+  ...(diagnostic.identity_cause?{identity_cause:diagnostic.identity_cause}:{})};
  const category=state.positive?'positive':selection.reason?'failure':'zero',limit={positive:22,failure:8,zero:2}[category];
  const availability=state.truncated?'truncated':state.unavailable||!atomicShieldTraceObserverReady?'unavailable':'complete';
- const pattern=JSON.stringify([category,selection.reason,selection.stage,selection.node_class_index,selection.node_classes??null,
-  state.modeMask,state.closeMask,availability,atomicShieldTraceObserverReady]);
+ const pattern=JSON.stringify([category,selection.reason,selection.stage,selection.identity_cause??null,selection.node_class_index,selection.node_classes??null,
+  state.modeMask,state.closeMask,availability,atomicShieldTraceObserverReady,atomicShieldWitnessPattern(state.failureWitness)]);
  if(atomicShieldTracePatterns.has(pattern))return null;
- let selected=atomicShieldTraceQuota[category]<limit;
- if(selected){atomicShieldTraceQuota[category]++;atomicShieldTracePatterns.add(pattern);}
- else{
-  atomicShieldTraceRootDropped=Math.min(2147483647,atomicShieldTraceRootDropped+1);
-  if(atomicShieldTraceBudgetNoted)return null;atomicShieldTraceBudgetNoted=true;
- }
+ const selected=atomicShieldTraceQuota[category]<limit;
+ const dropped=Math.min(2147483647,atomicShieldTraceRootDropped+(selected?0:1));
+ if(!selected&&atomicShieldTraceBudgetNoted){atomicShieldTraceRootDropped=dropped;return null;}
  const value={version:1,domain:'instrumented_edges_only',status:!selected||state.truncated?'truncated':state.unavailable||!atomicShieldTraceObserverReady?'unavailable':'complete',
-  observer_ready:atomicShieldTraceObserverReady,selection,selected,root_dropped:atomicShieldTraceRootDropped,bytes:0,aliases:selected?state.aliases.size:0,edges:selected?state.edges:[]};
+  observer_ready:atomicShieldTraceObserverReady,selection,selected,root_dropped:dropped,bytes:0,aliases:selected?state.aliases.size:0,edges:selected?state.edges:[]};
+ if(selected&&state.failureWitness)value.failure_witness=state.failureWitness;
+ if(selected&&state.edgeOrder>state.edges.length){value.retention='head_failure_tail';value.omitted_edges=state.edgeOrder-state.edges.length;value.status='truncated';}
  value.bytes=JSON.stringify(value).length*3+24;
- while(value.bytes>65536&&value.edges.length){value.edges.pop();value.status='truncated';value.bytes=JSON.stringify({...value,bytes:0}).length*3+24;}
+ while(value.bytes>256*1024&&value.edges.length){atomicShieldTraceTrim(state,Math.max(0,state.cost-4096));value.status='truncated';value.retention='head_failure_tail';value.omitted_edges=state.edgeOrder-state.edges.length;value.bytes=JSON.stringify({...value,bytes:0}).length*3+24;}
+ // Selection is provisional until the existing context journal owns the
+ // complete payload. Backpressure must not permanently suppress a later
+ // observation of the same native pattern.
+ atomicShieldTraceDrafts.set(value,{category,pattern,selected,dropped});
  return value;
+}
+function atomicShieldTraceAdmitted(value){
+ const draft=atomicShieldTraceDrafts.get(value);if(!draft)return;
+ if(draft.selected){atomicShieldTraceQuota[draft.category]++;atomicShieldTracePatterns.add(draft.pattern);}
+ else{atomicShieldTraceBudgetNoted=true;atomicShieldTraceRootDropped=draft.dropped;}
+ if(atomicShieldTraceUnadmitted?.pattern===draft.pattern)atomicShieldTraceUnadmitted=null;
+ atomicShieldTraceDrafts.delete(value);
+}
+function atomicShieldTraceNotAdmitted(value,context=null,admission='byte_budget'){
+ const draft=atomicShieldTraceDrafts.get(value);if(!draft)return;
+ atomicShieldTraceRootDropped=Math.min(2147483647,draft.selected?atomicShieldTraceRootDropped+1:draft.dropped);
+ if(context&&(draft.selected||!atomicShieldTraceUnadmitted))try{
+  const owned=ownProbeValue(context);
+  if(owned.bytes<=256*1024)atomicShieldTraceUnadmitted={pattern:draft.pattern,value:Object.freeze({version:1,domain:'unadmitted_trace',
+   admission,sequence,context:owned.value})};
+ }catch(_){/* A bounded diagnostic rescue cannot block ordinary shutdown. */}
+ atomicShieldTraceDrafts.delete(value);
 }
 let atomicShieldTotalClasses={};
 const atomicShieldTotalClassIndices=new Map();
@@ -313,7 +478,72 @@ const ATOMIC_SHIELD_TOTAL_SPECS=[
 ];
 const ATOMIC_SHIELD_TOTAL_BUFF_GATES={__Hotfix0_OnTakeDamage:0x3f8,__Hotfix0__RunActions:0x680,__Hotfix0__RunActionsCore:0x688,__Hotfix0__IsActionValid:0x210};
 const ATOMIC_SHIELD_TOTAL_BLOCK_GATES={__Hotfix0_Execute:0x18,__Hotfix0__AssignDynamicVar:0x20,__Hotfix0_get_allowedSource:0,__Hotfix0_get_showShieldUI:8,__Hotfix0_get_damageMask:0x10};
+// These are independently owned support callbacks. Their fields are not read
+// from shield_total_trace; a failed support capture withdraws only the total.
+const ATOMIC_SHIELD_CHAIN_SPECS=[
+ {key:'DoubleBufferedList',full:'Torappu.DoubleBufferedList`1',role:'list_get_enumerator',method:'GetEnumerator',argc:0,argCount:2,rva:0x5d8a470,receiverArg:0,methodInfoArg:1,genericGate:0x40,hotfix:{}},
+ {key:'ForwardEnumerator',full:'Torappu.DoubleBufferedList`1.ForwardEnumerator',role:'forward_move_next',method:'MoveNext',argc:0,argCount:2,rva:0x4bef3e0,receiverArg:0,methodInfoArg:1,slot:6,hotfix:{}},
+ {key:'ForwardEnumerator',full:'Torappu.DoubleBufferedList`1.ForwardEnumerator',role:'list_get_current',method:'get_Current',argc:0,argCount:3,rva:0x4bef5e0,receiverArg:1,methodInfoArg:2,slot:4,hotfix:{}},
+ {key:'ForwardEnumerator',full:'Torappu.DoubleBufferedList`1.ForwardEnumerator',role:'forward_dispose',method:'Dispose',argc:0,argCount:2,rva:0x4bef240,receiverArg:0,methodInfoArg:1,slot:5,hotfix:{}},
+ {key:'DoubleBufferedList',full:'Torappu.DoubleBufferedList`1',role:'list_forward_dispose',method:'_ForwardEnumeratorOnDispose',argc:1,argCount:3,rva:0x5d8b720,receiverArg:0,methodInfoArg:2,genericGate:0x60,hotfix:{}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_context',method:'get_context',argc:0,argCount:1,rva:0x6cfa20,receiverArg:0,hotfix:{__Hotfix0_get_context:0xa0}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'container_context',method:'get_context',argc:0,argCount:1,rva:0x6f2e80,receiverArg:0,hotfix:{__Hotfix0_get_context:0x18}},
+ {key:'BattleController',full:'Torappu.Battle.BattleController',role:'controller_context',method:'get_context',argc:0,argCount:1,rva:0x678570,receiverArg:0,hotfix:{__Hotfix0_get_context:0x2a8}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_owner',method:'get_owner',argc:0,argCount:1,rva:0x6d0430,receiverArg:0,hotfix:{__Hotfix0_get_owner:0x88}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'container_owner',method:'get_owner',argc:0,argCount:1,rva:0x6f2f00,receiverArg:0,hotfix:{__Hotfix0_get_owner:0}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_source',method:'get_source',argc:0,argCount:1,rva:0x6d08c0,receiverArg:0,hotfix:{__Hotfix0_get_source:0x90}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_uid',method:'get_instanceUid',argc:0,argCount:1,rva:0x6cfdc0,receiverArg:0,hotfix:{__Hotfix0_get_instanceUid:0x60}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_finished_or_disabled',method:'get_isFinishedOrDisabled',argc:0,argCount:1,rva:0x6cfeb0,receiverArg:0,hotfix:{__Hotfix0_get_isFinishedOrDisabled:0x1d0}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_is_finished',method:'get_isFinished',argc:0,argCount:1,rva:0x6cff40,receiverArg:0,hotfix:{__Hotfix0_get_isFinished:0x1b8}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_is_enabled',method:'get_isEnabled',argc:0,argCount:1,rva:0x6cfe30,receiverArg:0,hotfix:{__Hotfix0_get_isEnabled:0x1a8}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'container_valid',method:'_CheckBuffsActionValid',argc:1,argCount:2,rva:0x6f1400,receiverArg:0,eventArg:1,hotfix:{__Hotfix0__CheckBuffsActionValid:0x210}},
+ {key:'Entity',full:'Torappu.Battle.Entity',role:'target_alive',method:'get_alive',argc:0,argCount:1,rva:0x745360,receiverArg:0,slot:40,hotfix:{__Hotfix0_get_alive:0x48}},
+ {key:'Enemy',full:'Torappu.Battle.Enemy',role:'target_root_tile',method:'get_rootTile',argc:0,argCount:1,rva:0xafa320,receiverArg:0,slot:52,hotfix:{__Hotfix0_get_rootTile:0x1c8}},
+ {key:'StateMachine',full:'Torappu.StateMachine',role:'state_running',method:'get_isRunning',argc:0,argCount:1,rva:0x26a3010,receiverArg:0,hotfix:{}},
+ {key:'StateDictionary',full:'System.Collections.Generic.Dictionary`2',role:'state_contains',method:'ContainsKey',argc:1,argCount:3,rva:0x5b148c0,receiverArg:0,methodInfoArg:2,hotfix:{}},
+ {key:'Context',full:'Torappu.Battle.Context',role:'context_begin',method:'BeginChangeGard',argc:0,argCount:1,rva:0x708f80,receiverArg:0,hotfix:{}},
+ {key:'ContextGuard',full:'Torappu.Battle.Context.ChangeGuard',role:'context_set_buff',method:'set_buff',argc:1,argCount:2,rva:0x706720,guardArg:0,hotfix:{}},
+ {key:'ContextGuard',full:'Torappu.Battle.Context.ChangeGuard',role:'context_set_source',method:'set_source',argc:1,argCount:2,rva:0x706a80,guardArg:0,hotfix:{}},
+ {key:'ContextGuard',full:'Torappu.Battle.Context.ChangeGuard',role:'context_set_target',method:'set_target',argc:1,argCount:2,rva:0x706b10,guardArg:0,hotfix:{}},
+ {key:'ContextGuard',full:'Torappu.Battle.Context.ChangeGuard',role:'context_set_tile',method:'set_tile',argc:1,argCount:2,rva:0x706ba0,guardArg:0,hotfix:{}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_update_enabled',method:'_UpdateIsEnabledIfNotFinished',argc:0,argCount:1,rva:0x6cec30,receiverArg:0,hotfix:{__Hotfix0__UpdateIsEnabledIfNotFinished:0x708,__Hotfix0_OnDisable:0x308}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'mark_clear_derived',method:'ClearDerivedBuffsIfNot',argc:1,argCount:2,rva:0x6c0390,receiverArg:0,hotfix:{__Hotfix0_ClearDerivedBuffsIfNot:0x748}},
+ {key:'Entity',full:'Torappu.Battle.Entity',role:'target_attributes',method:'get_attributes',argc:0,argCount:1,rva:0x7457d0,receiverArg:0,hotfix:{__Hotfix0_get_attributes:0x90}},
+ {key:'Attributes',full:'Torappu.Battle.Attributes',role:'attribute_remove',method:'RemoveModifier',argc:1,argCount:2,rva:0x684700,receiverArg:0,hotfix:{}},
+ ...[['attribute_mask','get_attributeMask',0x6cf8a0,0xa8,0x220],['abnormal_flag','get_abnormalFlagMask',0x6cf720,0xb8,0x228],['abnormal_immune','get_abnormalImmuneMask',0x6cf7a0,0xc8,0x230],['abnormal_combo','get_abnormalComboMask',0x6cf6a0,0xe8,0x240],['abnormal_combo_immune','get_abnormalComboImmuneMask',0x6cf620,0xf8,0x248]].map(([role,method,rva,gate,maskOffset])=>({key:'Buff',full:'Torappu.Battle.Buff',role,method,argc:0,argCount:1,rva,receiverArg:0,maskOffset,hotfix:{['__Hotfix0_'+method]:gate}})),
+ {key:'Entity',full:'Torappu.Battle.Entity',role:'block_notify',method:'OnBlockDamage',argc:1,argCount:2,rva:0x73b470,modifierArg:1,receiverArg:0,hotfix:{__Hotfix0_OnBlockDamage:0x9f0}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'block_container',method:'OnBlockDamage',argc:1,argCount:2,rva:0x6e1870,modifierArg:1,receiverArg:0,hotfix:{__Hotfix0_OnBlockDamage:0x2e0,__Hotfix0__CheckFinishedBuffs:0x208}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'block_buff',method:'OnBlockDamage',argc:1,argCount:2,rva:0x6c3980,modifierArg:1,receiverArg:0,hotfix:{__Hotfix0_OnBlockDamage:0x428,__Hotfix0__IsActionValid:0x210}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_finish',method:'OnFinish',argc:1,argCount:2,rva:0x6c4a00,receiverArg:0,hotfix:{__Hotfix0_OnFinish:0x318}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_actions',method:'_RunActions',argc:2,argCount:4,rva:0x6ce230,receiverArg:1,snapshotOutArg:0,eventArg:2,hotfix:{__Hotfix0__RunActions:0x680,__Hotfix0_get_enableEventReentryGuard:0x778}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_core',method:'_RunActionsCore',argc:3,argCount:5,rva:0x6cddb0,receiverArg:1,snapshotOutArg:0,eventArg:2,hotfix:{__Hotfix0__RunActionsCore:0x688}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_valid',method:'_IsActionValid',argc:1,argCount:2,rva:0x6cc4c0,receiverArg:0,eventArg:1,hotfix:{__Hotfix0__IsActionValid:0x210}},
+ {key:'Context',full:'Torappu.Battle.Context',role:'context_snapshot',method:'TakeSnapshot',argc:0,argCount:2,rva:0x709130,receiverArg:1,snapshotOutArg:0,hotfix:{}},
+ {key:'ContextGuard',full:'Torappu.Battle.Context.ChangeGuard',role:'context_modifier',method:'set_modifier',argc:1,argCount:2,rva:0x7068d0,modifierArg:1,guardArg:0,hotfix:{}},
+ {key:'ContextGuard',full:'Torappu.Battle.Context.ChangeGuard',role:'context_dispose',method:'Dispose',argc:0,argCount:1,rva:0x706030,guardArg:0,hotfix:{}},
+ {key:'BattleController',full:'Torappu.Battle.BattleController',role:'effect',method:'CreateEffect',argc:4,argCount:5,rva:0x655970,receiverArg:0,targetArg:2,sourceArg:3,hotfix:{__Hotfix0_CreateEffect:0x978}},
+ {key:'BattleController',full:'Torappu.Battle.BattleController',role:'effect_direction',method:'CreateEffect',argc:5,argCount:6,rva:0x655af0,receiverArg:0,targetArg:2,sourceArg:3,hotfix:{__Hotfix1_CreateEffect:0x980}},
+ {key:'Unit',full:'Torappu.Battle.Unit',role:'effect_ignore',method:'TryIgnoreEffect',argc:1,argCount:2,rva:0xb4a040,receiverArg:0,slot:108,hotfix:{__Hotfix0_TryIgnoreEffect:0x2f0}},
+ {key:'Enemy',full:'Torappu.Battle.Enemy',role:'effect_ignore',method:'TryIgnoreEffect',argc:1,argCount:2,rva:0xaf06c0,receiverArg:0,slot:108,hotfix:{__Hotfix0_TryIgnoreEffect:0x698}},
+ {key:'EmptyAnimator',full:'Torappu.Battle.EmptyAnimator',role:'effect_animator',method:'TryIgnoreEffect',argc:1,argCount:2,rva:0x625d20,receiverArg:0,slot:40,hotfix:{__Hotfix0_TryIgnoreEffect:0xb0,__Hotfix0_get_enableWhiteList:0x18,__Hotfix0_get_effectWhiteList:0x20}},
+ {key:'UnitAnimator',full:'Torappu.Battle.UnitAnimator',role:'effect_animator',method:'TryIgnoreEffect',argc:1,argCount:2,rva:0x6968c0,receiverArg:0,slot:40,hotfix:{__Hotfix0_TryIgnoreEffect:0x118}},
+ {key:'FinishBuff',full:'Torappu.Battle.Action.Nodes.FinishBuff',role:'finish_execute',method:'Execute',argc:3,argCount:4,rva:0x10fecc0,receiverArg:0,snapshotArg:3,hotfix:{__Hotfix0_Execute:8}},
+ {key:'Buff',full:'Torappu.Battle.Buff',role:'buff_mark',method:'MarkFinish',argc:1,argCount:2,rva:0x6c18f0,receiverArg:0,hotfix:{__Hotfix0_MarkFinish:0x260,__Hotfix0_set_isEnabled:0x1b0}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'container_check_finished',method:'_CheckFinishedBuffs',argc:0,argCount:1,rva:0x6f1610,receiverArg:0,hotfix:{__Hotfix0__CheckFinishedBuffs:0x208}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'container_remove_finished',method:'_FinishAndRemoveBuff',argc:1,argCount:2,rva:0x6f2940,receiverArg:0,buffArg:1,hotfix:{__Hotfix0__FinishAndRemoveBuff:0x240}},
+ {key:'BuffContainer',full:'Torappu.Battle.Buff.BuffContainer',role:'container_finish',method:'_FinishBuff',argc:4,argCount:5,rva:0x6f2a30,receiverArg:0,buffArg:1,hotfix:{__Hotfix0__FinishBuff:0x248}},
+ {key:'CreateBuff',full:'Torappu.Battle.Action.Nodes.CreateBuff',role:'unknown_action_execute',method:'Execute',argc:3,argCount:4,rva:0x10fdeb0,receiverArg:0,snapshotArg:3,diagnosticOnly:true,hotfix:{__Hotfix0_get_allowedSource:0,__Hotfix0_get_data:8,__Hotfix0_Execute:0x10,__Hotfix0_GatherBuffs:0x18,__Hotfix0_TryHookEffect:0x20}}
+];
 const ATOMIC_SHIELD_TOTAL_PREDICATE_GATES={__Hotfix0_get_allowedSource:0,__Hotfix0_Execute:8};
+// Additional own reads at the exact helper entry/leave. Layouts and callees
+// are pinned by core-closure/finite-closure, rather than inferred from trace.
+for(const spec of ATOMIC_SHIELD_CHAIN_SPECS){
+ const own={container_valid:[[0x18,8]],block_container:[[0x18,8]],container_context:[[0x10,8]],container_owner:[[0x10,8]],controller_context:[[0x88,8]],
+  target_alive:[[0x40,8]],target_root_tile:[[0x398,8]],target_attributes:[[0xb0,8]],
+  buff_update_enabled:[[0x220,0x30],[0x270,8]],mark_clear_derived:[[0x270,8]]};
+ if(own[spec.role])spec.ownFields=own[spec.role];
+ if(spec.maskOffset!==undefined)spec.ownFields=[[spec.maskOffset,8]];
+}
 const ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES={__Hotfix0_GetFpOrDefault:0xf0,__Hotfix0_TryGetFP:0xb0,__Hotfix0__TryGetNumber:0x160};
 const ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS=[
  {key:'FinishBuff',allowed:0x10fedf0,execute:0x10fecc0,mask:1,hotfix:{__Hotfix0_get_allowedSource:0}},
@@ -393,7 +623,47 @@ function resolveAtomicShieldTotalMethods(classes){
   if(address.equals(il.base.add(0x73b470)))traceHooks.push({key:'Entity',klass:classes.Entity,role:'block_damage_observer',
    name:'Total.block_damage_observer.73b470',method:'OnBlockDamage',argc:1,argCount:2,modifierArg:1,receiverArg:0,address,hotfix:{}});
  }catch(_){/* Diagnostic observer absence never changes total readiness. */}
- return {hooks,traceHooks,traceSourceTypeAvailable:atomicShieldTraceSourceAvailable,classes,actionArrayClass:array,actionClass:action,blockClass:block,blockAddress:atomicShieldCopyMethod,
+ let chainHooks=[],chainReason=null;
+ try{
+  // The closed generic owner comes from the actual non-generic Buff list's
+  // inheritance chain. An open generic static offset is never authority.
+  const sorted=classes.SortedDoubleBufferedBuffList;
+  if(!sorted||atomicQualifiedClass(sorted)!=='Torappu.Battle.Buff.SortedDoubleBufferedBuffList')throw Error('support list unavailable');
+  const direct=sorted.add(0x58).readPointer(),closed=direct.add(0x58).readPointer();
+  if(atomicQualifiedClass(direct)!=='Torappu.Battle.Buff.DoubleBufferedBuffList'||atomicQualifiedClass(closed)!=='Torappu.DoubleBufferedList`1')throw Error('support generic owner unavailable');
+  classes.DoubleBufferedList=closed;
+  expectFields(closed,{m_internalList:0x10,m_cachedBuffer:0x18,m_eCounter:0x20,m_forwardEnumeratorPool:0x28,m_backwardEnumeratorPool:0x30});
+  // GetEnumerator's actual allocation uses closed-owner RGCTX+0x90. The
+  // image row is the open definition, which is not a runtime instance type.
+  classes.ForwardEnumerator=closed.add(0xc0).readPointer().add(0x90).readPointer();
+  if(classes.ForwardEnumerator.isNull()||atomicQualifiedClass(classes.ForwardEnumerator)!=='Torappu.DoubleBufferedList`1.ForwardEnumerator')throw Error('support closed iterator unavailable');
+  const closedFields=closed.add(0x80).readPointer(),closedCount=closed.add(0x124).readU16(),cachedFields=[];
+  for(let index=0;index<closedCount;index++){const field=closedFields.add(index*32);if(field.readPointer().readCString()==='m_cachedBuffer'&&field.add(16).readPointer().equals(closed))cachedFields.push(field);}
+  if(cachedFields.length!==1)throw Error('support cached list unavailable');
+  classes.NativeBuffList=api('il2cpp_class_from_type','pointer',['pointer'])(api('il2cpp_field_get_type','pointer',['pointer'])(cachedFields[0]));
+  if(classes.NativeBuffList.isNull()||atomicQualifiedClass(classes.NativeBuffList)!=='System.Collections.Generic.List`1')throw Error('support standard list unavailable');
+  expectFields(classes.StateMachine,{m_states:0x30,'<currentStateId>k__BackingField':0x48});
+  const statesTable=classes.StateMachine.add(0x80).readPointer(),statesCount=classes.StateMachine.add(0x124).readU16(),stateFields=[];
+  for(let index=0;index<statesCount;index++){const field=statesTable.add(index*32);if(field.readPointer().readCString()==='m_states'&&field.add(16).readPointer().equals(classes.StateMachine))stateFields.push(field);}
+  if(stateFields.length!==1)throw Error('support state dictionary unavailable');
+  classes.StateDictionary=api('il2cpp_class_from_type','pointer',['pointer'])(api('il2cpp_field_get_type','pointer',['pointer'])(stateFields[0]));
+  if(classes.StateDictionary.isNull()||atomicQualifiedClass(classes.StateDictionary)!=='System.Collections.Generic.Dictionary`2')throw Error('support state dictionary unavailable');
+  chainHooks=ATOMIC_SHIELD_CHAIN_SPECS.map(spec=>{
+   const klass=classes[spec.key];if(!klass||atomicQualifiedClass(klass)!==spec.full)throw Error('support class unavailable');
+   expectFields(klass,spec.hotfix);
+   const matches=classMethods(klass).filter(method=>method.add(0x20).readPointer().equals(klass)&&
+    method.add(0x18).readPointer().readCString()===spec.method&&
+    api('il2cpp_method_get_param_count','uint',['pointer'])(method)===spec.argc&&method.readPointer().equals(il.base.add(spec.rva)));
+   if(matches.length!==1)throw Error('support method unavailable');
+   if(spec.role==='state_contains'){
+    classes.Int32=api('il2cpp_class_from_type','pointer',['pointer'])(api('il2cpp_method_get_param','pointer',['pointer','uint'])(matches[0],0));
+    if(classes.Int32.isNull()||atomicQualifiedClass(classes.Int32)!=='System.Int32')throw Error('support state key unavailable');
+   }
+   return {...spec,klass,address:matches[0].readPointer(),name:'Chain.'+spec.role+'.'+spec.rva.toString(16),support:true};
+  });
+  expectFields(classes.Context,{m_buff:0x20,m_modifier:0x30});expectFields(classes.ContextGuard,{m_context:0x10});
+ }catch(error){chainHooks=[];chainReason=atomicShieldReadinessReason(error);}
+ return {hooks,traceHooks,chainHooks,chainReason,ancestorHooks:[il.base.add(0x733590).toString()],traceSourceTypeAvailable:atomicShieldTraceSourceAvailable,classes,actionArrayClass:array,actionClass:action,blockClass:block,blockAddress:atomicShieldCopyMethod,
   predicateClass,predicateAddress:il.base.add(0x10ec240),predicateHotfix:ATOMIC_SHIELD_TOTAL_PREDICATE_GATES,
   blackboardHotfix:ATOMIC_SHIELD_TOTAL_BLACKBOARD_GATES,skippedActions,setFlagClass,
   setFlagHotfix:ATOMIC_SHIELD_TOTAL_FLAG_GATES,modifierFlagHotfix:ATOMIC_SHIELD_TOTAL_MODIFIER_FLAG_GATES,
@@ -403,19 +673,31 @@ const ATOMIC_SHIELD_TOTAL_ROOT_GATES={
  Entity:{__Hotfix0_ApplyModifier:0x978,__Hotfix0__OnBeforeApplyingModifier:0x980,__Hotfix0__OnApplyingModifier:0x988,__Hotfix0_OnAppliedModifier:0x998,__Hotfix0_OnAfterOutputDamage:0x9b8,__Hotfix0_DoApplyModifier:0xa08},
  Modifier:{__Hotfix0_get_isCancelled:0xb8,__Hotfix0_get_source:0xe8,__Hotfix0_get_target:0xf0}
 };
-function atomicShieldTotalFail(frame,reason,stage,gate=null,actionClassIndex=null){
+function atomicShieldTotalFail(frame,reason,stage,gate=null,actionClassIndex=null,witness=null){
  const state=frame?.shieldTotalCapture;if(!state||state.reason)return;
  state.reason=reason;state.stage=stage==='container_getter'?'getter':['unknown_action_util','reset_action'].includes(stage)?'action_util':stage;
  state.gate=gate;state.action_class_index=Number.isSafeInteger(actionClassIndex)&&actionClassIndex>=0&&actionClassIndex<65536?actionClassIndex:null;
  state.status=reason==='platform_unverified'||reason==='readiness_unavailable'?'unavailable':'unverified';
  const action=frame.shieldTotalState?.stack.findLast(call=>call.totalDescriptor.role==='action_util');
  if(action?.totalActionClasses)state.action_classes=[...action.totalActionClasses];
- const trace=frame.scope?.shieldTraceRoot;if(trace&&!trace.failure){trace.failureFrame=frame.frameId;trace.failure={reason:state.reason,stage:state.stage,
+ const trace=frame.scope?.shieldTraceRoot;if(!trace?.failure){frame.shieldFailureWitness=witness??atomicShieldFailureWitness(frame,frame.scope,stage==='apply'?'leave':'entry','capture_missing',null,{requested_role:'authority.'+stage,status:'unavailable'});}
+ if(trace&&!trace.failure){trace.failureWitness=frame.shieldFailureWitness;trace.failureFrame=frame.frameId;trace.failure={reason:state.reason,stage:state.stage,
   action_class_index:state.action_class_index,...(state.action_classes?{action_classes:[...state.action_classes]}:{})};}
+ if(trace&&trace.failureOrder===undefined&&trace.failureFrame===frame.frameId){trace.failureOrder=trace.edgeOrder;trace.failureWindow=trace.edges.slice(-8).map(edge=>edge.order);}
 }
-function atomicShieldTotalReject(reason,gate=null,actionClassIndex=null){throw {atomicShieldTotalReason:reason,atomicShieldTotalGate:gate,atomicShieldTotalActionClassIndex:actionClassIndex};}
-function atomicShieldTotalCaught(frame,error,stage,fallback='capture_unavailable'){
- atomicShieldTotalFail(frame,error.atomicShieldTotalReason??fallback,stage,error.atomicShieldTotalGate??null,error.atomicShieldTotalActionClassIndex??null);
+function atomicShieldTotalReject(reason,gate=null,actionClassIndex=null,identityCause=null,witness=null){throw {atomicShieldTotalReason:reason,atomicShieldTotalGate:gate,atomicShieldTotalActionClassIndex:actionClassIndex,atomicShieldIdentityCause:identityCause,atomicShieldFailureWitness:witness};}
+function atomicShieldTotalCaught(frame,error,stage,fallback='capture_unavailable',call=null,point='entry'){
+ const first=frame?.shieldTotalCapture&&!frame.shieldTotalCapture.reason;
+ if(first&&!error.atomicShieldFailureWitness&&error.atomicShieldCaptureEvidence)
+  error.atomicShieldFailureWitness=atomicShieldFailureWitness(frame,call??frame.scope,point,'capture_missing',null,error.atomicShieldCaptureEvidence);
+ if(first&&!error.atomicShieldFailureWitness)error.atomicShieldFailureWitness=atomicShieldFailureWitness(frame,call??frame.scope,point,'capture_missing',null,{
+  requested_role:'authority.'+stage,status:'unavailable',actual_name:error.atomicShieldTotalReason??fallback,
+  ...(error.atomicShieldTotalGate?{expected_name:error.atomicShieldTotalGate}:{})});
+ atomicShieldTotalFail(frame,error.atomicShieldTotalReason??fallback,stage,error.atomicShieldTotalGate??null,error.atomicShieldTotalActionClassIndex??null,error.atomicShieldFailureWitness??null);
+ if(first&&error.atomicShieldIdentityCause){
+  frame.shieldTotalCapture.identity_cause=error.atomicShieldIdentityCause;
+  if(frame.scope?.shieldTraceRoot?.failure)frame.scope.shieldTraceRoot.failure.identity_cause=error.atomicShieldIdentityCause;
+ }
 }
 function atomicShieldTotalCurrent(tid){return activeApplyScopes.get(tid)?.at(-1)?.atomicShieldTotalFrame??null;}
 function atomicShieldTotalInvalidateOpen(reason,stage,modifier=null,tid=null){
@@ -427,60 +709,794 @@ function atomicShieldTotalInvalidateOpen(reason,stage,modifier=null,tid=null){
 function atomicShieldTotalGuard(klass,fields){
  if(!Object.keys(fields).length)return;
  const key=Object.entries(atomicShieldTotalMethods.classes).find(([,value])=>value?.equals(klass))?.[0];
- let blob;
- try{blob=klass.add(0xb8).readPointer();}
- catch(error){atomicShieldTotalReject('capture_unavailable',key?key+'.'+Object.keys(fields)[0]:null);}
- for(const [field,offset]of Object.entries(fields)){
-  const gate=key?key+'.'+field:null;
-  if(blob.isNull())atomicShieldTotalReject('hotfix_unverified',gate);
-  try{if(!blob.add(offset).readPointer().isNull())atomicShieldTotalReject('hotfix_unverified',gate);}
-  catch(error){if(error.atomicShieldTotalReason)throw error;atomicShieldTotalReject('capture_unavailable',gate);}
- }
+ const held=probeAdapter.captureAuthorityRead?.('total.gates.'+key,()=>{
+  let blob;
+  try{blob=klass.add(0xb8).readPointer();}
+  catch(error){atomicShieldTotalReject('capture_unavailable',key?key+'.'+Object.keys(fields)[0]:null);}
+  for(const [field,offset]of Object.entries(fields)){
+   const gate=key?key+'.'+field:null;
+   if(blob.isNull())atomicShieldTotalReject('hotfix_unverified',gate);
+   try{if(!blob.add(offset).readPointer().isNull())atomicShieldTotalReject('hotfix_unverified',gate);}
+   catch(error){if(error.atomicShieldTotalReason)throw error;atomicShieldTotalReject('capture_unavailable',gate);}
+  }
+ });
+ if(!held?.available)atomicShieldCaptureReject(held,'total.gates.'+key);
 }
 function atomicShieldTotalRootGuards(){
  const classes=atomicShieldTotalMethods.classes;
  for(const [key,fields]of Object.entries(ATOMIC_SHIELD_TOTAL_ROOT_GATES))atomicShieldTotalGuard(classes[key],fields);
 }
 function atomicShieldTotalOriginalShape(frame){
- const mod=frame.scope.mod;
+ const mod=frame.scope.mod,raw=atomicShieldChainBytes(mod,0x98,'total.raw_modifier'),anchor=frame.scope.settlementAnchor;
  // This audited domain uses the stock DoApplyModifier implementation and
  // ordinary unflagged damage. Unknown masks never become a zero total.
- if(!frame.scope.target.readPointer().add(0x900).readPointer().equals(il.base.add(0x7353d0)))atomicShieldTotalReject('virtual_unverified');
- if(mod.add(0x38).readU8()!==0||mod.add(0x3c).readS32()!==0||mod.add(0x40).readS32()!==0||mod.add(0x44).readS32()!==0)
-  atomicShieldTotalReject('identity_changed');
+ if(!frame.scope.target.readPointer().add(0x900).readPointer().equals(il.base.add(0x7353d0)))atomicShieldTotalReject('virtual_unverified',null,null,'apply_virtual');
+ if(atomicShieldChainWord(raw,8)!==anchor.sourceUid)atomicShieldTotalReject('identity_changed',null,null,'source_cached_uid');
+ if(atomicShieldChainWord(raw,0x18)!==anchor.targetUid)atomicShieldTotalReject('identity_changed',null,null,'target_cached_uid');
+ for(const[key,object]of[['source',anchor.source],['target',anchor.target]]){
+  const held=probeAdapter.captureAuthorityRead?.('total.unity_'+key,()=>object.add(0x10).readPointer());
+  if(!held?.available)atomicShieldTotalReject('capture_unavailable');
+  if(held.value.isNull())atomicShieldTotalReject('identity_changed',null,null,key+'_unity_invalid');
+ }
+ const ignore=raw[0x38];
+ if(ignore>1||frame.shieldTotalState.ignoreForSp!==undefined&&ignore!==frame.shieldTotalState.ignoreForSp)atomicShieldTotalReject('identity_changed',null,null,'ignore_for_sp');
+ frame.shieldTotalState.ignoreForSp=ignore;
+ const mask=atomicShieldChainWord(raw,0x44);
+ if(frame.shieldTotalState.ignoreCancel!==undefined&&mask!==frame.shieldTotalState.ignoreCancel)atomicShieldTotalReject('identity_changed',null,null,'ignore_cancel');
+ frame.shieldTotalState.ignoreCancel=mask;
+ for(const [offset,cause]of [[0x3c,'shared_flags'],[0x40,'ignore_miss']])
+  if(atomicShieldChainWord(raw,offset)!==0)atomicShieldTotalReject('identity_changed',null,null,cause);
+ return raw;
 }
 function atomicShieldTotalOpen(frame){
  if(!atomicShieldTotal)return;
  const capture=frame.shieldTotalCapture={version:1,status:'unverified',reason:null,stage:null,entry_zero:null,amount:null,
   blocks_opened:0,blocks_closed:0,layers:0,gate:null,action_class_index:null};
  frame.scope.atomicShieldTotalFrame=frame;
- const state=frame.shieldTotalState={stack:[],counts:{},raw:0n,layerBits:[],buffPending:0,actionPending:0};
+ const state=frame.shieldTotalState={stack:[],counts:{},raw:0n,layerBits:[],buffPending:0,actionPending:0,
+  chain:{stack:[],blocks:[],contexts:[],buffOwner:null}};
  if(!atomicShieldTotalReady){atomicShieldTotalFail(frame,cfg.atomicShieldTotalReason??'readiness_unavailable','apply');return;}
  try{
   const scope=frame.scope;
   if(![1,2,3].includes(frame.damageType)||!stableSettlementAnchor(scope,scope.when))atomicShieldTotalReject('identity_changed');
   atomicShieldTotalRootGuards();
-  atomicShieldTotalOriginalShape(frame);
-  const raw=fixedBits(scope.mod.add(0x50).readS64());capture.entry_zero=raw===0n;
+  const original=atomicShieldTotalOriginalShape(frame);
+  state.originalBytes=original.slice();
+  const raw=atomicShieldChainBits(original);capture.entry_zero=raw===0n;
   if(raw!==0n)atomicShieldTotalReject('entry_nonzero');
   state.opening=raw;
- }catch(e){atomicShieldTotalCaught(frame,e,'apply','entry_unavailable');}
+ }catch(e){atomicShieldTotalCaught(frame,e,'apply','entry_unavailable',frame.scope,'entry');}
 }
-function atomicShieldTotalIdentity(frame,mod,when){
+function atomicShieldTotalIdentity(frame,mod,when,ownCopy=false){
  const scope=frame.scope,a=scope.settlementAnchor;
- if(!mod?.equals(scope.mod)||!sameMitigationTime(scope.when,when)||!matchesOpeningAutoChessScope(scope,when))
-  atomicShieldTotalReject('identity_changed');
+ if(!mod||!ownCopy&&!mod.equals(scope.mod))atomicShieldTotalReject('identity_changed',null,null,'modifier_pointer');
+ if(!sameMitigationTime(scope.when,when)||!matchesOpeningAutoChessScope(scope,when))atomicShieldTotalReject('identity_changed',null,null,'clock_scope');
  // mod is the CURRENT callback's own native argument. Never borrow a prior
  // Apply/target callback pointer to fill a missing owned capture field.
  const source=mod.readPointer(),target=mod.add(0x10).readPointer();
- if(!a||!source.equals(a.source)||!target.equals(a.target)||source.isNull()||target.isNull()||
-    source.add(0x18).readU32()!==a.sourceUid||target.add(0x18).readU32()!==a.targetUid||
-    !source.readPointer().equals(a.sourceClass)||!target.readPointer().equals(a.targetClass)||
-    entityId(source)!==a.sourceId||sourceCharacterUid(source,a.sourceId)!==a.sourceCharacterUid||
-    targetKey(target)!==a.targetId||mod.add(0x60).readS32()!==0||mod.add(0x68).readS32()!==frame.damageType)
-  atomicShieldTotalReject('identity_changed');
+ if(!a)atomicShieldTotalReject('identity_changed',null,null,'anchor_missing');
+ const checks=[
+  [()=>!source.isNull()&&source.equals(a.source),'source_pointer'],[()=>!target.isNull()&&target.equals(a.target),'target_pointer'],
+  [()=>source.add(0x18).readU32()===a.sourceUid,'source_uid'],[()=>target.add(0x18).readU32()===a.targetUid,'target_uid'],
+  [()=>source.readPointer().equals(a.sourceClass),'source_class'],[()=>target.readPointer().equals(a.targetClass),'target_class'],
+  [()=>entityId(source)===a.sourceId,'source_id'],[()=>sourceCharacterUid(source,a.sourceId)===a.sourceCharacterUid,'source_character_uid'],
+  [()=>targetKey(target)===a.targetId,'target_id'],[()=>mod.add(0x60).readS32()===0,'target_type'],
+  [()=>mod.add(0x68).readS32()===frame.damageType,'damage_type']];
+ for(const [check,cause]of checks)if(!check())atomicShieldTotalReject('identity_changed',null,null,cause);
+}
+function atomicShieldChainNative(call){
+ if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()){
+  const record=__arkdpsReplayRecord();call.chainOwned=true;call.chainNativeId=record.invocation_id;call.chainNativeParent=record.parent_invocation_id;
+ }else{call.chainOwned=false;call.chainNativeId=call.nativeCaptureInvocation??null;}
+}
+function atomicShieldChainParent(call,parent){
+ if(call.chainOwned&&(!parent||typeof parent.chainNativeId!=='string'||call.chainNativeParent!==parent.chainNativeId))atomicShieldTotalReject('tail_order');
+}
+function atomicShieldChainBytes(pointer,size,role=null){
+ if(role){
+  const held=probeAdapter.captureAuthorityRead?.(role,()=>atomicShieldChainBytes(pointer,size));
+  if(!held?.available)atomicShieldCaptureReject(held,role);return held.value;
+ }
+ const bytes=pointer.readByteArray(size);if(bytes===null||bytes.byteLength!==size)atomicShieldTotalReject('capture_unavailable');
+ return Array.from(new Uint8Array(bytes));
+}
+function atomicShieldCaptureReject(held,role){throw{atomicShieldTotalReason:'capture_unavailable',atomicShieldCaptureEvidence:held?.evidence??{requested_role:role,status:'unavailable'}};}
+function atomicShieldChainEqual(left,right){return !!left&&!!right&&left.length===right.length&&left.every((byte,i)=>byte===right[i]);}
+const ATOMIC_SHIELD_MODIFIER_SCALARS=[[8,4],[0x18,4],[0x28,4],[0x30,8],[0x38,1],[0x3c,4],[0x40,4],[0x44,4],[0x48,8],[0x50,8],
+ [0x60,4],[0x64,4],[0x68,4],[0x6c,4],[0x70,4],[0x74,4],[0x78,4],[0x80,8],[0x88,8],[0x90,4]];
+const ATOMIC_SHIELD_WITNESS_LAYOUTS={modifier:{size:0x98,lanes:[0,0x10,0x20,0x58],scalars:ATOMIC_SHIELD_MODIFIER_SCALARS},
+ snapshot:{size:0x100,lanes:[0,8,0x10,0x18,0x20,0x30,0x40,0x78,0xb8,0xc0,0xc8,0xf8],
+  scalars:[...ATOMIC_SHIELD_MODIFIER_SCALARS.map(([offset,size])=>[offset+0x20,size]),[0xd0,4],[0xd8,8],[0xe0,8],[0xe8,8],[0xf0,8]]},
+ block_node:{size:0x38,lanes:[0,8,0x20],scalars:[[0x10,1],[0x14,4],[0x18,1],[0x19,1],[0x1a,1],[0x1b,1],[0x28,1],[0x2c,4],[0x30,1],[0x34,4]]}};
+function atomicShieldUtf8Bytes(value){let bytes=0;for(const character of value){const code=character.codePointAt(0);bytes+=code<0x80?1:code<0x800?2:code<0x10000?3:4;}return bytes;}
+function atomicShieldFailureWitness(frame,call,point,check,comparison=null,facts=null){
+ const trace=frame?.scope?.shieldTraceRoot;
+ const witness={version:1,check,frame_id:frame?.frameId??null,invocation:call?.shieldTraceInvocation??null,
+  role:call?.shieldTraceRole??call?.chainDescriptor?.role??call?.totalDescriptor?.role??'apply',point,status:'available'};
+ if(witness.frame_id===null||witness.invocation===null)witness.status='unavailable';
+ if(comparison){
+  const {layout,expected,actual}=comparison,definition=ATOMIC_SHIELD_WITNESS_LAYOUTS[layout];
+  if(!definition||expected?.length!==definition.size||actual?.length!==definition.size){
+   witness.status='unavailable';facts={requested_role:'authority.'+check,status:'unavailable',expected_length:expected?.length??0,actual_length:actual?.length??0,...facts};
+  }else{
+   const own=bytes=>{const copy=bytes.slice(),aliases=[];
+    for(const offset of definition.lanes){let raw=0n;for(let i=7;i>=0;i--)raw=(raw<<8n)|BigInt(copy[offset+i]);
+     const alias=raw===0n?0:trace?atomicShieldTraceAlias(trace,ptr(raw)):null;aliases.push(alias);if(alias===null)witness.status='unavailable';copy.fill(0,offset,offset+8);}
+    return{hex:copy.map(byte=>byte.toString(16).padStart(2,'0')).join(''),aliases};};
+   witness.comparison={layout,expected:own(expected),actual:own(actual)};
+  }
+ }
+ if(facts){witness.facts=facts;
+  if(facts.data_truncated||facts.status||Object.entries(facts).some(([key,value])=>key.includes('alias')&&value===null||['entry_items','return_items'].includes(key)&&value.some(alias=>alias===null)))witness.status='unavailable';}
+ if(!witness.comparison&&!Object.keys(witness.facts??{}).length){witness.status='unavailable';witness.facts={requested_role:'authority.'+check,status:'unavailable'};}
+ if(atomicShieldUtf8Bytes(JSON.stringify(witness))>8192){delete witness.comparison;witness.status='unavailable';witness.facts={requested_role:facts?.requested_role??'authority.'+check,status:'unavailable',data_truncated:true};}
+ return witness;
+}
+function atomicShieldRequireCopy(frame,call,point,check,expected,actual,reason='aggregate_changed',layout='modifier'){
+ if(atomicShieldChainEqual(expected,actual))return;
+ const witness=frame?.shieldTotalCapture?.reason||frame?.scope?.shieldTraceRoot?.failure?null:atomicShieldFailureWitness(frame,call,point,check,{layout,expected,actual});
+ atomicShieldTotalReject(reason,null,null,null,witness);
+}
+function atomicShieldScalarReject(frame,call,point,check,facts,reason='action_unverified'){
+ const witness=frame?.shieldTotalCapture?.reason||frame?.scope?.shieldTraceRoot?.failure?null:atomicShieldFailureWitness(frame,call,point,check,null,facts);
+ atomicShieldTotalReject(reason,null,null,null,witness);
+}
+function atomicShieldWitnessAlias(frame,pointer){const trace=frame.scope?.shieldTraceRoot;return pointer?.isNull()?0:trace&&pointer?atomicShieldTraceAlias(trace,pointer):null;}
+function atomicShieldWitnessRva(pointer){const raw=BigInt(pointer.toString())-BigInt(il.base.toString()),size=BigInt(il.size??0x100000000);return raw>=0n&&raw<size&&raw<=0xffffffffn?Number(raw):null;}
+function atomicShieldChainBits(bytes,offset=0x50){
+ if(!bytes||offset+8>bytes.length)atomicShieldTotalReject('capture_unavailable');
+ let bits=0n;for(let i=7;i>=0;i--)bits=(bits<<8n)|BigInt(bytes[offset+i]);return BigInt.asIntN(64,bits);
+}
+function atomicShieldChainWord(bytes,offset){return(bytes[offset]|bytes[offset+1]<<8|bytes[offset+2]<<16|bytes[offset+3]<<24)>>>0;}
+function atomicShieldChainWrite(bytes,offset,value,size=8){
+ let bits=BigInt.asUintN(size*8,BigInt(value));for(let i=0;i<size;i++){bytes[offset+i]=Number(bits&255n);bits>>=8n;}return bytes;
+}
+function atomicShieldTotalInnerGuards(){
+ // These are independently named own fields in the authority plan. The
+ // detached trace has no path into this decision.
+ for(const key of ['Modifier','Blackboard'])atomicShieldTotalGuard(atomicShieldTotalMethods.classes[key],ATOMIC_SHIELD_TRACE_HOTFIX[key]);
+}
+function atomicShieldTotalEarly(node,modifier,modBytes=null,nodeBytes=null){
+ modBytes??=atomicShieldChainBytes(modifier,0x98,'total.raw_modifier');nodeBytes??=atomicShieldChainBytes(node,0x38,'total.raw_node');
+ const word=(bytes,offset)=>(bytes[offset]|bytes[offset+1]<<8|bytes[offset+2]<<16|bytes[offset+3]<<24)>>>0;
+ const value=atomicShieldChainBits(modBytes,0x30),delta=word(modBytes,0x64),type=word(modBytes,0x68),target=word(modBytes,0x60);
+ const bool=offset=>{const v=nodeBytes[offset];if(v!==0&&v!==1)atomicShieldTotalReject('unsupported_block');return v===1;};
+ const filterDamage=bool(0x10),filterApply=bool(0x30),show=bool(0x1b),reason=show?4:3;
+ if(delta===0||(value<0n?-value:value)<42950n)return 'cancelled_or_zero';
+ if(type===0||type===4||target!==0)return 'not_damage';
+ if(filterDamage&&((word(nodeBytes,0x14)>>>(type&31))&1)===0)return 'damage_mask_mismatch';
+ const way=word(modBytes,0x6c);if(filterApply&&((word(nodeBytes,0x34)&way)>>>0)!==way)return 'apply_way_mismatch';
+ if(((word(modBytes,0x44)>>>reason)&1)===1)return 'ignore_block_reason';
+ return null;
+}
+function atomicShieldTotalFromFloat(value){
+ const scaled=Math.fround(Math.fround(value)*4294967296);
+ if(!Number.isFinite(scaled)||scaled<0||scaled>=9223372036854775808)atomicShieldTotalReject('unsupported_block');
+ return BigInt(Math.trunc(scaled));
+}
+function atomicShieldChainStage(role){return ['block_notify','block_container','block_buff'].includes(role)?'block':role.startsWith('effect')?'getter':'action_util';}
+function atomicShieldChainReentry(buff,event,call=null,point='entry'){
+ const staticFields=atomicShieldTotalMethods.classes.Buff.add(0xb8).readPointer(),enabled=staticFields.add(0x20).readU8();
+ if(enabled!==0&&enabled!==1)atomicShieldScalarReject(call?.chainFrame,call,point,'reentry_state',{requested_role:'support.reentry_enabled',event_code:event,entry_enabled:enabled});
+ const read=(array,role)=>{
+  if(array.isNull())atomicShieldScalarReject(call?.chainFrame,call,point,'reentry_state',{requested_role:role,event_code:event,actual_alias:0});
+  const count=array.add(0x18).readS32();
+  if(count<0||count>128||event<0||event>=count)atomicShieldScalarReject(call?.chainFrame,call,point,'reentry_state',{
+   requested_role:role,event_code:event,entry_count:count,actual_alias:atomicShieldWitnessAlias(call.chainFrame,array)});
+  return {array,count,bytes:Array.from({length:count},(_,i)=>array.add(0x20+i).readU8())};
+ };
+ const limits=read(staticFields.add(0x28).readPointer(),'support.reentry_limits'),depths=read(buff.add(0x280).readPointer(),'support.reentry_depth');
+ return {enabled,limits,depths,limited:enabled===1&&limits.bytes[event]>0,event};
+}
+function atomicShieldChainReentryEqual(open,close,increment=0){
+ return open.enabled===close.enabled&&open.limits.array.equals(close.limits.array)&&open.depths.array.equals(close.depths.array)&&
+  atomicShieldChainEqual(open.limits.bytes,close.limits.bytes)&&open.depths.bytes.length===close.depths.bytes.length&&
+  close.depths.bytes.every((byte,index)=>byte===open.depths.bytes[index]+(index===open.event?increment:0));
+}
+function atomicShieldRequireReentry(frame,call,point,open,close,increment=0){
+ if(atomicShieldChainReentryEqual(open,close,increment))return;
+ const limitIndex=open.limits.bytes.findIndex((byte,index)=>byte!==close.limits.bytes[index]),
+  depthIndex=open.depths.bytes.findIndex((byte,index)=>close.depths.bytes[index]!==byte+(index===open.event?increment:0));
+ const role=limitIndex>=0?'support.reentry_limits':depthIndex>=0?'support.reentry_depth':'support.reentry_enabled';
+ atomicShieldScalarReject(frame,call,point,'reentry_state',{requested_role:role,event_code:open.event,
+  entry_enabled:open.enabled,return_enabled:close.enabled,entry_count:role==='support.reentry_limits'?open.limits.count:open.depths.count,
+  return_count:role==='support.reentry_limits'?close.limits.count:close.depths.count,
+  expected_key:limitIndex>=0?limitIndex:depthIndex>=0?depthIndex:open.event,actual_key:limitIndex>=0?limitIndex:depthIndex>=0?depthIndex:open.event,
+  entry_limit:open.limits.bytes[limitIndex>=0?limitIndex:open.event]??0,return_limit:close.limits.bytes[limitIndex>=0?limitIndex:open.event]??0,
+  entry_depth:open.depths.bytes[depthIndex>=0?depthIndex:open.event]??0,return_depth:close.depths.bytes[depthIndex>=0?depthIndex:open.event]??0,
+  expected_alias:atomicShieldWitnessAlias(frame,role==='support.reentry_limits'?open.limits.array:open.depths.array),
+  actual_alias:atomicShieldWitnessAlias(frame,role==='support.reentry_limits'?close.limits.array:close.depths.array)});
+}
+function atomicShieldChainCurrent(frame,role){return frame.shieldTotalState.chain.stack.findLast(call=>call.chainDescriptor.role===role);}
+function atomicShieldChainClock(call){
+ const capture=probeAdapter.supportCaptureReady?.(true);
+ if(capture!==true&&capture?.available!==true)atomicShieldCaptureReject(capture,'body');
+ const when=time();
+ if(!sameMitigationTime(call.chainFrame.scope.when,when)||!matchesOpeningAutoChessScope(call.chainFrame.scope,when))atomicShieldTotalReject('clock_changed');
+ return when;
+}
+const ATOMIC_SHIELD_CHAIN_HELPER_ROLES=new Set(['buff_context','container_context','controller_context','buff_owner','container_owner','buff_source','buff_uid',
+ 'buff_finished_or_disabled','buff_is_finished','buff_is_enabled','target_alive','state_running','state_contains','target_root_tile','context_begin',
+ 'context_set_buff','context_set_source','context_set_target','context_set_tile','container_valid','buff_update_enabled','mark_clear_derived',
+ 'target_attributes','attribute_remove','attribute_mask','abnormal_flag','abnormal_immune','abnormal_combo','abnormal_combo_immune']);
+function atomicShieldChainHelperEnter(call,top,chain,state,args){
+ const role=call.chainDescriptor.role,frame=call.chainFrame;
+ if(!ATOMIC_SHIELD_CHAIN_HELPER_ROLES.has(role))return false;
+ const fail=(facts,reason='action_unverified')=>atomicShieldScalarReject(frame,call,'entry','finish_state',{requested_role:'support.'+role,...facts},reason);
+ const identity=(expected,actual)=>({expected_alias:atomicShieldWitnessAlias(frame,expected),actual_alias:atomicShieldWitnessAlias(frame,actual)});
+ const parent=top??state.stack.at(-1)??chain.buffOwner;
+ if(!parent)atomicShieldTotalReject('tail_order');atomicShieldChainParent(call,parent);call.chainHelperParent=parent;
+ const parentRole=top?.chainDescriptor.role;
+ if(top){top.chainHelperCounts??={};top.chainHelperCounts[role]=(top.chainHelperCounts[role]??0)+1;}
+ if(role.startsWith('context_set_')){
+  if(parentRole!=='buff_core'||!top.chainContext||top.chainSetDone?.has(role))atomicShieldTotalReject('tail_order');
+  call.chainGuard=args[0];call.chainContext=call.chainGuard.readPointer();
+  if(!call.chainContext.equals(top.chainContext))fail(identity(top.chainContext,call.chainContext),'receiver_changed');
+  if(top.chainCoreGuard&&!top.chainCoreGuard.equals(call.chainGuard))fail(identity(top.chainCoreGuard,call.chainGuard),'receiver_changed');
+  top.chainCoreGuard=call.chainGuard;top.chainSetDone??=new Set();call.chainSetValue=args[1];
+  const expected=role==='context_set_buff'?top.chainReceiver:role==='context_set_source'?top.chainSource:
+   role==='context_set_target'?top.chainTarget:top.chainTile;
+  if(!expected)fail({status:'unavailable'},'receiver_changed');
+  if(!args[1].equals(expected))fail(identity(expected,args[1]),'receiver_changed');
+ }else if(role==='context_begin'){
+  if(parentRole==='buff_core'){
+   if(!top.chainContext||!call.chainReceiver.equals(top.chainContext)||top.chainBegin)atomicShieldTotalReject('tail_order');top.chainBegin=call;
+  }else{
+   if(!(parentRole==='block_container'||parent.totalDescriptor?.role==='buff_container')||parent.chainBegin||!parent.chainChildContext?.equals(call.chainReceiver))atomicShieldTotalReject('tail_order');
+   parent.chainBegin=call;
+  }
+ }else if(role==='container_valid'){
+  if(![10,54].includes(args[1].toInt32())||!call.chainReceiver.equals(state.container))atomicShieldTotalReject('receiver_changed');
+  chain.projectList=call.chainReceiver.add(0x18).readPointer();
+ }else if(role==='buff_update_enabled'){
+  if(parentRole!=='buff_mark')fail({expected_name:'buff_mark',actual_name:parentRole??null},'tail_order');
+  if(top.chainMarkBefore!==0)fail({entry_finished:top.chainMarkBefore},'tail_order');
+  if(!call.chainReceiver.equals(top.chainReceiver))fail(identity(top.chainReceiver,call.chainReceiver),'tail_order');
+  const pending=call.chainReceiver.add(0x200).readU8();if(pending!==0)fail({actual_key:0x200,entry_result:0,return_result:pending},'tail_order');
+  for(let offset=0x1f2;offset<=0x1f8;offset++){const actual=call.chainReceiver.add(offset).readU8();if(actual!==0)fail({actual_key:offset,entry_result:0,return_result:actual});}
+  const enabled=call.chainReceiver.add(0x1fe).readU8();if(enabled!==1)fail({entry_enabled:enabled});
+  call.chainDisableActions=0;call.chainAttributesRemoved=0;top.chainUpdate=call;
+ }else if(role==='mark_clear_derived'){
+  if(!['buff_mark','buff_finish'].includes(parentRole))fail({expected_name:'buff_mark_or_finish',actual_name:parentRole??null});
+  if(!call.chainReceiver.equals(top.chainReceiver))fail(identity(top.chainReceiver,call.chainReceiver));
+  const derived=call.chainReceiver.add(0x270).readPointer();if(!derived.isNull())fail({actual_key:0x270,actual_alias:atomicShieldWitnessAlias(frame,derived)});
+ }else if(role==='target_alive'){
+  if(parentRole!=='buff_core'||!call.chainReceiver.equals(top.chainTarget))atomicShieldTotalReject('tail_order');
+  call.chainState=call.chainReceiver.add(0x38).readPointer();if(call.chainState.isNull())fail({actual_key:0x38,actual_alias:0});
+ }else if(role==='state_running'){
+  if(parentRole!=='target_alive'||!call.chainReceiver.equals(top.chainState))atomicShieldTotalReject('tail_order');
+  call.chainStateId=call.chainReceiver.add(0x48).readS32();call.chainDictionary=call.chainReceiver.add(0x30).readPointer();call.chainContainsCount=0;
+  if(call.chainStateId>0&&call.chainDictionary.isNull())fail({state_id:call.chainStateId,actual_alias:0});
+ }else if(role==='state_contains'){
+  if(parentRole!=='state_running')fail({expected_name:'state_running',actual_name:parentRole??null},'virtual_unverified');
+  if(!call.chainReceiver.equals(top.chainDictionary))fail(identity(top.chainDictionary,call.chainReceiver),'virtual_unverified');
+  const key=args[1].toInt32();if(key!==top.chainStateId)fail({expected_key:top.chainStateId,actual_key:key},'virtual_unverified');
+  if(top.chainStateId<=0)fail({state_id:top.chainStateId},'virtual_unverified');
+  if(!call.chainClass.equals(call.chainDescriptor.klass))fail(identity(call.chainDescriptor.klass,call.chainClass),'virtual_unverified');
+  const comparer=call.chainReceiver.add(0x30).readPointer();if(!comparer.isNull())fail({expected_alias:0,actual_alias:atomicShieldWitnessAlias(frame,comparer)},'virtual_unverified');
+  call.chainStateId=top.chainStateId;call.chainDefault=atomicShieldStateDefault(args[2],call,'entry');
+  if(++top.chainContainsCount!==1)atomicShieldTotalReject('tail_order');
+ }else if(role==='target_root_tile'){
+  if(parentRole!=='buff_core'||!top.chainAlive||!call.chainReceiver.equals(top.chainTarget))atomicShieldTotalReject('tail_order');
+ }else if(role==='target_attributes'){
+  if(!call.chainReceiver.equals(frame.scope.target))atomicShieldTotalReject('receiver_changed');
+ }else if(role==='attribute_remove'){
+  call.chainAttributeBuff=args[1];
+  if(parentRole==='buff_update_enabled'){
+   if(!args[1].equals(top.chainReceiver)||!top.chainAttributes?.equals(call.chainReceiver))atomicShieldTotalReject('tail_order');
+   if(!call.chainReceiver.add(0x10).readPointer().add(0x10).readPointer().isNull())atomicShieldTotalReject('action_unverified');
+   for(const off of [0x220,0x228,0x230,0x240,0x248]){const raw=call.chainAttributeBuff.add(off).readU64().toString();if(raw!=='0')fail({actual_key:off,expected_bits:'0',actual_bits:String(BigInt.asIntN(64,BigInt(raw)))});}
+   call.chainMaskCount=0;
+  }else call.chainFeedback=true;
+ }else if(call.chainDescriptor.maskOffset!==undefined){
+  const remove=chain.stack.findLast(item=>item.chainDescriptor.role==='attribute_remove');
+  if(!remove)fail({status:'unavailable'});
+  if(!remove.chainAttributeBuff.equals(call.chainReceiver))fail(identity(remove.chainAttributeBuff,call.chainReceiver));
+  const raw=call.chainReceiver.add(call.chainDescriptor.maskOffset).readU64().toString();if(raw!=='0')fail({actual_key:call.chainDescriptor.maskOffset,expected_bits:'0',actual_bits:String(BigInt.asIntN(64,BigInt(raw)))});
+  call.chainMaskOwner=remove;
+ }
+ return true;
+}
+function atomicShieldStateDefault(method,call,point){
+ const frame=call.chainFrame,fail=(role,facts,reason='virtual_unverified')=>atomicShieldScalarReject(frame,call,point,'state_comparer',{requested_role:role,...facts},reason);
+ const ascii=(pointer,size)=>{const bytes=Array.from(new Uint8Array(pointer.readByteArray(size))),end=bytes.indexOf(0);
+  if(end<0||bytes.slice(0,end).some(byte=>byte<32||byte>126))fail('support.state_metadata',{status:'unavailable',expected_name:'bounded ASCII metadata',actual_name:null});return String.fromCharCode(...bytes.slice(0,end));};
+ const classes=atomicShieldTotalMethods.classes,owner=method.add(0x20).readPointer();
+ if(!owner.equals(classes.StateDictionary)||!method.readPointer().equals(il.base.add(0x5b148c0)))fail('support.state_contains_method',{
+  expected_code:0x5b148c0,actual_code:atomicShieldWitnessRva(method.readPointer()),expected_alias:atomicShieldWitnessAlias(frame,classes.StateDictionary),actual_alias:atomicShieldWitnessAlias(frame,owner)});
+ const find=owner.add(0xc0).readPointer().add(0xa8).readPointer();
+ if(!find.readPointer().equals(il.base.add(0x5b16750))||!find.add(0x20).readPointer().equals(owner))fail('support.state_find_method',{
+  expected_code:0x5b16750,actual_code:atomicShieldWitnessRva(find.readPointer()),expected_alias:atomicShieldWitnessAlias(frame,owner),actual_alias:atomicShieldWitnessAlias(frame,find.add(0x20).readPointer())});
+ const getter=find.add(0x20).readPointer().add(0xc0).readPointer().add(0x10).readPointer();
+ if(!getter.readPointer().equals(il.base.add(0x4a68a90)))fail('support.state_default_method',{expected_code:0x4a68a90,actual_code:atomicShieldWitnessRva(getter.readPointer())});
+ const base=getter.add(0x20).readPointer().add(0xc0).readPointer().readPointer(),instance=base.add(0xb8).readPointer().readPointer();
+ if(instance.isNull())fail('support.state_default',{actual_alias:0,status:'unavailable'},'capture_unavailable');
+ const klass=instance.readPointer();
+ const name=ascii(klass.add(0x10).readPointer(),64),namespace=ascii(klass.add(0x18).readPointer(),64);
+ if(name!=='GenericEqualityComparer`1'||namespace!=='System.Collections.Generic')fail('support.state_default_class',{expected_name:'System.Collections.Generic.GenericEqualityComparer`1',actual_name:namespace+'.'+name});
+ const equality=klass.add(0x1c8).readPointer(),hash=klass.add(0x1d8).readPointer();
+ for(const[slot,mi,rva,name,count]of [[8,equality,0x4c059e0,'Equals',2],[9,hash,0x4c068e0,'GetHashCode',1]]){
+  const actualCode=klass.add(0x140+slot*16).readPointer(),actualName=ascii(mi.add(0x18).readPointer(),32),actualCount=mi.add(0x52).readU8(),actualOwner=mi.add(0x20).readPointer();
+  if(!actualCode.equals(il.base.add(rva))||!mi.readPointer().equals(il.base.add(rva))||!actualOwner.equals(klass)||actualName!==name||actualCount!==count)
+   fail('support.state_default_slot'+slot,{expected_code:rva,actual_code:atomicShieldWitnessRva(actualCode),expected_name:name,actual_name:actualName,
+    entry_count:count,return_count:actualCount,expected_alias:atomicShieldWitnessAlias(frame,klass),actual_alias:atomicShieldWitnessAlias(frame,actualOwner)});
+ }
+ const rgctx=klass.add(0xc0).readPointer(),eqInt=rgctx.add(0x10).readPointer(),hashInt=rgctx.add(0x18).readPointer();
+ for(const[mi,rva,kind]of [[eqInt,0x6212cd0,'equals'],[hashInt,0x875bb0,'hash']])if(!mi.readPointer().equals(il.base.add(rva))||!mi.add(0x20).readPointer().equals(classes.Int32))
+  fail('support.state_int32_'+kind,{expected_code:rva,actual_code:atomicShieldWitnessRva(mi.readPointer()),expected_alias:atomicShieldWitnessAlias(frame,classes.Int32),actual_alias:atomicShieldWitnessAlias(frame,mi.add(0x20).readPointer())});
+ return{instance,klass,equality,hash,eqInt,hashInt,base,getter,find,method};
+}
+function atomicShieldChainEnumView(iterator,list,call,point){
+ const frame=call.chainFrame,fail=(role,facts,reason='virtual_unverified')=>atomicShieldScalarReject(frame,call,point,'enum_state',{requested_role:role,...facts},reason);
+ const klass=iterator.readPointer(),owner=atomicShieldTotalMethods.classes.DoubleBufferedList;
+ if(!klass.equals(atomicShieldTotalMethods.classes.ForwardEnumerator))fail('support.iterator_class',{expected_alias:atomicShieldWitnessAlias(frame,atomicShieldTotalMethods.classes.ForwardEnumerator),actual_alias:atomicShieldWitnessAlias(frame,klass)});
+ for(const[slot,rva]of [[4,0x4bef5e0],[5,0x4bef240],[6,0x4bef3e0]]){const actual=klass.add(0x140+slot*16).readPointer();
+  if(!actual.equals(il.base.add(rva)))fail('support.iterator_virtual',{expected_key:slot,actual_key:slot,expected_code:rva,actual_code:atomicShieldWitnessRva(actual)});}
+ const items=iterator.add(0x10).readPointer(),callback=iterator.add(0x20).readPointer();
+ if(items.isNull()||callback.isNull())fail('support.iterator_inputs',{actual_alias:atomicShieldWitnessAlias(frame,items.isNull()?items:callback)});
+ const callbackCode=callback.add(0x18).readPointer(),callbackTarget=callback.add(0x40).readPointer();
+ if(!callbackCode.equals(il.base.add(0x5d8b720))||!callbackTarget.equals(list))fail('support.iterator_delegate',{
+  expected_code:0x5d8b720,actual_code:atomicShieldWitnessRva(callbackCode),expected_alias:atomicShieldWitnessAlias(frame,list),actual_alias:atomicShieldWitnessAlias(frame,callbackTarget)});
+ const mi=callback.add(0x28).readPointer();
+ if(mi.isNull()||!mi.add(0x20).readPointer().equals(owner)||!owner.add(0xc0).readPointer().readPointer().equals(owner))fail('support.iterator_method',{
+  expected_alias:atomicShieldWitnessAlias(frame,owner),actual_alias:atomicShieldWitnessAlias(frame,mi.isNull()?mi:mi.add(0x20).readPointer())});
+ if(!items.readPointer().equals(atomicShieldTotalMethods.classes.NativeBuffList))fail('support.iterator_items',{
+  expected_alias:atomicShieldWitnessAlias(frame,atomicShieldTotalMethods.classes.NativeBuffList),actual_alias:atomicShieldWitnessAlias(frame,items.readPointer())});
+ const count=items.add(0x18).readS32(),array=items.add(0x10).readPointer();
+ if(count<0||count>128||array.isNull()||array.add(0x18).readS32()<count)fail('support.iterator_count',{entry_count:count,actual_alias:atomicShieldWitnessAlias(frame,array)},'capacity');
+ const pairs=Array.from({length:count},(_,index)=>({buff:array.add(0x20+16*index).readPointer(),uid:array.add(0x28+16*index).readU32()}));
+ return{klass,items,callback,mi,count,pairs,cursor:iterator.add(0x18).readS32(),disposed:iterator.add(0x1c).readU8()};
+}
+function atomicShieldChainEnumEnter(call,args,top,chain,state){
+ const d=call.chainDescriptor;if(d.methodInfoArg===undefined||d.role==='state_contains')return false;
+ const frame=call.chainFrame,fail=(facts,reason='tail_order')=>atomicShieldScalarReject(frame,call,'entry','enum_state',facts,reason);
+ const mi=args[d.methodInfoArg];if(mi.isNull())fail({requested_role:'support.generic_binding',actual_alias:0},'virtual_unverified');
+ const owner=atomicShieldTotalMethods.classes.DoubleBufferedList,role=d.role;
+ call.chainMethodInfo=mi;chain.enumerators??=[];
+ if(d.genericGate!==undefined){
+  const klass=mi.add(0x20).readPointer();
+  if(!klass.equals(owner))fail({requested_role:'support.generic_owner',expected_alias:atomicShieldWitnessAlias(frame,owner),actual_alias:atomicShieldWitnessAlias(frame,klass)},'virtual_unverified');
+  const closed=klass.add(0xc0).readPointer().readPointer();
+  if(!closed.equals(owner))fail({requested_role:'support.generic_owner',expected_alias:atomicShieldWitnessAlias(frame,owner),actual_alias:atomicShieldWitnessAlias(frame,closed)},'virtual_unverified');
+  if(!owner.add(0xb8).readPointer().add(d.genericGate).readPointer().isNull())atomicShieldTotalReject('hotfix_unverified');
+ }
+ if(role==='list_get_enumerator'){
+  const parent=top??state.stack.at(-1);
+  if(!parent||!['container_valid','block_container'].includes(top?.chainDescriptor.role)&&parent.totalDescriptor?.role!=='buff_container')atomicShieldTotalReject('tail_order');
+  atomicShieldChainParent(call,parent);call.chainEnumParent=parent;
+  if(!chain.projectList||!call.chainReceiver.equals(chain.projectList)||!call.chainReceiver.readPointer().equals(atomicShieldTotalMethods.classes.SortedDoubleBufferedBuffList))atomicShieldTotalReject('receiver_changed');
+  call.chainListDepth=call.chainReceiver.add(0x20).readU16();
+ }else if(role==='list_forward_dispose'){
+  if(top?.chainDescriptor.role!=='forward_dispose'||!args[1].equals(top.chainReceiver)||!call.chainReceiver.equals(top.chainEnumeration.list)||!mi.equals(top.chainView.mi))atomicShieldTotalReject('tail_order');
+  atomicShieldChainParent(call,top);call.chainEnumeration=top.chainEnumeration;call.chainListDepth=call.chainReceiver.add(0x20).readU16();
+  if(!call.chainListDepth)fail({requested_role:'support.list_depth',entry_count:call.chainListDepth});
+  const disposed=args[1].add(0x1c).readU8();if(disposed!==1)fail({requested_role:'support.iterator_disposed',entry_disposed:disposed});top.chainParentDispose=call;
+ }else{
+  const enumeration=chain.enumerators.findLast(item=>item.iterator.equals(call.chainReceiver));
+  if(!enumeration)atomicShieldTotalReject('tail_order');
+  const parent=top??state.stack.at(-1);atomicShieldChainParent(call,parent);call.chainEnumeration=enumeration;
+  const klass=mi.add(0x20).readPointer();
+  const receiverClass=call.chainReceiver.readPointer();if(!klass.equals(receiverClass))fail({requested_role:'support.generic_receiver',
+   expected_alias:atomicShieldWitnessAlias(frame,receiverClass),actual_alias:atomicShieldWitnessAlias(frame,klass)},'virtual_unverified');
+  call.chainView=atomicShieldChainEnumView(call.chainReceiver,enumeration.list,call,'entry');
+  if(call.chainView.disposed!==0||!call.chainView.items.equals(enumeration.items))fail({requested_role:'support.iterator_state',entry_disposed:call.chainView.disposed,
+   expected_alias:atomicShieldWitnessAlias(frame,enumeration.items),actual_alias:atomicShieldWitnessAlias(frame,call.chainView.items)});
+  if(['forward_move_next','forward_dispose'].includes(role)&&enumeration.currentReady)fail({requested_role:'support.iterator_current_ready',entry_result:1},'tail_missing');
+  if(role==='list_get_current'&&(!enumeration.currentReady||call.chainView.cursor<0||call.chainView.cursor>=call.chainView.count))fail({
+   requested_role:'support.iterator_current_ready',entry_result:Number(enumeration.currentReady),entry_cursor:call.chainView.cursor,entry_count:call.chainView.count});
+ }
+ return true;
+}
+function atomicShieldChainEnumExit(call,result,chain){
+ const d=call.chainDescriptor,role=d.role;if(!call.chainEnum)return false;
+ const frame=call.chainFrame,fail=(facts,reason='tail_order')=>atomicShieldScalarReject(frame,call,'leave','enum_state',facts,reason);
+ if(d.genericGate!==undefined&&!atomicShieldTotalMethods.classes.DoubleBufferedList.add(0xb8).readPointer().add(d.genericGate).readPointer().isNull())atomicShieldTotalReject('hotfix_unverified');
+ if(role==='list_get_enumerator'){
+  if(result.isNull())fail({requested_role:'support.iterator_return',actual_alias:0});
+  const depth=call.chainReceiver.add(0x20).readU16();if(depth!==call.chainListDepth+1)fail({requested_role:'support.list_depth',entry_count:call.chainListDepth,return_count:depth});
+  const view=atomicShieldChainEnumView(result,call.chainReceiver,call,'leave');
+  if(view.cursor!==-1||view.disposed!==0)fail({requested_role:'support.iterator_initial',entry_cursor:view.cursor,entry_disposed:view.disposed});
+  const items=call.chainReceiver.add(0x18).readPointer();if(!view.items.equals(items))fail({requested_role:'support.iterator_items',
+   expected_alias:atomicShieldWitnessAlias(frame,items),actual_alias:atomicShieldWitnessAlias(frame,view.items)});
+  if(chain.enumerators.length>=64)atomicShieldTotalReject('capacity');
+  chain.enumerators.push({iterator:result,list:call.chainReceiver,items:view.items,owner:call.chainEnumParent,currentReady:false});
+  call.chainEnumParent.chainEnumCount=(call.chainEnumParent.chainEnumCount??0)+1;
+ }else if(role==='list_forward_dispose'){
+  const depth=call.chainReceiver.add(0x20).readU16();if(depth!==call.chainListDepth-1)fail({requested_role:'support.list_depth',entry_count:call.chainListDepth,return_count:depth});
+ }else{
+  const view=atomicShieldChainEnumView(call.chainReceiver,call.chainEnumeration.list,call,'leave'),before=call.chainView;
+  if(!view.items.equals(before.items)||view.count!==before.count)fail({requested_role:'support.iterator_items',entry_count:before.count,return_count:view.count,
+   expected_alias:atomicShieldWitnessAlias(frame,before.items),actual_alias:atomicShieldWitnessAlias(frame,view.items)},'receiver_changed');
+  const changed=view.pairs.findIndex((pair,index)=>!pair.buff.equals(before.pairs[index].buff)||pair.uid!==before.pairs[index].uid);
+  if(changed>=0)fail({requested_role:'support.iterator_pair',expected_key:changed,actual_key:changed,
+   expected_uid:before.pairs[changed].uid,actual_uid:view.pairs[changed].uid,
+   expected_alias:atomicShieldWitnessAlias(frame,before.pairs[changed].buff),actual_alias:atomicShieldWitnessAlias(frame,view.pairs[changed].buff)},'receiver_changed');
+  if(role==='forward_move_next'){
+   const b=result.toInt32()&255;
+   if(view.cursor!==before.cursor+1||b!==Number(view.cursor<view.count)||view.disposed!==0)
+    atomicShieldScalarReject(call.chainFrame,call,'leave','enum_state',{requested_role:'support.iterator_move',entry_count:before.count,return_count:view.count,
+     entry_cursor:before.cursor,return_cursor:view.cursor,entry_disposed:before.disposed,return_disposed:view.disposed,return_result:b},'tail_order');
+   call.chainEnumeration.currentReady=!!b;
+  }else if(role==='list_get_current'){
+   const pair=view.pairs[view.cursor],out=call.chainArgs[0];
+   if(view.cursor!==before.cursor||view.disposed!==0||!out.readPointer().equals(pair.buff)||out.add(8).readU32()!==pair.uid)
+    atomicShieldScalarReject(call.chainFrame,call,'leave','enum_state',{requested_role:'support.iterator_current',entry_cursor:before.cursor,return_cursor:view.cursor,
+     entry_disposed:before.disposed,return_disposed:view.disposed,expected_uid:pair.uid,actual_uid:out.add(8).readU32(),expected_alias:atomicShieldWitnessAlias(call.chainFrame,pair.buff),actual_alias:atomicShieldWitnessAlias(call.chainFrame,out.readPointer())},'receiver_changed');
+   call.chainEnumeration.current=pair;call.chainEnumeration.currentReady=false;
+  }else if(role==='forward_dispose'){
+   if(view.disposed!==1||!call.chainParentDispose?.chainClosed)atomicShieldScalarReject(call.chainFrame,call,'leave','enum_state',{
+    requested_role:'support.iterator_dispose',entry_disposed:before.disposed,return_disposed:view.disposed,entry_count:Number(!!call.chainParentDispose?.chainClosed)},'tail_order');
+   chain.enumerators.splice(chain.enumerators.indexOf(call.chainEnumeration),1);
+   call.chainEnumeration.owner.chainEnumClosed=(call.chainEnumeration.owner.chainEnumClosed??0)+1;
+  }
+ }
+ return true;
+}
+function atomicShieldChainHelperExit(call,result){
+ const d=call.chainDescriptor,role=d.role,parent=call.chainHelperParent,p=parent?.chainDescriptor?.role;
+ if(!call.chainHelper)return false;
+ const r=call.chainReceiver,b=result.toInt32()&255,frame=call.chainFrame;
+ const fail=(facts,reason='action_unverified')=>atomicShieldScalarReject(frame,call,'leave','finish_state',{requested_role:'support.'+role,...facts},reason);
+ const identity=(expected,actual)=>({expected_alias:atomicShieldWitnessAlias(frame,expected),actual_alias:atomicShieldWitnessAlias(frame,actual)});
+ if(role==='buff_context'||role==='container_context'){
+  const child=role==='buff_context'?'container_context':'controller_context';
+  if(call.chainHelperCounts?.[child]!==1)fail({entry_count:1,return_count:call.chainHelperCounts?.[child]??0},'receiver_changed');
+  if(!call.chainChildContext)fail({status:'unavailable'},'receiver_changed');
+  if(!result.equals(call.chainChildContext))fail(identity(call.chainChildContext,result),'receiver_changed');
+  parent.chainChildContext=result;if(p==='buff_core')parent.chainContext=result;
+ }else if(role==='controller_context'){
+  if(result.isNull())fail({actual_alias:0},'receiver_changed');
+  const expected=r.add(0x88).readPointer();if(!result.equals(expected))fail(identity(expected,result),'receiver_changed');
+  const klass=result.readPointer();if(!klass.equals(atomicShieldTotalMethods.classes.Context))fail(identity(atomicShieldTotalMethods.classes.Context,klass),'receiver_changed');
+  parent.chainChildContext=result;if(p==='buff_core'&&parent.chainContext&&!parent.chainContext.equals(result))fail(identity(parent.chainContext,result),'receiver_changed');
+ }else if(role==='buff_owner'||role==='container_owner'){
+  const expected=role==='buff_owner'?call.chainChildOwner:r.add(0x10).readPointer();
+  if(role==='buff_owner'&&call.chainHelperCounts?.container_owner!==1)fail({entry_count:1,return_count:call.chainHelperCounts?.container_owner??0},'tail_missing');
+  if(!expected)fail({status:'unavailable'},'receiver_changed');
+  if(!result.equals(expected))fail(identity(expected,result),'receiver_changed');
+  if(!result.equals(frame.scope.target))fail(identity(frame.scope.target,result),'receiver_changed');
+  parent.chainChildOwner=result;if(p==='buff_core')parent.chainTarget=result;
+ }else if(role==='buff_source'){
+  const source=r.add(0x18).readPointer();
+  if(source.isNull())fail({actual_alias:0},'identity_changed');
+  const native=source.add(0x10).readPointer();if(native.isNull())fail({actual_alias:0,actual_key:0x10},'identity_changed');
+  const fresh=source.add(0x18).readU32(),cached=r.add(0x20).readU32();
+  if(fresh!==cached)fail({expected_uid:cached,actual_uid:fresh},'identity_changed');
+  if(!result.equals(source))fail(identity(source,result),'identity_changed');
+  if(p==='buff_core')parent.chainSource=result;
+ }else if(role==='buff_uid'){
+  const actual=result.toInt32()>>>0,expected=r.add(0x218).readU32();
+  if(actual!==expected)fail({expected_uid:expected,actual_uid:actual},'identity_changed');
+  if(p==='buff_actions'){parent.chainUidCount=(parent.chainUidCount??0)+1;if(parent.chainUid!==undefined&&parent.chainUid!==actual)fail({expected_uid:parent.chainUid,actual_uid:actual},'identity_changed');parent.chainUid=actual;}
+ }else if(role==='buff_is_finished'){
+  const executing=r.add(0x1f9).readU8();if(executing!==0)fail({actual_key:0x1f9,entry_result:0,return_result:executing});
+  if(![0,1].includes(b))fail({return_result:b});
+  const finished=r.add(0x1fa).readU8();if(b!==finished)fail({entry_finished:finished,return_result:b});
+  parent.chainFinished=!!b;
+ }else if(role==='buff_is_enabled'){
+  if(![0,1].includes(b))fail({return_result:b});
+  const enabled=r.add(0x1fe).readU8();if(b!==enabled)fail({entry_enabled:enabled,return_result:b});parent.chainEnabled=!!b;
+ }else if(role==='buff_finished_or_disabled'){
+  if(![0,1].includes(b)||call.chainFinished===undefined||b!==Number(call.chainFinished||!call.chainEnabled)||
+    call.chainHelperCounts?.buff_is_finished!==1||(call.chainHelperCounts?.buff_is_enabled??0)!==Number(!call.chainFinished))fail({return_result:b,
+     ...(call.chainFinished===undefined?{status:'unavailable'}:{entry_finished:Number(call.chainFinished),entry_count:call.chainHelperCounts?.buff_is_finished??0,
+       return_count:call.chainHelperCounts?.buff_is_enabled??0}),...(call.chainEnabled===undefined?{}:{entry_enabled:Number(call.chainEnabled)})});
+ }else if(role==='container_valid'){
+  if(call.chainEnumCount!==1||call.chainEnumClosed!==1||![0,1].includes(b))fail({entry_count:call.chainEnumCount??0,return_count:call.chainEnumClosed??0,return_result:b},'tail_missing');
+ }else if(role==='target_alive'){
+  if(call.chainHelperCounts?.state_running!==1||call.chainRunning===undefined)fail({entry_count:1,return_count:call.chainHelperCounts?.state_running??0,status:'unavailable'});
+  const expected=Number(call.chainRunning&&r.add(0x40).readS64()>0);
+  if(b!==expected||![0,1].includes(b))fail({entry_result:expected,return_result:b});parent.chainAlive=!!b;
+ }else if(role==='state_running'){
+  if(call.chainReceiver.add(0x48).readS32()!==call.chainStateId||!call.chainReceiver.add(0x30).readPointer().equals(call.chainDictionary)||
+    ![0,1].includes(b)||call.chainContainsCount!==Number(call.chainStateId>0)||b!==(call.chainStateId>0?call.chainContainsResult:0))
+   atomicShieldScalarReject(call.chainFrame,call,'leave','state_branch',{state_id:call.chainStateId,state_id_after:call.chainReceiver.add(0x48).readS32(),
+    entry_count:call.chainContainsCount,return_count:Number(call.chainStateId>0),entry_result:call.chainContainsResult??0,return_result:b,
+    expected_alias:atomicShieldWitnessAlias(call.chainFrame,call.chainDictionary),actual_alias:atomicShieldWitnessAlias(call.chainFrame,call.chainReceiver.add(0x30).readPointer())});
+  parent.chainRunning=!!b;
+ }else if(role==='state_contains'){
+  const closing=atomicShieldStateDefault(call.chainArgs[2],call,'leave');
+  if(![0,1].includes(b))fail({return_result:b},'virtual_unverified');
+  const comparer=r.add(0x30).readPointer();if(!comparer.isNull())fail({expected_alias:0,actual_alias:atomicShieldWitnessAlias(frame,comparer)},'virtual_unverified');
+  const changed=Object.keys(closing).find(key=>!closing[key].equals(call.chainDefault[key]));
+  if(changed)fail({expected_name:changed,...identity(call.chainDefault[changed],closing[changed])},'virtual_unverified');
+  parent.chainContainsResult=b;
+ }else if(role==='target_root_tile'){
+  const expected=r.add(0x398).readPointer();if(!result.equals(expected))fail(identity(expected,result),'receiver_changed');parent.chainTile=result;
+ }else if(role==='context_begin'){
+  if(!result.equals(r))fail(identity(r,result),'receiver_changed');
+ }else if(role.startsWith('context_set_'))parent.chainSetDone.add(role);
+ else if(role==='target_attributes'){
+  if(result.isNull())fail({actual_alias:0},'receiver_changed');
+  const expected=r.add(0xb0).readPointer();if(!result.equals(expected))fail(identity(expected,result),'receiver_changed');parent.chainAttributes=result;
+ }else if(role==='attribute_remove'&&!call.chainFeedback){
+  if(call.chainMaskCount!==5)fail({entry_count:5,return_count:call.chainMaskCount??0},'tail_missing');parent.chainAttributesRemoved++;
+ }else if(d.maskOffset!==undefined){const raw=BigInt(result.toString());if(raw!==0n)fail({expected_bits:'0',actual_bits:String(BigInt.asIntN(64,raw))});call.chainMaskOwner.chainMaskCount=(call.chainMaskOwner.chainMaskCount??0)+1;
+ }else if(role==='buff_update_enabled'){
+  const enabled=r.add(0x1fe).readU8();if(enabled!==0)fail({return_enabled:enabled});
+  for(const [key,expected,actual]of [['disable_actions',1,call.chainDisableActions],['attributes_removed',1,call.chainAttributesRemoved],
+   ['buff_owner',2,call.chainHelperCounts?.buff_owner],['target_attributes',1,call.chainHelperCounts?.target_attributes],['attribute_remove',1,call.chainHelperCounts?.attribute_remove]])
+   if(actual!==expected)fail({expected_name:key,entry_count:expected,return_count:actual??0});
+ }
+ return true;
+}
+function atomicShieldChainEnter(call,args,descriptor){
+ call.chainDescriptor=descriptor;call.tid=call.threadId;
+ const frame=atomicShieldTotalCurrent(call.tid);if(!frame)return;
+ call.chainFrame=frame;const state=frame.shieldTotalState,chain=state.chain;
+ if(descriptor.diagnosticOnly){atomicShieldTotalFail(frame,'action_unverified','action_util',null,atomicShieldTotalClassIndices.get(descriptor.klass.toString()));return;}
+ if(!state||frame.shieldTotalCapture.reason)return;
+ try{
+  if(descriptor.methodInfoArg!==undefined){
+   if(descriptor.role==='state_contains'&&chain.stack.at(-1)?.chainDescriptor.role!=='state_running'){call.chainIgnored=true;return;}
+   const binding=probeAdapter.captureAuthorityRead?.('support.generic_binding',()=>args[descriptor.methodInfoArg].add(0x20).readPointer());
+   if(!binding?.available)atomicShieldTotalReject('capture_unavailable');
+   if(!binding.value.equals(descriptor.klass)){call.chainIgnored=true;return;}
+   if(descriptor.role==='state_contains'){
+    const receiver=probeAdapter.captureAuthorityRead?.('support.generic_receiver',()=>args[0].readPointer());
+    if(!receiver?.available)atomicShieldTotalReject('capture_unavailable');
+    if(!receiver.value.equals(descriptor.klass)){call.chainIgnored=true;return;}
+   }
+  }
+  atomicShieldChainNative(call);call.chainWhen=atomicShieldChainClock(call);
+  atomicShieldTotalGuard(descriptor.klass,descriptor.hotfix);
+  call.chainArgs=Array.from({length:descriptor.argCount},(_,i)=>args[i]);
+  const role=descriptor.role,top=chain.stack.at(-1),block=chain.blocks.at(-1);
+  if(descriptor.receiverArg!==undefined){
+   call.chainReceiver=args[descriptor.receiverArg];if(call.chainReceiver.isNull())atomicShieldTotalReject('receiver_changed');
+   call.chainClass=call.chainReceiver.readPointer();
+   if(descriptor.slot!==undefined){const actual=call.chainClass.add(0x140+descriptor.slot*16).readPointer();
+    if(!actual.equals(descriptor.address))atomicShieldScalarReject(frame,call,'entry',descriptor.key==='ForwardEnumerator'?'enum_state':'identity_state',{
+     requested_role:'support.receiver_virtual',expected_key:descriptor.slot,actual_key:descriptor.slot,expected_code:descriptor.rva,actual_code:atomicShieldWitnessRva(actual)},'virtual_unverified');}
+  }
+  if(descriptor.modifierArg!==undefined){
+   call.chainModifier=args[descriptor.modifierArg];atomicShieldTotalIdentity(frame,call.chainModifier,call.chainWhen,true);
+   call.chainModifierBytes=atomicShieldChainBytes(call.chainModifier,0x98);
+  }
+  if(descriptor.key==='Buff'){
+   call.chainBuffUid=call.chainReceiver.add(0x218).readU32();call.chainBuffKey=str(call.chainReceiver.add(0x208).readPointer());
+   if(!call.chainBuffUid||!call.chainBuffKey||call.chainBuffKey.length>200)atomicShieldTotalReject('receiver_changed');
+  }
+  call.chainEnum=atomicShieldChainEnumEnter(call,args,top,chain,state);
+  call.chainHelper=!call.chainEnum&&atomicShieldChainHelperEnter(call,top,chain,state,args);
+  if(call.chainHelper||call.chainEnum){/* Finite own helper checks above; closure below is shared. */}
+  else if(role==='block_notify'){
+   if(!block||block.totalExpectedLocal===undefined||!call.chainReceiver.equals(frame.scope.target))atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,block);
+   const expected=block.totalBlockEntryBytes.slice(),reason=block.totalBlockNodeBytes[0x1b]?4:3;
+   atomicShieldChainWrite(expected,0x50,block.totalExpectedLocal);atomicShieldChainWrite(expected,0x64,0,4);atomicShieldChainWrite(expected,0x70,reason,4);
+   atomicShieldRequireCopy(frame,call,'entry','block_notify_copyback',expected,call.chainModifierBytes);
+   call.chainBlock=block;call.chainExpectedModifier=call.chainModifierBytes;call.chainContainerCount=0;
+   block.totalNotifyCount=(block.totalNotifyCount??0)+1;
+  }else if(role==='block_container'){
+   if(top?.chainDescriptor.role!=='block_notify'||!call.chainModifier.equals(top.chainModifier))atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainOwner=top;call.chainExpectedModifier=call.chainModifierBytes;top.chainContainerCount++;
+   if(state.container&&!call.chainReceiver.equals(state.container))atomicShieldTotalReject('receiver_changed');
+  }else if(role==='block_buff'){
+   if(top?.chainDescriptor.role!=='block_container'||!call.chainModifier.equals(top.chainModifier))atomicShieldTotalReject('tail_order');
+   const enumeration=chain.enumerators?.findLast(item=>item.owner===top);
+   if(!enumeration?.current||!enumeration.current.buff.equals(call.chainReceiver)||enumeration.current.uid!==call.chainBuffUid)atomicShieldTotalReject('receiver_changed');
+   atomicShieldChainParent(call,top);call.chainOwner=top;call.chainExpectedModifier=call.chainModifierBytes;
+   atomicShieldRequireCopy(frame,call,'entry','block_buff_copyback',top.chainExpectedModifier,call.chainModifierBytes);
+  }else if(role==='buff_finish'){
+   // OnFinish owns no Modifier argument. Its Context/Snapshot domain remains
+   // detached even when the callback happens inside this damage root.
+   if(top?.chainDescriptor.role!=='container_finish'||!call.chainReceiver.equals(top.chainFinishBuff)||args[1].toInt32()!==top.chainFinishArg)atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainOwner={kind:'detached',buff:call.chainReceiver};
+   call.chainFinishBefore=call.chainReceiver.add(0x1fb).readU8();call.chainFinishActions=0;
+  }else if(role==='container_check_finished'){
+   const owner=top?.chainDescriptor.role==='block_container'?top:state.stack.at(-1);
+   if(!(top?.chainDescriptor.role==='block_container'||owner?.totalDescriptor.role==='buff_container')||!call.chainReceiver.equals(state.container))atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,owner);
+   if(chain.contexts.some(lease=>lease.owner===owner))atomicShieldTotalReject('tail_order');
+   call.chainContainerOwner=owner;
+  }else if(role==='container_remove_finished'){
+   if(top?.chainDescriptor.role!=='container_check_finished'||!call.chainReceiver.equals(top.chainReceiver))atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainFinishBuff=args[1];
+  }else if(role==='container_finish'){
+   if(top?.chainDescriptor.role!=='container_remove_finished'||!call.chainReceiver.equals(top.chainReceiver)||!args[1].equals(top.chainFinishBuff)||args[2].toInt32()!==1||args[3].toInt32()!==1||args[4].toInt32()!==0)atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainFinishBuff=args[1];call.chainFinishArg=args[4].toInt32();
+  }else if(role==='finish_execute'){
+   const dispatch=state.stack.at(-1);
+   if(dispatch?.totalDescriptor.role!=='action_dispatch'||dispatch.totalActionKind!=='finish'||!call.chainReceiver.equals(dispatch.totalNode)||!args[3].equals(dispatch.totalSnapshot))atomicShieldTotalReject('action_unverified');
+   atomicShieldChainParent(call,dispatch);call.chainOwner=dispatch;call.chainModifierBytes=atomicShieldChainBytes(args[3].add(0x20),0x98);
+   call.chainFinishBuff=args[3].add(0x10).readPointer();call.chainMarkCount=0;
+   if(call.chainReceiver.add(0x10).readU8()!==0||call.chainReceiver.add(0x11).readU8()!==0)atomicShieldTotalReject('action_unverified');
+  }else if(role==='buff_mark'){
+   call.chainMarkBefore=call.chainReceiver.add(0x1fa).readU8();call.chainMarkParent=top?.chainDescriptor.role==='finish_execute'?top:null;
+   if(call.chainMarkParent){
+    atomicShieldChainParent(call,top);if(!call.chainReceiver.equals(top.chainFinishBuff)||args[1].toInt32()!==0)atomicShieldTotalReject('action_unverified');
+    top.chainMarkCount++;
+   }else if(call.chainMarkBefore!==1||top?.chainDescriptor.role!=='container_finish'||!call.chainReceiver.equals(top.chainFinishBuff))atomicShieldTotalReject('action_unverified');
+   else atomicShieldChainParent(call,top);
+  }else if(role==='buff_actions'){
+   call.chainEvent=args[descriptor.eventArg].toInt32();
+   if(args[3].toInt32()!==1)atomicShieldTotalReject('action_unverified');
+   call.chainReentry=atomicShieldChainReentry(call.chainReceiver,call.chainEvent,call,'entry');
+   if(call.chainReentry.limited&&call.chainReentry.depths.bytes[call.chainEvent]>=call.chainReentry.limits.bytes[call.chainEvent])
+    atomicShieldScalarReject(frame,call,'entry','reentry_state',{event_code:call.chainEvent,entry_enabled:call.chainReentry.enabled,entry_limit:call.chainReentry.limits.bytes[call.chainEvent],entry_depth:call.chainReentry.depths.bytes[call.chainEvent]});
+   if(top?.chainDescriptor.role==='block_buff'){
+    if(call.chainEvent!==54||!call.chainReceiver.equals(top.chainReceiver)||top.chainValidatedEvent!==54)atomicShieldTotalReject('action_unverified');
+    atomicShieldChainParent(call,top);call.chainOwner={kind:'event54',buff:top.chainReceiver,modifierBytes:top.chainModifierBytes,callback:top};
+   }else if(top?.chainDescriptor.role==='buff_finish'){
+    if(call.chainEvent!==1||!call.chainReceiver.equals(top.chainReceiver))atomicShieldTotalReject('action_unverified');
+    atomicShieldChainParent(call,top);call.chainOwner=top.chainOwner;top.chainFinishActions++;
+   }else if(top?.chainDescriptor.role==='buff_update_enabled'){
+    if(call.chainEvent!==25||!call.chainReceiver.equals(top.chainReceiver))atomicShieldTotalReject('action_unverified');
+    atomicShieldChainParent(call,top);call.chainOwner={kind:'detached',buff:call.chainReceiver};top.chainDisableActions++;
+   }else if(top?.chainDescriptor.role==='buff_mark'){
+    if(call.chainEvent!==111||!call.chainReceiver.equals(top.chainReceiver)||top.chainValidatedEvent!==111)atomicShieldTotalReject('action_unverified');
+    atomicShieldChainParent(call,top);call.chainOwner={kind:'detached',buff:call.chainReceiver};
+   }else{
+    const owner=chain.buffOwner;
+    if(call.chainEvent!==10||!owner||!call.chainReceiver.equals(owner.totalBuffReceiver)||owner.chainValidatedEvent!==10)atomicShieldTotalReject('action_unverified');
+    atomicShieldChainParent(call,owner);call.chainOwner={kind:'root_buff',buff:call.chainReceiver,modifierBytes:owner.totalBuffEntryBytes,callback:owner};
+   }
+  }else if(role==='buff_core'){
+   if(top?.chainDescriptor.role!=='buff_actions'||!call.chainReceiver.equals(top.chainReceiver)||args[descriptor.eventArg].toInt32()!==top.chainEvent||args[4].toInt32()!==top.chainEvent||args[3].toInt32()!==1)atomicShieldTotalReject('action_unverified');
+   call.chainReentry=atomicShieldChainReentry(call.chainReceiver,top.chainEvent,call,'entry');
+   atomicShieldRequireReentry(frame,call,'entry',top.chainReentry,call.chainReentry,top.chainReentry.limited?1:0);
+   atomicShieldChainParent(call,top);call.chainEvent=top.chainEvent;call.chainOwner=top.chainOwner;call.chainCoreParent=top;call.chainSnapshotCount=0;
+   if(top.chainCoreCount)atomicShieldTotalReject('action_unverified');top.chainCoreCount=1;
+  }else if(role==='context_snapshot'){
+   if(top?.chainDescriptor.role!=='buff_core')atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainCore=top;
+   if(!top.chainContext?.equals(call.chainReceiver)||!top.chainBegin?.chainClosed||!top.chainSetDone||
+     !['context_set_buff','context_set_source','context_set_target',...(top.chainAlive?['context_set_tile']:[])].every(role=>top.chainSetDone.has(role)))atomicShieldTotalReject('tail_missing');
+   const lease=chain.contexts.findLast(item=>item.context.equals(call.chainReceiver));
+   if(top.chainOwner.kind!=='detached'&&!lease)atomicShieldTotalReject('action_unverified');
+   call.chainContextLease=lease??null;
+  }else if(role==='context_modifier'){
+   call.chainGuard=args[0];call.chainContext=call.chainGuard.readPointer();
+   if(call.chainContext.isNull()||!call.chainContext.readPointer().equals(atomicShieldTotalMethods.classes.Context))atomicShieldTotalReject('receiver_changed');
+   const parent=top?.chainDescriptor.role==='block_container'?top:state.stack.at(-1);
+   if(!(top?.chainDescriptor.role==='block_container'||parent?.totalDescriptor.role==='buff_container'))atomicShieldTotalReject('tail_order');
+   if(!parent.chainBegin?.chainClosed||!parent.chainBegin.chainReceiver.equals(call.chainContext))atomicShieldTotalReject('tail_missing');
+   atomicShieldChainParent(call,parent);
+   call.chainContextOwner=parent;
+   const expected=top?.chainDescriptor.role==='block_container'?top.chainExpectedModifier:state.originalBytes;
+   atomicShieldRequireCopy(frame,call,'entry','context_modifier_input',expected,call.chainModifierBytes);
+  }else if(role==='context_dispose'){
+   call.chainGuard=args[0];call.chainContext=call.chainGuard.readPointer();
+   if(top?.chainDescriptor.role==='buff_core'){
+    if(!top.chainCoreGuard?.equals(call.chainGuard)||!top.chainContext?.equals(call.chainContext))atomicShieldTotalReject('tail_order');
+    atomicShieldChainParent(call,top);call.chainCore=top;
+   }
+   call.chainContextLease=chain.contexts.find(item=>item.guard.equals(call.chainGuard))??null;
+   if(call.chainContextLease&&!call.chainContextLease.context.equals(call.chainContext))atomicShieldTotalReject('receiver_changed');
+  }else if(role==='effect'){
+   if(!block)atomicShieldTotalReject('tail_order');atomicShieldChainParent(call,block);
+   call.chainBlock=block;block.totalEffectCount=(block.totalEffectCount??0)+1;
+   call.chainTarget=args[descriptor.targetArg];call.chainSource=args[descriptor.sourceArg];
+   if(!call.chainTarget.equals(frame.scope.target))atomicShieldTotalReject('receiver_changed');
+  }else if(role==='effect_direction'){
+   if(top?.chainDescriptor.role!=='effect')atomicShieldTotalReject('tail_order');atomicShieldChainParent(call,top);
+   call.chainTarget=args[descriptor.targetArg];call.chainSource=args[descriptor.sourceArg];
+   if(!call.chainTarget.equals(top.chainTarget)||!call.chainSource.equals(top.chainSource))atomicShieldTotalReject('receiver_changed');
+   call.chainOwner=top;top.chainDirectionCount=(top.chainDirectionCount??0)+1;call.chainIgnoreCount=0;
+   // Source effect hooks are a separate virtual domain. They remain unknown
+   // until their own exact implementation and input receipt are available.
+   if(!call.chainSource.isNull())atomicShieldTotalReject('virtual_unverified');
+  }else if(role==='effect_ignore'){
+   if(top?.chainDescriptor.role!=='effect_direction'||!call.chainReceiver.equals(top.chainTarget))atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainOwner=top;top.chainIgnoreCount++;call.chainGetterCount=0;call.chainAnimatorCount=0;
+  }else if(role==='effect_animator'){
+   if(top?.chainDescriptor.role!=='effect_ignore'||!top.chainAnimator?.equals(call.chainReceiver))atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,top);call.chainOwner=top;top.chainAnimatorCount++;
+   if(descriptor.key==='EmptyAnimator'&&!call.chainReceiver.add(0x68).readPointer().isNull())atomicShieldTotalReject('virtual_unverified');
+  }else if(role==='buff_valid'){
+   call.chainEvent=args[descriptor.eventArg].toInt32();
+   const parent=top??chain.buffOwner;
+   const event=top?.chainDescriptor.role==='container_valid'?top.chainArgs[1].toInt32():top?.chainDescriptor.role==='block_buff'?54:top?.chainDescriptor.role==='buff_mark'?111:10;
+   if(!parent||![10,54,111].includes(call.chainEvent)||call.chainEvent!==event||parent.chainReceiver&&!parent.chainReceiver.equals(call.chainReceiver)&&top?.chainDescriptor.role!=='container_valid')atomicShieldTotalReject('tail_order');
+   atomicShieldChainParent(call,parent);call.chainValidParent=parent;
+  }else atomicShieldTotalReject('action_unverified');
+  if(chain.stack.length>=64)atomicShieldTotalReject('capacity');chain.stack.push(call);call.chainEntered=true;
+ }catch(error){atomicShieldTotalCaught(frame,error,atomicShieldChainStage(descriptor.role),'capture_unavailable',call,'entry');}
+}
+function atomicShieldChainExit(call,result){
+ const frame=call.chainFrame;if(!frame||!call.chainEntered)return;
+ const state=frame.shieldTotalState,chain=state.chain,d=call.chainDescriptor,role=d.role;
+ try{
+  if(chain.stack.at(-1)!==call)atomicShieldTotalReject('tail_order');
+  const end=atomicShieldChainClock(call);atomicShieldTotalGuard(d.klass,d.hotfix);
+  if(!sameMitigationTime(call.chainWhen,end))atomicShieldTotalReject('clock_changed');
+  if(call.chainReceiver&&!call.chainReceiver.readPointer().equals(call.chainClass))atomicShieldTotalReject('receiver_changed');
+  if(d.key==='Buff'&&(call.chainReceiver.add(0x218).readU32()!==call.chainBuffUid||str(call.chainReceiver.add(0x208).readPointer())!==call.chainBuffKey))atomicShieldTotalReject('receiver_changed');
+  if(call.chainModifier)atomicShieldTotalIdentity(frame,call.chainModifier,end,true);
+  if(atomicShieldChainEnumExit(call,result,chain)||atomicShieldChainHelperExit(call,result)){/* Owned helper result, never a trace-derived receipt. */}
+  else if(role==='context_modifier'){
+   if(!call.chainGuard.readPointer().equals(call.chainContext))atomicShieldTotalReject('aggregate_changed');
+   atomicShieldRequireCopy(frame,call,'leave','context_modifier_return',call.chainModifierBytes,atomicShieldChainBytes(call.chainModifier,0x98));
+   const previous=chain.contexts.find(item=>item.guard.equals(call.chainGuard));
+   if(previous){if(previous.owner!==call.chainContextOwner)atomicShieldTotalReject('tail_order');previous.modifierBytes=call.chainModifierBytes;previous.context=call.chainContext;}
+   else{if(chain.contexts.length>=64)atomicShieldTotalReject('capacity');chain.contexts.push({guard:call.chainGuard,context:call.chainContext,modifierBytes:call.chainModifierBytes,owner:call.chainContextOwner});}
+  }else if(role==='context_dispose'){
+   if(!call.chainGuard.readPointer().equals(call.chainContext))atomicShieldTotalReject('receiver_changed');
+   if(call.chainContextLease){const index=chain.contexts.indexOf(call.chainContextLease);
+    if(chain.contexts.slice(index+1).some(lease=>lease.context.equals(call.chainContext)))atomicShieldTotalReject('tail_order');chain.contexts.splice(index,1);}
+   if(call.chainCore)call.chainCore.chainDisposed=true;
+  }else if(role==='context_snapshot'){
+   const bytes=atomicShieldChainBytes(call.chainArgs[0],0x100),mod=bytes.slice(0x20,0xb8);
+   if(call.chainContextLease)atomicShieldRequireCopy(frame,call,'leave','context_snapshot_copy',call.chainContextLease.modifierBytes,mod);
+   const core=call.chainCore;if(core.chainSnapshotCount++)atomicShieldTotalReject('action_unverified');
+   const out=call.chainArgs[0];
+   if(!out.readPointer().equals(core.chainSource)||!out.add(8).readPointer().equals(core.chainTarget)||!out.add(0x10).readPointer().equals(core.chainReceiver))atomicShieldTotalReject('receiver_changed');
+   core.chainSeed={bytes,modifierBytes:mod,context:call.chainReceiver};
+  }else if(role==='buff_core'){
+   atomicShieldRequireReentry(frame,call,'leave',call.chainReentry,atomicShieldChainReentry(call.chainReceiver,call.chainEvent,call,'leave'));
+   const output=atomicShieldChainBytes(call.chainArgs[0],0x100);
+   const helpers={buff_context:1,context_begin:1,context_set_buff:1,buff_source:2,context_set_source:1,buff_owner:call.chainAlive?4:3,
+    context_set_target:1,target_alive:1,controller_context:1,target_root_tile:Number(call.chainAlive),context_set_tile:Number(call.chainAlive)};
+   if(Object.entries(helpers).some(([role,count])=>(call.chainHelperCounts?.[role]??0)!==count))atomicShieldTotalReject('tail_missing');
+   if(!call.chainDisposed)atomicShieldTotalReject('action_unverified');
+   atomicShieldRequireCopy(frame,call,'leave','core_action_output',call.chainActionOutput,output,'action_unverified','snapshot');
+   call.chainCoreParent.chainOutput=output;call.chainCoreParent.chainHolder=call.chainActionHolder;
+  }else if(role==='buff_actions'){
+   atomicShieldRequireReentry(frame,call,'leave',call.chainReentry,atomicShieldChainReentry(call.chainReceiver,call.chainEvent,call,'leave'));
+   const output=atomicShieldChainBytes(call.chainArgs[0],0x100);
+   if(call.chainCoreCount!==1||call.chainReentry.limited&&call.chainUidCount!==2)atomicShieldTotalReject('action_unverified');
+   atomicShieldRequireCopy(frame,call,'leave','action_output',call.chainOutput,output,'action_unverified','snapshot');
+   if(call.chainOwner.callback)call.chainOwner.callback.chainActionResult={bytes:output.slice(0x20,0xb8),holder:call.chainHolder};
+  }else if(role==='finish_execute'){
+   if((result.toInt32()&255)!==1||call.chainMarkCount!==1)atomicShieldTotalReject('action_unverified');
+   atomicShieldRequireCopy(frame,call,'leave','finish_snapshot_unchanged',call.chainModifierBytes,atomicShieldChainBytes(call.chainArgs[3].add(0x20),0x98),'action_unverified');
+   call.chainOwner.totalFinishCertified=true;
+  }else if(role==='buff_mark'){
+   if(call.chainReceiver.add(0x1fa).readU8()!==1||call.chainMarkBefore===0&&(call.chainValidatedEvent!==111||!call.chainUpdate?.chainClosed))atomicShieldTotalReject('action_unverified');
+  }else if(role==='buff_finish'){
+   const after=call.chainReceiver.add(0x1fb).readU8(),returned=result.toInt32()&255;
+   if(after!==1||call.chainFinishActions!==(call.chainFinishBefore?0:1)||returned!==(call.chainFinishBefore?0:1))
+    atomicShieldScalarReject(frame,call,'leave','finish_state',{entry_finished:call.chainFinishBefore,return_finished:after,entry_count:call.chainFinishActions,return_count:call.chainFinishBefore?0:1,return_result:returned});
+  }else if(role==='block_buff'){
+   const output=atomicShieldChainBytes(call.chainModifier,0x98),expected=call.chainActionResult?.bytes??call.chainModifierBytes;
+   atomicShieldRequireCopy(frame,call,'leave','block_buff_copyback',expected,output);
+   call.chainOwner.chainExpectedModifier=output;
+  }else if(role==='block_container'){
+   const output=atomicShieldChainBytes(call.chainModifier,0x98);
+   atomicShieldRequireCopy(frame,call,'leave','block_container_copyback',call.chainExpectedModifier,output);
+   call.chainOwner.chainExpectedModifier=output;
+  }else if(role==='block_notify'){
+   const output=atomicShieldChainBytes(call.chainModifier,0x98);
+   if(call.chainContainerCount!==1)atomicShieldTotalReject('aggregate_changed');
+   atomicShieldRequireCopy(frame,call,'leave','block_notify_copyback',call.chainExpectedModifier,output);
+   call.chainBlock.totalLocalAfterNotify=output;
+  }else if(role==='effect'){
+   if(call.chainDirectionCount!==1)atomicShieldTotalReject('tail_missing');
+  }else if(role==='effect_direction'){
+   if(call.chainIgnoreCount!==1)atomicShieldTotalReject('tail_missing');
+  }else if(role==='effect_ignore'){
+   if((result.toInt32()&255)!==0||call.chainGetterCount!==2||call.chainAnimatorCount!==1)atomicShieldTotalReject('tail_missing');
+  }else if(role==='effect_animator'){
+   if((result.toInt32()&255)!==0||d.key==='EmptyAnimator'&&!call.chainReceiver.add(0x68).readPointer().isNull())atomicShieldTotalReject('virtual_unverified');
+  }else if(role==='buff_valid'){
+   if(![0,1].includes(result.toInt32()&255))atomicShieldTotalReject('action_unverified');
+   call.chainValidParent.chainValidatedEvent=call.chainEvent;
+  }
+ }catch(error){atomicShieldTotalCaught(frame,error,atomicShieldChainStage(role),'capture_unavailable',call,'leave');}
+ finally{if(chain.stack.at(-1)===call)chain.stack.pop();call.chainClosed=true;}
+}
+function atomicShieldChainBindActions(frame,call){
+ const core=frame.shieldTotalState.chain.stack.at(-1);
+ if(core?.chainDescriptor.role!=='buff_core'){
+  // These already-supported neutral helpers own no damage holder. Their
+  // existing closure separately proves exact OR/empty work, unchanged raw
+  // counters and no Block; it never contributes a layer or repairs a gap.
+  const count=atomicShieldTotalActionCount(call.totalActions,call);
+  if(count===0||count===1&&atomicShieldTotalActionNode(call.totalActions.add(0x20).readPointer()).kind==='set_flag'){
+   call.totalNeutralSnapshot=atomicShieldChainBytes(call.totalSnapshot,0x100,'total.raw_snapshot');return null;
+  }
+ }
+ if(core?.chainDescriptor.role!=='buff_core'||!core.chainSeed||core.chainActionHolder)atomicShieldTotalReject('action_unverified');
+ atomicShieldChainParent(call,core);
+ const bytes=atomicShieldChainBytes(call.totalSnapshot,0x100,'total.raw_snapshot');
+ atomicShieldRequireCopy(frame,call,'entry','action_seed',core.chainSeed.bytes,bytes,'aggregate_changed','snapshot');
+ if(!call.totalSnapshot.add(0x10).readPointer().equals(core.chainReceiver))atomicShieldTotalReject('aggregate_changed');
+ const holder={raw:atomicShieldChainBits(bytes,0x70),bytes,owner:core.chainOwner,core,snapshot:call.totalSnapshot};
+ core.chainActionHolder=holder;call.totalHolder=holder;return holder;
 }
 function atomicShieldTotalRole(call,args,descriptor){
+ atomicShieldChainNative(call);
  call.totalDescriptor=descriptor;call.tid=call.threadId;
  if(descriptor.role==='lua')atomicShieldTotalInvalidateOpen('writer_observed','lua');
  if(descriptor.role==='reset_action'||descriptor.role==='unknown_action_util')atomicShieldTotalInvalidateOpen('action_unverified','action_util',null,call.tid);
@@ -525,6 +1541,7 @@ function atomicShieldTotalRole(call,args,descriptor){
    state.sp=call.totalReceiver.add(0xf8).readPointer();
   }else if(role==='sp'){
    if(top!=='entity'||state.counts.sp||!call.totalReceiver.equals(state.sp))atomicShieldTotalReject('tail_order');
+   call.totalSpBytes=atomicShieldChainBytes(call.totalModifier,0x98,'total.raw_modifier');
   }else if(role==='container_getter'){
    if(top!=='entity'){call.totalFrame=null;return;}
    if(state.counts.sp!==1||!call.totalReceiver.equals(scope.target))atomicShieldTotalReject('tail_order');
@@ -536,15 +1553,24 @@ function atomicShieldTotalRole(call,args,descriptor){
   }else if(role==='cancel'){
    if(top!=='unit'||state.counts.entity!==1||state.counts.cancel)atomicShieldTotalReject('tail_order');
   }else if(role==='getter'){
+   const incidental=atomicShieldChainCurrent(frame,'effect_ignore');
+   if(incidental){
+    atomicShieldChainParent(call,incidental);
+    if(!call.totalReceiver.equals(incidental.chainReceiver))atomicShieldTotalReject('receiver_changed');
+    if(state.stack.length>=64)atomicShieldTotalReject('capacity');call.totalIncidentalGetter=incidental;call.totalEntryRaw=null;
+    state.stack.push(call);call.totalEntered=true;return;
+   }
    if(top!=='unit'||state.cancelled!==false||state.counts.getter||!call.totalReceiver.equals(scope.target))atomicShieldTotalReject('tail_order');
   }else if(role==='animator'){
    if(top!=='unit'||state.counts.getter!==1||state.counts.animator||!call.totalReceiver.equals(state.animator))atomicShieldTotalReject('tail_order');
   }else if(role==='action_util'){
    call.totalSnapshot=args[descriptor.snapshotArg];call.totalActions=args[descriptor.arrayArg];
-   const count=atomicShieldTotalActionCount(call.totalActions);
-   call.totalActionClasses=atomicShieldTotalActionClasses(call.totalActions,count);
-   call.totalActionHeader=atomicShieldTotalArrayHeader(call.totalActions);
-   call.totalActionNodes=atomicShieldTotalActions(call.totalActions);
+   const holder=atomicShieldChainReady?atomicShieldChainBindActions(frame,call):null;
+   call.totalNullActions=!!holder&&call.totalActions.isNull();
+   const count=call.totalNullActions?0:atomicShieldTotalActionCount(call.totalActions,call);
+   call.totalActionClasses=call.totalNullActions?[]:atomicShieldTotalActionClasses(call.totalActions,count);
+   call.totalActionHeader=call.totalNullActions?[]:atomicShieldTotalArrayHeader(call.totalActions);
+   call.totalActionNodes=call.totalNullActions?[]:atomicShieldTotalActions(call.totalActions,call);
    call.totalBlackboard=args[2];call.totalSourceType=args[1].toInt32()>>>0;
    call.totalActionCursor=-1;call.totalPrevious=true;
    call.totalEmptyActions=count===0;
@@ -556,9 +1582,9 @@ function atomicShieldTotalRole(call,args,descriptor){
     // authorize a layer, repair an earlier gap or borrow original pointers.
     call.totalActionRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
     call.totalActionBlocks=frame.shieldTotalCapture.blocks_opened;
-    if(call.totalActionRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
+    if(call.totalActionRaw!==(holder?.raw??state.raw))atomicShieldTotalReject('aggregate_changed');
    }else{
-    const bound=state.buffPending&&call.totalSnapshot?.add(0x10).readPointer().equals(atomicShieldBuffScopes.get(call.tid)?.at(-1)?.buff);
+    const bound=!!holder||state.buffPending&&call.totalSnapshot?.add(0x10).readPointer().equals(atomicShieldBuffScopes.get(call.tid)?.at(-1)?.buff);
     call.totalAuxiliaryFlag=!bound&&count===1&&call.totalActionNodes[0].kind==='set_flag';
     if(!bound&&!call.totalAuxiliaryFlag)atomicShieldTotalReject('action_unverified');
     atomicShieldTotalSourceAllowed(call,call.totalActionNodes[0]);
@@ -588,7 +1614,7 @@ function atomicShieldTotalRole(call,args,descriptor){
    }
    call.totalDispatchOpened=frame.shieldTotalCapture.blocks_opened;
    call.totalDispatchRaw=fixedBits(call.totalSnapshot.add(0x70).readS64());
-   call.totalDispatchStateRaw=state.raw;
+   call.totalDispatchStateRaw=parent.totalHolder?.raw??state.raw;
    if(call.totalActionKind==='set_flag'){
     atomicShieldTotalGuard(atomicShieldTotalMethods.setFlagClass,atomicShieldTotalMethods.setFlagHotfix);
     atomicShieldTotalGuard(atomicShieldTotalMethods.classes.Modifier,atomicShieldTotalMethods.modifierFlagHotfix);
@@ -597,14 +1623,15 @@ function atomicShieldTotalRole(call,args,descriptor){
     call.totalFlagBefore=call.totalSnapshot.add(0x5c).readU32();
     call.totalFlagAfter=(call.totalFlagBefore|(1<<(call.totalFlagIndex&31)))>>>0;
    }
-   if(!parent.totalAuxiliaryFlag&&call.totalDispatchRaw!==state.raw)atomicShieldTotalReject('aggregate_changed');
+   call.totalHolder=parent.totalHolder;
+   if(!parent.totalAuxiliaryFlag&&call.totalDispatchRaw!==(call.totalHolder?.raw??state.raw))atomicShieldTotalReject('aggregate_changed');
   }
   if(state.stack.length>=64)atomicShieldTotalReject('capacity');
   call.totalEntryRaw=descriptor.modifierArg!==undefined?fixedBits(call.totalModifier.add(0x50).readS64()):null;
   state.stack.push(call);call.totalEntered=true;
  }catch(e){
   const first=!frame.shieldTotalCapture.reason;
-  atomicShieldTotalCaught(frame,e,role);
+  atomicShieldTotalCaught(frame,e,role,'capture_unavailable',call,'entry');
   if(first&&call.totalActionClasses){
    frame.shieldTotalCapture.action_classes=[...call.totalActionClasses];
    const trace=frame.scope.shieldTraceRoot;
@@ -626,10 +1653,22 @@ function atomicShieldTotalRoleExit(call,result){
   if(call.totalReceiver&&!call.totalReceiver.readPointer().equals(call.totalClass))atomicShieldTotalReject('receiver_changed');
   if(descriptor.slot!==undefined&&!call.totalClass.add(0x140+descriptor.slot*16).readPointer().equals(descriptor.address))atomicShieldTotalReject('virtual_unverified');
   if(role==='mode_pre'&&(result.toInt32()&255)!==1)atomicShieldTotalReject('tail_order');
+  if(role==='sp')atomicShieldRequireCopy(frame,call,'leave','sp_unchanged',call.totalSpBytes,atomicShieldChainBytes(call.totalModifier,0x98,'total.raw_modifier'));
   if(role==='container_getter'){
    if(result.isNull()||!result.readPointer().equals(atomicShieldTotalMethods.classes.BuffContainer))atomicShieldTotalReject('receiver_changed');
    state.container=result;
   }else if(role==='getter'){
+   if(call.totalIncidentalGetter){
+    const parent=call.totalIncidentalGetter;
+    if(parent.chainClosed||!call.totalReceiver.equals(parent.chainReceiver))atomicShieldTotalReject('tail_order');
+    if(result.isNull())atomicShieldTotalReject('receiver_changed');
+    const implementation=result.readPointer().add(0x3c0).readPointer();
+    if(!atomicShieldTotalMethods.chainHooks.some(h=>h.role==='effect_animator'&&h.address.equals(implementation)))atomicShieldTotalReject('virtual_unverified');
+    if(parent.chainAnimator&&!parent.chainAnimator.equals(result))atomicShieldTotalReject('receiver_changed');parent.chainAnimator=result;
+    parent.chainGetterCount++;
+    if(parent.chainGetterCount>2)atomicShieldTotalReject('tail_order');
+    return;
+   }
    if(result.isNull())atomicShieldTotalReject('receiver_changed');
    const implementation=result.readPointer().add(0x140+36*16).readPointer();
    if(!atomicShieldTotalMethods.hooks.some(h=>h.role==='animator'&&h.address.equals(implementation)))atomicShieldTotalReject('virtual_unverified');
@@ -648,15 +1687,20 @@ function atomicShieldTotalRoleExit(call,result){
        state.cancelled===false?state.counts.getter!==1||state.counts.animator!==1:true))atomicShieldTotalReject('tail_missing');
   }else if(role==='action_util'){
    if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
-   const count=atomicShieldTotalActionCount(call.totalActions);
-   call.totalActionClasses=atomicShieldTotalActionClasses(call.totalActions,count);
-   const nodes=atomicShieldTotalActions(call.totalActions);
-   if(atomicShieldTotalArrayHeader(call.totalActions).some((byte,i)=>byte!==call.totalActionHeader[i])||
+   const count=call.totalNullActions?0:atomicShieldTotalActionCount(call.totalActions,call,'leave');
+   call.totalActionClasses=call.totalNullActions?[]:atomicShieldTotalActionClasses(call.totalActions,count);
+   const nodes=call.totalNullActions?[]:atomicShieldTotalActions(call.totalActions,call,'leave');
+   const header=call.totalNullActions?[]:atomicShieldTotalArrayHeader(call.totalActions);
+   if(header.some((byte,i)=>byte!==call.totalActionHeader[i])||
       nodes.length!==call.totalActionNodes.length||nodes.some((spec,i)=>!spec.node.equals(call.totalActionNodes[i].node)||
-       !spec.klass.equals(call.totalActionNodes[i].klass)))atomicShieldTotalReject('action_unverified');
+       !spec.klass.equals(call.totalActionNodes[i].klass)))atomicShieldScalarReject(frame,call,'leave','action_array',{
+        requested_role:'total.action_array',...atomicShieldArrayFacts(frame,call.totalActionHeader,header),
+        entry_count:call.totalActionNodes.length,return_count:nodes.length,
+        entry_items:call.totalActionNodes.map(spec=>atomicShieldWitnessAlias(frame,spec.node)),
+        return_items:nodes.map(spec=>atomicShieldWitnessAlias(frame,spec.node))});
    if(call.totalEmptyActions){
     if((result.toInt32()&255)!==1)atomicShieldTotalReject('action_unverified');
-    if(fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalActionRaw||state.raw!==call.totalActionRaw||
+    if(fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalActionRaw||(call.totalHolder?.raw??state.raw)!==call.totalActionRaw||
        frame.shieldTotalCapture.blocks_opened!==call.totalActionBlocks)atomicShieldTotalReject('aggregate_changed');
    }else{
     const next=nodes[call.totalActionCursor+1];
@@ -670,16 +1714,29 @@ function atomicShieldTotalRoleExit(call,result){
        frame.shieldTotalCapture.blocks_opened!==call.totalActionBlocks||frame.shieldTotalCapture.blocks_closed!==call.totalActionClosed))
      atomicShieldTotalReject('aggregate_changed');
    }
+   if(call.totalHolder){
+    const output=atomicShieldChainBytes(call.totalSnapshot,0x100,'total.raw_snapshot');
+    atomicShieldRequireCopy(frame,call,'leave','action_snapshot_close',call.totalHolder.bytes,output,'aggregate_changed','snapshot');
+    if(atomicShieldChainBits(output,0x70)!==call.totalHolder.raw)atomicShieldTotalReject('aggregate_changed');
+    call.totalHolder.bytes=output;call.totalHolder.core.chainActionOutput=output;
+   }
+   if(call.totalNeutralSnapshot){
+    const expected=call.totalNeutralSnapshot.slice();
+    if(call.totalAuxiliaryFlag)atomicShieldChainWrite(expected,0x5c,call.totalActionFlags,4);
+    atomicShieldRequireCopy(frame,call,'leave','neutral_snapshot_close',expected,atomicShieldChainBytes(call.totalSnapshot,0x100,'total.raw_snapshot'),'aggregate_changed','snapshot');
+   }
    state.actionPending--;
   }else if(role==='action_dispatch'){
    if(atomicShieldTotalActionNode(call.totalNode).kind!==call.totalActionKind)atomicShieldTotalReject('action_unverified');
    const returned=result.toInt32()&255;
    if(![0,1].includes(returned))atomicShieldTotalReject('action_unverified');
-   if(call.totalActionKind==='predicate'||call.totalActionKind==='set_flag'){
+   if(call.totalActionKind==='predicate'||call.totalActionKind==='set_flag'||call.totalActionKind==='finish'){
     // The predicate only reads Blackboard. The singleton flag helper writes
     // its own exact flag OR; neither dispatch may change either raw counter.
     if(call.totalActionKind==='predicate')atomicShieldTotalPredicateGuards();
-    else{
+    else if(call.totalActionKind==='finish'){
+     if(returned!==1||!call.totalFinishCertified)atomicShieldTotalReject('action_unverified');
+    }else{
      atomicShieldTotalGuard(atomicShieldTotalMethods.setFlagClass,atomicShieldTotalMethods.setFlagHotfix);
      atomicShieldTotalGuard(atomicShieldTotalMethods.classes.Modifier,atomicShieldTotalMethods.modifierFlagHotfix);
      if(returned!==1||call.totalNode.add(0x10).readU16()!==call.totalFlagIndex||
@@ -687,24 +1744,37 @@ function atomicShieldTotalRoleExit(call,result){
      if(call.totalActionParent.totalAuxiliaryFlag)call.totalActionParent.totalActionFlags=call.totalFlagAfter;
     }
     if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
-    if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened||state.raw!==call.totalDispatchStateRaw||
+    if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened||(call.totalHolder?.raw??state.raw)!==call.totalDispatchStateRaw||
        fixedBits(call.totalSnapshot.add(0x70).readS64())!==call.totalDispatchRaw)atomicShieldTotalReject('aggregate_changed');
-   }else if(frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened+1||
-     frame.shieldTotalCapture.blocks_closed!==frame.shieldTotalCapture.blocks_opened||
-     fixedBits(call.totalSnapshot.add(0x70).readS64())!==state.raw)atomicShieldTotalReject('block_unclosed');
+   }else if((call.totalHolder?call.totalBlockCall?.totalBlockCertified!==true:frame.shieldTotalCapture.blocks_opened!==call.totalDispatchOpened+1)||
+     !call.totalHolder&&frame.shieldTotalCapture.blocks_closed!==frame.shieldTotalCapture.blocks_opened||
+     fixedBits(call.totalSnapshot.add(0x70).readS64())!==(call.totalHolder?.raw??state.raw))atomicShieldTotalReject('block_unclosed');
    call.totalActionParent.totalPrevious=returned===1;
   }
   if(call.totalEntryRaw!==null&&!['unit','entity','buff_container'].includes(role)&&
      fixedBits(call.totalModifier.add(0x50).readS64())!==call.totalEntryRaw)atomicShieldTotalReject('aggregate_changed');
   state.counts[role]=(state.counts[role]??0)+1;
- }catch(e){atomicShieldTotalCaught(frame,e,role);}
+ }catch(e){atomicShieldTotalCaught(frame,e,role,'capture_unavailable',call,'leave');}
  finally{if(state.stack.at(-1)===call)state.stack.pop();call.totalClosed=true;}
 }
-function atomicShieldTotalActionCount(array){
+function atomicShieldTotalActionCount(array,call=null,point='entry'){
  const plan=atomicShieldTotalMethods;
- if(!array||array.isNull()||!array.readPointer().equals(plan.actionArrayClass))atomicShieldTotalReject('action_unverified');
- const count=Number(array.add(0x18).readU64().toString());if(!Number.isSafeInteger(count)||count<0||count>64)atomicShieldTotalReject('capacity');
+ const fail=(facts,reason='action_unverified')=>{if(call)atomicShieldScalarReject(call.totalFrame??call.chainFrame,call,point,'action_array',
+  {requested_role:'total.action_array',...facts},reason);atomicShieldTotalReject(reason);};
+ if(!array||array.isNull())fail({actual_alias:array?0:null,status:'unavailable'});
+ const klass=array.readPointer();if(!klass.equals(plan.actionArrayClass))fail({
+  expected_alias:atomicShieldWitnessAlias(call?.totalFrame??call?.chainFrame??{},plan.actionArrayClass),
+  actual_alias:atomicShieldWitnessAlias(call?.totalFrame??call?.chainFrame??{},klass)});
+ const raw=array.add(0x18).readU64().toString(),count=Number(raw);
+ if(!Number.isSafeInteger(count)||count<0||count>64)fail({actual_name:'array_length_u64',actual_bits:String(BigInt.asIntN(64,BigInt(raw)))},'capacity');
  return count;
+}
+function atomicShieldArrayFacts(frame,entry,returned){
+ const alias=(bytes,offset)=>{let raw=0n;for(let i=7;i>=0;i--)raw=(raw<<8n)|BigInt(bytes[offset+i]);return atomicShieldWitnessAlias(frame,ptr(raw));};
+ if(entry.length!==0x20||returned.length!==0x20)return{status:'unavailable',expected_length:entry.length,actual_length:returned.length};
+ return{entry_class_alias:alias(entry,0),return_class_alias:alias(returned,0),entry_sync_alias:alias(entry,8),return_sync_alias:alias(returned,8),
+  entry_bounds_alias:alias(entry,0x10),return_bounds_alias:alias(returned,0x10),
+  expected_length:atomicShieldChainWord(entry,0x18),actual_length:atomicShieldChainWord(returned,0x18)};
 }
 function atomicShieldTotalArrayHeader(array){
  const view=checkedNativeView(array,0x20);
@@ -729,7 +1799,7 @@ function atomicShieldTotalActionNode(node){
  const plan=atomicShieldTotalMethods,klass=node?.isNull()===false?node.readPointer():null;
  const skipped=plan.skippedActions.find(spec=>klass?.equals(spec.klass));
  const kind=klass?.equals(plan.blockClass)?'block':plan.predicateClass&&klass?.equals(plan.predicateClass)?'predicate':
-  plan.setFlagClass&&klass?.equals(plan.setFlagClass)?'set_flag':skipped?'skipped':null;
+  plan.setFlagClass&&klass?.equals(plan.setFlagClass)?'set_flag':skipped?.key==='FinishBuff'&&atomicShieldChainReady?'finish':skipped?'skipped':null;
  const allowed=kind==='block'?0x116e760:kind==='predicate'?0x10ec3b0:kind==='set_flag'?0x11c48e0:skipped?.allowed;
  const execute=kind==='block'?plan.blockAddress:il.base.add(kind==='predicate'?0x10ec240:kind==='set_flag'?0x11c47c0:skipped?.execute??0);
  if(!kind||!klass.add(0x1a0).readPointer().equals(execute)||
@@ -737,14 +1807,14 @@ function atomicShieldTotalActionNode(node){
   atomicShieldTotalReject('action_unverified',null,klass?atomicShieldTotalClassIndices.get(klass.toString()):null);
  return {node,klass,kind,mask:skipped?.mask??63,skipped};
 }
-function atomicShieldTotalActions(array){
- const plan=atomicShieldTotalMethods,count=atomicShieldTotalActionCount(array);
+function atomicShieldTotalActions(array,call=null,point='entry'){
+ const plan=atomicShieldTotalMethods,count=atomicShieldTotalActionCount(array,call,point);
  const nodes=[];
  for(let i=0;i<count;i++){
   const spec=atomicShieldTotalActionNode(array.add(0x20+i*8).readPointer());nodes.push(spec);
   if(spec.kind==='block')atomicShieldTotalGuard(plan.blockClass,{__Hotfix0_get_allowedSource:0});
   if(spec.kind==='predicate')atomicShieldTotalPredicateGuards();
-  if(spec.kind==='skipped')atomicShieldTotalGuard(spec.klass,spec.skipped.hotfix);
+  if(spec.kind==='skipped'||spec.kind==='finish')atomicShieldTotalGuard(spec.klass,spec.skipped.hotfix);
   if(spec.kind==='set_flag')atomicShieldTotalGuard(plan.setFlagClass,{__Hotfix0_get_allowedSource:0});
  }
  return nodes;
@@ -754,9 +1824,13 @@ function atomicShieldTotalSourceAllowed(call,spec){
  if(((call.totalSourceType&spec.mask)>>>0)!==call.totalSourceType)
   atomicShieldTotalReject('action_unverified',null,atomicShieldTotalClassIndices.get(spec.klass.toString()));
 }
+function atomicShieldReadinessReason(error){
+ const text=String(error?.message??error??'readiness_unavailable').replace(/0x[0-9a-f]+/gi,'[address]').replace(/\b\d{10,20}\b/g,'[address]').trim();
+ return (text||'readiness_unavailable').slice(0,200);
+}
 function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
  if(!atomicShieldTotal||!plan)return;
- atomicShieldTotalMethods=plan;atomicShieldTotalReady=false;
+ atomicShieldTotalMethods=plan;atomicShieldTotalReady=false;atomicShieldChainReady=false;atomicShieldChainReason=plan.chainReason??null;
  const attached=[];
  try{
   if(typeof probeAdapter.configureAtomicShieldTotal==='function')probeAdapter.configureAtomicShieldTotal(plan);
@@ -777,9 +1851,17 @@ function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
   }
   hooks.push(...attached);atomicShieldTotalReady=true;cfg.atomicShieldTotalReason=null;
   atomicShieldTraceObserverReady=false;
+  const support=[];
+  try{
+   if(!plan.chainHooks?.length||probeAdapter.supportObserverAvailable?.()!==true)throw new Error('support unavailable');
+   for(const descriptor of plan.chainHooks)support.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
+    onEnter(args){this.totalDescriptor=descriptor;atomicShieldTraceEnter(this,args,descriptor.role==='block_notify'?'block_damage_observer':descriptor.role);atomicShieldChainEnter(this,args,descriptor);},
+    onLeave(result){try{atomicShieldChainExit(this,result);}finally{atomicShieldTraceLeave(this,result);}}}));
+   hooks.push(...support);atomicShieldChainReady=true;atomicShieldChainReason=null;atomicShieldTraceObserverReady=true;
+  }catch(error){for(const hook of support)hook.detach();atomicShieldChainReason=plan.chainReason??atomicShieldReadinessReason(error);}
   let observerSupported=false;
   try{observerSupported=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
-  for(const descriptor of observerSupported?plan.traceHooks??[]:[])try{
+  for(const descriptor of observerSupported&&!atomicShieldChainReady?plan.traceHooks??[]:[])try{
    hooks.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
     onEnter(args){this.totalDescriptor=descriptor;atomicShieldTraceEnter(this,args,descriptor.role);},
     onLeave(result){atomicShieldTraceLeave(this,result);}}));
@@ -798,14 +1880,18 @@ function atomicShieldTotalClose(frame,end){
      !matchesOpeningAutoChessScope(scope,end)||!hit||verifiedSourceInstance(scope)!==hit.source_instance_uid)
    atomicShieldTotalReject('identity_changed');
   atomicShieldTotalRootGuards();
-  atomicShieldTotalOriginalShape(frame);
+  const original=atomicShieldTotalOriginalShape(frame);
   const cancel=scope.mod.add(0x70).readS32();
   const closedBranch=state.cancelled===true?[3,4].includes(cancel)&&fixedBits(scope.mod.add(0x30).readS64())===0n&&
    frame.atomicHpDebit===0&&(state.counts.mode_pre??0)===0:
    state.cancelled===false&&cancel===0&&state.counts.mode_pre===1;
-  if(state.stack.length||state.buffPending||state.actionPending||state.counts.unit!==1||!closedBranch||
+  if(state.stack.length||state.chain.stack.length||state.chain.blocks.length||state.chain.contexts.length||state.chain.enumerators?.length||state.chain.buffOwner||state.buffPending||state.actionPending||state.counts.unit!==1||!closedBranch||
      capture.blocks_opened!==capture.blocks_closed)atomicShieldTotalReject('tail_missing');
-  const raw=fixedBits(scope.mod.add(0x50).readS64());
+  const raw=atomicShieldChainBits(original);
+  // DoApplyModifier owns realDelta(+48..4f). Every other byte must remain
+  // the last proved callback copyback, including feedback after that break.
+  const expected=state.originalBytes?.slice();if(expected)for(let index=0x48;index<0x50;index++)expected[index]=original[index];
+  atomicShieldRequireCopy(frame,frame.scope,'leave','root_closing',expected,original);
   if(raw<0n||raw>0x7fffffffffffffffn||state.raw!==raw)atomicShieldTotalReject('aggregate_changed');
   const layers=atomicShieldComponentFacts(frame)??[];
   if(layers.length!==state.layerBits.length||layers.some((layer,i)=>layer.layer_id!==state.layerBits[i].layer_id||
@@ -813,7 +1899,7 @@ function atomicShieldTotalClose(frame,end){
   capture.amount=Number(raw)/4294967296;capture.status='verified';
   return {method:'modifier_extra_data',entry_bits:'0',return_bits:String(raw),amount:capture.amount,
    block_count:capture.blocks_closed,layer_bits:state.layerBits.map(row=>({...row}))};
- }catch(e){atomicShieldTotalCaught(frame,e,'apply');return null;}
+ }catch(e){atomicShieldTotalCaught(frame,e,'apply','capture_unavailable',frame.scope,'leave');return null;}
 }
 function atomicShieldTotalBuffEnter(call,args){
  if(!atomicShieldTotal)return;
@@ -822,23 +1908,36 @@ function atomicShieldTotalBuffEnter(call,args){
  const state=frame.shieldTotalState;
  try{
   if(frame.shieldTotalCapture.reason)return;
+  atomicShieldChainNative(call);
   if(state.stack.at(-1)?.totalDescriptor.role!=='buff_container'||state.buffPending)atomicShieldTotalReject('tail_order');
   call.totalBuffWhen=time();
   atomicShieldTotalIdentity(frame,args[1],call.totalBuffWhen);
   atomicShieldTotalGuard(atomicShieldTotalMethods.classes.Buff,atomicShieldTotalMethods.buffHotfix);
   call.totalBuffModifier=args[1];call.totalBuffOpening=fixedBits(args[1].add(0x50).readS64());
+  call.totalBuffReceiver=args[0];
+  if(!args[1].equals(frame.scope.mod))atomicShieldTotalReject('receiver_changed');
+  if(atomicShieldChainReady){const enumeration=state.chain.enumerators?.findLast(item=>item.owner===state.stack.at(-1));
+   if(!enumeration?.current||!enumeration.current.buff.equals(args[0])||enumeration.current.uid!==args[0].add(0x218).readU32())atomicShieldTotalReject('receiver_changed');}
   if(call.totalBuffOpening!==state.raw)atomicShieldTotalReject('aggregate_changed');
+  call.totalBuffEntryBytes=atomicShieldChainBytes(args[1],0x98,'total.raw_modifier');
+  if(atomicShieldChainReady)state.chain.buffOwner=call;
   state.buffPending++;call.totalBuffEntered=true;
- }catch(e){atomicShieldTotalCaught(frame,e,'buff');}
+ }catch(e){atomicShieldTotalCaught(frame,e,'buff','capture_unavailable',call,'entry');}
 }
 function atomicShieldTotalBuffExit(call,end){
  const frame=call.totalBuffFrame;if(!frame||!call.totalBuffEntered)return;
  try{
   atomicShieldTotalIdentity(frame,call.totalBuffModifier,time());
   atomicShieldTotalGuard(atomicShieldTotalMethods.classes.Buff,atomicShieldTotalMethods.buffHotfix);
-  if(fixedBits(call.totalBuffModifier.add(0x50).readS64())!==frame.shieldTotalState.raw)atomicShieldTotalReject('aggregate_changed');
- }catch(e){atomicShieldTotalCaught(frame,e,'buff');}
- finally{frame.shieldTotalState.buffPending--;call.totalBuffClosed=true;}
+  const state=frame.shieldTotalState,bytes=atomicShieldChainBytes(call.totalBuffModifier,0x98,'total.raw_modifier');
+  if(atomicShieldChainReady){
+   const expected=call.chainActionResult?.bytes??call.totalBuffEntryBytes;
+   atomicShieldRequireCopy(frame,call,'leave','buff_copyback',expected,bytes);
+   state.raw=atomicShieldChainBits(bytes);
+   state.originalBytes=bytes.slice();
+  }else if(atomicShieldChainBits(bytes)!==state.raw)atomicShieldTotalReject('aggregate_changed');
+ }catch(e){atomicShieldTotalCaught(frame,e,'buff','capture_unavailable',call,'leave');}
+ finally{const state=frame.shieldTotalState;state.buffPending--;if(state.chain.buffOwner===call)state.chain.buffOwner=null;call.totalBuffClosed=true;}
 }
 function atomicShieldTotalExecuteEnter(call,args){
  if(!atomicShieldTotal)return;
@@ -850,38 +1949,67 @@ function atomicShieldTotalExecuteEnter(call,args){
  capture.blocks_opened++;
  try{
   if(capture.reason)return;
+  atomicShieldChainNative(call);
+  if(!atomicShieldChainReady)atomicShieldTotalReject('readiness_unavailable');
   call.totalBlockWhen=time();
   if(!sameMitigationTime(frame.scope.when,call.totalBlockWhen)||!matchesOpeningAutoChessScope(frame.scope,call.totalBlockWhen))atomicShieldTotalReject('clock_changed');
   const action=state.stack.at(-1);
-  if(!call.shieldCopyParent||call.ignore||!state.buffPending||!state.actionPending||
+  if((!call.shieldCopyParent&&!call.shieldCopyEarly)||call.ignore||!state.buffPending||!state.actionPending||
      action?.totalDescriptor.role!=='action_dispatch'||!args[0].equals(action.totalNode)||!args[3].equals(action.totalSnapshot))atomicShieldTotalReject('unbound_block');
-  if(!call.shieldCopyModes?.source)atomicShieldTotalReject('unsupported_block');
   atomicShieldTotalGuard(atomicShieldTotalMethods.blockClass,atomicShieldTotalMethods.blockHotfix);
+  atomicShieldTotalInnerGuards();
+  call.totalBlockEntryBytes=atomicShieldChainBytes(call.shieldModifierRef,0x98,'total.raw_modifier');
+  call.totalBlockNodeBytes=atomicShieldChainBytes(args[0],0x38,'total.raw_node');
+  call.totalBlockEarly=atomicShieldTotalEarly(args[0],call.shieldModifierRef,call.totalBlockEntryBytes,call.totalBlockNodeBytes);
+  if(!call.totalBlockEarly&&!call.shieldCopyModes?.source)atomicShieldTotalReject('unsupported_block');
   call.totalBlockOpening=fixedBits(call.shieldModifierRef.add(0x50).readS64());
-  if(call.totalBlockOpening!==state.raw)atomicShieldTotalReject('aggregate_changed');
+  const holder=action.totalHolder;if(!holder)atomicShieldTotalReject('unbound_block');
+  atomicShieldChainParent(call,action);call.totalBlockHolder=holder;action.totalBlockCall=call;
+  if(call.totalBlockOpening!==holder.raw)atomicShieldTotalReject('aggregate_changed');
+  if(holder.owner.kind==='detached'&&!call.totalBlockEarly)atomicShieldTotalReject('action_unverified');
+  if(state.chain.blocks.length>=64)atomicShieldTotalReject('capacity');state.chain.blocks.push(call);call.totalChainBlockEntered=true;
   call.totalBlockOrder=call.shieldComponent?.entryOrder??null;
- }catch(e){atomicShieldTotalCaught(frame,e,'block');}
+ }catch(e){atomicShieldTotalCaught(frame,e,'block','capture_unavailable',call,'entry');}
 }
-function atomicShieldTotalExecuteExit(call,end){
+function atomicShieldTotalExecuteExit(call,end,result){
  const frame=call.totalBlockFrame;if(!frame)return;
  const capture=frame.shieldTotalCapture,state=frame.shieldTotalState;
  call.totalBlockClosed=true;
  try{
   if(capture.reason)return;
   atomicShieldTotalGuard(atomicShieldTotalMethods.blockClass,atomicShieldTotalMethods.blockHotfix);
+  atomicShieldTotalInnerGuards();
+  atomicShieldRequireCopy(frame,call,'leave','block_node_unchanged',call.totalBlockNodeBytes,atomicShieldChainBytes(call.shieldExecuteNode,0x38,'total.raw_node'),'assignment_changed','block_node');
+  const bytes=atomicShieldChainBytes(call.shieldModifierRef,0x98,'total.raw_modifier'),returned=result.toInt32()&255;
+  if(call.totalBlockEarly){
+   if(returned!==0||call.shieldCopyAssignCount!==0||call.totalNotifyCount||call.totalEffectCount)atomicShieldTotalReject('aggregate_changed');
+   atomicShieldRequireCopy(frame,call,'leave','block_early_output',call.totalBlockEntryBytes,bytes);
+   call.totalBlockCertified=true;capture.blocks_closed++;return;
+  }
+  if(returned!==1)atomicShieldTotalReject('block_unclosed');
   if(!sameMitigationTime(call.totalBlockWhen,end)||!matchesOpeningAutoChessScope(frame.scope,end)||call.ignore||call.shieldCopyAssignCount!==1||call.totalAbsorbedBits===undefined||
      frame.shieldComponentIssue)atomicShieldTotalReject('assign_missing');
   const raw=call.totalAbsorbedBits,after=fixedBits(call.shieldModifierRef.add(0x50).readS64());
-  if(raw<0n||raw>0x7fffffffffffffffn||state.raw+raw>0x7fffffffffffffffn)atomicShieldTotalReject('raw_overflow');
-  if(after!==call.totalBlockOpening+raw||call.totalBlockOpening!==state.raw)atomicShieldTotalReject('aggregate_changed');
+  const holder=call.totalBlockHolder;
+  if(raw<0n||raw>0x7fffffffffffffffn||holder.raw+raw>0x7fffffffffffffffn)atomicShieldTotalReject('raw_overflow');
+  if(after!==call.totalBlockOpening+raw||call.totalBlockOpening!==holder.raw)atomicShieldTotalReject('aggregate_changed');
+  const remainder=atomicShieldChainBits(call.totalBlockEntryBytes,0x30)-raw,depleted=remainder<42950n;
+  const expected=call.totalBlockEntryBytes.slice();atomicShieldChainWrite(expected,0x50,after);atomicShieldChainWrite(expected,0x30,depleted?0n:remainder);
+  if(depleted){
+   const reason=call.totalBlockNodeBytes[0x1b]?4:3;
+   atomicShieldChainWrite(expected,0x64,0,4);atomicShieldChainWrite(expected,0x70,reason,4);
+   if(call.totalNotifyCount!==1||!call.totalLocalAfterNotify||atomicShieldChainBits(call.totalLocalAfterNotify)!==after||call.totalEffectCount!==1)atomicShieldTotalReject('tail_missing');
+  }else if(call.totalNotifyCount||call.totalEffectCount)atomicShieldTotalReject('tail_order');
+  atomicShieldRequireCopy(frame,call,'leave','block_output',expected,bytes);
   if(Number(raw)/4294967296!==call.amount)atomicShieldTotalReject('assignment_changed');
   if(raw>0n){
    const layer=frame.shieldLayers?.find(row=>row.entry_order===call.totalBlockOrder);
    if(!layer||layer.absorbed!==Number(raw)/4294967296)atomicShieldTotalReject('layer_mismatch');
    state.layerBits.push({layer_id:layer.layer_id,entry_order:layer.entry_order,absorbed_bits:String(raw)});
   }
-  state.raw=after;capture.blocks_closed++;capture.layers=state.layerBits.length;
- }catch(e){atomicShieldTotalCaught(frame,e,'block');}
+  holder.raw=after;holder.bytes=holder.bytes.slice();holder.bytes.splice(0x20,0x98,...expected);call.totalBlockCertified=true;capture.blocks_closed++;capture.layers=state.layerBits.length;
+ }catch(e){atomicShieldTotalCaught(frame,e,'block','capture_unavailable',call,'leave');}
+ finally{if(call.totalChainBlockEntered&&state.chain.blocks.at(-1)===call)state.chain.blocks.pop();}
 }
 function atomicShieldTotalFinalLayers(frame,layers){
  const total=frame.componentFact?.shield_total;if(!total)return false;
@@ -1127,8 +2255,8 @@ try{
   'Character','BasicSkill','SkillData',...probeAdapter.requiredClasses]);const found={};
  const enemyClasses=new Set(['Enemy','BObject','Attributes']);
  const optionalClasses=new Set([...enemyClasses,'BattleFormula','Ability']);
- const totalNames=atomicShieldTotal?new Set([...ATOMIC_SHIELD_TOTAL_SPECS.map(s=>s.full.split('.').at(-1)),
-  ...ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS.map(s=>s.key),'SetSharedFlag','ActionNode','BlockDamage','IsBlackboardZero','Blackboard']):null;
+ const totalNames=atomicShieldTotal?new Set([...[...ATOMIC_SHIELD_TOTAL_SPECS,...ATOMIC_SHIELD_CHAIN_SPECS].map(s=>s.full.split('.').at(-1)),
+  ...ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS.map(s=>s.key),'SetSharedFlag','ActionNode','BlockDamage','IsBlackboardZero','Blackboard','SortedDoubleBufferedBuffList']):null;
  if(observeSourceCharacterUid)optionalClasses.add('BattleCharacterData');
  for(let i=0,n=classCount(im);i<n;i++){
   // A null row cannot be named. Required classes are still checked below;
@@ -1137,9 +2265,10 @@ try{
   if(atomicShieldTotal&&i<65536)atomicShieldTotalClassIndices.set(k.toString(),i);
   const name=className(k);
   if(totalNames?.has(name)){
-   const full=atomicQualifiedClass(k),spec=ATOMIC_SHIELD_TOTAL_SPECS.find(s=>s.full===full);
+   const full=atomicQualifiedClass(k),spec=[...ATOMIC_SHIELD_TOTAL_SPECS,...ATOMIC_SHIELD_CHAIN_SPECS].find(s=>s.full===full);
    const key=spec?.key??({'Torappu.Battle.Action.ActionNode':'ActionNode','Torappu.Battle.Action.Nodes.BlockDamage':'BlockDamage',
     'Torappu.Battle.Action.Nodes.IsBlackboardZero':'IsBlackboardZero','Torappu.Blackboard':'Blackboard',
+    'Torappu.Battle.Buff.SortedDoubleBufferedBuffList':'SortedDoubleBufferedBuffList',
     ...Object.fromEntries([...ATOMIC_SHIELD_TOTAL_SKIPPED_ACTIONS.map(s=>s.key),'SetSharedFlag'].map(key=>['Torappu.Battle.Action.Nodes.'+key,key]))}[full]??null);
    if(key){if(key in atomicShieldTotalClasses)atomicShieldTotalClasses[key]=null;else atomicShieldTotalClasses[key]=k;}
   }
@@ -1159,6 +2288,11 @@ try{
  expectFields(found.Entity,{'m_hp':0x40,'<id>k__BackingField':0x148});
  expectFields(found.Buff,{'m_source':0x18,'m_blackboard':0xb8,'<key>k__BackingField':0x208,'<instanceUid>k__BackingField':0x218,'<hasShield>k__BackingField':0x27c});
  expectFields(found.Modifier,{'m_source':0x10,'m_target':0x20,'m_originalSource':0x30,'m_value':0x40,'realDelta':0x58,'<targetType>k__BackingField':0x70,'<damageType>k__BackingField':0x78,'<cancelReason>k__BackingField':0x80});
+ if(atomicSourceReferenceEnabled())try{
+  expectFields(found.Modifier,{__Hotfix0_get_source:0xe8});
+  atomicSourceReferenceClasses=Object.freeze({Modifier:found.Modifier,Entity:found.Entity});
+  probeAdapter.configureSourceReference?.(atomicSourceReferenceClasses);
+ }catch(_){cfg.sourceReferenceReason='source_evidence_unavailable';}
  // FIXED_FRAME_COUNT is verified from the current class metadata, not an old battle object.
  expectFields(found.BattleController,probeAdapter.controllerFields);
  probeAdapter.validateClasses(found);
@@ -1251,6 +2385,7 @@ try{
  }catch(e){cfg.skillFinishError=String(e);}
  if(typeof probeAdapter.prepareCaptureMetadata==='function')probeAdapter.prepareCaptureMetadata({found,clock,skillF,mitigationMethods,skillCastStateMethods,characterLifecycleMethods,enemyEntryConfig,enemyStateMethods,terminalMethods,
   atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,
+  ...(atomicSourceReferenceClasses?{source_reference:atomicSourceReferenceClasses}:{}),
   ...(atomicShieldTotalMethods?{atomic_shield_total:atomicShieldTotalMethods}:{}),
   ...(atomicNominalResult?{atomic_nominal_result:true}:{})});
 } finally {api('il2cpp_thread_detach','void',['pointer'])(thread);}
@@ -1864,7 +2999,7 @@ function atomicHpWrite(targetId,hpBefore,hpAfter,threadId){
   const delta=hpAfter-hpBefore,owner=atomicTopFrameForTarget(tx,targetId);
   if(delta<0){
    ledger.totalHpDebit+=-delta;
-   if(owner){
+   if(owner&&!owner.scope.sourceReferenceUnknown){
     if(atomicHpMain&&owner.atomicHpDebit===0)for(const ancestor of tx.stack)
      if(ancestor!==owner&&ancestor.targetId===targetId)ancestor.componentPositiveChild=true;
     owner.atomicHpDebit+=-delta;
@@ -2043,18 +3178,26 @@ function atomicShieldCopyReject(parent,reason,call=null){
 function atomicShieldCopySame(left,right){
  return Object.keys(left).every(key=>['amount','cancel'].includes(key)||left[key]===right[key]);
 }
-function atomicShieldResource(bb,key){
+function atomicShieldResource(bb,key,call=null,point='entry'){
+ const fail=(message,facts)=>{
+  const frame=atomicShieldTotal&&call?(call.shieldCopyParent?.frame??atomicShieldTotalCurrent(call.tid)):null;
+  if(frame&&!frame.shieldTotalCapture.reason){
+   const witness=atomicShieldFailureWitness(frame,call,point,'blackboard_state',null,{requested_role:'blackboard.entries',entry_keys:[key],...facts});
+   atomicShieldTotalCaught(frame,{atomicShieldTotalReason:'assignment_changed',atomicShieldFailureWitness:witness},'block','capture_unavailable',call,point);
+  }
+  throw new Error(message);
+ };
  const count=captureRead('blackboard.count',()=>bb.add(0x18).readS32());
- if(count<0||count>128)throw new Error('shield resource table unavailable');
+ if(count<0||count>128)fail('shield resource table unavailable',{entry_count:count});
  return captureRead('blackboard.entries',()=>{
-  const array=bb.add(0x10).readPointer();if(array.isNull())throw new Error('shield resource table unavailable');
-  let value=null;
+  const array=bb.add(0x10).readPointer();if(array.isNull())fail('shield resource table unavailable',{entry_count:count,actual_alias:0});
+  let value=null,firstIndex=null;
   for(let index=0;index<count;index++){
    const slot=array.add(0x20+index*24);
    if(str(slot.readPointer())!==key)continue;
-   if(value!==null)throw new Error('ambiguous shield resource key');
-   value=slot.add(8).readFloat();
-   if(!Number.isFinite(value))throw new Error('invalid shield resource value');
+   if(value!==null)fail('ambiguous shield resource key',{entry_count:count,expected_key:firstIndex,actual_key:index});
+   value=slot.add(8).readFloat();firstIndex=index;
+   if(!Number.isFinite(value))fail('invalid shield resource value',{entry_count:count,actual_key:index,actual_name:String(value)});
   }
   return value;
  });
@@ -2093,6 +3236,15 @@ function atomicShieldBuffEnter(call,args){
 }
 function atomicShieldExecuteEnter(call,args){
  atomicShieldCopyCount('execute_windows');
+ if(atomicShieldTotal&&atomicShieldChainReady){
+  const frame=atomicShieldTotalCurrent(call.tid),action=frame?.shieldTotalState?.stack.at(-1);
+  if(action?.totalDescriptor.role==='action_dispatch'&&action.totalSnapshot?.equals(args[3]))try{
+   if(atomicShieldTotalEarly(args[0],args[3].add(0x20))){
+    call.shieldCopyEarly=true;call.shieldCopyAssignCount=0;call.shieldModifierRef=args[3].add(0x20);
+    call.shieldExecuteNode=args[0];call.shieldExecuteSnapshot=args[3];call.bb=args[1];return;
+   }
+  }catch(_){/* The authority gate reports the exact own-field failure. */}
+ }
  const parent=atomicShieldBuffScopes.get(call.tid)?.at(-1);
  const buff=stacks.get(call.tid)?.at(-1);
  if(!parent||!buff?.equals(parent.buff)||activeApplyScopes.get(call.tid)?.at(-1)!==parent.scope){
@@ -2116,7 +3268,7 @@ function atomicShieldExecuteEnter(call,args){
   if(!atomicShieldCopySame(parent.before,identity)||identity.cancel!==0||identity.amount!==parent.remaining)
    throw new Error('copy identity or incoming changed');
   call.shieldCopyModes=atomicShieldResourceModes(call.shieldExecuteNode);
-  call.before=call.shieldCopyModes.source?atomicShieldResource(call.bb,call.shieldCopyModes.source==='fixed'?'value':'dynamic'):null;
+  call.before=call.shieldCopyModes.source?atomicShieldResource(call.bb,call.shieldCopyModes.source==='fixed'?'value':'dynamic',call):null;
   call.incoming=identity.amount;call.shieldCopyOpening=identity;
   call.settlementShield=true;call.shieldCopyAssignCount=0;call.shieldCopyAssignAmount=0;
   if(call.before!==null&&call.before>=0){
@@ -2136,13 +3288,24 @@ function atomicShieldCopyAssignEnter(call,args){
   const identity=atomicShieldComponentIdentity(call);
   call.before=execute.before;call.amount=fixedArg(args[4]);call.incoming=identity.amount;
   if(atomicShieldTotal&&execute.totalBlockFrame)try{
+   atomicShieldChainNative(call);atomicShieldChainParent(call,execute);
+   atomicShieldTotalInnerGuards();
    call.totalAbsorbedBits=fixedBits(args[4]);
    if(call.totalAbsorbedBits<0n||Number(call.totalAbsorbedBits)/4294967296!==call.amount)atomicShieldTotalReject('assignment_changed');
    call.totalAssignmentExtra=fixedBits(args[2].add(0x50).readS64());
-   if(execute.totalBlockOpening===undefined||call.totalAssignmentExtra!==execute.totalBlockOpening+call.totalAbsorbedBits)
+   if(execute.totalBlockOpening===undefined||call.totalAssignmentExtra!==execute.totalBlockOpening)
     atomicShieldTotalReject('aggregate_changed');
+   execute.totalExpectedLocal=execute.totalBlockOpening+call.totalAbsorbedBits;
+   call.totalAssignmentBytes=atomicShieldChainBytes(args[2],0x98,'total.raw_modifier');
+   atomicShieldRequireCopy(execute.totalBlockFrame,call,'entry','assign_opening',execute.totalBlockEntryBytes,call.totalAssignmentBytes,'assignment_changed');
+   const incoming=atomicShieldChainBits(call.totalAssignmentBytes,0x30),resource=fixedBits(args[3]),expectedResource=atomicShieldTotalFromFloat(execute.before);
+   if(resource!==expectedResource)atomicShieldScalarReject(execute.totalBlockFrame,call,'entry','blackboard_state',{
+    requested_role:'blackboard.resource_argument',expected_bits:String(expectedResource),actual_bits:String(resource)},'assignment_changed');
+   const expectedAbsorbed=incoming<resource?incoming:resource;
+   if(call.totalAbsorbedBits!==expectedAbsorbed)atomicShieldScalarReject(execute.totalBlockFrame,call,'entry','blackboard_state',{
+    requested_role:'blackboard.absorbed_argument',expected_bits:String(expectedAbsorbed),actual_bits:String(call.totalAbsorbedBits)},'assignment_changed');
    atomicShieldTotalGuard(atomicShieldTotalMethods.blockClass,atomicShieldTotalMethods.blockHotfix);
-  }catch(e){atomicShieldTotalCaught(execute.totalBlockFrame,e,'assign');}
+  }catch(e){atomicShieldTotalCaught(execute.totalBlockFrame,e,'assign','capture_unavailable',call,'entry');}
   call.shieldCopyAssignmentInput=fixedArg(args[3]);
   if(!args[0].equals(execute.shieldExecuteNode)||!call.bb.equals(execute.bb)||!atomicShieldCopySame(execute.shieldCopyOpening,identity)||
      identity.amount!==execute.incoming||identity.cancel!==0||!Number.isFinite(call.amount)||call.amount<0||
@@ -2167,18 +3330,19 @@ function atomicShieldCopyAssignExit(call,end){
   execute.shieldCopyAssignCount++;execute.shieldCopyAssignAmount=call.amount;
   execute.shieldCopyAssignmentInput=call.shieldCopyAssignmentInput;
   if(atomicShieldTotal&&execute.totalBlockFrame)try{
+   atomicShieldTotalInnerGuards();
    atomicShieldTotalGuard(atomicShieldTotalMethods.blockClass,atomicShieldTotalMethods.blockHotfix);
-   if(call.totalAssignmentExtra===undefined||fixedBits(call.shieldModifierRef.add(0x50).readS64())!==call.totalAssignmentExtra)
-    atomicShieldTotalReject('aggregate_changed');
+   if(call.totalAssignmentExtra===undefined)atomicShieldTotalReject('aggregate_changed');
+   atomicShieldRequireCopy(execute.totalBlockFrame,call,'leave','assign_return',call.totalAssignmentBytes,atomicShieldChainBytes(call.shieldModifierRef,0x98,'total.raw_modifier'));
    execute.totalAbsorbedBits=call.totalAbsorbedBits;
-  }catch(e){atomicShieldTotalCaught(execute.totalBlockFrame,e,'assign');}
+  }catch(e){atomicShieldTotalCaught(execute.totalBlockFrame,e,'assign','capture_unavailable',call,'leave');}
  }catch(e){atomicShieldCopyReject(parent,'assign_close_unavailable',call);}
 }
 function atomicShieldExecuteExit(call,end){
  const parent=call.shieldCopyParent;if(!parent)return;
  try{
   const identity=atomicShieldComponentIdentity(call),modes=atomicShieldResourceModes(call.shieldExecuteNode);
-  const after=atomicShieldResource(call.bb,'dynamic');
+  const after=atomicShieldResource(call.bb,'dynamic',call,'leave');
   call.shieldCopyAfter=after;
   if(parent.active!==call||parent.issue||!sameMitigationTime(call.when,end)||
      !call.shieldExecuteNode.readPointer().equals(atomicShieldCopyClass)||
@@ -2188,7 +3352,7 @@ function atomicShieldExecuteExit(call,end){
    throw new Error('copy Execute changed');
   const observed=call.before!==null&&after!==null?call.before-after:null;
   const needsAssign=modes.source==='fixed'||modes.debit==='incoming',v2=call.shieldCopyAssignCount===1;
-  if(modes.source==='fixed'&&atomicShieldResource(call.bb,'value')!==call.before)throw new Error('fixed shield input changed');
+  if(modes.source==='fixed'&&atomicShieldResource(call.bb,'value',call,'leave')!==call.before)throw new Error('fixed shield input changed');
   call.amount=v2?call.shieldCopyAssignAmount:!needsAssign&&observed!==null?observed:null;
   if(call.amount===0||modes.source===null||call.before===null&&identity.amount===call.incoming){
    if(identity.amount!==call.incoming||identity.cancel!==0)throw new Error('nonnumeric block changed modifier');
@@ -2654,6 +3818,7 @@ function atomicEmitHpCommit(tx,scope,end){
   version:atomicShieldTotal?6:atomicNominalResult?5:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
  atomicHpPendingFrames-=pending.length;
+ return receipt.sequence;
 }
 function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid,targetClass=null){
  const {scope,targetId,uid}=frame;
@@ -2843,7 +4008,7 @@ function atomicFrameExit(scope,end){
  // V6 diagnostics describe the final canonical publication decision, after
  // budget and identity checks. The commit is an existing business event;
  // diagnostics still allocate no sequence or delivery/ACK authority.
- if(atomicShieldTotal)atomicEmitHpCommit(tx,scope,end);
+ const rootCommitSequence=atomicShieldTotal?atomicEmitHpCommit(tx,scope,end):null;
  const rootTrace=atomicShieldTotal?atomicShieldTracePublish(frame):null;
  let shadowNotes=0;
  for(const frame of tx.frames.values()){
@@ -2862,7 +4027,7 @@ function atomicFrameExit(scope,end){
      source:frame.source,source_character_uid:frame.sourceCharacterUid,damage_type:frame.damageType,
      hp_verified:false,frame_attribution_verified:false,shield_verified:false,ledger:ledger??{},
      shield_total_capture:{...frame.shieldTotalCapture},
-     ...(frame.frameId===scope.atomicFrameId&&rootTrace?{shield_total_trace:rootTrace}:{})});
+     ...(frame.frameId===scope.atomicFrameId&&rootTrace?{shield_total_trace:rootTrace}:{})},true,rootCommitSequence);
    }
    atomicLedgerUnpublishedFrames++;continue;
   }
@@ -2890,7 +4055,7 @@ function atomicFrameExit(scope,end){
    ...(frame.componentCapture?{component_capture:{...frame.componentCapture}}:{}),
    ...(frame.shieldTotalCapture?{shield_total_capture:{...frame.shieldTotalCapture}}:{}),
    ...(frame.frameId===scope.atomicFrameId&&rootTrace?{shield_total_trace:rootTrace}:{}),
-   ...(intervalBound?{target_hp_interval:interval}:{})});
+   ...(intervalBound?{target_hp_interval:interval}:{})},true,rootCommitSequence);
  }
  if(!atomicShieldTotal)atomicEmitHpCommit(tx,scope,end);
 }
@@ -4099,19 +5264,34 @@ function recordEnemyHp(write,when,method,hp,maxHp){
  evidence.hp_after=hp;
  return !!record(null,'enemy_hp',0,when,{method},evidence);
 }
-function recordHpContext(context,flush=true){
- if(stopped||fatal)return;
+function recordHpContext(context,flush=true,preferredSequence=null){
+ const trace=context?.shield_total_trace,draft=trace&&atomicShieldTraceDrafts.has(trace);
+ const rejectTrace=admission=>{if(draft)atomicShieldTraceNotAdmitted(trace,context,admission);};
+ if(stopped||fatal){rejectTrace('stopped');return false;}
  if(hpContext.length>=HP_CONTEXT_BUFFER_LIMIT){
   hpContextDropped++;
-  return;
+  rejectTrace('count_budget');return false;
  }
 // @research-hp:boundary-2
 
  // Diagnostics do not advance the authoritative sequence. Attach late
  // diagnostics to the next event so repeating a read returns the same slice.
  const published=typeof __arkdpsPublicationJournal==='object'&&Number.isSafeInteger(__arkdpsPublicationJournal.publishedThrough)?__arkdpsPublicationJournal.publishedThrough:0;
- try{eventStore.appendContext(Math.max(sequence,eventStore.readThrough+1,published+1),context);}
- catch(error){hpContextDropped++;}
+ const immutable=Math.max(eventStore.readThrough,published),delivery=Number.isSafeInteger(preferredSequence)&&
+  preferredSequence===sequence&&preferredSequence>immutable?preferredSequence:Math.max(sequence,immutable+1);
+ const value=context;
+ try{
+  eventStore.appendContext(delivery,value);
+  if(draft&&value===context)atomicShieldTraceAdmitted(trace);
+  return true;
+ }catch(error){
+  hpContextDropped++;rejectTrace('byte_budget');
+  if(draft&&value===context){
+   const bare={...context};delete bare.shield_total_trace;
+   try{eventStore.appendContext(delivery,bare);return true;}catch(_){/* Same bounded journal; no second queue. */}
+  }
+  return false;
+ }
 }
 function readEvents(after,through){
  const valid=Number.isSafeInteger(after)&&Number.isSafeInteger(through)&&
@@ -5615,11 +6795,13 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      try{this.target=this.mod.add(0x10).readPointer();if(traceHpContext)this.hpBefore=targetHp(this.target);}catch(e){this.target=null;this.hpBefore=null;}
      captureSettlementDomain(this);
      try{
+      if(!atomicUseSourceReference(this,this.mod)){
       const source=this.mod.readPointer();
       this.nativeModifierSource=source;
       this.nativeSourceInstanceUid=(!enemyEntryConfig&&!characterLifecycleMethods)||source.isNull()?null:source.add(0x18).readU32();
       this.source=source.isNull()?null:entityId(source);
       this.sourceCharacterUid=sourceCharacterUid(source,this.source);
+      }
      }catch(e){this.source=null;this.sourceReadFailed=true;}
      // An independently observed source form or token host needs a same-scope return.
      if(this.sourceCharacterUid&&this.source?.startsWith('token_'))stampEventScope(this.when);
@@ -5651,9 +6833,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       this.hpBefore=targetHp(this.target);
      }catch(e){this.ignore=true;return;}
      try{
+      if(!atomicUseSourceReference(this,this.mod)){
       const source=this.mod.readPointer();
       this.source=entityId(source);
       this.sourceCharacterUid=sourceCharacterUid(source,this.source);
+      }
      }catch(e){this.source=null;}
      try{this.amount=fp(this.mod.add(0x30));}catch(e){this.amount=null;}
      if(traceHpContext)try{this.real=fp(this.mod.add(0x48));}catch(e){this.real=null;}
@@ -5690,12 +6874,14 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      captureSettlementDomain(this);
      observeNestedTargetSettlement(this);
      try{
+      if(!atomicUseSourceReference(this,this.mod)){
       const source=this.mod.readPointer();
       this.nativeModifierSource=source;
       this.nativeSourceInstanceUid=(!enemyEntryConfig&&!characterLifecycleMethods)||source.isNull()?null:source.add(0x18).readU32();
       this.nativeSourceNull=source.isNull();
       this.source=this.nativeSourceNull?null:entityId(source);
       this.sourceCharacterUid=sourceCharacterUid(source,this.source);
+      }
     }catch(e){this.source=null;this.sourceReadFailed=true;}
      // An independently observed source form or token host needs a same-scope return.
      if(this.sourceCharacterUid&&this.source?.startsWith('token_'))stampEventScope(this.when);
@@ -5707,8 +6893,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
        if(this.mod.add(0x68).readS32()===5)this.burstTarget=enemyDamageIdentity(this.target);
       }catch(e){/* An unverified target only affects an actual settlement. */}
      }
-     if((this.source&&own(this.source))||
+     if(this.sourceReferenceUnknown){this.sourceEndpointUid=damageTargetUid(this.target);this.sourceEndpointId=targetKey(this.target);}
+     if((this.source&&own(this.source))||this.sourceReferenceUnknown||
         (this.nativeSourceNull&&this.mod.add(0x68).readS32()===5)){
+      const unknownParent=this.sourceReferenceUnknown&&(activeApplyScopes.get(this.tid)?.length??0)>0;
       enterModifier(this);
       const type=this.mod.add(0x68).readS32();
       if(probeAdapter.directHealingProof&&type===4&&this.target&&!this.target.isNull())
@@ -5719,7 +6907,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       try{captureMitigation(this,this.mod.readPointer());}catch(e){/* Existing damage remains observable. */}
       if(type===5)this.elementalTargetUid=this.settlementTargetUid??damageTargetUid(this.target);
       // Declare attribution context only; HP/shield flow is booked by setters.
-      if(type!==4)atomicFrameEnter(this,this.hpBefore,NaN,this.tid,type);
+      if(type!==4&&(!this.sourceReferenceUnknown||unknownParent))atomicFrameEnter(this,this.hpBefore,NaN,this.tid,type);
       if(this.source&&this.target&&!this.target.isNull()&&this.mod.add(0x60).readS32()===5&&
          type===0){
        this.elementalBarTarget={pointer:this.target,uid:null};
@@ -5793,9 +6981,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     }
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
     const end=endStamp=time();
+    if(this.name==='Entity.ApplyModifier')atomicSourceEndpoint(this,end);
     if(this.totalEntered)atomicShieldTotalRoleExit(this,result);
     if(atomicHpMain&&this.name==='Entity.ApplyModifier'&&this.tracksModifier)this.atomicHpReturn=end;
-    if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);atomicShieldTotalExecuteExit(this,end);return;}
+    if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);atomicShieldTotalExecuteExit(this,end,result);return;}
     if(this.shieldCopyAssign){atomicShieldCopyAssignExit(this,end);return;}
     if(this.skillStart||this.skillEnd){
      if(this.ignore)return;
@@ -6205,7 +7394,9 @@ function eventQuality(frame){
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
   ...(atomicHpMain?{atomic_hp_settlement_version:atomicShieldTotal?6:atomicNominalResult?5:4,atomic_hp_pending_frames:atomicHpPendingFrames,...atomicShieldCopyQuality(),...terminalCounterQuality()}:{}),
-  ...(atomicShieldTotal?{atomic_shield_total_ready:atomicShieldTotalReady,atomic_shield_total_reason:cfg.atomicShieldTotalReason??null}:{}),
+  ...(atomicShieldTotal?{atomic_shield_total_ready:atomicShieldTotalReady,atomic_shield_total_reason:cfg.atomicShieldTotalReason??null,
+   atomic_shield_chain_ready:atomicShieldChainReady,atomic_shield_chain_reason:atomicShieldChainReason??atomicShieldTotalMethods?.chainReason??(atomicShieldChainReady?null:'readiness_unavailable'),
+   atomic_source_reference_ready:!!atomicSourceReferenceClasses}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,
@@ -6486,7 +7677,15 @@ rpc.exports={
  setCapturePaused,
  captureControlStatus,
  stop(){stopped=true;if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('stopped');
-  for(const h of hooks)h.detach();return {active,error:fatal};}
+  for(const h of hooks)h.detach();
+  const result={active,error:fatal};
+  if(atomicShieldTotal){
+   try{result.atomic_diagnostic_tail=eventStore.retainedContextSnapshot({maxContexts:33,maxBytes:Math.min(eventStore.maxBytes,3*1024*1024),
+    select:context=>context.kind==='atomic_settlement_shadow'&&!!context.shield_total_trace||context.kind==='source_identity_hp_endpoints'});}
+   catch(_){/* Debug-only export cannot prevent hooks from stopping. */}
+   if(atomicShieldTraceUnadmitted)result.atomic_diagnostic_unadmitted=atomicShieldTraceUnadmitted.value;
+  }
+  return result;}
 };
 if(typeof __arkdpsPublicationJournal==='object')__arkdpsPublicationJournal.bindStore(eventStore.view());
 probeHooksReady=true;

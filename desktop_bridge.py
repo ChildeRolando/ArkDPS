@@ -149,27 +149,50 @@ _SHIELD_TOTAL_REASONS = ('platform_unverified', 'readiness_unavailable', 'entry_
  'virtual_unverified', 'receiver_changed', 'unbound_block', 'unsupported_block', 'block_unclosed',
  'assign_missing', 'assignment_changed', 'aggregate_changed', 'raw_overflow', 'layer_mismatch',
  'writer_observed', 'action_unverified', 'capture_unavailable', 'capacity', 'unbound_original')
+_SHIELD_CHAIN_HELPER_ROLES = ('list_get_enumerator', 'forward_move_next', 'list_get_current',
+ 'forward_dispose', 'list_forward_dispose', 'buff_context', 'container_context', 'controller_context',
+ 'buff_owner', 'container_owner', 'buff_source', 'buff_uid', 'buff_finished_or_disabled',
+ 'buff_is_finished', 'buff_is_enabled', 'container_valid', 'target_alive', 'target_root_tile',
+ 'state_running', 'state_contains', 'context_begin', 'context_set_buff', 'context_set_source', 'context_set_target',
+ 'context_set_tile', 'buff_update_enabled', 'mark_clear_derived', 'target_attributes', 'attribute_remove',
+ 'attribute_mask', 'abnormal_flag', 'abnormal_immune', 'abnormal_combo', 'abnormal_combo_immune')
 _SHIELD_TOTAL_STAGES = ('apply', 'unit', 'entity', 'sp', 'buff_container', 'buff', 'block', 'assign', 'mode_pre',
  'mode_finalize', 'cancel', 'getter', 'animator', 'action_util', 'action_dispatch', 'lua', 'constructor',
- 'assign_modifier', 'emit')
+ 'assign_modifier', 'emit', 'block_damage_observer', 'block_container', 'block_buff', 'buff_finish',
+ 'buff_actions', 'buff_core', 'buff_valid', 'context_snapshot', 'context_modifier', 'context_dispose',
+ 'effect', 'effect_direction', 'effect_ignore', 'effect_animator', 'finish_execute', 'buff_mark',
+ 'container_check_finished', 'container_remove_finished', 'container_finish', 'unknown_action_execute') + _SHIELD_CHAIN_HELPER_ROLES
+
+_SHIELD_IDENTITY_CAUSES = ('opening_anchor', 'return_anchor', 'apply_virtual', 'ignore_for_sp',
+ 'shared_flags', 'ignore_miss', 'ignore_cancel', 'modifier_pointer', 'clock_scope', 'anchor_missing',
+ 'source_pointer', 'target_pointer', 'source_uid', 'target_uid', 'source_cached_uid', 'target_cached_uid',
+ 'source_unity_invalid', 'source_null', 'source_evidence_unavailable', 'source_class', 'target_class',
+ 'source_id', 'source_character_uid', 'target_id', 'target_type', 'damage_type')
 
 _SHIELD_TRACE_ROLES = ('apply', 'buff', 'block', 'assign', 'entity', 'unit', 'sp', 'buff_container', 'container_getter',
  'mode_pre', 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util', 'unknown_action_util',
- 'lua', 'constructor', 'assign_modifier', 'reset_action', 'action_dispatch', 'block_damage_observer')
+ 'lua', 'constructor', 'assign_modifier', 'reset_action', 'action_dispatch', 'block_damage_observer',
+ 'block_container', 'block_buff', 'buff_finish', 'buff_actions', 'buff_core', 'buff_valid',
+ 'context_snapshot', 'context_modifier', 'context_dispose', 'effect', 'effect_direction', 'effect_ignore',
+ 'effect_animator', 'finish_execute', 'buff_mark', 'container_check_finished',
+ 'container_remove_finished', 'container_finish', 'unknown_action_execute') + _SHIELD_CHAIN_HELPER_ROLES
 _SHIELD_TRACE_FIELDS = {'aliases': ['receiver', 'modifier', 'snapshot', 'node', 'blackboard', 'buff', 'source', 'target',
-             'returned', 'array'],
+             'returned', 'array', 'context', 'action_data', 'comparer'],
  'boolean_map': ['hotfixes'],
  'bounded_integer': {'array_count': [0, 64], 'slot': [0, 65535]},
  'byte': ['return_al', 'mode_dynamic', 'mode_negative', 'mode_fixed', 'filter_damage', 'show_number',
-          'use_source', 'filter_apply'],
+          'use_source', 'filter_apply', 'ignore_for_sp', 'action_use_special_source'],
  'class_indices64': ['node_classes'],
  'finite_number': ['dynamic_value', 'fixed_value', 'predicate_value'],
- 'int32': ['type', 'target_type', 'delta_type', 'cancel', 'action_target_type'],
- 'nullable_class_index': ['node_class_index'],
- 'signed64_decimal': ['value_bits', 'extra_bits', 'resource_bits', 'absorbed_bits', 'fixed_time_bits'],
- 'text200': ['predicate_key'],
+ 'int32': ['type', 'target_type', 'delta_type', 'cancel', 'action_target_type', 'event_code',
+           'action_buff_owner', 'action_special_source', 'state_id'],
+ 'nullable_class_index': ['node_class_index', 'receiver_class_index', 'source_class_index', 'target_class_index',
+                          'comparer_class_index'],
+ 'signed64_decimal': ['value_bits', 'extra_bits', 'resource_bits', 'absorbed_bits', 'fixed_time_bits', 'return_bits'],
+ 'text200': ['predicate_key', 'source_id', 'target_id', 'buff_key'],
  'unsigned32': ['cached_source_uid', 'cached_target_uid', 'source_uid', 'target_uid', 'flags', 'ignore_miss', 'ignore_cancel',
-                'source_type', 'damage_mask', 'apply_filter', 'clock_frame']}
+                'source_type', 'damage_mask', 'apply_filter', 'clock_frame', 'apply_way',
+                'source_character_uid', 'execute_rva', 'virtual_rva', 'action_flags', 'buff_uid', 'return_u32']}
 _SHIELD_TRACE_HOTFIXES = frozenset(('Modifier.__Hotfix0_get_targetType', 'Modifier.__Hotfix0_get_deltaType',
  'Modifier.__Hotfix0_set_deltaType', 'Modifier.__Hotfix0_get_isCancelled',
  'Modifier.__Hotfix0_get_isDamage', 'Modifier.__Hotfix0_get_target', 'Modifier.__Hotfix0_get_damageType',
@@ -181,14 +204,170 @@ _SHIELD_TRACE_HOTFIXES = frozenset(('Modifier.__Hotfix0_get_targetType', 'Modifi
  'Blackboard.__Hotfix0__TryGetNumber', 'Blackboard.__Hotfix0_GetStringOrDefault',
  'Blackboard.__Hotfix0_TryGetString', 'BlockDamage.__Hotfix0_Execute',
  'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
- 'BlockDamage.__Hotfix0_get_showShieldUI', 'BlockDamage.__Hotfix0_get_damageMask'))
+ 'BlockDamage.__Hotfix0_get_showShieldUI', 'BlockDamage.__Hotfix0_get_damageMask',
+ 'Entity.__Hotfix0_OnBlockDamage', 'BuffContainer.__Hotfix0_OnBlockDamage',
+ 'BuffContainer.__Hotfix0__CheckFinishedBuffs', 'BuffContainer.__Hotfix0__FinishAndRemoveBuff',
+ 'BuffContainer.__Hotfix0__FinishBuff', 'Buff.__Hotfix0_OnBlockDamage', 'Buff.__Hotfix0_OnFinish',
+ 'Buff.__Hotfix0__RunActions', 'Buff.__Hotfix0_get_enableEventReentryGuard',
+ 'Buff.__Hotfix0__RunActionsCore', 'Buff.__Hotfix0__IsActionValid',
+ 'Buff.__Hotfix0_MarkFinish', 'Buff.__Hotfix0_set_isEnabled',
+ 'BattleController.__Hotfix0_CreateEffect', 'BattleController.__Hotfix1_CreateEffect',
+ 'Unit.__Hotfix0_TryIgnoreEffect', 'Enemy.__Hotfix0_TryIgnoreEffect',
+ 'EmptyAnimator.__Hotfix0_TryIgnoreEffect', 'EmptyAnimator.__Hotfix0_get_enableWhiteList',
+ 'EmptyAnimator.__Hotfix0_get_effectWhiteList', 'UnitAnimator.__Hotfix0_TryIgnoreEffect',
+ 'FinishBuff.__Hotfix0_Execute', 'CreateBuff.__Hotfix0_get_allowedSource',
+ 'CreateBuff.__Hotfix0_get_data', 'CreateBuff.__Hotfix0_Execute',
+ 'CreateBuff.__Hotfix0_GatherBuffs', 'CreateBuff.__Hotfix0_TryHookEffect',
+ 'Buff.__Hotfix0_OnTakeDamage', 'Buff.__Hotfix0_get_context', 'Buff.__Hotfix0_get_owner',
+ 'Buff.__Hotfix0_get_source', 'Buff.__Hotfix0_get_instanceUid', 'Buff.__Hotfix0_get_isFinishedOrDisabled',
+ 'Buff.__Hotfix0_get_isFinished', 'Buff.__Hotfix0_get_isEnabled',
+ 'Buff.__Hotfix0__UpdateIsEnabledIfNotFinished', 'Buff.__Hotfix0_OnDisable',
+ 'Buff.__Hotfix0_ClearDerivedBuffsIfNot', 'Buff.__Hotfix0_get_attributeMask',
+ 'Buff.__Hotfix0_get_abnormalFlagMask', 'Buff.__Hotfix0_get_abnormalImmuneMask',
+ 'Buff.__Hotfix0_get_abnormalComboMask', 'Buff.__Hotfix0_get_abnormalComboImmuneMask',
+ 'BuffContainer.__Hotfix0_OnTakeDamage', 'BuffContainer.__Hotfix0__CheckBuffsActionValid',
+ 'BuffContainer.__Hotfix0_get_context', 'BuffContainer.__Hotfix0_get_owner',
+ 'BattleController.__Hotfix0_get_context', 'Entity.__Hotfix0_get_alive',
+ 'Entity.__Hotfix0_get_attributes', 'Enemy.__Hotfix0_get_rootTile',
+ 'DoubleBufferedList.__Hotfix0_GetEnumerator', 'DoubleBufferedList.__Hotfix0__ForwardEnumeratorOnDispose'))
+
+
+_SHIELD_FAILURE_CHECK_LAYOUT = {
+    **dict.fromkeys(('root_closing', 'context_modifier_input', 'context_modifier_return', 'context_snapshot_copy',
+        'block_buff_copyback', 'block_container_copyback', 'block_notify_copyback', 'sp_unchanged',
+        'buff_copyback', 'block_output', 'block_early_output', 'assign_opening', 'assign_return',
+        'finish_snapshot_unchanged'), 'modifier'),
+    **dict.fromkeys(('core_action_output', 'action_output', 'action_seed', 'action_snapshot_close',
+                    'neutral_snapshot_close'), 'snapshot'),
+    'block_node_unchanged': 'block_node',
+}
+_SHIELD_FAILURE_SCALAR_CHECKS = frozenset(('capture_missing', 'reentry_state', 'enum_state', 'finish_state',
+    'state_branch', 'state_comparer', 'action_array', 'blackboard_state', 'identity_state'))
+_SHIELD_FAILURE_CHECKS = frozenset(_SHIELD_FAILURE_CHECK_LAYOUT) | _SHIELD_FAILURE_SCALAR_CHECKS
+_SHIELD_FAILURE_COPY_LAYOUTS = {
+    'modifier': (0x98, (0, 0x10, 0x20, 0x58)),
+    'snapshot': (0x100, (0, 8, 0x10, 0x18, 0x20, 0x30, 0x40, 0x78, 0xb8, 0xc0, 0xc8, 0xf8)),
+    'block_node': (0x38, (0, 8, 0x20)),
+}
+_SHIELD_FAILURE_FACT_FIELDS = {
+    'byte': ('entry_enabled', 'return_enabled', 'entry_disposed', 'return_disposed',
+             'entry_finished', 'return_finished', 'entry_requested', 'return_requested',
+             'entry_limit', 'return_limit', 'entry_depth', 'return_depth'),
+    'word_or_null': ('checkpoint', 'group_count'),
+    'byte_or_null': ('group_status',),
+    'int32': ('event_code', 'entry_cursor', 'return_cursor', 'state_id', 'state_id_after', 'expected_key', 'actual_key'),
+    'counter32': ('entry_count', 'return_count', 'expected_length', 'actual_length'),
+    'unsigned32': ('expected_uid', 'actual_uid', 'entry_result', 'return_result'),
+    'rva_or_null': ('expected_code', 'actual_code'),
+    'alias': ('expected_alias', 'actual_alias', 'entry_class_alias', 'return_class_alias',
+              'entry_sync_alias', 'return_sync_alias', 'entry_bounds_alias', 'return_bounds_alias'),
+    'keys': ('entry_keys', 'return_keys'),
+    'aliases': ('entry_items', 'return_items'),
+    'boolean': ('data_truncated',),
+    'role': ('requested_role',),
+    'status': ('status',),
+    'text_or_null': ('expected_name', 'actual_name'),
+    'signed64_decimal': ('expected_bits', 'actual_bits'),
+}
+
+
+def _valid_shield_failure_witness(value, alias_limit):
+    """Check a detached first refusal; its bytes never enter the ledger."""
+    keys = {'version', 'check', 'frame_id', 'invocation', 'role', 'point', 'status'}
+    integer = lambda item, low, high: type(item) is int and low <= item <= high
+    if (type(value) is not dict or not keys <= set(value)
+            or not set(value) <= keys | {'comparison', 'facts'}
+            or type(value['version']) is not int or value['version'] != 1
+            or type(value['check']) is not str or value['check'] not in _SHIELD_FAILURE_CHECKS
+            or value['role'] not in _SHIELD_TRACE_ROLES or value['point'] not in ('entry', 'leave')
+            or value['status'] not in ('available', 'unavailable')):
+        return False
+    unavailable = value['status'] == 'unavailable'
+    for key, high in (('frame_id', 9007199254740991), ('invocation', 2048)):
+        if not (integer(value[key], 1, high) or unavailable and value[key] is None):
+            return False
+    comparison = value.get('comparison')
+    if 'comparison' in value:
+        if (type(comparison) is not dict or set(comparison) != {'layout', 'expected', 'actual'}
+                or type(comparison['layout']) is not str or comparison['layout'] not in _SHIELD_FAILURE_COPY_LAYOUTS):
+            return False
+        size, pointers = _SHIELD_FAILURE_COPY_LAYOUTS[comparison['layout']]
+        for side in ('expected', 'actual'):
+            copy = comparison[side]
+            if (type(copy) is not dict or set(copy) != {'hex', 'aliases'}
+                    or type(copy['hex']) is not str or len(copy['hex']) != size * 2
+                    or re.fullmatch('[0-9a-f]+', copy['hex']) is None
+                    or type(copy['aliases']) is not list or len(copy['aliases']) != len(pointers)
+                    or any(not (integer(alias, 0, alias_limit) or unavailable and alias is None)
+                           for alias in copy['aliases'])
+                    or any(copy['hex'][offset * 2:(offset + 8) * 2] != '0' * 16 for offset in pointers)):
+                return False
+        if not unavailable and comparison['expected'] == comparison['actual']:
+            return False
+        if _SHIELD_FAILURE_CHECK_LAYOUT.get(value['check']) != comparison['layout']:
+            return False
+    elif value['check'] in _SHIELD_FAILURE_CHECK_LAYOUT and not unavailable:
+        return False
+    if 'facts' in value:
+        facts = value['facts']
+        categories = {key: group for group, names in _SHIELD_FAILURE_FACT_FIELDS.items() for key in names}
+        if type(facts) is not dict or not facts or not set(facts) <= categories.keys():
+            return False
+        for key, item in facts.items():
+            group = categories[key]
+            if group in ('byte', 'int32', 'counter32', 'unsigned32'):
+                low, high = {'byte': (0, 255), 'int32': (-(2**31), 2**31-1),
+                             'counter32': (-(2**31), 2**32-1), 'unsigned32': (0, 2**32-1)}[group]
+                valid = integer(item, low, high)
+            elif group in ('word_or_null', 'byte_or_null', 'rva_or_null'):
+                valid = item is None or integer(item, 0, {'word_or_null': 65535,
+                    'byte_or_null': 255, 'rva_or_null': 2**32-1}[group])
+            elif group == 'alias':
+                valid = integer(item, 0, alias_limit) or unavailable and item is None
+            elif group == 'keys':
+                valid = type(item) is list and len(item) <= 128 and all(type(key) is str and len(key) <= 200 for key in item)
+            elif group == 'aliases':
+                valid = (type(item) is list and len(item) <= 128
+                         and all(integer(alias, 0, alias_limit) or unavailable and alias is None for alias in item))
+            elif group == 'boolean':
+                valid = type(item) is bool and (not item or unavailable)
+            elif group == 'role':
+                valid = type(item) is str and re.fullmatch('[A-Za-z0-9_.]{1,80}', item) is not None
+            elif group == 'text_or_null':
+                valid = item is None or type(item) is str and len(item) <= 200
+            elif group == 'signed64_decimal':
+                valid = (unavailable and item is None or type(item) is str
+                         and re.fullmatch(r'(?:0|-?[1-9][0-9]{0,18})', item) is not None
+                         and -(2**63) <= int(item) < 2**63)
+            else:
+                valid = type(item) is str and item in ('missing', 'unreadable', 'ambiguous', 'unavailable')
+            if not valid:
+                return False
+        if 'status' in facts and not unavailable:
+            return False
+        if comparison is None and value['check'] in _SHIELD_FAILURE_CHECK_LAYOUT and not {'requested_role', 'status'} <= set(facts):
+            return False
+        if value['check'] == 'capture_missing' and (not {'requested_role', 'status'} <= set(facts) or not unavailable):
+            return False
+        if (not unavailable and comparison is None
+                and not set(facts) - {'requested_role', 'status', 'checkpoint', 'group_count', 'group_status', 'data_truncated'}):
+            return False
+    elif comparison is None:
+        return False
+    try:
+        return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')) <= 8192
+    except (ValueError, UnicodeError, OverflowError):
+        return False
 
 
 def _project_shield_total_trace(raw):
     """Validate detached instrumented-edge observations; never grant money authority."""
     root_keys = {'version', 'domain', 'status', 'observer_ready', 'selection', 'selected',
                  'root_dropped', 'bytes', 'aliases', 'edges'}
-    if type(raw) is not dict or set(raw) != root_keys:
+    retention_keys = {'retention', 'omitted_edges'}
+    if (type(raw) is not dict or not root_keys <= set(raw)
+            or not set(raw) <= root_keys | retention_keys | {'failure_witness'}
+            or ('retention' in raw) != ('omitted_edges' in raw)):
         return None
 
     def integer(value, low, high):
@@ -199,38 +378,52 @@ def _project_shield_total_trace(raw):
                 and all(item is None or integer(item, 0, 65535) for item in value))
 
     selection, edges = raw['selection'], raw['edges']
-    selection_keys = {'reason', 'stage', 'node_class_index', 'positive_block', 'node_classes'}
+    selection_keys = {'reason', 'stage', 'node_class_index', 'positive_block', 'node_classes', 'identity_cause'}
     if (type(raw['version']) is not int or raw['version'] != 1
             or raw['domain'] != 'instrumented_edges_only'
             or raw['status'] not in ('complete', 'truncated', 'unavailable')
             or type(raw['observer_ready']) is not bool or type(raw['selected']) is not bool
             or not integer(raw['root_dropped'], 0, 2147483647)
-            or not integer(raw['bytes'], 0, 65536) or not integer(raw['aliases'], 0, 4096)
-            or type(edges) is not list or len(edges) > 256
+            or not integer(raw['bytes'], 0, 262144) or not integer(raw['aliases'], 0, 4096)
+            or type(edges) is not list or len(edges) > 512
             or type(selection) is not dict or not set(selection) <= selection_keys
-            or not selection_keys.difference({'node_classes'}) <= set(selection)
+            or not selection_keys.difference({'node_classes', 'identity_cause'}) <= set(selection)
             or selection['reason'] is not None and selection['reason'] not in _SHIELD_TOTAL_REASONS
             or selection['stage'] is not None and selection['stage'] not in _SHIELD_TOTAL_STAGES
             or selection['node_class_index'] is not None and not integer(selection['node_class_index'], 0, 65535)
             or type(selection['positive_block']) is not bool
+            or selection.get('identity_cause') is not None and selection['identity_cause'] not in _SHIELD_IDENTITY_CAUSES
             or 'node_classes' in selection and not classes(selection['node_classes'])):
         return None
     if (not raw['selected'] and (edges or raw['status'] != 'truncated' or raw['root_dropped'] == 0)
             or raw['status'] == 'complete' and not raw['observer_ready']):
         return None
+    if 'failure_witness' in raw and (not raw['selected'] or selection['reason'] is None
+            or not _valid_shield_failure_witness(raw['failure_witness'], raw['aliases'])):
+        return None
+    retained_window = 'retention' in raw
+    if retained_window and (raw['retention'] != 'head_failure_tail' or not edges
+            or raw['status'] != 'truncated' or not raw['selected']
+            or not integer(raw['omitted_edges'], 1, 9007199254740991)):
+        return None
     edge_keys = {'order', 'invocation', 'parent', 'frame_id', 'role', 'edge', 'capture', 'observed'}
     categories = {key: group for group, keys in _SHIELD_TRACE_FIELDS.items()
                   for key in (keys if type(keys) is list else keys.keys())}
+    last_order = 0
     for order, edge in enumerate(edges, 1):
         if (type(edge) is not dict or set(edge) != edge_keys or type(edge['order']) is not int
-                or edge['order'] != order or not integer(edge['invocation'], 1, 512)
-                or edge['parent'] is not None and not integer(edge['parent'], 1, 512)
+                or not integer(edge['order'], last_order + 1, 9007199254740991)
+                or not retained_window and edge['order'] != order
+                or not (integer(edge['invocation'], 1, 2048)
+                        or edge['invocation'] is None and edge['capture']=='unavailable' and raw['status']!='complete')
+                or edge['parent'] is not None and not integer(edge['parent'], 1, 2048)
                 or edge['frame_id'] is not None and not integer(edge['frame_id'], 1, 9007199254740991)
                 or edge['role'] not in _SHIELD_TRACE_ROLES or edge['edge'] not in ('entry', 'leave')
                 or edge['capture'] not in ('complete', 'unavailable')
                 or type(edge['observed']) is not dict or not set(edge['observed']) <= categories.keys()
                 or raw['status'] == 'complete' and edge['capture'] != 'complete'):
             return None
+        last_order = edge['order']
         for key, value in edge['observed'].items():
             if value is None:
                 continue
@@ -260,9 +453,11 @@ def _project_shield_total_trace(raw):
                 valid = False
             if not valid:
                 return None
+    if retained_window and raw['omitted_edges'] != last_order - len(edges):
+        return None
     try:
         # Enforce the actual wire size independently of the producer's conservative cost.
-        if len(json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')) > 65536:
+        if len(json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')) > 262144:
             return None
     except (ValueError, UnicodeError, OverflowError):
         return None
@@ -365,6 +560,8 @@ def _shadow_diagnostics(batch, *, limit):
         if (type(classes) is list and len(classes) <= 64
                 and all(value is None or type(value) is int and 0 <= value <= 65535 for value in classes)):
             result['action_classes'] = list(classes)
+        if raw.get('identity_cause') in _SHIELD_IDENTITY_CAUSES:
+            result['identity_cause'] = raw['identity_cause']
         return result
 
     def target_interval(note):

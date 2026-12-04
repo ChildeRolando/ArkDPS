@@ -167,7 +167,9 @@ def test_native_capture_rejects_same_count_blackboard_array_replacement(tmp_path
                 [shutil.which("g++")] if shutil.which("g++") else None)
     if compiler is None:
         pytest.skip("owned native capture test requires g++")
-    script = "const fs=require('fs'),vm=require('vm'),c=vm.createContext({});const t=fs.readFileSync('event_probe_native_pc.js','utf8');vm.runInContext(t.slice(t.indexOf('function nativeCapturePlan(')),c);const p=c.nativeCapturePlan('BlockDamage._AssignDynamicVar',{toString:()=> '0x1'},{clock:{toString:()=> '0x15000'},string_class:'0x13000',classes:{},immutable_class_parents:true});process.stdout.write(JSON.stringify(p.fields.filter(f=>f.phase==='entry'&&(f.guard_id===2||f.guard_id===3))));"
+    # Supply the adapter's unconfigured cold-source state for this isolated
+    # array-guard geometry check; the full installed-plan suite owns setup.
+    script = "const fs=require('fs'),vm=require('vm'),c=vm.createContext({nativeSourceReferenceMetadata:null});const t=fs.readFileSync('event_probe_native_pc.js','utf8');vm.runInContext(t.slice(t.indexOf('function nativeCapturePlan(')),c);const p=c.nativeCapturePlan('BlockDamage._AssignDynamicVar',{toString:()=> '0x1'},{clock:{toString:()=> '0x15000'},string_class:'0x13000',classes:{},immutable_class_parents:true});process.stdout.write(JSON.stringify(p.fields.filter(f=>f.phase==='entry'&&(f.guard_id===2||f.guard_id===3))));"
     fields = json.loads(subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True,
                                       text=True, encoding="utf-8", check=True, timeout=30).stdout)
     assert len(fields) == 5

@@ -1,0 +1,203 @@
+"""Actual production support builder/finalizer -> C++ compiler -> byte walker."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import pytest
+
+ROOT=Path(__file__).resolve().parents[1]
+
+# Independent pinned native inventory: these helpers are either inline CLR
+# predicates or unused getters in the admitted stock path, not installed hooks.
+_UNHOOKED_PINNED_RVAS={0x52cd30,0x6b69d0,0x953b20,0x953c30,0x625fb0}
+_CLOSED_HELPER_RVAS={0x5d8a470,0x4bef3e0,0x4bef5e0,0x4bef240,0x5d8b720,0x5b148c0,0x10fecc0,0x10fdeb0}
+_ORDINARY_PLAN_NAMES=frozenset(('AttackInfo.GetFinalAtk','BObject.OnRecycle','BattleController.Destroy',
+    'BattleController.OnCharacterFinished','BattleController.set_state','BattleFormula.CalculateDamage',
+    'BattleFormula.CalculateDamageInternal','BlockDamage.Execute','BlockDamage._AssignDynamicVar','Buff.OnTakeDamage',
+    'Character.OnAfterSkill','Character.OnSkillFinish','Character.OnSkillStart','Enemy.Born','Enemy.DoFakeDeath',
+    'Enemy.DoReborn','Enemy.OnFinish','Enemy._UpdatePlayerSideAndMapLayer','Entity.ApplyModifier',
+    'Entity.OnAfterOutputDamage','Entity.OnAttributeDirty','Entity.OnTakeDamage','Entity.SetHpInternal',
+    'Entity.SetHpInternalDirectly','Total.action_dispatch','Total.action_util.1299800','Total.animator.625ab0',
+    'Total.animator.62f560','Total.animator.645370','Total.assign_modifier.9513c0','Total.buff_container.6ebed0',
+    'Total.cancel.954e20','Total.constructor.954200','Total.constructor.954390','Total.container_getter.745ab0',
+    'Total.getter.b4c9e0','Total.lua.a4b670','Total.mode_finalize.ce7b70','Total.mode_pre.ce7ae0',
+    'Total.reset_action.11799f0','Total.sp.766220','Total.unknown_action_util.12995c0','Unit.OnTakeDamage'))
+
+def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tmp_path):
+    clang=Path('C:/Program Files/AMD/ROCm/6.2/bin/clang++.exe')
+    compiler=([str(clang),'--target=x86_64-w64-windows-gnu','--sysroot=C:/msys64/ucrt64',
+               '-femulated-tls','-fuse-ld=lld','--rtlib=libgcc','-pthread','-Wl,--stack,16777216']
+              if clang.is_file()else[shutil.which('g++')]if shutil.which('g++')else None)
+    candidates=[Path(os.environ.get('ARKDPS_NATIVE_JSON_HEADER',str(ROOT/'runtime/async-build/stage/json.hpp'))),
+                ROOT/'runtime/atomic-ledger-formula-nominal/native/dependencies/json.hpp']
+    header=next((p for p in candidates if p.is_file()),None);node=shutil.which('node')
+    if compiler is None or header is None or node is None:pytest.skip('requires cached compiler/JSON and Node; no download')
+    assert sha256(header.read_bytes()).hexdigest()=='9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6'
+    native=ROOT/'native_pc/native_event_runtime';binary=tmp_path/'all-support-plans.exe'
+    build=subprocess.run([*compiler,'-std=c++17','-static','-O2','-Wall','-Wextra','-Werror',
+        '-I',str(native),'-I',str(header.parent),str(ROOT/'tests/native_support_production_plan_walk.cpp'),
+        str(native/'native_capture.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+    assert build.returncode==0,build.stdout+build.stderr
+    caps=tmp_path/'capabilities.json';caps.write_bytes(subprocess.check_output([str(binary)],timeout=10))
+    plan_file=tmp_path/'actual-plans.json'
+    generated=subprocess.run([node,str(ROOT/'tests/native_support_production_plan_fixture.js'),str(caps),str(plan_file)],
+                             cwd=ROOT,capture_output=True,text=True,timeout=45)
+    assert generated.returncode==0,generated.stdout+generated.stderr
+    fixture=json.loads(plan_file.read_text(encoding='utf-8'))
+    native_inventory=json.loads((ROOT/'tests/fixtures/atomic/shield-native-chain-metadata.json').read_text(encoding='utf-8'))
+    expected_support=({row['rva']for row in native_inventory['chain_hooks']}-_UNHOOKED_PINNED_RVAS)|_CLOSED_HELPER_RVAS
+    support_plans=[plan for plan in fixture['plans']if plan['profile']=='support_observer']
+    assert len(expected_support)==56 and len(_ORDINARY_PLAN_NAMES)==43
+    module_base=int(next(plan for plan in fixture['plans']if plan['name']=='Entity.ApplyModifier')['address'],0)-0x733590
+    assert {int(plan['address'],0)-module_base for plan in support_plans}==expected_support
+    assert len(fixture['inventory'])==len(fixture['plans'])==len(expected_support)+len(_ORDINARY_PLAN_NAMES)
+    assert {plan['name']for plan in fixture['plans']if plan['profile']!='support_observer'}==_ORDINARY_PLAN_NAMES
+    assert len(fixture['observations'])>=2*len(expected_support)
+    for row in fixture['reports']:
+        replay=row['replay'];assert all(replay['complete'])and replay['late_live_reads']==0
+        assert replay['owned_read_failures']==replay['projection_failures']==[]
+    def walk(data,path):
+        path.write_text(json.dumps(data),encoding='utf-8')
+        return subprocess.run([str(binary),str(path)],capture_output=True,text=True,timeout=20)
+    positive=walk(fixture,tmp_path/'positive.json');assert positive.returncode==0,positive.stdout+positive.stderr
+    report=json.loads(positive.stdout);assert report['result']=='PASS_COMPILE_AND_AVAILABLE_OWNED_WALKS'
+    assert report['missing_support_both_phase_walks']==[]
+    assert all(row['native_read_errors']==0 for row in report['walks']if not row['fixture_incomplete'])
+    support={plan['name']for plan in fixture['plans']if plan['profile']=='support_observer'}
+    assert sum(row['name']in support for row in report['walks'])>=2*len(expected_support)
+    assert all(not row['fixture_incomplete']for row in report['walks']if row['name']in support)
+    assert len(report['compile_only_plans'])==22 and not support.intersection(report['compile_only_plans'])
+    assert report['partial_fixture_walks']and all(not row['patched_role_errors']for row in report['partial_fixture_walks'])
+    fields=[field for row in report['walks']for field in row['new_roles']]
+    assert fields and all(field['status']==field.get('isolated_native_read_errors',0)==0 for field in fields)
+    assert any(field['role'].startswith('total.raw_')for field in fields)
+    assert any(field['role'].startswith('total.gates.')for field in fields)
+    assert any(field['role']=='total.source_reference'for field in fields)
+    assert any(field['role']=='total.source_getter'for field in fields)
+    assert any(field['kind']=='required_key_geometry'for field in fields)
+    state_plan=next(plan for plan in fixture['plans']if plan['name']=='Chain.state_contains.5b148c0')
+    assert any(field['name']=='support.state_default'and len(field['pointer_offsets'])==11
+               and field['kind']=='projection_tree'for field in state_plan['fields'])
+    # Optional source evidence must remain strict even on an old fixture row
+    # that declares a field missing. Remove actual bytes from every overlap;
+    # leave the rest of the pointer graph and the compile contract unchanged.
+    for role in ['total.source_reference','total.source_getter']:
+        mutant=deepcopy(fixture)
+        source_plan=next(plan for plan in mutant['plans']if plan['name']=='Entity.ApplyModifier')
+        source_field=next(field for field in source_plan['fields']if field['role']==role and field['phase']=='entry')
+        row=next(row for row in mutant['observations']if row['name']=='Entity.ApplyModifier'and row['phase']=='entry')
+        owned={int(segment['address'],0)+i:byte for segment in row['memory']for i,byte in enumerate(segment['bytes'])}
+        def pointer(at):
+            return int.from_bytes(bytes(owned[at+i]for i in range(8)),'little')
+        if role=='total.source_reference':
+            assert source_field['root']=='arg'and source_field['root_index']==1
+            candidate=pointer(int(row['args'][1],0));assert candidate
+            at=candidate+0x18
+        else:
+            assert source_field['root']=='global_slot'
+            at=int(source_plan['globals'][source_field['root_index']],0)
+            for offset in source_field['pointer_offsets']:at=pointer(at+offset)
+            at+=source_field['offset']
+        assert at in owned
+        segments=[];removed=0
+        for segment in row['memory']:
+            begin=int(segment['address'],0);index=at-begin
+            if 0<=index<len(segment['bytes']):
+                if index:segments.append(dict(address=hex(begin),bytes=segment['bytes'][:index]))
+                if index+1<len(segment['bytes']):segments.append(dict(address=hex(at+1),bytes=segment['bytes'][index+1:]))
+                removed+=1
+            else:segments.append(segment)
+        assert removed
+        row['memory']=segments
+        row['fixture_missing_fields'].append(source_field['field_id'])
+        rejected=walk(mutant,tmp_path/('missing-'+role+'.json'))
+        assert rejected.returncode==3,(role,rejected.stdout,rejected.stderr)
+        failure=json.loads(rejected.stderr)
+        assert failure['name']=='Entity.ApplyModifier'and failure['missing_reads']>0
+        assert any(field['role']==role for field in failure['field_errors'])
+    # The actual eleven-hop closed comparer projection is support evidence,
+    # not an old partial basic-field fixture. A missing class-name byte must
+    # fail even if the input falsely declares every field "fixture missing".
+    mutant=deepcopy(fixture)
+    row=next(row for row in mutant['observations']if row['name']=='Chain.state_contains.5b148c0'and row['phase']=='entry')
+    state=next(plan for plan in mutant['plans']if plan['name']=='Chain.state_contains.5b148c0')
+    field=next(field for field in state['fields']if field['name']=='support.state_default'and field['phase']=='entry')
+    owned={int(segment['address'],0)+i:byte for segment in row['memory']for i,byte in enumerate(segment['bytes'])}
+    def state_pointer(at):
+        return int.from_bytes(bytes(owned[at+i]for i in range(8)),'little')
+    at=int(row['args'][field['root_index']],0)
+    for offset in field['pointer_offsets']:at=state_pointer(at+offset)
+    comparer=at;assert comparer
+    comparer_class=state_pointer(comparer);assert comparer_class
+    at=state_pointer(comparer_class+0x10);assert at in owned
+    segments=[];removed=0
+    for segment in row['memory']:
+        begin=int(segment['address'],0);index=at-begin
+        if 0<=index<len(segment['bytes']):
+            if index:segments.append(dict(address=hex(begin),bytes=segment['bytes'][:index]))
+            if index+1<len(segment['bytes']):segments.append(dict(address=hex(at+1),bytes=segment['bytes'][index+1:]))
+            removed+=1
+        else:segments.append(segment)
+    assert removed
+    row['memory']=segments
+    row['fixture_missing_fields']=[field['field_id']for field in state['fields']if field['phase']=='entry']
+    rejected=walk(mutant,tmp_path/'missing-deep-comparer-owned-name.json')
+    assert rejected.returncode==3,(rejected.stdout,rejected.stderr)
+    failure=json.loads(rejected.stderr)
+    assert failure['name']=='Chain.state_contains.5b148c0'and failure['missing_reads']>0 and failure['field_errors']
+    # The current native scalar field owner reports a declared NULL root as
+    # missing_root before entering its allow_null projection. This is explicit
+    # ABI NULL/no read, not a discarded failing read or fabricated owned bytes.
+    nullable=[row for row in report['walks']if row['declared_null_projection_states']]
+    assert {row['name']for row in nullable}=={'Chain.effect.655970','Chain.effect_direction.655af0'}
+    assert all(item['error']==4 for row in nullable for item in row['declared_null_projection_states'])
+    mutant=deepcopy(fixture);changed=0
+    for plan in mutant['plans']:
+        if plan['name']in ('Chain.buff_actions.6ce230','Chain.buff_core.6cddb0'):
+            for projection in plan['projections']:
+                if projection.get('kind')=='array':
+                    assert projection['max_count']==128;projection['max_count']=512;changed+=1
+    assert changed==8
+    rejected=walk(mutant,tmp_path/'oversized-reentry.json')
+    assert rejected.returncode==5 and 'Chain.buff_actions.6ce230: capture plan integer out of bounds'in rejected.stderr
+    mutant=deepcopy(fixture)
+    row=next(row for row in mutant['observations']if row['label']=='layout_only_unknown_createbuff'and row['phase']=='entry')
+    at=int(row['args'][3],0)+0xf0;removed=0
+    for segment in row['memory']:
+        begin=int(segment['address'],0);end=begin+len(segment['bytes'])
+        if begin<=at<end:
+            # Keep each prefix only: no address shifting or accidental repair
+            # by another overlapping pre-replay snapshot segment.
+            segment['bytes']=segment['bytes'][:at-begin];removed+=1
+    assert removed>0
+    rejected=walk(mutant,tmp_path/'missing-createbuff-owned-bytes.json')
+    assert rejected.returncode==3 and 'Chain.unknown_action_execute.10fdeb0'in rejected.stderr
+    failure=json.loads(rejected.stderr);assert failure['missing_reads']>0 and failure['field_errors']
+    mutant=deepcopy(fixture)
+    row=next(row for row in mutant['observations']if row['name']=='Chain.effect.655970'and row['phase']=='entry')
+    assert int(row['args'][3],0)==0;row['args'][3]='0xdeadbeef'
+    rejected=walk(mutant,tmp_path/'nonnull-unreadable-effect-source.json')
+    assert rejected.returncode==3
+    failure=json.loads(rejected.stderr)
+    assert failure['name']=='Chain.effect.655970'and failure['missing_reads']>0 and failure['field_errors']
+    for fault in ['name','arg_mask','root_index','path','count','element_pointer']:
+        mutant=deepcopy(fixture)
+        assign=next(plan for plan in mutant['plans']if plan['name']=='BlockDamage._AssignDynamicVar')
+        if fault=='name':assign['name']+='Unverified'
+        elif fault=='arg_mask':assign['arg_mask']=30
+        else:
+            entries=[field for field in assign['fields']if field['name']=='blackboard.entries'and field['phase']=='leave']
+            assert len(entries)==1
+            field=entries[0]
+            if fault=='root_index':field['root_index']=0
+            elif fault=='path':field['pointer_offsets']=[0x18]
+            elif fault=='count':field['max_count']=127
+            else:field['element_pointer_offset']=8
+        rejected=walk(mutant,tmp_path/('assign-geometry-'+fault+'.json'))
+        assert rejected.returncode==5,(fault,rejected.stdout,rejected.stderr)
+        refusal=json.loads(rejected.stdout)
+        assert refusal['result']=='PRODUCTION_COMPILE_REJECTED'
+        assert any(error['name'].startswith('BlockDamage._AssignDynamicVar')for error in refusal['errors'])

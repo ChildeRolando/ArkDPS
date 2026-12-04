@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from math import isfinite
 import os
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib
 from collection_failures import can_contain_feature_failure
@@ -36,6 +37,92 @@ from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
 from native_pc.probe_native_pc import BUILD_ID
 from native_pc import probe_native_pc as access
 from native_pc.windows_dll_loader import WindowsDllLoader
+
+
+def _stopped_diagnostic_context(value):
+    """Recognize only the two retained debug domains, never business facts."""
+    if type(value) is not dict:
+        return False
+    if value.get('kind') == 'atomic_settlement_shadow':
+        return type(value.get('shield_total_trace')) is dict
+    keys = {'kind', 'diagnostic_version', 'hook', 'point', 'frame', 'game_time',
+            'source', 'reason', 'target', 'target_uid', 'hp_before', 'hp_current',
+            'observed_hp_drop', 'hp_identity_verified', 'entry_cached_uid',
+            'entry_fresh_uid', 'return_cached_uid', 'return_fresh_uid',
+            'entry_native_present', 'return_native_present'}
+    checks = {'entry_source_check', 'return_source_check'}
+    source_checks = ('unconfigured', 'getter_unavailable', 'getter_replaced',
+                     'reference_unavailable', 'lineage_unavailable', 'valid',
+                     'source_null', 'source_cached_uid', 'source_unity_invalid')
+    if (set(value) not in (keys, keys | checks) or value.get('kind') != 'source_identity_hp_endpoints'
+            or type(value['diagnostic_version']) is not int or value['diagnostic_version'] != 1
+            or value['hook'] != 'Entity.ApplyModifier' or value['point'] != 'leave'
+            or type(value['frame']) is not int or not 0 <= value['frame'] <= 9007199254740991
+            or value['source'] is not None
+            or value['reason'] not in ('source_cached_uid', 'source_unity_invalid',
+                                       'source_null', 'source_evidence_unavailable')
+            or not (value['target'] is None or type(value['target']) is str and len(value['target']) <= 200)
+            or type(value['hp_identity_verified']) is not bool):
+        return False
+    if checks <= set(value) and any(type(value[key]) is not str or value[key] not in source_checks for key in checks):
+        return False
+    for key in ('target_uid', 'entry_cached_uid', 'entry_fresh_uid',
+                'return_cached_uid', 'return_fresh_uid'):
+        if not (value[key] is None or type(value[key]) is int and 0 <= value[key] <= 0xffffffff):
+            return False
+    for key in ('entry_native_present', 'return_native_present'):
+        if value[key] is not None and type(value[key]) is not bool:
+            return False
+    try:
+        if (type(value['game_time']) not in (int, float) or not isfinite(value['game_time'])
+                or value['game_time'] < 0):
+            return False
+        for key in ('hp_before', 'hp_current', 'observed_hp_drop'):
+            if value[key] is not None and (type(value[key]) not in (int, float) or not isfinite(value[key])):
+                return False
+    except OverflowError:
+        return False
+    return True
+
+
+def retained_atomic_diagnostic_tail(value):
+    """Validate stop-only debug evidence; never return a component or ACK fact."""
+    keys={'version','domain','sequence','acknowledged','read_through','eligible','omitted','bytes','contexts'}
+    integer=lambda v,upper=9007199254740991:type(v)is int and 0<=v<=upper
+    if (type(value)is not dict or set(value)!=keys or type(value['version'])is not int or value['version']!=1
+            or value['domain']!='retained_context_snapshot'
+            or any(not integer(value[key])for key in ('sequence','acknowledged','read_through','eligible','omitted'))
+            or not value['acknowledged']<=value['read_through']<=value['sequence']
+            or not integer(value['bytes'],3*1024*1024) or type(value['contexts'])is not list
+            or len(value['contexts'])>33 or value['eligible']-value['omitted']!=len(value['contexts'])):
+        return None
+    for item in value['contexts']:
+        if (type(item)is not dict or set(item)!={'eventSequence','context'}
+                or not integer(item['eventSequence']) or not value['acknowledged']<item['eventSequence']<=value['sequence']+1
+                or not _stopped_diagnostic_context(item['context'])):
+            return None
+    try:
+        if len(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))>3*1024*1024:
+            return None
+    except (TypeError,ValueError,UnicodeError,RecursionError,OverflowError):
+        return None
+    return deepcopy(value)
+
+
+def unadmitted_atomic_diagnostic(value):
+    """A bounded failed diagnostic admission is evidence of failure, not money."""
+    if (type(value)is not dict or set(value)!={'version','domain','admission','sequence','context'}
+            or type(value['version'])is not int or value['version']!=1 or value['domain']!='unadmitted_trace'
+            or value['admission']not in ('count_budget','byte_budget','stopped')
+            or type(value['sequence'])is not int or not 0<=value['sequence']<=9007199254740991
+            or not _stopped_diagnostic_context(value['context'])):
+        return None
+    try:
+        if len(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))>256*1024:
+            return None
+    except (TypeError,ValueError,UnicodeError,RecursionError,OverflowError):
+        return None
+    return deepcopy(value)
 
 
 # The wire diagnostic is reconstructed by server.cpp from this finite vocabulary.
@@ -1552,6 +1639,22 @@ class NativeHookEventProbe:
         except Exception:
             return False
 
+    def _audit_stopped_diagnostics(self,reply):
+        try:
+            if reply.get('native_quiet')is not True or type(reply.get('active'))is not int or reply['active']!=0:
+                return
+            sink=getattr(self,'_timing_sink',None);enabled=getattr(self,'_timing_enabled',None)
+            if sink is None or enabled and not enabled():
+                return
+            tail=retained_atomic_diagnostic_tail(reply.get('atomic_diagnostic_tail'))
+            if tail is not None:
+                sink('atomic_diagnostic_tail',dict(native_quiet=True,active=0,tail=tail))
+            unadmitted=unadmitted_atomic_diagnostic(reply.get('atomic_diagnostic_unadmitted'))
+            if unadmitted is not None:
+                sink('atomic_diagnostic_unadmitted',dict(native_quiet=True,active=0,unadmitted=unadmitted))
+        except Exception:
+            pass  # Debug evidence cannot invalidate confirmed hook shutdown.
+
     def stop(self):
         self._transport_failure = None
         self.binding.reset()
@@ -1569,6 +1672,7 @@ class NativeHookEventProbe:
                         or reply.get('native_quiet') is not True):
                     raise RuntimeError('native hooks stopped with in-flight callbacks; DLL remains mapped')
                 self.hook_disable_confirmed = True
+                self._audit_stopped_diagnostics(reply)
             except Exception as exc:
                 stop_error = exc
                 # Exit can race the normal stop protocol. Prove it while the

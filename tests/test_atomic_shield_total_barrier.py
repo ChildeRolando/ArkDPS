@@ -35,6 +35,8 @@ def test_unowned_auxiliary_callbacks_do_not_change_any_quiet_mark_field(report):
 
 def test_a_real_apply_remains_busy_across_foreign_thread_writers(report):
     row=report['parent']
+    assert row['openingCapture']['reason'] is None
+    assert row['openingCapture']['entry_zero'] is True
     assert row['open']['active']>=1
     assert row['writerOpen']['active']==row['open']['active']==row['afterWriter']['active']
     assert row['capture']['reason']=='writer_observed'

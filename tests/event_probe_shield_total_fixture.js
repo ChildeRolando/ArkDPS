@@ -68,6 +68,9 @@ const seed=`
     write(k.add(0x124),meta.count);return field;
   }
   totalField(modifierClass,'extraData',0x60,false);
+  // Pinned source getter metadata is an independent attribution input. The
+  // static blob below supplies its actual nil value, never a ready override.
+  if(globals.arkdpsAtomicShieldTotal===true)totalField(modifierClass,'__Hotfix0_get_source',0xe8);
   for(const [name,offset]of Object.entries(${JSON.stringify(GATES.BUFF)}))totalField(buffClass,name,offset);
   for(const spec of totalSpecs){for(const [name,offset]of Object.entries(spec.hotfix))totalField(totalClasses[spec.key],name,offset);
    for(const [key,fields]of Object.entries(spec.guards??{}))for(const [name,offset]of Object.entries(fields))totalField(totalClasses[key],name,offset);}
@@ -126,6 +129,20 @@ function setup({platform='native_pc',main=true,newFlag=true}={}){
   researchHpReference:false,shieldExecute:true,
   globals:{arkdpsAtomicLedgerWire:true,arkdpsAtomicHpMain:main,arkdpsAtomicNominalResult:true,
     arkdpsAtomicShieldTotal:newFlag}}});
+ if(newFlag){
+  // These legacy counterfactual inputs still use the intended live source and
+  // target. Initialize their actual weak-reference headers instead of relying
+  // on the old raw-pointer-only attribution bug. No amount, call order or
+  // authority result is supplied; the invalid native schedules stay invalid.
+  const unit=f.unit,modifier=f.modifier;
+  f.unit=(...args)=>{const p=unit(...args);f.write(p.add(0x10),f.ptr(1));return p;};
+  f.modifier=(source,target,...args)=>{
+   const p=modifier(source,target,...args);
+   f.write(p.add(8),source.isNull()?0:source.add(0x18).readU32());
+   f.write(p.add(0x18),target.isNull()?0:target.add(0x18).readU32());
+   return p;
+  };
+ }
  f.write(f.roleData[0].add(0x50),f.text('char_1040_blaze2'));
  f.write(f.roleData[2].add(0x50),f.text('char_4082_qiubai'));
  f.write(f.roleData[2].add(0x6c),301);
@@ -352,6 +369,7 @@ function run(mode='mixed',options={}){
   let remaining=nominal,total=0n;
   const setModifier=(p,value,extra=total,cancel=0)=>{
    f.write(p,source);f.write(p.add(0x10),target);f.write(p.add(0x30),fixed(value));f.write(p.add(0x48),0n);
+   if(options.newFlag!==false){f.write(p.add(8),10);f.write(p.add(0x18),501);}
    f.write(p.add(0x50),extra);f.write(p.add(0x60),0);f.write(p.add(0x68),1);f.write(p.add(0x70),cancel);
   };
   call(apply,'apply',[target,modifier,f.ptr(0)],()=>{

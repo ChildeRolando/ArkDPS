@@ -44,6 +44,22 @@ class ArkdpsEventStore {
   return Object.freeze({events:Object.freeze(this.events.slice(after-this.#acknowledged,through-this.#acknowledged)),
    hp_context:Object.freeze(this.contexts.filter(item=>after<item.eventSequence&&item.eventSequence<=through))});
  }
+ retainedContextSnapshot({maxContexts=33,maxBytes=Math.min(this.maxBytes,3*1024*1024),select=()=>true}={}){
+  if(!Number.isSafeInteger(maxContexts)||maxContexts<1||maxContexts>128||
+     !Number.isSafeInteger(maxBytes)||maxBytes<1024||maxBytes>this.maxBytes||typeof select!=='function')
+   throw Error('invalid diagnostic context snapshot budget');
+  const contexts=[];let eligible=0,bytes=1024;
+  for(const item of this.contexts){
+   if(!select(item.context))continue;eligible++;
+   const cost=this.#costs.get(item);
+   if(contexts.length<maxContexts&&bytes+cost<=maxBytes){contexts.push(item);bytes+=cost;}
+  }
+  // This is an inspection of retained owned values, not a served range or a
+  // publication certificate. In particular a future context remains future.
+  return Object.freeze({version:1,domain:'retained_context_snapshot',sequence:this.sequence,
+   acknowledged:this.#acknowledged,read_through:this.#readThrough,eligible,
+   omitted:eligible-contexts.length,bytes,contexts:Object.freeze(contexts)});
+ }
  served(through){
   if(!Number.isSafeInteger(through)||through<this.#acknowledged||through>this.sequence)throw Error('event store served range unavailable');
   this.#readThrough=Math.max(this.#readThrough,through);

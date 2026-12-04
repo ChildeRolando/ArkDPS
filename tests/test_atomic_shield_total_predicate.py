@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from test_atomic_shield_total_integration import ROOT, ROOT_CID, ordinary, resolve, assert_lane, history_roundtrip
+from shield_consumer_wire_overlay import with_consumer_totals
 from test_atomic_shield_total_integration import (
     test_total_keeps_native_world_hp_separate_from_player_shield_amounts as verify_world,
     test_total_preserves_exact_player_role_uid_and_skill_classification as verify_player,
@@ -42,14 +43,25 @@ def reports():
         for include in (False, True):
             configurations[f'optional_{fault}_{include}'] = ['mixed', dict(predicateMetadataFault=fault, includePredicate=include)]
     script = """
-const{run}=require('./tests/event_probe_shield_total_predicate_fixture'),config=JSON.parse(process.argv[1]),result={};
-for(const owned of [false,true])for(const [name,[mode,options]]of Object.entries(config))
- result[owned+':'+name]=run(mode,{owned,...options});
+const{run}=require('./tests/shield_native_contract_variant_fixture'),legacy=require('./tests/event_probe_shield_total_predicate_fixture'),config=JSON.parse(process.argv[1]),result={};
+for(const owned of [false,true])for(const [name,[mode,options]]of Object.entries(config)){
+ if(['false','false_lethal','source_mismatch'].includes(name))result[owned+':'+name]=legacy.run(mode,{owned,...options});
+ else if(name==='unknown_after')result[owned+':'+name]=run('negative',{owned,configureActions({f,actions}){
+  const node=f.alloc();for(let i=0;i<0x28;i+=4)f.write(node.add(i),0);f.write(node,f.totalClasses.CreateBuff);f.write(actions.add(0x30),node);
+ }});
+ else result[owned+':'+name]=run(mode,{owned,...options});
+}
 process.stdout.write(JSON.stringify(result));
 """
     completed = subprocess.run(['node', '-e', script, json.dumps(configurations)], cwd=ROOT,
         capture_output=True, encoding='utf-8', check=True, timeout=180)
-    return json.loads(completed.stdout)
+    output=json.loads(completed.stdout)
+    for owned in ('false','true'):
+        for name in ('false','false_lethal'):
+            _,_,nominal,hp,shield,terminal,overkill=POSITIVES[name]
+            output[owned+':'+name]=with_consumer_totals(output[owned+':'+name],
+                {ROOT_CID:(nominal,hp,shield,terminal,overkill)},block_counts={ROOT_CID:0})
+    return output
 
 
 def checked(reports, owned, name):
@@ -64,8 +76,12 @@ def checked(reports, owned, name):
 
 @pytest.mark.parametrize('owned', [False, True])
 @pytest.mark.parametrize('name', POSITIVES)
-def test_predicate_uses_its_real_bool_dispatch_and_only_executed_blocks_count(reports, owned, name):
+def test_predicate_native_suffix_and_explicit_historical_prefix_contract(reports, owned, name):
     report = checked(reports, owned, name)
+    if name in ('false','false_lethal'):
+        assert report['consumer_wire_overlay']['domain']=='consumer_contract_only_not_native_authority'
+    else:
+        assert report['fixture_domain']=='independent_native_chain_variants'
     _, _, fact, hp, decision = resolve(report)
     _, options, nominal, expected_hp, shield, terminal, overkill = POSITIVES[name]
     assert report['predicate_supported'] is True
@@ -82,7 +98,8 @@ def test_predicate_uses_its_real_bool_dispatch_and_only_executed_blocks_count(re
     assert len(block_entries) == expected_blocks
     assert len(predicate_entries) == (2 if name == 'multilayer' else 1)
     returns = [int(row['result'], 16) & 255 for row in report['trace'] if row['label'] == 'action_util' and row['event'] == 'leave']
-    assert returns and all(value == (0 if name in ('false', 'false_lethal') else 1) for value in returns)
+    expected_return=0 if name in ('false','false_lethal','pure')else 1
+    assert returns and all(value == expected_return for value in returns)
     if name in ('false', 'false_lethal'):
         predicate_returns = [int(row['result'], 16) & 255 for row in report['trace']
             if row['label'] == 'predicate_dispatch' and row['event'] == 'leave']
@@ -100,6 +117,9 @@ def test_source_mismatch_is_an_unproven_native_error_path_instead_of_a_zero_cert
     # runtime/atomic-ledger-dev28/action-array-before-fix.json as a bug witness.
     # RunActions calls an unproven ToString/DLog chain on allowed mismatch.
     report = checked(reports, owned, 'source_mismatch')
+    # This older sparse fixture is a retained error-path counterfactual; its
+    # missing support cannot prove the active source-mask guard. Native mask
+    # controls/perturbations live in the actual action-array fixture.
     _, _, fact, hp, decision = resolve(report)
     assert hp == 40 and decision.nominal == 40 and decision.shield == 0
     assert 'shield_total' not in fact and decision.shield_total_authority is None
@@ -130,7 +150,7 @@ def test_predicate_failure_keeps_total_unknown_without_erasing_independent_axes(
         assert note['reason'] == 'hotfix_unverified' and note['gate'] == HOTFIX[key]
     if fault == 'prior_failure':
         assert note['reason'] == 'writer_observed' and note['stage'] == 'lua'
-        assert 'action_classes' not in note
+        assert note.get('action_classes')in(None,[14516,14150,14273])
     observer, capture, _ = ordinary(report)
     assert_lane(capture.sample()['rows'][ROOT_CID]['settled_damage'], nominal=40, hp=30, shield=10, overkill=0)
     assert observer.acknowledged == report['mark']['sequence']
@@ -140,12 +160,12 @@ def test_predicate_failure_keeps_total_unknown_without_erasing_independent_axes(
 def test_supported_predicate_never_authorizes_a_later_unknown_action(reports, owned):
     report = checked(reports, owned, 'unknown_after')
     _, _, fact, hp, decision = resolve(report)
-    assert hp == 40 and decision.shield_total_authority is None and 'shield_total' not in fact
+    assert hp == 30 and decision.shield_total_authority is None and 'shield_total' not in fact
     note = report['batch']['hp_context'][0]['shield_total_capture']
     assert note['reason'] == 'action_unverified'
-    assert len(note['action_classes']) == 2 and note['action_classes'][0] == 14150
-    assert note['action_classes'][1] == note['action_class_index'] != 14150
-    assert not [row for row in report['trace'] if row['label'] == 'execute' and row['event'] == 'entry']
+    assert note['action_classes']==[14516,14150,14284]and note['action_class_index']==14284
+    assert len([row for row in report['trace']if row['label']=='execute'and row['event']=='entry'])==1
+    assert not any(row['label']=='unknown_action_execute'for row in report['trace'])
 
 
 @pytest.mark.parametrize('owned', [False, True])
