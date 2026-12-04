@@ -12,7 +12,7 @@ from game_asset_sources import (
     CATEGORIES, INPUT_TYPES, SHA256, decode_source, label, read_source, stage_claims, stage_id,
     unit_category,
 )
-from game_assets import MANIFESTS, UNIT_TYPES, _ID, _json, _member, read_snapshot
+from game_assets import MANIFESTS, UNIT_TYPES, _ID, _json, _member, _short_code, read_snapshot
 
 
 _REVIEW_PRIORITY = 2**31
@@ -321,13 +321,17 @@ def _choose(claims):
     return (next(iter(winners)) if len(winners) == 1 else None, refs, len(winners) > 1)
 
 
-def _merge(claims, previous, warnings):
+def _reviewed(refs, records):
+    return any(records[ref].get('basis') for ref in refs)
+
+
+def _merge(claims, previous, records, warnings):
     values, origins, verified, conflicts = {}, {}, set(), set()
     for key in sorted(claims.keys() | previous.values.keys()):
         proposals = claims.get(key, ())
         value, sources, conflicted = _choose(proposals)
         old_refs = previous.origins.get(key, ())
-        if (any(previous.sources[ref].get('basis') for ref in old_refs)
+        if (_reviewed(old_refs, previous.sources)
                 and not any(priority == _REVIEW_PRIORITY for priority, _, _ in proposals)):
             values[key], origins[key] = previous.values[key], old_refs
             if value == values[key]:
@@ -377,6 +381,8 @@ def _merge(claims, previous, warnings):
             continue
         reviewed = [present for present in (key, raw_key)
                     if any(priority == _REVIEW_PRIORITY for priority, _, _ in claims.get(present, ()))]
+        if not reviewed:
+            reviewed = [present for present in (key, raw_key) if _reviewed(origins[present], records)]
         if not reviewed and key in verified and ('stage', values[key], 'display') not in verified:
             # A locked alias with no usable target cannot replace a native stage.
             rejected_overlaps.add(key)
@@ -423,7 +429,7 @@ def _merge(claims, previous, warnings):
         if field != 'alias':
             continue
         target_key = (category, target, 'display')
-        reviewed = any(priority == _REVIEW_PRIORITY for priority, _, _ in claims.get(key, ()))
+        reviewed = _reviewed(origins[key], records)
         raw_key = category, alias, 'display'
         if key not in rejected_overlaps and target_key in values and (
                 key not in verified or target_key in verified or (reviewed and _has_value(target_key, values))):
@@ -502,7 +508,7 @@ def _missing(values, origins, claims, expected, conflicts):
             related = {ref for other in fields for ref in origins.get((category, native_id, other), ())}
             _, proposed, _ = _choose(claims.get(key, ()))
             yield _warning(code, key, related | set(proposed), f'no usable {code.removeprefix("missing_")}',
-                           _fallback(key, category == 'stage' and key in values))
+                           _fallback(key, False))
 
 
 def _unverified_fields(expected, values, origins, verified, conflicts):
@@ -653,6 +659,7 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
         raise ValueError('candidate manifest SHA-256 mismatch')
     header = _json(raw)
     sources, provenance = header['sources'], header['provenance']
+    stage_catalog = _json(_member(root, header['stage_catalog']).read_bytes())
     if _bytes(sources) != _bytes(records):
         raise ValueError('candidate source records differ from locked inputs')
     if provenance != _provenance(origins):
@@ -665,7 +672,10 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
         _validate_source_refs(provenance[category][native_id][field], sources, native_id)
         if field == 'alias':
             resolved = snapshot.resolve_stage(native_id)
-            if replace(resolved, raw=value) != snapshot.resolve_stage(value):
+            target = snapshot.resolve_stage(value)
+            expected = replace(target, raw=native_id,
+                               label=target.label if target.known else _short_code(native_id))
+            if stage_catalog['aliases'].get(native_id) != value or resolved != expected:
                 raise ValueError(f'inconsistent stage alias: {native_id}')
         elif category == 'stage':
             if snapshot.resolve_stage(native_id).name != value[3]:
@@ -704,7 +714,7 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
         records, loaded, names = _source_records(sources, previous, warnings)
         claims = _proposals(loaded)
         _apply_revisions(revisions, claims, records, loaded, names, previous.values)
-        values, origins, verified, conflicts = _merge(claims, previous, warnings)
+        values, origins, verified, conflicts = _merge(claims, previous, records, warnings)
         warnings.extend(_missing(values, origins, claims, expected, conflicts))
         warnings.extend(_unverified_fields(expected, values, origins, verified, conflicts))
         for warning in warnings:
