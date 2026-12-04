@@ -26,6 +26,11 @@ from game_assets_update import update_game_assets
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 COMMIT = re.compile(r'[0-9a-f]{40}')
+CHECK_ENVIRONMENT = (
+    'PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PYTEST_DISABLE_PLUGIN_AUTOLOAD',
+    'PYTHONPATH', 'PYTHONHOME', 'PYTHONHASHSEED', 'PYTHONUTF8', 'PYTHONIOENCODING',
+    'ARKDPS_GAME_ASSETS_ROOT', 'ARKDPS_GAME_ASSET_MANIFESTS',
+)
 DEFAULT_TESTS = [
     'tests/test_game_maintenance.py', 'tests/test_check_mumu_update.py',
     'tests/test_game_assets_update.py',
@@ -107,7 +112,7 @@ def _candidate_commit():
 
 
 def _pc_inputs(root):
-    return {name: _file(root / name) if (root / name).is_file() else None for name in (
+    return {name: _file_state(root / name) if (root / name).is_file() else None for name in (
         'Arknights.exe', 'GameAssembly.dll',
         'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat')}
 
@@ -130,6 +135,31 @@ def _layout(request):
                 channel_matches=channel_matches)
 
 
+def _resource_coverage(request):
+    """Admit an expected list only when its provenance names this resource target."""
+    revision = request['target'].get('resource_revision')
+    evidence = request.get('resource_evidence') or {}
+    source = evidence.get('expected_source') or {}
+    expected = _digest(request['expected']) if request.get('expected') is not None else None
+    named = lambda value: isinstance(value, str) and bool(value.strip())
+    missing = []
+    if not named(revision):
+        missing.append('target.resource_revision')
+    if not named(evidence.get('provider')) or evidence.get('revision') != revision:
+        missing.append('resource_evidence provider/revision matching the resource target')
+    if (not named(source.get('provider')) or not named(source.get('revision'))
+            or expected is None or source.get('sha256') != expected):
+        missing.append('expected_source provider/revision and matching expected-list sha256')
+    return dict(status='unverified' if missing else 'provided',
+                resource_revision=revision, expected_sha256=expected, missing=missing)
+
+
+def _check_environment(check, environment=None):
+    environment = os.environ if environment is None else environment
+    return {key: environment.get(key) for key in sorted(
+        set(CHECK_ENVIRONMENT) | set(check['environment_inputs']))}
+
+
 def _prepare(request):
     request = deepcopy(request)
     if request.get('platform') not in ('mumu', 'pc'):
@@ -139,6 +169,11 @@ def _prepare(request):
         raise ValueError('unsupported platform/channel')
     if not isinstance(request.get('target'), dict) or not request['target'].get('version'):
         raise ValueError('target.version is required')
+    evidence = request.get('resource_evidence')
+    if evidence is not None and (not isinstance(evidence, dict) or (
+            evidence.get('expected_source') is not None
+            and not isinstance(evidence['expected_source'], dict))):
+        raise ValueError('resource_evidence and expected_source must be objects when provided')
     for key in ('platform', 'channel'):
         if key in request['target'] and request['target'][key] != request[key]:
             raise ValueError(f'target {key} conflicts with maintenance target')
@@ -171,6 +206,13 @@ def _prepare(request):
             raise ValueError('check command must be a nonempty argument list')
         check.setdefault('required', True)
         check.setdefault('timeout', 300)
+        check.setdefault('environment_inputs', [])
+        if (not isinstance(check['environment_inputs'], list) or not all(
+                isinstance(key, str) and re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*', key)
+                for key in check['environment_inputs'])):
+            raise ValueError('environment_inputs must list environment variable names')
+        if os.name == 'nt':
+            check['environment_inputs'] = [key.upper() for key in check['environment_inputs']]
         if not isinstance(check['required'], bool) or not 1 <= check['timeout'] <= 1800:
             raise ValueError('invalid check requirement or timeout')
         if check['kind'] == 'live' and request.get('isolated_test_instance') is not True:
@@ -211,11 +253,20 @@ def _inputs(request, layout):
                 previous_snapshot=_tree(Path(previous) / 'assets') if previous else {'absent': True},
                 revisions=_digest(request.get('revisions')),
                 expected=_digest(request['expected']) if 'expected' in request else 'absent',
-                binary_files=_pc_inputs(Path(request['game_root'])) if request['platform'] == 'pc' else None,
+                # Bind layout to the bytes verify_build actually checked, not a later read.
+                binary_files={item['file']: item.get('sha256') for item in layout.get('files', [])}
+                    if request['platform'] == 'pc' else None,
                 check_files=check_files, python=sys.version,
-                environment={key: os.environ.get(key) for key in (
-                    'PYTEST_DISABLE_PLUGIN_AUTOLOAD', 'PYTHONPATH', 'ARKDPS_GAME_ASSETS_ROOT',
-                    'ARKDPS_GAME_ASSET_MANIFESTS')})
+                check_environments={check['name']: _check_environment(check)
+                                    for check in request['checks']})
+
+
+def _verify_pc_inputs(request, inputs, state, path):
+    if (request['platform'] == 'pc' and inputs['layout'].get('files')
+            and _pc_inputs(Path(request['game_root'])) != inputs['binary_files']):
+        state.update(phase='inputs_changed', automation_status='blocked')
+        _save(path, state)
+        raise ValueError('PC inputs changed after layout validation; rerun to verify current files')
 
 
 def _valid_assets(state, directory):
@@ -248,8 +299,10 @@ def _cached_check(receipt, directory):
 
 def _check(check, directory, attempt):
     logs = {}
+    environment = os.environ.copy()
     receipt = dict(name=check['name'], kind=check['kind'], required=check['required'],
-                   command=check['command'], timeout=check['timeout'], status='failed', exit_code=None)
+                   command=check['command'], timeout=check['timeout'],
+                   environment=_check_environment(check, environment), status='failed', exit_code=None)
     for suffix in ('stdout', 'stderr'):
         name = f"{check['name']}-{attempt}.{suffix}.log"
         logs[suffix] = directory / name
@@ -257,7 +310,7 @@ def _check(check, directory, attempt):
         with logs['stdout'].open('xb') as stdout, logs['stderr'].open('xb') as stderr:
             result = subprocess.run(check['command'], cwd=ROOT, stdin=subprocess.DEVNULL,
                                     stdout=stdout, stderr=stderr, timeout=check['timeout'],
-                                    creationflags=NO_WINDOW)
+                                    creationflags=NO_WINDOW, env=environment)
         receipt.update(exit_code=result.returncode,
                        status='passed' if result.returncode == 0 else 'failed')
     except (OSError, subprocess.SubprocessError) as error:
@@ -268,6 +321,7 @@ def _check(check, directory, attempt):
 
 def run(request, output):
     request = _prepare(request)
+    resource_coverage = _resource_coverage(request)
     output = Path(output).resolve()
     previous = request.get('previous_root')
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / 'runtime'):
@@ -303,6 +357,7 @@ def run(request, output):
         state.update(phase='assets', automation_status='running',
                      review_status='pending_review', publication_status='not_published')
         _save(path, state)
+        _verify_pc_inputs(request, inputs, state, path)
         if not _cached_assets(state, directory):
             # Keep interrupted or rejected directories for inspection; never patch them.
             candidate = directory / f"assets-{state['attempt']}"
@@ -310,7 +365,8 @@ def run(request, output):
             state['checks'] = {}
             _save(path, state)
             result = update_game_assets(request['target'], request['sources'], candidate,
-                expected=request.get('expected'), previous_root=previous,
+                expected=request.get('expected') if resource_coverage['status'] == 'provided' else None,
+                previous_root=previous,
                 revisions=request.get('revisions'))
             state.update(assets=result, asset_directory=candidate.name, asset_files=_tree(candidate))
             _save(path, state)
@@ -330,6 +386,7 @@ def run(request, output):
             state.update(phase='candidate_changed', automation_status='blocked')
             _save(path, state)
             raise ValueError('asset candidate changed during validation; rerun to regenerate')
+        _verify_pc_inputs(request, inputs, state, path)
         validation = 'passed' if all(
             state['checks'][c['name']]['status'] == 'passed'
             for c in request['checks'] if c['required']) else 'failed'
@@ -340,9 +397,12 @@ def run(request, output):
             c['status'] != 'passed' for c in state['checks'].values())
         status = 'blocked' if stop else 'completed_with_warnings' if warnings else 'completed'
         state.update(phase=stop or 'complete', automation_status=status)
+        maintenance_warnings = ['Resource coverage unconfirmed: ' + item
+                                for item in resource_coverage['missing']]
         report = dict(schema_version=1, identity=identity, candidate_commit=request['candidate_commit'],
             target=request['target'], platform=request['platform'], channel=request['channel'],
             resource_evidence=request.get('resource_evidence'), inputs=inputs,
+            resource_coverage_evidence=resource_coverage, maintenance_warnings=maintenance_warnings,
             layout_status=layout['status'], layout=layout, asset_status=assets['status'],
             asset_coverage=assets['coverage'], assets=assets, validation_status=validation,
             checks=list(state['checks'].values()), automation_status=status, stop_stage=stop,
@@ -365,6 +425,7 @@ def run(request, output):
         lines.extend(['', f"Asset coverage: {assets['coverage']['status']}",
                       '', 'Full source, binary, snapshot, difference, fallback and check evidence: report.json',
                       '', 'Warnings (maintainers only):',
+                      *['- ' + warning for warning in maintenance_warnings],
                       *['- ' + json.dumps(w, ensure_ascii=False) for w in assets['warnings']],
                       '', 'Uncovered mechanisms:', *['- ' + item for item in request['uncovered']],
                       '', 'Automation completion means a reviewable candidate, not publication.'])

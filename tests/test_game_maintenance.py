@@ -1,5 +1,6 @@
 """Fixed maintenance inputs exercise the real T02 API and check subprocesses."""
 from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ SPEC = importlib.util.spec_from_file_location(
     'run_game_maintenance', Path(__file__).resolve().parents[1] / 'tools/run_game_maintenance.py')
 M = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(M)
+PC_LAYOUT = M._layout
 HEAD = 'a' * 40
 NPC = 'npc_maintenance'
 
@@ -43,7 +45,156 @@ def setup(tmp_path, monkeypatch):
         checks=[dict(name='offline', kind='offline', command=[sys.executable, str(script)])],
         live_reason='Display assets only; collection code and runtime behavior unchanged',
         uncovered=['Live battle mechanisms were not exercised'])
+    request['resource_evidence']['expected_source'] = dict(
+        provider='owned-fixture', revision='res-1', sha256=M._digest(request['expected']))
     return request, tmp_path / 'evidence', count, calls
+
+
+@pytest.fixture
+def pc_setup(setup, tmp_path, monkeypatch):
+    from native_pc import probe_native_pc as pc
+    request, output, count, _ = setup
+    root = tmp_path / 'game'
+    files = {
+        'Arknights.exe': b'official exe', 'GameAssembly.dll': b'official dll',
+        'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat': b'metadata',
+    }
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    fingerprints = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
+    monkeypatch.setattr(pc, 'KNOWN_BUILDS', {pc.PC_2801_BUILD_ID: fingerprints})
+    monkeypatch.setattr(pc, 'read_pe', lambda *args, **kwargs: (0x8664, b'header', b'x' * pc.CODE_SIZE))
+    monkeypatch.setattr(M, '_layout', PC_LAYOUT)
+    request.update(platform='pc', game_root=str(root))
+    return request, output, count, root, fingerprints
+
+
+@pytest.mark.parametrize('timing', ['after_layout', 'during_check'])
+def test_pc_file_switch_invalidates_verified_layout_and_recovers(pc_setup, monkeypatch, timing):
+    request, output, count, root, fingerprints = pc_setup
+    original = PC_LAYOUT if timing == 'after_layout' else M._check
+    def switch(*args):
+        result = original(*args)
+        (root / 'Arknights.exe').write_bytes(b'launcher switched the build')
+        return result
+    monkeypatch.setattr(M, '_layout' if timing == 'after_layout' else '_check', switch)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    state = M._json(state_path)
+    assert state['inputs']['binary_files'] == fingerprints
+    assert state['automation_status'] == 'blocked'
+    assert state['phase'] == 'inputs_changed'
+    assert not (state_path.parent / 'report.json').exists()
+    assert not (state_path.parent / 'running.lock').exists()
+    if timing == 'after_layout':
+        assert not count.exists()
+        assert 'assets' not in state
+    monkeypatch.setattr(M, '_layout', PC_LAYOUT)
+    if timing == 'during_check':
+        monkeypatch.setattr(M, '_check', original)
+    unknown = M.run(request, output)
+    assert unknown['layout_status'] == 'layout_review_needed'
+    assert unknown['automation_status'] == 'blocked'
+    assert unknown['stop_stage'] == 'layout'
+    assert unknown['identity'] != state['identity']
+    (root / 'Arknights.exe').write_bytes(b'official exe')
+    recovered = M.run(request, output)
+    assert recovered['layout_status'] == 'known_layout'
+    assert recovered['automation_status'] == 'completed'
+    assert recovered['inputs']['binary_files'] == fingerprints
+
+
+def test_pytest_addopts_invalidates_default_check_receipt(setup, tmp_path, monkeypatch):
+    request, output, _, _ = setup
+    request.pop('checks')
+    test_file = tmp_path / 'test_filter.py'
+    test_file.write_text('def test_selected():\n    assert True\n', encoding='utf-8')
+    monkeypatch.setattr(M, 'DEFAULT_TESTS', [str(test_file)])
+    monkeypatch.setenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '1')
+    monkeypatch.setenv('PYTEST_ADDOPTS', '--assert=plain -k test_selected')
+    first = M.run(request, output)
+    assert first['automation_status'] == 'completed'
+    monkeypatch.setenv('PYTEST_ADDOPTS', '--assert=plain -k no_such_test')
+    second = M.run(request, output)
+    assert second['identity'] != first['identity']
+    assert second['automation_status'] == 'blocked'
+    assert second['stop_stage'] == 'validation'
+    assert second['checks'][0]['exit_code'] == 5
+    assert second['checks'][0]['environment']['PYTEST_ADDOPTS'] == '--assert=plain -k no_such_test'
+    assert M._json(Path(first['evidence_directory']) / 'report.json') == first
+
+
+@pytest.mark.parametrize('name', ['PYTEST_PLUGINS', 'ARKDPS_FIXTURE_MODE'])
+def test_declared_check_environment_invalidates_receipt(setup, monkeypatch, name):
+    request, output, count, _ = setup
+    request['checks'][0]['environment_inputs'] = ['ARKDPS_FIXTURE_MODE']
+    monkeypatch.delenv(name, raising=False)
+    first = M.run(request, output)
+    monkeypatch.setenv(name, 'changed')
+    second = M.run(request, output)
+    assert second['identity'] != first['identity']
+    assert count.read_text() == '2'
+    assert second['checks'][0]['environment'][name] == 'changed'
+
+
+@pytest.mark.parametrize('missing', ['resource_evidence', 'resource_revision', 'expected_source'])
+def test_missing_resource_target_evidence_keeps_coverage_unconfirmed(setup, missing):
+    request, output, count, _ = setup
+    complete_request = deepcopy(request)
+    if missing == 'resource_evidence':
+        request.pop('resource_evidence')
+    elif missing == 'resource_revision':
+        request['target'].pop('resource_revision')
+    else:
+        request['resource_evidence'].pop('expected_source', None)
+    report = M.run(request, output)
+    assert report['automation_status'] == 'completed_with_warnings'
+    assert report['asset_coverage']['status'] == 'unverified'
+    assert report['assets']['coverage'] == report['asset_coverage']
+    assert all(item['expected'] is None for item in report['asset_coverage']['categories'].values())
+    assert report['resource_coverage_evidence']['status'] == 'unverified'
+    assert report['maintenance_warnings']
+    assert report['warning_audience'] == 'developer_maintainer_only'
+    assert count.read_text() == '1'
+    recovered = M.run(complete_request, output)
+    assert recovered['identity'] != report['identity']
+    assert recovered['automation_status'] == 'completed'
+    assert recovered['asset_coverage']['status'] == 'verified'
+    assert count.read_text() == '2'
+
+
+@pytest.mark.parametrize('changed', ['revision', 'list_digest'])
+def test_resource_provenance_must_match_target_and_expected_list(setup, changed):
+    request, output, _, _ = setup
+    if changed == 'revision':
+        request['resource_evidence']['revision'] = 'different-resource-target'
+    else:
+        request['resource_evidence']['expected_source']['sha256'] = '0' * 64
+    report = M.run(request, output)
+    assert report['asset_coverage']['status'] == 'unverified'
+    assert report['automation_status'] == 'completed_with_warnings'
+    assert report['resource_coverage_evidence']['missing']
+
+
+def test_check_environment_is_rechecked_before_completion(setup, monkeypatch):
+    request, output, _, _ = setup
+    monkeypatch.setenv('PYTEST_ADDOPTS', '-k first')
+    original = M._check
+    def check(*args):
+        receipt = original(*args)
+        monkeypatch.setenv('PYTEST_ADDOPTS', '-k second')
+        return receipt
+    monkeypatch.setattr(M, '_check', check)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    state = M._json(state_path)
+    assert state['checks']['offline']['environment']['PYTEST_ADDOPTS'] == '-k first'
+    assert state['automation_status'] == 'blocked'
+    assert not (state_path.parent / 'report.json').exists()
 
 
 def test_known_layout_resource_only_update_and_same_input_recovery(setup):
@@ -65,10 +216,14 @@ def test_known_layout_resource_only_update_and_same_input_recovery(setup):
     assert M._json(Path(again['evidence_directory']) / 'report.json') == again
     changed = deepcopy(request)
     changed['target']['resource_revision'] = 'res-2'
+    changed['resource_evidence']['revision'] = 'res-2'
+    changed['resource_evidence']['expected_source']['revision'] = 'res-2'
     changed['sources'][0] = lock(output.parent, 'new-npc.json', 'units',
                                 {NPC: '纯资源更新后的名称'}, category='npc')
     second = M.run(changed, output)
     assert second['identity'] != first['identity']
+    assert second['automation_status'] == 'completed'
+    assert second['asset_coverage']['status'] == 'verified'
     assert second['layout'] == first['layout']
     assert game_assets.load_snapshot(Path(second['assets']['path']).parents[1]).resolve_unit(
         NPC).name == '纯资源更新后的名称'

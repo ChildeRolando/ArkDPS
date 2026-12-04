@@ -73,15 +73,19 @@ python tools/run_game_maintenance.py .\runtime\maintenance-request.json .\runtim
 | --- | --- |
 | `candidate_commit` | 当前干净 HEAD 的完整 SHA，代码或布局修复后使用新提交。 |
 | `platform` / `channel` | `mumu/official`、`pc/official` 或 `pc/bilibili`。PC 同时提供 `game_root`。 |
-| `target` / `resource_evidence` | 游戏更新身份及资源目标的来源/版本/证据；资源身份与显示版本、二进制分别记录。缺少可靠预期清单时省略 `expected`，覆盖为未证实。 |
+| `target` / `resource_evidence` | `target.version` 是显示版本；`target.resource_revision` 独立标识本次资源。`resource_evidence.provider` 记录可审阅来源（URL、文件或维护记录），`revision` 须对应该资源身份。其 `expected_source` 另含清单来源 `provider`、来源版本 `revision` 和绑定实际 `expected` 内容的 `sha256`。缺少目标或清单依据、版本/摘要不匹配时，保留原请求及明确缺口，覆盖为未证实，完成带警告。 |
 | `checks` | 可省略，默认运行维护、素材、Android 检测、PC 构建与旧 UI 封存专项。替换时每项含唯一 `name`、`kind`（offline/live）、参数数组 `command`，可设 `required`（默认 true）、`timeout`（默认 300 秒，1–1800）。至少一项必需离线检查。按影响补齐采集、统计、归档等相关回归。 |
-| `check_inputs` | 检查还依赖仓库外文件时列出其路径，纳入输入摘要。候选代码、命令中的文件及有效参数也绑定本轮。 |
+| `check_inputs` | 检查还依赖仓库外文件时列出其路径，纳入输入摘要。候选代码、命令中的文件及有效参数也绑定本轮。自定义检查须在该检查的 `environment_inputs` 数组列出影响结果的其他环境变量名；不得列秘密或凭据，回执会保存所列变量的值或缺省标记。 |
 | `live_required` / `live_reason` | 静态输入无法确认的运行期变化设 true，须提供必需 live 检查并显式设 `isolated_test_instance=true`；否则填写不需实机的理由。live 命令使用附录现有隔离验收入口，禁止占用用户桌面。 |
 | `uncovered` | 明确列出未实测机制；离线合成通过不能写成实机通过。 |
 
 来源锁定、下载、解析、合并、修订和候选生成仅由 `game_assets_update.update_game_assets` 完成。维护工具只传公开接口输入、保存回执，并用公开读取器核验完整候选，不补写素材私有文件。纯资源更新或 `known_layout` 均执行这一步。`sources: []` 仅表示明确请求沿用旧/部分资料，不表示已经核对上游最新资料。
 
+`expected_source.sha256` 是 `expected` 对象的规范 JSON 摘要：`json.dumps(expected, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)` 后加一个 LF，以 UTF-8 编码计算 SHA-256。来源与清单依据齐全只表示允许核对，逐类匹配、缺失、冲突和覆盖仍完全由 T02 计算。缺少上述依据时维护入口向 T02 传 `expected=None`，保留请求内的原清单和摘要供审阅，不把固定输入中 ID 匹配冒充本次资源覆盖；报告的 `resource_coverage_evidence` 和 `maintenance_warnings` 明确列出缺口。
+
 证据放在输出目录的输入摘要子目录。输入身份包含目标及候选提交、全部来源锁定和本地实测摘要/不可用状态、旧 assets 全部文件摘要、本地修订、预期清单摘要或缺省标记、布局/二进制结果及有效检查参数。任一输入改变产生独立记录，重新生成候选并运行检查；回归过程中输入或候选变化拒绝完成。
+
+PC 身份直接使用 `verify_build` 回执中三项文件的实际摘要。在生成/复用候选前以及签发完成回执前，重新读取磁盘并与该组摘要逐项比较；启动器切换或文件丢失时保存 `inputs_changed / blocked` 状态，保留原验证指纹且不生成完成报告，重跑须重新校验布局。检查身份和逐项回执保存 `PYTEST_ADDOPTS`、`PYTEST_PLUGINS`、`PYTEST_DISABLE_PLUGIN_AUTOLOAD`、`PYTHONPATH`、`PYTHONHOME`、`PYTHONHASHSEED`、`PYTHONUTF8`、`PYTHONIOENCODING`、两个素材根配置及声明的 `environment_inputs`。检查子进程使用该次捕获的环境；这些有效参数变化使旧成功回执失效，运行中变化拒绝完成。
 
 `state.json` 原子保存阶段、独立候选和检查回执。相同输入重新检查布局，并复用通过读取校验且逐文件摘要一致的候选及成功检查日志；失败检查、缺失/变动日志或不可用来源会重试。中断发生在候选完成而回执未保存之间时生成新目录，保留原目录取证。每轮开始归档上一份终态报告，避免未完成重试暴露旧完成报告。进程锁防止同输入并发写入；硬终止遗留 `running.lock` 时先核对其中 PID 已退出，并与 `multica daemon status --output json` 核对，之后仅移除这份锁再重跑，不按进程名终止服务。
 
@@ -95,7 +99,7 @@ python tools/run_game_maintenance.py .\runtime\maintenance-request.json .\runtim
 
 资料缺项、冲突、上游滞后/不可用且可回退时允许 completed_with_warnings；校验失败、未知布局及必需回归失败仍阻断。所有素材 warning 只在开发维护报告/构建域出现。候选完成不等于资源覆盖完整、全部机制实测或已发布。审阅后继续下面的完整包、增量包与回退流程，只有原发布流程的实际回执才能记录已发布；本入口不写发布状态。
 
-固定输入验收见 `tests/test_game_maintenance.py`：已知二进制下纯资源变化、素材未变、上游滞后/不可用、有/无旧库、布局未知、强制检查失败、中断恢复、所有绑定输入变化、候选/日志篡改和渠道混搭。素材消费、统计身份及历史原文仍由 T01/T02 和原专项回归保护。
+固定输入验收见 `tests/test_game_maintenance.py`：已知二进制下纯资源变化、素材未变、上游滞后/不可用、有/无旧库、布局未知、强制检查失败、中断恢复、所有绑定输入变化、候选/日志篡改和渠道混搭；另覆盖布局验证后/检查中磁盘文件替换及恢复、真实 pytest 筛选器变更后的退出码 5、自定义环境变化，以及资源目标/清单证据缺失或不匹配。素材消费、统计身份及历史原文仍由 T01/T02 和原专项回归保护。
 
 
 ## 3. 运行离线回归并构建
