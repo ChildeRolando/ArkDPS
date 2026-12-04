@@ -117,6 +117,10 @@ def one_case(frida, executable, gadget, work, case, policy):
                 expected_calls = list(CALLS) + (['SDK.LatestGameCallback','Client.CheckGameInfoAction'] if native['consumed'] else [])
                 if case == 'router_override':
                     expected_calls.insert(expected_calls.index('Client.ConfirmExtraConfig'),'Client.OverrideRouter')
+                    expected_calls.append('Client.SetNetworkResponse')
+                    network = next(e for e in observed['events'] if e['kind']=='network_response')
+                    if network['returned'] is not True or network['private_network_targets']['gs'] != 'http://127.0.0.1:18080/?token=network-secret' or 'network-secret' in json.dumps(public_receipt(observed)):
+                        raise RuntimeError('typed_network_response_or_privacy_failed')
                     route = next(e for e in observed['events'] if e['kind']=='router_input')
                     if route['private_target'] != policy['extra_config']['router_url']:
                         raise RuntimeError('normal_router_override_did_not_consume_adapted_config')

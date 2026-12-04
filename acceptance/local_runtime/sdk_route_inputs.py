@@ -20,6 +20,9 @@ GAME_ENTRIES = {
     'SDK.GetLatestGame': (0x6ac9380, None),
     'SDK.GameUpdateInit': (0x6ac94e0, None),
     'Client.OverrideRouter': (0x6ae9420, None),
+    'Client.BuildNetworkConfigUrl': (0x6b0af30, 'observed_url'),
+    'Client.BuildRemoteConfigUrl': (0x6b0b100, 'observed_url'),
+    'Client.SetNetworkResponse': (0x6b0a290, None),
 }
 STRING_EXPORTS = {'length': 'il2cpp_string_length', 'chars': 'il2cpp_string_chars',
                   'create': 'il2cpp_string_new_utf16', 'retain': 'il2cpp_gchandle_new',
@@ -31,6 +34,7 @@ FIXTURE_ENTRIES = {
     'SDK.LatestGameCallback': 'Ark50LatestGameCallback',
     'SDK.GameUpdateInit': 'Ark50GameUpdateInit',
     'Client.OverrideRouter': 'Ark50OverrideRouter',
+    'Client.SetNetworkResponse': 'Ark50SetNetworkResponse',
     'Client.CheckGameInfoAction': 'Ark50CheckGameInfoAction',
     'SDK.LoadExtraConfig': 'Ark50LoadExtraConfig', 'Client.BuildVersionUrl': 'Ark50BuildVersionUrl',
 }
@@ -87,6 +91,8 @@ def game_descriptor(game, policy, expires_unix_ms):
             entry['index_param'] = 0
         if name == 'SDK.GameUpdateInit':
             entry['return_int32'] = True
+        if name == 'Client.SetNetworkResponse':
+            entry.update(string_param=1,argument_kind='network_response')
         if name == 'Client.OverrideRouter':
             entry.update(string_param=1,argument_kind='route_input')
         if name == 'SDK.LatestGameCallback':
@@ -136,6 +142,8 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
             entry['index_param'] = 0
         if name == 'SDK.GameUpdateInit':
             entry['return_int32'] = True
+        if name == 'Client.SetNetworkResponse':
+            entry.update(string_param=1,argument_kind='network_response')
         if name == 'Client.OverrideRouter':
             entry.update(string_param=1,argument_kind='route_input')
         if name == 'SDK.LatestGameCallback':

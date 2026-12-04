@@ -171,6 +171,18 @@ function installBoundary(moduleName, spec, address) {
             }
             state.coverage = covered ? 'covered' : 'missing';
             if (!covered) coverageMissing(moduleName, [spec.name], 'hook_activation_unconfirmed');
+            if (spec.argument_kind === 'network_response') {
+                try {
+                    const value = stringValue(args[spec.string_param]);
+                    const body = JSON.parse(value);
+                    const targets = Object.create(null), originals = Object.create(null);
+                    for (const key of ['gs','as','u8','hv','hu']) if (typeof body?.[key] === 'string') {
+                        targets[key]=publicTarget(body[key]); originals[key]=body[key];
+                    }
+                    this.networkResponse = {module:moduleName,name:spec.name,chars:value.length,sha256:digest(value),
+                        structure:shape(body,0),targets,private_network_targets:originals};
+                } catch (error) { fail('network_response_decode_failed'); }
+            }
             if (spec.argument_kind === 'route_input') {
                 try {
                     const value = stringValue(args[spec.string_param]);
@@ -211,6 +223,8 @@ function installBoundary(moduleName, spec, address) {
 
         },
         onLeave(result) {
+            if (this.networkResponse !== undefined)
+                event('network_response',Object.assign(this.networkResponse,{returned:(result.toInt32() & 255) !== 0}));
             if (spec.return_int32 === true)
                 event('native_result', {module:moduleName,name:spec.name,value:result.toInt32()});
             if (this.versionDecision !== undefined)
@@ -245,7 +259,7 @@ function installBoundary(moduleName, spec, address) {
                     if (failed !== null) result.replace(makeString(''));
                 } else {
                     // Full original value goes only to the controller's private sink.
-                    event('version_url', { module: moduleName, name: spec.name, original: publicTarget(value), private_original: value });
+                    event(spec.return_kind === 'url' ? 'version_url' : 'request_url', { module: moduleName, name: spec.name, original: publicTarget(value), private_original: value });
                     if (!ready || failed !== null) { block(result, failed || 'target_set_not_ready'); return; }
                     if (Date.now() >= plan.expires_unix_ms) { block(result, 'expired_configuration'); return; }
                     const route = plan.policy.routes.find(item => item.original === value);

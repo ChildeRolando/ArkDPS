@@ -690,3 +690,7 @@ CE-5 固定波次 `42`、游戏重启后 1-7 从零开始和侧栏跟随均已�
 候选 ExtraConfig 适配只接受已采得完整配置 SHA256，以及 networkOptions.routerUrl 原值为空串；在该唯一字符串返回边界改为本轮回环根，其他字段保持解析值不变，正常 OverrideNetworkRouterUrl(0x6ae9420，实例 String 参数)另记输入证明消费。配置摘要不符、非空原路由或非回环补丁拒绝，不改盘上发行配置；回滚为结束自有进程后新建无补丁计划。实际原生 router_override/router_hash_mismatch 夹具验证同脚本正常覆盖与错误摘要拒绝，不授予 SDK认证完成。
 
 bounded_rpc 的8秒 Timer 现在直接取消 runtime._rpc 当前登记的 innermost Cancellable；无 runtime 才自建 token，避免嵌套 A/B 遮蔽计时或关闭取消。sdk_rpc_cancellation_fixture.py 使用准备版 Frida17.26.1 的真实 get_device_by_id 阻塞 RPC，缩短测试计时器但断言生产请求8秒，验证无runtime计时、runtime计时、runtime关闭三项都取消实际RPC并清理登记；不附着进程、不加载 SDK。此修复不解释 Frida 内部间歇超时原因。服务 --stop-file 只接受 run-root 下新鲜标记，用于提前结束本轮有界 hold，再按既有生命周期确认 Java/MySQL 和监听回收。
+
+c76acfb4 的新测量实际取得 Windows 引导目标：BuildNetworkConfigUrl(0x6b0af30) 返回 game-config.hypergryph.com/api/remote_config/1/prod/default/Windows/network_config；BuildRemoteConfigUrl(0x6b0b100) 返回同目录 remote_config。两者磁盘映射 alias_count=1。未登记时仍捕获私有原值后拒绝；不能用 routerUrl 覆盖输入就推定这两个 URL 已转换。新增候选只按这两个完整原目标映射本轮回环同路径，使用 Windows 平铺 V080 与该 remote_config 路由，不混用 CN根包装或 YoStar global_net。
+
+NetworkConfig.SetResponse 的已核实原型为实例 String json→Boolean，方法索引232179/RVA0x6b0a290；窄观察器记录返回是否成功、结构/摘要，以及 gs/as/u8/hv/hu 的公开脱敏目标和私有原值。原生返回夹具实际调用此入口，验证同脚本类型读取/返回与秘密剥离。配置缓存与SDK认证仍以实机调用/响应为准，不以字段声明授予本地能力。

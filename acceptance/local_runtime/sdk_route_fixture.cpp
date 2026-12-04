@@ -55,6 +55,9 @@ int32_t Ark50GameUpdateInit() { markers += 17; return 0; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 void Ark50OverrideRouter(void*, ReturnString* value) { markers += value->length; }
 
+extern "C" __declspec(dllexport) __declspec(noinline)
+bool Ark50SetNetworkResponse(void*, ReturnString* data) { markers += data->length; return data->length > 0; }
+
 struct LatestInfo {
     void* klass; void* monitor; int32_t code; int32_t pad;
     ReturnString* version; int32_t action; int32_t updateType;
@@ -145,6 +148,10 @@ int wmain(int argc, wchar_t** argv) {
         Ark50LatestGameCallback(nullptr,Ark50StringNew(reply.data(),int32_t(reply.size())));
         LatestInfo info{}; info.version=Ark50StringNew(L"80.0.0",6);
         if (!Ark50CheckGameInfoAction(&info)) return 10;
+        if (scenario == L"router_override") {
+            const std::wstring network=L"{\"funcVer\":\"V080\",\"gs\":\"http://127.0.0.1:18080/?token=network-secret\",\"as\":\"http://127.0.0.1:18080/\"}";
+            if (!Ark50SetNetworkResponse(nullptr,Ark50StringNew(network.data(),int32_t(network.size())))) return 13;
+        }
     }
     std::printf("{\"nonce\":\"%ls\",\"file_ticks\":%llu,\"read_bytes\":%ld,\"handle\":\"0x%llx\","
         "\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
