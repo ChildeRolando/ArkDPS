@@ -43,6 +43,8 @@ void Ark50ConfirmConfig() { markers += 5; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 void Ark50LoadSdk(int32_t index) { markers += index; }
 extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50DataCallback(int32_t index) { markers += index; }
+extern "C" __declspec(dllexport) __declspec(noinline)
 ReturnString* Ark50LoadExtraConfig() { markers += 7; return configValue; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 ReturnString* Ark50BuildVersionUrl() { markers += 11; return versionValue; }
@@ -99,6 +101,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!closed || count != int32_t(size)) return 7;
     configValue = Ark50StringNew(reinterpret_cast<const wchar_t*>(read.data()), count / 2);
     if (scenario == L"malformed_length") configValue->length = INT_MAX;
+    if (scenario == L"callback_burst") for (int32_t index=0; index<10000; ++index) Ark50DataCallback(index);
     Ark50InitLibrary();
     Ark50InitSystems();
     Ark50LoadSdk(42);

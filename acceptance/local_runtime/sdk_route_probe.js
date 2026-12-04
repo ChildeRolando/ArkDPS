@@ -154,11 +154,21 @@ function installBoundary(moduleName, spec, address) {
             // concurrent call arrives before Interceptor.attach returns to JS.
             confirmActive('interceptor_on_enter');
             const covered = state.target_verified && state.installed_sequence !== null;
-            const row = event('call', Object.assign({ module: moduleName, name: spec.name, thread: this.threadId,
-                installed_sequence: state.installed_sequence, covered, sdk_init: state.sdk_init },
-                spec.index_param === undefined ? {} : { index: args[spec.index_param].toInt32() }));
+            // Timing-only callbacks can be frequent (real SDK action callbacks
+            // exceeded the whole event budget). Keep exact totals and bounded
+            // call samples; configuration/URL return events are never sampled.
             state.call_count++;
-            if (state.first_call_sequence === null) state.first_call_sequence = row?.sequence ?? null;
+            state.last_call_qpc = stamp();
+            const index = spec.index_param === undefined ? {} : { index: args[spec.index_param].toInt32() };
+            if (spec.index_param !== undefined) state.last_index = index.index;
+            if (spec.return_kind !== undefined || state.call_count <= 8) {
+                const row = event('call', Object.assign({ module: moduleName, name: spec.name, thread: this.threadId,
+                    installed_sequence: state.installed_sequence, covered, sdk_init: state.sdk_init }, index));
+                state.call_events_retained = (state.call_events_retained || 0) + (row === undefined ? 0 : 1);
+                if (state.first_call_sequence === null) state.first_call_sequence = row?.sequence ?? null;
+            } else {
+                state.calls_summarized = (state.calls_summarized || 0) + 1;
+            }
             state.coverage = covered ? 'covered' : 'missing';
             if (!covered) coverageMissing(moduleName, [spec.name], 'hook_activation_unconfirmed');
         },

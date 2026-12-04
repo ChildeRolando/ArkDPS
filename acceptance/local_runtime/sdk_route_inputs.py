@@ -22,7 +22,7 @@ STRING_EXPORTS = {'length': 'il2cpp_string_length', 'chars': 'il2cpp_string_char
 FIXTURE_ENTRIES = {
     'SDK.InitLibrary': 'Ark50InitLibrary', 'SDK.PreInit': 'Ark50PreInit',
     'Client.InitSystems': 'Ark50InitSystems', 'Client.ConfirmExtraConfig': 'Ark50ConfirmConfig',
-    'SDK.LoadExtraConfigNative': 'Ark50LoadSdk',
+    'SDK.LoadExtraConfigNative': 'Ark50LoadSdk', 'SDK.DataActionCallback': 'Ark50DataCallback',
     'SDK.LoadExtraConfig': 'Ark50LoadExtraConfig', 'Client.BuildVersionUrl': 'Ark50BuildVersionUrl',
 }
 
@@ -115,7 +115,7 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
             entry['return_kind'] = GAME_ENTRIES[name][1]
         if name in ('SDK.InitLibrary', 'SDK.PreInit'):
             entry['sdk_init'] = True
-        if name == 'SDK.LoadExtraConfigNative':
+        if name in ('SDK.LoadExtraConfigNative', 'SDK.DataActionCallback'):
             entry['index_param'] = 0
         image['entries'].append(entry)
     result.update(modules=[image], file_prefixes=['sdk-'],

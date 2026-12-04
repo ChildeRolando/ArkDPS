@@ -674,3 +674,5 @@ CE-5 固定波次 `42`、游戏重启后 1-7 从零开始和侧栏跟随均已�
 2e0678c0 实机在 private/root-created.json 的独占写句柄关闭前看见最终文件名，CRT 将共享冲突折叠为 errno 13，导致观察器提前收尾；记录稍后可读，不能归为提权不足。owner 的 Write-Receipt 现在在同目录唯一临时文件写入、Flush(true)、关闭后再原子 Move，拒绝覆盖既有阶段回执并清理失败暂存。读取侧用 CreateFileW 保留实际 GetLastError，仅对缺失、未完成 JSON 与 ERROR_SHARING_VIOLATION(32) 在原期限内重试；AccessDenied(5) 和其他错误立即透传，持续共享锁超时保留原生错误作为 cause。
 
 定向回归：`python -m pytest tests/test_sdk_route_receipt_publication.py tests/test_sdk_route_observer.py -q`。真实 Windows FileShare.None 句柄验证释放后读取成功及持续锁有界超时；另验证 5/33 不重试、生产 PS 函数发布后句柄已关闭、重复发布不覆盖及暂存清理。共享脚本未变化，既有 9 项多 DLL 和 15 项原生返回证据沿用。新的真实轮次必须重新冻结；以上发布修复不授予 runtime_ready。
+
+新鲜 feb159b8 实机已越过出生回执，三个模块验证安装且完整 READY；SDK.DataActionCallback 高频调用耗尽 2048 项事件预算，配置/版本尚未出现，不能计为接入成功。现对无返回值的时间观察入口保留前 8 次调用事件、精确 call_count/calls_summarized、末次 QPC 与已核实 index；配置/版本返回事件不采样，完整事件预算仍有界且溢出失败。真实原生 callback_burst 产生 10000 次调用，校核 8 条样本/9992 次汇总/末次 index=9999，随后同脚本配置、版本转换和本地响应消费仍可观测。选择 --case 只执行本轮相关回归；已有历史证据不改写。
