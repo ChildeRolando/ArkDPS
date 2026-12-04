@@ -64,9 +64,9 @@ internal static class GameAssetPortraits
             index.Position = 0;
             using var doc = JsonDocument.Parse(index);
             var metadata = doc.RootElement;
-            var atlas = new Atlas(
-                new(() => Load(files[descriptor.Text("normal")])),
-                new(() => Load(files[descriptor.Text("muted")])));
+            var normal = files[descriptor.Text("normal")];
+            var muted = files[descriptor.Text("muted")];
+            var atlas = new Atlas(new(() => Load(normal)), new(() => Load(muted)));
             int cell = metadata.GetProperty("cell_size").GetInt32();
             int columns = metadata.GetProperty("columns").GetInt32();
             foreach (var member in metadata.GetProperty("portraits").EnumerateObject())

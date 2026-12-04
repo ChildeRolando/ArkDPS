@@ -229,3 +229,45 @@ def test_truncated_png_with_matching_file_digest_is_rejected(assets_root):
     with pytest.raises(ValueError, match='incomplete or corrupt atlas PNG'):
         game_assets.read_snapshot(assets_root, game_assets.MANIFESTS[0])
     assert not game_assets.current().version
+
+
+@pytest.mark.parametrize('idat', [
+    b'invalid zlib stream',
+    compress(b'\0\0\0\0\0')[:-1],
+    compress(b'\0\0\0\0'),
+    compress(b'\0\0\0\0\0\0'),
+    compress(b'\x05\0\0\0\0'),
+], ids=['invalid-zlib', 'truncated-zlib', 'short-scanline', 'extra-pixels', 'invalid-filter'])
+@pytest.mark.parametrize('with_previous', [False, True], ids=['empty-fallback', 'previous-fallback'])
+def test_atlas_with_matching_crc_and_digest_requires_decodable_pixels(
+        assets_root, idat, with_previous):
+    previous_version = ''
+    if with_previous:
+        previous_version = write_snapshot(assets_root, previous=True, name='旧版本名称')
+    write_snapshot(assets_root, name='损坏快照的名称')
+    path = assets_root / game_assets.MANIFESTS[0]
+    manifest = json.loads(path.read_bytes())
+    name = manifest['atlases'][0]['muted']
+    broken = PNG[:33] + png_chunk(b'IDAT', idat) + png_chunk(b'IEND', b'')
+    (assets_root / name).write_bytes(broken)
+    manifest['files'][name] = sha256(broken).hexdigest()
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    snapshot = game_assets.current()
+    assert snapshot.version == previous_version
+    assert snapshot.resolve_unit(OPERATOR).name == ('旧版本名称' if with_previous else OPERATOR)
+    assert snapshot.portrait_location(OPERATOR) == (
+        ('assets/old/portraits.json', 0) if with_previous else None
+    )
+    assert snapshot.resolve_stage(STAGE).known == with_previous
+
+
+def test_png_scanlines_accept_valid_interlaced_and_split_image_data():
+    # A 3x3 RGBA image has six nonempty scanlines across its Adam7 passes.
+    header = png_chunk(b'IHDR', pack('>IIBBBBB', 3, 3, 8, 6, 0, 0, 1))
+    scanlines = b''.join(bytes([filter_type]) + bytes(size) for filter_type, size in (
+        (0, 4), (1, 4), (2, 8), (3, 4), (4, 4), (0, 12)
+    ))
+    compressed = compress(scanlines)
+    data = png_chunk(b'IDAT', compressed[:3]) + png_chunk(b'IDAT', compressed[3:])
+    assert game_assets._png_size(PNG[:8] + header + data + png_chunk(b'IEND', b'')) == (3, 3)

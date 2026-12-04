@@ -7,7 +7,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import struct
-from zlib import crc32
+from zlib import crc32, decompressobj, error as ZlibError
 
 
 ROOT = Path(__file__).resolve().parent
@@ -16,6 +16,10 @@ UNIT_TYPES = ('operator', 'summon', 'enemy', 'device', 'npc')
 _ID = re.compile(r'[A-Za-z0-9_#.-]{1,128}')
 _NATIVE_OWNER = re.compile(r'(?:char|token|enemy|trap|npc)_[A-Za-z0-9_.-]{1,123}')
 _SUFFIX = re.compile(r'[/\\]')
+_PNG_COLOR_TYPES = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)),
+                    4: (2, (8, 16)), 6: (4, (8, 16))}
+_PNG_ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+              (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 
 
 def _unique_keys(pairs):
@@ -42,21 +46,80 @@ def _member(root, name):
     return result
 
 
+def _png_scanlines(width, height, bits_per_pixel, interlaced):
+    offset = 0
+    for x, y, step_x, step_y in (_PNG_ADAM7 if interlaced else ((0, 0, 1, 1),)):
+        columns = (width - x + step_x - 1) // step_x
+        rows = (height - y + step_y - 1) // step_y
+        if columns > 0 and rows > 0:
+            stride = 1 + (columns * bits_per_pixel + 7) // 8  # Filter byte and packed pixels.
+            end = offset + stride * rows
+            yield range(offset, end, stride)
+            offset = end
+
+
+def _validate_png_pixels(chunks, scanlines):
+    expected = scanlines[-1].stop
+    filters = (position for scan in scanlines for position in scan)
+    filter_at = next(filters, expected)
+    offset = 0
+    stream = decompressobj()
+    try:
+        for chunk in chunks:
+            if chunk and stream.eof:
+                raise ValueError('unexpected atlas PNG image data after pixel stream')
+            while chunk and not stream.eof:
+                pixels = stream.decompress(chunk, min(65536, expected - offset + 1))
+                end = offset + len(pixels)
+                if end > expected:
+                    raise ValueError('excess atlas PNG pixels')
+                while filter_at < end:
+                    if pixels[filter_at - offset] > 4:
+                        raise ValueError('invalid atlas PNG scanline filter')
+                    filter_at = next(filters, expected)
+                offset = end
+                chunk = stream.unconsumed_tail
+    except ZlibError as error:
+        raise ValueError('invalid atlas PNG pixel stream') from error
+    if not stream.eof or offset != expected:
+        raise ValueError('incomplete atlas PNG pixel stream')
+
+
 def _png_size(raw):
     if raw[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' or len(raw) < 33:
         raise ValueError('invalid atlas PNG')
+    width, height, depth, color, compression, filter_method, interlace = struct.unpack_from(
+        '>IIBBBBB', raw, 16)
+    channels, depths = _PNG_COLOR_TYPES.get(color, (0, ()))
+    if (not 0 < width < 2**31 or not 0 < height < 2**31 or depth not in depths
+            or compression != 0 or filter_method != 0 or interlace not in (0, 1)):
+        raise ValueError('invalid atlas PNG header')
     data = memoryview(raw)
-    offset, image_data = 8, False
+    offset, prior_kind, palette = 8, None, False
+    chunks = []
     while offset + 12 <= len(data):
         length, kind = struct.unpack_from('>I4s', data, offset)
         end = offset + 8 + length
         if end + 4 > len(data) or crc32(data[offset + 4:end]) != struct.unpack_from('>I', data, end)[0]:
             break
         if kind == b'IEND':
-            if length == 0 and image_data and end + 4 == len(data):
-                return struct.unpack_from('>II', data, 16)
+            if length == 0 and chunks and end + 4 == len(data):
+                scanlines = tuple(_png_scanlines(width, height, channels * depth, interlace))
+                _validate_png_pixels(chunks, scanlines)
+                return width, height
             break
-        image_data |= kind == b'IDAT'
+        if kind == b'IDAT':
+            if (chunks and prior_kind != b'IDAT') or (color == 3 and not palette):
+                break
+            chunks.append(data[offset + 8:end])
+        elif kind == b'PLTE':
+            max_entries = 1 << depth if color == 3 else 256
+            if palette or chunks or color in (0, 4) or length % 3 or not 0 < length <= 3 * max_entries:
+                break
+            palette = True
+        elif kind[0] & 32 == 0 and offset != 8:  # IHDR is the only other supported critical chunk.
+            break
+        prior_kind = kind
         offset = end + 4
     raise ValueError('incomplete or corrupt atlas PNG')
 
