@@ -64,6 +64,11 @@ def _warn_key(warning):
             warning['reason'])
 
 
+def _validate_source_refs(refs, sources, native_id):
+    if any(ref not in sources or sources[ref].get('availability') == 'unverified' for ref in refs):
+        raise ValueError(f'unverified asset source: {native_id}')
+
+
 class _Previous:
     def __init__(self, root):
         self.root = Path(root).resolve() if root is not None else None
@@ -113,8 +118,7 @@ class _Previous:
             if refs is None:
                 refs = [source] if source else [
                     ref for ref, record in sources.items() if name in record.get('paths', ())]
-            if any(ref not in sources for ref in refs):
-                raise ValueError(f'unknown provenance for {native_id}')
+            _validate_source_refs(refs, sources, native_id)
             values[key], origins[key] = value, tuple(refs)
 
         for category in UNIT_TYPES:
@@ -369,6 +373,8 @@ def _merge(claims, previous, warnings):
                                          'native ID claimed by more than one unit category',
                                          _fallback(key, _has_value(key, values))))
 
+    displaced_stages = {}
+    rejected_overlaps = set()
     for key in tuple(values):
         category, native_id, field = key
         raw_key = category, native_id, 'display'
@@ -376,8 +382,14 @@ def _merge(claims, previous, warnings):
             continue
         reviewed = [present for present in (key, raw_key)
                     if any(priority == _REVIEW_PRIORITY for priority, _, _ in claims.get(present, ()))]
+        if not reviewed and key in verified and ('stage', values[key], 'display') not in verified:
+            # A locked alias with no usable target cannot replace a native stage.
+            rejected_overlaps.add(key)
+            continue
         retained = reviewed[0] if len(reviewed) == 1 else next(
             (present for present in (raw_key, key) if present in previous.values), None)
+        if reviewed == [key] and _has_value(raw_key, previous.values):
+            displaced_stages[key] = raw_key
         sources = (*origins[key], *origins[raw_key])
         if len(reviewed) != 1 and retained is not None:
             verified.discard(retained)
@@ -394,30 +406,40 @@ def _merge(claims, previous, warnings):
                 warnings.append(_warning('conflict', present, sources,
                                          'alias and native level claim the same ID', fallback))
 
+    # Restore reliable native stages before resolving their existing aliases.
+    restored_stages = {key: raw_key for key, raw_key in displaced_stages.items()
+                       if not _has_value(('stage', values[key], 'display'), values)}
+    rejected_overlaps.update(restored_stages)
+    for raw_key in restored_stages.values():
+        values[raw_key], origins[raw_key] = previous.values[raw_key], previous.origins[raw_key]
+
     for key, target in tuple(values.items()):
         category, alias, field = key
         if field != 'alias':
             continue
         target_key = (category, target, 'display')
         reviewed = any(priority == _REVIEW_PRIORITY for priority, _, _ in claims.get(key, ()))
-        if target_key in values and (key not in verified or target_key in verified
-                                     or (reviewed and _has_value(target_key, values))):
+        raw_key = category, alias, 'display'
+        if key not in rejected_overlaps and target_key in values and (
+                key not in verified or target_key in verified or (reviewed and _has_value(target_key, values))):
             continue
         old = previous.values.get(key)
-        if old and (category, old, 'display') in values:
+        if raw_key not in values and old and (category, old, 'display') in values:
             values[key], origins[key] = old, previous.origins[key]
         else:
             del values[key], origins[key]
         verified.discard(key)
+        if _has_value(raw_key, values):
+            fallback = 'verified_stage' if raw_key in verified else 'previous_stage'
+        else:
+            fallback = _fallback(key, key in values)
         if key not in conflicts and target_key in conflicts:
             conflicts.add(key)
             warnings.append(_warning('conflict', key, _choose(claims.get(key, ()))[1],
-                                     'alias targets a conflicting mapping',
-                                     _fallback(key, key in values)))
+                                     'alias targets a conflicting mapping', fallback))
         elif key not in conflicts:
             warnings.append(_warning('missing_name', key, _choose(claims.get(key, ()))[1],
-                                     'alias target has no verified display name',
-                                     _fallback(key, key in values)))
+                                     f'alias target has no verified display name: {target}', fallback))
     return values, origins, verified, conflicts
 
 
@@ -469,7 +491,7 @@ def _missing(values, origins, claims, expected, conflicts):
             alias = category, native_id, 'alias'
             if _has_value(key, values) or (category == 'stage' and alias in values):
                 continue
-            if category == 'stage' and alias in conflicts and key not in claims:
+            if category == 'stage' and key not in claims and (alias in claims or alias in conflicts):
                 continue
             code = 'missing_name' if field == 'display' else 'missing_portrait'
             related = {ref for other in fields for ref in origins.get((category, native_id, other), ())}
@@ -521,7 +543,7 @@ def _portraits(values, previous, loaded, write):
     from io import BytesIO
 
     assets = {native_id: digest for (_, native_id, field), digest in values.items() if field == 'portrait'}
-    retained = set()
+    locations = {}
     atlases = []
     for atlas, original, content in previous.atlases.values():
         keep = {}
@@ -534,7 +556,7 @@ def _portraits(values, previous, loaded, write):
                 keep[native_id] = entry
         if not keep:
             continue
-        retained.update(keep)
+        locations.update({native_id: (atlas['manifest'], entry['index']) for native_id, entry in keep.items()})
         index = dict(original, portraits=keep)
         if 'missing' in index:
             index['missing'] = [native_id for native_id in original['missing'] if native_id not in assets]
@@ -544,9 +566,9 @@ def _portraits(values, previous, loaded, write):
             write(name, raw)
         atlases.append(atlas)
 
-    new_ids = sorted(assets.keys() - retained)
+    new_ids = sorted(assets.keys() - locations.keys())
     if not new_ids:
-        return atlases
+        return atlases, locations
     from PIL import Image, ImageOps
     images = {lock['sha256']: image for lock, image in loaded.values() if lock['kind'] == 'portrait'}
     cell, columns = 48, 16
@@ -564,12 +586,13 @@ def _portraits(values, previous, loaded, write):
         gray.putalpha(image.getchannel('A'))
         muted.paste(gray, xy, gray)
         index[native_id] = dict(index=position, source_sha256=digest)
+        locations[native_id] = (atlas['manifest'], position)
     for mode, image in (('normal', normal), ('muted', muted)):
         buffer = BytesIO()
         image.save(buffer, format='PNG', optimize=True)
         write(atlas[mode], buffer.getvalue())
     write(atlas['manifest'], _bytes(dict(cell_size=cell, columns=columns, portraits=index)))
-    return [*atlases, atlas]
+    return [*atlases, atlas], locations
 
 
 def _provenance(origins):
@@ -611,14 +634,14 @@ def _write_candidate(root, target, values, origins, records, coverage, warnings,
             stages[native_id] = value if canonical == native_id or aliases.get(canonical) == native_id else (
                 '', *value[1:])
     write(stage_catalog, _bytes(dict(schema_version=1, stages=stages, aliases=aliases)))
-    atlases = _portraits(values, previous, loaded, write)
+    atlases, portrait_locations = _portraits(values, previous, loaded, write)
     write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=_provenance(origins),
                                 unit_catalogs=unit_catalogs, unit_overrides={}, stage_catalog=stage_catalog,
                                 atlases=atlases, files=files, coverage=coverage, warnings=warnings)))
-    return files[manifest]
+    return files[manifest], portrait_locations
 
 
-def _validate_candidate(root, version, values, origins, records):
+def _validate_candidate(root, version, values, origins, records, portrait_locations):
     snapshot = read_snapshot(root, MANIFESTS[0])
     raw = _member(root, MANIFESTS[0]).read_bytes()
     if snapshot.version != version or _digest(raw) != version:
@@ -629,11 +652,12 @@ def _validate_candidate(root, version, values, origins, records):
         raise ValueError('candidate source records differ from locked inputs')
     if provenance != _provenance(origins):
         raise ValueError('candidate provenance differs from generated references')
+    for native_id, expected_location in portrait_locations.items():
+        if snapshot.portrait_location(native_id) != expected_location:
+            raise ValueError(f'inconsistent portrait reference: {native_id}')
     for key, value in values.items():
         category, native_id, field = key
-        if any(ref not in sources or sources[ref].get('availability') == 'unverified'
-               for ref in provenance[category][native_id][field]):
-            raise ValueError(f'unverified candidate source: {native_id}')
+        _validate_source_refs(provenance[category][native_id][field], sources, native_id)
         if field == 'alias':
             resolved = snapshot.resolve_stage(native_id)
             if replace(resolved, raw=value) != snapshot.resolve_stage(value):
@@ -641,10 +665,7 @@ def _validate_candidate(root, version, values, origins, records):
         elif category == 'stage':
             if snapshot.resolve_stage(native_id).name != value[3]:
                 raise ValueError(f'inconsistent stage name or fallback: {native_id}')
-        elif field == 'portrait':
-            if not snapshot.resolve_unit(native_id).portrait_known:
-                raise ValueError(f'inconsistent portrait reference: {native_id}')
-        else:
+        elif field == 'display':
             unit = snapshot.resolve_unit(native_id)
             if (unit.name, unit.code, unit.description) != (value[0] or native_id, value[1], value[2]):
                 raise ValueError(f'inconsistent unit presentation: {native_id}')
@@ -702,9 +723,9 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
         with tempfile.TemporaryDirectory(dir=candidate.parent, prefix='.game-assets-',
                                          ignore_cleanup_errors=True) as temporary:
             staging = Path(temporary) / 'snapshot'
-            version = _write_candidate(staging, target, values, origins, records, coverage, warnings,
-                                       previous, loaded)
-            _validate_candidate(staging, version, values, origins, records)
+            version, portrait_locations = _write_candidate(
+                staging, target, values, origins, records, coverage, warnings, previous, loaded)
+            _validate_candidate(staging, version, values, origins, records, portrait_locations)
             status = 'degraded' if warnings or coverage['status'] != 'verified' else (
                 'unchanged' if version == previous.version else 'updated')
             receipt = dict(result, status=status, version=version, path=MANIFESTS[0],

@@ -143,14 +143,10 @@ def stage_claims(inputs):
                     variants.add(key)
         normal_ids = rows.keys() - variants
         canonical = min(normal_ids)
-        has_name = False
         for key in normal_ids:
             for fields, refs in rows[key].items():
-                named = bool(fields[2])
-                has_name |= named
-                yield ('stage', raw, 'display'), (canonical, *fields) if named else None, {
+                yield ('stage', raw, 'display'), (canonical, *fields) if fields[2] else None, {
                     ref for pair in refs for ref in pair if ref is not None}
-        if has_name:
-            for alias in rows.keys() - {raw}:
-                yield ('stage', alias, 'alias'), raw, {
-                    ref for refs in rows[alias].values() for ref, _ in refs}
+        for alias in rows.keys() - {raw}:
+            yield ('stage', alias, 'alias'), raw, {
+                ref for refs in rows[alias].values() for ref, _ in refs}

@@ -216,6 +216,92 @@ def test_reviewed_alias_can_reuse_retained_stage_without_confirming_coverage(tmp
     assert game_assets.load_snapshot(old).version == old_version
 
 
+def test_unresolved_reviewed_alias_keeps_previous_native_stage_and_aliases(tmp_path):
+    old = tmp_path / 'old'
+    write_snapshot(old)
+    review = dict(version='review-1', edits=[
+        dict(id=STAGE, category='stage', alias_of='Activities/Fixture/level_unknown',
+             basis='alias proof', reviewed_by='fixture reviewer'),
+    ])
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [], candidate, previous_root=old, revisions=review)
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.load_snapshot(candidate)
+    assert {snapshot.resolve_stage(key).label for key in (STAGE, 'test_01', 'alt_test_01')} == {
+        'TS-1 当前关卡'}
+    diagnostic = warnings(result)['missing_name', STAGE]
+    assert diagnostic['fallback'] == 'previous_stage'
+    assert [result['sources'][ref]['basis'] for ref in diagnostic['sources']] == ['alias proof']
+    assert result['differences']['stage']['changed'] == []
+
+
+@pytest.mark.parametrize('availability, secondary_available', [
+    ('unverified', True), ('unverified', False), (None, True),
+])
+def test_previous_snapshot_selection_checks_provenance(tmp_path, availability, secondary_available):
+    old = tmp_path / 'old'
+    source = lock(tmp_path, 'npc', 'units', {NPC: 'Primary NPC'}, category='npc')
+    primary = update_game_assets(TARGET, [source], old)
+    assert primary['status'] == 'degraded', primary['error']
+    manifest_path = old / MANIFEST
+    header = json.loads(manifest_path.read_bytes())
+    ref, = header['provenance']['npc'][NPC]['display']
+    if availability is None:
+        del header['sources'][ref]['availability']
+    else:
+        header['sources'][ref]['availability'] = availability
+    raw = json.dumps(header).encode()
+    manifest_path.write_bytes(raw)
+    secondary = write_snapshot(old, previous=True) if secondary_available else None
+
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [], candidate, previous_root=old)
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.load_snapshot(candidate)
+    if availability is None:
+        assert result['fallback']['version'] == sha256(raw).hexdigest()
+        assert ('invalid_previous', None) not in warnings(result)
+        assert snapshot.resolve_unit(NPC).name == 'Primary NPC'
+    else:
+        assert result['fallback']['version'] == secondary
+        expected_fallback = 'previous_snapshot' if secondary_available else 'empty_catalog'
+        assert result['fallback']['kind'] == expected_fallback
+        assert warnings(result)['invalid_previous', None]['fallback'] == expected_fallback
+        assert snapshot.resolve_unit(NPC).name == ('同名单位' if secondary_available else NPC)
+    assert manifest_path.read_bytes() == raw
+
+
+@pytest.mark.parametrize('with_expected', [True, False])
+def test_nameless_stage_alias_reports_locked_source(tmp_path, with_expected):
+    alias = 'fixture_01'
+    rows = {'stages': {alias: dict(levelId=STAGE, code='FX-1')}}
+    source = lock(tmp_path, 'stages', 'stages', rows)
+    expected = {'stage': [STAGE, alias]} if with_expected else None
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [source], candidate, expected=expected)
+    assert result['status'] == 'degraded', result['error']
+    diagnostic = warnings(result)['missing_name', alias]
+    assert (diagnostic['field'], diagnostic['fallback'], diagnostic['age']) == ('alias', 'short_code', 'new')
+    assert [result['sources'][ref]['name'] for ref in diagnostic['sources']] == ['stages']
+    assert result['coverage']['categories']['stage']['matched'] == []
+    snapshot = game_assets.load_snapshot(candidate)
+    assert snapshot.resolve_stage(alias).label == alias
+    assert snapshot.resolve_stage(alias).name == ''
+
+
+def test_nameless_alias_cannot_displace_named_native_stage(tmp_path):
+    first = lock(tmp_path, 'nameless', 'stages', {'stages': {STAGE: dict(levelId='level_other')}})
+    second = lock(tmp_path, 'named', 'stages', stage('Named Stage'))
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [first, second], candidate, expected={'stage': [STAGE]})
+    assert result['status'] == 'degraded', result['error']
+    assert result['coverage']['categories']['stage']['matched'] == [STAGE]
+    diagnostic = warnings(result)['missing_name', STAGE]
+    assert diagnostic['fallback'] == 'verified_stage'
+    assert [result['sources'][ref]['name'] for ref in diagnostic['sources']] == ['nameless']
+    assert game_assets.load_snapshot(candidate).resolve_stage(STAGE).name == 'Named Stage'
+
+
 def test_equal_priority_stage_sources_resolve_difficulty_aliases(tmp_path):
     ordinary = dict(levelId=STAGE, name='Same Stage', code='FX-1', stageType='ACTIVITY')
     variant = dict(ordinary, code='FX-EX-1')
@@ -274,11 +360,15 @@ def test_distinct_source_errors_are_retained_and_order_independent(tmp_path):
 
 @pytest.mark.parametrize('old_available', [True, False])
 @pytest.mark.parametrize('damage', ['digest', 'references', 'bounds', 'duplicate-key',
-                                    'unknown-provenance', 'unverified-provenance', 'source-record'])
+                                    'unknown-provenance', 'unverified-provenance', 'source-record',
+                                    'swapped-portrait-cells'])
 def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_available, damage):
     old = tmp_path / 'old'
     old_version = write_snapshot(old) if old_available else None
     portrait = lock(tmp_path, 'portrait.png', 'portrait', PNG, category='operator', id=OPERATOR)
+    colored = BytesIO()
+    Image.new('RGBA', (1, 1), 'red').save(colored, format='PNG')
+    other = lock(tmp_path, 'other.png', 'portrait', colored.getvalue(), category='npc', id=NPC)
     unverified = lock(tmp_path, 'unverified.png', 'portrait', PNG, category='operator', id=OPERATOR)
     unverified['revision'] = ''
     original = game_assets_update._validate_candidate
@@ -293,6 +383,10 @@ def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_availab
             (root / atlas['normal']).write_bytes(b'bad PNG')
         if damage == 'bounds':
             index['portraits'][OPERATOR]['index'] = 16
+            index_path.write_text(json.dumps(index), encoding='utf-8')
+        if damage == 'swapped-portrait-cells':
+            first, second = index['portraits'][OPERATOR], index['portraits'][NPC]
+            first['index'], second['index'] = second['index'], first['index']
             index_path.write_text(json.dumps(index), encoding='utf-8')
         if damage == 'duplicate-key':
             index_path.write_text('{"columns":16,"columns":16}', encoding='utf-8')
@@ -314,7 +408,7 @@ def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_availab
 
     monkeypatch.setattr(game_assets_update, '_validate_candidate', inject_damage)
     candidate = tmp_path / 'candidate'
-    result = update_game_assets(TARGET, [portrait, unverified], candidate, previous_root=old)
+    result = update_game_assets(TARGET, [portrait, other, unverified], candidate, previous_root=old)
     assert result['status'] == 'failed'
     assert not candidate.exists()
     assert result['fallback']['version'] == old_version
