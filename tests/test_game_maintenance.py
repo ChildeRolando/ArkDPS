@@ -112,7 +112,9 @@ def test_pytest_addopts_invalidates_default_check_receipt(setup, tmp_path, monke
     request.pop('checks')
     test_file = tmp_path / 'test_filter.py'
     test_file.write_text('def test_selected():\n    assert True\n', encoding='utf-8')
-    monkeypatch.setattr(M, 'DEFAULT_TESTS', [str(test_file)])
+    # CI checkout and temporary fixture can be on different Windows drives.
+    # Keep pytest's collection root inside this fixture instead of a drive root.
+    monkeypatch.setattr(M, 'DEFAULT_TESTS', ['--rootdir', str(tmp_path), str(test_file)])
     monkeypatch.setenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '1')
     monkeypatch.setenv('PYTEST_ADDOPTS', '--assert=plain -k test_selected')
     first = M.run(request, output)
