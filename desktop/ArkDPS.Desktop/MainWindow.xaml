@@ -162,7 +162,7 @@
     </StackPanel>
    </DockPanel>
    <StackPanel x:Name="ChromeControls" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Background="{DynamicResource ChromeControlsSurface}" Margin="4,0,8,0">
-    <Button x:Name="UpdateDownload" Content="发现新版本 · 查看下载" Click="ShowUpdateClick" Visibility="Collapsed"
+    <Button x:Name="UpdateDownload" Content="查看更新说明" Click="ShowUpdateClick" Visibility="Collapsed"
             Padding="8,3" Margin="0,0,8,0"/>
     <StackPanel x:Name="ChromeLab" Margin="4,0,13,0" VerticalAlignment="Center" Visibility="Collapsed">
      <TextBlock Text="ORBITAL COMBAT RESEARCH UNIT" FontFamily="{DynamicResource DataFont}" FontSize="11" Foreground="{DynamicResource ChromeInk}"/>
@@ -490,9 +490,12 @@
          <TextBlock x:Name="InstalledVersion" Style="{StaticResource FieldLabel}" Margin="0,0,16,8" VerticalAlignment="Center"/>
          <Button x:Name="CheckUpdateButton" Content="检查更新" Click="CheckUpdateClick" Margin="0,0,8,8"/>
          <Button x:Name="UpdateAction" Click="UpdateActionClick" Visibility="Collapsed" Margin="0,0,8,8"/>
-         <Button x:Name="UpdateReleasePage" Content="查看发布页" Click="OpenReleaseDownload" Visibility="Collapsed" Margin="0,0,0,8"/>
+         <Button x:Name="UpdateNotesButton" Content="查看更新说明" Click="ShowUpdateClick" Visibility="Collapsed" Margin="0,0,8,8"/>
+          <Button x:Name="SwitchUpdateButton" Click="SwitchUpdateClick" Visibility="Collapsed" Margin="0,0,8,8"/>
+          <Button x:Name="UpdateReleasePage" Content="查看发布页" Click="OpenReleaseDownload" Visibility="Collapsed" Margin="0,0,0,8"/>
         </WrapPanel>
-        <TextBlock x:Name="UpdateStatus" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+        <TextBlock x:Name="UpdateCheckStatus" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+         <TextBlock x:Name="UpdateStatus" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
         <ProgressBar x:Name="UpdateProgressBar" Height="4" Margin="0,6,0,0" Visibility="Collapsed" AutomationProperties.Name="更新下载进度"/>
        </StackPanel>
       </Border>
