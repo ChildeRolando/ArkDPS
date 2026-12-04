@@ -107,26 +107,32 @@ def test_pc_file_switch_invalidates_verified_layout_and_recovers(pc_setup, monke
     assert recovered['inputs']['binary_files'] == fingerprints
 
 
-@pytest.mark.parametrize('changed', ['pc_binary', 'check_input'])
+@pytest.mark.parametrize('changed', ['pc_binary', 'check_input', 'missing_check_input'])
 def test_restored_inputs_rerun_checks_from_blocked_attempt(pc_setup, tmp_path, monkeypatch, changed):
     request, output, count, root, _ = pc_setup
     target = root / 'Arknights.exe' if changed == 'pc_binary' else tmp_path / 'check-input'
-    if changed == 'check_input':
+    if changed != 'pc_binary':
         target.write_bytes(b'original input')
         request['check_inputs'] = [str(target)]
     original_bytes = target.read_bytes()
     script = Path(request['checks'][0]['command'][1])
     script.write_text(script.read_text(encoding='utf-8') +
-        f"observed = Path({str(target)!r}).read_bytes()\n"
+        f"target = Path({str(target)!r})\n"
+        "observed = target.read_bytes() if target.exists() else None\n"
         "print(repr(observed))\n"
-        "raise SystemExit(0 if observed == b'changed during check' else 7)\n",
+        "raise SystemExit(0 if observed in (b'changed during check', None) else 7)\n",
         encoding='utf-8')
     original_check = M._check
     def switch_then_check(*args):
-        target.write_bytes(b'changed during check')
+        if changed == 'missing_check_input':
+            target.unlink()
+        else:
+            target.write_bytes(b'changed during check')
         return original_check(*args)
     monkeypatch.setattr(M, '_check', switch_then_check)
-    with pytest.raises(ValueError, match='inputs changed'):
+    error = (pytest.raises(FileNotFoundError) if changed == 'missing_check_input'
+             else pytest.raises(ValueError, match='inputs changed'))
+    with error:
         M.run(request, output)
     state_path, = output.glob('*/state.json')
     blocked = M._json(state_path)
@@ -136,7 +142,8 @@ def test_restored_inputs_rerun_checks_from_blocked_attempt(pc_setup, tmp_path, m
     assert receipt['exit_code'] == 0
     assert not (state_path.parent / 'report.json').exists()
     logs = {name: (state_path.parent / name).read_bytes() for name in receipt['logs']}
-    assert any(b'changed during check' in content for content in logs.values())
+    observed = b'None' if changed == 'missing_check_input' else b'changed during check'
+    assert any(observed in content for content in logs.values())
     assert count.read_text() == '1'
 
     target.write_bytes(original_bytes)

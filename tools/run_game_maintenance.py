@@ -384,7 +384,13 @@ def run(request, output):
             if not _cached_check(cached, directory):
                 state['checks'][check['name']] = _check(check, directory, state['attempt'])
                 _save(path, state)
-        if _inputs(request, layout) != inputs or _candidate_commit() != request['candidate_commit']:
+        try:
+            unchanged = (_inputs(request, layout) == inputs
+                         and _candidate_commit() == request['candidate_commit'])
+        except (OSError, ValueError):
+            _block_changed_inputs(state, path)
+            raise
+        if not unchanged:
             _block_changed_inputs(state, path)
             raise ValueError('inputs changed during maintenance; rerun with current inputs')
         assets = state['assets']
