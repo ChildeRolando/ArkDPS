@@ -195,9 +195,10 @@ def test_reviewed_revision_overrides_priority_and_survives_later_omission(tmp_pa
     assert (carried / atlas['normal']).read_bytes() == (first / atlas['normal']).read_bytes()
 
 
-def test_reviewed_alias_can_reuse_retained_stage_without_confirming_coverage(tmp_path):
+@pytest.mark.parametrize('stage_name, stage_code', [('当前关卡', 'TS-1'), ('', 'OLD-42'), ('当前关卡', '')])
+def test_reviewed_alias_can_reuse_retained_stage_without_confirming_coverage(tmp_path, stage_name, stage_code):
     old = tmp_path / 'old'
-    old_version = write_snapshot(old)
+    old_version = write_snapshot(old, stage_name=stage_name, stage_code=stage_code)
     alias = 'reviewed_alias'
     review = dict(version='review-1', edits=[
         dict(id=alias, category='stage', alias_of=STAGE, basis='alias proof',
@@ -208,8 +209,9 @@ def test_reviewed_alias_can_reuse_retained_stage_without_confirming_coverage(tmp
                                 expected={'stage': [STAGE, alias]})
     assert result['status'] == 'degraded', result['error']
     snapshot = game_assets.load_snapshot(candidate)
-    assert snapshot.resolve_stage(STAGE).label == 'TS-1 当前关卡'
+    assert snapshot.resolve_stage(STAGE).label == ' '.join(filter(None, [stage_code, stage_name]))
     assert snapshot.resolve_stage(alias).label == snapshot.resolve_stage(STAGE).label
+    assert snapshot.resolve_stage(alias).known
     coverage = result['coverage']['categories']['stage']
     assert coverage['matched'] == [] and coverage['missing'] == sorted([STAGE, alias])
     assert warnings(result)['unverified_target', alias]['fallback'] == 'previous_stage'
@@ -317,27 +319,34 @@ def test_candidate_rejects_alias_retargeting_even_when_display_fields_match(tmp_
 
 @pytest.mark.parametrize('stage_name', ['当前关卡', ''])
 @pytest.mark.parametrize('stage_code', ['TS-1', ''])
-def test_unresolved_reviewed_alias_keeps_previous_native_stage_and_aliases(tmp_path, stage_name, stage_code):
+@pytest.mark.parametrize('edited_id', [STAGE, 'alt_test_01'])
+@pytest.mark.parametrize('with_expected', [False, True])
+def test_unresolved_reviewed_alias_keeps_previous_native_stage_and_aliases(
+        tmp_path, stage_name, stage_code, edited_id, with_expected):
     old = tmp_path / 'old'
     write_snapshot(old, stage_name=stage_name, stage_code=stage_code)
     previous = game_assets.read_snapshot(old, MANIFEST)
     before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
     review = dict(version='review-1', edits=[
-        dict(id=STAGE, category='stage', alias_of='Activities/Fixture/level_unknown',
+        dict(id=edited_id, category='stage', alias_of='Activities/Fixture/level_unknown',
              basis='alias proof', reviewed_by='fixture reviewer'),
     ])
     candidate = tmp_path / 'candidate'
-    result = update_game_assets(TARGET, [], candidate, previous_root=old, revisions=review)
+    ids = [STAGE, 'test_01', 'alt_test_01']
+    result = update_game_assets(TARGET, [], candidate, previous_root=old, revisions=review,
+                                expected={'stage': ids} if with_expected else None)
     assert result['status'] == 'degraded', result['error']
     snapshot = game_assets.read_snapshot(candidate, MANIFEST)
-    ids = [STAGE, 'test_01', 'alt_test_01']
     assert [snapshot.resolve_stage(key) for key in ids] == [
         replace(previous.resolve_stage(key), version=snapshot.version) for key in ids]
     diagnostic, = (w for w in result['warnings']
-                   if (w['code'], w['id'], w['field']) == ('missing_name', STAGE, 'alias'))
-    fallback = 'previous_stage' if stage_name or stage_code else 'short_code'
+                   if (w['code'], w['id'], w['field']) == ('missing_name', edited_id, 'alias'))
+    fallback = ('previous_stage' if edited_id == STAGE else 'previous_alias') if (
+        stage_name or stage_code) else 'short_code'
     assert diagnostic['fallback'] == fallback
-    assert dict(code='missing_name', category='stage', id=STAGE, field='alias',
+    assert {w['fallback'] for w in result['warnings'] if w['id'] == edited_id and w['field'] == 'alias'} == {
+        fallback}
+    assert dict(code='missing_name', category='stage', id=edited_id, field='alias',
                 action=fallback) in result['fallbacks']
     assert [result['sources'][ref]['basis'] for ref in diagnostic['sources']] == ['alias proof']
     assert result['differences']['stage']['changed'] == []
@@ -465,17 +474,20 @@ def test_omitted_empty_legacy_unit_keeps_id_provenance_and_existing_gaps(
 
 
 @pytest.mark.parametrize('reverse_edits', [False, True])
+@pytest.mark.parametrize('short_code_only', [False, True])
 @pytest.mark.parametrize('targets, labels, rejected', [
     (['b', 'missing'], ['Old B', 'Old B'], ['b']),
     (['b', 'c', 'missing'], ['Old A', 'Old C', 'Old C'], ['a', 'c']),
     (['b', 'a'], ['Old A', 'Old B'], ['a', 'b']),
     (['b', 'c', 'b'], ['Old B', 'Old B', 'Old C'], ['b', 'c']),
 ])
-def test_reviewed_aliases_use_restored_native_targets(tmp_path, reverse_edits, targets, labels, rejected):
+def test_reviewed_aliases_use_restored_native_targets(
+        tmp_path, reverse_edits, short_code_only, targets, labels, rejected):
     ids = {key: f'Activities/Fixture/level_review_{key}' for key in ['a', 'b', 'c', 'missing']}
     keys = list('abc'[:len(targets)])
     source = lock(tmp_path, 'old-stages', 'stages', {'stages': {
-        f'old_{key}': dict(levelId=ids[key], name=f'Old {key.upper()}') for key in keys}})
+        f'old_{key}': dict(levelId=ids[key], name='' if short_code_only else f'Old {key.upper()}',
+                          code=f'OLD-{key.upper()}' if short_code_only else '') for key in keys}})
     old = tmp_path / 'old'
     baseline = update_game_assets(TARGET, [source], old)
     assert baseline['error'] is None
@@ -487,14 +499,18 @@ def test_reviewed_aliases_use_restored_native_targets(tmp_path, reverse_edits, t
                                 expected={'stage': [ids[key] for key in keys]})
     assert result['status'] == 'degraded', result['error']
     snapshot = game_assets.load_snapshot(candidate)
-    assert [snapshot.resolve_stage(ids[key]).name for key in keys] == labels
+    expected_labels = [value.replace('Old ', 'OLD-') for value in labels] if short_code_only else labels
+    expected_names = [''] * len(keys) if short_code_only else labels
+    assert [snapshot.resolve_stage(ids[key]).name for key in keys] == expected_names
+    assert [snapshot.resolve_stage(ids[key]).label for key in keys] == expected_labels
     diagnostics = {w['id']: w for w in result['warnings'] if w['code'] == 'missing_name'}
     assert set(diagnostics) == {ids[key] if key in rejected else f'old_{key}' for key in keys}
     for key in rejected:
         diagnostic = diagnostics[ids[key]]
         assert diagnostic['fallback'] == 'previous_stage'
         assert [result['sources'][ref]['basis'] for ref in diagnostic['sources']] == [f'proof {key}']
-        assert snapshot.resolve_stage(f'old_{key}').name == f'Old {key.upper()}'
+        assert snapshot.resolve_stage(f'old_{key}').label == (
+            f'OLD-{key.upper()}' if short_code_only else f'Old {key.upper()}')
     assert result['coverage']['categories']['stage']['matched'] == []
     assert game_assets.load_snapshot(old).version == baseline['version']
     replay = update_game_assets(TARGET, [], tmp_path / 'replay', previous_root=old,
@@ -505,7 +521,9 @@ def test_reviewed_aliases_use_restored_native_targets(tmp_path, reverse_edits, t
     retained = update_game_assets(TARGET, [], tmp_path / 'retained', previous_root=candidate)
     assert retained['error'] is None
     assert [game_assets.load_snapshot(tmp_path / 'retained').resolve_stage(ids[key]).name
-            for key in keys] == labels
+            for key in keys] == expected_names
+    assert [game_assets.load_snapshot(tmp_path / 'retained').resolve_stage(ids[key]).label
+            for key in keys] == expected_labels
 
 
 @pytest.mark.parametrize('bundled', [False, True])
@@ -628,6 +646,87 @@ def test_nameless_alias_cannot_displace_named_native_stage(tmp_path):
     assert diagnostic['fallback'] == 'verified_stage'
     assert [result['sources'][ref]['name'] for ref in diagnostic['sources']] == ['nameless']
     assert game_assets.load_snapshot(candidate).resolve_stage(STAGE).name == 'Named Stage'
+
+
+@pytest.mark.parametrize('kind', ['stages', 'roguelike'])
+@pytest.mark.parametrize('partial_name', ['', 'Published Name', 'Conflicting Name'])
+@pytest.mark.parametrize('separate_alias', [False, True])
+def test_equal_priority_stage_sources_complete_missing_names(tmp_path, kind, partial_name, separate_alias):
+    alias = 'fixture_05'
+    partial_alias = alias + '_extra' if separate_alias else alias
+    entry = dict(levelId=STAGE, name='Published Name', code='NEW-5', stageType='ACTIVITY')
+
+    def table(key, row):
+        data = {'stages': {key: row}}
+        return data if kind == 'stages' else {'details': {'theme': data}, 'topics': {}}
+
+    sources = [lock(tmp_path, 'complete', kind, table(alias, entry)),
+               lock(tmp_path, 'partial', kind, table(partial_alias, dict(entry, name=partial_name)))]
+    expected = {'stage': sorted({STAGE, alias, partial_alias})}
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, sources, candidate, expected=expected)
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.read_snapshot(candidate, MANIFEST)
+    coverage = result['coverage']['categories']['stage']
+    if partial_name == 'Conflicting Name':
+        assert coverage['conflicts'] == sorted(expected['stage'])
+        assert coverage['matched'] == []
+        assert all(not snapshot.resolve_stage(key).known for key in expected['stage'])
+    else:
+        assert not result['warnings']
+        assert coverage['conflicts'] == []
+        assert coverage['matched'] == sorted(expected['stage'])
+        for key in expected['stage']:
+            resolved = snapshot.resolve_stage(key)
+            assert (resolved.code, resolved.name, resolved.known) == ('NEW-5', 'Published Name', True)
+        manifest = json.loads((candidate / MANIFEST).read_bytes())
+        refs = manifest['provenance']['stage'][STAGE]['display']
+        assert {manifest['sources'][ref]['name'] for ref in refs} == {'complete', 'partial'}
+    replay = update_game_assets(TARGET, sources[::-1], tmp_path / 'replay', expected=expected)
+    assert replay['version'] == result['version']
+    assert replay['warnings'] == result['warnings']
+
+
+@pytest.mark.parametrize('kind', ['stages', 'roguelike'])
+def test_missing_normal_stage_name_does_not_borrow_difficulty_name(tmp_path, kind):
+    data = stage('')
+    if kind == 'roguelike':
+        data = {'details': {'theme': data}, 'topics': {}}
+    source = lock(tmp_path, 'stages', kind, data)
+    candidate = tmp_path / 'candidate'
+    ids = [STAGE, 'fixture_01', 'fixture_01#f#']
+    result = update_game_assets(TARGET, [source], candidate, expected={'stage': ids})
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.read_snapshot(candidate, MANIFEST)
+    for native_id in ids:
+        assert (snapshot.resolve_stage(native_id).name, snapshot.resolve_stage(native_id).code) == ('', 'FX-1')
+    assert result['coverage']['categories']['stage']['matched'] == []
+    assert ('missing_name', STAGE) in warnings(result)
+
+
+@pytest.mark.parametrize('stage_name', ['当前关卡', ''])
+@pytest.mark.parametrize('stage_code', ['OLD-42', ''])
+def test_stage_name_conflict_reports_actual_retained_fallback(tmp_path, stage_name, stage_code):
+    old = tmp_path / 'old'
+    write_snapshot(old, stage_name=stage_name, stage_code=stage_code)
+    previous = game_assets.read_snapshot(old, MANIFEST)
+    sources = [lock(tmp_path, 'first', 'stages', stage('First Name')),
+               lock(tmp_path, 'second', 'stages', stage('Second Name'))]
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, sources, candidate, previous_root=old,
+                                expected={'stage': [STAGE]})
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.read_snapshot(candidate, MANIFEST)
+    for native_id in [STAGE, 'test_01', 'alt_test_01']:
+        assert snapshot.resolve_stage(native_id) == replace(
+            previous.resolve_stage(native_id), version=snapshot.version)
+    diagnostic = warnings(result)['conflict', STAGE]
+    fallback = 'previous_stage' if stage_name or stage_code else 'short_code'
+    assert diagnostic['fallback'] == fallback
+    assert dict(code='conflict', category='stage', id=STAGE, field='display',
+                action=fallback) in result['fallbacks']
+    assert result['coverage']['categories']['stage']['conflicts'] == [STAGE, 'fixture_01', 'fixture_01#f#']
+    assert result['coverage']['categories']['stage']['matched'] == []
 
 
 def test_equal_priority_stage_sources_resolve_difficulty_aliases(tmp_path):

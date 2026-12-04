@@ -110,6 +110,21 @@ def unit_rows(rows, category=None):
                                  label(row.get('description', row.get('desc'))))
 
 
+def _complete_stage_names(entries):
+    """Fill missing names only when otherwise identical records agree."""
+    names = defaultdict(set)
+    for stage_type, code, name, area in entries:
+        if name:
+            names[stage_type, code, area].add(name)
+    completed = defaultdict(set)
+    for (stage_type, code, name, area), refs in entries.items():
+        candidates = names[stage_type, code, area]
+        if not name and len(candidates) == 1:
+            name = next(iter(candidates))
+        completed[stage_type, code, name, area].update(refs)
+    return completed
+
+
 def stage_claims(inputs):
     """Resolve known difficulty variants across locked tables of the same priority."""
     groups = defaultdict(lambda: defaultdict(dict))
@@ -126,6 +141,7 @@ def stage_claims(inputs):
             refs.add((ref, zone_ref if theme is None else None))
 
     for raw, rows in groups.items():
+        rows = {key: _complete_stage_names(entries) for key, entries in rows.items()}
         variants = set()
         for key in rows:
             if len(rows[key]) != 1:
@@ -143,10 +159,14 @@ def stage_claims(inputs):
                     variants.add(key)
         normal_ids = rows.keys() - variants
         canonical = min(normal_ids)
+        ordinary = defaultdict(set)
         for key in normal_ids:
             for fields, refs in rows[key].items():
-                yield ('stage', raw, 'display'), (canonical, *fields) if fields[1] or fields[2] else None, {
-                    ref for pair in refs for ref in pair if ref is not None}
+                ordinary[fields].update(refs)
+        # Difficulty-only labels must not supply a missing ordinary-stage name.
+        for fields, refs in _complete_stage_names(ordinary).items():
+            yield ('stage', raw, 'display'), (canonical, *fields) if fields[1] or fields[2] else None, {
+                ref for pair in refs for ref in pair if ref is not None}
         for alias in rows.keys() - {raw}:
             yield ('stage', alias, 'alias'), raw, {
                 ref for refs in rows[alias].values() for ref, _ in refs}

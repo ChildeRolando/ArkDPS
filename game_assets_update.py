@@ -421,7 +421,7 @@ def _merge(claims, previous, records, warnings):
         cycle = set(trail[trail.index(key):]) if key in visited else set()
         for alias_key in reversed(trail):
             raw_key = pending.pop(alias_key)
-            if alias_key in cycle or not _has_value(('stage', values[alias_key], 'display'), values):
+            if alias_key in cycle or not _has_stage_label(('stage', values[alias_key], 'display'), values):
                 rejected_overlaps.add(alias_key)
                 values[raw_key], origins[raw_key] = previous.values[raw_key], previous.origins[raw_key]
 
@@ -433,7 +433,7 @@ def _merge(claims, previous, records, warnings):
         reviewed = _reviewed(origins[key], records)
         raw_key = category, alias, 'display'
         if key not in rejected_overlaps and target_key in values and (
-                key not in verified or target_key in verified or (reviewed and _has_value(target_key, values))):
+                key not in verified or target_key in verified or (reviewed and _has_stage_label(target_key, values))):
             continue
         old = previous.values.get(key)
         if raw_key not in values and old and (category, old, 'display') in values:
@@ -441,28 +441,28 @@ def _merge(claims, previous, records, warnings):
         else:
             del values[key], origins[key]
         verified.discard(key)
-        if _has_stage_label(raw_key, values):
-            fallback = 'verified_stage' if raw_key in verified else 'previous_stage'
-        else:
-            fallback = _fallback(key, key in values)
         if key not in conflicts and target_key in conflicts:
             conflicts.add(key)
             warnings.append(_warning('conflict', key, _choose(claims.get(key, ()))[1],
-                                     'alias targets a conflicting mapping', fallback))
+                                     'alias targets a conflicting mapping', 'short_code'))
         elif key not in conflicts:
             warnings.append(_warning('missing_name', key, _choose(claims.get(key, ()))[1],
-                                     f'alias target has no verified display name: {target}', fallback))
-    # Later rejected edits can restore an alias target. Report the final readable mapping.
+                                     f'alias target has no verified display name: {target}', 'short_code'))
     for key, sources in overlap_conflicts:
-        category, native_id, _ = key
-        retained = category, native_id, 'alias'
-        if retained in values:
-            target_key = category, values[retained], 'display'
-        else:
-            retained = target_key = category, native_id, 'display'
         warnings.append(_warning('conflict', key, sources,
-                                 'alias and native level claim the same ID',
-                                 _fallback(retained, _has_stage_label(target_key, values))))
+                                 'alias and native level claim the same ID', 'short_code'))
+    # Every stage receipt follows the final mapping, including later target restorations.
+    for warning in warnings:
+        if warning['category'] != 'stage':
+            continue
+        raw_key = 'stage', warning['id'], 'display'
+        alias_key = 'stage', warning['id'], 'alias'
+        if _has_stage_label(raw_key, values):
+            warning['fallback'] = 'verified_stage' if raw_key in verified else 'previous_stage'
+        elif alias_key in values and _has_stage_label(('stage', values[alias_key], 'display'), values):
+            warning['fallback'] = 'previous_alias'
+        else:
+            warning['fallback'] = 'short_code'
     return values, origins, verified, conflicts
 
 
@@ -531,9 +531,10 @@ def _unverified_fields(expected, values, origins, verified, conflicts):
             for field in fields:
                 key = category, native_id, field
                 if _has_value(key, values) and key not in verified and key not in conflicts:
+                    readable = field != 'alias' or _has_stage_label((category, values[key], 'display'), values)
                     yield _warning('unverified_target', key, origins[key],
                                    'target inputs do not independently verify this retained value',
-                                   _fallback(key, True))
+                                   _fallback(key, readable))
                 elif field == 'alias' and key in verified:
                     target_key = category, values[key], 'display'
                     if target_key not in verified:
