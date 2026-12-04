@@ -82,6 +82,11 @@ def _merge_warning_reports(reports):
 def _validate_source_refs(refs, sources, native_id):
     if any(ref not in sources or sources[ref].get('availability') == 'unverified' for ref in refs):
         raise ValueError(f'unverified asset source: {native_id}')
+    # Every delivered field must retain its current lock, even outside expected IDs.
+    # Legacy aggregate/reviewed records have no availability marker.
+    for ref in refs:
+        if sources[ref].get('availability') == 'verified':
+            validate_source_lock(sources[ref])
 
 
 class _Previous:
@@ -883,8 +888,14 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
                 files = header['files']
                 legacy = {f'vendor/ark-source/game_data/catalogs/{name}_names.json'
                           for name in ('char', 'enemy', 'trap', 'stage')}
+                reserved = {name.casefold() for name in MANIFESTS} | {'assets/arkdps.ico'}
                 for name in files:
-                    if (name in MANIFESTS or not (name.startswith('assets/') or name in legacy)):
+                    # Win32 paths ignore case and trailing dots/spaces. Product files
+                    # and the activated manifests cannot also be snapshot members.
+                    windows_name = '/'.join(part.rstrip(' .').casefold() for part in name.split('/'))
+                    if (windows_name in reserved
+                            or any(windows_name.startswith(path + '/') for path in reserved)
+                            or not (name.startswith('assets/') or name in legacy)):
                         raise ValueError(f'non-display file in asset snapshot: {name}')
                 if staging.exists():
                     shutil.rmtree(staging)

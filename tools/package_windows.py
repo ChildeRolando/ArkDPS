@@ -27,6 +27,7 @@ from native_pc.internal_entry import HOST_NAME, HOST_PATH
 sys.path.insert(0, str(ROOT / 'tools'))
 from frida_gadget_asset import stage_gadget, gadget_metadata
 import release_notes
+from game_assets import MANIFESTS, read_snapshot
 from game_assets_update import stage_game_assets
 from windows_manifest import verify_executable_manifest
 DEFAULT_VERSION = '1.0.0-rc.57'
@@ -703,6 +704,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if root_names != PACKAGE_ROOT:
         raise RuntimeError('Portable package root differs from the update protocol layout: '
                            + ', '.join(sorted(root_names ^ PACKAGE_ROOT)))
+    # Later product/runtime copies must not invalidate the selected asset snapshot.
+    if read_snapshot(collector, MANIFESTS[0]).version != asset_receipt['version']:
+        raise ValueError('packaged asset snapshot differs from selected version')
     manifest = dict(format=2, version=version, protocol=1, target_framework='net10.0-windows',
         dotnet_sdk=dotnet_sdk, dotnet_runtime_version=dotnet_version,
         dotnet_runtime=json.loads(runtime_config.read_text('utf-8')), head=head,

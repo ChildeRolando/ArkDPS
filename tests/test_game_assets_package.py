@@ -102,8 +102,10 @@ def desktop_package_runner():
     return ['dotnet', str(ROOT / 'desktop/ArkDPS.Desktop.Tests/bin/Release/net10.0-windows/ArkDPS.Desktop.Tests.dll')]
 
 
-def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None):
+def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None, *, product_icon=None):
     env = fake_build_environment(tmp_path, monkeypatch)
+    if product_icon is not None:
+        (env.root / 'assets/arkdps.ico').write_bytes(product_icon)
     # Execute the shipped reader after extraction, not an empty fixture module.
     shutil.copyfile(ROOT / 'game_assets.py', env.root / 'game_assets.py')
     if bundled is not None:
@@ -328,6 +330,101 @@ def test_package_rejects_malformed_current_source_lock(tmp_path, field, value):
     rewrite(candidate, damage)
     receipt = stage_game_assets(tmp_path / 'bundle', previous_root=None, candidate_root=candidate)
     assert receipt['selection'] == 'empty_catalog' and receipt['rejected']
+
+
+@pytest.mark.parametrize('expected', [None, {'stage': [STAGE, 'fixture_01#f#']}],
+                         ids=['no-expected-ids', 'stage-only'])
+@pytest.mark.parametrize('field', ['display', 'portrait'])
+@pytest.mark.parametrize('missing_rights', [False, True], ids=['valid-lock', 'missing-rights'])
+def test_full_zip_validates_delivered_sources_outside_coverage(
+        tmp_path, monkeypatch, expected, field, missing_rights):
+    inputs = tmp_path / 'inputs'
+    inputs.mkdir()
+    candidate, old = tmp_path / 'candidate', tmp_path / 'old'
+    result = update_game_assets(TARGET, [
+        lock(inputs, 'characters', 'characters', {OPERATOR: {'name': 'New name'}}),
+        lock(inputs, 'portrait.png', 'portrait', PNG, category='operator', id=OPERATOR),
+        lock(inputs, 'stages', 'stages', stage('New stage')),
+    ], candidate, expected=expected)
+    assert result['version'], result['error']
+    old_version = write_snapshot(old)
+    before = (old / game_assets.MANIFESTS[0]).read_bytes()
+    if missing_rights:
+        def damage(header):
+            ref, = header['provenance']['operator'][OPERATOR][field]
+            del header['sources'][ref]['rights']
+        rewrite(candidate, damage)
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == ('previous_snapshot' if missing_rights else 'candidate')
+    assert receipt['version'] == (old_version if missing_rights else result['version'])
+    if missing_rights:
+        assert 'rights' in receipt['rejected'][0]['reason']
+        assert receipt['status'] == 'degraded'
+    else:
+        assert not receipt['rejected'] and receipt['coverage'] == result['coverage']
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        library = game_assets.load_snapshot(tmp_path / 'installed/ArkDPS/collector')
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert library.resolve_unit(OPERATOR).name == ('当前阿米娅' if missing_rights else 'New name')
+        assert library.resolve_stage(STAGE).name == ('当前关卡' if missing_rights else 'New stage')
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
+
+
+@pytest.mark.parametrize('member', ['assets/arkdps.ico', 'assets/ARKDPS.ICO',
+                                  'assets/arkdps.ico.', 'assets/arkdps.ico/extra.json'])
+def test_full_zip_rejects_asset_member_conflicting_with_product_icon(tmp_path, monkeypatch, member):
+    candidate, _ = verified_candidate(tmp_path / 'inputs')
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    before = (old / game_assets.MANIFESTS[0]).read_bytes()
+    path = candidate / member
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{}')  # A digest-consistent, reader-valid asset member.
+    rewrite(candidate, lambda header: header['files'].update({member: ''}))
+    assert game_assets.read_snapshot(candidate, game_assets.MANIFESTS[0]).version
+    icon = (ROOT / 'assets/arkdps.ico').read_bytes()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old, product_icon=icon)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'previous_snapshot' and receipt['version'] == old_version
+    assert receipt['rejected'] and receipt['status'] == 'degraded'
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        assert archive.read('ArkDPS/collector/assets/arkdps.ico') == icon
+        assert archive.read('ArkDPS/collector/assets/game-assets.json') == before
+        archive.extractall(tmp_path / 'installed')
+        library = game_assets.load_snapshot(tmp_path / 'installed/ArkDPS/collector')
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert library.resolve_unit(OPERATOR).name == '当前阿米娅'
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
+
+
+@pytest.mark.parametrize('member', ['assets/game-assets.json', 'assets/catalogs/operator.json'])
+def test_build_rechecks_final_asset_bytes_before_release_manifest(tmp_path, monkeypatch, member):
+    candidate, _ = verified_candidate(tmp_path / 'inputs')
+    copy = shutil.copy2
+    def copy_and_change_assets(source, destination, *args, **kwargs):
+        result = copy(source, destination, *args, **kwargs)
+        if Path(destination).name == 'arkdps.ico':
+            selected = Path(destination).parent.parent / member
+            if member == game_assets.MANIFESTS[0]:
+                header = json.loads(selected.read_bytes())
+                header['target']['version'] = 'changed-after-staging'
+                selected.write_text(json.dumps(header), encoding='utf-8')
+            else:
+                selected.write_bytes(b'{}')
+        return result
+    monkeypatch.setattr(package.shutil, 'copy2', copy_and_change_assets)
+    with pytest.raises(ValueError, match='asset (digest mismatch|snapshot differs)'):
+        build_owned_package(tmp_path, monkeypatch, candidate, product_icon=b'owned-icon')
+    assert not list((tmp_path / 'output').glob('*.zip'))
+    assert not list((tmp_path / 'output').glob('ArkDPS-win-x64-*/metadata/release.json'))
 
 
 def test_empty_verified_claim_uses_minimal_first_install_fallback(tmp_path, monkeypatch):
