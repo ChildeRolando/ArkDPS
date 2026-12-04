@@ -116,7 +116,9 @@ def test_pytest_addopts_invalidates_default_check_receipt(setup, tmp_path, monke
     monkeypatch.setenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '1')
     monkeypatch.setenv('PYTEST_ADDOPTS', '--assert=plain -k test_selected')
     first = M.run(request, output)
-    assert first['automation_status'] == 'completed'
+    assert first['automation_status'] == 'completed', (first, {
+        name: (Path(first['evidence_directory']) / name).read_text(encoding='utf-8', errors='replace')
+        for check in first['checks'] for name in check['logs']})
     monkeypatch.setenv('PYTEST_ADDOPTS', '--assert=plain -k no_such_test')
     second = M.run(request, output)
     assert second['identity'] != first['identity']
