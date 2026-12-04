@@ -107,6 +107,59 @@ def test_pc_file_switch_invalidates_verified_layout_and_recovers(pc_setup, monke
     assert recovered['inputs']['binary_files'] == fingerprints
 
 
+@pytest.mark.parametrize('changed', ['pc_binary', 'check_input'])
+def test_restored_inputs_rerun_checks_from_blocked_attempt(pc_setup, tmp_path, monkeypatch, changed):
+    request, output, count, root, _ = pc_setup
+    target = root / 'Arknights.exe' if changed == 'pc_binary' else tmp_path / 'check-input'
+    if changed == 'check_input':
+        target.write_bytes(b'original input')
+        request['check_inputs'] = [str(target)]
+    original_bytes = target.read_bytes()
+    script = Path(request['checks'][0]['command'][1])
+    script.write_text(script.read_text(encoding='utf-8') +
+        f"observed = Path({str(target)!r}).read_bytes()\n"
+        "print(repr(observed))\n"
+        "raise SystemExit(0 if observed == b'changed during check' else 7)\n",
+        encoding='utf-8')
+    original_check = M._check
+    def switch_then_check(*args):
+        target.write_bytes(b'changed during check')
+        return original_check(*args)
+    monkeypatch.setattr(M, '_check', switch_then_check)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    blocked = M._json(state_path)
+    receipt = blocked['checks']['offline']
+    assert blocked['phase'] == 'inputs_changed'
+    assert blocked['automation_status'] == 'blocked'
+    assert receipt['exit_code'] == 0
+    assert not (state_path.parent / 'report.json').exists()
+    logs = {name: (state_path.parent / name).read_bytes() for name in receipt['logs']}
+    assert any(b'changed during check' in content for content in logs.values())
+    assert count.read_text() == '1'
+
+    target.write_bytes(original_bytes)
+    monkeypatch.setattr(M, '_check', original_check)
+    recovered = M.run(request, output)
+    assert recovered['identity'] == blocked['identity']
+    assert count.read_text() == '2'  # Restoring the identity cannot restore an invalid receipt.
+    assert recovered['automation_status'] == 'blocked'
+    assert recovered['stop_stage'] == 'validation'
+    assert recovered['checks'][0]['exit_code'] == 7
+    assert recovered['assets']['path'] == blocked['assets']['path']
+    assert receipt['invalidated_by'] == 'inputs_changed'
+    assert not M._cached_check(receipt, state_path.parent)
+    assert set(recovered['checks'][0]['logs']).isdisjoint(logs)
+    assert all((state_path.parent / name).read_bytes() == content for name, content in logs.items())
+    assert all(M._file(state_path.parent / name) == digest for name, digest in receipt['logs'].items())
+    fresh = M.run(request, output.with_name('fresh-evidence'))
+    assert fresh['identity'] == recovered['identity']
+    assert fresh['automation_status'] == recovered['automation_status']
+    assert fresh['checks'][0]['exit_code'] == recovered['checks'][0]['exit_code'] == 7
+    assert count.read_text() == '3'
+
+
 def test_pytest_addopts_invalidates_default_check_receipt(setup, tmp_path, monkeypatch):
     request, output, _, _ = setup
     request.pop('checks')

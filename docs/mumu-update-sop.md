@@ -87,7 +87,7 @@ python tools/run_game_maintenance.py .\runtime\maintenance-request.json .\runtim
 
 PC 身份直接使用 `verify_build` 回执中三项文件的实际摘要。在生成/复用候选前以及签发完成回执前，重新读取磁盘并与该组摘要逐项比较；启动器切换或文件丢失时保存 `inputs_changed / blocked` 状态，保留原验证指纹且不生成完成报告，重跑须重新校验布局。检查身份和逐项回执保存 `PYTEST_ADDOPTS`、`PYTEST_PLUGINS`、`PYTEST_DISABLE_PLUGIN_AUTOLOAD`、`PYTHONPATH`、`PYTHONHOME`、`PYTHONHASHSEED`、`PYTHONUTF8`、`PYTHONIOENCODING`、两个素材根配置及声明的 `environment_inputs`。检查子进程使用该次捕获的环境；这些有效参数变化使旧成功回执失效，运行中变化拒绝完成。
 
-`state.json` 原子保存阶段、独立候选和检查回执。相同输入重新检查布局，并复用通过读取校验且逐文件摘要一致的候选及成功检查日志；失败检查、缺失/变动日志或不可用来源会重试。中断发生在候选完成而回执未保存之间时生成新目录，保留原目录取证。每轮开始归档上一份终态报告，避免未完成重试暴露旧完成报告。进程锁防止同输入并发写入；硬终止遗留 `running.lock` 时先核对其中 PID 已退出，并与 `multica daemon status --output json` 核对，之后仅移除这份锁再重跑，不按进程名终止服务。
+`state.json` 原子保存阶段、独立候选和检查回执。相同输入重新检查布局，并复用通过读取校验且逐文件摘要一致的候选及成功检查日志；失败检查、缺失/变动日志或不可用来源会重试。通用输入复核或 PC 指纹复核发现漂移时，在保存 `inputs_changed / blocked` 的同一次原子写入中，将现有检查回执标记 `invalidated_by: inputs_changed`，保留实际退出码和原日志；即使恢复原字节、回到原身份，也必须重新运行这些检查，不能复用阻断轮次的通过结果。中断发生在候选完成而回执未保存之间时生成新目录，保留原目录取证。每轮开始归档上一份终态报告，避免未完成重试暴露旧完成报告。进程锁防止同输入并发写入；硬终止遗留 `running.lock` 时先核对其中 PID 已退出，并与 `multica daemon status --output json` 核对，之后仅移除这份锁再重跑，不按进程名终止服务。
 
 `report.json` 保存目标/渠道、实际二进制摘要、资源证据、来源身份、旧/新快照版本、逐类预期/匹配/缺失/冲突 ID、差异、实际回退与新旧 warning、检查命令/退出码/日志摘要以及未覆盖机制；`report.md` 为审阅入口。回执分别记录：
 

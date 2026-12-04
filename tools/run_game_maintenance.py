@@ -261,11 +261,18 @@ def _inputs(request, layout):
                                     for check in request['checks']})
 
 
+def _block_changed_inputs(state, path):
+    # Checks may have observed changed bytes even if the original input is later restored.
+    for receipt in state['checks'].values():
+        receipt['invalidated_by'] = 'inputs_changed'
+    state.update(phase='inputs_changed', automation_status='blocked')
+    _save(path, state)
+
+
 def _verify_pc_inputs(request, inputs, state, path):
     if (request['platform'] == 'pc' and inputs['layout'].get('files')
             and _pc_inputs(Path(request['game_root'])) != inputs['binary_files']):
-        state.update(phase='inputs_changed', automation_status='blocked')
-        _save(path, state)
+        _block_changed_inputs(state, path)
         raise ValueError('PC inputs changed after layout validation; rerun to verify current files')
 
 
@@ -292,7 +299,7 @@ def _cached_assets(state, directory):
 
 
 def _cached_check(receipt, directory):
-    return receipt.get('status') == 'passed' and all(
+    return not receipt.get('invalidated_by') and receipt.get('status') == 'passed' and all(
         (directory / name).is_file() and _file(directory / name) == digest
         for name, digest in receipt.get('logs', {}).items()) and bool(receipt.get('logs'))
 
@@ -378,8 +385,7 @@ def run(request, output):
                 state['checks'][check['name']] = _check(check, directory, state['attempt'])
                 _save(path, state)
         if _inputs(request, layout) != inputs or _candidate_commit() != request['candidate_commit']:
-            state.update(phase='inputs_changed', automation_status='blocked')
-            _save(path, state)
+            _block_changed_inputs(state, path)
             raise ValueError('inputs changed during maintenance; rerun with current inputs')
         assets = state['assets']
         if assets['status'] != 'failed' and not _valid_assets(state, directory):
