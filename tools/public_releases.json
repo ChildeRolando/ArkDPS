@@ -1,0 +1,344 @@
+{
+  "schema_version": 1,
+  "releases": [
+    {
+      "version": "1.0.0-rc.57",
+      "tag": "v1.0.0-rc.57",
+      "status": "published",
+      "head": "91e3820b47ba1571c47f007ae3af7ab6a3fb4d43",
+      "release_id": 468538660,
+      "published_at": "2026-12-04T00:45:14Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.57"
+    },
+    {
+      "version": "1.0.0-rc.56",
+      "tag": "v1.0.0-rc.56",
+      "status": "published",
+      "head": "4f144bf26e5920bebe79a4656f36b20194283cce",
+      "release_id": 466520277,
+      "published_at": "2026-12-02T15:54:16Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.56"
+    },
+    {
+      "version": "1.0.0-rc.55",
+      "tag": "v1.0.0-rc.55",
+      "status": "published",
+      "head": "51b021c350fcc9acc15b080ddfd455d196777755",
+      "release_id": 465937836,
+      "published_at": "2026-12-02T07:30:43Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.55"
+    },
+    {
+      "version": "1.0.0-rc.54",
+      "tag": "v1.0.0-rc.54",
+      "status": "published",
+      "head": "88cb1979aa2fee7e91e28311e0fd31ba72f6c5a4",
+      "release_id": 462530018,
+      "published_at": "2026-11-29T17:34:21Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.54"
+    },
+    {
+      "version": "1.0.0-rc.53",
+      "tag": "v1.0.0-rc.53",
+      "status": "published",
+      "head": "961ab247c6604fef49b6d17ee5df1f75b5e117a6",
+      "release_id": 462038213,
+      "published_at": "2026-11-29T03:19:57Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.53"
+    },
+    {
+      "version": "1.0.0-rc.52",
+      "tag": "v1.0.0-rc.52",
+      "status": "published",
+      "head": "f37e4598dfc2f8e435bebe8eef4c9f2fbe011a7a",
+      "release_id": 461892760,
+      "published_at": "2026-11-28T22:08:14Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.52"
+    },
+    {
+      "version": "1.0.0-rc.51",
+      "tag": "v1.0.0-rc.51",
+      "status": "published",
+      "head": "7be1237a7e2aa30acdd6042bce555dc0df98e087",
+      "release_id": 461779155,
+      "published_at": "2026-11-28T18:51:55Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.51"
+    },
+    {
+      "version": "1.0.0-rc.50",
+      "tag": "v1.0.0-rc.50",
+      "status": "published",
+      "head": "284d95afc52fd7cacdddef6f1afd80e9de0b9992",
+      "release_id": 461635250,
+      "published_at": "2026-11-28T15:10:46Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.50"
+    },
+    {
+      "version": "1.0.0-rc.49",
+      "tag": "v1.0.0-rc.49",
+      "status": "published",
+      "head": "7d08a093d389b2390049711a9fdba6491c224932",
+      "release_id": 461487910,
+      "published_at": "2026-11-28T10:59:48Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.49"
+    },
+    {
+      "version": "1.0.0-rc.48",
+      "tag": "v1.0.0-rc.48",
+      "status": "published",
+      "head": "1701cb40f6aa9c25323468d9f7c9d40511ab52c9",
+      "release_id": 461034889,
+      "published_at": "2026-11-27T20:27:43Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.48"
+    },
+    {
+      "version": "1.0.0-rc.47",
+      "tag": "v1.0.0-rc.47",
+      "status": "published",
+      "head": "fd928d06b06ac35e90a84cc4df1c6dea26e9aac7",
+      "release_id": 460705913,
+      "published_at": "2026-11-27T14:44:57Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.47"
+    },
+    {
+      "version": "1.0.0-rc.46",
+      "tag": "v1.0.0-rc.46",
+      "status": "published",
+      "head": "4c7ffb0fa3b7549c24d71f58b168ca05ad17bc39",
+      "release_id": 459811830,
+      "published_at": "2026-11-26T19:14:55Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.46"
+    },
+    {
+      "version": "1.0.0-rc.45",
+      "tag": "v1.0.0-rc.45",
+      "status": "published",
+      "head": "5bbffc0a6e718b3318eb93b163b80e10e6e53d96",
+      "release_id": 459697267,
+      "published_at": "2026-11-26T17:13:40Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.45"
+    },
+    {
+      "version": "1.0.0-rc.44",
+      "tag": "v1.0.0-rc.44",
+      "status": "published",
+      "head": "8e5c296a046816435cfb02df78ca16d65ad772ec",
+      "release_id": 459437398,
+      "published_at": "2026-11-26T13:22:02Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.44"
+    },
+    {
+      "version": "1.0.0-rc.43",
+      "tag": "v1.0.0-rc.43",
+      "status": "published",
+      "head": "c4a1e51bac3792d0fe523fd879f80b49202c1904",
+      "release_id": 459272387,
+      "published_at": "2026-11-26T10:43:50Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.43"
+    },
+    {
+      "version": "1.0.0-rc.42",
+      "tag": "v1.0.0-rc.42",
+      "status": "published",
+      "head": "a7fbc1e8c520f1f5313ee3cb5c7f3a3525f434b1",
+      "release_id": 458561390,
+      "published_at": "2026-11-25T19:36:37Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.42"
+    },
+    {
+      "version": "1.0.0-rc.41",
+      "tag": "v1.0.0-rc.41",
+      "status": "published",
+      "head": "a782091b52b01339caa9a4d68a0bd57d44badb5e",
+      "release_id": 458004304,
+      "published_at": "2026-11-25T11:21:49Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.41"
+    },
+    {
+      "version": "1.0.0-rc.40",
+      "tag": "v1.0.0-rc.40",
+      "status": "published",
+      "head": "32319297cff7735c0e435e0b7418310b9e1daf7a",
+      "release_id": 457550867,
+      "published_at": "2026-11-25T01:51:55Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.40"
+    },
+    {
+      "version": "1.0.0-rc.39",
+      "tag": "v1.0.0-rc.39",
+      "status": "published",
+      "head": "3fe04f9f6d6a37d656e724d15c3255d4b34929a2",
+      "release_id": 456486589,
+      "published_at": "2026-11-24T08:35:30Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.39"
+    },
+    {
+      "version": "1.0.0-rc.38",
+      "tag": "v1.0.0-rc.38",
+      "status": "published",
+      "head": "fb848b559229cd552014a74e9ae0d304d4463422",
+      "release_id": 456346275,
+      "published_at": "2026-11-24T05:34:16Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.38"
+    },
+    {
+      "version": "1.0.0-rc.37",
+      "tag": "v1.0.0-rc.37",
+      "status": "published",
+      "head": "3d1bfeddda6b859728cf775df1b15dd2332f7fc0",
+      "release_id": 455848592,
+      "published_at": "2026-11-23T18:52:38Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.37"
+    },
+    {
+      "version": "1.0.0-rc.36",
+      "tag": "v1.0.0-rc.36",
+      "status": "published",
+      "head": "9480aae8acab0bf44ce144b063867d9d56d2eecd",
+      "release_id": 455402524,
+      "published_at": "2026-11-23T12:34:16Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.36"
+    },
+    {
+      "version": "1.0.0-rc.35",
+      "tag": "v1.0.0-rc.35",
+      "status": "published",
+      "head": "efe053f47d0bb148f141fbe969247d94d710e2cd",
+      "release_id": 455155071,
+      "published_at": "2026-11-23T08:31:33Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.35"
+    },
+    {
+      "version": "1.0.0-rc.34",
+      "tag": "v1.0.0-rc.34",
+      "status": "published",
+      "head": "4f8f7a6f06e0d597746d812d67b97bc64df03dbd",
+      "release_id": 454826812,
+      "published_at": "2026-11-22T23:25:18Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.34"
+    },
+    {
+      "version": "1.0.0-rc.14",
+      "tag": "v1.0.0-rc.14",
+      "status": "published",
+      "head": "e7eb83e5099e3829391f2350b4943997be18ad78",
+      "release_id": 454349220,
+      "published_at": "2026-11-22T09:58:44Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.14"
+    },
+    {
+      "version": "1.0.0-rc.11",
+      "tag": "v1.0.0-rc.11",
+      "status": "published",
+      "head": "b4d4d611ae5a1971dab646dec1c1b2c15dbfc1a0",
+      "release_id": 453692774,
+      "published_at": "2026-11-21T12:59:09Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.11"
+    },
+    {
+      "version": "1.0.0-rc.10",
+      "tag": "v1.0.0-rc.10",
+      "status": "published",
+      "head": "dccebcb46890d8f307478035f277ffeb41504305",
+      "release_id": 453472556,
+      "published_at": "2026-11-21T05:49:30Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.10"
+    },
+    {
+      "version": "1.0.0-rc.9",
+      "tag": "v1.0.0-rc.9",
+      "status": "published",
+      "head": "fecc7bdf3003aee00843f7074f41e39cc42115e9",
+      "release_id": 453433671,
+      "published_at": "2026-11-21T04:19:27Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.9"
+    },
+    {
+      "version": "1.0.0-rc.8",
+      "tag": "v1.0.0-rc.8",
+      "status": "published",
+      "head": "1ce748582a9dcf8c6d072837ea6462d36149eb32",
+      "release_id": 453403832,
+      "published_at": "2026-11-21T03:11:22Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.8"
+    },
+    {
+      "version": "1.0.0-rc.7",
+      "tag": "v1.0.0-rc.7",
+      "status": "published",
+      "head": "38d74b96805990f6bf326e3c32d85f8ce62e1644",
+      "release_id": 445597610,
+      "published_at": "2026-11-14T21:21:41Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.7"
+    },
+    {
+      "version": "1.0.0-rc.6",
+      "tag": "v1.0.0-rc.6",
+      "status": "published",
+      "head": "c07859e7ebd3eb12329558ca5ff25e85a5c86eb1",
+      "release_id": 445114579,
+      "published_at": "2026-11-14T07:35:50Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.6"
+    },
+    {
+      "version": "1.0.0-rc.5",
+      "tag": "v1.0.0-rc.5",
+      "status": "published",
+      "head": "082499e7ff4d01c88bcb891128da8d980231270f",
+      "release_id": 444706558,
+      "published_at": "2026-11-13T20:30:39Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.5"
+    },
+    {
+      "version": "1.0.0-rc.4",
+      "tag": "v1.0.0-rc.4",
+      "status": "published",
+      "head": "25727cb9a083d65a48780284bf065b392acdf647",
+      "release_id": 444455544,
+      "published_at": "2026-11-13T16:25:22Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.4"
+    },
+    {
+      "version": "1.0.0-rc.3",
+      "tag": "v1.0.0-rc.3",
+      "status": "published",
+      "head": "0561619efe16c8502c6b900a38810a1516a57821",
+      "release_id": 444320350,
+      "published_at": "2026-11-13T14:22:19Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.3"
+    },
+    {
+      "version": "1.0.0-rc.2",
+      "tag": "v1.0.0-rc.2",
+      "status": "published",
+      "head": "3f556f3e4d9d2366dab1147e8958e7feb419ade7",
+      "release_id": 443712455,
+      "published_at": "2026-11-13T01:38:07Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.2"
+    },
+    {
+      "version": "1.0.0-rc.1",
+      "tag": "v1.0.0-rc.1",
+      "status": "published",
+      "head": "cea4580d6d8a9671e7e623ac899a194a40807100",
+      "release_id": 443622742,
+      "published_at": "2026-11-12T23:18:55Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.1"
+    }
+  ],
+  "unverified": [
+    {
+      "version": "1.0.0-rc.12",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/blob/91e3820b47ba1571c47f007ae3af7ab6a3fb4d43/CHANGELOG.md#L226"
+    },
+    {
+      "version": "1.0.0-rc.13",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/blob/91e3820b47ba1571c47f007ae3af7ab6a3fb4d43/CHANGELOG.md#L226"
+    },
+    {
+      "after_version": "1.0.0-rc.14",
+      "before_version": "1.0.0-rc.34",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/blob/91e3820b47ba1571c47f007ae3af7ab6a3fb4d43/CHANGELOG.md#L205-L218"
+    }
+  ]
+}

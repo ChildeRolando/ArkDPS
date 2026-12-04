@@ -397,6 +397,8 @@ def test_cli_native_hooks_is_mutually_exclusive(monkeypatch, other):
 
 
 def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monkeypatch):
+    import verify_windows_release as gate
+
     env = fake_build_environment(tmp_path, monkeypatch)
     wheel = tmp_path / 'frida.whl'
     with zipfile.ZipFile(wheel, 'w') as stream:
@@ -412,8 +414,15 @@ def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monk
         (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
     monkeypatch.setattr(package, 'stage_gadget', gadget)
     monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a: {'verified': True})
+    notes = package.release_notes
+    fixture = ROOT / notes.TEST_INPUT
+    def committed(root, version, head, *, test=False):
+        return notes.generate_notes((fixture / 'CHANGELOG.md').read_bytes(),
+                                    (fixture / 'public_releases.json').read_bytes(), version, head, test=test)
+    monkeypatch.setattr(notes, 'committed_notes', committed)
     output = tmp_path / 'output'
-    bundle = package.build(output, python_zip=env.python_zip, frida_wheel=wheel,
+    bundle = package.build(output, version=notes.TEST_VERSION, test_release_notes=True,
+        python_zip=env.python_zip, frida_wheel=wheel,
         frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll)
     release = json.loads((bundle / 'metadata/release.json').read_text())
     component = release['native_pc_native_hooks']
@@ -443,6 +452,18 @@ def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monk
         assert 'ArkDPS/python/Lib/site-packages/frida/__init__.py' in shared_members
         assert 'ArkDPS/collector/dotnet/host/fxr/10.0.0/hostfxr.dll' in shared_members
         assert 'ArkDPS/ArkDPS.Desktop.exe' in update_members
+        standalone = output / notes.notes_asset_name(release['version'])
+        notes_member = 'ArkDPS/' + notes.NOTES_PATH
+        assert full.read(notes_member) == layered.read(notes_member) == standalone.read_bytes()
+        assert release['files'][notes.NOTES_PATH] == package.digest(standalone)
+        assert notes_member not in shared_members
+        assert {name for name in full_members if name.startswith('ArkDPS/metadata/')} == {metadata}
+    target, assets = gate.verify_candidate(output, release['version'], HEAD, test=True)
+    assert target['intent'] == 'test'
+    assert assets[standalone.name]['sha256'] == package.digest(standalone)
+    (output / notes.body_file_name(release['version'])).write_bytes(b'Different Release body')
+    with pytest.raises(ValueError, match='Generated Release body'):
+        gate.verify_candidate(output, release['version'], HEAD, test=True)
     assert not any('ArkDpsNativeHookCandidate' in part for part in env.runs[0][0])
     readme = (bundle / 'README.txt').read_text('utf-8-sig')
     assert '检测到环境存在异常' in readme
