@@ -18,6 +18,7 @@
 - [dev.30 验收记录](atomic-ledger-dev30-acceptance.md) — 两场 TW-8 严重掉帧并队列耗尽，实机失败，停止重复试打及发布。
 - [dev.31 性能失败记录](atomic-ledger-dev31-acceptance.md) — 关闭诊断后仍严重掉帧并出现 101.54 秒成功样本断档，停止试打；保留离线范围与旧包恢复证据。
 - [dev.29→30 测量增量与分组消融](atomic-ledger-measurement-ablation.md) — 全量测量清单、原生与消费者成本归因、必要测量重写及离线验证边界。
+- [dev.32 全 56 点采集](atomic-ledger-dev32-acceptance.md) — 用户指定先测试全部新增点；一次接敌采集标准、来源及异常后固定 28/28 二分方案。
 - [dev.23 集中验收](atomic-ledger-dev23-acceptance.md) — 独立名义、公式、盾层及终态完成离线链路后的场景、通过标准与留存位置。
 - [dev.24 集中补验](atomic-ledger-dev24-acceptance.md) — 仅补真实盾复制链、跨普通局零点及独立终局累计证书。
 - [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — 已通过：完整 TW-8 的纯盾新凭证、实际角色技能金额、终局及保存回放。
