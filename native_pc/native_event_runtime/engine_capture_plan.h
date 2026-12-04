@@ -15,7 +15,8 @@ inline nlohmann::json capture_capabilities(bool product_ready=false) {
     nlohmann::json names=nlohmann::json::array();
     if(product_ready)for(const auto* name:capture_projection_names)names.push_back(name);
     return {{"version",1},{"raw_collection","all"},{"lowered_projections",std::move(names)},
-        {"diagnostic_observer_version",1},{"support_observer_version",1},{"projection_leaf_byte_array_version",1}};
+        {"diagnostic_observer_version",1},{"support_observer_version",1},{"projection_leaf_byte_array_version",1},
+        {"support_local_scope_version",1}};
 }
 
 struct ObservationValue {std::uint16_t offset=0;std::uint8_t kind=0;};
@@ -63,6 +64,7 @@ struct CompiledPlan {
     std::uint8_t ordinary_scope_edges=3;
     bool diagnostic_observer=false;
     bool support_observer=false;
+    bool support_local_scope=false;
     std::array<std::uintptr_t,8> ancestor_hooks{};
     std::uint8_t ancestor_hook_count=0;
     std::array<std::array<std::uint16_t,2>,2> support_clock_fields{};
@@ -369,6 +371,13 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
     const auto profile=source.value("profile",std::string());
     result.diagnostic_observer=profile=="diagnostic_observer";
     result.support_observer=profile=="support_observer";
+    if(source.contains("scope_policy")) {
+        if(!result.support_observer || !source.at("scope_policy").is_string())
+            throw std::runtime_error("scope policy requires a support observer");
+        const auto policy=source.at("scope_policy").get<std::string>();
+        if(policy!="full"&&policy!="receiver_only")throw std::runtime_error("unknown support scope policy");
+        result.support_local_scope=policy=="receiver_only";
+    }
     if(result.diagnostic_observer||result.support_observer) {
         // A diagnostic edge owns only its callback fields and native topology.
         // It cannot claim an existing business owner or attach shared graphs.
@@ -383,6 +392,12 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             if(field.required || field.phase==Phase::checkpoint || field.root==Root::parent_ref
                     ||result.publication_fields[i])
                 throw std::runtime_error("diagnostic observer requires optional own callback fields");
+            if(result.support_local_scope) {
+                const auto& role=result.roles.at(field.role-1);
+                if(field.root==Root::checkpoint_ref || role.rfind("scope.",0)==0
+                        ||role.rfind("publication.",0)==0||role.rfind("cold.",0)==0)
+                    throw std::runtime_error("local support observer cannot borrow shared capture fields");
+            }
         }
     }
     if(result.support_observer) {

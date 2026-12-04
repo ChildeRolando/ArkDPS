@@ -878,6 +878,13 @@ arkdps::capture::RecordHeader decode_replay_record_header(const std::byte* bytes
         || header.ticket!=expected_ticket || (header.phase!=Phase::entry && header.phase!=Phase::leave))
         throw std::runtime_error("invalid native capture record");
     if (structural_error(header.error)) throw std::runtime_error("native capture batch has a structural failure");
+    const auto& plan=runtime.hooks[header.hook_id]->capture_plan;
+    if(header.support_local_scope!=plan.support_local_scope
+            ||(header.support_local_scope&&(!plan.support_observer||!header.scope_unavailable
+                ||header.configuration_id||header.scope_revision||header.publication_revision||header.cold_revision
+                ||header.publication_request||header.publication_captured||header.projection_candidate
+                ||header.zero_finish_cold||header.planned_hp_omission||header.parent_checkpoint_count)))
+        throw std::runtime_error("native capture local scope policy mismatch");
     return header;
 }
 PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,JSValueConst batch_header=JS_UNDEFINED) {
@@ -909,7 +916,7 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
         header.hook_id,header.checkpoint,header.active,header.active_after,header.lane,header.thread_id,
         header.phase==Phase::entry ? 0u : 1u,header.closed_after ? 1u : 0u,
         (header.scope_unavailable ? 1u : 0u)|(header.capture_concurrent ? 2u : 0u)
-            |(header.zero_finish_cold ? 4u : 0u),header.parent_checkpoint_count}};
+            |(header.zero_finish_cold ? 4u : 0u)|(header.support_local_scope ? 8u : 0u),header.parent_checkpoint_count}};
     std::copy(values.begin(),values.end(),packed.begin());
     for (unsigned i=0;i<header.parent_checkpoint_count;++i) {
         ParentCheckpoint parent;

@@ -49,6 +49,7 @@ class __ArkDpsCaptureFacts {
  get scope_unavailable(){return (__arkdpsPackedNumber(this.#view,20)&1)!==0;}
  get capture_concurrent(){return (__arkdpsPackedNumber(this.#view,20)&2)!==0;}
  get zero_finish_cold(){return (__arkdpsPackedNumber(this.#view,20)&4)!==0;}
+ get support_local_scope(){return (__arkdpsPackedNumber(this.#view,20)&8)!==0;}
  get parent_checkpoints(){return __arkdpsPackedParents(this.#view);}
 }
 class __ArkDpsCaptureRecord {
@@ -57,7 +58,10 @@ class __ArkDpsCaptureRecord {
   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<176)throw Error('invalid packed capture header');
   this.#view=new DataView(bytes);
   const count=this.number(21);
-  if(count>256||bytes.byteLength!==176+count*16||this.number(18)>1||this.number(20)>7)throw Error('invalid packed capture geometry');
+  const flags=this.number(20);
+  if(count>256||bytes.byteLength!==176+count*16||this.number(18)>1||flags>15)throw Error('invalid packed capture geometry');
+  if((flags&8)!==0&&((flags&1)===0||(flags&4)!==0||this.number(6)!==0||this.number(9)!==0
+      ||this.number(10)!==0||this.number(11)!==0||count!==0))throw Error('invalid packed local scope claims');
   this.#ticket=this.text(0);Object.freeze(this);
  }
  number(slot){return __arkdpsPackedNumber(this.#view,slot);}

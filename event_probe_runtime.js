@@ -17,6 +17,8 @@ let atomicShieldTraceSourceAvailable=false;
 if(atomicDiagnostics)try{atomicShieldTraceSourceAvailable=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
 let atomicShieldLeafByteArrayAvailable=false;
 if(atomicShieldTotal)try{atomicShieldLeafByteArrayAvailable=probeAdapter.projectionLeafByteArrayAvailable?.()===true;}catch(_){}
+let atomicShieldSupportLocalAvailable=false;
+if(atomicShieldTotal)try{atomicShieldSupportLocalAvailable=probeAdapter.supportLocalScopeAvailable?.()===true;}catch(_){}
 const atomicLedgerWire=globalThis.arkdpsAtomicLedgerWire===true||atomicHpMain;
 // @research-hp:configuration
 // Product HP telemetry is snapshot-based; these are fixed capability facts.
@@ -540,6 +542,16 @@ const ATOMIC_SHIELD_CHAIN_SPECS=[
  {key:'CreateBuff',full:'Torappu.Battle.Action.Nodes.CreateBuff',role:'unknown_action_execute',method:'Execute',argc:3,argCount:4,rva:0x10fdeb0,receiverArg:0,snapshotArg:3,diagnosticOnly:true,hotfix:{__Hotfix0_get_allowedSource:0,__Hotfix0_get_data:8,__Hotfix0_Execute:0x10,__Hotfix0_GatherBuffs:0x18,__Hotfix0_TryHookEffect:0x20}}
 ];
 const ATOMIC_SHIELD_TOTAL_PREDICATE_GATES={__Hotfix0_get_allowedSource:0,__Hotfix0_Execute:8};
+// Pinned PE814b3bc warm, nil-hotfix branches read only this Buff receiver.
+// The own init/class/cctor witnesses exclude initialization and delegate calls;
+// an unrelated ambient battle-scope change cannot change these local results.
+const ATOMIC_SHIELD_RECEIVER_LOCAL={
+ buff_uid:{version:1,rva:0x6cfdc0,initByteRva:0x90edd24,classSlotRva:0x8ca90d0,cctorOffset:0xe0,inputOffset:0x218,inputBytes:4},
+ buff_owner:{version:1,rva:0x6d0430,initByteRva:0x90edd29,classSlotRva:0x8ca90d0,cctorOffset:0xe0,inputOffset:0x10,inputBytes:8},
+ container_owner:{version:1,rva:0x6f2f00,initByteRva:0x90ede23,classSlotRva:0x8c60f90,inputOffset:0x10,inputBytes:8},
+ buff_is_finished:{version:1,rva:0x6cff40,initByteRva:0x90edd4f,classSlotRva:0x8ca90d0,cctorOffset:0xe0,inputOffset:0x1f9,inputBytes:2},
+ buff_is_enabled:{version:1,rva:0x6cfe30,initByteRva:0x90edd4d,classSlotRva:0x8ca90d0,cctorOffset:0xe0,inputOffset:0x1fe,inputBytes:1}
+};
 // Additional own reads at the exact helper entry/leave. Layouts and callees
 // are pinned by core-closure/finite-closure, rather than inferred from trace.
 for(const spec of ATOMIC_SHIELD_CHAIN_SPECS){
@@ -664,7 +676,9 @@ function resolveAtomicShieldTotalMethods(classes){
     classes.Int32=api('il2cpp_class_from_type','pointer',['pointer'])(api('il2cpp_method_get_param','pointer',['pointer','uint'])(matches[0],0));
     if(classes.Int32.isNull()||atomicQualifiedClass(classes.Int32)!=='System.Int32')throw Error('support state key unavailable');
    }
-   return {...spec,klass,address:matches[0].readPointer(),name:'Chain.'+spec.role+'.'+spec.rva.toString(16),support:true};
+   const local=ATOMIC_SHIELD_RECEIVER_LOCAL[spec.role];
+   return {...spec,klass,address:matches[0].readPointer(),name:'Chain.'+spec.role+'.'+spec.rva.toString(16),support:true,
+    ...(atomicShieldSupportLocalAvailable&&local?.rva===spec.rva?{localScope:local}:{})};
   });
   expectFields(classes.Context,{m_buff:0x20,m_modifier:0x30});expectFields(classes.ContextGuard,{m_context:0x10});
  }catch(error){chainHooks=[];chainReason=atomicShieldReadinessReason(error);}
@@ -793,10 +807,12 @@ function atomicShieldTotalIdentity(frame,mod,when,ownCopy=false){
 function atomicShieldChainNative(call){
  if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()){
   const record=__arkdpsReplayRecord();call.chainOwned=true;call.chainNativeId=record.invocation_id;call.chainNativeParent=record.parent_invocation_id;
+  if(atomicShieldSupportLocalAvailable)call.chainModeEpoch=record.facts?.mode_epoch;
  }else{call.chainOwned=false;call.chainNativeId=call.nativeCaptureInvocation??null;}
 }
 function atomicShieldChainParent(call,parent){
  if(call.chainOwned&&(!parent||typeof parent.chainNativeId!=='string'||call.chainNativeParent!==parent.chainNativeId))atomicShieldTotalReject('tail_order');
+ if(call.chainDescriptor?.localScope&&(!Number.isSafeInteger(call.chainModeEpoch)||call.chainModeEpoch!==parent?.chainModeEpoch))atomicShieldTotalReject('tail_order');
 }
 function atomicShieldChainBytes(pointer,size,role=null){
  if(role){
@@ -916,9 +932,35 @@ function atomicShieldRequireReentry(frame,call,point,open,close,increment=0){
   actual_alias:atomicShieldWitnessAlias(frame,role==='support.reentry_limits'?close.limits.array:close.depths.array)});
 }
 function atomicShieldChainCurrent(frame,role){return frame.shieldTotalState.chain.stack.findLast(call=>call.chainDescriptor.role===role);}
+function atomicShieldChainLocalGuard(call){
+ const d=call.chainDescriptor,local=d.localScope;if(!local)return;
+ const own=(role,read)=>{const held=probeAdapter.captureAuthorityRead?.(role,read);
+  if(!held?.available)atomicShieldCaptureReject(held,role);return held.value;};
+ if(own('support.local.init',()=>il.base.add(local.initByteRva).readU8())!==1||
+    !own('support.local.class_slot',()=>il.base.add(local.classSlotRva).readPointer()).equals(d.klass)||
+    local.cctorOffset!==undefined&&own('support.local.cctor',()=>d.klass.add(local.cctorOffset).readU32())===0)atomicShieldTotalReject('readiness_unavailable');
+ // The other isFinished branch calls an unresolved helper. It is outside
+ // this effect certificate even when an ambient scope happens to match.
+ if(d.role==='buff_is_finished'&&call.chainReceiver.add(0x1f9).readU8()!==0)atomicShieldTotalReject('action_unverified');
+ if(d.role==='buff_owner'){
+  const container=call.chainReceiver.add(0x10).readPointer();
+  if(container.isNull()||call.chainLocalContainer&&!container.equals(call.chainLocalContainer))atomicShieldTotalReject('receiver_changed');
+  call.chainLocalContainer=container;
+ }
+}
 function atomicShieldChainClock(call){
- const capture=probeAdapter.supportCaptureReady?.(true);
+ const local=!!call.chainDescriptor.localScope,capture=probeAdapter.supportCaptureReady?.(true,local?'receiver_only':'full');
  if(capture!==true&&capture?.available!==true)atomicShieldCaptureReject(capture,'body');
+ if(local){
+  const record=__arkdpsReplayRecord();
+  if(record.invocation_id!==call.chainNativeId||record.parent_invocation_id!==call.chainNativeParent||record.thread_id!==call.tid||
+     record.facts?.mode_epoch!==call.chainModeEpoch)atomicShieldTotalReject('tail_order');
+  const opening=captureRead('clock_open',()=>clock.readByteArray(12)),closing=captureRead('clock_close',()=>clock.readByteArray(12));
+  if(opening?.byteLength!==12||closing?.byteLength!==12)atomicShieldTotalReject('capture_unavailable');
+  const a=new DataView(opening),b=new DataView(closing),when=validatedClockValues(a.getUint32(0,true),a.getBigInt64(4,true),b.getUint32(0,true),false,false,b.getBigInt64(4,true));
+  if(!sameMitigationTime(call.chainFrame.scope.when,when))atomicShieldTotalReject('clock_changed');
+  return when;
+ }
  const when=time();
  if(!sameMitigationTime(call.chainFrame.scope.when,when)||!matchesOpeningAutoChessScope(call.chainFrame.scope,when))atomicShieldTotalReject('clock_changed');
  return when;
@@ -936,6 +978,8 @@ function atomicShieldChainHelperEnter(call,top,chain,state,args){
  if(!parent)atomicShieldTotalReject('tail_order');atomicShieldChainParent(call,parent);call.chainHelperParent=parent;
  const parentRole=top?.chainDescriptor.role;
  if(top){top.chainHelperCounts??={};top.chainHelperCounts[role]=(top.chainHelperCounts[role]??0)+1;}
+ if(call.chainDescriptor.localScope&&role==='container_owner'&&parentRole==='buff_owner'&&
+    !call.chainReceiver.equals(top.chainLocalContainer))atomicShieldTotalReject('receiver_changed');
  if(role.startsWith('context_set_')){
   if(parentRole!=='buff_core'||!top.chainContext||top.chainSetDone?.has(role))atomicShieldTotalReject('tail_order');
   call.chainGuard=args[0];call.chainContext=call.chainGuard.readPointer();
@@ -1257,13 +1301,22 @@ function atomicShieldChainEnter(call,args,descriptor){
     if(!actual.equals(descriptor.address))atomicShieldScalarReject(frame,call,'entry',descriptor.key==='ForwardEnumerator'?'enum_state':'identity_state',{
      requested_role:'support.receiver_virtual',expected_key:descriptor.slot,actual_key:descriptor.slot,expected_code:descriptor.rva,actual_code:atomicShieldWitnessRva(actual)},'virtual_unverified');}
   }
+  atomicShieldChainLocalGuard(call);
   if(descriptor.modifierArg!==undefined){
    call.chainModifier=args[descriptor.modifierArg];atomicShieldTotalIdentity(frame,call.chainModifier,call.chainWhen,true);
    call.chainModifierBytes=atomicShieldChainBytes(call.chainModifier,0x98);
   }
   if(descriptor.key==='Buff'){
-   call.chainBuffUid=call.chainReceiver.add(0x218).readU32();call.chainBuffKey=str(call.chainReceiver.add(0x208).readPointer());
-   if(!call.chainBuffUid||!call.chainBuffKey||call.chainBuffKey.length>200)atomicShieldTotalReject('receiver_changed');
+   call.chainBuffUid=call.chainReceiver.add(0x218).readU32();
+   if(descriptor.localScope){
+    // These proven getters do not read key content; full parents still own
+    // that label. This local fact retains the key pointer and fresh UID.
+    call.chainBuffKeyPointer=call.chainReceiver.add(0x208).readPointer();
+    if(!call.chainBuffUid||call.chainBuffKeyPointer.isNull())atomicShieldTotalReject('receiver_changed');
+   }else{
+    call.chainBuffKey=str(call.chainReceiver.add(0x208).readPointer());
+    if(!call.chainBuffUid||!call.chainBuffKey||call.chainBuffKey.length>200)atomicShieldTotalReject('receiver_changed');
+   }
   }
   call.chainEnum=atomicShieldChainEnumEnter(call,args,top,chain,state);
   call.chainHelper=!call.chainEnum&&atomicShieldChainHelperEnter(call,top,chain,state,args);
@@ -1408,9 +1461,11 @@ function atomicShieldChainExit(call,result){
  try{
   if(chain.stack.at(-1)!==call)atomicShieldTotalReject('tail_order');
   const end=atomicShieldChainClock(call);atomicShieldTotalGuard(d.klass,d.hotfix);
+  atomicShieldChainLocalGuard(call);
   if(!sameMitigationTime(call.chainWhen,end))atomicShieldTotalReject('clock_changed');
   if(call.chainReceiver&&!call.chainReceiver.readPointer().equals(call.chainClass))atomicShieldTotalReject('receiver_changed');
-  if(d.key==='Buff'&&(call.chainReceiver.add(0x218).readU32()!==call.chainBuffUid||str(call.chainReceiver.add(0x208).readPointer())!==call.chainBuffKey))atomicShieldTotalReject('receiver_changed');
+  if(d.key==='Buff'&&(call.chainReceiver.add(0x218).readU32()!==call.chainBuffUid||
+     (d.localScope?!call.chainReceiver.add(0x208).readPointer().equals(call.chainBuffKeyPointer):str(call.chainReceiver.add(0x208).readPointer())!==call.chainBuffKey)))atomicShieldTotalReject('receiver_changed');
   if(call.chainModifier)atomicShieldTotalIdentity(frame,call.chainModifier,end,true);
   if(atomicShieldChainEnumExit(call,result,chain)||atomicShieldChainHelperExit(call,result)){/* Owned helper result, never a trace-derived receipt. */}
   else if(role==='context_modifier'){

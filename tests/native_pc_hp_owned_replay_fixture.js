@@ -19,7 +19,7 @@ function run(owned,transition=null,hookName='SetHpInternal'){
   f.vm.runInContext("nativeCaptureModeHistory.set(0,'all');",f.context);
   f.vm.runInContext('globalThis.replaying=()=>__arkdpsReplayActive();globalThis.ownedRead=(a,n)=>__arkdpsOwnedRead(BigInt(a),n);',f.context);
   const adapter=fs.readFileSync('event_probe_native_pc.js','utf8');
-  const c=vm.createContext({});vm.runInContext(adapter.slice(adapter.indexOf('function nativeCapturePlan(')),c);
+  const c=vm.createContext({nativeSourceReferenceMetadata:null});vm.runInContext(adapter.slice(adapter.indexOf('function nativeCapturePlan(')),c);
   plan=c.nativeCapturePlan('hp.Entity.'+hookName,{toString:()=> '0x1'},{clock:clockAddress,string_class:stringClass.toString(),skill_offsets:{},classes:{Enemy:f.enemyClass.toString(),BObject:f.bObject.toString()},immutable_class_parents:true});
   function copy(p,n){reads++;bytes+=n;if(n===1)return Uint8Array.of(original.readU8.call(p)).buffer;return original.readByteArray.call(p,n);}
   function capture(edge){const segments=[],fields=[];

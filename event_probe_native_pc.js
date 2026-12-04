@@ -397,12 +397,19 @@ const probeAdapter={
   try{return typeof __nativeCaptureCapabilities==='function'&&
    __nativeCaptureCapabilities()?.projection_leaf_byte_array_version===1;}catch(_){return false;}
  },
- supportCaptureReady(details=false){
+ supportLocalScopeAvailable(){
+  try{return typeof __nativeCaptureCapabilities==='function'&&
+   __nativeCaptureCapabilities()?.support_local_scope_version===1;}catch(_){return false;}
+ },
+ supportCaptureReady(details=false,scopePolicy='full'){
   const finish=(available,evidence=null)=>details?{available,evidence}:available;
-  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return true;
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return scopePolicy==='receiver_only'?finish(false):true;
   const record=__arkdpsReplayRecord(),checkpoint=record.checkpoint??0;
   const evidence={requested_role:'body',status:'unavailable',checkpoint,group_count:null,group_status:null};
-  if(record.facts?.scope_unavailable===true||!Number.isSafeInteger(record.facts?.scope_revision))return finish(false,evidence);
+  if(scopePolicy==='receiver_only'){
+   if(record.facts?.support_local_scope!==true||record.facts?.capture_concurrent===true||
+      record.facts?.mode_epoch!==record.facts?.scope_mode_epoch)return finish(false,evidence);
+  }else if(scopePolicy!=='full'||record.facts?.support_local_scope===true||record.facts?.scope_unavailable===true||!Number.isSafeInteger(record.facts?.scope_revision))return finish(false,evidence);
   if(record.native_view===true){
    if(typeof __arkdpsNativeGroupStatus!=='function'||typeof __arkdpsNativePoint!=='function')return finish(false,evidence);
    const group=__arkdpsNativeGroupStatus('body',checkpoint);
@@ -628,8 +635,13 @@ function nativeCapturePlan(name,address,metadata){
  let profile;
  if(totalDescriptor?.support){
   profile='support_observer';const d=totalDescriptor;
+  const local=d.localScope&&probeAdapter.supportLocalScopeAvailable()===true?d.localScope:null;
+  const localGlobals=local?Object.fromEntries([['init',il.base.add(local.initByteRva)],['class_slot',il.base.add(local.classSlotRva)],...(local.cctorOffset===undefined?[]:[['cctor',d.klass]])].map(([key,p])=>{
+   let index=globals.indexOf(p.toString());if(index<0){index=globals.length;globals.push(p.toString());}return [key,index];})):null;
   for(const phase of ['entry','leave']){
    clock(phase);const root=phase==='entry'?'arg':'entry_ref';
+   if(local)for(const [key,bytes,offset]of [['init',1,0],['class_slot',8,0],...(local.cctorOffset===undefined?[]:[['cctor',4,local.cctorOffset]])])
+    add(phase,'support.local.'+key,'global_slot',localGlobals[key],[],offset,bytes,{required:false,role:'support.local.'+key});
    if(d.modifierArg!==undefined){
     add(phase,'support.modifier',root,d.modifierArg,[],0,0x98);
     entity(phase,'support.source',d.modifierArg,[0],true,null,'uid',{born:false,hp:false});
@@ -637,11 +649,17 @@ function nativeCapturePlan(name,address,metadata){
    }
    if(d.receiverArg!==undefined){
     add(phase,'support.receiver',root,d.receiverArg,[],0,8);
-    for(const [offset,bytes,path=[]]of d.ownFields??[])add(phase,'support.own',root,d.receiverArg,path,offset,bytes);
+    if(local)add(phase,'support.local.input',root,d.receiverArg,[],local.inputOffset,local.inputBytes);
+    else for(const [offset,bytes,path=[]]of d.ownFields??[])add(phase,'support.own',root,d.receiverArg,path,offset,bytes);
     if(d.key==='Buff'){
-     for(const [offset,bytes]of [[0x10,8],[0x18,16],[0xb8,8],[0x1f2,16],[0x208,8],[0x218,4]])
-      add(phase,'support.buff',root,d.receiverArg,[],offset,bytes);
-     add(phase,'support.buff.key',root,d.receiverArg,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200});
+     if(local){
+      add(phase,'support.local.key_pointer',root,d.receiverArg,[],0x208,8);
+      if(local.inputOffset!==0x218)add(phase,'support.local.uid',root,d.receiverArg,[],0x218,4);
+     }else{
+      for(const [offset,bytes]of [[0x10,8],[0x18,16],[0xb8,8],[0x1f2,16],[0x208,8],[0x218,4]])
+       add(phase,'support.buff',root,d.receiverArg,[],offset,bytes);
+      add(phase,'support.buff.key',root,d.receiverArg,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200});
+     }
     }
     if(d.slot!==undefined)add(phase,'support.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8);
     if(d.role==='effect_ignore')add(phase,'support.getter_virtual',root,d.receiverArg,[0],0xb60,8);
@@ -1092,6 +1110,7 @@ function nativeCapturePlan(name,address,metadata){
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
   ...(profile!=='diagnostic_observer'&&profile!=='support_observer'&&metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
   ...(profile==='support_observer'?{ancestor_hooks:[...total.ancestorHooks]}:{}),
+  ...(profile==='support_observer'&&totalDescriptor.localScope&&probeAdapter.supportLocalScopeAvailable()===true?{scope_policy:'receiver_only'}:{}),
   ...(normalized==='BattleController.set_state'?{force_cold_boundary:{phase:'leave',condition:'arg_equals',arg_index:1,value:2}}:{}),
   ...(normalized==='BattleController.ClearRunTimeData'?{force_cold_boundary:{phase:'leave',condition:'always'}}:{}),
   ...(normalized==='BattleController.Destroy'?{force_full_binding:{phase:'entry'}}:{}),

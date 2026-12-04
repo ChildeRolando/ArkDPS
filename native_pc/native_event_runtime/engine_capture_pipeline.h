@@ -99,6 +99,7 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 const CaptureConfiguration* config,
                                 ReadMemory reader, void* user,
                                 Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
+    header.support_local_scope=base.support_local_scope;
     if(base.diagnostic_observer||base.support_observer) {
         // Neither observer adopts cold, parent or publication evidence.
         // Support observers capture their own optional warm-scope bracket;
@@ -110,7 +111,7 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
         header.publication_captured=header.projection_candidate=header.zero_finish_cold=header.planned_hp_omission=false;
         capture_begin(snapshot,phase,context,base.plan->max_bytes,base.plan->max_reads);
         if(base.support_observer) {
-            const auto* scope=config&&config->scope&&config->scope->available?config->scope.get():nullptr;
+            const auto* scope=!base.support_local_scope&&config&&config->scope&&config->scope->available?config->scope.get():nullptr;
             const auto stage=[&](unsigned value) noexcept {
                 for(std::uint16_t i=0;i<base.plan->field_count;++i)
                     if(base.field_stage[i]==value)capture_append(*base.plan,phase,context,reader,user,snapshot,i,i+1);
