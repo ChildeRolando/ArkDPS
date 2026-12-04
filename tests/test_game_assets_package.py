@@ -332,12 +332,15 @@ def test_package_rejects_malformed_current_source_lock(tmp_path, field, value):
     assert receipt['selection'] == 'empty_catalog' and receipt['rejected']
 
 
-@pytest.mark.parametrize('expected', [None, {'stage': [STAGE, 'fixture_01#f#']}],
-                         ids=['no-expected-ids', 'stage-only'])
+@pytest.mark.parametrize('expected', [None, {'stage': [STAGE, 'fixture_01#f#']},
+    {category: [STAGE, 'fixture_01#f#'] if category == 'stage' else [] for category in CATEGORIES}],
+    ids=['no-expected-ids', 'stage-only', 'stage-only-verified'])
 @pytest.mark.parametrize('field', ['display', 'portrait'])
-@pytest.mark.parametrize('missing_rights', [False, True], ids=['valid-lock', 'missing-rights'])
+@pytest.mark.parametrize('fault', ['valid-lock', 'missing-rights', 'empty-refs', 'absent-refs',
+                                 'missing-availability', 'missing-availability-and-rights',
+                                 'invalid-availability'])
 def test_full_zip_validates_delivered_sources_outside_coverage(
-        tmp_path, monkeypatch, expected, field, missing_rights):
+        tmp_path, monkeypatch, expected, field, fault):
     inputs = tmp_path / 'inputs'
     inputs.mkdir()
     candidate, old = tmp_path / 'candidate', tmp_path / 'old'
@@ -349,27 +352,45 @@ def test_full_zip_validates_delivered_sources_outside_coverage(
     assert result['version'], result['error']
     old_version = write_snapshot(old)
     before = (old / game_assets.MANIFESTS[0]).read_bytes()
-    if missing_rights:
+    invalid = fault != 'valid-lock'
+    if invalid:
         def damage(header):
-            ref, = header['provenance']['operator'][OPERATOR][field]
-            del header['sources'][ref]['rights']
+            fields = header['provenance']['operator'][OPERATOR]
+            ref, = fields[field]
+            source = header['sources'][ref]
+            if fault == 'empty-refs':
+                fields[field] = []
+            elif fault == 'absent-refs':
+                del fields[field]
+            elif fault == 'invalid-availability':
+                source['availability'] = 'unknown'
+            else:
+                if 'availability' in fault:
+                    del source['availability']
+                if 'rights' in fault:
+                    del source['rights']
         rewrite(candidate, damage)
     bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old)
     receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
-    assert receipt['selection'] == ('previous_snapshot' if missing_rights else 'candidate')
-    assert receipt['version'] == (old_version if missing_rights else result['version'])
-    if missing_rights:
-        assert 'rights' in receipt['rejected'][0]['reason']
+    assert receipt['selection'] == ('previous_snapshot' if invalid else 'candidate')
+    assert receipt['version'] == (old_version if invalid else result['version'])
+    if invalid:
+        reason = ('rights' if 'rights' in fault else 'source reference' if fault.endswith('refs')
+                  else 'unverified asset source')
+        assert reason in receipt['rejected'][0]['reason']
+        assert receipt['rejected'][0]['selection'] == 'candidate'
         assert receipt['status'] == 'degraded'
     else:
         assert not receipt['rejected'] and receipt['coverage'] == result['coverage']
+        if result['coverage']['status'] == 'verified':
+            assert receipt['status'] == 'ready' and not receipt['warnings']
     release = json.loads((bundle / 'metadata/release.json').read_bytes())
     with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
         archive.extractall(tmp_path / 'installed')
         library = game_assets.load_snapshot(tmp_path / 'installed/ArkDPS/collector')
         assert library.version == receipt['version'] == release['game_assets']['version']
-        assert library.resolve_unit(OPERATOR).name == ('当前阿米娅' if missing_rights else 'New name')
-        assert library.resolve_stage(STAGE).name == ('当前关卡' if missing_rights else 'New stage')
+        assert library.resolve_unit(OPERATOR).name == ('当前阿米娅' if invalid else 'New name')
+        assert library.resolve_stage(STAGE).name == ('当前关卡' if invalid else 'New stage')
         assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
                    for name, digest in release['files'].items())
     assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
@@ -442,12 +463,20 @@ def test_empty_verified_claim_uses_minimal_first_install_fallback(tmp_path, monk
 def test_partial_candidate_keeps_coverage_and_deduplicates_existing_warnings(tmp_path, monkeypatch):
     old, candidate = tmp_path / 'old', tmp_path / 'candidate'
     write_snapshot(old)
+    # A retained legacy aggregate is traceable even without a current availability marker.
+    rewrite(old, lambda header: header['sources'].update(legacy=dict(
+        provider='owned-fixture', revision='legacy-v1', rights='test fixture',
+        paths=list(header['files']))))
     result = update_game_assets(TARGET, [], candidate, previous_root=old,
                                expected={'operator': [OPERATOR, 'char_missing']})
     bundle, _ = build_owned_package(tmp_path, monkeypatch, candidate)
     receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
     assert receipt['selection'] == 'candidate' and receipt['coverage'] == result['coverage']
     assert receipt['status'] == 'degraded'
+    header = json.loads((bundle / 'collector/assets/game-assets.json').read_bytes())
+    assert header['sources']['legacy']['rights'] == 'test fixture'
+    assert 'availability' not in header['sources']['legacy']
+    assert header['provenance']['operator'][OPERATOR]['display'] == ['legacy']
     missing = [w for w in receipt['warnings'] if w['code'].startswith('missing_')]
     assert len(missing) == 7  # Five retained units lack portraits; the expected new unit lacks both.
     assert {(w['code'], w['id'], w['fallback']) for w in missing if w['id'] == 'char_missing'} == {

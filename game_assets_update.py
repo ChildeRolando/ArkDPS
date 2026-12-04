@@ -19,6 +19,7 @@ from game_assets import GameAssets, MANIFESTS, UNIT_TYPES, _ID, _json, _member, 
 _REVIEW_PRIORITY = 2**31
 _BAD_INPUT = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError)
 _DISPLAY_FIELDS = ('name', 'code', 'desc')
+_CURRENT_SOURCE_FIELDS = frozenset(('name', 'kind', 'priority', 'availability', 'reviewed_by'))
 
 
 def _bytes(value):
@@ -80,13 +81,20 @@ def _merge_warning_reports(reports):
 
 
 def _validate_source_refs(refs, sources, native_id):
-    if any(ref not in sources or sources[ref].get('availability') == 'unverified' for ref in refs):
+    if any(ref not in sources for ref in refs):
         raise ValueError(f'unverified asset source: {native_id}')
-    # Every delivered field must retain its current lock, even outside expected IDs.
-    # Legacy aggregate/reviewed records have no availability marker.
     for ref in refs:
-        if sources[ref].get('availability') == 'verified':
-            validate_source_lock(sources[ref])
+        record = sources[ref]
+        current = bool(_CURRENT_SOURCE_FIELDS & record.keys())
+        # Recognize legacy aggregates explicitly; a missing status alone is not legacy.
+        if not current and 'paths' in record:
+            for field in ('provider', 'revision', 'rights'):
+                if not label(record.get(field)):
+                    raise ValueError(f'missing source lock field: {field}')
+        else:
+            validate_source_lock(record)
+        if current and record.get('availability') != 'verified':
+            raise ValueError(f'unverified asset source: {native_id}')
 
 
 class _Previous:
@@ -809,7 +817,16 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
     return result
 
 
-def _validate_package_coverage(header, snapshot):
+def _validate_package_evidence(header, snapshot):
+    current = 'target' in header or any(
+        _CURRENT_SOURCE_FIELDS & record.keys() for record in snapshot.sources.values())
+    if current:
+        for key, value in snapshot.values.items():
+            category, native_id, field = key
+            displayed = (any(value[2:] if category == 'stage' else value)
+                         if field == 'display' else bool(value))
+            if displayed and not snapshot.origins.get(key):
+                raise ValueError(f'missing asset source reference: {category}/{native_id}/{field}')
     coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
     # Older snapshots explicitly leave target coverage unknown.
     if coverage == {'status': 'unverified', 'expected': None}:
@@ -882,7 +899,7 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
                 previous.__dict__.update(previous._load(manifest))
                 raw = _member(root, manifest).read_bytes()
                 header = _json(raw)
-                _validate_package_coverage(header, previous)
+                _validate_package_evidence(header, previous)
                 if not isinstance(header.get('warnings', []), list):
                     raise ValueError('invalid asset warning report')
                 files = header['files']
