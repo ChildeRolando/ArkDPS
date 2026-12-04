@@ -168,6 +168,70 @@ def test_restored_inputs_rerun_checks_from_blocked_attempt(pc_setup, tmp_path, m
 
 
 @pytest.mark.parametrize('changed', ['pc_binary', 'check_input'])
+def test_each_check_rejects_input_drift_before_next_check_can_restore_it(
+        pc_setup, tmp_path, changed):
+    request, output, count, root, _ = pc_setup
+    target = root / 'Arknights.exe' if changed == 'pc_binary' else tmp_path / 'check-input'
+    if changed == 'check_input':
+        target.write_bytes(b'original input')
+        request['check_inputs'] = [str(target)]
+    original_bytes = target.read_bytes()
+    script = Path(request['checks'][0]['command'][1])
+    script.write_text(script.read_text(encoding='utf-8') +
+        f"target = Path({str(target)!r})\n"
+        "if p.read_text() == '1':\n"
+        "    target.write_bytes(b'changed during check')\n"
+        "observed = target.read_bytes()\n"
+        "print(repr(observed))\n"
+        "raise SystemExit(0 if observed == b'changed during check' else 7)\n",
+        encoding='utf-8')
+    restore = tmp_path / 'restore.py'
+    restored = tmp_path / 'restored'
+    restore.write_text("from pathlib import Path\n"
+        f"Path({str(target)!r}).write_bytes({original_bytes!r})\n"
+        f"Path({str(restored)!r}).write_text('second check executed')\n",
+        encoding='utf-8')
+    request['checks'].append(dict(name='restore', kind='offline',
+                                 command=[sys.executable, str(restore)]))
+
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    blocked = M._json(state_path)
+    receipt = blocked['checks']['offline']
+    assert blocked['phase'] == 'inputs_changed'
+    assert blocked['automation_status'] == 'blocked'
+    assert receipt['exit_code'] == 0
+    assert receipt['input_verification'] == 'pending'
+    assert receipt['invalidated_by'] == 'inputs_changed'
+    assert not M._cached_check(receipt, state_path.parent)
+    assert not (state_path.parent / 'report.json').exists()
+    assert not (state_path.parent / 'running.lock').exists()
+    assert not restored.exists()  # The second subprocess must not hide the first one's drift.
+    logs = {name: (state_path.parent / name).read_bytes() for name in receipt['logs']}
+    assert any(b'changed during check' in content for content in logs.values())
+    assert count.read_text() == '1'
+
+    target.write_bytes(original_bytes)
+    recovered = M.run(request, output)
+    assert recovered['identity'] == blocked['identity']
+    assert recovered['assets']['path'] == blocked['assets']['path']
+    assert count.read_text() == '2'
+    assert restored.exists()
+    assert set(recovered['checks'][0]['logs']).isdisjoint(logs)
+    assert all((state_path.parent / name).read_bytes() == content for name, content in logs.items())
+    assert all(M._file(state_path.parent / name) == digest for name, digest in receipt['logs'].items())
+    fresh = M.run(request, output.with_name('fresh-evidence'))
+    assert fresh['identity'] == recovered['identity']
+    for report in (recovered, fresh):
+        assert report['automation_status'] == 'blocked'
+        assert report['stop_stage'] == 'validation'
+        assert report['checks'][0]['exit_code'] == 7
+        assert report['checks'][1]['exit_code'] == 0
+    assert count.read_text() == '3'
+
+
+@pytest.mark.parametrize('changed', ['pc_binary', 'check_input'])
 def test_interrupted_unverified_checks_rerun_after_inputs_are_restored(
         pc_setup, tmp_path, monkeypatch, capsys, changed):
     request, output, count, root, _ = pc_setup
@@ -189,12 +253,17 @@ def test_interrupted_unverified_checks_rerun_after_inputs_are_restored(
     request_path = tmp_path / 'request.json'
     request_path.write_bytes(M._bytes(request))
     original_check = M._check
-    def switch_then_interrupt(check, directory, attempt):
-        if check['name'] == 'after-first':
-            raise KeyboardInterrupt()
+    def switch_then_check(check, directory, attempt):
         target.write_bytes(b'changed during check')
         return original_check(check, directory, attempt)
-    monkeypatch.setattr(M, '_check', switch_then_interrupt)
+    original_save = M._save
+    def interrupt_saved_check(path, value):
+        original_save(path, value)
+        # Stop after the actual receipt is durable, before its immediate input recheck.
+        if value.get('phase') == 'validation' and value.get('checks', {}).get('offline'):
+            raise KeyboardInterrupt()
+    monkeypatch.setattr(M, '_check', switch_then_check)
+    monkeypatch.setattr(M, '_save', interrupt_saved_check)
     with pytest.raises(KeyboardInterrupt):
         M.main([str(request_path), str(output)])
     state_path, = output.glob('*/state.json')
@@ -212,6 +281,7 @@ def test_interrupted_unverified_checks_rerun_after_inputs_are_restored(
 
     target.write_bytes(original_bytes)
     monkeypatch.setattr(M, '_check', original_check)
+    monkeypatch.setattr(M, '_save', original_save)
     assert M.main([str(request_path), str(output)]) == 1
     recovered = json.loads(capsys.readouterr().out)
     assert recovered['identity'] == interrupted['identity']

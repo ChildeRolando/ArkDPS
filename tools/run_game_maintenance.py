@@ -298,6 +298,22 @@ def _cached_assets(state, directory):
         w['code'] == 'source_unverified' for w in state['assets']['warnings'])
 
 
+def _verify_validation_inputs(request, layout, inputs, state, path):
+    try:
+        unchanged = (_inputs(request, layout) == inputs
+                     and _candidate_commit() == request['candidate_commit'])
+    except (OSError, ValueError):
+        _block_validation(state, path, 'inputs_changed')
+        raise
+    if not unchanged:
+        _block_validation(state, path, 'inputs_changed')
+        raise ValueError('inputs changed during maintenance; rerun with current inputs')
+    if state['assets']['status'] != 'failed' and not _valid_assets(state, path.parent):
+        _block_validation(state, path, 'candidate_changed')
+        raise ValueError('asset candidate changed during validation; rerun to regenerate')
+    _verify_pc_inputs(request, inputs, state, path)
+
+
 def _cached_check(receipt, directory):
     return (receipt.get('input_verification') == 'verified'
             and not receipt.get('invalidated_by') and receipt.get('status') == 'passed'
@@ -387,20 +403,11 @@ def run(request, output):
             if not _cached_check(cached, directory):
                 state['checks'][check['name']] = _check(check, directory, state['attempt'])
                 _save(path, state)
-        try:
-            unchanged = (_inputs(request, layout) == inputs
-                         and _candidate_commit() == request['candidate_commit'])
-        except (OSError, ValueError):
-            _block_validation(state, path, 'inputs_changed')
-            raise
-        if not unchanged:
-            _block_validation(state, path, 'inputs_changed')
-            raise ValueError('inputs changed during maintenance; rerun with current inputs')
+                # Verify before another check can restore bytes used by this result.
+                # Keep it pending until the final atomic save also succeeds.
+                _verify_validation_inputs(request, layout, inputs, state, path)
+        _verify_validation_inputs(request, layout, inputs, state, path)
         assets = state['assets']
-        if assets['status'] != 'failed' and not _valid_assets(state, directory):
-            _block_validation(state, path, 'candidate_changed')
-            raise ValueError('asset candidate changed during validation; rerun to regenerate')
-        _verify_pc_inputs(request, inputs, state, path)
         # New receipts remain pending on disk until the final atomic state save.
         # An interrupted attempt must never turn an unchecked exit 0 into cached success.
         for receipt in state['checks'].values():
