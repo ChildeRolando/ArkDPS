@@ -80,7 +80,7 @@ def _merge_warning_reports(reports):
     return [merged[key] for key in sorted(merged)]
 
 
-def _validate_source_refs(refs, sources, native_id):
+def _validate_source_refs(refs, sources, native_id, files):
     if any(ref not in sources for ref in refs):
         raise ValueError(f'unverified asset source: {native_id}')
     for ref in refs:
@@ -88,9 +88,18 @@ def _validate_source_refs(refs, sources, native_id):
         current = bool(_CURRENT_SOURCE_FIELDS & record.keys())
         # Recognize legacy aggregates explicitly; a missing status alone is not legacy.
         if not current and 'paths' in record:
-            for field in ('provider', 'revision', 'rights'):
-                if not label(record.get(field)):
-                    raise ValueError(f'missing source lock field: {field}')
+            paths, inputs = record['paths'], record.get('inputs', {})
+            if not isinstance(paths, list) or not paths or not isinstance(inputs, dict):
+                raise ValueError('invalid aggregate source inputs')
+            for name in paths:
+                if not label(name):
+                    raise ValueError('invalid aggregate source input path')
+                # Legacy snapshots bind source paths in their verified file table.
+                # Reserialized catalogs must retain those original input digests.
+                digest = inputs.get(name, files.get(name))
+                validate_source_lock(dict(record, path=name, sha256=digest))
+                if name in files and digest != files[name]:
+                    raise ValueError(f'source input digest mismatch: {name}')
         else:
             validate_source_lock(record)
         if current and record.get('availability') != 'verified':
@@ -147,7 +156,7 @@ class _Previous:
             if refs is None:
                 refs = [source] if source else [
                     ref for ref, record in sources.items() if name in record.get('paths', ())]
-            _validate_source_refs(refs, sources, native_id)
+            _validate_source_refs(refs, sources, native_id, header['files'])
             values[key], origins[key] = value, tuple(refs)
 
         for category in UNIT_TYPES:
@@ -198,9 +207,11 @@ class _Previous:
         for record in sources.values():
             # T01 records aggregate paths with their hashes in the file table.
             # Carry them forward even when the new snapshot serializes different files.
-            if 'paths' in record and 'inputs' not in record and 'sha256' not in record:
-                record['inputs'] = {name: header['files'][name] for name in record['paths']
-                                    if name in header['files']}
+            if 'paths' in record:
+                record['inputs'] = {
+                    **{name: header['files'][name] for name in record['paths'] if name in header['files']},
+                    **record.get('inputs', {}),
+                }
         stage_aliases = [native_id for category, native_id, field in values
                         if (category, field) == ('stage', 'alias')]
         reports = _merge_warning_reports([*header.get('warnings', []),
@@ -727,7 +738,7 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
     expected_stages = GameAssets(version, stages=_stage_rows(values))
     for key, value in values.items():
         category, native_id, field = key
-        _validate_source_refs(provenance[category][native_id][field], sources, native_id)
+        _validate_source_refs(provenance[category][native_id][field], sources, native_id, header['files'])
         if field == 'alias':
             resolved = snapshot.resolve_stage(native_id)
             target = snapshot.resolve_stage(value)

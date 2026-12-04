@@ -240,6 +240,121 @@ def test_full_package_keeps_verified_coverage_with_expected_ids_and_evidence(tmp
     assert receipt['warnings'] == []
 
 
+@pytest.mark.parametrize('previous', [False, True])
+@pytest.mark.parametrize('fault', ['valid', 'missing-inputs', 'missing-name-input',
+                                 'invalid-name-input', 'null-inputs', 'list-inputs'])
+def test_full_zip_validates_retained_aggregate_input_digests(
+        tmp_path, monkeypatch, previous, fault):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    write_snapshot(old)
+    rewrite(old, lambda header: header['sources'].update(legacy=dict(
+        provider='owned-fixture', revision='legacy-v1', rights='test fixture',
+        paths=list(header['files']))))
+    old_header = json.loads((old / game_assets.MANIFESTS[0]).read_bytes())
+    old_version = sha256((old / game_assets.MANIFESTS[0]).read_bytes()).hexdigest()
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    result = update_game_assets(TARGET, [lock(tmp_path, 'stages', 'stages', stage('New stage'))],
+                                candidate, previous_root=old)
+    assert result['version'], result['error']
+    name_path = old_header['unit_catalogs']['operator']
+    header = json.loads((candidate / game_assets.MANIFESTS[0]).read_bytes())
+    assert name_path not in header['files']  # Reserialized catalogs have new paths.
+    refs = header['provenance']['operator'][OPERATOR]['display']
+    assert refs == ['legacy']
+    assert header['sources']['legacy']['inputs'][name_path] == old_header['files'][name_path]
+    def damage(header):
+        source = header['sources']['legacy']
+        if fault == 'missing-inputs':
+            del source['inputs']
+        elif fault == 'missing-name-input':
+            del source['inputs'][name_path]
+        elif fault == 'invalid-name-input':
+            source['inputs'][name_path] = 'not-a-digest'
+        elif fault in ('null-inputs', 'list-inputs'):
+            source['inputs'] = None if fault == 'null-inputs' else []
+    rewrite(candidate, damage)
+    candidate_version = sha256((candidate / game_assets.MANIFESTS[0]).read_bytes()).hexdigest()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if previous else None)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    valid = fault == 'valid'
+    assert receipt['selection'] == ('candidate' if valid else
+                                    'previous_snapshot' if previous else 'empty_catalog')
+    assert receipt['status'] == 'degraded'
+    if valid:
+        assert not receipt['rejected'] and receipt['version'] == candidate_version
+    else:
+        assert receipt['rejected'][0]['selection'] == 'candidate'
+        assert any(word in receipt['rejected'][0]['reason'] for word in ('input', 'sha256'))
+        assert receipt['version'] != candidate_version
+        if previous:
+            assert receipt['version'] == old_version
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        root = tmp_path / 'installed/ArkDPS/collector'
+        library = game_assets.load_snapshot(root)
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert library.resolve_unit(OPERATOR).name == (
+            '当前阿米娅' if valid or previous else OPERATOR)
+        assert library.resolve_stage(STAGE).name == (
+            'New stage' if valid else '当前关卡' if previous else '')
+        installed_header = json.loads((root / game_assets.MANIFESTS[0]).read_bytes())
+        if valid:
+            assert installed_header['sources']['legacy']['inputs'][name_path] == old_header['files'][name_path]
+            assert installed_header['provenance']['operator'][OPERATOR]['display'] == refs
+        elif previous:
+            assert (root / game_assets.MANIFESTS[0]).read_bytes() == before[Path(game_assets.MANIFESTS[0])]
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+
+
+@pytest.mark.parametrize('fault', ['implicit-member-digest', 'explicit-member-digest',
+                                 'invalid-member-digest', 'mismatched-member-digest'])
+def test_legacy_aggregate_uses_verified_same_path_member_digest(tmp_path, fault):
+    candidate = tmp_path / 'candidate'
+    write_snapshot(candidate)
+    def source(header):
+        name = header['unit_catalogs']['operator']
+        record = dict(provider='owned-fixture', revision='legacy-v1', rights='test fixture', paths=[name])
+        if fault != 'implicit-member-digest':
+            record['inputs'] = {name: header['files'][name] if fault == 'explicit-member-digest'
+                                else 'not-a-digest' if fault == 'invalid-member-digest' else '0' * 64}
+        header['sources']['legacy'] = record
+    rewrite(candidate, source)
+    receipt = stage_game_assets(tmp_path / 'bundle', previous_root=None, candidate_root=candidate)
+    valid = fault in ('implicit-member-digest', 'explicit-member-digest')
+    assert receipt['selection'] == ('candidate' if valid else 'empty_catalog')
+    assert bool(receipt['rejected']) == (not valid)
+
+
+@pytest.mark.parametrize('partial', [False, True])
+@pytest.mark.parametrize('scalar_digest', [False, True])
+def test_update_carries_all_verified_legacy_member_digests(tmp_path, partial, scalar_digest):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    write_snapshot(old)
+    def source(header):
+        record = dict(provider='owned-fixture', revision='legacy-v1', rights='test fixture',
+                      paths=list(header['files']))
+        if partial:
+            name = header['stage_catalog']
+            record['inputs'] = {name: header['files'][name]}
+        if scalar_digest:
+            record['sha256'] = '0' * 64  # A scalar cannot replace per-path input digests.
+        header['sources']['legacy'] = record
+    rewrite(old, source)
+    before = (old / game_assets.MANIFESTS[0]).read_bytes()
+    result = update_game_assets(TARGET, [lock(tmp_path, 'stages', 'stages', stage('New stage'))],
+                                candidate, previous_root=old)
+    assert result['version'], result['error']
+    header = json.loads((candidate / game_assets.MANIFESTS[0]).read_bytes())
+    assert header['sources']['legacy']['inputs'] == json.loads(before)['files']
+    library = game_assets.load_snapshot(candidate)
+    assert library.resolve_unit(OPERATOR).name == '当前阿米娅'
+    assert library.resolve_stage(STAGE).name == 'New stage'
+    assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
+
+
 @pytest.mark.parametrize('confirmed', [True, False])
 def test_full_package_keeps_reviewed_name_and_current_stage_with_honest_coverage(
         tmp_path, monkeypatch, confirmed):
