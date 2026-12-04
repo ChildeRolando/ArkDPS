@@ -6,6 +6,7 @@ from collection_session import CollectionSession
 from connection import VersionStatus
 from collector import BattleChanged, EnemyTelemetry, ProcessChanged, UnsupportedVersion, SampleUnavailable
 from event_capture import CaptureRetry
+from event_observer import ObserverStatus
 from test_event_capture import Collector as SnapshotCollector, Observer, event
 from test_enemy_lifecycle_telemetry import enemy
 
@@ -91,6 +92,89 @@ def test_shared_entry_attaches_before_locating_and_publishes_core_result():
     assert sample['rows'][0]['damage'] == 120 and sample['event_status'] == 'recording'
     current.close()
     assert calls[-2:] == ['detach', 'collector_close']
+
+
+@pytest.mark.parametrize('audit_error', [OSError('journal unavailable'), PermissionError('journal denied')])
+def test_observer_ready_diagnostic_failure_preserves_healthy_source_and_event_reads(audit_error):
+    current, collector, calls = session()
+    attempted = []
+
+    class ReadyObserver(LiveObserver):
+        def start(self):
+            super().start()
+            self.status = ObserverStatus.READY
+
+    current.observer_factory = ReadyObserver
+
+    def audit(kind, _data):
+        attempted.append(kind)
+        if kind == 'observer_ready':
+            raise audit_error
+
+    current.audit = audit
+    try:
+        current.connect()
+        observer = current.observer
+        assert current.event_status == 'ready' and current.event_error is None
+        assert current._pending_observers == [] and calls == ['transport', 'attach', 'lifecycle']
+        current.locate()
+        current.read()
+        observer.sequence = observer.epoch = 1
+        observer.events = [event(1)]
+        collector.frame, collector.game_time, collector.damage = 2, 1, 120
+        sample = current.read()
+        assert sample['statistics']['rows']['char_a']['observed_damage'] == 20
+        assert sample['event_status'] == 'recording' and current.observer is observer
+        assert observer.status == ObserverStatus.READY and calls.count('attach') == 1 and 'detach' not in calls
+        assert 'observer_ready' in attempted and 'observer_error' not in attempted
+    finally:
+        current.close()
+
+
+@pytest.mark.parametrize('diagnostic', ['observer_error', 'observer_cleanup_error'])
+def test_failed_observer_diagnostic_cannot_replace_failure_or_skip_owned_cleanup(diagnostic):
+    calls, owners = [], []
+
+    class FailedObserver(LiveObserver):
+        def start(self):
+            owners.append(self)
+            super().start()
+            raise RuntimeError('controlled source startup failure')
+
+        def stop(self):
+            super().stop()
+            if diagnostic == 'observer_cleanup_error' and calls.count('detach') == 1:
+                raise RuntimeError('controlled cleanup pending')
+
+    def audit(kind, _data):
+        if kind == diagnostic:
+            raise PermissionError('controlled diagnostic sink failure')
+
+    current = CollectionSession('adb', 'serial', collector=Collector(calls), frida_remote='remote',
+                                observer_factory=FailedObserver, audit=audit)
+    try:
+        current.connect()
+        assert current.event_status == 'failed' and current.event_error == 'controlled source startup failure'
+        assert current.observer is None and calls.count('detach') == 1
+        assert current._pending_observers == (owners if diagnostic == 'observer_cleanup_error' else [])
+        current.locate()
+        assert current.read()['statistics']['rows']['char_a']['damage'] == 100
+    finally:
+        current.close()
+    assert not current._pending_observers and calls[-1] == 'collector_close'
+
+
+@pytest.mark.parametrize('error', [MemoryError('resource failure'), InterruptedError('cancelled')])
+def test_observer_diagnostic_does_not_contain_resource_or_cancellation(error):
+    current, _, _ = session()
+
+    def audit(*_):
+        raise error
+
+    current.audit = audit
+    with pytest.raises(type(error)) as failure:
+        current._audit_diagnostic('observer_ready', {})
+    assert failure.value is error
 
 
 def test_shared_entry_without_frida_keeps_shields_unknown():

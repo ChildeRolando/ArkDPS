@@ -51,9 +51,23 @@ const probe=pair();publish(probe);const oneCost=probe.j.metadataBytes,retained=p
  cases.push({case:'event_count_over_budget_is_fatal',diagnostic:result.native_publication_diagnostic});
 }
 {
- const p=pair({maxBytes:1000}),result=publish(p,1,{payload:'x'.repeat(1000)});
- assert.equal(result.native_publication_diagnostic.reason_code,18);assert.equal(p.store.readThrough,0);
- cases.push({case:'single_owned_metadata_value_over_budget',diagnostic:result.native_publication_diagnostic});
+ const p=pair({maxBytes:4096}),first=publish(p,1),oldMarks=p.j.marks,oldLatest=p.j.latest;
+ p.store.append({sequence:2,amount:40});
+ const before={metadataBytes:p.j.metadataBytes,serial:p.j.serial,publishedThrough:p.j.publishedThrough,
+  rawClosed:p.j.rawClosed,samplingSerial:p.j.samplingSerial,store:JSON.stringify(p.store.view().state())};
+ const result=publish(p,2,{payload:'x'.repeat(4096)});
+ assert.equal(result.retry,true);assert.equal(result.mark_retry_reason,'native_publication_projection_unavailable');
+ assert.equal(result.error,null);assert.equal(result.stopped,false);assert.equal(result.native_publication_failure,undefined);
+ assert.equal(p.j.failure,null);assert.equal(p.j.failureDiagnostic,null);
+ assert.equal(p.j.marks,oldMarks);assert.equal(p.j.latest,oldLatest);
+ for(const key of ['metadataBytes','serial','publishedThrough','rawClosed','samplingSerial'])assert.equal(p.j[key],before[key]);
+ assert.equal(JSON.stringify(p.store.view().state()),before.store);
+ assert.equal(p.j.select(first.native_publication.token),oldLatest);
+ assert.ok(p.j.ack(2,()=>assert.fail('unserved metadata projection must not ACK')).error);
+ const recovered=publish(p,2);assert.equal(recovered.retry,undefined);
+ assert.equal(recovered.native_publication.token,'2:2');assert.equal(p.j.publishedThrough,2);assert.equal(p.j.failure,null);
+ cases.push({case:'single_owned_metadata_value_retries_without_poison',retry_reason:result.mark_retry_reason,
+  published_through:p.j.publishedThrough,acknowledged:p.store.acknowledged});
 }
 {
  const store=new context.Store({maxBytes:100});assert.throws(()=>store.append({sequence:1,payload:'x'.repeat(100)}),/event store byte budget exceeded/);

@@ -78,6 +78,12 @@ DLL 的相邻 `.build.json`、构建清单声明的全部运行时源码及 Quic
 具体构建、历史对账与实测范围见[PC ArkPie 事件后端](native-pc-native-hooks.md)。
 构建检查继续核对载荷摘要、包内 Python 和 worker 握手；交互式 WPF 检查由隔离 CI 执行。
 
+#### 托管 Windows 队列恢复夹具
+
+`queue-recovery` 使用同一提交的 DLL 源码与 `tests/native_queue_recovery_owned.py`。套件回执分别记录 `retained-then-raw` 和 `raw-then-retained`，每种顺序在一个自有进程内连续换代两次。两个场景都核对丢失回复后的原回执、首个新页前再次断管、旧窗口与 ACK 拒绝、真实 ACK 和结构性错误后的停用。宿主对账由 `tests/test_native_queue_recovery_lifecycle.py` 覆盖。
+
+恢复基线的负例已确认，同一个 ACK 序号在两个世代均获准。此运行的夹具和 DLL 源码提交均为 `72788b2291dcd10ab652d6aabe24e4983cce7b41`，其中 DLL 源码沿用 `805939a`。 [托管 Windows 基线回执](https://github.com/ChildeRolando/ArkDPS/actions/runs/46911974861)
+
 ## 验收
 
 日常开发按 [开发代理指南的本地验收规则](../AGENTS.md#运行与验收) 选择专项检查。下面的命令用于交互式验收，优先在隔离的 Windows CI 中运行。`--offline` 和独立的 state 目录只隔离游戏连接和数据，脚本仍会占用当前 Windows 桌面的鼠标。
@@ -111,6 +117,36 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 执行器用 `gh pr checks <PR>` 找到 `terminal-handoff` 的运行链接，再用 `gh run download <RUN_ID> --name native-terminal-handoff` 取回夹具提交、恢复提交、DLL 哈希、JSON、标准错误和退出码。回填对应运行链接及实测结果。退出码 `0` 证明产品夹具通过。首个完成查询为 `995` 时取消已完成，为 `996` 时观察到了仍在途的旧 I/O。
 
 同一回执也包含 `single`、`multiple`、`late-shared` 的独立 JSON、标准错误和退出码。对照四个时点时使用各例的 `terminal_ms`、`recovery_attempt_ms`、`old_io_completed_ms` 与 `first_next_sample_ms`，时间以该例的单调时钟起点计。
+
+### ArkPie 恢复候选包
+
+用 `gh workflow run windows.yml --ref <候选分支> -f arkpie_recovery_validation=true` 构建并验收同一便携 ZIP。Windows CI 从完整 ZIP 取出 ArkPie DLL 和构建清单，核对发行清单的源提交及包内 Python 观察器与候选源码的一致性，然后运行 `terminal-handoff`、`shutdown-receipts`、`queue-recovery`、`transport-recovery` 和 `replay-recovery`。
+
+`replay-recovery` 在自有进程中触发普通回调异常、空值异常、不可格式化异常、部分追加后异常、有效原生数据的 VM 复制分配失败，以及业务吞掉同类分配异常，验证队列换代、真实 ACK 与丢弃下界、旧窗口失效、同进程新事件和两次断管续接。分配案例使用实际 512 MiB QuickJS 堆上限和有效采集字节，原生复制失败后才释放测试填充。另一个 `dispatch-entry-vm` 案例在 packed record 构造前真实耗尽 VM 堆，要求业务回调未进入、原生异常身份可验证，随后沿同一钩子换代并继续确认新事件。真实原生读取边界违规继续验证为致命故障。此夹具验证包内 DLL 的恢复路径，实机异常的具体触发条件仍需对应日志证据。
+
+同一开关还运行原生引擎审计门禁，从固定摘要的离线缓存重新编译 QuickJS，执行 58 项受控回放、8 项采样发布、四组 QuickJS 属性及资源身份测试、四组生产 JS 百轮生命周期测试，以及配置分配回滚测试。58项包括原生provider异常身份与识别时堆快照、worker诊断节流/失败隔离/旧世代快照、请求转换异常的JS值释放、同记录继发错误及结构负例和首次reset失败诊断。结果在 `ci-native-engine-audit/` 中保留源码摘要、实际执行回执、日志和配置测试的 JUnit 结果，配置测试必须实际通过，跳过不算通过。包内队列套件另以真实 257 层调用和 17 个存活线程验证容量换代后的正常返回与继续收集；管道套件覆盖首次恢复选择回包丢失后的认证续接。
+
+`windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
+
+非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。VM在单消费者worker最多每10秒采样一次，不强制GC。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
+
+记录的 `utc` 是宿主发布诊断的时间，VM的实际采样时刻仍为 `sampled_at_qpc/qpc_frequency`。最近原生/管道失败摘要各自保留首次观测的epoch和UTC；重复发布不刷新原故障归属，换代后的checkpoint也不能把旧首因冒充新世代故障。
+
+`runtime_failure.provider_failure` 保存有限转换操作、首个原生异常类型、ticket/lease nonce；真实内存或栈资源错误可带识别当时的 `malloc_size`，它不是分配峰值。实际ZIP内回放夹具同时核对健康期VM快照、provider真实OOM首因和finally释放填充前的堆占用，随后验证同钩子恢复与原ACK约束。完整大局的VM趋势、覆盖/战绩对账和受控断管仍需用户实机验收；收口条件见[恢复合同](arkpie-recovery-protocol-plan.md#完成判据)。
+
+### 实机受控断管
+
+`368a14b` 原始便携 ZIP 没有断管按钮，也没有随包的触发脚本。独立入口为 [trigger_native_pipe_disconnect.py](../tools/trigger_native_pipe_disconnect.py)；它不修改便携包、DLL、来源程序或恢复协议。可将 Python 脚本及[命令入口](../tools/trigger_native_pipe_disconnect.cmd)复制到已解压的 `ArkDPS-1.0.0-rc.56-win-x64` 文件夹旁；命令入口亦可接收已解压的 `ArkDPS` 根目录作为首个参数。
+
+默认只检查目标；添加 `--disconnect` 才触发一次实际断管：
+
+```powershell
+& '<ArkDPS根目录>\python\python.exe' -I tools/trigger_native_pipe_disconnect.py --package-root '<ArkDPS根目录>' --disconnect
+```
+
+先正常采集并开启「调试模式」，在实际战斗产生事件时运行一次。保持游戏与 ArkDPS 都不重启，继续战斗15–30秒，不点击暂停、停止或手动重连。记录必须同时证明管道恢复成功及其后的真实新事件、ACK和同一来源；注入成功不等于恢复通过。准备阶段没有新事件时延后判断，不将其误报断流。
+
+工具从新鲜来源诊断、已配置游戏路径、精确候选Python路径及已校验staged DLL确定目标，拒绝不唯一、身份变化或过期目标；不读取认证token。它只复制服务器管道句柄，在本地副本调用[DisconnectNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-disconnectnamedpipe)，随后仅释放自己的资源，不使用 `DUPLICATE_CLOSE_SOURCE`，也不发送stop。元数据查询限制在自己的有界子进程内，超时不试断其它管道。Windows会丢弃管道内未读字节，续读及真实ACK边界由产品原有恢复协议保证，不能宣称传输字节无损。
 
 ## 许可与分发边界
 

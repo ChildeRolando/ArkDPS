@@ -21,6 +21,36 @@ def test_disabled_batch_never_reads_clock_or_emits():
     assert operation(owner) == 17
 
 
+def test_failed_diagnostic_predicate_runs_collection_without_diagnostic_work():
+    def failed_switch():
+        raise OSError('controlled diagnostic switch unavailable')
+
+    def forbidden(*_):
+        raise AssertionError('disabled diagnostics performed work')
+
+    owner = SimpleNamespace(_performance_timings=TimingWindow(failed_switch, forbidden,
+                            source='collector', clock=forbidden), collected=0)
+
+    @timing_batch
+    def operation(self):
+        self.collected += 1
+        return 'collected'
+
+    assert operation(owner) == 'collected' and owner.collected == 1
+
+
+@pytest.mark.parametrize('failure', [MemoryError('controlled memory'), InterruptedError('controlled cancel')])
+def test_fundamental_diagnostic_predicate_failure_remains_visible(failure):
+    def failed_switch():
+        raise failure
+
+    window = TimingWindow(failed_switch, lambda *_: None, source='collector')
+    with pytest.raises(type(failure)) as caught:
+        with window.batch():
+            pytest.fail('collection ran through a fundamental failure')
+    assert caught.value is failure
+
+
 def test_nested_wall_time_is_not_double_counted_and_context_is_restored():
     clock = [1]
     window = TimingWindow(lambda: True, lambda *_: None, source='collector', clock=lambda: clock[0])

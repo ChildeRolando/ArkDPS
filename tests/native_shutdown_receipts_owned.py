@@ -1,27 +1,15 @@
-"""Characterize the recovery baseline's fatal reply and stop receipt in owned processes."""
+"""Verify the recovery DLL's fatal reply and stop receipt in owned processes."""
 
 from argparse import ArgumentParser
 from hashlib import sha256
 import json
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 
 
-BASELINE = '805939a93ffd4785060ee0df305ac764eb49fe09'
-
-
-def verify_revision(baseline):
-    revision = subprocess.check_output(
-        ['git', '-C', str(baseline), 'rev-parse', 'HEAD'], text=True).strip()
-    if revision != BASELINE:
-        raise ValueError(f'Expected recovery baseline {BASELINE}, got {revision}')
-    changes = subprocess.check_output(
-        ['git', '-C', str(baseline), 'status', '--porcelain', '--untracked-files=no'], text=True)
-    if changes:
-        raise ValueError('Tracked recovery baseline files have changed')
+from native_owned_transport import HISTORICAL_RECOVERY, select_owned_recovery, verify_fixture_pair
 
 
 def verify_binary(baseline, binary):
@@ -81,7 +69,7 @@ def intercept_reply(pipe, before_read, *, drop):
     return receipt
 
 
-def fatal_case(fixture, binary, *, drop):
+def fatal_case(fixture, binary, *, drop, historical=False):
     from event_probe import ObserverReadRetry
     from native_pc.native_hook_source import NativePipe
     from native_transport_recovery_owned import fixture_source
@@ -95,6 +83,7 @@ def fatal_case(fixture, binary, *, drop):
     try:
         ready = pipe.request('initialize', token=fixture.token)
         assert ready['transport_resume_version'] == 1
+        selection = select_owned_recovery(pipe, ready, historical=historical)
         assert fixture.command('snapshot')['code']['Integer'] != original['Integer']
         wire = intercept_reply(pipe, lambda: fixture.command('benchmark', count=8), drop=drop)
         try:
@@ -102,7 +91,10 @@ def fatal_case(fixture, binary, *, drop):
         except ObserverReadRetry as exc:
             assert drop and not hasattr(exc, 'runtime_failure')
         except RuntimeError as exc:
-            assert not drop and exc.runtime_failure == wire['runtime_failure']
+            from metrics import sanitize_native_runtime_failure
+            # Owned fixture labels are intentionally outside the product hook
+            # allowlist. Compare the same finite diagnostic the client admits.
+            assert not drop and exc.runtime_failure == sanitize_native_runtime_failure(wire['runtime_failure'])
         else:
             raise AssertionError('a fatal projection produced a successful mark')
         first = wire['runtime_failure']
@@ -113,7 +105,8 @@ def fatal_case(fixture, binary, *, drop):
         assert fixture.process.poll() is None
     finally:
         pipe.close()
-    return {'first_cause_at_wire_boundary': first, 'host_received_first_reply': not drop,
+    return {'transport_selection': selection,
+            'first_cause_at_wire_boundary': first, 'host_received_first_reply': not drop,
             'physical_disable_observed': True, 'quiet_receipt_observed': False}
 
 
@@ -138,7 +131,7 @@ send({ready:true,fixture:'owned-shutdown-slow'});
 '''.replace('OFFSET', str(offset))
 
 
-def stop_case(fixture, binary):
+def stop_case(fixture, binary, *, historical=False):
     from event_probe import ObserverReadRetry
     from native_pc.native_hook_source import NativePipe
 
@@ -147,6 +140,7 @@ def stop_case(fixture, binary):
     pipe = NativePipe(fixture.pipe_name, fixture.identity['pid'])
     try:
         ready = pipe.request('initialize', token=fixture.token)
+        selection = select_owned_recovery(pipe, ready, historical=historical)
         assert ready['ready']['fixture'] == 'owned-shutdown-slow'
         assert fixture.command('snapshot')['code']['Slow'] != original['Slow']
         duration_ms = 1500
@@ -193,7 +187,8 @@ def stop_case(fixture, binary):
             assert pipe.request('stop', token=fixture.token) == stopped
         finally:
             pipe.close()
-    return {'physical_disable_while_in_flight': True, 'first_receipt_discarded': True,
+    return {'transport_selection': selection,
+            'physical_disable_while_in_flight': True, 'first_receipt_discarded': True,
             'active_before_stop': active_before_stop, 'disabled_after_ms': disabled_after_ms,
             'owned_call_duration_ms': duration_ms, 'successful_repeat_reads': 2, 'stop_receipt': stopped}
 
@@ -207,7 +202,8 @@ def main():
     parser.add_argument('case', choices=['fatal', 'fatal-dropped', 'stop'])
     args = parser.parse_args()
     baseline, binary = args.baseline.resolve(), args.binary.resolve()
-    verify_revision(baseline)
+    revision = verify_fixture_pair(baseline, __file__)
+    historical = revision == HISTORICAL_RECOVERY
     digest = verify_binary(baseline, binary)
     sys.path[:0] = [str(baseline), str(baseline / 'tests')]
     from native_pc.native_event_runtime.smoke import Fixture
@@ -216,12 +212,12 @@ def main():
         fixture = Fixture(Path(temporary), binary)
         try:
             if args.case == 'stop':
-                evidence = stop_case(fixture, binary)
+                evidence = stop_case(fixture, binary, historical=historical)
             else:
-                evidence = fatal_case(fixture, binary, drop=args.case == 'fatal-dropped')
+                evidence = fatal_case(fixture, binary, drop=args.case == 'fatal-dropped', historical=historical)
         finally:
             fixture.close()
-    print(json.dumps({'case': args.case, 'baseline': BASELINE, 'dll_sha256': digest,
+    print(json.dumps({'case': args.case, 'baseline': revision, 'dll_sha256': digest,
                       'fixture_sha256': sha256(Path(__file__).read_bytes()).hexdigest(), **evidence}, indent=2))
 
 

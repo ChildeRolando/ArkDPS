@@ -162,7 +162,7 @@ function validateNativeTerminalBindingPoint(candidate){
   &&statics.readPointer().equals(controller)&&candidate.native_generation===nativeGeneration;
 }
 let nativeCaptureMetadata=null,nativeCaptureModeEpoch=0;
-const nativeCaptureModeHistory=new Map();
+let nativeCaptureModeHistory=new Map();
 const nativeTerminalReplayRecords=new WeakMap();
 function capturedNativeTerminalRecord(record){
  return typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()&&record===__arkdpsReplayRecord()
@@ -235,29 +235,57 @@ function nativeSamplingCapturePlan(metadata,capabilities){
   metadata,capabilities);
 }
 const nativeCaptureColdBindings=new WeakMap();
-let nativeCaptureColdRebuilding=false;
+let nativeCaptureColdRebuilding=false,nativeCaptureColdScope=null;
 let nativeCaptureScopeRevision=0;
-const nativeCaptureScopes=new Map();
+let nativeCaptureScopes=new Map();
+function prepareNativeCaptureScope(cache,stage=nativeAutoStage,modeEpoch=nativeCaptureModeEpoch){
+ if(typeof __publishCaptureScope!=='function')throw new Error('native scope publisher unavailable');
+ const revision=nativeCaptureScopeRevision+1;
+ if(!Number.isSafeInteger(revision))throw new Error('native capture scope revision exhausted');
+ if(nativeCaptureScopes.size>=256)throw new Error('capture scope history budget exceeded');
+ const graph=nativeCaptureScopeGraph(cache,stage,clock,revision,modeEpoch);
+ const scopes=new Map(nativeCaptureScopes);scopes.set(revision,graph);
+ return {graph,scopes};
+}
+function commitNativeCaptureScope({graph,scopes}){
+ __arkdpsReplayDisallowQueueRecovery();
+ try{__publishCaptureScope(graph);}catch(error){
+  if(__arkdpsReplayActive())__arkdpsRejectReplayGraphCandidate(error,1);
+  throw error;
+ }
+ nativeCaptureScopes=scopes;nativeCaptureScopeRevision=graph.revision;
+ if(__arkdpsReplayActive())__arkdpsConfirmReplayGraph(1,graph.mode_epoch,graph.revision);
+}
 function publishNativeCaptureScope(){
  if(globalThis.arkdpsNativeAsyncCapture!==true)return;
- if(typeof __publishCaptureScope!=='function')throw new Error('native scope publisher unavailable');
- const revision=++nativeCaptureScopeRevision;
- if(!Number.isSafeInteger(revision))throw new Error('native capture scope revision exhausted');
- const graph=nativeCaptureScopeGraph(nativeAutoCache,nativeAutoStage,clock,revision);
- if(nativeCaptureScopes.size>=256)throw new Error('capture scope history budget exceeded');nativeCaptureScopes.set(revision,graph);
- __publishCaptureScope(graph);
+ if(__arkdpsReplayRecordFailed())return;
+ if(nativeCaptureColdRebuilding)nativeCaptureColdScope={cache:nativeAutoCache,stage:nativeAutoStage};
+ else commitNativeCaptureScope(prepareNativeCaptureScope(nativeAutoCache));
 }
 function captureModeState(){return {version:1,mode_epoch:nativeCaptureModeEpoch,desired_mode:nativeCaptureModeHistory.get(nativeCaptureModeEpoch)??nativeAutoDesiredMode,effective_mode:nativeAutoEffective?.mode??null};}
 function installCaptureMode(enabled,control){
  if(typeof enabled!=='boolean'||__arkdpsReplayActive())throw new Error('capture mode control during replay');
  if(!control||control.version!==1||!Number.isSafeInteger(control.mode_epoch)||control.mode_epoch!==nativeCaptureModeEpoch+1)throw new Error('invalid capture mode epoch');
  if(nativeCaptureModeHistory.size>=256)throw new Error('capture mode history budget exceeded');
- nativeCaptureModeHistory.set(control.mode_epoch,enabled?'all':'local');
- nativeCaptureModeEpoch=control.mode_epoch;nativeAutoDesiredMode=nativeCaptureModeHistory.get(nativeCaptureModeEpoch);
- publishNativeCaptureScope();const previous=[...nativeCapturePublications.values()].at(-1);if(previous)publishNativeCapturePublication(previous.binding);
+ const modeEpoch=control.mode_epoch,desired=enabled?'all':'local';
+ const receipt={version:1,mode_epoch:modeEpoch,desired_mode:desired,desired_mode_bit:enabled?1:0,effective_mode:nativeAutoEffective?.mode??null};
+ const history=new Map(nativeCaptureModeHistory);history.set(modeEpoch,desired);
+ if(globalThis.arkdpsNativeAsyncCapture===true){
+  const previous=[...nativeCapturePublications.values()].at(-1)?.binding;
+  const scope=previous&&!previous.native_autochess_context?prepareOrdinaryNativeCaptureScope(previous,modeEpoch)
+   :prepareNativeCaptureScope(nativeAutoCache,nativeAutoStage,modeEpoch);
+  const publication=previous?prepareNativeCapturePublication(previous,modeEpoch):null;
+  // The native producer still uses the old epoch. The worker can discard the
+  // unpublished target if either native graph publication fails.
+  __publishCaptureScope(scope.graph);
+  if(publication)__publishCapturePublication(publication.graph);
+  nativeCaptureScopes=scope.scopes;nativeCaptureScopeRevision=scope.graph.revision;
+  if(publication){nativeCapturePublications=publication.publications;nativeCapturePublicationRevision=publication.graph.revision;}
+ }
+ nativeCaptureModeHistory=history;nativeCaptureModeEpoch=modeEpoch;nativeAutoDesiredMode=desired;
  // A native invocation pins its entry epoch through its leave. A mode command
  // only installs immutable history; native producer swaps epoch after return.
- return captureModeState();
+ return receipt;
 }
 function retireCaptureGraphs(bounds){
  if(__arkdpsReplayActive()||!bounds||typeof bounds!=='object')throw new Error('invalid capture retirement');
@@ -270,13 +298,13 @@ function retireCaptureGraphs(bounds){
 function withCapturedMode(record,body){
  if(!__arkdpsReplayActive())return body();
  const epoch=record.facts?.mode_epoch;
- if(!Number.isSafeInteger(epoch)||!nativeCaptureModeHistory.has(epoch))__arkdpsReplayGap('captured mode epoch unavailable');
+ if(!Number.isSafeInteger(epoch)||!nativeCaptureModeHistory.has(epoch))__arkdpsReplayGap('captured mode epoch unavailable',undefined,13);
  nativeAutoDesiredMode=nativeCaptureModeHistory.get(epoch);
  try{return body();}finally{nativeAutoDesiredMode=nativeCaptureModeHistory.get(nativeCaptureModeEpoch);}
 }
 function capturedCollectionMode(read){
  const record=__arkdpsReplayRecord(),epoch=record.facts?.scope_mode_epoch;
- if(!Number.isSafeInteger(epoch)||!nativeCaptureModeHistory.has(epoch))__arkdpsReplayGap('captured scope mode epoch unavailable');
+ if(!Number.isSafeInteger(epoch)||!nativeCaptureModeHistory.has(epoch))__arkdpsReplayGap('captured scope mode epoch unavailable',undefined,13);
  return read(nativeCaptureModeHistory.get(epoch));
 }
 function captureNativeInvocationRead(scope,read){
@@ -286,7 +314,7 @@ function captureNativeInvocationRead(scope,read){
  if(scope.tid!==record.thread_id)throw new Error('cross-thread parent checkpoint');
  if(invocation===record.invocation_id)return __arkdpsReplayCheckpoint('body',record.checkpoint??0,read);
  const matches=(record.facts?.parent_checkpoints??[]).filter(point=>point.invocation_id===invocation);
- if(matches.length!==1||!Number.isSafeInteger(matches[0].checkpoint))__arkdpsReplayGap('missing exact parent checkpoint');
+ if(matches.length!==1||!Number.isSafeInteger(matches[0].checkpoint))__arkdpsReplayGap('missing exact parent checkpoint',undefined,6);
  return __arkdpsReplayCheckpoint('parent.body',matches[0].checkpoint,read);
 }
 const nativeContractSnapshots=new WeakSet();
@@ -808,9 +836,9 @@ function warmInactiveHeaderGeometry(cache,tuples){
    round:Object.freeze(['scope.open.4','scope.close.4'])});
  }catch(e){return null;}
 }
-function nativeCaptureScopeGraph(cache,stage,clockAddress,revision){
+function nativeCaptureScopeGraph(cache,stage,clockAddress,revision,modeEpoch=nativeCaptureModeEpoch){
  if(!Number.isSafeInteger(revision)||revision<=0)throw new Error('invalid capture scope revision');
- if(!cache||!stage)return sealNativeScopeGraph({version:1,revision,mode_epoch:nativeCaptureModeEpoch,raw_collection:'all',available:false,fields:[]});
+ if(!cache||!stage)return sealNativeScopeGraph({version:1,revision,mode_epoch:modeEpoch,raw_collection:'all',available:false,fields:[]});
  const fields=[];let next=1;
  const add=(role,address,bytes,guard,side,expected)=>fields.push({field_id:next++,phase:'checkpoint',role,root:'absolute',root_index:0,absolute_address:address.toString(),pointer_offsets:[],offset:0,bytes,kind:'bytes',required:true,guard_id:guard,guard_side:side,...(expected!==undefined?{expected}:{} )});
  add('scope.clock_open',clockAddress,12,1,'before');
@@ -850,14 +878,14 @@ function nativeCaptureScopeGraph(cache,stage,clockAddress,revision){
  add('scope.clock_close',clockAddress,12,1,'after');
  const before=fields.filter(f=>f.guard_side==='before'),after=fields.filter(f=>f.guard_side==='after');
  const ordered=[...before,...after];
- const graph=sealNativeScopeGraph({version:1,revision,mode_epoch:nativeCaptureModeEpoch,raw_collection:'all',available:true,fields:ordered,body_insertion_index:before.length,max_bytes:65536,max_reads:4096,
+ const graph=sealNativeScopeGraph({version:1,revision,mode_epoch:modeEpoch,raw_collection:'all',available:true,fields:ordered,body_insertion_index:before.length,max_bytes:65536,max_reads:4096,
   context:{autochess:enabled,stage_id:stageId,identity:{...identity},header_key:cache.headerKey,fingerprint:cache.fingerprint,roots:cache.roots,
    stage_pointer:stage.stagePointer.toString(),phase_address:cache.addresses.phase?.toString()??null,round_address:cache.addresses.round?.toString()??null}});
  if(enabled){const header=warmInactiveHeaderGeometry(cache,tuples);if(header)nativeWarmInactiveHeaders.set(graph,header);}
  return graph;
 }
 let nativeCapturePublicationRevision=0;
-const nativeCapturePublications=new Map();
+let nativeCapturePublications=new Map();
 function sealNativePublicationGraph(graph){
  return Object.freeze({...graph,chunks:Object.freeze(graph.chunks.map(chunk=>Object.freeze({...chunk,fields:scopeReadGeometry(chunk.fields)})))});
 }
@@ -890,7 +918,7 @@ function capturedGraphField(kind,graph,index,chunks,role,read,proof=null){
   return raw?read(raw):__arkdpsReplayWitness(role,()=>read(null));
  });
 }
-function publicationGuardFields(guards,stringClass,revision){
+function publicationGuardFields(guards,stringClass,revision,modeEpoch=nativeCaptureModeEpoch){
  const chunks=[];
  for(let start=0;start<guards.length;start+=60){
   const fields=[],part=guards.slice(start,start+60);let id=1;
@@ -904,7 +932,7 @@ function publicationGuardFields(guards,stringClass,revision){
   for(const field of fields)if(field.comparison===null)field.projection=true;
   chunks.push({schema_version:1,fields,max_bytes:131072,max_reads:4096});
  }
- return {version:1,revision,mode_epoch:nativeCaptureModeEpoch,raw_collection:'all',available:true,chunks};
+ return {version:1,revision,mode_epoch:modeEpoch,raw_collection:'all',available:true,chunks};
 }
 function snapshotPublicationGuards(guards){
  return Object.freeze(guards.map(guard=>{
@@ -913,6 +941,34 @@ function snapshotPublicationGuards(guards){
   else if(guard[0]==='block')copy[2]=Object.freeze(guard[2].map(row=>Object.freeze([...row])));
   return Object.freeze(copy);
  }));
+}
+function prepareNativeCapturePublication(binding,modeEpoch=nativeCaptureModeEpoch){
+ if(typeof __publishCapturePublication!=='function')throw new Error('native publication publisher unavailable');
+ const body=nativeAutoBodyCache?.body;
+ if(binding.native_autochess_context&&(binding.native_autochess_context.status!=='available'||!body?.allInputsGuarded||!body.read?.guards))return null;
+ const revision=nativeCapturePublicationRevision+1;
+ if(!Number.isSafeInteger(revision))throw new Error('publication revision exhausted');
+ if(nativeCapturePublications.size>=64)throw new Error('capture publication history budget exceeded');
+ const guards=snapshotPublicationGuards(binding.native_autochess_context?body.read.guards:[]);
+ // These are membership/account/text witnesses, not cached mutable HP. Every
+ // original input is re-read by the producer before this view can publish.
+ const graph=sealNativePublicationGraph(publicationGuardFields(guards,nativeCaptureMetadata.string_class,revision,modeEpoch));
+ const value={mode_epoch:modeEpoch,binding:JSON.parse(JSON.stringify(binding)),guards,graph};
+ const publications=new Map(nativeCapturePublications);publications.set(revision,value);
+ return {graph,publications};
+}
+function prepareOrdinaryNativeCaptureScope(binding,modeEpoch=nativeCaptureModeEpoch){
+ const roots=['controller','native','logger','stats','level'].map(k=>binding.native_identity[k]).join(':');
+ return prepareNativeCaptureScope({autochess:false,identity:binding.native_identity,roots,scopeGuards:[],addresses:{}},nativeAutoStage,modeEpoch);
+}
+function commitNativeCapturePublication({graph,publications}){
+ __arkdpsReplayDisallowQueueRecovery();
+ try{__publishCapturePublication(graph);}catch(error){
+  if(__arkdpsReplayActive())__arkdpsRejectReplayGraphCandidate(error,2);
+  throw error;
+ }
+ nativeCapturePublications=publications;nativeCapturePublicationRevision=graph.revision;
+ if(__arkdpsReplayActive())__arkdpsConfirmReplayGraph(2,graph.mode_epoch,graph.revision);
 }
 function publishNativeCapturePublication(binding,capturedRecord=null){
  if(globalThis.arkdpsNativeAsyncCapture!==true)return;
@@ -923,25 +979,13 @@ function publishNativeCapturePublication(binding,capturedRecord=null){
   // nativeBindingPoint's in-progress result and caller copies remain barred.
   if(capturedRecord!==__arkdpsReplayRecord()||nativeCaptureColdBindings.get(capturedRecord)!==binding)return;
  }else if(capturedRecord!==null)return;
- if(typeof __publishCapturePublication!=='function')throw new Error('native publication publisher unavailable');
- const body=nativeAutoBodyCache?.body;
- if(!binding)return;
- if(binding.native_autochess_context&&(binding.native_autochess_context.status!=='available'||!body?.allInputsGuarded||!body.read?.guards))return;
- if(!binding.native_autochess_context){
-  const roots=['controller','native','logger','stats','level'].map(k=>binding.native_identity[k]).join(':');
-  const graph=nativeCaptureScopeGraph({autochess:false,identity:binding.native_identity,roots,scopeGuards:[],addresses:{}},nativeAutoStage,clock,++nativeCaptureScopeRevision);
-  if(nativeCaptureScopes.size>=256)throw new Error('capture scope history budget exceeded');nativeCaptureScopes.set(graph.revision,graph);__publishCaptureScope(graph);
- }
- const revision=++nativeCapturePublicationRevision;
- if(!Number.isSafeInteger(revision))throw new Error('publication revision exhausted');
- const guards=snapshotPublicationGuards(binding.native_autochess_context?body.read.guards:[]);
- // These are membership/account/text witnesses, not cached mutable HP. Every
- // original input is re-read by the producer before this view can publish.
- const graph=sealNativePublicationGraph(publicationGuardFields(guards,nativeCaptureMetadata.string_class,revision));
- const value={mode_epoch:nativeCaptureModeEpoch,binding:JSON.parse(JSON.stringify(binding)),guards,graph};
- if(nativeCapturePublications.size>=64)throw new Error('capture publication history budget exceeded');
- nativeCapturePublications.set(revision,value);
- __publishCapturePublication(graph);
+ if(__arkdpsReplayRecordFailed()||!binding)return;
+ const coldScope=nativeCaptureColdRebuilding?nativeCaptureColdScope:null;
+ const scope=!binding.native_autochess_context?prepareOrdinaryNativeCaptureScope(binding)
+  :coldScope===null?null:prepareNativeCaptureScope(coldScope.cache,coldScope.stage);
+ const publication=prepareNativeCapturePublication(binding);
+ if(scope)commitNativeCaptureScope(scope);
+ if(publication)commitNativeCapturePublication(publication);
 }
 function capturedGuardValue(guard,role,geometry=null,chunks=null,proof=null){
  const slot=geometry?.slots[role],field=geometry?.fields[slot];
@@ -1051,14 +1095,14 @@ function nativeInactiveToken(record){
 }
 function rememberNativeInactiveSample(when,record,point){
  const token=nativeInactiveToken(record);
- if(!token||!point||point.token!==token||point.record!==record||!nativeInactivePointAllowed(point)||
+ if(!token||!point||nativeInactiveRecords.get(record)!==point||point.token!==token||!nativeInactivePointAllowed(point)||
     !when||point.frame!==when.frame||point.game_time!==when.game_time)return false;
  nativeInactiveSamples.set(when,point);return true;
 }
 function omitNativeInactiveEvent(when){
  if(!when||typeof when!=='object')return false;
  const point=nativeInactiveSamples.get(when);
- return !!point&&point.token===nativeInactiveToken(point.record)&&point.frame===when.frame&&
+ return !!point&&__arkdpsReplayActive()&&point.token===nativeInactiveToken(__arkdpsReplayRecord())&&point.frame===when.frame&&
   point.game_time===when.game_time&&nativeInactivePointAllowed(point);
 }
 // Activity needs no retired logger/level/member data. It still requires two
@@ -1108,7 +1152,7 @@ function capturedWarmInactivePoint(graph){
  if(roots.some(field=>!field)||clocks.some(field=>!field)||roots[0].guard_id!==roots[1].guard_id||clocks[0].guard_id!==clocks[1].guard_id)return null;
  const header=nativeWarmInactiveHeaders.get(graph),compiled=header?compileCapturedScopeReads(graph):null;
  const readHeader=header?((side,when)=>{
-  if(__arkdpsReplay.structural.length)return null;
+  if(__arkdpsReplay.structuralFailed||__arkdpsReplay.structural.length)return null;
   const index=side==='open'?0:1,roles=['scope.open.2','scope.close.2',
    'scope.stage_text.before','scope.stage_text.after',...header.guards.flat(),
    ...['controller.class','controller.native','controller.logger','controller.level','native.owner',
@@ -1130,7 +1174,7 @@ function capturedWarmInactivePoint(graph){
    return __arkdpsReplayWitness(states[index].role,()=>controller.add(0x228).readS32());
   }));
  },side=>__arkdpsReplayWitness(clocks[side==='open'?0:1].role,()=>checkedNativeView(clockAddress,12)),readHeader);
- if(__arkdpsReplay.structural.length||point?.noncombat_header&&__arkdpsReplay.native&&
+ if(__arkdpsReplay.structuralFailed||__arkdpsReplay.structural.length||point?.noncombat_header&&__arkdpsReplay.native&&
     (typeof __nativeReplayHealthy!=='function'||__nativeReplayHealthy()!==true))return null;
  return point;
 }
@@ -1188,7 +1232,10 @@ function capturedNativeScopePoint(when){
  }
  if(state===closingState&&[0,1].includes(state)){
   const token=nativeInactiveToken(record);
-  if(token)rememberNativeInactiveSample(when,record,{record,token,state,frame:when.frame,game_time:when.game_time});
+  if(token){
+   const point={token,state,frame:when.frame,game_time:when.game_time};nativeInactiveRecords.set(record,point);
+   rememberNativeInactiveSample(when,record,point);
+  }
   return null;
  }
  if(!graph.context.autochess){if(state!==2&&state!==3)return null;return undefined;}
@@ -1202,7 +1249,10 @@ function capturedNativeScopePoint(when){
   // Only a declared, positively closed inactive state may supersede a failed
   // full roster/retired-root comparison. Structural replay failures stay sticky.
   try{const token=nativeInactiveToken(record),point=token?capturedWarmInactivePoint(graph):null;
-   if(point&&rememberNativeInactiveSample(when,record,{...point,record,token}))return null;
+   if(point){
+    const owned={...point,token};nativeInactiveRecords.set(record,owned);
+    if(rememberNativeInactiveSample(when,record,owned))return null;
+   }
   }catch(inactiveError){/* Preserve the original rejection and replay gaps. */}
   noteCapturedScopeRejection(when,record,3,error);
   throw error;
@@ -1252,13 +1302,15 @@ function prepareCapturedColdBinding(record){
  if(nativeCaptureColdRebuilding)__arkdpsReplayGap('recursive cold binding');
  const rememberInactive=point=>{
   const token=nativeInactiveToken(record);
-  if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
+  // QuickJS weak maps strongly mark their values. A record back-reference
+  // would keep the weak key alive even after an explicit cycle collection.
+  if(token&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,token});
  };
  if(record.facts.zero_finish_cold===true&&record.edge==='entry'&&record.publication_request==='0'){
   // A burst of proven cleanup must not spend a graph revision per callback.
   let inactive=null;
   __arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,false,point=>{inactive=point;},true));
-  if(inactive?.frame===0&&inactive.game_time===0&&__arkdpsReplay.structural.length===0&&
+  if(inactive?.frame===0&&inactive.game_time===0&&!__arkdpsReplay.structuralFailed&&__arkdpsReplay.structural.length===0&&
      (!__arkdpsReplay.native||__nativeReplayHealthy()===true)){
    rememberInactive(inactive);
    if(nativeInactiveRecords.has(record)){
@@ -1269,18 +1321,27 @@ function prepareCapturedColdBinding(record){
  }
  // Never validate an old body's addresses against a newly discovered scope.
  // Its complete tree was copied in THIS native record, under fresh roots/clock.
+ const previousStage=nativeAutoStage,previousScope=nativeAutoScope,previousMode=nativeAutoEffective,previousBinding=nativeLastBinding;
+ const discardCandidate=()=>{
+  nativeCaptureColdBindings.delete(record);nativeInactiveRecords.delete(record);
+  discardAutoChessBody();nativeAutoCache=null;
+  nativeAutoStage=previousStage;nativeAutoScope=previousScope;nativeAutoEffective=previousMode;nativeLastBinding=previousBinding;
+ };
  discardAutoChessBody();nativeAutoCache=null;
  nativeCaptureColdRebuilding=true;
  try{
   const binding=__arkdpsReplayPoint('cold.body',()=>nativeBindingPoint(null,true,rememberInactive));
+  if(__arkdpsReplayRecordFailed()){discardCandidate();return null;}
   if(!binding&&!nativeInactiveRecords.has(record)){
    try{const token=nativeInactiveToken(record),point=token?capturedColdInactivePoint():null;
-    if(point&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,record,token});
+    if(point&&nativeInactivePointAllowed(point))nativeInactiveRecords.set(record,{...point,token});
    }catch(inactiveError){/* Missing or changed activity evidence remains unknown. */}
   }
+  if(__arkdpsReplayRecordFailed()){discardCandidate();return null;}
   const owned=binding?JSON.parse(JSON.stringify(binding)):null;
   nativeCaptureColdBindings.set(record,owned);
   if(owned)publishNativeCapturePublication(owned,record);
   return owned;
- }finally{nativeCaptureColdRebuilding=false;}
+ }catch(error){discardCandidate();throw error;}
+ finally{nativeCaptureColdScope=null;nativeCaptureColdRebuilding=false;}
 }

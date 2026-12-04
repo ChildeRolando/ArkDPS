@@ -81,7 +81,7 @@ def test_runtime_failure_strips_all_extra_text_and_accepts_null_record():
 
 
 @pytest.mark.parametrize('key,value', [
-    ('version', True), ('stage', True), ('stage', 0), ('stage', 11),
+    ('version', True), ('stage', True), ('stage', 0), ('stage', 12),
     ('cause', True), ('cause', 5), ('json_exception_id', True),
     ('json_exception_id', 99), ('json_exception_id', 600),
     ('record', {}), ('record', dict(ticket='01', hook_id=0, edge=0)),
