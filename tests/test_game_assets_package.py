@@ -241,6 +241,131 @@ def test_full_package_keeps_verified_coverage_with_expected_ids_and_evidence(tmp
 
 
 @pytest.mark.parametrize('previous', [False, True])
+@pytest.mark.parametrize('override', ['none', 'existing-id', 'new-id', 'with-basis'])
+def test_full_zip_rejects_overrides_added_to_current_snapshot(
+        tmp_path, monkeypatch, previous, override):
+    candidate, result = verified_candidate(tmp_path / 'inputs')
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    invalid = override != 'none'
+    injected_id = 'char_unreviewed' if override == 'new-id' else OPERATOR
+    if invalid:
+        def damage(header):
+            row = {'name': 'Unreviewed name'}
+            if override == 'with-basis':
+                row['basis'] = 'a label is not a serialized reviewed source'
+            header['unit_overrides'] = {'operator': {injected_id: row}}
+        rewrite(candidate, damage)
+    candidate_before = (candidate / game_assets.MANIFESTS[0]).read_bytes()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if previous else None)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == ('candidate' if not invalid else
+                                    'previous_snapshot' if previous else 'empty_catalog')
+    assert bool(receipt['rejected']) == invalid
+    assert receipt['status'] == ('degraded' if invalid else 'ready')
+    if invalid:
+        assert 'unit_overrides' in receipt['rejected'][0]['reason']
+        assert receipt['rejected'][0]['selection'] == 'candidate'
+        assert receipt['version'] != sha256(candidate_before).hexdigest()
+        if previous:
+            assert receipt['version'] == old_version
+    else:
+        assert receipt['version'] == result['version']
+        assert receipt['coverage'] == result['coverage'] and not receipt['warnings']
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        root = tmp_path / 'installed/ArkDPS/collector'
+        library = game_assets.load_snapshot(root)
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert library.resolve_unit(OPERATOR).name == (
+            'Verified name' if not invalid else '当前阿米娅' if previous else OPERATOR)
+        assert library.resolve_unit('char_unreviewed').name == 'char_unreviewed'
+        header = json.loads((root / game_assets.MANIFESTS[0]).read_bytes())
+        assert not any(header['unit_overrides'].values())
+        if not invalid:
+            ref, = header['provenance']['operator'][OPERATOR]['display']
+            assert header['sources'][ref]['sha256'] == sha256((tmp_path / 'inputs/characters').read_bytes()).hexdigest()
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert (candidate / game_assets.MANIFESTS[0]).read_bytes() == candidate_before
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+
+
+def test_full_zip_keeps_reviewed_legacy_override(tmp_path, monkeypatch):
+    candidate = tmp_path / 'legacy'
+    write_snapshot(candidate)
+    rewrite(candidate, lambda header: header.update(unit_overrides={
+        'operator': {OPERATOR: {'name': 'Reviewed legacy name', 'basis': 'legacy reviewed correction'}}}))
+    before = (candidate / game_assets.MANIFESTS[0]).read_bytes()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'candidate' and not receipt['rejected']
+    assert receipt['status'] == 'degraded' and receipt['coverage']['expected'] is None
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        library = game_assets.load_snapshot(tmp_path / 'installed/ArkDPS/collector')
+        assert library.resolve_unit(OPERATOR).name == 'Reviewed legacy name'
+        assert library.version == receipt['version'] == sha256(before).hexdigest()
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert (candidate / game_assets.MANIFESTS[0]).read_bytes() == before
+
+
+@pytest.mark.parametrize('previous', [False, True])
+@pytest.mark.parametrize('omit_warning', [False, True])
+def test_full_zip_reports_expected_stage_without_catalog_row(
+        tmp_path, monkeypatch, previous, omit_warning):
+    missing = 'Activities/Fixture/level_missing'
+    inputs = tmp_path / 'inputs'
+    inputs.mkdir()
+    candidate, old = tmp_path / 'candidate', tmp_path / 'old'
+    write_snapshot(old)
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    expected = {category: [] for category in CATEGORIES}
+    expected['stage'] = [STAGE, 'fixture_01#f#', missing]
+    result = update_game_assets(TARGET, [lock(inputs, 'stages', 'stages', stage('New stage'))],
+                                candidate, expected=expected)
+    assert result['version'], result['error']
+    assert result['coverage']['status'] == 'partial'
+    header = json.loads((candidate / game_assets.MANIFESTS[0]).read_bytes())
+    expected_warnings = [w for w in header['warnings'] if w['id'] == missing]
+    assert len(expected_warnings) == 1
+    assert expected_warnings[0]['code'] == 'missing_name'
+    assert expected_warnings[0]['fallback'] == 'short_code'
+    if omit_warning:
+        rewrite(candidate, lambda header: header.update(
+            warnings=[w for w in header['warnings'] if w['id'] != missing]))
+    candidate_before = (candidate / game_assets.MANIFESTS[0]).read_bytes()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if previous else None)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'candidate' and not receipt['rejected']
+    assert receipt['coverage'] == result['coverage'] and receipt['status'] == 'degraded'
+    assert [w for w in receipt['warnings'] if w['id'] == missing] == expected_warnings
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        root = tmp_path / 'installed/ArkDPS/collector'
+        installed_receipt = json.loads((root / 'game-assets-build.json').read_bytes())
+        assert installed_receipt == receipt
+        library = game_assets.load_snapshot(root)
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert library.resolve_stage(STAGE).name == 'New stage'
+        display = library.resolve_stage(missing)
+        assert display.raw == missing and display.label == 'missing' and not display.known
+        header = json.loads((root / game_assets.MANIFESTS[0]).read_bytes())
+        catalog = json.loads((root / header['stage_catalog']).read_bytes())
+        assert missing not in catalog['stages'] and missing not in catalog.get('aliases', {})
+        assert (root / game_assets.MANIFESTS[0]).read_bytes() == candidate_before
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert (candidate / game_assets.MANIFESTS[0]).read_bytes() == candidate_before
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+
+
+@pytest.mark.parametrize('previous', [False, True])
 @pytest.mark.parametrize('fault', ['valid', 'missing-inputs', 'missing-name-input',
                                  'invalid-name-input', 'null-inputs', 'list-inputs'])
 def test_full_zip_validates_retained_aggregate_input_digests(

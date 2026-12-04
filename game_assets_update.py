@@ -832,6 +832,10 @@ def _validate_package_evidence(header, snapshot):
     current = 'target' in header or any(
         _CURRENT_SOURCE_FIELDS & record.keys() for record in snapshot.sources.values())
     if current:
+        # The updater serializes reviewed names into catalogs with their origins.
+        # Legacy overrides must pass through that conversion before current packaging.
+        if any(header['unit_overrides'].values()):
+            raise ValueError('current asset snapshot must serialize unit_overrides with reviewed sources')
         for key, value in snapshot.values.items():
             category, native_id, field = key
             displayed = (any(value[2:] if category == 'stage' else value)
@@ -841,7 +845,7 @@ def _validate_package_evidence(header, snapshot):
     coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
     # Older snapshots explicitly leave target coverage unknown.
     if coverage == {'status': 'unverified', 'expected': None}:
-        return
+        return {}
     if (not isinstance(coverage, dict) or set(coverage) != {'status', 'categories'}
             or not isinstance(coverage['categories'], dict)
             or set(coverage['categories']) != set(CATEGORIES)):
@@ -880,6 +884,7 @@ def _validate_package_evidence(header, snapshot):
                 verified.add(key)
     if coverage != _coverage(expected, snapshot.values, verified, conflicts):
         raise ValueError('asset coverage status or ID partitions are inconsistent')
+    return expected
 
 
 def stage_game_assets(destination, *, previous_root, candidate_root=None):
@@ -910,7 +915,7 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
                 previous.__dict__.update(previous._load(manifest))
                 raw = _member(root, manifest).read_bytes()
                 header = _json(raw)
-                _validate_package_evidence(header, previous)
+                expected = _validate_package_evidence(header, previous)
                 if not isinstance(header.get('warnings', []), list):
                     raise ValueError('invalid asset warning report')
                 files = header['files']
@@ -947,11 +952,13 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
             (staging / 'update-report.json').unlink()
             selected = 'empty_catalog'
             header = _json((staging / MANIFESTS[0]).read_bytes())
+            expected = {}
         snapshot = _Previous(staging)
         if snapshot.invalid:
             raise ValueError('invalid staged asset snapshot')
         version = snapshot.version
-        warnings = list(snapshot.warning_reports)
+        warnings = [*snapshot.warning_reports,
+                    *_missing(snapshot.values, snapshot.origins, {}, expected, set())]
         warnings.extend(_warning('snapshot_rejected', ('catalog', None, ''), [],
                                  item['reason'], selected) for item in rejected)
         coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
