@@ -1,0 +1,375 @@
+"""Prepare the fixed ARK-39 inputs for ARK-41 without running any payload."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+import stat
+import sys
+import tempfile
+from zipfile import BadZipFile, ZipFile
+
+from native_pc.internal_entry import portable_manifest
+from native_pc.native_hook_source import native_hook_binary
+from native_pc.probe_native_pc import verify_build
+
+
+LAB_ROOT = Path('D:/ArkDPS-ARK40/CN-2.8.01')
+PREFLIGHT = 'ark39-preflight.json'
+PREFLIGHT_SHA256 = '2d340ee93a60cb472662eb0487584a46aaad884a86594b08bd8c091ba8df6ebe'
+REPRO = 'ark39-repro.md'
+REPRO_SHA256 = '3cdedf82fd638942cbe7365538e6054c78dd7e8cb87c9856d5731af8bdf51ddf'
+BLOCK_SIZE = 1024 * 1024
+FREE_RESERVE = 20 * 1024**3
+GROUP_PLUGINS = {
+    'A': ('web_bridge.dll', 'BetterBattle.dll'),
+    'B': ('web_bridge.dll', 'BetterBattle.dll', 'damage_meter.dll'),
+}
+FRAMEWORK_RUN_FILES = {
+    'BetterBattle.status': 'Prior BetterBattle status snapshot',
+    'battle_operations.json': 'Prior battle operation record',
+    'battle_timeline.json': 'Prior battle timeline record',
+    'cache/betterbattle-45320-1.dll': 'Prior process 45320 shadow DLL',
+    'cache/web_bridge-45320-2.dll': 'Prior process 45320 shadow DLL',
+    'cache/damage_meter-45320-3.dll': 'Prior process 45320 shadow DLL',
+    'exports/damage-45320-1.csv': 'Prior process 45320 damage export',
+    'logs/ArkFramework.log': 'Prior framework log',
+}
+OFFLINE_STATUS = {
+    'execution_ready': False,
+    'runtime_ready': False,
+    'bootstrap_observation': 'not_executed',
+    'normal_terminal': 'unverified',
+}
+
+
+def stream_sha256(stream):
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(BLOCK_SIZE), b''):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def file_sha256(path):
+    with path.open('rb') as stream:
+        return stream_sha256(stream)
+
+
+def require_digest(expected, actual, label):
+    if actual != expected:
+        raise ValueError(f'{label} SHA-256 mismatch: expected {expected}, got {actual}')
+
+
+def read_pinned_small_file(path, expected):
+    with path.open('rb') as stream:
+        data = stream.read(BLOCK_SIZE + 1)
+    if len(data) > BLOCK_SIZE:
+        raise ValueError(f'{path.name} exceeds the input size limit')
+    require_digest(expected, hashlib.sha256(data).hexdigest(), path.name)
+    return data
+
+
+def archive_members(archive, root):
+    """Validate every member before writing, using Windows path semantics."""
+    entries = {}
+    spellings = {}
+    for member in archive.infolist():
+        directory = member.is_dir()
+        name = member.filename.removesuffix('/') if directory else member.filename
+        parts = name.split('/')
+        mode = stat.S_IFMT(member.external_attr >> 16)
+        if (member.orig_filename != member.filename or parts[0] != root
+                or (len(parts) == 1 and not directory)
+                or mode not in (0, stat.S_IFDIR if directory else stat.S_IFREG)
+                or member.external_attr & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or any(not part or part.endswith(('.', ' ')) or re.search(r'[<>:"\\|?*\x00-\x1f]', part)
+                       or PureWindowsPath(part).is_reserved() for part in parts)):
+            raise ValueError(f'unsafe ZIP member: {member.orig_filename!r}')
+        if name in entries:
+            raise ValueError(f'duplicate ZIP member: {name!r}')
+        entries[name] = member
+        for length in range(1, len(parts) + 1):
+            prefix = '/'.join(parts[:length])
+            if spellings.setdefault(prefix.casefold(), prefix) != prefix:
+                raise ValueError(f'case-conflicting ZIP member: {name!r}')
+
+    for name in entries:
+        parent, _, _ = name.rpartition('/')
+        while parent:
+            if parent in entries and not entries[parent].is_dir():
+                raise ValueError(f'file/directory conflict in ZIP: {name!r}')
+            parent, _, _ = parent.rpartition('/')
+    return {name[len(root) + 1:]: member for name, member in entries.items() if name != root}
+
+
+def verify_archive(stream, pin):
+    stream.seek(0)
+    require_digest(pin['sha256'], stream_sha256(stream), pin['archive'])
+    stream.seek(0)
+
+
+def extract(archive, members, destination, exclusions):
+    files = {}
+    destination.mkdir()
+    for name, member in members.items():
+        if name in exclusions:
+            continue
+        path = destination / name
+        if member.is_dir():
+            path.mkdir(parents=True, exist_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(member) as source, path.open('xb') as target:
+            shutil.copyfileobj(source, target, BLOCK_SIZE)
+        files[name] = file_sha256(path)
+    return files
+
+
+def verify_client(game, preflight):
+    expected = preflight['local_disk_only'][preflight['selected_client_channel']]
+    for check in expected['files']:
+        path = game / check['file']
+        if path.resolve(strict=True) != path:
+            raise ValueError(f'client fingerprint must be read from the approved game tree: {path}')
+    build, _ = verify_build(game)
+    if not build.get('known_build') or not build.get('amd64') or build.get('source_build') != expected['source_build']:
+        raise ValueError(f'client build does not match the fixed CN PC 2.8.01 build: {build}')
+    if {row['file']: row['sha256'] for row in build['files']} != {
+            row['file']: row['sha256'] for row in expected['files']}:
+        raise ValueError('client file hashes differ from ARK-39 preflight')
+    return build
+
+
+def verify_members(files, pin):
+    for name, expected in pin['members_sha256'].items():
+        require_digest(expected, files.get(name), f'{pin["archive"]}:{name}')
+
+
+def package_identity(candidate, files, pin):
+    collector = candidate / 'collector'
+    manifest = portable_manifest(collector)
+    if manifest is None or manifest.get('head') != pin['head'] or 'v' + manifest['version'] != pin['tag']:
+        raise ValueError('candidate release manifest does not match the fixed head and version')
+    observed = {name: digest for name, digest in files.items() if name != 'metadata/release.json'}
+    if observed != manifest['files']:
+        mismatch = sorted(name for name in observed.keys() | manifest['files'].keys()
+                          if observed.get(name) != manifest['files'].get(name))
+        raise ValueError(f'candidate release inventory mismatch: {mismatch[:10]}')
+    verify_members(files, pin)
+    binary = native_hook_binary(collector)
+    component = manifest['native_pc_native_hooks']
+    if (component['scope'] != 'official-pc'
+            or binary.relative_to(candidate).as_posix() not in pin['members_sha256']):
+        raise ValueError('candidate does not contain the fixed production ArkPie component')
+    return {
+        'head': manifest['head'],
+        'version': manifest['version'],
+        'embedded_python_version': manifest['python'],
+        'binary_scope': component['scope'],
+        'provider': component['provider'],
+        'protocol': component['protocol'],
+        'release_manifest_sha256': files['metadata/release.json'],
+        'payload_sha256': {name: files[name] for name in pin['members_sha256']},
+    }
+
+
+def future_plan(candidate, framework, output, game, head, scene_name, stage):
+    # Descriptive argv only. The dynamic arguments stay unresolved here.
+    return {
+        'capture_argv': [str(candidate / 'python/python.exe'), str(candidate / 'collector/app.py'),
+                         '--platform', 'native_pc', '--native-game-root', str(game),
+                         '--native-pc-event-backend', 'native', '--expect-head', head,
+                         '--stage', stage, '--capture-seconds', '240', '--wait-battle-seconds', '600',
+                         '--require-events', '--require-progress', '--output-dir', str(output),
+                         '--stop-file', str(output / 'STOP')],
+        'framework_loader': {
+            'executable': str(framework / 'ArkFrameworkLoader.exe'),
+            'pid_argument': '--pid',
+            'report_argv': ['--report', str(output / 'loader.json')],
+        },
+        'framework_replay_command': f'replay start {scene_name}',
+        'event_verification': {
+            'argv_prefix': ['python', '-m', 'acceptance.verify_live_events', str(output)],
+            'cwd_required_head': head,
+            'session_argument': '--native-session',
+        },
+        'runtime_bindings_required': {
+            'pid': 'Dedicated client PID matched to this capture READY.json',
+            'process_birth_filetime': 'Same dedicated client creation time matched to READY.json',
+            'scene_generation': 'Generation observed by the framework for this replay',
+            'native_session': 'Exact current native battle scope recorded by capture',
+        },
+    }
+
+
+def write_json(path, data):
+    pending = path.with_suffix('.pending')
+    with pending.open('x', encoding='utf-8', newline='\n') as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
+        stream.write('\n')
+    pending.rename(path)
+
+
+def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT):
+    lab_root = lab_root.absolute()
+    if lab_root.resolve(strict=True) != lab_root:
+        raise ValueError('approved lab root must not be redirected')
+    if output_name is not None:
+        if re.fullmatch(r'ark41-prepare-[a-zA-Z0-9-]{1,48}', output_name) is None:
+            raise ValueError('output name must be a single ark41-prepare-* directory name')
+        output = lab_root / output_name
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(f'output already exists: {output}')
+
+    preflight = json.loads(read_pinned_small_file(inputs / PREFLIGHT, PREFLIGHT_SHA256))
+    read_pinned_small_file(inputs / REPRO, REPRO_SHA256)
+    candidate_pin, framework_pin, scene_pin = (preflight[key] for key in ('candidate', 'framework', 'scene'))
+    scene_name = scene_pin['file']
+    scene_bytes = read_pinned_small_file(inputs / scene_name, scene_pin['sha256'])
+    scene = json.loads(scene_bytes)
+    game = lab_root / 'game'
+    build = verify_client(game, preflight)
+
+    with (inputs / candidate_pin['archive']).open('rb') as candidate_stream, \
+            (inputs / framework_pin['archive']).open('rb') as framework_stream:
+        verify_archive(candidate_stream, candidate_pin)
+        verify_archive(framework_stream, framework_pin)
+        with ZipFile(candidate_stream) as candidate_zip, ZipFile(framework_stream) as framework_zip:
+            candidate_members = archive_members(candidate_zip, 'ArkDPS')
+            framework_members = archive_members(framework_zip, 'ArkFramework')
+            if scene_name.casefold() in {name.casefold() for name in framework_members}:
+                raise ValueError(f'scene conflicts with a framework ZIP member: {scene_name}')
+            # Allow for both groups, filesystem allocation overhead and receipt files.
+            expanded = 2 * sum(member.file_size for member in
+                               (*candidate_members.values(), *framework_members.values()))
+            if shutil.disk_usage(lab_root).free < FREE_RESERVE + expanded + 128 * BLOCK_SIZE:
+                raise ValueError('insufficient free space for preparation and the 20 GiB reserve')
+            if output_name is None:
+                output = Path(tempfile.mkdtemp(prefix='ark41-prepare-', dir=lab_root))
+            else:
+                output.mkdir()
+            try:
+                receipt, inventory = prepare_groups(output, candidate_zip, candidate_members,
+                                                    framework_zip, framework_members, preflight,
+                                                    scene_bytes, scene, game, build)
+                receipt['inputs']['directory'] = str(inputs.resolve())
+                verify_archive(candidate_stream, candidate_pin)
+                verify_archive(framework_stream, framework_pin)
+                inventory_path = output / 'inventory.json'
+                write_json(inventory_path, inventory)
+                receipt['inventory'] = {'file': inventory_path.name, 'sha256': file_sha256(inventory_path)}
+                receipt['free_bytes_before_receipt'] = shutil.disk_usage(lab_root).free
+                if receipt['free_bytes_before_receipt'] < FREE_RESERVE + BLOCK_SIZE:
+                    raise ValueError('20 GiB free space reserve would be exhausted')
+                write_json(output / 'prepare-result.json', receipt)
+            except (OSError, ValueError, RuntimeError, BadZipFile) as error:
+                failure_path = output / 'prepare-failure.json'
+                try:
+                    write_json(failure_path, {
+                        **OFFLINE_STATUS, 'status': 'prepare_failed', 'error': str(error),
+                    })
+                except OSError as write_error:
+                    raise RuntimeError(f'{error}; could not write {failure_path}: {write_error}') from error
+                raise RuntimeError(f'{error}; failure receipt: {failure_path}') from error
+    return output / 'prepare-result.json'
+
+
+def prepare_groups(output, candidate_zip, candidate_members, framework_zip, framework_members,
+                   preflight, scene_bytes, scene, game, build):
+    candidate_pin, framework_pin, scene_pin = (preflight[key] for key in ('candidate', 'framework', 'scene'))
+    scene_name = scene_pin['file']
+    present_exclusions = FRAMEWORK_RUN_FILES.keys() & framework_members.keys()
+    exclusions = {}
+    for name in sorted(present_exclusions | {'plugins/damage_meter.dll'}):
+        with framework_zip.open(framework_members[name]) as stream:
+            exclusions[name] = {
+                'sha256': stream_sha256(stream),
+                'groups': ['A', 'B'] if name in present_exclusions else ['A'],
+                'reason': FRAMEWORK_RUN_FILES.get(name, 'Comparison plugin belongs only to group B'),
+            }
+
+    groups, inventory = {}, {}
+    for group, expected_plugins in GROUP_PLUGINS.items():
+        directory = output / group
+        directory.mkdir()
+        candidate, framework, capture = (directory / name for name in ('ArkDPS', 'ArkFramework', 'output'))
+        capture.mkdir()
+        candidate_files = extract(candidate_zip, candidate_members, candidate, ())
+        identity = package_identity(candidate, candidate_files, candidate_pin)
+        omit = {name for name, info in exclusions.items() if group in info['groups']}
+        framework_files = extract(framework_zip, framework_members, framework, omit)
+        verify_members(framework_files, {
+            **framework_pin, 'members_sha256': {name: digest for name, digest in
+                framework_pin['members_sha256'].items() if name not in omit},
+        })
+        with (framework / scene_name).open('xb') as stream:
+            stream.write(scene_bytes)
+        framework_files[scene_name] = file_sha256(framework / scene_name)
+        require_digest(scene_pin['sha256'], framework_files[scene_name], scene_name)
+        plugins = sorted(path.name for path in (framework / 'plugins').iterdir())
+        if plugins != sorted(expected_plugins) or any(capture.iterdir()):
+            raise ValueError(f'group {group} must contain its exact plugin set and an empty output')
+        groups[group] = {
+            'candidate': str(candidate), 'framework': str(framework), 'output': str(capture),
+            'payload': identity,
+            'plugins': {name: framework_files[f'plugins/{name}'] for name in plugins},
+            'output_entries': [],
+            'future_commands': future_plan(candidate, framework, capture, game, identity['head'],
+                                           scene_name, scene['meta']['stage_code']),
+        }
+        inventory[group] = {'ArkDPS': candidate_files, 'ArkFramework': framework_files}
+
+    if (inventory['A']['ArkDPS'] != inventory['B']['ArkDPS']
+            or inventory['A']['ArkFramework'] != {name: digest for name, digest in
+                inventory['B']['ArkFramework'].items() if name != 'plugins/damage_meter.dll'}):
+        raise ValueError('group layouts differ beyond the comparison plugin')
+    return {
+        **OFFLINE_STATUS,
+        'status': 'prepared_only',
+        'inputs': {
+            'preflight': {'file': PREFLIGHT, 'sha256': PREFLIGHT_SHA256},
+            'historical_repro': {'file': REPRO, 'sha256': REPRO_SHA256},
+            'candidate': {key: candidate_pin[key] for key in ('archive', 'sha256', 'tag', 'head')},
+            'framework': {key: framework_pin[key] for key in ('archive', 'sha256', 'tag', 'head')},
+            'scene': {
+                'file': scene_name, 'sha256': scene_pin['sha256'],
+                'stage': scene['meta']['stage_code'], 'stage_id': scene['meta']['stage_id'],
+                'seed': scene['meta']['seed'],
+            },
+            'client': {'root': str(game), **build},
+        },
+        'groups': groups,
+        'framework_exclusions': exclusions,
+        'manual_steps_prepared': [
+            'Verify the client triplet, archives, packaged payload and frozen replay.',
+            'Create independent A/B candidate and framework trees and empty output directories.',
+            'Stage the replay in both framework trees and record the candidate-bound capture plans.',
+        ],
+        'manual_steps_pending_live_go': [
+            'Use the approved isolated ARK-40 LocalArknights setup after ARK-39 records actual go.',
+            'Start collection and the dedicated client; prove READY and bind the actual PID and birth.',
+            'Load the matching framework, submit the replay and verify actual frames, seed and scene generation.',
+            'Prove the hit, event coverage and scope, sandbox finish, reset, shutdown and A/B comparison.',
+            'Verify and archive actual evidence, including failures, using the candidate-scoped verifier.',
+        ],
+    }, inventory
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--inputs', required=True, type=Path, help='directory with the fixed ARK-39 originals')
+    parser.add_argument('--output-name', help='fresh ark41-prepare-* directory name; generated if omitted')
+    args = parser.parse_args(argv)
+    try:
+        receipt = prepare(args.inputs, args.output_name)
+    except (OSError, ValueError, RuntimeError, BadZipFile) as error:
+        print(f'ARK-41 preparation failed: {error}', file=sys.stderr)
+        return 1
+    print(receipt)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
