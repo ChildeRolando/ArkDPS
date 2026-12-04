@@ -32,11 +32,12 @@ internal sealed class PortableUpdateHost(string root)
     private static readonly TimeSpan ChildExitTimeout = TimeSpan.FromSeconds(25);
     internal string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     internal string StateDirectory => Path.Combine(Root, "collector", "runtime");
+    internal bool RecoveringSelection { get; private set; }
     private string ControlDirectory => Path.Combine(Root, ControlFolder);
     private string SelectionFile => Path.Combine(ControlDirectory, "selection.json");
 
     private sealed record Selection(ReleaseUpdate? Current, ReleaseUpdate? Previous, string? FailedDigest,
-        UpdateNotesBinding? Notes = null);
+        UpdateNotesBinding? Notes = null, string? InstallationId = null);
     private sealed record Handoff(
         ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments,
         UpdateNotesBinding? Notes = null, int NotesBytes = 0);
@@ -55,6 +56,7 @@ internal sealed class PortableUpdateHost(string root)
 
     internal bool Redirect(string[] arguments)
     {
+        bool recovering = false;
         if (Directory.Exists(ControlDirectory))
         {
             using var gate = TryLock();
@@ -67,16 +69,22 @@ internal sealed class PortableUpdateHost(string root)
                 {
                     string directory = UpdatePackage.BundleDirectory(Root, version);
                     UpdatePackage.VerifyStagedLaunch(version, directory);
-                    using var process = Start(directory, ChildOption, new PortableLaunch(PortableLaunchKind.Selected, arguments));
+                    using var process = Start(directory, ChildOption, new PortableLaunch(
+                        recovering ? PortableLaunchKind.Recover : PortableLaunchKind.Selected, arguments));
                     return true;
                 }
-                catch (Exception error) when (IsUpdateError(error)) { Log(error); }
+                catch (Exception error) when (IsUpdateError(error))
+                {
+                    Log(error);
+                    recovering = RecoveringSelection = true;
+                }
             }
         }
         if (!string.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), Root,
                            StringComparison.OrdinalIgnoreCase))
         {
-            using var process = Start(Root, ChildOption, new PortableLaunch(PortableLaunchKind.Selected, arguments));
+            using var process = Start(Root, ChildOption, new PortableLaunch(
+                recovering ? PortableLaunchKind.Recover : PortableLaunchKind.Selected, arguments));
             return true;
         }
         return false;
@@ -177,7 +185,7 @@ internal sealed class PortableUpdateHost(string root)
             await StartCheckedAsync(bundle, PortableLaunchKind.Activate, request.Arguments, child =>
             {
                 UpdateFixture.InterruptIfRequested(request.Arguments, child.Id);
-                WriteSelection(new Selection(request.Target, prior.Current, null, notes));
+                WriteSelection(new Selection(request.Target, prior.Current, null, notes, Guid.NewGuid().ToString("N")));
                 selectionChanged = true;
             }, waitForExit: false);
             WriteUpdateEvent($"event=activated target={request.Target.Version}");
@@ -220,6 +228,47 @@ internal sealed class PortableUpdateHost(string root)
         }
     }
 
+    internal (ReleaseUpdate? Target, UpdateNotesBinding? Notes, ReleaseVersion? Previous, string? InstallationId) ReadUpgradeContext(
+        string runningBundle, bool recoverSource = true)
+    {
+        runningBundle = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runningBundle));
+        var recorded = ReadSelection();
+        var selection = SelectionForSource(recorded, runningBundle);
+        // Older launchers label a fallback child Selected. The committed selection still identifies recovery.
+        if (recorded.Current != null && selection.Current != recorded.Current) RecoveringSelection = true;
+        if (selection.Current is not { } current) return (null, null, null, null);
+        UpdatePackage.VerifyStagedLaunch(current, runningBundle);
+        var notes = selection.Notes;
+        if (notes != null)
+        {
+            try { UpdatePackage.VerifyStagedSource(runningBundle, notes.CandidateFingerprint); }
+            catch (Exception error) when (IsUpdateError(error)) { Log(error); notes = null; }
+        }
+        string? installationId = Guid.TryParseExact(selection.InstallationId, "N", out _) ? selection.InstallationId : null;
+        if (!recoverSource) return (current, notes, null, installationId);
+        ReleaseVersion? previous = null;
+        try
+        {
+            if (selection.Previous is { } prior)
+            {
+                UpdatePackage.VerifyStagedLaunch(prior, UpdatePackage.BundleDirectory(Root, prior));
+                previous = prior.Version;
+            }
+            else if (!string.Equals(Root, Path.TrimEndingDirectorySeparator(runningBundle), StringComparison.OrdinalIgnoreCase))
+            {
+                // rc.48's first transaction has Previous=null. Recover only a verifiable root package.
+                using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Root, "metadata", "release.json")));
+                if (ReleaseVersion.TryParse(manifest.RootElement.Text("version"), out var version))
+                {
+                    UpdatePackage.VerifyInstalledPayload(Root, version);
+                    previous = version;
+                }
+            }
+        }
+        catch (Exception error) when (IsUpdateError(error)) { Log(error); }
+        return (current, notes, previous, installationId);
+    }
+
     private Selection SelectionForSource(Selection selection, string runningBundle)
     {
         bool IsRunning(ReleaseUpdate? release)
@@ -233,7 +282,8 @@ internal sealed class PortableUpdateHost(string root)
             catch (Exception error) when (IsUpdateError(error)) { return false; }
         }
         if (IsRunning(selection.Current)) return selection;
-        if (IsRunning(selection.Previous)) return selection with { Current = selection.Previous, Previous = null, Notes = null };
+        if (IsRunning(selection.Previous)) return selection with
+            { Current = selection.Previous, Previous = null, Notes = null, InstallationId = null };
         return new(null, null, selection.FailedDigest);
     }
 

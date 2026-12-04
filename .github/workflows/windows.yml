@@ -120,5 +120,9 @@ jobs:
             runtime/update-validation/receipt.json
             runtime/update-validation/*/process-*.json
             runtime/update-validation/*/process-*.json.interrupted
+            runtime/update-validation/*/process-*.notes.png
+            runtime/update-validation/*/process-*.recovery-notes.png
+            runtime/update-validation/*/package/ArkDPS/collector/runtime/upgrade-history.json
             runtime/update-validation/*/package/ArkDPS/collector/runtime/wpf-update.log
+            runtime/update-validation/*/package/ArkDPS/collector/runtime/ui-errors.log
           if-no-files-found: warn
