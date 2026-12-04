@@ -403,7 +403,7 @@ def validate_guest(data, run_id, files):
         raise ValueError('Incomplete owned process identity')
 
 
-def execute(plan, run):
+def execute(plan, run, before_start=None):
     run_id = plan['run_id']
     unmapped = plan.get('kind') == 'unmapped-start'
     expected = None if unmapped else check_inputs(run, plan)
@@ -412,6 +412,8 @@ def execute(plan, run):
     first = cli.list()
     if first:
         raise ValueError('Sandbox already listed; no instance was started or stopped')
+    if before_start is not None:
+        before_start()
     # Exclusive intent records the exact ID and empty baseline before invoking start.
     with (host / 'start-intent.json').open('x', encoding='utf-8') as intent:
         json.dump({'run_id': run_id, 'baseline': []}, intent)

@@ -190,7 +190,9 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py prepare-unmapped --ba
 
 下一取证工作包将一次无映射禁网启动与一段宿主 ETW 对齐。优先使用本机已枚举的 Compute、Chipset、CrashDump 及其频道关键词，避免整套 WPR、网络包、进程清单、账户枚举和转储。以 WSB CLI 的 UTC、Compute SystemId、Worker VmId 和 ActivityID 建链。相同内部 ID 或明确关联的 ActivityID 可以将前置错误配对到该 VM。仅有时间吻合时标记为时间关联。公开 Host Compute Service 文档区分 guest crash 通知和系统退出，guest 未送达 crash 报告时不能用空结果排除 bugcheck。[微软 HCS 诊断](https://learn.microsoft.com/en-us/virtualization/windowscontainers/troubleshooting#host-compute-service) · [HCS CrashReport 字段](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#crashreport)
 
-工作包中的 `sandbox_reset_trace_guard.py` 固定唯一的临时 ETW 会话与保存路径，预查和收尾只核对本轮名称。环形 ETL 上限 16 MiB。开始创建时起算 25 秒，看到本轮 WSB 首个 start 回执后最多留一秒通知尾窗。超时、异常和取消均尝试停止已确认归属的会话，并读回列表与精确名称。WSB 仍由原普通令牌的 start-only 控制器负责归属和清理，两个状态分别记账。活动 ETW、一次 Sandbox 启动及其新时窗受保护事件的读回需按工作包的具体范围交监督者审批。已完成的两个窗口只读授权无需重复。此计划准备完成时尚未运行，`bootstrap_observation=not_executed`、`runtime_ready=false`。
+工作包先用 PLA 在 `Service` 命名空间创建仅属本轮的临时 Data Collector Set，读回原生 `Duration` 后才启动。服务安排采集到期，收集器集注册仍须删除。先以同三项 provider 和 16 MiB 环形 ETL 做一次 12 秒探针。独立观察者须见到启动控制器退出后会话仍在、随后自然停止，并读回保存对象与活动会话均已消失。探针失败时中止，按精确名称、所有权标记与输出路径回滚。
+
+探针通过后，第二个精确名称才可启动目标 25 秒的同配置采集，并接纳普通令牌的一次无映射、禁网、4 GiB WSB 启动。25 秒是配置时长。调度、ETW 停止、读回、删除与 WSB 自己的归属清理分别记录。到期、错误和取消都关闭提交窗口。只有核实本轮归属后才允许停止、删除和读回；归属、操作结果或清理不确定时保留原证据并中止。活动采集、一次 Sandbox 启动以及该新时窗的受保护事件读回分别按工作包范围交监督者审批。本计划只完成离线核验，`bootstrap_observation=not_executed`、`runtime_ready=false`。[Microsoft PLA Duration](https://learn.microsoft.com/en-us/windows/win32/api/pla/nf-pla-idatacollectorset-get_duration) · [Microsoft PLA Service 与 Session 命名空间](https://learn.microsoft.com/en-us/windows/win32/api/pla/nf-pla-idatacollectorset-commit)
 
 ## ArkDPS 本机 Frida 探针
 
