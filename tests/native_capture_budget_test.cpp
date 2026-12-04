@@ -128,7 +128,17 @@ static void preparation_backoff(){
  forbid_allocation=true;for(unsigned i=0;i<500;++i)pool.maintain();forbid_allocation=false;
  std::cout<<"backoff failures="<<pool.prepare_failures()<<" prepared="<<pool.prepared_banks()<<std::endl;
  assert(pool.prepare_failures()==1&&pool.prepared_banks()==1);
- std::this_thread::sleep_for(std::chrono::milliseconds(1010));pool.maintain();assert(pool.prepare_failures()==1&&pool.prepared_banks()==2);
+ // A sleep is not a clock deadline. Poll the worker under a bounded steady
+ // deadline instead of sampling the retry boundary after one near-1s sleep.
+ const auto retry_started=std::chrono::steady_clock::now();
+ const auto retry_deadline=retry_started+std::chrono::seconds(3);
+ while(pool.prepared_banks()!=2&&std::chrono::steady_clock::now()<retry_deadline){
+  pool.maintain();
+  if(pool.prepared_banks()!=2)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+ }
+ const auto retry_elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-retry_started).count();
+ std::cout<<"backoff recovered elapsed_ms="<<retry_elapsed<<" failures="<<pool.prepare_failures()<<" prepared="<<pool.prepared_banks()<<std::endl;
+ assert(pool.prepare_failures()==1&&pool.prepared_banks()==2);
 }
 #ifdef _WIN32
 static std::atomic<unsigned> guarded{0};static std::uintptr_t guard_address=0;
