@@ -178,7 +178,7 @@ public partial class MainWindow
             var staged = await updates.StageAsync(target, host.Root, progress, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if (closingRequested || quitting || !ReferenceEquals(target, availableUpdate)) return;
-            stagedUpdate = staged with { NotesBinding = UpdateNotesBinding.Create(installedUpdateVersion, staged) };
+            stagedUpdate = staged;
             UsePackageNotes(staged.Notes);
             UpdateStatus.Text = $"v{target.Version} 已就绪";
             UpdateAction.Content = "重启并更新";
@@ -285,7 +285,10 @@ public partial class MainWindow
                 catch (Exception error) when (PortableUpdateHost.IsUpdateError(error)) { host.Log(error); }
             }
             if (!quitting && !closingRequested)
-                await QuitForUpdate(() => host.StartHandoffAsync(update, App.LaunchArguments));
+            {
+                var notes = UpdateNotesBinding.Create(installedUpdateVersion, update, publicUpdateReleases);
+                await QuitForUpdate(() => host.StartHandoffAsync(update, App.LaunchArguments, notes));
+            }
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error) || error is BridgeCommandException)
         {

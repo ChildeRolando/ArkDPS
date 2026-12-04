@@ -87,17 +87,8 @@ public partial class MainWindow
                 return;
 
             updates.ObserveWithdrawals(notes);
-            if (staged == null)
-                visibleNotes = notes;
-            else
-            {
-                stagedUpdate = staged with
-                {
-                    Notes = notes,
-                    NotesBinding = staged.NotesBinding is { } binding ? binding with { Sha256 = notes.Sha256 } : null,
-                };
-                visibleNotes = notes;
-            }
+            if (staged != null) stagedUpdate = staged with { Notes = notes };
+            visibleNotes = notes;
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         finally

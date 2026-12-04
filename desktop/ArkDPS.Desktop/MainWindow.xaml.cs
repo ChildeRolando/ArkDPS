@@ -183,6 +183,11 @@ public partial class MainWindow : Window
                 if (App.UpdateVerification?.Scenario == "failure")
                     throw new IOException("Offline fixture rejected candidate startup.");
                 await PortableUpdateHost.ReportReadyAsync(activation);
+                if (activation.Kind == PortableLaunchKind.Activate && App.UpdateHost is { } host)
+                    App.UpdateLaunch = activation with
+                    {
+                        Notes = host.ReadCommittedNotes(AppContext.BaseDirectory) ?? activation.Notes,
+                    };
                 IsEnabled = true;
             }
             poll.Start();

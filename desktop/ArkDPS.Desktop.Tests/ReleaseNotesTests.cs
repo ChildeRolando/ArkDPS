@@ -150,20 +150,51 @@ internal static class ReleaseNotesTests
             handler.HoldSidecar = false;
 
             var staged = await updates.StageAsync(target, scratch, null, default);
-            var binding = UpdateNotesBinding.Create(Installed, staged);
+            var latestPublicHistory = withOmissions.PublicReleases.Select(release => release.Version == OmittedRc
+                ? release with { Withdrawn = true } : release).ToArray();
+            var binding = UpdateNotesBinding.Create(Installed, staged, latestPublicHistory);
             Require(staged.Notes?.Notes?.TargetBody == "Package version." && staged.Notes.Sha256 == Hash(canonical) &&
                 staged.Notes.Sha256 != result.Sha256 && binding.Sha256 == Hash(canonical) &&
                 binding.From == Installed.ToString() && binding.Target == Target.ToString() &&
                 binding.Tag == target.Tag && binding.ReleaseId == target.ReleaseId && binding.SidecarSha256 == Hash(preview),
                 "verified package replaces preview and records the handoff identity");
-            RequireOmittedPublicHistory(staged.Notes!.View(Installed, target, withOmissions.PublicReleases));
+            var beforeInstall = staged.Notes!.View(Installed, target, latestPublicHistory);
+            RequireOmittedPublicHistory(beforeInstall);
+            var handoffTarget = JsonSerializer.Deserialize<ReleaseUpdate>(JsonSerializer.Serialize(target))!;
+            var receivedBinding = await TransferBinding(JsonSerializer.SerializeToUtf8Bytes(binding))
+                ?? throw new InvalidOperationException("Update notes did not arrive through the handoff stream.");
+            PortableUpdateHost.VerifyHandoffTarget(handoffTarget, staged.Directory, receivedBinding);
+            string selection = Path.Combine(scratch, ".arkdps-update", "selection.json");
+            File.WriteAllBytes(selection, JsonSerializer.SerializeToUtf8Bytes(new { Current = handoffTarget, Notes = receivedBinding }));
+            var host = new PortableUpdateHost(scratch);
+            var offlineBinding = host.ReadCommittedNotes(staged.Directory)
+                ?? throw new InvalidOperationException("Committed update notes are missing.");
+            var verifiedNotes = await UpdatePackage.ReadVerifiedReleaseNotes(handoffTarget, staged.Directory, default);
+            var afterInstall = offlineBinding.Replay(handoffTarget, verifiedNotes);
+            Require(afterInstall != null && afterInstall.Versions.SequenceEqual(beforeInstall.Versions) &&
+                afterInstall.Gaps.SequenceEqual(beforeInstall.Gaps) && afterInstall.Sha256 == beforeInstall.Sha256,
+                "offline handoff preserves the exact package view including known public gaps and withdrawal status");
+            Require(offlineBinding.Replay(handoffTarget, result) == null, "handoff cannot replay different notes bytes");
+            Require(offlineBinding.PublicHistory!.All(release =>
+                release.Version.CompareTo(Installed) > 0 && release.Version.CompareTo(Target) < 0),
+                "handoff stores only public history in the selected interval");
+            Require(host.ReadCommittedNotes(scratch) == null, "a different running bundle cannot read these upgrade notes");
+            File.WriteAllBytes(selection, JsonSerializer.SerializeToUtf8Bytes(new { Current = handoffTarget }));
+            Require(host.ReadCommittedNotes(staged.Directory) == null, "legacy selection without notes stays readable");
+            File.Delete(selection);
+            var longHistory = Enumerable.Range(0, 2000).Select(index =>
+                new PublicRelease(new(1, int.MaxValue, int.MaxValue - index, int.MaxValue), target.Published, true)).ToArray();
+            byte[] largeBinding = JsonSerializer.SerializeToUtf8Bytes(binding with { PublicHistory = longHistory });
+            Require(largeBinding.Length > 32767 &&
+                (await TransferBinding(largeBinding))?.PublicHistory?.SequenceEqual(longHistory) == true,
+                "the handoff stream can carry the complete public catalog beyond the Windows command line limit");
+            Require(await TransferBinding([]) == null, "a legacy handoff accepts Proceed without a notes payload");
             Require(handler.Downloads == 1, "download counted");
             await updates.StageAsync(target, scratch, null, default);
             Require(handler.Downloads == 1, "same identity reuses staged bytes");
             var replacementStage = await updates.StageAsync(replacement, scratch, null, default);
             Require(handler.Downloads == 2, "changed Release identity forces stage refresh even for identical ZIP bytes");
             Require(replacementStage.Directory == staged.Directory, "identical ZIP uses the same bundle path");
-            var handoffTarget = JsonSerializer.Deserialize<ReleaseUpdate>(JsonSerializer.Serialize(target))!;
             try
             {
                 PortableUpdateHost.VerifyHandoffTarget(handoffTarget, staged.Directory, binding);
@@ -171,7 +202,7 @@ internal static class ReleaseNotesTests
             }
             catch (InvalidDataException) { }
             PortableUpdateHost.VerifyHandoffTarget(handoffTarget, replacementStage.Directory,
-                UpdateNotesBinding.Create(Installed, replacementStage));
+                UpdateNotesBinding.Create(Installed, replacementStage, []));
 
             byte[] malformedNotes = Notes("Invalid UTF-8 marker.");
             int marker = malformedNotes.AsSpan().IndexOf("Invalid UTF-8 marker."u8);
@@ -187,7 +218,7 @@ internal static class ReleaseNotesTests
                 malformedStage.Notes.Sha256 == Hash(malformedNotes),
                 "manifest-verified package still stages when notes contain invalid UTF-8");
             PortableUpdateHost.VerifyHandoffTarget(malformedTarget, malformedStage.Directory,
-                UpdateNotesBinding.Create(Installed, malformedStage));
+                UpdateNotesBinding.Create(Installed, malformedStage, []));
 
             handler.Archive = oldArchive;
             var legacy = await updates.StageAsync(target with { Sha256 = Hash(oldArchive), Size = oldArchive.Length },
@@ -204,6 +235,14 @@ internal static class ReleaseNotesTests
             catch (UpdateAssetConflictException) { }
         }
         finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    private static async Task<UpdateNotesBinding?> TransferBinding(byte[] payload)
+    {
+        using var stream = new MemoryStream();
+        await PortableUpdateHost.SendHandoffPayloadAsync(stream, payload, default);
+        stream.Position = 0;
+        return await PortableUpdateHost.ReceiveHandoffPayloadAsync(stream, payload.Length, null, default);
     }
 
     private static void RequireOmittedPublicHistory(ReleaseNotesSnapshot snapshot)

@@ -24,6 +24,8 @@ internal sealed class PortableUpdateHost(string root)
     private const string ControlFolder = ".arkdps-update";
     private const byte Ready = 1;
     private const byte Proceed = 2;
+    // Discovery pages contain at most 2,000 release records. The binding carries only their display metadata.
+    private const int MaximumHandoffNotesBytes = 512 * 1024;
     private static readonly TimeSpan HandoffTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan OldProcessTimeout = TimeSpan.FromSeconds(35);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(45);
@@ -37,7 +39,7 @@ internal sealed class PortableUpdateHost(string root)
         UpdateNotesBinding? Notes = null);
     private sealed record Handoff(
         ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments,
-        UpdateNotesBinding? Notes = null);
+        UpdateNotesBinding? Notes = null, int NotesBytes = 0);
 
     internal static PortableUpdateHost? Find(string directory)
     {
@@ -114,18 +116,21 @@ internal sealed class PortableUpdateHost(string root)
         return null;
     }
 
-    internal async Task StartHandoffAsync(StagedUpdate update, string[] arguments)
+    internal async Task StartHandoffAsync(StagedUpdate update, string[] arguments, UpdateNotesBinding binding)
     {
+        byte[] notes = JsonSerializer.SerializeToUtf8Bytes(binding);
+        if (notes.Length > MaximumHandoffNotesBytes)
+            throw new InvalidDataException("更新说明交接记录超过大小限制。");
         using var server = NewPipe(out var pipe);
         using var current = Process.GetCurrentProcess();
-        var handoff = new Handoff(update.Release, current.Id, StartedAt(current), pipe, arguments, update.NotesBinding);
+        var handoff = new Handoff(update.Release, current.Id, StartedAt(current), pipe, arguments, NotesBytes: notes.Length);
         string source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         using var helper = Start(source, ApplyOption, handoff);
         using var deadline = new CancellationTokenSource(HandoffTimeout);
         try
         {
             await AcceptAsync(server, deadline.Token);
-            await SendAsync(server, Proceed, deadline.Token);
+            await SendHandoffPayloadAsync(server, notes, deadline.Token);
         }
         catch (Exception error) when (error is IOException or OperationCanceledException)
         {
@@ -142,12 +147,13 @@ internal sealed class PortableUpdateHost(string root)
         _ = parent.Handle;
         if (parent.HasExited || StartedAt(parent) != request.ParentStart) return;
 
+        UpdateNotesBinding? notes;
         using (var deadline = new CancellationTokenSource(HandoffTimeout))
         using (var client = new NamedPipeClientStream(".", request.ReadyPipe, PipeDirection.InOut, PipeOptions.Asynchronous))
         {
             await client.ConnectAsync(deadline.Token);
             await SendAsync(client, Ready, deadline.Token);
-            await ExpectAsync(client, Proceed, deadline.Token);
+            notes = await ReceiveHandoffPayloadAsync(client, request.NotesBytes, request.Notes, deadline.Token);
         }
 
         string source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
@@ -160,7 +166,7 @@ internal sealed class PortableUpdateHost(string root)
             await WaitForExitAsync(parent, OldProcessTimeout);
             if (parent.ExitCode != 0) throw new IOException("旧版采集器未确认正常退出。");
             string bundle = UpdatePackage.BundleDirectory(Root, request.Target);
-            VerifyHandoffTarget(request.Target, bundle, request.Notes);
+            VerifyHandoffTarget(request.Target, bundle, notes);
             scratch = Path.Combine(ControlDirectory, "probe-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
             await StartCheckedAsync(bundle, PortableLaunchKind.Probe,
@@ -171,9 +177,9 @@ internal sealed class PortableUpdateHost(string root)
             await StartCheckedAsync(bundle, PortableLaunchKind.Activate, request.Arguments, child =>
             {
                 UpdateFixture.InterruptIfRequested(request.Arguments, child.Id);
-                WriteSelection(new Selection(request.Target, prior.Current, null, request.Notes));
+                WriteSelection(new Selection(request.Target, prior.Current, null, notes));
                 selectionChanged = true;
-            }, waitForExit: false, notes: request.Notes);
+            }, waitForExit: false);
             WriteUpdateEvent($"event=activated target={request.Target.Version}");
             PruneVersions(request.Target, prior.Current);
         }
@@ -204,6 +210,16 @@ internal sealed class PortableUpdateHost(string root)
         UpdatePackage.VerifyStaged(target, bundle,
             sourceFingerprint: notes == null ? null : notes.CandidateFingerprint ?? string.Empty);
 
+    internal UpdateNotesBinding? ReadCommittedNotes(string runningBundle)
+    {
+        try { return SelectionForSource(ReadSelection(), Path.TrimEndingDirectorySeparator(runningBundle)).Notes; }
+        catch (Exception error) when (IsUpdateError(error))
+        {
+            Log(error);
+            return null;
+        }
+    }
+
     private Selection SelectionForSource(Selection selection, string runningBundle)
     {
         bool IsRunning(ReleaseUpdate? release)
@@ -232,11 +248,10 @@ internal sealed class PortableUpdateHost(string root)
     }
 
     private static async Task StartCheckedAsync(
-        string directory, PortableLaunchKind kind, string[] arguments, Action<Process>? commit, bool waitForExit,
-        UpdateNotesBinding? notes = null)
+        string directory, PortableLaunchKind kind, string[] arguments, Action<Process>? commit, bool waitForExit)
     {
         using var server = NewPipe(out var pipe);
-        using var child = Start(directory, ChildOption, new PortableLaunch(kind, arguments, pipe, Notes: notes));
+        using var child = Start(directory, ChildOption, new PortableLaunch(kind, arguments, pipe));
         try
         {
             using var deadline = new CancellationTokenSource(StartTimeout);
@@ -392,6 +407,30 @@ internal sealed class PortableUpdateHost(string root)
     {
         await pipe.WaitForConnectionAsync(token);
         await ExpectAsync(pipe, Ready, token);
+    }
+
+    internal static async Task SendHandoffPayloadAsync(Stream pipe, byte[] notes, CancellationToken token)
+    {
+        // Keep the release history off the Windows command line.
+        await pipe.WriteAsync(notes, token);
+        await SendAsync(pipe, Proceed, token);
+    }
+
+    internal static async Task<UpdateNotesBinding?> ReceiveHandoffPayloadAsync(Stream pipe, int notesBytes,
+        UpdateNotesBinding? inlineNotes, CancellationToken token)
+    {
+        if (notesBytes is < 0 or > MaximumHandoffNotesBytes)
+            throw new InvalidDataException("更新说明交接记录大小无效。");
+        var notes = inlineNotes;
+        if (notesBytes != 0)
+        {
+            byte[] content = new byte[notesBytes];
+            await pipe.ReadExactlyAsync(content, token);
+            notes = JsonSerializer.Deserialize<UpdateNotesBinding>(content)
+                ?? throw new InvalidDataException("更新说明交接记录无效。");
+        }
+        await ExpectAsync(pipe, Proceed, token);
+        return notes;
     }
 
     private static async Task ExpectAsync(Stream pipe, byte expected, CancellationToken token)

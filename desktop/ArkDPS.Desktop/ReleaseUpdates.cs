@@ -94,16 +94,27 @@ internal sealed record ReleaseAsset(long AssetId, long Size, string? Sha256)
 internal sealed record StagedUpdate(ReleaseUpdate Release, string Directory)
 {
     internal ReleaseNotesResult? Notes { get; init; }
-    internal UpdateNotesBinding? NotesBinding { get; init; }
 }
 
 internal sealed record UpdateNotesBinding(
     string From, string Target, string Tag, long ReleaseId, string CandidateFingerprint,
-    string? Sha256, string? SidecarSha256)
+    string? Sha256, string? SidecarSha256, DateTimeOffset? TargetPublished = null,
+    IReadOnlyList<PublicRelease>? PublicHistory = null)
 {
-    internal static UpdateNotesBinding Create(ReleaseVersion installed, StagedUpdate staged) =>
+    internal static UpdateNotesBinding Create(ReleaseVersion installed, StagedUpdate staged,
+        IReadOnlyList<PublicRelease> publicReleases) =>
         new(installed.ToString(), staged.Release.Version.ToString(), staged.Release.Tag,
-            staged.Release.ReleaseId, staged.Release.SourceFingerprint(), staged.Notes?.Sha256, staged.Release.Notes?.Sha256);
+            staged.Release.ReleaseId, staged.Release.SourceFingerprint(), staged.Notes?.Sha256, staged.Release.Notes?.Sha256,
+            staged.Release.Published, publicReleases.Where(release =>
+                release.Version.CompareTo(installed) > 0 && release.Version.CompareTo(staged.Release.Version) < 0).ToArray());
+
+    internal ReleaseNotesSnapshot? Replay(ReleaseUpdate target, ReleaseNotesResult verifiedNotes)
+    {
+        if (!ReleaseVersion.TryParse(From, out var from) || from.CompareTo(target.Version) >= 0 ||
+            Target != target.Version.ToString() || Tag != target.Tag || Sha256 != verifiedNotes.Sha256)
+            return null;
+        return verifiedNotes.View(from, target with { Published = TargetPublished ?? target.Published }, PublicHistory ?? []);
+    }
 }
 
 internal readonly record struct PublicRelease(ReleaseVersion Version, DateTimeOffset? Published, bool Withdrawn);
@@ -124,6 +135,8 @@ internal sealed class UpdateRequiresManualDownloadException(string message, Exce
 internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = false)
 {
     private const string Repository = "ChildeRolando/ArkDPS";
+    private const int ReleasesPerPage = 100;
+    private const int MaximumReleasePages = 20;
     private static readonly HttpClient GitHub = new(new HttpClientHandler { AllowAutoRedirect = false });
     internal static readonly ReleaseUpdates Public = new(GitHub);
     private static readonly Lazy<HashSet<ReleaseVersion>> Withdrawn = new(ReadWithdrawals);
@@ -169,10 +182,10 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         var releases = new Dictionary<ReleaseVersion, ReleaseUpdate>();
         var publicReleases = new Dictionary<ReleaseVersion, PublicRelease>();
         var conflicts = new HashSet<ReleaseVersion>();
-        for (int page = 1; page <= 20; page++)
+        for (int page = 1; page <= MaximumReleasePages; page++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get,
-                $"https://api.github.com/repos/{Repository}/releases?per_page=100&page={page.ToString(CultureInfo.InvariantCulture)}");
+                $"https://api.github.com/repos/{Repository}/releases?per_page={ReleasesPerPage}&page={page.ToString(CultureInfo.InvariantCulture)}");
             request.Headers.UserAgent.ParseAdd("ArkDPS/" + installed);
             request.Headers.Accept.ParseAdd("application/vnd.github+json");
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
@@ -180,8 +193,9 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
             using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             byte[] bytes = await ReleaseNotes.ReadBounded(stream, 8 * 1024 * 1024, timeout.Token).ConfigureAwait(false);
             using var document = JsonDocument.Parse(bytes);
-            if (document.RootElement.ValueKind != JsonValueKind.Array)
-                throw new JsonException("Expected a GitHub Release list.");
+            if (document.RootElement.ValueKind != JsonValueKind.Array ||
+                document.RootElement.GetArrayLength() > ReleasesPerPage)
+                throw new JsonException("Expected a bounded GitHub Release list.");
 
             foreach (JsonElement release in document.RootElement.EnumerateArray())
             {
@@ -207,7 +221,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
                 }
                 catch (InvalidDataException) { conflicts.Add(version); }
             }
-            if (document.RootElement.GetArrayLength() < 100)
+            if (document.RootElement.GetArrayLength() < ReleasesPerPage)
                 return new(releases.Values.Where(candidate => !conflicts.Contains(candidate.Version) && !IsWithdrawn(candidate.Version))
                     .OrderByDescending(candidate => candidate.Version).ToArray(), publicReleases.Values.ToArray());
         }
