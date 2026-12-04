@@ -115,7 +115,7 @@ public partial class MainWindow
         if (offeredUpdate is { } offer && activeUpdateService?.IsWithdrawn(offer.Version) == true)
             OfferUpdate(null);
         if (updateNotesWindow == null || availableUpdate is not { } target) return;
-        var snapshot = visibleNotes?.View(installedUpdateVersion, target);
+        var snapshot = visibleNotes?.View(installedUpdateVersion, target, publicUpdateReleases);
         bool partial = snapshot is { Gaps.Count: > 0 };
         bool loading = snapshot == null || notesRequest != null;
         string status = loading ? "正在读取更新说明…" : "";

@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -1896,12 +1897,21 @@ public partial class MainWindow
             Require(title.Text == "v0.9.0 → v1.0.0 的更新内容" &&
                 notesStatus.Text.Contains("暂不可用") && ((Button)firstNotesWindow.FindName("RetryNotes")).IsVisible,
                 "missing sidecar did not render its interval, gap and retry");
+            static string NotesText(UpdateNotesWindow window)
+            {
+                var reader = (FlowDocumentScrollViewer)window.FindName("NotesReader");
+                return new TextRange(reader.Document.ContentStart, reader.Document.ContentEnd).Text;
+            }
+            string noticeNotes = NotesText(firstNotesWindow);
+            Require(noticeNotes.Contains("v1.0.0-rc.10 缺少更新正文。") &&
+                !noticeNotes.Contains("v2.0.0-rc.1"), "notice did not show the public RC gap within the target interval");
             Screenshot.Window(firstNotesWindow, Path.Combine(output, "update-notes-missing-sidecar.png"));
             firstNotesWindow.Close();
 
             Require(UpdateNotesButton.Visibility == Visibility.Visible, "settings did not expose release notes");
             UpdateNotesButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Require(updateNotesWindow is { IsVisible: true } && !ReferenceEquals(updateNotesWindow, firstNotesWindow),
+            Require(updateNotesWindow is { IsVisible: true } settingsNotes &&
+                !ReferenceEquals(settingsNotes, firstNotesWindow) && NotesText(settingsNotes) == noticeNotes,
                 "settings did not reopen the same release notes view");
             updateNotesWindow!.Close();
 

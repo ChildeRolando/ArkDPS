@@ -23,6 +23,8 @@ internal static class ReleaseNotesTests
     private static readonly ReleaseVersion Target = new(2, 0, 0, 0);
     private static readonly ReleaseVersion Withdrawn = new(2, 0, 0, 9);
     private static readonly ReleaseVersion Rc = new(2, 0, 0, 10);
+    private static readonly ReleaseVersion OmittedStable = new(1, 8, 0, 0);
+    private static readonly ReleaseVersion OmittedRc = new(1, 9, 0, 1);
     private static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
     private static void Require(bool condition, string name)
     {
@@ -37,7 +39,7 @@ internal static class ReleaseNotesTests
         var window = new UpdateNotesWindow();
         try
         {
-            window.Present("v1.0.0 → v2.0.0 的更新内容", result.View(Installed, target), "部分版本的更新说明暂不可用。", true);
+            window.Present("v1.0.0 → v2.0.0 的更新内容", result.View(Installed, target, []), "部分版本的更新说明暂不可用。", true);
             var reader = (FlowDocumentScrollViewer)window.FindName("NotesReader");
             string displayed = new TextRange(reader.Document.ContentStart, reader.Document.ContentEnd).Text;
             Require(displayed.Split("- Repeated entry.").Length == 3 &&
@@ -73,14 +75,25 @@ internal static class ReleaseNotesTests
 
             var result = await updates.ReadNotesAsync(target, default);
             updates.ObserveWithdrawals(result);
-            var view = result.View(Installed, target);
+            var view = result.View(Installed, target, discovery.PublicReleases);
             Require(view.Versions.Select(item => item.Version).SequenceEqual([Target, Rc, Withdrawn]),
                 "exclusive lower bound and public RC ordering by numeric version");
             Require(view.Versions[1].Body == view.Versions[2].Body && view.Versions[2].Withdrawn,
                 "repeated body and withdrawn history retained");
             Require(view.Gaps.Any(gap => gap.Contains("v2.0.0-rc.8")) && view.Gaps.Any(gap => gap.Contains("之间")),
                 "specific missing version and unverified range");
-            Require(result.View(Withdrawn, target).Gaps.Count == 0, "recompute and clip to selected interval");
+            Require(result.View(Withdrawn, target, discovery.PublicReleases).Gaps.Count == 0, "recompute and clip to selected interval");
+
+            handler.Releases = Releases(preview, archive, settings: Settings.OmittedPublicHistory);
+            var withOmissions = await updates.Check(Installed);
+            Require(withOmissions.Latest([])?.SameCandidate(target) == true &&
+                withOmissions.Releases.All(release => release.Version.Candidate == 0),
+                "discovering omitted history keeps the stable installation channel");
+            RequireOmittedPublicHistory((await updates.ReadNotesAsync(target, default))
+                .View(Installed, target, withOmissions.PublicReleases));
+            Require(result.View(OmittedStable, target, withOmissions.PublicReleases).Versions.All(note => note.Version != OmittedStable) &&
+                result.View(Installed, target, withOmissions.PublicReleases).Versions.All(note => note.Version.CompareTo(Target) <= 0),
+                "public metadata is clipped to the selected range");
 
             handler.Releases = Releases(preview, archive, settings: Settings.NewerStable);
             var rescan = await updates.Check(Installed);
@@ -106,8 +119,11 @@ internal static class ReleaseNotesTests
             Require((await updates.Check(Installed)).Latest([]) == null, "conflicting package digests retire the tag");
 
             handler.FailSidecar = true;
-            Require((await updates.ReadNotesAsync(target, default)).View(Installed, target).Gaps.Count != 0,
-                "network failure shows an unknown interval");
+            var unavailable = (await updates.ReadNotesAsync(target, default))
+                .View(Installed, target, withOmissions.PublicReleases);
+            Require(unavailable.Gaps.Any(gap => gap.Contains("发行服务")) &&
+                unavailable.Gaps.Contains("v1.9.0-rc.1 缺少更新正文。"),
+                "network failure shows an unknown interval and known missing versions");
             handler.FailSidecar = false;
             Require((await updates.ReadNotesAsync(target, default)).Sha256 == Hash(preview), "sidecar retries recover");
             Require((await updates.ReadNotesAsync(target with { Notes = null }, default)).Notes == null, "legacy sidecar absent");
@@ -140,17 +156,45 @@ internal static class ReleaseNotesTests
                 binding.From == Installed.ToString() && binding.Target == Target.ToString() &&
                 binding.Tag == target.Tag && binding.ReleaseId == target.ReleaseId && binding.SidecarSha256 == Hash(preview),
                 "verified package replaces preview and records the handoff identity");
+            RequireOmittedPublicHistory(staged.Notes!.View(Installed, target, withOmissions.PublicReleases));
             Require(handler.Downloads == 1, "download counted");
             await updates.StageAsync(target, scratch, null, default);
             Require(handler.Downloads == 1, "same identity reuses staged bytes");
-            await updates.StageAsync(replacement, scratch, null, default);
+            var replacementStage = await updates.StageAsync(replacement, scratch, null, default);
             Require(handler.Downloads == 2, "changed Release identity forces stage refresh even for identical ZIP bytes");
-            UpdatePackage.VerifyStaged(replacement, staged.Directory);
+            Require(replacementStage.Directory == staged.Directory, "identical ZIP uses the same bundle path");
+            var handoffTarget = JsonSerializer.Deserialize<ReleaseUpdate>(JsonSerializer.Serialize(target))!;
+            try
+            {
+                PortableUpdateHost.VerifyHandoffTarget(handoffTarget, staged.Directory, binding);
+                throw new InvalidOperationException("The old handoff accepted a replacement Release with identical ZIP bytes.");
+            }
+            catch (InvalidDataException) { }
+            PortableUpdateHost.VerifyHandoffTarget(handoffTarget, replacementStage.Directory,
+                UpdateNotesBinding.Create(Installed, replacementStage));
+
+            byte[] malformedNotes = Notes("Invalid UTF-8 marker.");
+            int marker = malformedNotes.AsSpan().IndexOf("Invalid UTF-8 marker."u8);
+            malformedNotes[marker] = 0xff;
+            handler.Sidecar = malformedNotes;
+            handler.Archive = Archive(malformedNotes);
+            handler.Releases = Releases(malformedNotes, handler.Archive);
+            var malformedTarget = (await updates.Check(Installed)).Latest([])!;
+            Require((await updates.ReadNotesAsync(malformedTarget, default)) is { Notes: null, Problem: not null },
+                "sidecar with verified invalid UTF-8 degrades to a notes gap");
+            var malformedStage = await updates.StageAsync(malformedTarget, scratch, null, default);
+            Require(malformedStage.Notes is { Notes: null, Problem: not null } &&
+                malformedStage.Notes.Sha256 == Hash(malformedNotes),
+                "manifest-verified package still stages when notes contain invalid UTF-8");
+            PortableUpdateHost.VerifyHandoffTarget(malformedTarget, malformedStage.Directory,
+                UpdateNotesBinding.Create(Installed, malformedStage));
 
             handler.Archive = oldArchive;
             var legacy = await updates.StageAsync(target with { Sha256 = Hash(oldArchive), Size = oldArchive.Length },
                 scratch, null, default);
             Require(legacy.Notes is { Notes: null, Problem: not null }, "valid legacy package can stage without any notes");
+            File.Delete(legacy.Directory + ".source");
+            PortableUpdateHost.VerifyHandoffTarget(legacy.Release, legacy.Directory, null);
             try
             {
                 await updates.StageAsync(target with { Sha256 = new string('a', 64), Size = oldArchive.Length },
@@ -162,7 +206,17 @@ internal static class ReleaseNotesTests
         finally { Directory.Delete(scratch, recursive: true); }
     }
 
-    private enum Settings { Default, NewerStable, Replacement, AssetReplacement, AmbiguousNotes, WithdrawnOnly, PackageConflict }
+    private static void RequireOmittedPublicHistory(ReleaseNotesSnapshot snapshot)
+    {
+        Require(snapshot.Versions.Select(note => note.Version).SequenceEqual([Target, Rc, Withdrawn, OmittedRc, OmittedStable]) &&
+            snapshot.Versions[3].Body == null && snapshot.Versions[3].Published.HasValue &&
+            snapshot.Versions[4].Body == null && snapshot.Versions[4].Published.HasValue &&
+            snapshot.Gaps.Contains("v1.9.0-rc.1 缺少更新正文。") &&
+            snapshot.Gaps.Contains("v1.8.0 缺少更新正文。"),
+            "public stable and RC releases omitted from the artifact appear as specific gaps");
+    }
+
+    private enum Settings { Default, NewerStable, Replacement, AssetReplacement, AmbiguousNotes, WithdrawnOnly, PackageConflict, OmittedPublicHistory }
 
     private static string Releases(byte[] notes, byte[] archive, Settings settings = Settings.Default)
     {
@@ -196,6 +250,12 @@ internal static class ReleaseNotesTests
             Settings.NewerStable => [Release(latestStable, 104, Asset(latestStable, PackageId)), stable],
             Settings.PackageConflict => [conflicting],
             Settings.AmbiguousNotes => [Release(Target, 100, Asset(Target, PackageId), sidecar, sidecar)],
+            Settings.OmittedPublicHistory =>
+            [
+                Release(latestRc, 110, Asset(latestRc, PackageId)), Release(OmittedStable, 80, Asset(OmittedStable, PackageId)),
+                Release(OmittedRc, 90), Release(Rc, 99), stable,
+                new { id = 91, tag_name = "v1.9.1", draft = true, prerelease = false, assets = Array.Empty<object>() },
+            ],
             _ => [Release(latestRc, 110, Asset(latestRc, PackageId)), stable],
         };
         return JsonSerializer.Serialize(revisions);

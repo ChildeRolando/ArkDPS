@@ -106,7 +106,9 @@ internal sealed record UpdateNotesBinding(
             staged.Release.ReleaseId, staged.Release.SourceFingerprint(), staged.Notes?.Sha256, staged.Release.Notes?.Sha256);
 }
 
-internal sealed record ReleaseDiscovery(IReadOnlyList<ReleaseUpdate> Releases)
+internal readonly record struct PublicRelease(ReleaseVersion Version, DateTimeOffset? Published, bool Withdrawn);
+
+internal sealed record ReleaseDiscovery(IReadOnlyList<ReleaseUpdate> Releases, IReadOnlyList<PublicRelease> PublicReleases)
 {
     internal bool Contains(ReleaseUpdate target) => Releases.Any(target.SameCandidate);
 
@@ -165,6 +167,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var releases = new Dictionary<ReleaseVersion, ReleaseUpdate>();
+        var publicReleases = new Dictionary<ReleaseVersion, PublicRelease>();
         var conflicts = new HashSet<ReleaseVersion>();
         for (int page = 1; page <= 20; page++)
         {
@@ -187,12 +190,18 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
                 if (releaseId <= 0 || !tag.StartsWith('v') || !ReleaseVersion.TryParse(tag[1..], out var version) ||
                     release.Get("draft").ValueKind != JsonValueKind.False ||
                     release.Get("prerelease").ValueKind != (version.Candidate == 0 ? JsonValueKind.False : JsonValueKind.True) ||
-                    (installed.Candidate == 0 && version.Candidate != 0) || version.CompareTo(installed) <= 0 ||
-                    IsWithdrawn(version) || (!allowTestRelease && version == new ReleaseVersion(999, 0, 0, 0)))
+                    version.CompareTo(installed) <= 0)
+                    continue;
+                bool testRelease = version == new ReleaseVersion(999, 0, 0, 0);
+                bool withdrawn = IsWithdrawn(version);
+                DateTimeOffset? published = DateTimeOffset.TryParse(release.Text("published_at"),
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : null;
+                if (!testRelease) publicReleases.TryAdd(version, new(version, published, withdrawn));
+                if ((installed.Candidate == 0 && version.Candidate != 0) || withdrawn || (testRelease && !allowTestRelease))
                     continue;
                 try
                 {
-                    if (ReadRelease(release, version, releaseId) is { } candidate &&
+                    if (ReadRelease(release, version, releaseId, published) is { } candidate &&
                         !releases.TryAdd(version, candidate) && !releases[version].SameCandidate(candidate))
                         conflicts.Add(version);
                 }
@@ -200,13 +209,13 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
             }
             if (document.RootElement.GetArrayLength() < 100)
                 return new(releases.Values.Where(candidate => !conflicts.Contains(candidate.Version) && !IsWithdrawn(candidate.Version))
-                    .OrderByDescending(candidate => candidate.Version).ToArray());
+                    .OrderByDescending(candidate => candidate.Version).ToArray(), publicReleases.Values.ToArray());
         }
         // An incomplete view cannot prove that a previously seen release vanished.
         throw new InvalidDataException("未能检查完整的发行目录。");
     }
 
-    private static ReleaseUpdate? ReadRelease(JsonElement release, ReleaseVersion version, long releaseId)
+    private static ReleaseUpdate? ReadRelease(JsonElement release, ReleaseVersion version, long releaseId, DateTimeOffset? published)
     {
         if (release.Get("assets") is not { ValueKind: JsonValueKind.Array } assets) return null;
         string fullName = ReleaseUpdate.AssetName(version);
@@ -229,8 +238,6 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         bool isLayered = layered is { IsValid: true } || full == null;
         var primary = isLayered ? layered : full;
         if (primary == null) return null;
-        DateTimeOffset? published = DateTimeOffset.TryParse(release.Text("published_at"),
-            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : null;
         return new(version, primary.AssetId, primary.Size, primary.Sha256)
         {
             IsLayered = isLayered,
@@ -323,7 +330,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
             token.ThrowIfCancellationRequested();
             if (Directory.Exists(bundle))
             {
-                try { VerifyCachedStage(update, bundle, token); }
+                try { UpdatePackage.VerifyStaged(update, bundle, token, update.SourceFingerprint()); }
                 catch (Exception error) when (IsDamagedStage(error))
                 {
                     if (new PortableUpdateHost(portableRoot).IsRetainedBundle(bundle))
@@ -385,7 +392,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         string receipt = bundle + ".receipt";
         if (Directory.Exists(bundle))
         {
-            try { VerifyCachedStage(update, bundle, token); }
+            try { UpdatePackage.VerifyStaged(update, bundle, token, update.SourceFingerprint()); }
             catch (Exception error) when (IsDamagedStage(error)) { throw new DamagedStageException(error); }
             progress?.Report(new(update.Size, update.Size));
             return await ReadStagedNotes(update, bundle, token).ConfigureAwait(false);
@@ -433,16 +440,6 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         {
             TryDeleteStage(staging);
         }
-    }
-
-    private static void VerifyCachedStage(ReleaseUpdate update, string bundle, CancellationToken token)
-    {
-        string source = bundle + ".source";
-        RequireSafeReceipt(source);
-        string expected = update.SourceFingerprint();
-        if (!File.Exists(source) || new FileInfo(source).Length != expected.Length || File.ReadAllText(source) != expected)
-            throw new InvalidDataException("本地候选属于不同的发行资产。");
-        UpdatePackage.VerifyStaged(update, bundle, token);
     }
 
     private static async Task<StagedUpdate> ReadStagedNotes(ReleaseUpdate update, string bundle, CancellationToken token)

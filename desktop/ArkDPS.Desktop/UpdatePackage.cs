@@ -48,8 +48,19 @@ internal static class UpdatePackage
     internal static string ReceiptContents(ReleaseUpdate release, string manifestHash) =>
         release.Sha256!.ToLowerInvariant() + "\n" + manifestHash + "\n";
 
-    internal static void VerifyStaged(ReleaseUpdate release, string bundle, CancellationToken token = default) =>
+    internal static void VerifyStaged(ReleaseUpdate release, string bundle, CancellationToken token = default,
+        string? sourceFingerprint = null)
+    {
+        if (sourceFingerprint != null)
+        {
+            string source = bundle + ".source";
+            RequirePlainFileIfPresent(source);
+            if (!ReleaseUpdate.IsSha256(sourceFingerprint) || !File.Exists(source) ||
+                new FileInfo(source).Length != sourceFingerprint.Length || File.ReadAllText(source) != sourceFingerprint)
+                throw new InvalidDataException("本地候选属于不同的发行资产。");
+        }
         VerifyReceipt(release, bundle, VerifyDirectory(bundle, release.Version, token));
+    }
 
     internal static void VerifyStagedLaunch(ReleaseUpdate release, string bundle) =>
         VerifyReceipt(release, bundle, VerifyDirectory(bundle, release.Version, default, verifyPayload: false));

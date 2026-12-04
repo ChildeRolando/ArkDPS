@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,29 +19,41 @@ internal sealed record ReleaseNotesSnapshot(
 
 internal sealed record ReleaseNotesResult(ReleaseNotes? Notes, string? Sha256, string? Problem)
 {
-    internal ReleaseNotesSnapshot View(ReleaseVersion from, ReleaseUpdate target)
+    internal ReleaseNotesSnapshot View(ReleaseVersion from, ReleaseUpdate target,
+        IReadOnlyList<PublicRelease> publicReleases)
     {
-        if (Notes == null)
-            return new(from, target.Version, [new(target.Version, target.Published, false, null)],
-                [Problem ?? "无法核实此区间的更新说明。"], Sha256);
+        var versions = (Notes?.History ?? []).Where(note => note.Version.CompareTo(from) > 0)
+            .ToDictionary(note => note.Version);
+        versions.Add(target.Version, new(target.Version, target.Published, false, Notes?.TargetBody));
+        var missingPublicVersions = new HashSet<ReleaseVersion>();
+        foreach (var release in publicReleases)
+        {
+            if (release.Version.CompareTo(from) <= 0 || release.Version.CompareTo(target.Version) >= 0) continue;
+            if (versions.TryAdd(release.Version, new(release.Version, release.Published, release.Withdrawn, null)))
+                missingPublicVersions.Add(release.Version);
+            else if (release.Withdrawn)
+                versions[release.Version] = versions[release.Version] with { Withdrawn = true };
+        }
 
-        var versions = Notes.History.Where(note => note.Version.CompareTo(from) > 0)
-            .Append(new(target.Version, target.Published, false, Notes.TargetBody))
-            .OrderByDescending(note => note.Version).ToArray();
         var gaps = new List<string>();
-        foreach (var gap in Notes.Gaps)
+        if (Notes == null) gaps.Add(Problem ?? "无法核实此区间的更新说明。");
+        foreach (var gap in Notes?.Gaps ?? [])
         {
             if (gap.Version is { } version && version.CompareTo(from) > 0)
-                gaps.Add(gap.Reason == "missing_changelog"
-                    ? $"v{version} 缺少更新正文。"
-                    : $"v{version} 的公开发行记录暂无法核实。");
+            {
+                if (!missingPublicVersions.Contains(version))
+                    gaps.Add(gap.Reason == "missing_changelog"
+                        ? $"v{version} 缺少更新正文。"
+                        : $"v{version} 的公开发行记录暂无法核实。");
+            }
             else if (gap.After is { } after && gap.Before is { } before && before.CompareTo(from) > 0)
             {
                 ReleaseVersion start = after.CompareTo(from) > 0 ? after : from;
                 gaps.Add($"v{start} 至 v{before} 之间的公开发行记录暂无法核实。");
             }
         }
-        return new(from, target.Version, versions, gaps, Sha256);
+        gaps.AddRange(missingPublicVersions.OrderDescending().Select(version => $"v{version} 缺少更新正文。"));
+        return new(from, target.Version, versions.Values.OrderByDescending(note => note.Version).ToArray(), gaps, Sha256);
     }
 }
 
@@ -50,6 +63,7 @@ internal sealed record ReleaseNotes(string? TargetBody, IReadOnlyList<ReleaseNot
     internal const string PackagePath = "collector/release-notes.json";
     internal const int MaximumBytes = 2 * 1024 * 1024;
     private const int MaximumEntries = 1000;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static string AssetName(ReleaseVersion version) => $"ArkDPS-{version}-release-notes.json";
 
@@ -59,6 +73,8 @@ internal sealed record ReleaseNotes(string? TargetBody, IReadOnlyList<ReleaseNot
         string sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
         try
         {
+            // JsonDocument defers decoding strings until access and may accept invalid bytes in unread fields.
+            StrictUtf8.GetCharCount(bytes);
             using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 12 });
             var root = UniqueObject(document.RootElement);
             var target = UniqueObject(root.Get("target"));
@@ -131,7 +147,7 @@ internal sealed record ReleaseNotes(string? TargetBody, IReadOnlyList<ReleaseNot
                     gaps.Add(new(note.Version, null, null, "missing_changelog"));
             return new(new(targetBody, history.Values.ToArray(), gaps), sha256, null);
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or DecoderFallbackException or InvalidOperationException)
         {
             return new(null, sha256, "无法核实说明格式、来源或历史版本，区间内可能缺少内容。");
         }

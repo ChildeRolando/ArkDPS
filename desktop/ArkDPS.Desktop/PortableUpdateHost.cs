@@ -160,7 +160,7 @@ internal sealed class PortableUpdateHost(string root)
             await WaitForExitAsync(parent, OldProcessTimeout);
             if (parent.ExitCode != 0) throw new IOException("旧版采集器未确认正常退出。");
             string bundle = UpdatePackage.BundleDirectory(Root, request.Target);
-            UpdatePackage.VerifyStaged(request.Target, bundle);
+            VerifyHandoffTarget(request.Target, bundle, request.Notes);
             scratch = Path.Combine(ControlDirectory, "probe-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
             await StartCheckedAsync(bundle, PortableLaunchKind.Probe,
@@ -199,6 +199,10 @@ internal sealed class PortableUpdateHost(string root)
             if (scratch != null) TryDeleteDirectory(scratch);
         }
     }
+
+    internal static void VerifyHandoffTarget(ReleaseUpdate target, string bundle, UpdateNotesBinding? notes) =>
+        UpdatePackage.VerifyStaged(target, bundle,
+            sourceFingerprint: notes == null ? null : notes.CandidateFingerprint ?? string.Empty);
 
     private Selection SelectionForSource(Selection selection, string runningBundle)
     {

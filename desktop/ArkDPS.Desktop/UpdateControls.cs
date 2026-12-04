@@ -14,6 +14,7 @@ public partial class MainWindow
     private StagedUpdate? stagedUpdate;
     private ReleaseUpdate? offeredUpdate;
     private readonly List<ReleaseUpdate> retiredUpdates = [];
+    private IReadOnlyList<PublicRelease> publicUpdateReleases = [];
     private bool chooseReplacement;
     private ReleaseUpdates? activeUpdateService;
     private ReleaseVersion installedUpdateVersion;
@@ -49,6 +50,7 @@ public partial class MainWindow
         {
             var discovery = await updates.Check(version);
             if (quitting || closingRequested || startingUpdate) return;
+            publicUpdateReleases = discovery.PublicReleases;
             if (availableUpdate is { } current && !discovery.Contains(current))
                 RetireUpdate(current, $"v{current.Version} 的发行或资产已变化，原更新已失效。");
 
@@ -56,7 +58,10 @@ public partial class MainWindow
             if (availableUpdate == null && latest != null && !chooseReplacement)
                 SelectUpdate(updates, version, latest, manual);
             else
+            {
                 OfferUpdate(latest);
+                RenderUpdateNotes();
+            }
 
             UpdateCheckStatus.Text = manual && latest == null && !chooseReplacement
                 ? "已是当前渠道的最新版本" : "";
@@ -271,6 +276,7 @@ public partial class MainWindow
                     var discovery = await updates.Check(installedUpdateVersion);
                     if (!discovery.Contains(update.Release))
                     {
+                        publicUpdateReleases = discovery.PublicReleases;
                         RetireUpdate(update.Release, $"v{update.Release.Version} 的发行或资产已变化，原更新已失效。");
                         OfferUpdate(discovery.Latest(retiredUpdates));
                         return;
