@@ -43,7 +43,8 @@ struct ProjectionNode {
 enum class Guard : std::uint8_t { none, before, after, member };
 enum class Error : std::uint8_t {
     ok, invalid_plan, invalid_phase, bounds, missing_root, field_unreadable,
-    class_mismatch, invalid_length, changed_guard, missing_plan_field, ambiguous_read
+    class_mismatch, invalid_length, changed_guard, missing_plan_field, ambiguous_read,
+    budget_exhausted // Producer-only; intercepted before the JS owned-view ABI.
 };
 struct Field {
     std::uint16_t id = 0, role = 0;

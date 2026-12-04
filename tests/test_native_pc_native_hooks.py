@@ -92,6 +92,30 @@ def collector(*, build=module.BUILD_ID, initialized=True):
         observer_binding=lambda **_: dict(native_session='bound-session', source_build=build))
 
 
+@pytest.mark.parametrize('fault', ['timing_predicate', 'performance_predicate', 'timing_sink', 'performance_sink'])
+def test_optional_diagnostic_failures_preserve_requests_and_ack(setup_probe, fault):
+    make, loaders, pipes = setup_probe
+    probe = make()
+    probe.start()
+
+    def broken(*_args):
+        raise PermissionError('controlled diagnostic unavailable')
+
+    probe.set_request_timing_audit(broken if fault == 'timing_sink' else lambda *_: None,
+        enabled=broken if fault == 'timing_predicate' else lambda: True)
+    probe.set_performance_diagnostics(broken if fault == 'performance_sink' else lambda *_: None,
+        enabled=broken if fault == 'performance_predicate' else lambda: True)
+    lifetime = probe._cursor_lifetime
+    assert probe.mark()['native_session'] == 'bound-session'
+    assert probe.commit_events(1)
+    assert probe._committed_sequence == probe._acknowledged_sequence == 1
+    assert probe._cursor_lifetime is lifetime and probe.status == ObserverStatus.READY
+    assert not loaders[0].closed and not pipes[0].closed
+    assert not any(operation == 'stop' for operation, _ in pipes[0].calls)
+    assert ('ack', dict(timeout=probe.request_timeout, sequence=1)) in pipes[0].calls
+    probe.stop()
+
+
 @pytest.mark.parametrize('sink_fails', [False, True])
 def test_first_pipe_failure_is_recorded_without_debug_and_rethrows_original(sink_fails):
     probe = module.NativeHookEventProbe(collector())
@@ -723,6 +747,61 @@ def test_preparation_cannot_be_adopted_with_another_registered_pc_build(prepared
     assert not prepared.claimed and not pipes and not loaders[0].closed
     prepared.close()
     assert loaders[0].closed
+
+
+def test_consumed_config_delete_failure_preserves_ready_source_and_retries_at_stop(prepared_setup, monkeypatch):
+    prepare, make_probe, _, loaders, pipes = prepared_setup
+    prepared = prepare().prepare((42, 100))
+    config = prepared._config
+    blocked = [True]
+    unlink = Path.unlink
+
+    def remove(path, *args, **kwargs):
+        if path == config and blocked[0]:
+            raise PermissionError('owned configuration is temporarily locked')
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', remove)
+    probe = make_probe(prepared)
+    probe.start()
+    assert probe.status == ObserverStatus.READY and probe._started
+    assert probe._config == config and config.exists()
+    assert probe.cleanup_errors == dict(config='owned configuration is temporarily locked')
+    assert not loaders[0].closed and not pipes[0].closed
+    assert not any(operation == 'stop' for operation, _ in pipes[0].calls)
+    probe._raw_request('mark')
+
+    blocked[0] = False
+    probe.stop()
+    assert probe.status == ObserverStatus.STOPPED and probe.hook_disable_confirmed
+    assert probe._config is None and not config.exists() and not probe.cleanup_errors
+    assert [operation for operation, _ in pipes[0].calls].count('stop') == 1
+
+
+def test_consumed_config_cleanup_failure_keeps_only_local_cleanup_for_retry(prepared_setup, monkeypatch):
+    prepare, make_probe, _, loaders, pipes = prepared_setup
+    prepared = prepare().prepare((42, 100))
+    config = prepared._config
+    unlink = Path.unlink
+
+    def remove(path, *args, **kwargs):
+        if path == config:
+            raise PermissionError('owned configuration is temporarily locked')
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', remove)
+    probe = make_probe(prepared)
+    probe.start()
+    with pytest.raises(RuntimeError, match='config'):
+        probe.stop()
+    assert probe.status == ObserverStatus.STOPPED and probe.hook_disable_confirmed
+    assert loaders[0].closed and pipes[0].closed and config.exists()
+    assert probe._config == config and 'config' in probe.cleanup_errors
+
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    probe.stop()
+    assert probe._config is None and not config.exists() and not probe.cleanup_errors
+    assert [operation for operation, _ in pipes[0].calls].count('stop') == 1
 
 
 @pytest.mark.parametrize('birth', [(0, 100), (42, 0), (True, 100), (42,), '42'])

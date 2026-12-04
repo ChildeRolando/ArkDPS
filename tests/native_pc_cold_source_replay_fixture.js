@@ -113,8 +113,31 @@ if(ordinary){
  const changed=capture(),link=changed.segments.find(s=>s.role==='cold.root_close'&&s.address===f.controller.add(0xe0).toString());
  assert(link);link.bytes=new ArrayBuffer(8);assert.equal(reduce(changed),null);assert.equal(c.summary.complete,true);
  assert.equal(publishedScopes.length,1);assert.equal(publishedPublications.length,1);
- // Rebuild the accepted stage after the deliberately failed cold tree.
- reduce(capture());const warmScope=publishedScopes.at(-1);
+ // A failed provider read or pure graph draft leaves both installed revisions
+ // intact. The same cold tree still owns all the evidence when retried.
+ const retry=capture();
+ vm.runInContext(`
+  const bindBeforeFailure=nativeBindingPoint,failedBeforeBinding=__arkdpsReplayRecordFailed;
+  let failedDuringBinding=false;
+  nativeBindingPoint=function(...args){const candidate=bindBeforeFailure(...args);failedDuringBinding=true;return candidate;};
+  __arkdpsReplayRecordFailed=()=>failedDuringBinding;
+ `,c);
+ assert.equal(reduce(retry),null);assert.equal(c.summary.complete,true);
+ assert.equal(vm.runInContext('nativeAutoCache===null&&!nativeCaptureColdBindings.has(ownedRecord)',c),true);
+ assert.equal(publishedScopes.length,1);assert.equal(publishedPublications.length,1);
+ vm.runInContext(`
+  nativeBindingPoint=bindBeforeFailure;__arkdpsReplayRecordFailed=failedBeforeBinding;
+  const snapshotBeforeFailure=snapshotPublicationGuards;
+  snapshotPublicationGuards=()=>{throw Error('publication draft interrupted');};
+ `,c);
+ assert.throws(()=>reduce(retry),/publication draft interrupted/);assert.equal(c.summary.complete,true);
+ assert.equal(vm.runInContext('nativeAutoCache===null&&!nativeCaptureColdBindings.has(ownedRecord)',c),true);
+ assert.equal(publishedScopes.length,1);assert.equal(publishedPublications.length,1);
+ vm.runInContext('snapshotPublicationGuards=snapshotBeforeFailure;',c);
+ assert(reduce(retry));
+ assert.equal(publishedScopes.length,2);assert.equal(publishedPublications.length,2);
+ const warmScope=publishedScopes.at(-1);
+ assert.equal(warmScope.revision,scope.revision+1);
  const {ownedFields}=require('./native_pc_owned_field_fixture.js');
  for(const name of methods)P.prototype[name]=original[name];
  const harness=ownedFields(f,c.planMetadata,{reuseBridge:true});
@@ -339,6 +362,7 @@ const destroyPlan=vm.runInContext('nativeCapturePlan("BattleController.Destroy",
 c.destroyHook=destroyHook;c.destroyColdPlan=plan;
 c.__nativeCaptureCapabilities=()=>({version:1,raw_collection:'all',lowered_projections:['live_scope_guards','same_point_class_ancestry','open_parent_checkpoint','token_host_and_character_form','full_native_binding','current_buff_and_blackboard_keys','consumer_edge_evidence']});
 c.__publishCaptureScope=()=>{};
+c.__publishCapturePublication=()=>{};
 vm.runInContext('arkdpsNativeAsyncCapture=true;planMetadata.cold_plan=destroyColdPlan;prepareNativeCaptureHook(ptr(1),destroyHook);if(!destroyHook.arkdpsCaptureContract.complete)throw Error("Destroy contract incomplete");',c);
 const oldLogger=original.readPointer.call(f.controller.add(0xe0)),oldNative=original.readPointer.call(f.controller.add(0x10)),oldStats=original.readPointer.call(oldLogger.add(0x30));
 dispatch(captureState('entry',true,destroyPlan),()=>destroyHook.onEnter.call(destroyCall,[f.controller]));

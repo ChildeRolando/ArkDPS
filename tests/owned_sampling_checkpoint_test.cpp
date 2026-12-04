@@ -22,11 +22,22 @@ struct ChangingRead{std::array<std::byte,12>* clock;unsigned reads=0;};
 static bool change_clock(void* user,std::uintptr_t at,void* target,std::size_t bytes)noexcept{
  auto& change=*static_cast<ChangingRead*>(user);if(++change.reads==2)set_frame(*change.clock,41);return capture_read(nullptr,at,target,bytes);
 }
+static JSValue original_publication=JS_UNDEFINED;
+static JSValue constrained_publication(JSContext* c,JSValueConst,int count,JSValueConst* args){
+ JS_SetMemoryLimit(state().runtime,1);
+ auto result=JS_Call(c,original_publication,JS_UNDEFINED,count,args);
+ JS_SetMemoryLimit(state().runtime,SIZE_MAX);return result;
+}
+static JSValue constrain_heap(JSContext*,JSValueConst,int,JSValueConst*){
+ JS_SetMemoryLimit(state().runtime,1);return JS_UNDEFINED;
+}
 int main(int argc,char** argv){
  auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
+ assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};r.lanes=std::make_unique<CaptureLanes>(limits);
  arkdps::owned_js::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);});
  auto global=JS_GetGlobalObject(c);function(c,global,"__pid",js_pid,0);function(c,global,"__nativeActive",js_active,0);function(c,global,"__nativeReplayHealthy",js_replay_healthy,0);function(c,global,"__nativeSamplingCheckpoint",js_sampling_checkpoint,1);
+ function(c,global,"__nativePublicationResourceFailure",js_publication_resource_failure,1);
  script(c,file("native_pc/native_event_runtime/bridge.js"));script(c,file("event_probe_store.js"));script(c,file("native_pc/native_event_runtime/publication.js"));
  script(c,"const ownedEventStore=new ArkdpsEventStore();__arkdpsPublicationJournal.bindStore(ownedEventStore.view());");
  std::array<std::byte,12> clock{};set_frame(clock,30);const auto address=std::to_string(reinterpret_cast<std::uintptr_t>(clock.data()));
@@ -37,17 +48,43 @@ int main(int argc,char** argv){
  r.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");r.prefix_projection=JS_GetPropertyStr(c,global,"checkpointProjection");r.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");r.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");r.initialized=true;
  if(argc==2) {
   const std::string arm=argv[1];
+  if(arm=="--parse-resource"||arm=="--journal-resource") {
+   if(arm=="--parse-resource")JS_SetMemoryLimit(r.runtime,1);
+   else {
+    original_publication=JS_DupValue(c,r.publication_publish);JS_FreeValue(c,r.publication_publish);
+    r.publication_publish=JS_NewCFunction(c,constrained_publication,"constrainedPublication",3);
+   }
+   assert(!sample_checkpoint(r,1));JS_SetMemoryLimit(r.runtime,SIZE_MAX);
+   assert(!r.replay_active&&!r.replay_unsafe&&!arkdps::owned_js::binding().active);
+   assert(r.lanes->failure.load()==0&&r.fatal.empty()&&r.runtime_failure.is_null());
+   assert(r.sampling_retry_reason=="sampling_publication_resource_unavailable");
+   assert(!r.publication_ready&&r.completed_sample_request==0&&r.published_sequence==0);
+   script(c,"if(__arkdpsPublicationJournal.failure!==null||__arkdpsPublicationJournal.serial!==0)throw Error('resource failure changed journal');");
+   if(arm=="--journal-resource"){
+    JS_FreeValue(c,r.publication_publish);r.publication_publish=original_publication;original_publication=JS_UNDEFINED;
+   }
+   assert(sample_checkpoint(r,1));assert(r.completed_sample_request==1&&r.lanes->failure.load()==0);
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT "<<arm<<" actual VM allocation failure retries without poisoning or losing lease\n";return 0;
+  }
+  if(arm=="--mode-commit") {
+   function(c,global,"__constrainHeap",constrain_heap,0);
+   script(c,"function exactMode(enabled,barrier){const receipt={version:1,mode_epoch:barrier.mode_epoch,desired_mode:enabled?'all':'local',desired_mode_bit:enabled?1:0};__constrainHeap();return receipt;}");
+   r.mode_install=JS_GetPropertyStr(c,global,"exactMode");r.desired_mode=0;
+   configure_mode(Json{{"autochess_enabled",true}});JS_SetMemoryLimit(r.runtime,SIZE_MAX);
+   assert(r.desired_mode==1&&r.capture_mode_epoch.load()==1&&r.lanes->failure.load()==0);
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT mode native commit requires no allocation after JS history commit\n";return 0;
+  }
   if(arm=="--publication-budget") {
    script(c,"__arkdpsPublicationJournal.maxBytes=300;");
-   bool rejected=false;try{arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"fresh\"}");}
-   catch(const std::exception&){rejected=true;}
-   assert(rejected&&r.lanes->failure.load()==static_cast<unsigned>(LaneFault::publication_failure));
-   const auto first=r.publication_failure;
-   assert(first.at("reason_code")==18&&first.at("origin")==2&&first.at("sampling_stage")==5);
-   assert(first.at("store_state_available")==true&&first.at("acknowledged")==0&&first.at("read_through")==0);
+   const auto retry=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"fresh\"}"));
+   assert(retry.at("retry")==true&&retry.at("mark_retry_reason")=="native_fresh_publication_not_ready");
+   assert(r.sampling_retry_reason=="native_publication_projection_unavailable");
+   assert(r.lanes->failure.load()==0&&r.publication_failure.is_null());
    assert(!r.publication_ready&&r.completed_sample_request==0&&r.published_sequence==0);
-   remember_publication_failure(r,nullptr,4,7);assert(r.publication_failure==first);
-   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT publication budget fatal9 retains finite first cause "<<first.dump()<<"\n";return 0;
+   script(c,"__arkdpsPublicationJournal.maxBytes=6291456;");
+   const auto ready=Json::parse(arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","fresh"},{"sample_request",retry.at("native_sample_request")}}.dump()));
+   assert(!ready.value("retry",false)&&r.lanes->failure.load()==0&&r.completed_sample_request!=0);
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT oversize projection preserves journal and same transaction retries\n";return 0;
   }
   if(arm=="--gap") {
    script(c,"function badProjection(){try{__arkdpsReplayGap('unverified cold metadata private-token:8',{role:'clock_open',checkpoint:0,field_id:1});}catch(error){}return null;}");

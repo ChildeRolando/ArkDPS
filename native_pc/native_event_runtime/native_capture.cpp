@@ -6,6 +6,11 @@
 namespace arkdps::capture {
 namespace {
 bool phase_ok(Phase phase) noexcept { return phase == Phase::entry || phase == Phase::leave || phase == Phase::checkpoint; }
+Error exhaust_budget(Snapshot& out) noexcept {
+    if(out.error==Error::ok||(out.error>=Error::missing_root&&out.error<=Error::changed_guard))
+        out.error=Error::budget_exhausted;
+    return Error::budget_exhausted;
+}
 bool address_add(std::uintptr_t base, std::size_t offset, std::uintptr_t& out) noexcept {
     if (offset > std::numeric_limits<std::uintptr_t>::max() - base) return false;
     out = base + offset;
@@ -20,7 +25,8 @@ bool compatible(const Field& a, const Field& b) noexcept {
         && a.projection_root == b.projection_root;
 }
 Error reserve_field_key(Snapshot& out, std::uint16_t id, std::uint32_t checkpoint) noexcept {
-    if (!id || out.field_key_count >= max_fields) return Error::bounds;
+    if (!id) return Error::bounds;
+    if (out.field_key_count >= max_fields) return exhaust_budget(out);
     const auto key = (static_cast<std::uint64_t>(checkpoint) << 16) | id;
     auto mixed = key;
     mixed ^= mixed >> 33; mixed *= 0xff51afd7ed558ccdULL;
@@ -46,7 +52,7 @@ struct Writer {
     Error raw(std::uintptr_t address, void* target, std::size_t size) noexcept {
         attempted_address = address; attempted_size = static_cast<std::uint32_t>(size);
         if (!size) return Error::ok;
-        if (out.read_count >= read_budget || size > byte_budget - out.read_bytes) return Error::bounds;
+        if (out.read_count >= read_budget || size > byte_budget - out.read_bytes) return exhaust_budget(out);
         ++out.read_count; out.read_bytes += static_cast<std::uint32_t>(size);
         return reader && reader(user, address, target, size) ? Error::ok : Error::field_unreadable;
     }
@@ -54,7 +60,7 @@ struct Writer {
         if (!address) return Error::missing_root;
         std::uintptr_t end;
         if (!address_add(address, size, end)) return Error::bounds;
-        if (out.segment_count >= max_segments || size > max_bytes - out.byte_count) return Error::bounds;
+        if (out.segment_count >= max_segments || size > max_bytes - out.byte_count) return exhaust_budget(out);
         const auto result = raw(address, out.bytes.data() + out.byte_count, size);
         if (result != Error::ok) return result;
         out.segments[out.segment_count++] = {address, field.id, field.role, out.byte_count,
@@ -162,7 +168,8 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
     std::array<ProjectionWitness, max_depth + 15> witnesses;
     std::size_t witness_count = 0;
     auto own = [&](std::uintptr_t address, void* target, std::size_t size) noexcept -> Error {
-        if (witness_count == witnesses.size() || size > max_element_bytes) return Error::bounds;
+        if (witness_count == witnesses.size()) return exhaust_budget(writer.out);
+        if (size > max_element_bytes) return Error::bounds;
         auto& witness = witnesses[witness_count];
         witness.address = address; witness.size = static_cast<std::uint16_t>(size);
         const auto error = writer.scalar(field, address, witness.bytes.data(), size);
@@ -274,11 +281,11 @@ Error projection(const HookCapturePlan& plan, const Field& field, std::uint16_t 
     if (index >= plan.projection_count || index >= max_projection_nodes || level >= max_projection_depth)
         return Error::invalid_plan;
     const auto& node = plan.projections[index];
-    if (++visits[index] > node.max_visits) return Error::bounds;
+    if (++visits[index] > node.max_visits) return exhaust_budget(writer.out);
     if (!node.local_fail_boundary) return projection_body(plan, field, index, base, writer, visits, level);
     // Reserve a separate identity for this one live branch. Static plans only
     // use the lower half of uint16; no address-based coalescing crosses rows.
-    if (writer.out.field_count >= max_fields - 1 || !writer.out.next_dynamic_field_id) return Error::bounds;
+    if (writer.out.field_count >= max_fields - 1 || !writer.out.next_dynamic_field_id) return exhaust_budget(writer.out);
     auto local = field; local.id = writer.out.next_dynamic_field_id++;
     const auto key_error = reserve_field_key(writer.out, local.id, writer.checkpoint);
     if (key_error != Error::ok) return key_error;
@@ -537,7 +544,8 @@ Error capture_append(const HookCapturePlan& plan, Phase phase, const Context& co
     for (std::size_t i = field_begin; i < field_end; ++i) {
         const auto& field = plan.fields[i];
         if (field.phase != phase) continue;
-        if (out.field_count >= max_fields || field.guard_id >= max_guards) return out.error = Error::bounds;
+        if (field.guard_id >= max_guards) return out.error = Error::bounds;
+        if (out.field_count >= max_fields) return exhaust_budget(out);
         if (!field.id || field.id >= dynamic_field_id_begin) return out.error = Error::invalid_plan;
         const auto key_error = reserve_field_key(out, field.id, context.checkpoint);
         if (key_error != Error::ok) return out.error = key_error;
@@ -551,19 +559,21 @@ Error capture_append(const HookCapturePlan& plan, Phase phase, const Context& co
         writer.attempted_address = 0; writer.attempted_size = 0;
         auto error = field_capture(plan, i, context, writer);
         if (out.read_count - first_reads > plan.max_reads || out.read_bytes - first_bytes > plan.max_bytes)
-            error = Error::bounds;
+            error = exhaust_budget(out);
         if (error != Error::ok) {
             for (std::size_t f = local_field_begin; f < out.field_count; ++f)
                 if (out.fields[f].error == Error::ok) out.fields[f].error = error;
         }
-        if (out.field_count >= max_fields) return out.error = Error::bounds;
+        if (out.field_count >= max_fields) return exhaust_budget(out);
         const auto state_index = out.field_count++;
         auto& state = out.fields[state_index];
         state = {field.id, field.role, error,
             static_cast<std::uint16_t>(error == Error::ok && out.segment_count > begin ? out.segment_count - 1 : 0xffff),
             error == Error::ok ? 0 : writer.attempted_address, error == Error::ok ? 0 : writer.attempted_size,
             context.checkpoint, begin, out.segment_count, field.guard_id, field.guard, field.required};
-        if (field.required && error != Error::ok && out.error == Error::ok) out.error = error;
+        if (error!=Error::ok&&((field.required&&out.error==Error::ok)
+                ||(out.error==Error::budget_exhausted&&(error==Error::invalid_plan||error==Error::invalid_phase
+                    ||error==Error::bounds||error==Error::missing_plan_field||error==Error::ambiguous_read))))out.error=error;
         if (field.guard_id) {
             if (error != Error::ok) out.guard_valid[field.guard_id] = false;
             auto& group = out.guards[field.guard_id];

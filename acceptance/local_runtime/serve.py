@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from zipfile import ZipFile
 
 
@@ -30,6 +30,8 @@ MYSQL_ZIP_SHA = '28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4
 SERVER_ZIP_SHA = '5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c'
 WINDOWS_ASSETS = '26-11-27-15-08-30-14016618'
 WINDOWS_ASSETS_MANIFEST_SHA = '050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0'
+WINDOWS_OVERLAY_INDEX_SHA = 'c16aa186ce6a96e5e09c298d617fc569522044f0965b4de3981f1cc7585fdc24'
+WINDOWS_OVERLAY = PurePosixPath('Arknights_Data/PersistentData/Bundles')
 WINDOWS_BOOTSTRAP = '/api/remote_config/1/prod/default/Windows/network_config'
 CORE_TARGETS = ('gs', 'u8', 'hv', 'hu')
 
@@ -49,6 +51,36 @@ def require_hash(path, expected):
 
 def write_json(path, contents):
     path.write_text(json.dumps(contents, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def stage_windows_overlay(client, index, destination):
+    index_bytes = index.read_bytes()
+    if hashlib.sha256(index_bytes).hexdigest() != WINDOWS_OVERLAY_INDEX_SHA:
+        raise ValueError('Frozen Windows overlay index checksum mismatch')
+    staged = {}
+    for row in json.loads(index_bytes):
+        path = PurePosixPath(row['path'])
+        relative = path.relative_to(WINDOWS_OVERLAY)
+        # The pinned server route accepts a single flat filename, so retain directory names.
+        name = '_'.join(relative.parts)
+        if (not name or '..' in name or '\\' in name or ':' in name or name.casefold() in staged
+                or name.casefold() == 'ark40-absent.dat' or row['size'] <= 0):
+            raise ValueError(f'Invalid or duplicate Windows resource route for {path}')
+        staged[name.casefold()] = (name, path, row)
+    destination.mkdir(parents=True)
+    for name, path, row in staged.values():
+        source = client.joinpath(*path.parts)
+        if source.stat().st_size != row['size']:
+            raise ValueError(f'Frozen Windows resource size mismatch for {path}')
+        target = destination / name
+        shutil.copyfile(source, target)
+        require_hash(target, row['sha256'])
+    require_hash(destination / 'hot_update_list.json', WINDOWS_ASSETS_MANIFEST_SHA)
+    name, path, row = min((entry for entry in staged.values() if entry[1].suffix == '.ab'),
+                          key=lambda entry: (entry[2]['size'], entry[0]))
+    return {'index_sha256': WINDOWS_OVERLAY_INDEX_SHA, 'files': len(staged),
+            'bytes': sum(row['size'] for _, _, row in staged.values()),
+            'probe': {'name': name, **row}}
 
 
 def extract(archive_path, prefix, destination, include):
@@ -243,8 +275,8 @@ def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply,
         raise RuntimeError('Owned first-hop fixture request, response or server trace did not match')
 
 
-def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=0,
-        first_hop_fixture=False):
+def run(java, inputs, resource_manifest, run_root, *, resource_client=None, resource_index=None,
+        http_port=0, hold_seconds=0, first_hop_fixture=False):
     db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
@@ -260,9 +292,12 @@ def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=
             (p.parts[0] == 'data' and not re.search(r'\.bak(?:_|$)|\.before\d+\.json$', p.name)))
     require_hash(server / JAR, JAR_SHA)
     local_jar = loopback_jar(server_zip, server / JAR, java.with_name('javac.exe'), work)
-    if resource_manifest:
+    asset_dir = server / 'assets' / WINDOWS_ASSETS / 'direct'
+    overlay = None
+    if resource_client is not None:
+        overlay = stage_windows_overlay(resource_client, resource_index, asset_dir)
+    elif resource_manifest:
         require_hash(resource_manifest, WINDOWS_ASSETS_MANIFEST_SHA)
-        asset_dir = server / 'assets' / WINDOWS_ASSETS / 'direct'
         asset_dir.mkdir(parents=True)
         shutil.copyfile(resource_manifest, asset_dir / 'hot_update_list.json')
 
@@ -389,11 +424,20 @@ def run(java, inputs, resource_manifest, run_root, *, http_port=0, hold_seconds=
                 verify_fixture(run_fixture, port, work, receipt, bootstrap_reply, version)
                 receipt['first_hop_fixture_correlated'] = True
             asset_path = f'/assetbundle/official/Windows/assets/{WINDOWS_ASSETS}'
-            if resource_manifest:
+            if resource_manifest or overlay:
                 data = request(port, asset_path + '/hot_update_list.json', raw=True)
                 receipt['served_resource_manifest_sha256'] = hashlib.sha256(data).hexdigest()
                 if receipt['served_resource_manifest_sha256'] != WINDOWS_ASSETS_MANIFEST_SHA:
                     raise RuntimeError('Resource manifest response did not match the staged file')
+            if overlay:
+                probe = overlay['probe']
+                path = asset_path + '/' + quote(probe['name'], safe='')
+                data = request(port, path, raw=True)
+                digest = hashlib.sha256(data).hexdigest()
+                if len(data) != probe['size'] or digest != probe['sha256']:
+                    raise RuntimeError('Resource response did not match the frozen asset')
+                receipt['staged_windows_resources'] = {**overlay, 'probe': {
+                    **probe, 'url_path': path, 'http_status': 200, 'response_sha256': digest}}
             request(port, asset_path + '/ark40-absent.dat', raw=True, status=404)
             receipt['missing_asset_status'] = 404
             if hold_seconds:
@@ -420,12 +464,17 @@ if __name__ == '__main__':
     cli.add_argument('--inputs', type=Path, required=True, help='Directory containing the two pinned archives')
     cli.add_argument('--run-root', type=Path, required=True, help='Directory for fresh run artifacts')
     cli.add_argument('--resource-manifest', type=Path, help='Copy of the pinned Windows hot_update_list.json')
+    cli.add_argument('--resource-client', type=Path, help='Client root containing the frozen Windows overlay bytes')
+    cli.add_argument('--resource-index', type=Path, help='Frozen staged-overlay.sha256.json from the client probe')
     cli.add_argument('--http-port', type=int, default=0, help='Fixed loopback service port, or 0 to allocate one')
     cli.add_argument('--hold-seconds', type=int, default=0, help='Keep the verified runtime alive in this foreground run')
     cli.add_argument('--first-hop-fixture', action='store_true', help='Correlate an owned fixture with server access logs')
     args = cli.parse_args()
     if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
         cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
+    if bool(args.resource_client) != bool(args.resource_index) or (args.resource_client and args.resource_manifest):
+        cli.error('Provide --resource-client and --resource-index together, or use --resource-manifest alone')
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
-        args.run_root.resolve(), http_port=args.http_port, hold_seconds=args.hold_seconds,
+        args.run_root.resolve(), resource_client=args.resource_client, resource_index=args.resource_index,
+        http_port=args.http_port, hold_seconds=args.hold_seconds,
         first_hop_fixture=args.first_hop_fixture)

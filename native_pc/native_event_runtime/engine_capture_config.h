@@ -66,7 +66,8 @@ public:
         if (roles.size()>=65535) throw std::runtime_error("native capture role budget exceeded");
         roles.push_back(role);
         const auto id=static_cast<std::uint16_t>(roles.size());
-        role_ids_.emplace(role,id); return id;
+        try {role_ids_.emplace(role,id);}catch(...){roles.pop_back();throw;}
+        return id;
     }
     void intern(CompiledPlan& compiled) {
         if (compiled.cold) intern(*compiled.cold);
@@ -233,6 +234,13 @@ public:
     nlohmann::json collect_quiescent(std::uint64_t producer_epoch) {
         const auto* latest=pin(producer_epoch);
         if (!latest) return nullptr;
+        if(owned_.size()==1)return nullptr;
+        // Build the handoff before retiring native owners. A failed allocation
+        // must leave the same retirement range available for a later retry.
+        auto bounds=nlohmann::json::object();
+        bounds["mode_before"]=producer_epoch;
+        if (latest->scope) bounds["scope_before"]=latest->scope->revision;
+        if (latest->publication) bounds["publication_before"]=latest->publication->revision;
         for (unsigned epoch=0;epoch<capture_mode_slots;++epoch)
             if (epoch!=producer_epoch) current_[epoch].store(nullptr,std::memory_order_release);
         const auto previous=owned_.size();
@@ -241,13 +249,21 @@ public:
             by_id_.erase(config->id);return true;
         }),owned_.end());
         if (previous==owned_.size()) return nullptr;
-        nlohmann::json bounds{{"mode_before",producer_epoch}};
-        if (latest->scope) bounds["scope_before"]=latest->scope->revision;
-        if (latest->publication) bounds["publication_before"]=latest->publication->revision;
         return bounds;
     }
     const CaptureConfiguration* find(std::uint64_t id) const noexcept {
         const auto found=by_id_.find(id);return found==by_id_.end()?nullptr:found->second;
+    }
+    std::size_t retained_count() const noexcept {return owned_.size();}
+    // Caller owns the worker and proves this epoch was never made available to
+    // producer pins. Published epochs require the normal quiescent retirement.
+    void discard_unpublished_epoch(std::uint64_t epoch) noexcept {
+        if(epoch>=capture_mode_slots)return;
+        current_[epoch].store(nullptr,std::memory_order_release);
+        owned_.erase(std::remove_if(owned_.begin(),owned_.end(),[&](const auto& config) {
+            if(config->mode_epoch!=epoch)return false;
+            by_id_.erase(config->id);return true;
+        }),owned_.end());
     }
     std::vector<std::string> roles;
 private:

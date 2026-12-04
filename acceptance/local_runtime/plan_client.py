@@ -30,8 +30,6 @@ def group_for(path):
         return 'excluded_state'
     if name in INSTALL_METADATA:
         return 'opaque_install_metadata'
-    if path.suffix.lower() == '.pdb':
-        return 'optional_symbols'
     if name == 'arknights_data' or name in {'arknights.exe', 'gameassembly.dll', 'unityplayer.dll', 'baselib.dll'}:
         return 'client_core'
     return 'bundled_dependencies'
@@ -97,7 +95,7 @@ def snapshot(root, existing, target, *, include_files):
     for path, size in directory_entries(root):
         groups.setdefault(group_for(path), {})[path.as_posix()] = size
     payload = {name: size for group, files in groups.items()
-               if group not in {'excluded_state', 'optional_symbols'} for name, size in files.items()}
+               if group != 'excluded_state' for name, size in files.items()}
 
     original_app = root / 'Arknights.exe'
     app_id = read_app_id(original_app)

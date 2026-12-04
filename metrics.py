@@ -10,6 +10,17 @@ from functools import wraps
 _timing_window = ContextVar('arkdps_timing_window', default=None)
 
 
+def diagnostic_enabled(predicate):
+    """An unavailable diagnostic switch disables only this diagnostic read."""
+    try:
+        return bool(predicate())
+    except Exception as error:
+        from collection_failures import can_contain_feature_failure
+        if not can_contain_feature_failure(error):
+            raise
+        return False
+
+
 class TimingWindow:
     """Bounded, opt-in wall-time accounting; never called per damage event.
 
@@ -38,7 +49,7 @@ class TimingWindow:
 
     @contextmanager
     def batch(self):
-        if not self.enabled():
+        if not diagnostic_enabled(self.enabled):
             self.clear()
             yield
             return
@@ -244,7 +255,7 @@ def _sanitize_native_runtime_gap(data, record):
 def sanitize_native_runtime_failure(data):
     """Finite runtime failure location, without script text or record contents."""
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
-            or type(data.get('stage')) is not int or not 1 <= data['stage'] <= 10
+            or type(data.get('stage')) is not int or not 1 <= data['stage'] <= 11
             or type(data.get('cause')) is not int or not 1 <= data['cause'] <= 4
             or type(data.get('json_exception_id')) is not int
             or not (data['json_exception_id'] == 0 or 100 <= data['json_exception_id'] <= 599)
@@ -262,7 +273,10 @@ def sanitize_native_runtime_failure(data):
                 or type(record.get('hook_id')) is not int or not 0 <= record['hook_id'] <= 511
                 or type(record.get('edge')) is not int or record['edge'] not in (0, 1)):
             return None
+        label = record.get('hook')
         record = {key: record[key] for key in ('ticket', 'hook_id', 'edge')}
+        if type(label) is str and label in _ASYNC_HOOK_LABELS:
+            record['hook'] = label
     lines = []
     for item in data['script_lines']:
         if (type(item) is not dict or type(item.get('source')) is not int
@@ -272,14 +286,63 @@ def sanitize_native_runtime_failure(data):
         lines.append({key: item[key] for key in ('source', 'line')})
     result = dict(version=1, stage=data['stage'], cause=data['cause'],
                   json_exception_id=data['json_exception_id'], record=record, script_lines=lines)
+    reset = data.get('reset_failure')
+    if (type(reset) is dict and type(reset.get('version')) is int and reset['version'] == 1
+            and type(reset.get('stage')) is int and reset['stage'] in (1, 2)
+            and type(reset.get('reason')) is int and reset['reason'] in (1, 2)
+            and type(reset.get('exception_kind')) is int and reset['exception_kind'] in (0, 1, 2)
+            and (reset['reason'] == 1 or reset['exception_kind'] == 0)):
+        # A later recovery failure supplements the original record failure.
+        # These labels are evidence only; none grants recovery or ACK authority.
+        result['reset_failure'] = {key: reset[key] for key in
+                                   ('version', 'stage', 'reason', 'exception_kind')}
+    if type(data.get('replay_step')) is int and 1 <= data['replay_step'] <= 4:
+        result['replay_step'] = data['replay_step']
+    if data.get('vm_failure') is True:
+        result['vm_failure'] = True
+    vm_kind = data.get('vm_exception_kind')
+    if type(vm_kind) is int and vm_kind in (1, 2):
+        result['vm_exception_kind'] = vm_kind
+        vm_memory = data.get('vm_memory_bytes')
+        if type(vm_memory) is int and 0 <= vm_memory <= 2**64 - 1:
+            result['vm_memory_bytes'] = vm_memory
+    provider = data.get('provider_failure')
+    if (type(provider) is dict and type(provider.get('version')) is int and provider['version'] == 1
+            and type(provider.get('exception_kind')) is int and provider['exception_kind'] in (0, 1, 2)
+            and type(provider.get('operation')) is int and 1 <= provider['operation'] <= 13):
+        ticket, nonce = provider.get('ticket'), provider.get('lease_nonce')
+        def uint64_string(value, minimum=0):
+            return (type(value) is str and 1 <= len(value) <= 20 and value.isascii()
+                    and value.isdecimal() and (len(value) == 1 or value[0] != '0')
+                    and minimum <= int(value) <= 2**64 - 1)
+        if (uint64_string(ticket) and uint64_string(nonce, 1)
+                and (record is None or ticket == record['ticket'])):
+            result['provider_failure'] = {key: provider[key] for key in
+                ('version', 'exception_kind', 'operation', 'ticket', 'lease_nonce')}
+            memory = provider.get('malloc_size')
+            if (provider['exception_kind'] in (1, 2) and type(memory) is int
+                    and 0 <= memory <= 2**53 - 1):
+                result['provider_failure']['malloc_size'] = memory
+    fault = data.get('first_fault')
+    if (type(fault) is dict and type(fault.get('site')) is int and 1 <= fault['site'] <= 3
+            and type(fault.get('reason')) is int and 0 <= fault['reason'] <= 31
+            and type(fault.get('checkpoint')) is int and 0 <= fault['checkpoint'] <= 65535
+            and type(fault.get('field_id')) is int and -1 <= fault['field_id'] <= 65535
+            and type(fault.get('owned_status')) is int and 0 <= fault['owned_status'] <= 10
+            and type(fault.get('vm_failure')) is bool):
+        result['first_fault'] = {key: fault[key] for key in
+            ('site', 'reason', 'checkpoint', 'field_id', 'owned_status', 'vm_failure')}
     kind = data.get('exception_kind')
     if (type(kind) is int and kind in (0, 1, 2)
             and (kind != 1 or data['cause'] == 1)
             and (kind != 2 or data['cause'] == 3)):
         result['exception_kind'] = kind
     code = data.get('native_failure_code')
-    if type(code) is int and 1 <= code <= 9:
+    if type(code) is int and 1 <= code <= 14:
         result['native_failure_code'] = code
+    terminal = data.get('terminal_failure_code')
+    if type(terminal) is int and terminal in (1, 5, 6, 7, 8, 9, 14):
+        result['terminal_failure_code'] = terminal
     gap = _sanitize_native_runtime_gap(data.get('replay_gap'), record)
     if gap is not None:
         result['replay_gap'] = gap
@@ -307,6 +370,96 @@ def sanitize_native_publication_failure(data):
         return None
     return {key: data[key] for key in ('version', 'failure_code', 'reason_code', 'origin',
         'sampling_stage', 'store_state_available', *counts)}
+
+
+def sanitize_native_vm_memory(data):
+    """A cached worker measurement, never a resource-recovery certificate."""
+    if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
+            or type(data.get('available')) is not bool):
+        return None
+    if not data['available']:
+        return dict(version=1, available=False)
+    fields = ('sample_id', 'queue_epoch', 'sampled_at_qpc', 'qpc_frequency', 'duration_us',
+        'malloc_size', 'memory_used_size', 'malloc_limit', 'object_count', 'atom_count',
+        'shape_count', 'array_count', 'binary_object_count', 'binary_object_size')
+    if (any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53 - 1 for key in fields)
+            or any(data[key] == 0 for key in ('sample_id', 'queue_epoch', 'qpc_frequency'))):
+        return None
+    return dict(version=1, available=True, **{key: data[key] for key in fields})
+
+
+def sanitize_native_retained_state(data):
+    native = ('sample_id', 'queue_epoch', 'configuration_count', 'role_count', 'receiver_count', 'replay_depth')
+    js = ('event_count', 'context_count', 'event_bytes', 'journal_marks', 'journal_metadata_bytes',
+        'formula_threads', 'formula_candidates', 'shield_frames', 'shield_targets',
+        'shield_unknown_frames', 'shield_unknown_targets', 'scope_graphs', 'publication_graphs', 'mode_entries')
+    if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
+            or type(data.get('pending_retirement')) is not bool or type(data.get('js_available')) is not bool
+            or any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53 - 1 for key in native)
+            or data['sample_id'] == 0 or data['queue_epoch'] == 0):
+        return None
+    result = dict(version=1, pending_retirement=data['pending_retirement'], js_available=data['js_available'],
+                  **{key: data[key] for key in native})
+    if data['js_available']:
+        known = [key for key in js if key in data]
+        if any(type(data[key]) is not int or not 0 <= data[key] <= 2**53 - 1 for key in known):
+            result['js_available'] = False
+        else:
+            result.update((key, data[key]) for key in known)
+    return result
+
+
+NATIVE_RECOVERY_COUNTERS = tuple(f'{family}_{outcome}' for family in ('transport', 'queue')
+                               for outcome in ('attempts', 'successes', 'failures', 'retries'))
+
+
+def sanitize_native_source_diagnostics(data):
+    """One finite, source-bound checkpoint suitable for normal-mode rotation."""
+    def observation_utc(value):
+        if type(value) is str and len(value) <= 35 and 'T' in value and value.endswith(('Z', '+00:00')):
+            try:
+                stamp = datetime.fromisoformat(value)
+                if stamp.utcoffset() is not None and stamp.utcoffset().total_seconds() == 0:
+                    return value
+            except ValueError:
+                pass
+        return None
+    if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
+            or type(data.get('pid')) is not int or not 1 <= data['pid'] <= 0xffffffff
+            or type(data.get('process_created_filetime')) is not int
+            or not 1 <= data['process_created_filetime'] <= 2**64 - 1
+            or type(data.get('queue_epoch')) is not int or not 1 <= data['queue_epoch'] <= 2**53 - 1):
+        return None
+    counters = data.get('recovery')
+    if (type(counters) is not dict or any(type(counters.get(key)) is not int
+            or not 0 <= counters[key] <= 2**53 - 1 for key in NATIVE_RECOVERY_COUNTERS)):
+        return None
+    if any(counters[f'{family}_successes'] + counters[f'{family}_failures'] > counters[f'{family}_attempts']
+           for family in ('transport', 'queue')):
+        return None
+    result = {key: data[key] for key in ('version', 'pid', 'process_created_filetime', 'queue_epoch')}
+    utc = observation_utc(data.get('utc'))
+    if utc is not None:
+        result['utc'] = utc
+    result['recovery'] = {key: counters[key] for key in NATIVE_RECOVERY_COUNTERS}
+    for key, sanitize in (('vm_memory', sanitize_native_vm_memory),
+                          ('retained_state', sanitize_native_retained_state),
+                          ('last_runtime_failure', sanitize_native_runtime_failure),
+                          ('last_pipe_failure', sanitize_native_pipe_failure)):
+        clean = sanitize(data.get(key))
+        if key in ('vm_memory', 'retained_state') and clean is not None:
+            if clean.get('queue_epoch', data['queue_epoch']) > data['queue_epoch']:
+                continue
+        if clean is not None:
+            result[key] = clean
+            if key in ('last_runtime_failure', 'last_pipe_failure'):
+                epoch = data.get(key + '_epoch')
+                if type(epoch) is int and 1 <= epoch <= data['queue_epoch']:
+                    result[key + '_epoch'] = epoch
+                utc = observation_utc(data.get(key + '_utc'))
+                if utc is not None:
+                    result[key + '_utc'] = utc
+    return result
 
 
 def sanitize_native_async_capture(data, *, native=None, identity=None):
@@ -359,7 +512,7 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     booleans = ('publication_ready', 'queue_age_available')
     if (any(not integer(data.get(key)) for key in numbers)
             or any(type(data.get(key)) is not bool for key in booleans)
-            or not integer(data['failure_code'], 9) or data['queue_age_qpc_frequency'] == 0
+            or not integer(data['failure_code'], 14) or data['queue_age_qpc_frequency'] == 0
             or not data['published_ticket'] <= data['closed_ticket'] <= data['processed_ticket'] <= data['reserved_ticket']
             or data['delivered_event_sequence'] > data['published_event_sequence']
             or data['captured_prefix_lag_records'] != data['reserved_ticket'] - data['processed_ticket']
@@ -368,6 +521,14 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         return unavailable('invalid_numbers')
     result = dict(schema=1, version=1, available=True, pid=bound[0], process_created_filetime=bound[1])
     result.update((key, data[key]) for key in numbers + booleans)
+    epoch = data.get('queue_epoch')
+    if type(epoch) is int and 1 <= epoch <= 2**53 - 1:
+        result['queue_epoch'] = epoch
+    for key, sanitize in (('vm_memory', sanitize_native_vm_memory),
+                          ('retained_state', sanitize_native_retained_state)):
+        clean = sanitize(data.get(key))
+        if clean is not None:
+            result[key] = clean
     if 'event_queue_memory' in data:
         result['event_queue_memory'] = (sanitize_native_queue_memory(data['event_queue_memory'])
             or dict(available=False, reason='invalid_schema'))
@@ -379,7 +540,10 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         sampling = data['sampling']
         reasons = ('', 'sampling_plan_unavailable', 'sampling_callback_active', 'sampling_raw_prefix_open',
                    'sampling_native_activity_changed', 'sampling_terminal_activity_changed',
-                   'sampling_projection_not_ready', 'sampling_terminal_not_current', 'sampling_journal_not_ready')
+                   'sampling_projection_not_ready', 'sampling_terminal_not_current', 'sampling_journal_not_ready',
+                   'sampling_owned_vm_unavailable', 'sampling_publication_resource_unavailable',
+                   'native_publication_projection_unavailable', 'native_publication_resource_unavailable',
+                   'native_queue_recovery_required')
         def raw_decimal(value):
             return (type(value) is str and 1 <= len(value) <= 20 and value.isascii()
                     and value.isdecimal() and (value == '0' or value[0] != '0')
