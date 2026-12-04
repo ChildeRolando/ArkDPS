@@ -17,11 +17,17 @@ from probe_client import BASE, MANIFEST, REPO, UPDATE, UPDATE_VERSION, WINDOWS_X
 
 STATE_DIRS = {'crashsightlog', 'hgeventlog_encrypted', 'launcher_tmp', 'mmkv', 'sdkdata', 'sdklogs', 'u8data'}
 INSTALL_METADATA = {'config.ini', 'game_files', 'verify_files'}
+REQUIRED_DISTRIBUTION_CONFIGS = {
+    Path(name): entry for name, entry in json.loads(
+        Path(__file__).with_name('distribution_config_inputs.json').read_text(encoding='utf-8')).items()
+}
 RUN_RESERVE = 20 * 1024**3
 
 
 def group_for(path):
     name = path.parts[0].lower()
+    if path in REQUIRED_DISTRIBUTION_CONFIGS:
+        return 'required_distribution_config'
     if path.is_relative_to(UPDATE):
         return 'resource_overlay'
     if path.is_relative_to(BASE):
@@ -133,6 +139,19 @@ def launcher_metadata(root, build, files, evidence_path):
     return hashes
 
 
+def distribution_config_hashes(root, files):
+    present = {Path(name): name for name in files}
+    hashes = {}
+    for path, expected in REQUIRED_DISTRIBUTION_CONFIGS.items():
+        if path not in present:
+            raise ValueError(f'Required distribution config missing: {path.as_posix()}')
+        name = present[path]
+        if files[name] != expected['bytes'] or file_sha256(root / name, files[name]) != expected['sha256']:
+            raise ValueError(f'Required distribution config differs from the official repair: {name}')
+        hashes[name] = expected['sha256']
+    return hashes
+
+
 def source_payload(root, launcher_install_evidence=None):
     sys.path.insert(0, str(REPO))
     from native_pc.probe_native_pc import verify_build
@@ -155,6 +174,7 @@ def source_payload(root, launcher_install_evidence=None):
     groups = {}
     for path, size in directory_entries(root):
         groups.setdefault(group_for(path), {})[path.as_posix()] = size
+    distribution_hashes = distribution_config_hashes(root, groups.get('required_distribution_config', {}))
     install_hashes = {}
     if launcher_install_evidence is not None:
         install_hashes = launcher_metadata(root, build, groups.get('opaque_install_metadata', {}),
@@ -166,6 +186,7 @@ def source_payload(root, launcher_install_evidence=None):
     pinned = {row['file']: row['sha256'] for row in build.get('files', [])}
     pinned.update({(BASE / MANIFEST).as_posix(): resources['base']['sha256'],
                    (UPDATE / MANIFEST).as_posix(): resources['overlay']['sha256']})
+    pinned.update(distribution_hashes)
     pinned.update(install_hashes)
     return build, resources, groups, payload, pinned
 
@@ -176,6 +197,7 @@ def snapshot(root, existing, target, *, include_files, launcher_install_evidence
 
     original_app = root / 'Arknights.exe'
     app_id = read_app_id(original_app)
+    distribution_names = sorted(groups.get('required_distribution_config', {}))
     checked = []
     for copy in existing:
         files_on_disk = {path.as_posix(): size for path, size in directory_entries(copy)}
@@ -195,12 +217,15 @@ def snapshot(root, existing, target, *, include_files, launcher_install_evidence
         if include_files:
             summary['missing_paths'] = sorted(missing)
             summary['size_mismatch_paths'] = sorted(changed)
+        invalid_configs = [name for name in distribution_names if name in missing or name in changed
+                           or file_sha256(copy / name, payload[name]) != pinned[name]]
+        summary['invalid_required_distribution_configs'] = invalid_configs
         if launcher_install_evidence is not None:
             mismatched = [name for name in sorted(groups['opaque_install_metadata'])
                           if name in files_on_disk and name not in changed
                           and file_sha256(copy / name, payload[name]) != pinned[name]]
             summary['launcher_metadata_hash_mismatch_paths'] = mismatched
-            summary['launcher_precheck_passed'] = not (missing or changed or mismatched) and copy_build == build
+            summary['launcher_precheck_passed'] = not (missing or changed or mismatched or invalid_configs) and copy_build == build
         checked.append(summary)
 
     free = shutil.disk_usage(target.anchor).free
@@ -246,5 +271,5 @@ if __name__ == '__main__':
                       args.target, include_files=args.include_files,
                       launcher_install_evidence=args.launcher_install_evidence)
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    sys.exit(any(not copy['launcher_precheck_passed'] for copy in result['existing_test_copies']
-                 if 'launcher_precheck_passed' in copy))
+    sys.exit(any(copy['invalid_required_distribution_configs'] or not copy.get('launcher_precheck_passed', True)
+                 for copy in result['existing_test_copies']))

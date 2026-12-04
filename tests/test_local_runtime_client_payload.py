@@ -10,7 +10,20 @@ pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows client inventor
 LOCAL_RUNTIME = Path(__file__).resolve().parents[1] / 'acceptance' / 'local_runtime'
 
 
-def test_release_pdb_is_required_and_can_be_copied_and_read_back(tmp_path, monkeypatch):
+@pytest.fixture
+def distribution_configs(monkeypatch):
+    monkeypatch.syspath_prepend(str(LOCAL_RUNTIME))
+    import plan_client
+
+    files = {name.as_posix(): f'fixture: {name.as_posix()}'.encode()
+             for name in plan_client.REQUIRED_DISTRIBUTION_CONFIGS}
+    monkeypatch.setattr(plan_client, 'REQUIRED_DISTRIBUTION_CONFIGS', {
+        Path(name): {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()} for name, data in files.items()
+    })
+    return files
+
+
+def test_release_pdb_is_required_and_can_be_copied_and_read_back(tmp_path, monkeypatch, distribution_configs):
     monkeypatch.syspath_prepend(str(LOCAL_RUNTIME))
     import plan_client
     from native_pc import probe_native_pc
@@ -32,6 +45,7 @@ def test_release_pdb_is_required_and_can_be_copied_and_read_back(tmp_path, monke
             json.dumps({'versionId': 'fixture-base'}).encode(),
         (plan_client.UPDATE / plan_client.MANIFEST).as_posix():
             json.dumps({'versionId': plan_client.UPDATE_VERSION}).encode(),
+        **distribution_configs,
     }
     state = {
         'ELD_Arknights.db': b'fixture account data',
@@ -71,7 +85,7 @@ def test_release_pdb_is_required_and_can_be_copied_and_read_back(tmp_path, monke
 
 
 @pytest.fixture
-def launcher_payload(tmp_path, monkeypatch):
+def launcher_payload(tmp_path, monkeypatch, distribution_configs):
     monkeypatch.syspath_prepend(str(LOCAL_RUNTIME))
     import plan_client
     from native_pc import probe_native_pc
@@ -87,12 +101,14 @@ def launcher_payload(tmp_path, monkeypatch):
     release = {
         **core,
         **install,
+        **distribution_configs,
         'UnityPlayer.pdb': b'fixture symbols',
         (plan_client.BASE / plan_client.MANIFEST).as_posix(): json.dumps({'versionId': 'fixture-base'}).encode(),
         (plan_client.UPDATE / plan_client.MANIFEST).as_posix():
             json.dumps({'versionId': plan_client.UPDATE_VERSION}).encode(),
     }
-    for name, contents in {**release, 'sdkdata/sdk_hgsdk_config.bin': b'fixture private SDK state',
+    for name, contents in {**release, 'sdkdata/session.bin': b'fixture private SDK state',
+                           'U8Data/config/session.bin': b'fixture private login session',
                            'Launcher_tmp/download.part': b'fixture cache'}.items():
         file = source / name
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -194,3 +210,47 @@ def test_launcher_precheck_requires_metadata_and_hash_readback(tmp_path, launche
     (source / 'config.ini').unlink()
     with pytest.raises(ValueError, match='Launcher install metadata missing: config.ini'):
         stage_client.freeze(source, proof)
+
+
+def test_directory_exclusions_preserve_only_verified_distribution_configs(tmp_path, launcher_payload):
+    import plan_client
+    import stage_client
+
+    source, release, _, _ = launcher_payload
+    target = tmp_path / 'game'
+    required = {
+        'U8Data/config/config.gryph', 'U8Data/config/config.bin', 'U8Data/config/u8ExtraConfig.bin',
+        'sdkdata/sdk_hgsdk_config.gryph', 'sdkdata/sdk_hgsdk_config.bin',
+    }
+    state = {'sdkdata/session.bin', 'U8Data/config/session.bin'}
+    plan = plan_client.snapshot(source, [], target, include_files=True)
+    frozen = stage_client.freeze(source)
+    names = {row['path'] for row in frozen['files']}
+    assert required <= names == dict(plan['payload_files']).keys()
+    assert not (state & names)
+    assert plan['groups']['required_distribution_config']['files'] == 5
+
+    # The historical directory filter removed the five legitimate files along with account/session files.
+    held = {**frozen, 'files': [row for row in frozen['files'] if row['path'] not in required]}
+    with pytest.raises(ValueError, match='Frozen manifest differs from the planned payload'):
+        stage_client.stage(source, target, held)
+    assert not target.exists()
+    stage_client.stage(source, target, frozen)
+    assert all((target / name).read_bytes() == release[name] for name in required)
+    assert all(not (target / name).exists() for name in state)
+
+    name = 'U8Data/config/config.bin'
+    changed = b'!' * len(release[name])
+    (target / name).write_bytes(changed)
+    checked = plan_client.snapshot(source, [target], target, include_files=True)['existing_test_copies'][0]
+    assert checked['build_matches'] and checked['invalid_required_distribution_configs'] == [name]
+    with pytest.raises(ValueError, match='Existing target differs.*U8Data/config/config.bin'):
+        stage_client.stage(source, target, frozen)
+    assert (target / name).read_bytes() == changed
+
+    (source / name).write_bytes(changed)
+    with pytest.raises(ValueError, match='Required distribution config differs.*U8Data/config/config.bin'):
+        stage_client.freeze(source)
+    (source / name).unlink()
+    with pytest.raises(ValueError, match='Required distribution config missing: U8Data/config/config.bin'):
+        stage_client.freeze(source)

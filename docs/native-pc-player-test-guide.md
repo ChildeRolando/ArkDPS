@@ -8,7 +8,7 @@
 
 M1 使用现有 `D:\ArkDPS-ARK40\CN-2.8.01\game` 副本、当前 Windows 用户与同 SID 的正常 UAC。每轮另建回执目录，核对固定签名构建与工作目录，先私有备份已知的产品 HKCU 和 LocalLow 状态，发现既有客户端即停止。保留独立 Unity 日志，按启动句柄记根进程，按同一原生句柄核对子进程出生、映像和父链。退出时只处理本轮的根句柄，已观察子进程和共享机器状态各自记账。
 
-在 64 位 Windows PowerShell 中从仓库根目录执行。先确认专用副本已按下文冻结并核对，且上一轮已退出。准备命令在 `D:\ArkDPS-ARK40\CN-2.8.01\runs` 下创建新 GUID 目录，复制观察器并生成绑定当前 SID、代码和 12 项冻结文件的计划。
+在 64 位 Windows PowerShell 中从仓库根目录执行。先确认专用副本已按下文冻结并核对，且上一轮已退出。准备命令在 `D:\ArkDPS-ARK40\CN-2.8.01\runs` 下创建新 GUID 目录，复制观察器并生成绑定当前 SID、代码和 17 项冻结文件的计划，其中五项为经完整性检验核实的发行配置。
 
 ```powershell
 $round = & .\acceptance\local_runtime\prepare_host_direct.ps1 | ConvertFrom-Json
@@ -57,7 +57,7 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 默认负载用于直接启动，三项安装元数据只列入源盘点。要准备供启动器识别的副本，给计划、冻结和复制命令都传入 `--launcher-install-evidence`。使用经核实的同版回执，如 `launcher-install-metadata-repair-20261204.json`，其中记录源路径、启动器实际解析时间、安装版本和入口、入口 MD5 一致结论、源/副本三文件 SHA-256，以及三项安装元数据的大小和已读回 SHA-256。程序重新核对当前源构建和三项元数据字节；配置缺失、空文件、证据过期或冻结清单少项均失败。回执应来自真实解析和读回。安装版本 `80.0.0` 与构建标签 `2.8.01` 是不同字段。
 
-待用户维护结束后，使用已核实的同版源、证据和专用输出。`$gameCopy` 指向实际游戏根目录，`$freeze` 位于独立回执目录且尚未创建。先实施只读计划，再按需执行冻结和复制。
+重建副本时使用已核实的同版源、证据和专用输出。`$gameCopy` 指向实际游戏根目录，`$freeze` 位于独立回执目录且尚未创建。先实施只读计划，再按需执行冻结和复制。
 
 ```powershell
 python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $gameCopy `
@@ -84,7 +84,9 @@ python -B acceptance/local_runtime/stage_client.py copy --source $gameRoot --man
 
 上表是直接启动准备阶段的静态推断，来自 ASCII 和 UTF-16LE 字面名称扫描。两份固定服务端 ZIP 和冻结资源索引均未提供三项元数据。2026-12-04 启动器实际对副本根执行 `ReadGameConfig`，报告配置缺失且入口文件有效，随后才尝试子目录 `Arknights`。同日修复在核对同版三文件 SHA-256、官方解析入口及入口 MD5 后仅新增三项安装元数据，共 3,788,192 字节，三项 SHA-256 均读回一致。这个已核实的集合可以用于上述启动器兼容模式。未知 `config.ini` 继续保留原位。账号数据库、SDK 私有状态、启动器缓存和猜写的空配置均无资格加入负载。[官方 PC 安装指引](https://ak.hypergryph.com/news/0717)
 
-修复回执冻结时尚未取得识别结果。随后同日 16:08–16:10 的启动器日志已从副本 `game` 根解析 `80.0.0` 和 `Arknights.exe`，规范化路径仍为 `game`，用户现场也看到「开始游戏」。启动后仍提示更新并打开官网。随后日志中的 `GameConfig null` 和版本请求构造保留为线索，实际 URL、响应、SDK 初始化成功和本地服务消费均未取证。[ARK-50](https://multica.ai/arkdps/issues/ARK-50)
+修复回执冻结时尚未取得识别结果。随后同日 16:08–16:10 的启动器日志已从副本 `game` 根解析 `80.0.0` 和 `Arknights.exe`，用户现场也看到「开始游戏」。该阶段仍出现版本提示。16:11 的完整性检验随后在 14,412 项中发现五项配置缺失，下载并复制成功。`games.log` 第 51656、51702、51725、51766 行记录了扫描、下载清单、完整性检验成功及复制成功。用户确认此后正常进入登录界面，版本提示消失。校验后的三个准入 SHA-256 仍逐一匹配原构建，三项启动器元数据也与补齐时一致。[ARK-50](https://multica.ai/arkdps/issues/ARK-50)
+
+五项原厂发行配置共 2,432 字节。`distribution_config_inputs.json` 采用 `integrity-five-required-configs-20261204.json` 的精确路径、长度和 SHA-256，供计划、冻结复制及新轮次主机预检共用。相邻账号或会话文件继续排除。旧版缺项冻结包只用于历史研究。进入登录界面后的真实请求 URL、响应、SDK 初始化和本地服务消费仍待取证。
 
 以下命令从仓库根执行。`$freeze` 指向 ARK-40 资源读回附件中的 `ark40-source-sha256.json`，`$inputs` 指向两份固定服务端 ZIP 所在目录。`$work` 是当前执行者专用的、已存在的回执目录。
 
@@ -240,7 +242,7 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py prepare-unmapped --ba
 
 ### ARK-50 同一启动轮次的 SDK 观察
 
-使用上面的 M1 本机直启入口，增加 `-ObserveSdk` 生成新轮次。冻结计划绑定同一 SID、源代码 SHA-256 和 12 项客户端输入。正常 UAC 的启动授权窗口为 2 分钟，游戏观察窗口为 45 秒，根进程退出确认最多再等 10 秒。观测器保留正常启动得到的根句柄并校验专用副本映像。它按原生 PID 和出生时间记录指定 SDK 文件的使用样本。由同轮 `-logFile` 提取已知配置调用标记、可见的版本 URL 和 SDK 结果字段名。URL 查询串、未知路径、结果值及产品备份留在本轮私有目录。
+使用上面的 M1 本机直启入口，增加 `-ObserveSdk` 生成新轮次。冻结计划绑定同一 SID、源代码 SHA-256 和 17 项客户端输入。正常 UAC 的启动授权窗口为 2 分钟，游戏观察窗口为 45 秒，根进程退出确认最多再等 10 秒。观测器保留正常启动得到的根句柄并校验专用副本映像。它按原生 PID 和出生时间记录指定 SDK 文件的使用样本。由同轮 `-logFile` 提取已知配置调用标记、可见的版本 URL 和 SDK 结果字段名。URL 查询串、未知路径、结果值及产品备份留在本轮私有目录。
 
 ```powershell
 $round = & .\acceptance\local_runtime\prepare_host_direct.ps1 -ObserveSdk | ConvertFrom-Json
@@ -273,6 +275,8 @@ READY 之后，夹具创建随机标记文件并做 32 轮真实打开、读取�
 固定国服 2.8.01 旧实机日志经过 `U8Config._ValidateGameConfig`、`CreateGetLatestGameRequest` 和 `BuildGameUpdateV2ApiUrl`。版本 29 元数据中，`SDKInterfaceWIN.HGU8SDKLoadExtraConfig` 是接受 `Int32 index`、返回 `Void` 的 P/Invoke。托管 `LoadExtraConfig` 和 `PublicLoadExtraConfig` 返回 `String`。这为观察提供类型线索，配置来源与时序仍以实机样本为准。仅以属性权限打开专用副本中白名单内的文件，Win32 文件使用查询若失败则保留 NTSTATUS。原安装的 SDK 状态文件保存原位。旧首跳夹具仍用于路由回归，整票的 `runtime_ready` 由真实客户端对 LocalArknights 的请求、响应消费、SDK／资源链及 BetterBattle 就绪共同授予。[Windows 文件信息类](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
 
 2.8.01 安装资源内可见旧式配置 URL 和动态配置基址。LocalArknights 的旧式响应封装 `sign` 与 `content`，动态 Windows 路由提供扁平 V080。`serve.py --first-hop-fixture` 只验证自有夹具把动态候选转换成回环请求并消费 V080。真实 SDK 在该候选之前或之外发出的版本请求仍由实机证据确定。[固定 Windows 配置路由](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/src/main/java/com/hypergryph/arknights/app/api.java#L77)
+
+PC 官方指引公开了启动和登录渠道。现有官方材料与固定构建的托管声明尚未确认可替换版本、认证或资源端点的入口及生效时序。LocalArknights 的固定版本 README 对应 CN Windows 2.8.01，部署说明限于服务端。本地证据用 `serve.py --resource-manifest … --first-hop-fixture` 重建。脚本在独立工作目录配置回环服务和合成账号，结束时回收本轮拥有的 Java 和 MySQL 进程。真实客户端验收仍需通过确认过的配置入口，在同一受守卫的客户端轮次对账发出的请求、服务端响应及客户端实际消费。 [PC 官方指引](https://ak.hypergryph.com/news/0717) · [固定 LocalArknights README](https://raw.githubusercontent.com/loongling/LocalArknights/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/README.md)
 
 ## ArkDPS 本机 Frida 探针
 
