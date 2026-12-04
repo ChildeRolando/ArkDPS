@@ -1,8 +1,9 @@
 param(
-    [ValidateSet('SelfTest', 'Preflight', 'Execute')][string]$Mode,
+    [ValidateSet('SelfTest', 'SdkSelfTest', 'LaunchGateSelfTest', 'FileAuditSelfTest', 'Preflight', 'Execute')][string]$Mode,
     [string]$PlanSha256,
     [string]$RunRoot = $PSScriptRoot,
-    [string]$VerifiedObserverSha256
+    [string]$VerifiedObserverSha256,
+    [string]$LaunchDeadlineUtc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,12 @@ function Assert-PlainPath($Path) {
     }
 }
 
+function Convert-PidIssues([hashtable]$Issues) {
+    $result = @{}
+    foreach ($key in $Issues.Keys) { $result[[string]$key] = $Issues[$key] }
+    return $result
+}
+
 function Write-Receipt($Name, $Value) {
     # Use a distinct file for each stage so launch intent survives observer failure.
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 10))
@@ -29,8 +36,16 @@ function Write-Receipt($Name, $Value) {
     if ($Name -in @('root-created.json', 'host-bootstrap.json')) {
         $path = Join-Path $private $Name
     }
-    $file = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-    try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+    # Publish only after the exclusive writer has flushed and closed. Move in the
+    # same directory is atomic and refuses to overwrite a previous stage receipt.
+    $temporary = $path + '.' + [Guid]::NewGuid().ToString('N') + '.publishing'
+    try {
+        $file = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+        [IO.File]::Move($temporary, $path)
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
 }
 
 function Get-Failure($Record) {
@@ -91,7 +106,168 @@ function Wait-RootExit($Process, [int]$TimeoutMs, $Receipt) {
 function Get-ObservationExitCode($Receipt) {
     if ($Receipt.root_only_stop -eq 'exit_unconfirmed' -or $Receipt.first_error.Count -or
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
+    if ($Receipt.Contains('sdk_route_cleanup_error') -or
+        ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
     return 0
+}
+
+function Read-SdkLogEvidence($Path) {
+    $evidence = [ordered]@{ lines_read = 0; truncated = $false; markers = @(); urls = @(); sdk_result_shapes = @() }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $evidence }
+    Assert-PlainPath $Path
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        if ($stream.Length -gt 2MB) { $evidence.truncated = $true; return $evidence }
+        $reader = [IO.StreamReader]::new($stream)
+        try {
+            $pattern = 'LoadExtraConfig|HgSdkSetExtraConfig|HgSdkSetupSDKConfig|HGU8SDKPreInit|HGU8SDKV2Init|ExtraConfig is empty or GameConfig is null|CreateGetLatestGameRequest|BuildGameUpdateV2ApiUrl|GetActiveGameUpdateV2ApiUrl|_FetchNetworkConfigRoutine|_FetchRemoteConfigRoutine'
+            $allowedPaths = @('/api/game/get_latest', '/api/game/get_latest_game_info', '/config/prod/official/Windows/version',
+                '/api/remote_config/1/prod/default/Windows/network_config', '/api/remote_config/1/prod/default/Windows/remote_config')
+            $hosts = @('launcher.hypergryph.com', 'game-config.hypergryph.com', 'ak-conf.hypergryph.com', '127.0.0.1', 'localhost')
+            for ($line = $reader.ReadLine(); $null -ne $line; $line = $reader.ReadLine()) {
+                $evidence.lines_read++
+                if ($line.Length -gt 8192) { $evidence.truncated = $true; continue }
+                foreach ($match in [regex]::Matches($line, $pattern)) {
+                    if ($evidence.markers.Count -lt 64) {
+                        $evidence.markers += @{ line = $evidence.lines_read; marker = $match.Value }
+                    } else { $evidence.truncated = $true }
+                }
+                $sdkResult = [regex]::Match($line, 'HGGameUpdateSDK\.GetLatestGame\(\):Action\.execute\(\):result:\s*(\{.*\})\s*$')
+                if ($sdkResult.Success -and $evidence.sdk_result_shapes.Count -lt 16) {
+                    $payload = $sdkResult.Groups[1].Value
+                    try {
+                        $object = ConvertFrom-Json -InputObject $payload -ErrorAction Stop
+                        $allowedFields = @('action', 'version', 'client_version', 'clientVersion', 'request_version',
+                            'update_type', 'update_info', 'pkg', 'state', 'preload_action', 'launcher_action')
+                        $names = @($object.PSObject.Properties.Name)
+                        $evidence.sdk_result_shapes += @{ line = $evidence.lines_read; utf8_bytes = [Text.Encoding]::UTF8.GetByteCount($payload)
+                            top_level_fields = @($names | Where-Object { $_ -cin $allowedFields }); top_level_field_count = $names.Count }
+                    } catch { $evidence.truncated = $true }
+                }
+                foreach ($match in [regex]::Matches($line, '(?:(GET|POST|HEAD|PUT)\s+)?(https?://[^\s"<>]+)')) {
+                    $uri = $null
+                    if (-not [Uri]::TryCreate($match.Groups[2].Value, [UriKind]::Absolute, [ref]$uri) -or
+                        $uri.Host -notin $hosts -or $uri.AbsolutePath -cnotin $allowedPaths) { continue }
+                    if ($evidence.urls.Count -ge 32) { $evidence.truncated = $true; break }
+                    $evidence.urls += @{ line = $evidence.lines_read; method = $match.Groups[1].Value
+                        scheme = $uri.Scheme; host = $uri.Host; port = $uri.Port; path = $uri.AbsolutePath }
+                }
+            }
+        } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+    return $evidence
+}
+
+function Convert-FileAuditRecord($Record, [int]$ProcessId, [string]$Image, [string]$CopyRoot, $OpenHandles) {
+    $xml = [xml]$Record.ToXml()
+    $data = @{}
+    foreach ($item in $xml.Event.EventData.Data) { $data[$item.GetAttribute('Name')] = $item.InnerText }
+    if ($data.ProcessName -ine $Image -or $data.ProcessId -notmatch '^0x[0-9A-Fa-f]+$' -or
+        [Convert]::ToUInt64($data.ProcessId.Substring(2), 16) -ne $ProcessId -or
+        -not $data.HandleId -or $data.HandleId -eq '0x0') { return }
+
+    $handle = $data.HandleId
+    if ($Record.Id -eq 4656) { $OpenHandles.Remove($handle) }
+    if ($Record.Id -eq 4658) {
+        if (-not $OpenHandles.ContainsKey($handle)) { return }
+        $relative = $OpenHandles[$handle]
+        $OpenHandles.Remove($handle)
+        $operation = 'handle_closed'
+    } else {
+        if ($data.ObjectType -cne 'File' -or -not $data.ObjectName -or
+            -not $data.ObjectName.StartsWith($CopyRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            $OpenHandles.Remove($handle)
+            return
+        }
+        $relative = $data.ObjectName.Substring($CopyRoot.Length + 1)
+        if ($Record.Id -eq 4656) { $operation = 'handle_requested' }
+        elseif ($Record.Id -eq 4663 -and $data.AccessMask -match '^0x[0-9A-Fa-f]+$' -and
+            ([Convert]::ToUInt64($data.AccessMask.Substring(2), 16) -band 1)) { $operation = 'read_data_audited' }
+        else { return }
+        $OpenHandles[$handle] = $relative
+    }
+    [ordered]@{ record_id = $Record.RecordId; utc = $Record.TimeCreated.ToUniversalTime().ToString('o');
+        event_id = $Record.Id; operation = $operation; relative_path = $relative }
+}
+
+function Read-ExistingFileAudit($ProcessRecord, [string]$CopyRoot) {
+    $report = [ordered]@{ source = 'Existing Security audit log'; outcome = 'query_failed'; truncated = $false
+        pid = $ProcessRecord.pid; birth_filetime = $ProcessRecord.birth_filetime; events = @(); errors = @() }
+    if ($ProcessRecord.image_source -ne 'native_handle' -or -not $ProcessRecord.in_copy -or
+        $ProcessRecord.image.Contains("'") -or -not $ProcessRecord.exit_filetime) {
+        $report.outcome = 'identity_or_exit_unconfirmed'
+        return $report
+    }
+    $from = $ProcessRecord.birth_utc
+    $until = $ProcessRecord.exit_utc
+    $image = $ProcessRecord.image
+    $query = "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4656 or EventID=4663 or EventID=4658) and TimeCreated[@SystemTime >= '$from' and @SystemTime <= '$until']] and EventData[Data[@Name='ProcessName']='$image']]"
+    $handles = @{}
+    $rows = @()
+    try {
+        # Bound the read and consume only the existing log. Never enable or modify its policy or SACLs.
+        $rows = @(Get-WinEvent -LogName Security -FilterXPath $query -MaxEvents 1025 -Oldest -ErrorAction Stop)
+        $report.truncated = $rows.Count -gt 1024
+        foreach ($row in ($rows | Select-Object -First 1024 | Sort-Object RecordId)) {
+            $event = Convert-FileAuditRecord $row $ProcessRecord.pid $image $CopyRoot $handles
+            if ($event) { $report.events += $event }
+        }
+        if ($report.events.Count) { $report.outcome = 'events_observed' } else { $report.outcome = 'no_matching_events' }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') { $report.outcome = 'no_matching_events' }
+        else { $report.errors = @(Get-Failure $_) }
+    } finally { foreach ($row in $rows) { $row.Dispose() } }
+    return $report
+}
+
+function Test-SdkObserver {
+    $fixture = Join-Path $RunRoot ('sdk-selftest-' + [guid]::NewGuid().ToString('D'))
+    $null = [IO.Directory]::CreateDirectory((Join-Path $fixture 'sdkdata'))
+    $path = Join-Path $fixture 'sdkdata\sdk_hgsdk_config.bin'
+    [IO.File]::WriteAllText($path, 'fixture-content-must-not-be-collected')
+    $source = @'
+using System.IO;
+using System.Threading;
+public static class SdkObserverFixture {
+    public static void Main() {
+        using (var sample = File.OpenRead(@"sdkdata\sdk_hgsdk_config.bin"))
+        using (var unrelated = File.OpenRead("other.bin")) {
+            File.WriteAllText("ready", "ready");
+            Thread.Sleep(6000);
+        }
+    }
+}
+'@
+    [IO.File]::WriteAllText((Join-Path $fixture 'other.bin'), 'unrelated')
+    $exe = Join-Path $fixture 'sdk-observer-fixture.exe'
+    Add-Type -TypeDefinition $source -OutputAssembly $exe -OutputType ConsoleApplication
+    $process = Start-Process -FilePath $exe -WorkingDirectory $fixture -WindowStyle Hidden -PassThru
+    try {
+        $root = [Ark40M1.Native]::FromLaunch($process.SafeHandle)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Test-Path -LiteralPath (Join-Path $fixture 'ready')) -and $clock.ElapsedMilliseconds -lt 4000) {
+            Start-Sleep -Milliseconds 50
+        }
+        if ($root.Image -ine $exe -or $root.Born -le 0) { throw 'Unexpected owned fixture identity.' }
+        $observed = @($root.SdkOpenFiles($fixture))
+        if ($observed.Count -ne 1 -or $observed[0] -ne 'sdkdata\sdk_hgsdk_config.bin') { throw 'SDK file handle was not isolated.' }
+        if (@($root.SdkOpenFiles($fixture + '-wrong')).Count) { throw 'Wrong directory accepted.' }
+        $log = Join-Path $fixture 'unity.log'
+        [IO.File]::WriteAllLines($log, @('LoadExtraConfig secret-value',
+            'GET https://game-config.hypergryph.com/api/game/get_latest?token=secret-value',
+            'POST https://example.invalid/private/token',
+            'HGGameUpdateSDK.GetLatestGame():Action.execute():result: {"action":0,"client_version":"2.8.01","hidden_field":"secret-value"}'))
+        $parsed = Read-SdkLogEvidence $log
+        if ($parsed.markers.Count -ne 1 -or $parsed.urls.Count -ne 1 -or $parsed.urls[0].method -ne 'GET' -or
+            $parsed.sdk_result_shapes.Count -ne 1 -or $parsed.sdk_result_shapes[0].top_level_field_count -ne 3 -or
+            $parsed.sdk_result_shapes[0].top_level_fields.Count -ne 2 -or
+            ($parsed | ConvertTo-Json -Depth 5) -match 'secret-value|hidden_field|example\.invalid|2\.8\.01') { throw 'SDK log redaction failed.' }
+        [ordered]@{ status = 'passed'; pid = $root.Pid; birth_filetime = $root.Born
+            observed_sdk_files = $observed; log = $parsed } | ConvertTo-Json -Depth 6
+    } finally {
+        if (-not $process.HasExited) { $process.Kill(); $null = $process.WaitForExit(3000) }
+        $process.Dispose()
+    }
 }
 
 function Test-Observer {
@@ -152,10 +328,119 @@ function Test-Observer {
     }
 }
 
+function Test-LaunchGate($NativeSource) {
+    $fixture = Join-Path $RunRoot ('launch-gate-selftest-' + [guid]::NewGuid().ToString('D'))
+    $null = [IO.Directory]::CreateDirectory($fixture)
+    $command = @'
+$ErrorActionPreference = 'Stop'
+Add-Type -Path '{0}'
+$held = [Ark40M1.Native]::AcquireLaunchGate('{1}')
+try {{
+    [IO.File]::WriteAllText((Join-Path '{1}' 'held'), 'held')
+    Start-Sleep -Seconds 10
+}} finally {{ $held.Dispose() }}
+'@ -f $NativeSource.Replace("'", "''"), $fixture.Replace("'", "''")
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $shell = Join-Path $PSHOME 'powershell.exe'
+    $child = Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded)
+    try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Test-Path -LiteralPath (Join-Path $fixture 'held'))) {
+            if ($child.HasExited -or $clock.ElapsedMilliseconds -ge 6000) { throw 'Launch gate fixture failed before acquisition.' }
+            Start-Sleep -Milliseconds 25
+        }
+        try {
+            $second = [Ark40M1.Native]::AcquireLaunchGate($fixture)
+            $second.Dispose()
+            throw 'Second launch gate acquisition succeeded during contention.'
+        } catch {
+            $codes = @(Get-Failure $_ | ForEach-Object { $_.native_code })
+            if (32 -notin $codes) { throw }
+        }
+        # The kernel releases the gate even if the owning process cannot run its finally block.
+        $child.Kill()
+        if (-not $child.WaitForExit(3000)) { throw 'Launch gate fixture exit unconfirmed.' }
+        $after = [Ark40M1.Native]::AcquireLaunchGate($fixture)
+        $after.Dispose()
+        [ordered]@{ status = 'passed'; contention_win32 = 32; reacquired_after_owner_exit = $true } | ConvertTo-Json
+    } finally {
+        if (-not $child.HasExited) { $child.Kill(); $null = $child.WaitForExit(3000) }
+        $child.Dispose()
+    }
+}
+
+function Test-FileAudit {
+    $fixture = Join-Path $RunRoot ('file-audit-selftest-' + [guid]::NewGuid().ToString('D'))
+    $null = [IO.Directory]::CreateDirectory($fixture)
+    $filename = 'version-input.fixture'
+    [IO.File]::WriteAllText((Join-Path $fixture $filename), 'owned fixture')
+    $source = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+public static class FileAuditFixture {
+    public static void Main() {
+        var timer = Stopwatch.StartNew();
+        byte[] bytes = File.ReadAllBytes("version-input.fixture");
+        long duration = timer.ElapsedMilliseconds;
+        if (bytes.Length != 13 || duration >= 500) Environment.Exit(3);
+        File.WriteAllText("duration", duration.ToString());
+        Thread.Sleep(1000);
+    }
+}
+'@
+    $exe = Join-Path $fixture 'owned-file-audit.exe'
+    Add-Type -TypeDefinition $source -OutputAssembly $exe -OutputType ConsoleApplication
+    $process = Start-Process -FilePath $exe -WorkingDirectory $fixture -WindowStyle Hidden -PassThru
+    try {
+        $nativeRoot = [Ark40M1.Native]::FromLaunch($process.SafeHandle)
+        if ($nativeRoot.Image -ine $exe -or -not $process.WaitForExit(4000) -or $process.ExitCode -ne 0) {
+            throw 'Owned short file fixture did not exit cleanly.'
+        }
+        $root = Convert-Process $nativeRoot $exe $fixture
+        $audit = Read-ExistingFileAudit $root $fixture
+
+        # Parse documented audit rows independently of this host's audit policy.
+        $handles = @{}
+        $sequence = @()
+        foreach ($id in @(4656, 4663, 4658)) {
+            $path = [Security.SecurityElement]::Escape((Join-Path $fixture $filename))
+            $escapedExe = [Security.SecurityElement]::Escape($exe)
+            $hexPid = '0x{0:x}' -f $root.pid
+            $xml = "<Event><EventData><Data Name='ProcessName'>$escapedExe</Data><Data Name='ProcessId'>$hexPid</Data><Data Name='HandleId'>0x113</Data><Data Name='ObjectType'>File</Data><Data Name='ObjectName'>$path</Data><Data Name='AccessMask'>0x1</Data></EventData></Event>"
+            $row = [pscustomobject]@{ Id = $id; RecordId = $sequence.Count + 1; Xml = $xml; TimeCreated = [DateTime]::UtcNow }
+            $row | Add-Member -MemberType ScriptMethod -Name ToXml -Value { $this.Xml }
+            $sequence += (Convert-FileAuditRecord $row $root.pid $exe $fixture $handles).operation
+            if (Convert-FileAuditRecord $row ($root.pid + 1) $exe $fixture @{}) { throw 'Unowned PID was accepted.' }
+        }
+        if (($sequence -join ',') -ne 'handle_requested,read_data_audited,handle_closed' -or $handles.Count) {
+            throw 'Audit replay did not preserve the owned file lifecycle.'
+        }
+        $observed = @($audit.events | Where-Object { $_.relative_path -ceq $filename } | ForEach-Object { $_.operation })
+        [ordered]@{ read_duration_ms = [int](Get-Content -LiteralPath (Join-Path $fixture 'duration'))
+            parser_replay_sequence = $sequence; native_audit_observed_sequence = $observed
+            native_audit_observer_verified = ($observed -join ',') -eq 'handle_requested,read_data_audited,handle_closed'
+            native_audit = $audit }
+    } finally {
+        if (-not $process.HasExited) { $process.Kill(); $null = $process.WaitForExit(3000) }
+        $process.Dispose()
+    }
+}
+
 $native = Join-Path $RunRoot 'host_direct_native.cs'
-if ($Mode -eq 'SelfTest') {
+if ($Mode -in @('SelfTest', 'SdkSelfTest', 'LaunchGateSelfTest', 'FileAuditSelfTest')) {
     Add-Type -Path $native
-    Test-Observer
+    switch ($Mode) {
+        'SdkSelfTest' { Test-SdkObserver }
+        'LaunchGateSelfTest' { Test-LaunchGate $native }
+        'FileAuditSelfTest' {
+            $test = Test-FileAudit
+            $test | ConvertTo-Json -Depth 9
+            if (-not $test.native_audit_observer_verified) { exit 2 }
+        }
+        default { Test-Observer }
+    }
     return
 }
 if ($Mode -notin @('Preflight', 'Execute')) { throw 'Select Preflight, SelfTest or Execute.' }
@@ -179,6 +464,21 @@ $parsedId = [guid]::Empty
 if (-not [guid]::TryParseExact($plan.run_id, 'D', [ref]$parsedId) -or
     $RunRoot -cne (Join-Path $base "runs\host-direct-normal-$parsedId") -or $plan.variant -cne 'normal-window') {
     throw 'This plan must be in its assigned new run directory.'
+}
+$observeSdk = $plan.PSObject.Properties['observe_sdk'] -and $plan.observe_sdk -eq $true
+$sdkRoute = if ($plan.PSObject.Properties['sdk_route']) { $plan.sdk_route } else { $null }
+if ($sdkRoute) {
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $sdkRoute.expires_unix_ms) { throw 'SDK route configuration expired.' }
+    foreach ($entry in $sdkRoute.bundle_files.PSObject.Properties) {
+        $path = Join-Path $RunRoot $entry.Name
+        Assert-PlainPath $path
+        Assert-FileHash $path $entry.Value
+    }
+    foreach ($entry in $sdkRoute.python_files.PSObject.Properties) { Assert-FileHash $entry.Name $entry.Value }
+}
+if ($observeSdk -and $Mode -eq 'Execute') {
+    $deadline = [DateTimeOffset]::ParseExact($LaunchDeadlineUtc, 'o', [Globalization.CultureInfo]::InvariantCulture)
+    if ($deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
 }
 Assert-PlainPath $RunRoot
 Assert-PlainPath $game
@@ -206,13 +506,14 @@ Assert-ClientAbsent
 if ($Mode -eq 'Preflight') {
     [ordered]@{ status = 'preflight_passed'; run_id = $plan.run_id; same_sid = $true; elevated = $elevated
         verified_inputs = @($plan.files.PSObject.Properties).Count; product_backup = 'pending_before_launch'
-        game_launched = $false; runtime_ready = $false } | ConvertTo-Json
+        game_launched = $false; sdk_observation = $observeSdk; runtime_ready = $false } | ConvertTo-Json
     return
 }
 if (-not $elevated) { throw 'Use the normal same-SID UAC entry, then run Execute.' }
 
 $exe = Join-Path $game 'Arknights.exe'
-$private = Join-Path $env:USERPROFILE "ArkDPS-M1-private-$parsedId"
+$private = if ($observeSdk) { Join-Path $RunRoot 'private' }
+           else { Join-Path $env:USERPROFILE "ArkDPS-M1-private-$parsedId" }
 if (Test-Path -LiteralPath $private) { throw 'Private output directory already exists.' }
 Assert-PlainPath $env:USERPROFILE
 $receipt = [ordered]@{ run_id = $plan.run_id; outcome = 'setup_failed'; runtime_ready = $false
@@ -231,12 +532,36 @@ $modules = @{}
 $knownModules = @('UnityPlayer.dll', 'GameAssembly.dll', 'ArknightsBase.dll', 'hgsdk.dll', 'U8SDK.dll')
 $root = $null
 $process = $null
+$sdkController = $null
 $clock = [Diagnostics.Stopwatch]::new()
-Write-Receipt 'attempt.json' ([ordered]@{ run_id = $plan.run_id; reserved_utc = [DateTime]::UtcNow.ToString('o') })
+$launchGate = $null
+$reserved = $false
+$sdkSeen = @{}
+$nextSdkSample = 0
+if ($observeSdk) {
+    $receipt['sdk_observation'] = [ordered]@{ scope = 'Point-in-time file-use samples, not open/read/close events. Short opens may be missed.'
+        nominal_sample_interval_ms = 500
+        file_reads_proven = $false; http_response_proven = $false; samples = 0; open_files = @(); file_use_error = @() }
+}
 $log = Join-Path $private 'unity.log'
 $privateReady = $false
 try {
-    $null = New-Item -Path $private -ItemType Directory
+    $launchGate = [Ark40M1.Native]::AcquireLaunchGate((Join-Path $base 'runs'))
+    Assert-ClientAbsent
+    if ($observeSdk -and $deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
+    Write-Receipt 'attempt.json' ([ordered]@{ run_id = $plan.run_id; reserved_utc = [DateTime]::UtcNow.ToString('o') })
+    $reserved = $true
+    if ($observeSdk) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($sid in $trusted) {
+            $principal = [Security.Principal.SecurityIdentifier]::new($sid)
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal, 'FullControl',
+                'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $acl.AddAccessRule($rule)
+        }
+        $null = [IO.Directory]::CreateDirectory($private, $acl)
+    } else { $null = New-Item -Path $private -ItemType Directory }
     Assert-PlainPath $private
     $rules = (Get-Acl -LiteralPath $private).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
     if (@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted }).Count) {
@@ -274,7 +599,24 @@ try {
         }
     }
     $receipt.product_backup.complete = $true
+    if ($sdkRoute) {
+        $controller = Join-Path $RunRoot $sdkRoute.entry
+        $sdkController = Start-Process -FilePath $sdkRoute.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-B', ('"' + $controller + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
+        ) -RedirectStandardOutput (Join-Path $private 'sdk-controller.stdout') -RedirectStandardError (Join-Path $private 'sdk-controller.stderr')
+        $armedFile = Join-Path $private 'sdk-route-armed.json'
+        $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path -LiteralPath $armedFile)) {
+            if ($sdkController.HasExited) { throw "SDK controller exited before arming: $($sdkController.ExitCode)" }
+            if ([DateTime]::UtcNow -ge $armDeadline) { throw 'SDK controller arming timeout.' }
+            Start-Sleep -Milliseconds 25
+        }
+        $armed = Get-Content -LiteralPath $armedFile -Raw | ConvertFrom-Json
+        if ($armed.run_id -cne $plan.run_id) { throw 'SDK controller arming run mismatch.' }
+        $receipt['sdk_route_controller_pid'] = $sdkController.Id
+    }
     Assert-ClientAbsent
+    if ($observeSdk -and $deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
     Write-Receipt 'launch-intent.json' ([ordered]@{ requested_utc = [DateTime]::UtcNow.ToString('o')
         exe = $exe; cwd = $game; arguments = @('-logFile', $log); window_style = 'Normal'
         observation_seconds = 45; owned_root_exit_wait_seconds = 10 })
@@ -282,15 +624,43 @@ try {
     $process = Start-Process -FilePath $exe -WorkingDirectory $game -ArgumentList @('-logFile', ('"' + $log + '"')) -WindowStyle Normal -PassThru
     $clock.Start()
     $root = [Ark40M1.Native]::FromLaunch($process.SafeHandle)
+    if ($observeSdk -and $root.Image -ine $exe) { throw 'SDK observer launch handle image mismatch.' }
     $owned.Add($root.Pid, $root)
     $receipt.outcome = 'process_created'
     $receipt.bootstrap_observation = 'executed_partial'
-    Write-Receipt 'root-created.json' (Convert-Process $root $exe $game)
+    $created = Convert-Process $root $exe $game
+    $created['owner_pid'] = $PID
+    Write-Receipt 'root-created.json' $created
     $rootExitSeen = -1
     while ($clock.ElapsedMilliseconds -lt 45000) {
         Find-Children $owned $issues
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
+        if ($sdkRoute) {
+            $stopFile = Join-Path $private 'sdk-route-stop-request.json'
+            if (Test-Path -LiteralPath $stopFile) {
+                $stopRequest = Get-Content -LiteralPath $stopFile -Raw | ConvertFrom-Json
+                if ($stopRequest.run_id -cne $plan.run_id -or $stopRequest.pid -ne $root.Pid -or
+                    $stopRequest.birth_filetime -ne $root.Born) { throw 'SDK controller stop ownership mismatch.' }
+                $receipt.outcome = 'sdk_measurement_complete_or_refused'
+                break
+            }
+            if ($sdkController.HasExited) { $receipt.outcome = 'sdk_controller_exited'; break }
+        }
         if (-not $root.Exited) {
+            if ($observeSdk -and -not $sdkRoute -and -not $receipt.sdk_observation.file_use_error.Count -and
+                $clock.ElapsedMilliseconds -ge $nextSdkSample) {
+                $nextSdkSample = $clock.ElapsedMilliseconds + 500
+                try {
+                    $files = @($root.SdkOpenFiles($game))
+                    $receipt.sdk_observation.samples++
+                    foreach ($file in $files) {
+                        if ($sdkSeen.ContainsKey($file)) { continue }
+                        $sdkSeen[$file] = $true
+                        $receipt.sdk_observation.open_files += @{ file = $file; pid = $root.Pid; birth_filetime = $root.Born
+                            sampled_utc = [DateTime]::UtcNow.ToString('o') }
+                    }
+                } catch { $receipt.sdk_observation.file_use_error = @(Get-Failure $_) }
+            }
             try {
                 $process.Refresh()
                 foreach ($module in $process.Modules) {
@@ -305,7 +675,7 @@ try {
         }
         $live = @{}
         foreach ($member in $owned.Values) { if (-not $member.Exited) { $live.Add($member.Pid, $member) } }
-        if ($live.Count) {
+        if ($live.Count -and -not $sdkRoute) {
             foreach ($family in @('ipv4', 'ipv6')) {
                 try {
                     $rows = [Ark40M1.Native]::Tcp($family -eq 'ipv6')
@@ -348,17 +718,53 @@ try {
         }
     } catch { $receipt['readback_error'] = @(Get-Failure $_) }
     $receipt.modules = $modules
-    $receipt.unresolved_descendants = $issues
+    $receipt.unresolved_descendants = Convert-PidIssues $issues
     $receipt.network.targets = @($targets.Values)
     try {
         if (Test-Path -LiteralPath $log -PathType Leaf) { $receipt.unity_log_bytes = (Get-Item -LiteralPath $log).Length }
     } catch { $receipt['log_readback_error'] = @(Get-Failure $_) }
+    if ($observeSdk -and -not $sdkRoute -and $privateReady -and $root -and $root.Image -ieq $exe -and $receipt.root_only_stop -eq 'exit_confirmed') {
+        try { $receipt.sdk_observation['unity_log'] = Read-SdkLogEvidence $log }
+        catch { $receipt.sdk_observation['unity_log_error'] = @(Get-Failure $_) }
+        $receipt.sdk_observation['sdk_module_identity'] = @{}
+        foreach ($name in @('hgsdk.dll', 'U8SDK.dll')) {
+            if (-not $modules.ContainsKey($name)) { continue }
+            $expected = $plan.files.PSObject.Properties[$name]
+            $path = Join-Path $game $name
+            if ($modules[$name].image -ine $path -or -not $expected) { continue }
+            try {
+                Assert-PlainPath $path
+                $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+                $receipt.sdk_observation.sdk_module_identity[$name] = @{ sha256 = $digest; matches_frozen = $digest -ieq $expected.Value }
+            } catch { $receipt.sdk_observation.sdk_module_identity[$name] = @{ errors = @(Get-Failure $_) } }
+        }
+        if ($receipt.root) { $receipt.sdk_observation['file_audit'] = Read-ExistingFileAudit $receipt.root $game }
+    }
+    if ($sdkController) {
+        try {
+            if (-not $sdkController.WaitForExit(40000)) {
+                $sdkController.Kill()
+                $sdkController.WaitForExit(5000) | Out-Null
+                throw 'SDK controller cleanup timeout; only this helper was stopped.'
+            }
+            $receipt['sdk_route_controller_exit'] = $sdkController.ExitCode
+            $summary = Join-Path $RunRoot 'sdk-route-summary.json'
+            if (Test-Path -LiteralPath $summary) { $receipt['sdk_route_summary_sha256'] = (Get-FileHash -LiteralPath $summary).Hash.ToLowerInvariant() }
+        } catch { $receipt['sdk_route_cleanup_error'] = @(Get-Failure $_) }
+        finally { $sdkController.Dispose() }
+    }
     try {
         if ($privateReady) { Write-Receipt 'host-bootstrap.json' $receipt }
-        else { Write-Receipt 'setup-failed.json' @{ outcome = 'setup_failed'; first_error = $receipt.first_error } }
+        elseif ($reserved) { Write-Receipt 'setup-failed.json' @{ outcome = 'setup_failed'; first_error = $receipt.first_error } }
+        else {
+            $failureFile = 'launch-refused-' + [guid]::NewGuid().ToString('D') + '.json'
+            Write-Receipt $failureFile @{ outcome = 'launch_refused'; first_error = $receipt.first_error }
+        }
     } finally {
-        foreach ($member in $owned.Values) { $member.Dispose() }
-        if ($process) { $process.Dispose() }
+        try {
+            foreach ($member in $owned.Values) { $member.Dispose() }
+            if ($process) { $process.Dispose() }
+        } finally { if ($launchGate) { $launchGate.Dispose() } }
     }
 }
 exit (Get-ObservationExitCode $receipt)

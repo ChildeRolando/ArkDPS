@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -93,6 +94,14 @@ namespace Ark40M1
             if (!Exited) throw new Win32Exception(error);
         }
 
+        public string[] SdkOpenFiles(string copyRoot)
+        {
+            if (Image == null || !Image.StartsWith(copyRoot + "\\", StringComparison.OrdinalIgnoreCase) || Exited)
+                return new string[0];
+            string[] files = Native.SdkOpenFiles(Pid, copyRoot);
+            return Exited ? new string[0] : files;
+        }
+
         public void Dispose() { if (ownsHandle) handle.Dispose(); }
     }
 
@@ -141,6 +150,103 @@ namespace Ark40M1
         [DllImport("iphlpapi.dll")]
         private static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sorted,
             int family, int tableClass, uint reserved);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoStatus
+        {
+            public IntPtr Status, Information;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileAttributeTag
+        {
+            public uint Attributes, ReparseTag;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind,
+            out FileAttributeTag info, uint size);
+        [DllImport("ntdll.dll")]
+        private static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus io,
+            IntPtr buffer, uint size, int kind);
+
+        public static SafeFileHandle AcquireLaunchGate(string runsRoot)
+        {
+            string path = Path.Combine(runsRoot, ".m1-host-direct.lock");
+            // OPEN_ALWAYS, no sharing, and inspect the final component without following it.
+            var handle = CreateFileW(path, 0xC0000000, 0, IntPtr.Zero, 4, 0x00200000, IntPtr.Zero);
+            bool acquired = false;
+            try
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 32) throw new Win32Exception(error, "M1 launch gate is held by another run");
+                    throw new Win32Exception(error, "CreateFileW(M1 launch gate)");
+                }
+                FileAttributeTag info;
+                if (!GetFileInformationByHandleEx(handle, 9, out info, 8)) // FileAttributeTagInfo
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Read M1 launch gate attributes");
+                if ((info.Attributes & 0x410) != 0) // FILE_ATTRIBUTE_REPARSE_POINT | DIRECTORY
+                    throw new InvalidOperationException("M1 launch gate must be a regular file");
+                acquired = true;
+                return handle;
+            }
+            finally { if (!acquired) handle.Dispose(); }
+        }
+
+        // Point-in-time file use. A match does not prove a read or reveal transient opens.
+        internal static string[] SdkOpenFiles(int pid, string copyRoot)
+        {
+            var result = new List<string>();
+            foreach (string relative in new[] { @"sdkdata\sdk_hgsdk_config.bin", @"sdkdata\sdk_hgsdk_config.gryph", "config.ini" })
+            {
+                string file = Path.Combine(copyRoot, relative);
+                string directory = Path.GetDirectoryName(file);
+                if (Directory.Exists(directory) && (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Linked SDK observation directory");
+                if (File.Exists(file) && (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Linked SDK observation input");
+
+                // Read attributes only and share all access, including delete.
+                using (var handle = CreateFileW(file, 0x80, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
+                {
+                    if (handle.IsInvalid)
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        if (error == 2 || error == 3) continue;
+                        throw new Win32Exception(error, "CreateFileW(SDK file attributes)");
+                    }
+                    const int size = 8192;
+                    IntPtr buffer = Marshal.AllocHGlobal(size);
+                    try
+                    {
+                        IoStatus io;
+                        int status = NtQueryInformationFile(handle, out io, buffer, size, 47); // FileProcessIdsUsingFileInformation
+                        if (status != 0)
+                            throw new InvalidOperationException("NtQueryInformationFile(FileProcessIdsUsingFileInformation): 0x" +
+                                status.ToString("X8"));
+                        long used = io.Information.ToInt64();
+                        if (used < 8 || used > size) throw new InvalidOperationException("Invalid SDK file use buffer length");
+                        int count = Marshal.ReadInt32(buffer);
+                        if (count < 0 || count > (used - 8) / 8) throw new InvalidOperationException("Invalid SDK file use entry count");
+                        for (int index = 0; index < count; ++index)
+                        {
+                            if (Marshal.ReadInt64(buffer, 8 + index * 8) == pid)
+                            {
+                                result.Add(relative);
+                                break;
+                            }
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(buffer); }
+                }
+            }
+            return result.ToArray();
+        }
 
         internal static bool Signaled(SafeProcessHandle h)
         {

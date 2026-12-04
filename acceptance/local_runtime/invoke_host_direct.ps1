@@ -16,12 +16,14 @@ try { $actual = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', 
 if ($actual -ine $PlanSha256) { throw 'Frozen plan hash mismatch.' }
 $frozen = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
 $observerSha = $frozen.observer_sha256
+$observeSdk = $frozen.PSObject.Properties['observe_sdk'] -and $frozen.observe_sdk -eq $true
 if ((Get-FileHash -LiteralPath $observer).Hash -ine $observerSha) { throw 'Frozen observer hash mismatch.' }
 & $observer -Mode Preflight -RunRoot $RunRoot -PlanSha256 $PlanSha256
 if ($PreflightOnly) { return }
 
 $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$private = Join-Path $env:USERPROFILE "ArkDPS-M1-private-$($frozen.run_id)"
+$private = if ($observeSdk) { Join-Path $RunRoot 'private' }
+           else { Join-Path $env:USERPROFILE "ArkDPS-M1-private-$($frozen.run_id)" }
 if (Test-Path -LiteralPath $private) { throw 'Private output directory is already present.' }
 $entry = @'
 $ErrorActionPreference = 'Stop'
@@ -31,9 +33,9 @@ $bytes = [IO.File]::ReadAllBytes($file)
 $sha = [Security.Cryptography.SHA256]::Create()
 try {{ $actual = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }} finally {{ $sha.Dispose() }}
 if ($actual -ine '{1}') {{ throw 'Elevated observer input changed.' }}
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode Execute -RunRoot $root -PlanSha256 '{2}' -VerifiedObserverSha256 $actual
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode Execute -RunRoot $root -PlanSha256 '{2}' -VerifiedObserverSha256 $actual -LaunchDeadlineUtc '{3}'
 exit $LASTEXITCODE
-'@ -f $RunRoot, $observerSha, $PlanSha256
+'@ -f $RunRoot, $observerSha, $PlanSha256, $(if ($observeSdk) { [DateTime]::UtcNow.AddMinutes(2).ToString('o') } else { '' })
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($entry))
 $started = [DateTime]::UtcNow.ToString('o')
 try {

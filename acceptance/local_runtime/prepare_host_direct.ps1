@@ -1,6 +1,13 @@
+param([switch]$ObserveSdk)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+$files = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'host_direct_inputs.json') -Raw | ConvertFrom-Json
+$distribution = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'distribution_config_inputs.json') -Raw | ConvertFrom-Json
+foreach ($entry in $distribution.PSObject.Properties) {
+    $files | Add-Member -NotePropertyName $entry.Name -NotePropertyValue $entry.Value.sha256
+}
 $runs = 'D:\ArkDPS-ARK40\CN-2.8.01\runs'
 for ($item = Get-Item -LiteralPath $runs -Force; $null -ne $item; $item = $item.Parent) {
     if ($item -isnot [IO.DirectoryInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -21,8 +28,9 @@ $plan = [ordered]@{
     user_sid = $sid
     observer_sha256 = (Get-FileHash -LiteralPath (Join-Path $root 'host_direct_observation.ps1')).Hash.ToLowerInvariant()
     native_sha256 = (Get-FileHash -LiteralPath (Join-Path $root 'host_direct_native.cs')).Hash.ToLowerInvariant()
-    files = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'host_direct_inputs.json') -Raw | ConvertFrom-Json
+    files = $files
 }
+if ($ObserveSdk) { $plan['observe_sdk'] = $true }
 $planPath = Join-Path $root 'plan.json'
 [IO.File]::WriteAllText($planPath, ($plan | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
 $hash = (Get-FileHash -LiteralPath $planPath).Hash.ToLowerInvariant()
