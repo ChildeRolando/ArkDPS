@@ -1,0 +1,146 @@
+"""Locked inputs and display-only extraction for the game asset updater."""
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+import re
+from urllib.parse import quote
+from urllib.request import urlopen
+
+from game_assets import _ID, _json, _png_size
+
+
+CATEGORIES = ('operator', 'summon', 'enemy', 'device', 'npc', 'stage')
+PREFIXES = {'char': 'operator', 'token': 'summon', 'enemy': 'enemy',
+            'trap': 'device', 'npc': 'npc'}
+PROVIDERS = {'Kengxxiao/ArknightsGameData', 'yuanyan3060/ArknightsGameResource'}
+INPUT_TYPES = {'characters', 'enemies', 'stages', 'roguelike', 'zones', 'portrait', 'units'}
+SHA256 = re.compile(r'[0-9a-f]{64}')
+COMMIT = re.compile(r'[0-9a-f]{40}')
+_EX_STAGE = re.compile(r'_ex_?(\d+)$')
+_MAX_SOURCE_BYTES = 64 * 1024 * 1024
+
+
+def label(value):
+    return value.strip() if isinstance(value, str) else ''
+
+
+def stage_id(value):
+    return (isinstance(value, str) and value == value.strip() and 0 < len(value) <= 512
+            and value.isprintable())
+
+
+def unit_category(native_id):
+    return PREFIXES.get(native_id.partition('_')[0])
+
+
+def read_source(lock):
+    """Return pinned bytes from a local copy or a known immutable upstream URL."""
+    for field in ('provider', 'revision', 'path', 'sha256', 'rights'):
+        if not label(lock.get(field)):
+            raise ValueError(f'missing source lock field: {field}')
+    if not SHA256.fullmatch(lock['sha256']):
+        raise ValueError('invalid input SHA-256')
+    path = PurePosixPath(lock['path'])
+    if (not path.parts or path.is_absolute() or '..' in path.parts
+            or path.as_posix() != lock['path'] or '\\' in lock['path'] or ':' in lock['path']):
+        raise ValueError('invalid source path')
+    if lock.get('local_path') is not None:
+        with Path(lock['local_path']).open('rb') as source:
+            raw = source.read(_MAX_SOURCE_BYTES + 1)
+    else:
+        if lock['provider'] not in PROVIDERS or not COMMIT.fullmatch(lock['revision']):
+            raise ValueError('remote source needs an established provider and full commit')
+        url = f"https://raw.githubusercontent.com/{lock['provider']}/{lock['revision']}/{quote(str(path))}"
+        with urlopen(url, timeout=30) as response:
+            raw = response.read(_MAX_SOURCE_BYTES + 1)
+    if len(raw) > _MAX_SOURCE_BYTES:
+        raise ValueError('source exceeds 64 MiB')
+    if sha256(raw).hexdigest() != lock['sha256']:
+        raise ValueError('input SHA-256 mismatch')
+    return raw
+
+
+def decode_source(lock, raw):
+    kind = lock['kind']
+    if kind == 'portrait':
+        from PIL import Image
+        if not _ID.fullmatch(lock.get('id', '')) or lock.get('category') not in CATEGORIES[:-1]:
+            raise ValueError('portrait source needs an exact native ID and unit category')
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                if image.format != 'PNG' or max(image.size) > 4096:
+                    raise ValueError('expected a source PNG up to 4096 pixels per side')
+                _png_size(raw)
+                return image.convert('RGBA').resize((48, 48), Image.Resampling.LANCZOS)
+        except Image.DecompressionBombError as error:
+            raise ValueError('source PNG exceeds portrait dimensions') from error
+    data = _json(raw)
+    if kind == 'characters':
+        return list(unit_rows(data))
+    if kind == 'units':
+        category = lock.get('category')
+        if category not in CATEGORIES[:-1]:
+            raise ValueError('unit source needs a unit category')
+        return list(unit_rows(data, category))
+    if kind == 'enemies':
+        return list(unit_rows(data['enemyData'], 'enemy'))
+    if kind == 'stages':
+        return table_rows(data['stages'])
+    if kind == 'zones':
+        return table_rows(data['zones'])
+    return {key: (table_rows(detail['stages']), label(data['topics'].get(key, {}).get('name')) or key)
+            for key, detail in data['details'].items() if detail.get('stages')}
+
+
+def table_rows(rows):
+    if not isinstance(rows, dict) or not all(isinstance(row, dict) for row in rows.values()):
+        raise ValueError('invalid source table rows')
+    return rows
+
+
+def unit_rows(rows, category=None):
+    for native_id, row in rows.items():
+        group = category or unit_category(native_id)
+        if group is None or not _ID.fullmatch(native_id):
+            continue
+        if isinstance(row, str):
+            row = {'name': row}
+        yield group, native_id, (label(row.get('name')), label(row.get('enemyIndex', row.get('code'))),
+                                 label(row.get('description', row.get('desc'))))
+
+
+def stage_rows(table, zones=None, theme=None):
+    """Yield native levels, names and aliases, preserving ambiguous claims for the updater."""
+    groups = {}
+    zones = zones or {}
+    for key, row in table.items():
+        raw = row.get('levelId')
+        if not stage_id(key) or not stage_id(raw):
+            continue
+        zone = zones.get(row.get('zoneId'), {})
+        area = theme or label(zone.get('zoneNameFirst')) or label(zone.get('zoneNameSecond'))
+        fields = ('ROGUELIKE' if theme else label(row.get('stageType')) or 'UNKNOWN',
+                  label(row.get('code')), label(row.get('name')), area)
+        groups.setdefault(raw, {})[key] = fields
+
+    for raw, rows in groups.items():
+        variants = {}
+        for key in rows:
+            normal = key.partition('#')[0] if '#' in key else key.replace('_e_', '_n_', 1)
+            if normal != key and normal in rows:
+                variants[key] = normal
+                continue
+            normal = _EX_STAGE.sub(r'_\1', key)
+            if normal != key and normal in rows:
+                stage_type, code, name, area = rows[key]
+                ordinary_type, ordinary_code, ordinary_name, ordinary_area = rows[normal]
+                if (name and (stage_type, name, area) == (ordinary_type, ordinary_name, ordinary_area)
+                        and code.replace('-EX-', '-', 1) == ordinary_code and code != ordinary_code):
+                    variants[key] = normal
+        normal_ids = sorted(rows.keys() - variants.keys())
+        canonical = normal_ids[0]
+        aliases = tuple(sorted(rows))
+        for key in normal_ids:
+            # Equal display data is a normal alias. Different ordinary rows
+            # sharing a native level remain competing claims.
+            yield raw, (canonical, *rows[key]), aliases

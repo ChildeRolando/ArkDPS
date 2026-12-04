@@ -22,6 +22,41 @@ PC 按渠道记录启动器更新后的安装文件。用 [PC 构建校验](../n
 
 只有通过校验的功能才启用。累计快照校验通过后，观察者失败可以退回累计伤害和治疗。未知布局或身份校验失败时停止实时读取，历史战绩可继续使用。构建登记、条件回归和诊断应在同一候选中更新。
 
+### 生成展示素材候选
+
+素材更新与布局核对独立取证。由维护流程调用 `game_assets_update.update_game_assets(target, sources, candidate_dir, *, expected=None, previous_root=None, revisions=None)`，并根据回执决定后续步骤。命令行使用同一接口。
+
+```powershell
+python tools/update_game_assets.py .\asset-request.json .\runtime\asset-candidate
+```
+
+请求中的 `target.version` 为目标游戏更新身份，可附带渠道和构建身份。以下示例锁定一份既有角色表，适合验证角色提取和回退。
+
+```json
+{
+  "target": {"version": "locked-source-check", "channel": "CN"},
+  "previous_root": ".",
+  "sources": [{
+    "name": "cn-characters",
+    "kind": "characters",
+    "provider": "Kengxxiao/ArknightsGameData",
+    "revision": "6f63c14e27b847ef74b53b00fe51fc322b3cd7ff",
+    "path": "zh_CN/gamedata/excel/character_table.json",
+    "sha256": "eb6fff6fb3ce605bd60db2206a644625a3d145b4c46fa126f218cd51df4f1f1d",
+    "rights": "Hypergryph / 上海鹰角网络科技有限公司"
+  }]
+}
+```
+
+- `sources` 为逐文件锁定清单。名称在同一请求中唯一，`priority` 默认为 `0`，数值较高的有效来源优先。同优先级的不同值需要审核或回退。下载使用既有上游的完整提交与源路径。提供 `local_path` 可离线复用同一摘要的文件或使用另有锁定来源的本地表。CLI 的输入文件路径及 `previous_root` 相对于请求文件。
+- `characters` 按原生 ID 从角色表提取干员、召唤物、装置及表中实际存在的 NPC。`enemies` 读取图鉴的 `enemyData` 并提取展示字段。`units` 接受指定 `category` 的已锁定原生 ID 到名称或展示字段对象的映射，可用于地图 NPC 等补充表。`portrait` 每项锁定一个 PNG，同时填写 `category` 和 `id`。关卡输入使用 `stages`、`roguelike` 和 `zones`。已知难度变体与展示字段相同的同关卡条目可作为别名。
+- `expected` 可提供 `operator`、`summon`、`enemy`、`device`、`npc`、`stage` 的预期 ID 列表。单位匹配需要目标资料证实名称和头像，关卡匹配需要证实名称和适用的别名。省略类别表示预期未知，回执给出 `null`。沿用旧映射可以继续展示，对应字段的目标覆盖仍待证实。
+- `revisions` 包含修订 `version` 和 `edits`。每项填写 `category`、`id`、`basis` 和 `reviewed_by`，可修订 `name`、指定单位 `portrait` 的来源名称，或填写关卡 `alias_of` 的原生关卡 ID。已审核修订优先并随快照延续；再次提交审核项可修订已保存的值。
+
+候选目录须为新路径。可交付状态为 `updated`、`unchanged` 或 `degraded`。清单 SHA-256 即素材版本。回执包括按类差异和覆盖、来源、旧快照身份及逐项回退。候选目录内的 `update-report.json` 使用相对清单路径，供维护和构建审阅。校验失败时回执返回 `failed`，CLI 退出码为 1，回退到可用旧库或最小空库。上游省略旧 ID 时沿用能核实的旧值。先审阅回执，再选用候选。
+
+`tools/build_portraits.py`、`tools/build_enemy_portraits.py`、`tools/build_trap_names.py` 和 `tools/build_stage_names.py` 均使用同一请求文件和候选目录参数。旧的单表或单图集输出参数已由完整候选入口替代。
+
 ## 3. 运行离线回归并构建
 
 同一候选需覆盖新版和保留支持的旧版布局，验证错误指纹与混搭文件会被拒绝。运行受影响的快照、事件、归档和回放回归，用受控用例核对变动的字段和边界。保存构建摘要、布局证据与测试结果。已知构建且配置无需变更时，保留检测回执即可。

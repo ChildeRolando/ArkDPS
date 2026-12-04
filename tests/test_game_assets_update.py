@@ -1,0 +1,264 @@
+"""Locked source, candidate validation and T01 consumer acceptance."""
+from hashlib import sha256
+from io import BytesIO, StringIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from PIL import Image
+
+from battle_history import BattleRecord
+from battle_share import json_bytes
+from desktop_bridge import DesktopState, serve
+import game_assets
+import game_assets_update
+from game_assets_update import update_game_assets
+from sample_data import sample
+from test_battle_history import record
+from test_game_assets import OPERATOR, PNG, STAGE, assets_root, write_snapshot
+
+
+TARGET = {'version': 'fixture-2', 'channel': 'CN'}
+NPC = 'npc_fixture'
+SUMMON = 'token_fixture'
+ENEMY = 'enemy_fixture'
+DEVICE = 'trap_fixture'
+MANIFEST = game_assets.MANIFESTS[0]
+
+
+def lock(root, name, kind, data, **fields):
+    path = root / name
+    raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode('utf-8')
+    path.write_bytes(raw)
+    return dict(name=name, kind=kind, provider='offline-fixture', path=name, revision='fixture-v2',
+                sha256=sha256(raw).hexdigest(), rights='test fixture', local_path=path, **fields)
+
+
+def stage(name, *, raw=STAGE, key='fixture_01'):
+    entry = dict(levelId=raw, name=name, code='FX-1', stageType='ACTIVITY', zoneId='z')
+    return {'stages': {key: entry, key + '#f#': dict(entry, name='难度别名')}}
+
+
+def warnings(result):
+    return {(item['code'], item['id']): item for item in result['warnings']}
+
+
+def test_locked_fixed_inputs_reach_live_history_and_export(tmp_path, assets_root):
+    sources = [
+        lock(tmp_path, 'characters', 'characters', {
+            OPERATOR: {'name': '干员'}, DEVICE: {'name': '装置'}, SUMMON: {'name': '同名单位'}}),
+        lock(tmp_path, 'npc', 'units', {NPC: {'name': '同名单位'}}, category='npc'),
+        lock(tmp_path, 'enemy', 'enemies', {'enemyData': {
+            ENEMY: {'name': '敌人', 'enemyIndex': 'E-1', 'enemyLevel': 'BOSS'}}}),
+        lock(tmp_path, 'stage', 'stages', stage('新关卡')),
+        lock(tmp_path, 'zones', 'zones', {'zones': {'z': {'zoneNameFirst': '新区域'}}}),
+    ]
+    units = dict(operator=OPERATOR, summon=SUMMON, npc=NPC, enemy=ENEMY, device=DEVICE)
+    for category, native_id in units.items():
+        sources.append(lock(tmp_path, f'{native_id}.png', 'portrait', PNG, category=category, id=native_id))
+    expected = dict(stage=[STAGE, 'fixture_01#f#'], **{key: [value] for key, value in units.items()})
+    candidate, replay = assets_root, tmp_path / 'replay'
+    result = update_game_assets(TARGET, sources, candidate, expected=expected)
+    assert result['status'] == 'updated', result['error']
+    assert result['coverage']['status'] == 'verified'
+    assert not result['warnings']
+    assert result['manifest_sha256'] == sha256((candidate / MANIFEST).read_bytes()).hexdigest()
+    same = update_game_assets(TARGET, list(reversed(sources)), replay, expected=expected)
+    assert same['version'] == result['version']
+    assert {p.relative_to(candidate): p.read_bytes() for p in candidate.rglob('*') if p.is_file()} == {
+        p.relative_to(replay): p.read_bytes() for p in replay.rglob('*') if p.is_file()}
+    unchanged = update_game_assets(TARGET, sources, tmp_path / 'unchanged', previous_root=candidate,
+                                   expected=expected)
+    assert unchanged['status'] == 'unchanged', unchanged['error']
+
+    library = game_assets.current()
+    assert library.resolve_unit(ENEMY).code == 'E-1'
+    assert library.resolve_unit(DEVICE).name == '装置'
+    assert library.portrait_location(SUMMON) != library.portrait_location(NPC)
+    atlas, = library.desktop_atlases()['atlases']
+    with Image.open(candidate / atlas['normal']) as image:
+        assert image.size == (768, 48)
+    assert library.resolve_stage('fixture_01#f#').zone == '新区域'
+
+    data = record(stage_id='fixture_01#f#').to_dict()
+    rows = data['statistics']['rows']
+    saved = rows.pop('a')
+    for native_id in (NPC, SUMMON):
+        rows[native_id] = dict(saved, name='旧名称')
+    original = BattleRecord.from_dict(data)
+    state = DesktopState(tmp_path / 'runtime')
+    state.history.save(original)
+    archive = state.history.path_for(original.battle_id)
+    before = archive.read_bytes()
+    state.refresh_history()
+    live = sample()
+    live['statistics']['rows'] = rows
+    live['battle_metadata'] = {'stage_id': STAGE}
+    state.accept('sample', live)
+    view = state.snapshot()
+    assert view['stage'] == view['history_selected']['stage'] == 'FX-1 新关卡'
+    assert view['warnings'] == [] and view['history_notice'] == ''
+    for native_id in (NPC, SUMMON):
+        live_row = view['panels'][0]['source'][native_id]
+        assert (live_row['name'], live_row['portrait_id']) == ('同名单位', native_id)
+        entry = next(item for item in view['panels'][0]['entries'] if item['owner_id'] == native_id)
+        assert entry['value'] == saved['damage']
+    exported = json.loads(json_bytes(original))
+    display = exported.pop('display')
+    assert display['stage']['catalog_version'] == result['version']
+    assert set(display['units']) == {SUMMON, NPC}
+    assert exported == data
+    assert archive.read_bytes() == before
+    response = StringIO()
+    serve(StringIO('{"id":1,"op":"hello","version":1}\n'), response, state)
+    hello = json.loads(response.getvalue().splitlines()[0])['result']['game_assets']
+    assert hello == {'version': result['version'], 'atlases': [atlas]}
+
+
+def test_conflicts_retained_rows_and_partial_coverage(tmp_path):
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    first = lock(tmp_path, 'first', 'characters', {
+        OPERATOR: {'name': '上游一'}, SUMMON: {'name': '上游召唤物'},
+        'npc_unclear': {'name': '无旧记录一'}, 'npc_nameless': {'name': None}})
+    second = lock(tmp_path, 'second', 'characters', {
+        OPERATOR: {'name': '上游二'}, 'npc_unclear': {'name': '无旧记录二'}})
+    broken = lock(tmp_path, 'broken.png', 'portrait', PNG, category='operator', id=OPERATOR)
+    broken['local_path'].write_bytes(b'different bytes')
+    stages = lock(tmp_path, 'stages', 'stages', stage('普通阶段', key='first'))
+    conflicting_stages = lock(tmp_path, 'conflicting-stages', 'stages',
+                              stage('冲突阶段', key='second'))
+    result = update_game_assets(TARGET, [first, second, broken, stages, conflicting_stages],
+                                tmp_path / 'candidate', previous_root=old,
+                                expected={'operator': [OPERATOR], 'stage': [STAGE, 'missing']})
+    assert result['status'] == 'degraded', result['error']
+    assert result['fallback']['version'] == old_version
+    assert result['coverage']['status'] == 'unverified'
+    assert result['coverage']['categories']['operator']['conflicts'] == [OPERATOR]
+    assert result['coverage']['categories']['enemy']['expected'] is None
+    assert result['coverage']['categories']['stage']['missing'] == ['missing']
+    report = warnings(result)
+    assert report['conflict', OPERATOR]['fallback'] == 'previous_name'
+    assert report['source_unverified', OPERATOR]['fallback'] == 'previous_portrait'
+    assert report['conflict', 'npc_unclear']['fallback'] == 'native_id'
+    assert report['missing_name', 'npc_nameless']['age'] == 'new'
+    assert report['missing_portrait', SUMMON]['age'] == 'existing'
+    assert report['conflict', STAGE]['fallback'] == 'previous_stage'
+    library = game_assets.load_snapshot(tmp_path / 'candidate')
+    assert library.resolve_unit(OPERATOR).name == '当前阿米娅'
+    assert library.resolve_unit(OPERATOR).portrait_known
+    assert library.resolve_unit(ENEMY).name == '目录敌人'
+    assert library.resolve_unit(SUMMON).name == '上游召唤物'
+    assert library.resolve_unit('npc_unclear').name == 'npc_unclear'
+    assert library.resolve_stage(STAGE).name == '当前关卡'
+    assert library.resolve_stage('first').name == ''
+    assert game_assets.load_snapshot(old).version == old_version
+
+
+def test_reviewed_revision_overrides_priority_and_survives_later_omission(tmp_path):
+    name = lock(tmp_path, 'names', 'characters', {OPERATOR: '上游'}, priority=10)
+    lower = lock(tmp_path, 'other', 'characters', {OPERATOR: '低优先级'})
+    accepted = BytesIO()
+    Image.new('RGBA', (1, 1), (255, 0, 0, 255)).save(accepted, format='PNG')
+    portraits = [
+        lock(tmp_path, 'upstream.png', 'portrait', PNG, category='operator', id=OPERATOR, priority=10),
+        lock(tmp_path, 'reviewed.png', 'portrait', accepted.getvalue(), category='operator', id=OPERATOR),
+    ]
+    review = dict(version='review-1', edits=[
+        dict(id=OPERATOR, category='operator', name='审核名称', basis='source reference',
+             portrait='reviewed.png', reviewed_by='fixture reviewer'),
+        dict(id=STAGE, category='stage', name='审核关卡', basis='level proof',
+             reviewed_by='fixture reviewer'),
+        dict(id='reviewed_alias', category='stage', alias_of=STAGE, basis='alias proof',
+             reviewed_by='fixture reviewer'),
+    ])
+    first = tmp_path / 'first'
+    result = update_game_assets(TARGET, [name, lower, *portraits], first, revisions=review)
+    assert result['status'] == 'degraded', result['error']
+    assert not any(w['code'] == 'conflict' for w in result['warnings'])
+    assert any(item.get('basis') == 'source reference' and item['revision'] == 'review-1'
+               for item in result['sources'].values())
+    initial = game_assets.load_snapshot(first)
+    assert initial.resolve_stage('reviewed_alias').name == '审核关卡'
+    atlas, = initial.desktop_atlases()['atlases']
+    with Image.open(first / atlas['normal']) as image:
+        assert image.getpixel((0, 0)) == (255, 0, 0, 255)
+    carried = tmp_path / 'carried'
+    again = update_game_assets(TARGET, [name], carried, previous_root=first)
+    assert again['status'] == 'degraded', again['error']
+    replay = game_assets.load_snapshot(carried)
+    assert replay.resolve_unit(OPERATOR).name == '审核名称'
+    assert replay.resolve_unit(OPERATOR).portrait_known
+    assert (carried / atlas['normal']).read_bytes() == (first / atlas['normal']).read_bytes()
+
+
+@pytest.mark.parametrize('old_available', [True, False])
+@pytest.mark.parametrize('damage', ['digest', 'references', 'bounds', 'duplicate-key'])
+def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_available, damage):
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old) if old_available else None
+    portrait = lock(tmp_path, 'portrait.png', 'portrait', PNG, category='operator', id=OPERATOR)
+    original = game_assets_update._validate_candidate
+
+    def inject_damage(root, version, *args):
+        manifest_path = root / MANIFEST
+        manifest = json.loads(manifest_path.read_bytes())
+        atlas = next(item for item in manifest['atlases'] if item['normal'].startswith('assets/updated'))
+        index_path = root / atlas['manifest']
+        index = json.loads(index_path.read_bytes())
+        if damage == 'digest':
+            (root / atlas['normal']).write_bytes(b'bad PNG')
+        if damage == 'bounds':
+            index['portraits'][OPERATOR]['index'] = 16
+            index_path.write_text(json.dumps(index), encoding='utf-8')
+        if damage == 'duplicate-key':
+            index_path.write_text('{"columns":16,"columns":16}', encoding='utf-8')
+        manifest['files'][atlas['manifest']] = sha256(index_path.read_bytes()).hexdigest()
+        if damage == 'references':
+            del manifest['files'][atlas['manifest']]
+        raw = json.dumps(manifest).encode()
+        manifest_path.write_bytes(raw)
+        original(root, sha256(raw).hexdigest(), *args)
+
+    monkeypatch.setattr(game_assets_update, '_validate_candidate', inject_damage)
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [portrait], candidate, previous_root=old)
+    assert result['status'] == 'failed'
+    assert not candidate.exists()
+    assert result['fallback']['version'] == old_version
+    assert result['fallback']['kind'] == ('previous_snapshot' if old_available else 'empty_catalog')
+    if old_available:
+        assert game_assets.load_snapshot(old).version == old_version
+    else:
+        empty = game_assets.load_snapshot(candidate)
+        assert empty.resolve_unit(OPERATOR).name == OPERATOR
+        assert not empty.resolve_unit(OPERATOR).portrait_known
+
+
+def test_unlocked_and_duplicate_sources_are_never_used_and_cli_preserves_previous(tmp_path):
+    source = lock(tmp_path, 'duplicate.json', 'characters', b'{"npc_x":"one","npc_x":"two"}')
+    unknown = lock(tmp_path, 'unlocked.json', 'characters', {'npc_mystery': 'unknown'})
+    unknown['revision'] = ''
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    request = tmp_path / 'request.json'
+    for item in (unknown, source):
+        item['local_path'] = item['local_path'].name
+    request.write_text(json.dumps(dict(target=TARGET, sources=[source, unknown], previous_root='old')),
+                       encoding='utf-8')
+    root = Path(game_assets.__file__).parent
+    output = tmp_path / 'candidate'
+    run = subprocess.run([sys.executable, str(root / 'tools/build_portraits.py'), str(request), str(output)],
+                         check=True, capture_output=True, text=True)
+    report = json.loads(run.stdout)
+    assert report['status'] == 'degraded'
+    assert len([entry for entry in report['warnings'] if entry['code'] == 'source_unverified']) == 2
+    assert game_assets.load_snapshot(output).resolve_unit('npc_x').name == 'npc_x'
+    assert game_assets.load_snapshot(output).resolve_unit('npc_mystery').name == 'npc_mystery'
+    assert game_assets.load_snapshot(old).version == old_version
+    before = (output / MANIFEST).read_bytes()
+    result = update_game_assets(TARGET, [], output, previous_root=old)
+    assert result['status'] == 'failed'
+    assert (output / MANIFEST).read_bytes() == before

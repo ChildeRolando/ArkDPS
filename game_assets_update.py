@@ -1,0 +1,713 @@
+"""Maintenance-only API for building an isolated, reader-verified asset snapshot."""
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from game_asset_sources import (
+    CATEGORIES, INPUT_TYPES, SHA256, decode_source, label, read_source, stage_id, stage_rows,
+    unit_category,
+)
+from game_assets import MANIFESTS, UNIT_TYPES, _ID, _json, _member, read_snapshot
+
+
+_REVIEW_PRIORITY = 2**31
+_BAD_INPUT = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError)
+_DISPLAY_FIELDS = ('name', 'code', 'desc')
+
+
+def _bytes(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+                       allow_nan=False) + '\n').encode('utf-8')
+
+
+def _digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def _valid_id(category, native_id):
+    if category == 'stage':
+        return stage_id(native_id)
+    return category in UNIT_TYPES and isinstance(native_id, str) and bool(_ID.fullmatch(native_id))
+
+
+def _has_value(key, values):
+    value = values.get(key)
+    if key[2] == 'display' and value is not None:
+        return bool(value[3] if key[0] == 'stage' else value[0])
+    return value is not None
+
+
+def _fallback(key, previous):
+    category, _, field = key
+    if field == 'portrait':
+        return 'previous_portrait' if previous else 'placeholder'
+    if field == 'alias':
+        return 'previous_alias' if previous else 'short_code'
+    if category == 'stage':
+        return 'previous_stage' if previous else 'short_code'
+    return 'previous_name' if previous else 'native_id'
+
+
+def _warning(code, key, sources, reason, fallback):
+    category, native_id, field = key
+    return dict(code=code, category=category, id=native_id, sources=sorted(set(sources)),
+                field=field or None, reason=reason, fallback=fallback)
+
+
+def _warn_key(warning):
+    # Source versions may change while the same ID still has the same missing field.
+    return (warning['code'], warning['category'], warning['id'] or '', warning.get('field') or '',
+            () if warning['id'] else tuple(warning['sources']))
+
+
+class _Previous:
+    def __init__(self, root):
+        self.root = Path(root).resolve() if root is not None else None
+        self.manifest = None
+        self.version = ''
+        self.values = {}
+        self.origins = {}
+        self.sources = {}
+        self.atlases = {}
+        self.uncategorized_portraits = set()
+        self.warnings = set()
+        self.invalid = self.root is not None
+        self.primary_invalid = False
+        if self.root is None:
+            return
+        for manifest in MANIFESTS:
+            try:
+                selected = self._load(manifest)
+            except _BAD_INPUT:
+                if manifest == MANIFESTS[0]:
+                    self.primary_invalid = (self.root / manifest).is_file()
+                continue
+            self.__dict__.update(selected)
+            break
+
+    def _load(self, manifest):
+        snapshot = read_snapshot(self.root, manifest)
+        raw = _member(self.root, manifest).read_bytes()
+        if _digest(raw) != snapshot.version:
+            raise ValueError('previous asset manifest changed while reading')
+        header = _json(raw)
+
+        def member(name):
+            content = _member(self.root, name).read_bytes()
+            if _digest(content) != header['files'][name]:
+                raise ValueError(f'previous asset member changed: {name}')
+            return content
+
+        values, origins, atlases, unit_groups = {}, {}, {}, {}
+        uncategorized = set()
+        sources = dict(header.get('sources', {}))
+        declared = header.get('provenance', {})
+
+        def remember(key, value, name, source=None):
+            category, native_id, field = key
+            refs = declared.get(category, {}).get(native_id, {}).get(field)
+            if refs is None:
+                refs = [source] if source else [
+                    ref for ref, record in sources.items() if name in record.get('paths', ())]
+            if any(ref not in sources for ref in refs):
+                raise ValueError(f'unknown provenance for {native_id}')
+            values[key], origins[key] = value, tuple(refs)
+
+        for category in UNIT_TYPES:
+            filename = header['unit_catalogs'].get(category)
+            rows = _json(member(filename)) if filename else {}
+            if filename and category == 'device':
+                rows = rows['names']
+            overrides = header['unit_overrides'].get(category, {})
+            for native_id in rows.keys() | overrides.keys():
+                unit_groups[native_id] = category
+                unit = snapshot.resolve_unit(native_id)
+                if not unit.known and not (unit.code or unit.description):
+                    continue
+                source = None
+                if native_id in overrides:
+                    source = f'previous_override:{category}:{native_id}'
+                    sources[source] = dict(provider='ArkDPS', path=manifest, revision=snapshot.version,
+                                           sha256=snapshot.version, rights='See THIRD_PARTY.md',
+                                           basis=overrides[native_id].get('basis', ''))
+                remember((category, native_id, 'display'),
+                         (unit.name if unit.known else '', unit.code, unit.description),
+                         filename, source)
+        for atlas in header['atlases']:
+            filename = atlas['manifest']
+            index = _json(member(filename))
+            atlases[filename] = (atlas, index, {name: member(name) for name in atlas.values()})
+            for native_id, entry in index['portraits'].items():
+                category = next((group for group in UNIT_TYPES
+                                 if 'portrait' in declared.get(group, {}).get(native_id, {})), None)
+                category = category or unit_groups.get(native_id) or unit_category(native_id)
+                if category:
+                    digest = entry.get('source_sha256', '')
+                    if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+                        # Legacy indices can omit the original PNG hash. Preserve the cell
+                        # without claiming its atlas-bound identity is a source image hash.
+                        cell = [header['files'][atlas['normal']], header['files'][atlas['muted']],
+                                index['cell_size'], index['columns'], entry['index']]
+                        digest = 'cell:' + _digest(_bytes(cell))
+                    remember((category, native_id, 'portrait'), digest, filename)
+                else:
+                    uncategorized.add(native_id)
+        stage_file = header['stage_catalog']
+        stage_data = _json(member(stage_file))
+        for raw_id, fields in stage_data['stages'].items():
+            remember(('stage', raw_id, 'display'), tuple(fields), stage_file)
+            if fields[0] and fields[0] != raw_id:
+                remember(('stage', fields[0], 'alias'), raw_id, stage_file)
+        for alias, raw_id in stage_data.get('aliases', {}).items():
+            remember(('stage', alias, 'alias'), raw_id, stage_file)
+        for record in sources.values():
+            # T01 records aggregate paths with their hashes in the file table.
+            # Carry them forward even when the new snapshot serializes different files.
+            if 'paths' in record and 'inputs' not in record and 'sha256' not in record:
+                record['inputs'] = {name: header['files'][name] for name in record['paths']
+                                    if name in header['files']}
+        warnings = {_warn_key(warning) for warning in header.get('warnings', [])}
+        for category, native_id, _ in values:
+            if category == 'stage':
+                continue
+            for field, code in (('display', 'missing_name'), ('portrait', 'missing_portrait')):
+                if not _has_value((category, native_id, field), values):
+                    warnings.add((code, category, native_id, field, ()))
+        return dict(manifest=manifest, version=snapshot.version, values=values, origins=origins,
+                    sources=sources, atlases=atlases, uncategorized_portraits=uncategorized,
+                    warnings=warnings, invalid=False)
+
+    def fallback(self):
+        return dict(kind='previous_snapshot' if self.manifest else 'empty_catalog',
+                    path=str(self.root / self.manifest) if self.manifest else None,
+                    version=self.version or None, manifest_sha256=self.version or None)
+
+
+def _source_records(locks, previous, warnings):
+    records, loaded, names = dict(previous.sources), {}, {}
+    inputs = {}
+    for lock in locks:
+        name, kind, priority = lock['name'], lock['kind'], lock.get('priority', 0)
+        if not label(name) or name in inputs or kind not in INPUT_TYPES:
+            raise ValueError(f'invalid or duplicate source: {name}')
+        if type(priority) is not int or not 0 <= priority < _REVIEW_PRIORITY:
+            raise ValueError(f'invalid source priority: {name}')
+        inputs[name] = lock
+
+    def load(lock):
+        try:
+            return decode_source(lock, read_source(lock)), None
+        except _BAD_INPUT as error:
+            return None, str(error) if isinstance(error, ValueError) else type(error).__name__
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        snapshots = list(pool.map(load, inputs.values()))
+    for (name, lock), (data, error) in zip(inputs.items(), snapshots):
+        kind = lock['kind']
+        record = {field: lock.get(field) for field in
+                  ('provider', 'path', 'revision', 'sha256', 'rights', 'category', 'id')}
+        record.update(name=name, kind=kind, priority=lock.get('priority', 0),
+                      availability='verified' if error is None else 'unverified')
+        ref = f'{name}@{_digest(_bytes(record))}'
+        if error is not None:
+            key = ('catalog', None, '')
+            if kind == 'portrait' and _valid_id(lock.get('category'), lock.get('id')):
+                key = (lock['category'], lock['id'], 'portrait')
+            warnings.append(_warning('source_unverified', key, [ref], error,
+                                     _fallback(key, key in previous.values) if key[1] else
+                                     'ignore_source_keep_verified_or_previous'))
+        else:
+            loaded[ref] = (lock, data)
+        names[name], records[ref] = ref, record
+    return records, loaded, names
+
+
+def _proposals(loaded):
+    claims = defaultdict(list)
+    zones = {}
+    for ref, (lock, data) in loaded.items():
+        if lock['kind'] == 'zones':
+            key = (lock['provider'], lock['revision'])
+            if key in zones:
+                raise ValueError(f'duplicate zone source for {key}')
+            zones[key] = (ref, data)
+    for ref, (lock, data) in loaded.items():
+        priority = lock.get('priority', 0)
+        kind = lock['kind']
+
+        def add(key, value, related=()):
+            claims[key].append((priority, value, (ref, *related)))
+
+        if kind == 'portrait':
+            add((lock['category'], lock['id'], 'portrait'), lock['sha256'])
+        elif kind in ('characters', 'enemies', 'units'):
+            for category, native_id, fields in data:
+                add((category, native_id, 'display'), fields if fields[0] else None)
+        elif kind in ('stages', 'roguelike'):
+            zone_key = (lock['provider'], lock['revision'])
+            zone_ref, zone_data = zones.get(zone_key, (None, {}))
+            groups = ((data, None),) if kind == 'stages' else data.values()
+            for rows, theme in groups:
+                for raw_id, fields, aliases in stage_rows(rows, zone_data, theme):
+                    add(('stage', raw_id, 'display'), fields if fields[3] else None,
+                        (zone_ref,) if zone_ref and theme is None else ())
+                    if fields[3]:
+                        for alias in aliases:
+                            if alias != raw_id:
+                                add(('stage', alias, 'alias'), raw_id)
+    return claims
+
+
+def _apply_revisions(revisions, claims, records, loaded, names, previous):
+    if revisions is None:
+        return
+    version = revisions['version']
+    if not label(version):
+        raise ValueError('local revisions need a version')
+    seen = set()
+    for edit in revisions['edits']:
+        category, native_id = edit['category'], edit['id']
+        if (not _valid_id(category, native_id) or not label(edit.get('basis'))
+                or not label(edit.get('reviewed_by'))):
+            raise ValueError(f'local revision needs an exact ID, basis and reviewer: {native_id}')
+        fields = edit.keys() & {'name', 'portrait', 'alias_of'}
+        if not fields or edit.keys() - fields - {'category', 'id', 'basis', 'reviewed_by'}:
+            raise ValueError(f'invalid local display revision for {native_id}')
+        digest = _digest(_bytes(edit))
+        ref = f'local@{_digest(_bytes([version, digest]))}'
+        records[ref] = dict(provider='ArkDPS', revision=version, path=f'edits/{category}/{native_id}',
+                            sha256=digest, rights='See THIRD_PARTY.md', basis=edit['basis'],
+                            reviewed_by=edit['reviewed_by'], availability='verified')
+        for field in sorted(fields):
+            value = edit[field]
+            key = (category, native_id, {'name': 'display', 'alias_of': 'alias'}.get(field, field))
+            if key in seen or not label(value):
+                raise ValueError(f'duplicate or empty local revision for {native_id}')
+            seen.add(key)
+            refs = (ref,)
+            if field == 'name':
+                base, _, _ = _choose(claims[key])
+                base = base or previous.get(key)
+                if category == 'stage':
+                    canonical, stage_type, code, _, zone = base or ('', 'UNKNOWN', '', '', '')
+                    value = (canonical, stage_type, code, label(value), zone)
+                else:
+                    value = (label(value), *(base or ('', '', ''))[1:])
+            elif field == 'alias_of':
+                if category != 'stage' or not stage_id(value) or value == native_id:
+                    raise ValueError(f'invalid reviewed alias: {native_id}')
+            else:
+                source_ref = names.get(value)
+                if source_ref not in records:
+                    raise ValueError(f'unknown reviewed portrait source: {value}')
+                source = records[source_ref]
+                if (source['kind'], source['category'], source['id']) != ('portrait', category, native_id):
+                    raise ValueError(f'reviewed portrait source belongs to a different ID: {native_id}')
+                refs = (ref, source_ref)
+                value = source['sha256'] if source_ref in loaded else None
+                # An unavailable reviewed portrait must not promote a competing upstream image.
+                claims[key].clear()
+            claims[key].append((_REVIEW_PRIORITY, value, refs))
+
+
+def _choose(claims):
+    if not claims:
+        return None, (), False
+    available = [claim for claim in claims if claim[1] is not None]
+    top = max((claim[0] for claim in available), default=None)
+    winners = {value for priority, value, _ in available if priority == top}
+    refs = tuple(sorted({ref for priority, value, sources in (available or claims)
+                         if top is None or priority == top for ref in sources}))
+    return (next(iter(winners)) if len(winners) == 1 else None, refs, len(winners) > 1)
+
+
+def _merge(claims, previous, warnings):
+    values, origins, verified, conflicts = {}, {}, set(), set()
+    for key in sorted(claims.keys() | previous.values.keys()):
+        proposals = claims.get(key, ())
+        value, sources, conflicted = _choose(proposals)
+        old_refs = previous.origins.get(key, ())
+        if (any(previous.sources[ref].get('basis') for ref in old_refs)
+                and not any(priority == _REVIEW_PRIORITY for priority, _, _ in proposals)):
+            values[key], origins[key] = previous.values[key], old_refs
+            if value == values[key]:
+                verified.add(key)
+            continue
+        if conflicted:
+            conflicts.add(key)
+            warnings.append(_warning('conflict', key, sources, 'competing entries at the same priority',
+                                     _fallback(key, _has_value(key, previous.values))))
+        if value is not None:
+            verified.add(key)
+            values[key], origins[key] = value, sources
+        elif key in previous.values:
+            values[key], origins[key] = previous.values[key], previous.origins[key]
+            if not conflicted and key in claims and key[2] == 'display' and _has_value(key, values):
+                warnings.append(_warning('missing_name', key, sources, 'locked input has no display name',
+                                         _fallback(key, True)))
+    groups = defaultdict(set)
+    for category, native_id, _ in values.keys() | claims.keys():
+        if category != 'stage':
+            groups[native_id].add(category)
+    for native_id, categories in groups.items():
+        if len(categories) < 2:
+            continue
+        for category in sorted(categories):
+            for field in ('display', 'portrait'):
+                key = category, native_id, field
+                if key not in values and key not in claims:
+                    continue
+                verified.discard(key)
+                if key in previous.values:
+                    values[key], origins[key] = previous.values[key], previous.origins[key]
+                else:
+                    values.pop(key, None)
+                    origins.pop(key, None)
+                conflicts.add(key)
+                warnings.append(_warning('category_conflict', key, _choose(claims.get(key, ()))[1],
+                                         'native ID claimed by more than one unit category',
+                                         _fallback(key, _has_value(key, values))))
+
+    for key in tuple(values):
+        category, native_id, field = key
+        raw_key = category, native_id, 'display'
+        if field != 'alias' or raw_key not in values:
+            continue
+        reviewed = [present for present in (key, raw_key)
+                    if any(priority == _REVIEW_PRIORITY for priority, _, _ in claims.get(present, ()))]
+        retained = reviewed[0] if len(reviewed) == 1 else next(
+            (present for present in (raw_key, key) if present in previous.values), None)
+        sources = (*origins[key], *origins[raw_key])
+        if len(reviewed) != 1 and retained is not None:
+            verified.discard(retained)
+            values[retained], origins[retained] = previous.values[retained], previous.origins[retained]
+        for present in (key, raw_key):
+            if present == retained:
+                continue
+            verified.discard(present)
+            del values[present], origins[present]
+            if len(reviewed) != 1:
+                conflicts.add(present)
+                fallback = ('previous_stage' if retained == raw_key else
+                            'previous_alias' if retained == key else 'short_code')
+                warnings.append(_warning('conflict', present, sources,
+                                         'alias and native level claim the same ID', fallback))
+
+    for key, target in tuple(values.items()):
+        category, alias, field = key
+        if field != 'alias':
+            continue
+        target_key = (category, target, 'display')
+        if target_key in values and (key not in verified or target_key in verified):
+            continue
+        old = previous.values.get(key)
+        if old and (category, old, 'display') in values:
+            values[key], origins[key] = old, previous.origins[key]
+        else:
+            del values[key], origins[key]
+        verified.discard(key)
+        if key not in conflicts and target_key in conflicts:
+            conflicts.add(key)
+            warnings.append(_warning('conflict', key, _choose(claims.get(key, ()))[1],
+                                     'alias targets a conflicting mapping',
+                                     _fallback(key, key in values)))
+        elif key not in conflicts:
+            warnings.append(_warning('missing_name', key, _choose(claims.get(key, ()))[1],
+                                     'alias target has no verified display name',
+                                     _fallback(key, key in values)))
+    return values, origins, verified, conflicts
+
+
+def _expected_ids(expected):
+    if expected is None:
+        return {}
+    result = {}
+    for category, ids in expected.items():
+        if (category not in CATEGORIES or not isinstance(ids, (list, tuple, set, frozenset))
+                or any(not _valid_id(category, native_id) for native_id in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError(f'invalid expected ID list for {category}')
+        result[category] = set(ids)
+    return result
+
+
+def _coverage(expected, values, verified, conflicts):
+    result = {}
+    for category in CATEGORIES:
+        ids = expected.get(category)
+        conflicting = {key[1] for key in conflicts if key[0] == category}
+        matched = set()
+        for native_id in ids or ():
+            display = category, native_id, 'display'
+            if category == 'stage':
+                alias = category, native_id, 'alias'
+                known = display in verified or (
+                    alias in verified and ('stage', values[alias], 'display') in verified)
+            else:
+                known = display in verified and (category, native_id, 'portrait') in verified
+            if known and native_id not in conflicting:
+                matched.add(native_id)
+        missing = None if ids is None else sorted(ids - matched - conflicting)
+        status = 'unverified' if ids is None else 'partial' if missing or ids & conflicting else 'verified'
+        result[category] = dict(status=status, expected=None if ids is None else sorted(ids),
+                                matched=sorted(matched), missing=missing, conflicts=sorted(conflicting))
+    statuses = {item['status'] for item in result.values()}
+    status = 'unverified' if 'unverified' in statuses else 'partial' if 'partial' in statuses else 'verified'
+    return dict(status=status, categories=result)
+
+
+def _missing(values, origins, claims, expected, conflicts):
+    ids = {(category, native_id) for category, native_id, _ in values.keys() | claims.keys()}
+    ids.update((category, native_id) for category, items in expected.items() for native_id in items)
+    for category, native_id in sorted(ids):
+        fields = ('display',) if category == 'stage' else ('display', 'portrait')
+        for field in fields:
+            key = category, native_id, field
+            alias = category, native_id, 'alias'
+            if _has_value(key, values) or (category == 'stage' and alias in values):
+                continue
+            if category == 'stage' and alias in conflicts and key not in claims:
+                continue
+            code = 'missing_name' if field == 'display' else 'missing_portrait'
+            related = {ref for other in fields for ref in origins.get((category, native_id, other), ())}
+            _, proposed, _ = _choose(claims.get(key, ()))
+            yield _warning(code, key, related | set(proposed), f'no usable {code.removeprefix("missing_")}',
+                           _fallback(key, category == 'stage' and key in values))
+
+
+def _unverified_fields(expected, values, origins, verified, conflicts):
+    for category, ids in expected.items():
+        for native_id in ids:
+            fields = ('display', 'alias') if category == 'stage' else ('display', 'portrait')
+            for field in fields:
+                key = category, native_id, field
+                if _has_value(key, values) and key not in verified and key not in conflicts:
+                    yield _warning('unverified_target', key, origins[key],
+                                   'target inputs do not independently verify this retained value',
+                                   _fallback(key, True))
+
+
+def _differences(values, origins, previous, warnings):
+    changes = {category: dict(added=[], changed=[], source_changed=[], missing=[]) for category in CATEGORIES}
+    ids = {(category, native_id) for category, native_id, _ in values.keys() | previous.values.keys()}
+    for category, native_id in sorted(ids):
+        keys = [(category, native_id, field) for field in ('display', 'portrait', 'alias')]
+        group = changes[category]
+        if not any(key in previous.values for key in keys):
+            group['added'].append(native_id)
+            continue
+        fields = {key[2]: dict(before=previous.values.get(key), after=values.get(key))
+                  for key in keys if values.get(key) != previous.values.get(key)}
+        if fields:
+            group['changed'].append(dict(id=native_id, fields=fields))
+        if any(origins.get(key) != previous.origins.get(key) for key in keys):
+            group['source_changed'].append(native_id)
+    for warning in warnings:
+        if warning['code'].startswith('missing_'):
+            changes[warning['category']]['missing'].append(
+                dict(id=warning['id'], code=warning['code'], age=warning['age']))
+    return changes
+
+
+def _portraits(values, previous, loaded, write):
+    from io import BytesIO
+
+    assets = {native_id: digest for (_, native_id, field), digest in values.items() if field == 'portrait'}
+    retained = set()
+    atlases = []
+    for atlas, original, content in previous.atlases.values():
+        keep = {}
+        for native_id, entry in original['portraits'].items():
+            digest = assets.get(native_id)
+            if (digest is None and native_id in previous.uncategorized_portraits
+                    or digest is not None and any(
+                        previous.values.get((category, native_id, 'portrait')) == digest
+                        for category in UNIT_TYPES)):
+                keep[native_id] = entry
+        if not keep:
+            continue
+        retained.update(keep)
+        index = dict(original, portraits=keep)
+        if 'missing' in index:
+            index['missing'] = [native_id for native_id in original['missing'] if native_id not in assets]
+        for name, raw in content.items():
+            if name == atlas['manifest'] and index != original:
+                raw = _bytes(index)
+            write(name, raw)
+        atlases.append(atlas)
+
+    new_ids = sorted(assets.keys() - retained)
+    if not new_ids:
+        return atlases
+    from PIL import Image, ImageOps
+    images = {lock['sha256']: image for lock, image in loaded.values() if lock['kind'] == 'portrait'}
+    cell, columns = 48, 16
+    folder = f'assets/updated_portraits/{_digest(_bytes([(key, assets[key]) for key in new_ids]))}'
+    atlas = dict(manifest=f'{folder}/manifest.json', normal=f'{folder}/normal.png', muted=f'{folder}/muted.png')
+    normal = Image.new('RGBA', (columns * cell, ((len(new_ids) + columns - 1) // columns) * cell), '#26343d')
+    muted = normal.copy()
+    index = {}
+    for position, native_id in enumerate(new_ids):
+        digest = assets[native_id]
+        image = images[digest]
+        xy = (position % columns * cell, position // columns * cell)
+        normal.paste(image, xy, image)
+        gray = ImageOps.grayscale(image).convert('RGBA')
+        gray.putalpha(image.getchannel('A'))
+        muted.paste(gray, xy, gray)
+        index[native_id] = dict(index=position, source_sha256=digest)
+    for mode, image in (('normal', normal), ('muted', muted)):
+        buffer = BytesIO()
+        image.save(buffer, format='PNG', optimize=True)
+        write(atlas[mode], buffer.getvalue())
+    write(atlas['manifest'], _bytes(dict(cell_size=cell, columns=columns, portraits=index)))
+    return [*atlases, atlas]
+
+
+def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded):
+    manifest = MANIFESTS[0]
+    files = {}
+
+    def write(name, raw):
+        path = _member(root, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name in files:
+            raise ValueError(f'duplicate candidate file: {name}')
+        path.write_bytes(raw)
+        files[name] = _digest(raw)
+
+    unit_catalogs = {}
+    for category in UNIT_TYPES:
+        filename = f'assets/catalogs/{category}.json'
+        unit_catalogs[category] = filename
+        rows = {}
+        for (group, native_id, field), value in sorted(values.items()):
+            if group == category:
+                rows.setdefault(native_id, {})
+                if field == 'display':
+                    rows[native_id] = dict(zip(_DISPLAY_FIELDS, value))
+        write(filename, _bytes(dict(schema_version=1, names=rows) if category == 'device' else rows))
+    stage_catalog = 'assets/catalogs/stage.json'
+    aliases = {native_id: value for (category, native_id, field), value in values.items() if field == 'alias'}
+    stages = {}
+    for (category, native_id, field), value in values.items():
+        if (category, field) == ('stage', 'display'):
+            canonical = value[0]
+            stages[native_id] = value if canonical == native_id or aliases.get(canonical) == native_id else (
+                '', *value[1:])
+    write(stage_catalog, _bytes(dict(schema_version=1, stages=stages, aliases=aliases)))
+    provenance = {}
+    for (category, native_id, field), refs in origins.items():
+        provenance.setdefault(category, {}).setdefault(native_id, {})[field] = list(refs)
+    atlases = _portraits(values, previous, loaded, write)
+    write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=provenance,
+                                unit_catalogs=unit_catalogs, unit_overrides={}, stage_catalog=stage_catalog,
+                                atlases=atlases, files=files, coverage=coverage, warnings=warnings)))
+    return files[manifest]
+
+
+def _validate_candidate(root, version, values, origins, records):
+    snapshot = read_snapshot(root, MANIFESTS[0])
+    if snapshot.version != version:
+        raise ValueError('candidate manifest SHA-256 mismatch')
+    for key, value in values.items():
+        category, native_id, field = key
+        if any(ref not in records or records[ref].get('availability') == 'unverified'
+               for ref in origins[key]):
+            raise ValueError(f'unverified candidate source: {native_id}')
+        if field == 'alias':
+            resolved = snapshot.resolve_stage(native_id)
+            if replace(resolved, raw=value) != snapshot.resolve_stage(value):
+                raise ValueError(f'inconsistent stage alias: {native_id}')
+        elif category == 'stage':
+            if snapshot.resolve_stage(native_id).name != value[3]:
+                raise ValueError(f'inconsistent stage name or fallback: {native_id}')
+        elif field == 'portrait':
+            if not snapshot.resolve_unit(native_id).portrait_known:
+                raise ValueError(f'inconsistent portrait reference: {native_id}')
+        else:
+            unit = snapshot.resolve_unit(native_id)
+            if (unit.name, unit.code, unit.description) != (value[0] or native_id, value[1], value[2]):
+                raise ValueError(f'inconsistent unit presentation: {native_id}')
+
+
+def update_game_assets(target, sources, candidate_dir, *, expected=None, previous_root=None, revisions=None):
+    """Build a new T01 snapshot and return its maintenance receipt.
+
+    The destination must be unused. A failed build returns the selected old
+    snapshot or the empty catalog as its fallback and leaves the destination absent.
+    """
+    previous = _Previous(previous_root)
+    warnings = []
+    if previous.invalid:
+        warnings.append(_warning('invalid_previous', ('catalog', None, ''), [],
+                                 'no usable previous manifest', 'empty_catalog'))
+    elif previous.primary_invalid:
+        warnings.append(_warning('invalid_previous', ('catalog', None, ''), [],
+                                 'previous primary manifest failed validation', 'previous_snapshot'))
+    candidate = Path(candidate_dir).resolve()
+    result = dict(status='failed', target=target, version=None, path=None, manifest_sha256=None,
+                  fallback=previous.fallback(), sources={}, coverage=_coverage({}, {}, set(), set()),
+                  differences={}, warnings=[], fallbacks=[], error=None)
+    try:
+        if not label(target['version']):
+            raise ValueError('target requires a version')
+        _bytes(target)
+        if candidate.exists():
+            raise ValueError('candidate directory already exists')
+        expected = _expected_ids(expected)
+        records, loaded, names = _source_records(sources, previous, warnings)
+        claims = _proposals(loaded)
+        _apply_revisions(revisions, claims, records, loaded, names, previous.values)
+        values, origins, verified, conflicts = _merge(claims, previous, warnings)
+        warnings.extend(_missing(values, origins, claims, expected, conflicts))
+        warnings.extend(_unverified_fields(expected, values, origins, verified, conflicts))
+        for warning in warnings:
+            key = warning['category'], warning['id'], 'portrait'
+            if warning['code'] == 'source_unverified' and key in verified:
+                warning['fallback'] = 'other_verified_portrait'
+        warned = {}
+        for warning in warnings:
+            key = _warn_key(warning)
+            if key in warned:
+                prior = warned[key]
+                if prior['fallback'] == warning['fallback'] and prior['reason'] == warning['reason']:
+                    prior['sources'] = sorted(set(prior['sources']) | set(warning['sources']))
+            else:
+                warned[key] = warning
+        warnings = [warned[key] for key in sorted(warned)]
+        reports = [dict(warning, age='existing' if _warn_key(warning) in previous.warnings else 'new')
+                   for warning in warnings]
+        coverage = _coverage(expected, values, verified, conflicts)
+        differences = _differences(values, origins, previous, reports)
+        result.update(sources=records, coverage=coverage, differences=differences, warnings=reports,
+                      fallbacks=[dict(code=w['code'], category=w['category'], id=w['id'],
+                                      field=w['field'], action=w['fallback']) for w in reports])
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=candidate.parent, prefix='.game-assets-',
+                                         ignore_cleanup_errors=True) as temporary:
+            staging = Path(temporary) / 'snapshot'
+            version = _write_candidate(staging, target, values, origins, records, coverage, warnings,
+                                       previous, loaded)
+            _validate_candidate(staging, version, values, origins, records)
+            status = 'degraded' if warnings or coverage['status'] != 'verified' else (
+                'unchanged' if version == previous.version else 'updated')
+            receipt = dict(result, status=status, version=version, path=MANIFESTS[0],
+                           manifest_sha256=version)
+            portable = dict(receipt, fallback=dict(receipt['fallback'], path=previous.manifest))
+            (staging / 'update-report.json').write_bytes(_bytes(portable))
+            os.rename(staging, candidate)
+        result = dict(receipt, path=str(candidate / MANIFESTS[0]))
+    except _BAD_INPUT as error:
+        warning = _warning('candidate_failed', ('catalog', None, ''), [],
+                           str(error), result['fallback']['kind'])
+        result['warnings'].append(dict(warning, age='new'))
+        result['fallbacks'].append(dict(code=warning['code'], category='catalog', id=None,
+                                        field=None, action=warning['fallback']))
+        result['error'] = str(error)
+    return result
