@@ -194,12 +194,93 @@ def test_reviewed_revision_overrides_priority_and_survives_later_omission(tmp_pa
     assert (carried / atlas['normal']).read_bytes() == (first / atlas['normal']).read_bytes()
 
 
+def test_reviewed_alias_can_reuse_retained_stage_without_confirming_coverage(tmp_path):
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    alias = 'reviewed_alias'
+    review = dict(version='review-1', edits=[
+        dict(id=alias, category='stage', alias_of=STAGE, basis='alias proof',
+             reviewed_by='fixture reviewer'),
+    ])
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [], candidate, previous_root=old, revisions=review,
+                                expected={'stage': [STAGE, alias]})
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.load_snapshot(candidate)
+    assert snapshot.resolve_stage(STAGE).label == 'TS-1 当前关卡'
+    assert snapshot.resolve_stage(alias).label == snapshot.resolve_stage(STAGE).label
+    coverage = result['coverage']['categories']['stage']
+    assert coverage['matched'] == [] and coverage['missing'] == sorted([STAGE, alias])
+    assert warnings(result)['unverified_target', alias]['fallback'] == 'previous_stage'
+    assert ('missing_name', alias) not in warnings(result)
+    assert game_assets.load_snapshot(old).version == old_version
+
+
+def test_equal_priority_stage_sources_resolve_difficulty_aliases(tmp_path):
+    ordinary = dict(levelId=STAGE, name='Same Stage', code='FX-1', stageType='ACTIVITY')
+    variant = dict(ordinary, code='FX-EX-1')
+    normal_id, ex_id = 'act1multi_01', 'act1multi_ex01'
+    sources = [lock(tmp_path, 'normal', 'stages', {'stages': {normal_id: ordinary}}),
+               lock(tmp_path, 'expert', 'stages', {'stages': {ex_id: variant}})]
+    expected = {'stage': [STAGE, normal_id, ex_id]}
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, sources, candidate, expected=expected)
+    assert result['status'] == 'degraded', result['error']
+    assert not result['warnings']
+    assert result['coverage']['categories']['stage']['matched'] == sorted(expected['stage'])
+    snapshot = game_assets.load_snapshot(candidate)
+    assert {snapshot.resolve_stage(key).label for key in expected['stage']} == {'FX-1 Same Stage'}
+    manifest = json.loads((candidate / MANIFEST).read_bytes())
+    origins = manifest['provenance']['stage']
+    assert [manifest['sources'][ref]['name'] for ref in origins[ex_id]['alias']] == ['expert']
+    assert [manifest['sources'][ref]['name'] for ref in origins[STAGE]['display']] == ['normal']
+    replay = update_game_assets(TARGET, sources[::-1], tmp_path / 'replay', expected=expected)
+    assert replay['version'] == result['version']
+
+    different = dict(variant, name='Conflicting Name')
+    conflicting_source = lock(tmp_path, 'other-expert', 'stages', {'stages': {ex_id: different}})
+    conflict_result = update_game_assets(TARGET, [*sources, conflicting_source], tmp_path / 'conflict',
+                                         expected=expected)
+    assert conflict_result['status'] == 'degraded', conflict_result['error']
+    assert conflict_result['coverage']['categories']['stage']['conflicts'] == sorted(expected['stage'])
+
+
+def test_distinct_source_errors_are_retained_and_order_independent(tmp_path):
+    bad, second_bad, unlocked = [lock(tmp_path, name, 'portrait', PNG, category='npc', id=NPC)
+                                 for name in ('bad.png', 'second-bad.png', 'unlocked.png')]
+    for item in (bad, second_bad):
+        item['local_path'].write_bytes(b'bad input')
+    unlocked['revision'] = ''
+    sources = [bad, second_bad, unlocked]
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, sources, candidate)
+    assert result['status'] == 'degraded', result['error']
+    diagnostics = {w['reason']: (w['age'], w['fallback'],
+                                 {result['sources'][ref]['name'] for ref in w['sources']})
+                   for w in result['warnings'] if w['code'] == 'source_unverified' and w['id'] == NPC}
+    assert diagnostics == {
+        'input SHA-256 mismatch': ('new', 'placeholder', {'bad.png', 'second-bad.png'}),
+        'missing source lock field: revision': ('new', 'placeholder', {'unlocked.png'}),
+    }
+    replay = update_game_assets(TARGET, sources[::-1], tmp_path / 'replay')
+    assert replay['warnings'] == result['warnings']
+    assert replay['version'] == result['version']
+    recovered = update_game_assets(TARGET, [bad, unlocked], tmp_path / 'retained', previous_root=candidate)
+    assert recovered['status'] == 'degraded', recovered['error']
+    assert [(w['reason'], w['age']) for w in recovered['warnings']] == [
+        ('input SHA-256 mismatch', 'existing'), ('missing source lock field: revision', 'existing'),
+    ]
+
+
 @pytest.mark.parametrize('old_available', [True, False])
-@pytest.mark.parametrize('damage', ['digest', 'references', 'bounds', 'duplicate-key'])
+@pytest.mark.parametrize('damage', ['digest', 'references', 'bounds', 'duplicate-key',
+                                    'unknown-provenance', 'unverified-provenance', 'source-record'])
 def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_available, damage):
     old = tmp_path / 'old'
     old_version = write_snapshot(old) if old_available else None
     portrait = lock(tmp_path, 'portrait.png', 'portrait', PNG, category='operator', id=OPERATOR)
+    unverified = lock(tmp_path, 'unverified.png', 'portrait', PNG, category='operator', id=OPERATOR)
+    unverified['revision'] = ''
     original = game_assets_update._validate_candidate
 
     def inject_damage(root, version, *args):
@@ -218,13 +299,22 @@ def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_availab
         manifest['files'][atlas['manifest']] = sha256(index_path.read_bytes()).hexdigest()
         if damage == 'references':
             del manifest['files'][atlas['manifest']]
+        if damage == 'unknown-provenance':
+            manifest['provenance']['operator'][OPERATOR]['portrait'] = ['unknown-source']
+        if damage == 'unverified-provenance':
+            ref = next(ref for ref, record in manifest['sources'].items()
+                       if record.get('availability') == 'unverified')
+            manifest['provenance']['operator'][OPERATOR]['portrait'] = [ref]
+        if damage == 'source-record':
+            ref, = manifest['provenance']['operator'][OPERATOR]['portrait']
+            manifest['sources'][ref]['rights'] = 'altered source rights'
         raw = json.dumps(manifest).encode()
         manifest_path.write_bytes(raw)
         original(root, sha256(raw).hexdigest(), *args)
 
     monkeypatch.setattr(game_assets_update, '_validate_candidate', inject_damage)
     candidate = tmp_path / 'candidate'
-    result = update_game_assets(TARGET, [portrait], candidate, previous_root=old)
+    result = update_game_assets(TARGET, [portrait, unverified], candidate, previous_root=old)
     assert result['status'] == 'failed'
     assert not candidate.exists()
     assert result['fallback']['version'] == old_version

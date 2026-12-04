@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 
 from game_asset_sources import (
-    CATEGORIES, INPUT_TYPES, SHA256, decode_source, label, read_source, stage_id, stage_rows,
+    CATEGORIES, INPUT_TYPES, SHA256, decode_source, label, read_source, stage_claims, stage_id,
     unit_category,
 )
 from game_assets import MANIFESTS, UNIT_TYPES, _ID, _json, _member, read_snapshot
@@ -60,9 +60,8 @@ def _warning(code, key, sources, reason, fallback):
 
 
 def _warn_key(warning):
-    # Source versions may change while the same ID still has the same missing field.
     return (warning['code'], warning['category'], warning['id'] or '', warning.get('field') or '',
-            () if warning['id'] else tuple(warning['sources']))
+            warning['reason'])
 
 
 class _Previous:
@@ -175,9 +174,9 @@ class _Previous:
         for category, native_id, _ in values:
             if category == 'stage':
                 continue
-            for field, code in (('display', 'missing_name'), ('portrait', 'missing_portrait')):
+            for field, missing in (('display', 'name'), ('portrait', 'portrait')):
                 if not _has_value((category, native_id, field), values):
-                    warnings.add((code, category, native_id, field, ()))
+                    warnings.add((f'missing_{missing}', category, native_id, field, f'no usable {missing}'))
         return dict(manifest=manifest, version=snapshot.version, values=values, origins=origins,
                     sources=sources, atlases=atlases, uncategorized_portraits=uncategorized,
                     warnings=warnings, invalid=False)
@@ -229,6 +228,7 @@ def _source_records(locks, previous, warnings):
 
 def _proposals(loaded):
     claims = defaultdict(list)
+    stages = defaultdict(list)
     zones = {}
     for ref, (lock, data) in loaded.items():
         if lock['kind'] == 'zones':
@@ -240,8 +240,8 @@ def _proposals(loaded):
         priority = lock.get('priority', 0)
         kind = lock['kind']
 
-        def add(key, value, related=()):
-            claims[key].append((priority, value, (ref, *related)))
+        def add(key, value):
+            claims[key].append((priority, value, (ref,)))
 
         if kind == 'portrait':
             add((lock['category'], lock['id'], 'portrait'), lock['sha256'])
@@ -252,14 +252,10 @@ def _proposals(loaded):
             zone_key = (lock['provider'], lock['revision'])
             zone_ref, zone_data = zones.get(zone_key, (None, {}))
             groups = ((data, None),) if kind == 'stages' else data.values()
-            for rows, theme in groups:
-                for raw_id, fields, aliases in stage_rows(rows, zone_data, theme):
-                    add(('stage', raw_id, 'display'), fields if fields[3] else None,
-                        (zone_ref,) if zone_ref and theme is None else ())
-                    if fields[3]:
-                        for alias in aliases:
-                            if alias != raw_id:
-                                add(('stage', alias, 'alias'), raw_id)
+            stages[priority].extend((ref, rows, zone_ref, zone_data, theme) for rows, theme in groups)
+    for priority, inputs in stages.items():
+        for key, value, refs in stage_claims(inputs):
+            claims[key].append((priority, value, refs))
     return claims
 
 
@@ -403,7 +399,9 @@ def _merge(claims, previous, warnings):
         if field != 'alias':
             continue
         target_key = (category, target, 'display')
-        if target_key in values and (key not in verified or target_key in verified):
+        reviewed = any(priority == _REVIEW_PRIORITY for priority, _, _ in claims.get(key, ()))
+        if target_key in values and (key not in verified or target_key in verified
+                                     or (reviewed and _has_value(target_key, values))):
             continue
         old = previous.values.get(key)
         if old and (category, old, 'display') in values:
@@ -490,6 +488,11 @@ def _unverified_fields(expected, values, origins, verified, conflicts):
                     yield _warning('unverified_target', key, origins[key],
                                    'target inputs do not independently verify this retained value',
                                    _fallback(key, True))
+                elif field == 'alias' and key in verified:
+                    target_key = category, values[key], 'display'
+                    if target_key not in verified:
+                        yield _warning('unverified_target', key, (*origins[key], *origins[target_key]),
+                                       'alias resolves through a retained stage name', 'previous_stage')
 
 
 def _differences(values, origins, previous, warnings):
@@ -569,6 +572,13 @@ def _portraits(values, previous, loaded, write):
     return [*atlases, atlas]
 
 
+def _provenance(origins):
+    provenance = {}
+    for (category, native_id, field), refs in origins.items():
+        provenance.setdefault(category, {}).setdefault(native_id, {})[field] = list(refs)
+    return provenance
+
+
 def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded):
     manifest = MANIFESTS[0]
     files = {}
@@ -601,11 +611,8 @@ def _write_candidate(root, target, values, origins, records, coverage, warnings,
             stages[native_id] = value if canonical == native_id or aliases.get(canonical) == native_id else (
                 '', *value[1:])
     write(stage_catalog, _bytes(dict(schema_version=1, stages=stages, aliases=aliases)))
-    provenance = {}
-    for (category, native_id, field), refs in origins.items():
-        provenance.setdefault(category, {}).setdefault(native_id, {})[field] = list(refs)
     atlases = _portraits(values, previous, loaded, write)
-    write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=provenance,
+    write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=_provenance(origins),
                                 unit_catalogs=unit_catalogs, unit_overrides={}, stage_catalog=stage_catalog,
                                 atlases=atlases, files=files, coverage=coverage, warnings=warnings)))
     return files[manifest]
@@ -613,12 +620,19 @@ def _write_candidate(root, target, values, origins, records, coverage, warnings,
 
 def _validate_candidate(root, version, values, origins, records):
     snapshot = read_snapshot(root, MANIFESTS[0])
-    if snapshot.version != version:
+    raw = _member(root, MANIFESTS[0]).read_bytes()
+    if snapshot.version != version or _digest(raw) != version:
         raise ValueError('candidate manifest SHA-256 mismatch')
+    header = _json(raw)
+    sources, provenance = header['sources'], header['provenance']
+    if _bytes(sources) != _bytes(records):
+        raise ValueError('candidate source records differ from locked inputs')
+    if provenance != _provenance(origins):
+        raise ValueError('candidate provenance differs from generated references')
     for key, value in values.items():
         category, native_id, field = key
-        if any(ref not in records or records[ref].get('availability') == 'unverified'
-               for ref in origins[key]):
+        if any(ref not in sources or sources[ref].get('availability') == 'unverified'
+               for ref in provenance[category][native_id][field]):
             raise ValueError(f'unverified candidate source: {native_id}')
         if field == 'alias':
             resolved = snapshot.resolve_stage(native_id)
@@ -673,13 +687,9 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
                 warning['fallback'] = 'other_verified_portrait'
         warned = {}
         for warning in warnings:
-            key = _warn_key(warning)
-            if key in warned:
-                prior = warned[key]
-                if prior['fallback'] == warning['fallback'] and prior['reason'] == warning['reason']:
-                    prior['sources'] = sorted(set(prior['sources']) | set(warning['sources']))
-            else:
-                warned[key] = warning
+            key = (*_warn_key(warning), warning['fallback'])
+            prior = warned.setdefault(key, warning)
+            prior['sources'] = sorted(set(prior['sources']) | set(warning['sources']))
         warnings = [warned[key] for key in sorted(warned)]
         reports = [dict(warning, age='existing' if _warn_key(warning) in previous.warnings else 'new')
                    for warning in warnings]

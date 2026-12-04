@@ -1,4 +1,5 @@
 """Locked inputs and display-only extraction for the game asset updater."""
+from collections import defaultdict
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -109,38 +110,47 @@ def unit_rows(rows, category=None):
                                  label(row.get('description', row.get('desc'))))
 
 
-def stage_rows(table, zones=None, theme=None):
-    """Yield native levels, names and aliases, preserving ambiguous claims for the updater."""
-    groups = {}
-    zones = zones or {}
-    for key, row in table.items():
-        raw = row.get('levelId')
-        if not stage_id(key) or not stage_id(raw):
-            continue
-        zone = zones.get(row.get('zoneId'), {})
-        area = theme or label(zone.get('zoneNameFirst')) or label(zone.get('zoneNameSecond'))
-        fields = ('ROGUELIKE' if theme else label(row.get('stageType')) or 'UNKNOWN',
-                  label(row.get('code')), label(row.get('name')), area)
-        groups.setdefault(raw, {})[key] = fields
+def stage_claims(inputs):
+    """Resolve known difficulty variants across locked tables of the same priority."""
+    groups = defaultdict(lambda: defaultdict(dict))
+    for ref, table, zone_ref, zones, theme in inputs:
+        for key, row in table.items():
+            raw = row.get('levelId')
+            if not stage_id(key) or not stage_id(raw):
+                continue
+            zone = zones.get(row.get('zoneId'), {})
+            area = theme or label(zone.get('zoneNameFirst')) or label(zone.get('zoneNameSecond'))
+            fields = ('ROGUELIKE' if theme else label(row.get('stageType')) or 'UNKNOWN',
+                      label(row.get('code')), label(row.get('name')), area)
+            refs = groups[raw][key].setdefault(fields, set())
+            refs.add((ref, zone_ref if theme is None else None))
 
     for raw, rows in groups.items():
-        variants = {}
+        variants = set()
         for key in rows:
+            if len(rows[key]) != 1:
+                continue
             normal = key.partition('#')[0] if '#' in key else key.replace('_e_', '_n_', 1)
             if normal != key and normal in rows:
-                variants[key] = normal
+                variants.add(key)
                 continue
             normal = _EX_STAGE.sub(r'_\1', key)
-            if normal != key and normal in rows:
-                stage_type, code, name, area = rows[key]
-                ordinary_type, ordinary_code, ordinary_name, ordinary_area = rows[normal]
+            if normal != key and len(rows.get(normal, ())) == 1:
+                (stage_type, code, name, area), = rows[key]
+                (ordinary_type, ordinary_code, ordinary_name, ordinary_area), = rows[normal]
                 if (name and (stage_type, name, area) == (ordinary_type, ordinary_name, ordinary_area)
                         and code.replace('-EX-', '-', 1) == ordinary_code and code != ordinary_code):
-                    variants[key] = normal
-        normal_ids = sorted(rows.keys() - variants.keys())
-        canonical = normal_ids[0]
-        aliases = tuple(sorted(rows))
+                    variants.add(key)
+        normal_ids = rows.keys() - variants
+        canonical = min(normal_ids)
+        has_name = False
         for key in normal_ids:
-            # Equal display data is a normal alias. Different ordinary rows
-            # sharing a native level remain competing claims.
-            yield raw, (canonical, *rows[key]), aliases
+            for fields, refs in rows[key].items():
+                named = bool(fields[2])
+                has_name |= named
+                yield ('stage', raw, 'display'), (canonical, *fields) if named else None, {
+                    ref for pair in refs for ref in pair if ref is not None}
+        if has_name:
+            for alias in rows.keys() - {raw}:
+                yield ('stage', alias, 'alias'), raw, {
+                    ref for refs in rows[alias].values() for ref, _ in refs}
