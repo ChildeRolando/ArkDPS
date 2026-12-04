@@ -4,6 +4,14 @@
 
 ## ARK-40 本地服务与客户端启动预检
 
+### M1 本机直启观察
+
+M1 使用现有 `D:\ArkDPS-ARK40\CN-2.8.01\game` 副本、当前 Windows 用户与同 SID 的正常 UAC。每轮另建回执目录，核对固定签名构建与工作目录，先私有备份已知的产品 HKCU 和 LocalLow 状态，发现既有客户端即停止。保留独立 Unity 日志，按启动句柄记根进程，按同一原生句柄核对子进程出生、映像和父链。退出时只处理本轮的根句柄，已观察子进程和共享机器状态各自记账。
+
+本机普通网络在 M1 允许。只记录已观察到的可归属目标；空轮询不能证明无请求，TCP 对端也不能单独证明配置读取、SDK 已就绪或本地首跳。2026-12-04 首次直启由原生句柄确认 PID 16028 自行以 `0xDEADC0DE` 退出，未产生该轮 Unity 日志。旧脚本把 CIM 微秒时间和根进程原生出生比较，2 tick 的差值足以漏记根进程。原回执保留，退出原因未知。单变量复测用正常窗口替代该次脚本显式隐藏的窗口，保持副本、工作目录及 `-logFile` 参数形状。
+
+M1 的本地连接与就绪须通过真实客户端与 LocalArknights 的可归属回执验证。下文隔离路线保留为历史试验记录；M2 的断网冷启动、完整隔离和正常终局证据仍按原门槛验收。 [CIM 时间格式](https://learn.microsoft.com/en-us/windows/win32/wmisdk/cim-datetime) · [Windows 进程时间](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+
 2026-12-03，以 ArkDPS `f1cbcf1af533bb34b37d753a7cb92efac02ddfba` 的准入检查核对国服 Windows x64 2.8.01。LocalArknights 固定 `7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62`，数据库使用便携 MySQL 8.0.46。本地派生 JAR 停用额外 HTTP 连接器和两个卫戍监听器，并对未预置的资源返回 404。派生差异和 SHA-256 由脚本为每轮生成。原包的两个 HTTP 连接器争用测试端口，启动日志还显示它尝试开启卫戍监听器。[LocalArknights 固定源码](https://github.com/loongling/LocalArknights/tree/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62) · [MySQL ZIP 安装方式](https://dev.mysql.com/doc/refman/8.0/en/windows-install-archive.html)
 
 从仓库根目录执行。将固定上游源码 ZIP 保存为 `localarknights.zip`，与 `mysql-8.0.46-winx64.zip` 放到 `runtime/ark40-inputs`。启动脚本在解包前核对两份 SHA-256，且需要带 `javac.exe` 的 JDK 17 或更高版本。`$gameRoot` 指向获准读取的已安装客户端，`$java` 指向所选 JDK 的 `java.exe`。资源覆盖包需要约 3.55 GB 空间。[源码 ZIP](https://codeload.github.com/loongling/LocalArknights/zip/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62) · [MySQL ZIP](https://cdn.mysql.com/Downloads/MySQL-8.0/mysql-8.0.46-winx64.zip)
