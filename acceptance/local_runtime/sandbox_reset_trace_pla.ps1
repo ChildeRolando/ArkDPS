@@ -9,22 +9,59 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-function Assert-Valid($Map) {
-    if ($null -eq $Map) { throw 'Missing PLA validation map' }
-    if ($Map.Count -ne 0) {
-        foreach ($item in $Map) {
-            [Console]::Error.WriteLine(('{0}: {1} {2}' -f $item.Key, $item.Value, $item.Description))
+function Assert-Valid($Map, [string]$Stage, [string[]]$AllowedIgnoredPaths) {
+    if ($null -eq $Map -or $Map.ValueMapType -ne 4) { throw "$Stage did not return a PLA validation map" }
+
+    $rejected = $false
+    for ($i = 0; $i -lt $Map.Count; $i++) {
+        $item = $Map.Item($i)
+        # IValueMapItem::Value is VARIANT VT_UI4 for plaValidation. Do not coerce strings.
+        $value = $item.Value
+        $key = $item.Key
+        $allowed = $value -is [uint32] -and $value -eq 0x00300100 -and
+            $key -is [string] -and $AllowedIgnoredPaths -ccontains $key
+        $decision = 'rejected'
+        if ($allowed) {
+            $decision = 'allowed ignored property'
+        } else {
+            $rejected = $true
         }
-        throw 'PLA reported validation errors or warnings'
+        $code = if ($value -is [uint32]) { '0x{0:X8}' -f $value } else { 'invalid HRESULT value' }
+        [Console]::Error.WriteLine(('{0}: {1} {2} {3} ({4})' -f $Stage, $key, $code, $item.Description, $decision))
     }
+    if ($rejected) { throw "$Stage reported unexpected PLA validation results" }
+}
+
+function Register-TraceCollector($Set, [string]$Registered, [string]$XmlText) {
+    # Only the three MS-PLA 2.2.2.11 ignore rules that apply to this saved Service collector.
+    # Evaluate their premises against the same sealed XML string sent to SetXml.
+    $allowed = @()
+    $xml = [xml]$XmlText
+    if ($Registered.StartsWith('Service\', [StringComparison]::Ordinal) -and
+        $xml.SelectNodes('/DataCollectorSet/*[contains(local-name(), "DataCollector")]').Count -eq 1 -and
+        $xml.SelectSingleNode('/DataCollectorSet/TraceDataCollector')) {
+        if (!$xml.SelectSingleNode('/DataCollectorSet/Task[node()] | /DataCollectorSet/TaskArguments[node()]')) {
+            $allowed += '/DataCollectorSet/TaskArguments'
+        }
+        if ($xml.SelectSingleNode('/DataCollectorSet[SubdirectoryFormat="0" and not(SubdirectoryFormatPattern/node())]')) {
+            $allowed += '/DataCollectorSet/SubdirectoryFormatPattern'
+        }
+        if ($xml.SelectSingleNode('/DataCollectorSet[SegmentMaxSize="16"]/TraceDataCollector[StreamMode="1" and LogCircular="1" and LogAppend="0" and LogOverwrite="0"]')) {
+            # These exact set-rooted and collector-relative paths all identify the sole trace collector.
+            $allowed += '/DataCollectorSet/TraceDataCollector[1]/LogAppend', '/DataCollectorSet/TraceDataCollector/LogAppend',
+                'TraceDataCollector[1]/LogAppend', '/TraceDataCollector[1]/LogAppend', '/TraceDataCollector/LogAppend'
+        }
+    }
+
+    Assert-Valid ($Set.SetXml($XmlText)) 'SetXml' $allowed
+    Assert-Valid ($Set.Commit($Registered, $null, 1)) 'Commit' $allowed # plaCreateNew
 }
 
 try {
     $set = New-Object -ComObject Pla.DataCollectorSet
     $registered = "Service\$Name"
     if ($Operation -eq 'create') {
-        Assert-Valid ($set.SetXml([IO.File]::ReadAllText($XmlPath)))
-        Assert-Valid ($set.Commit($registered, $null, 1)) # plaCreateNew
+        Register-TraceCollector $set $registered ([IO.File]::ReadAllText($XmlPath))
         exit 0
     }
 

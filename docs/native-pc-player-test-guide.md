@@ -192,6 +192,8 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py prepare-unmapped --ba
 
 工作包先用 PLA 在 `Service` 命名空间创建仅属本轮的临时 Data Collector Set，读回原生 `Duration` 后才启动。服务安排采集到期，收集器集注册仍须删除。先以同三项 provider 和 16 MiB 环形 ETL 做一次 12 秒探针。独立观察者须见到启动控制器退出后会话仍在、随后自然停止，并读回保存对象与活动会话均已消失。探针失败时中止，按精确名称、所有权标记与输出路径回滚。
 
+在 `SetXml` 和 `Commit` 两阶段，只有当前冻结配置下的 `LogAppend`、`TaskArguments` 与 `SubdirectoryFormatPattern` 可按精确 XPath 接受 `PLA_S_PROPERTY_IGNORED`。所有其他验证项均中止；启动前仍需独立读回已保存的 DCS。[MS-PLA 验证规则](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-pla/f8a66399-fa9d-4535-8528-fd57adfabf6c)
+
 探针通过后，第二个精确名称才可启动目标 25 秒的同配置采集，并接纳普通令牌的一次无映射、禁网、4 GiB WSB 启动。25 秒是配置时长。调度、ETW 停止、读回、删除与 WSB 自己的归属清理分别记录。到期、错误和取消都关闭提交窗口。只有核实本轮归属后才允许停止、删除和读回；归属、操作结果或清理不确定时保留原证据并中止。活动采集、一次 Sandbox 启动以及该新时窗的受保护事件读回分别按工作包范围交监督者审批。本计划只完成离线核验，`bootstrap_observation=not_executed`、`runtime_ready=false`。[Microsoft PLA Duration](https://learn.microsoft.com/en-us/windows/win32/api/pla/nf-pla-idatacollectorset-get_duration) · [Microsoft PLA Service 与 Session 命名空间](https://learn.microsoft.com/en-us/windows/win32/api/pla/nf-pla-idatacollectorset-commit)
 
 ## ArkDPS 本机 Frida 探针
