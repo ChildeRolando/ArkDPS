@@ -31,8 +31,13 @@ def _unique_keys(pairs):
     return values
 
 
+def _reject_json_constant(token):
+    raise ValueError(f'invalid asset JSON constant: {token}')
+
+
 def _json(raw):
-    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
+    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys,
+                      parse_constant=_reject_json_constant)
 
 
 def _member(root, name):
@@ -253,19 +258,22 @@ def read_snapshot(root, manifest):
     header = _json(raw)
     if type(header['schema_version']) is not int or header['schema_version'] != 1:
         raise ValueError('unsupported game asset schema')
-    files = {}
+    json_files, png_sizes = {}, {}
     for name, expected in header['files'].items():
         content = _member(root, name).read_bytes()
         if sha256(content).hexdigest() != expected:
             raise ValueError(f'asset digest mismatch: {name}')
-        files[name] = _png_size(content) if name.endswith('.png') else _json(content)
+        if name.endswith('.png'):
+            png_sizes[name] = _png_size(content)
+        else:
+            json_files[name] = _json(content)
 
     catalogs = header['unit_catalogs']
     if set(catalogs) - set(UNIT_TYPES):
         raise ValueError('unknown unit catalog category')
     units, categories = {}, {}
     for category in UNIT_TYPES:
-        rows = files[catalogs[category]] if category in catalogs else {}
+        rows = json_files[catalogs[category]] if category in catalogs else {}
         if category == 'device' and category in catalogs:
             if rows['schema_version'] != 1:
                 raise ValueError('unsupported device catalog schema')
@@ -293,12 +301,14 @@ def read_snapshot(root, manifest):
     portraits = {}
     atlases = header['atlases']
     for atlas in atlases:
-        index = files[atlas['manifest']]
+        index = json_files[atlas['manifest']]
         cell, columns = index['cell_size'], index['columns']
-        width, height = files[atlas['normal']]
+        size = png_sizes.get(atlas['normal'])
+        if size is None or png_sizes.get(atlas['muted']) != size:
+            raise ValueError('missing or mismatched atlas PNG pair')
+        width, height = size
         if (type(cell) is not int or type(columns) is not int or cell <= 0 or columns <= 0
-                or width != cell * columns or height < cell or height % cell
-                or files[atlas['muted']] != (width, height)):
+                or width != cell * columns or height < cell or height % cell):
             raise ValueError('invalid atlas dimensions')
         for native_id, entry in index['portraits'].items():
             position = entry['index']
@@ -306,7 +316,7 @@ def read_snapshot(root, manifest):
                     or not 0 <= position < (height // cell) * columns):
                 raise ValueError(f'invalid or conflicting portrait: {native_id}')
             portraits[native_id] = (atlas['manifest'], position)
-    stages, stage_ids = _stage_entries(files[header['stage_catalog']])
+    stages, stage_ids = _stage_entries(json_files[header['stage_catalog']])
     return GameAssets(sha256(raw).hexdigest(), units=units, portraits=portraits, stages=stages,
                       stage_ids=stage_ids, atlases=atlases)
 

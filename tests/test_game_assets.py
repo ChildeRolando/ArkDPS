@@ -262,6 +262,46 @@ def test_atlas_with_matching_crc_and_digest_requires_decodable_pixels(
     assert snapshot.resolve_stage(STAGE).known == with_previous
 
 
+@pytest.mark.parametrize(('role', 'content'), [
+    ('manifest', b'NaN'),
+    ('manifest', b'Infinity'),
+    ('manifest', b'-Infinity'),
+    ('normal', b'[1, 1]'),
+    ('muted', b'[1, 1]'),
+], ids=['nan', 'infinity', 'negative-infinity', 'normal-json', 'muted-json'])
+@pytest.mark.parametrize('with_previous', [False, True], ids=['empty-fallback', 'previous-fallback'])
+def test_atlas_with_matching_digest_requires_json_index_and_png_images(
+        assets_root, role, content, with_previous):
+    previous_version = ''
+    if with_previous:
+        previous_version = write_snapshot(assets_root, previous=True, name='旧版本名称')
+    write_snapshot(assets_root, name='损坏快照的名称')
+    path = assets_root / game_assets.MANIFESTS[0]
+    manifest = json.loads(path.read_bytes())
+    atlas = manifest['atlases'][0]
+    name = atlas[role]
+    if role == 'manifest':
+        index = (assets_root / name).read_bytes()
+        content = index[:-1] + b', "optional_generation_metric": ' + content + b'}'
+    else:
+        del manifest['files'][name]
+        name = atlas[role] = name.removesuffix('.png') + '.json'
+    (assets_root / name).write_bytes(content)
+    manifest['files'][name] = sha256(content).hexdigest()
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    snapshot = game_assets.current()
+    assert snapshot.version == previous_version
+    assert snapshot.resolve_unit(OPERATOR).name == ('旧版本名称' if with_previous else OPERATOR)
+    assert snapshot.portrait_location(OPERATOR) == (
+        ('assets/old/portraits.json', 0) if with_previous else None
+    )
+    assert snapshot.resolve_stage(STAGE).known == with_previous
+    assert [atlas['manifest'] for atlas in snapshot.desktop_atlases()['atlases']] == (
+        ['assets/old/portraits.json'] if with_previous else []
+    )
+
+
 def test_png_scanlines_accept_valid_interlaced_and_split_image_data():
     # A 3x3 RGBA image has six nonempty scanlines across its Adam7 passes.
     header = png_chunk(b'IHDR', pack('>IIBBBBB', 3, 3, 8, 6, 0, 0, 1))
