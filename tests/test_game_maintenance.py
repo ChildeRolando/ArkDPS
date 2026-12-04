@@ -1,0 +1,352 @@
+"""Fixed maintenance inputs exercise the real T02 API and check subprocesses."""
+from copy import deepcopy
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+import game_assets
+from test_game_assets import PNG, write_snapshot
+from test_game_assets_update import lock
+
+SPEC = importlib.util.spec_from_file_location(
+    'run_game_maintenance', Path(__file__).resolve().parents[1] / 'tools/run_game_maintenance.py')
+M = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(M)
+HEAD = 'a' * 40
+NPC = 'npc_maintenance'
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(M, '_candidate_commit', lambda: HEAD)
+    calls = []
+    def layout(request):
+        calls.append(request['target']['version'])
+        return dict(status='known_layout', il2cpp_sha256='b' * 64, metadata_sha256='c' * 64)
+    monkeypatch.setattr(M, '_layout', layout)
+    source = lock(tmp_path, 'npc.json', 'units', {NPC: {'name': '维护 NPC'}}, category='npc')
+    portrait = lock(tmp_path, 'npc.png', 'portrait', PNG, category='npc', id=NPC)
+    script = tmp_path / 'check.py'
+    count = tmp_path / 'count'
+    # The script path is hashed; its counter is an output, not an input.
+    script.write_text("from pathlib import Path\np=Path(__file__).with_name('count')\n"
+                      "p.write_text(str(int(p.read_text())+1) if p.exists() else '1')\n"
+                      "print('offline check executed')\n", encoding='utf-8')
+    request = dict(platform='mumu', channel='official', candidate_commit=HEAD,
+        target=dict(version='resource-1', resource_revision='res-1'),
+        resource_evidence=dict(provider='owned-fixture', revision='res-1'),
+        sources=[source, portrait],
+        expected=dict(operator=[], summon=[], enemy=[], device=[], npc=[NPC], stage=[]),
+        checks=[dict(name='offline', kind='offline', command=[sys.executable, str(script)])],
+        live_reason='Display assets only; collection code and runtime behavior unchanged',
+        uncovered=['Live battle mechanisms were not exercised'])
+    return request, tmp_path / 'evidence', count, calls
+
+
+def test_known_layout_resource_only_update_and_same_input_recovery(setup):
+    request, output, count, calls = setup
+    first = M.run(request, output)
+    assert first['automation_status'] == 'completed'
+    assert first['layout_status'] == 'known_layout'
+    assert first['asset_status'] == 'updated'
+    assert first['asset_coverage']['status'] == 'verified'
+    assert first['review_status'] == 'pending_review'
+    assert first['publication_status'] == 'not_published'
+    candidate = Path(first['assets']['path']).parents[1]
+    assert game_assets.load_snapshot(candidate).resolve_unit(NPC).name == '维护 NPC'
+    again = M.run(request, output)
+    assert again['identity'] == first['identity']
+    assert count.read_text() == '1'
+    assert len(calls) == 2  # Layout is freshly checked, even when assets can be reused.
+    assert first['assets']['path'] == again['assets']['path']
+    assert M._json(Path(again['evidence_directory']) / 'report.json') == again
+    changed = deepcopy(request)
+    changed['target']['resource_revision'] = 'res-2'
+    changed['sources'][0] = lock(output.parent, 'new-npc.json', 'units',
+                                {NPC: '纯资源更新后的名称'}, category='npc')
+    second = M.run(changed, output)
+    assert second['identity'] != first['identity']
+    assert second['layout'] == first['layout']
+    assert game_assets.load_snapshot(Path(second['assets']['path']).parents[1]).resolve_unit(
+        NPC).name == '纯资源更新后的名称'
+    assert count.read_text() == '2'
+
+
+def test_unknown_coverage_and_upstream_lag_are_completed_with_warning(setup, tmp_path):
+    request, output, _, _ = setup
+    old = tmp_path / 'old'
+    write_snapshot(old)
+    request.update(previous_root=str(old), sources=[])
+    request.pop('expected')
+    before = M._tree(old / 'assets')
+    report = M.run(request, output)
+    assert report['automation_status'] == 'completed_with_warnings'
+    assert report['asset_status'] == 'degraded'
+    assert report['asset_coverage']['status'] == 'unverified'
+    assert all(c['expected'] is None for c in report['asset_coverage']['categories'].values())
+    assert report['assets']['fallback']['kind'] == 'previous_snapshot'
+    assert report['assets']['fallback']['version']
+    assert M._tree(old / 'assets') == before
+    assert report['warning_audience'] == 'developer_maintainer_only'
+
+
+@pytest.mark.parametrize('old', [False, True])
+def test_unavailable_upstream_degrades_then_retries_same_lock(setup, tmp_path, old):
+    request, output, count, _ = setup
+    if old:
+        previous = tmp_path / 'old'
+        write_snapshot(previous)
+        request['previous_root'] = str(previous)
+    raw = Path(request['sources'][0]['local_path']).read_bytes()
+    Path(request['sources'][0]['local_path']).unlink()
+    report = M.run(request, output)
+    assert report['automation_status'] == 'completed_with_warnings'
+    assert report['asset_status'] == 'degraded'
+    assert report['assets']['fallback']['kind'] == ('previous_snapshot' if old else 'empty_catalog')
+    assert any(w['code'] == 'source_unverified' for w in report['assets']['warnings'])
+    Path(request['sources'][0]['local_path']).write_bytes(raw)
+    repaired = M.run(request, output)
+    assert repaired['identity'] != report['identity']
+    assert repaired['asset_status'] != 'failed'
+    assert count.read_text() == '2'
+
+
+@pytest.mark.parametrize('layout', ['layout_review_needed', 'check_failed', 'unsupported'])
+def test_layout_gate_cannot_be_hidden_by_asset_success(setup, monkeypatch, layout):
+    request, output, _, _ = setup
+    monkeypatch.setattr(M, '_layout', lambda _: dict(status=layout))
+    report = M.run(request, output)
+    assert report['asset_status'] == 'updated'
+    assert report['automation_status'] == 'blocked'
+    assert report['stop_stage'] == 'layout'
+    assert report['publication_status'] == 'not_published'
+
+
+def test_required_check_failure_preserves_logs_and_retries(setup):
+    request, output, count, _ = setup
+    script = Path(request['checks'][0]['command'][1])
+    script.write_text(script.read_text() + "raise SystemExit(7 if p.read_text() == '1' else 0)\n")
+    first = M.run(request, output)
+    assert first['automation_status'] == 'blocked'
+    assert first['validation_status'] == 'failed'
+    assert first['stop_stage'] == 'validation'
+    assert first['checks'][0]['exit_code'] == 7
+    assert all((Path(first['evidence_directory']) / file).exists() for file in first['checks'][0]['logs'])
+    second = M.run(request, output)
+    assert second['identity'] == first['identity']
+    assert second['automation_status'] == 'completed'
+    assert second['assets']['path'] == first['assets']['path']
+    assert count.read_text() == '2'
+
+
+def test_interrupt_after_assets_recovers_validated_candidate(setup, monkeypatch):
+    request, output, count, _ = setup
+    original = M._check
+    monkeypatch.setattr(M, '_check', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    state = M._json(state_path)
+    assert state['phase'] == 'validation'
+    assert not (state_path.parent / 'running.lock').exists()
+    monkeypatch.setattr(M, '_check', original)
+    report = M.run(request, output)
+    assert report['assets']['path'] == state['assets']['path']
+    assert report['automation_status'] == 'completed'
+    assert count.read_text() == '1'
+
+
+@pytest.mark.parametrize('changed', ['candidate', 'source_lock', 'source_bytes', 'previous',
+                                    'revisions', 'expected', 'parameters', 'check_input'])
+def test_every_bound_input_invalidates_downstream_results(setup, tmp_path, monkeypatch, changed):
+    request, output, count, _ = setup
+    old = tmp_path / 'old'
+    write_snapshot(old)
+    request['previous_root'] = str(old)
+    extra = tmp_path / 'external-check-input'
+    extra.write_text('first')
+    request['check_inputs'] = [str(extra)]
+    first = M.run(request, output)
+    original = deepcopy(request)
+    if changed == 'candidate':
+        request['candidate_commit'] = 'd' * 40
+        monkeypatch.setattr(M, '_candidate_commit', lambda: 'd' * 40)
+    elif changed == 'source_lock':
+        request['sources'][0]['revision'] = 'new-locked-revision'
+    elif changed == 'source_bytes':
+        Path(request['sources'][0]['local_path']).write_bytes(b'changed without updating lock')
+    elif changed == 'previous':
+        # Opaque old snapshot bytes bind identity even if the old manifest is now invalid.
+        (old / 'assets' / 'game-assets.json').write_text('{}')
+    elif changed == 'revisions':
+        request['revisions'] = dict(version='review-2', edits=[])
+    elif changed == 'expected':
+        request.pop('expected')
+    elif changed == 'parameters':
+        request['checks'][0]['timeout'] = 301
+    else:
+        extra.write_text('second')
+    second = M.run(request, output)
+    assert second['identity'] != first['identity'], changed
+    assert count.read_text() == '2'
+    assert request != original or changed in ('source_bytes', 'previous', 'check_input')
+    assert second['publication_status'] == 'not_published'
+
+
+@pytest.mark.parametrize('artifact', ['candidate', 'log'])
+def test_tampered_cached_artifacts_are_not_reused(setup, artifact):
+    request, output, count, _ = setup
+    first = M.run(request, output)
+    directory = Path(first['evidence_directory'])
+    if artifact == 'candidate':
+        Path(first['assets']['path']).write_text('{}')
+    else:
+        (directory / next(iter(first['checks'][0]['logs']))).write_text('tampered')
+    second = M.run(request, output)
+    assert second['automation_status'] == 'completed'
+    assert count.read_text() == '2'
+    if artifact == 'candidate':
+        assert second['assets']['path'] != first['assets']['path']
+
+
+def test_transient_remote_source_failure_retries_even_if_identity_unchanged(setup, monkeypatch):
+    request, output, _, _ = setup
+    import game_assets_update
+    original = game_assets_update.read_source
+    lock_name = request['sources'][0]['name']
+    def unavailable(source):
+        if source['name'] == lock_name:
+            raise OSError('transient source failure')
+        return original(source)
+    monkeypatch.setattr(game_assets_update, 'read_source', unavailable)
+    first = M.run(request, output)
+    assert first['asset_status'] == 'degraded'
+    monkeypatch.setattr(game_assets_update, 'read_source', original)
+    second = M.run(request, output)
+    assert second['identity'] == first['identity']
+    assert second['automation_status'] == 'completed'
+
+
+def test_inputs_changing_during_validation_do_not_get_completion_receipt(setup, monkeypatch):
+    request, output, _, _ = setup
+    original = M._check
+    def check(*args):
+        report = original(*args)
+        Path(request['sources'][0]['local_path']).write_bytes(b'changed during regression')
+        return report
+    monkeypatch.setattr(M, '_check', check)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state, = output.glob('*/state.json')
+    assert M._json(state)['automation_status'] == 'blocked'
+    assert not (state.parent / 'report.json').exists()
+
+
+def test_live_gate_and_scope_are_explicit(setup):
+    request, output, _, _ = setup
+    request['live_required'] = True
+    with pytest.raises(ValueError, match='runtime evidence'):
+        M.run(request, output)
+    request['checks'].append(dict(name='live', kind='live', command=[sys.executable, '-c', 'pass']))
+    with pytest.raises(ValueError, match='isolated'):
+        M.run(request, output)
+    request['isolated_test_instance'] = True
+    report = M.run(request, output)
+    assert report['live_validation']['executed'] == ['live']
+    request['channel'] = 'bilibili'
+    with pytest.raises(ValueError, match='unsupported'):
+        M.run(request, output)
+
+
+@pytest.mark.parametrize('channel,bilibili,known', [
+    ('official', False, True), ('bilibili', True, True),
+    ('official', True, False), ('bilibili', False, False)])
+def test_pc_uses_existing_complete_build_registry(monkeypatch, tmp_path, channel, bilibili, known):
+    from native_pc import probe_native_pc as pc
+    build = dict(known_build=True, source_build=(
+        pc.BILIBILI_2801_BUILD_ID if bilibili else pc.PC_2801_BUILD_ID), files=[])
+    monkeypatch.setattr(pc, 'verify_build', lambda root: (build, None))
+    result = M._layout(dict(platform='pc', channel=channel, game_root=str(tmp_path)))
+    assert result['status'] == ('known_layout' if known else 'layout_review_needed')
+    assert result['source_build'] == build['source_build']
+
+
+def test_cli_resolves_inputs_and_exit_codes(setup, monkeypatch, tmp_path, capsys):
+    request, output, _, _ = setup
+    for source in request['sources']:
+        source['local_path'] = Path(source['local_path']).name
+    path = tmp_path / 'request.json'
+    path.write_bytes(M._bytes(request))
+    assert M.main([str(path), str(output)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['candidate_commit'] == HEAD
+    assert report['assets']['manifest_sha256']
+    monkeypatch.setattr(M, '_layout', lambda _: dict(status='layout_review_needed'))
+    assert M.main([str(path), str(output)]) == 1
+    assert json.loads(capsys.readouterr().out)['stop_stage'] == 'layout'
+
+
+def test_restart_does_not_leave_previous_completion_report_during_interruption(setup, monkeypatch):
+    request, output, _, _ = setup
+    first = M.run(request, output)
+    directory = Path(first['evidence_directory'])
+    (directory / next(iter(first['checks'][0]['logs']))).write_text('invalidate the log')
+    monkeypatch.setattr(M, '_check', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        M.run(request, output)
+    assert not (directory / 'report.json').exists()
+    assert not (directory / 'report.md').exists()
+    previous, = directory.glob('previous-*-report.json')
+    assert M._json(previous)['automation_status'] == 'completed'
+    assert M._json(directory / 'state.json')['automation_status'] == 'running'
+
+
+def test_check_cannot_mutate_candidate_then_claim_success(setup, monkeypatch):
+    request, output, _, _ = setup
+    original = M._check
+    def check(spec, directory, attempt):
+        report = original(spec, directory, attempt)
+        state = M._json(directory / 'state.json')
+        Path(state['assets']['path']).write_text('{}')
+        return report
+    monkeypatch.setattr(M, '_check', check)
+    with pytest.raises(ValueError, match='candidate changed'):
+        M.run(request, output)
+    state, = output.glob('*/state.json')
+    assert M._json(state)['phase'] == 'candidate_changed'
+    assert not (state.parent / 'report.json').exists()
+
+
+def test_unchanged_assets_still_get_independent_receipt(setup):
+    request, output, _, _ = setup
+    first = M.run(request, output)
+    request['previous_root'] = str(Path(first['assets']['path']).parents[1])
+    second = M.run(request, output)
+    assert second['asset_status'] == 'unchanged'
+    assert second['automation_status'] == 'completed'
+    assert second['assets']['manifest_sha256'] == first['assets']['manifest_sha256']
+
+
+def test_asset_generation_failure_cannot_claim_completion(setup):
+    request, output, _, _ = setup
+    request['revisions'] = {'version': 'bad', 'edits': [{'id': NPC}]}
+    report = M.run(request, output)
+    assert report['asset_status'] == 'failed'
+    assert report['automation_status'] == 'blocked'
+    assert report['stop_stage'] == 'assets'
+    assert report['assets']['error']
+
+
+def test_exact_duplicate_run_is_refused_without_overwriting_state(setup):
+    request, output, _, _ = setup
+    first = M.run(request, output)
+    directory = Path(first['evidence_directory'])
+    state = (directory / 'state.json').read_bytes()
+    (directory / 'running.lock').write_text('another owner')
+    with pytest.raises(FileExistsError):
+        M.run(request, output)
+    assert (directory / 'state.json').read_bytes() == state
+    assert (directory / 'running.lock').read_text() == 'another owner'
