@@ -15,6 +15,7 @@
 - [PC 原生现场采集与单消费者](native-capture-worker.md) — 现场快照、队列、共享归约、采样调度、单一事件存储及重构收口变更控制。
 - [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md) — 按产品需求取消精确敌方回血指标，保留结算、关键事件与快照刷新；计划边界及严格水位。
 - [原子结算账本](atomic-settlement-ledger.md) — 调用栈与真实掉血分账、影子门禁、不可变 canonical 根提交及受控 v8 HP 接入。
+- [dev.30 集中验收](atomic-ledger-dev30-acceptance.md) — 离线门已通过，私有包一次 TW-8 核对完整正盾入账、首拒原始事实实际落盘及终局对账。
 - [dev.23 集中验收](atomic-ledger-dev23-acceptance.md) — 独立名义、公式、盾层及终态完成离线链路后的场景、通过标准与留存位置。
 - [dev.24 集中补验](atomic-ledger-dev24-acceptance.md) — 仅补真实盾复制链、跨普通局零点及独立终局累计证书。
 - [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — 已通过：完整 TW-8 的纯盾新凭证、实际角色技能金额、终局及保存回放。

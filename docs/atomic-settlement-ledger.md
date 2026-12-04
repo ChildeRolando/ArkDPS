@@ -596,3 +596,27 @@ dev.28冻结了2段新日志和2份战绩。第一局没有保留原始事件，
 本轮诊断整改的验证绑定在 `runtime/atomic-ledger-dev29/trace-research/`：`trace-final-regression-plan-guard.json` 的 611 项验证诊断、合成消费者合同及 C++ 隔离，不能重新作为正盾原生可达性证明；`trace-default-source-shape-plan-guard.json` 的 354 份默认完整报告与原基线一致。Python 投影经过独立边界／变异审查，真实 producer 输出再穿过桌面投影逐字段核对。新 `diagnostic_observer_version=1` 表示本组 observer／额外实参机械支持：启动时固定能力，旧运行时保持 Block mask11，在接触参数代理之前跳过未采集的 arg2，记录不可用；新运行时才用 mask15。诊断 DLL 已在自有进程做真实读取／发布验证，来源实参值 3 经原生抓取保留；新载荷有自身 23 源及许可证绑定，未投放游戏。源码、磁盘审计、合成场景和真实自有进程测试分别留证，均不改变 dev.29 的现场失败结论。
 
 实际计划门发现 action_dispatch 新可选 Blackboard 数组缺少计数前后守卫，原计划被真实编译器拒收；修复后 25 份生产计划编译、242 个 owned 调用阶段读取通过（17 个钩子实际调用、8 个仅编译），旧编译器接受 24 份兼容计划、继续拒绝新增 mask15。原失败输入及修复前 adapter 单独保留，未靠填补原始字节通过。编译环境缺少的 stand-in 祖先链如实列出，不作为完整原生初始化证明。最终回执为 `trace-native-plan-verification.json`。该门已持久化为 `tests/test_native_shield_trace_plan.py`，每次调用真实生产 builder／finalizer 与 C++ 编译器，入口／退出共六类守卫破坏必须拒收；`tests/test_atomic_shield_trace_argument_proxy.py` 调用真实 Bridge 参数代理和 gap 函数，验证旧 mask11 无误读、新 mask15 保留实参，以及去掉跳过逻辑后真实 structural 状态不会被 catch 清除。两项直接 pytest 通过；没有把环境异常当作负例成功。
+
+## 原生整链离线整改完成，等待 dev.30 集中实机（2026-12-04）
+
+重复试打的整改以完整链路为单位收口。此前 dev.26–29 的生产 JS 每版有改动，dev.28–29 的 native 捕获计划生成器也有改动，但四包 DLL 字节相同，实际观测仍缺局部副本和内层分支。版本变化不是重复人工验收的充分理由；逐包已交付文件与源码摘要见 `runtime/atomic-ledger-dev29/delivered-candidate-differences.json`。
+
+本阶段已将原 Modifier、Context 栈、TakeSnapshot 输出、ActionUtil 操作副本、Core 返回副本、Assign 值副本与 Block 局部值分开；总额只接受真实写回链。event54 使用自己的订阅副本，FinishBuff 只标记完成，event1 必须发生在 Container guard Dispose 及检查／移除链之后。Modifier／Blackboard 内层静态门、敌人的覆盖方法、特效与真正 Unit 尾段分别观察。独立输入模型来自钉住的原生字节及固定点／浮点运算，不读取 producer 的成功证书来制造预期。审查范围与未覆盖路径见 `tests/fixtures/atomic/shield-native-oracle-receipt.md`。
+
+新增辅助观测仍遵守 C++ 只复制、JS 决定事实、Python 处理入账的边界。辅助回调只在已捕获 Apply 祖先内保留，不认领 publication／cold；可选读取失败撤销对应授权，不替代真实结构损坏的 fail-closed。新 DLL 已在自有子进程中验证实际 thunk、过滤父调用内的普通子调用、分组读取、独立 fresh 采样和 quiet stop；不是游戏帧率或实机验收。全安装计划检查另拦住 Assign 全量 Blackboard 键与编译器契约不一致，已按精确 ABI、几何及两侧守卫修正校验，未退回提前停止扫描。最新 DLL、23 份源码清单及回执在 `runtime/atomic-ledger-dev30-offline/native-build-v2/`，早一版证据保留；全部实际计划的真实编译／walker 在 `evidence-audit/` 登记，并明确区分完整、旧夹具缺字节及仅编译的范围。
+
+诊断改为每根最多 512 边／256 KiB，保留根开闭、首失败附近和失败目标关闭，再滚动保留尾部；丢边必须声明 `head_failure_tail` 和精确 `omitted_edges`，状态不得为 complete。1000 目标压力输入验证业务事件、金额、技能、ACK 与战绩不随诊断开关改变。已 ACK 前缀之后尚无业务事件承载的诊断，只能在原生 quiet stop 后以独立调试域落盘；不造业务序号、不推进 served／ACK、不送进 Stats。实际 Session.close 到原始日志文件的开／关模式均有持久回归。
+
+CreateBuff 有真实创建和订阅副作用，新增其实际 Execute 参数、副本、静态门和开闭观测，继续保持总额未知；未证明的任意热更新、非空特效白名单和其他未知实现也不扩大授权。28 笔旧身份失败保留原结论，新增 ignore_for_sp 及具体身份字段只为下一份记录提供实证，不倒推旧场原因。
+
+已完成 Core／Finish 已知有限依赖、ObjectPtr 来源语义、一般标准 int 状态字典、构造泛型实例与其门、旧合同迁移和冻结源码审查。原生不可达的旧输入继续明确标为消费者 wire 合同；实际 guard 变异建立在真实通过的控制输入上。独立矩阵 592 项、来源 14 项、投影与日志等 611 项、其余消费者 647 项及 354 份默认完整报告均通过当前源摘要复核。397 项集成／数组输入不统称原生正例，旧绿例也不升级为本候选证明。
+
+来源语义另有独立门：仅新开关下，Modifier.source 的缓存 UID、同点对象 UID、Unity cachedPtr 与实际 source getter 的 nil 门都成立，才确认人物来源。这两份来源观测独立于总量 raw98／nil 束及完整总量计划；缺失其他可选总量依赖不能撤掉已独立成立的基本来源。陈旧引用和 getter 替代体不获人物／技能现金。未知来源顶层不新造 pending／commit，真实 Apply 关闭端点以 `source_identity_hp_endpoints` 原始调试行保存；已知 pending 根内混入未知子写仍沿既有 target audit 标未归属、拒完整认证。端点诊断和 `hp_identity_verified` 均不是新的 HP 现金或 UI 数值，实际留存须另验 target UID、100→70 等原始端点及算术。EOF 无后继事件时，经同一 quiet-stop 调试尾部保存，不推进业务水位。
+
+“已采事实实际留存”门已完成。独审曾构造原 Modifier 的 originAtk(+80) 与 originValue(+88) 两个单字段变更：真实回调和业务事件均正常完成，无 owned／projection 读取失败，却产生逐字节相同的 trace。原反例保留在 `runtime/atomic-ledger-dev30-offline/evidence-audit/raw-diagnostic-gap/`。现于具体首拒点保存有界、去地址的 detached 预期／实际副本、已读状态或缺失角色；两种故障在同一 Probe 内可区分，亦经真实 Session.close／journal 文件读回，不靠下一场补证。同字段仅数值不同去重，不同 header lane 有独立签名。Modifier、Snapshot 和引用 Node 的所有指针槽（含 monitor+8）归一为别名；诊断不参与金额判定。
+
+状态机只认实际 scalar 返回与已证明的标准 int 运算身份，不复制一般字典算法或限制一键；多状态、2000 状态、碰撞、替代比较器及首次懒初始化均有独立控制。三项全局就绪分别记录总量、完整链和来源绑定，链安装失败保留原因；未知来源的额外成对检查标记可区分 getter 替代、捕获缺失等，旧端点形状仍兼容。
+
+最终实际计划 99 份经 C++ 编译及 804 次 walker，56 支持钩子均有入口／退出完整读取；26 旧夹具部分覆盖和 22 仅编译范围如实保留。比较器计划被真实编译器拦下的 480 字节超限节点已拆为合法精确片段，未抬原生上限；新 DLL 六个自有进程场景真实执行后逐字节绑定。源码、原型、默认兼容和原 dev.29 冻结回放均已核对，五轴审查按范围通过，不宣称游戏或 FPS 通过。
+
+当前剩余人工门为 [dev.30 一次集中验收](atomic-ledger-dev30-acceptance.md)：经包校验的同源候选只需一场 TW-8，同时核对域内完整正盾实际入账、首拒事实可读回、持续水位与战绩。未证明的实际 CreateBuff／替代体继续未知。通过此门前不退役仍有消费者的旧证据、不切换公开默认路径；不再以相同证据覆盖范围安排增量试打。

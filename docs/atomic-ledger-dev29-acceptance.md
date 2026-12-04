@@ -40,3 +40,9 @@ dev.28 第二局TW-8的明确零、独立名义、持续消费、最终ACK与战
 冻结入口为 `runtime/atomic-ledger-dev29/live-frozen/preservation.json`，SHA-256 `35b590761687f6f0d0b4cce2d311b455b4467f1fc61508952408efbc7b517844`。分量结论见 `dev29-component-assessment.json`（`2a8f4b11a66598cd20b421c1b9b0906602aa493595cb5f4bb88a59fa2165c5af`），终局／连续性见 `dev29-live-lifecycle-final-receipt.json`（`4d1138a8a7f70e918afaf0fe5d15612778093c5bb6be901def18edfd617588a4`），独立金额对账见 `dev29-live-component-amounts.json`（`8c8106d0906ad2ad153ddc6778c798de74b3e1594cca7a41dcb9627fbd05b213`）。这些回执绑定原候选，不随工作区整改而扩大结论。
 
 旧夹具的原生顺序及数值 oracle 已发现缺陷；不能再以旧回归总数声称正总量整链就绪。[roadmap](atomic-settlement-ledger.md#dev29-复盘与停止重复试打的门槛) 已改为先完成整链离线整改，本次不发下一开发包、不要求重复打一局。
+
+## 后续离线来源语义发现（2026-12-04）
+
+独立原生检查和真实消费者反例另发现：Modifier 的 ObjectPtr 缓存 UID 已失效、原生 get_source 返回 NULL 时，目标 HP 仍可在合法调用域下降；旧采集按原始地址及当前新 UID 读取来源，可能把伤害错误记给复用地址的新角色。原生与消费者证据分别保存在 `runtime/atomic-ledger-dev30-offline/evidence-audit/stale-source/` 及 `runtime/atomic-ledger-native-branch-oracle/stale-source-consumer-review.json`，不是本场实机发生复用的证据。
+
+上表的角色／技能对账结论表示原记录、消费者及战绩之间一致，不扩大为本轮新增 ObjectPtr 缓存和 Unity 对象有效性的独立证明。本场未保留的新字段不能事后补证，也不能据这个表示层反例断言本场已错归。原始文件、候选归属及冻结回执保持不变；新候选须单独验证无效来源不获人物现金、真实目标 HP 端点诊断可保存。
