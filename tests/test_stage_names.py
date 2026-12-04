@@ -137,12 +137,12 @@ def test_alternate_stage_ids_resolve_through_documented_aliases():
     assert stage_names.resolve('act6bossrush_tm01').label == 'TN-1 睥睨夜幕'
 
 
-def test_builder_prefers_normal_entries_and_records_aliases():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        'build_stage_names', Path(stage_names.__file__).resolve().parent / 'tools/build_stage_names.py')
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
+def test_builder_prefers_normal_entries_and_records_aliases(tmp_path):
+    from hashlib import sha256
+
+    from game_assets import MANIFESTS, read_snapshot
+    from game_assets_update import update_game_assets
+
     stage_table = {'stages': {
         'main_01-07': dict(levelId='Obt/Main/level_main_01-07', code='1-7', name='暴君',
                            stageType='MAIN', zoneId='main_1'),
@@ -152,6 +152,10 @@ def test_builder_prefers_normal_entries_and_records_aliases():
                                   stageType='ACTIVITY', zoneId='act1'),
         'act6bossrush_01': dict(levelId='Activities/x/level_x_01', code='TN-1', name='测试',
                                 stageType='ACTIVITY', zoneId='act1'),
+        'act1multi_01': dict(levelId='Activities/ACT1MULTI/level_act1multi_01', code='IG-1',
+                            name='逃离火线', stageType='ACTIVITY', zoneId='act1'),
+        'act1multi_ex01': dict(levelId='Activities/ACT1MULTI/level_act1multi_01', code='IG-EX-1',
+                              name='逃离火线', stageType='ACTIVITY', zoneId='act1'),
     }}
     roguelike_table = {
         'topics': {'rogue_6': {'name': '沉沦者的黑流树海'}},
@@ -160,16 +164,27 @@ def test_builder_prefers_normal_entries_and_records_aliases():
             'ro6_e_1_3': dict(levelId='Obt/Roguelike/RO6/level_rogue6_1-3', code='ISW-NO', name='急不可耐'),
         }}},
     }
-    catalog = builder.build_catalog(stage_table, roguelike_table,
-                                    {'zones': {'main_1': {'zoneNameFirst': '第一章'}}},
-                                    bundle_data_version='v1')
-    assert catalog['stages']['Obt/Main/level_main_01-07'] == ['main_01-07', 'MAIN', '1-7', '暴君', '第一章']
-    assert catalog['stages']['Obt/Roguelike/RO6/level_rogue6_1-3'][0] == 'ro6_n_1_3'
-    assert catalog['stages']['Obt/Roguelike/RO6/level_rogue6_1-3'][4] == '沉沦者的黑流树海'
-    assert catalog['aliases'] == {'act6bossrush_tm01': 'Activities/x/level_x_01',
-                                  'ro6_e_1_3': 'Obt/Roguelike/RO6/level_rogue6_1-3'}
-    # Deterministic output: rebuilding the same tables yields identical bytes.
-    assert builder.render(catalog) == builder.render(
-        builder.build_catalog(stage_table, roguelike_table,
-                              {'zones': {'main_1': {'zoneNameFirst': '第一章'}}},
-                              bundle_data_version='v1'))
+    sources = []
+    for kind, data in [('stages', stage_table), ('roguelike', roguelike_table),
+                       ('zones', {'zones': {'main_1': {'zoneNameFirst': '第一章'}}})]:
+        raw = json.dumps(data).encode()
+        path = tmp_path / f'{kind}.json'
+        path.write_bytes(raw)
+        sources.append(dict(name=kind, kind=kind, provider='fixture', path=path.name, revision='v1',
+                            sha256=sha256(raw).hexdigest(), rights='fixture', local_path=path))
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    report = update_game_assets({'version': 'v1'}, sources, first)
+    assert report['status'] == 'degraded'
+    snapshot = read_snapshot(first, MANIFESTS[0])
+    main, rogue = snapshot.resolve_stage(MAIN), snapshot.resolve_stage(ROGUE)
+    assert (main.stage_id, main.stage_type, main.code, main.name, main.zone) == (
+        'main_01-07', 'MAIN', '1-7', '暴君', '第一章')
+    assert (rogue.stage_id, rogue.zone) == ('ro6_n_1_3', '沉沦者的黑流树海')
+    assert snapshot.resolve_stage('act6bossrush_tm01').label == 'TN-1 测试'
+    assert snapshot.resolve_stage('main_01-07#f#').name == main.name
+    assert snapshot.resolve_stage('ro6_e_1_3').label == rogue.label
+    assert snapshot.resolve_stage('act1multi_ex01').label == 'IG-1 逃离火线'
+    assert not report['coverage']['categories']['stage']['conflicts']
+    replay = update_game_assets({'version': 'v1'}, list(reversed(sources)), second)
+    assert replay['version'] == report['version']
+    assert (first / MANIFESTS[0]).read_bytes() == (second / MANIFESTS[0]).read_bytes()

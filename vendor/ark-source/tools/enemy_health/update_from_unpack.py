@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""游戏更新后刷新敌人扫描偏移与名称数据库。
+r"""游戏更新后刷新敌人扫描偏移并核对输入表。
 
 推荐用法（在仓库根目录）：
 
@@ -16,8 +16,9 @@ r"""游戏更新后刷新敌人扫描偏移与名称数据库。
 脚本会：
 1. 从 dump.cs 严格按类名/字段名提取内存偏移并生成 generated_offsets.json；
 2. 从 AssetStudio 输出或已解出的 bin 中复制 enemy_handbook_table/enemy_database；
-3. 从 handbook 生成稳定、易打包的 enemy_names.json；
-4. 对关键字段、未知枚举增量与名称数量做校验，失败时返回非零退出码。
+3. 对关键字段、未知枚举增量与 handbook 解析数量做校验，失败时返回非零退出码。
+
+展示目录由项目根目录的 tools/update_game_assets.py 构建。
 """
 
 from __future__ import annotations
@@ -613,23 +614,6 @@ def newest_table(tables_dir: Path, prefix: str):
     return max(files, key=lambda path: (path.stat().st_mtime, path.name)) if files else None
 
 
-def write_names(tables_dir: Path, output: Path):
-    handbook = newest_table(tables_dir, 'enemy_handbook_table')
-    if not handbook:
-        return None, 0
-    db = parse_handbook(str(handbook))
-    payload = {
-        'source': handbook.name,
-        'generated_at': _dt.datetime.now().astimezone().isoformat(timespec='seconds'),
-        'enemy_count': len(db),
-        'enemies': dict(sorted(db.items())),
-    }
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
-                      encoding='utf-8')
-    return handbook, len(db)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ark-data', type=Path, default=REPO_ROOT / 'Ark_data',
@@ -641,8 +625,6 @@ def main(argv=None):
                         help='原始 anon AB 目录（需要 UnityPy）')
     parser.add_argument('--tables-dir', type=Path, default=REPO_ROOT / 'data' / 'tables')
     parser.add_argument('--offsets-out', type=Path, default=DEFAULT_OFFSETS)
-    parser.add_argument('--names-out', type=Path,
-                        default=REPO_ROOT / 'data' / 'tables' / 'enemy_names.json')
     parser.add_argument('--check', action='store_true', help='仅校验，不写入文件')
     args = parser.parse_args(argv)
 
@@ -694,22 +676,17 @@ def main(argv=None):
         print('[数据表] ' + '，'.join(path.name for path in copied))
 
     handbook = newest_table(args.tables_dir, 'enemy_handbook_table')
-    if args.check:
-        count = len(parse_handbook(str(handbook))) if handbook else 0
-    else:
-        handbook, count = write_names(args.tables_dir, args.names_out)
     if handbook:
-        print(f'[名称] {handbook.name}: {count} 个敌人'
-              f'{"（仅检查）" if args.check else f" -> {args.names_out}"}')
+        count = len(parse_handbook(str(handbook)))
+        print(f'[数据表] {handbook.name}: 已核对 {count} 个敌人')
         if handbook.stat().st_mtime + 1 < dump_path.stat().st_mtime:
             print('[警告] 当前 enemy_handbook_table 的修改时间早于新版 dump.cs，'
                   '它很可能仍是旧版本。请从本次游戏 AB 重新解包并通过 --assets 指定输出目录。')
         if count < 100:
-            print('[失败] handbook 解析数量异常，未接受该名称库。')
+            print('[失败] handbook 解析数量异常。')
             return 3
     else:
-        print('[警告] 未找到新版 enemy_handbook_table；当前关卡仍会从 LevelData '
-              '实时读取名称，但打包前请用 --assets 或 --ab-dir 补齐静态名称库。')
+        print('[警告] 未找到 enemy_handbook_table；可用 --assets 或 --ab-dir 补充待核对的表。')
 
     known_flags = {name for _, name, _ in _game_structs.ABNORMAL_FLAG_DEFS}
     dump_flags = set(enums.get('AbnormalFlag', {})) - {'value__', 'E_NUM'}
