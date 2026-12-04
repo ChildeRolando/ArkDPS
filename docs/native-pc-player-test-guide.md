@@ -8,6 +8,16 @@
 
 M1 使用现有 `D:\ArkDPS-ARK40\CN-2.8.01\game` 副本、当前 Windows 用户与同 SID 的正常 UAC。每轮另建回执目录，核对固定签名构建与工作目录，先私有备份已知的产品 HKCU 和 LocalLow 状态，发现既有客户端即停止。保留独立 Unity 日志，按启动句柄记根进程，按同一原生句柄核对子进程出生、映像和父链。退出时只处理本轮的根句柄，已观察子进程和共享机器状态各自记账。
 
+在 64 位 Windows PowerShell 中从仓库根目录执行。先确认专用副本已按下文冻结并核对，且上一轮已退出。准备命令在 `D:\ArkDPS-ARK40\CN-2.8.01\runs` 下创建新 GUID 目录，复制观察器并生成绑定当前 SID、代码和 12 项冻结文件的计划。
+
+```powershell
+$round = & .\acceptance\local_runtime\prepare_host_direct.ps1 | ConvertFrom-Json
+$entry = Join-Path $round.run_root 'invoke_host_direct.ps1'
+& $entry -PlanSha256 $round.plan_sha256 -PreflightOnly
+```
+
+预检核对文件与进程状态，成功后可在同一 Windows 用户的交互会话执行 `$round.execute_command` 显示的完整命令。该命令经正常 UAC 运行观察器，使用专用副本为工作目录、正常窗口样式和本轮私有 `-logFile`。观察器在启动前导出已有产品注册表项、复制已有 LocalLow 产品文件，并将存在情况和备份结果写入本轮回执。备份与原始 Unity 日志保存在 `%USERPROFILE%\ArkDPS-M1-private-<GUID>`。早期 `host-direct-20261204-45f0b0b8\preflight.json` 及其备份属历史证据，新轮次以本轮 SID 和启动前新生成的私有备份为准。`attempt.json` 表示轮次已消费，复跑时重新生成轮次。只分享脱敏回执。
+
 本机普通网络在 M1 允许。只记录已观察到的可归属目标；空轮询不能证明无请求，TCP 对端也不能单独证明配置读取、SDK 已就绪或本地首跳。2026-12-04 首次直启由原生句柄确认 PID 16028 自行以 `0xDEADC0DE` 退出，未产生该轮 Unity 日志。旧脚本把 CIM 微秒时间和根进程原生出生比较，2 tick 的差值足以漏记根进程。原回执保留。正常窗口复测中，同样的早退伴随错误 `(3,1021,17008)`，对话框明确指出专用副本缺少 `UnityPlayer.pdb`。监督者从同版原安装补齐该文件并核对 SHA-256，后续一次本机复测产生 Unity 日志，加载 Unity 和 SDK 模块并显示游戏窗口。SDK 实际请求目标与本地首跳由 ARK-50 另验。
 
 M1 的本地连接与就绪须通过真实客户端与 LocalArknights 的可归属回执验证。下文隔离路线保留为历史试验记录；M2 的断网冷启动、完整隔离和正常终局证据仍按原门槛验收。 [CIM 时间格式](https://learn.microsoft.com/en-us/windows/win32/wmisdk/cim-datetime) · [Windows 进程时间](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
@@ -18,12 +28,16 @@ M1 的本地连接与就绪须通过真实客户端与 LocalArknights 的可归�
 
 ```powershell
 python -B acceptance/local_runtime/probe_client.py --source $gameRoot --run-root runtime/ark40 --copy-overlay
-$manifest = 'runtime/ark40/<本轮 client 目录>/Bundles-hot_update_list.json'
-python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs --run-root runtime/ark40 --resource-manifest $manifest
+$overlay = 'runtime/ark40/<已冻结的 client 目录>'
+$resourceClient = Join-Path $overlay 'game'
+$resourceIndex = Join-Path $overlay 'staged-overlay.sha256.json'
+python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs --run-root runtime/ark40 `
+  --resource-client $resourceClient --resource-index $resourceIndex
 ```
 
 - 客户端预检重新校验测试副本的三个文件，为预置覆盖资源建立 SHA-256 清单，再用隐藏窗口测试桌面和挂起的 `CreateProcessW` 测试客户端创建。游戏线程在创建成功时保持挂起至清理，预检回执始终保留 `runtime_ready=false`。
-- 服务脚本启动独立数据库和 Java 进程，按 PID 核对回环监听。它验证本地配置、账号注册、正确与错误密码登录、Windows 版本端点、清单字节与缺资源 404。每次生成新工作目录、数据库和合成账号，退出时仅清理该轮自有服务。复位使用同一条命令重新初始化，保留上一次回执；`*.private.*`、连接配置和原始服务器日志含测试凭据，分享时使用脱敏的 `service-receipt.json`、`client-receipt.json` 与派生差异。
+- ARK-40 附件 `ARK-40-runtime-evidence.zip` 内的 `staged-overlay.sha256.json` 冻结了 1,447 项，SHA-256 为 `c16aa186ce6a96e5e09c298d617fc569522044f0965b4de3981f1cc7585fdc24`。已有相同字节的专用副本时，可将 `$resourceClient` 指向该副本并直接使用附件中的 `$resourceIndex`。脚本把资源复制到本轮 `server/assets/<版本>/direct` 并逐个从目标读回 SHA-256。固定 Java 路由使用单段文件名，服务副本用 `_` 保留资源目录层次并拒绝重名。这批资源为安装后字节，本地服务回执证明其可取用。官方 CDN 下载包格式和客户端实际请求由后续接入验证。
+- 服务脚本启动独立数据库和 Java 进程，按 PID 核对回环监听。它验证本地配置、账号注册、正确与错误密码登录、Windows 版本端点、清单字节、真实资源 HTTP 200 和 SHA-256、缺资源 404。每次生成新工作目录、数据库和合成账号，退出时只清理该轮自有服务。复位使用同一条命令重新初始化，保留上一次回执。`*.private.*`、连接配置和原始服务器日志含测试凭据，分享时使用脱敏的 `service-receipt.json`、`client-receipt.json` 与派生差异。
 - 批准的 `D:\ArkDPS-ARK40\CN-2.8.01\game` 的旧冻结集合曾通过 16,011 文件、30,454,800,578 字节的 SHA-256 读回。该集合误排除了发行件 `UnityPlayer.pdb`。修正规则后，同版冻结集合应为 16,012 文件、30,478,381,250 字节，热更新为 `26-11-27-15-08-30-14016618`，内置资源为 `26-11-22-02-54-32-24526330`。旧裁剪清单、读回与实际缺件失败回执保留。
 - 上一阶段在执行器桌面创建了自有隐藏窗口，前台输入桌面保持原状。独立客户端的清单声明 `requireAdministrator`，挂起创建返回 740。客户端连接、断网冷启动和正常 FinishGame 仍待验收。回执见 ARK-40 附件。
 
@@ -33,7 +47,8 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 ```powershell
 python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $approvedRoot --include-files
-python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs --run-root runtime/ark40 --resource-manifest $manifest --http-port 31040 --hold-seconds 300
+python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs --run-root runtime/ark40 `
+  --resource-client $resourceClient --resource-index $resourceIndex --http-port 31040 --hold-seconds 300
 ```
 
 固定服务端首跳为 `http://127.0.0.1:31040/api/remote_config/1/prod/default/Windows/network_config`。真实 HTTP 响应已核对 `V080` 及 `gs`、`u8`、`hv`、`hu` 四项回环地址。`--hold-seconds` 给后续启动留出前台取证窗口。该窗口从服务检查成功后起算，最长 600 秒，结束时清理本轮自有服务。

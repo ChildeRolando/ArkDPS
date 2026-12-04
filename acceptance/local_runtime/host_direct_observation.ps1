@@ -163,7 +163,6 @@ if ($Mode -notin @('Preflight', 'Execute')) { throw 'Select Preflight, SelfTest 
 $planPath = Join-Path $RunRoot 'plan.json'
 $base = 'D:\ArkDPS-ARK40\CN-2.8.01'
 $game = Join-Path $base 'game'
-$first = Join-Path $base 'runs\host-direct-20261204-45f0b0b8\preflight.json'
 $planBytes = [IO.File]::ReadAllBytes($planPath)
 $sha = [Security.Cryptography.SHA256]::Create()
 try {
@@ -175,10 +174,6 @@ try {
     if ([BitConverter]::ToString($sha.ComputeHash($nativeBytes)).Replace('-', '') -ine $plan.native_sha256) {
         throw 'Frozen native source hash mismatch.'
     }
-    $firstBytes = [IO.File]::ReadAllBytes($first)
-    if ([BitConverter]::ToString($sha.ComputeHash($firstBytes)).Replace('-', '') -ine $plan.baseline_preflight_sha256) {
-        throw 'Original preflight no longer matches its recorded hash.'
-    }
 } finally { $sha.Dispose() }
 $parsedId = [guid]::Empty
 if (-not [guid]::TryParseExact($plan.run_id, 'D', [ref]$parsedId) -or
@@ -187,16 +182,12 @@ if (-not [guid]::TryParseExact($plan.run_id, 'D', [ref]$parsedId) -or
 }
 Assert-PlainPath $RunRoot
 Assert-PlainPath $game
+if (Test-Path -LiteralPath (Join-Path $RunRoot 'attempt.json')) { throw 'This run has already been consumed.' }
 if ($Mode -eq 'Preflight') { Assert-FileHash $PSCommandPath $plan.observer_sha256 }
 elseif ($VerifiedObserverSha256 -ine $plan.observer_sha256) { throw 'Use the hash-bound normal UAC entry.' }
-$baseline = [Text.Encoding]::UTF8.GetString($firstBytes).TrimStart([char]0xfeff) | ConvertFrom-Json
-if (-not $baseline.backup_complete -or -not (Test-Path -LiteralPath "$($baseline.private_backup)\Arknights-HKCU.reg" -PathType Leaf) -or
-    -not (Test-Path -LiteralPath "$($baseline.private_backup)\LocalLow-Arknights" -PathType Container)) {
-    throw 'Original known product backup missing.'
-}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {
-    if ($identity.User.Value -cne $baseline.user_sid) { throw 'Current Windows SID does not match the original preflight.' }
+    if ($identity.User.Value -cne $plan.user_sid) { throw 'Current Windows SID does not match the prepared run.' }
     $trusted = @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544')
     $elevated = ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 } finally { $identity.Dispose() }
@@ -214,7 +205,7 @@ function Assert-ClientAbsent {
 Assert-ClientAbsent
 if ($Mode -eq 'Preflight') {
     [ordered]@{ status = 'preflight_passed'; run_id = $plan.run_id; same_sid = $true; elevated = $elevated
-        verified_inputs = @($plan.files.PSObject.Properties).Count; original_backup_present = $true
+        verified_inputs = @($plan.files.PSObject.Properties).Count; product_backup = 'pending_before_launch'
         game_launched = $false; runtime_ready = $false } | ConvertTo-Json
     return
 }
@@ -262,7 +253,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Product registry export failed: $LASTEXITCODE" }
         $receipt.product_backup.registry_exported = $true
     }
-    if (Test-Path -LiteralPath $localLow) {
+    $receipt.product_backup.registry_present = $receipt.product_backup.registry_exported
+    $receipt.product_backup.locallow_present = Test-Path -LiteralPath $localLow -PathType Container
+    if ($receipt.product_backup.locallow_present) {
         Assert-PlainPath $localLow
         $pending = [Collections.Generic.Queue[string]]::new()
         $pending.Enqueue($localLow)
