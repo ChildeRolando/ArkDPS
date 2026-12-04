@@ -1,15 +1,52 @@
 """Exercise the saved-collector lifecycle with no native processes, COM, ETW or WSB."""
 
-from pathlib import Path
+import json
+from pathlib import Path, PureWindowsPath
 import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-import json
+from xml.etree import ElementTree as ET
 
 import sandbox_reset_trace_guard as trace
 import sandbox_fixture_host as wsb
+
+
+class NativeDcsSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        fixtures = Path(__file__).with_name('fixtures')
+        self.spec = json.loads((fixtures / 'pla-native-646e491-probe-role.json').read_bytes())
+        # The Windows Query XML omits only the machine-specific Security value here.
+        self.snapshot = (fixtures / 'pla-native-646e491-inspect.xml').read_bytes()
+
+    def test_native_query_snapshot_matches_sealed_probe(self):
+        expected = ET.fromstring(trace.dcs_xml(self.spec))
+        self.assertEqual(expected.findtext('TraceDataCollector/FileName'), 'reset')
+        self.assertEqual(PureWindowsPath(self.spec['etl']).name, 'reset.etl')
+        self.assertTrue(trace.matches_dcs(self.snapshot, self.spec))
+
+    def test_native_query_snapshot_rejects_changed_sealed_fields(self):
+        cases = (
+            ('Duration', '99', 'Duration'),
+            ('RootPath', r'C:\foreign', 'RootPath'),
+            ('TraceDataCollector/FileName', 'other', 'TraceDataCollector/FileName'),
+            ('TraceDataCollector/FileName', 'reset.etl', 'TraceDataCollector/FileName'),
+            ('TraceDataCollector/StreamMode', '2', 'TraceDataCollector/StreamMode'),
+            ('TraceDataCollector/LogCircular', '0', 'TraceDataCollector/LogCircular'),
+            ('SegmentMaxSize', '17', 'SegmentMaxSize'),
+            ('TraceDataCollector/TraceDataProvider/Guid', '{00000000-0000-0000-0000-000000000000}',
+             'TraceDataCollector/TraceDataProvider'),
+        )
+        for path, replacement, mismatch in cases:
+            with self.subTest(path=path, replacement=replacement):
+                snapshot = ET.fromstring(self.snapshot)
+                field = snapshot.find(path)
+                self.assertNotEqual(field.text, replacement)
+                field.text = replacement
+                changed = ET.tostring(snapshot)
+                self.assertEqual(trace.dcs_mismatch(changed, self.spec), f'DataCollectorSet/{mismatch}')
+                self.assertFalse(trace.matches_dcs(changed, self.spec))
 
 
 class TraceGuardTests(unittest.TestCase):
@@ -128,7 +165,7 @@ class TraceGuardTests(unittest.TestCase):
             return {**self.saved, 'xml': self.saved['xml'].replace('<Duration>12</Duration>', '<Duration>0</Duration>')}
 
         with patch.object(self.collector, 'dcs', side_effect=changed_config):
-            with self.assertRaisesRegex(RuntimeError, 'native Duration'):
+            with self.assertRaisesRegex(RuntimeError, 'DataCollectorSet/Duration'):
                 self.collector.start()
         self.assertEqual(self.collector.clean(), 'absent_confirmed')
         self.assertNotIn('start', self.operations)

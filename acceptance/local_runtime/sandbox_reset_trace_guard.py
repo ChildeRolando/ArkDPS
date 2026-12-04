@@ -56,7 +56,8 @@ def dcs_xml(spec):
     add_xml(ET.SubElement(config, 'DataManager'), {'Enabled': 0})
     collector = ET.SubElement(config, 'TraceDataCollector')
     add_xml(collector, {
-        'Name': spec['name'], 'FileName': 'reset.etl', 'FileNameFormat': 0, 'LogAppend': 0,
+        # PLA stores the base name and adds .etl to the trace output path.
+        'Name': spec['name'], 'FileName': 'reset', 'FileNameFormat': 0, 'LogAppend': 0,
         'LogCircular': 1, 'LogOverwrite': 0, 'SessionName': spec['name'], 'StreamMode': 1,
         'BufferSize': 64, 'MinimumBuffers': 8, 'MaximumBuffers': 32, 'FlushTimer': 1, 'ClockType': 1,
     })
@@ -151,32 +152,32 @@ def local_path(path):
     return ntpath.normcase(ntpath.normpath(path))
 
 
-def matches_dcs(xml, spec):
+def dcs_mismatch(xml, spec):
     actual = ET.fromstring(xml)
     expected = ET.fromstring(dcs_xml(spec))
     collectors = [node.tag for node in actual if node.tag.endswith('DataCollector')]
     if (collectors != ['TraceDataCollector'] or actual.findall('Schedule') or actual.findtext('Task')
             or actual.findtext('Subdirectory')):
-        return False
+        return 'DataCollectorSet collector, schedule, task or subdirectory layout'
 
-    def same_fields(wanted, found):
+    def first_field_mismatch(wanted, found):
         for child in wanted:
             if len(child):
                 continue
             value = found.findtext(child.tag)
             if child.tag in ('RootPath', 'FileName'):
                 if value is None or local_path(value) != local_path(child.text):
-                    return False
+                    return child.tag
             elif child.text.isdecimal():
                 if value in ('true', 'True'):
                     value = '1'
                 if value in ('false', 'False'):
                     value = '0'
                 if value is None or int(value) not in ((1, -1) if child.tag == 'LogCircular' else (int(child.text),)):
-                    return False
+                    return child.tag
             elif value != child.text:
-                return False
-        return True
+                return child.tag
+        return None
 
     def providers(root):
         values = []
@@ -190,10 +191,21 @@ def matches_dcs(xml, spec):
             values.append((node.findtext('Guid').strip('{}').lower(), mask, int(node.findtext('Level/Value'))))
         return sorted(values)
 
-    return (same_fields(expected, actual)
-            and same_fields(expected.find('DataManager'), actual.find('DataManager'))
-            and same_fields(expected.find('TraceDataCollector'), actual.find('TraceDataCollector'))
-            and providers(expected) == providers(actual))
+    for section in ('', 'DataManager', 'TraceDataCollector'):
+        path = f'DataCollectorSet/{section}' if section else 'DataCollectorSet'
+        found = actual.find(section) if section else actual
+        if found is None:
+            return path
+        field = first_field_mismatch(expected.find(section) if section else expected, found)
+        if field:
+            return f'{path}/{field}'
+    if providers(expected) != providers(actual):
+        return 'DataCollectorSet/TraceDataCollector/TraceDataProvider'
+    return None
+
+
+def matches_dcs(xml, spec):
+    return dcs_mismatch(xml, spec) is None
 
 
 class Collector:
@@ -279,8 +291,13 @@ class Collector:
         self.checked_call('create')
         self.mark('create-completed', {'time': stamp()})
         saved = self.dcs()
-        if saved['state'] != 'owned' or saved['status'] != 0 or not matches_dcs(saved['xml'], self.spec):
-            raise RuntimeError('Saved DCS configuration or native Duration did not match the seal')
+        if saved['state'] != 'owned':
+            raise RuntimeError('Saved DCS ownership did not match the seal')
+        if saved['status'] != 0:
+            raise RuntimeError('Saved DCS was not stopped before native start')
+        mismatch = dcs_mismatch(saved['xml'], self.spec)
+        if mismatch:
+            raise RuntimeError(f'Saved DCS field {mismatch} did not match the seal')
         self.check_cancel()
         if self.active() is not None:
             raise RuntimeError('Trace name occupied before native start')
