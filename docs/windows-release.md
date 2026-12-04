@@ -10,6 +10,14 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 便携包的清单位于 `metadata/release.json`。清单记录发行版本、源提交 `head`、载荷文件的逐文件 SHA-256、协议和运行时版本。启用应用内更新的标准包还包含 `update_protocol: 1`。复核时记录源提交、ZIP 摘要、命令、原始日志和截图。
 
+### 开发诊断采集与正式包
+
+定位伤害账本问题的额外内存读取、调用边 trace、首拒副本和 quiet-stop 尾证据由独立 `atomic_diagnostics` 控制，默认关闭，不能由 `atomic_shield_total` 或界面的调试日志开关隐式开启。私有包显式传 `--atomic-diagnostics`，必须同时具有有效 `--dev-label` 和完整护盾开发能力；manifest 与 README 明示诊断模式。正式安装即使继承 `ARKDPS_ATOMIC_DIAGNOSTICS=1` 也拒绝启动该诊断路径。
+
+正式构建不得启用 `--atomic-diagnostics`。未来将账本业务能力转为公开默认时，仍须保留这一独立隔离：无 `trace.*` 原生字段、无额外诊断 observer、无轨迹构造及首拒/停机导出。入账必需的 support、身份、边界与拒绝检查不能作为诊断一起关闭。`tests/test_atomic_diagnostics_activation.py` 检查打包和运行入口，`tests/test_atomic_diagnostics_isolation.py` 从真实生成计划及业务回调检查关闭后的事件与金额等价；私有性能修复包默认也不传诊断参数。
+
+既有轻量故障状态、队列压力及独立 FPS 监测保持原有策略；性能计时开关不会随新诊断开关联动。离线微基准、DLL 自有进程测试和打包 smoke 均不代表游戏 FPS 已通过。
+
 ## 下载与更新
 
 适配环境、解压与启动步骤见 [README](../README.md#下载与启动)。可用 `Get-FileHash <zip> -Algorithm SHA256` 对比随包发布的 `.zip.sha256` 文件。验证未发布的候选时，从对应提交的 CI 运行下载 `windows-wpf-candidate-<sha>`。

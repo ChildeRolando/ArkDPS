@@ -16,6 +16,7 @@ ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
 ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
 ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
 ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
+ATOMIC_DIAGNOSTICS_KEY = 'atomic_diagnostics'
 # A development build carries this label instead of an rc version. The desktop
 # treats it as a non-release and disables in-app update.
 DEV_BUILD_LABEL_KEY = 'dev_build_label'
@@ -77,6 +78,28 @@ def atomic_shield_total(root):
         label = manifest.get(DEV_BUILD_LABEL_KEY)
         if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
             raise ValueError('atomic shield total requires a labeled development build')
+    return True
+
+
+def atomic_diagnostics(root):
+    """Opt into costly ledger diagnostics independently of business evidence.
+
+    Packaged diagnostics require an explicit development label even when the
+    request came from an inherited environment. A source checkout is already a
+    development context, but still requires the complete shield capability.
+    """
+    import os
+    manifest = portable_manifest(Path(root))
+    requested = (manifest is not None and manifest.get(ATOMIC_DIAGNOSTICS_KEY) is True
+                 or os.environ.get('ARKDPS_ATOMIC_DIAGNOSTICS') == '1')
+    if not requested:
+        return False
+    if manifest is not None:
+        label = manifest.get(DEV_BUILD_LABEL_KEY)
+        if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
+            raise ValueError('atomic diagnostics require a labeled development build')
+    if not atomic_shield_total(root):
+        raise ValueError('atomic diagnostics require atomic shield total mode')
     return True
 
 

@@ -393,6 +393,10 @@ const probeAdapter={
   return typeof __nativeCaptureCapabilities==='function'&&__nativeCaptureCapabilities()?.support_observer_version===1
    &&typeof __arkdpsNativeGroupStatus==='function';
  },
+ projectionLeafByteArrayAvailable(){
+  try{return typeof __nativeCaptureCapabilities==='function'&&
+   __nativeCaptureCapabilities()?.projection_leaf_byte_array_version===1;}catch(_){return false;}
+ },
  supportCaptureReady(details=false){
   const finish=(available,evidence=null)=>details?{available,evidence}:available;
   if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return true;
@@ -923,6 +927,7 @@ function nativeCapturePlan(name,address,metadata){
   }
  }
  if(total){
+  if(globalThis.arkdpsAtomicDiagnostics===true){
   const traceRole=totalDescriptor?.role==='block_notify'?'block_damage_observer':totalDescriptor?.role??({'Entity.ApplyModifier':'apply','Buff.OnTakeDamage':'buff','BlockDamage.Execute':'block','BlockDamage._AssignDynamicVar':'assign','Unit.OnTakeDamage':'unit','Entity.OnTakeDamage':'entity'}[normalized]);
   const traceMod=traceRole==='block'?{index:3,offset:0x20}:traceRole==='assign'?{index:2,offset:0}:
    traceRole==='action_util'?{index:3,offset:0x20}:traceRole==='action_dispatch'?{index:4,offset:0x20}:
@@ -994,6 +999,7 @@ function nativeCapturePlan(name,address,metadata){
    if(globals.length>16)throw new Error('trace global budget');
    const offsets=Object.values(fields),start=Math.min(...offsets),bytes=Math.max(...offsets)+8-start;
    for(const phase of ['entry','leave'])add(phase,'trace.hotfix.'+owner,'global_slot',index,[0xb8],start,bytes,{required:false,role:'trace.hotfix.'+owner});
+  }
   }
   // Global roots name immutable setup classes; only their live static slots
   // are captured here. No hotfix lookup is performed after native return.

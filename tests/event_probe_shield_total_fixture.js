@@ -3,7 +3,8 @@
 // Its authored amounts and Assign-copy order are retained as audit evidence;
 // derived wrappers do not establish a complete native positive-total chain.
 // Extend only owned stand-in metadata before the unmodified production init.
-// No total readiness, receipt, capability or consumer decision is synthesized.
+// The optional leaf capability selects only the mechanical owned-segment
+// layout; no total readiness, receipt or consumer decision is synthesized.
 const fs=require('node:fs'),vm=require('node:vm'),Module=require('node:module'),path=require('node:path');
 const assert=require('node:assert/strict');
 const fixed=value=>BigInt(Math.round(value*4294967296));
@@ -125,10 +126,13 @@ worldModule.require=name=>name==='./native_pc_frida_probe_fixture.js'?base.expor
 worldModule._compile(fs.readFileSync(worldFile,'utf8'),worldFile);
 
 function setup({platform='native_pc',main=true,newFlag=true}={}){
+ const leafCapability=Object.hasOwn(arguments[0]??{},'projectionLeafByteArrayCapability')?arguments[0].projectionLeafByteArrayCapability:1;
  const f=worldModule.exports.world({platform,fixtureOptions:{settlement:true,enemyHpState:true,
   researchHpReference:false,shieldExecute:true,
-  globals:{arkdpsAtomicLedgerWire:true,arkdpsAtomicHpMain:main,arkdpsAtomicNominalResult:true,
-    arkdpsAtomicShieldTotal:newFlag}}});
+  globals:{__nativeCaptureCapabilities:()=>{if(leafCapability==='throws')throw Error('Leaf capability unavailable');
+    return leafCapability==='missing'?{}:{projection_leaf_byte_array_version:leafCapability};},
+    arkdpsAtomicLedgerWire:true,arkdpsAtomicHpMain:main,arkdpsAtomicNominalResult:true,
+    arkdpsAtomicDiagnostics:(arguments[0]?.diagnostics??true)===true,arkdpsAtomicShieldTotal:newFlag}}});
  if(newFlag){
   // These legacy counterfactual inputs still use the intended live source and
   // target. Initialize their actual weak-reference headers instead of relying
@@ -172,6 +176,8 @@ function setup({platform='native_pc',main=true,newFlag=true}={}){
 
 function ownedDriver(h){
  const {f,source,target}=h,c=f.context;
+ let leafByteArray=false;
+ try{leafByteArray=c.__nativeCaptureCapabilities?.()?.projection_leaf_byte_array_version===1;}catch(_){}
  const classes=Object.fromEntries([...f.ownedClasses.values()].map(x=>[x.name,x.klass.toString()]));
  Object.assign(classes,Object.fromEntries(Object.entries(f.totalClasses).map(([key,klass])=>[key,klass.toString()])),
   {Character:f.character.toString(),Enemy:f.enemyClass.toString(),BObject:f.bObject.toString(),BattleController:f.controllerClass.toString()});
@@ -226,9 +232,12 @@ function ownedDriver(h){
     assert(count<=node.max_count,'Projection array bound');let items=p;
     if(!node.inline_items){own(p.add(node.items_offset),8);items=held.old.readPointer.call(p.add(node.items_offset));}
     assert(!count||!items.isNull(),'Missing projection array');
-    for(let i=0;i<count;i++){const slot=items.add(node.data_offset+i*node.element_bytes),bytes=copy(slot,node.element_bytes);
-     for(let j=0;j<node.child_count;j++)visit(node.child_begin+j,slot,depth+1);
-     assert.deepEqual(held.raw(slot,node.element_bytes),bytes,'Projection array slot changed');}
+    if(leafByteArray&&count>0&&!node.child_count&&node.element_bytes===1&&count<=128){
+     const data=items.add(node.data_offset),bytes=copy(data,count);
+     assert.deepEqual(held.raw(data,count),bytes,'Projection leaf byte array changed');
+    }else for(let i=0;i<count;i++){const slot=items.add(node.data_offset+i*node.element_bytes),bytes=copy(slot,node.element_bytes);
+      for(let j=0;j<node.child_count;j++)visit(node.child_begin+j,slot,depth+1);
+      assert.deepEqual(held.raw(slot,node.element_bytes),bytes,'Projection array slot changed');}
    }else throw Error('Unsupported projection kind '+node.kind);
    for(const [p,n,bytes]of witnesses)assert.deepEqual(held.raw(p,n),bytes,'Projection guard changed');
   }

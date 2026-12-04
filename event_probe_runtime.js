@@ -9,10 +9,14 @@ const traceNestedParent=globalThis.arkdpsTraceNestedParent===true;
 const atomicHpMain=globalThis.arkdpsAtomicHpMain===true;
 const atomicNominalResult=atomicHpMain&&globalThis.arkdpsAtomicNominalResult===true;
 const atomicShieldTotal=atomicNominalResult&&globalThis.arkdpsAtomicShieldTotal===true;
+// Diagnostic reads and detached witnesses have an independent private-build opt-in.
+const atomicDiagnostics=atomicShieldTotal&&globalThis.arkdpsAtomicDiagnostics===true;
 // Version1 is the paired observer/extra-argument mechanical capability.
 // An older DLL retains its exact mask11 plan and never exposes args[2].
 let atomicShieldTraceSourceAvailable=false;
-if(atomicShieldTotal)try{atomicShieldTraceSourceAvailable=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
+if(atomicDiagnostics)try{atomicShieldTraceSourceAvailable=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
+let atomicShieldLeafByteArrayAvailable=false;
+if(atomicShieldTotal)try{atomicShieldLeafByteArrayAvailable=probeAdapter.projectionLeafByteArrayAvailable?.()===true;}catch(_){}
 const atomicLedgerWire=globalThis.arkdpsAtomicLedgerWire===true||atomicHpMain;
 // @research-hp:configuration
 // Product HP telemetry is snapshot-based; these are fixed capability facts.
@@ -133,7 +137,7 @@ function atomicUseSourceReference(call,modifier){
  return true;
 }
 function atomicSourceEndpoint(call,end){
- if(!atomicSourceReferenceEnabled()||!call.sourceReferenceUnknown)return;
+ if(!atomicDiagnostics||!atomicSourceReferenceEnabled()||!call.sourceReferenceUnknown)return;
  if(atomicSourceEndpointSamples>=32){atomicSourceEndpointDropped++;return;}
  try{
   const closing=atomicReadSourceReference(call.mod),target=call.target;
@@ -360,7 +364,7 @@ function atomicShieldTraceEdge(call,side,result){
  atomicShieldTraceTrim(state);
 }
 function atomicShieldTraceEnter(call,args,role){
- if(!atomicShieldTotal)return;
+ if(!atomicDiagnostics)return;
  try{
   const state=call.shieldTraceRoot??atomicShieldTraceCurrent(call.threadId);if(!state)return;
   call.shieldTraceRoot=state;call.shieldTraceRole=role;
@@ -378,12 +382,12 @@ function atomicShieldTraceEnter(call,args,role){
  }catch(_){if(call.shieldTraceRoot)call.shieldTraceRoot.unavailable=true;}
 }
 function atomicShieldTraceLeave(call,result){
- if(!atomicShieldTotal||!call.shieldTraceRoot||!call.shieldTraceArgs)return;
+ if(!atomicDiagnostics||!call.shieldTraceRoot||!call.shieldTraceArgs)return;
  try{atomicShieldTraceEdge(call,'leave',result);}catch(_){call.shieldTraceRoot.unavailable=true;}
  finally{call.shieldTraceArgs=null;}
 }
 function atomicShieldTraceOpen(frame,tx){
- if(!atomicShieldTotal)return;
+ if(!atomicDiagnostics)return;
  const call=frame.scope,root=tx.stack[0];
  let state=root?.scope.shieldTraceRoot;
  if(!state)state={edges:[],edgeOrder:0,failureWindow:[],focusClosing:[],aliases:new Map(),invocations:new Map(),cost:0,directInvocation:0,truncated:false,unavailable:false,positive:false,nodeClasses:null,modeMask:0,closeMask:0};
@@ -409,6 +413,7 @@ function atomicShieldWitnessPattern(witness){
    ['entry_class_alias','return_class_alias'],['entry_sync_alias','return_sync_alias'],['entry_bounds_alias','return_bounds_alias'],['expected_length','actual_length']].map(([left,right])=>left in facts&&right in facts?facts[left]===facts[right]:null)];
 }
 function atomicShieldTracePublish(frame){
+ if(!atomicDiagnostics)return null;
  const state=frame.scope.shieldTraceRoot;if(!state)return null;
  const diagnostic=state.failure??frame.shieldTotalCapture??{},classes=state.failure?diagnostic.action_classes:state.nodeClasses;
  const selection={reason:diagnostic.reason??null,stage:diagnostic.stage??null,
@@ -680,6 +685,7 @@ function atomicShieldTotalFail(frame,reason,stage,gate=null,actionClassIndex=nul
  state.status=reason==='platform_unverified'||reason==='readiness_unavailable'?'unavailable':'unverified';
  const action=frame.shieldTotalState?.stack.findLast(call=>call.totalDescriptor.role==='action_util');
  if(action?.totalActionClasses)state.action_classes=[...action.totalActionClasses];
+ if(!atomicDiagnostics)return;
  const trace=frame.scope?.shieldTraceRoot;if(!trace?.failure){frame.shieldFailureWitness=witness??atomicShieldFailureWitness(frame,frame.scope,stage==='apply'?'leave':'entry','capture_missing',null,{requested_role:'authority.'+stage,status:'unavailable'});}
  if(trace&&!trace.failure){trace.failureWitness=frame.shieldFailureWitness;trace.failureFrame=frame.frameId;trace.failure={reason:state.reason,stage:state.stage,
   action_class_index:state.action_class_index,...(state.action_classes?{action_classes:[...state.action_classes]}:{})};}
@@ -687,7 +693,7 @@ function atomicShieldTotalFail(frame,reason,stage,gate=null,actionClassIndex=nul
 }
 function atomicShieldTotalReject(reason,gate=null,actionClassIndex=null,identityCause=null,witness=null){throw {atomicShieldTotalReason:reason,atomicShieldTotalGate:gate,atomicShieldTotalActionClassIndex:actionClassIndex,atomicShieldIdentityCause:identityCause,atomicShieldFailureWitness:witness};}
 function atomicShieldTotalCaught(frame,error,stage,fallback='capture_unavailable',call=null,point='entry'){
- const first=frame?.shieldTotalCapture&&!frame.shieldTotalCapture.reason;
+ const first=atomicDiagnostics&&frame?.shieldTotalCapture&&!frame.shieldTotalCapture.reason;
  if(first&&!error.atomicShieldFailureWitness&&error.atomicShieldCaptureEvidence)
   error.atomicShieldFailureWitness=atomicShieldFailureWitness(frame,call??frame.scope,point,'capture_missing',null,error.atomicShieldCaptureEvidence);
  if(first&&!error.atomicShieldFailureWitness)error.atomicShieldFailureWitness=atomicShieldFailureWitness(frame,call??frame.scope,point,'capture_missing',null,{
@@ -810,6 +816,7 @@ const ATOMIC_SHIELD_WITNESS_LAYOUTS={modifier:{size:0x98,lanes:[0,0x10,0x20,0x58
  block_node:{size:0x38,lanes:[0,8,0x20],scalars:[[0x10,1],[0x14,4],[0x18,1],[0x19,1],[0x1a,1],[0x1b,1],[0x28,1],[0x2c,4],[0x30,1],[0x34,4]]}};
 function atomicShieldUtf8Bytes(value){let bytes=0;for(const character of value){const code=character.codePointAt(0);bytes+=code<0x80?1:code<0x800?2:code<0x10000?3:4;}return bytes;}
 function atomicShieldFailureWitness(frame,call,point,check,comparison=null,facts=null){
+ if(!atomicDiagnostics)return null;
  const trace=frame?.scope?.shieldTraceRoot;
  const witness={version:1,check,frame_id:frame?.frameId??null,invocation:call?.shieldTraceInvocation??null,
   role:call?.shieldTraceRole??call?.chainDescriptor?.role??call?.totalDescriptor?.role??'apply',point,status:'available'};
@@ -883,7 +890,8 @@ function atomicShieldChainReentry(buff,event,call=null,point='entry'){
   const count=array.add(0x18).readS32();
   if(count<0||count>128||event<0||event>=count)atomicShieldScalarReject(call?.chainFrame,call,point,'reentry_state',{
    requested_role:role,event_code:event,entry_count:count,actual_alias:atomicShieldWitnessAlias(call.chainFrame,array)});
-  return {array,count,bytes:Array.from({length:count},(_,i)=>array.add(0x20+i).readU8())};
+  return {array,count,bytes:atomicShieldLeafByteArrayAvailable?atomicShieldChainBytes(array.add(0x20),count):
+   Array.from({length:count},(_,i)=>array.add(0x20+i).readU8())};
  };
  const limits=read(staticFields.add(0x28).readPointer(),'support.reentry_limits'),depths=read(buff.add(0x280).readPointer(),'support.reentry_depth');
  return {enabled,limits,depths,limited:enabled===1&&limits.bytes[event]>0,event};
@@ -1568,7 +1576,7 @@ function atomicShieldTotalRole(call,args,descriptor){
    const holder=atomicShieldChainReady?atomicShieldChainBindActions(frame,call):null;
    call.totalNullActions=!!holder&&call.totalActions.isNull();
    const count=call.totalNullActions?0:atomicShieldTotalActionCount(call.totalActions,call);
-   call.totalActionClasses=call.totalNullActions?[]:atomicShieldTotalActionClasses(call.totalActions,count);
+   call.totalActionClasses=atomicDiagnostics?(call.totalNullActions?[]:atomicShieldTotalActionClasses(call.totalActions,count)):null;
    call.totalActionHeader=call.totalNullActions?[]:atomicShieldTotalArrayHeader(call.totalActions);
    call.totalActionNodes=call.totalNullActions?[]:atomicShieldTotalActions(call.totalActions,call);
    call.totalBlackboard=args[2];call.totalSourceType=args[1].toInt32()>>>0;
@@ -1688,7 +1696,7 @@ function atomicShieldTotalRoleExit(call,result){
   }else if(role==='action_util'){
    if(!matchesOpeningAutoChessScope(frame.scope,end))atomicShieldTotalReject('clock_changed');
    const count=call.totalNullActions?0:atomicShieldTotalActionCount(call.totalActions,call,'leave');
-   call.totalActionClasses=call.totalNullActions?[]:atomicShieldTotalActionClasses(call.totalActions,count);
+   call.totalActionClasses=atomicDiagnostics?(call.totalNullActions?[]:atomicShieldTotalActionClasses(call.totalActions,count)):null;
    const nodes=call.totalNullActions?[]:atomicShieldTotalActions(call.totalActions,call,'leave');
    const header=call.totalNullActions?[]:atomicShieldTotalArrayHeader(call.totalActions);
    if(header.some((byte,i)=>byte!==call.totalActionHeader[i])||
@@ -1860,7 +1868,7 @@ function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
    hooks.push(...support);atomicShieldChainReady=true;atomicShieldChainReason=null;atomicShieldTraceObserverReady=true;
   }catch(error){for(const hook of support)hook.detach();atomicShieldChainReason=plan.chainReason??atomicShieldReadinessReason(error);}
   let observerSupported=false;
-  try{observerSupported=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
+  if(atomicDiagnostics)try{observerSupported=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
   for(const descriptor of observerSupported&&!atomicShieldChainReady?plan.traceHooks??[]:[])try{
    hooks.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
     onEnter(args){this.totalDescriptor=descriptor;atomicShieldTraceEnter(this,args,descriptor.role);},
@@ -6733,7 +6741,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
    active++;epoch++;this.callbackEpoch=epoch;this.started=true;this.name=m.owner+'.'+m.name;this.tid=this.threadId;
    if(atomicShieldTotal){
     const role={'Entity.ApplyModifier':'apply','Buff.OnTakeDamage':'buff','BlockDamage.Execute':'block','BlockDamage._AssignDynamicVar':'assign','Unit.OnTakeDamage':'unit','Entity.OnTakeDamage':'entity'}[this.name];
-    if(role){if(role==='apply')this.shieldTraceOpeningArgs=[args[0],args[1]];atomicShieldTraceEnter(this,args,role);}
+    if(role){if(atomicDiagnostics&&role==='apply')this.shieldTraceOpeningArgs=[args[0],args[1]];atomicShieldTraceEnter(this,args,role);}
    }
    activeHooks.set(this.name,(activeHooks.get(this.name)||0)+1);
    if(this.name==='Entity.ApplyModifier'){
@@ -7679,7 +7687,7 @@ rpc.exports={
  stop(){stopped=true;if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('stopped');
   for(const h of hooks)h.detach();
   const result={active,error:fatal};
-  if(atomicShieldTotal){
+  if(atomicDiagnostics){
    try{result.atomic_diagnostic_tail=eventStore.retainedContextSnapshot({maxContexts:33,maxBytes:Math.min(eventStore.maxBytes,3*1024*1024),
     select:context=>context.kind==='atomic_settlement_shadow'&&!!context.shield_total_trace||context.kind==='source_identity_hp_endpoints'});}
    catch(_){/* Debug-only export cannot prevent hooks from stopping. */}

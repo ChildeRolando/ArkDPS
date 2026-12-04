@@ -21,7 +21,7 @@ function run(available,mask,unsafe=false){
   toInt32(){return Number(BigInt.asIntN(32,this.value));}
  }
  const gaps=[],__arkdpsReplay={structural:gaps,role:null,checkpoint:0,fieldId:0};
- const atomicShieldTotal=true,atomicShieldTraceSourceAvailable=${JSON.stringify(available)};
+ const atomicShieldTotal=true,atomicDiagnostics=true,atomicShieldTraceSourceAvailable=${JSON.stringify(available)};
  const state={edges:[],aliases:new Map(),invocations:new Map(),cost:0,directInvocation:0,
   truncated:false,unavailable:false,positive:false,nodeClasses:null,modeMask:0,closeMask:0};
  const activeApplyScopes=new Map([[1,[{shieldTraceRoot:state,atomicFrameId:7}]]]);

@@ -242,6 +242,22 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         if (node.inline_items) items = address;
         if (count > node.max_count) return finish(Error::invalid_length);
         if (count && !items) return finish(Error::missing_root);
+        if (count && !node.child_count && node.element_bytes == 1 && count <= max_element_bytes) {
+            // A leaf byte array owns exactly this contiguous union. Keep its
+            // opening and closing copies independent, as for each old slot,
+            // and retain the count/items/type/parent closing witnesses above.
+            // No child traversal or mutable evidence is cached or omitted.
+            std::uintptr_t data = 0;
+            if (!address_add(items, node.data_offset, data)) return finish(Error::bounds);
+            const auto data_offset = writer.out.byte_count;
+            if ((error = writer.copy(field, data, count)) != Error::ok) return finish(error);
+            std::array<std::byte, max_element_bytes> repeated;
+            const auto closing = writer.raw(data, repeated.data(), count);
+            if (closing != Error::ok) return finish(closing == Error::bounds ? closing : Error::changed_guard);
+            if (std::memcmp(writer.out.bytes.data() + data_offset, repeated.data(), count))
+                return finish(Error::changed_guard);
+            return finish(Error::ok);
+        }
         for (std::size_t i = 0; i < count; ++i) {
             std::uintptr_t slot = 0;
             if (!address_add(items, node.data_offset + i * node.element_bytes, slot)) return finish(Error::bounds);

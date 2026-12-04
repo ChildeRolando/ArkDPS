@@ -335,7 +335,8 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
 
 
 def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False, expected_atomic_hp_main=False,
-                                expected_atomic_nominal_result=False, expected_atomic_shield_total=False):
+                                expected_atomic_nominal_result=False, expected_atomic_shield_total=False,
+                                expected_atomic_diagnostics=False):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
@@ -343,10 +344,12 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
               'from pathlib import Path\n'
               'from native_pc.native_hook_source import native_hook_binary\n'
               'from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main\n'
+              'from native_pc.internal_entry import atomic_diagnostics\n'
               'native_hook_binary(Path.cwd() / "collector")\n'
               'assert atomic_ledger_wire(Path.cwd() / "collector") is _ATOMIC\n'
               'assert atomic_hp_main(Path.cwd() / "collector") is _MAIN\n'
-              'assert "tkinter" not in sys.modules\n').replace('_ATOMIC', repr(expected_atomic)).replace('_MAIN', repr(expected_atomic_hp_main))
+              'assert atomic_diagnostics(Path.cwd() / "collector") is _DIAGNOSTICS\n'
+              'assert "tkinter" not in sys.modules\n').replace('_ATOMIC', repr(expected_atomic)).replace('_MAIN', repr(expected_atomic_hp_main)).replace('_DIAGNOSTICS', repr(expected_atomic_diagnostics))
     if expected_atomic_nominal_result:
         script += ('from native_pc.internal_entry import atomic_nominal_result\n'
                    'assert atomic_nominal_result(Path.cwd() / "collector") is True\n')
@@ -382,6 +385,8 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
         receipt['atomic_nominal_result'] = True
     if expected_atomic_shield_total:
         receipt['atomic_shield_total'] = True
+    if expected_atomic_diagnostics:
+        receipt['atomic_diagnostics'] = True
     return receipt
 
 
@@ -514,6 +519,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
           atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
+          atomic_diagnostics=False,
           dev_label=None):
     if not RELEASE_VERSION.fullmatch(version) or any(
             int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
@@ -522,6 +528,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
     if dev_label is not None and '-rc.' in version:
         raise ValueError('a development build must not consume an rc version; pin the baseline version instead')
+    if type(atomic_diagnostics) is not bool:
+        raise ValueError('atomic diagnostics must be a boolean')
+    if atomic_diagnostics and (atomic_shield_total is not True or dev_label is None):
+        raise ValueError('atomic diagnostics require atomic shield total mode and a labeled development build')
     if type(atomic_nominal_result) is not bool:
         raise ValueError('atomic nominal result must be a boolean')
     if atomic_nominal_result and (atomic_hp_main is not True or dev_label is None):
@@ -740,6 +750,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             readme += 'Ordinary formula nominal results use the separate development proof; legacy proof rules remain available.\n'
         if atomic_shield_total:
             readme += 'Shield totals use independently closed native cumulative endpoints; positive layer receipts remain lower bounds.\n'
+    if atomic_diagnostics:
+        readme += ('\nDIAGNOSTIC DEVELOPMENT BUILD: atomic_diagnostics=true.\n'
+                   'Additional native trace capture and first-failure witnesses are enabled for investigation.\n'
+                   'This package is not a production performance or release acceptance build.\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     root_names = {entry.name for entry in bundle.iterdir()}
     if root_names != PACKAGE_ROOT:
@@ -772,6 +786,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if atomic_shield_total:
         from native_pc.internal_entry import ATOMIC_SHIELD_TOTAL_KEY
         manifest[ATOMIC_SHIELD_TOTAL_KEY] = True
+    if atomic_diagnostics:
+        from native_pc.internal_entry import ATOMIC_DIAGNOSTICS_KEY
+        manifest[ATOMIC_DIAGNOSTICS_KEY] = True
     if dev_label is not None:
         # A development build is not a release: keep the baseline version (no
         # rc number consumed), tag it, and tell the desktop to disable in-app
@@ -844,6 +861,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                     atomic_options['expected_atomic_nominal_result'] = True
                 if atomic_shield_total:
                     atomic_options['expected_atomic_shield_total'] = True
+                if atomic_diagnostics:
+                    atomic_options['expected_atomic_diagnostics'] = True
                 receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment, **atomic_options)}
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
@@ -895,6 +914,8 @@ def main():
                         help='development-only formula nominal proof; requires --atomic-hp-main and --dev-label')
     parser.add_argument('--atomic-shield-total', action='store_true',
                         help='development-only complete shield proof; requires --atomic-nominal-result, --atomic-hp-main and --dev-label')
+    parser.add_argument('--atomic-diagnostics', action='store_true',
+                        help='diagnostic development capture; requires --atomic-shield-total and --dev-label; never a production performance build')
     parser.add_argument('--dev-label',
                         help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()
@@ -909,7 +930,8 @@ def main():
           native_hook_cache=args.native_hook_cache,
           atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
           **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
-          **({'atomic_shield_total': True} if args.atomic_shield_total else {}))
+          **({'atomic_shield_total': True} if args.atomic_shield_total else {}),
+          **({'atomic_diagnostics': True} if args.atomic_diagnostics else {}))
 
 
 if __name__=='__main__':
