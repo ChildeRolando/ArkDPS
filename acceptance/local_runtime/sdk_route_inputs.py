@@ -35,10 +35,39 @@ FIXTURE_ENTRIES = {
     'SDK.GameUpdateInit': 'Ark50GameUpdateInit',
     'Client.OverrideRouter': 'Ark50OverrideRouter',
     'Client.SetNetworkResponse': 'Ark50SetNetworkResponse',
+    'SDK.QtCreateRequest': 'Ark50QtCreateRequest',
     'Client.CheckGameInfoAction': 'Ark50CheckGameInfoAction',
     'SDK.LoadExtraConfig': 'Ark50LoadExtraConfig', 'Client.BuildVersionUrl': 'Ark50BuildVersionUrl',
 }
 
+
+OBSERVATION_OPTIONS = {
+    "SDK.DataActionCallback": {
+        "index_param": 0
+    },
+    "SDK.GameUpdateInit": {
+        "return_int32": True
+    },
+    "SDK.QtCreateRequest": {
+        "argument_kind": "qt_request"
+    },
+    "Client.SetNetworkResponse": {
+        "string_param": 1,
+        "argument_kind": "network_response"
+    },
+    "Client.OverrideRouter": {
+        "string_param": 1,
+        "argument_kind": "route_input"
+    },
+    "SDK.LatestGameCallback": {
+        "string_param": 1,
+        "argument_kind": "version_response"
+    },
+    "Client.CheckGameInfoAction": {
+        "argument_kind": "version_decision",
+        "object_param": 0
+    }
+}
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -87,18 +116,7 @@ def game_descriptor(game, policy, expires_unix_ms):
         entry = {'name': name, **pin_entry(pe, rva=rva)}
         if kind:
             entry['return_kind'] = kind
-        if name == 'SDK.DataActionCallback':
-            entry['index_param'] = 0
-        if name == 'SDK.GameUpdateInit':
-            entry['return_int32'] = True
-        if name == 'Client.SetNetworkResponse':
-            entry.update(string_param=1,argument_kind='network_response')
-        if name == 'Client.OverrideRouter':
-            entry.update(string_param=1,argument_kind='route_input')
-        if name == 'SDK.LatestGameCallback':
-            entry.update(string_param=1, argument_kind='version_response')
-        if name == 'Client.CheckGameInfoAction':
-            entry.update(argument_kind='version_decision', object_param=0)
+        entry.update(OBSERVATION_OPTIONS.get(name, {}))
         assembly['entries'].append(entry)
     modules = [assembly]
     for filename, names in {
@@ -119,7 +137,19 @@ def game_descriptor(game, policy, expires_unix_ms):
             sdk['entries'].append({'name': 'SDK.PreInitBody', 'sdk_init': True,
                                    **pin_entry(pe, rva=0x67e00)})
         modules.append(sdk)
-    result.update(modules=modules, early_modules=['GameAssembly.dll', 'U8SDK.dll', 'hgsdk.dll'],
+    # These Qt SDK dependencies are pinned separately; the existing 17-file
+    # client admission remains mandatory. Named exports plus x64 bodies establish
+    # MSVC this/sret ordering; no SDK account/config pointer is guessed.
+    for filename, expected, functions in (
+        ('Qt5Core.dll','8966411e8882de9b99368877062db4b2b09c77537f19207cec1152160285034f',{"to_encoded":"?toEncoded@QUrl@@QEBA?AVQByteArray@@V?$QUrlTwoFlags@W4UrlFormattingOption@QUrl@@W4ComponentFormattingOption@2@@@@Z","data":"?constData@QByteArray@@QEBAPEBDXZ","size":"?size@QByteArray@@QEBAHXZ","bytes_destroy":"??1QByteArray@@QEAA@XZ","url_destroy":"??1QUrl@@QEAA@XZ","string_from_utf8":"?fromUtf8@QString@@SA?AV1@PEBDH@Z","string_destroy":"??1QString@@QEAA@XZ","url_from_string":"??0QUrl@@QEAA@AEBVQString@@W4ParsingMode@0@@Z"}),
+        ('Qt5Network.dll','a945c01410c751fdd44307cba7d03c9e4ebf1b93ac230867472790e2e4f33da7',{"request_url":"?url@QNetworkRequest@@QEBA?AVQUrl@@XZ","request_copy":"??0QNetworkRequest@@QEAA@AEBV0@@Z","request_empty":"??0QNetworkRequest@@QEAA@XZ","request_set_url":"?setUrl@QNetworkRequest@@QEAAXAEBVQUrl@@@Z","request_destroy":"??1QNetworkRequest@@QEAA@XZ"})):
+        sdk, pe = module(game / filename, expected)
+        sdk['qt_api'] = {name:pin_entry(pe,export=export) for name,export in functions.items()}
+        if filename == 'Qt5Network.dll':
+            sdk['entries'].append({'name':'SDK.QtCreateRequest','argument_kind':'qt_request',
+                **pin_entry(pe,export='?createRequest@QNetworkAccessManager@@MEAAPEAVQNetworkReply@@W4Operation@1@AEBVQNetworkRequest@@PEAVQIODevice@@@Z')})
+        modules.append(sdk)
+    result.update(modules=modules, early_modules=['GameAssembly.dll', 'U8SDK.dll', 'hgsdk.dll','Qt5Network.dll'],
                   file_prefixes=['u8data/config/', 'sdkdata/'],
                   public_files=[name.lower() for name in json.loads((HERE / 'distribution_config_inputs.json').read_text())])
     return result
@@ -138,19 +168,15 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
             entry['return_kind'] = GAME_ENTRIES[name][1]
         if name in ('SDK.InitLibrary', 'SDK.PreInit'):
             entry['sdk_init'] = True
-        if name in ('SDK.LoadExtraConfigNative', 'SDK.DataActionCallback'):
+        if name == 'SDK.LoadExtraConfigNative':
             entry['index_param'] = 0
-        if name == 'SDK.GameUpdateInit':
-            entry['return_int32'] = True
-        if name == 'Client.SetNetworkResponse':
-            entry.update(string_param=1,argument_kind='network_response')
-        if name == 'Client.OverrideRouter':
-            entry.update(string_param=1,argument_kind='route_input')
-        if name == 'SDK.LatestGameCallback':
-            entry.update(string_param=1, argument_kind='version_response')
-        if name == 'Client.CheckGameInfoAction':
-            entry.update(argument_kind='version_decision', object_param=0)
+        entry.update(OBSERVATION_OPTIONS.get(name, {}))
         image['entries'].append(entry)
+    image['qt_api'] = {key:pin_entry(pe,export=export) for key,export in {
+        'request_url':'Ark50QtUrl','to_encoded':'Ark50QtEncoded','data':'Ark50QtData','size':'Ark50QtSize',
+        'bytes_destroy':'Ark50QtDestroy','url_destroy':'Ark50QtDestroy','string_destroy':'Ark50QtDestroy',
+        'string_from_utf8':'Ark50QtUtf8','url_from_string':'Ark50QtFromString','request_copy':'Ark50QtCopy',
+        'request_empty':'Ark50QtEmpty','request_set_url':'Ark50QtSetUrl','request_destroy':'Ark50QtDestroy'}.items()}
     result.update(modules=[image], file_prefixes=['sdk-'],
                   fixture_state={'module': image['name'], **pin_entry(pe, export='Ark50InitializationState')})
     return result

@@ -5,6 +5,46 @@
 #include <climits>
 #include <cstring>
 #include <cstddef>
+#include <memory>
+#include <new>
+
+// Owned stand-ins for the verified MSVC Qt this/sret call shapes. This fixture
+// never loads client SDK/Qt DLLs; real SDK behavior remains a separate measure.
+struct QtFixtureValue { std::shared_ptr<std::string> text; };
+static HttpReceipt qtHttp{};
+static bool qtConsumed=false;
+static size_t qtTargetChars=0;
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtCopy(void* out, const QtFixtureValue* value) {
+    new(out) QtFixtureValue{value->text}; return out;
+}
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtUrl(const QtFixtureValue* value, void* out) { return Ark50QtCopy(out,value); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtEncoded(const QtFixtureValue* value, void* out, int32_t) { return Ark50QtCopy(out,value); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+const char* Ark50QtData(const QtFixtureValue* value) { return value->text->c_str(); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+int32_t Ark50QtSize(const QtFixtureValue* value) { return int32_t(value->text->size()); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50QtDestroy(QtFixtureValue* value) { value->~QtFixtureValue(); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtUtf8(void* out, const char* data, int32_t length) {
+    new(out) QtFixtureValue{std::make_shared<std::string>(data,length < 0 ? std::strlen(data) : size_t(length))}; return out;
+}
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtFromString(void* out, const QtFixtureValue* value, int32_t) { return Ark50QtCopy(out,value); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtEmpty(void* out) { new(out) QtFixtureValue{std::make_shared<std::string>()}; return out; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50QtSetUrl(QtFixtureValue* request, const QtFixtureValue* url) { request->text=url->text; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50QtCreateRequest(void*, int32_t, const QtFixtureValue* request, void*) {
+    qtTargetChars=request->text->size();
+    const std::wstring url(request->text->begin(),request->text->end());
+    qtConsumed=qtTargetChars && Ark50OwnedGet(url.data(),uint32_t(url.size()),&qtHttp);
+    return nullptr;
+}
 
 struct ReturnString { void* klass; void* monitor; int32_t length; wchar_t chars[1]; };
 static ReturnString* configValue;
@@ -143,6 +183,13 @@ int wmain(int argc, wchar_t** argv) {
     BOOL consumed = FALSE;
     if (target && target->length > 0 && target->length <= 65536)
         consumed = Ark50OwnedGet(target->chars, uint32_t(target->length), &http);
+    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized") {
+        const std::string originalSdk="https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private" + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
+        QtFixtureValue request{std::make_shared<std::string>(originalSdk)};
+        Ark50QtCreateRequest(nullptr,2,&request,nullptr);
+        if (*request.text != originalSdk) return 14;
+        consumed=qtConsumed; http=qtHttp;
+    }
     if (consumed) {
         const std::wstring reply=L"{\"code\":0,\"action\":0,\"state\":0,\"version\":\"80.0.0\"}";
         Ark50LatestGameCallback(nullptr,Ark50StringNew(reply.data(),int32_t(reply.size())));
@@ -154,9 +201,9 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     std::printf("{\"nonce\":\"%ls\",\"file_ticks\":%llu,\"read_bytes\":%ld,\"handle\":\"0x%llx\","
-        "\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
+        "\"sdk_target_chars\":%llu,\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
         static_cast<unsigned long long>(elapsed), long(count),
-        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), long(configChars),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), static_cast<unsigned long long>(qtTargetChars), long(configChars),
         consumed ? "true" : "false", http.status, http.bytes);
     std::fflush(stdout);
     return std::getchar() == 'Q' ? 0 : 9;

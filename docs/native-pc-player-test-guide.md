@@ -694,3 +694,7 @@ bounded_rpc 的8秒 Timer 现在直接取消 runtime._rpc 当前登记的 innerm
 c76acfb4 的新测量实际取得 Windows 引导目标：BuildNetworkConfigUrl(0x6b0af30) 返回 game-config.hypergryph.com/api/remote_config/1/prod/default/Windows/network_config；BuildRemoteConfigUrl(0x6b0b100) 返回同目录 remote_config。两者磁盘映射 alias_count=1。未登记时仍捕获私有原值后拒绝；不能用 routerUrl 覆盖输入就推定这两个 URL 已转换。新增候选只按这两个完整原目标映射本轮回环同路径，使用 Windows 平铺 V080 与该 remote_config 路由，不混用 CN根包装或 YoStar global_net。
 
 NetworkConfig.SetResponse 的已核实原型为实例 String json→Boolean，方法索引232179/RVA0x6b0a290；窄观察器记录返回是否成功、结构/摘要，以及 gs/as/u8/hv/hu 的公开脱敏目标和私有原值。原生返回夹具实际调用此入口，验证同脚本类型读取/返回与秘密剥离。配置缓存与SDK认证仍以实机调用/响应为准，不以字段声明授予本地能力。
+
+31f45b97 实机已将三个精确原目标转换到同一回环服务。私有访问增量出现 get_latest(200/377B)、Windows network_config(200/583B)、remote_config(200/236B)、Windows资源版本(200/79B)；同一 root16364 的 NetworkConfig.SetResponse(String) 返回 true，gs/as/u8/hv/hu 解析为本地目标，之后 HgSdkInit 首次调用已覆盖。SDK合成身份登录和完整local-ready仍未取得。
+
+为观察 SDK 自己的 HTTP 地址，新增 Qt5Core/Qt5Network 的固定 SHA 模块与导出前缀准入，保持原17输入及三文件构建守卫。Qt5Network 的 QNetworkAccessManager.createRequest 是已核实的 this/operation/request/io 四参数入口；只读 URL 经 QNetworkRequest.url→QUrl.toEncoded→QByteArray.constData/size 的正常 API，不猜 SDK秘密指针或对象内部布局。PE x64 体明确 instance this=RCX、值返回 out=RDX；QString.fromUtf8 为 static out=RCX/data=RDX/length=R8。适配复制请求后用正常 setUrl，只替换精确登记的 HTTP 目标；未知 HTTP 使用 Qt 正常空请求并失败，原调用者请求不变；不读请求体/账号/支付字段，不忽略 TLS。原生自有 API stand-in 只验证同脚本调用形状与实际回环HTTP、指纹/长度/秘密剥离，不能充当实际 Qt/SDK 覆盖或认证证据。真实 Qt模块中任何API失败须保留具体API键和私有错误，再按原 owner 收尾。

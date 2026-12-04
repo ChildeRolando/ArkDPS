@@ -22,8 +22,8 @@ from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
-         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch')
-EXPECTED = {'router_hash_mismatch':'unregistered_extra_configuration', 'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch', 'qt_positive', 'qt_unknown', 'qt_api_fingerprint', 'qt_oversized')
+EXPECTED = {'qt_api_fingerprint':'entry_fingerprint_mismatch','qt_oversized':'qt_request_api_failed', 'qt_unknown':'unknown_sdk_target', 'router_hash_mismatch':'unregistered_extra_configuration', 'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
             'late_ready': 'entry_coverage_missing', 'wrong_build': 'module_identity_mismatch',
             'wrong_module': 'module_identity_mismatch', 'wrong_birth': 'process_birth_mismatch',
@@ -56,6 +56,8 @@ def one_case(frida, executable, gadget, work, case, policy):
             if (identity['pid'] != child.pid or identity['birth_filetime'] != birth
                     or child.poll() is not None or not same_path(api.image_path(int(child._handle)), executable)):
                 raise RuntimeError('owned_handle_identity_mismatch')
+            if case == 'qt_positive':
+                policy = {**policy,'routes':[*policy['routes'],{'original':'https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private','local':policy['routes'][0]['local']}]}
             binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
             binding.update(pid=child.pid, created=str(birth), image_path=str(executable), run_id=nonce,
                            file_root=str(case_root), public_files=['sdk-' + nonce + '.bin'])
@@ -67,6 +69,7 @@ def one_case(frida, executable, gadget, work, case, policy):
                 binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
                 binding.update(pid=child.pid, created=str(birth), image_path=str(executable),run_id=nonce,
                                file_root=str(case_root),public_files=['sdk-'+nonce+'.bin'])
+            if case == 'qt_api_fingerprint': binding['modules'][0]['qt_api']['request_url']['prefix_sha256']='0'*64
             if case == 'late_module': binding['early_modules'] = [executable.name]
             if case == 'wrong_build': binding['modules'][0]['sha256'] = '0' * 64
             if case == 'wrong_module': binding['modules'][0]['path'] = str(work / 'foreign.exe')
@@ -90,7 +93,7 @@ def one_case(frida, executable, gadget, work, case, policy):
                 observer.wait_ready(time.monotonic() + 8)
             except Exception as error:
                 start_error = str(error)
-            startup_failure = case in ('late_ready', 'late_module', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration')
+            startup_failure = case in ('late_ready', 'late_module', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration','qt_api_fingerprint')
             if startup_failure:
                 if start_error is None or EXPECTED[case] not in start_error:
                     raise RuntimeError('wrong_startup_failure: ' + str(start_error))
@@ -115,6 +118,16 @@ def one_case(frida, executable, gadget, work, case, policy):
                         raise RuntimeError('callback_first_samples_missing')
                     calls = calls[8:]
                 expected_calls = list(CALLS) + (['SDK.LatestGameCallback','Client.CheckGameInfoAction'] if native['consumed'] else [])
+                if case in ('qt_positive','qt_unknown','qt_oversized'):
+                    expected_calls.insert(len(CALLS),'SDK.QtCreateRequest')
+                    sdk_request = next((e for e in observed['events'] if e['kind']=='sdk_request'),None)
+                    if case != 'qt_oversized' and (sdk_request['private_target'] != 'https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private' or 'sdk-private' in json.dumps(public_receipt(observed))):
+                        raise RuntimeError('sdk_target_capture_or_privacy_failed')
+                    converted_sdk = [e for e in observed['events'] if e['kind']=='sdk_request_converted']
+                    if case=='qt_positive' and (len(converted_sdk)!=1 or native['sdk_target_chars']==0):
+                        raise RuntimeError('registered_sdk_target_not_converted')
+                    if case in ('qt_unknown','qt_oversized') and (converted_sdk or native['sdk_target_chars']!=0):
+                        raise RuntimeError('unregistered_sdk_target_not_emptied')
                 if case == 'router_override':
                     expected_calls.insert(expected_calls.index('Client.ConfirmExtraConfig'),'Client.OverrideRouter')
                     expected_calls.append('Client.SetNetworkResponse')
@@ -136,10 +149,10 @@ def one_case(frida, executable, gadget, work, case, policy):
                 if [row.get('index') for row in observed['events'] if row['kind'] == 'call' and row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
                     raise RuntimeError('native_action_index_missing')
                 converted = [row for row in observed['events'] if row['kind'] == 'converted']
-                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'local_unavailable'):
+                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'qt_positive', 'local_unavailable'):
                     if observed['failed'] is not None or len(converted) != 1:
                         raise RuntimeError('registered_original_not_converted')
-                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override') and (native['consumed'] is not True or
+                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'qt_positive') and (native['consumed'] is not True or
                             native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
                         raise RuntimeError('native_client_did_not_consume_local_response')
                     if native['consumed']:
@@ -149,6 +162,9 @@ def one_case(frida, executable, gadget, work, case, policy):
                             raise RuntimeError('native_version_consumption_boundary_missing')
                     if case == 'local_unavailable' and native['consumed'] is not False:
                         raise RuntimeError('unavailable_local_target_was_not_rejected')
+                elif case in ('qt_unknown','qt_oversized'):
+                    if observed['failed']!=EXPECTED[case] or len(converted)!=1 or native['consumed']:
+                        raise RuntimeError('sdk_unknown_not_failed_closed_after_version')
                 elif (observed['failed'] != EXPECTED[case] or converted or native['consumed'] is not False):
                     raise RuntimeError('negative_case_did_not_fail_closed')
                 if case == 'network_fields_privacy':
@@ -239,7 +255,7 @@ def run(package, compiler, root, selected=None):
         for case in CASES:
             if case != 'windows_query' and (selected is None or case in selected):
                 cases.append(one_case(frida, executable, gadget, work, case, policy))
-        successes = sum(case['case'] in ('positive', 'network_fields_privacy', 'callback_burst', 'router_override') for case in cases)
+        successes = sum(2 if case['case']=='qt_positive' else int(case['case'] in ('positive', 'network_fields_privacy', 'callback_burst', 'router_override','qt_unknown','qt_oversized')) for case in cases)
         if requests != [{'method': 'GET', 'path': '/ark50-fixture/shared', 'status': 200, 'bytes': len(HTTP_BODY)}] * successes:
             raise RuntimeError('server_saw_missing_or_extra_requests')
     query_requests = []

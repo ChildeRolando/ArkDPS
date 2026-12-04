@@ -8,6 +8,7 @@ const handles = new Map();
 const pins = [];
 const hooks = [];
 const installed = new Set();
+const qt = Object.create(null);
 const entryStates = new Map();
 const coverageGaps = [];
 for (const module of plan.modules) for (const entry of module.entries) {
@@ -122,6 +123,74 @@ function networkTargets(config) {
     return { network_targets: summary, private_network_targets: originals };
 }
 
+function localRouteAllowed(route) {
+    if (/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_./%-]*$/.test(route.local)) return true;
+    return /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api\/game\/get_latest\?platform=Windows$/.test(route.local) &&
+        /^https:\/\/launcher\.hypergryph\.com\/api\/game\/get_latest\?appcode=[A-Za-z0-9._%-]+&channel=[A-Za-z0-9._%-]+&version=[A-Za-z0-9._%-]+&platform=Windows&sub_channel=[A-Za-z0-9._%-]+&source=[A-Za-z0-9._%-]+$/.test(route.original);
+}
+
+function qtCall(key,...args) {
+    try { return qt[key](...args); }
+    catch (error) {
+        const failure=new Error('qt_native_api_failed');
+        failure.api=key; failure.private_detail=String(error); throw failure;
+    }
+}
+
+function installQtApi(module, specs) {
+    const signatures = {
+        to_encoded:['pointer',['pointer','pointer','int']], data:['pointer',['pointer']], size:['int',['pointer']],
+        bytes_destroy:['void',['pointer']], url_destroy:['void',['pointer']],
+        string_from_utf8:['pointer',['pointer','pointer','int']], string_destroy:['void',['pointer']],
+        url_from_string:['pointer',['pointer','pointer','int']], request_url:['pointer',['pointer','pointer']],
+        request_copy:['pointer',['pointer','pointer']], request_empty:['pointer',['pointer']],
+        request_set_url:['void',['pointer','pointer']], request_destroy:['void',['pointer']],
+    };
+    for (const [key,spec] of Object.entries(specs)) {
+        if (signatures[key] === undefined) throw new Error('unknown_qt_api');
+        qt[key] = new NativeFunction(target(module,spec),...signatures[key],{scheduling:'exclusive'});
+    }
+}
+
+function qtRequestUrl(request) {
+    const url = Memory.alloc(64), encoded = Memory.alloc(64);
+    let hasUrl=false, hasBytes=false;
+    try {
+        if (!qtCall('request_url',request,url).equals(url)) throw new Error('qt_url_sret_mismatch');
+        hasUrl=true;
+        if (!qtCall('to_encoded',url,encoded,0).equals(encoded)) throw new Error('qt_bytes_sret_mismatch');
+        hasBytes=true;
+        const length=qtCall('size',encoded);
+        if (length < 0 || length > 8192) throw new Error('qt_target_length');
+        return qtCall('data',encoded).readUtf8String(length);
+    } finally {
+        if (hasBytes) qtCall('bytes_destroy',encoded);
+        if (hasUrl) qtCall('url_destroy',url);
+    }
+}
+
+function qtAdaptedRequest(original, local) {
+    const request=Memory.alloc(64);
+    if (local === null) { qtCall('request_empty',request); return request; }
+    const string=Memory.alloc(64), url=Memory.alloc(64);
+    let hasString=false,hasUrl=false,hasRequest=false;
+    try {
+        const utf8=Memory.allocUtf8String(local);
+        if (!qt.string_from_utf8(string,utf8,-1).equals(string)) throw new Error('qt_string_sret_mismatch');
+        hasString=true;
+        qtCall('url_from_string',url,string,0); hasUrl=true;
+        qtCall('request_copy',request,original); hasRequest=true;
+        qtCall('request_set_url',request,url);
+        return request;
+    } catch (error) {
+        if (hasRequest) qtCall('request_destroy',request);
+        throw error;
+    } finally {
+        if (hasUrl) qtCall('url_destroy',url);
+        if (hasString) qtCall('string_destroy',string);
+    }
+}
+
 function block(result, code) {
     result.replace(ptr(0));
     fail(code);
@@ -171,6 +240,30 @@ function installBoundary(moduleName, spec, address) {
             }
             state.coverage = covered ? 'covered' : 'missing';
             if (!covered) coverageMissing(moduleName, [spec.name], 'hook_activation_unconfirmed');
+            if (spec.argument_kind === 'qt_request') {
+                this.qtOwnedRequest=null;
+                try {
+                    const value=qtRequestUrl(args[2]);
+                    if (!/^https?:\/\//.test(value)) return; // SDK local assets are outside this HTTP boundary.
+                    event('sdk_request',{module:moduleName,name:spec.name,operation:args[1].toInt32(),
+                        target:publicTarget(value),private_target:value});
+                    const route=plan.policy.routes.find(item=>item.original===value);
+                    const refusal=!ready ? 'target_set_not_ready' : failed !== null ? failed :
+                        Date.now()>=plan.expires_unix_ms ? 'expired_configuration' :
+                        route===undefined ? 'unknown_sdk_target' : !localRouteAllowed(route) ? 'invalid_loopback_target' : null;
+                    this.qtOwnedRequest=qtAdaptedRequest(args[2],refusal===null ? route.local : null);
+                    args[2]=this.qtOwnedRequest;
+                    if (refusal!==null) fail(refusal);
+                    else event('sdk_request_converted',{original:publicTarget(value),local:publicTarget(route.local),candidate:true});
+                } catch (error) {
+                    // A real decode/API failure never falls through to the caller's
+                    // original HTTP request. Use Qt's own empty-request constructor.
+                    event('sdk_request_api_error',{api:error.api||'qt_request_url',private_error:error.private_detail||String(error)});
+                    fail('qt_request_api_failed');
+                    this.qtOwnedRequest=qtAdaptedRequest(args[2],null);
+                    args[2]=this.qtOwnedRequest;
+                }
+            }
             if (spec.argument_kind === 'network_response') {
                 try {
                     const value = stringValue(args[spec.string_param]);
@@ -223,6 +316,8 @@ function installBoundary(moduleName, spec, address) {
 
         },
         onLeave(result) {
+            if (this.qtOwnedRequest !== undefined && this.qtOwnedRequest !== null)
+                qtCall('request_destroy',this.qtOwnedRequest);
             if (this.networkResponse !== undefined)
                 event('network_response',Object.assign(this.networkResponse,{returned:(result.toInt32() & 255) !== 0}));
             if (spec.return_int32 === true)
@@ -264,12 +359,7 @@ function installBoundary(moduleName, spec, address) {
                     if (Date.now() >= plan.expires_unix_ms) { block(result, 'expired_configuration'); return; }
                     const route = plan.policy.routes.find(item => item.original === value);
                     if (route === undefined) { block(result, 'unknown_original_target'); return; }
-                    const plainLocal = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_./%-]*$/.test(route.local);
-                    const windowsQuery = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api\/game\/get_latest\?platform=Windows$/.test(route.local) &&
-                        /^https:\/\/launcher\.hypergryph\.com\/api\/game\/get_latest\?appcode=[A-Za-z0-9._%-]+&channel=[A-Za-z0-9._%-]+&version=[A-Za-z0-9._%-]+&platform=Windows&sub_channel=[A-Za-z0-9._%-]+&source=[A-Za-z0-9._%-]+$/.test(route.original);
-                    if (!plainLocal && !windowsQuery) {
-                        block(result, 'invalid_loopback_target'); return;
-                    }
+                    if (!localRouteAllowed(route)) { block(result, 'invalid_loopback_target'); return; }
                     result.replace(makeString(route.local));
                     event('converted', { original: publicTarget(value), local: publicTarget(route.local), candidate: true });
                 }
@@ -341,6 +431,7 @@ function installModule(module) {
             }
         }
         phase('install_hooks');
+        if (spec.qt_api !== undefined) installQtApi(module,spec.qt_api);
         for (const [entry, address] of entries) installBoundary(spec.name, entry, address);
         installed.add(spec.name);
         state.stage = 'installed';
