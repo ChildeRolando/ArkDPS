@@ -42,6 +42,11 @@ def _has_value(key, values):
     return value is not None
 
 
+def _has_stage_label(key, values):
+    value = values.get(key)
+    return value is not None and bool(value[2] or value[3])
+
+
 def _fallback(key, previous):
     category, _, field = key
     if field == 'portrait':
@@ -389,7 +394,7 @@ def _merge(claims, previous, records, warnings):
             continue
         retained = reviewed[0] if len(reviewed) == 1 else next(
             (present for present in (raw_key, key) if present in previous.values), None)
-        if reviewed == [key] and _has_value(raw_key, previous.values):
+        if reviewed == [key] and raw_key in previous.values:
             displaced_stages[key] = raw_key
         sources = (*origins[key], *origins[raw_key])
         if len(reviewed) != 1 and retained is not None:
@@ -402,7 +407,7 @@ def _merge(claims, previous, records, warnings):
             del values[present], origins[present]
             if len(reviewed) != 1:
                 conflicts.add(present)
-                fallback = ('previous_stage' if retained == raw_key else
+                fallback = (_fallback(raw_key, _has_stage_label(raw_key, values)) if retained == raw_key else
                             'previous_alias' if retained == key else 'short_code')
                 warnings.append(_warning('conflict', present, sources,
                                          'alias and native level claim the same ID', fallback))
@@ -440,7 +445,7 @@ def _merge(claims, previous, records, warnings):
         else:
             del values[key], origins[key]
         verified.discard(key)
-        if _has_value(raw_key, values):
+        if _has_stage_label(raw_key, values):
             fallback = 'verified_stage' if raw_key in verified else 'previous_stage'
         else:
             fallback = _fallback(key, key in values)

@@ -33,7 +33,8 @@ PNG = (b'\x89PNG\r\n\x1a\n'
        + png_chunk(b'IEND', b''))
 
 
-def write_snapshot(root, *, previous=False, name='当前阿米娅', cell_size=1, stage_name='当前关卡'):
+def write_snapshot(root, *, previous=False, name='当前阿米娅', cell_size=1, stage_name='当前关卡',
+                   stage_code='TS-1'):
     """Create independent paths so a damaged candidate cannot affect fallback."""
     base = 'assets/old' if previous else 'assets/new'
     inputs = {}
@@ -54,7 +55,7 @@ def write_snapshot(root, *, previous=False, name='当前阿米娅', cell_size=1,
         summon=write('summons.json', {'token_fixture': '同名单位'}),
         npc=write('npcs.json', {'npc_fixture': '同名单位'}))
     stages = write('stages.json', dict(schema_version=1, stages={
-        STAGE: ['test_01', 'ACTIVITY', 'TS-1', stage_name, '测试区域'],
+        STAGE: ['test_01', 'ACTIVITY', stage_code, stage_name, '测试区域'],
     }, aliases={'alt_test_01': STAGE}))
     atlas = dict(manifest=write('portraits.json', dict(cell_size=cell_size, columns=1,
                     portraits={OPERATOR: {'index': 0}})),
