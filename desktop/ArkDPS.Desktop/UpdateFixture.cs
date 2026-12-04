@@ -28,7 +28,8 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
         if (!Path.IsPathFullyQualified(archive) || !File.Exists(archive) ||
             !Path.IsPathFullyQualified(receipt) ||
             !ReleaseVersion.TryParse(request.Text("version"), out var version) ||
-            scenario is not ("success" or "failure" or "relaunch" or "tampered" or "interrupted" or "old_exit_failure") ||
+            scenario is not ("success" or "failure" or "relaunch" or "tampered" or "interrupted" or "old_exit_failure"
+                or "recovery_reinstall") ||
             layered is not null && (!Path.IsPathFullyQualified(layered) || !File.Exists(layered)))
             throw new InvalidDataException("Offline update fixture is invalid.");
         if (!Path.IsPathFullyQualified(stateDirectory) || !Path.IsPathFullyQualified(host.Root))
@@ -54,12 +55,14 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
         Environment.Exit(91);
     }
 
-    internal void WriteResult(string outcome, ReleaseVersion version, int protocol)
+    internal void WriteResult(string outcome, ReleaseVersion version, int protocol, bool recoveryNotesVerified = false)
     {
         Write(Receipt, new
         {
             outcome, version = version.ToString(), protocol, state_directory = App.StateDirectory,
             pid = Environment.ProcessId, executable = Environment.ProcessPath,
+            upgrade_history = new UpgradeHistory(App.StateDirectory).Read(),
+            recovery_notes_read_only_verified = recoveryNotesVerified,
         });
     }
 
@@ -171,6 +174,8 @@ public partial class MainWindow
         string? outcome = App.UpdateLaunch?.Kind switch
         {
             PortableLaunchKind.Activate => "updated",
+            PortableLaunchKind.Recover when fixture.Scenario == "recovery_reinstall" => null,
+            PortableLaunchKind.Recover when fixture.Scenario == "relaunch" => "selected",
             PortableLaunchKind.Recover => "rolled_back",
             _ when fixture.Scenario == "relaunch" => "selected",
             _ => null,
@@ -178,9 +183,16 @@ public partial class MainWindow
         int protocol = (int)bridge.Hello.Number("version");
         if (outcome != null)
         {
-            fixture.WriteResult(outcome, installed, protocol);
+            await VerifyInstalledNotesAsync(fixture, outcome);
+            fixture.WriteResult(outcome, installed, protocol, recoveryNotesVerified: !upgradeNotesCanAcknowledge);
             await Quit();
             return;
+        }
+        if (fixture.Scenario == "recovery_reinstall")
+        {
+            if (App.UpdateLaunch?.Kind != PortableLaunchKind.Recover || upgradeNotesCanAcknowledge)
+                throw new InvalidOperationException("Reinstallation must start inside a read-only recovery session.");
+            await VerifyInstalledNotesAsync(fixture, "rolled_back");
         }
 
         var handler = fixture.CreateReleaseHandler();
@@ -204,5 +216,65 @@ public partial class MainWindow
         if (stagedUpdate == null || !bridge.CanSend)
             throw new InvalidOperationException("Offline update staging failed or interrupted the current worker.");
         await ApplyStagedUpdateAsync(confirm: false);
+    }
+
+    private async Task VerifyInstalledNotesAsync(UpdateFixture fixture, string outcome)
+    {
+        if (upgradeHistory is not { } history || successfulRelease is not { } running)
+            throw new InvalidOperationException("Ready portable bundle did not initialize offline upgrade history.");
+        if (!upgradeNotesCanAcknowledge)
+        {
+            byte[] before = File.ReadAllBytes(Path.Combine(App.StateDirectory, UpgradeHistory.FileName));
+            ShowInstalledNotes(unreadOnly: false);
+            await Task.Delay(150);
+            if (installedNotesWindow is not { IsVisible: true } recovered ||
+                !recovered.HasPresentedNotice ||
+                recovered.NoticeGroups.Items.Count != UpgradeHistory.Visible(history.Read(), running, false).Length ||
+                UpgradeHistory.Visible(history.Read(), running, false).Any(n => n.Release.Version.CompareTo(running.Version) > 0))
+                throw new InvalidOperationException("Recovery did not retain offline settings access.");
+            Screenshot.Window(recovered, Path.ChangeExtension(fixture.Receipt, ".recovery-notes.png"));
+            recovered.Close();
+            if (!before.SequenceEqual(File.ReadAllBytes(Path.Combine(App.StateDirectory, UpgradeHistory.FileName))))
+                throw new InvalidOperationException("Closing offline notes in recovery changed the successful identity or read flags.");
+            return;
+        }
+        var saved = history.Read();
+        if (running.Version != fixture.Version)
+        {
+            if (UpgradeHistory.Visible(saved, running, unreadOnly: false).Any(n => n.Release.Version.CompareTo(running.Version) > 0))
+                throw new InvalidOperationException("Restart recovery exposed a higher-version notice.");
+            return;
+        }
+        var current = UpgradeHistory.Visible(saved, running, unreadOnly: false).FirstOrDefault();
+        if (current == null || current.Release != running || current.Snapshot.Target != fixture.Version)
+            throw new InvalidOperationException("Offline history is not bound to the actual running target.");
+        ShowInstalledNotes(unreadOnly: true);
+        await Task.Delay(150);
+        if (installedNotesWindow is not { IsVisible: true } window)
+            throw new InvalidOperationException("Unread update did not restore a visible explanation window.");
+        static string NormalizeLines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
+        string Text() => new System.Windows.Documents.TextRange(window.NotesReader.Document.ContentStart,
+            window.NotesReader.Document.ContentEnd).Text;
+        string rendered = Text();
+        foreach (var note in current.Snapshot.Versions)
+            if (note.Body != null && !NormalizeLines(rendered).Contains(NormalizeLines(note.Body), StringComparison.Ordinal))
+                throw new InvalidOperationException("Offline window omitted saved release body.");
+        Screenshot.Window(window, Path.ChangeExtension(fixture.Receipt, ".notes.png"));
+        if (outcome == "updated")
+        {
+            // Leave the reader unclosed; owner teardown must preserve it for the next same-version run.
+            if (current.Read) throw new InvalidOperationException("Notice was acknowledged before the reader closed.");
+            return;
+        }
+        window.Close();
+        if (!history.Read().Notices.Single(n => n.Id == current.Id).Read)
+            throw new InvalidOperationException("Closing the displayed group did not acknowledge it.");
+        ShowInstalledNotes(unreadOnly: false);
+        await Task.Delay(100);
+        if (installedNotesWindow is not { IsVisible: true } reopened ||
+            new System.Windows.Documents.TextRange(reopened.NotesReader.Document.ContentStart,
+                reopened.NotesReader.Document.ContentEnd).Text != rendered)
+            throw new InvalidOperationException("Settings did not reopen identical saved offline content.");
+        reopened.Close();
     }
 }

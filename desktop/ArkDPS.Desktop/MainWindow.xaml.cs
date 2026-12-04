@@ -193,6 +193,7 @@ public partial class MainWindow : Window
                 IsEnabled = true;
             }
             poll.Start();
+            await InitializeUpgradeHistoryAsync();
             if (App.UpdateVerification is { } fixture)
             {
                 await VerifyPortableUpdateAsync(fixture);
