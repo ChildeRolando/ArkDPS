@@ -32,7 +32,7 @@ jobs:
       - name: Native Windows regression
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
-        run: python -m pytest tests -q --assert=plain
+        run: python -m pytest tests -q --assert=plain --basetemp runtime/ci-regression
       - name: Build WPF desktop (net10.0-windows)
         run: dotnet build desktop/ArkDPS.Desktop/ArkDPS.Desktop.csproj --configuration Release --nologo
       - name: Verify WPF projections and connection guards without desktop input
@@ -106,6 +106,12 @@ jobs:
             runtime/ci-build/*-release-notes.json
             runtime/ci-build/*-release-body.md
             runtime/ci-build/*.acceptance.json
+            runtime/ci-build/*.game-assets.json
+            runtime/ci-regression/test_zip_update_uses_target_ha*/receipt.json
+            runtime/ci-regression/test_zip_update_uses_target_ha*/reader.*.txt
+            runtime/ci-regression/test_zip_update_uses_target_ha*/python-reader.*.txt
+            runtime/ci-regression/test_zip_update_uses_target_ha*/installed-target.png
+            runtime/ci-regression/test_zip_update_uses_target_ha*/output/*.game-assets.json
             runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json
             runtime/ci-recovery-validation/
             runtime/ci-native-engine-audit/**/*.log
