@@ -648,3 +648,26 @@ dev.31 的诊断开关关闭已由包内受钉住源码重新组装并与实机 
 接下来先做离线工作，不新增试打：以普通与 AutoChess 分列的完整 capture_scope_point、实际回放和 host 获取链作为成本门；按实际 getter 输入/返回/拓扑和副作用重新设计必要观测点，保留上述 ABA 负例；跨帧样本重试单独建回放反例。页内批量读取只可作为机械优化候选，不能通过跨开闭缓存、扩大已拥有字节、删除业务检查或关掉完整证明冒充等价修复；若收益只有 10–20%，不得据此再交付一个实机验收包。全链成本与正确性都通过后才安排新的集中人工门。
 
 证据：`runtime/incident-dev31-stutter/live-audit/{receipt.json,old-package-receipt.json}`、`native-cost/{analysis.md,receipt.json}`、`worker-macro/{receipt.json,structural-contract.md,scope-aba-counterexample.json}`。当前阶段仍未完成，不切换正式默认、不发布、不退役旧证据。
+
+## dev.29→30 测量清点、必要读集与分组消融（2026-12-04）
+
+实际交付包/Git 逐项清点已完成：43→99 个计划，新增 56 个辅助观测地址，字段声明
+1,703→3,280；515 个 trace 字段与业务观测、每边附加的 warm 图分列。完整逐方法/逐字段
+清单、普通/Auto 分组消融、来源及复现入口见[测量消融报告](atomic-ledger-measurement-ablation.md)。
+原 dev.30 固定 mixed 夹具中，单独去掉整张 warm 图使采集耗时下降 50.2%/63.9%，
+单独去 trace 为 7.4%/6.0%；均为失去对应证明的 marginal 实验，不是可交付删减或实机 CPU 份额。
+
+代码 `0a72fe1` 已取得五 getter 的固定 PE 完整机器码效果依据，并实现 `receiver_only`
+及 typed own 输入。它们在严格初始化、nil hotfix、自己的时钟/身份/父调用等条件下，
+不再读取无关全局图或 key 正文。前述 ABA 反例在这五种已证纯分支中是明确的可接受域扩展；
+未知 helper 的 ABA 拒绝继续保留，不能把新证明借给其他方法。语义资格仍属 JS，C++
+只实现机械策略。旧 DLL/缺失能力维持 full，诊断与正式金额继续分开。
+
+最终交错三轮观测中，mixed 可测原生采集成本下降普通 14.19%、Auto 18.05%；
+真实 QuickJS support 回调下降 pure 7.19%、mixed 10.91%，其普通回调仍为兼容测试 reader，
+未作为完整引擎吞吐证据。16 个完整 producer root 对账、两项实际原生专项、23 源新 DLL
+的 10 个自有进程通过；3,169 个唯一回归案例为保留完整原失败的合成覆盖，详见报告。
+
+该收益仍未达到上一节的重新发包条件；剩余 51 个 helper 的完整 scope、实际持续吞吐
+与宿主发布饥饿继续待收束。本轮没有新 dev 包、正式默认切换或实机请求。五 getter 的
+局部改善不解除 dev.30/dev.31 的失败状态，后续继续离线工作。
