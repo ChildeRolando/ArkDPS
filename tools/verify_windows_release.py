@@ -106,7 +106,7 @@ def verify_github(target, assets, release_id, *, draft):
         raise ValueError(f'The public catalog already records this release version: {version}')
     if github('')['visibility'] != 'public':
         raise ValueError('Release repository must be public')
-    if github(f'commits/{tag}')['sha'] != head:
+    if github(f'commits/tags/{tag}')['sha'] != head:
         raise ValueError('GitHub release tag does not point to the candidate commit')
     release = github(f'releases/{release_id}')
     canonical_url = f'https://github.com/{notes.REPOSITORY}/releases/tag/{tag}'

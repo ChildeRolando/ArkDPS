@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -104,7 +105,7 @@ def test_github_gate_rejects_wrong_body_tag_digest_or_release_and_records_actual
         assets=[dict(name='a.zip', id=456, size=10, digest='sha256:' + 'a' * 64, state='uploaded')],
     )
     tag_info = {'sha': HEAD}
-    responses = {'': {'visibility': 'public'}, f'commits/{tag}': tag_info, 'releases/123': remote}
+    responses = {'': {'visibility': 'public'}, f'commits/tags/{tag}': tag_info, 'releases/123': remote}
     monkeypatch.setattr(gate, 'github', responses.__getitem__)
     monkeypatch.setattr(gate.subprocess, 'check_output', lambda *args, **kwargs: CATALOG)
     draft, timestamp = gate.verify_github(target, assets, 123, draft=True)
@@ -125,6 +126,29 @@ def test_github_gate_rejects_wrong_body_tag_digest_or_release_and_records_actual
     remote['assets'][0]['id'] = 789
     changed, _ = gate.verify_github(target, assets, 123, draft=False)
     assert changed != draft
+
+
+@pytest.mark.parametrize('draft', [True, False], ids=['draft', 'publication'])
+def test_github_gate_rejects_branch_without_a_matching_tag(monkeypatch, draft):
+    version = '1.3.0'
+    tag = 'v' + version
+    target = dict(intent='planned', body='- Actual changes', version=version, tag=tag, head=HEAD)
+    release = dict(
+        id=123, tag_name=tag, draft=draft, prerelease=False, body=target['body'], assets=[],
+        html_url=f'https://github.com/{notes.REPOSITORY}/releases/tag/{tag}',
+        published_at=None if draft else '2026-01-01T00:00:00Z',
+    )
+    responses = {'': {'visibility': 'public'}, f'commits/{tag}': {'sha': HEAD}, 'releases/123': release}
+
+    def github(endpoint):
+        if endpoint == f'commits/tags/{tag}':
+            raise subprocess.CalledProcessError(1, ['gh', 'api', f'repos/{notes.REPOSITORY}/{endpoint}'])
+        return responses[endpoint]
+
+    monkeypatch.setattr(gate, 'github', github)
+    monkeypatch.setattr(gate.subprocess, 'check_output', lambda *args, **kwargs: CATALOG)
+    with pytest.raises(subprocess.CalledProcessError):
+        gate.verify_github(target, {}, 123, draft=draft)
 
 
 def test_publication_command_requires_the_same_draft_receipt(tmp_path, monkeypatch):

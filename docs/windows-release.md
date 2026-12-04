@@ -64,7 +64,7 @@ python tools/verify_windows_release.py verify-candidate --directory $packageDir 
 python tools/verify_windows_release.py verify-draft --directory $packageDir --version $version --head $commit --release-id $releaseId --receipt draft-receipt.json
 ```
 
-草稿核验比对提交中的来源、包内清单和逐文件摘要、GitHub 标签提交、Release 身份与正文，以及六个发行资产的 SHA-256、大小和 ID。人工通过现有门禁公开草稿后，核验同一 Release 与同一组资产，取得实际发布时间和发行回执。
+草稿核验比对提交中的来源、包内清单和逐文件摘要、GitHub 标签提交、Release 身份与正文，以及六个发行资产的 SHA-256、大小和 ID。人工通过现有门禁公开草稿后，核验同一 Release 与同一组资产，取得实际发布时间和发行回执。两次核验都要求精确 Git 标签已存在且指向候选提交。仅存在同名分支时，核验失败。
 
 ```powershell
 python tools/verify_windows_release.py record-publication --directory $packageDir --version $version --head $commit --release-id $releaseId --draft-receipt draft-receipt.json --receipt publication-receipt.json
