@@ -405,6 +405,8 @@ public partial class MainWindow
         nint sideHandle = Native.Handle(this);
         const uint nextWindow = 2;
         const uint noMoveSizeOrActivate = 0x0013;
+        const long topmostStyle = 0x00000008;
+        Require(GetCursorPos(out var originalPointer), "could not capture pointer before side z-order verification");
 
         var cover = new Window
         {
@@ -420,6 +422,19 @@ public partial class MainWindow
             cover.Show();
             Native.Place(cover, System.Drawing.Rectangle.Union(playerBounds, side));
             nint coverHandle = Native.Handle(cover);
+            int clickX = playerBounds.Left + 20;
+            int clickY = playerBounds.Top + 20;
+            bool FixturesAreNotTopmost() =>
+                ((Native.ExStyle(cover) | Native.ExStyle(player) | Native.ExStyle(this)) & topmostStyle) == 0;
+            string InputDiagnostic()
+            {
+                nint hit = WindowFromPoint(new PointNative { X = clickX, Y = clickY });
+                return $"point=({clickX},{clickY}), hit={hit:X}, root={GetAncestor(hit, 2):X}, " +
+                    $"foreground={GetForegroundWindow():X}, " +
+                    $"cover={coverHandle:X}/{string.Join(',', Native.Bounds(cover))}/ex={Native.ExStyle(cover):X}, " +
+                    $"player={playerHandle:X}/{string.Join(',', Native.Bounds(player))}/ex={Native.ExStyle(player):X}, " +
+                    $"side={sideHandle:X}/{string.Join(',', Native.Bounds(this))}/ex={Native.ExStyle(this):X}";
+            }
             nint NextFixture(nint window)
             {
                 nint next = GetWindow(window, nextWindow);
@@ -441,17 +456,21 @@ public partial class MainWindow
                     $"next player={NextFixture(playerHandle):X}, next side={NextFixture(sideHandle):X}, " +
                     $"foreground before={foreground:X}, after={GetForegroundWindow():X}");
 
-            // Use input directed at our cover. Programmatic activation can
-            // be refused when the previous verification process has exited.
-            Require(SetWindowPos(coverHandle, 0, 0, 0, 0, 0, noMoveSizeOrActivate),
-                    "could not raise covering fixture");
-            int clickX = playerBounds.Left + 20;
-            int clickY = playerBounds.Top + 20;
+            // Acquire foreground through real input. HWND_TOP alone cannot
+            // put this non-topmost fixture above an existing topmost HUD.
+            // This temporary promotion is preparation, not the z-order under test.
+            cover.Topmost = true;
+            await Settle();
             Require(GetAncestor(WindowFromPoint(new PointNative { X = clickX, Y = clickY }), 2) == coverHandle,
-                    "covering fixture did not own the verification click position");
+                    "covering fixture did not own the verification click position: " + InputDiagnostic());
             Click(clickX, clickY);
             await WaitForClick(() => GetForegroundWindow() == coverHandle);
-            Require(GetForegroundWindow() == coverHandle, "covering fixture did not gain focus after the click");
+            Require(GetForegroundWindow() == coverHandle,
+                    "covering fixture did not gain focus after the click: " + InputDiagnostic());
+            cover.Topmost = false;
+            await Settle();
+            Require(FixturesAreNotTopmost() && GetForegroundWindow() == coverHandle,
+                    "covering fixture preparation did not restore the ordinary z-order band and focus: " + InputDiagnostic());
             Require(SetWindowPos(sideHandle, coverHandle, 0, 0, 0, 0, noMoveSizeOrActivate) &&
                     SetWindowPos(playerHandle, sideHandle, 0, 0, 0, 0, noMoveSizeOrActivate) &&
                     NextFixture(coverHandle) == sideHandle && NextFixture(sideHandle) == playerHandle,
@@ -460,9 +479,15 @@ public partial class MainWindow
             UpdateSidePlacement();
             Require(NextFixture(coverHandle) == playerHandle && NextFixture(playerHandle) == sideHandle &&
                     GetForegroundWindow() == coverHandle,
-                    "side window rose above a window that covers the emulator");
+                    "side window rose above a window that covers the emulator: " + InputDiagnostic());
+            Require(FixturesAreNotTopmost(),
+                    "side z-order verification promoted a fixture to topmost: " + InputDiagnostic());
         }
-        finally { cover.Close(); }
+        finally
+        {
+            try { cover.Close(); }
+            finally { SetCursorPos(originalPointer.X, originalPointer.Y); }
+        }
     }
 
     private async Task VerifySideRanking(JsonElement source, string expectedMetric, string expectedRateLabel, int expectedSegments)
