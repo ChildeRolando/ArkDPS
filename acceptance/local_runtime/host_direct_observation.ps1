@@ -30,8 +30,16 @@ function Write-Receipt($Name, $Value) {
     if ($Name -in @('root-created.json', 'host-bootstrap.json')) {
         $path = Join-Path $private $Name
     }
-    $file = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-    try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+    # Publish only after the exclusive writer has flushed and closed. Move in the
+    # same directory is atomic and refuses to overwrite a previous stage receipt.
+    $temporary = $path + '.' + [Guid]::NewGuid().ToString('N') + '.publishing'
+    try {
+        $file = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+        [IO.File]::Move($temporary, $path)
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
 }
 
 function Get-Failure($Record) {

@@ -59,15 +59,47 @@ def validate_frozen(run_root, expected):
     return plan
 
 
+def read_native_record(path):
+    if os.name != 'nt':
+        return path.read_text(encoding='utf-8-sig')
+    # CRT open() maps sharing violations and access denied to the same errno 13.
+    # Preserve GetLastError from the actual read handle; never retry arbitrary EACCES.
+    import msvcrt
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                       wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), 0x80000000, 7, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        close = kernel.CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        close.restype = wintypes.BOOL
+        close(handle)
+        raise
+    with os.fdopen(descriptor, 'r', encoding='utf-8-sig') as stream:
+        return stream.read()
+
+
 def wait_native_record(path, deadline):
-    # The existing C# owner publishes a flushed file, but creation can precede
-    # its first write. Never turn a short publication race into a lost launch.
+    last_publication_error = None
     while time.monotonic() < deadline:
         try:
-            return json.loads(path.read_text(encoding='utf-8-sig'))
-        except (FileNotFoundError, json.JSONDecodeError):
-            time.sleep(.02)
-    raise TimeoutError('normal_host_native_launch_record timeout')
+            return json.loads(read_native_record(path))
+        except (FileNotFoundError, json.JSONDecodeError) as error:
+            last_publication_error = error
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 32:  # ERROR_SHARING_VIOLATION
+                raise
+            last_publication_error = error
+        time.sleep(min(.02, max(0, deadline - time.monotonic())))
+    code = getattr(last_publication_error, 'winerror', None)
+    detail = ' winerror=' + str(code) if code is not None else ''
+    raise TimeoutError('normal_host_native_launch_record timeout' + detail) from last_publication_error
 
 
 def measurement_coverage(observed):
