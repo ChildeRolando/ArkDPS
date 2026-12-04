@@ -188,24 +188,32 @@ def run(run_root, expected):
         receipt['root'] = {'pid': api.pid, 'created': str(api.birth)}
         binding.update(script_sha256=route['script_sha256'], pid=api.pid, created=str(api.birth), image_path=str(api.game_root / 'Arknights.exe'),
                        run_id=plan['run_id'])
-        receipt['stage'] = 'ordinary_loader_authenticate_create_script_load_ready'
+        deadline = time.monotonic() + route['observation_seconds']
+        receipt['stage'] = 'ordinary_loader_authenticate_create_script_load_armed'
         session = RuntimeSdkRouteSession(runtime, binding)
         observer = session.start()
+        receipt['stage'] = 'await_target_modules_ready'
+        observer.wait_ready(deadline)
         receipt['stage'] = 'observe_covered_sdk_and_version_returns'
-        deadline = time.monotonic() + 25
         while api.alive() and time.monotonic() < deadline:
             observed = observer.receipt()
             if observed['failed'] is not None or observer.fatal.is_set():
                 break
             time.sleep(.1)
         receipt['observation'] = observer.receipt() if api.alive() else {'ready': False, 'failed': 'root_exited', 'events': []}
+        receipt['script_error'] = observer.script_error
     except BaseException as error:
         receipt['first_error'] = {'type': type(error).__name__, 'detail': str(error),
             'api': getattr(error, 'operation', None), 'code': getattr(error, 'code', None),
             'win32_error': (error.code if isinstance(error, ApiFailure) else getattr(error, 'winerror', None)),
             'ntstatus': getattr(error, 'status', None)}
-        if session is not None and session.last_receipt is not None:
-            receipt['observation'] = session.last_receipt
+        if session is not None and session.observer is not None:
+            try:
+                receipt['observation'] = session.observer.receipt()
+            except Exception as read_error:
+                receipt['observation_read_error'] = str(read_error)
+                if session.last_receipt is not None: receipt['observation'] = session.last_receipt
+            receipt['script_error'] = session.observer.script_error
     finally:
         # Ask only the parent holding the original launch handle to stop its root.
         # A blocked native ReadFile can keep an onLeave alive; process exit precedes unload.
@@ -234,7 +242,7 @@ def run(run_root, expected):
         public.pop('runtime', None)
         write_new(run_root / 'sdk-route-summary.json', public)
     observed = receipt.get('observation', {})
-    return 0 if receipt['first_error'] is None and observed.get('failed') is None and observed.get('ready') and receipt['coverage']['measurement_complete'] else 1
+    return 0 if receipt['first_error'] is None and receipt.get('script_error') is None and not receipt['cleanup_errors'] and observed.get('failed') is None and observed.get('ready') and receipt['coverage']['measurement_complete'] else 1
 
 
 if __name__ == '__main__':

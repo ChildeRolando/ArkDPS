@@ -31,6 +31,17 @@ def ps_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def windows_powershell_env():
+    # PS7/host-inherited paths can hide Utility/Get-FileHash in Windows PS 5.1.
+    # Change only this child environment, never the user's process/global settings.
+    child = {key: value for key, value in os.environ.items() if key.upper() != 'PSMODULEPATH'}
+    child['PSModulePath'] = os.pathsep.join([
+        str(Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/Modules'),
+        str(Path(os.environ['ProgramFiles']) / 'WindowsPowerShell/Modules'),
+    ])
+    return child
+
+
 def freeze(policy_path, ttl_seconds):
     if not 120 <= ttl_seconds <= 3600:
         raise ValueError('SDK route TTL must be 120..3600 seconds')
@@ -41,7 +52,8 @@ def freeze(policy_path, ttl_seconds):
     binding = game_descriptor(GAME, policy, expires)
     shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     prepared = subprocess.run([str(shell), '-NoProfile', '-File', str(HERE / 'prepare_host_direct.ps1'), '-ObserveSdk'],
-                              check=True, capture_output=True, text=True, encoding='utf-8', timeout=30)
+                              check=True, capture_output=True, text=True, encoding='utf-8', timeout=30,
+                              env=windows_powershell_env())
     original = json.loads(prepared.stdout)
     run_root = Path(original['run_root'])
     assert_plain(run_root)

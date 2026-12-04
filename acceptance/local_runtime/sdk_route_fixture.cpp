@@ -47,7 +47,11 @@ ReturnString* Ark50LoadExtraConfig() { markers += 7; return configValue; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 ReturnString* Ark50BuildVersionUrl() { markers += 11; return versionValue; }
 
+#ifdef ARK50_RETURN_FIXTURE_EMBEDDED
+int Ark50SdkReturnFixtureMain(int argc, wchar_t** argv) {
+#else
 int wmain(int argc, wchar_t** argv) {
+#endif
     if (argc != 5 || !is_nonce(argv[2])) return 2;
     const std::wstring nonce(argv[2]), scenario(argv[4]);
     if (scenario == L"late_ready") Ark50InitLibrary();
@@ -68,6 +72,12 @@ int wmain(int argc, wchar_t** argv) {
         L"https://ark50.fixture.invalid/version?appcode=80&source=synthetic";
     versionValue = Ark50StringNew(original.data(), int32_t(original.size()));
     std::wstring json = L"{\"gameConfig\":{\"channel\":\"synthetic\",\"env\":\"prod\"},\"nonce\":\"" + nonce + L"\"}";
+    if (scenario == L"network_fields_privacy") json =
+        L"{\"networkOptions\":{\"routerUrl\":\"https://router.fixture.invalid/start?token=private-route\","
+        L"\"gameServerUrl\":\"https://user:pass@game.fixture.invalid/account?signature=secret\","
+        L"\"sdkServerUrl\":\"https://sdk.fixture.invalid/{platform}/\","
+        L"\"u8ServerUrl\":\"https://u8.fixture.invalid/{0}/token?nonce=sdk-secret\","
+        L"\"paymentUrl\":\"https://payment.invalid/private-value\"},\"account\":{\"token\":\"not-collected\"}}";
     if (scenario == L"empty_configuration") json = L"";
     if (scenario == L"invalid_json") json = L"{";
     if (scenario == L"empty_object") json = L"{}";

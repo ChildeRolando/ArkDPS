@@ -128,3 +128,82 @@ def test_changed_script_is_rejected_before_session_creation():
     sdk = observer.SdkRouteScript(session, binding, frida=None)
     with pytest.raises(ValueError, match='frozen_script_hash_mismatch'):
         sdk.start()
+
+
+def scripted_session(monkeypatch, kinds):
+    @contextmanager
+    def no_rpc(*args): yield
+    monkeypatch.setattr(observer, 'bounded_rpc', no_rpc)
+    value = policy()
+    binding = {'policy': value, 'policy_sha256': observer.policy_digest(value),
+               'script_sha256': hashlib.sha256(observer.SCRIPT.read_bytes()).hexdigest(),
+               'pid': 123, 'run_id': 'owned-run'}
+    class Script:
+        def on(self, name, handler): self.handler = handler
+        def load(self):
+            for kind in kinds:
+                if kind == 'js_error':
+                    self.handler({'type':'error','description':'fixture JS exception'}, None)
+                else:
+                    payload = {key:binding[key] for key in ('pid','run_id','policy_sha256')}
+                    payload.update(type=kind,code='late_ready')
+                    self.handler({'type':'send','payload':payload}, None)
+    return observer.SdkRouteScript(SimpleNamespace(create_script=lambda *a, **k: Script()), binding, frida=None)
+
+
+def test_progress_before_armed_is_not_ready_or_a_protocol_error(monkeypatch):
+    import time
+    sdk = scripted_session(monkeypatch, ['sdk_route_progress','sdk_route_armed','sdk_route_progress','sdk_route_ready'])
+    sdk.start()
+    assert sdk.armed and not sdk.ready
+    sdk.wait_ready(time.monotonic()+.1)
+    assert sdk.ready
+
+
+@pytest.mark.parametrize('kind, message', [('sdk_route_failed','late_ready'),('js_error','sdk_route_script_error')])
+def test_failed_or_js_error_before_armed_is_reported_immediately(monkeypatch, kind, message):
+    sdk = scripted_session(monkeypatch, ['sdk_route_progress',kind])
+    with pytest.raises(RuntimeError,match=message): sdk.start()
+    assert not sdk.armed and not sdk.ready and sdk.fatal.is_set()
+
+
+def test_armed_without_modules_reports_module_deadline_without_fake_ready(monkeypatch):
+    import time
+    sdk = scripted_session(monkeypatch,['sdk_route_armed'])
+    sdk.start()
+    with pytest.raises(TimeoutError,match='sdk_route_module_deadline'):
+        sdk.wait_ready(time.monotonic()+.01)
+    assert sdk.armed and not sdk.ready
+
+
+def test_public_private_prefix_is_removed_recursively():
+    raw = {'events':[{'network':{'public':'safe','private_target':'https://host/path?secret=private'},
+        'private_network_targets':{'routerUrl':'private'},'nested':[{'private_token':'private','type':'string'}]}]}
+    public = observer.public_receipt(raw)
+    assert 'private' not in json.dumps(public)
+    assert public['events'][0]['nested'] == [{'type':'string'}]
+    assert raw['events'][0]['private_network_targets'] == {'routerUrl':'private'}
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell child environment')
+def test_preparer_child_ignores_inherited_conflicting_utility_module(tmp_path, monkeypatch):
+    import subprocess
+    from acceptance.local_runtime.prepare_sdk_route import windows_powershell_env
+    shadow = tmp_path/'Microsoft.PowerShell.Utility'; shadow.mkdir()
+    (shadow/'Microsoft.PowerShell.Utility.psd1').write_text(
+        "@{ModuleVersion='99.0.0';RootModule='missing.psm1';FunctionsToExport=@('Get-FileHash')}")
+    monkeypatch.setenv('PSModulePath',str(tmp_path))
+    parent = dict(os.environ)
+    shell = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    data = tmp_path/'payload'; data.write_bytes(b'frozen')
+    script = "$ErrorActionPreference='Stop'; (Get-FileHash -LiteralPath '"+str(data).replace("'","''")+"' -Algorithm SHA256).Hash"
+    command = [str(shell),'-NoProfile','-Command',script]
+    broken = subprocess.run(command,env=parent,capture_output=True,text=True,timeout=10)
+    assert broken.returncode != 0 and 'Get-FileHash' in broken.stderr
+    fixed_env = windows_powershell_env()
+    assert dict(os.environ) == parent
+    assert len([key for key in fixed_env if key.upper()=='PSMODULEPATH']) == 1
+    assert str(tmp_path) not in fixed_env['PSModulePath']
+    fixed = subprocess.run(command,env=fixed_env,capture_output=True,text=True,timeout=10)
+    assert fixed.returncode == 0, fixed.stderr
+    assert fixed.stdout.strip().lower() == hashlib.sha256(b'frozen').hexdigest()

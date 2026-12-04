@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import queue
 from threading import Event, Timer
+import time
 from urllib.parse import urlsplit
 
 SCRIPT = Path(__file__).with_name('sdk_route_probe.js')
@@ -39,11 +40,13 @@ def validate_policy(policy):
         seen.add(route['original'])
 
 
-def public_receipt(receipt):
-    # Full original URLs exist only in the private receipt, never the issue artifact.
-    return {**receipt, 'events': [
-        {key: value for key, value in event.items() if not key.startswith('private_')}
-        for event in receipt.get('events', [])]}
+def public_receipt(value):
+    # Private fields may be nested in event structures. Never publish their values.
+    if isinstance(value, dict):
+        return {key: public_receipt(item) for key, item in value.items() if not key.startswith('private_')}
+    if isinstance(value, list):
+        return [public_receipt(item) for item in value]
+    return value
 
 
 @contextmanager
@@ -64,7 +67,7 @@ def bounded_rpc(frida, runtime=None):
 
 
 class SdkRouteScript:
-    """The same handler/load/READY path is used by the fixture and owned client."""
+    """The same handler/load/armed/READY path is used by the fixture and owned client."""
     def __init__(self, session, binding, *, runtime=None, frida):
         self.session, self.binding = session, binding
         self.runtime, self.frida = runtime, frida
@@ -72,6 +75,8 @@ class SdkRouteScript:
         self.script = None
         self.fatal = Event()
         self.script_error = None
+        self.armed = False
+        self.ready = False
 
     def _message(self, message, data):
         if message.get('type') == 'error':
@@ -95,15 +100,45 @@ class SdkRouteScript:
             self.script = self.session.create_script(source, name='ark50-sdk-route')
             self.script.on('message', self._message)
             self.script.load()
-        try:
-            message = self.messages.get(timeout=8)
-        except queue.Empty as error:
-            raise TimeoutError('sdk_route_ready_timeout') from error
-        expected = {'type': 'sdk_route_ready', 'pid': self.binding['pid'], 'run_id': self.binding['run_id'],
-                    'policy_sha256': self.binding['policy_sha256']}
-        if message != {'type': 'send', 'payload': expected}:
-            raise RuntimeError('sdk_route_not_ready: ' + str(message.get('payload', {}).get('code',
-                                                                              message.get('description', 'unexpected'))))
+        self._wait_for('sdk_route_armed', time.monotonic() + 8, 'sdk_route_armed_timeout')
+        return self
+
+    def _wait_for(self, expected, deadline, timeout_code):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(timeout_code)
+            try:
+                message = self.messages.get(timeout=remaining)
+            except queue.Empty as error:
+                raise TimeoutError(timeout_code) from error
+            if message.get('type') == 'error':
+                raise RuntimeError('sdk_route_script_error: ' + str(message.get('description')))
+            if message.get('type') == 'log':
+                continue
+            payload = message.get('payload', {})
+            identity = {'pid': self.binding['pid'], 'run_id': self.binding['run_id'],
+                        'policy_sha256': self.binding['policy_sha256']}
+            if message.get('type') != 'send' or any(payload.get(k) != v for k, v in identity.items()):
+                raise RuntimeError('sdk_route_message_identity_mismatch')
+            kind = payload.get('type')
+            if kind == 'sdk_route_failed':
+                raise RuntimeError('sdk_route_not_ready: ' + str(payload.get('code')))
+            if kind == 'sdk_route_progress':
+                continue
+            if kind == 'sdk_route_armed':
+                self.armed = True
+            elif kind == 'sdk_route_ready' and self.armed:
+                self.ready = True
+            else:
+                raise RuntimeError('sdk_route_unexpected_message: ' + str(kind))
+            if kind == expected:
+                return
+
+    def wait_ready(self, deadline):
+        if not self.armed:
+            raise RuntimeError('sdk_route_watcher_not_armed')
+        self._wait_for('sdk_route_ready', deadline, 'sdk_route_module_deadline')
         return self
 
     def receipt(self):

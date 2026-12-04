@@ -7,7 +7,14 @@ const handles = new Map();
 const pins = [];
 const hooks = [];
 const installed = new Set();
-let sequence = 0, ready = false, failed = null, api = null, fixtureState = null;
+let sequence = 0, armed = false, ready = false, failed = null, api = null, fixtureState = null;
+let installationStage = 'validate_process';
+const moduleStates = new Map(plan.modules.map(spec => [spec.name.toLowerCase(),
+    { name: spec.name, stage: 'waiting_load' }]));
+const pending = () => Array.from(moduleStates.values()).filter(row => row.stage !== 'installed').map(row => row.name);
+function notify(type, details) {
+    send(Object.assign({ type, pid: Process.id, run_id: plan.run_id, policy_sha256: plan.policy_sha256 }, details));
+}
 const normalize = value => value.replace(/\//g, '\\').toLowerCase();
 const digest = value => Checksum.compute('sha256', value);
 const qpcModule = Process.getModuleByName('kernel32.dll');
@@ -17,12 +24,15 @@ function stamp() { counter(clockBuffer); return clockBuffer.readU64().toString()
 function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
     events.push(Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details));
+    if (kind.startsWith('module_') || kind === 'installation_stage')
+        notify('sdk_route_progress', Object.assign({ kind }, details));
 }
 function fail(code) {
     if (failed !== null) return;
     failed = code;
+    installationStage = 'failed';
     event('rejected', { code });
-    send({ type: 'sdk_route_failed', code, pid: Process.id, run_id: plan.run_id });
+    notify('sdk_route_failed', { code });
 }
 function fileHash(path) {
     const file = new File(path, 'rb');
@@ -83,6 +93,24 @@ function publicTarget(value) {
     if (!match) return { chars: value.length, sha256: digest(value), target: null };
     return { chars: value.length, sha256: digest(value), target: match[1] + '://' + match[2] + (match[3] || '/') };
 }
+function networkTargets(config) {
+    // Only the statically verified SDK networkOptions fields; no account/payment scan.
+    const names = ['routerUrl', 'gameServerUrl', 'sdkServerUrl', 'u8ServerUrl', 'hotUpdateUrl', 'configUrl', 'versionUrl'];
+    const options = config.networkOptions;
+    const present = options !== null && typeof options === 'object' && !Array.isArray(options);
+    const summary = Object.create(null), originals = Object.create(null);
+    for (const name of names) {
+        if (!present || !Object.prototype.hasOwnProperty.call(options, name)) { summary[name] = { present: false }; continue; }
+        const value = options[name];
+        summary[name] = { present: true, type: value === null ? 'null' : typeof value };
+        if (typeof value === 'string') {
+            summary[name].url = publicTarget(value);
+            originals[name] = value;
+        }
+    }
+    return { network_targets: summary, private_network_targets: originals };
+}
+
 function block(result, code) {
     result.replace(ptr(0));
     fail(code);
@@ -110,7 +138,8 @@ function installBoundary(spec, address) {
                         throw new Error('invalid_configuration_shape');
                     }
                     if (Object.keys(config).length === 0) throw new Error('empty_configuration_shape');
-                    event('configuration', { chars: value.length, sha256: digest(value), structure: shape(config, 0) });
+                    event('configuration', Object.assign({ chars: value.length, sha256: digest(value), structure: shape(config, 0) },
+                        networkTargets(config)));
                     if (failed !== null) result.replace(makeString(''));
                 } else {
                     // Full original value goes only to the controller's private sink.
@@ -133,19 +162,32 @@ function installBoundary(spec, address) {
     }));
 }
 function maybeReady() {
-    if (failed !== null || ready || installed.size !== plan.modules.length) return;
+    if (!armed || failed !== null || ready || installed.size !== plan.modules.length) return;
     if (fixtureState !== null && fixtureState() !== 0) { fail('late_ready'); return; }
     ready = true;
     event('ready', { policy_sha256: plan.policy_sha256 });
-    send({ type: 'sdk_route_ready', pid: Process.id, run_id: plan.run_id, policy_sha256: plan.policy_sha256 });
+    installationStage = 'ready';
+    notify('sdk_route_ready', {});
 }
 function installModule(module) {
     const spec = plan.modules.find(item => item.name.toLowerCase() === module.name.toLowerCase());
-    if (failed === 'late_ready' || spec === undefined || installed.has(spec.name)) return;
+    event('module_seen', { name: module.name, matched: spec !== undefined });
+    if (spec === undefined) return;
+    const state = moduleStates.get(spec.name.toLowerCase());
+    if (installed.has(spec.name)) return;
+    if (failed !== null) { state.stage = 'aborted_after_failure'; return; }
+    function phase(stage) {
+        state.stage = stage;
+        installationStage = stage;
+        event('module_stage', { name: spec.name, stage });
+    }
     try {
+        if (Date.now() >= plan.expires_unix_ms) throw new Error('expired_configuration');
+        phase('validate_identity');
         if (normalize(module.path) !== normalize(spec.path) || fileHash(module.path) !== spec.sha256) {
             throw new Error('module_identity_mismatch');
         }
+        phase('resolve_entries');
         if (spec.string_api !== undefined) {
             const functions = {};
             for (const [name, definition] of Object.entries(spec.string_api)) functions[name] = target(module, definition);
@@ -161,14 +203,22 @@ function installModule(module) {
         if (new Set(entries.map(item => item[1].toString())).size !== entries.length) {
             throw new Error('shared_entry_rejected');
         }
-        if (plan.fixture_state?.module === module.name) {
+        if (plan.fixture_state?.module.toLowerCase() === module.name.toLowerCase()) {
             fixtureState = new NativeFunction(target(module, plan.fixture_state), 'uint32', []);
         }
+        phase('install_hooks');
         for (const [entry, address] of entries) installBoundary(entry, address);
         installed.add(spec.name);
+        state.stage = 'installed';
         event('module_installed', { name: spec.name, sha256: spec.sha256 });
+        event('module_pending', { names: pending() });
+        installationStage = pending().length ? 'waiting_modules' : 'await_watcher_armed';
         maybeReady();
-    } catch (error) { fail(error.message); }
+    } catch (error) {
+        state.error = error.message;
+        event('module_validation_failed', { name: spec.name, stage: state.stage, code: error.message });
+        fail(error.message);
+    }
 }
 function fileLabel(relative) {
     return plan.public_files.includes(relative) ? { file: relative } :
@@ -237,11 +287,25 @@ if (Process.platform !== 'windows' || Process.arch !== 'x64' || Process.id !== p
 }
 // Existing SDK modules mean early export calls may have happened. No historical reset.
 if (plan.early_modules.some(name => Process.findModuleByName(name) !== null)) fail('late_ready');
-if (failed === null) installFileEvents();
+if (failed === null) {
+    installationStage = 'install_file_hooks';
+    event('installation_stage', { stage: installationStage });
+    installFileEvents();
+}
+installationStage = failed === null ? 'install_module_listener' : 'failed';
 const modules = Process.attachModuleObserver({ onAdded: installModule,
     onRemoved(module) { if (plan.modules.some(item => item.name.toLowerCase() === module.name.toLowerCase())) fail('module_unloaded'); } });
+if (failed === null) {
+    armed = true;
+    installationStage = 'waiting_modules';
+    event('watcher_armed', { pending: pending() });
+    notify('sdk_route_armed', { pending: pending() });
+    maybeReady();
+}
 rpc.exports = {
-    receipt() { return { ready, failed, pid: Process.id, run_id: plan.run_id, policy_sha256: plan.policy_sha256, events }; },
+    receipt() { return { watcher_armed: armed, ready, failed, installation_stage: installationStage,
+        modules: Array.from(moduleStates.values()), pending: pending(), pid: Process.id,
+        run_id: plan.run_id, policy_sha256: plan.policy_sha256, events }; },
     stop() {
         modules.detach();
         for (const hook of hooks) hook.detach();

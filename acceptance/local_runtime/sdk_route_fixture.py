@@ -22,7 +22,7 @@ from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
-         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module')
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy')
 EXPECTED = {'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
             'late_ready': 'late_ready', 'wrong_build': 'module_identity_mismatch',
@@ -79,6 +79,7 @@ def one_case(frida, executable, gadget, work, case, policy):
             start_error = None
             try:
                 observer.start()
+                observer.wait_ready(time.monotonic() + 8)
             except Exception as error:
                 start_error = str(error)
             startup_failure = case in ('late_ready', 'late_module', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration')
@@ -106,16 +107,30 @@ def one_case(frida, executable, gadget, work, case, policy):
                 if [row.get('index') for row in observed['events'] if row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
                     raise RuntimeError('native_action_index_missing')
                 converted = [row for row in observed['events'] if row['kind'] == 'converted']
-                if case in ('positive', 'local_unavailable'):
+                if case in ('positive', 'network_fields_privacy', 'local_unavailable'):
                     if observed['failed'] is not None or len(converted) != 1:
                         raise RuntimeError('registered_original_not_converted')
-                    if case == 'positive' and (native['consumed'] is not True or
+                    if case in ('positive', 'network_fields_privacy') and (native['consumed'] is not True or
                             native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
                         raise RuntimeError('native_client_did_not_consume_local_response')
                     if case == 'local_unavailable' and native['consumed'] is not False:
                         raise RuntimeError('unavailable_local_target_was_not_rejected')
                 elif (observed['failed'] != EXPECTED[case] or converted or native['consumed'] is not False):
                     raise RuntimeError('negative_case_did_not_fail_closed')
+                if case == 'network_fields_privacy':
+                    config_event = next(row for row in observed['events'] if row['kind'] == 'configuration')
+                    expected_targets = {
+                        'routerUrl': 'https://router.fixture.invalid/start?token=private-route',
+                        'gameServerUrl': 'https://user:pass@game.fixture.invalid/account?signature=secret',
+                        'sdkServerUrl': 'https://sdk.fixture.invalid/{platform}/',
+                        'u8ServerUrl': 'https://u8.fixture.invalid/{0}/token?nonce=sdk-secret'}
+                    if config_event['private_network_targets'] != expected_targets:
+                        raise RuntimeError('private_allowlisted_targets_missing_or_extra')
+                    if any(config_event['network_targets'][name]['present'] for name in ('configUrl', 'hotUpdateUrl', 'versionUrl')):
+                        raise RuntimeError('absent_sdk_target_was_inferred')
+                    public = json.dumps(outcome['observation'])
+                    if any(secret in public for secret in ('private-route', 'user:pass', 'signature=secret', 'sdk-secret', 'not-collected', 'private-value')):
+                        raise RuntimeError('public_sdk_target_secret_leak')
                 outcome['native'] = native
                 outcome['actual_file_cycle_under_1ms'] = native['file_ticks'] * 1000 < identity['qpc_frequency']
             try:
@@ -183,7 +198,7 @@ def run(package, compiler, root):
             'local': 'http://127.0.0.1:' + str(port) + '/ark50-fixture/shared'}]}
         for case in CASES:
             cases.append(one_case(frida, executable, gadget, work, case, policy))
-        if requests != [{'method': 'GET', 'path': '/ark50-fixture/shared', 'status': 200, 'bytes': len(HTTP_BODY)}]:
+        if requests != [{'method': 'GET', 'path': '/ark50-fixture/shared', 'status': 200, 'bytes': len(HTTP_BODY)}] * 2:
             raise RuntimeError('server_saw_missing_or_extra_requests')
     cases.append(one_case(frida, executable, gadget, work, 'local_unavailable', policy))
     captured = one_case(frida, executable, gadget, work, 'candidate_capture_only',

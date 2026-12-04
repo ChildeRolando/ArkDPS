@@ -331,13 +331,13 @@ SDK 文件来源有以下磁盘引用：U8SDK `0x4f600` 拼出 `/U8Data/config/u
 
 #### 窄 SDK 观察器与冻结执行
 
-`acceptance/local_runtime/sdk_route_probe.js` 已实现两个唯一字符串返回边界的观察。配置只公开字段结构、类型、长度和 SHA-256；版本 URL 的完整原值留在私有回执，公开目标去除查询参数。只有冻结 policy 精确登记的原始完整 URL 可以替换成数字回环 HTTP URL。未知目标、空/非法配置、异常字符串长度、过期配置和晚 READY 都失败；覆盖的返回边界不会保留原始外部目标。这个保证限于登记的返回边界，未声称隔离 SDK 的所有其它联网途径。
+`acceptance/local_runtime/sdk_route_probe.js` 已实现两个唯一字符串返回边界的观察。配置只公开字段结构、类型、长度和 SHA-256；仅提取已证实的 networkOptions 七个 URL 字段（routerUrl/gameServerUrl/sdkServerUrl/u8ServerUrl/hotUpdateUrl/configUrl/versionUrl），完整地址/模板留在 private_network_targets，字段缺席单列 present=false。其它账号、支付和令牌字段不采原值。版本 URL 的完整原值留在私有回执，公开目标去除查询参数/凭据或只留长度摘要。公开回执递归剥离所有 private_ 字段。只有冻结 policy 精确登记的原始完整 URL 可以替换成数字回环 HTTP URL。未知目标、空/非法配置、异常字符串长度、过期配置和晚 READY 都失败；覆盖的返回边界不会保留原始外部目标。这个保证限于登记的返回边界，未声称隔离 SDK 的所有其它联网途径。
 
 `sdk_route_inputs.py` 从固定 PE 生成模块/入口指纹，拒绝未知模块哈希和共享入口。String 的长度、字符及新建/保留通过登记的 C API，hgsdk 三项导出只记调用序号，不解码参数。源码还登记 U8SDK 的 PreInit 实现体 `0x67e00`，因为 InitLibrary 会直接调用它、跳过命名 PreInit 包装。实际游戏的 String/GC 调用、SDK 时序及返回值仍须实测；原生夹具的等价 API 不证明游戏 GC 行为。
 
 `sdk_route_client.py` 在正常 UAC owner 启动客户端之前布防 NativePcFridaRuntime，收到私有 root-created 记录后复核原生 PID、出生、父进程和映像。它只向运行时暴露这一出生，不扫描/附着已有游戏。会话复用现有 token 认证、普通 Windows DLL loader 和保留/释放生命周期，使用 `create_script → handler → load`，不启动战斗观察器。加载超时不会丢掉仍活跃的脚本所有权。
 
-父 owner 保留原启动句柄和原子启动锁，先完成同 SID/17 项输入及已知 HKCU/LocalLow 备份。控制器发出与 run/PID/出生绑定的停止请求后，父 owner 仅结束自己的 root、确认退出，随后释放脚本和认证会话。观察限 25 秒，owner 原限 45 秒，root 退出等待 10 秒，控制器清理等待最多 40 秒。阻塞的 ReadFile 可能持有 onLeave，因此进程退出必须先于会话释放。保留私有备份，不自动覆盖恢复用户此后产生的状态；未登记 SDK 子进程不附着、不终止，也不声明整棵进程树已清理。
+父 owner 保留原启动句柄和原子启动锁，先完成同 SID/17 项输入及已知 HKCU/LocalLow 备份。控制器发出与 run/PID/出生绑定的停止请求后，父 owner 仅结束自己的 root、确认退出，随后释放脚本和认证会话。从收到原生 root 记录起，加载、全模块等待及后续观察共用 25 秒总期限，owner 原限 45 秒，root 退出等待 10 秒，控制器清理等待最多 40 秒。阻塞的 ReadFile 可能持有 onLeave，因此进程退出必须先于会话释放。保留私有备份，不自动覆盖恢复用户此后产生的状态；未登记 SDK 子进程不附着、不终止，也不声明整棵进程树已清理。
 
 文件事件来自本进程 CreateFileW/ReadFile/CloseHandle，关联允许 SDK 目录下的句柄、返回结果、读取字节和 QPC。相邻未知文件名在公开回执中散列，完整路径只留私有。未跟踪 NtCreateFile、映射读取及异步完成；零命中不能证明 SDK 没读文件。READY 只代表脚本已布防。只有实际初始化调用在 READY 后、并取得配置和版本返回事件，才形成完整测量；模块预载或缺事件只能报告覆盖不足。DLL loader/静态初始化在模块通知前的活动仍未证明。
 
@@ -348,7 +348,7 @@ $package = 'D:/ArkDPS-ARK40/CN-2.8.01/ark41-prepare-rc56-332e67a/A/ArkDPS'
 & "$package/python/python.exe" -B acceptance/local_runtime/sdk_route_fixture.py --package $package --compiler 'C:/msys64/ucrt64/bin/g++.exe' --run-root '<独立夹具输出>'
 ```
 
-当前源码在真实 Frida 会话的 14 个全新自有进程通过：登记目标转换及本地响应消费；空字符串/空对象、非法 JSON、畸形长度、错误目标、错误模块/构建/出生、过期配置、初始化已发生、模块已预载，以及本地不可用。入口事件来自原生调用，文件 nonce/句柄/实读量与原生 QPC 独立对账；没有用 JSON 回放或手工 send 冒充入口。版本函数先返回原始 HTTPS 目标，消费者只在同一脚本替换后才读到本地 33 字节响应。各场景使用同一脚本；空 routes 的候选 policy 另经真实原生拒绝场景验证。SDK 脚本不授予 runtime_ready。2676171 的旧短事件成果保留。
+9a707ad 的历史源码在真实 Frida 会话的 14 个全新自有进程通过：登记目标转换及本地响应消费；空字符串/空对象、非法 JSON、畸形长度、错误目标、错误模块/构建/出生、过期配置、初始化已发生、模块已预载，以及本地不可用。入口事件来自原生调用，文件 nonce/句柄/实读量与原生 QPC 独立对账；没有用 JSON 回放或手工 send 冒充入口。版本函数先返回原始 HTTPS 目标，消费者只在同一脚本替换后才读到本地 33 字节响应。各场景使用同一脚本；空 routes 的候选 policy 另经真实原生拒绝场景验证。SDK 脚本不授予 runtime_ready。2676171 的旧短事件成果保留。
 
 `prepare_sdk_route.py` 只生成新轮次代码/配置包，核对 17 项游戏输入，冻结脚本、入口、SDK、policy、Gadget、代码依赖及准备包 Python/Frida 的哈希。它不复制游戏资源、不运行客户端。源码只接受已登记构建，不能用目录名或新读出的未知哈希放行。policy 默认空 routes，用于捕获并拒绝尚未登记的版本目标；没有将自有候选 URL 冒充实际客户端值。配置期限 120–3600 秒，默认 900 秒。
 
@@ -361,6 +361,20 @@ python -B acceptance/local_runtime/prepare_sdk_route.py --ttl-seconds 900
 本轮原冻结包为 `host-direct-normal-c634f8bc-31b0-444d-8d4a-2b16b9ed901d`，plan SHA 为 `d368bbf959993b3b96b0ea57d4993d0ca2636a9586fee642b4e16152ad92d7dd`，脚本 SHA 为 `0489881b23f47fc22d3d807aeff12a199d9c853f94f69bcc409bb31e5a7e2a03`，空 routes policy SHA 为 `62c6040adce04a6083fac8206dffcb069545c15b4d3811e503930bf9cbe8e7f5`。其对应原生矩阵 13/13 通过，78 项包内文件与 35 项既有 Python 文件冻结，包内控制器从准备版 Python 成功导入。这个未消费的包保持原样；源码后续收尾的晚加载、内部 PreInit、完整测量和命令修复没有回写它，当前源码矩阵另留脚本哈希。
 
 执行器 11:11:36Z 的正常 RunAs 在返回句柄前报 `0xc0000142`。监督者在正常会话再次预检通过，于 11:14:47Z 进入 Windows UAC，11:17:01Z 返回“操作已被用户取消”。不推断取消来自点击还是超时。这不是自动审批审查拒绝。attempt、private 和 SDK summary 均未创建，游戏/SDK/Gadget 没有启动，包未消费。停止自动重试；待用户方便处理系统弹窗后由监督者安排一次。若届时已过期，按同候选和同版输入重建计划，不能原地放宽期限或哈希。
+
+2026-12-05 续作取代上述 UAC 等待状态：监督者的 3221db83 新轮已经正常通过 UAC、17 项输入与产品状态备份，普通 Gadget loader 完成验证（0.169 秒）。约 9.2 秒退出来自控制器的 sdk_route_ready_timeout → stop-request，而不是游戏自然早退或 ACE/API 拒绝。GameAssembly 首次宿主采样约 8.75 秒，仅说明旧 8 秒握手不足以代表模块加载完成，不推定未采样 SDK 的读取行为。
+
+当前实现分开两项协议：watcher_armed 只在文件钩子与模块监听安装后确认；全模块 READY 仍要求所有登记模块的路径、哈希、入口均验证并安装成功。8 秒只保护脚本安装/armed 握手，不等待三 DLL 到齐。控制器按消息类型处理 progress/armed/ready/failed/JS error；模块等待使用原 25 秒总期限，不从 READY 重新计时。回执记录 module_seen（含未匹配）、安装阶段、installed/pending，区分等待加载、校验失败、JS 异常与模块总期限；不将 armed 或空 events 追认为完整覆盖。
+
+`sdk_route_modules_fixture.py` 使用真实三模块（自有 EXE + 两个 LoadLibrary DLL）和同一脚本/控制器。7 项通过：实际延迟超过 8 秒、永不到齐、大小写、初始化内加载依赖、模块/入口指纹错误及真实 JS 异常。延迟场景 armed 后原生 QPC 测得 8.512 秒才加载第一 DLL，随后全模块 READY 才允许 SDK 调用和本地响应消费；missing_module 以约 3 秒夹具期限失败并保留 pending。嵌套场景顺序为 SDK DLL 安装 → InitLibrary 入口 → late_ready 拒绝 → 依赖 DLL 的 module_seen，不能获得 READY；如果真实 SDK 同样只在初始化内部加载另一个必需模块，此严格条件仍会失败，需要据真实序列继续研究，不能静默放宽。模块通知前 loader/静态初始化仍未证覆盖。
+
+```powershell
+& "$package/python/python.exe" -B acceptance/local_runtime/sdk_route_modules_fixture.py --package $package --compiler 'C:/msys64/ucrt64/bin/g++.exe' --run-root '<独立多 DLL 夹具输出>'
+```
+
+当前 SDK 返回矩阵增加 network_fields_privacy，15 项通过：同一原生配置返回确实留存四个白名单 URL/模板，三个缺席字段保持缺席，公开回执没有原始查询秘密、凭据或非白名单字段值。两个矩阵共享脚本 SHA `6ebdca86b7819eaf9d51863144da63a225e4ad0192ccce4abd12558622c0f08b`，不由 fixture 授予真实 runtime_ready。
+
+准备器仅给 Windows PowerShell 子进程指定标准 WindowsPS 模块路径，避免继承宿主路径导致 Get-FileHash 无法加载。回归用自有临时冲突 Utility 模块实际重现子进程失败，再以同一命令和局部 env 验证 SHA 成功；父环境、全局 PSModulePath、执行策略和 profile 均不改。新轮次必须重新冻结，不复用 9a707ad 原包或 3221 消费回执。本次编码执行器不触发 UAC/游戏，由监督者正常会话进行有新增测量目的的实际采集。
 
 生命周期测试同时保留 2026-11-25 的 `e58fb8…` 历史快照，并为校验后 V080 新增 `b441c2…` 的独立磁盘快照。当前已核实的 D 副本按新 SHA 严格比较；不再将变化的原安装路径与旧快照强行判等，原构建准入表不变。
 
