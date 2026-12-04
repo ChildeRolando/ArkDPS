@@ -175,12 +175,7 @@ class _Previous:
                 record['inputs'] = {name: header['files'][name] for name in record['paths']
                                     if name in header['files']}
         warnings = {_warn_key(warning) for warning in header.get('warnings', [])}
-        for category, native_id, _ in values:
-            if category == 'stage':
-                continue
-            for field, missing in (('display', 'name'), ('portrait', 'portrait')):
-                if not _has_value((category, native_id, field), values):
-                    warnings.add((f'missing_{missing}', category, native_id, field, f'no usable {missing}'))
+        warnings.update(_warn_key(warning) for warning in _missing(values, origins, {}, {}, set()))
         return dict(manifest=manifest, version=snapshot.version, values=values, origins=origins,
                     sources=sources, atlases=atlases, uncategorized_portraits=uncategorized,
                     warnings=warnings, invalid=False)
@@ -406,12 +401,22 @@ def _merge(claims, previous, warnings):
                 warnings.append(_warning('conflict', present, sources,
                                          'alias and native level claim the same ID', fallback))
 
-    # Restore reliable native stages before resolving their existing aliases.
-    restored_stages = {key: raw_key for key, raw_key in displaced_stages.items()
-                       if not _has_value(('stage', values[key], 'display'), values)}
-    rejected_overlaps.update(restored_stages)
-    for raw_key in restored_stages.values():
-        values[raw_key], origins[raw_key] = previous.values[raw_key], previous.origins[raw_key]
+    # Decide target stages first: rejecting their edits can make dependent aliases usable.
+    # Cycles retain their own reliable native names; aliases entering a cycle can then use them.
+    pending = dict(displaced_stages)
+    while pending:
+        trail, visited = [], set()
+        key = next(iter(pending))
+        while key in pending and key not in visited:
+            trail.append(key)
+            visited.add(key)
+            key = ('stage', values[key], 'alias')
+        cycle = set(trail[trail.index(key):]) if key in visited else set()
+        for alias_key in reversed(trail):
+            raw_key = pending.pop(alias_key)
+            if alias_key in cycle or not _has_value(('stage', values[alias_key], 'display'), values):
+                rejected_overlaps.add(alias_key)
+                values[raw_key], origins[raw_key] = previous.values[raw_key], previous.origins[raw_key]
 
     for key, target in tuple(values.items()):
         category, alias, field = key

@@ -235,6 +235,80 @@ def test_unresolved_reviewed_alias_keeps_previous_native_stage_and_aliases(tmp_p
     assert result['differences']['stage']['changed'] == []
 
 
+@pytest.mark.parametrize('reverse_edits', [False, True])
+@pytest.mark.parametrize('targets, labels, rejected', [
+    (['b', 'missing'], ['Old B', 'Old B'], ['b']),
+    (['b', 'c', 'missing'], ['Old A', 'Old C', 'Old C'], ['a', 'c']),
+    (['b', 'a'], ['Old A', 'Old B'], ['a', 'b']),
+    (['b', 'c', 'b'], ['Old B', 'Old B', 'Old C'], ['b', 'c']),
+])
+def test_reviewed_aliases_use_restored_native_targets(tmp_path, reverse_edits, targets, labels, rejected):
+    ids = {key: f'Activities/Fixture/level_review_{key}' for key in ['a', 'b', 'c', 'missing']}
+    keys = list('abc'[:len(targets)])
+    source = lock(tmp_path, 'old-stages', 'stages', {'stages': {
+        f'old_{key}': dict(levelId=ids[key], name=f'Old {key.upper()}') for key in keys}})
+    old = tmp_path / 'old'
+    baseline = update_game_assets(TARGET, [source], old)
+    assert baseline['error'] is None
+    edits = [dict(id=ids[key], category='stage', alias_of=ids[target], basis=f'proof {key}',
+                  reviewed_by='fixture reviewer') for key, target in zip(keys, targets)]
+    review = dict(version='review-1', edits=edits[::-1] if reverse_edits else edits)
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [], candidate, previous_root=old, revisions=review,
+                                expected={'stage': [ids[key] for key in keys]})
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.load_snapshot(candidate)
+    assert [snapshot.resolve_stage(ids[key]).name for key in keys] == labels
+    diagnostics = {w['id']: w for w in result['warnings'] if w['code'] == 'missing_name'}
+    assert set(diagnostics) == {ids[key] if key in rejected else f'old_{key}' for key in keys}
+    for key in rejected:
+        diagnostic = diagnostics[ids[key]]
+        assert diagnostic['fallback'] == 'previous_stage'
+        assert [result['sources'][ref]['basis'] for ref in diagnostic['sources']] == [f'proof {key}']
+        assert snapshot.resolve_stage(f'old_{key}').name == f'Old {key.upper()}'
+    assert result['coverage']['categories']['stage']['matched'] == []
+    assert game_assets.load_snapshot(old).version == baseline['version']
+    replay = update_game_assets(TARGET, [], tmp_path / 'replay', previous_root=old,
+                               revisions=dict(review, edits=review['edits'][::-1]),
+                               expected={'stage': [ids[key] for key in keys]})
+    assert replay['version'] == result['version']
+    assert replay['warnings'] == result['warnings']
+    retained = update_game_assets(TARGET, [], tmp_path / 'retained', previous_root=candidate)
+    assert retained['error'] is None
+    assert [game_assets.load_snapshot(tmp_path / 'retained').resolve_stage(ids[key]).name
+            for key in keys] == labels
+
+
+@pytest.mark.parametrize('bundled', [False, True])
+@pytest.mark.parametrize('with_expected', [False, True])
+def test_legacy_stage_missing_names_remain_existing(tmp_path, bundled, with_expected):
+    old = Path(__file__).resolve().parents[1] if bundled else tmp_path / 'old'
+    if bundled:
+        old_ids = ['Obt/Guide/level_guide_01', 'Obt/Guide/level_guide_02']
+    else:
+        write_snapshot(old, stage_name='')
+        old_ids = [STAGE]
+    header = json.loads((old / MANIFEST).read_bytes())
+    assert 'warnings' not in header
+    previous = game_assets.load_snapshot(old)
+    assert all(previous.resolve_stage(native_id).name == '' for native_id in old_ids)
+    new_id = 'Activities/Fixture/level_new_nameless'
+    source = lock(tmp_path, 'new-stage', 'stages', {'stages': {new_id: dict(levelId=new_id)}})
+    expected = {'stage': [*old_ids, new_id]} if with_expected else None
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [source], candidate, previous_root=old, expected=expected)
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.load_snapshot(candidate)
+    diagnostics = warnings(result)
+    for native_id in old_ids:
+        assert snapshot.resolve_stage(native_id).label == previous.resolve_stage(native_id).label
+        assert diagnostics['missing_name', native_id]['age'] == 'existing'
+        assert dict(id=native_id, code='missing_name', age='existing') in result['differences']['stage']['missing']
+    assert diagnostics['missing_name', new_id]['age'] == 'new'
+    assert dict(id=new_id, code='missing_name', age='new') in result['differences']['stage']['missing']
+    assert game_assets.load_snapshot(old).version == previous.version
+
+
 @pytest.mark.parametrize('availability, secondary_available', [
     ('unverified', True), ('unverified', False), (None, True),
 ])
