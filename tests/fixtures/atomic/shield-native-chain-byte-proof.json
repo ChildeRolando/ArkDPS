@@ -1,0 +1,804 @@
+{
+  "version": 1,
+  "domain": "pinned_stock_call_copy_schedule_not_Unity_simulation",
+  "pe_sha256": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+  "metadata_sha256": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+  "methods": {
+    "0x116dba0": {
+      "owner": "Torappu.Battle.Action.Nodes.BlockDamage",
+      "method": "Execute",
+      "argc": 3,
+      "slot": 6,
+      "end_rva": "0x116e450",
+      "bytes_sha256": "5b01c7da7f9d5928231a0199eb9f40cec9e19d40296022b4096a13d38755d2c7",
+      "direct_calls": [],
+      "indirect_calls": []
+    },
+    "0x116e4f0": {
+      "owner": "Torappu.Battle.Action.Nodes.BlockDamage",
+      "method": "_AssignDynamicVar",
+      "argc": 4,
+      "slot": 65535,
+      "end_rva": "0x116e6f0",
+      "bytes_sha256": "6ede0e28fb42752641700e720f4660bca53baafa34a69898dfe30d28562e9de5",
+      "direct_calls": [],
+      "indirect_calls": []
+    },
+    "0x6c7170": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "OnTakeDamage",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6c7320",
+      "bytes_sha256": "64e98c8d5aa73a7fc5336be122b520ff76acfa65bacbb198bca1f2ca2e79cce8",
+      "direct_calls": [
+        "1806c7193:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c71b2:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c71e0:     \tcallq\t0x1806cc4c0 <il2cpp+0x1aa4c0>",
+        "1806c720a:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6e1870": {
+      "owner": "Torappu.Battle.Buff.BuffContainer",
+      "method": "OnBlockDamage",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6e1c20",
+      "bytes_sha256": "7d3a2cb386c98a494847899581d4ab8c26f87914328b8425d4b50487e548484e",
+      "direct_calls": [
+        "1806e18a5:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806e18b1:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806e18bd:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806e18c9:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806e18d5:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806e18e1:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806e1928:     \tcallq\t0x1806f1400 <il2cpp+0x1cf400>",
+        "1806e193a:     \tcallq\t0x1806f2e80 <il2cpp+0x1d0e80>",
+        "1806e194d:     \tcallq\t0x180708f80 <il2cpp+0x1e6f80>",
+        "1806e19ba:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806e19ee:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "1806e1a31:     \tcallq\t0x180460280 <SystemNative_UTime+0x2d20>",
+        "1806e1a77:     \tcallq\t0x1806cfeb0 <il2cpp+0x1adeb0>",
+        "1806e1b21:     \tcallq\t0x1807068d0 <il2cpp+0x1e48d0>",
+        "1806e1b2f:     \tcallq\t0x1806c3980 <il2cpp+0x1a1980>",
+        "1806e1b66:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806e1b71:     \tcallq\t0x180706030 <il2cpp+0x1e4030>",
+        "1806e1b8f:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806e1ba5:     \tcallq\t0x180706030 <il2cpp+0x1e4030>",
+        "1806e1bc1:     \tcallq\t0x1806f1610 <il2cpp+0x1cf610>",
+        "1806e1bf3:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806e1bf9:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806e1bff:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806e1c05:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806e1c0b:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806e1c11:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "1806e1a4b:     \tcallq\t*%rax"
+      ]
+    },
+    "0x6ebed0": {
+      "owner": "Torappu.Battle.Buff.BuffContainer",
+      "method": "OnTakeDamage",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6ec280",
+      "bytes_sha256": "f9df6b42c4d546c18b6fccf852b66370f44cd013af2f2de4fa9c952f9fbdaa7e",
+      "direct_calls": [
+        "1806ebf05:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ebf11:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ebf1d:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ebf29:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ebf35:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ebf41:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ebf8d:     \tcallq\t0x1806f1400 <il2cpp+0x1cf400>",
+        "1806ebf9f:     \tcallq\t0x1806f2e80 <il2cpp+0x1d0e80>",
+        "1806ebfb2:     \tcallq\t0x180708f80 <il2cpp+0x1e6f80>",
+        "1806ec01a:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806ec04e:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "1806ec091:     \tcallq\t0x180460280 <SystemNative_UTime+0x2d20>",
+        "1806ec0d7:     \tcallq\t0x1806cfeb0 <il2cpp+0x1adeb0>",
+        "1806ec181:     \tcallq\t0x1807068d0 <il2cpp+0x1e48d0>",
+        "1806ec18f:     \tcallq\t0x1806c7170 <il2cpp+0x1a5170>",
+        "1806ec1c6:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806ec1d1:     \tcallq\t0x180706030 <il2cpp+0x1e4030>",
+        "1806ec1ef:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806ec205:     \tcallq\t0x180706030 <il2cpp+0x1e4030>",
+        "1806ec221:     \tcallq\t0x1806f1610 <il2cpp+0x1cf610>",
+        "1806ec253:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ec259:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ec25f:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806ec265:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806ec26b:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ec271:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "1806ec0ab:     \tcallq\t*%rax"
+      ]
+    },
+    "0x6c3980": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "OnBlockDamage",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6c3b30",
+      "bytes_sha256": "03ae440ab64007550eccd71f8d83ac63e12d5bc0b9a9ba44bc51dbb66e68732f",
+      "direct_calls": [
+        "1806c39a3:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c39c2:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c39f0:     \tcallq\t0x1806cc4c0 <il2cpp+0x1aa4c0>",
+        "1806c3a1a:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6ce230": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "_RunActions",
+      "argc": 2,
+      "slot": 65535,
+      "end_rva": "0x6ce7e0",
+      "bytes_sha256": "3a06cfd03f221d29077a022c7bc8875fe945c467a0d4269d9138881d0ef53baa",
+      "direct_calls": [
+        "1806ce26e:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ce27a:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ce286:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ce2aa:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806ce2ee:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806ce309:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ce324:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806ce34b:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806ce385:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806ce3f5:     \tcallq\t0x1806cfdc0 <il2cpp+0x1addc0>",
+        "1806ce46f:     \tcallq\t0x1806cddb0 <il2cpp+0x1abdb0>",
+        "1806ce4e7:     \tcallq\t0x1806b5840 <il2cpp+0x193840>",
+        "1806ce55c:     \tcallq\t0x1806b5840 <il2cpp+0x193840>",
+        "1806ce5aa:     \tcallq\t0x1806cddb0 <il2cpp+0x1abdb0>",
+        "1806ce62b:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806ce646:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806ce676:     \tcallq\t0x1806cd0a0 <il2cpp+0x1ab0a0>",
+        "1806ce6af:     \tcallq\t0x180678570 <il2cpp+0x156570>",
+        "1806ce6c8:     \tcallq\t0x180709130 <il2cpp+0x1e7130>",
+        "1806ce7c6:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806ce7cc:     \tcallq\t0x1804a6660 <mono_method_get_class+0x70>",
+        "1806ce7d2:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6cddb0": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "_RunActionsCore",
+      "argc": 3,
+      "slot": 65535,
+      "end_rva": "0x6ce230",
+      "bytes_sha256": "8860892dfefe7fa2fd8d7c86d928ad6e1a259660f16ca93152269d69bb6de4a1",
+      "direct_calls": [
+        "1806cddea:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cddf6:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cde0f:     \tcallq\t0x18051c1f0 <DllGetActivationFactory+0x52590>",
+        "1806cde24:     \tcallq\t0x18051c1f0 <DllGetActivationFactory+0x52590>",
+        "1806cde3c:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806cde62:     \tcallq\t0x1806cfa20 <il2cpp+0x1ada20>",
+        "1806cde75:     \tcallq\t0x180708f80 <il2cpp+0x1e6f80>",
+        "1806cde9d:     \tcallq\t0x180706720 <il2cpp+0x1e4720>",
+        "1806cdea7:     \tcallq\t0x1806d08c0 <il2cpp+0x1ae8c0>",
+        "1806cdeb7:     \tcallq\t0x180706a80 <il2cpp+0x1e4a80>",
+        "1806cdec5:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806cded5:     \tcallq\t0x180706b10 <il2cpp+0x1e4b10>",
+        "1806cdedf:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806cdefc:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "1806cdf20:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806cdf3d:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "1806cdf63:     \tcallq\t0x180706ba0 <il2cpp+0x1e4ba0>",
+        "1806cdf93:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806cdf9d:     \tcallq\t0x1806d08c0 <il2cpp+0x1ae8c0>",
+        "1806cdfbc:     \tcallq\t0x180678570 <il2cpp+0x156570>",
+        "1806cdfd8:     \tcallq\t0x180709130 <il2cpp+0x1e7130>",
+        "1806ce0c9:     \tcallq\t0x180706030 <il2cpp+0x1e4030>",
+        "1806ce0d7:     \tcallq\t0x180706030 <il2cpp+0x1e4030>",
+        "1806ce1ff:     \tcallq\t0x1804a6660 <mono_method_get_class+0x70>",
+        "1806ce205:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ce20a:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ce20f:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ce214:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ce219:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806ce21f:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806ce225:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "1806cdf15:     \tcallq\t*%rax",
+        "1806cdf56:     \tcallq\t*%rax"
+      ]
+    },
+    "0x709130": {
+      "owner": "Torappu.Battle.Context",
+      "method": "TakeSnapshot",
+      "argc": 0,
+      "slot": 65535,
+      "end_rva": "0x709420",
+      "bytes_sha256": "186e21cab20cbd2e6056b617564025595b54d586215e0d3fdb29fec46958b619",
+      "direct_calls": [
+        "180709153:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18070915f:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18070916b:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180709177:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180709183:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18070918f:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18070919b:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807091a7:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807091be:     \tcallq\t0x18051c1f0 <DllGetActivationFactory+0x52590>",
+        "1807091e5:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "18070920e:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "180709237:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "180709260:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "180709303:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "180709332:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "180709361:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "1807093d0:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "1807093fb:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "180709414:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x7068d0": {
+      "owner": "Torappu.Battle.Context.ChangeGuard",
+      "method": "set_modifier",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x7069f0",
+      "bytes_sha256": "45a340e57cc658ddc85786a38f32496fd09993a11c30557f029f40dd6679eb0b",
+      "direct_calls": [
+        "1807068f3:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807068ff:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807069dd:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x706030": {
+      "owner": "Torappu.Battle.Context.ChangeGuard",
+      "method": "Dispose",
+      "argc": 0,
+      "slot": 65535,
+      "end_rva": "0x7061c0",
+      "bytes_sha256": "1339a2ab9ccdf00475e0583a4bd511e76a087222e5ec90508d11ab61054e27fa",
+      "direct_calls": [
+        "180706055:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180706061:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18070606d:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180706079:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180706085:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180706091:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18070609d:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807060a9:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807061ae:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6cc4c0": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "_IsActionValid",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6cc5a0",
+      "bytes_sha256": "56c8926bd7f61bef2288888fccc3b3fb93b8010b5c7f988788746528604b8afd",
+      "direct_calls": [
+        "1806cc4df:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cc4eb:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cc4f7:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cc516:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806cc58d:     \tcallq\t0x1804a6660 <mono_method_get_class+0x70>",
+        "1806cc593:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x10fecc0": {
+      "owner": "Torappu.Battle.Action.Nodes.FinishBuff",
+      "method": "Execute",
+      "argc": 3,
+      "slot": 6,
+      "end_rva": "0x10fed90",
+      "bytes_sha256": "ce84fd55eae0ba1ca3b22f5e43705334228b804268944b33b0395dcaad156495",
+      "direct_calls": [],
+      "indirect_calls": []
+    },
+    "0x6c18f0": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "MarkFinish",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6c1c00",
+      "bytes_sha256": "1ab42347d7ea872373aaa7cc1f026d2b85cf88fc2583457dc00ea96415f1c51b",
+      "direct_calls": [
+        "1806c1919:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c1925:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c194c:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c19b0:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806c19c8:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c19ee:     \tcallq\t0x1806cc4c0 <il2cpp+0x1aa4c0>",
+        "1806c1a25:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>",
+        "1806c1a42:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c1a61:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c1a8b:     \tcallq\t0x1806cec30 <il2cpp+0x1acc30>",
+        "1806c1af4:     \tcallq\t0x1806c0390 <il2cpp+0x19e390>",
+        "1806c1b1a:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c1b45:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c1b7f:     \tcallq\t0x1806f12f0 <il2cpp+0x1cf2f0>",
+        "1806c1b97:     \tcallq\t0x1806f9f20 <il2cpp+0x1d7f20>",
+        "1806c1bec:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806c1bf2:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6f1610": {
+      "owner": "Torappu.Battle.Buff.BuffContainer",
+      "method": "_CheckFinishedBuffs",
+      "argc": 0,
+      "slot": 65535,
+      "end_rva": "0x6f1a50",
+      "bytes_sha256": "8861fb10451ed02edab8c96132897f935b3971378173c96179bea5f6c34daa1c",
+      "direct_calls": [
+        "1806f1637:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1643:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f164f:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f165b:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1667:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1673:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f167f:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f171a:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806f174e:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "1806f178d:     \tcallq\t0x180460280 <SystemNative_UTime+0x2d20>",
+        "1806f17f4:     \tcallq\t0x1806cff40 <il2cpp+0x1adf40>",
+        "1806f180a:     \tcallq\t0x1806f2940 <il2cpp+0x1d0940>",
+        "1806f1814:     \tcallq\t0x1806d03b0 <il2cpp+0x1ae3b0>",
+        "1806f1834:     \tcallq\t0x1806d03b0 <il2cpp+0x1ae3b0>",
+        "1806f1875:     \tcallq\t0x1806f9ca0 <il2cpp+0x1d7ca0>",
+        "1806f1891:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806f18af:     \tcallq\t0x180005310 <.text+0x4310>",
+        "1806f18f9:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1905:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1911:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f191d:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1929:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1935:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f1a1d:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806f1a23:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806f1a28:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806f1a2d:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806f1a33:     \tcallq\t0x18048d310 <mono_gchandle_get_target+0x5e60>",
+        "1806f1a39:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>",
+        "1806f1a3f:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "1806f17a4:     \tcallq\t*%rax"
+      ]
+    },
+    "0x6f2940": {
+      "owner": "Torappu.Battle.Buff.BuffContainer",
+      "method": "_FinishAndRemoveBuff",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6f2a30",
+      "bytes_sha256": "4b56b7b87ffe90c812ff14f86fbab995d9284c97d0493da4c333fe933cec2e7b",
+      "direct_calls": [
+        "1806f2960:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f296c:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f29a6:     \tcallq\t0x1806f9820 <il2cpp+0x1d7820>",
+        "1806f29b9:     \tcallq\t0x1806cfdc0 <il2cpp+0x1addc0>",
+        "1806f29ef:     \tcallq\t0x1806f2a30 <il2cpp+0x1d0a30>",
+        "1806f2a1c:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6f2a30": {
+      "owner": "Torappu.Battle.Buff.BuffContainer",
+      "method": "_FinishBuff",
+      "argc": 4,
+      "slot": 65535,
+      "end_rva": "0x6f2ba0",
+      "bytes_sha256": "727b348fd23be300c3d966e5fc0d017aba48e7f16ec6e127316d5d1793b2aab7",
+      "direct_calls": [
+        "1806f2a62:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f2a6e:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f2a7a:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f2a86:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806f2ac3:     \tcallq\t0x1806c18f0 <il2cpp+0x19f8f0>",
+        "1806f2ad6:     \tcallq\t0x1806c4a00 <il2cpp+0x1a2a00>",
+        "1806f2aed:     \tcallq\t0x1806f2f60 <il2cpp+0x1d0f60>",
+        "1806f2b4d:     \tcallq\t0x180665470 <il2cpp+0x143470>",
+        "1806f2b92:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6c4a00": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "OnFinish",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x6c4b80",
+      "bytes_sha256": "a4a3fb7a2211c05d00d927788ffce19dd41d42c4d5367faef39a9905d7cd434f",
+      "direct_calls": [
+        "1806c4a23:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806c4a42:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806c4a80:     \tcallq\t0x1806c0390 <il2cpp+0x19e390>",
+        "1806c4a9f:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>",
+        "1806c4aa9:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806c4abc:     \tcallq\t0x1807457d0 <il2cpp+0x2237d0>",
+        "1806c4ad3:     \tcallq\t0x180684700 <il2cpp+0x162700>",
+        "1806c4ae4:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806c4af7:     \tcallq\t0x1807457d0 <il2cpp+0x2237d0>",
+        "1806c4b0a:     \tcallq\t0x180684660 <il2cpp+0x162660>",
+        "1806c4b14:     \tcallq\t0x1806d0430 <il2cpp+0x1ae430>",
+        "1806c4b2b:     \tcallq\t0x18073b700 <il2cpp+0x219700>",
+        "1806c4b75:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x655970": {
+      "owner": "Torappu.Battle.BattleController",
+      "method": "CreateEffect",
+      "argc": 4,
+      "slot": 65535,
+      "end_rva": "0x655af0",
+      "bytes_sha256": "a813c8d7d20ad6e1b3e74dd5f70cbaf39be73b4568b8896fbac19ff8f5ebe00f",
+      "direct_calls": [
+        "1806559a0:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806559ac:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806559cb:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806559fe:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180655a2c:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180655a98:     \tcallq\t0x180655af0 <il2cpp+0x133af0>",
+        "180655ae3:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "180655a45:     \tcallq\t*%rax"
+      ]
+    },
+    "0x655af0": {
+      "owner": "Torappu.Battle.BattleController",
+      "method": "CreateEffect",
+      "argc": 5,
+      "slot": 65535,
+      "end_rva": "0x655db0",
+      "bytes_sha256": "71373dd48f7b22a7ad7a10bd07ecf670cd7f16b084f6d4026198e7119306e352",
+      "direct_calls": [
+        "180655b20:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180655b2c:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180655b38:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180655b60:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180655b93:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180655bbe:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180655bf9:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180655c24:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180655c71:     \tcallq\t0x180967b50 <il2cpp+0x445b50>",
+        "180655c89:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180655cb3:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180655d9e:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "180655bdf:     \tcallq\t*%rax",
+        "180655c40:     \tcallq\t*%rax"
+      ]
+    },
+    "0xb4a040": {
+      "owner": "Torappu.Battle.Unit",
+      "method": "TryIgnoreEffect",
+      "argc": 1,
+      "slot": 108,
+      "end_rva": "0xb4a1e0",
+      "bytes_sha256": "36ca39e7e785e55d5dfd6558d15b3478d56fefd79d4c9e49afbef4b3591d2b87",
+      "direct_calls": [
+        "180b4a060:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180b4a06c:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180b4a078:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180b4a084:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180b4a0be:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180b4a0ec:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180b4a112:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180b4a145:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180b4a1a0:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180b4a1d7:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "180b4a0d7:     \tcallq\t*%rax",
+        "180b4a12b:     \tcallq\t*%rax",
+        "180b4a16b:     \tjmpq\t*%r9"
+      ]
+    },
+    "0xaf06c0": {
+      "owner": "Torappu.Battle.Enemy",
+      "method": "TryIgnoreEffect",
+      "argc": 1,
+      "slot": 108,
+      "end_rva": "0xaf0820",
+      "bytes_sha256": "dd504bbefece27d5b5d82facd0b72811bb4885a4b15bf6f9ebc6973ff7257e72",
+      "direct_calls": [
+        "180af06e0:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180af06ec:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180af070b:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180af073e:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180af076c:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180af079e:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180af07cd:     \tcallq\t0x1804612c0 <il2cpp_class_has_parent+0x920>",
+        "180af080e:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": [
+        "180af0757:     \tcallq\t*%rax",
+        "180af07b7:     \tcallq\t*%rax",
+        "180af07f3:     \tjmpq\t*%r9"
+      ]
+    },
+    "0x625d20": {
+      "owner": "Torappu.Battle.EmptyAnimator",
+      "method": "TryIgnoreEffect",
+      "argc": 1,
+      "slot": 40,
+      "end_rva": "0x625e80",
+      "bytes_sha256": "a19cf49dac4f70a809898e334265adc27639a8407dbbdde54d7c0e4517cddc23",
+      "direct_calls": [
+        "180625d40:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180625d4c:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180625d85:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180625d91:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180625dc3:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180625e2c:     \tcallq\t0x180625fb0 <il2cpp+0x103fb0>",
+        "180625e7a:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6968c0": {
+      "owner": "Torappu.Battle.UnitAnimator",
+      "method": "TryIgnoreEffect",
+      "argc": 1,
+      "slot": 40,
+      "end_rva": "0x696930",
+      "bytes_sha256": "eb41d10d7d5b93d13f6a19e0e0e66863d484467847dd38bac7c29b349260004b",
+      "direct_calls": [
+        "1806968e0:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>"
+      ],
+      "indirect_calls": []
+    },
+    "0x766220": {
+      "owner": "Torappu.Battle.Entity.SpController",
+      "method": "OnTakeDamage",
+      "argc": 1,
+      "slot": 65535,
+      "end_rva": "0x766350",
+      "bytes_sha256": "02db46c1cc1d91f181ff8c3ee8554678c22e8ac95c26d98595a92c232eead2eb",
+      "direct_calls": [
+        "180766240:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "18076624c:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180766258:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "180766264:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1807662a5:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1807662af:     \tcallq\t0x180954e20 <il2cpp+0x432e20>",
+        "1807662f9:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "180766341:     \tcallq\t0x1804a6660 <mono_method_get_class+0x70>",
+        "180766347:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6cf0f0": {
+      "owner": "Torappu.Battle.Buff",
+      "method": ".cctor",
+      "argc": 0,
+      "slot": 65535,
+      "end_rva": "0x6cf290",
+      "bytes_sha256": "1d589cb4e12e90fba4868f47701ba31da82c6c4d783a759c4836da2f382a587e",
+      "direct_calls": [
+        "1806cf106:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cf112:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cf11e:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cf12a:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cf136:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cf162:     \tcallq\t0x1804a6010 <il2cpp_value_box+0x90>",
+        "1806cf1a3:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "1806cf1b4:     \tcallq\t0x1804a6010 <il2cpp_value_box+0x90>",
+        "1806cf1f5:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>",
+        "1806cf20a:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806cf241:     \tcallq\t0x1806cb000 <il2cpp+0x1a9000>",
+        "1806cf26d:     \tcallq\t0x1804a5fa0 <il2cpp_value_box+0x20>"
+      ],
+      "indirect_calls": []
+    },
+    "0x6cb000": {
+      "owner": "Torappu.Battle.Buff",
+      "method": "_CreateEventReentryLimits",
+      "argc": 0,
+      "slot": 65535,
+      "end_rva": "0x6cb470",
+      "bytes_sha256": "d0f12df52fece5f0cdbaf1c44c3cc4191f64017ea2f4612d440b8fdf4183b572",
+      "direct_calls": [
+        "1806cb014:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cb020:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cb02c:     \tcallq\t0x1804a64c0 <il2cpp_get_exception_argument_null+0x2c0>",
+        "1806cb04b:     \tcallq\t0x1804a6700 <il2cpp_runtime_class_init>",
+        "1806cb07f:     \tcallq\t0x1804a6010 <il2cpp_value_box+0x90>",
+        "1806cb456:     \tcallq\t0x1804a6660 <mono_method_get_class+0x70>",
+        "1806cb45c:     \tcallq\t0x1804a6670 <mono_method_get_class+0x80>"
+      ],
+      "indirect_calls": []
+    }
+  },
+  "checked_edges": [
+    {
+      "method": "0x116dba0",
+      "site": "0x116dcf7",
+      "target": "0x954e20",
+      "instruction": "18116dcf7:     \tcallq\t0x180954e20 <il2cpp+0x432e20>"
+    },
+    {
+      "method": "0x116dba0",
+      "site": "0x116e00f",
+      "target": "0x116e4f0",
+      "instruction": "18116e00f:     \tcallq\t0x18116e4f0 <il2cpp+0xc4c4f0>"
+    },
+    {
+      "method": "0x116dba0",
+      "site": "0x116e17d",
+      "target": "0x73b470",
+      "instruction": "18116e17d:     \tcallq\t0x18073b470 <il2cpp+0x219470>"
+    },
+    {
+      "method": "0x116dba0",
+      "site": "0x116e228",
+      "target": "0x73b470",
+      "instruction": "18116e228:     \tcallq\t0x18073b470 <il2cpp+0x219470>"
+    },
+    {
+      "method": "0x6c7170",
+      "site": "0x6c71e0",
+      "target": "0x6cc4c0",
+      "instruction": "1806c71e0:     \tcallq\t0x1806cc4c0 <il2cpp+0x1aa4c0>"
+    },
+    {
+      "method": "0x6c7170",
+      "site": "0x6c720a",
+      "target": "0x6ce230",
+      "instruction": "1806c720a:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>"
+    },
+    {
+      "method": "0x6e1870",
+      "site": "0x6e1b21",
+      "target": "0x7068d0",
+      "instruction": "1806e1b21:     \tcallq\t0x1807068d0 <il2cpp+0x1e48d0>"
+    },
+    {
+      "method": "0x6e1870",
+      "site": "0x6e1b2f",
+      "target": "0x6c3980",
+      "instruction": "1806e1b2f:     \tcallq\t0x1806c3980 <il2cpp+0x1a1980>"
+    },
+    {
+      "method": "0x6e1870",
+      "site": "0x6e1b71",
+      "target": "0x706030",
+      "instruction": "1806e1b71:     \tcallq\t0x180706030 <il2cpp+0x1e4030>"
+    },
+    {
+      "method": "0x6e1870",
+      "site": "0x6e1bc1",
+      "target": "0x6f1610",
+      "instruction": "1806e1bc1:     \tcallq\t0x1806f1610 <il2cpp+0x1cf610>"
+    },
+    {
+      "method": "0x6ebed0",
+      "site": "0x6ec181",
+      "target": "0x7068d0",
+      "instruction": "1806ec181:     \tcallq\t0x1807068d0 <il2cpp+0x1e48d0>"
+    },
+    {
+      "method": "0x6ebed0",
+      "site": "0x6ec18f",
+      "target": "0x6c7170",
+      "instruction": "1806ec18f:     \tcallq\t0x1806c7170 <il2cpp+0x1a5170>"
+    },
+    {
+      "method": "0x6ebed0",
+      "site": "0x6ec1d1",
+      "target": "0x706030",
+      "instruction": "1806ec1d1:     \tcallq\t0x180706030 <il2cpp+0x1e4030>"
+    },
+    {
+      "method": "0x6ebed0",
+      "site": "0x6ec221",
+      "target": "0x6f1610",
+      "instruction": "1806ec221:     \tcallq\t0x1806f1610 <il2cpp+0x1cf610>"
+    },
+    {
+      "method": "0x6c18f0",
+      "site": "0x6c19ee",
+      "target": "0x6cc4c0",
+      "instruction": "1806c19ee:     \tcallq\t0x1806cc4c0 <il2cpp+0x1aa4c0>"
+    },
+    {
+      "method": "0x6c18f0",
+      "site": "0x6c1a25",
+      "target": "0x6ce230",
+      "instruction": "1806c1a25:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>"
+    },
+    {
+      "method": "0x6f1610",
+      "site": "0x6f180a",
+      "target": "0x6f2940",
+      "instruction": "1806f180a:     \tcallq\t0x1806f2940 <il2cpp+0x1d0940>"
+    },
+    {
+      "method": "0x6f2940",
+      "site": "0x6f29ef",
+      "target": "0x6f2a30",
+      "instruction": "1806f29ef:     \tcallq\t0x1806f2a30 <il2cpp+0x1d0a30>"
+    },
+    {
+      "method": "0x6f2a30",
+      "site": "0x6f2ac3",
+      "target": "0x6c18f0",
+      "instruction": "1806f2ac3:     \tcallq\t0x1806c18f0 <il2cpp+0x19f8f0>"
+    },
+    {
+      "method": "0x6f2a30",
+      "site": "0x6f2ad6",
+      "target": "0x6c4a00",
+      "instruction": "1806f2ad6:     \tcallq\t0x1806c4a00 <il2cpp+0x1a2a00>"
+    },
+    {
+      "method": "0x6c4a00",
+      "site": "0x6c4a9f",
+      "target": "0x6ce230",
+      "instruction": "1806c4a9f:     \tcallq\t0x1806ce230 <il2cpp+0x1ac230>"
+    }
+  ],
+  "event_hash": {
+    "rva": "0x479dcd0",
+    "raw_bytes_sha256": "824eac3be94d2421099e448d4847785d40d57fc02791b085f866f19eb3a81fde",
+    "semantics": "return int32 input unchanged"
+  },
+  "native_event_reentry": {
+    "enabled": true,
+    "array_count": 112,
+    "default_limit": 0,
+    "nonzero_limits": {
+      "5": 2,
+      "6": 2,
+      "7": 2,
+      "41": 2,
+      "8": 2,
+      "61": 2,
+      "10": 2,
+      "68": 2,
+      "11": 2,
+      "21": 2,
+      "85": 2,
+      "83": 2,
+      "22": 2,
+      "92": 2,
+      "14": 2,
+      "31": 2,
+      "73": 2,
+      "40": 2,
+      "15": 2,
+      "54": 2,
+      "27": 2,
+      "82": 2,
+      "98": 2,
+      "46": 2,
+      "69": 2,
+      "70": 2,
+      "81": 2,
+      "79": 2,
+      "9": 10
+    }
+  },
+  "derived_constraints": [
+    "Block first get_isCancelled precedes Assign. Assign receives opening by-value Modifier, local extra add precedes final Snapshot copyback.",
+    "Both Containers push one Context guard outside enumeration, set its Modifier for each live Buff, dispose once after enumeration, then scan finished Buffs.",
+    "FinishBuff.Execute invokes MarkFinish, never OnFinish inline. Event1 is delayed through CheckFinished/FinishAndRemove/FinishBuff after Container guard disposal.",
+    "Buff10 and Buff54 each check their event action array before RunActions. OnFinish1 calls RunActions unconditionally even for an empty action array.",
+    "Enemy overrides slot108 with af06c0 and its own +698 hotfix. Unit b4a040 +2f0 cannot certify a concrete Enemy. Both dispatch getter slot162 and animator slot40.",
+    "SpController.OnTakeDamage inspects raw ignoreForSp+38 and cannot write Modifier.extra+50 on the stock body.",
+    "Cancel-refused branch is not reachable from admitted immutable stock Block inputs: initial delta/value and ignore mask are checked before any intervening stock write to them. An alternate or concurrent mutation is unknown."
+  ],
+  "limits": [
+    "Only declared stock inputs and event actions are interpreted. Hotfix alternatives, foreign virtual implementations, non-null effect source paths and unknown event actions require their own evidence.",
+    "Instruction calls/hashes prove static native facts. This is neither execution of the PE nor live-game acceptance."
+  ]
+}
