@@ -42,6 +42,10 @@ jobs:
         run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
       - name: Build WPF portable package (the only distribution entry)
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
+      - name: Verify the Windows candidate and its release notes
+        run: |
+          $manifest = Get-ChildItem runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json | Get-Content -Raw | ConvertFrom-Json
+          python tools/verify_windows_release.py verify-candidate --directory runtime/ci-build --version $manifest.version --head $env:GITHUB_SHA
       - name: Verify ArkPie native engine recovery boundaries
         id: arkpie_engine_audit
         if: github.event_name == 'workflow_dispatch' && inputs.arkpie_recovery_validation
@@ -85,7 +89,9 @@ jobs:
           $fridaWheel = (Get-ChildItem runtime/ci-build/inputs-*/frida-*.whl).FullName
           $fridaServer = (Get-ChildItem runtime/ci-build/inputs-*/frida-server-*.xz).FullName
           $fridaServerLicense = (Get-ChildItem runtime/ci-build/inputs-*/frida-server-COPYING.txt).FullName
-          python tools/package_windows.py --output runtime/ci-update-target --version 999.0.0 --python-zip $pythonZip --frida-wheel $fridaWheel --frida-server $fridaServer --frida-server-license $fridaServerLicense --native-hook-cache runtime/native-hook-cache
+          python tools/package_windows.py --output runtime/ci-update-target --version 999.0.0 --test-release-notes --python-zip $pythonZip --frida-wheel $fridaWheel --frida-server $fridaServer --frida-server-license $fridaServerLicense --native-hook-cache runtime/native-hook-cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/verify_windows_release.py verify-candidate --directory runtime/ci-update-target --version 999.0.0 --head $env:GITHUB_SHA --test-release-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $target = Get-ChildItem runtime/ci-update-target/ArkDPS-*-win-x64.zip
           $layered = Get-ChildItem runtime/ci-update-target/ArkDPS-*-win-x64-update.zip
@@ -97,6 +103,8 @@ jobs:
           path: |
             runtime/ci-build/*.zip
             runtime/ci-build/*.sha256
+            runtime/ci-build/*-release-notes.json
+            runtime/ci-build/*-release-body.md
             runtime/ci-build/*.acceptance.json
             runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json
             runtime/ci-recovery-validation/
