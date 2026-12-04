@@ -160,10 +160,45 @@ namespace Ark40M1
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
             uint disposition, uint flags, IntPtr template);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileAttributeTag
+        {
+            public uint Attributes, ReparseTag;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind,
+            out FileAttributeTag info, uint size);
         [DllImport("ntdll.dll")]
         private static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus io,
             IntPtr buffer, uint size, int kind);
 
+        public static SafeFileHandle AcquireLaunchGate(string runsRoot)
+        {
+            string path = Path.Combine(runsRoot, ".m1-host-direct.lock");
+            // OPEN_ALWAYS, no sharing, and inspect the final component without following it.
+            var handle = CreateFileW(path, 0xC0000000, 0, IntPtr.Zero, 4, 0x00200000, IntPtr.Zero);
+            bool acquired = false;
+            try
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 32) throw new Win32Exception(error, "M1 launch gate is held by another run");
+                    throw new Win32Exception(error, "CreateFileW(M1 launch gate)");
+                }
+                FileAttributeTag info;
+                if (!GetFileInformationByHandleEx(handle, 9, out info, 8)) // FileAttributeTagInfo
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Read M1 launch gate attributes");
+                if ((info.Attributes & 0x410) != 0) // FILE_ATTRIBUTE_REPARSE_POINT | DIRECTORY
+                    throw new InvalidOperationException("M1 launch gate must be a regular file");
+                acquired = true;
+                return handle;
+            }
+            finally { if (!acquired) handle.Dispose(); }
+        }
+
+        // Point-in-time file use. A match does not prove a read or reveal transient opens.
         internal static string[] SdkOpenFiles(int pid, string copyRoot)
         {
             var result = new List<string>();

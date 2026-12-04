@@ -230,6 +230,12 @@ $round = & .\acceptance\local_runtime\prepare_host_direct.ps1 -ObserveSdk | Conv
 
 通过预检后，用 `$round.execute_command` 显示的正常 UAC 命令执行本轮。每轮使用 `runs\host-direct-normal-<GUID>\private` 的受限 ACL 保存 Unity 日志、备份及 `host-bootstrap.json`。以 `root-only` 的退出回执判定根进程，未确认的子进程退出保留为未知。执行器无法得到提升句柄时，本轮 `runas-error-*.json` 保留原生错误，换有正常交互 UAC 的同 SID 环境执行未消费轮次。文件使用样本无法确认已读取的字节或未采到的短时读取。日志里未出现的 HTTP 路径和响应保留为未知。
 
+直启执行器通过 `runs\.m1-host-direct.lock` 的独占文件句柄原子占用同一台 M1 测试台。拿到句柄后才再次检查游戏进程、预留轮次和备份状态。占用持续到根进程退出处理和回执写入结束。Win32 32 表示已有执行器持有门闩，此轮保留 `launch-refused-*.json` 并仍可重试。门闩文件可能长期存在，其存在与当前所有权无关。占用进程异常退出后，下一轮仍须通过游戏进程检查。
+
+实机轮次 `29be526a` 在 45 秒内取得 65 次文件使用样本。该查询约每 500 毫秒抽查三个名称，零命中仍可能存在读取或短时打开。SDK 观察模式另外尝试读取现有 Security 审计日志，按根映像、PID 和原生出生至退出时窗筛选 `4656`、`4663` 和 `4658`。`4663` 的 `ReadData` 表示使用了经审计的访问权，不能得出每次读取的字节数或精确的调用栈。`file_audit` 区分查询失败、没有匹配记录和已观察到事件。私有回执可能包含副本内的相对文件名，分享时只提取必要摘要。当前用户模式下短读取夹具会保留定向查询的访问错误，事件解析回归不能作为本机事件源可用的证据。[Windows 文件系统审计](https://learn.microsoft.com/windows/security/threat-protection/auditing/audit-file-system) · [事件 4663](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663)
+
+`FileAuditSelfTest` 用自有进程完成 500 毫秒以内的一次文件打开、读取和关闭。退出码 0 要求现有原生事件源也观察到对应序列，缺原生证据时返回 2 并保存原因。使用包含门闩的新候选生成轮次。早期冻结包不具备这道原子占用。
+
 固定国服 2.8.01 旧实机日志经过 `U8Config._ValidateGameConfig`、`CreateGetLatestGameRequest` 和 `BuildGameUpdateV2ApiUrl`。版本 29 元数据中，`SDKInterfaceWIN.HGU8SDKLoadExtraConfig` 是接受 `Int32 index`、返回 `Void` 的 P/Invoke。托管 `LoadExtraConfig` 和 `PublicLoadExtraConfig` 返回 `String`。这为观察提供类型线索，配置来源与时序仍以实机样本为准。仅以属性权限打开专用副本中白名单内的文件，Win32 文件使用查询若失败则保留 NTSTATUS。原安装的 SDK 状态文件保存原位。旧首跳夹具仍用于路由回归，整票的 `runtime_ready` 由真实客户端对 LocalArknights 的请求、响应消费、SDK／资源链及 BetterBattle 就绪共同授予。[Windows 文件信息类](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
 
 2.8.01 安装资源内可见旧式配置 URL 和动态配置基址。LocalArknights 的旧式响应封装 `sign` 与 `content`，动态 Windows 路由提供扁平 V080。`serve.py --first-hop-fixture` 只验证自有夹具把动态候选转换成回环请求并消费 V080。真实 SDK 在该候选之前或之外发出的版本请求仍由实机证据确定。[固定 Windows 配置路由](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/src/main/java/com/hypergryph/arknights/app/api.java#L77)
