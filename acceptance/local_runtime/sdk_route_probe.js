@@ -9,7 +9,7 @@ const pins = [];
 const hooks = [];
 const installed = new Set();
 const qt = Object.create(null), qtAddresses=Object.create(null), managed=Object.create(null);
-let sdkInitialized=false, sdkLoginIssued=false, syntheticPostIssued=false, eventSource=null;
+let sdkInitialized=false, sdkLoginIssued=false, nativeSdkLoginIssued=false, pluginLoginPending=false, nativePluginVerified=false, nativePluginReady=false, syntheticPostIssued=false, eventSource=null;
 const synthetic=plan.private_synthetic_identity;
 if (synthetic!==undefined && (Object.keys(synthetic).sort().join(',')!=='password,phone' ||
     !/^000[0-9]{8}$/.test(synthetic.phone) || typeof synthetic.password!=='string' ||
@@ -42,7 +42,7 @@ function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
     const row = Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details);
     events.push(row);
-    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','rejected'].includes(kind)) {
+    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','normal_native_sdk_login_requested','managed_sdk_business_login_invoked','sdk_metadata','post_grant_sdk_metadata_observed','sdk_grant_result','rejected'].includes(kind)) {
         try {
             const journal=new File(plan.private_journal_path,'a');
             try { journal.write(JSON.stringify(Object.assign({pid:Process.id,run_id:plan.run_id},row))+'\n'); journal.flush(); } finally { journal.close(); }
@@ -162,6 +162,7 @@ function qtCall(key,...args) {
 function installQtApi(module, specs) {
     const signatures = {
         helper_stage:['int',[]],helper_cancel:['void',[]],helper_submit:['int',['pointer']],helper_state:['int',[]],sdk_dispatch:['void',['pointer']],
+        grant_string_size:['int',['pointer']],grant_string_utf16:['pointer',['pointer']],
         sdk_login:['void',[]],sdk_event_post:['void',['pointer','int','pointer','pointer','pointer','pointer']],
         map_create:['pointer',[]],map_destroy:['void',['pointer']],
         map_insert:['pointer',['pointer','pointer','pointer','pointer']],
@@ -231,6 +232,80 @@ function invokeManagedSdkLogin(thread) {
         }
         event('managed_sdk_login_invoked',{token:100663627,thread,promise_returned:true});
     } catch(error) { event('managed_sdk_api_error',{code:error.message}); fail(error.message); }
+}
+
+function invokeSdkBusinessLogin(dialog,thread) {
+    if(synthetic===undefined || nativeSdkLoginIssued || !nativePluginVerified || !nativePluginReady || !sdkLoginIssued) return;
+    if(!ready || failed!==null || Date.now()>=plan.expires_unix_ms) { fail('managed_business_login_not_ready'); return; }
+    try {
+        if(managed.thread().isNull()) throw new Error('managed_sdk_thread_not_attached');
+        const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Assembly-CSharp.dll'));
+        if(assembly.isNull()) throw new Error('managed_game_assembly_unavailable');
+        const klass=managed.klass(managed.image(assembly),Memory.allocUtf8String('HGSDK.V2'),Memory.allocUtf8String('HGSDKV2LoginDialog'));
+        if(klass.isNull() || !managed.object_class(dialog).equals(klass)) throw new Error('managed_sdk_dialog_type_mismatch');
+        const method=managed.method(klass,Memory.allocUtf8String('_LoginImpl'),2),impl=Memory.alloc(4);impl.writeU32(0);
+        if(method.isNull() || managed.token(method)!==100664745 || managed.count(method)!==2 || (managed.flags(method,impl)&16)!==0) throw new Error('managed_sdk_business_method_mismatch');
+        // The ordinary _Login() body selects type=1 when HasCachedUser is false.
+        // Pass no cached phone and do not read/change UI controls or account state.
+        const type=Memory.alloc(4);type.writeS32(1);const args=Memory.alloc(16);args.writePointer(type);args.add(8).writePointer(ptr(0));
+        const exception=Memory.alloc(8);exception.writePointer(ptr(0));
+        nativeSdkLoginIssued=true;
+        event('normal_native_sdk_login_requested',{entry:'HGSDKV2LoginDialog._LoginImpl',method_token:100664745,login_type:1,cached_phone:false,thread});
+        managed.invoke(method,dialog,args,exception);
+        if(!exception.readPointer().isNull()) throw new Error('managed_sdk_business_invocation_exception');
+        event('managed_sdk_business_login_invoked',{method_token:100664745,thread});
+    } catch(error) { event('managed_sdk_api_error',{code:error.message}); fail(error.message); }
+}
+
+let sdkMetaClass=null,sdkMetaDigest=null,grantObserved=false,postGrantMetaObserved=false;
+function observeSdkMetadata(result,state,source='normal_return') {
+    try {
+        const data={present:!result.isNull()};
+        if(data.present) {
+            if(sdkMetaClass===null) {
+                const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Hypergryph.OneChannel.dll'));
+                if(assembly.isNull()) throw new Error('sdk_metadata_assembly_missing');
+                sdkMetaClass=managed.klass(managed.image(assembly),Memory.allocUtf8String('U8.SDK'),Memory.allocUtf8String('SDKMeta'));
+            }
+            if(sdkMetaClass.isNull() || !managed.object_class(result).equals(sdkMetaClass)) throw new Error('sdk_metadata_class_mismatch');
+            // Fixed v29 SDKMeta class: token String +0x28, extension String +0x38.
+            // Retain only length/digest/JSON structure; no account/token value is emitted.
+            for(const [name,offset] of [['token',0x28],['extension',0x38]]) {
+                const value=result.add(offset).readPointer();
+                if(value.isNull()) data[name]={present:false};
+                else {
+                    const text=stringValue(value);data[name]={present:true,chars:text.length,sha256:digest(text)};
+                    if(name==='extension') { let parsed=null;try{parsed=JSON.parse(text);}catch(_){};data[name].structure=shape(parsed,0); }
+                }
+            }
+        }
+        const hash=digest(JSON.stringify(data));state.last_sdk_metadata=data;
+        if(hash!==sdkMetaDigest) { sdkMetaDigest=hash; event('sdk_metadata',Object.assign({source},data)); }
+    } catch(error) { event('managed_sdk_api_error',{code:error.message});fail('sdk_metadata_decode_failed'); }
+}
+
+function observePostGrantMetadata(thread) {
+    if(!grantObserved || postGrantMetaObserved || !syntheticPostIssued || failed!==null || !ready) return;
+    postGrantMetaObserved=true;
+    try {
+        if(Date.now()>=plan.expires_unix_ms) throw new Error('expired_configuration');
+        if(managed.thread().isNull()) throw new Error('managed_sdk_thread_not_attached');
+        const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Hypergryph.OneChannel.dll'));
+        const klass=managed.klass(managed.image(assembly),Memory.allocUtf8String('U8.SDK'),Memory.allocUtf8String('U8SDKInterface'));
+        function call(name,token,isStatic,object) {
+            const method=managed.method(klass,Memory.allocUtf8String(name),0),impl=Memory.alloc(4);impl.writeU32(0);
+            if(method.isNull() || managed.token(method)!==token || managed.count(method)!==0 || (((managed.flags(method,impl)&16)!==0)!==isStatic)) throw new Error('managed_sdk_metadata_method_mismatch');
+            const exception=Memory.alloc(8);exception.writePointer(ptr(0));
+            const result=managed.invoke(method,object,ptr(0),exception);
+            if(!exception.readPointer().isNull()) throw new Error('managed_sdk_metadata_invocation_exception');
+            return result;
+        }
+        const instance=call('get_Instance',100663601,true,ptr(0));
+        if(instance.isNull() || !managed.assignable(klass,managed.object_class(instance))) throw new Error('managed_sdk_instance_type_mismatch');
+        const result=call('PublicLoadSDKMeta',100663658,false,instance),state={};
+        observeSdkMetadata(result,state,'post_grant_normal_api');
+        event('post_grant_sdk_metadata_observed',{thread,state:state.last_sdk_metadata});
+    } catch(error) { event('managed_sdk_api_error',{code:error.message});fail(error.message); }
 }
 
 function qtRequestUrl(request) {
@@ -385,9 +460,27 @@ function installBoundary(moduleName, spec, address) {
                     event('sdk_async_callback',{index:args[spec.index_param].toInt32(),chars:value.length,sha256:digest(value),structure:shape(body,0),status});
                 } catch(error) { fail('sdk_async_callback_decode_failed'); }
             }
+            if(spec.argument_kind==='sdk_grant_result') {
+                try {
+                    const info=args[spec.object_param];
+                    if(info.isNull()) throw new Error('null_grant_info');
+                    // Fixed hgsdk onUserGranInfo: +0x10 is tested as application
+                    // status; +0x28 is passed to QString::toStdString/QJsonValue,
+                    // +0x30 to the normal QString setter at 0x6d540. No struct pointer is guessed.
+                    const fields={application_code:info.add(0x10).readS32()};
+                    for(const [name,offset] of [['field_28',0x28],['field_30',0x30]]) {
+                        const length=qtCall('grant_string_size',info.add(offset));
+                        if(length<0 || length>8192) throw new Error('grant_string_length');
+                        const text=length===0 ? '' : qtCall('grant_string_utf16',info.add(offset)).readUtf16String(length);
+                        fields[name]={chars:length,sha256:digest(text)};
+                    }
+                    event('sdk_grant_result',fields);
+                } catch(error) { event('managed_sdk_api_error',{code:error.message});fail('sdk_grant_result_decode_failed'); }
+            }
             if (spec.scalar_param !== undefined) {
                 const scalar=args[spec.scalar_param].toInt32();
-                event('sdk_stage',{module:moduleName,name:spec.name,value_kind:spec.scalar_kind,
+                if(spec.name==='SDK.HgGrantResult') this.sdkGrantError=scalar;
+                event('sdk_stage',{module:moduleName,name:spec.name,value_kind:spec.scalar_kind,secondary:spec.secondary_scalar_param===undefined ? null : args[spec.secondary_scalar_param].toInt32(),
                     value:spec.scalar_kind==='success_bool' ? (scalar & 255)!==0 : scalar});
             }
             if (['sdk_event_post','sdk_event_source'].includes(spec.argument_kind) && !syntheticPostIssued) {
@@ -403,6 +496,8 @@ function installBoundary(moduleName, spec, address) {
                 if(qt.helper_cancel!==undefined) qtCall('helper_cancel');
                 fail('sdk_event_source_destroyed');
             }
+            if(spec.name==='SDK.NativePluginLogin') nativePluginVerified=true;
+            if(spec.argument_kind==='managed_login_render') this.sdkDialog=args[0];
             if (spec.argument_kind === 'sdk_widget_show') this.sdkWidget=args[0];
             if (spec.scalar_kind==='success_bool') this.sdkInitSuccess=(args[spec.scalar_param].toInt32() & 255)!==0;
             if (spec.argument_kind === 'sdk_message') {
@@ -470,12 +565,26 @@ function installBoundary(moduleName, spec, address) {
         },
         onLeave(result) {
             if(this.sdkInitSuccess===true) sdkInitialized=true;
-            if(spec.name==='SDK.TickFrame') invokeManagedSdkLogin(this.threadId);
+            if(spec.name==='SDK.HgGrantResult' && this.sdkGrantError===0) grantObserved=true;
+            if(spec.argument_kind==='sdk_metadata_return') observeSdkMetadata(result,state);
+            if(spec.name==='SDK.LoginWithPlugin') pluginLoginPending=true;
+            if(spec.name==='SDK.NativePluginReady') nativePluginReady=(result.toInt32()&255)!==0;
+            if(spec.argument_kind==='managed_login_render' && this.sdkDialog!==undefined) invokeSdkBusinessLogin(this.sdkDialog,this.threadId);
+            if(spec.name==='SDK.TickFrame') {
+                invokeManagedSdkLogin(this.threadId);
+                observePostGrantMetadata(this.threadId);
+
+            }
             if (this.sdkWidget!==undefined) postSyntheticIdentity(this.sdkWidget,this.threadId);
             if (this.qtOwnedRequest !== undefined && this.qtOwnedRequest !== null)
                 qtCall('request_destroy',this.qtOwnedRequest);
             if (this.networkResponse !== undefined)
                 event('network_response',Object.assign(this.networkResponse,{returned:(result.toInt32() & 255) !== 0}));
+            if(spec.return_bool===true) {
+                state.result_count=(state.result_count||0)+1;
+                state.last_result=(result.toInt32()&255)!==0;
+                if(state.result_count<=8) { event('native_result',{module:moduleName,name:spec.name,value:state.last_result}); state.result_events_retained=(state.result_events_retained||0)+1; }
+            }
             if (spec.return_int32 === true)
                 event('native_result', {module:moduleName,name:spec.name,value:result.toInt32()});
             if (this.versionDecision !== undefined)

@@ -19,9 +19,16 @@ GAME_ENTRIES = {
     'SDK.TickFrame':(0x5e25de0,None),
     'SDK.PublicLogin':(0x5e221e0,None),
     'SDK.LoginContinuation':(98657936,None),
+    'SDK.LoginWithPlugin':(98610864,None),
+    'SDK.NativePluginLogin':(17942800,None),
+    'SDK.NativePluginReady':(17951584,None),
+    'SDK.LoginRender':(17949344,None),
+    'SDK.WinLogin':(98642944,None),
+    'SDK.IsNativePlugin':(98720080,None),
     'SDK.NextFrameDispatch':(98702944,None),
     'SDK.ManagedInitSuccess':(98697200,None),
     'SDK.AsyncCallback':(0x5e10f70,None),
+    'SDK.Metadata':(98642320,None),
     'SDK.Message': (0x5e13550, None),
     'SDK.LatestGameCallback': (0x1f2a080, None),
     'Client.CheckGameInfoAction': (0x1f2b0d0, None),
@@ -44,9 +51,13 @@ FIXTURE_ENTRIES = {
     'Client.OverrideRouter': 'Ark50OverrideRouter',
     'Client.SetNetworkResponse': 'Ark50SetNetworkResponse',
     'SDK.QtCreateRequest': 'Ark50QtCreateRequest',
+    'SDK.Metadata':'Ark50LoadSdkMetadata',
+    'SDK.NativePluginLogin':'Ark50NativePluginLogin','SDK.NativePluginReady':'Ark50NativePluginReady','SDK.LoginRender':'Ark50LoginRender',
+    'SDK.NativeLogin':'Ark50SdkLogin','SDK.LoginWithPlugin':'Ark50LoginWithPlugin','SDK.WinLogin':'Ark50WinLogin','SDK.IsNativePlugin':'Ark50IsNativePlugin',
     'SDK.LoginContinuation':'Ark50LoginContinuation','SDK.NextFrameDispatch':'Ark50NextFrameDispatch','SDK.ManagedInitSuccess':'Ark50ManagedInitSuccess',
     'SDK.ManagedFrame':'Ark50ManagedFrame','SDK.TickFrame':'Ark50TickFrame','SDK.PublicLogin':'Ark50PublicLogin','SDK.AsyncCallback':'Ark50AsyncCallback',
     'SDK.ObjectDestroy':'Ark50ObjectDestroy','SDK.EventGet':'Ark50EventGet','SDK.EventPost':'Ark50EventPost','SDK.WidgetShow':'Ark50WidgetShow',
+    'SDK.HgGrantResult':'Ark50HgGrantResult','SDK.HgBasicResult':'Ark50HgBasicResult','SDK.HgLoginStep':'Ark50HgLoginStep',
     'SDK.HgAppConfig':'Ark50HgAppConfig','SDK.HgServerTime':'Ark50HgServerTime','SDK.HgInitReady':'Ark50HgInitReady',
     'Client.CheckGameInfoAction': 'Ark50CheckGameInfoAction',
     'SDK.LoadExtraConfig': 'Ark50LoadExtraConfig', 'Client.BuildVersionUrl': 'Ark50BuildVersionUrl',
@@ -56,12 +67,19 @@ FIXTURE_ENTRIES = {
 OBSERVATION_OPTIONS = {
     'SDK.ManagedFrame':{'argument_kind':'managed_frame'},'SDK.TickFrame':{'argument_kind':'managed_frame'},
     'SDK.PublicLogin':{'argument_kind':'managed_login_entry'},
+    'SDK.IsNativePlugin':{'return_bool':True},
+    'SDK.NativePluginReady':{'return_bool':True},
+    'SDK.LoginRender':{'argument_kind':'managed_login_render'},
+    'SDK.Metadata':{'argument_kind':'sdk_metadata_return'},
     'SDK.AsyncCallback':{'argument_kind':'sdk_async_callback','string_param':1,'index_param':0},
     "SDK.ObjectDestroy":{"argument_kind":"sdk_object_destroy"},
     "SDK.EventGet":{"argument_kind":"sdk_event_source"},
     "SDK.EventPost":{"argument_kind":"sdk_event_post"},
     "SDK.WidgetShow":{"argument_kind":"sdk_widget_show"},
     "SDK.HgAppConfig":{"scalar_param":1,"scalar_kind":"network_error"},
+    "SDK.HgGrantResult":{"scalar_param":1,"scalar_kind":"network_error","argument_kind":"sdk_grant_result","object_param":2},
+    "SDK.HgBasicResult":{"scalar_param":1,"scalar_kind":"network_error"},
+    "SDK.HgLoginStep":{"scalar_param":1,"scalar_kind":"login_step","secondary_scalar_param":2},
     "SDK.HgServerTime":{"scalar_param":1,"scalar_kind":"network_error"},
     "SDK.HgInitReady":{"scalar_param":1,"scalar_kind":"success_bool"},
     "SDK.Message":{"argument_kind":"sdk_message","tag_param":0,"payload_param":1},
@@ -150,7 +168,7 @@ def game_descriptor(game, policy, expires_unix_ms):
         assembly['entries'].append(entry)
     modules = [assembly]
     for filename, names in {
-        'U8SDK.dll': ('HGU8SDKInitLibrary', 'HGU8SDKPreInit', 'HGU8SDKLoadExtraConfig'),
+        'U8SDK.dll': ('HGU8SDKInitLibrary', 'HGU8SDKPreInit', 'HGU8SDKLoadExtraConfig','HGU8SDKLogin'),
         'hgsdk.dll': ('HgSdkSetupSDKConfig', 'HgSdkSetExtraConfig', 'HgSdkInit'),
     }.items():
         sdk, pe = module(game / filename, pins[filename])
@@ -175,14 +193,14 @@ def game_descriptor(game, policy, expires_unix_ms):
             # Qt moc metadata pins QHgSdkImpl::onAppConfig/onServerTimer
             # (this, NetworkError, const opaque-result&) and initReady(this,bool).
             # Only the verified scalar is read; result structures stay opaque.
-            for name,rva in {'SDK.HgAppConfig':0x737a0,'SDK.HgServerTime':0x73ca0,'SDK.HgInitReady':0xafb60}.items():
+            for name,rva in {'SDK.HgAppConfig':0x737a0,'SDK.HgServerTime':0x73ca0,'SDK.HgInitReady':0xafb60,'SDK.HgGrantResult':0x47d50,'SDK.HgBasicResult':0x46880,'SDK.HgLoginStep':0x46340}.items():
                 sdk['entries'].append({'name':name,**pin_entry(pe,rva=rva),**OBSERVATION_OPTIONS[name]})
         modules.append(sdk)
     # These Qt SDK dependencies are pinned separately; the existing 17-file
     # client admission remains mandatory. Named exports plus x64 bodies establish
     # MSVC this/sret ordering; no SDK account/config pointer is guessed.
     for filename, expected, functions in (
-        ('Qt5Core.dll','8966411e8882de9b99368877062db4b2b09c77537f19207cec1152160285034f',{"bytes_from_utf8":"??0QByteArray@@QEAA@PEBDH@Z","map_create":"?createData@QMapDataBase@@SAPEAU1@XZ","inherits":"?inherits@QObject@@QEBA_NPEBD@Z","to_encoded":"?toEncoded@QUrl@@QEBA?AVQByteArray@@V?$QUrlTwoFlags@W4UrlFormattingOption@QUrl@@W4ComponentFormattingOption@2@@@@Z","data":"?constData@QByteArray@@QEBAPEBDXZ","size":"?size@QByteArray@@QEBAHXZ","bytes_destroy":"??1QByteArray@@QEAA@XZ","url_destroy":"??1QUrl@@QEAA@XZ","string_from_utf8":"?fromUtf8@QString@@SA?AV1@PEBDH@Z","string_destroy":"??1QString@@QEAA@XZ","url_from_string":"??0QUrl@@QEAA@AEBVQString@@W4ParsingMode@0@@Z"}),
+        ('Qt5Core.dll','8966411e8882de9b99368877062db4b2b09c77537f19207cec1152160285034f',{"grant_string_size":"?size@QString@@QEBAHXZ","grant_string_utf16":"?utf16@QString@@QEBAPEBGXZ","bytes_from_utf8":"??0QByteArray@@QEAA@PEBDH@Z","map_create":"?createData@QMapDataBase@@SAPEAU1@XZ","inherits":"?inherits@QObject@@QEBA_NPEBD@Z","to_encoded":"?toEncoded@QUrl@@QEBA?AVQByteArray@@V?$QUrlTwoFlags@W4UrlFormattingOption@QUrl@@W4ComponentFormattingOption@2@@@@Z","data":"?constData@QByteArray@@QEBAPEBDXZ","size":"?size@QByteArray@@QEBAHXZ","bytes_destroy":"??1QByteArray@@QEAA@XZ","url_destroy":"??1QUrl@@QEAA@XZ","string_from_utf8":"?fromUtf8@QString@@SA?AV1@PEBDH@Z","string_destroy":"??1QString@@QEAA@XZ","url_from_string":"??0QUrl@@QEAA@AEBVQString@@W4ParsingMode@0@@Z"}),
         ('Qt5Network.dll','a945c01410c751fdd44307cba7d03c9e4ebf1b93ac230867472790e2e4f33da7',{"request_url":"?url@QNetworkRequest@@QEBA?AVQUrl@@XZ","request_copy":"??0QNetworkRequest@@QEAA@AEBV0@@Z","request_empty":"??0QNetworkRequest@@QEAA@XZ","request_set_url":"?setUrl@QNetworkRequest@@QEAAXAEBVQUrl@@@Z","request_destroy":"??1QNetworkRequest@@QEAA@XZ"})):
         sdk, pe = module(game / filename, expected)
         sdk['qt_api'] = {name:pin_entry(pe,export=export) for name,export in functions.items()}
@@ -223,6 +241,7 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
         image['entries'].append(entry)
     image['managed_api']={name:pin_entry(pe,export='Ark50Managed_'+name) for name in MANAGED_EXPORTS}
     image['qt_api'] = {key:pin_entry(pe,export=export) for key,export in {
+        'grant_string_size':'Ark50GrantStringSize','grant_string_utf16':'Ark50GrantStringUtf16',
         'sdk_dispatch':'Ark50Dispatch','sdk_login':'Ark50SdkLogin','sdk_event_post':'Ark50EventPost','map_insert':'Ark50MapInsert','map_destroy':'Ark50MapDestroy',
         'bytes_from_utf8':'Ark50BytesUtf8','map_create':'Ark50MapCreate','inherits':'Ark50Inherits',
         'request_url':'Ark50QtUrl','to_encoded':'Ark50QtEncoded','data':'Ark50QtData','size':'Ark50QtSize',
