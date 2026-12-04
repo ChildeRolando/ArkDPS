@@ -261,18 +261,18 @@ def _inputs(request, layout):
                                     for check in request['checks']})
 
 
-def _block_changed_inputs(state, path):
+def _block_validation(state, path, phase):
     # Checks may have observed changed bytes even if the original input is later restored.
     for receipt in state['checks'].values():
-        receipt['invalidated_by'] = 'inputs_changed'
-    state.update(phase='inputs_changed', automation_status='blocked')
+        receipt['invalidated_by'] = phase
+    state.update(phase=phase, automation_status='blocked')
     _save(path, state)
 
 
 def _verify_pc_inputs(request, inputs, state, path):
     if (request['platform'] == 'pc' and inputs['layout'].get('files')
             and _pc_inputs(Path(request['game_root'])) != inputs['binary_files']):
-        _block_changed_inputs(state, path)
+        _block_validation(state, path, 'inputs_changed')
         raise ValueError('PC inputs changed after layout validation; rerun to verify current files')
 
 
@@ -388,15 +388,14 @@ def run(request, output):
             unchanged = (_inputs(request, layout) == inputs
                          and _candidate_commit() == request['candidate_commit'])
         except (OSError, ValueError):
-            _block_changed_inputs(state, path)
+            _block_validation(state, path, 'inputs_changed')
             raise
         if not unchanged:
-            _block_changed_inputs(state, path)
+            _block_validation(state, path, 'inputs_changed')
             raise ValueError('inputs changed during maintenance; rerun with current inputs')
         assets = state['assets']
         if assets['status'] != 'failed' and not _valid_assets(state, directory):
-            state.update(phase='candidate_changed', automation_status='blocked')
-            _save(path, state)
+            _block_validation(state, path, 'candidate_changed')
             raise ValueError('asset candidate changed during validation; rerun to regenerate')
         _verify_pc_inputs(request, inputs, state, path)
         validation = 'passed' if all(

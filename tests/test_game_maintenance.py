@@ -539,6 +539,46 @@ def test_check_cannot_mutate_candidate_then_claim_success(setup, monkeypatch):
     assert not (state.parent / 'report.json').exists()
 
 
+def test_restored_candidate_reruns_checks_from_blocked_attempt(setup, monkeypatch):
+    request, output, count, _ = setup
+    script = Path(request['checks'][0]['command'][1])
+    script.write_text(script.read_text(encoding='utf-8') +
+        "import json\n"
+        f"state_path, = Path({str(output)!r}).glob('*/state.json')\n"
+        "state = json.loads(state_path.read_text(encoding='utf-8'))\n"
+        "observed = Path(state['assets']['path']).read_bytes()\n"
+        "print(repr(observed))\n"
+        "raise SystemExit(0 if observed == b'{}' else 7)\n", encoding='utf-8')
+    original = M._check
+    saved = {}
+    def mutate_then_check(spec, directory, attempt):
+        manifest = Path(M._json(directory / 'state.json')['assets']['path'])
+        saved.update(path=manifest, content=manifest.read_bytes())
+        manifest.write_bytes(b'{}')
+        return original(spec, directory, attempt)
+    monkeypatch.setattr(M, '_check', mutate_then_check)
+    with pytest.raises(ValueError, match='candidate changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    blocked = M._json(state_path)
+    receipt = blocked['checks']['offline']
+    assert blocked['phase'] == 'candidate_changed'
+    assert blocked['automation_status'] == 'blocked'
+    assert receipt['exit_code'] == 0
+    assert not (state_path.parent / 'report.json').exists()
+    saved['path'].write_bytes(saved['content'])
+    monkeypatch.setattr(M, '_check', original)
+    recovered = M.run(request, output)
+    assert count.read_text() == '2'
+    assert recovered['identity'] == blocked['identity']
+    assert recovered['assets']['path'] == blocked['assets']['path']
+    assert recovered['automation_status'] == 'blocked'
+    assert recovered['stop_stage'] == 'validation'
+    assert recovered['checks'][0]['exit_code'] == 7
+    assert receipt['invalidated_by'] == 'candidate_changed'
+    assert all(M._file(state_path.parent / name) == digest for name, digest in receipt['logs'].items())
+
+
 def test_unchanged_assets_still_get_independent_receipt(setup):
     request, output, _, _ = setup
     first = M.run(request, output)
