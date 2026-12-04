@@ -48,8 +48,9 @@ def test_map_device_names_apply_to_snapshot_and_event_only_rows():
     native.name = '场内名称'
     battle = Battle((10, [shrine, native]))
     seed = battle.sample(10)
+    # Reliable native IDs use the current asset name ahead of the snapshot field.
     assert {row['eid']: row['name'] for row in seed['rows']} == {
-        'trap_011_ore': '源石祭坛', 'trap_1112_acblzd': '场内名称',
+        'trap_011_ore': '源石祭坛', 'trap_1112_acblzd': '盟约寒风',
     }
 
     result = battle.sample(
