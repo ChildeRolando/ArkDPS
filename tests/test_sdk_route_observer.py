@@ -248,3 +248,22 @@ def test_preparer_child_ignores_inherited_conflicting_utility_module(tmp_path, m
     fixed = subprocess.run(command,env=fixed_env,capture_output=True,text=True,timeout=10)
     assert fixed.returncode == 0, fixed.stderr
     assert fixed.stdout.strip().lower() == hashlib.sha256(b'frozen').hexdigest()
+
+
+def test_native_attach_failure_retains_precise_rpc_stage(monkeypatch):
+    import sys
+    @contextmanager
+    def no_rpc(*args): yield
+    monkeypatch.setattr(observer, 'bounded_rpc', no_rpc)
+    monkeypatch.setitem(sys.modules, 'frida', SimpleNamespace())
+    def attach(*args, **kwargs):
+        raise TimeoutError('attach RPC timed out')
+    record = {'pid':123, 'created':456}
+    runtime = SimpleNamespace(wait_ready=lambda *a: record, _alive=lambda r:True,
+        _module_present=lambda r:True, _reserve_observer=lambda *a:None,
+        _connect=lambda *a:(None, SimpleNamespace(attach=attach), None))
+    session = observer.RuntimeSdkRouteSession(runtime, {'pid':123,'created':'456'})
+    with pytest.raises(TimeoutError, match='attach RPC'):
+        session.start()
+    assert session.start_phase == 'device.attach_native'
+    assert session.observer is None and session.reserved

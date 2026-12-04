@@ -264,6 +264,9 @@ def run(run_root, expected):
                 if session.last_receipt is not None: receipt['observation'] = session.last_receipt
             receipt['script_error'] = session.observer.script_error
     finally:
+        if session is not None:
+            receipt['sdk_session_stage'] = getattr(session, 'start_phase', 'not_started')
+            receipt['sdk_script_stage'] = getattr(session.observer, 'start_phase', None)
         # Ask only the parent holding the original launch handle to stop its root.
         # A blocked native ReadFile can keep an onLeave alive; process exit precedes unload.
         if root is not None:

@@ -96,10 +96,13 @@ class SdkRouteScript:
             raise ValueError('frozen_script_hash_mismatch')
         source = 'const observerPlan = ' + canonical(self.binding).decode('utf-8') + ';\n'
         source += raw_script.decode('utf-8')
+        self.start_phase = 'session.create_script'
         with bounded_rpc(self.frida, self.runtime):
             self.script = self.session.create_script(source, name='ark50-sdk-route')
             self.script.on('message', self._message)
+            self.start_phase = 'script.load'
             self.script.load()
+        self.start_phase = 'watcher_armed_wait'
         self._wait_for('sdk_route_armed', time.monotonic() + 8, 'sdk_route_armed_timeout')
         return self
 
@@ -187,6 +190,7 @@ class RuntimeSdkRouteSession:
 
     def start(self):
         import frida
+        self.start_phase = 'runtime.wait_ready'
         record = self.runtime.wait_ready(12, self.cancelled.is_set)
         if (record['pid'] != self.binding['pid'] or str(record['created']) != self.binding['created']
                 or not self.runtime._alive(record) or not self.runtime._module_present(record)):
@@ -194,11 +198,15 @@ class RuntimeSdkRouteSession:
         self.runtime._reserve_observer(self, record)
         self.reserved = True
         try:
+            self.start_phase = 'runtime._connect_authenticated_endpoint'
             with bounded_rpc(frida, self.runtime):
                 _, device, _ = self.runtime._connect(frida, record)
+                self.start_phase = 'device.attach_native'
                 self.session = device.attach(record['pid'], realm='native')
             self.observer = SdkRouteScript(self.session, self.binding, runtime=self.runtime, frida=frida)
+            self.start_phase = 'sdk_script.start'
             self.observer.start()
+            self.start_phase = 'watcher_armed'
             return self.observer
         except BaseException:
             if self.observer is not None:
