@@ -171,6 +171,12 @@ function installBoundary(moduleName, spec, address) {
             }
             state.coverage = covered ? 'covered' : 'missing';
             if (!covered) coverageMissing(moduleName, [spec.name], 'hook_activation_unconfirmed');
+            if (spec.argument_kind === 'route_input') {
+                try {
+                    const value = stringValue(args[spec.string_param]);
+                    event('router_input',{module:moduleName,name:spec.name,target:publicTarget(value),private_target:value});
+                } catch (error) { fail('router_input_decode_failed'); }
+            }
             if (spec.argument_kind === 'version_response') {
                 try {
                     const value = stringValue(args[spec.string_param]);
@@ -224,6 +230,18 @@ function installBoundary(moduleName, spec, address) {
                     if (Object.keys(config).length === 0) throw new Error('empty_configuration_shape');
                     event('configuration', Object.assign({ module: moduleName, name: spec.name, chars: value.length, sha256: digest(value), structure: shape(config, 0) },
                         networkTargets(config)));
+                    const patch = plan.policy.extra_config;
+                    if (patch !== undefined) {
+                        if (digest(value) !== patch.sha256 || config.networkOptions === null ||
+                            typeof config.networkOptions !== 'object' || config.networkOptions.routerUrl !== '' ||
+                            !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(patch.router_url))
+                            throw new Error('unregistered_extra_configuration');
+                        config.networkOptions.routerUrl = patch.router_url;
+                        const local = JSON.stringify(config);
+                        result.replace(makeString(local));
+                        event('configuration_converted', {module:moduleName,name:spec.name,original_sha256:digest(value),
+                            adapted_sha256:digest(local),router:publicTarget(patch.router_url),candidate:true});
+                    }
                     if (failed !== null) result.replace(makeString(''));
                 } else {
                     // Full original value goes only to the controller's private sink.

@@ -281,3 +281,9 @@ def test_observed_windows_query_has_an_explicit_platform_adapter():
     bad = copy.deepcopy(value)
     bad['routes'][0]['original'] = original.replace('launcher.hypergryph.com','unregistered.invalid')
     with pytest.raises(ValueError): observer.policy_digest(bad)
+
+
+@pytest.mark.parametrize('router',['https://127.0.0.1:18080/','http://external.invalid/','http://127.0.0.1:18080/?secret=x','http://127.0.0.1:65536/'])
+def test_extra_config_patch_only_allows_a_pinned_loopback_root(router):
+    value=policy(); value['extra_config']={'sha256':'a'*64,'router_url':router}
+    with pytest.raises(ValueError): observer.policy_digest(value)

@@ -684,3 +684,9 @@ CE-5 固定波次 `42`、游戏重启后 1-7 从零开始和侧栏跟随均已�
 当前 ARK-50 的完成范围为真实本地接入与可重建 local-ready；BetterBattle/ArkPie 共存验证由下游 ARK-39 承担，不作为本票的循环前置。
 
 566d36a0 实机版本映射已发生，测量覆盖完整，但当时未采得实际响应消费，不能仅凭 converted/READY 授予本地就绪。为下一有目的测量新增只读边界：GameUpdateSDK.Callback.onLatestGame(实例 String pData，RVA 0x1f2a080)，HGGameUpdateInterface.GetLatestGame(0x6ac9380)，Init(实例 String config、callback→Int32，0x6ac94e0，仅记返回码)，GameUpdateUtils.CheckGameInfoAction(static HGLatestGameInfo、context、options→Boolean，0x1f2b0d0)。后者只读 v29 已核实类字段 code+0x10、version+0x18、action+0x20、updateType+0x24、state+0x30；不读 updateInfo 或账号状态，不改 SDK 决策。回调公开仅结构/摘要及版本、code/action/state/updateType 白名单。新增字段/方法纳入现有磁盘报告 related_types；共享原生夹具实际调用等价边界校核。协议模式服务额外保存私有访问日志（时间、主机路径、状态和长度；不记查询/凭据），以便关联真实游戏轮次，不由访问 HTTP200 单独断言消费。
+
+6402b033 的真实客户端版本消费闭环：同一 root 的版本转换后，私有服务访问增量出现 GET /api/game/get_latest 200、377 字节；随后 CheckGameInfoAction 的 code/action/state/updateType 均为0、version=80.0.0、accepted=true。此轮走 WebApi 分支，SDK onLatestGame/GetLatestGame/Init 未调用，保持未知而非伪造该分支成功。SDK认证/引导/资源尚未全本地化，runtime_ready=false。
+
+候选 ExtraConfig 适配只接受已采得完整配置 SHA256，以及 networkOptions.routerUrl 原值为空串；在该唯一字符串返回边界改为本轮回环根，其他字段保持解析值不变，正常 OverrideNetworkRouterUrl(0x6ae9420，实例 String 参数)另记输入证明消费。配置摘要不符、非空原路由或非回环补丁拒绝，不改盘上发行配置；回滚为结束自有进程后新建无补丁计划。实际原生 router_override/router_hash_mismatch 夹具验证同脚本正常覆盖与错误摘要拒绝，不授予 SDK认证完成。
+
+bounded_rpc 的8秒 Timer 现在直接取消 runtime._rpc 当前登记的 innermost Cancellable；无 runtime 才自建 token，避免嵌套 A/B 遮蔽计时或关闭取消。sdk_rpc_cancellation_fixture.py 使用准备版 Frida17.26.1 的真实 get_device_by_id 阻塞 RPC，缩短测试计时器但断言生产请求8秒，验证无runtime计时、runtime计时、runtime关闭三项都取消实际RPC并清理登记；不附着进程、不加载 SDK。此修复不解释 Frida 内部间歇超时原因。服务 --stop-file 只接受 run-root 下新鲜标记，用于提前结束本轮有界 hold，再按既有生命周期确认 Java/MySQL 和监听回收。

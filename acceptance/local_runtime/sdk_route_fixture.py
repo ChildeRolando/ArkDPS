@@ -22,8 +22,8 @@ from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
-         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query')
-EXPECTED = {'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch')
+EXPECTED = {'router_hash_mismatch':'unregistered_extra_configuration', 'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
             'late_ready': 'entry_coverage_missing', 'wrong_build': 'module_identity_mismatch',
             'wrong_module': 'module_identity_mismatch', 'wrong_birth': 'process_birth_mismatch',
@@ -59,6 +59,14 @@ def one_case(frida, executable, gadget, work, case, policy):
             binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
             binding.update(pid=child.pid, created=str(birth), image_path=str(executable), run_id=nonce,
                            file_root=str(case_root), public_files=['sdk-' + nonce + '.bin'])
+            if case in ('router_override','router_hash_mismatch'):
+                import hashlib
+                raw = b'{"networkOptions":{"routerUrl":""},"gameConfig":{"channel":"synthetic","env":"prod"}}'
+                policy = {**policy, 'extra_config':{'sha256':hashlib.sha256(raw).hexdigest() if case=='router_override' else '0'*64,
+                    'router_url':policy['routes'][0]['local'].split('/ark50-fixture')[0]+'/'}}
+                binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
+                binding.update(pid=child.pid, created=str(birth), image_path=str(executable),run_id=nonce,
+                               file_root=str(case_root),public_files=['sdk-'+nonce+'.bin'])
             if case == 'late_module': binding['early_modules'] = [executable.name]
             if case == 'wrong_build': binding['modules'][0]['sha256'] = '0' * 64
             if case == 'wrong_module': binding['modules'][0]['path'] = str(work / 'foreign.exe')
@@ -107,6 +115,11 @@ def one_case(frida, executable, gadget, work, case, policy):
                         raise RuntimeError('callback_first_samples_missing')
                     calls = calls[8:]
                 expected_calls = list(CALLS) + (['SDK.LatestGameCallback','Client.CheckGameInfoAction'] if native['consumed'] else [])
+                if case == 'router_override':
+                    expected_calls.insert(expected_calls.index('Client.ConfirmExtraConfig'),'Client.OverrideRouter')
+                    route = next(e for e in observed['events'] if e['kind']=='router_input')
+                    if route['private_target'] != policy['extra_config']['router_url']:
+                        raise RuntimeError('normal_router_override_did_not_consume_adapted_config')
                 if calls != expected_calls:
                     raise RuntimeError('native_call_sequence_mismatch: ' + str(calls))
                 if [e['value'] for e in observed['events'] if e['kind']=='native_result' and e['name']=='SDK.GameUpdateInit'] != [0]:
@@ -119,10 +132,10 @@ def one_case(frida, executable, gadget, work, case, policy):
                 if [row.get('index') for row in observed['events'] if row['kind'] == 'call' and row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
                     raise RuntimeError('native_action_index_missing')
                 converted = [row for row in observed['events'] if row['kind'] == 'converted']
-                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'local_unavailable'):
+                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'local_unavailable'):
                     if observed['failed'] is not None or len(converted) != 1:
                         raise RuntimeError('registered_original_not_converted')
-                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query') and (native['consumed'] is not True or
+                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override') and (native['consumed'] is not True or
                             native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
                         raise RuntimeError('native_client_did_not_consume_local_response')
                     if native['consumed']:
@@ -222,7 +235,7 @@ def run(package, compiler, root, selected=None):
         for case in CASES:
             if case != 'windows_query' and (selected is None or case in selected):
                 cases.append(one_case(frida, executable, gadget, work, case, policy))
-        successes = sum(case['case'] in ('positive', 'network_fields_privacy', 'callback_burst') for case in cases)
+        successes = sum(case['case'] in ('positive', 'network_fields_privacy', 'callback_burst', 'router_override') for case in cases)
         if requests != [{'method': 'GET', 'path': '/ark50-fixture/shared', 'status': 200, 'bytes': len(HTTP_BODY)}] * successes:
             raise RuntimeError('server_saw_missing_or_extra_requests')
     query_requests = []

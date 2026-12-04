@@ -30,10 +30,18 @@ def windows_version_adapter(original, local):
 
 
 def validate_policy(policy):
-    if (set(policy) != {'schema', 'candidate', 'routes'} or (type(policy['schema']) is not int or policy['schema'] != 1)
+    if (set(policy) not in ({'schema', 'candidate', 'routes'}, {'schema', 'candidate', 'routes', 'extra_config'}) or (type(policy['schema']) is not int or policy['schema'] != 1)
             or policy['candidate'] is not True or not isinstance(policy['routes'], list)
             or len(policy['routes']) > 32):
         raise ValueError('invalid_candidate_policy')
+    patch = policy.get('extra_config')
+    if 'extra_config' in policy:
+        if (not isinstance(patch, dict) or set(patch) != {'sha256','router_url'}
+                or not isinstance(patch['sha256'], str) or re.fullmatch('[a-f0-9]{64}',patch['sha256']) is None
+                or not isinstance(patch['router_url'], str)
+                or re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/',patch['router_url']) is None
+                or not 1 <= urlsplit(patch['router_url']).port <= 65535):
+            raise ValueError('invalid_extra_config_router_patch')
     seen = set()
     for route in policy['routes']:
         if set(route) != {'original', 'local'} or any(not isinstance(v, str) for v in route.values()):
@@ -61,19 +69,18 @@ def public_receipt(value):
 
 @contextmanager
 def bounded_rpc(frida, runtime=None):
-    cancel = frida.Cancellable()
-    timer = Timer(8, cancel.cancel)
-    timer.start()
-    try:
-        with cancel:
-            if runtime is None:
-                yield
-            else:
-                with runtime._rpc(frida):
-                    yield
-    finally:
-        timer.cancel()
-        timer.join()
+    # Frida uses only the innermost token. With a runtime, time out the same
+    # registered token that runtime.cancel() owns rather than shadowing it.
+    scope = frida.Cancellable() if runtime is None else runtime._rpc(frida)
+    with scope:
+        cancel = frida.Cancellable.get_current()
+        timer = Timer(8, cancel.cancel)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
 
 
 class SdkRouteScript:

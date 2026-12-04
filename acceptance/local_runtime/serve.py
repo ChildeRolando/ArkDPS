@@ -276,7 +276,7 @@ def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply,
 
 
 def run(java, inputs, resource_manifest, run_root, *, resource_client=None, resource_index=None,
-        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False):
+        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False, stop_file=None):
     db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
@@ -453,6 +453,9 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                 # The ready probe here belongs to the server. It does not assert any client state.
                 deadline = time.monotonic() + hold_seconds
                 while time.monotonic() < deadline:
+                    if stop_file is not None and stop_file.is_file():
+                        receipt['hold_stop_requested'] = True
+                        break
                     if app.poll() is not None or db.poll() is not None:
                         raise RuntimeError('An owned process exited during the requested hold')
                     time.sleep(min(1, max(0, deadline - time.monotonic())))
@@ -485,14 +488,19 @@ if __name__ == '__main__':
     cli.add_argument('--resource-index', type=Path, help='Frozen staged-overlay.sha256.json from the client probe')
     cli.add_argument('--http-port', type=int, default=0, help='Fixed loopback service port, or 0 to allocate one')
     cli.add_argument('--hold-seconds', type=int, default=0, help='Keep the verified runtime alive in this foreground run')
+    cli.add_argument('--stop-file', type=Path, help='Fresh stop marker below --run-root; releases only this owned service hold')
     cli.add_argument('--first-hop-fixture', action='store_true', help='Correlate an owned fixture with server access logs')
     cli.add_argument('--protocol-fixture', action='store_true', help='Verify full synthetic local authentication and Windows protocol shapes; private run data stays in private/')
     args = cli.parse_args()
     if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
         cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
+    if args.stop_file is not None:
+        args.stop_file = args.stop_file.resolve()
+        if not args.stop_file.is_relative_to(args.run_root.resolve()) or args.stop_file.exists():
+            cli.error('--stop-file must be fresh and below --run-root')
     if bool(args.resource_client) != bool(args.resource_index) or (args.resource_client and args.resource_manifest):
         cli.error('Provide --resource-client and --resource-index together, or use --resource-manifest alone')
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
         args.run_root.resolve(), resource_client=args.resource_client, resource_index=args.resource_index,
         http_port=args.http_port, hold_seconds=args.hold_seconds,
-        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture)
+        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture, stop_file=args.stop_file)

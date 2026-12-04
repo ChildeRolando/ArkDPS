@@ -52,6 +52,9 @@ ReturnString* Ark50BuildVersionUrl() { markers += 11; return versionValue; }
 extern "C" __declspec(dllexport) __declspec(noinline)
 int32_t Ark50GameUpdateInit() { markers += 17; return 0; }
 
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50OverrideRouter(void*, ReturnString* value) { markers += value->length; }
+
 struct LatestInfo {
     void* klass; void* monitor; int32_t code; int32_t pad;
     ReturnString* version; int32_t action; int32_t updateType;
@@ -94,6 +97,7 @@ int wmain(int argc, wchar_t** argv) {
         L"\"sdkServerUrl\":\"https://sdk.fixture.invalid/{platform}/\","
         L"\"u8ServerUrl\":\"https://u8.fixture.invalid/{0}/token?nonce=sdk-secret\","
         L"\"paymentUrl\":\"https://payment.invalid/private-value\"},\"account\":{\"token\":\"not-collected\"}}";
+    if (scenario == L"router_override" || scenario == L"router_hash_mismatch") json = L"{\"networkOptions\":{\"routerUrl\":\"\"},\"gameConfig\":{\"channel\":\"synthetic\",\"env\":\"prod\"}}";
     if (scenario == L"empty_configuration") json = L"";
     if (scenario == L"invalid_json") json = L"{";
     if (scenario == L"empty_object") json = L"{}";
@@ -122,6 +126,14 @@ int wmain(int argc, wchar_t** argv) {
     Ark50LoadSdk(42);
     ReturnString* received = Ark50LoadExtraConfig();
     const int32_t configChars = received ? received->length : -1;
+    if (scenario == L"router_override" && (!received || std::wstring(received->chars,received->length).find(L"\"routerUrl\":\"http://127.0.0.1:") == std::wstring::npos)) return 12;
+    if (scenario == L"router_override") {
+        const std::wstring receivedJson(received->chars,received->length);
+        const auto begin=receivedJson.find(L"http://127.0.0.1:");
+        const auto end=receivedJson.find(L'"',begin);
+        const auto route=receivedJson.substr(begin,end-begin);
+        Ark50OverrideRouter(nullptr,Ark50StringNew(route.data(),int32_t(route.size())));
+    }
     Ark50ConfirmConfig();
     ReturnString* target = Ark50BuildVersionUrl();
     HttpReceipt http{};
