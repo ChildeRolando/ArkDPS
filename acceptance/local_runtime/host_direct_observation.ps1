@@ -83,6 +83,17 @@ function Convert-Process($Observed, $LaunchImage, $CopyRoot) {
         exit_filetime = $stop; exit_utc = $exitUtc; exit_code_hex = $exitHex }
 }
 
+function Wait-RootExit($Process, [int]$TimeoutMs, $Receipt) {
+    if ($Process.WaitForExit($TimeoutMs)) { $Receipt.root_only_stop = 'exit_confirmed' }
+    else { $Receipt.root_only_stop = 'exit_unconfirmed' }
+}
+
+function Get-ObservationExitCode($Receipt) {
+    if ($Receipt.root_only_stop -eq 'exit_unconfirmed' -or $Receipt.first_error.Count -or
+        $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
+    return 0
+}
+
 function Test-Observer {
     $shell = Join-Path $PSHOME 'powershell.exe'
     $childCommand = "Start-Process -FilePath '$shell' -WindowStyle Hidden -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 3' -Wait"
@@ -92,6 +103,11 @@ function Test-Observer {
     try {
         $root = [Ark40M1.Native]::FromLaunch($process.SafeHandle)
         $owned.Add($root.Pid, $root)
+        $fixtureReceipt = [ordered]@{ root_only_stop = 'not_needed'; first_error = @() }
+        Wait-RootExit $process 0 $fixtureReceipt
+        $timeoutStatus = $fixtureReceipt.root_only_stop
+        $timeoutCode = Get-ObservationExitCode $fixtureReceipt
+        if ($timeoutStatus -ne 'exit_unconfirmed' -or $timeoutCode -ne 1) { throw 'Root timeout must return failure' }
         if ($root.Born -ne $process.StartTime.ToUniversalTime().ToFileTimeUtc()) { throw 'Native birth mismatch' }
         $oldRootBirth = [DateTime]::Parse('2026-12-04T02:42:55.4744715Z').ToUniversalTime().ToFileTimeUtc()
         # Reproduce the recorded two-tick mismatch independently of CIM access.
@@ -115,13 +131,18 @@ function Test-Observer {
         $forged.Parent = $root.Pid
         $forged.Name = 'unrelated.exe'
         if ($null -ne [Ark40M1.Native]::OpenChild($forged, $root)) { throw 'Forged snapshot image was accepted' }
-        if (-not $process.WaitForExit(6500) -or -not $root.ExitTime -or -not $child.ExitTime) { throw 'Fixture exit unconfirmed' }
+        Wait-RootExit $process 6500 $fixtureReceipt
+        $confirmedCode = Get-ObservationExitCode $fixtureReceipt
+        if ($fixtureReceipt.root_only_stop -ne 'exit_confirmed' -or $confirmedCode -ne 0 -or
+            -not $root.ExitTime -or -not $child.ExitTime) { throw 'Fixture exit unconfirmed' }
         $counts = @{}
         foreach ($ipv6 in @($false, $true)) {
             try { $counts[[string]$ipv6] = [Ark40M1.Native]::Tcp($ipv6).Count }
             catch { $counts[[string]$ipv6] = @(Get-Failure $_) }
         }
         [ordered]@{ status = 'passed'; old_comparison_replay_ticks = 2; mismatched_snapshot_image_rejected = $true
+            root_wait_timeout = @{ state = $timeoutStatus; exit_code = $timeoutCode }
+            root_wait_confirmed = @{ state = $fixtureReceipt.root_only_stop; exit_code = $confirmedCode }
             tcp_table_readback = $counts
             root = Convert-Process $root $shell $PSHOME; child = Convert-Process $child $null $PSHOME } | ConvertTo-Json -Depth 8
     } finally {
@@ -324,8 +345,7 @@ try {
                 $receipt.root_only_stop = 'termination_requested'
                 $receipt.forced_root_termination = $true
             }
-            if ($process.WaitForExit(10000)) { $receipt.root_only_stop = 'exit_confirmed' }
-            else { $receipt.root_only_stop = 'exit_unconfirmed' }
+            Wait-RootExit $process 10000 $receipt
         }
     } catch { $receipt['cleanup_error'] = @(Get-Failure $_) }
     try {
@@ -348,4 +368,4 @@ try {
         if ($process) { $process.Dispose() }
     }
 }
-if ($receipt.first_error.Count -or $receipt.Contains('cleanup_error') -or $receipt.Contains('readback_error')) { exit 1 }
+exit (Get-ObservationExitCode $receipt)
