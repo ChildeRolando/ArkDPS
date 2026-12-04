@@ -22,7 +22,7 @@ from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
-         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch', 'qt_positive', 'qt_unknown', 'qt_api_fingerprint', 'qt_oversized', 'qt_app_query','qt_basic_query', 'synthetic_login','synthetic_unknown','synthetic_thread','synthetic_expired','synthetic_destroyed','synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog')
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch', 'qt_positive', 'qt_unknown', 'qt_api_fingerprint', 'qt_oversized', 'qt_app_query','qt_basic_query', 'synthetic_login','synthetic_u8_unknown','synthetic_bad_result','synthetic_unknown','synthetic_thread','synthetic_expired','synthetic_destroyed','synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog')
 EXPECTED = {'qt_api_fingerprint':'entry_fingerprint_mismatch','qt_oversized':'qt_request_api_failed', 'qt_unknown':'unknown_sdk_target', 'router_hash_mismatch':'unregistered_extra_configuration', 'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
             'late_ready': 'entry_coverage_missing', 'wrong_build': 'module_identity_mismatch',
@@ -65,6 +65,11 @@ def one_case(frida, executable, gadget, work, case, policy, helper=None):
                 source = 'https://as.hypergryph.com/user/auth/v1/token_by_phone_password' if case.startswith('synthetic_') else BASIC_QUERY_SOURCE if case=='qt_basic_query' else APP_QUERY_SOURCE if case=='qt_app_query' else 'https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private'
                 local = policy['routes'][0]['local'].split('/ark50-fixture')[0]+(BASIC_QUERY_PATH if case=='qt_basic_query' else APP_QUERY_PATH) if case in ('qt_app_query','qt_basic_query') else policy['routes'][0]['local']
                 policy = {**policy,'routes':[*policy['routes'],{'original':source,'local':local}]}
+            if case.startswith('synthetic_'):
+                import hashlib
+                raw=b'{"networkOptions":{"routerUrl":""},"gameConfig":{"channel":"synthetic","env":"prod"}}'
+                origin=policy['routes'][0]['local'].split('/ark50-fixture')[0]
+                policy={**policy,'extra_config':{'sha256':hashlib.sha256(raw).hexdigest(),'router_url':origin+'/'},'routes':[*policy['routes'],{'original':BASIC_QUERY_SOURCE,'local':origin+BASIC_QUERY_PATH},{'original':'https://'+('unregistered.fixture.invalid' if case=='synthetic_u8_unknown' else 'u8.fixture.invalid')+'/user/v1/getToken','local':policy['routes'][0]['local']}]}
             binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
             binding.update(pid=child.pid, created=str(birth), image_path=str(executable), run_id=nonce,
                            file_root=str(case_root), public_files=['sdk-' + nonce + '.bin'])
@@ -163,16 +168,25 @@ def one_case(frida, executable, gadget, work, case, policy, helper=None):
                     if case in ('qt_unknown','qt_oversized') and (converted_sdk or native['sdk_target_chars']!=0):
                         raise RuntimeError('unregistered_sdk_target_not_emptied')
                 if case.startswith('synthetic_'):
-                    extra=['SDK.EventGet','SDK.HgAppConfig','SDK.HgServerTime','SDK.HgInitReady','SDK.ManagedFrame','SDK.TickFrame']
+                    extra=['SDK.EventGet','SDK.HgAppConfig','SDK.HgServerTime','SDK.HgInitReady','Client.LoginViewStart','Client.SetNetworkResponse','SDK.ManagedFrame','SDK.TickFrame']
                     if case not in ('synthetic_wrong_object','synthetic_wrong_method'): extra+=['SDK.LoginContinuation','SDK.LoginWithPlugin','SDK.NativePluginLogin','SDK.NativePluginReady','SDK.LoginRender']
                     if case not in ('synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog'): extra+=['SDK.WidgetShow']
-                    if case in ('synthetic_login','synthetic_unknown'): extra+=['SDK.EventPost','SDK.QtCreateRequest']
-                    if case=='synthetic_login': extra+=['SDK.HgBasicResult','SDK.HgGrantResult','SDK.HgLoginStep','SDK.Metadata','SDK.TickFrame']
+                    if case in ('synthetic_login','synthetic_u8_unknown','synthetic_bad_result','synthetic_unknown'): extra+=['SDK.EventPost','SDK.QtCreateRequest']
+                    if case in ('synthetic_login','synthetic_u8_unknown','synthetic_bad_result'): extra+=['SDK.HgBasicResult','SDK.HgGrantResult','SDK.HgLoginStep','SDK.Metadata','SDK.TickFrame','SDK.LoginResult','SDK.TickFrame']+([] if case=='synthetic_bad_result' else ['Client.U8Post'])
                     if case=='synthetic_destroyed': extra+=['SDK.ObjectDestroy']
                     expected_calls[len(CALLS):len(CALLS)]=extra
-                    if native['auth_arguments'] is not (case in ('synthetic_login','synthetic_unknown')) or any(e['kind']=='synthetic_auth_queued' for e in observed['events']) is (case in ('synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog')):
+                    if native['auth_arguments'] is not (case in ('synthetic_login','synthetic_u8_unknown','synthetic_bad_result','synthetic_unknown')) or any(e['kind']=='synthetic_auth_queued' for e in observed['events']) is (case in ('synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog')):
                         raise RuntimeError('native_synthetic_business_api_arguments_invalid')
                     if case=='synthetic_login':
+                        result=next(e for e in observed['events'] if e['kind']=='managed_sdk_login_result')
+                        if result['accepted'] is not True or result['isSuc'] is not True or result['code_matches_synthetic'] is not True: raise RuntimeError('SDK_semantic_result_not_verified')
+                        game=next(e for e in observed['events'] if e['kind']=='game_login_requested')
+                        if not game['null_listener'] or not game['local_network']: raise RuntimeError('normal_game_login_guards_missing')
+                        if len([e for e in observed['events'] if e['kind']=='game_u8_request_converted'])!=1: raise RuntimeError('real_native_U8_boundary_not_adapted')
+                        shown=next(e for e in observed['events'] if e['kind']=='sdk_widget_shown')
+                        if shown['types']!=['LoginWidget']: raise RuntimeError('known_widget_type_not_observed')
+                        resolved=next(e for e in observed['events'] if e['kind']=='managed_sdk_login_result')
+                        if resolved['success'] is not True or resolved['fields']['uid']['chars']!=8 or 'fixture-private-auth-token' in json.dumps(observed): raise RuntimeError('normal_sdk_promise_result_missing_or_leaked')
                         grant=next(e for e in observed['events'] if e['kind']=='sdk_grant_result')
                         if grant['application_code']!=0 or grant['field_28']['chars']!=26 or grant['field_30']['chars']!=8 or 'fixture-private-grant-code' in json.dumps(observed): raise RuntimeError('typed_grant_result_or_privacy_failed')
                         stage=next(e for e in observed['events'] if e['kind']=='sdk_stage' and e['name']=='SDK.HgLoginStep')
@@ -181,6 +195,8 @@ def one_case(frida, executable, gadget, work, case, policy, helper=None):
                         if meta['token']['chars']!=26 or 'fixture-private-auth-token' in json.dumps(observed): raise RuntimeError('metadata_privacy_or_type_failed')
                         after=next(e for e in observed['events'] if e['kind']=='post_grant_sdk_metadata_observed')
                         if after['state']['token']['sha256']!=meta['token']['sha256']: raise RuntimeError('post_grant_normal_api_state_mismatch')
+                        account=next(e for e in observed['events'] if e['kind']=='sdk_cached_account')
+                        if account!={**account,'observed':True,'present':True,'chars':11,'matches_synthetic':True}: raise RuntimeError('normal_cached_account_api_missing')
                     if 'fixture-synthetic-password' in json.dumps(public_receipt(observed)):
                         raise RuntimeError('synthetic_identity_public_leak')
                 if case.startswith('synthetic_'):
@@ -222,6 +238,10 @@ def one_case(frida, executable, gadget, work, case, policy, helper=None):
                             raise RuntimeError('native_version_consumption_boundary_missing')
                     if case == 'local_unavailable' and native['consumed'] is not False:
                         raise RuntimeError('unavailable_local_target_was_not_rejected')
+                elif case in ('synthetic_u8_unknown','synthetic_bad_result'):
+                    expected='unknown_game_u8_target' if case=='synthetic_u8_unknown' else 'synthetic_sdk_login_result_rejected'
+                    if observed['failed']!=expected or any(e['kind']=='game_u8_request_converted' for e in observed['events']): raise RuntimeError('game_auth_negative_not_rejected')
+                    if any(e['kind']=='game_login_requested' for e in observed['events']) is (case=='synthetic_bad_result'): raise RuntimeError('invalid_SDK_result_started_game_login')
                 elif case in ('synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog'):
                     expected='managed_sdk_dialog_type_mismatch' if case=='synthetic_wrong_dialog' else 'managed_sdk_instance_type_mismatch' if case=='synthetic_wrong_object' else 'managed_sdk_method_identity_mismatch'
                     if observed['failed']!=expected or native['consumed'] or native['sdk_target_chars']!=0 or observed['synthetic_dispatch_state']!=0:
@@ -347,7 +367,8 @@ def run(package, compiler, root, selected=None, msvc_env=None, dispatch_build=No
             case=result['case']
             if case=='qt_basic_query': expected_paths.extend(['/ark50-fixture/shared',BASIC_QUERY_PATH])
             elif case=='qt_app_query': expected_paths.extend(['/ark50-fixture/shared',APP_QUERY_PATH])
-            elif case in ('qt_positive','synthetic_login'): expected_paths.extend(['/ark50-fixture/shared']*2)
+            elif case in ('synthetic_u8_unknown','synthetic_bad_result'): expected_paths.extend(['/ark50-fixture/shared']*2)
+            elif case in ('qt_positive','synthetic_login'): expected_paths.extend(['/ark50-fixture/shared']*(3 if case=='synthetic_login' else 2))
             elif case in ('synthetic_thread','synthetic_expired','synthetic_destroyed','synthetic_wrong_object','synthetic_wrong_method','synthetic_wrong_dialog','synthetic_unknown','positive','network_fields_privacy','callback_burst','router_override','qt_unknown','qt_oversized'):
                 expected_paths.append('/ark50-fixture/shared')
         if requests != [{'method':'GET','path':path,'status':200,'bytes':len(HTTP_BODY)} for path in expected_paths]:

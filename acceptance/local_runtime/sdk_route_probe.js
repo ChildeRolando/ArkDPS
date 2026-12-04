@@ -10,6 +10,7 @@ const hooks = [];
 const installed = new Set();
 const qt = Object.create(null), qtAddresses=Object.create(null), managed=Object.create(null);
 let sdkInitialized=false, sdkLoginIssued=false, nativeSdkLoginIssued=false, pluginLoginPending=false, nativePluginVerified=false, nativePluginReady=false, syntheticPostIssued=false, eventSource=null;
+let sdkLoginAccepted=false,sdkAccountMatches=false,gameLoginController=null,gameThread=null,gameLoginIssued=false,localNetworkReady=false;
 const synthetic=plan.private_synthetic_identity;
 if (synthetic!==undefined && (Object.keys(synthetic).sort().join(',')!=='password,phone' ||
     !/^000[0-9]{8}$/.test(synthetic.phone) || typeof synthetic.password!=='string' ||
@@ -18,6 +19,7 @@ if (synthetic!==undefined && (Object.keys(synthetic).sort().join(',')!=='passwor
     throw new Error('invalid_private_synthetic_identity');
 const entryStates = new Map();
 const coverageGaps = [];
+const widgetTypesSeen=new Set();
 for (const module of plan.modules) for (const entry of module.entries) {
     const key = module.name.toLowerCase() + '!' + entry.name;
     entryStates.set(key, { module: module.name, name: entry.name, sdk_init: entry.sdk_init === true,
@@ -42,7 +44,7 @@ function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
     const row = Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details);
     events.push(row);
-    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','normal_native_sdk_login_requested','managed_sdk_business_login_invoked','sdk_metadata','post_grant_sdk_metadata_observed','sdk_grant_result','rejected'].includes(kind)) {
+    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','normal_native_sdk_login_requested','managed_sdk_business_login_invoked','sdk_metadata','post_grant_sdk_metadata_observed','sdk_grant_result','sdk_widget_shown','sdk_cached_account','managed_sdk_login_result','game_login_view','game_login_requested','game_u8_request','game_u8_request_converted','rejected'].includes(kind)) {
         try {
             const journal=new File(plan.private_journal_path,'a');
             try { journal.write(JSON.stringify(Object.assign({pid:Process.id,run_id:plan.run_id},row))+'\n'); journal.flush(); } finally { journal.close(); }
@@ -246,11 +248,12 @@ function invokeSdkBusinessLogin(dialog,thread) {
         const method=managed.method(klass,Memory.allocUtf8String('_LoginImpl'),2),impl=Memory.alloc(4);impl.writeU32(0);
         if(method.isNull() || managed.token(method)!==100664745 || managed.count(method)!==2 || (managed.flags(method,impl)&16)!==0) throw new Error('managed_sdk_business_method_mismatch');
         // The ordinary _Login() body selects type=1 when HasCachedUser is false.
-        // Pass no cached phone and do not read/change UI controls or account state.
-        const type=Memory.alloc(4);type.writeS32(1);const args=Memory.alloc(16);args.writePointer(type);args.add(8).writePointer(ptr(0));
+        // Supply only the validated synthetic phone through this normal SDK option;
+        // do not read/change UI controls or use a cached account.
+        const type=Memory.alloc(4);type.writeS32(1);const args=Memory.alloc(16);args.writePointer(type);args.add(8).writePointer(makeString(synthetic.phone));
         const exception=Memory.alloc(8);exception.writePointer(ptr(0));
         nativeSdkLoginIssued=true;
-        event('normal_native_sdk_login_requested',{entry:'HGSDKV2LoginDialog._LoginImpl',method_token:100664745,login_type:1,cached_phone:false,thread});
+        event('normal_native_sdk_login_requested',{entry:'HGSDKV2LoginDialog._LoginImpl',method_token:100664745,login_type:1,cached_phone:false,synthetic_phone_supplied:true,thread});
         managed.invoke(method,dialog,args,exception);
         if(!exception.readPointer().isNull()) throw new Error('managed_sdk_business_invocation_exception');
         event('managed_sdk_business_login_invoked',{method_token:100664745,thread});
@@ -305,7 +308,46 @@ function observePostGrantMetadata(thread) {
         const result=call('PublicLoadSDKMeta',100663658,false,instance),state={};
         observeSdkMetadata(result,state,'post_grant_normal_api');
         event('post_grant_sdk_metadata_observed',{thread,state:state.last_sdk_metadata});
+        {
+            const game=managed.assembly(managed.domain(),Memory.allocUtf8String('Assembly-CSharp.dll'));
+            const type=managed.klass(managed.image(game),Memory.allocUtf8String('HGSDK.V2'),Memory.allocUtf8String('HGSDKV2'));
+            const method=managed.method(type,Memory.allocUtf8String('GetRecentLoginUserFromSDK'),0),impl=Memory.alloc(4);impl.writeU32(0);
+            if(method.isNull() || managed.token(method)!==100664714 || managed.count(method)!==0 || (managed.flags(method,impl)&16)===0) throw new Error('managed_sdk_account_query_method_mismatch');
+            const exception=Memory.alloc(8);exception.writePointer(ptr(0));
+            const value=managed.invoke(method,ptr(0),ptr(0),exception);
+            if(!exception.readPointer().isNull()) throw new Error('managed_sdk_account_query_exception');
+            const phone=value.isNull() ? null : stringValue(value);
+            sdkAccountMatches=phone===synthetic.phone;
+            event('sdk_cached_account',{observed:true,present:phone!==null,chars:phone?.length??0,matches_synthetic:phone===synthetic.phone});
+        }
     } catch(error) { event('managed_sdk_api_error',{code:error.message});fail(error.message); }
+}
+
+
+// The fixed StartMainLoginProcess body explicitly accepts a null LoginListener;
+// its normal path invokes PublicAuth and schedules the SDK's next-frame request.
+function captureGameLoginView(object,thread) {
+    if(synthetic===undefined || gameLoginController!==null) return;
+    const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Assembly-CSharp.dll'));
+    const klass=managed.klass(managed.image(assembly),Memory.allocUtf8String('Torappu.UI.Login'),Memory.allocUtf8String('LoginViewController'));
+    if(klass.isNull() || object.isNull() || !managed.object_class(object).equals(klass)) throw new Error('game_login_view_type_mismatch');
+    const handle=api.retain(object,0); if(handle===0) throw new Error('game_login_view_retention_failed');pins.push(handle);
+    gameLoginController=object;gameThread=thread;event('game_login_view',{thread,verified:true});
+}
+function invokeGameLogin(thread) {
+    if(synthetic===undefined || gameLoginIssued || gameLoginController===null || !sdkLoginAccepted || !sdkAccountMatches || !localNetworkReady || !ready || failed!==null) return;
+    try {
+        if(Date.now()>=plan.expires_unix_ms) throw new Error('expired_configuration');
+        if(thread!==gameThread || managed.thread().isNull()) throw new Error('game_login_thread_mismatch');
+        const klass=managed.object_class(gameLoginController);
+        const method=managed.method(klass,Memory.allocUtf8String('StartMainLoginProcess'),1),impl=Memory.alloc(4);impl.writeU32(0);
+        if(method.isNull() || managed.token(method)!==100810491 || managed.count(method)!==1 || (managed.flags(method,impl)&16)!==0) throw new Error('game_login_method_mismatch');
+        const args=Memory.alloc(8);args.writePointer(ptr(0));const exception=Memory.alloc(8);exception.writePointer(ptr(0));
+        gameLoginIssued=true;
+        event('game_login_requested',{method_token:100810491,thread,null_listener:true,synthetic_sdk_result:true,local_network:true});
+        managed.invoke(method,gameLoginController,args,exception);
+        if(!exception.readPointer().isNull()) throw new Error('game_login_invocation_exception');
+    } catch(error) {event('managed_sdk_api_error',{code:error.message});fail(error.message);}
 }
 
 function qtRequestUrl(request) {
@@ -448,9 +490,41 @@ function installBoundary(moduleName, spec, address) {
                     args[2]=this.qtOwnedRequest;
                 }
             }
+            if(spec.argument_kind==='game_login_view') {
+                try { captureGameLoginView(args[0],this.threadId); } catch(error) {fail(error.message);}
+            }
+            if(spec.argument_kind==='game_u8_post') {
+                // POSTRequest is a fixed four-reference value type. The native
+                // body reads URL/body/contentType/headers at unboxed offsets 0/8/16/24.
+                const original=args[1],copy=Memory.alloc(32);copy.writeByteArray(new Uint8Array(32));
+                this.u8Request=copy;args[1]=copy;
+                try {
+                    copy.writeByteArray(original.readByteArray(32));
+                    const value=stringValue(original.readPointer());
+                    const body=original.add(8).readPointer();let parsed=null;
+                    const text=body.isNull() ? '' : stringValue(body);try{parsed=JSON.parse(text);}catch(_){}
+                    event('game_u8_request',{target:publicTarget(value),private_target:value,body_chars:text.length,body_sha256:digest(text),structure:shape(parsed,0)});
+                    const route=plan.policy.routes.find(item=>item.original===value);
+                    const refusal=!ready ? 'target_set_not_ready' : failed!==null ? failed : Date.now()>=plan.expires_unix_ms ? 'expired_configuration' : route===undefined ? 'unknown_game_u8_target' : !localRouteAllowed(route) ? 'invalid_loopback_target' : null;
+                    copy.writePointer(makeString(refusal===null ? route.local : ''));
+                    if(refusal!==null) fail(refusal);
+                    else event('game_u8_request_converted',{original:publicTarget(value),local:publicTarget(route.local),candidate:true});
+                } catch(error) {copy.writePointer(makeString(''));fail('game_u8_request_decode_failed');}
+            }
             if(spec.argument_kind==='managed_login_entry' && synthetic!==undefined) {
                 sdkLoginIssued=true; event('normal_sdk_login_observed',{entry:'U8SDKInterface.PublicLogin',thread:this.threadId});
             }
+            if(spec.argument_kind==='managed_login_result') {
+                const text=args[spec.string_param].isNull() ? '' : stringValue(args[spec.string_param]);
+                let parsed=null;try{parsed=JSON.parse(text);}catch(_){}
+                const fields={};
+                for(const key of ['uid','token','code']) if(typeof parsed?.[key]==='string') fields[key]={chars:parsed[key].length,sha256:digest(parsed[key])};
+                const expected=plan.policy.routes.map(r=>/^https:\/\/as\.hypergryph\.com\/user\/info\/v1\/basic\?token=([a-f0-9]{32})$/.exec(r.original)).find(x=>x!==null)?.[1];
+                sdkLoginAccepted=parsed?.isSuc===true && typeof parsed?.code==='string' && expected!==undefined && parsed.code===expected;
+                event('managed_sdk_login_result',{success:true,accepted:sdkLoginAccepted,isSuc:typeof parsed?.isSuc==='boolean' ? parsed.isSuc : null,login_type:typeof parsed?.type==='number' ? parsed.type : null,code_matches_synthetic:typeof parsed?.code==='string' && expected!==undefined && parsed.code===expected,chars:text.length,sha256:digest(text),structure:shape(parsed,0),fields});
+                if(synthetic!==undefined && !sdkLoginAccepted) fail('synthetic_sdk_login_result_rejected');
+            }
+            if(spec.argument_kind==='managed_login_failure') event('managed_sdk_login_result',{success:false,opaque:true});
             if(spec.argument_kind==='sdk_async_callback') {
                 try {
                     const value=args[spec.string_param].isNull() ? '' : stringValue(args[spec.string_param]);
@@ -573,13 +647,27 @@ function installBoundary(moduleName, spec, address) {
             if(spec.name==='SDK.TickFrame') {
                 invokeManagedSdkLogin(this.threadId);
                 observePostGrantMetadata(this.threadId);
+                invokeGameLogin(this.threadId);
 
             }
-            if (this.sdkWidget!==undefined) postSyntheticIdentity(this.sdkWidget,this.threadId);
+            if (this.sdkWidget!==undefined) {
+                const types=['LoginWidget','LoginAccountWidget','QuickLoginWidget','ExtraLoginWidget','QrencodeLoginWidget',
+                    'RealNameAuthDialog','CloseRealNameAuthMessageBox','AcccountBind','VerificantionDialog','EmailVerification',
+                    'HGMessageBox','HGMessageBoxWithIcon','HGMessageBoxEx','HGTwoTextBtnMessagebox'];
+                const matched=types.filter(name=>qtCall('inherits',this.sdkWidget,Memory.allocUtf8String(name)));
+                const key=matched.join(',')||'unclassified';
+                if(!widgetTypesSeen.has(key)) {widgetTypesSeen.add(key);event('sdk_widget_shown',{types:matched});}
+                postSyntheticIdentity(this.sdkWidget,this.threadId);
+            }
             if (this.qtOwnedRequest !== undefined && this.qtOwnedRequest !== null)
                 qtCall('request_destroy',this.qtOwnedRequest);
-            if (this.networkResponse !== undefined)
-                event('network_response',Object.assign(this.networkResponse,{returned:(result.toInt32() & 255) !== 0}));
+            if (this.networkResponse !== undefined) {
+                const origin=plan.policy.extra_config?.router_url?.replace(/\/$/,'');
+                const values=this.networkResponse.private_network_targets;
+                localNetworkReady=(result.toInt32()&255)!==0 && origin!==undefined &&
+                    ['gs','as','u8'].every(key=>values[key]===origin+(key==='u8' ? '/u8' : '') || values[key]===origin+(key==='u8' ? '/u8/' : '/'));
+                event('network_response',Object.assign(this.networkResponse,{returned:(result.toInt32() & 255) !== 0,synthetic_game_network_ready:localNetworkReady}));
+            }
             if(spec.return_bool===true) {
                 state.result_count=(state.result_count||0)+1;
                 state.last_result=(result.toInt32()&255)!==0;
