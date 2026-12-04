@@ -32,9 +32,9 @@ python -m ziglang cc -target aarch64-linux-musl -static -O2 -o memsrv memsrv.c
 Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流；游戏素材不重新声明为本项目自有素材。
 本项目未使用其程序代码。保留原权利归属，不代表游戏厂商认可本工具。
 
-构建脚本 `tools/build_portraits.py` 只下载基础头像，缩为 48×48，分别打包原色与灰度图集；
-`assets/portraits/manifest.json` 记录每张原始 PNG 的 SHA-256、源提交、图集坐标及图集摘要。
-重建需要 Pillow，当前 WPF 产品离线读取同一头像图集；未知干员使用姓名占位。
+既有 `assets/portraits/manifest.json` 记录原始 PNG 的 SHA-256、源提交、图集坐标及图集摘要。
+重建由 [素材更新入口](docs/mumu-update-sop.md#生成展示素材候选)统一处理。工具用 Pillow 将锁定的基础头像缩为 48×48，
+生成原色与灰度图集。WPF 离线读取素材快照的图集。
 
 ## GUI 敌人图鉴
 
@@ -42,19 +42,24 @@ Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流；�
 `62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac` 的 1855 个敌人图鉴头像，来源为
 [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/enemy)；
 `assets/enemy_portraits/manifest.json` 记录每个 `enemy_*` 原始 PNG 的 SHA-256、图集坐标与摘要。
-构建脚本 `tools/build_enemy_portraits.py` 只下载图鉴 PNG，缩为 48×48 并打包原色/灰度图集。
-`vendor/ark-source/game_data/catalogs/enemy_names.json` 与 `enemy_handbook.json` 由同一提交的
-`gamedata/excel/enemy_handbook_table.json` 生成，提供名称、图鉴编号和描述；运行时只读本地目录。
+`vendor/ark-source/game_data/catalogs/enemy_names.json` 与 `enemy_handbook.json` 来自同一份
+`gamedata/excel/enemy_handbook_table.json`。素材更新入口只提取名称、图鉴编号和描述。
+统计使用的 `enemyLevel` 仍由既有敌人图鉴数据提供。
 素材版权归 Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流，不重新声明为本项目自有素材。
 
-敌情中的 `trap_*` 装置名称来自 [Kengxxiao/ArknightsGameData 的国服角色表](https://github.com/Kengxxiao/ArknightsGameData/blob/6f63c14e27b847ef74b53b00fe51fc322b3cd7ff/zh_CN/gamedata/excel/character_table.json)。`tools/build_trap_names.py` 核对源表的 SHA-256，生成 `trap_names.json`。
-装置头像来自同一素材库固定提交的 [avatar 目录](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/avatar)。运行 `python tools/build_enemy_portraits.py --kind trap` 生成 `assets/trap_portraits/` 的原色和灰度图集。图集清单按原生 ID 记录源图摘要。缺少对应头像时使用名称徽标。
+干员、召唤物和装置名称可从 [Kengxxiao/ArknightsGameData 的国服角色表](https://github.com/Kengxxiao/ArknightsGameData/blob/6f63c14e27b847ef74b53b00fe51fc322b3cd7ff/zh_CN/gamedata/excel/character_table.json)按原生 ID 提取。
+装置头像来自素材库固定提交的 [avatar 目录](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/avatar)。候选清单将图集节点追溯到独立锁定的源图摘要，缺少对应头像时使用名称徽标。
+上述固定角色表未提供地图 NPC。维护者可提交有版本、摘要和权利归属的 NPC 展示表及头像，或沿用素材回退规则。
 
 ARK-6 生命周期接入补入同一固定提交 `5734c30bf54780056ff758505380322c0cf519fe` 的 `tools/stage_global_state/memory.py`，保留其有界精确只读实现；包入口精简为该子集的说明，不导入未随附的 Timeline 应用。`tools/enemy_health/battle_lifecycle.py` 的读取结果增加已读取的原生 `state` 字段，供产品区分初始化、运行和结束，并增加经过对象类型及字符串槽稳定性校验的可选 `LevelData.levelId` 元信息；其余单例与场景读守卫保留。未验证的胜负、演习和退出原因不推断。新增产品观察代次、队列交接及视图契约位于仓库根目录 `battle_lifecycle.py`，没有复制上游完整应用。
 
 ## 关卡名称目录（ARK-26）
 
-`vendor/ark-source/game_data/catalogs/stage_names.json` 由 `tools/build_stage_names.py` 生成。数据来自 [Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData) 固定提交 `6f63c14e27b847ef74b53b00fe51fc322b3cd7ff` 的 `zh_CN/gamedata/excel/stage_table.json`、`roguelike_topic_table.json` 与 `zone_table.json`。生成工具核验三份文件的 SHA-256 与大小，目录内记录来源提交及逐文件摘要。上游数据来自游戏客户端解包，版权归 Hypergryph / 上海鹰角网络科技有限公司，仅用于学习与交流。本项目未使用其程序代码，也不代表游戏厂商认可。运行时通过 `assets/game-assets.json` 核对这个目录与名称和图集的版本，目录中的 `bundle_data_version` 留作生成来源记录。
+既有 `vendor/ark-source/game_data/catalogs/stage_names.json` 数据来自 [Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)
+固定提交 `6f63c14e27b847ef74b53b00fe51fc322b3cd7ff` 的 `zh_CN/gamedata/excel/stage_table.json`、`roguelike_topic_table.json` 与 `zone_table.json`。
+更新入口在解析前逐文件核验锁定的 SHA-256，并在候选中保留来源版本、输入摘要和权利归属。上游数据来自游戏客户端解包，
+版权归 Hypergryph / 上海鹰角网络科技有限公司，仅用于学习与交流。本项目未使用其程序代码，也不代表游戏厂商认可。
+运行时通过 `assets/game-assets.json` 核对关卡目录、单位名称和图集版本。
 
 
 ## 孤星界面字体

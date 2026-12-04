@@ -41,26 +41,34 @@ class Battle:
         )
 
 
-def test_map_device_names_apply_to_snapshot_and_event_only_rows():
+def test_device_rows_use_current_assets_for_exact_ids_and_native_id_fallback():
     shrine = enemy('1', eid='trap_011_ore')
     shrine.name = shrine.eid
     native = enemy('2', eid='trap_1112_acblzd')
     native.name = '场内名称'
-    battle = Battle((10, [shrine, native]))
+    unknown = enemy('5', eid='trap_unknown_snapshot')
+    unknown.name = '场内未知名称'
+    battle = Battle((10, [shrine, native, unknown]))
     seed = battle.sample(10)
-    # Reliable native IDs use the current asset name ahead of the snapshot field.
-    assert {row['eid']: row['name'] for row in seed['rows']} == {
-        'trap_011_ore': '源石祭坛', 'trap_1112_acblzd': '盟约寒风',
+    expected = {
+        '1': ('trap_011_ore', '源石祭坛'),
+        '2': ('trap_1112_acblzd', '盟约寒风'),
+        '5': ('trap_unknown_snapshot', 'trap_unknown_snapshot'),
     }
+    assert {row['instance_uid']: (row['eid'], row['name']) for row in seed['rows']} == expected
+    assert {(row['hp'], row['max_hp']) for row in seed['rows']} == {(75, 100)}
+    assert (native.name, unknown.name) == ('场内名称', '场内未知名称')
 
     result = battle.sample(
         11,
         event(1, 11, 'enemy_enter', uid='3', eid='trap_086_larva', hp_after=100),
         event(2, 11, 'enemy_enter', uid='4', eid='trap_future_unknown', hp_after=100),
     )
-    names = {row['eid']: row['name'] for row in result['rows']}
-    assert names['trap_086_larva'] == '“汲营枯枝”'
-    assert names['trap_future_unknown'] == 'trap_future_unknown'
+    assert {row['instance_uid']: (row['eid'], row['name']) for row in result['rows']} == {
+        **expected,
+        '3': ('trap_086_larva', '“汲营枯枝”'),
+        '4': ('trap_future_unknown', 'trap_future_unknown'),
+    }
     assert battle.polls == 1
 
 
