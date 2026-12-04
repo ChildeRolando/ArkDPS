@@ -41,6 +41,29 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 - 批准的 `D:\ArkDPS-ARK40\CN-2.8.01\game` 的旧冻结集合曾通过 16,011 文件、30,454,800,578 字节的 SHA-256 读回。该集合误排除了发行件 `UnityPlayer.pdb`。修正规则后，同版冻结集合应为 16,012 文件、30,478,381,250 字节，热更新为 `26-11-27-15-08-30-14016618`，内置资源为 `26-11-22-02-54-32-24526330`。旧裁剪清单、读回与实际缺件失败回执保留。
 - 上一阶段在执行器桌面创建了自有隐藏窗口，前台输入桌面保持原状。独立客户端的清单声明 `requireAdministrator`，挂起创建返回 740。客户端连接、断网冷启动和正常 FinishGame 仍待验收。回执见 ARK-40 附件。
 
+### 本地合成账号完整协议回归
+
+`serve.py --protocol-fixture` 复用现有便携 MySQL/Java 生命周期，只连接本轮随机回环端口。每次新建数据库和随机合成账号，核对注册/密码登录/错密拒绝，再请求 OAuth grant → U8 getToken → account/login → 携 secret 头的 syncData。返回 token/code/secret 必须关联同一数据库 UID，登录内外层字段一致；注册的 uid=0 是占位值，不与后续真实 UID 混用。夹具仅在本轮合成用户的 status.nickName 放入唯一标记，通过 syncData 返回及数据库读回对账，拒绝用匿名默认 JSON 或 HTTP200 代替用户关联。
+
+```powershell
+python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs `
+  --run-root runtime/ark50-protocol --resource-manifest $frozenWindowsManifest --protocol-fixture
+```
+
+该模式将服务器配置、原始日志、数据库、凭据及完整请求/响应都保存在新 run 的 private/；只分享外层 service-receipt.json。退出后记录两个自有进程的退出码和剩余监听，并要求全部确认回收。此命令不读取或修改用户客户端、不执行游戏/SDK/UAC，也不跟随返回的外部 URL。重建只用同一固定源码 ZIP、MySQL ZIP、JDK17 和清单，不需复制客户端或重复下载资源。
+
+2026-12-05 的真实 Java/MySQL 回归通过 23 项协议断言：完整合成认证和用户/delta 结构成功，既有清单 HTTP200 的 SHA-256 仍为 050137…62b8b0，缺资源 HTTP404、错密码 status=1 保留。MySQL/Java 本轮退出码为 0/1，保留句柄结束后监听均为空；Java 的终止退出码不冒充自然正常结束。专项 validator/资源回归 16 项通过；去掉 grant UID 关联条件会使对应负向回归失败，随后恢复。首轮 checker 错误假定 sign 为字符串的失败回执保留，修正依据为固定配置缺席该键及真实响应 sign:null，而非跳过检查。
+
+| 实际接口 | 本轮核实的格式与限制 |
+| --- | --- |
+| GET /api/game/get_latest?platform=Windows | version/request_version=80.0.0，pkg.packs 为字符串 "[]"，patch=null；file_path 仍引用固定配置中的官方 CDN 77.0 路径，未请求。 |
+| GET /api/game/get_latest_game_info?platform=Windows | version=80.0.0、client_version=2.8.01，update_info.package.packs 为数组 []，update_type=0；不能与前者互换。 |
+| /api/remote_config/1/prod/default/Windows/network_config | 扁平 V080，与国服根包装中的五个网络地址一致。 |
+| / | sign + content 字符串包装。固定 network 配置未定义 sign 时实测为 JSON null；这不是客户端接受空签名的证据。 |
+| /config/prod/official/network_config | global_net（YoStar）包装，本轮 funcVer=V074；不能按 official 名称当成国服路由。 |
+
+国服 gs/as 为本轮根路径，u8 为 /u8，hv 为 /config/prod/official/{0}/version，hu 为 /assetbundle/official。它们不证明 SDK 自己的认证根地址或实际分支。/app/v1/config 的协议/客服链接和 get_latest 的 file_path 仍有外部目标，本轮仅检查返回元数据并脱敏记录主机/路径，未触达；这不是完整离线、M2 断网或真实客户端消费通过。SDK 实际配置值和替换仍由原游戏观察/适配路线验证，runtime_ready=false。
+
 ### 启动前工作包
 
 `acceptance/local_runtime/plan_client.py` 只读核对源客户端、已有测试副本和候选目标卷。`--include-files` 输出计划负载与副本缺件的逐文件清单。`stage_client.py freeze` 从同一负载生成 SHA-256 清单，`stage_client.py copy` 先重新核对清单的路径集合和固定指纹，再复制并读回 SHA-256。已有文件逐项核验，遇到额外文件、同名异内容或链接就停止，保留现场。容量在负载之外仍为运行和回滚保留 20 GiB。发行包随附文件（含 `UnityPlayer.pdb`）计入负载，持久账号状态、SDK 私有状态及下载缓存排除。
