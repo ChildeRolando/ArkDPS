@@ -167,6 +167,73 @@ def test_restored_inputs_rerun_checks_from_blocked_attempt(pc_setup, tmp_path, m
     assert count.read_text() == '3'
 
 
+@pytest.mark.parametrize('changed', ['pc_binary', 'check_input'])
+def test_interrupted_unverified_checks_rerun_after_inputs_are_restored(
+        pc_setup, tmp_path, monkeypatch, capsys, changed):
+    request, output, count, root, _ = pc_setup
+    target = root / 'Arknights.exe' if changed == 'pc_binary' else tmp_path / 'check-input'
+    if changed == 'check_input':
+        target.write_bytes(b'original input')
+        request['check_inputs'] = [str(target)]
+    original_bytes = target.read_bytes()
+    script = Path(request['checks'][0]['command'][1])
+    script.write_text(script.read_text(encoding='utf-8') +
+        f"observed = Path({str(target)!r}).read_bytes()\n"
+        "print(repr(observed))\n"
+        "raise SystemExit(0 if observed == b'changed during check' else 7)\n",
+        encoding='utf-8')
+    request['checks'].append(dict(name='after-first', kind='offline',
+                                 command=[sys.executable, '-c', 'pass']))
+    for source in request['sources']:
+        source['local_path'] = str(source['local_path'])
+    request_path = tmp_path / 'request.json'
+    request_path.write_bytes(M._bytes(request))
+    original_check = M._check
+    def switch_then_interrupt(check, directory, attempt):
+        if check['name'] == 'after-first':
+            raise KeyboardInterrupt()
+        target.write_bytes(b'changed during check')
+        return original_check(check, directory, attempt)
+    monkeypatch.setattr(M, '_check', switch_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        M.main([str(request_path), str(output)])
+    state_path, = output.glob('*/state.json')
+    interrupted = M._json(state_path)
+    receipt = interrupted['checks']['offline']
+    assert interrupted['phase'] == 'validation'
+    assert interrupted['automation_status'] == 'running'
+    assert receipt['exit_code'] == 0
+    assert receipt['status'] == 'passed'
+    assert not (state_path.parent / 'report.json').exists()
+    assert not (state_path.parent / 'running.lock').exists()
+    logs = {name: (state_path.parent / name).read_bytes() for name in receipt['logs']}
+    assert any(b'changed during check' in content for content in logs.values())
+    assert count.read_text() == '1'
+
+    target.write_bytes(original_bytes)
+    monkeypatch.setattr(M, '_check', original_check)
+    assert M.main([str(request_path), str(output)]) == 1
+    recovered = json.loads(capsys.readouterr().out)
+    assert recovered['identity'] == interrupted['identity']
+    assert recovered['automation_status'] == 'blocked'
+    assert recovered['stop_stage'] == 'validation'
+    assert recovered['checks'][0]['exit_code'] == 7
+    assert count.read_text() == '2'
+    assert recovered['assets']['path'] == interrupted['assets']['path']
+    assert not M._cached_check(receipt, state_path.parent)
+    assert set(recovered['checks'][0]['logs']).isdisjoint(logs)
+    assert all((state_path.parent / name).read_bytes() == content for name, content in logs.items())
+    assert all(M._file(state_path.parent / name) == digest for name, digest in receipt['logs'].items())
+    assert M.main([str(request_path), str(output.with_name('fresh-evidence'))]) == 1
+    fresh = json.loads(capsys.readouterr().out)
+    assert fresh['identity'] == recovered['identity']
+    assert fresh['automation_status'] == recovered['automation_status']
+    assert fresh['checks'][0]['exit_code'] == recovered['checks'][0]['exit_code'] == 7
+    assert count.read_text() == '3'
+    assert receipt['input_verification'] == 'pending'
+    assert recovered['checks'][0]['input_verification'] == 'verified'
+
+
 def test_pytest_addopts_invalidates_default_check_receipt(setup, tmp_path, monkeypatch):
     request, output, _, _ = setup
     request.pop('checks')
@@ -376,6 +443,46 @@ def test_interrupt_after_assets_recovers_validated_candidate(setup, monkeypatch)
     assert report['assets']['path'] == state['assets']['path']
     assert report['automation_status'] == 'completed'
     assert count.read_text() == '1'
+
+
+def test_check_reuse_requires_atomic_final_verification_save(setup, monkeypatch):
+    request, output, count, _ = setup
+    original_save = M._save
+    def interrupt_final_save(path, value):
+        if path.name == 'state.json' and value.get('phase') == 'complete':
+            raise KeyboardInterrupt()
+        original_save(path, value)
+    monkeypatch.setattr(M, '_save', interrupt_final_save)
+    with pytest.raises(KeyboardInterrupt):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    state = M._json(state_path)
+    receipt = state['checks']['offline']
+    assert receipt['status'] == 'passed'
+    assert receipt['input_verification'] == 'pending'
+    assert not M._cached_check(receipt, state_path.parent)
+    assert count.read_text() == '1'
+    monkeypatch.setattr(M, '_save', original_save)
+    recovered = M.run(request, output)
+    assert recovered['assets']['path'] == state['assets']['path']
+    assert recovered['automation_status'] == 'completed'
+    assert count.read_text() == '2'
+    verified = M._json(state_path)['checks']['offline']
+    assert verified['input_verification'] == 'verified'
+    assert M._cached_check(verified, state_path.parent)
+    assert M.run(request, output)['automation_status'] == 'completed'
+    assert count.read_text() == '2'
+
+
+def test_legacy_receipt_without_input_verification_is_rechecked(setup):
+    request, output, count, _ = setup
+    first = M.run(request, output)
+    state_path = Path(first['evidence_directory']) / 'state.json'
+    state = M._json(state_path)
+    state['checks']['offline'].pop('input_verification')
+    M._save(state_path, state)
+    assert M.run(request, output)['automation_status'] == 'completed'
+    assert count.read_text() == '2'
 
 
 @pytest.mark.parametrize('changed', ['candidate', 'source_lock', 'source_bytes', 'previous',

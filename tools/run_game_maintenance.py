@@ -299,9 +299,11 @@ def _cached_assets(state, directory):
 
 
 def _cached_check(receipt, directory):
-    return not receipt.get('invalidated_by') and receipt.get('status') == 'passed' and all(
-        (directory / name).is_file() and _file(directory / name) == digest
-        for name, digest in receipt.get('logs', {}).items()) and bool(receipt.get('logs'))
+    return (receipt.get('input_verification') == 'verified'
+            and not receipt.get('invalidated_by') and receipt.get('status') == 'passed'
+            and bool(receipt.get('logs')) and all(
+                (directory / name).is_file() and _file(directory / name) == digest
+                for name, digest in receipt['logs'].items()))
 
 
 def _check(check, directory, attempt):
@@ -309,7 +311,8 @@ def _check(check, directory, attempt):
     environment = os.environ.copy()
     receipt = dict(name=check['name'], kind=check['kind'], required=check['required'],
                    command=check['command'], timeout=check['timeout'],
-                   environment=_check_environment(check, environment), status='failed', exit_code=None)
+                   environment=_check_environment(check, environment), status='failed', exit_code=None,
+                   input_verification='pending')
     for suffix in ('stdout', 'stderr'):
         name = f"{check['name']}-{attempt}.{suffix}.log"
         logs[suffix] = directory / name
@@ -398,6 +401,10 @@ def run(request, output):
             _block_validation(state, path, 'candidate_changed')
             raise ValueError('asset candidate changed during validation; rerun to regenerate')
         _verify_pc_inputs(request, inputs, state, path)
+        # New receipts remain pending on disk until the final atomic state save.
+        # An interrupted attempt must never turn an unchecked exit 0 into cached success.
+        for receipt in state['checks'].values():
+            receipt['input_verification'] = 'verified'
         validation = 'passed' if all(
             state['checks'][c['name']]['status'] == 'passed'
             for c in request['checks'] if c['required']) else 'failed'
