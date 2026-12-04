@@ -646,7 +646,12 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
     # Read the shadow/main opt-ins separately so the frozen effective_env
     # tuple (HP/nested/coalesce) keeps its exact shape. Main HP is a distinct
     # capability, not an upgrade of diagnostic context into money.
-    from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main, atomic_nominal_result, atomic_shield_total, atomic_diagnostics
+    from native_pc.internal_entry import (atomic_ledger_wire, atomic_hp_main, atomic_nominal_result,
+                                         atomic_shield_total, atomic_diagnostics, atomic_support_batch)
+    support_batch = atomic_support_batch(root)
+    if support_batch is not None:
+        source = 'globalThis.arkdpsAtomicSupportBatch = ' + json.dumps(
+            support_batch, ensure_ascii=True, separators=(',', ':')) + ';\n' + source
     if atomic_diagnostics(root):
         source = 'globalThis.arkdpsAtomicDiagnostics = true;\n' + source
     if atomic_shield_total(root):

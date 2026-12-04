@@ -542,6 +542,40 @@ const ATOMIC_SHIELD_CHAIN_SPECS=[
  {key:'CreateBuff',full:'Torappu.Battle.Action.Nodes.CreateBuff',role:'unknown_action_execute',method:'Execute',argc:3,argCount:4,rva:0x10fdeb0,receiverArg:0,snapshotArg:3,diagnosticOnly:true,hotfix:{__Hotfix0_get_allowedSource:0,__Hotfix0_get_data:8,__Hotfix0_Execute:0x10,__Hotfix0_GatherBuffs:0x18,__Hotfix0_TryHookEffect:0x20}}
 ];
 const ATOMIC_SHIELD_TOTAL_PREDICATE_GATES={__Hotfix0_get_allowedSource:0,__Hotfix0_Execute:8};
+// Private capture-cost experiments select installed callbacks, never evidence.
+// The host admits only a labelled development manifest; repeat shape/roster
+// checks here so a malformed prefix cannot silently fall back to all hooks.
+const ATOMIC_SHIELD_SUPPORT_UNIVERSE='c0381daa9d685c913c4a30131ffd70cda35b87d5903e559f1f901d78b39eee22';
+function atomicShieldSupportBatchConfig(){
+ if(!Object.hasOwn(globalThis,'arkdpsAtomicSupportBatch'))return null;
+ const batch=globalThis.arkdpsAtomicSupportBatch;
+ if(!atomicShieldTotal||atomicDiagnostics||globalThis.arkdpsNativeAsyncCapture!==true||probeAdapter.moduleName!=='GameAssembly.dll'||Process.platform!=='windows'||Process.arch!=='x64')
+  throw Error('support batch requires native PC shield development capture without diagnostics');
+ const keys=batch&&typeof batch==='object'&&!Array.isArray(batch)?Reflect.ownKeys(batch):[];
+ if(keys.length!==3||!['version','universe_sha256','selected_names'].every(key=>keys.includes(key)&&Object.hasOwn(Object.getOwnPropertyDescriptor(batch,key),'value'))||
+    batch.version!==1||batch.universe_sha256!==ATOMIC_SHIELD_SUPPORT_UNIVERSE||!Array.isArray(batch.selected_names)||batch.selected_names.length>56)
+  throw Error('invalid support batch configuration');
+ const universe=ATOMIC_SHIELD_CHAIN_SPECS.map(spec=>({name:'Chain.'+spec.role+'.'+spec.rva.toString(16),rva:spec.rva})).sort((a,b)=>a.rva-b.rva||a.name.localeCompare(b.name));
+ if(universe.length!==56||new Set(universe.map(row=>row.name)).size!==56)throw Error('support batch universe changed');
+ const names=universe.map(row=>row.name),selected=[];
+ if(Reflect.ownKeys(batch.selected_names).length!==batch.selected_names.length+1)throw Error('invalid support batch names');
+ let previous=-1;
+ for(let i=0;i<batch.selected_names.length;i++){
+  const field=Object.getOwnPropertyDescriptor(batch.selected_names,String(i));
+  const name=field&&Object.hasOwn(field,'value')?field.value:null,index=typeof name==='string'?names.indexOf(name):-1;
+  if(index<=previous)throw Error('support batch names must be known, unique and in RVA order');
+  selected.push(name);previous=index;
+ }
+ return Object.freeze({version:1,status:'support_batch_incomplete',universe_sha256:ATOMIC_SHIELD_SUPPORT_UNIVERSE,
+  full_count:56,selected_count:selected.length,selected_names:Object.freeze(selected),
+  excluded_names:Object.freeze(names.filter(name=>!selected.includes(name))),complete_shield_authority:false});
+}
+const atomicSupportBatch=atomicShieldSupportBatchConfig();
+function atomicShieldSupportBatchSummary(installed_count){
+ return atomicSupportBatch?Object.freeze({version:1,status:'support_batch_incomplete',universe_sha256:atomicSupportBatch.universe_sha256,
+  full_count:56,selected_count:atomicSupportBatch.selected_count,installed_count,complete_shield_authority:false}):null;
+}
+let atomicSupportBatchAudit=atomicShieldSupportBatchSummary(0);
 // Pinned PE814b3bc warm, nil-hotfix branches read only this Buff receiver.
 // The own init/class/cctor witnesses exclude initialization and delegate calls;
 // an unrelated ambient battle-scope change cannot change these local results.
@@ -1894,7 +1928,7 @@ function atomicShieldReadinessReason(error){
 function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
  if(!atomicShieldTotal||!plan)return;
  atomicShieldTotalMethods=plan;atomicShieldTotalReady=false;atomicShieldChainReady=false;atomicShieldChainReason=plan.chainReason??null;
- const attached=[];
+ const attached=[];let batchInstalled=0;
  try{
   if(typeof probeAdapter.configureAtomicShieldTotal==='function')probeAdapter.configureAtomicShieldTotal(plan);
   const descriptors=[...plan.hooks,{key:'ActionUtil',klass:plan.classes.ActionUtil,role:'action_dispatch',name:'Total.action_dispatch',
@@ -1917,20 +1951,32 @@ function installAtomicShieldTotalHooks(plan=atomicShieldTotalMethods){
   const support=[];
   try{
    if(!plan.chainHooks?.length||probeAdapter.supportObserverAvailable?.()!==true)throw new Error('support unavailable');
-   for(const descriptor of plan.chainHooks)support.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
+   const selected=atomicSupportBatch?atomicSupportBatch.selected_names.map(name=>plan.chainHooks.find(descriptor=>descriptor.name===name)):plan.chainHooks;
+   if(atomicSupportBatch&&(plan.chainHooks.length!==56||new Set(plan.chainHooks.map(descriptor=>descriptor.name)).size!==56||
+       plan.chainHooks.some(descriptor=>!atomicSupportBatch.selected_names.includes(descriptor.name)&&!atomicSupportBatch.excluded_names.includes(descriptor.name))||
+       selected.some(descriptor=>!descriptor)))throw Error('resolved support batch universe changed');
+   for(const descriptor of selected)support.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
     onEnter(args){this.totalDescriptor=descriptor;atomicShieldTraceEnter(this,args,descriptor.role==='block_notify'?'block_damage_observer':descriptor.role);atomicShieldChainEnter(this,args,descriptor);},
     onLeave(result){try{atomicShieldChainExit(this,result);}finally{atomicShieldTraceLeave(this,result);}}}));
    hooks.push(...support);atomicShieldChainReady=true;atomicShieldChainReason=null;atomicShieldTraceObserverReady=true;
+   if(atomicSupportBatch)batchInstalled=selected.length;
   }catch(error){for(const hook of support)hook.detach();atomicShieldChainReason=plan.chainReason??atomicShieldReadinessReason(error);}
   let observerSupported=false;
-  if(atomicDiagnostics)try{observerSupported=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
-  for(const descriptor of observerSupported&&!atomicShieldChainReady?plan.traceHooks??[]:[])try{
+  if(atomicDiagnostics&&!atomicSupportBatch)try{observerSupported=probeAdapter.diagnosticObserverAvailable?.()===true;}catch(_){}
+  for(const descriptor of observerSupported&&!atomicShieldChainReady&&!atomicSupportBatch?plan.traceHooks??[]:[])try{
    hooks.push(registerProbeHook(descriptor.address,{arkdpsName:descriptor.name,
     onEnter(args){this.totalDescriptor=descriptor;atomicShieldTraceEnter(this,args,descriptor.role);},
     onLeave(result){atomicShieldTraceLeave(this,result);}}));
    atomicShieldTraceObserverReady=true;
   }catch(_){/* No authority/admission/count effect from an unavailable observer. */}
  }catch(e){for(const hook of attached)hook.detach();cfg.atomicShieldTotalReason='readiness_unavailable';}
+ if(atomicSupportBatch){
+  // Even an explicitly selected all56 experiment is collection-only. In
+  // particular, the unobserved/no-block path must not certify a zero total.
+  atomicShieldTotalReady=false;atomicShieldChainReady=false;atomicShieldTraceObserverReady=false;
+  cfg.atomicShieldTotalReason='readiness_unavailable';atomicShieldChainReason='support_batch_incomplete';
+  atomicSupportBatchAudit=atomicShieldSupportBatchSummary(batchInstalled);
+ }
 }
 function atomicShieldTotalClose(frame,end){
  const capture=frame.shieldTotalCapture,state=frame.shieldTotalState;if(!capture||!state)return null;
@@ -7460,6 +7506,7 @@ function eventQuality(frame){
   ...(atomicShieldTotal?{atomic_shield_total_ready:atomicShieldTotalReady,atomic_shield_total_reason:cfg.atomicShieldTotalReason??null,
    atomic_shield_chain_ready:atomicShieldChainReady,atomic_shield_chain_reason:atomicShieldChainReason??atomicShieldTotalMethods?.chainReason??(atomicShieldChainReady?null:'readiness_unavailable'),
    atomic_source_reference_ready:!!atomicSourceReferenceClasses}:{}),
+  ...(atomicSupportBatchAudit?{atomic_support_batch:atomicSupportBatchAudit}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,
   shield_unknown:shieldUnknown,damage_unknown:damageUnknown,engagement_unknown:engagementUnknown,

@@ -144,6 +144,21 @@ def _atomic_ledger_wire_enabled():
         return False
 
 
+def _atomic_support_batch_marker():
+    """One startup note identifies a private collection subset, never money."""
+    import hashlib
+    from native_pc.internal_entry import atomic_support_batch
+    batch = atomic_support_batch(ROOT)
+    if batch is None:
+        return None
+    selected = batch['selected_names']
+    encoded = json.dumps(selected, ensure_ascii=True, separators=(',', ':')).encode('ascii')
+    return dict(version=1, status='support_batch_incomplete',
+                universe_sha256=batch['universe_sha256'],
+                selection_sha256=hashlib.sha256(encoded).hexdigest(),
+                selected_count=len(selected), full_count=56, complete_shield_authority=False)
+
+
 _SHIELD_TOTAL_REASONS = ('platform_unverified', 'readiness_unavailable', 'entry_unavailable', 'entry_nonzero',
  'identity_changed', 'clock_changed', 'tail_missing', 'tail_order', 'hotfix_unverified',
  'virtual_unverified', 'receiver_changed', 'unbound_block', 'unsupported_block', 'block_unclosed',
@@ -2503,6 +2518,9 @@ class CollectionWorker:
                 # the package manifest (or env); the counter caps debug output.
                 atomic_wire = _atomic_ledger_wire_enabled()
                 per_hit_written = 0
+                batch_marker = _atomic_support_batch_marker()
+                if batch_marker is not None:
+                    journal.write('atomic_support_batch', batch_marker)
 
                 def observe_environment(data, config):
                     nonlocal observed_config, observed_signature, observed_environment

@@ -17,6 +17,10 @@ ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
 ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
 ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
 ATOMIC_DIAGNOSTICS_KEY = 'atomic_diagnostics'
+ATOMIC_SUPPORT_BATCH_KEY = 'atomic_support_batch'
+ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY = 'atomic_support_batch_collection_only'
+ATOMIC_SUPPORT_UNIVERSE_SHA256 = 'c0381daa9d685c913c4a30131ffd70cda35b87d5903e559f1f901d78b39eee22'
+ATOMIC_SUPPORT_CATALOG = Path(__file__).with_name('atomic_support_catalog.json')
 # A development build carries this label instead of an rc version. The desktop
 # treats it as a non-release and disables in-app update.
 DEV_BUILD_LABEL_KEY = 'dev_build_label'
@@ -94,6 +98,8 @@ def atomic_diagnostics(root):
                  or os.environ.get('ARKDPS_ATOMIC_DIAGNOSTICS') == '1')
     if not requested:
         return False
+    if manifest is not None and ATOMIC_SUPPORT_BATCH_KEY in manifest:
+        raise ValueError('atomic support batch forbids extra diagnostics')
     if manifest is not None:
         label = manifest.get(DEV_BUILD_LABEL_KEY)
         if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
@@ -101,6 +107,54 @@ def atomic_diagnostics(root):
     if not atomic_shield_total(root):
         raise ValueError('atomic diagnostics require atomic shield total mode')
     return True
+
+
+def validate_atomic_support_batch(value):
+    """Validate a selection against one pinned installed-method inventory.
+
+    Empty selects only the existing 43 common hooks. Selecting all 56 is also
+    useful as a collection-only control; neither grants a total certificate.
+    """
+    if (type(value) is not dict or set(value) != {'version', 'universe_sha256', 'selected_names'}
+            or type(value['version']) is not int or value['version'] != 1
+            or type(value['universe_sha256']) is not str
+            or value['universe_sha256'] != ATOMIC_SUPPORT_UNIVERSE_SHA256):
+        raise ValueError('invalid atomic support batch schema or universe')
+    rows = json.loads(ATOMIC_SUPPORT_CATALOG.read_text(encoding='utf-8'))
+    encoded = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    if hashlib.sha256(encoded).hexdigest() != ATOMIC_SUPPORT_UNIVERSE_SHA256:
+        raise ValueError('atomic support catalog fingerprint mismatch')
+    names = [row['name'] for row in rows]
+    if len(names) != 56 or len(set(names)) != 56:
+        raise ValueError('invalid atomic support catalog')
+    selected = value['selected_names']
+    if (type(selected) is not list or len(selected) > len(names)
+            or any(type(name) is not str or name not in names for name in selected)
+            or len(set(selected)) != len(selected)
+            or selected != [name for name in names if name in selected]):
+        raise ValueError('invalid atomic support batch selection or order')
+    return dict(version=1, universe_sha256=ATOMIC_SUPPORT_UNIVERSE_SHA256,
+                selected_names=list(selected))
+
+
+def atomic_support_batch(root):
+    """Portable-only diagnostic selection; no environment override exists."""
+    manifest = portable_manifest(Path(root))
+    if manifest is None or ATOMIC_SUPPORT_BATCH_KEY not in manifest:
+        if manifest is not None and ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY in manifest:
+            raise ValueError('collection-only marker requires an atomic support batch')
+        return None
+    label = manifest.get(DEV_BUILD_LABEL_KEY)
+    if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
+        raise ValueError('atomic support batch requires a labeled development build')
+    if any(manifest.get(key) is not True for key in (
+            ATOMIC_HP_MAIN_KEY, ATOMIC_NOMINAL_RESULT_KEY, ATOMIC_SHIELD_TOTAL_KEY)):
+        raise ValueError('atomic support batch requires explicit atomic shield development capabilities')
+    if manifest.get(ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY) is not True:
+        raise ValueError('atomic support batch must be collection-only')
+    if manifest.get(ATOMIC_DIAGNOSTICS_KEY, False) is not False or atomic_diagnostics(root):
+        raise ValueError('atomic support batch forbids extra diagnostics')
+    return validate_atomic_support_batch(manifest[ATOMIC_SUPPORT_BATCH_KEY])
 
 
 def native_hook_package_profile(root):

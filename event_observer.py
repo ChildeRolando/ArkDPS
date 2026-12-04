@@ -148,6 +148,9 @@ class FridaEventObserver:
     def start(self):
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
+        from native_pc.internal_entry import atomic_support_batch
+        if atomic_support_batch(Path(__file__).resolve().parent) is not None:
+            raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida 或模拟器。')
         diagnostics = self.collector.diagnostics
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
             self.status = ObserverStatus.INCOMPATIBLE

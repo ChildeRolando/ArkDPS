@@ -336,7 +336,7 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
 
 def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False, expected_atomic_hp_main=False,
                                 expected_atomic_nominal_result=False, expected_atomic_shield_total=False,
-                                expected_atomic_diagnostics=False):
+                                expected_atomic_diagnostics=False, expected_atomic_support_batch=None):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
@@ -356,6 +356,10 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
     if expected_atomic_shield_total:
         script += ('from native_pc.internal_entry import atomic_shield_total\n'
                    'assert atomic_shield_total(Path.cwd() / "collector") is True\n')
+    if expected_atomic_support_batch is not None:
+        script += ('from native_pc.internal_entry import atomic_support_batch\n'
+                   'assert atomic_support_batch(Path.cwd() / "collector") == '
+                   + repr(expected_atomic_support_batch) + '\n')
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
                    check=True, capture_output=True, encoding='utf-8', timeout=30)
     commands = ('hello', 'snapshot', 'quit')
@@ -387,6 +391,9 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
         receipt['atomic_shield_total'] = True
     if expected_atomic_diagnostics:
         receipt['atomic_diagnostics'] = True
+    if expected_atomic_support_batch is not None:
+        receipt['atomic_support_batch'] = expected_atomic_support_batch
+        receipt['atomic_support_batch_collection_only'] = True
     return receipt
 
 
@@ -519,7 +526,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
           atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
-          atomic_diagnostics=False,
+          atomic_diagnostics=False, atomic_support_batch=None,
           dev_label=None):
     if not RELEASE_VERSION.fullmatch(version) or any(
             int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
@@ -544,6 +551,14 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if dev_label is None or not with_events or internal_backend or with_native_hooks or with_native_events:
             raise ValueError('atomic HP main mode requires a labeled standard event development build')
         atomic_ledger_wire = True
+    if atomic_support_batch is not None:
+        from native_pc.internal_entry import validate_atomic_support_batch
+        atomic_support_batch = validate_atomic_support_batch(atomic_support_batch)
+        if (dev_label is None or atomic_hp_main is not True or atomic_nominal_result is not True
+                or atomic_shield_total is not True or atomic_diagnostics is not False
+                or os.environ.get('ARKDPS_ATOMIC_DIAGNOSTICS') == '1'
+                or not with_events or internal_backend or with_native_hooks or with_native_events):
+            raise ValueError('atomic support batch requires a labeled standard shield development build without diagnostics')
     head = candidate_head(ROOT)
     if with_native_hooks:
         if with_events or internal_backend or with_native_events:
@@ -642,6 +657,11 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             # cache must never leak it into a snapshot-only archive.
             ignored += ('frida',)
         shutil.copytree(ROOT / name, collector / name, ignore=shutil.ignore_patterns(*ignored))
+    if atomic_support_batch is not None:
+        # native_pc data is owned by its existing copytree, not a second root
+        # BACKEND copy that could silently omit the one batch registry.
+        from native_pc.internal_entry import ATOMIC_SUPPORT_CATALOG
+        check(collector / 'native_pc/atomic_support_catalog.json', digest(ATOMIC_SUPPORT_CATALOG))
     if with_host:
         host_path = bundle / HOST_PATH
         host_path.parent.mkdir()
@@ -749,7 +769,13 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if atomic_nominal_result:
             readme += 'Ordinary formula nominal results use the separate development proof; legacy proof rules remain available.\n'
         if atomic_shield_total:
-            readme += 'Shield totals use independently closed native cumulative endpoints; positive layer receipts remain lower bounds.\n'
+            if atomic_support_batch is None:
+                readme += 'Shield totals use independently closed native cumulative endpoints; positive layer receipts remain lower bounds.\n'
+            else:
+                readme += ('\nSUPPORT BATCH COLLECTION ONLY: '
+                    + str(len(atomic_support_batch['selected_names'])) + '/56 new support points selected.\n'
+                    'Native modifier_extra_data shield-total certification is disabled; missing observations never become zero.\n'
+                    'Existing HP and independently proved components keep their own contracts.\n')
     if atomic_diagnostics:
         readme += ('\nDIAGNOSTIC DEVELOPMENT BUILD: atomic_diagnostics=true.\n'
                    'Additional native trace capture and first-failure witnesses are enabled for investigation.\n'
@@ -789,6 +815,12 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if atomic_diagnostics:
         from native_pc.internal_entry import ATOMIC_DIAGNOSTICS_KEY
         manifest[ATOMIC_DIAGNOSTICS_KEY] = True
+    if atomic_support_batch is not None:
+        from native_pc.internal_entry import (ATOMIC_SUPPORT_BATCH_KEY,
+            ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY, ATOMIC_DIAGNOSTICS_KEY)
+        manifest[ATOMIC_SUPPORT_BATCH_KEY] = atomic_support_batch
+        manifest[ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY] = True
+        manifest[ATOMIC_DIAGNOSTICS_KEY] = False
     if dev_label is not None:
         # A development build is not a release: keep the baseline version (no
         # rc number consumed), tag it, and tell the desktop to disable in-app
@@ -863,6 +895,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                     atomic_options['expected_atomic_shield_total'] = True
                 if atomic_diagnostics:
                     atomic_options['expected_atomic_diagnostics'] = True
+                if atomic_support_batch is not None:
+                    atomic_options['expected_atomic_support_batch'] = atomic_support_batch
                 receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment, **atomic_options)}
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
@@ -887,6 +921,22 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     (output/(archive.name+'.sha256')).write_text(sha256+'  '+archive.name+'\n',encoding='ascii')
     print(json.dumps(result,ensure_ascii=False))
     return bundle
+
+
+def read_atomic_support_batch(path):
+    """Read the explicit small developer selection before staging any payload."""
+    raw = Path(path).read_bytes()
+    if len(raw) > 65536:
+        raise ValueError('atomic support batch input exceeds limit')
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate atomic support batch JSON key')
+            result[key] = value
+        return result
+    from native_pc.internal_entry import validate_atomic_support_batch
+    return validate_atomic_support_batch(json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields))
 
 
 def main():
@@ -916,6 +966,8 @@ def main():
                         help='development-only complete shield proof; requires --atomic-nominal-result, --atomic-hp-main and --dev-label')
     parser.add_argument('--atomic-diagnostics', action='store_true',
                         help='diagnostic development capture; requires --atomic-shield-total and --dev-label; never a production performance build')
+    parser.add_argument('--atomic-support-batch', type=Path,
+                        help='explicit pinned support selection JSON; labeled development only, collection-only, diagnostics off')
     parser.add_argument('--dev-label',
                         help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()
@@ -931,7 +983,9 @@ def main():
           atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
           **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
           **({'atomic_shield_total': True} if args.atomic_shield_total else {}),
-          **({'atomic_diagnostics': True} if args.atomic_diagnostics else {}))
+          **({'atomic_diagnostics': True} if args.atomic_diagnostics else {}),
+          **({'atomic_support_batch': read_atomic_support_batch(args.atomic_support_batch)}
+             if args.atomic_support_batch is not None else {}))
 
 
 if __name__=='__main__':
