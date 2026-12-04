@@ -611,6 +611,11 @@ const terminalRuns = new Set(['completed', 'failed', 'cancelled']);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const digestPattern = /^[a-f0-9]{64}$/;
+const repairAuditIdentity = (job, action, inputHash) => ({ action, repository: job.repository, workspace_id: job.workspace_id,
+  issue_id: job.issue_id, pr_number: job.pr_number, head_sha: job.head_sha, base_sha: job.base_sha,
+  round: job.round, result_path: job.result_path, input_sha256: inputHash });
+const repairAuditPath = (config, job, action, inputHash) => path.join(directory(config), action, `pr-${job.pr_number}`,
+  `${digest(JSON.stringify(repairAuditIdentity(job, action, inputHash)))}.json`);
 
 async function verifyRepairRequest(job) {
   if (!job.repair_request) return;
@@ -625,9 +630,9 @@ async function verifiedRepairAudit(job, cached, action) {
   const bytes = await readFile(cached.audit_path);
   assert(digest(bytes) === cached.audit_sha256, 'repair audit changed');
   const audit = JSON.parse(bytes.toString('utf8'));
-  assert(audit.action === action && audit.repository === job.repository && audit.workspace_id === job.workspace_id
-    && audit.issue_id === job.issue_id && audit.pr_number === job.pr_number && audit.result_path === job.result_path,
-  'repair audit belongs to another review');
+  const identity = repairAuditIdentity(job, action, cached.input_sha256);
+  assert.deepEqual(Object.fromEntries(Object.keys(identity).map(key => [key, audit[key]])), identity,
+    'repair audit belongs to another review');
   assert(digest(JSON.stringify(audit.input)) === audit.input_sha256 && cached.input_sha256 === audit.input_sha256,
     'repair input digest changed');
   const fields = Object.keys(audit.input);
@@ -649,14 +654,16 @@ async function repairCandidate(config, job, input, io) {
 
 async function repairAudit(config, job, action, input) {
   const inputHash = digest(JSON.stringify(input));
-  const dir = path.join(directory(config), action, `pr-${job.pr_number}`);
-  await mkdir(dir, { recursive: true });
-  const file = path.join(dir, `${inputHash}.json`);
+  const identity = repairAuditIdentity(job, action, inputHash);
+  const file = repairAuditPath(config, job, action, inputHash);
+  await mkdir(path.dirname(file), { recursive: true });
   const existing = await json(file);
-  if (!existing) await atomicJson(file, { action, repository: job.repository, workspace_id: job.workspace_id,
-    issue_id: job.issue_id, pr_number: job.pr_number, result_path: job.result_path,
-    recorded_at: new Date().toISOString(), input_sha256: inputHash, input });
-  else assert(existing.input_sha256 === inputHash && existing.issue_id === job.issue_id, 'repair audit belongs to another request');
+  if (!existing) await atomicJson(file, { ...identity, recorded_at: new Date().toISOString(), input });
+  else {
+    assert.deepEqual(Object.fromEntries(Object.keys(identity).map(key => [key, existing[key]])), identity,
+      'repair audit belongs to another review or request');
+    assert.deepEqual(existing.input, input, 'repair audit input differs from the request');
+  }
   return { audit_path: file, audit_sha256: digest(await readFile(file)), input_sha256: inputHash };
 }
 
@@ -670,7 +677,11 @@ export async function requestBlockedRepair(config, prNumber, input, io = makeRev
     const file = queueFile(config, prNumber), job = await json(file);
     await repairCandidate(config, job, input, io);
     const inputHash = digest(JSON.stringify(input));
-    if (job.repair_request?.input_sha256 === inputHash) return { status: job.status, pr_number: prNumber, already: true, audit_path: job.repair_request.audit_path };
+    if (job.repair_request?.input_sha256 === inputHash
+      && job.repair_request.audit_path === repairAuditPath(config, job, 'repair-requests', inputHash)) {
+      await verifiedRepairAudit(job, job.repair_request, 'repair-requests');
+      return { status: job.status, pr_number: prNumber, already: true, audit_path: job.repair_request.audit_path };
+    }
     assert(job.status === 'NEEDS_ATTENTION' && job.native?.stage === 'review', 'repair request requires a stopped review');
     assert(nonempty(input.reason) && digestPattern.test(input.result_sha256 ?? ''), 'repair request needs a reason and the original result SHA-256');
     validateBlockage(input.blockage);
@@ -705,7 +716,11 @@ export async function completeSameHeadRepair(config, prNumber, input, io = makeR
     const file = queueFile(config, prNumber), job = await json(file);
     await repairCandidate(config, job, input, io);
     const inputHash = digest(JSON.stringify(input));
-    if (job.repair_completion?.input_sha256 === inputHash) return { status: job.status, pr_number: prNumber, already: true, audit_path: job.repair_completion.audit_path };
+    if (job.repair_completion?.input_sha256 === inputHash
+      && job.repair_completion.audit_path === repairAuditPath(config, job, 'repair-completions', inputHash)) {
+      await verifiedRepairAudit(job, job.repair_completion, 'repair-completions');
+      return { status: job.status, pr_number: prNumber, already: true, audit_path: job.repair_completion.audit_path };
+    }
     assert(job.status === 'AWAITING_FIX' && job.native?.stage === 'fix', 'completion requires the current fixer dispatch');
     assert(nonempty(input.summary) && nonempty(input.run_id) && Array.isArray(input.evidence) && input.evidence.length
       && input.evidence.every(nonempty), 'completion needs a fixer run, summary and fresh evidence');

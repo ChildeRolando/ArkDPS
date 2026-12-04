@@ -275,7 +275,8 @@ for (const mode of ['multica', 'priority', 'all']) {
     assert.equal(reviewed.round, before.round + 1);
     assert.notEqual(reviewed.result_path, before.result_path);
     assert.equal(reviewed.head_sha, HEAD); assert.equal(reviewed.native.stage, 'review');
-    assert.equal((await completeSameHeadRepair(f.config, NUMBER, input, f.io)).already, true);
+    await assert.rejects(completeSameHeadRepair(f.config, NUMBER, input, f.io), /current fixer dispatch/,
+      'completion from the prior source review cannot be replayed into a new round');
     assert.equal((await f.tick()).status, 'WAITING_REVIEW');
     assert.equal(f.calls.rerun, mode === 'all' ? 4 : 3);
     assert.deepEqual([f.calls.publish, f.calls.merge, f.calls.close], [0, 0, 0]);
@@ -323,4 +324,49 @@ test('base movement after submitting completion stops the stale handoff before a
   f.runs.at(-1).status = 'completed'; f.pr.base.sha = NEXT;
   assert.equal((await f.tick()).status, 'NEEDS_ATTENTION');
   assert.equal(f.calls.rerun, 2); assert.equal((await f.ledger()).native.stage, 'fix');
+});
+
+test('identical legacy repair input in a later same-head round creates a distinct source-bound audit', async t => {
+  const f = await fixture(t), original = await f.stopped(blocked());
+  const input = await f.request();
+  const first = await requestBlockedRepair(f.config, NUMBER, input, f.io);
+  const firstAudit = await readFile(first.audit_path);
+  assert.equal((await f.tick()).status, 'AWAITING_FIX');
+  await completeSameHeadRepair(f.config, NUMBER, f.completion(), f.io);
+  f.runs.at(-1).status = 'completed';
+  assert.equal((await f.tick()).status, 'QUEUED');
+  await f.tick();
+  const next = await f.deliver(blocked());
+  assert.notEqual(next.file, original.file);
+  assert.deepEqual(next.bytes, original.bytes, 'the new round can legitimately produce byte-identical BLOCKED evidence');
+  assert.equal((await f.tick()).status, 'NEEDS_ATTENTION');
+  f.runs.at(-1).status = 'completed';
+  const second = await requestBlockedRepair(f.config, NUMBER, input, f.io);
+  assert.equal((await requestBlockedRepair(f.config, NUMBER, input, f.io)).already, true,
+    'repeating the request within the second source review remains idempotent');
+  assert.equal((await f.tick()).status, 'AWAITING_FIX');
+  assert.equal(f.calls.rerun, 4, 'the second source review must dispatch its own fixer');
+  assert.notEqual(second.audit_path, first.audit_path);
+  const secondAudit = JSON.parse(await readFile(second.audit_path, 'utf8'));
+  assert.equal(secondAudit.result_path, next.file);
+  assert.equal(secondAudit.round, 2);
+  assert.deepEqual(await readFile(first.audit_path), firstAudit, 'the previous audit remains immutable');
+  assert.deepEqual(await readFile(original.file), original.bytes);
+  assert.equal((await f.tick()).status, 'WAITING_AUTHOR');
+  assert.equal(f.calls.rerun, 4);
+});
+
+test('an existing audit with another review ownership is rejected instead of reused or overwritten', async t => {
+  const f = await fixture(t); await f.stopped();
+  const stopped = await f.ledger(), input = await f.request();
+  const submitted = await requestBlockedRepair(f.config, NUMBER, input, f.io);
+  const audit = JSON.parse(await readFile(submitted.audit_path, 'utf8'));
+  audit.workspace_id = 'another-workspace';
+  const altered = JSON.stringify(audit);
+  await writeFile(submitted.audit_path, altered);
+  await f.save(stopped); // Model an interrupted request whose queue write was not committed.
+  await assert.rejects(requestBlockedRepair(f.config, NUMBER, input, f.io), /audit|review|request/);
+  assert.equal(await readFile(submitted.audit_path, 'utf8'), altered);
+  assert.equal((await f.ledger()).status, 'NEEDS_ATTENTION');
+  assert.equal(f.calls.rerun, 1);
 });
