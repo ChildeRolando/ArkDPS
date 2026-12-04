@@ -274,6 +274,17 @@ READY 之后，夹具创建随机标记文件并做 32 轮真实打开、读取�
 
 固定国服 2.8.01 旧实机日志经过 `U8Config._ValidateGameConfig`、`CreateGetLatestGameRequest` 和 `BuildGameUpdateV2ApiUrl`。版本 29 元数据中，`SDKInterfaceWIN.HGU8SDKLoadExtraConfig` 是接受 `Int32 index`、返回 `Void` 的 P/Invoke。托管 `LoadExtraConfig` 和 `PublicLoadExtraConfig` 返回 `String`。这为观察提供类型线索，配置来源与时序仍以实机样本为准。仅以属性权限打开专用副本中白名单内的文件，Win32 文件使用查询若失败则保留 NTSTATUS。原安装的 SDK 状态文件保存原位。旧首跳夹具仍用于路由回归，整票的 `runtime_ready` 由真实客户端对 LocalArknights 的请求、响应消费、SDK／资源链及 BetterBattle 就绪共同授予。[Windows 文件信息类](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
 
+#### 只读核对 SDK 路由声明
+
+```powershell
+python -B tools/inspect_lifecycle_metadata.py $metadata --profile sdk-routing `
+  --sha256 b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084
+```
+
+输出包括选中的托管方法定义索引、参数、标志和配置字段。v29 磁盘类型表无法为部分字段或参数解析类型名称时，保留原类型索引。同版 `U8SDK.dll` 的 PE 命名导出里可见 `HGU8SDKPreInit`，选中的 Windows 托管包装类型里未见同名声明。`HGU8SDKV2Init` 的参数声明为 `String env`，`HGU8SDKLoadExtraConfig` 的参数声明为 `Int32 index`，两者都返回 `Void`。现有报告尚无实际实参、旁路返回或回调证据。`ServerType.MOCK_SERVER` 声明值为 9，其实际选用条件仍待验证。
+
+PE 名称核对未为 `ConfirmExtraConfig`、`LoadExtraConfig` 或 `BuildGameUpdateV2ApiUrl` 给出可核实的 `GameAssembly` 原生映射。字段存在、方法声明和旧 Unity 日志分别作为证据保存。它们尚未建立配置值到有效路由的赋值、回退及首次请求时序。如能通过产品支持的诊断入口补证，应从新轮次启动前启用，用同一 PID、出生和构建对账初始化完成、配置生效及首次请求，保留现有 launch gate 和私有日志。只为重复观察登录界面而启动无法补齐这些证据。
+
 2.8.01 安装资源内可见旧式配置 URL 和动态配置基址。LocalArknights 的旧式响应封装 `sign` 与 `content`，动态 Windows 路由提供扁平 V080。`serve.py --first-hop-fixture` 只验证自有夹具把动态候选转换成回环请求并消费 V080。真实 SDK 在该候选之前或之外发出的版本请求仍由实机证据确定。[固定 Windows 配置路由](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/src/main/java/com/hypergryph/arknights/app/api.java#L77)
 
 PC 官方指引公开了启动和登录渠道。现有官方材料与固定构建的托管声明尚未确认可替换版本、认证或资源端点的入口及生效时序。LocalArknights 的固定版本 README 对应 CN Windows 2.8.01，部署说明限于服务端。本地证据用 `serve.py --resource-manifest … --first-hop-fixture` 重建。脚本在独立工作目录配置回环服务和合成账号，结束时回收本轮拥有的 Java 和 MySQL 进程。真实客户端验收仍需通过确认过的配置入口，在同一受守卫的客户端轮次对账发出的请求、服务端响应及客户端实际消费。 [PC 官方指引](https://ak.hypergryph.com/news/0717) · [固定 LocalArknights README](https://raw.githubusercontent.com/loongling/LocalArknights/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/README.md)
