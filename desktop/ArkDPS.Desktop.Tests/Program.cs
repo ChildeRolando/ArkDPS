@@ -83,6 +83,11 @@ internal static class Program
         timings.Enabled=false;
         timingReads=0;
         Check("disabled timer stops reading clock again",timings.Begin()==0 && timingReads==0);
+        if (args is ["--release-notes"])
+        {
+            ReleaseNotesTests.Run();
+            return;
+        }
         if (args is ["--event-capture-pause"])
         {
             EventCapturePauseTests.Run();
@@ -194,6 +199,7 @@ internal static class Program
         RefreshBudgetTests.Run();
         DesktopLogTests.Run();
         BridgeStartupTests.Run();
+        ReleaseNotesTests.Run();
         using var recovery = JsonDocument.Parse("""
             [{"game_time":11,"remaining_hp":900,"remaining_hp_complete":true},
              {"game_time":17,"remaining_hp":500,"remaining_hp_complete":true,"break_before":true},

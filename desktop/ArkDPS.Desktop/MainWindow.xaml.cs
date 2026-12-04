@@ -185,6 +185,11 @@ public partial class MainWindow : Window
                 if (App.UpdateVerification?.Scenario == "failure")
                     throw new IOException("Offline fixture rejected candidate startup.");
                 await PortableUpdateHost.ReportReadyAsync(activation);
+                if (activation.Kind == PortableLaunchKind.Activate && App.UpdateHost is { } host)
+                    App.UpdateLaunch = activation with
+                    {
+                        Notes = host.ReadCommittedNotes(AppContext.BaseDirectory) ?? activation.Notes,
+                    };
                 IsEnabled = true;
             }
             poll.Start();
@@ -1751,6 +1756,7 @@ public partial class MainWindow : Window
         recoveryCancellation.Cancel();
         UpdateEventCaptureControl();
         updateDownloadCancellation?.Cancel();
+         CancelNotesRequest();
         poll.Stop();save.Stop();SideAttachmentTimer.Stop();
         // Exit must never depend on a healthy worker or on a dialog. Every step is
         // bounded and failures are logged; the window closes even if cleanup stalls.

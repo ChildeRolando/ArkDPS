@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -404,6 +405,8 @@ public partial class MainWindow
         nint sideHandle = Native.Handle(this);
         const uint nextWindow = 2;
         const uint noMoveSizeOrActivate = 0x0013;
+        const long topmostStyle = 0x00000008;
+        Require(GetCursorPos(out var originalPointer), "could not capture pointer before side z-order verification");
 
         var cover = new Window
         {
@@ -419,6 +422,19 @@ public partial class MainWindow
             cover.Show();
             Native.Place(cover, System.Drawing.Rectangle.Union(playerBounds, side));
             nint coverHandle = Native.Handle(cover);
+            int clickX = playerBounds.Left + 20;
+            int clickY = playerBounds.Top + 20;
+            bool FixturesAreNotTopmost() =>
+                ((Native.ExStyle(cover) | Native.ExStyle(player) | Native.ExStyle(this)) & topmostStyle) == 0;
+            string InputDiagnostic()
+            {
+                nint hit = WindowFromPoint(new PointNative { X = clickX, Y = clickY });
+                return $"point=({clickX},{clickY}), hit={hit:X}, root={GetAncestor(hit, 2):X}, " +
+                    $"foreground={GetForegroundWindow():X}, " +
+                    $"cover={coverHandle:X}/{string.Join(',', Native.Bounds(cover))}/ex={Native.ExStyle(cover):X}, " +
+                    $"player={playerHandle:X}/{string.Join(',', Native.Bounds(player))}/ex={Native.ExStyle(player):X}, " +
+                    $"side={sideHandle:X}/{string.Join(',', Native.Bounds(this))}/ex={Native.ExStyle(this):X}";
+            }
             nint NextFixture(nint window)
             {
                 nint next = GetWindow(window, nextWindow);
@@ -440,17 +456,21 @@ public partial class MainWindow
                     $"next player={NextFixture(playerHandle):X}, next side={NextFixture(sideHandle):X}, " +
                     $"foreground before={foreground:X}, after={GetForegroundWindow():X}");
 
-            // Use input directed at our cover. Programmatic activation can
-            // be refused when the previous verification process has exited.
-            Require(SetWindowPos(coverHandle, 0, 0, 0, 0, 0, noMoveSizeOrActivate),
-                    "could not raise covering fixture");
-            int clickX = playerBounds.Left + 20;
-            int clickY = playerBounds.Top + 20;
+            // Acquire foreground through real input. HWND_TOP alone cannot
+            // put this non-topmost fixture above an existing topmost HUD.
+            // This temporary promotion is preparation, not the z-order under test.
+            cover.Topmost = true;
+            await Settle();
             Require(GetAncestor(WindowFromPoint(new PointNative { X = clickX, Y = clickY }), 2) == coverHandle,
-                    "covering fixture did not own the verification click position");
+                    "covering fixture did not own the verification click position: " + InputDiagnostic());
             Click(clickX, clickY);
             await WaitForClick(() => GetForegroundWindow() == coverHandle);
-            Require(GetForegroundWindow() == coverHandle, "covering fixture did not gain focus after the click");
+            Require(GetForegroundWindow() == coverHandle,
+                    "covering fixture did not gain focus after the click: " + InputDiagnostic());
+            cover.Topmost = false;
+            await Settle();
+            Require(FixturesAreNotTopmost() && GetForegroundWindow() == coverHandle,
+                    "covering fixture preparation did not restore the ordinary z-order band and focus: " + InputDiagnostic());
             Require(SetWindowPos(sideHandle, coverHandle, 0, 0, 0, 0, noMoveSizeOrActivate) &&
                     SetWindowPos(playerHandle, sideHandle, 0, 0, 0, 0, noMoveSizeOrActivate) &&
                     NextFixture(coverHandle) == sideHandle && NextFixture(sideHandle) == playerHandle,
@@ -459,9 +479,15 @@ public partial class MainWindow
             UpdateSidePlacement();
             Require(NextFixture(coverHandle) == playerHandle && NextFixture(playerHandle) == sideHandle &&
                     GetForegroundWindow() == coverHandle,
-                    "side window rose above a window that covers the emulator");
+                    "side window rose above a window that covers the emulator: " + InputDiagnostic());
+            Require(FixturesAreNotTopmost(),
+                    "side z-order verification promoted a fixture to topmost: " + InputDiagnostic());
         }
-        finally { cover.Close(); }
+        finally
+        {
+            try { cover.Close(); }
+            finally { SetCursorPos(originalPointer.X, originalPointer.Y); }
+        }
     }
 
     private async Task VerifySideRanking(JsonElement source, string expectedMetric, string expectedRateLabel, int expectedSegments)
@@ -1808,13 +1834,13 @@ public partial class MainWindow
 
         const string releases = """
             [
-              {"tag_name":"v1.0.0-rc.10","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.10-win-x64.zip","state":"uploaded"}]},
-              {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-1.0.0-win-x64.zip","state":"uploaded","id":123,"size":250,"digest":"sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"}]},
-              {"tag_name":"v1.0.0-rc.9","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.9-win-x64.zip","state":"uploaded"}]},
-              {"tag_name":"v2.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-2.0.0-rc.1-win-x64.zip","state":"uploaded"}]},
-              {"tag_name":"v3.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-3.0.0-win-x64-snapshot.zip","state":"uploaded"}]},
-              {"tag_name":"v4.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-4.0.0-win-x64.zip","state":"new"}]},
-              {"tag_name":"v5.0.0","draft":true,"prerelease":false,"assets":[{"name":"ArkDPS-5.0.0-win-x64.zip","state":"uploaded"}]}
+              {"id":65,"tag_name":"v1.0.0-rc.10","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.10-win-x64.zip","state":"uploaded"}]},
+              {"id":212,"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-1.0.0-win-x64.zip","state":"uploaded","id":123,"size":250,"digest":"sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"}]},
+              {"id":451,"tag_name":"v1.0.0-rc.9","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.9-win-x64.zip","state":"uploaded"}]},
+              {"id":596,"tag_name":"v2.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-2.0.0-rc.1-win-x64.zip","state":"uploaded"}]},
+              {"id":741,"tag_name":"v3.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-3.0.0-win-x64-snapshot.zip","state":"uploaded"}]},
+              {"id":886,"tag_name":"v4.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-4.0.0-win-x64.zip","state":"new"}]},
+              {"id":1017,"tag_name":"v5.0.0","draft":true,"prerelease":false,"assets":[{"name":"ArkDPS-5.0.0-win-x64.zip","state":"uploaded"}]}
             ]
             """;
         static HttpResponseMessage ReleaseList(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
@@ -1822,19 +1848,19 @@ public partial class MainWindow
         var updates = new ReleaseUpdates(data);
         var stable = new ReleaseVersion(1, 0, 0, 0);
         var rc = new ReleaseVersion(1, 0, 0, 9);
-        Require(await updates.Check(stable) == null && await updates.Check(new(1, 0, 1, 0)) == null &&
-                await updates.Check(new(0, 9, 0, 0)) is { CanDownload: true, AssetId: 123, Size: 250 } stableUpdate &&
+        Require((await updates.Check(stable)).Latest([]) == null && (await updates.Check(new(1, 0, 1, 0))).Latest([]) == null &&
+                (await updates.Check(new(0, 9, 0, 0))).Latest([]) is { CanDownload: true, AssetId: 123, Size: 250 } stableUpdate &&
                 stableUpdate.Version == stable &&
                 stableUpdate.Sha256 == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
             "stable channel update filtering and digest");
-        Require(await updates.Check(rc) is { CanDownload: false } rcUpdate &&
+        Require((await updates.Check(rc)).Latest([]) is { CanDownload: false } rcUpdate &&
                 rcUpdate.Version == new ReleaseVersion(2, 0, 0, 1), "RC channel update filtering and browser fallback");
         using var rcData = new HttpClient(new ReleaseFixture(() => Task.FromResult(ReleaseList(releases
             .Replace("v2.0.0-rc.1", "v0.2.0-rc.1").Replace("v1.0.0\"", "v0.1.0\"")))));
-        Require((await new ReleaseUpdates(rcData).Check(rc))?.Version == new ReleaseVersion(1, 0, 0, 10), "numeric RC precedence");
+        Require((await new ReleaseUpdates(rcData).Check(rc)).Latest([])?.Version == new ReleaseVersion(1, 0, 0, 10), "numeric RC precedence");
         using var stableData = new HttpClient(new ReleaseFixture(() => Task.FromResult(
             ReleaseList(releases.Replace("v2.0.0-rc.1", "v0.2.0-rc.1")))));
-        Require((await new ReleaseUpdates(stableData).Check(new(1, 0, 0, 10)))?.Version == stable, "RC to stable promotion");
+        Require((await new ReleaseUpdates(stableData).Check(new(1, 0, 0, 10))).Latest([])?.Version == stable, "RC to stable promotion");
 
         var fullDigest = "sha256:" + new string('a', 64);
         var layeredDigest = "sha256:" + new string('b', 64);
@@ -1849,7 +1875,7 @@ public partial class MainWindow
             {
                 new
                 {
-                    tag_name = "v" + stable, draft = false, prerelease = false,
+                    id = 42, tag_name = "v" + stable, draft = false, prerelease = false,
                     assets = new[]
                     {
                         new { name = ReleaseUpdate.AssetName(stable), state = "uploaded", id = 123, size = 250,
@@ -1860,7 +1886,7 @@ public partial class MainWindow
                 },
             });
             using var fixtureClient = new HttpClient(new ReleaseFixture(() => Task.FromResult(ReleaseList(assets))));
-            return await new ReleaseUpdates(fixtureClient).Check(new(0, 9, 0, 0));
+            return (await new ReleaseUpdates(fixtureClient).Check(new(0, 9, 0, 0))).Latest([]);
         }
 
         var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1882,6 +1908,41 @@ public partial class MainWindow
                 ReleaseUpdates.DownloadPage(stable) == "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0",
                 "missing or incorrect release download action");
 
+            UpdateDownload.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(updateNotesWindow is { IsVisible: true } && updateNotesWindow.Owner == this,
+                "the notice did not open the modeless release notes");
+            var firstNotesWindow = updateNotesWindow!;
+            if (notesRequest != null)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (notesRequest != null) await Task.Delay(20, deadline.Token);
+            }
+            var title = (TextBlock)firstNotesWindow.FindName("RangeTitle");
+            var notesStatus = (TextBlock)firstNotesWindow.FindName("NotesStatus");
+            Require(title.Text == "v0.9.0 → v1.0.0 的更新内容" &&
+                notesStatus.Text.Contains("暂不可用") && ((Button)firstNotesWindow.FindName("RetryNotes")).IsVisible,
+                "missing sidecar did not render its interval, gap and retry");
+            static string NotesText(UpdateNotesWindow window)
+            {
+                var reader = (FlowDocumentScrollViewer)window.FindName("NotesReader");
+                return new TextRange(reader.Document.ContentStart, reader.Document.ContentEnd).Text;
+            }
+            string noticeNotes = NotesText(firstNotesWindow);
+            Require(noticeNotes.Contains("v1.0.0-rc.10 缺少更新正文。") &&
+                !noticeNotes.Contains("v2.0.0-rc.1"), "notice did not show the public RC gap within the target interval");
+            Screenshot.Window(firstNotesWindow, Path.Combine(output, "update-notes-missing-sidecar.png"));
+            firstNotesWindow.Close();
+
+            if (App.InstalledVersion == null) InitializeReleaseUpdates(new(0, 9, 0, 0), offline: true);
+            await Navigate("settings");
+            await Settle();
+            Require(UpdateNotesButton.IsVisible, "settings did not expose release notes");
+            UpdateNotesButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(updateNotesWindow is { IsVisible: true } settingsNotes &&
+                !ReferenceEquals(settingsNotes, firstNotesWindow) && NotesText(settingsNotes) == noticeNotes,
+                "settings did not reopen the same release notes view");
+            updateNotesWindow!.Close();
+
             foreach (var failure in new Func<Task<HttpResponseMessage>>[]
             {
                 () => Task.FromException<HttpResponseMessage>(new HttpRequestException("offline")),
@@ -1895,15 +1956,20 @@ public partial class MainWindow
                 await CheckForUpdates(failedUpdates, stable, manual: false);
                 Require(UpdateStatus.Text == "", "automatic check exposed a network failure");
                 await CheckForUpdates(failedUpdates, stable, manual: true);
-                Require(UpdateStatus.Text == "暂时无法检查更新" && CheckUpdateButton.IsEnabled, "manual failure feedback");
+                Require(UpdateCheckStatus.Text == "暂时无法检查更新" && CheckUpdateButton.IsEnabled, "manual failure feedback");
             }
         }
         finally
         {
             poll.Stop();
+            updateNotesWindow?.Close();
             availableUpdate = null;
             UpdateDownload.Visibility = Visibility.Collapsed;
             UpdateDownload.ToolTip = null;
+            UpdateNotesButton.Visibility = Visibility.Collapsed;
+            UpdateReleasePage.Visibility = Visibility.Collapsed;
+            if (App.InstalledVersion == null) ReleaseSettings.Visibility = Visibility.Collapsed;
+            UpdateCheckStatus.Text = "";
             UpdateStatus.Text = "";
             CheckUpdateButton.IsEnabled = false;
         }
@@ -2155,7 +2221,7 @@ public partial class MainWindow
                 await new ReleaseUpdates(failed).StageAsync(rejected, portable, null, CancellationToken.None);
                 throw new InvalidOperationException("invalid update package was accepted");
             }
-            catch (Exception error) when (error is InvalidDataException or UpdateRequiresManualDownloadException)
+            catch (Exception error) when (error is InvalidDataException or UpdateRequiresManualDownloadException or UpdateAssetConflictException)
             {
                 RequireNoStage(portable, rejected);
                 Require(!File.Exists(Path.Combine(portable, "outside.txt")), "invalid update package changed the portable install");
@@ -2353,8 +2419,6 @@ public partial class MainWindow
         await Settle();
         VerifyConnectionSettings();
         checks.Add("connection form fills resolved targets, preserves manual input and avoids stale detection or permanent auto-target preferences");
-        await VerifyReleaseUpdates(output);
-        checks.Add("release channel, shared request, network failures and verified update staging with mock HTTP");
         foreach(var placement in restoredLayout.Get("huds").Items())
         {
             Require(Huds.TryGetValue(placement.Text("panel_id"),out var hud) && hud is not null,
@@ -3159,6 +3223,9 @@ public partial class MainWindow
         checks.Add("reconnected worker in the lobby keeps the last battle visible until a new sample arrives");
         var disk=JsonDocument.Parse(File.ReadAllText(Path.Combine(App.BridgeArguments[App.BridgeArguments.IndexOf("--state-dir")+1],"layout.json")));
         Require(disk.RootElement.Text("theme")==Theme.Babel,"theme persistence");checks.Add("shared v3 layout saved: Babel theme / locked HUD / 83% opacity / physical geometry");
+        // The notes windows activate their owner when closed. Open them after the foreground and pointer checks.
+        await VerifyReleaseUpdates(output);
+        checks.Add("notice and settings release notes, release channel, shared request, network failures and verified update staging with mock HTTP");
         File.WriteAllText(Path.Combine(output,"receipt.json"),JsonSerializer.Serialize(new{stack="C# / .NET 10 / WPF",transport="parent-child stdio JSON Lines",dotnet=Environment.Version.ToString(),protocol=BridgeClient.Version,offline=true,worker_runtime=bridge?.Hello,checks,restored_layout=restoredLayout,restored_connection=restoredConnection,layout=State.Get("layout"),limitations=new[]{"Synthetic data only; no MuMu / game input acceptance",trayEvidence}},new JsonSerializerOptions{WriteIndented=true}));
         await Quit();
     }
