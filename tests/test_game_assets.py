@@ -8,7 +8,7 @@ from zlib import compress, crc32
 
 import pytest
 
-from battle_history import BattleRecord
+from battle_history import BattleHistory, BattleRecord
 from battle_share import json_bytes
 from boss_catalog import classify_boss
 from desktop_bridge import DesktopState, serve
@@ -215,6 +215,69 @@ def test_empty_snapshot_keeps_existing_runtime_diagnostics_and_safe_fallbacks(
     assert 'observer unavailable' in snapshot['event_text']
     assert classify_boss('enemy_1007_slime') is False
     assert classify_boss('enemy_1506_patrt') is True
+
+
+@pytest.mark.parametrize('name, valid', [
+    ('阿米娅\ud800', False),
+    ('阿米娅\udfff', False),
+    ('阿米娅\U00020000', True),
+], ids=['unpaired-high', 'unpaired-low', 'non-bmp'])
+@pytest.mark.parametrize('with_previous', [False, True], ids=['no-previous', 'with-previous'])
+def test_asset_names_are_utf8_safe_in_startup_history_and_export(
+        assets_root, tmp_path, name, valid, with_previous):
+    previous_version = ''
+    if with_previous:
+        previous_version = write_snapshot(assets_root, previous=True, name='旧版本名称')
+    current_version = write_snapshot(assets_root, name=name)
+    if valid:
+        expected_version, expected_name = current_version, name
+        expected_atlases = ['assets/new/portraits.json']
+    elif with_previous:
+        expected_version, expected_name = previous_version, '旧版本名称'
+        expected_atlases = ['assets/old/portraits.json']
+    else:
+        expected_version, expected_name = '', OPERATOR
+        expected_atlases = []
+
+    data = record(stage_id=STAGE).to_dict()
+    rows = data['statistics']['rows']
+    rows[OPERATOR] = dict(rows.pop('a'), name='旧阿米娅', sources=[OPERATOR])
+    archived = BattleRecord.from_dict(data)
+    state_dir = tmp_path / 'runtime'
+    history = BattleHistory(state_dir / 'history')
+    history.save(archived)
+    path = history.path_for(archived.battle_id)
+    original_bytes = path.read_bytes()
+
+    output = StringIO()
+    serve(StringIO('{"id":1,"op":"hello","version":1}\n'), output, DesktopState(state_dir))
+    reply = json.loads(output.getvalue())
+    assert reply['ok'], reply
+    handshake = reply['result']['game_assets']
+    assert handshake['version'] == expected_version
+    assert [atlas['manifest'] for atlas in handshake['atlases']] == expected_atlases
+    state = reply['state']
+    unit = state['history_selected']['view']['source'][OPERATOR]
+    assert unit['name'] == expected_name
+    assert state['warnings'] == [] and state['history_notice'] == ''
+    exported = json.loads(json_bytes(archived))
+    assert exported.pop('display')['units'][OPERATOR] == {
+        'cid': OPERATOR, 'name': expected_name, 'portrait_id': OPERATOR,
+    }
+    assert exported == archived.to_dict()
+    assert path.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize('metadata', [{'\ud800': 'key'}, {'value': ['\udfff']}],
+                         ids=['object-key', 'nested-array-value'])
+def test_snapshot_rejects_unpaired_surrogates_in_manifest_metadata(assets_root, metadata):
+    write_snapshot(assets_root)
+    path = assets_root / game_assets.MANIFESTS[0]
+    manifest = json.loads(path.read_bytes())
+    manifest['metadata'] = metadata
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    assert game_assets.current().desktop_atlases() == dict(version='', atlases=[])
 
 
 def test_truncated_png_with_matching_file_digest_is_rejected(assets_root):

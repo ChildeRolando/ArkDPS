@@ -36,9 +36,24 @@ def _reject_json_constant(token):
     raise ValueError(f'invalid asset JSON constant: {token}')
 
 
+def _validate_json_text(value):
+    if isinstance(value, str):
+        # JSON escapes can decode to lone surrogates that cannot reach UTF-8 consumers.
+        value.encode('utf-8')
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            key.encode('utf-8')
+            _validate_json_text(child)
+    elif isinstance(value, list):
+        for child in value:
+            _validate_json_text(child)
+
+
 def _json(raw):
-    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys,
-                      parse_constant=_reject_json_constant)
+    value = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys,
+                       parse_constant=_reject_json_constant)
+    _validate_json_text(value)
+    return value
 
 
 def _validate_atlas_depth(value, depth=1):
