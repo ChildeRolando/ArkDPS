@@ -127,6 +127,14 @@ struct Runtime {
 // Intentionally process-lifetime: disabled hooks can still be returning through
 // their trampolines. A transport disconnect must never free those instructions.
 Runtime& state() { static auto* value = new Runtime; return *value; }
+// Worker only: a retained snapshot's quiet proof cannot close an unfinished
+// replay invocation, even when every currently queued ticket was consumed.
+bool sampling_replay_prefix_ready(const Runtime& runtime,std::uint64_t cut,bool own_quiet_proof) noexcept {
+    const bool stacks_closed=std::all_of(runtime.replay_depth.begin(),runtime.replay_depth.end(),
+        [](unsigned depth) noexcept { return depth==0; });
+    return arkdps::capture::sampling_prefix_ready(runtime.processed_ticket,runtime.closed_ticket,cut,
+        runtime.sample_kind=="terminal",own_quiet_proof,stacks_closed);
+}
 std::uint64_t sampling_replay_limit(Runtime& runtime) noexcept {
     if(runtime.sampling_cut_pending) {
         const auto& cut=runtime.sampling_cut_header;
@@ -1540,14 +1548,29 @@ bool drain_captures() noexcept {
 extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
-    const auto pinned_mode=pin_mode_entry(runtime.active,runtime.activity_generation,runtime.capture_mode_epoch);
+    const bool support=hook->capture_plan.support_observer;
+    const auto pinned_mode=pin_mode_entry(runtime.active,runtime.activity_generation,runtime.capture_mode_epoch,!support);
     const auto scope_mode=runtime.capture_mode_epoch.load(std::memory_order_acquire);
-    frame->return_target=2;
+    // Mode 3 retains active/unload/CET protection without capture activity.
+    // Off-domain helpers were not hooked before this diagnostic observer;
+    // they must not introduce an unrelated terminal-fence invalidation source.
+    frame->return_target=support?3:2;
     CallbackTimer callback_timer(false);
     auto& lanes=*runtime.lanes;
     if (runtime.capture_paused.load(std::memory_order_acquire) || !lanes.enabled.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return hook->original;
     auto* lane=lanes.current();
     if (!lane) return hook->original;
+    if(!observer_ancestor_matches(hook->capture_plan,lane->depth,[&](unsigned index) noexcept {
+        return reinterpret_cast<std::uintptr_t>(static_cast<Hook*>(lane->calls[index].hook)->address);
+    })) {
+        lane->suppressed_depth.fetch_add(1,std::memory_order_relaxed);
+        for(unsigned i=0;i<lane_count;++i)if(lanes.lanes[i].get()==lane)frame->return_target=4+i;
+        return hook->original;
+    }
+    if(support) {
+        runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
+        frame->return_target=2;
+    }
     callback_timer.bind(*lane,hook->timing_id);
     if (lane->depth>=invocation_depth) { lanes.poison(LaneFault::depth_full); return hook->original; }
     auto& call=lane->calls[lane->depth];
@@ -1597,7 +1620,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     save_entry_roots(hook->capture_plan,lane->snapshot,context);
     header.activity=runtime.activity_generation.load(std::memory_order_acquire);
     header.capture_concurrent=entry_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,
-        runtime.active.load(std::memory_order_acquire));
+        runtime.active.load(std::memory_order_acquire),lane->suppressed_depth.load(std::memory_order_relaxed));
     const bool queued=lanes.publish(*lane,header);
     callback_timer.capture(lane->snapshot,header.parent_checkpoint_count,queued);
     return hook->original;
@@ -1607,6 +1630,17 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     auto& runtime=state();
     CallbackTimer callback_timer(true);
     auto& lanes=*runtime.lanes;
+    if(mode>=3) {
+        if(mode>=4) {
+            const auto index=mode-4;
+            if(index>=lane_count || lanes.lanes[index]->owner.load(std::memory_order_acquire)!=GetCurrentThreadId()
+                || !lanes.lanes[index]->suppressed_depth.load(std::memory_order_relaxed))
+                lanes.poison(LaneFault::invalid_stack);
+            else lanes.lanes[index]->suppressed_depth.fetch_sub(1,std::memory_order_relaxed);
+        }
+        runtime.active.fetch_sub(1,std::memory_order_acq_rel);
+        return nullptr;
+    }
     if (mode==2) {
         runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
         runtime.active.fetch_sub(1,std::memory_order_acq_rel);
@@ -1646,7 +1680,8 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     header.activity=runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel)+1;
     header.active_after=runtime.active.fetch_sub(1,std::memory_order_acq_rel)-1;
     header.closed_after=header.active_after==0 && header.activity==header.activity_begin+1;
-    header.capture_concurrent=leave_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,header.active_after);
+    header.capture_concurrent=leave_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,header.active_after,
+        lane->suppressed_depth.load(std::memory_order_relaxed));
     const bool queued=lanes.publish(*lane,header);
     callback_timer.capture(lane->snapshot,header.parent_checkpoint_count,queued);
     --lane->depth;
@@ -1777,7 +1812,9 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
     if(r.sampling_cut_pending) {
         header=r.sampling_cut_header;raw=header.ticket;activity=r.sampling_cut_activity;
         cold=r.sampling_cut_cold;
-        if(r.processed_ticket!=raw||r.closed_ticket!=raw) {
+        // sampling_cut_pending is set only after the same snapshot passed the
+        // native active/activity/reserved/mode quiet bracket below.
+        if(!sampling_replay_prefix_ready(r,raw,true)) {
             r.sampling_retry_reason="sampling_raw_prefix_open";return false;
         }
         config=r.configurations.find(header.configuration_id);
@@ -1801,8 +1838,8 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
         cold=cold_publication_required(request,r.cold_publication_request.load(std::memory_order_acquire));
         capture_scope_point(*r.sampling_plan,Phase::checkpoint,context,config,reader,read_user,snapshot,header,nullptr,cold);
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        if(r.active.load(std::memory_order_acquire)||r.activity_generation.load(std::memory_order_acquire)!=activity
-            ||r.lanes->reserved.load(std::memory_order_acquire)!=raw||r.capture_mode_epoch.load(std::memory_order_acquire)!=mode) {
+        if(!sampling_quiet_unchanged(r.active.load(std::memory_order_acquire),activity,r.activity_generation.load(std::memory_order_acquire),
+            raw,r.lanes->reserved.load(std::memory_order_acquire),mode,r.capture_mode_epoch.load(std::memory_order_acquire))) {
             r.sampling_retry_reason="sampling_native_activity_changed";return false;
         }
         if(snapshot.error!=Error::ok) {
@@ -1813,14 +1850,14 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
             }
             require_cold_publication(r.cold_publication_request,request);return false;
         }
-        if(r.processed_ticket!=raw||r.closed_ticket!=raw) {
+        if(!sampling_replay_prefix_ready(r,raw,true)) {
             r.sampling_cut_header=header;r.sampling_cut_activity=activity;r.sampling_cut_cold=cold;
             r.sampling_cut_kind=r.sample_kind;r.sampling_cut_paused=r.capture_paused.load(std::memory_order_acquire);
             r.sampling_cut_pending=true;r.sampling_retry_reason="sampling_raw_prefix_open";return false;
         }
         terminal_verified=r.terminal_fence.verified&&r.terminal_fence.accepts(0,raw,activity,reader,read_user);
-        if(r.active.load(std::memory_order_acquire)||r.activity_generation.load(std::memory_order_acquire)!=activity
-            ||r.lanes->reserved.load(std::memory_order_acquire)!=raw||r.capture_mode_epoch.load(std::memory_order_acquire)!=mode) {
+        if(!sampling_quiet_unchanged(r.active.load(std::memory_order_acquire),activity,r.activity_generation.load(std::memory_order_acquire),
+            raw,r.lanes->reserved.load(std::memory_order_acquire),mode,r.capture_mode_epoch.load(std::memory_order_acquire))) {
             r.sampling_retry_reason="sampling_terminal_activity_changed";return false;
         }
     }
@@ -1928,7 +1965,7 @@ bool sample_checkpoint(Runtime& r,std::uint64_t request,arkdps::capture::ReadMem
 
 bool publish_pending_sampling_checkpoint(Runtime& r) {
     const auto limit=sampling_replay_limit(r);
-    if(limit==UINT64_MAX||r.processed_ticket!=limit||r.closed_ticket!=limit)return false;
+    if(limit==UINT64_MAX||!sampling_replay_prefix_ready(r,limit,true))return false;
     return sample_checkpoint(r,r.sampling_cut_header.publication_request);
 }
 
@@ -2068,8 +2105,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             {"cutoff_ready",runtime.sampling_cut_pending&&runtime.sample_request==runtime.sampling_cut_header.publication_request
                 &&runtime.sample_kind==runtime.sampling_cut_kind&&runtime.sampling_cut_header.mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire)
                 &&runtime.sampling_cut_paused==runtime.capture_paused.load(std::memory_order_acquire)
-                &&runtime.processed_ticket==runtime.sampling_cut_header.ticket
-                &&runtime.closed_ticket==runtime.sampling_cut_header.ticket}};
+                &&sampling_replay_prefix_ready(runtime,runtime.sampling_cut_header.ticket,true)}};
         state["event_queue_memory"]=queue_memory_json(*runtime.lanes);
         state["queue_failure"]=queue_failure_json(*runtime.lanes);
         state["batch_fallback_reasons"]={{"unsupported_plan",runtime.replay_fallbacks[1]},{"methods_unavailable",runtime.replay_fallbacks[2]},

@@ -21,9 +21,29 @@ inline DirectHpReason direct_hp_reason(const CompiledPlan& plan,const RecordHead
 inline bool publication_claimable(std::uint64_t request,unsigned attempts,unsigned active) noexcept {
     return request && attempts<2 && active==1;
 }
+template<class AddressAt>
+inline bool observer_ancestor_matches(const CompiledPlan& plan,unsigned depth,AddressAt address_at) noexcept {
+    if(!plan.support_observer)return true;
+    for(unsigned i=0;i<depth;++i)
+        for(unsigned j=0;j<plan.ancestor_hook_count;++j)
+            if(address_at(i)==plan.ancestor_hooks[j])return true;
+    return false;
+}
+// This proof belongs to the independently captured checkpoint, not to an empty
+// captured callback stack. Off-domain observers may leave closed_ticket behind
+// even though their ordinary children have all replayed. Never relax terminal
+// closure, or grant a snapshot that crossed native activity/mode/ticket changes.
+inline bool sampling_quiet_unchanged(unsigned active,std::uint64_t activity_before,std::uint64_t activity_after,
+                                     std::uint64_t cut,std::uint64_t reserved,std::uint64_t mode_before,std::uint64_t mode_after) noexcept {
+    return !active && activity_before==activity_after && cut==reserved && mode_before==mode_after;
+}
+inline bool sampling_prefix_ready(std::uint64_t processed,std::uint64_t closed,std::uint64_t cut,
+                                  bool terminal,bool own_quiet_proof,bool replay_stacks_closed) noexcept {
+    return own_quiet_proof && replay_stacks_closed && processed==cut && closed<=cut && (!terminal || closed==cut);
+}
 inline bool claim_publication(const CompiledPlan& plan,std::uint64_t request,unsigned active,
                               std::atomic<std::uint64_t>& claim,std::atomic<unsigned>& attempts) noexcept {
-    if(plan.diagnostic_observer || !publication_claimable(request,attempts.load(std::memory_order_acquire),active))
+    if(plan.diagnostic_observer || plan.support_observer || !publication_claimable(request,attempts.load(std::memory_order_acquire),active))
         return false;
     std::uint64_t unclaimed=0;
     if(!claim.compare_exchange_strong(unclaimed,request,std::memory_order_acq_rel))return false;
@@ -79,16 +99,47 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 const CaptureConfiguration* config,
                                 ReadMemory reader, void* user,
                                 Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
-    if(base.diagnostic_observer) {
-        // Do not traverse or adopt warm, cold, parent or publication evidence,
-        // even when another owner has an outstanding publication request.
+    if(base.diagnostic_observer||base.support_observer) {
+        // Neither observer adopts cold, parent or publication evidence.
+        // Support observers capture their own optional warm-scope bracket;
+        // diagnostic observers retain only their own callback fields.
         // Optional read/clock failures stay on their own field states. True
         // malformed records/queue loss retain the ordinary global fail-closed path.
         header.publication_request=header.configuration_id=header.scope_revision=header.publication_revision=header.cold_revision=0;
         header.parent_checkpoint_count=0;header.scope_unavailable=true;
         header.publication_captured=header.projection_candidate=header.zero_finish_cold=header.planned_hp_omission=false;
         capture_begin(snapshot,phase,context,base.plan->max_bytes,base.plan->max_reads);
-        capture_append(*base.plan,phase,context,reader,user,snapshot);
+        if(base.support_observer) {
+            const auto* scope=config&&config->scope&&config->scope->available?config->scope.get():nullptr;
+            const auto stage=[&](unsigned value) noexcept {
+                for(std::uint16_t i=0;i<base.plan->field_count;++i)
+                    if(base.field_stage[i]==value)capture_append(*base.plan,phase,context,reader,user,snapshot,i,i+1);
+            };
+            stage(1);
+            auto graph_context=context;graph_context.checkpoint=0;
+            if(scope)capture_append(*scope->code->plan,Phase::checkpoint,graph_context,reader,user,snapshot,0,scope->body_insertion,true);
+            stage(0);
+            if(scope)capture_append(*scope->code->plan,Phase::checkpoint,graph_context,reader,user,snapshot,scope->body_insertion,scope->code->plan->field_count,true);
+            stage(2);
+            capture_finalize(snapshot);
+            bool complete=scope!=nullptr;
+            unsigned scope_fields=0,clock_fields=0;
+            const auto& clocks=base.support_clock_fields[phase==Phase::entry?0:1];
+            for(unsigned i=0;i<snapshot.field_count;++i) {
+                const auto& field=snapshot.fields[i];
+                if(field.id==clocks[0]||field.id==clocks[1]) {
+                    ++clock_fields;complete&=field.error==Error::ok;
+                }
+                if(field.id>=scope_field_base&&field.id<publication_field_base) {
+                    ++scope_fields;complete&=field.error==Error::ok;
+                }
+            }
+            complete&=scope&&scope_fields==scope->code->plan->field_count&&clock_fields==2;
+            if(complete) {
+                header.configuration_id=config->id;header.scope_revision=scope->revision;header.scope_unavailable=false;
+            }
+            return;
+        }else capture_append(*base.plan,phase,context,reader,user,snapshot);
         capture_finalize(snapshot);
         return;
     }

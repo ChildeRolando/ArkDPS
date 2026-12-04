@@ -21,9 +21,9 @@ inline bool structural_error(Error error) noexcept {
 // executes a seq_cst fence, then checks active==0 and processed==reserved.
 inline std::uint64_t pin_mode_entry(std::atomic<unsigned>& active,
                                     std::atomic<std::uint64_t>& activity,
-                                    const std::atomic<std::uint64_t>& epoch) noexcept {
+                                    const std::atomic<std::uint64_t>& epoch,bool retained_activity=true) noexcept {
     active.fetch_add(1,std::memory_order_acq_rel);
-    activity.fetch_add(1,std::memory_order_acq_rel);
+    if(retained_activity)activity.fetch_add(1,std::memory_order_acq_rel);
     return epoch.load(std::memory_order_acquire);
 }
 enum class LaneFault : unsigned { none=0, thread_identity=1, threads_full=2, depth_full=3, queue_full=4,
@@ -61,11 +61,13 @@ struct RecordHeader {
     Error error = Error::ok;
 };
 static_assert(sizeof(RecordHeader)==312,"capture header changed: update its version and owned consumers");
-inline bool entry_capture_concurrent(unsigned active,unsigned depth,std::uint64_t begin,std::uint64_t end,unsigned active_end) noexcept {
-    return active>depth || active_end>depth || begin!=end;
+inline bool entry_capture_concurrent(unsigned active,unsigned depth,std::uint64_t begin,std::uint64_t end,unsigned active_end,unsigned suppressed=0) noexcept {
+    const auto physical_depth=std::uint64_t(depth)+suppressed;
+    return active>physical_depth || active_end>physical_depth || begin!=end;
 }
-inline bool leave_capture_concurrent(unsigned active,unsigned depth,std::uint64_t begin,std::uint64_t end,unsigned active_end) noexcept {
-    return !depth || active>depth || end!=begin+1 || active_end>depth-1;
+inline bool leave_capture_concurrent(unsigned active,unsigned depth,std::uint64_t begin,std::uint64_t end,unsigned active_end,unsigned suppressed=0) noexcept {
+    const auto physical_depth=std::uint64_t(depth)+suppressed;
+    return !depth || active>physical_depth || end!=begin+1 || active_end>physical_depth-1;
 }
 constexpr std::size_t record_capacity = invocation_depth*sizeof(ParentCheckpoint) + sizeof(RecordHeader) + max_segments*sizeof(Segment)
     + max_fields*sizeof(FieldState) + max_bytes;
@@ -75,7 +77,10 @@ struct Lane {
     ~Lane() { if (worker_thread_handle) CloseHandle(worker_thread_handle); }
     std::atomic<DWORD> owner{0};
     std::atomic<std::uint64_t> birth{0};
-    std::atomic<unsigned> depth{0}, generation{0};
+    std::atomic<unsigned> depth{0}, suppressed_depth{0}, generation{0};
+    // Off-domain support thunks retain active/grace protection but reserve no
+    // ticket. Count them only for physical same-thread concurrency comparison;
+    // they never become captured parents or prove a closed raw prefix.
     std::atomic<std::uint32_t> spill_owner_tag{1};
     // Written only by this lane's producer; owner CAS validates stale hints.
     CaptureSpillPool::ProducerCursor spill_cursor;
@@ -306,6 +311,7 @@ public:
         auto& lane=*lanes[index];
         const auto tid=lane.owner.load(std::memory_order_acquire);
         if (!tid || tid==MAXDWORD || lane.depth.load(std::memory_order_acquire)
+            || lane.suppressed_depth.load(std::memory_order_acquire)
             || lane.queue.head_ticket()) return false;
         const auto tag=lane.spill_owner_tag.load(std::memory_order_acquire);
         // Empty assigned banks still retain an owner; release these under the
@@ -339,6 +345,7 @@ public:
         auto expected=tid;
         if (!lane.owner.compare_exchange_strong(expected,MAXDWORD,std::memory_order_acq_rel)) return false;
         if (lane.birth.load(std::memory_order_acquire)!=birth || lane.depth.load(std::memory_order_acquire)
+            || lane.suppressed_depth.load(std::memory_order_acquire)
             || lane.queue.head_ticket() || spill_.has_owner_pending(tag)) {
             lane.owner.store(tid,std::memory_order_release); return false;
         }

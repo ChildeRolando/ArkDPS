@@ -523,7 +523,7 @@ Error capture_begin(Snapshot& out, Phase phase, const Context& context,
 }
 Error capture_append(const HookCapturePlan& plan, Phase phase, const Context& context,
                      ReadMemory reader, void* user, Snapshot& out,
-                     std::uint16_t field_begin, std::uint16_t field_end) noexcept {
+                     std::uint16_t field_begin, std::uint16_t field_end, bool optional) noexcept {
     if (!out.session_open || out.finalized) return Error::invalid_plan;
     if (!phase_ok(phase)) return out.error = Error::invalid_phase;
     if (field_end == 0xffff) field_end = plan.field_count;
@@ -566,8 +566,8 @@ Error capture_append(const HookCapturePlan& plan, Phase phase, const Context& co
         state = {field.id, field.role, error,
             static_cast<std::uint16_t>(error == Error::ok && out.segment_count > begin ? out.segment_count - 1 : 0xffff),
             error == Error::ok ? 0 : writer.attempted_address, error == Error::ok ? 0 : writer.attempted_size,
-            context.checkpoint, begin, out.segment_count, field.guard_id, field.guard, field.required};
-        if (field.required && error != Error::ok && out.error == Error::ok) out.error = error;
+            context.checkpoint, begin, out.segment_count, field.guard_id, field.guard, field.required&&!optional};
+        if (state.required && error != Error::ok && out.error == Error::ok) out.error = error;
         if (field.guard_id) {
             if (error != Error::ok) out.guard_valid[field.guard_id] = false;
             auto& group = out.guards[field.guard_id];

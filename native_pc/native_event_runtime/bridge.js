@@ -205,7 +205,7 @@ function __arkdpsSealedProvider(){
  const bundle=installed.value,keys=__arkdpsProviderKeys(bundle);
  if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)throw Error('native owned provider bundle has mutable structure');
  const required=['__nativeOwnedLease','__nativeOwnedRead','__nativeOwnedScalar','__nativeOwnedStatus','__nativeOwnedPoint'];
- const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure'];
+ const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure','__nativeOwnedGroupStatus'];
  for(const key of keys){
   if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))throw Error('unexpected native owned provider member');
   const descriptor=__arkdpsProviderDescriptor(bundle,key);
@@ -411,6 +411,7 @@ function __arkdpsNativeCall(name,a,b,c,d,e){
    case '__nativeOwnedGraphFailure':return native.__nativeOwnedGraphFailure();
    case '__nativeOwnedGraphCheck':return d===undefined?native.__nativeOwnedGraphCheck(a,b,c):native.__nativeOwnedGraphCheck(a,b,c,d);
    case '__nativeOwnedPoint':return native.__nativeOwnedPoint(a,b);
+   case '__nativeOwnedGroupStatus':return native.__nativeOwnedGroupStatus(a,b);
    case '__nativeOwnedRead':return native.__nativeOwnedRead(a,b,c,d,e);
    case '__nativeOwnedScalar':return native.__nativeOwnedScalar(a,b,c,d,e);
    case '__nativeOwnedGraphReadBatch':return native.__nativeOwnedGraphReadBatch(a,b,c,d);
@@ -423,6 +424,14 @@ function __arkdpsNativePoint(role,checkpoint){
  if(!Number.isSafeInteger(packed)||packed<0||packed>0xffffffff)__arkdpsReplayGap('invalid native owned point');
  const count=packed>>>24,status=(packed>>>16)&255,id=packed&65535;
  if(count>2||status>10)__arkdpsReplayGap('invalid native owned point shape');
+ return packed;
+}
+function __arkdpsNativeGroupStatus(role,checkpoint){
+ const packed=__arkdpsNativeCall('__nativeOwnedGroupStatus',role,checkpoint);
+ if(!Number.isSafeInteger(packed)||packed<0||packed>0xffffffff)__arkdpsReplayGap('invalid native owned group status');
+ const kind=packed>>>24,status=(packed>>>16)&255,count=packed&65535;
+ if(kind>2||status>10||kind===0&&packed!==0||kind===1&&count!==1||kind===2&&count<2)
+  __arkdpsReplayGap('invalid native owned group shape');
  return packed;
 }
 function __arkdpsNativeAddress(address){

@@ -528,6 +528,27 @@ inline JSValue graph_failure(JSContext* c,JSValueConst,int count,JSValueConst*) 
     return JS_NewUint32(c,binding().graph_failure);
 }
 inline JSValue status(JSContext* c,JSValueConst,int,JSValueConst*) {++binding().status_calls;return JS_NewInt32(c,static_cast<int>(binding().error));}
+inline JSValue group_status(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& owner=binding();owner.js_exception=false;double checkpoint=0;
+    if(count!=2||!owner.active||!owner.roles||!JS_IsString(args[0])
+            ||!number(c,args[1],checkpoint,0,UINT32_MAX)) {
+        if(!owner.js_exception)error(capture::Error::invalid_plan);
+        return owner.js_exception?JS_EXCEPTION:JS_NewUint32(c,0);
+    }
+    std::size_t length=0;const auto* name=JS_ToCStringLen(c,&length,args[0]);
+    if(!name){conversion_exception();return JS_EXCEPTION;}
+    if(!owner.role_index.ensure(*owner.roles)){JS_FreeCString(c,name);error(capture::Error::invalid_plan);return JS_NewUint32(c,0);}
+    const auto role_id=owner.role_index.find(*owner.roles,std::string_view(name,length));
+    JS_FreeCString(c,name);
+    if(!role_id)return JS_NewUint32(c,0);
+    const auto result=owner.view.group_info(role_id,static_cast<std::uint32_t>(checkpoint));
+    if(result.error!=capture::Error::ok){error(result.error);return JS_NewUint32(c,0);}
+    if(!result.field_count)return JS_NewUint32(c,0);
+    const auto count_code=result.field_count==1?1u:2u;
+    const auto status=owner.concurrent&&result.single_field_error==capture::Error::ok
+        ?capture::Error::changed_guard:result.single_field_error;
+    return JS_NewUint32(c,(count_code<<24)|(static_cast<unsigned>(status)<<16)|result.field_count);
+}
 inline JSValue point(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     binding().js_exception=false;double checkpoint=0;
     if(count!=2) {error(capture::Error::invalid_plan);return JS_NewUint32(c,0);}
@@ -570,7 +591,7 @@ inline void install(JSContext* c,void(*poison)() noexcept,bool sealed=true,bool 
     struct Entry{const char* name;JSCFunction* function;int arguments;};
     const Entry entries[]{
         {"__nativeOwnedRead",bytes,5},{"__nativeOwnedScalar",scalar,5},{"__nativeOwnedStatus",status,0},
-        {"__nativeOwnedPoint",point,2},{"__nativeOwnedLease",lease,1},
+        {"__nativeOwnedPoint",point,2},{"__nativeOwnedGroupStatus",group_status,2},{"__nativeOwnedLease",lease,1},
         {"__nativeOwnedHpObservation",hp_observation,2},{"__nativeOwnedConsumeHpFailure",consume_hp_failure,1},
         {"__nativeOwnedGraphReadBatch",graph_read_batch,4},{"__nativeOwnedGraphCheck",graph_check,3},{"__nativeOwnedGraphFailure",graph_failure,0}};
     for(const auto& entry:entries){

@@ -138,7 +138,8 @@ Error capture(const HookCapturePlan&, Phase, const Context&, ReadMemory, void*, 
 // All appends share budgets; outer guard pairs can bracket other plan slices.
 Error capture_begin(Snapshot&, Phase, const Context&, std::uint32_t byte_budget, std::uint32_t read_budget) noexcept;
 Error capture_append(const HookCapturePlan&, Phase, const Context&, ReadMemory, void*, Snapshot&,
-                     std::uint16_t field_begin = 0, std::uint16_t field_end = 0xffff) noexcept;
+                     std::uint16_t field_begin = 0, std::uint16_t field_end = 0xffff,
+                     bool optional = false) noexcept;
 Error capture_finalize(Snapshot&) noexcept;
 // Worker-only immutable read. Missing/invalid/ambiguous evidence is a hard error, never a live read.
 Error read_snapshot(const Snapshot&, std::uint16_t role, std::uint32_t checkpoint,
