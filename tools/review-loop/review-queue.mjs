@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { eligibleIssue, multicaIO } from './multica.mjs';
 import { loadConfig, checkConfig } from './config.mjs';
 import { candidateSource, makeGitCandidateIO, checkGitRef } from './git-candidate.mjs';
 import { MULTI_ENGINE, combineReviews, pendingReviewer, resolveReviewers, reviewerArtifact, reviewerCapacityKeys, reviewerSnapshot, selectPriorityReviewer } from './reviewers.mjs';
+import { validateBlockage, repairableBlock } from './blockage.mjs';
 
 const directory = config => path.join(config.state_dir, candidateSource(config) === 'git' ? 'git-review-queue' : 'review-queue');
 const queueFile = (config, number) => path.join(directory(config), `pr-${number}.json`);
@@ -37,6 +38,13 @@ const resumableNative = job => ['multica', MULTI_ENGINE].includes(job.engine) &&
   && job.native?.stage === 'review' && (job.error?.includes(' operation failed (')
     || !job.error && job.last_review?.verdict === 'CHANGES_REQUIRED'
       && job.reviews?.at(-1)?.head_sha === job.head_sha);
+const recordedResult = job => job.reviews?.some(review => review.head_sha === job.head_sha && review.result_path === job.result_path)
+  || job.engine === MULTI_ENGINE && job.last_review?.reviewers?.length > 0
+    && job.last_review.reviewers.every(reviewer => job.review_results?.some(entry => entry.head_sha === job.head_sha
+      && entry.key === reviewer.key && entry.result_path === reviewer.result_path));
+const resumableBlock = job => job.status === 'NEEDS_ATTENTION' && job.native?.stage === 'review'
+  && !job.error && repairableBlock(job.last_review) && job.last_review.head_sha === job.head_sha
+  && recordedResult(job);
 const deliveryStage = status => status === 'DONE' ? 'DONE'
   : finished.has(status) || ['BLOCKED', 'BASE_CHANGED', 'REOPENED'].includes(status) ? 'NEEDS_ATTENTION' : 'DELIVERING';
 const currentReviewRuns = (job, runs) => runs.filter(run => run.agent_id === job.native?.agent_id
@@ -58,6 +66,10 @@ export function validateReview(result) {
   if (result.verdict === 'PASS') assert(!blockers.length && result.checks.length > 0
     && result.checks.every(check => check.status === 'PASS' && check.exit_code === 0), 'PASS contradicts findings or checks');
   if (result.verdict === 'CHANGES_REQUIRED') assert(blockers.length, 'changes required without a blocking finding');
+  if (result.blockage != null) {
+    assert(result.verdict === 'BLOCKED', 'blockage belongs only to a BLOCKED result');
+    validateBlockage(result.blockage);
+  }
   return result;
 }
 
@@ -187,6 +199,22 @@ export async function runQueuedReview(config, prNumber, io = makeReviewIO(config
     const file = path.join(dir, `pr-${prNumber}.json`), job = await json(file);
     assert(belongs(config, job) && job.pr_number === prNumber, 'review job missing or belongs to another repository');
     const save = async status => { job.status = status; job.updated_at = new Date().toISOString(); await atomicJson(file, job); };
+    if (resumableBlock(job)) {
+      try {
+        const review = await readVerifiedResult(job, io);
+        assert(repairableBlock(review), 'saved repair classification differs from the verified result');
+        const { reviewers: savedReviewers, ...savedReview } = job.last_review;
+        const { reviewers: resultReviewers, ...verifiedReview } = review;
+        assert.deepEqual(savedReview, verifiedReview, 'saved repair classification differs from the verified result');
+        if (resultReviewers) assert.deepEqual(savedReviewers, resultReviewers, 'saved aggregate reviewers differ from the verified result');
+        assert((await live(io, job)).base.sha === job.base_sha, 'base changed before blocked repair');
+        job.history ??= []; job.history.push({ event: 'resume_blocked_repair', result_path: job.result_path, at: new Date().toISOString() });
+        await save('REPAIR_READY');
+      } catch (error) {
+        job.error = error.message; await save('NEEDS_ATTENTION');
+        return { status: job.status, pr_number: prNumber, reason: error.message };
+      }
+    }
     if (resumableNative(job) && !job.git_ref) {
       job.history ??= []; job.history.push({ event: 'resume_native', error: job.error ?? 'former round limit', at: new Date().toISOString() });
       const review = job.reviews?.at(-1);
@@ -205,6 +233,7 @@ async function startNative(config, job, stage, io, save, runs, reviewer = null) 
   if (job.git_ref) assert(!runs.some(run => active.has(run.status)), 'a Multica run is still active on this issue');
   const agent = stage === 'review' ? (reviewer?.agent_id ?? config.reviewer_id) : config.fixer_id;
   assert(agent && agent !== config.autopilot_id, 'direct review/repair agent is missing');
+  if (stage === 'fix') delete job.repair_completion;
   job.native = {
     stage,
     agent_id: agent,
@@ -237,10 +266,16 @@ async function runMulticaReview(config, job, io, save) {
     if (job.status === 'REPAIR_READY') {
       if (job.git_ref && issue.status !== 'in_review') return result('WAITING_AUTHOR');
       if (!current(job, pr)) { await save('CANDIDATE_CHANGED'); return result(); }
+      if (repairableBlock(job.last_review) || job.repair_request) {
+        assert(pr.base.sha === job.base_sha, 'base changed before blocked repair dispatch');
+        await verifyRepairRequest(job);
+        if (runs.some(run => !active.has(run.status) && !terminalRuns.has(run.status))) return result('WAITING_REVIEW', 'an issue run has unknown status');
+      }
       if (runs.some(run => active.has(run.status))) return result('WAITING_REVIEW');
       await startNative(config, job, 'fix', io, save, runs); return result();
     }
     if (job.status === 'AWAITING_FIX') {
+      if (job.repair_completion) return await finishSameHeadRepair(config, job, io, save, runs);
       const repairs = runs.filter(run => run.agent_id === job.native.agent_id && !job.native.prior_run_ids.includes(run.id));
       if (repairs.some(run => active.has(run.status)) || pr.head.sha !== job.head_sha) return result('WAITING_AUTHOR');
       if (!repairs.length) return result('WAITING_DISPATCH');
@@ -331,7 +366,9 @@ async function finishReview(config, job, io, save) {
     await save(deliveryStage(delivery.status)); return result({ delivery });
   }
   if (!job.git_ref) await io.statusReview(job.issue_id);
-  await save(review.verdict === 'CHANGES_REQUIRED' ? 'REPAIR_READY' : 'NEEDS_ATTENTION');
+  if (review.verdict === 'BLOCKED' && review.blockage?.kind === 'external') await io.statusBlocked(job.issue_id);
+  delete job.repair_request;
+  await save(review.verdict === 'CHANGES_REQUIRED' || repairableBlock(review) ? 'REPAIR_READY' : 'NEEDS_ATTENTION');
   return result({ review_url: job.review_url });
 }
 
@@ -413,10 +450,16 @@ async function runMultiReview(config, job, io, save) {
     if (job.status === 'REPAIR_READY') {
       if (job.git_ref && issue.status !== 'in_review') return result('WAITING_AUTHOR');
       if (!current(job, pr)) { await save('CANDIDATE_CHANGED'); return result(); }
+      if (repairableBlock(job.last_review) || job.repair_request) {
+        assert(pr.base.sha === job.base_sha, 'base changed before blocked repair dispatch');
+        await verifyRepairRequest(job);
+        if (runs.some(run => !active.has(run.status) && !terminalRuns.has(run.status))) return result('WAITING_REVIEW', 'an issue run has unknown status');
+      }
       if (runs.some(run => active.has(run.status))) return result('WAITING_REVIEW');
       await startNative(config, job, 'fix', io, save, runs); return result();
     }
     if (job.status === 'AWAITING_FIX') {
+      if (job.repair_completion) return await finishSameHeadRepair(config, job, io, save, runs);
       const repairs = runs.filter(run => run.agent_id === job.native.agent_id && !job.native.prior_run_ids.includes(run.id));
       if (repairs.some(run => active.has(run.status)) || pr.head.sha !== job.head_sha) return result('WAITING_AUTHOR');
       if (!repairs.length) return result('WAITING_DISPATCH');
@@ -564,6 +607,142 @@ export async function retryReview(config, prNumber, io = makeReviewIO(config)) {
   } finally { await unlock(); }
 }
 
+const terminalRuns = new Set(['completed', 'failed', 'cancelled']);
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const digestPattern = /^[a-f0-9]{64}$/;
+
+async function verifyRepairRequest(job) {
+  if (!job.repair_request) return;
+  const request = job.repair_request;
+  assert(request.head_sha === job.head_sha && request.base_sha === job.base_sha, 'repair request candidate changed');
+  await verifiedRepairAudit(job, request, 'repair-requests');
+  assert(digest(await readFile(job.result_path)) === request.result_sha256, 'original blocked result changed before repair dispatch');
+  assert(repairableBlock({ verdict: 'BLOCKED', blockage: request.blockage }), 'repair request classification changed');
+}
+
+async function verifiedRepairAudit(job, cached, action) {
+  const bytes = await readFile(cached.audit_path);
+  assert(digest(bytes) === cached.audit_sha256, 'repair audit changed');
+  const audit = JSON.parse(bytes.toString('utf8'));
+  assert(audit.action === action && audit.repository === job.repository && audit.workspace_id === job.workspace_id
+    && audit.issue_id === job.issue_id && audit.pr_number === job.pr_number && audit.result_path === job.result_path,
+  'repair audit belongs to another review');
+  assert(digest(JSON.stringify(audit.input)) === audit.input_sha256 && cached.input_sha256 === audit.input_sha256,
+    'repair input digest changed');
+  const fields = Object.keys(audit.input);
+  assert(Object.keys(cached).every(key => fields.includes(key)
+    || ['audit_path', 'audit_sha256', 'input_sha256', 'dispatch_requested_at'].includes(key)), 'repair cache has unaudited input');
+  assert.deepEqual(Object.fromEntries(fields.map(key => [key, cached[key]])), audit.input, 'repair cache differs from audited input');
+  return audit.input;
+}
+
+async function repairCandidate(config, job, input, io) {
+  assert(belongs(config, job), 'repair job belongs to another repository or workspace');
+  assert(sha(input?.head_sha) && sha(input?.base_sha) && input.head_sha === job.head_sha && input.base_sha === job.base_sha,
+    'repair evidence belongs to another candidate or base');
+  const pr = await live(io, job);
+  assert(current(job, pr) && pr.base.sha === job.base_sha && !pr.draft, 'candidate or base changed before repair request');
+  const issue = await io.issue(job.issue_id); eligibleIssue(config, issue);
+  assert(!['done', 'cancelled', 'canceled'].includes(issue.status) && contractMatches(job, issue), 'issue is terminal or acceptance changed');
+}
+
+async function repairAudit(config, job, action, input) {
+  const inputHash = digest(JSON.stringify(input));
+  const dir = path.join(directory(config), action, `pr-${job.pr_number}`);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${inputHash}.json`);
+  const existing = await json(file);
+  if (!existing) await atomicJson(file, { action, repository: job.repository, workspace_id: job.workspace_id,
+    issue_id: job.issue_id, pr_number: job.pr_number, result_path: job.result_path,
+    recorded_at: new Date().toISOString(), input_sha256: inputHash, input });
+  else assert(existing.input_sha256 === inputHash && existing.issue_id === job.issue_id, 'repair audit belongs to another request');
+  return { audit_path: file, audit_sha256: digest(await readFile(file)), input_sha256: inputHash };
+}
+
+// An explicit, audited classification for an old unclassified BLOCKED result.
+// This records a repair request, never changes the review or grants acceptance.
+export async function requestBlockedRepair(config, prNumber, input, io = makeReviewIO(config)) {
+  assert(config.review?.enabled === true, 'review queue is disabled');
+  const dir = directory(config), unlock = await taskLock(dir, prNumber);
+  if (!unlock) return { status: 'ALREADY_RUNNING', pr_number: prNumber };
+  try {
+    const file = queueFile(config, prNumber), job = await json(file);
+    await repairCandidate(config, job, input, io);
+    const inputHash = digest(JSON.stringify(input));
+    if (job.repair_request?.input_sha256 === inputHash) return { status: job.status, pr_number: prNumber, already: true, audit_path: job.repair_request.audit_path };
+    assert(job.status === 'NEEDS_ATTENTION' && job.native?.stage === 'review', 'repair request requires a stopped review');
+    assert(nonempty(input.reason) && digestPattern.test(input.result_sha256 ?? ''), 'repair request needs a reason and the original result SHA-256');
+    validateBlockage(input.blockage);
+    assert(input.blockage.kind === 'repairable', 'external blockage cannot be overridden by a repair request');
+    const review = await readVerifiedResult(job, io);
+    assert(review.verdict === 'BLOCKED' && review.blockage?.kind !== 'external', 'only an unclassified or repairable BLOCKED review can request repair');
+    assert(digest(await readFile(job.result_path)) === input.result_sha256, 'original result digest changed');
+    const runs = await io.runs(job.issue_id);
+    assert(Array.isArray(runs) && runs.every(run => terminalRuns.has(run.status)), 'issue run is active or unknown; repair request requires ended runs');
+    const audit = await repairAudit(config, job, 'repair-requests', input);
+    job.repair_request = { ...input, ...audit };
+    job.history ??= []; job.history.push({ event: 'request_blocked_repair', ...audit, head_sha: job.head_sha, base_sha: job.base_sha });
+    job.status = 'REPAIR_READY'; job.updated_at = new Date().toISOString(); delete job.error;
+    await atomicJson(file, job);
+    return { status: job.status, pr_number: prNumber, ...audit };
+  } finally { await unlock(); }
+}
+
+function repairRun(job, completion, runs) {
+  assert(job.native?.stage === 'fix' && completion.dispatch_requested_at === job.native.requested_at, 'completion belongs to another repair dispatch');
+  const run = runs.find(item => item.id === completion.run_id && item.agent_id === job.native.agent_id
+    && !job.native.prior_run_ids.includes(item.id));
+  assert(run && (active.has(run.status) || terminalRuns.has(run.status)), 'completion has no matching current fixer run');
+  return run;
+}
+
+export async function completeSameHeadRepair(config, prNumber, input, io = makeReviewIO(config)) {
+  assert(config.review?.enabled === true, 'review queue is disabled');
+  const dir = directory(config), unlock = await taskLock(dir, prNumber);
+  if (!unlock) return { status: 'ALREADY_RUNNING', pr_number: prNumber };
+  try {
+    const file = queueFile(config, prNumber), job = await json(file);
+    await repairCandidate(config, job, input, io);
+    const inputHash = digest(JSON.stringify(input));
+    if (job.repair_completion?.input_sha256 === inputHash) return { status: job.status, pr_number: prNumber, already: true, audit_path: job.repair_completion.audit_path };
+    assert(job.status === 'AWAITING_FIX' && job.native?.stage === 'fix', 'completion requires the current fixer dispatch');
+    assert(nonempty(input.summary) && nonempty(input.run_id) && Array.isArray(input.evidence) && input.evidence.length
+      && input.evidence.every(nonempty), 'completion needs a fixer run, summary and fresh evidence');
+    assert(Array.isArray(input.checks) && input.checks.length && input.checks.every(check => nonempty(check.command)
+      && check.status === 'PASS' && check.exit_code === 0), 'completion needs actual passing repair checks');
+    const completion = { ...input, dispatch_requested_at: job.native.requested_at };
+    const runs = await io.runs(job.issue_id), run = repairRun(job, completion, runs);
+    assert(!['failed', 'cancelled'].includes(run.status), 'failed or cancelled repair cannot submit completion');
+    const audit = await repairAudit(config, job, 'repair-completions', input);
+    job.repair_completion = { ...completion, ...audit };
+    await atomicJson(file, job);
+    return { status: job.status, pr_number: prNumber, waiting_for_run: run.status !== 'completed', ...audit };
+  } finally { await unlock(); }
+}
+
+async function finishSameHeadRepair(config, job, io, save, runs) {
+  const result = (status, reason) => ({ status, pr_number: job.pr_number, ...(reason ? { reason } : {}) });
+  const completion = job.repair_completion;
+  try {
+    await repairCandidate(config, job, completion, io);
+    await verifiedRepairAudit(job, completion, 'repair-completions');
+    const run = repairRun(job, completion, runs);
+    assert(!['failed', 'cancelled'].includes(run.status), 'fixer did not complete successfully');
+    if (run.status !== 'completed' || runs.some(item => !terminalRuns.has(item.status))) return result('WAITING_AUTHOR');
+    job.history ??= []; job.history.push({ event: 'same_head_repair_completed', result_path: job.result_path,
+      head_sha: job.head_sha, base_sha: job.base_sha, run_id: run.id, audit_path: completion.audit_path, audit_sha256: completion.audit_sha256 });
+    job.result_directory = reviewResultsDir(config, job);
+    delete job.native; delete job.result_path; delete job.review_url; delete job.reported_result_path; delete job.error;
+    job.review_results = (job.review_results ?? []).filter(entry => entry.head_sha !== job.head_sha);
+    await save('QUEUED');
+    return result(job.status);
+  } catch (error) {
+    if (error.transport) return result('RETRY_IO', error.message);
+    job.error = error.message; await save('NEEDS_ATTENTION'); return result(job.status, error.message);
+  }
+}
+
 async function retryLocked(config, prNumber, io) {
   const file = queueFile(config, prNumber);
   const job = await json(file);
@@ -644,6 +823,7 @@ export async function reviewContext(config, issueKey, io = makeReviewIO(config),
       review_mode: job.review_mode ?? 'all',
     } : {}),
     previous_review: job.last_review ?? null, previous_head_sha: job.reviews.at(-1)?.head_sha ?? null,
+    repair_request: job.repair_request ?? null, repair_completion: job.repair_completion ?? null,
     result_submission: 'Write the final result file atomically. The intermediary owns all state transitions and delivery.' };
 }
 
@@ -661,7 +841,7 @@ export async function reconcileReviews(config, io = makeReviewIO(config)) {
       let job;
       try { job = await json(path.join(dir, name)); assert(belongs(config, job), 'queue record belongs to another repository or workspace'); }
       catch (error) { tasks.push({ status: 'NEEDS_ATTENTION', file: name, reason: error.message }); continue; }
-      if (finished.has(job.status) && (job.git_ref || !resumableNative(job))) continue;
+      if (finished.has(job.status) && !resumableBlock(job) && (job.git_ref || !resumableNative(job))) continue;
       if (job.status === 'DELIVERING') {
         if (!hasDelivery(config)) { tasks.push({ status: 'DELIVERY_DISABLED', pr_number: job.pr_number }); continue; }
         try {
@@ -680,8 +860,15 @@ export async function reconcileReviews(config, io = makeReviewIO(config)) {
 
 async function slotFor(config, target, io) {
   if (candidateSource(config) === 'github') {
-    assert(/^[1-9][0-9]*$/.test(target ?? '') && Number.isSafeInteger(Number(target)), 'expected a PR number');
-    return Number(target);
+    if (/^[1-9][0-9]*$/.test(target ?? '') && Number.isSafeInteger(Number(target))) return Number(target);
+    const issue = await io.issueByKey(target); eligibleIssue(config, issue);
+    const slots = [];
+    for (const name of await readdir(directory(config))) if (/^pr-[1-9][0-9]*\.json$/.test(name)) {
+      const job = await json(path.join(directory(config), name));
+      if (belongs(config, job) && job.issue_id === issue.id) slots.push(job.pr_number);
+    }
+    assert(slots.length === 1, 'expected a PR number or an issue with one registered candidate');
+    return slots[0];
   }
   const issue = await io.issueByKey(target);
   eligibleIssue(config, issue);
@@ -701,8 +888,8 @@ async function reviewStatus(config, number) {
 export async function runReviewCli(args = process.argv.slice(2)) {
   if (args[0] === 'complete') throw new Error('complete has been removed; Reviewer submits the result file and the intermediary processes it');
   const [action, configPath, target, extra, worktree] = args;
-  const usage = 'usage: check|reconcile <config> | register-git <config> <issue> <refs/heads/branch> | register <config> <PR> <issue> | context <config> <issue> | status|run|retry <config> <issue-or-PR>';
-  assert(['check', 'register-git', 'register', 'context', 'run', 'retry', 'status', 'reconcile'].includes(action), usage);
+  const usage = 'usage: check|reconcile <config> | register-git <config> <issue> <refs/heads/branch> | register <config> <PR> <issue> | context <config> <issue> | status|run|retry <config> <issue-or-PR> | request-repair|complete-repair <config> <issue-or-PR> <evidence.json>';
+  assert(['check', 'register-git', 'register', 'context', 'run', 'retry', 'status', 'reconcile', 'request-repair', 'complete-repair'].includes(action), usage);
   const config = await loadConfig(configPath);
   const io = makeReviewIO(config);
   let result;
@@ -718,6 +905,8 @@ export async function runReviewCli(args = process.argv.slice(2)) {
     const number = await slotFor(config, target, io);
     if (action === 'run') result = await runQueuedReview(config, number, io);
     else if (action === 'retry') result = await retryReview(config, number, io);
+    else if (action === 'request-repair') result = await requestBlockedRepair(config, number, await json(extra), io);
+    else if (action === 'complete-repair') result = await completeSameHeadRepair(config, number, await json(extra), io);
     else result = await reviewStatus(config, number);
   }
   const output = JSON.stringify(result, (key, value) => {

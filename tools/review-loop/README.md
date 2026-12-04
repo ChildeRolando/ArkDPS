@@ -1,6 +1,6 @@
 # Multica Review Loop
 
-把这个目录放进任意 Git 仓库。需要 Node.js 22+、Git 和已登录的 Multica CLI；不需要安装 npm 包。审核要求来自同一张 Multica 工单，审查对象是 Git 远端的分支和基线。编码结束 → 独立审核 → 有阻断退回同票修复 → 用新提交复审。Reviewer 只写结果，中台消费结果并交接。实际阻塞保留证据并停止，不切到另一个模型。
+把这个目录放进任意 Git 仓库。需要 Node.js 22+、Git 和已登录的 Multica CLI；不需要安装 npm 包。审核要求来自同一张 Multica 工单，审查对象是 Git 远端的分支和基线。编码结束 → 独立审核 → 可修复阻断退回同票编码 → 独立复审。Reviewer 只写结果，中台消费结果并交接。真实外部阻塞保留证据与解除条件，不切到另一个模型。
 
 ## 配置与启动
 
@@ -21,6 +21,26 @@ node tools/review-loop/review-queue.mjs reconcile tools/review-loop/review.local
 - `retry <config> <工单>` 只用于能证明旧运行结束的失败评审，或确定尚未派发的准备失败。对未知派发结果，先检查 Multica 运行记录；不要删除队列状态来重发。停止调度并设置 `review.enabled: false` 即可停用，证据仍留在原目录。
 
 可用 `review.engine: "multi"` 和 `review.mode: "priority"` 设 Reviewer 池。`review.reviewers` 按优先顺序列出 `{ "key": "local", "agent_id": "<UUID>", "max_concurrency": 1 }`；每轮由首个有空位的 Reviewer 裁决，仍在 Multica 运行。单 Reviewer 配置用 `reviewer_id` 即可。工具不需要知道 Agent 使用哪个模型。
+
+## BLOCKED 的修复与恢复
+
+Reviewer 可为 `BLOCKED` 附加 `blockage: { kind, category, evidence, action }`，字段规则见[角色交接说明](agent-roles.md)。只有明确交给 fixer 的 `fixture`、`ci` 或 `environment` 问题，且具备具体证据和下一步，才进入现有 `REPAIR_READY` 交接。中台保留原 verdict、失败检查和 limitations；修复交接不代表接受候选。明确的外部阻塞会将业务票置为 `blocked`（`--no-start`）。旧结果没有分类时继续停留 `NEEDS_ATTENTION`，不根据 summary 关键词猜测。多个必需 Reviewer 中任一真实外部阻塞或未分类阻塞，都会阻止自动修复推进。
+
+维护者可为已停止的旧 `BLOCKED` 提交显式修复请求：
+
+```text
+node <入口> request-repair <配置> <工单或PR编号> <请求JSON路径>
+```
+
+请求 JSON 包含完整 `head_sha`、`base_sha`、原结果文件的 `result_sha256`、可修复的 `blockage` 和说明授权与证据的 `reason`。命令核对当前候选、基线、原结果摘要及全部实际运行的终态，独立保存请求审计；不会改写原评审文件，也不能覆盖已经明确记录的外部阻塞。候选变化或存在在途、未知运行时拒绝请求。
+
+修复产生新提交时，继续推送原分支并正常登记。仅修复环境或重新取得 CI 证据、HEAD 未变时，编码执行器提交修复完成证据：
+
+```text
+node <入口> complete-repair <配置> <工单或PR编号> <证据JSON路径>
+```
+
+证据 JSON 包含完整 `head_sha`、`base_sha`、本次 fixer 的 `run_id`、`summary`、非空且实际通过的 `checks`（`PASS`、`exit_code: 0`），以及非空的 `evidence` 字符串数组。命令绑定当前修复派发与候选；可在本次 fixer 运行结束前提交，调度器等该运行实际 `completed` 且没有其他在途或未知运行后，才建立新一轮独立复审。无需空提交，不重复消费上一轮的结果；新的证据仍由 Reviewer 验证，不能替代 PASS。
 
 ## 可选：保留 GitHub 的原有自动交付
 

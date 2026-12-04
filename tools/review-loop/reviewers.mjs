@@ -10,6 +10,7 @@
 // reaches this module.
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { combinedBlockage } from './blockage.mjs';
 
 export const REVIEWER_KEY = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const MULTI_ENGINE = 'multi';
@@ -129,7 +130,8 @@ export function combineReviews(entries, { mode = 'all', headSha, skipped = [] } 
   const passed = required.filter(entry => entry.result.verdict === 'PASS');
 
   let verdict;
-  if (mode === 'first_pass' && passed.length) verdict = 'PASS';
+  if (blocked.some(entry => entry.result.blockage?.kind === 'external')) verdict = 'BLOCKED';
+  else if (mode === 'first_pass' && passed.length) verdict = 'PASS';
   else if (blocked.length) verdict = 'BLOCKED';
   else if (rejected.length) verdict = 'CHANGES_REQUIRED';
   else if (passed.length === required.length) verdict = 'PASS';
@@ -143,13 +145,16 @@ export function combineReviews(entries, { mode = 'all', headSha, skipped = [] } 
   }
 
   const summary = entries.map(entry => `${entry.label || entry.key}: ${entry.result.verdict} — ${firstLine(entry.result.summary)}`).join('；');
+  const blockage = verdict === 'BLOCKED' ? combinedBlockage(blocked) : null;
   return {
     head_sha: headSha ?? entries[0].result.head_sha,
+    ...(entries[0].result.base_sha ? { base_sha: entries[0].result.base_sha } : {}),
     verdict,
     summary,
     findings,
     checks,
     limitations,
+    ...(blockage ? { blockage } : {}),
     reviewers: entries.map(entry => ({ key: entry.key, label: entry.label || entry.key, agent_id: entry.agent_id, verdict: entry.result.verdict, result_path: entry.result_path })),
   };
 }

@@ -31,6 +31,7 @@ export function multicaIO(config, run = command) {
     assign: (id, agent) => call(['issue', 'assign', id, '--to-id', agent, '--no-start']),
     rerun: id => call(['issue', 'rerun', id]),
     statusReview: id => call(['issue', 'update', id, '--status', 'in_review', '--no-start']),
+    statusBlocked: id => call(['issue', 'update', id, '--status', 'blocked', '--no-start']),
     close: id => call(['issue', 'update', id, '--status', 'done', '--no-start']),
     workspace: () => call(['workspace', 'get', config.workspace_id]),
     project: id => call(['project', 'get', id]),

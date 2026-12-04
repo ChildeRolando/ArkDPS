@@ -11,6 +11,38 @@ const changes = (extra = {}) => ({ head_sha: HEAD, verdict: 'CHANGES_REQUIRED', 
 const entry = (key, result, extra = {}) => ({ key, label: key.toUpperCase(), agent_id: `agent-${key}`, required: true, result, ...extra });
 
 const config = reviewers => ({ review: { reviewers }, fixer_id: 'fixer' });
+
+const blocked = (category, kind = 'repairable') => ({ ...pass(), verdict: 'BLOCKED',
+  checks: [{ command: category + ' check', status: 'FAIL', exit_code: 1 }],
+  blockage: { kind, category, evidence: category + ' evidence', action: category + ' next action' } });
+
+test('combineReviews retains all actionable blockages without changing BLOCKED or failed checks', () => {
+  const combined = combineReviews([entry('fixture', blocked('fixture')), entry('ci', blocked('ci'))], { headSha: HEAD });
+  assert.equal(combined.verdict, 'BLOCKED');
+  assert.equal(combined.blockage.kind, 'repairable');
+  assert.match(combined.blockage.evidence, /fixture evidence/);
+  assert.match(combined.blockage.evidence, /ci evidence/);
+  assert.match(combined.blockage.action, /ci next action/);
+  assert(combined.checks.every(check => check.status === 'FAIL'));
+});
+
+test('combineReviews never promotes an unknown or explicit external block to a repair', () => {
+  const unknown = { ...blocked('environment') }; delete unknown.blockage;
+  const combined = combineReviews([entry('a', blocked('fixture')), entry('b', unknown)], { headSha: HEAD });
+  assert.equal(combined.verdict, 'BLOCKED'); assert.equal(combined.blockage, undefined);
+  for (const mode of ['all', 'first_pass']) {
+    const external = combineReviews([entry('a', blocked('fixture')), entry('b', blocked('uac', 'external'))], { headSha: HEAD, mode });
+    assert.equal(external.blockage.kind, 'external'); assert.equal(external.blockage.category, 'uac');
+  }
+});
+
+test('an explicit external requirement also survives first_pass and preserves the reviewed base', () => {
+  const external = blocked('credentials', 'external'); external.checks = [];
+  external.base_sha = 'c'.repeat(40);
+  const combined = combineReviews([entry('b', external), entry('a', pass())], { headSha: HEAD, mode: 'first_pass' });
+  assert.equal(combined.verdict, 'BLOCKED'); assert.equal(combined.blockage.category, 'credentials');
+  assert.equal(combined.base_sha, external.base_sha);
+});
 test('different agents sharing one browser cannot manufacture extra capacity', () => {
   const c = config([{ key: 'a', agent_id: 'agent-a', capacity_key: 'browser', max_concurrency: 3 },
     { key: 'b', agent_id: 'agent-b', capacity_key: 'browser', max_concurrency: 2 }]);
