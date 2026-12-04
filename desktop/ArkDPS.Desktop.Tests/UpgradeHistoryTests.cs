@@ -33,22 +33,22 @@ internal static class UpgradeHistoryTests
             history.Ready(a, Notes(0), PortableLaunchKind.Recover, true);
             history.Ready(a, Notes(0), PortableLaunchKind.Activate, false);
             Check(!File.Exists(Path.Combine(root, "runtime", UpgradeHistory.FileName)), "pre-readiness does not persist");
-            var first = history.Ready(a, Notes(0), PortableLaunchKind.Selected, true);
+            var first = history.Ready(a, Notes(0), PortableLaunchKind.Selected, true).State;
             Check(first.LastSuccess == a && first.Notices is [{ CurrentVersionOnly: true, Read: false }] &&
                 first.Notices[0].Snapshot.Versions.Count == 1, "first run commits identity with current-only body");
             Check(!first.Notices[0].Title.Contains("未知"), "first title does not expose internal state");
             history.Acknowledge([first.Notices[0].Id]);
-            Check(UpgradeHistory.Visible(history.Ready(a, Notes(0), PortableLaunchKind.Selected, true), a, true).Length == 0,
+            Check(UpgradeHistory.Visible(history.Ready(a, Notes(0), PortableLaunchKind.Selected, true).State, a, true).Length == 0,
                 "closing current-only notice prevents same-version auto notification");
-            var toB = history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
+            var toB = history.Ready(b, Notes(1), PortableLaunchKind.Selected, true).State;
             string bId = toB.Notices.Last().Id;
             Check(toB.Notices.Last().Snapshot.From == a.Version && toB.LastSuccess == b,
                 "manual migration reuses the durable successful baseline");
             history = new UpgradeHistory(Path.Combine(root, "runtime")); // crash before acknowledgement
-            var restart = history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
+            var restart = history.Ready(b, Notes(1), PortableLaunchKind.Selected, true).State;
             Check(restart.Notices.Length == 2 && UpgradeHistory.Visible(restart, b, true).Single().Id == bId,
                 "crash restart restores unread group without inventing a new one");
-            var toC = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true);
+            var toC = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).State;
             var current = toC.Notices.Last();
             Check(current.Snapshot.From == b.Version && current.Snapshot.Target == c.Version &&
                 toC.Notices.Single(n => n.Id == bId).Snapshot.From == a.Version,
@@ -69,34 +69,34 @@ internal static class UpgradeHistoryTests
             copied.Ready(b, Notes(1), PortableLaunchKind.Recover, true);
             Check(beforeRecover.SequenceEqual(File.ReadAllBytes(Path.Combine(migrated, UpgradeHistory.FileName))),
                 "failed rollback recovery leaves successful state and read flags byte-for-byte unchanged");
-            var downgrade = copied.Ready(a, Notes(0), PortableLaunchKind.Selected, true);
+            var downgrade = copied.Ready(a, Notes(0), PortableLaunchKind.Selected, true).State;
             Check(downgrade.Notices.Length == 3 && UpgradeHistory.Visible(downgrade, a, true).Length == 0,
                 "downgrade never creates a success notice or displays higher notices");
-            Check(copied.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Length == 4,
+            Check(copied.Ready(c, Notes(2), PortableLaunchKind.Selected, true).State.Notices.Length == 4,
                 "a new upgrade after downgrade creates a distinct unread group");
 
             var automatic = new UpgradeHistory(Path.Combine(root, "automatic"));
             var target = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64)) { ReleaseId = 22 };
             var staged = new StagedUpdate(target, root) { Notes = Notes(2) };
             var binding = UpdateNotesBinding.Create(b.Version, staged, [new(V(1) with { Patch = 1 }, null, false)]);
-            var bound = automatic.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target);
+            var bound = automatic.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target).State;
             Check(bound.Notices.Single().Snapshot.From == b.Version && !bound.Notices.Single().CurrentVersionOnly &&
                 bound.Notices.Single().Snapshot.Gaps.Count == 1,
                 "committed pre-install binding preserves source and known public gaps");
             var stale = new UpgradeHistory(Path.Combine(root, "stale-binding"));
             stale.Ready(Identity(3), Notes(3), PortableLaunchKind.Selected, true);
-            var lower = stale.Ready(c, Notes(2), PortableLaunchKind.Selected, true, binding, target);
+            var lower = stale.Ready(c, Notes(2), PortableLaunchKind.Selected, true, binding, target).State;
             Check(lower.Notices.Length == 1 && UpgradeHistory.Visible(lower, c, true).Length == 0,
                 "stale selection binding cannot turn a downgrade into a successful upgrade");
             var reissued = new SuccessfulRelease(c.Version, new string('9', 64));
-            Check(automatic.Ready(reissued, Notes(2), PortableLaunchKind.Selected, true, binding, target).Notices.Length == 1 &&
+            Check(automatic.Ready(reissued, Notes(2), PortableLaunchKind.Selected, true, binding, target).State.Notices.Length == 1 &&
                 UpgradeHistory.Visible(automatic.Read(), reissued, true).Length == 0,
                 "same-version reissue does not replay another manifest's success notice");
             var legacy = new UpgradeHistory(Path.Combine(root, "legacy"));
-            Check(legacy.Ready(c, Notes(2), PortableLaunchKind.Activate, true, verifiedPrevious: a.Version)
+            Check(legacy.Ready(c, Notes(2), PortableLaunchKind.Activate, true, verifiedPrevious: a.Version).State
                 .Notices.Single().Snapshot.Versions.Count == 2, "legacy verified source uses cumulative notes with repeats");
             var fallback = new UpgradeHistory(Path.Combine(root, "fallback"));
-            Check(fallback.Ready(c, Notes(2), PortableLaunchKind.Activate, true).Notices.Single().CurrentVersionOnly,
+            Check(fallback.Ready(c, Notes(2), PortableLaunchKind.Activate, true).State.Notices.Single().CurrentVersionOnly,
                 "legacy parent requires no new receipt and falls back without source evidence");
 
             // Force a failure at the atomic replace, after the new snapshot was serialized and flushed.
@@ -113,7 +113,7 @@ internal static class UpgradeHistoryTests
             }
             Check(rejected && File.ReadAllBytes(atomicFile).SequenceEqual(beforeWrite) &&
                 !Directory.GetFiles(blocked, "*.tmp").Any(), "failed atomic replace preserves the old baseline and unread group");
-            Check(atomic.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Last().Snapshot.From == a.Version,
+            Check(atomic.Ready(c, Notes(2), PortableLaunchKind.Selected, true).State.Notices.Last().Snapshot.From == a.Version,
                 "restart after failed replace retains the original upgrade interval");
             File.WriteAllText(Path.Combine(migrated, UpgradeHistory.FileName), "{broken");
             rejected = false;
@@ -123,6 +123,8 @@ internal static class UpgradeHistoryTests
                 "corrupt journal is preserved rather than silently resetting unread data");
             CheckLegacyRoot(root, a, c);
             CheckReinstall(root);
+            CheckDowngradeAcknowledgement(root);
+            CheckRecoveryReinstall(root);
             CheckConcurrentAcknowledgements(root);
             CheckOversizedNotes(root);
             CheckNoticeGrouping();
@@ -158,6 +160,8 @@ internal static class UpgradeHistoryTests
             switch (name)
             {
                 case "reinstall": CheckReinstall(root); break;
+                case "downgrade": CheckDowngradeAcknowledgement(root); break;
+                case "recovery-reinstall": CheckRecoveryReinstall(root); break;
                 case "concurrent": CheckConcurrentAcknowledgements(root); break;
                 case "oversized": CheckOversizedNotes(root); break;
                 default: throw new ArgumentException("Unknown upgrade regression: " + name);
@@ -175,12 +179,12 @@ internal static class UpgradeHistoryTests
             var a = Identity(0); var b = Identity(1); var c = Identity(2);
             history.Ready(a, Notes(0), PortableLaunchKind.Selected, true);
             history.Acknowledge(history.Read().Notices.Select(n => n.Id));
-            var old = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Last();
+            var old = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).State.Notices.Last();
             if (read) history.Acknowledge([old.Id]);
             history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
             var target = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64));
             var binding = UpdateNotesBinding.Create(b.Version, new StagedUpdate(target, root) { Notes = Notes(2) }, []);
-            var state = history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target);
+            var state = history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target).State;
             var current = state.Notices.Last();
             Check(current.Id != old.Id && current.Snapshot.From == b.Version && !current.Read &&
                 state.Notices.Single(n => n.Id == old.Id).Snapshot.From == a.Version,
@@ -188,8 +192,78 @@ internal static class UpgradeHistoryTests
             var visible = UpgradeHistory.Visible(state, c, false);
             Check(visible.First().Id == current.Id && visible.Any(n => n.Id == old.Id) == !read,
                 "offline settings selects the latest installation and only retains older unread groups");
-            Check(history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Length == state.Notices.Length,
+            Check(history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).State.Notices.Length == state.Notices.Length,
                 "same-version restart reuses the latest installation");
+        }
+    }
+
+    private static void CheckDowngradeAcknowledgement(string root)
+    {
+        var history = new UpgradeHistory(Path.Combine(root, "downgrade-unread"));
+        var a = Identity(0); var b = Identity(1); var c = Identity(2);
+        history.Ready(a, Notes(0), PortableLaunchKind.Selected, true);
+        history.Acknowledge(history.Read().Notices.Select(n => n.Id));
+        var unread = history.Ready(b, Notes(1), PortableLaunchKind.Selected, true).State.Notices.Last();
+        history.Ready(c, Notes(2), PortableLaunchKind.Selected, true);
+        var ready = history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
+        Check(!ready.CanAcknowledge, "downgrade session cannot acknowledge even its running target's unread notice");
+        Check(ready.State.LastSuccess == b && ready.State.Notices.Length == 3,
+            "manual downgrade records the actual baseline without inventing an upgrade notice");
+        var visible = UpgradeHistory.Visible(ready.State, b, false);
+        Check(visible.Single().Id == unread.Id, "downgrade settings can still reopen the saved lower notice");
+        if (ready.CanAcknowledge) history.Acknowledge(visible.Select(n => n.Id));
+        Check(!history.Read().Notices.Single(n => n.Id == unread.Id).Read,
+            "closing presented notes in a downgrade session preserves unread state");
+        Check(history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).State.Notices.Last().Snapshot.From == b.Version,
+            "upgrade after a manual downgrade uses the actual lower baseline");
+    }
+
+    private static void CheckRecoveryReinstall(string root)
+    {
+        foreach (bool read in new[] { false, true })
+        {
+            string directory = Path.Combine(root, "recovery-reinstall-" + read);
+            var history = new UpgradeHistory(directory);
+            var b = Identity(1); var c = Identity(2);
+            var target = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64));
+            var binding = UpdateNotesBinding.Create(b.Version, new StagedUpdate(target, root) { Notes = Notes(2) }, []);
+            history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
+            history.Acknowledge(history.Read().Notices.Select(n => n.Id));
+            var old = history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target,
+                installationId: new string('1', 32)).State.Notices.Last();
+            if (read) history.Acknowledge([old.Id]);
+            byte[] before = File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName));
+            var recovered = history.Ready(b, Notes(1), PortableLaunchKind.Recover, true);
+            Check(!recovered.CanAcknowledge && recovered.State.LastSuccess == c &&
+                before.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName))),
+                "recovery preserves higher successful identity and read flags");
+            history.Ready(c, Notes(2), PortableLaunchKind.Probe, true, binding, target, installationId: new string('2', 32));
+            history.Ready(c, Notes(2), PortableLaunchKind.Activate, false, binding, target, installationId: new string('2', 32));
+            Check(before.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName))),
+                "probe and incomplete activation do not consume the new installation");
+            bool rejected = false;
+            using (var lease = new FileStream(Path.Combine(directory, UpgradeHistory.FileName), FileMode.Open,
+                FileAccess.Read, FileShare.Read))
+            {
+                try { history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target,
+                    installationId: new string('2', 32)); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rejected = true; }
+            }
+            Check(rejected && before.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName))),
+                "failed atomic commit cannot consume the installation ID or discard its unread interval");
+            // Selected also covers a crash after Proceed but before the history's atomic commit.
+            var ready = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true, binding, target,
+                installationId: new string('2', 32));
+            var current = ready.State.Notices.Last();
+            Check(current.Id != old.Id && current.Snapshot.From == b.Version && !current.Read,
+                "reinstall after recovery creates the actual bound interval despite identical LastSuccess (read=" + read + ")");
+            Check(ready.State.Notices.Single(n => n.Id == old.Id).Read == read &&
+                UpgradeHistory.Visible(ready.State, c, true).Length == (read ? 1 : 2),
+                "new installation preserves the older group's independent read state");
+            history = new UpgradeHistory(directory);
+            Check(history.Ready(c, Notes(2), PortableLaunchKind.Selected, true, binding, target,
+                installationId: new string('2', 32)).State.Notices.Length == ready.State.Notices.Length,
+                "restart deduplicates the same committed installation after reopening the journal");
         }
     }
 
@@ -257,10 +331,10 @@ internal static class UpgradeHistoryTests
             },
         }));
         var history = new UpgradeHistory(Path.Combine(root, "oversized-history"));
-        var earlier = history.Ready(Identity(0), Notes(0), PortableLaunchKind.Selected, true).Notices.Single();
+        var earlier = history.Ready(Identity(0), Notes(0), PortableLaunchKind.Selected, true).State.Notices.Single();
         var package = UpgradeHistory.ReadPackage(bundle, V(2)).GetAwaiter().GetResult();
         Check(package.Notes.Notes == null && package.Notes.Problem != null, "digest-matched oversized body becomes a notes gap");
-        var ready = history.Ready(package.Identity, package.Notes, PortableLaunchKind.Selected, true);
+        var ready = history.Ready(package.Identity, package.Notes, PortableLaunchKind.Selected, true).State;
         Check(ready.LastSuccess == package.Identity && ready.Notices.Last().Snapshot.Gaps.Count > 0,
             "oversized notes do not prevent the ready identity from being saved");
         Check(UpgradeHistory.Visible(history.Read(), package.Identity, false).Single(n => n.Id == earlier.Id)

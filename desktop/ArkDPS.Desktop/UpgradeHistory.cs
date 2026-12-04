@@ -17,7 +17,9 @@ internal sealed record UpgradeNotice(string Id, SuccessfulRelease Release, Relea
     internal string Title => CurrentVersionOnly ? $"v{Release.Version} 的更新内容"
         : $"v{Snapshot.From} → v{Snapshot.Target} 的更新内容";
 }
-internal sealed record UpgradeHistoryState(int Schema, SuccessfulRelease? LastSuccess, UpgradeNotice[] Notices);
+internal sealed record UpgradeHistoryState(int Schema, SuccessfulRelease? LastSuccess, UpgradeNotice[] Notices,
+    string? LastInstallationId = null);
+internal sealed record UpgradeHistoryReadiness(UpgradeHistoryState State, bool CanAcknowledge);
 
 /// <summary>The updater owns this journal, independently of settings, statistics and prunable bundles.</summary>
 internal sealed class UpgradeHistory(string stateDirectory)
@@ -48,6 +50,7 @@ internal sealed class UpgradeHistory(string stateDirectory)
         {
             var state = JsonSerializer.Deserialize<UpgradeHistoryState>(File.ReadAllBytes(StateFile));
             if (state is not { Schema: 1, Notices: not null } ||
+                state.LastInstallationId != null && !Guid.TryParseExact(state.LastInstallationId, "N", out _) ||
                 state.LastSuccess is { } last && !ValidIdentity(last) ||
                 state.Notices.Any(n => n == null || n.Snapshot == null || n.Release == null ||
                     string.IsNullOrWhiteSpace(n.Id) || !ValidIdentity(n.Release) || n.Snapshot.Target != n.Release.Version ||
@@ -68,20 +71,26 @@ internal sealed class UpgradeHistory(string stateDirectory)
         release.Version.Major >= 0 && release.Version.Minor >= 0 && release.Version.Patch >= 0 && release.Version.Candidate >= 0;
 
     // Call only after UI, hello, first snapshot and (for activation) the existing Proceed transaction.
-    internal UpgradeHistoryState Ready(SuccessfulRelease running, ReleaseNotesResult notes,
+    internal UpgradeHistoryReadiness Ready(SuccessfulRelease running, ReleaseNotesResult notes,
         PortableLaunchKind kind, bool startupReady, UpdateNotesBinding? binding = null,
-        ReleaseUpdate? committed = null, ReleaseVersion? verifiedPrevious = null)
-        => Locked(() =>
+        ReleaseUpdate? committed = null, ReleaseVersion? verifiedPrevious = null, string? installationId = null)
+        => Locked<UpgradeHistoryReadiness>(() =>
     {
         var state = ReadState();
-        if (!startupReady || kind is PortableLaunchKind.Probe or PortableLaunchKind.Recover) return state;
-        if (state.LastSuccess == running) return state;
+        if (!startupReady || kind is PortableLaunchKind.Probe or PortableLaunchKind.Recover) return new(state, false);
+        // Decide session permissions before a manual downgrade advances the successful baseline.
+        bool canAcknowledge = state.LastSuccess is not { } last || last.Version.CompareTo(running.Version) <= 0;
+        string? transaction = committed?.Version == running.Version && Guid.TryParseExact(installationId, "N", out _)
+            ? installationId : null;
+        bool newInstallation = transaction != null && transaction != state.LastInstallationId;
+        bool sameSuccess = state.LastSuccess == running;
+        if (sameSuccess && !newInstallation) return new(state, canAcknowledge);
 
         ReleaseVersion? from = state.LastSuccess?.Version ?? verifiedPrevious;
         ReleaseNotesSnapshot? snapshot = null;
         // The host verified this binding against the committed bundle's .source receipt.
         // Older parents omit discovery-only properties when serializing ReleaseUpdate; do not rederive that identity.
-        if ((from == null || from.Value.CompareTo(running.Version) < 0) &&
+        if ((from == null || from.Value.CompareTo(running.Version) < 0 || sameSuccess && newInstallation) &&
             committed?.Version == running.Version && binding != null)
         {
             snapshot = binding.Replay(committed, notes);
@@ -90,8 +99,8 @@ internal sealed class UpgradeHistory(string stateDirectory)
         bool first = from == null;
         bool upgrade = from is { } previous && previous.CompareTo(running.Version) < 0;
         var notices = state.Notices.ToList();
-        // LastSuccess above deduplicates same-version restarts, but a fresh installation of a former target
-        // needs its own interval and read state even when that release already has a saved notice.
+        // A new committed installation can follow recovery without changing LastSuccess.
+        // Its verified pre-install binding supplies the actual interval; restarts reuse the transaction ID.
         if (first || upgrade)
         {
             var target = committed ?? new ReleaseUpdate(running.Version, 0, 0, null);
@@ -102,9 +111,9 @@ internal sealed class UpgradeHistory(string stateDirectory)
                     notes.Notes?.TargetBody == null ? ["本版更新正文暂不可用。"] : [], notes.Sha256);
             notices.Add(new(Guid.NewGuid().ToString("N"), running, snapshot, first));
         }
-        var next = new UpgradeHistoryState(1, running, notices.ToArray());
+        var next = new UpgradeHistoryState(1, running, notices.ToArray(), transaction ?? state.LastInstallationId);
         Write(next); // Success identity and the complete offline snapshot have one commit point.
-        return next;
+        return new(next, canAcknowledge);
     });
 
     internal static string? CurrentNoticeId(UpgradeHistoryState state, SuccessfulRelease running) =>

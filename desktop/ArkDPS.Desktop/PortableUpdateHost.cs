@@ -37,7 +37,7 @@ internal sealed class PortableUpdateHost(string root)
     private string SelectionFile => Path.Combine(ControlDirectory, "selection.json");
 
     private sealed record Selection(ReleaseUpdate? Current, ReleaseUpdate? Previous, string? FailedDigest,
-        UpdateNotesBinding? Notes = null);
+        UpdateNotesBinding? Notes = null, string? InstallationId = null);
     private sealed record Handoff(
         ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments,
         UpdateNotesBinding? Notes = null, int NotesBytes = 0);
@@ -185,7 +185,7 @@ internal sealed class PortableUpdateHost(string root)
             await StartCheckedAsync(bundle, PortableLaunchKind.Activate, request.Arguments, child =>
             {
                 UpdateFixture.InterruptIfRequested(request.Arguments, child.Id);
-                WriteSelection(new Selection(request.Target, prior.Current, null, notes));
+                WriteSelection(new Selection(request.Target, prior.Current, null, notes, Guid.NewGuid().ToString("N")));
                 selectionChanged = true;
             }, waitForExit: false);
             WriteUpdateEvent($"event=activated target={request.Target.Version}");
@@ -228,7 +228,7 @@ internal sealed class PortableUpdateHost(string root)
         }
     }
 
-    internal (ReleaseUpdate? Target, UpdateNotesBinding? Notes, ReleaseVersion? Previous) ReadUpgradeContext(
+    internal (ReleaseUpdate? Target, UpdateNotesBinding? Notes, ReleaseVersion? Previous, string? InstallationId) ReadUpgradeContext(
         string runningBundle, bool recoverSource = true)
     {
         runningBundle = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runningBundle));
@@ -236,7 +236,7 @@ internal sealed class PortableUpdateHost(string root)
         var selection = SelectionForSource(recorded, runningBundle);
         // Older launchers label a fallback child Selected. The committed selection still identifies recovery.
         if (recorded.Current != null && selection.Current != recorded.Current) RecoveringSelection = true;
-        if (selection.Current is not { } current) return (null, null, null);
+        if (selection.Current is not { } current) return (null, null, null, null);
         UpdatePackage.VerifyStagedLaunch(current, runningBundle);
         var notes = selection.Notes;
         if (notes != null)
@@ -244,7 +244,8 @@ internal sealed class PortableUpdateHost(string root)
             try { UpdatePackage.VerifyStagedSource(runningBundle, notes.CandidateFingerprint); }
             catch (Exception error) when (IsUpdateError(error)) { Log(error); notes = null; }
         }
-        if (!recoverSource) return (current, notes, null);
+        string? installationId = Guid.TryParseExact(selection.InstallationId, "N", out _) ? selection.InstallationId : null;
+        if (!recoverSource) return (current, notes, null, installationId);
         ReleaseVersion? previous = null;
         try
         {
@@ -265,7 +266,7 @@ internal sealed class PortableUpdateHost(string root)
             }
         }
         catch (Exception error) when (IsUpdateError(error)) { Log(error); }
-        return (current, notes, previous);
+        return (current, notes, previous, installationId);
     }
 
     private Selection SelectionForSource(Selection selection, string runningBundle)
@@ -281,7 +282,8 @@ internal sealed class PortableUpdateHost(string root)
             catch (Exception error) when (IsUpdateError(error)) { return false; }
         }
         if (IsRunning(selection.Current)) return selection;
-        if (IsRunning(selection.Previous)) return selection with { Current = selection.Previous, Previous = null, Notes = null };
+        if (IsRunning(selection.Previous)) return selection with
+            { Current = selection.Previous, Previous = null, Notes = null, InstallationId = null };
         return new(null, null, selection.FailedDigest);
     }
 

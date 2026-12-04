@@ -28,7 +28,8 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
         if (!Path.IsPathFullyQualified(archive) || !File.Exists(archive) ||
             !Path.IsPathFullyQualified(receipt) ||
             !ReleaseVersion.TryParse(request.Text("version"), out var version) ||
-            scenario is not ("success" or "failure" or "relaunch" or "tampered" or "interrupted" or "old_exit_failure") ||
+            scenario is not ("success" or "failure" or "relaunch" or "tampered" or "interrupted" or "old_exit_failure"
+                or "recovery_reinstall") ||
             layered is not null && (!Path.IsPathFullyQualified(layered) || !File.Exists(layered)))
             throw new InvalidDataException("Offline update fixture is invalid.");
         if (!Path.IsPathFullyQualified(stateDirectory) || !Path.IsPathFullyQualified(host.Root))
@@ -173,6 +174,7 @@ public partial class MainWindow
         string? outcome = App.UpdateLaunch?.Kind switch
         {
             PortableLaunchKind.Activate => "updated",
+            PortableLaunchKind.Recover when fixture.Scenario == "recovery_reinstall" => null,
             PortableLaunchKind.Recover when fixture.Scenario == "relaunch" => "selected",
             PortableLaunchKind.Recover => "rolled_back",
             _ when fixture.Scenario == "relaunch" => "selected",
@@ -185,6 +187,12 @@ public partial class MainWindow
             fixture.WriteResult(outcome, installed, protocol, recoveryNotesVerified: !upgradeNotesCanAcknowledge);
             await Quit();
             return;
+        }
+        if (fixture.Scenario == "recovery_reinstall")
+        {
+            if (App.UpdateLaunch?.Kind != PortableLaunchKind.Recover || upgradeNotesCanAcknowledge)
+                throw new InvalidOperationException("Reinstallation must start inside a read-only recovery session.");
+            await VerifyInstalledNotesAsync(fixture, "rolled_back");
         }
 
         var handler = fixture.CreateReleaseHandler();
@@ -221,7 +229,8 @@ public partial class MainWindow
             await Task.Delay(150);
             if (installedNotesWindow is not { IsVisible: true } recovered ||
                 !recovered.HasPresentedNotice ||
-                recovered.NoticeGroups.Items.Count != UpgradeHistory.Visible(history.Read(), running, false).Length)
+                recovered.NoticeGroups.Items.Count != UpgradeHistory.Visible(history.Read(), running, false).Length ||
+                UpgradeHistory.Visible(history.Read(), running, false).Any(n => n.Release.Version.CompareTo(running.Version) > 0))
                 throw new InvalidOperationException("Recovery did not retain offline settings access.");
             Screenshot.Window(recovered, Path.ChangeExtension(fixture.Receipt, ".recovery-notes.png"));
             recovered.Close();

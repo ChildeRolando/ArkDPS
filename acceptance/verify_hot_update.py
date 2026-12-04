@@ -1,6 +1,7 @@
 """Exercise native Windows updates and rollback with portable archives and offline state."""
 
 import argparse
+import base64
 import ctypes
 from ctypes import wintypes
 from dataclasses import replace
@@ -113,7 +114,7 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
         DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(install / 'dotnet-extraction'),
         DOTNET_MULTILEVEL_LOOKUP='0', PATH=str(Path(os.environ['WINDIR']) / 'System32'))
 
-    def launch(mode, *, label=None):
+    def launch(mode, *, label=None, launcher=executable, runtime=state, child_kind=None):
         label = mode if label is None else label
         receipt_path = install / f'process-{label}.json'
         request = install / f'request-{label}.json'
@@ -122,8 +123,11 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
         if layered is not None:
             payload['layered_archive'] = str(layered)
         request.write_text(json.dumps(payload), encoding='utf-8')
-        process = subprocess.run([str(executable), '--offline', '--state-dir', str(state),
-                                  '--verify-update', str(request)], cwd=install, env=environment,
+        arguments = ['--offline', '--state-dir', str(runtime), '--verify-update', str(request)]
+        if child_kind is not None:
+            payload = base64.b64encode(json.dumps(dict(Kind=child_kind, Arguments=arguments)).encode()).decode()
+            arguments = ['--arkdps-update-child', payload]
+        process = subprocess.run([str(launcher), *arguments], cwd=install, env=environment,
                                  timeout=180)
         allowed_exit_codes = (0, 1) if mode == 'old_exit_failure' else (0,)
         if process.returncode not in allowed_exit_codes:
@@ -204,6 +208,40 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
                 assert receipts['relaunch_damaged_runtime']['recovery_notes_read_only_verified']
             finally:
                 hostfxr.write_bytes(original_hostfxr)
+            # A preserved runtime migrated to a plain older package has no recovery selection.
+            # Its existing unread low-version group remains accessible but cannot be acknowledged.
+            unpack(source, install / 'manual-downgrade')
+            lower = install / 'manual-downgrade' / 'ArkDPS'
+            lower_state = lower / 'collector/runtime'
+            lower_state.mkdir()
+            journal = state / 'upgrade-history.json'
+            before_downgrade = json.loads(journal.read_text(encoding='utf-8'))
+            (lower_state / 'upgrade-history.json').write_bytes(journal.read_bytes())
+            path = launch('relaunch', label='manual-downgrade', launcher=lower / executable.name, runtime=lower_state)
+            downgraded = read_receipt(path)
+            wait_for_exit(downgraded['pid'])
+            assert downgraded['version'] == old['version'] and downgraded['outcome'] == 'selected', downgraded
+            assert downgraded['recovery_notes_read_only_verified'], downgraded
+            assert downgraded['upgrade_history']['Notices'] == before_downgrade['Notices'], downgraded
+            assert downgraded['upgrade_history']['LastSuccess']['Version'] != before_downgrade['LastSuccess']['Version']
+            receipts['manual_downgrade_read_only'] = downgraded
+
+            # Re-enter the recovered source through the existing child protocol after repairing
+            # the DLL. It checks and installs the same retained package through the real handoff.
+            before_reinstall = json.loads(journal.read_text(encoding='utf-8'))
+            reinstall = require_result(launch('recovery_reinstall', child_kind=3), 'updated', new)
+            after_reinstall = reinstall['upgrade_history']
+            assert before_reinstall['LastSuccess'] == after_reinstall['LastSuccess']
+            assert before_reinstall['LastInstallationId'] != after_reinstall['LastInstallationId']
+            assert after_reinstall['Notices'][:-1] == before_reinstall['Notices'], reinstall
+            current = after_reinstall['Notices'][-1]
+            assert not current['Read'] and current['Id'] not in {n['Id'] for n in before_reinstall['Notices']}, reinstall
+            assert current['Snapshot']['From'] == downgraded['upgrade_history']['LastSuccess']['Version'], reinstall
+            receipts['recovery_same_package_reinstall'] = reinstall
+            restarted = require_result(launch('relaunch', label='reinstall-relaunch'), 'selected', new)
+            assert len(restarted['upgrade_history']['Notices']) == len(after_reinstall['Notices']), restarted
+            assert restarted['upgrade_history']['Notices'][-1]['Read'], restarted
+            receipts['reinstall_relaunch_deduplicated'] = restarted
     elif scenario == 'tampered':
         assert not any(versions.glob('*/ArkDPS.Desktop.exe'))
     elif scenario == 'old_exit_failure':

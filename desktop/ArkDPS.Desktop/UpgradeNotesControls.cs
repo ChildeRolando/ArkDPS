@@ -23,16 +23,16 @@ public partial class MainWindow
             var context = await Task.Run(() => host.ReadUpgradeContext(AppContext.BaseDirectory, recoverSource));
             if (quitting || closingRequested) return;
             var kind = host.RecoveringSelection ? PortableLaunchKind.Recover : App.UpdateLaunch?.Kind ?? PortableLaunchKind.Selected;
-            var state = history.Ready(package.Identity, package.Notes, kind,
+            var ready = history.Ready(package.Identity, package.Notes, kind,
                 startupReady: true,
-                context.Notes, context.Target, context.Previous);
+                context.Notes, context.Target, context.Previous, context.InstallationId);
             upgradeHistory = history;
             successfulRelease = package.Identity;
-            upgradeNotesCanAcknowledge = kind is not (PortableLaunchKind.Recover or PortableLaunchKind.Probe);
+            upgradeNotesCanAcknowledge = ready.CanAcknowledge;
             InstalledNotesButton.Visibility = Visibility.Visible;
             if (App.UpdateVerification == null && App.Verification == null &&
                 upgradeNotesCanAcknowledge &&
-                UpgradeHistory.Visible(state, package.Identity, unreadOnly: true).Length > 0)
+                UpgradeHistory.Visible(ready.State, package.Identity, unreadOnly: true).Length > 0)
                 ShowInstalledNotes(unreadOnly: true);
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error)) { host.Log(error); }
