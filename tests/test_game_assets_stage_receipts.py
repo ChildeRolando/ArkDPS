@@ -79,6 +79,51 @@ def test_expected_alias_missing_name_has_its_own_receipt(tmp_path, kind, stage_n
         previous = candidate
 
 
+@pytest.mark.parametrize('initial_expected', [False, True])
+@pytest.mark.parametrize('upstream_name', ['', 'New upstream target'])
+def test_retained_reviewed_alias_keeps_missing_name_receipt_after_upstream_remap(
+        tmp_path, initial_expected, upstream_name):
+    alias, old_target, new_target = 'test_alias', 'level_old', 'level_new'
+    original = lock(tmp_path, 'original', 'stages', {'stages': {
+        old_target: dict(levelId=old_target, code='SHORT-1', name='')}})
+    review = dict(version='review-1', edits=[dict(
+        id=alias, category='stage', alias_of=old_target, basis='alias proof', reviewed_by='reviewer')])
+    expected = {'stage': [alias]}
+    old = tmp_path / 'old'
+    baseline = update_game_assets(TARGET, [original], old, revisions=review,
+                                  expected=expected if initial_expected else None)
+    assert baseline['status'] == 'degraded', baseline['error']
+    if initial_expected:
+        assert warnings(baseline)['missing_name', alias]['age'] == 'new'
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    upstream = lock(tmp_path, 'remap', 'stages', {'stages': {
+        alias: dict(levelId=new_target, code='NEW-1', name=upstream_name)}})
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [upstream], candidate, previous_root=old, expected=expected)
+    assert result['status'] == 'degraded', result['error']
+    snapshot = game_assets.read_snapshot(candidate, MANIFEST)
+    resolved = snapshot.resolve_stage(alias)
+    assert (resolved.raw, resolved.name, resolved.label, resolved.known) == (alias, '', 'SHORT-1', True)
+    header = json.loads((candidate / MANIFEST).read_bytes())
+    catalog = json.loads((candidate / header['stage_catalog']).read_bytes())
+    assert catalog['aliases'][alias] == old_target
+    assert result['coverage']['categories']['stage']['missing'] == [alias]
+    diagnostic, = [item for item in result['warnings']
+                   if item['code'] == 'missing_name' and item['id'] == alias]
+    assert (diagnostic['field'], diagnostic['fallback'], diagnostic['age']) == (
+        'alias', 'short_code', 'existing')
+    provenance = header['provenance']['stage']
+    assert set(diagnostic['sources']) == set(provenance[alias]['alias'] + provenance[old_target]['display'])
+    assert {result['sources'][ref].get('name') for ref in diagnostic['sources']} == {None, 'original'}
+    assert dict(id=alias, code='missing_name', age='existing') in result['differences']['stage']['missing']
+    assert dict(code='missing_name', category='stage', id=alias,
+                field='alias', action='short_code') in result['fallbacks']
+    persisted = json.loads((candidate / 'update-report.json').read_bytes())
+    for field in ('warnings', 'differences', 'fallbacks'):
+        assert persisted[field] == result[field]
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+
+
 @pytest.mark.parametrize('with_previous', [False, True])
 @pytest.mark.parametrize('stage_type', ['MAIN', 'ACTIVITY', 'ROGUELIKE'])
 @pytest.mark.parametrize('stage_name', ['', 'Unchanged name'])

@@ -332,8 +332,9 @@ def test_unresolved_reviewed_alias_keeps_previous_native_stage_and_aliases(
     write_snapshot(old, stage_name=stage_name, stage_code=stage_code)
     previous = game_assets.read_snapshot(old, MANIFEST)
     before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    missing_target = 'Activities/Fixture/level_unknown'
     review = dict(version='review-1', edits=[
-        dict(id=edited_id, category='stage', alias_of='Activities/Fixture/level_unknown',
+        dict(id=edited_id, category='stage', alias_of=missing_target,
              basis='alias proof', reviewed_by='fixture reviewer'),
     ])
     candidate = tmp_path / 'candidate'
@@ -345,15 +346,27 @@ def test_unresolved_reviewed_alias_keeps_previous_native_stage_and_aliases(
     assert [snapshot.resolve_stage(key) for key in ids] == [
         replace(previous.resolve_stage(key), version=snapshot.version) for key in ids]
     diagnostic, = (w for w in result['warnings']
-                   if (w['code'], w['id'], w['field']) == ('missing_name', edited_id, 'alias'))
+                   if (w['code'], w['id'], w['field']) == ('missing_name', edited_id, 'alias')
+                   and w['reason'] == f'alias target has no verified display name: {missing_target}')
     fallback = ('previous_stage' if edited_id == STAGE else 'previous_alias') if (
         stage_name or stage_code) else 'short_code'
     assert diagnostic['fallback'] == fallback
-    assert {w['fallback'] for w in result['warnings'] if w['id'] == edited_id and w['field'] == 'alias'} == {
-        fallback}
+    final_gap = with_expected and edited_id == 'alt_test_01' and not stage_name
+    assert {w['fallback'] for w in result['warnings'] if w['id'] == edited_id and w['field'] == 'alias'} == (
+        {fallback, 'short_code'} if final_gap else {fallback})
     assert dict(code='missing_name', category='stage', id=edited_id, field='alias',
                 action=fallback) in result['fallbacks']
     assert [result['sources'][ref]['basis'] for ref in diagnostic['sources']] == ['alias proof']
+    actual = [w for w in result['warnings'] if w['id'] == edited_id and w['field'] == 'alias'
+              and w['reason'] == 'no usable name']
+    if final_gap:
+        assert actual == [dict(code='missing_name', category='stage', id=edited_id, field='alias',
+                               sources=[], reason='no usable name', fallback='short_code', age='existing')]
+        assert dict(id=edited_id, code='missing_name', age='existing') in result['differences']['stage']['missing']
+        assert dict(code='missing_name', category='stage', id=edited_id,
+                    field='alias', action='short_code') in result['fallbacks']
+    else:
+        assert actual == []
     assert result['differences']['stage']['changed'] == []
     assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
 

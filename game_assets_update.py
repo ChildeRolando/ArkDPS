@@ -523,15 +523,13 @@ def _missing(values, origins, claims, expected, conflicts):
                 target = category, values[alias], 'display'
                 if native_id not in expected.get(category, ()) or _has_value(target, values):
                     continue
-                if alias in claims and _choose(claims[alias])[0] != values[alias]:
-                    # A rejected alias already has a receipt for its attempted mapping.
-                    continue
                 key = alias
                 related.update((*origins.get(alias, ()), *origins.get(target, ())))
             elif category == 'stage' and key not in claims and (alias in claims or alias in conflicts):
                 continue
             code = 'missing_name' if field == 'display' else 'missing_portrait'
-            _, proposed, _ = _choose(claims.get(key, ()))
+            # Alias gaps describe the selected mapping, not a rejected upstream target.
+            proposed = () if key[2] == 'alias' else _choose(claims.get(key, ()))[1]
             yield _warning(code, key, related | set(proposed), f'no usable {code.removeprefix("missing_")}',
                            _fallback(key, False))
 
