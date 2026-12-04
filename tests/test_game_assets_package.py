@@ -238,6 +238,98 @@ def test_full_package_keeps_verified_coverage_with_expected_ids_and_evidence(tmp
     assert receipt['warnings'] == []
 
 
+@pytest.mark.parametrize('confirmed', [True, False])
+def test_full_package_keeps_reviewed_name_and_current_stage_with_honest_coverage(
+        tmp_path, monkeypatch, confirmed):
+    old, _ = verified_candidate(tmp_path / 'old-inputs')
+    def review(header):
+        header['unit_overrides'] = {'operator': {OPERATOR: {
+            'name': 'Reviewed name', 'basis': 'legacy reviewed correction'}}}
+        del header['provenance']['operator'][OPERATOR]['display']
+        header['coverage'] = {'status': 'unverified', 'expected': None}
+    rewrite(old, review)
+    before = (old / game_assets.MANIFESTS[0]).read_bytes()
+    inputs = tmp_path / 'new-inputs'
+    inputs.mkdir()
+    candidate = tmp_path / 'candidate'
+    expected = {category: [] for category in CATEGORIES}
+    expected.update(operator=[OPERATOR], stage=[STAGE, 'fixture_01#f#'])
+    portrait = BytesIO()
+    Image.new('RGBA', (1, 1), (255, 0, 0, 255)).save(portrait, format='PNG')
+    result = update_game_assets(TARGET, [
+        lock(inputs, 'characters', 'characters', {
+            OPERATOR: {'name': 'Reviewed name' if confirmed else 'Upstream alternative'}}),
+        lock(inputs, 'portrait.png', 'portrait', portrait.getvalue(), category='operator', id=OPERATOR),
+        lock(inputs, 'stages', 'stages', stage('Updated stage')),
+    ], candidate, expected=expected, previous_root=old)
+    assert result['version'], result['error']
+    assert result['coverage']['status'] == ('verified' if confirmed else 'partial')
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'candidate' and receipt['version'] == result['version']
+    assert receipt['coverage'] == result['coverage']
+    assert receipt['status'] == ('ready' if confirmed else 'degraded')
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        installed = tmp_path / 'installed'
+        archive.extractall(installed)
+        root = installed / 'ArkDPS/collector'
+        library = game_assets.load_snapshot(root)
+        assert library.version == result['version']
+        assert library.resolve_unit(OPERATOR).name == 'Reviewed name'
+        assert library.resolve_stage(STAGE).name == 'Updated stage'
+        atlas, = library.desktop_atlases()['atlases']
+        with Image.open(root / atlas['normal']) as image:
+            assert image.getpixel((0, 0)) == (255, 0, 0, 255)
+        header = json.loads((root / game_assets.MANIFESTS[0]).read_bytes())
+        refs = header['provenance']['operator'][OPERATOR]['display']
+        records = [header['sources'][ref] for ref in refs]
+        assert any(record.get('basis') == 'legacy reviewed correction' for record in records)
+        assert any(record.get('name') == 'characters' and record['availability'] == 'verified'
+                   for record in records) == confirmed
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
+
+
+@pytest.mark.parametrize('field', ['provider', 'path', 'revision', 'rights', 'sha256'])
+@pytest.mark.parametrize('value', [None, '', '   ', 123])
+def test_full_package_rejects_incomplete_current_source_lock(tmp_path, monkeypatch, field, value):
+    candidate, _ = verified_candidate(tmp_path / 'inputs')
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    before = (old / game_assets.MANIFESTS[0]).read_bytes()
+    def damage(header):
+        ref, = header['provenance']['operator'][OPERATOR]['display']
+        if value is None:
+            del header['sources'][ref][field]
+        else:
+            header['sources'][ref][field] = value
+    rewrite(candidate, damage)
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'previous_snapshot' and receipt['version'] == old_version
+    assert receipt['status'] == 'degraded' and receipt['rejected'][0]['selection'] == 'candidate'
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        assert archive.read('ArkDPS/collector/assets/game-assets.json') == before
+    assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
+
+
+@pytest.mark.parametrize('field,value', [
+    ('path', '../outside'), ('path', '/absolute'), ('path', 'C:/absolute'),
+    ('path', 'folder\\file'), ('path', 'folder//file'), ('sha256', 'not-a-digest'),
+])
+def test_package_rejects_malformed_current_source_lock(tmp_path, field, value):
+    candidate, _ = verified_candidate(tmp_path / 'inputs')
+    def damage(header):
+        ref, = header['provenance']['operator'][OPERATOR]['display']
+        header['sources'][ref][field] = value
+    rewrite(candidate, damage)
+    receipt = stage_game_assets(tmp_path / 'bundle', previous_root=None, candidate_root=candidate)
+    assert receipt['selection'] == 'empty_catalog' and receipt['rejected']
+
+
 def test_empty_verified_claim_uses_minimal_first_install_fallback(tmp_path, monkeypatch):
     candidate = tmp_path / 'candidate'
     result = update_game_assets(TARGET, [], candidate)

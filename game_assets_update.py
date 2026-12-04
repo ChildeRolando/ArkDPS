@@ -11,7 +11,7 @@ import tempfile
 
 from game_asset_sources import (
     CATEGORIES, INPUT_TYPES, SHA256, decode_source, label, read_source, stage_claims, stage_id,
-    unit_category,
+    unit_category, validate_source_lock,
 )
 from game_assets import GameAssets, MANIFESTS, UNIT_TYPES, _ID, _json, _member, _short_code, read_snapshot
 
@@ -352,6 +352,10 @@ def _merge(claims, previous, records, warnings):
                 and not any(priority == _REVIEW_PRIORITY for priority, _, _ in proposals)):
             values[key], origins[key] = previous.values[key], old_refs
             if value == values[key]:
+                # Keep confirming inputs for presentation fields. Alias provenance
+                # remains the reviewed mapping; its target is verified separately.
+                if key[2] != 'alias':
+                    origins[key] = tuple(sorted(set(old_refs) | set(sources)))
                 verified.add(key)
             continue
         if conflicted:
@@ -833,11 +837,13 @@ def _validate_package_coverage(header, snapshot):
                 keys = [display, (category, native_id, 'portrait')]
             for key in keys:
                 refs = snapshot.origins.get(key, ())
-                if (not _has_value(key, snapshot.values) or not refs or any(
-                        snapshot.sources[ref].get('availability') != 'verified'
-                        or not SHA256.fullmatch(str(snapshot.sources[ref].get('sha256', '')))
-                        for ref in refs)):
+                evidence = [snapshot.sources[ref] for ref in refs
+                            if snapshot.sources[ref].get('availability') == 'verified']
+                if not _has_value(key, snapshot.values) or not evidence:
                     raise ValueError(f'asset coverage match has no verified evidence: {category}/{native_id}')
+                # Legacy reviewed origins remain traceable, but only complete locks prove coverage.
+                for source in evidence:
+                    validate_source_lock(source)
                 verified.add(key)
     if coverage != _coverage(expected, snapshot.values, verified, conflicts):
         raise ValueError('asset coverage status or ID partitions are inconsistent')

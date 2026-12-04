@@ -61,6 +61,8 @@ worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还�
 
 `python -m pytest tests/test_game_assets_package.py -q --basetemp runtime/asset-package-validation` 使用自有运行时替身运行真实打包/ZIP 路径和真实无窗口 Windows 更新器，覆盖仅名称、仅头像、仅关卡、坐标变化、共享文件缺失/损坏、完全相同素材、坏候选和首次空库回退。Python 新进程从安装目录导入包内实际 reader，WPF 新进程核对目标版本、头像像素与离屏 PNG；历史/JSON 投影在 pytest 进程核对。场景目录的 `receipt.json`、`reader.*.txt`、`python-reader.*.txt` 和 `installed-target.png` 是离线证据。替身可验证载荷和读取一致性，不代表真实程序启动事务、UAC、游戏采集或交互验收通过；这些继续遵循现有隔离 Windows 发布门禁。
 
+旧人工修订由本轮锁定输入确认时，清单同时保留修订依据与确认来源，同一候选的新关卡等资料可一起交付；未被确认的修订继续优先展示，但不据此证实覆盖。打包复用来源锁的字段/格式校验：用于证明匹配的来源必须有提供者、相对路径、提交或版本、合法 SHA-256 和权利声明。旧格式来源仍可作溯源，不能独立证实本轮覆盖；当轮证据缺字段或格式错误时拒绝候选，构建回执记录实际旧快照或最小空库回退。
+
 ### 更新说明与发行回执
 
 [`CHANGELOG.md`](../CHANGELOG.md) 的二级版本标题界定正文，版本内的小节使用三级标题。[`tools/public_releases.json`](../tools/public_releases.json) 记录历史公开资格，包括精确版本、标签、标签提交、Release ID、发布时间和公开证据。曾公开后撤回时保留原记录，将状态改为 `withdrawn` 并加入撤回证据。缺乏公开证据的版本或区间留在 `unverified`。初始化以 GitHub 公开 Release 和标签为证，包括 CHANGELOG 缺正文的 rc.6。rc.12、rc.13 的撤回记录未证实曾公开，rc.14 与 rc.34 之间也缺乏完整的公开记录，均保留为缺口。
