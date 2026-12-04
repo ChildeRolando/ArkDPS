@@ -169,7 +169,9 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
             receipts[case + '_relaunch']['unread_restored_and_closed'] = True
         elif scenario in ('failure', 'old_exit_failure'):
             lifecycle = receipts[case]['upgrade_history']
+            assert receipts[case]['recovery_notes_read_only_verified'], receipts[case]
             assert len(lifecycle['Notices']) == 1, lifecycle
+            assert not lifecycle['Notices'][0]['Read'], lifecycle
             assert lifecycle['LastSuccess']['Version'] == lifecycle['Notices'][0]['Snapshot']['Target'], lifecycle
     if expected_downloads is not None:
         transfers = read_receipt(start_receipt.with_suffix('.downloads.json'))
@@ -199,6 +201,7 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
                 hostfxr.write_bytes(b'Damaged private .NET host for restart recovery test.\n')
                 recovery = launch('relaunch', label='relaunch-damaged-runtime')
                 receipts['relaunch_damaged_runtime'] = require_result(recovery, 'selected', old)
+                assert receipts['relaunch_damaged_runtime']['recovery_notes_read_only_verified']
             finally:
                 hostfxr.write_bytes(original_hostfxr)
     elif scenario == 'tampered':

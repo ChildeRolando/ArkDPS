@@ -54,13 +54,14 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
         Environment.Exit(91);
     }
 
-    internal void WriteResult(string outcome, ReleaseVersion version, int protocol)
+    internal void WriteResult(string outcome, ReleaseVersion version, int protocol, bool recoveryNotesVerified = false)
     {
         Write(Receipt, new
         {
             outcome, version = version.ToString(), protocol, state_directory = App.StateDirectory,
             pid = Environment.ProcessId, executable = Environment.ProcessPath,
             upgrade_history = new UpgradeHistory(App.StateDirectory).Read(),
+            recovery_notes_read_only_verified = recoveryNotesVerified,
         });
     }
 
@@ -181,7 +182,7 @@ public partial class MainWindow
         if (outcome != null)
         {
             await VerifyInstalledNotesAsync(fixture, outcome);
-            fixture.WriteResult(outcome, installed, protocol);
+            fixture.WriteResult(outcome, installed, protocol, recoveryNotesVerified: !upgradeNotesCanAcknowledge);
             await Quit();
             return;
         }
@@ -213,7 +214,21 @@ public partial class MainWindow
     {
         if (upgradeHistory is not { } history || successfulRelease is not { } running)
             throw new InvalidOperationException("Ready portable bundle did not initialize offline upgrade history.");
-        if (outcome == "rolled_back") return;
+        if (!upgradeNotesCanAcknowledge)
+        {
+            byte[] before = File.ReadAllBytes(Path.Combine(App.StateDirectory, UpgradeHistory.FileName));
+            ShowInstalledNotes(unreadOnly: false);
+            await Task.Delay(150);
+            if (installedNotesWindow is not { IsVisible: true } recovered ||
+                !recovered.HasPresentedNotice ||
+                recovered.NoticeGroups.Items.Count != UpgradeHistory.Visible(history.Read(), running, false).Length)
+                throw new InvalidOperationException("Recovery did not retain offline settings access.");
+            Screenshot.Window(recovered, Path.ChangeExtension(fixture.Receipt, ".recovery-notes.png"));
+            recovered.Close();
+            if (!before.SequenceEqual(File.ReadAllBytes(Path.Combine(App.StateDirectory, UpgradeHistory.FileName))))
+                throw new InvalidOperationException("Closing offline notes in recovery changed the successful identity or read flags.");
+            return;
+        }
         var saved = history.Read();
         if (running.Version != fixture.Version)
         {

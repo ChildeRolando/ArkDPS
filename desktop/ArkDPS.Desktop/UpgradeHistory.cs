@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,7 +25,23 @@ internal sealed class UpgradeHistory(string stateDirectory)
     internal const string FileName = "upgrade-history.json";
     private string StateFile => Path.Combine(stateDirectory, FileName);
 
-    internal UpgradeHistoryState Read()
+    // Atomic replacement protects readers from partial files; the runtime lock also prevents lost updates.
+    private T Locked<T>(Func<T> operation)
+    {
+        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stateDirectory)).ToUpperInvariant();
+        string key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(path)));
+        using var mutex = new Mutex(false, "ArkDPS.UpgradeHistory." + key);
+        bool acquired;
+        try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(10)); }
+        catch (AbandonedMutexException) { acquired = true; }
+        if (!acquired) throw new IOException("升级说明记录正在被另一进程更新。");
+        try { return operation(); }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    internal UpgradeHistoryState Read() => Locked(ReadState);
+
+    private UpgradeHistoryState ReadState()
     {
         UpdatePackage.RequirePlainFileIfPresent(StateFile);
         try
@@ -54,8 +71,9 @@ internal sealed class UpgradeHistory(string stateDirectory)
     internal UpgradeHistoryState Ready(SuccessfulRelease running, ReleaseNotesResult notes,
         PortableLaunchKind kind, bool startupReady, UpdateNotesBinding? binding = null,
         ReleaseUpdate? committed = null, ReleaseVersion? verifiedPrevious = null)
+        => Locked(() =>
     {
-        var state = Read();
+        var state = ReadState();
         if (!startupReady || kind is PortableLaunchKind.Probe or PortableLaunchKind.Recover) return state;
         if (state.LastSuccess == running) return state;
 
@@ -72,7 +90,9 @@ internal sealed class UpgradeHistory(string stateDirectory)
         bool first = from == null;
         bool upgrade = from is { } previous && previous.CompareTo(running.Version) < 0;
         var notices = state.Notices.ToList();
-        if ((first || upgrade) && !notices.Any(n => n.Release == running))
+        // LastSuccess above deduplicates same-version restarts, but a fresh installation of a former target
+        // needs its own interval and read state even when that release already has a saved notice.
+        if (first || upgrade)
         {
             var target = committed ?? new ReleaseUpdate(running.Version, 0, 0, null);
             snapshot ??= notes.View(from ?? running.Version, target, []);
@@ -85,18 +105,28 @@ internal sealed class UpgradeHistory(string stateDirectory)
         var next = new UpgradeHistoryState(1, running, notices.ToArray());
         Write(next); // Success identity and the complete offline snapshot have one commit point.
         return next;
-    }
+    });
 
-    internal static UpgradeNotice[] Visible(UpgradeHistoryState state, SuccessfulRelease running, bool unreadOnly) =>
-        state.Notices.Where(n => (!unreadOnly || !n.Read) &&
+    internal static string? CurrentNoticeId(UpgradeHistoryState state, SuccessfulRelease running) =>
+        state.Notices.LastOrDefault(n => n.Release == running)?.Id;
+
+    internal static UpgradeNotice[] Visible(UpgradeHistoryState state, SuccessfulRelease running, bool unreadOnly)
+    {
+        string? currentId = CurrentNoticeId(state, running);
+        return state.Notices.Where(n => (!n.Read || !unreadOnly && n.Id == currentId) &&
             n.Release.Version.CompareTo(running.Version) <= 0 &&
             (n.Release.Version != running.Version || n.Release == running)).Reverse().ToArray();
+    }
 
     internal void Acknowledge(IEnumerable<string> presentedIds)
     {
         var ids = presentedIds.ToHashSet(StringComparer.Ordinal);
-        var state = Read();
-        Write(state with { Notices = state.Notices.Select(n => ids.Contains(n.Id) ? n with { Read = true } : n).ToArray() });
+        Locked(() =>
+        {
+            var state = ReadState();
+            Write(state with { Notices = state.Notices.Select(n => ids.Contains(n.Id) ? n with { Read = true } : n).ToArray() });
+            return true;
+        });
     }
 
     private void Write(UpgradeHistoryState state)
@@ -127,19 +157,7 @@ internal sealed class UpgradeHistory(string stateDirectory)
             throw new InvalidDataException("运行版本与发行清单不一致。");
         var identity = new SuccessfulRelease(version, Convert.ToHexStringLower(SHA256.HashData(manifest)));
         string expected = document.RootElement.Get("files").Text(ReleaseNotes.PackagePath);
-        if (ReleaseUpdate.IsSha256(expected))
-        {
-            try
-            {
-                string path = Path.Combine(bundle, ReleaseNotes.PackagePath.Replace('/', Path.DirectorySeparatorChar));
-                UpdatePackage.RequirePlainFileIfPresent(path);
-                await using var stream = File.OpenRead(path);
-                byte[] bytes = await ReleaseNotes.ReadBounded(stream, ReleaseNotes.MaximumBytes, CancellationToken.None);
-                if (Convert.ToHexStringLower(SHA256.HashData(bytes)) == expected.ToLowerInvariant())
-                    return (identity, ReleaseNotes.Parse(bytes, new(version, 0, 0, null), default));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
-        return (identity, new(null, null, "包内更新正文暂不可用。"));
+        return (identity, await UpdatePackage.ReadReleaseNotes(new(version, 0, 0, null), bundle, expected,
+            CancellationToken.None));
     }
 }

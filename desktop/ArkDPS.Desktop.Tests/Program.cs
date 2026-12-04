@@ -47,6 +47,16 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--upgrade-history-ack", var directory, var signal, var index])
+        {
+            UpgradeHistoryTests.AcknowledgeChild(directory, signal, int.Parse(index));
+            return;
+        }
+        if (args is ["--upgrade-history", var regression])
+        {
+            UpgradeHistoryTests.RunRegression(regression);
+            return;
+        }
         // Host real product resource dictionaries without launching its Application.
         System.Reflection.Assembly.SetEntryAssembly(null);
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;

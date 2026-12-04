@@ -77,6 +77,21 @@ internal static class UpdatePackage
             VerifyReceipt(update, bundle, Convert.ToHexStringLower(SHA256.HashData(manifest)));
             using var document = JsonDocument.Parse(manifest);
             string expected = document.RootElement.Get("files").Text(ReleaseNotes.PackagePath);
+            return await ReadReleaseNotes(update, bundle, expected, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            token.ThrowIfCancellationRequested();
+        }
+        return new(null, null, "无法读取或核实包内更新说明，区间内可能缺少内容。");
+    }
+
+    // Both staged previews and ready installed bundles use the same bounded, optional body reader.
+    internal static async Task<ReleaseNotesResult> ReadReleaseNotes(ReleaseUpdate update, string bundle,
+        string expected, CancellationToken token)
+    {
+        try
+        {
             if (!ReleaseUpdate.IsSha256(expected))
                 return new(null, null, "已校验的更新包未包含更新说明，区间内可能缺少内容。");
             string path = PackagePath(bundle, ReleaseNotes.PackagePath);

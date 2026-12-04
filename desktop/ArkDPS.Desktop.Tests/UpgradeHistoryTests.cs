@@ -1,8 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
 using ArkDPS.Desktop;
 
 internal static class UpgradeHistoryTests
@@ -70,8 +72,8 @@ internal static class UpgradeHistoryTests
             var downgrade = copied.Ready(a, Notes(0), PortableLaunchKind.Selected, true);
             Check(downgrade.Notices.Length == 3 && UpgradeHistory.Visible(downgrade, a, true).Length == 0,
                 "downgrade never creates a success notice or displays higher notices");
-            Check(copied.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Length == 3,
-                "return to an already recorded identity preserves its read state");
+            Check(copied.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Length == 4,
+                "a new upgrade after downgrade creates a distinct unread group");
 
             var automatic = new UpgradeHistory(Path.Combine(root, "automatic"));
             var target = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64)) { ReleaseId = 22 };
@@ -120,9 +122,149 @@ internal static class UpgradeHistoryTests
             Check(rejected && File.ReadAllText(Path.Combine(migrated, UpgradeHistory.FileName)) == "{broken",
                 "corrupt journal is preserved rather than silently resetting unread data");
             CheckLegacyRoot(root, a, c);
+            CheckReinstall(root);
+            CheckConcurrentAcknowledgements(root);
+            CheckOversizedNotes(root);
+            CheckNoticeGrouping();
             Console.WriteLine($"Upgrade history: {passed} checks passed");
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void CheckNoticeGrouping()
+    {
+        var release = Identity(2);
+        var earlier = new UpgradeNotice("earlier", release, Notes(2).View(V(0), new(V(2), 0, 0, null), []), false);
+        var current = new UpgradeNotice("current", release, Notes(2).View(V(1), new(V(2), 0, 0, null), []), false);
+        var state = new UpgradeHistoryState(1, release, [earlier, current]);
+        var window = new UpdateNotesWindow(); // Construct controls only; no Show/input.
+        try
+        {
+            window.PresentNotices(UpgradeHistory.Visible(state, release, false), UpgradeHistory.CurrentNoticeId(state, release));
+            Check(((string)window.NoticeGroups.Items[0]).StartsWith("本次更新") &&
+                ((string)window.NoticeGroups.Items[1]).StartsWith("此前未读"),
+                "same-target notices are labelled by the installation's notice ID");
+            Check(window.RangeTitle.Text.Contains("v1.1.0 → v1.2.0"), "the reader defaults to this installation's interval");
+        }
+        finally { window.Close(); }
+    }
+
+    internal static void RunRegression(string name)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ArkDPS-upgrade-regression-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            switch (name)
+            {
+                case "reinstall": CheckReinstall(root); break;
+                case "concurrent": CheckConcurrentAcknowledgements(root); break;
+                case "oversized": CheckOversizedNotes(root); break;
+                default: throw new ArgumentException("Unknown upgrade regression: " + name);
+            }
+            Console.WriteLine($"Upgrade regression {name}: {passed} checks passed");
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void CheckReinstall(string root)
+    {
+        foreach (bool read in new[] { false, true })
+        {
+            var history = new UpgradeHistory(Path.Combine(root, "reinstall-" + read));
+            var a = Identity(0); var b = Identity(1); var c = Identity(2);
+            history.Ready(a, Notes(0), PortableLaunchKind.Selected, true);
+            history.Acknowledge(history.Read().Notices.Select(n => n.Id));
+            var old = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Last();
+            if (read) history.Acknowledge([old.Id]);
+            history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
+            var target = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64));
+            var binding = UpdateNotesBinding.Create(b.Version, new StagedUpdate(target, root) { Notes = Notes(2) }, []);
+            var state = history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target);
+            var current = state.Notices.Last();
+            Check(current.Id != old.Id && current.Snapshot.From == b.Version && !current.Read &&
+                state.Notices.Single(n => n.Id == old.Id).Snapshot.From == a.Version,
+                "reinstall uses this installation's interval and preserves the older group (read=" + read + ")");
+            var visible = UpgradeHistory.Visible(state, c, false);
+            Check(visible.First().Id == current.Id && visible.Any(n => n.Id == old.Id) == !read,
+                "offline settings selects the latest installation and only retains older unread groups");
+            Check(history.Ready(c, Notes(2), PortableLaunchKind.Selected, true).Notices.Length == state.Notices.Length,
+                "same-version restart reuses the latest installation");
+        }
+    }
+
+    // Separate processes share a runtime, with large offline bodies to exercise overlapping read/modify/write.
+    private static void CheckConcurrentAcknowledgements(string root)
+    {
+        string directory = Path.Combine(root, "concurrent");
+        Directory.CreateDirectory(directory);
+        var release = Identity(1);
+        var snapshot = new ReleaseNotesSnapshot(V(0), V(1), [new(V(1), null, false, new string('x', 32768))], [], null);
+        var notices = Enumerable.Range(0, 24).Select(n => new UpgradeNotice(n.ToString(), release, snapshot, false)).ToArray();
+        File.WriteAllBytes(Path.Combine(directory, UpgradeHistory.FileName),
+            JsonSerializer.SerializeToUtf8Bytes(new UpgradeHistoryState(1, release, notices)));
+        string signal = Path.Combine(directory, "start");
+        Process Start(int index)
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+            if (string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+                start.ArgumentList.Add(typeof(UpgradeHistoryTests).Assembly.Location);
+            foreach (string argument in new[] { "--upgrade-history-ack", directory, signal, index.ToString() })
+                start.ArgumentList.Add(argument);
+            return Process.Start(start)!;
+        }
+        using var left = Start(0);
+        using var right = Start(1);
+        try
+        {
+            Check(SpinWait.SpinUntil(() => File.Exists(signal + ".0") && File.Exists(signal + ".1"), 10000),
+                "both acknowledgement processes reach the gate");
+            File.WriteAllText(signal, "go");
+            Check(left.WaitForExit(20000) && right.WaitForExit(20000) && left.ExitCode == 0 && right.ExitCode == 0,
+                "both acknowledgement processes complete normally");
+            Check(new UpgradeHistory(directory).Read().Notices.All(n => n.Read),
+                "concurrent processes retain every presented group's acknowledgement");
+        }
+        finally
+        {
+            foreach (var process in new[] { left, right })
+                if (!process.HasExited) { process.Kill(); process.WaitForExit(); }
+        }
+    }
+
+    internal static void AcknowledgeChild(string directory, string signal, int index)
+    {
+        var history = new UpgradeHistory(directory);
+        var ids = history.Read().Notices.Where((_, n) => n % 2 == index).Select(n => n.Id).ToArray();
+        File.WriteAllText(signal + "." + index, "ready");
+        if (!SpinWait.SpinUntil(() => File.Exists(signal), 10000)) throw new TimeoutException("Acknowledgement gate");
+        foreach (string id in ids) history.Acknowledge([id]);
+    }
+
+    private static void CheckOversizedNotes(string root)
+    {
+        string bundle = Path.Combine(root, "oversized-bundle");
+        Directory.CreateDirectory(Path.Combine(bundle, "metadata"));
+        Directory.CreateDirectory(Path.Combine(bundle, "collector"));
+        byte[] bytes = Enumerable.Repeat((byte)' ', ReleaseNotes.MaximumBytes + 1).ToArray();
+        File.WriteAllBytes(Path.Combine(bundle, "collector", "release-notes.json"), bytes);
+        File.WriteAllBytes(Path.Combine(bundle, "metadata", "release.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version = V(2).ToString(),
+            files = new System.Collections.Generic.Dictionary<string, string>
+            {
+                [ReleaseNotes.PackagePath] = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            },
+        }));
+        var history = new UpgradeHistory(Path.Combine(root, "oversized-history"));
+        var earlier = history.Ready(Identity(0), Notes(0), PortableLaunchKind.Selected, true).Notices.Single();
+        var package = UpgradeHistory.ReadPackage(bundle, V(2)).GetAwaiter().GetResult();
+        Check(package.Notes.Notes == null && package.Notes.Problem != null, "digest-matched oversized body becomes a notes gap");
+        var ready = history.Ready(package.Identity, package.Notes, PortableLaunchKind.Selected, true);
+        Check(ready.LastSuccess == package.Identity && ready.Notices.Last().Snapshot.Gaps.Count > 0,
+            "oversized notes do not prevent the ready identity from being saved");
+        Check(UpgradeHistory.Visible(history.Read(), package.Identity, false).Single(n => n.Id == earlier.Id)
+            .Snapshot.Versions.Single().Body == "Repeated entry.", "oversized current body leaves previous offline content readable");
     }
 
     private static void CheckLegacyRoot(string scratch, SuccessfulRelease old, SuccessfulRelease current)

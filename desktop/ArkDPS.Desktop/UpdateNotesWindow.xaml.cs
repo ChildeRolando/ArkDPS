@@ -15,6 +15,7 @@ internal partial class UpdateNotesWindow : Window
     internal event Action<string>? NoticePresented;
     private IReadOnlyList<UpgradeNotice> notices = [];
     private bool rendered;
+    internal bool HasPresentedNotice => rendered && NoticeGroups.SelectedIndex >= 0 && NoticeGroups.SelectedIndex < notices.Count;
 
     internal UpdateNotesWindow()
     {
@@ -22,12 +23,12 @@ internal partial class UpdateNotesWindow : Window
         ContentRendered += (_, _) => { rendered = true; ReportPresentedNotice(); };
     }
 
-    internal void PresentNotices(IReadOnlyList<UpgradeNotice> groups, SuccessfulRelease running)
+    internal void PresentNotices(IReadOnlyList<UpgradeNotice> groups, string? currentNoticeId)
     {
         notices = groups;
         NoticeGroups.Items.Clear();
         foreach (var group in groups)
-            NoticeGroups.Items.Add((group.Release == running ? "本次更新 · " : "此前未读 · ") + group.Title);
+            NoticeGroups.Items.Add((group.Id == currentNoticeId ? "本次更新 · " : "此前未读 · ") + group.Title);
         NoticeGroups.Visibility = groups.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         NoticeGroups.SelectedIndex = 0;
     }
@@ -48,7 +49,7 @@ internal partial class UpdateNotesWindow : Window
 
     private void ReportPresentedNotice()
     {
-        if (rendered && NoticeGroups.SelectedIndex >= 0 && NoticeGroups.SelectedIndex < notices.Count)
+        if (HasPresentedNotice)
             NoticePresented?.Invoke(notices[NoticeGroups.SelectedIndex].Id);
     }
 
