@@ -329,9 +329,42 @@ SDK 文件来源有以下磁盘引用：U8SDK `0x4f600` 拼出 `/U8Data/config/u
 
 后续最小测量入口选择唯一的 `SDKInterfaceWIN.LoadExtraConfig` 返回边界及 `BuildGameUpdateV2ApiUrl` 返回边界，分别取得配置结构与原始完整目标；同时记录 InitSystems/ConfirmExtraConfig、SDK 原生 InitLibrary/PreInit/LoadExtraConfig 的调用序号。不能只 hook 可能被内联跳过的 PInvoke stub。`HotUpdateViewController.<_OnStartCoroutine>d__41.MoveNext` 在 `0x1f288e5` 调用 InitSystems，先于其 `StartWorkflow`；登录启动协程也有调用，不能假定只有一次初始化。
 
-这份磁盘报告还不是运行观察器。下一实现须复用 `NativePcFridaRuntime` 的出生/构建/认证和普通 DLL loader，以 `create_script → handler → load` 安装窄脚本。必须先确认脚本 READY 早于 SDK InitLibrary；若加载已晚，标记初始化覆盖缺失，不能由后续命中补推早期时序。只使用经元数据证实的参数签名，值类型结构不猜 IL2CPP ABI；hgsdk 三项导出的完整原型仍未核实，只能先记调用时间。公开输出仅字段名、类型、长度/摘要及脱敏目标，账号数据留私有。先用自有原生夹具证明同一观察/适配逻辑，再接有新增测量目的的自有新轮次；保留一客户端启动锁和产品状态备份，不附着用户现有进程。
+#### 窄 SDK 观察器与冻结执行
 
-当前尚无真实首跳目标、客户端消费本地响应或 BetterBattle 就绪证据，`runtime_ready=false`。`ServerType.MOCK_SERVER=9` 仅是枚举声明。原五项发行配置准备、2676171 的真实自有 Frida 夹具及历史失败回执保留。LocalArknights 只提供服务端，ArkFramework 提供加载与 IL2CPP 基础；客户端端点适配仍归 ARK-50 实现，不能改成等待上游入口、官服登录或新增用户权限的前置。[固定 LocalArknights README](https://raw.githubusercontent.com/loongling/LocalArknights/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/README.md)
+`acceptance/local_runtime/sdk_route_probe.js` 已实现两个唯一字符串返回边界的观察。配置只公开字段结构、类型、长度和 SHA-256；版本 URL 的完整原值留在私有回执，公开目标去除查询参数。只有冻结 policy 精确登记的原始完整 URL 可以替换成数字回环 HTTP URL。未知目标、空/非法配置、异常字符串长度、过期配置和晚 READY 都失败；覆盖的返回边界不会保留原始外部目标。这个保证限于登记的返回边界，未声称隔离 SDK 的所有其它联网途径。
+
+`sdk_route_inputs.py` 从固定 PE 生成模块/入口指纹，拒绝未知模块哈希和共享入口。String 的长度、字符及新建/保留通过登记的 C API，hgsdk 三项导出只记调用序号，不解码参数。源码还登记 U8SDK 的 PreInit 实现体 `0x67e00`，因为 InitLibrary 会直接调用它、跳过命名 PreInit 包装。实际游戏的 String/GC 调用、SDK 时序及返回值仍须实测；原生夹具的等价 API 不证明游戏 GC 行为。
+
+`sdk_route_client.py` 在正常 UAC owner 启动客户端之前布防 NativePcFridaRuntime，收到私有 root-created 记录后复核原生 PID、出生、父进程和映像。它只向运行时暴露这一出生，不扫描/附着已有游戏。会话复用现有 token 认证、普通 Windows DLL loader 和保留/释放生命周期，使用 `create_script → handler → load`，不启动战斗观察器。加载超时不会丢掉仍活跃的脚本所有权。
+
+父 owner 保留原启动句柄和原子启动锁，先完成同 SID/17 项输入及已知 HKCU/LocalLow 备份。控制器发出与 run/PID/出生绑定的停止请求后，父 owner 仅结束自己的 root、确认退出，随后释放脚本和认证会话。观察限 25 秒，owner 原限 45 秒，root 退出等待 10 秒，控制器清理等待最多 40 秒。阻塞的 ReadFile 可能持有 onLeave，因此进程退出必须先于会话释放。保留私有备份，不自动覆盖恢复用户此后产生的状态；未登记 SDK 子进程不附着、不终止，也不声明整棵进程树已清理。
+
+文件事件来自本进程 CreateFileW/ReadFile/CloseHandle，关联允许 SDK 目录下的句柄、返回结果、读取字节和 QPC。相邻未知文件名在公开回执中散列，完整路径只留私有。未跟踪 NtCreateFile、映射读取及异步完成；零命中不能证明 SDK 没读文件。READY 只代表脚本已布防。只有实际初始化调用在 READY 后、并取得配置和版本返回事件，才形成完整测量；模块预载或缺事件只能报告覆盖不足。DLL loader/静态初始化在模块通知前的活动仍未证明。
+
+以下命令仅运行自有原生夹具，不启动游戏。复用已有夹具的实际 I/O、WinHTTP 消费者和匹配的 Python/Frida：
+
+```powershell
+$package = 'D:/ArkDPS-ARK40/CN-2.8.01/ark41-prepare-rc56-332e67a/A/ArkDPS'
+& "$package/python/python.exe" -B acceptance/local_runtime/sdk_route_fixture.py --package $package --compiler 'C:/msys64/ucrt64/bin/g++.exe' --run-root '<独立夹具输出>'
+```
+
+当前源码在真实 Frida 会话的 14 个全新自有进程通过：登记目标转换及本地响应消费；空字符串/空对象、非法 JSON、畸形长度、错误目标、错误模块/构建/出生、过期配置、初始化已发生、模块已预载，以及本地不可用。入口事件来自原生调用，文件 nonce/句柄/实读量与原生 QPC 独立对账；没有用 JSON 回放或手工 send 冒充入口。版本函数先返回原始 HTTPS 目标，消费者只在同一脚本替换后才读到本地 33 字节响应。各场景使用同一脚本；空 routes 的候选 policy 另经真实原生拒绝场景验证。SDK 脚本不授予 runtime_ready。2676171 的旧短事件成果保留。
+
+`prepare_sdk_route.py` 只生成新轮次代码/配置包，核对 17 项游戏输入，冻结脚本、入口、SDK、policy、Gadget、代码依赖及准备包 Python/Frida 的哈希。它不复制游戏资源、不运行客户端。源码只接受已登记构建，不能用目录名或新读出的未知哈希放行。policy 默认空 routes，用于捕获并拒绝尚未登记的版本目标；没有将自有候选 URL 冒充实际客户端值。配置期限 120–3600 秒，默认 900 秒。
+
+```powershell
+# 仅在已安排的后续执行窗口按需重建，不自动发起 UAC。
+python -B acceptance/local_runtime/prepare_sdk_route.py --ttl-seconds 900
+# 输出给出 plan SHA、entry SHA、预检和正常 UAC 命令。
+```
+
+本轮原冻结包为 `host-direct-normal-c634f8bc-31b0-444d-8d4a-2b16b9ed901d`，plan SHA 为 `d368bbf959993b3b96b0ea57d4993d0ca2636a9586fee642b4e16152ad92d7dd`，脚本 SHA 为 `0489881b23f47fc22d3d807aeff12a199d9c853f94f69bcc409bb31e5a7e2a03`，空 routes policy SHA 为 `62c6040adce04a6083fac8206dffcb069545c15b4d3811e503930bf9cbe8e7f5`。其对应原生矩阵 13/13 通过，78 项包内文件与 35 项既有 Python 文件冻结，包内控制器从准备版 Python 成功导入。这个未消费的包保持原样；源码后续收尾的晚加载、内部 PreInit、完整测量和命令修复没有回写它，当前源码矩阵另留脚本哈希。
+
+执行器 11:11:36Z 的正常 RunAs 在返回句柄前报 `0xc0000142`。监督者在正常会话再次预检通过，于 11:14:47Z 进入 Windows UAC，11:17:01Z 返回“操作已被用户取消”。不推断取消来自点击还是超时。这不是自动审批审查拒绝。attempt、private 和 SDK summary 均未创建，游戏/SDK/Gadget 没有启动，包未消费。停止自动重试；待用户方便处理系统弹窗后由监督者安排一次。若届时已过期，按同候选和同版输入重建计划，不能原地放宽期限或哈希。
+
+生命周期测试同时保留 2026-11-25 的 `e58fb8…` 历史快照，并为校验后 V080 新增 `b441c2…` 的独立磁盘快照。当前已核实的 D 副本按新 SHA 严格比较；不再将变化的原安装路径与旧快照强行判等，原构建准入表不变。
+
+真实 LocalArknights 响应消费、合成身份认证、必要资源和 BetterBattle 就绪仍未验证，`runtime_ready=false`。保留五项发行配置修复和 8522f31 的静态映射成果；PR 保持草稿，完整交付后才登记既有 ReviewLoop，不新增验收票或评审层。
 
 ## ArkDPS 本机 Frida 探针
 

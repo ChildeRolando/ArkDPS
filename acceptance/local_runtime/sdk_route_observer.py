@@ -1,0 +1,198 @@
+"""Narrow SDK observer sessions; no battle observer or process discovery is started here."""
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import queue
+from threading import Event, Timer
+from urllib.parse import urlsplit
+
+SCRIPT = Path(__file__).with_name('sdk_route_probe.js')
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+
+def policy_digest(policy):
+    validate_policy(policy)
+    return hashlib.sha256(canonical(policy)).hexdigest()
+
+
+def validate_policy(policy):
+    if (set(policy) != {'schema', 'candidate', 'routes'} or (type(policy['schema']) is not int or policy['schema'] != 1)
+            or policy['candidate'] is not True or not isinstance(policy['routes'], list)
+            or len(policy['routes']) > 32):
+        raise ValueError('invalid_candidate_policy')
+    seen = set()
+    for route in policy['routes']:
+        if set(route) != {'original', 'local'} or any(not isinstance(v, str) for v in route.values()):
+            raise ValueError('invalid_route')
+        original, local = urlsplit(route['original']), urlsplit(route['local'])
+        if (original.scheme not in ('http', 'https') or not original.hostname or original.username
+                or original.password or original.fragment or route['original'] in seen):
+            raise ValueError('invalid_or_duplicate_original_target')
+        if (local.scheme != 'http' or local.hostname != '127.0.0.1' or local.username or local.password
+                or not local.port or not 1 <= local.port <= 65535 or local.query or local.fragment
+                or not local.path.startswith('/')):
+            raise ValueError('invalid_loopback_target')
+        seen.add(route['original'])
+
+
+def public_receipt(receipt):
+    # Full original URLs exist only in the private receipt, never the issue artifact.
+    return {**receipt, 'events': [
+        {key: value for key, value in event.items() if not key.startswith('private_')}
+        for event in receipt.get('events', [])]}
+
+
+@contextmanager
+def bounded_rpc(frida, runtime=None):
+    cancel = frida.Cancellable()
+    timer = Timer(8, cancel.cancel)
+    timer.start()
+    try:
+        with cancel:
+            if runtime is None:
+                yield
+            else:
+                with runtime._rpc(frida):
+                    yield
+    finally:
+        timer.cancel()
+        timer.join()
+
+
+class SdkRouteScript:
+    """The same handler/load/READY path is used by the fixture and owned client."""
+    def __init__(self, session, binding, *, runtime=None, frida):
+        self.session, self.binding = session, binding
+        self.runtime, self.frida = runtime, frida
+        self.messages = queue.Queue()
+        self.script = None
+        self.fatal = Event()
+        self.script_error = None
+
+    def _message(self, message, data):
+        if message.get('type') == 'error':
+            self.script_error = {key: message.get(key) for key in ('description', 'stack')}
+            self.fatal.set()
+        elif message.get('payload', {}).get('type') == 'sdk_route_failed':
+            self.fatal.set()
+        self.messages.put(message)
+
+    def start(self):
+        if self.script is not None:
+            raise RuntimeError('observer_already_started')
+        if policy_digest(self.binding['policy']) != self.binding['policy_sha256']:
+            raise ValueError('candidate_policy_hash_mismatch')
+        raw_script = SCRIPT.read_bytes()
+        if hashlib.sha256(raw_script).hexdigest() != self.binding['script_sha256']:
+            raise ValueError('frozen_script_hash_mismatch')
+        source = 'const observerPlan = ' + canonical(self.binding).decode('utf-8') + ';\n'
+        source += raw_script.decode('utf-8')
+        with bounded_rpc(self.frida, self.runtime):
+            self.script = self.session.create_script(source, name='ark50-sdk-route')
+            self.script.on('message', self._message)
+            self.script.load()
+        try:
+            message = self.messages.get(timeout=8)
+        except queue.Empty as error:
+            raise TimeoutError('sdk_route_ready_timeout') from error
+        expected = {'type': 'sdk_route_ready', 'pid': self.binding['pid'], 'run_id': self.binding['run_id'],
+                    'policy_sha256': self.binding['policy_sha256']}
+        if message != {'type': 'send', 'payload': expected}:
+            raise RuntimeError('sdk_route_not_ready: ' + str(message.get('payload', {}).get('code',
+                                                                              message.get('description', 'unexpected'))))
+        return self
+
+    def receipt(self):
+        if self.script is None:
+            return {'ready': False, 'failed': 'script_not_created', 'events': []}
+        with bounded_rpc(self.frida, self.runtime):
+            return self.script.exports_sync.receipt()
+
+    def close(self):
+        if self.script is None:
+            return
+        if self.session.is_detached:
+            self.script = None
+            return
+        unloaded = False
+        try:
+            with bounded_rpc(self.frida, self.runtime):
+                try:
+                    if self.script_error is None:
+                        self.script.exports_sync.stop()
+                finally:
+                    self.script.unload()
+                    unloaded = True
+        except (self.frida.InvalidOperationError, self.frida.TransportError):
+            if not self.session.is_detached:
+                raise
+        finally:
+            # A timeout on a live session still owns its script; do not forget it.
+            if unloaded or self.session.is_detached:
+                self.script = None
+
+
+class RuntimeSdkRouteSession:
+    """Reuse the runtime's authenticated, reserved lease without its battle script."""
+    def __init__(self, runtime, binding):
+        self.runtime, self.binding = runtime, binding
+        self.session = self.observer = None
+        self.reserved = False
+        self.last_receipt = None
+        self.cancelled = Event()
+
+    def _runtime_cancelled(self):
+        self.cancelled.set()
+        if self.observer is not None:
+            self.observer.fatal.set()
+
+    def start(self):
+        import frida
+        record = self.runtime.wait_ready(12, self.cancelled.is_set)
+        if (record['pid'] != self.binding['pid'] or str(record['created']) != self.binding['created']
+                or not self.runtime._alive(record) or not self.runtime._module_present(record)):
+            raise RuntimeError('owned_runtime_birth_changed')
+        self.runtime._reserve_observer(self, record)
+        self.reserved = True
+        try:
+            with bounded_rpc(frida, self.runtime):
+                _, device, _ = self.runtime._connect(frida, record)
+                self.session = device.attach(record['pid'], realm='native')
+            self.observer = SdkRouteScript(self.session, self.binding, runtime=self.runtime, frida=frida)
+            self.observer.start()
+            return self.observer
+        except BaseException:
+            if self.observer is not None:
+                try:
+                    self.last_receipt = self.observer.receipt()
+                except Exception:
+                    self.last_receipt = {'ready': False, 'failed': 'script_start_failed', 'events': [],
+                                         'script_error': self.observer.script_error}
+            # Keep the failed script/session owned until the launch owner has
+            # ended its root. A native pending ReadFile may still own onLeave.
+            raise
+
+    def close(self):
+        error = None
+        try:
+            if self.observer is not None:
+                self.observer.close()
+            if self.session is not None and not self.session.is_detached:
+                with bounded_rpc(self.observer.frida, self.runtime):
+                    self.session.detach()
+        except BaseException as caught:
+            error = caught
+        detached = self.session is None or self.session.is_detached
+        if detached:
+            self.observer = self.session = None
+            if self.reserved:
+                self.runtime._release_observer(self)
+                self.reserved = False
+        if error is not None:
+            raise error
+        if not detached:
+            raise RuntimeError('sdk_session_cleanup_unconfirmed')

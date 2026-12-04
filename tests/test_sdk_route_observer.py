@@ -1,0 +1,130 @@
+from contextlib import contextmanager
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from acceptance.local_runtime import sdk_route_observer as observer
+from acceptance.local_runtime.sdk_route_client import OwnedRootApi, validate_frozen
+
+
+def policy():
+    return {'schema': 1, 'candidate': True, 'routes': [{
+        'original': 'https://fixture.invalid/version?appcode=80',
+        'local': 'http://127.0.0.1:18080/version'}]}
+
+
+@pytest.mark.parametrize('target', ['https://127.0.0.1:18080/version', 'http://localhost:18080/version',
+                                    'http://127.0.0.1:18080@external.invalid/version',
+                                    'http://127.0.0.1:0/version', 'http://127.0.0.1:18080/version?token=secret'])
+def test_policy_cannot_redirect_to_an_external_or_implicit_endpoint(target):
+    value = policy()
+    value['routes'][0]['local'] = target
+    with pytest.raises(ValueError): observer.policy_digest(value)
+
+
+def test_duplicate_originals_are_rejected_and_capture_only_policy_is_explicit_candidate():
+    value = policy()
+    value['routes'].append(value['routes'][0].copy())
+    with pytest.raises(ValueError, match='duplicate'): observer.policy_digest(value)
+    assert len(observer.policy_digest({'schema': 1, 'candidate': True, 'routes': []})) == 64
+
+
+def test_public_evidence_has_no_raw_query_or_unknown_file_path():
+    receipt = {'events': [{'kind': 'version_url', 'private_original': 'https://host/path?token=private',
+                           'original': {'target': 'https://host/path', 'sha256': 'digest'}},
+                          {'kind': 'file_read', 'private_file': 'sdkdata/account-secret.bin', 'file': 'sha256:abc'}]}
+    public = observer.public_receipt(receipt)
+    assert 'private' not in json.dumps(public)
+    assert receipt['events'][0]['private_original'].endswith('token=private')
+
+
+def test_owned_api_never_discovers_or_opens_a_foreign_or_preexisting_root():
+    api = OwnedRootApi.__new__(OwnedRootApi)
+    api.pid = None
+    api.api = SimpleNamespace(open_process=lambda *args: pytest.fail('foreign process was opened'))
+    assert api.named_processes() == []
+    with pytest.raises(RuntimeError, match='foreign'): api.open_process(123, 0x43a)
+    with pytest.raises(RuntimeError, match='preexisting'):
+        api.bind({'owner_pid': os.getppid(), 'birth_filetime': 100, 'pid': 123}, 101)
+
+
+@pytest.mark.parametrize('fault', ['expired', 'bundle_changed', 'python_changed', 'game_changed', 'unreserved'])
+def test_frozen_controller_rejects_changed_inputs_before_any_process_api(tmp_path, monkeypatch, fault):
+    game = tmp_path / 'game'; game.mkdir()
+    files = {}
+    for index in range(17):
+        path = game / str(index); path.write_bytes(bytes([index]))
+        files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    bundle = tmp_path / 'controller.py'; bundle.write_text('frozen source')
+    python = tmp_path / 'python.exe'; python.write_bytes(b'pinned Python')
+    (tmp_path / 'attempt.json').write_text('{}')
+    plan = {'files': files, 'sdk_route': {'game_root': str(game), 'expires_unix_ms': 2000,
+        'bundle_files': {bundle.name: hashlib.sha256(bundle.read_bytes()).hexdigest()},
+        'python_files': {str(python): hashlib.sha256(python.read_bytes()).hexdigest()}}}
+    monkeypatch.setattr('acceptance.local_runtime.sdk_route_client.time.time', lambda: 1)
+    if fault == 'expired': plan['sdk_route']['expires_unix_ms'] = 500
+    if fault == 'bundle_changed': bundle.write_text('changed')
+    if fault == 'python_changed': python.write_bytes(b'changed')
+    if fault == 'game_changed': (game / '16').write_bytes(b'changed')
+    if fault == 'unreserved': (tmp_path / 'attempt.json').unlink()
+    path = tmp_path / 'plan.json'; path.write_text(json.dumps(plan))
+    with pytest.raises(ValueError): validate_frozen(tmp_path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def test_script_unload_timeout_retains_ownership_until_detach(monkeypatch):
+    @contextmanager
+    def no_rpc(*args): yield
+    monkeypatch.setattr(observer, 'bounded_rpc', no_rpc)
+    class InvalidOperation(Exception): pass
+    class Transport(Exception): pass
+    session = SimpleNamespace(is_detached=False)
+    sdk = observer.SdkRouteScript(session, {}, frida=SimpleNamespace(
+        InvalidOperationError=InvalidOperation, TransportError=Transport))
+    def timeout(): raise TimeoutError('native frame still pending')
+    script = SimpleNamespace(exports_sync=SimpleNamespace(stop=lambda: None), unload=timeout)
+    sdk.script = script
+    with pytest.raises(TimeoutError): sdk.close()
+    assert sdk.script is script
+    session.is_detached = True
+    sdk.close()
+    assert sdk.script is None
+
+
+def test_partial_native_record_is_not_mistaken_for_a_failed_launch(tmp_path, monkeypatch):
+    from acceptance.local_runtime import sdk_route_client as client
+    path = tmp_path / 'root-created.json'
+    path.write_text('{')
+    monkeypatch.setattr(client.time, 'sleep', lambda _: path.write_text('{"pid":123,"birth_filetime":456}'))
+    assert client.wait_native_record(path, client.time.monotonic() + 1) == {'pid': 123, 'birth_filetime': 456}
+
+
+def test_ready_without_sdk_entries_or_url_is_not_complete_measurement():
+    from acceptance.local_runtime.sdk_route_client import measurement_coverage
+    flags = measurement_coverage({'events': [{'sequence': 1, 'kind': 'ready'}]})
+    assert flags['measurement_complete'] is False
+    observed = {'events': [{'sequence': 1, 'kind': 'ready'},
+        {'sequence': 2, 'kind': 'call', 'name': 'HGU8SDKInitLibrary'},
+        {'sequence': 3, 'kind': 'configuration'}, {'sequence': 4, 'kind': 'version_url'}]}
+    assert measurement_coverage(observed)['measurement_complete'] is True
+    observed['events'][1]['sequence'] = 0
+    assert measurement_coverage(observed)['measurement_complete'] is False
+
+
+def test_rebuild_command_uses_powershell_literal_paths_without_backslash_escaping():
+    from acceptance.local_runtime.prepare_sdk_route import ps_literal
+    assert ps_literal('D:\\folder with space\\package.ps1') == "'D:\\folder with space\\package.ps1'"
+    assert ps_literal("a'b") == "'a''b'"
+
+
+def test_changed_script_is_rejected_before_session_creation():
+    value = policy()
+    binding = {'policy': value, 'policy_sha256': observer.policy_digest(value), 'script_sha256': '0' * 64}
+    session = SimpleNamespace(create_script=lambda *args, **kwargs: pytest.fail('changed script reached Frida'))
+    sdk = observer.SdkRouteScript(session, binding, frida=None)
+    with pytest.raises(ValueError, match='frozen_script_hash_mismatch'):
+        sdk.start()

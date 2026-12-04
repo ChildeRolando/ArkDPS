@@ -1,0 +1,251 @@
+'use strict';
+// This source is shared byte-for-byte by the owned native fixture and the client package.
+// The controller verifies launch handle/birth and hashes before supplying observerPlan.
+const plan = observerPlan;
+const events = [];
+const handles = new Map();
+const pins = [];
+const hooks = [];
+const installed = new Set();
+let sequence = 0, ready = false, failed = null, api = null, fixtureState = null;
+const normalize = value => value.replace(/\//g, '\\').toLowerCase();
+const digest = value => Checksum.compute('sha256', value);
+const qpcModule = Process.getModuleByName('kernel32.dll');
+const counter = new NativeFunction(qpcModule.getExportByName('QueryPerformanceCounter'), 'bool', ['pointer'], { scheduling: 'exclusive' });
+const clockBuffer = Memory.alloc(8);
+function stamp() { counter(clockBuffer); return clockBuffer.readU64().toString(); }
+function event(kind, details) {
+    if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
+    events.push(Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details));
+}
+function fail(code) {
+    if (failed !== null) return;
+    failed = code;
+    event('rejected', { code });
+    send({ type: 'sdk_route_failed', code, pid: Process.id, run_id: plan.run_id });
+}
+function fileHash(path) {
+    const file = new File(path, 'rb');
+    const hash = new Checksum('sha256');
+    try {
+        for (;;) {
+            const block = file.readBytes(65536);
+            if (block.byteLength === 0) break;
+            hash.update(block);
+        }
+        return hash.getString();
+    } finally { file.close(); }
+}
+function target(module, spec) {
+    const address = spec.export ? module.getExportByName(spec.export) : module.base.add(spec.rva);
+    const region = Process.findRangeByAddress(address);
+    if (Process.findModuleByAddress(address)?.base.compare(module.base) !== 0 ||
+        region === null || !region.protection.includes('x') ||
+        digest(address.readByteArray(spec.prefix_bytes)) !== spec.prefix_sha256) {
+        throw new Error('entry_fingerprint_mismatch');
+    }
+    return address;
+}
+function stringValue(value) {
+    if (value.isNull()) throw new Error('null_string');
+    const length = api.length(value);
+    if (length < 0 || length > 65536) throw new Error('malformed_string_length');
+    if (length === 0) return '';
+    const chars = api.chars(value);
+    if (chars.isNull()) throw new Error('null_string_chars');
+    return chars.readUtf16String(length);
+}
+function makeString(value) {
+    if (pins.length >= 128) throw new Error('retained_string_limit');
+    const text = Memory.allocUtf16String(value);
+    const result = api.create(text, value.length);
+    if (result.isNull()) throw new Error('string_allocation_failed');
+    const handle = api.retain(result, 0);
+    if (handle === 0) throw new Error('string_retention_failed');
+    pins.push(handle);
+    return result;
+}
+function shape(value, depth) {
+    if (value === null) return { type: 'null' };
+    if (typeof value === 'string') return { type: 'string', chars: value.length, sha256: digest(value) };
+    if (typeof value !== 'object') return { type: typeof value };
+    if (Array.isArray(value)) return { type: 'array', length: value.length };
+    if (depth === 3) return { type: 'object' };
+    const fields = Object.create(null);
+    const names = Object.keys(value).sort();
+    if (names.length > 128) throw new Error('configuration_field_limit');
+    for (const name of names) fields[name] = shape(value[name], depth + 1);
+    return { type: 'object', fields };
+}
+function publicTarget(value) {
+    // Never emit query values, fragments or userinfo to the public receipt.
+    const match = /^(https?):\/\/([^\/?#@]+)(\/[^?#]*)?(?:\?[^#]*)?$/.exec(value);
+    if (!match) return { chars: value.length, sha256: digest(value), target: null };
+    return { chars: value.length, sha256: digest(value), target: match[1] + '://' + match[2] + (match[3] || '/') };
+}
+function block(result, code) {
+    result.replace(ptr(0));
+    fail(code);
+    // The covered return boundary never falls through to its original external URL.
+    // The controller also stops only its retained launch handle on a fatal event.
+    result.replace(makeString(''));
+}
+function installBoundary(spec, address) {
+    hooks.push(Interceptor.attach(address, {
+        onEnter(args) {
+            event('call', Object.assign({ name: spec.name, thread: this.threadId },
+                spec.index_param === undefined ? {} : { index: args[spec.index_param].toInt32() }));
+            if (spec.sdk_init && !ready) fail('late_ready');
+        },
+        onLeave(result) {
+            if (spec.return_kind === undefined) return;
+            try {
+                if (api === null) throw new Error('string_api_unavailable');
+                const value = stringValue(result);
+                if (spec.return_kind === 'configuration') {
+                    if (value.length === 0) throw new Error('empty_configuration');
+                    let config;
+                    try { config = JSON.parse(value); } catch (_) { throw new Error('invalid_configuration_json'); }
+                    if (config === null || Array.isArray(config) || typeof config !== 'object') {
+                        throw new Error('invalid_configuration_shape');
+                    }
+                    if (Object.keys(config).length === 0) throw new Error('empty_configuration_shape');
+                    event('configuration', { chars: value.length, sha256: digest(value), structure: shape(config, 0) });
+                    if (failed !== null) result.replace(makeString(''));
+                } else {
+                    // Full original value goes only to the controller's private sink.
+                    event('version_url', { original: publicTarget(value), private_original: value });
+                    if (!ready || failed !== null) { block(result, failed || 'late_ready'); return; }
+                    if (Date.now() >= plan.expires_unix_ms) { block(result, 'expired_configuration'); return; }
+                    const route = plan.policy.routes.find(item => item.original === value);
+                    if (route === undefined) { block(result, 'unknown_original_target'); return; }
+                    if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_./%-]*$/.test(route.local)) {
+                        block(result, 'invalid_loopback_target'); return;
+                    }
+                    result.replace(makeString(route.local));
+                    event('converted', { original: publicTarget(value), local: publicTarget(route.local), candidate: true });
+                }
+            } catch (error) {
+                // A malformed/null/empty return does not retain an external target.
+                try { block(result, error.message); } catch (_) { fail('string_block_failed'); }
+            }
+        },
+    }));
+}
+function maybeReady() {
+    if (failed !== null || ready || installed.size !== plan.modules.length) return;
+    if (fixtureState !== null && fixtureState() !== 0) { fail('late_ready'); return; }
+    ready = true;
+    event('ready', { policy_sha256: plan.policy_sha256 });
+    send({ type: 'sdk_route_ready', pid: Process.id, run_id: plan.run_id, policy_sha256: plan.policy_sha256 });
+}
+function installModule(module) {
+    const spec = plan.modules.find(item => item.name.toLowerCase() === module.name.toLowerCase());
+    if (failed === 'late_ready' || spec === undefined || installed.has(spec.name)) return;
+    try {
+        if (normalize(module.path) !== normalize(spec.path) || fileHash(module.path) !== spec.sha256) {
+            throw new Error('module_identity_mismatch');
+        }
+        if (spec.string_api !== undefined) {
+            const functions = {};
+            for (const [name, definition] of Object.entries(spec.string_api)) functions[name] = target(module, definition);
+            api = {
+                length: new NativeFunction(functions.length, 'int', ['pointer']),
+                chars: new NativeFunction(functions.chars, 'pointer', ['pointer']),
+                create: new NativeFunction(functions.create, 'pointer', ['pointer', 'int']),
+                retain: new NativeFunction(functions.retain, 'uint32', ['pointer', 'bool']),
+                release: new NativeFunction(functions.release, 'void', ['uint32']),
+            };
+        }
+        const entries = spec.entries.map(entry => [entry, target(module, entry)]);
+        if (new Set(entries.map(item => item[1].toString())).size !== entries.length) {
+            throw new Error('shared_entry_rejected');
+        }
+        if (plan.fixture_state?.module === module.name) {
+            fixtureState = new NativeFunction(target(module, plan.fixture_state), 'uint32', []);
+        }
+        for (const [entry, address] of entries) installBoundary(entry, address);
+        installed.add(spec.name);
+        event('module_installed', { name: spec.name, sha256: spec.sha256 });
+        maybeReady();
+    } catch (error) { fail(error.message); }
+}
+function fileLabel(relative) {
+    return plan.public_files.includes(relative) ? { file: relative } :
+        { file: 'sha256:' + digest(relative), private_file: relative };
+}
+function installFileEvents() {
+    const kernel = Process.getModuleByName('KernelBase.dll');
+    const fullPath = new NativeFunction(kernel.getExportByName('GetFullPathNameW'), 'uint32',
+        ['pointer', 'uint32', 'pointer', 'pointer']);
+    hooks.push(Interceptor.attach(kernel.getExportByName('CreateFileW'), {
+        onEnter(args) {
+            this.path = null;
+            try {
+                const buffer = Memory.alloc(65536);
+                const units = fullPath(args[0], 32768, buffer, ptr(0));
+                if (units === 0 || units >= 32768) return;
+                const path = normalize(buffer.readUtf16String(units));
+                const root = normalize(plan.file_root) + '\\';
+                if ((args[1].toUInt32() & 0x80000001) !== 0 && path.startsWith(root)) {
+                    const relative = path.slice(root.length);
+                    if (plan.file_prefixes.some(prefix => relative.startsWith(normalize(prefix)))) this.path = relative;
+                }
+            } catch (_) { /* Only registered plain paths are observed. */ }
+        },
+        onLeave(result) {
+            if (this.path === null) return;
+            const succeeded = !result.equals(ptr('0xffffffffffffffff'));
+            if (succeeded) handles.set(result.toString(), this.path);
+            event('file_open', Object.assign(fileLabel(this.path), { handle: result.toString(), succeeded,
+                win32_error: succeeded ? 0 : this.lastError }));
+        },
+    }));
+    hooks.push(Interceptor.attach(kernel.getExportByName('ReadFile'), {
+        onEnter(args) {
+            this.handle = args[0].toString(); this.file = handles.get(this.handle);
+            this.requested = args[2].toUInt32(); this.actual = args[3]; this.overlapped = !args[4].isNull();
+        },
+        onLeave(result) {
+            if (this.file === undefined) return;
+            const succeeded = result.toInt32() !== 0;
+            event('file_read', Object.assign(fileLabel(this.file), { handle: this.handle, requested: this.requested,
+                bytes: succeeded && !this.actual.isNull() ? this.actual.readU32() : null,
+                succeeded, overlapped: this.overlapped, win32_error: succeeded ? 0 : this.lastError }));
+        },
+    }));
+    hooks.push(Interceptor.attach(kernel.getExportByName('CloseHandle'), {
+        onEnter(args) { this.handle = args[0].toString(); this.file = handles.get(this.handle); },
+        onLeave(result) {
+            if (this.file === undefined) return;
+            const succeeded = result.toInt32() !== 0;
+            if (succeeded) handles.delete(this.handle);
+            event('file_close', Object.assign(fileLabel(this.file), { handle: this.handle, succeeded,
+                win32_error: succeeded ? 0 : this.lastError }));
+        },
+    }));
+}
+const processTimes = new NativeFunction(qpcModule.getExportByName('GetProcessTimes'), 'bool',
+    ['pointer', 'pointer', 'pointer', 'pointer', 'pointer']);
+const birth = Memory.alloc(32);
+if (!processTimes(ptr('0xffffffffffffffff'), birth, birth.add(8), birth.add(16), birth.add(24)) ||
+    birth.readU64().toString() !== plan.created) throw new Error('process_birth_mismatch');
+if (Process.platform !== 'windows' || Process.arch !== 'x64' || Process.id !== plan.pid ||
+    normalize(Process.mainModule.path) !== normalize(plan.image_path) ||
+    Date.now() >= plan.expires_unix_ms || digest(JSON.stringify(plan.policy)) !== plan.policy_sha256) {
+    throw new Error('process_or_configuration_mismatch');
+}
+// Existing SDK modules mean early export calls may have happened. No historical reset.
+if (plan.early_modules.some(name => Process.findModuleByName(name) !== null)) fail('late_ready');
+if (failed === null) installFileEvents();
+const modules = Process.attachModuleObserver({ onAdded: installModule,
+    onRemoved(module) { if (plan.modules.some(item => item.name.toLowerCase() === module.name.toLowerCase())) fail('module_unloaded'); } });
+rpc.exports = {
+    receipt() { return { ready, failed, pid: Process.id, run_id: plan.run_id, policy_sha256: plan.policy_sha256, events }; },
+    stop() {
+        modules.detach();
+        for (const hook of hooks) hook.detach();
+        if (api !== null) for (const handle of pins.splice(0)) api.release(handle);
+        return { stopped: true };
+    },
+};

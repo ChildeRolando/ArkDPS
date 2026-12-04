@@ -1,0 +1,245 @@
+"""Own one SDK-only Frida session for the normal-UAC host's newly created root."""
+import argparse
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from acceptance.local_runtime.sdk_route_observer import RuntimeSdkRouteSession, public_receipt
+from native_pc.frida_runtime import NativePcFridaRuntime, RuntimeState, FRIDA_VERSION
+from native_pc.probe_native_pc import WindowsApi, ApiFailure, PC_2801_BUILD_ID, same_path, verify_build
+from native_pc.windows_dll_loader import WindowsDllLoader
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_new(path, value):
+    # Atomic publication: readers never parse a partial JSON receipt.
+    temporary = path.with_suffix('.writing')
+    with temporary.open('x', encoding='utf-8') as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2)
+        stream.write('\n')
+    if path.exists():
+        raise FileExistsError(path)
+    temporary.rename(path)
+
+
+def validate_frozen(run_root, expected):
+    plan_path = run_root / 'plan.json'
+    if sha256(plan_path) != expected:
+        raise ValueError('plan_hash_mismatch')
+    plan = json.loads(plan_path.read_text(encoding='utf-8'))
+    route = plan['sdk_route']
+    if time.time() * 1000 >= route['expires_unix_ms']:
+        raise ValueError('expired_sdk_route_configuration')
+    for relative, digest in route['bundle_files'].items():
+        path = run_root / relative
+        if path.is_symlink() or sha256(path) != digest:
+            raise ValueError('frozen_bundle_hash_mismatch: ' + relative)
+    for filename, digest in route['python_files'].items():
+        if sha256(Path(filename)) != digest:
+            raise ValueError('prepared_python_hash_mismatch')
+    for relative, digest in plan['files'].items():
+        if sha256(Path(route['game_root']) / relative) != digest:
+            raise ValueError('frozen_game_input_mismatch: ' + relative)
+    if len(plan['files']) != 17 or not (run_root / 'attempt.json').is_file():
+        raise ValueError('normal_host_reservation_missing')
+    return plan
+
+
+def wait_native_record(path, deadline):
+    # The existing C# owner publishes a flushed file, but creation can precede
+    # its first write. Never turn a short publication race into a lost launch.
+    while time.monotonic() < deadline:
+        try:
+            return json.loads(path.read_text(encoding='utf-8-sig'))
+        except (FileNotFoundError, json.JSONDecodeError):
+            time.sleep(.02)
+    raise TimeoutError('normal_host_native_launch_record timeout')
+
+
+def measurement_coverage(observed):
+    events = observed.get('events', [])
+    ready = [row['sequence'] for row in events if row['kind'] == 'ready']
+    initializers = [row['sequence'] for row in events if row['kind'] == 'call' and
+                    row.get('name') in ('HGU8SDKInitLibrary', 'HGU8SDKPreInit', 'SDK.PreInitBody',
+                                        'SDK.InitLibrary', 'SDK.PreInit')]
+    flags = {'early_sdk_entry_observed': bool(ready and initializers and min(initializers) > min(ready)),
+             'configuration_return_observed': any(row['kind'] == 'configuration' for row in events),
+             'first_version_return_observed': any(row['kind'] == 'version_url' for row in events)}
+    return {**flags, 'measurement_complete': all(flags.values()),
+            'scope': 'Registered entry calls only; loader/static initialization before module notification is unproven.'}
+
+
+class BasicProcess(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_void_p) for name in ('exit', 'peb', 'affinity', 'priority', 'pid', 'parent')]
+
+
+class OwnedRootApi:
+    """Discovery exposes only the root received from this controller's native parent."""
+    def __init__(self, game_root):
+        self.api = WindowsApi()
+        self.game_root, self.pid, self.birth = game_root, None, None
+
+    def __getattr__(self, name):
+        return getattr(self.api, name)
+
+    def named_processes(self):
+        return [] if self.pid is None else [self.pid]
+
+    def open_process(self, pid, rights):
+        if pid != self.pid:
+            raise RuntimeError('foreign_process_rejected')
+        return self.api.open_process(pid, rights)
+
+    def bind(self, root, armed):
+        if self.pid is not None or root['owner_pid'] != os.getppid() or root['birth_filetime'] <= armed:
+            raise RuntimeError('unowned_or_preexisting_root')
+        handle = self.api.open_process(root['pid'], 0x1000)
+        try:
+            born, _ = self.api.process_times(handle)
+            if (born != root['birth_filetime'] or self.api.exit_code(handle) != 259
+                    or not same_path(self.api.image_path(handle), self.game_root / 'Arknights.exe')):
+                raise RuntimeError('native_root_identity_mismatch')
+            query = ctypes.WinDLL('ntdll').NtQueryInformationProcess
+            query.argtypes = [wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG,
+                              ctypes.POINTER(wintypes.ULONG)]
+            query.restype = ctypes.c_long
+            basic, returned = BasicProcess(), wintypes.ULONG()
+            status = query(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic), ctypes.byref(returned))
+            if status != 0:
+                error = RuntimeError('NtQueryInformationProcess: 0x%08x' % (status & 0xffffffff))
+                error.operation, error.status = 'NtQueryInformationProcess', status & 0xffffffff
+                raise error
+            if basic.pid != root['pid'] or basic.parent != os.getppid():
+                raise RuntimeError('native_launch_parent_mismatch')
+            self.pid, self.birth = root['pid'], born
+        finally:
+            self.api.close(handle)
+
+    def alive(self):
+        if self.pid is None:
+            return False
+        handle = None
+        try:
+            handle = self.open_process(self.pid, 0x1000)
+            return self.api.process_times(handle)[0] == self.birth and self.api.exit_code(handle) == 259
+        except ApiFailure as error:
+            if error.code == 87:
+                return False
+            raise
+        finally:
+            if handle is not None: self.api.close(handle)
+
+
+def run(run_root, expected):
+    import frida
+    if sys.version_info[:3] != (3, 12, 10) or frida.__version__ != FRIDA_VERSION:
+        raise ValueError('prepared_python_frida_abi_mismatch')
+    plan = validate_frozen(run_root, expected)
+    route, private = plan['sdk_route'], run_root / 'private'
+    binding = json.loads((run_root / route['binding_file']).read_text(encoding='utf-8'))
+    root_path = private / 'root-created.json'
+    api = OwnedRootApi(Path(route['game_root']))
+    receipt = {'runtime_ready': False, 'run_id': plan['run_id'], 'stage': 'arm_owned_watcher',
+               'input_count': len(plan['files']), 'first_error': None, 'cleanup_errors': []}
+    session = None
+    root = None
+    def build_check(game):
+        # Do not replace the core three-file admission table with newly observed hashes.
+        for relative, digest in plan['files'].items():
+            if sha256(game / relative) != digest:
+                raise ValueError('frozen_game_input_mismatch: ' + relative)
+        report, layout = verify_build(game)
+        if report.get('source_build') != PC_2801_BUILD_ID:
+            raise ValueError('sdk_route_unsupported_build')
+        return report, layout
+    def loader(pid, **kwargs):
+        if pid != api.pid or not api.alive():
+            raise RuntimeError('foreign_loader_birth_rejected')
+        return WindowsDllLoader(pid, **kwargs)
+    runtime = NativePcFridaRuntime(api.game_root, runtime_dir=private / 'runtime', api=api,
+        loader_factory=loader, build_check=build_check)
+    try:
+        runtime.start()
+        deadline = time.monotonic() + 12
+        while runtime.status != RuntimeState.WAITING_PROCESS or runtime._armed is None:
+            if runtime.is_failed:
+                raise RuntimeError(str(runtime.describe()))
+            if time.monotonic() >= deadline:
+                raise TimeoutError('NativePcFridaRuntime.arm timeout')
+            time.sleep(.02)
+        write_new(private / 'sdk-route-armed.json', {'run_id': plan['run_id'], 'armed_filetime': runtime._armed})
+        receipt['stage'] = 'await_native_launch_record'
+        root = wait_native_record(root_path, time.monotonic() + 12)
+        api.bind(root, runtime._armed)
+        receipt['root'] = {'pid': api.pid, 'created': str(api.birth)}
+        binding.update(script_sha256=route['script_sha256'], pid=api.pid, created=str(api.birth), image_path=str(api.game_root / 'Arknights.exe'),
+                       run_id=plan['run_id'])
+        receipt['stage'] = 'ordinary_loader_authenticate_create_script_load_ready'
+        session = RuntimeSdkRouteSession(runtime, binding)
+        observer = session.start()
+        receipt['stage'] = 'observe_covered_sdk_and_version_returns'
+        deadline = time.monotonic() + 25
+        while api.alive() and time.monotonic() < deadline:
+            observed = observer.receipt()
+            if observed['failed'] is not None or observer.fatal.is_set():
+                break
+            time.sleep(.1)
+        receipt['observation'] = observer.receipt() if api.alive() else {'ready': False, 'failed': 'root_exited', 'events': []}
+    except BaseException as error:
+        receipt['first_error'] = {'type': type(error).__name__, 'detail': str(error),
+            'api': getattr(error, 'operation', None), 'code': getattr(error, 'code', None),
+            'win32_error': (error.code if isinstance(error, ApiFailure) else getattr(error, 'winerror', None)),
+            'ntstatus': getattr(error, 'status', None)}
+        if session is not None and session.last_receipt is not None:
+            receipt['observation'] = session.last_receipt
+    finally:
+        # Ask only the parent holding the original launch handle to stop its root.
+        # A blocked native ReadFile can keep an onLeave alive; process exit precedes unload.
+        if root is not None:
+            try:
+                write_new(private / 'sdk-route-stop-request.json', {'run_id': plan['run_id'],
+                    'pid': root['pid'], 'birth_filetime': root['birth_filetime']})
+                deadline = time.monotonic() + 12
+                while api.alive() and time.monotonic() < deadline: time.sleep(.05)
+                receipt['root_exit_confirmed_before_release'] = api.pid is not None and not api.alive()
+            except Exception as error:
+                receipt['cleanup_errors'].append('root_exit: ' + str(error))
+        try:
+            if session is not None: session.close()
+        except Exception as error:
+            receipt['cleanup_errors'].append('session_release: ' + str(error))
+        try: runtime.close()
+        except Exception as error: receipt['cleanup_errors'].append('runtime_release: ' + str(error))
+        receipt['runtime'] = runtime.describe()
+        receipt['startup_diagnostic'] = {key: receipt['runtime'].get(key) for key in ('loader', 'module_query', 'code')}
+        receipt['coverage'] = measurement_coverage(receipt.get('observation', {}))
+        write_new(private / 'sdk-route-private.json', receipt)
+        public = dict(receipt)
+        if 'observation' in public: public['observation'] = public_receipt(public['observation'])
+        # Runtime leases contain no authentication token, but remain private ownership data.
+        public.pop('runtime', None)
+        write_new(run_root / 'sdk-route-summary.json', public)
+    observed = receipt.get('observation', {})
+    return 0 if receipt['first_error'] is None and observed.get('failed') is None and observed.get('ready') and receipt['coverage']['measurement_complete'] else 1
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run-root', type=Path, required=True)
+    parser.add_argument('--plan-sha256', required=True)
+    args = parser.parse_args()
+    raise SystemExit(run(args.run_root.resolve(strict=True), args.plan_sha256))

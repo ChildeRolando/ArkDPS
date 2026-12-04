@@ -92,6 +92,8 @@ function Wait-RootExit($Process, [int]$TimeoutMs, $Receipt) {
 function Get-ObservationExitCode($Receipt) {
     if ($Receipt.root_only_stop -eq 'exit_unconfirmed' -or $Receipt.first_error.Count -or
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
+    if ($Receipt.Contains('sdk_route_cleanup_error') -or
+        ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
     return 0
 }
 
@@ -450,6 +452,16 @@ if (-not [guid]::TryParseExact($plan.run_id, 'D', [ref]$parsedId) -or
     throw 'This plan must be in its assigned new run directory.'
 }
 $observeSdk = $plan.PSObject.Properties['observe_sdk'] -and $plan.observe_sdk -eq $true
+$sdkRoute = if ($plan.PSObject.Properties['sdk_route']) { $plan.sdk_route } else { $null }
+if ($sdkRoute) {
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $sdkRoute.expires_unix_ms) { throw 'SDK route configuration expired.' }
+    foreach ($entry in $sdkRoute.bundle_files.PSObject.Properties) {
+        $path = Join-Path $RunRoot $entry.Name
+        Assert-PlainPath $path
+        Assert-FileHash $path $entry.Value
+    }
+    foreach ($entry in $sdkRoute.python_files.PSObject.Properties) { Assert-FileHash $entry.Name $entry.Value }
+}
 if ($observeSdk -and $Mode -eq 'Execute') {
     $deadline = [DateTimeOffset]::ParseExact($LaunchDeadlineUtc, 'o', [Globalization.CultureInfo]::InvariantCulture)
     if ($deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
@@ -506,6 +518,7 @@ $modules = @{}
 $knownModules = @('UnityPlayer.dll', 'GameAssembly.dll', 'ArknightsBase.dll', 'hgsdk.dll', 'U8SDK.dll')
 $root = $null
 $process = $null
+$sdkController = $null
 $clock = [Diagnostics.Stopwatch]::new()
 $launchGate = $null
 $reserved = $false
@@ -572,6 +585,22 @@ try {
         }
     }
     $receipt.product_backup.complete = $true
+    if ($sdkRoute) {
+        $controller = Join-Path $RunRoot $sdkRoute.entry
+        $sdkController = Start-Process -FilePath $sdkRoute.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-B', ('"' + $controller + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
+        ) -RedirectStandardOutput (Join-Path $private 'sdk-controller.stdout') -RedirectStandardError (Join-Path $private 'sdk-controller.stderr')
+        $armedFile = Join-Path $private 'sdk-route-armed.json'
+        $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path -LiteralPath $armedFile)) {
+            if ($sdkController.HasExited) { throw "SDK controller exited before arming: $($sdkController.ExitCode)" }
+            if ([DateTime]::UtcNow -ge $armDeadline) { throw 'SDK controller arming timeout.' }
+            Start-Sleep -Milliseconds 25
+        }
+        $armed = Get-Content -LiteralPath $armedFile -Raw | ConvertFrom-Json
+        if ($armed.run_id -cne $plan.run_id) { throw 'SDK controller arming run mismatch.' }
+        $receipt['sdk_route_controller_pid'] = $sdkController.Id
+    }
     Assert-ClientAbsent
     if ($observeSdk -and $deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
     Write-Receipt 'launch-intent.json' ([ordered]@{ requested_utc = [DateTime]::UtcNow.ToString('o')
@@ -585,13 +614,26 @@ try {
     $owned.Add($root.Pid, $root)
     $receipt.outcome = 'process_created'
     $receipt.bootstrap_observation = 'executed_partial'
-    Write-Receipt 'root-created.json' (Convert-Process $root $exe $game)
+    $created = Convert-Process $root $exe $game
+    $created['owner_pid'] = $PID
+    Write-Receipt 'root-created.json' $created
     $rootExitSeen = -1
     while ($clock.ElapsedMilliseconds -lt 45000) {
         Find-Children $owned $issues
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
+        if ($sdkRoute) {
+            $stopFile = Join-Path $private 'sdk-route-stop-request.json'
+            if (Test-Path -LiteralPath $stopFile) {
+                $stopRequest = Get-Content -LiteralPath $stopFile -Raw | ConvertFrom-Json
+                if ($stopRequest.run_id -cne $plan.run_id -or $stopRequest.pid -ne $root.Pid -or
+                    $stopRequest.birth_filetime -ne $root.Born) { throw 'SDK controller stop ownership mismatch.' }
+                $receipt.outcome = 'sdk_measurement_complete_or_refused'
+                break
+            }
+            if ($sdkController.HasExited) { $receipt.outcome = 'sdk_controller_exited'; break }
+        }
         if (-not $root.Exited) {
-            if ($observeSdk -and -not $receipt.sdk_observation.file_use_error.Count -and
+            if ($observeSdk -and -not $sdkRoute -and -not $receipt.sdk_observation.file_use_error.Count -and
                 $clock.ElapsedMilliseconds -ge $nextSdkSample) {
                 $nextSdkSample = $clock.ElapsedMilliseconds + 500
                 try {
@@ -619,7 +661,7 @@ try {
         }
         $live = @{}
         foreach ($member in $owned.Values) { if (-not $member.Exited) { $live.Add($member.Pid, $member) } }
-        if ($live.Count) {
+        if ($live.Count -and -not $sdkRoute) {
             foreach ($family in @('ipv4', 'ipv6')) {
                 try {
                     $rows = [Ark40M1.Native]::Tcp($family -eq 'ipv6')
@@ -667,7 +709,7 @@ try {
     try {
         if (Test-Path -LiteralPath $log -PathType Leaf) { $receipt.unity_log_bytes = (Get-Item -LiteralPath $log).Length }
     } catch { $receipt['log_readback_error'] = @(Get-Failure $_) }
-    if ($observeSdk -and $privateReady -and $root -and $root.Image -ieq $exe -and $receipt.root_only_stop -eq 'exit_confirmed') {
+    if ($observeSdk -and -not $sdkRoute -and $privateReady -and $root -and $root.Image -ieq $exe -and $receipt.root_only_stop -eq 'exit_confirmed') {
         try { $receipt.sdk_observation['unity_log'] = Read-SdkLogEvidence $log }
         catch { $receipt.sdk_observation['unity_log_error'] = @(Get-Failure $_) }
         $receipt.sdk_observation['sdk_module_identity'] = @{}
@@ -683,6 +725,19 @@ try {
             } catch { $receipt.sdk_observation.sdk_module_identity[$name] = @{ errors = @(Get-Failure $_) } }
         }
         if ($receipt.root) { $receipt.sdk_observation['file_audit'] = Read-ExistingFileAudit $receipt.root $game }
+    }
+    if ($sdkController) {
+        try {
+            if (-not $sdkController.WaitForExit(40000)) {
+                $sdkController.Kill()
+                $sdkController.WaitForExit(5000) | Out-Null
+                throw 'SDK controller cleanup timeout; only this helper was stopped.'
+            }
+            $receipt['sdk_route_controller_exit'] = $sdkController.ExitCode
+            $summary = Join-Path $RunRoot 'sdk-route-summary.json'
+            if (Test-Path -LiteralPath $summary) { $receipt['sdk_route_summary_sha256'] = (Get-FileHash -LiteralPath $summary).Hash.ToLowerInvariant() }
+        } catch { $receipt['sdk_route_cleanup_error'] = @(Get-Failure $_) }
+        finally { $sdkController.Dispose() }
     }
     try {
         if ($privateReady) { Write-Receipt 'host-bootstrap.json' $receipt }

@@ -1,0 +1,200 @@
+{
+  "metadata_version": 29,
+  "metadata_sha256": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+  "metadata_bytes": 47084612,
+  "source": "Disk metadata only; field offsets remain runtime-verified",
+  "types": {
+    "Torappu.Battle.Ability.FinishReason": {
+      "type_definition_index": 10078,
+      "byval_type_index": 88414,
+      "declaring_type": "Torappu.Battle.Ability",
+      "methods": [],
+      "enum_literals": {
+        "NORMAL_EXIT": 0,
+        "INTERRUPTED": 1,
+        "OWNER_DEAD": 2,
+        "TARGET_DEAD": 3,
+        "PALSY": 4
+      }
+    },
+    "Torappu.Battle.BattleController": {
+      "type_definition_index": 10261,
+      "byval_type_index": 45929,
+      "declaring_type": "type-index:-1",
+      "methods": [
+        {
+          "method_definition_index": 66245,
+          "name": "OnCharacterFinished",
+          "return_type": "System.Void",
+          "parameters": [
+            {
+              "name": "character",
+              "type": "Torappu.Battle.Character",
+              "type_index": 48936
+            },
+            {
+              "name": "reason",
+              "type": "Torappu.Battle.Entity.FinishReason",
+              "type_index": 98927
+            }
+          ],
+          "flags": 134,
+          "static": false
+        }
+      ],
+      "enum_literals": {}
+    },
+    "Torappu.Battle.BObject": {
+      "type_definition_index": 10276,
+      "byval_type_index": 45663,
+      "declaring_type": "type-index:-1",
+      "methods": [
+        {
+          "method_definition_index": 66527,
+          "name": "Born",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 454,
+          "static": false
+        }
+      ],
+      "enum_literals": {}
+    },
+    "Torappu.Battle.Entity.FinishReason": {
+      "type_definition_index": 10389,
+      "byval_type_index": 98927,
+      "declaring_type": "Torappu.Battle.Entity",
+      "methods": [],
+      "enum_literals": {
+        "NONE": 0,
+        "REACH_EXIT": 1,
+        "HP_ZERO": 2,
+        "FALLDOWN": 3,
+        "WITHDRAW": 4,
+        "DEADLIKE_WITHDRAW": 5,
+        "SILENT_WITHDRAW": 6,
+        "OTHER": 7,
+        "HP_ZERO_WITH_NO_SOURCE": 8,
+        "REPLACED": 9,
+        "RESPAWN_SELF": 10,
+        "MOVE_LIKE_RESPAWN_SELF": 11,
+        "MOVE_LIKE_RESPAWN_EXTERNAL": 12
+      }
+    },
+    "Torappu.Battle.BasicSkill": {
+      "type_definition_index": 11168,
+      "byval_type_index": 45879,
+      "declaring_type": "type-index:-1",
+      "methods": [
+        {
+          "method_definition_index": 74761,
+          "name": "OnSkillStart",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 132,
+          "static": false
+        },
+        {
+          "method_definition_index": 74799,
+          "name": "OnCastFinish",
+          "return_type": "System.Void",
+          "parameters": [
+            {
+              "name": "ability",
+              "type": "Torappu.Battle.Ability",
+              "type_index": 36212
+            },
+            {
+              "name": "reason",
+              "type": "Torappu.Battle.Ability.FinishReason",
+              "type_index": 88414
+            },
+            {
+              "name": "resetCd",
+              "type": "System.Boolean",
+              "type_index": 46495
+            }
+          ],
+          "flags": 452,
+          "static": false
+        }
+      ],
+      "enum_literals": {}
+    },
+    "Torappu.Battle.Character": {
+      "type_definition_index": 11613,
+      "byval_type_index": 48936,
+      "declaring_type": "type-index:-1",
+      "methods": [
+        {
+          "method_definition_index": 78186,
+          "name": "Born",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 198,
+          "static": false
+        },
+        {
+          "method_definition_index": 78192,
+          "name": "SwitchToSkillState",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 134,
+          "static": false
+        },
+        {
+          "method_definition_index": 78193,
+          "name": "SwitchOutFromSkillState",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 134,
+          "static": false
+        },
+        {
+          "method_definition_index": 78292,
+          "name": "OnAfterSkill",
+          "return_type": "System.Void",
+          "parameters": [
+            {
+              "name": "skill",
+              "type": "Torappu.Battle.BasicSkill",
+              "type_index": 45879
+            },
+            {
+              "name": "reason",
+              "type": "Torappu.Battle.Ability.FinishReason",
+              "type_index": 88414
+            }
+          ],
+          "flags": 132,
+          "static": false
+        },
+        {
+          "method_definition_index": 78293,
+          "name": "OnSkillStart",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 134,
+          "static": false
+        },
+        {
+          "method_definition_index": 78296,
+          "name": "OnSkillCastSucceed",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 134,
+          "static": false
+        },
+        {
+          "method_definition_index": 78297,
+          "name": "OnSkillFinish",
+          "return_type": "System.Void",
+          "parameters": [],
+          "flags": 134,
+          "static": false
+        }
+      ],
+      "enum_literals": {}
+    }
+  }
+}

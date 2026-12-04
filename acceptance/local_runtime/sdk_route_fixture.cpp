@@ -1,0 +1,110 @@
+// Reuse the owned timing fixture's actual I/O and WinHTTP consumer.
+#define wmain Ark50TimingFixtureMain
+#include "frida_fixture.cpp"
+#undef wmain
+#include <climits>
+#include <cstring>
+#include <cstddef>
+
+struct ReturnString { void* klass; void* monitor; int32_t length; wchar_t chars[1]; };
+static ReturnString* configValue;
+static ReturnString* versionValue;
+static volatile uint32_t sdkInitialized = 0;
+static volatile uint32_t markers = 0;
+static uint32_t pinCount = 0;
+extern "C" __declspec(dllexport) __declspec(noinline)
+ReturnString* Ark50StringNew(const wchar_t* value, int32_t length) {
+    if (length < 0 || length > 65536) return nullptr;
+    auto* result = static_cast<ReturnString*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+        offsetof(ReturnString, chars) + (size_t(length) + 1) * sizeof(wchar_t)));
+    if (!result) return nullptr;
+    result->length = length;
+    std::memcpy(result->chars, value, size_t(length) * sizeof(wchar_t));
+    return result;
+}
+extern "C" __declspec(dllexport) __declspec(noinline)
+int32_t Ark50StringLength(ReturnString* value) { return value->length; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+const wchar_t* Ark50StringChars(ReturnString* value) { return value->chars; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+uint32_t Ark50RetainString(ReturnString*, bool) { return ++pinCount; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50ReleaseString(uint32_t) { --pinCount; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+uint32_t Ark50InitializationState() { return sdkInitialized; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50PreInit() { markers += 2; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50InitLibrary() { sdkInitialized++; Ark50PreInit(); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50InitSystems() { markers += 3; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50ConfirmConfig() { markers += 5; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50LoadSdk(int32_t index) { markers += index; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+ReturnString* Ark50LoadExtraConfig() { markers += 7; return configValue; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+ReturnString* Ark50BuildVersionUrl() { markers += 11; return versionValue; }
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 5 || !is_nonce(argv[2])) return 2;
+    const std::wstring nonce(argv[2]), scenario(argv[4]);
+    if (scenario == L"late_ready") Ark50InitLibrary();
+    const HMODULE gadget = LoadLibraryW(argv[1]);
+    if (!gadget) { std::printf("{\"load_error\":%lu}\n", GetLastError()); return 3; }
+    FILETIME create{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &create, &exit, &kernel, &user)) return 4;
+    const uint64_t birth = (uint64_t(create.dwHighDateTime) << 32) | create.dwLowDateTime;
+    LARGE_INTEGER frequency{};
+    if (!QueryPerformanceFrequency(&frequency)) return 4;
+    std::printf("{\"pid\":%lu,\"birth_filetime\":%llu,\"qpc_frequency\":%llu}\n",
+        GetCurrentProcessId(), static_cast<unsigned long long>(birth),
+        static_cast<unsigned long long>(frequency.QuadPart));
+    std::fflush(stdout);
+    if (std::getchar() != 'R') return 5;
+
+    const std::wstring original = scenario == L"wrong_target" ? L"https://unregistered.invalid/version" :
+        L"https://ark50.fixture.invalid/version?appcode=80&source=synthetic";
+    versionValue = Ark50StringNew(original.data(), int32_t(original.size()));
+    std::wstring json = L"{\"gameConfig\":{\"channel\":\"synthetic\",\"env\":\"prod\"},\"nonce\":\"" + nonce + L"\"}";
+    if (scenario == L"empty_configuration") json = L"";
+    if (scenario == L"invalid_json") json = L"{";
+    if (scenario == L"empty_object") json = L"{}";
+    const std::wstring filename = L"sdk-" + nonce + L".bin";
+    HANDLE seed = CreateFileW(filename.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (seed == INVALID_HANDLE_VALUE) return 6;
+    DWORD written = 0;
+    const DWORD size = DWORD(json.size() * sizeof(wchar_t));
+    const bool wrote = WriteFile(seed, json.data(), size, &written, nullptr) && written == size;
+    CloseHandle(seed);
+    if (!wrote) return 6;
+    std::array<char, 2048> read{};
+    const auto start = ticks();
+    HANDLE handle = Ark50OwnedOpen(filename.c_str(), uint32_t(filename.size()), 0);
+    if (handle == INVALID_HANDLE_VALUE) return 7;
+    const int32_t count = Ark50OwnedRead(handle, 0, read.data(), uint32_t(read.size()));
+    const BOOL closed = Ark50OwnedClose(handle, 0);
+    const auto elapsed = ticks() - start;
+    if (!closed || count != int32_t(size)) return 7;
+    configValue = Ark50StringNew(reinterpret_cast<const wchar_t*>(read.data()), count / 2);
+    if (scenario == L"malformed_length") configValue->length = INT_MAX;
+    Ark50InitLibrary();
+    Ark50InitSystems();
+    Ark50LoadSdk(42);
+    ReturnString* received = Ark50LoadExtraConfig();
+    const int32_t configChars = received ? received->length : -1;
+    Ark50ConfirmConfig();
+    ReturnString* target = Ark50BuildVersionUrl();
+    HttpReceipt http{};
+    BOOL consumed = FALSE;
+    if (target && target->length > 0 && target->length <= 65536)
+        consumed = Ark50OwnedGet(target->chars, uint32_t(target->length), &http);
+    std::printf("{\"nonce\":\"%ls\",\"file_ticks\":%llu,\"read_bytes\":%ld,\"handle\":\"0x%llx\","
+        "\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
+        static_cast<unsigned long long>(elapsed), long(count),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), long(configChars),
+        consumed ? "true" : "false", http.status, http.bytes);
+    std::fflush(stdout);
+    return std::getchar() == 'Q' ? 0 : 9;
+}

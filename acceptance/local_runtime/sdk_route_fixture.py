@@ -1,0 +1,209 @@
+"""Actual native/Frida SDK return-boundary matrix. Never starts or attaches a game."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from acceptance.local_runtime.frida_fixture import (http_fixture, read_fixture_line, rpc, HTTP_BODY)
+from acceptance.local_runtime.sdk_route_inputs import fixture_descriptor, sha256
+from acceptance.local_runtime.sdk_route_observer import SdkRouteScript, public_receipt, SCRIPT
+from acceptance.local_runtime.serve import write_json
+from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
+from native_pc.probe_native_pc import WindowsApi, same_path
+
+CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module')
+EXPECTED = {'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
+            'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
+            'late_ready': 'late_ready', 'wrong_build': 'module_identity_mismatch',
+            'wrong_module': 'module_identity_mismatch', 'wrong_birth': 'process_birth_mismatch',
+            'expired_configuration': 'process_or_configuration_mismatch', 'empty_object': 'empty_configuration_shape',
+            'candidate_capture_only': 'unknown_original_target', 'late_module': 'late_ready'}
+CALLS = ('SDK.InitLibrary', 'SDK.PreInit', 'Client.InitSystems', 'SDK.LoadExtraConfigNative',
+         'SDK.LoadExtraConfig', 'Client.ConfirmExtraConfig', 'Client.BuildVersionUrl')
+
+
+def one_case(frida, executable, gadget, work, case, policy):
+    case_root = work / case
+    case_root.mkdir()
+    nonce, token = secrets.token_hex(16), secrets.token_urlsafe(32)
+    config = gadget.with_suffix('.config')
+    with socket.socket() as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        reservation.bind(('127.0.0.1', 0))
+        port = reservation.getsockname()[1]
+        write_json(config, {'interaction': {'type': 'listen', 'address': '127.0.0.1', 'port': port,
+                                           'on_load': 'resume', 'on_port_conflict': 'fail', 'token': token}})
+    child = session = observer = manager = None
+    outcome = {'case': case, 'pass': False, 'runtime_ready': False, 'phase': 'launch_owned_fixture'}
+    try:
+        with (case_root / 'native.jsonl').open('wb') as stream, (case_root / 'native.stderr').open('wb') as errors:
+            child = subprocess.Popen([str(executable), str(gadget), nonce, '1', case], cwd=case_root,
+                stdin=subprocess.PIPE, stdout=stream, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW)
+            identity = read_fixture_line(child, case_root / 'native.jsonl', 0)
+            api = WindowsApi()
+            birth, _ = api.process_times(int(child._handle))
+            if (identity['pid'] != child.pid or identity['birth_filetime'] != birth
+                    or child.poll() is not None or not same_path(api.image_path(int(child._handle)), executable)):
+                raise RuntimeError('owned_handle_identity_mismatch')
+            binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
+            binding.update(pid=child.pid, created=str(birth), image_path=str(executable), run_id=nonce,
+                           file_root=str(case_root), public_files=['sdk-' + nonce + '.bin'])
+            if case == 'late_module': binding['early_modules'] = [executable.name]
+            if case == 'wrong_build': binding['modules'][0]['sha256'] = '0' * 64
+            if case == 'wrong_module': binding['modules'][0]['path'] = str(work / 'foreign.exe')
+            if case == 'wrong_birth': binding['created'] = str(birth + 1)
+            if case == 'expired_configuration': binding['expires_unix_ms'] = int(time.time() * 1000) - 1
+            write_json(case_root / 'binding.json', binding)
+            outcome.update(process=identity, script_sha256=sha256(SCRIPT),
+                           binding_sha256=sha256(case_root / 'binding.json'), policy_sha256=binding['policy_sha256'])
+            manager = frida.get_device_manager()
+            address = '127.0.0.1:' + str(port)
+            with rpc(frida):
+                device = manager.add_remote_device(address, token=token)
+                if [item.pid for item in device.enumerate_processes()] != [child.pid]:
+                    raise RuntimeError('authenticated_fixture_pid_mismatch')
+                session = device.attach(child.pid)
+            observer = SdkRouteScript(session, binding, frida=frida)
+            outcome['phase'] = 'install_and_ready'
+            start_error = None
+            try:
+                observer.start()
+            except Exception as error:
+                start_error = str(error)
+            startup_failure = case in ('late_ready', 'late_module', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration')
+            if startup_failure:
+                if start_error is None or EXPECTED[case] not in start_error:
+                    raise RuntimeError('wrong_startup_failure: ' + str(start_error))
+            else:
+                if start_error is not None:
+                    raise RuntimeError(start_error)
+                outcome['phase'] = 'invoke_real_native_returns'
+                child.stdin.write(b'R'); child.stdin.flush()
+                native = read_fixture_line(child, case_root / 'native.jsonl', 1)
+                observed = observer.receipt()
+                write_json(case_root / 'private-observation.json', observed)
+                outcome['observation'] = public_receipt(observed)
+                outcome['native'] = native
+                calls = [row['name'] for row in observed['events'] if row['kind'] == 'call']
+                if calls != list(CALLS):
+                    raise RuntimeError('native_call_sequence_mismatch: ' + str(calls))
+                files = [row for row in observed['events'] if row['kind'].startswith('file_')]
+                if ([row['kind'] for row in files] != ['file_open', 'file_read', 'file_close']
+                        or any(row['handle'] != native['handle'] or row['succeeded'] is not True for row in files)
+                        or files[1]['bytes'] != native['read_bytes'] or native['nonce'] != nonce):
+                    raise RuntimeError('actual_file_read_correlation_failed')
+                if [row.get('index') for row in observed['events'] if row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
+                    raise RuntimeError('native_action_index_missing')
+                converted = [row for row in observed['events'] if row['kind'] == 'converted']
+                if case in ('positive', 'local_unavailable'):
+                    if observed['failed'] is not None or len(converted) != 1:
+                        raise RuntimeError('registered_original_not_converted')
+                    if case == 'positive' and (native['consumed'] is not True or
+                            native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
+                        raise RuntimeError('native_client_did_not_consume_local_response')
+                    if case == 'local_unavailable' and native['consumed'] is not False:
+                        raise RuntimeError('unavailable_local_target_was_not_rejected')
+                elif (observed['failed'] != EXPECTED[case] or converted or native['consumed'] is not False):
+                    raise RuntimeError('negative_case_did_not_fail_closed')
+                outcome['native'] = native
+                outcome['actual_file_cycle_under_1ms'] = native['file_ticks'] * 1000 < identity['qpc_frequency']
+            try:
+                observed = observer.receipt()
+            except Exception:
+                observed = {'ready': False, 'failed': start_error, 'events': [], 'script_error': observer.script_error}
+            write_json(case_root / 'private-observation.json', observed)
+            outcome.update(observation=public_receipt(observed), start_error=start_error, phase='stop_owned_fixture')
+            if not startup_failure:
+                # The native fixture is waiting in ReadFile(stdin). End that
+                # retained native invocation before releasing its script/session.
+                child.stdin.write(b'Q'); child.stdin.flush()
+                if child.wait(timeout=5) != 0: raise RuntimeError('owned_fixture_exit_failed')
+            observer.close(); observer = None
+            outcome.update(pass_=True, phase='complete')
+            outcome['pass'] = outcome.pop('pass_')
+    except BaseException as error:
+        outcome['error'] = {'type': type(error).__name__, 'detail': str(error)}
+        raise
+    finally:
+        cleanup_errors = []
+        try:
+            if observer is not None:
+                try: observer.close()
+                except Exception as error: cleanup_errors.append('script: ' + str(error))
+            if session is not None and not session.is_detached:
+                try:
+                    with rpc(frida): session.detach()
+                except Exception as error: cleanup_errors.append('session: ' + str(error))
+            if manager is not None:
+                try:
+                    with rpc(frida): manager.remove_remote_device('127.0.0.1:' + str(port))
+                except Exception as error: cleanup_errors.append('device: ' + str(error))
+        finally:
+            if child is not None:
+                if child.poll() is None:
+                    child.kill(); child.wait(timeout=5)
+                child.stdin.close()
+                outcome['owned_child_exit'] = child.returncode
+            config.unlink(missing_ok=True)
+            outcome['cleanup_errors'] = cleanup_errors
+            write_json(case_root / 'receipt.json', outcome)
+    return outcome
+
+
+def run(package, compiler, root):
+    import frida
+    gadget_source = package / 'collector' / 'vendor' / 'frida' / FRIDA_VERSION / GADGET_NAME
+    if (os.name != 'nt' or struct.calcsize('P') != 8 or sys.version_info[:3] != (3, 12, 10)
+            or not same_path(sys.executable, package / 'python/python.exe')
+            or frida.__version__ != FRIDA_VERSION or sha256(gadget_source) != GADGET_SHA256):
+        raise ValueError('pinned_prepared_runtime_required')
+    work = root / ('sdk-returns-' + secrets.token_hex(8)); work.mkdir(parents=True)
+    print('Native SDK return fixture: ' + str(work), flush=True)
+    executable, gadget = work / 'ark50-sdk-fixture.exe', work / 'ark50-sdk-gadget.dll'
+    env = {**os.environ, 'PATH': str(compiler.parent) + os.pathsep + os.environ['PATH']}
+    subprocess.run([str(compiler), '-std=c++17', '-O2', '-static', '-municode', str(Path(__file__).with_suffix('.cpp')),
+                    '-o', str(executable), '-lwinhttp'], env=env, check=True, timeout=40)
+    shutil.copyfile(gadget_source, gadget)
+    if sha256(gadget) != GADGET_SHA256: raise RuntimeError('gadget_copy_hash_changed')
+    cases = []
+    with http_fixture('/ark50-fixture/shared') as (port, requests):
+        policy = {'schema': 1, 'candidate': True, 'routes': [{
+            'original': 'https://ark50.fixture.invalid/version?appcode=80&source=synthetic',
+            'local': 'http://127.0.0.1:' + str(port) + '/ark50-fixture/shared'}]}
+        for case in CASES:
+            cases.append(one_case(frida, executable, gadget, work, case, policy))
+        if requests != [{'method': 'GET', 'path': '/ark50-fixture/shared', 'status': 200, 'bytes': len(HTTP_BODY)}]:
+            raise RuntimeError('server_saw_missing_or_extra_requests')
+    cases.append(one_case(frida, executable, gadget, work, 'local_unavailable', policy))
+    captured = one_case(frida, executable, gadget, work, 'candidate_capture_only',
+        {'schema': 1, 'candidate': True, 'routes': []})
+    if len({row['script_sha256'] for row in cases + [captured]}) != 1 or len({row['policy_sha256'] for row in cases}) != 1:
+        raise RuntimeError('shared_script_or_policy_changed')
+    cases.append(captured)
+    result = {'candidate_capture_policy_sha256': captured['policy_sha256'], 'fixture_pass': all(row['pass'] for row in cases), 'runtime_ready': False,
+              'real_client_verified': False, 'source_sha256': sha256(Path(__file__).with_suffix('.cpp')),
+              'shared_native_source_sha256': sha256(Path(__file__).with_name('frida_fixture.cpp')),
+              'executable_sha256': sha256(executable), 'gadget_sha256': GADGET_SHA256,
+              'script_sha256': sha256(SCRIPT), 'server_requests': requests, 'cases': cases}
+    write_json(work / 'summary.json', result)
+    print(json.dumps({'cases_passed': len(cases), 'script_sha256': result['script_sha256'], 'runtime_ready': False}), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--compiler', type=Path, required=True)
+    parser.add_argument('--run-root', type=Path, required=True)
+    args = parser.parse_args()
+    run(args.package.resolve(strict=True), args.compiler.resolve(strict=True), args.run_root.resolve())
