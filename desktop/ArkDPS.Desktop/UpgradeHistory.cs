@@ -61,9 +61,10 @@ internal sealed class UpgradeHistory(string stateDirectory)
 
         ReleaseVersion? from = state.LastSuccess?.Version ?? verifiedPrevious;
         ReleaseNotesSnapshot? snapshot = null;
+        // The host verified this binding against the committed bundle's .source receipt.
+        // Older parents omit discovery-only properties when serializing ReleaseUpdate; do not rederive that identity.
         if ((from == null || from.Value.CompareTo(running.Version) < 0) &&
-            committed?.Version == running.Version && binding != null && binding.ReleaseId == committed.ReleaseId &&
-            binding.CandidateFingerprint == committed.SourceFingerprint())
+            committed?.Version == running.Version && binding != null)
         {
             snapshot = binding.Replay(committed, notes);
             if (snapshot != null) from = snapshot.From;

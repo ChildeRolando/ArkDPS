@@ -231,13 +231,20 @@ internal sealed class PortableUpdateHost(string root)
     internal (ReleaseUpdate? Target, UpdateNotesBinding? Notes, ReleaseVersion? Previous) ReadUpgradeContext(
         string runningBundle, bool recoverSource = true)
     {
+        runningBundle = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runningBundle));
         var recorded = ReadSelection();
-        var selection = SelectionForSource(recorded, Path.TrimEndingDirectorySeparator(runningBundle));
+        var selection = SelectionForSource(recorded, runningBundle);
         // Older launchers label a fallback child Selected. The committed selection still identifies recovery.
         if (recorded.Current != null && selection.Current != recorded.Current) RecoveringSelection = true;
         if (selection.Current is not { } current) return (null, null, null);
         UpdatePackage.VerifyStagedLaunch(current, runningBundle);
-        if (!recoverSource) return (current, selection.Notes, null);
+        var notes = selection.Notes;
+        if (notes != null)
+        {
+            try { UpdatePackage.VerifyStagedSource(runningBundle, notes.CandidateFingerprint); }
+            catch (Exception error) when (IsUpdateError(error)) { Log(error); notes = null; }
+        }
+        if (!recoverSource) return (current, notes, null);
         ReleaseVersion? previous = null;
         try
         {
@@ -258,7 +265,7 @@ internal sealed class PortableUpdateHost(string root)
             }
         }
         catch (Exception error) when (IsUpdateError(error)) { Log(error); }
-        return (current, selection.Notes, previous);
+        return (current, notes, previous);
     }
 
     private Selection SelectionForSource(Selection selection, string runningBundle)

@@ -171,6 +171,19 @@ internal static class ReleaseNotesTests
                 ?? throw new InvalidOperationException("Committed update notes are missing.");
             var verifiedNotes = await UpdatePackage.ReadVerifiedReleaseNotes(handoffTarget, staged.Directory, default);
             var afterInstall = offlineBinding.Replay(handoffTarget, verifiedNotes);
+            var committed = host.ReadUpgradeContext(staged.Directory, recoverSource: false);
+            var lifecycle = new UpgradeHistory(Path.Combine(scratch, "lifecycle"));
+            var durable = lifecycle.Ready(new(Target, Hash("manifest"u8.ToArray())), verifiedNotes,
+                PortableLaunchKind.Activate, true, committed.Notes, committed.Target);
+            Require(durable.Notices.Single().Snapshot.Gaps.SequenceEqual(beforeInstall.Gaps) &&
+                durable.Notices.Single().Snapshot.From == Installed,
+                "serialized legacy target metadata preserves the pre-install interval and all public gaps");
+            string sourceReceipt = staged.Directory + ".source";
+            string originalSource = File.ReadAllText(sourceReceipt);
+            File.WriteAllText(sourceReceipt, new string('0', 64));
+            Require(host.ReadUpgradeContext(staged.Directory, recoverSource: false).Notes == null,
+                "a binding from another candidate source cannot initialize durable upgrade notes");
+            File.WriteAllText(sourceReceipt, originalSource);
             Require(afterInstall != null && afterInstall.Versions.SequenceEqual(beforeInstall.Versions) &&
                 afterInstall.Gaps.SequenceEqual(beforeInstall.Gaps) && afterInstall.Sha256 == beforeInstall.Sha256,
                 "offline handoff preserves the exact package view including known public gaps and withdrawal status");

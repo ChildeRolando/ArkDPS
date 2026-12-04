@@ -52,14 +52,17 @@ internal static class UpdatePackage
         string? sourceFingerprint = null)
     {
         if (sourceFingerprint != null)
-        {
-            string source = bundle + ".source";
-            RequirePlainFileIfPresent(source);
-            if (!ReleaseUpdate.IsSha256(sourceFingerprint) || !File.Exists(source) ||
-                new FileInfo(source).Length != sourceFingerprint.Length || File.ReadAllText(source) != sourceFingerprint)
-                throw new InvalidDataException("本地候选属于不同的发行资产。");
-        }
+            VerifyStagedSource(bundle, sourceFingerprint);
         VerifyReceipt(release, bundle, VerifyDirectory(bundle, release.Version, token));
+    }
+
+    internal static void VerifyStagedSource(string bundle, string? sourceFingerprint)
+    {
+        string source = bundle + ".source";
+        RequirePlainFileIfPresent(source);
+        if (sourceFingerprint == null || !ReleaseUpdate.IsSha256(sourceFingerprint) || !File.Exists(source) ||
+            new FileInfo(source).Length != sourceFingerprint.Length || File.ReadAllText(source) != sourceFingerprint)
+            throw new InvalidDataException("本地候选属于不同的发行资产。");
     }
 
     internal static void VerifyStagedLaunch(ReleaseUpdate release, string bundle) =>

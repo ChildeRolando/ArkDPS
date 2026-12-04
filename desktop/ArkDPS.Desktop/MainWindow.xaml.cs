@@ -216,7 +216,12 @@ public partial class MainWindow : Window
                 DesktopLog.Append(App.Verification, "failure.txt", ex.ToString(), App.StateDirectory);
                 await Quit(1);
             }
-            else if (App.UpdateLaunch?.ReadyPipe != null) { RecordUiError(ex); await Quit(1); }
+            else if (App.UpdateLaunch?.ReadyPipe != null)
+            {
+                App.UpdateVerification?.WriteFailure(ex);
+                RecordUiError(ex);
+                await Quit(1);
+            }
             else if (App.UpdateVerification is { } fixture) { fixture.WriteFailure(ex); await Quit(1); }
             else {MessageBox.Show(this,ex.Message,"ArkDPS 启动失败");await Quit(1);}
         }

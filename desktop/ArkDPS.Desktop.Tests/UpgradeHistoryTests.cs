@@ -140,6 +140,8 @@ internal static class UpgradeHistoryTests
         var host = new PortableUpdateHost(root);
         Check(host.ReadUpgradeContext(running) is { Target: not null, Notes: null, Previous: var previous } &&
             previous == old.Version, "old parent Previous=null recovers a fully verified root identity");
+        Check(host.ReadUpgradeContext(running + Path.DirectorySeparatorChar).Previous == old.Version,
+            "AppContext trailing directory separator resolves the sibling receipt");
         File.AppendAllText(Path.Combine(root, "ArkDPS.Desktop.exe"), "tamper");
         Check(host.ReadUpgradeContext(running).Previous == null, "unverifiable root identity cannot become the baseline");
         host.ReadUpgradeContext(root);
