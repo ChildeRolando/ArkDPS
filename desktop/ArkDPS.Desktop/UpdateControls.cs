@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
@@ -11,6 +12,11 @@ public partial class MainWindow
 {
     private ReleaseUpdate? availableUpdate;
     private StagedUpdate? stagedUpdate;
+    private ReleaseUpdate? offeredUpdate;
+    private readonly List<ReleaseUpdate> retiredUpdates = [];
+    private bool chooseReplacement;
+    private ReleaseUpdates? activeUpdateService;
+    private ReleaseVersion installedUpdateVersion;
     private CancellationTokenSource? updateDownloadCancellation;
     private bool manualUpdateCheck;
     private bool startingUpdate;
@@ -31,60 +37,121 @@ public partial class MainWindow
 
     private async Task CheckForUpdates(ReleaseUpdates updates, ReleaseVersion version, bool manual)
     {
-        if (startingUpdate || updateDownloadCancellation != null || stagedUpdate != null) return;
+        if (startingUpdate || manualUpdateCheck) return;
         if (manual)
         {
-            if (manualUpdateCheck) return;
             manualUpdateCheck = true;
             CheckUpdateButton.IsEnabled = false;
-            UpdateStatus.Text = "正在检查更新…";
+            SwitchUpdateButton.IsEnabled = false;
+            UpdateCheckStatus.Text = "正在检查更新…";
         }
         try
         {
-            var update = await updates.Check(version);
-            if (quitting || closingRequested || stagedUpdate != null || updateDownloadCancellation != null) return;
-            availableUpdate = update;
-            UpdateDownload.Content = "发现新版本 · 查看下载";
-            UpdateDownload.Visibility = update != null ? Visibility.Visible : Visibility.Collapsed;
-            UpdateDownload.ToolTip = update is { } newer ? $"发现新版本 v{newer.Version}" : null;
-            UpdateReleasePage.Visibility = UpdateDownload.Visibility;
-            UpdateAction.Visibility = Visibility.Collapsed;
-            if (update == null)
-            {
-                UpdateStatus.Text = manual ? "已是当前渠道的最新版本" : "";
-                return;
-            }
-            if (App.Verification == null && App.UpdateHost is { } host && update.CanDownload)
-            {
-                if (manual || !host.IsSuppressed(update))
-                    await DownloadUpdateAsync(updates, host, update);
-                else
-                    AllowUpdateRetry($"上次更新 v{update.Version} 未完成，当前版本可以继续使用。");
-                return;
-            }
-            UpdateStatus.Text = $"发现新版本 v{update.Version}";
+            var discovery = await updates.Check(version);
+            if (quitting || closingRequested || startingUpdate) return;
+            if (availableUpdate is { } current && !discovery.Contains(current))
+                RetireUpdate(current, $"v{current.Version} 的发行或资产已变化，原更新已失效。");
+
+            var latest = discovery.Latest(retiredUpdates);
+            if (availableUpdate == null && latest != null && !chooseReplacement)
+                SelectUpdate(updates, version, latest, manual);
+            else
+                OfferUpdate(latest);
+
+            UpdateCheckStatus.Text = manual && latest == null && !chooseReplacement
+                ? "已是当前渠道的最新版本" : "";
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error))
         {
-            if (manual && !quitting) UpdateStatus.Text = "暂时无法检查更新";
+            if (manual && !quitting) UpdateCheckStatus.Text = "暂时无法检查更新";
         }
         finally
         {
             if (manual)
             {
                 manualUpdateCheck = false;
-                if (!quitting && !closingRequested) CheckUpdateButton.IsEnabled = stagedUpdate == null;
+                if (!quitting && !closingRequested && !startingUpdate)
+                {
+                    CheckUpdateButton.IsEnabled = true;
+                    SwitchUpdateButton.IsEnabled = updateDownloadCancellation == null;
+                }
             }
         }
     }
 
+    private void OfferUpdate(ReleaseUpdate? latest)
+    {
+        offeredUpdate = latest != null && activeUpdateService?.IsWithdrawn(latest.Version) != true &&
+            (availableUpdate == null || !latest.SameCandidate(availableUpdate))
+            ? latest : null;
+        SwitchUpdateButton.Content = offeredUpdate is { } offer ? $"选择 v{offer.Version}" : "";
+        SwitchUpdateButton.Visibility = offeredUpdate != null ? Visibility.Visible : Visibility.Collapsed;
+        SwitchUpdateButton.IsEnabled = updateDownloadCancellation == null && !startingUpdate && !manualUpdateCheck;
+    }
+
+    private void SwitchUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (startingUpdate || manualUpdateCheck || updateDownloadCancellation != null || offeredUpdate is not { } offer ||
+            App.InstalledVersion is not { } installed) return;
+        var updates = activeUpdateService ?? ReleaseUpdates.Public;
+        if (updates.IsWithdrawn(offer.Version))
+        {
+            OfferUpdate(null);
+            _ = CheckForUpdates(updates, installed, manual: true);
+            return;
+        }
+        SelectUpdate(updates, installed, offer, manual: true);
+    }
+
+    private void SelectUpdate(ReleaseUpdates updates, ReleaseVersion installed, ReleaseUpdate target, bool manual)
+    {
+        availableUpdate = target;
+        activeUpdateService = updates;
+        installedUpdateVersion = installed;
+        stagedUpdate = null;
+        chooseReplacement = false;
+        OfferUpdate(null);
+        ResetUpdateNotes();
+        string label = $"发现 v{target.Version} · 查看更新说明";
+        UpdateDownload.Content = label;
+        UpdateDownload.ToolTip = label;
+        UpdateDownload.Visibility = Visibility.Visible;
+        UpdateNotesButton.Visibility = Visibility.Visible;
+        UpdateReleasePage.Visibility = Visibility.Visible;
+        UpdateAction.Visibility = Visibility.Collapsed;
+        UpdateStatus.Text = $"发现新版本 v{target.Version}";
+        if (App.Verification == null && App.UpdateHost is { } host && target.CanDownload)
+        {
+            if (manual || !host.IsSuppressed(target))
+                _ = DownloadUpdateAsync(updates, host, target);
+            else
+                AllowUpdateRetry($"上次更新 v{target.Version} 未完成，当前版本可以继续使用。");
+        }
+    }
+
+    private void RetireUpdate(ReleaseUpdate target, string reason)
+    {
+        if (!ReferenceEquals(target, availableUpdate)) return;
+        retiredUpdates.Add(target);
+        chooseReplacement = true;
+        availableUpdate = null;
+        stagedUpdate = null;
+        updateDownloadCancellation?.Cancel();
+        UpdateStatus.Text = reason;
+        UpdateAction.Visibility = Visibility.Collapsed;
+        UpdateDownload.Visibility = Visibility.Collapsed;
+        UpdateNotesButton.Visibility = Visibility.Collapsed;
+        UpdateReleasePage.Visibility = Visibility.Collapsed;
+        ResetUpdateNotes(reason);
+    }
+
     private async Task DownloadUpdateAsync(ReleaseUpdates updates, PortableUpdateHost host, ReleaseUpdate target)
     {
-        if (updateDownloadCancellation != null || stagedUpdate != null) return;
+        if (updateDownloadCancellation != null || stagedUpdate != null || !ReferenceEquals(target, availableUpdate)) return;
+        bool refreshCandidate = false;
         using var cancellation = new CancellationTokenSource();
         updateDownloadCancellation = cancellation;
-        CheckUpdateButton.IsEnabled = false;
-        UpdateDownload.Visibility = Visibility.Collapsed;
+        SwitchUpdateButton.IsEnabled = false;
         UpdateProgressBar.Visibility = Visibility.Visible;
         UpdateProgressBar.Value = 0;
         UpdateAction.Visibility = Visibility.Visible;
@@ -93,7 +160,7 @@ public partial class MainWindow
         UpdateStatus.Text = $"正在下载 v{target.Version}…";
         var progress = new Progress<UpdateProgress>(value =>
         {
-            if (updateDownloadCancellation != cancellation || closingRequested) return;
+            if (updateDownloadCancellation != cancellation || closingRequested || !ReferenceEquals(target, availableUpdate)) return;
             UpdateProgressBar.Value = value.Total > 0 ? 100.0 * value.Received / value.Total : 0;
             UpdateStatus.Text = value.Received == value.Total
                 ? $"正在校验 v{target.Version}…"
@@ -103,20 +170,36 @@ public partial class MainWindow
         });
         try
         {
-            stagedUpdate = await updates.StageAsync(target, host.Root, progress, cancellation.Token);
+            var staged = await updates.StageAsync(target, host.Root, progress, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (closingRequested || quitting || !ReferenceEquals(target, availableUpdate)) return;
+            stagedUpdate = staged with { NotesBinding = UpdateNotesBinding.Create(installedUpdateVersion, staged) };
+            UsePackageNotes(staged.Notes);
             UpdateStatus.Text = $"v{target.Version} 已就绪";
             UpdateAction.Content = "重启并更新";
             UpdateAction.IsEnabled = true;
-            UpdateDownload.Content = "更新已就绪";
+            UpdateDownload.Content = "更新已就绪 · 查看更新说明";
             UpdateDownload.Visibility = Visibility.Visible;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            AllowUpdateRetry("已取消本次下载");
+            if (ReferenceEquals(target, availableUpdate) && !closingRequested && !quitting)
+                AllowUpdateRetry("已取消本次下载");
+        }
+        catch (UpdateAssetConflictException error)
+        {
+            host.Log(error);
+            if (App.UpdateVerification != null) throw;
+            if (ReferenceEquals(target, availableUpdate))
+            {
+                RetireUpdate(target, $"v{target.Version} 的更新包与发行记录冲突，原更新已失效。");
+                refreshCandidate = true;
+            }
         }
         catch (UpdateRequiresManualDownloadException error)
         {
             host.Log(error);
+            if (!ReferenceEquals(target, availableUpdate)) return;
             UpdateStatus.Text = $"v{target.Version} 需要从发布页手动更新。";
             UpdateAction.Visibility = Visibility.Collapsed;
             if (App.UpdateVerification != null) throw;
@@ -124,6 +207,9 @@ public partial class MainWindow
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error))
         {
             host.Log(error);
+            if (!ReferenceEquals(target, availableUpdate)) return;
+            refreshCandidate = error is System.Net.Http.HttpRequestException
+                { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone };
             AllowUpdateRetry(error is System.IO.IOException && (error.HResult & 0xffff) is 39 or 112
                 ? "磁盘空间不足。请释放空间后重试。"
                 : $"无法准备 v{target.Version}。可以重试或查看发布页。");
@@ -133,8 +219,11 @@ public partial class MainWindow
         {
             updateDownloadCancellation = null;
             UpdateProgressBar.Visibility = Visibility.Collapsed;
-            if (!closingRequested && !quitting && App.UpdateVerification == null)
-                CheckUpdateButton.IsEnabled = stagedUpdate == null;
+            if (!closingRequested && !quitting)
+            {
+                SwitchUpdateButton.IsEnabled = !startingUpdate && !manualUpdateCheck;
+                if (refreshCandidate) _ = CheckForUpdates(updates, installedUpdateVersion, manual: true);
+            }
         }
     }
 
@@ -144,14 +233,6 @@ public partial class MainWindow
         UpdateAction.Content = "重试更新";
         UpdateAction.IsEnabled = true;
         UpdateAction.Visibility = Visibility.Visible;
-    }
-
-    private async void ShowUpdateClick(object sender, RoutedEventArgs e)
-    {
-        if (stagedUpdate != null)
-            await Navigate("settings");
-        else
-            OpenReleaseDownload(sender, e);
     }
 
     private async void UpdateActionClick(object sender, RoutedEventArgs e)
@@ -164,7 +245,7 @@ public partial class MainWindow
         else if (stagedUpdate != null)
             await ApplyStagedUpdateAsync(confirm: true);
         else if (App.UpdateHost is { } host && availableUpdate is { CanDownload: true } target)
-            await DownloadUpdateAsync(ReleaseUpdates.Public, host, target);
+            await DownloadUpdateAsync(activeUpdateService ?? ReleaseUpdates.Public, host, target);
     }
 
     private async Task ApplyStagedUpdateAsync(bool confirm)
@@ -174,13 +255,31 @@ public partial class MainWindow
             $"重启 ArkDPS 并更新到 v{update.Release.Version}？\n\n重启期间会暂停采集，进行中的战斗可能记录不完整。",
             "重启并更新", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK)
             return;
+        if (stagedUpdate is not { } confirmed || !ReferenceEquals(confirmed.Release, update.Release)) return;
+        update = confirmed;
         startingUpdate = true;
+        SwitchUpdateButton.IsEnabled = false;
         UpdateAction.IsEnabled = false;
         CheckUpdateButton.IsEnabled = false;
         UpdateStatus.Text = "正在保存设置并准备重启…";
         try
         {
-            await QuitForUpdate(() => host.StartHandoffAsync(update, App.LaunchArguments));
+            if (confirm && activeUpdateService is { } updates)
+            {
+                try
+                {
+                    var discovery = await updates.Check(installedUpdateVersion);
+                    if (!discovery.Contains(update.Release))
+                    {
+                        RetireUpdate(update.Release, $"v{update.Release.Version} 的发行或资产已变化，原更新已失效。");
+                        OfferUpdate(discovery.Latest(retiredUpdates));
+                        return;
+                    }
+                }
+                catch (Exception error) when (PortableUpdateHost.IsUpdateError(error)) { host.Log(error); }
+            }
+            if (!quitting && !closingRequested)
+                await QuitForUpdate(() => host.StartHandoffAsync(update, App.LaunchArguments));
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error) || error is BridgeCommandException)
         {
@@ -194,7 +293,8 @@ public partial class MainWindow
             {
                 startingUpdate = false;
                 UpdateAction.IsEnabled = true;
-                CheckUpdateButton.IsEnabled = stagedUpdate == null;
+                CheckUpdateButton.IsEnabled = !manualUpdateCheck;
+                SwitchUpdateButton.IsEnabled = true;
             }
         }
     }

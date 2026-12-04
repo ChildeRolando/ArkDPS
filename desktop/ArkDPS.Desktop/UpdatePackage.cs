@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace ArkDPS.Desktop;
 
@@ -52,6 +53,32 @@ internal static class UpdatePackage
 
     internal static void VerifyStagedLaunch(ReleaseUpdate release, string bundle) =>
         VerifyReceipt(release, bundle, VerifyDirectory(bundle, release.Version, default, verifyPayload: false));
+
+    internal static async Task<ReleaseNotesResult> ReadVerifiedReleaseNotes(ReleaseUpdate update, string bundle,
+        CancellationToken token)
+    {
+        try
+        {
+            byte[] manifest = ReadManifest(bundle);
+            VerifyReceipt(update, bundle, Convert.ToHexStringLower(SHA256.HashData(manifest)));
+            using var document = JsonDocument.Parse(manifest);
+            string expected = document.RootElement.Get("files").Text(ReleaseNotes.PackagePath);
+            if (!ReleaseUpdate.IsSha256(expected))
+                return new(null, null, "已校验的更新包未包含更新说明，区间内可能缺少内容。");
+            string path = PackagePath(bundle, ReleaseNotes.PackagePath);
+            RequirePlainDirectoryIfPresent(Path.GetDirectoryName(path)!);
+            RequirePlainFileIfPresent(path);
+            await using var stream = File.OpenRead(path);
+            var bytes = await ReleaseNotes.ReadBounded(stream, ReleaseNotes.MaximumBytes, token).ConfigureAwait(false);
+            if (string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), expected, StringComparison.OrdinalIgnoreCase))
+                return ReleaseNotes.Parse(bytes, update, token);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            token.ThrowIfCancellationRequested();
+        }
+        return new(null, null, "无法读取或核实包内更新说明，区间内可能缺少内容。");
+    }
 
     private static void VerifyReceipt(ReleaseUpdate release, string bundle, string manifestHash)
     {

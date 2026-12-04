@@ -1747,6 +1747,7 @@ public partial class MainWindow : Window
         recoveryCancellation.Cancel();
         UpdateEventCaptureControl();
         updateDownloadCancellation?.Cancel();
+         CancelNotesRequest();
         poll.Stop();save.Stop();SideAttachmentTimer.Stop();
         // Exit must never depend on a healthy worker or on a dialog. Every step is
         // bounded and failures are logged; the window closes even if cleanup stalls.

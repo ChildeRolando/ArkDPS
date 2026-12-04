@@ -12,7 +12,8 @@ namespace ArkDPS.Desktop;
 internal enum PortableLaunchKind { Selected, Probe, Activate, Recover }
 
 internal sealed record PortableLaunch(
-    PortableLaunchKind Kind, string[] Arguments, string? ReadyPipe = null, string? Message = null);
+    PortableLaunchKind Kind, string[] Arguments, string? ReadyPipe = null, string? Message = null,
+    UpdateNotesBinding? Notes = null);
 
 /// <summary>Selects a complete bundle without replacing a running executable or moving user state.</summary>
 internal sealed class PortableUpdateHost(string root)
@@ -32,9 +33,11 @@ internal sealed class PortableUpdateHost(string root)
     private string ControlDirectory => Path.Combine(Root, ControlFolder);
     private string SelectionFile => Path.Combine(ControlDirectory, "selection.json");
 
-    private sealed record Selection(ReleaseUpdate? Current, ReleaseUpdate? Previous, string? FailedDigest);
+    private sealed record Selection(ReleaseUpdate? Current, ReleaseUpdate? Previous, string? FailedDigest,
+        UpdateNotesBinding? Notes = null);
     private sealed record Handoff(
-        ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments);
+        ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments,
+        UpdateNotesBinding? Notes = null);
 
     internal static PortableUpdateHost? Find(string directory)
     {
@@ -115,7 +118,7 @@ internal sealed class PortableUpdateHost(string root)
     {
         using var server = NewPipe(out var pipe);
         using var current = Process.GetCurrentProcess();
-        var handoff = new Handoff(update.Release, current.Id, StartedAt(current), pipe, arguments);
+        var handoff = new Handoff(update.Release, current.Id, StartedAt(current), pipe, arguments, update.NotesBinding);
         string source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         using var helper = Start(source, ApplyOption, handoff);
         using var deadline = new CancellationTokenSource(HandoffTimeout);
@@ -168,9 +171,9 @@ internal sealed class PortableUpdateHost(string root)
             await StartCheckedAsync(bundle, PortableLaunchKind.Activate, request.Arguments, child =>
             {
                 UpdateFixture.InterruptIfRequested(request.Arguments, child.Id);
-                WriteSelection(new Selection(request.Target, prior.Current, null));
+                WriteSelection(new Selection(request.Target, prior.Current, null, request.Notes));
                 selectionChanged = true;
-            }, waitForExit: false);
+            }, waitForExit: false, notes: request.Notes);
             WriteUpdateEvent($"event=activated target={request.Target.Version}");
             PruneVersions(request.Target, prior.Current);
         }
@@ -210,7 +213,7 @@ internal sealed class PortableUpdateHost(string root)
             catch (Exception error) when (IsUpdateError(error)) { return false; }
         }
         if (IsRunning(selection.Current)) return selection;
-        if (IsRunning(selection.Previous)) return selection with { Current = selection.Previous, Previous = null };
+        if (IsRunning(selection.Previous)) return selection with { Current = selection.Previous, Previous = null, Notes = null };
         return new(null, null, selection.FailedDigest);
     }
 
@@ -225,10 +228,11 @@ internal sealed class PortableUpdateHost(string root)
     }
 
     private static async Task StartCheckedAsync(
-        string directory, PortableLaunchKind kind, string[] arguments, Action<Process>? commit, bool waitForExit)
+        string directory, PortableLaunchKind kind, string[] arguments, Action<Process>? commit, bool waitForExit,
+        UpdateNotesBinding? notes = null)
     {
         using var server = NewPipe(out var pipe);
-        using var child = Start(directory, ChildOption, new PortableLaunch(kind, arguments, pipe));
+        using var child = Start(directory, ChildOption, new PortableLaunch(kind, arguments, pipe, Notes: notes));
         try
         {
             using var deadline = new CancellationTokenSource(StartTimeout);
@@ -336,7 +340,11 @@ internal sealed class PortableUpdateHost(string root)
                     !string.Equals(version, retained, StringComparison.OrdinalIgnoreCase))
                 {
                     TryDeleteDirectory(version);
-                    if (!Directory.Exists(version)) File.Delete(version + ".receipt");
+                    if (!Directory.Exists(version))
+                    {
+                        File.Delete(version + ".receipt");
+                        File.Delete(version + ".source");
+                    }
                 }
             }
         }

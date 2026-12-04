@@ -1808,13 +1808,13 @@ public partial class MainWindow
 
         const string releases = """
             [
-              {"tag_name":"v1.0.0-rc.10","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.10-win-x64.zip","state":"uploaded"}]},
-              {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-1.0.0-win-x64.zip","state":"uploaded","id":123,"size":250,"digest":"sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"}]},
-              {"tag_name":"v1.0.0-rc.9","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.9-win-x64.zip","state":"uploaded"}]},
-              {"tag_name":"v2.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-2.0.0-rc.1-win-x64.zip","state":"uploaded"}]},
-              {"tag_name":"v3.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-3.0.0-win-x64-snapshot.zip","state":"uploaded"}]},
-              {"tag_name":"v4.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-4.0.0-win-x64.zip","state":"new"}]},
-              {"tag_name":"v5.0.0","draft":true,"prerelease":false,"assets":[{"name":"ArkDPS-5.0.0-win-x64.zip","state":"uploaded"}]}
+              {"id":65,"tag_name":"v1.0.0-rc.10","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.10-win-x64.zip","state":"uploaded"}]},
+              {"id":212,"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-1.0.0-win-x64.zip","state":"uploaded","id":123,"size":250,"digest":"sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"}]},
+              {"id":451,"tag_name":"v1.0.0-rc.9","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-1.0.0-rc.9-win-x64.zip","state":"uploaded"}]},
+              {"id":596,"tag_name":"v2.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"ArkDPS-2.0.0-rc.1-win-x64.zip","state":"uploaded"}]},
+              {"id":741,"tag_name":"v3.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-3.0.0-win-x64-snapshot.zip","state":"uploaded"}]},
+              {"id":886,"tag_name":"v4.0.0","draft":false,"prerelease":false,"assets":[{"name":"ArkDPS-4.0.0-win-x64.zip","state":"new"}]},
+              {"id":1017,"tag_name":"v5.0.0","draft":true,"prerelease":false,"assets":[{"name":"ArkDPS-5.0.0-win-x64.zip","state":"uploaded"}]}
             ]
             """;
         static HttpResponseMessage ReleaseList(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
@@ -1822,19 +1822,19 @@ public partial class MainWindow
         var updates = new ReleaseUpdates(data);
         var stable = new ReleaseVersion(1, 0, 0, 0);
         var rc = new ReleaseVersion(1, 0, 0, 9);
-        Require(await updates.Check(stable) == null && await updates.Check(new(1, 0, 1, 0)) == null &&
-                await updates.Check(new(0, 9, 0, 0)) is { CanDownload: true, AssetId: 123, Size: 250 } stableUpdate &&
+        Require((await updates.Check(stable)).Latest([]) == null && (await updates.Check(new(1, 0, 1, 0))).Latest([]) == null &&
+                (await updates.Check(new(0, 9, 0, 0))).Latest([]) is { CanDownload: true, AssetId: 123, Size: 250 } stableUpdate &&
                 stableUpdate.Version == stable &&
                 stableUpdate.Sha256 == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
             "stable channel update filtering and digest");
-        Require(await updates.Check(rc) is { CanDownload: false } rcUpdate &&
+        Require((await updates.Check(rc)).Latest([]) is { CanDownload: false } rcUpdate &&
                 rcUpdate.Version == new ReleaseVersion(2, 0, 0, 1), "RC channel update filtering and browser fallback");
         using var rcData = new HttpClient(new ReleaseFixture(() => Task.FromResult(ReleaseList(releases
             .Replace("v2.0.0-rc.1", "v0.2.0-rc.1").Replace("v1.0.0\"", "v0.1.0\"")))));
-        Require((await new ReleaseUpdates(rcData).Check(rc))?.Version == new ReleaseVersion(1, 0, 0, 10), "numeric RC precedence");
+        Require((await new ReleaseUpdates(rcData).Check(rc)).Latest([])?.Version == new ReleaseVersion(1, 0, 0, 10), "numeric RC precedence");
         using var stableData = new HttpClient(new ReleaseFixture(() => Task.FromResult(
             ReleaseList(releases.Replace("v2.0.0-rc.1", "v0.2.0-rc.1")))));
-        Require((await new ReleaseUpdates(stableData).Check(new(1, 0, 0, 10)))?.Version == stable, "RC to stable promotion");
+        Require((await new ReleaseUpdates(stableData).Check(new(1, 0, 0, 10))).Latest([])?.Version == stable, "RC to stable promotion");
 
         var fullDigest = "sha256:" + new string('a', 64);
         var layeredDigest = "sha256:" + new string('b', 64);
@@ -1849,7 +1849,7 @@ public partial class MainWindow
             {
                 new
                 {
-                    tag_name = "v" + stable, draft = false, prerelease = false,
+                    id = 42, tag_name = "v" + stable, draft = false, prerelease = false,
                     assets = new[]
                     {
                         new { name = ReleaseUpdate.AssetName(stable), state = "uploaded", id = 123, size = 250,
@@ -1860,7 +1860,7 @@ public partial class MainWindow
                 },
             });
             using var fixtureClient = new HttpClient(new ReleaseFixture(() => Task.FromResult(ReleaseList(assets))));
-            return await new ReleaseUpdates(fixtureClient).Check(new(0, 9, 0, 0));
+            return (await new ReleaseUpdates(fixtureClient).Check(new(0, 9, 0, 0))).Latest([]);
         }
 
         var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1882,6 +1882,29 @@ public partial class MainWindow
                 ReleaseUpdates.DownloadPage(stable) == "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0",
                 "missing or incorrect release download action");
 
+            UpdateDownload.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(updateNotesWindow is { IsVisible: true } && updateNotesWindow.Owner == this,
+                "the notice did not open the modeless release notes");
+            var firstNotesWindow = updateNotesWindow!;
+            if (notesRequest != null)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (notesRequest != null) await Task.Delay(20, deadline.Token);
+            }
+            var title = (TextBlock)firstNotesWindow.FindName("RangeTitle");
+            var notesStatus = (TextBlock)firstNotesWindow.FindName("NotesStatus");
+            Require(title.Text == "v0.9.0 → v1.0.0 的更新内容" &&
+                notesStatus.Text.Contains("暂不可用") && ((Button)firstNotesWindow.FindName("RetryNotes")).IsVisible,
+                "missing sidecar did not render its interval, gap and retry");
+            Screenshot.Window(firstNotesWindow, Path.Combine(output, "update-notes-missing-sidecar.png"));
+            firstNotesWindow.Close();
+
+            Require(UpdateNotesButton.Visibility == Visibility.Visible, "settings did not expose release notes");
+            UpdateNotesButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(updateNotesWindow is { IsVisible: true } && !ReferenceEquals(updateNotesWindow, firstNotesWindow),
+                "settings did not reopen the same release notes view");
+            updateNotesWindow!.Close();
+
             foreach (var failure in new Func<Task<HttpResponseMessage>>[]
             {
                 () => Task.FromException<HttpResponseMessage>(new HttpRequestException("offline")),
@@ -1895,15 +1918,19 @@ public partial class MainWindow
                 await CheckForUpdates(failedUpdates, stable, manual: false);
                 Require(UpdateStatus.Text == "", "automatic check exposed a network failure");
                 await CheckForUpdates(failedUpdates, stable, manual: true);
-                Require(UpdateStatus.Text == "暂时无法检查更新" && CheckUpdateButton.IsEnabled, "manual failure feedback");
+                Require(UpdateCheckStatus.Text == "暂时无法检查更新" && CheckUpdateButton.IsEnabled, "manual failure feedback");
             }
         }
         finally
         {
             poll.Stop();
+            updateNotesWindow?.Close();
             availableUpdate = null;
             UpdateDownload.Visibility = Visibility.Collapsed;
             UpdateDownload.ToolTip = null;
+            UpdateNotesButton.Visibility = Visibility.Collapsed;
+            UpdateReleasePage.Visibility = Visibility.Collapsed;
+            UpdateCheckStatus.Text = "";
             UpdateStatus.Text = "";
             CheckUpdateButton.IsEnabled = false;
         }
@@ -2155,7 +2182,7 @@ public partial class MainWindow
                 await new ReleaseUpdates(failed).StageAsync(rejected, portable, null, CancellationToken.None);
                 throw new InvalidOperationException("invalid update package was accepted");
             }
-            catch (Exception error) when (error is InvalidDataException or UpdateRequiresManualDownloadException)
+            catch (Exception error) when (error is InvalidDataException or UpdateRequiresManualDownloadException or UpdateAssetConflictException)
             {
                 RequireNoStage(portable, rejected);
                 Require(!File.Exists(Path.Combine(portable, "outside.txt")), "invalid update package changed the portable install");
