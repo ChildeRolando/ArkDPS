@@ -1908,7 +1908,10 @@ public partial class MainWindow
             Screenshot.Window(firstNotesWindow, Path.Combine(output, "update-notes-missing-sidecar.png"));
             firstNotesWindow.Close();
 
-            Require(UpdateNotesButton.Visibility == Visibility.Visible, "settings did not expose release notes");
+            if (App.InstalledVersion == null) InitializeReleaseUpdates(new(0, 9, 0, 0), offline: true);
+            await Navigate("settings");
+            await Settle();
+            Require(UpdateNotesButton.IsVisible, "settings did not expose release notes");
             UpdateNotesButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Require(updateNotesWindow is { IsVisible: true } settingsNotes &&
                 !ReferenceEquals(settingsNotes, firstNotesWindow) && NotesText(settingsNotes) == noticeNotes,
@@ -1940,6 +1943,7 @@ public partial class MainWindow
             UpdateDownload.ToolTip = null;
             UpdateNotesButton.Visibility = Visibility.Collapsed;
             UpdateReleasePage.Visibility = Visibility.Collapsed;
+            if (App.InstalledVersion == null) ReleaseSettings.Visibility = Visibility.Collapsed;
             UpdateCheckStatus.Text = "";
             UpdateStatus.Text = "";
             CheckUpdateButton.IsEnabled = false;
@@ -2390,8 +2394,6 @@ public partial class MainWindow
         await Settle();
         VerifyConnectionSettings();
         checks.Add("connection form fills resolved targets, preserves manual input and avoids stale detection or permanent auto-target preferences");
-        await VerifyReleaseUpdates(output);
-        checks.Add("release channel, shared request, network failures and verified update staging with mock HTTP");
         foreach(var placement in restoredLayout.Get("huds").Items())
         {
             Require(Huds.TryGetValue(placement.Text("panel_id"),out var hud) && hud is not null,
@@ -3196,6 +3198,9 @@ public partial class MainWindow
         checks.Add("reconnected worker in the lobby keeps the last battle visible until a new sample arrives");
         var disk=JsonDocument.Parse(File.ReadAllText(Path.Combine(App.BridgeArguments[App.BridgeArguments.IndexOf("--state-dir")+1],"layout.json")));
         Require(disk.RootElement.Text("theme")==Theme.Babel,"theme persistence");checks.Add("shared v3 layout saved: Babel theme / locked HUD / 83% opacity / physical geometry");
+        // The notes windows activate their owner when closed. Open them after the foreground and pointer checks.
+        await VerifyReleaseUpdates(output);
+        checks.Add("notice and settings release notes, release channel, shared request, network failures and verified update staging with mock HTTP");
         File.WriteAllText(Path.Combine(output,"receipt.json"),JsonSerializer.Serialize(new{stack="C# / .NET 10 / WPF",transport="parent-child stdio JSON Lines",dotnet=Environment.Version.ToString(),protocol=BridgeClient.Version,offline=true,worker_runtime=bridge?.Hello,checks,restored_layout=restoredLayout,restored_connection=restoredConnection,layout=State.Get("layout"),limitations=new[]{"Synthetic data only; no MuMu / game input acceptance",trayEvidence}},new JsonSerializerOptions{WriteIndented=true}));
         await Quit();
     }
