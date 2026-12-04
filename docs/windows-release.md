@@ -57,9 +57,9 @@ worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还�
 
 包内只激活 `collector/assets/game-assets.json` 指向的完整版本。发行清单 `game_assets.version` 为该清单内容 SHA-256；所有引用文件、来源声明与许可仍纳入发行文件摘要。`collector/game-assets-build.json` 保存实际选择、被拒候选、覆盖和维护告警，随应用层进入完整包与增量包。构建输出另有 `<完整ZIP文件名>.game-assets.json`，绑定源码 HEAD、素材版本、完整/增量 ZIP 摘要及相同构建回执。这些报告属于维护域，产品不读取其告警，不新增素材诊断入口。
 
-旧/部分素材允许构建成功；覆盖未证实仍报告 `degraded` 和 `expected: null`，成功打包不证明已覆盖最新游戏资源。增量共享策略保持协议 1：素材清单、名称、图集或坐标文件只要处于共享层，就必须逐项匹配**目标**摘要才能复用；任何缺失、损坏或变化均走既有完整包回退。重启后 Python 核对整份目标快照，WPF 固定同版文件并消费其图集描述，不热替换缓存。
+旧/部分素材允许构建成功；覆盖未证实仍报告 `degraded` 和 `expected: null`，成功打包不证明已覆盖最新游戏资源。声明覆盖的候选必须包含全部类别的预期 ID、匹配/缺失/冲突划分及一致状态，匹配项还须具备实际名称、头像（关卡可用别名）和已验证来源证据；矛盾声明按坏候选回退。构建回执合并清单告警与所选快照实际缺名/缺头像，按问题和回退去重并保留类别、ID、来源及回退；默认旧快照的已知缺项同样报告。增量共享策略保持协议 1：素材清单、名称、图集或坐标文件只要处于共享层，就必须逐项匹配**目标**摘要才能复用；任何缺失、损坏或变化均走既有完整包回退。重启后 Python 核对整份目标快照，WPF 固定同版文件并消费其图集描述，不热替换缓存。
 
-`python -m pytest tests/test_game_assets_package.py -q --basetemp runtime/asset-package-validation` 使用自有运行时替身运行真实打包/ZIP 路径和真实无窗口 Windows 更新器，覆盖仅名称、仅头像、仅关卡、坐标变化、共享文件缺失/损坏、完全相同素材、坏候选和首次空库回退。新进程验证 Python/WPF 目标版本、头像像素、历史/JSON 与离屏 PNG；场景目录的 `receipt.json`、`reader.stdout.txt`、`reader.stderr.txt` 和 `installed-target.png` 是离线证据。替身可验证载荷和读取一致性，不代表真实程序启动事务、UAC、游戏采集或交互验收通过；这些继续遵循现有隔离 Windows 发布门禁。
+`python -m pytest tests/test_game_assets_package.py -q --basetemp runtime/asset-package-validation` 使用自有运行时替身运行真实打包/ZIP 路径和真实无窗口 Windows 更新器，覆盖仅名称、仅头像、仅关卡、坐标变化、共享文件缺失/损坏、完全相同素材、坏候选和首次空库回退。Python 新进程从安装目录导入包内实际 reader，WPF 新进程核对目标版本、头像像素与离屏 PNG；历史/JSON 投影在 pytest 进程核对。场景目录的 `receipt.json`、`reader.*.txt`、`python-reader.*.txt` 和 `installed-target.png` 是离线证据。替身可验证载荷和读取一致性，不代表真实程序启动事务、UAC、游戏采集或交互验收通过；这些继续遵循现有隔离 Windows 发布门禁。
 
 ### 更新说明与发行回执
 

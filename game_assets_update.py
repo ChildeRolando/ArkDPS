@@ -70,6 +70,15 @@ def _warn_key(warning):
             warning['reason'])
 
 
+def _merge_warning_reports(reports):
+    merged = {}
+    for warning in reports:
+        key = (*_warn_key(warning), warning['fallback'])
+        prior = merged.setdefault(key, dict(warning))
+        prior['sources'] = sorted(set(prior['sources']) | set(warning['sources']))
+    return [merged[key] for key in sorted(merged)]
+
+
 def _validate_source_refs(refs, sources, native_id):
     if any(ref not in sources or sources[ref].get('availability') == 'unverified' for ref in refs):
         raise ValueError(f'unverified asset source: {native_id}')
@@ -86,6 +95,7 @@ class _Previous:
         self.atlases = {}
         self.uncategorized_portraits = set()
         self.warnings = set()
+        self.warning_reports = []
         self.invalid = self.root is not None
         self.primary_invalid = False
         if self.root is None:
@@ -178,14 +188,14 @@ class _Previous:
             if 'paths' in record and 'inputs' not in record and 'sha256' not in record:
                 record['inputs'] = {name: header['files'][name] for name in record['paths']
                                     if name in header['files']}
-        warnings = {_warn_key(warning) for warning in header.get('warnings', [])}
         stage_aliases = [native_id for category, native_id, field in values
                         if (category, field) == ('stage', 'alias')]
-        warnings.update(_warn_key(warning) for warning in
-                        _missing(values, origins, {}, {'stage': stage_aliases}, set()))
+        reports = _merge_warning_reports([*header.get('warnings', []),
+            *_missing(values, origins, {}, {'stage': stage_aliases}, set())])
+        warnings = {_warn_key(warning) for warning in reports}
         return dict(manifest=manifest, version=snapshot.version, values=values, origins=origins,
                     sources=sources, atlases=atlases, uncategorized_portraits=uncategorized,
-                    warnings=warnings, invalid=False)
+                    warnings=warnings, warning_reports=reports, invalid=False)
 
     def fallback(self):
         return dict(kind='previous_snapshot' if self.manifest else 'empty_catalog',
@@ -790,6 +800,49 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
     return result
 
 
+def _validate_package_coverage(header, snapshot):
+    coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
+    # Older snapshots explicitly leave target coverage unknown.
+    if coverage == {'status': 'unverified', 'expected': None}:
+        return
+    if (not isinstance(coverage, dict) or set(coverage) != {'status', 'categories'}
+            or not isinstance(coverage['categories'], dict)
+            or set(coverage['categories']) != set(CATEGORIES)):
+        raise ValueError('invalid asset coverage report: expected all categories')
+    expected, verified, conflicts = {}, set(), set()
+    for category, row in coverage['categories'].items():
+        if not isinstance(row, dict) or set(row) != {'status', 'expected', 'matched', 'missing', 'conflicts'}:
+            raise ValueError(f'invalid asset coverage category: {category}')
+        for field in ('expected', 'matched', 'missing', 'conflicts'):
+            ids = row[field]
+            if ids is None and field in ('expected', 'missing'):
+                continue
+            if not isinstance(ids, list):
+                raise ValueError(f'invalid asset coverage {field}: {category}')
+            _expected_ids({category: ids})
+        if row['expected'] is not None:
+            expected[category] = set(row['expected'])
+        conflicts.update((category, native_id, 'display') for native_id in row['conflicts'])
+        for native_id in row['matched']:
+            display = category, native_id, 'display'
+            if category == 'stage':
+                alias = category, native_id, 'alias'
+                keys = [display] if _has_value(display, snapshot.values) else [
+                    alias, ('stage', snapshot.values.get(alias), 'display')]
+            else:
+                keys = [display, (category, native_id, 'portrait')]
+            for key in keys:
+                refs = snapshot.origins.get(key, ())
+                if (not _has_value(key, snapshot.values) or not refs or any(
+                        snapshot.sources[ref].get('availability') != 'verified'
+                        or not SHA256.fullmatch(str(snapshot.sources[ref].get('sha256', '')))
+                        for ref in refs)):
+                    raise ValueError(f'asset coverage match has no verified evidence: {category}/{native_id}')
+                verified.add(key)
+    if coverage != _coverage(expected, snapshot.values, verified, conflicts):
+        raise ValueError('asset coverage status or ID partitions are inconsistent')
+
+
 def stage_game_assets(destination, *, previous_root, candidate_root=None):
     """Stage one validated snapshot for a package, without modifying its sources.
 
@@ -815,13 +868,12 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
                 # the complete Python/WPF reader checks, then validate the copy.
                 previous = _Previous(None)
                 previous.root = root.resolve()
-                previous._load(manifest)
+                previous.__dict__.update(previous._load(manifest))
                 raw = _member(root, manifest).read_bytes()
                 header = _json(raw)
-                coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
-                if (not isinstance(coverage, dict) or coverage.get('status') not in
-                        ('verified', 'partial', 'unverified') or not isinstance(header.get('warnings', []), list)):
-                    raise ValueError('invalid asset coverage or warning report')
+                _validate_package_coverage(header, previous)
+                if not isinstance(header.get('warnings', []), list):
+                    raise ValueError('invalid asset warning report')
                 files = header['files']
                 legacy = {f'vendor/ark-source/game_data/catalogs/{name}_names.json'
                           for name in ('char', 'enemy', 'trap', 'stage')}
@@ -850,8 +902,11 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
             (staging / 'update-report.json').unlink()
             selected = 'empty_catalog'
             header = _json((staging / MANIFESTS[0]).read_bytes())
-        version = read_snapshot(staging, MANIFESTS[0]).version
-        warnings = list(header.get('warnings', []))
+        snapshot = _Previous(staging)
+        if snapshot.invalid:
+            raise ValueError('invalid staged asset snapshot')
+        version = snapshot.version
+        warnings = list(snapshot.warning_reports)
         warnings.extend(_warning('snapshot_rejected', ('catalog', None, ''), [],
                                  item['reason'], selected) for item in rejected)
         coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
@@ -859,7 +914,8 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
             warnings.append(_warning('coverage_unverified', ('catalog', None, ''), [],
                                      'target coverage is not proven', selected))
         receipt = dict(version=version, manifest=MANIFESTS[0], manifest_sha256=version,
-                       selection=selected, rejected=rejected, coverage=coverage, warnings=warnings,
+                       selection=selected, rejected=rejected, coverage=coverage,
+                       warnings=_merge_warning_reports(warnings),
                        status='degraded' if rejected or warnings else 'ready')
         # The bundle is still private build staging. Only the canonical selected
         # manifest is installed, so a broken secondary cannot win at restart.

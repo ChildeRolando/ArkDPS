@@ -109,6 +109,7 @@ jobs:
             runtime/ci-build/*.game-assets.json
             runtime/ci-regression/test_zip_update_uses_target_ha*/receipt.json
             runtime/ci-regression/test_zip_update_uses_target_ha*/reader.*.txt
+            runtime/ci-regression/test_zip_update_uses_target_ha*/python-reader.*.txt
             runtime/ci-regression/test_zip_update_uses_target_ha*/installed-target.png
             runtime/ci-regression/test_zip_update_uses_target_ha*/output/*.game-assets.json
             runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json

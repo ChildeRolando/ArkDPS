@@ -1,11 +1,13 @@
 """Real ZIP/manifest paths and the headless Windows updater, with owned runtimes."""
 from hashlib import sha256
 from io import BytesIO
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -15,10 +17,12 @@ from battle_history import BattleRecord
 from battle_share import json_bytes
 from desktop_bridge import DesktopState
 import game_assets
-from game_assets_update import stage_game_assets
+from game_asset_sources import CATEGORIES
+from game_assets_update import stage_game_assets, update_game_assets
 from sample_data import sample
 from test_battle_history import record
-from test_game_assets import OPERATOR, STAGE, write_snapshot
+from test_game_assets import OPERATOR, PNG, STAGE, write_snapshot
+from test_game_assets_update import TARGET, lock, stage
 from test_native_hooks_package import fake_build_environment, package, ROOT
 
 
@@ -100,6 +104,8 @@ def desktop_package_runner():
 
 def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None):
     env = fake_build_environment(tmp_path, monkeypatch)
+    # Execute the shipped reader after extraction, not an empty fixture module.
+    shutil.copyfile(ROOT / 'game_assets.py', env.root / 'game_assets.py')
     if bundled is not None:
         stage_game_assets(env.root, previous_root=bundled)
     # Real updater bootstrap validation still applies, even to owned text runtimes.
@@ -156,6 +162,125 @@ def test_full_package_records_real_fallback_and_never_ships_bad_candidate(tmp_pa
             raw = archive.read('ArkDPS/' + name)
             assert sha256(raw).hexdigest() == digest
             assert raw != b'bad candidate pixels'
+
+
+def verified_candidate(root):
+    root.mkdir()
+    candidate = root / 'candidate'
+    expected = {category: [] for category in CATEGORIES}
+    expected.update(operator=[OPERATOR], stage=[STAGE, 'fixture_01#f#'])
+    result = update_game_assets(TARGET, [
+        lock(root, 'characters', 'characters', {OPERATOR: {'name': 'Verified name'}}),
+        lock(root, 'portrait.png', 'portrait', PNG, category='operator', id=OPERATOR),
+        lock(root, 'stages', 'stages', stage('Verified stage')),
+    ], candidate, expected=expected)
+    assert result['coverage']['status'] == 'verified' and not result['warnings']
+    return candidate, result
+
+
+@pytest.mark.parametrize('fault', ['no_expected_manifest', 'missing_category', 'unknown_category',
+    'missing_expected', 'wrong_category_status', 'wrong_total_status', 'duplicate_id',
+    'unexpected_match', 'overlapping_conflict', 'missing_partition', 'missing_name',
+    'missing_portrait', 'missing_provenance'])
+def test_full_package_rejects_unproven_or_inconsistent_coverage(tmp_path, monkeypatch, fault):
+    candidate, _ = verified_candidate(tmp_path / 'inputs')
+    old = tmp_path / 'old'
+    old_version = write_snapshot(old)
+    before = (old / game_assets.MANIFESTS[0]).read_bytes()
+    def damage(header):
+        coverage = header['coverage']
+        row = coverage['categories']['operator']
+        if fault == 'no_expected_manifest':
+            header['coverage'] = {'status': 'verified', 'expected': None}
+        elif fault == 'missing_category':
+            del coverage['categories']['npc']
+        elif fault == 'unknown_category':
+            coverage['categories']['unknown'] = coverage['categories']['npc']
+        elif fault == 'missing_expected':
+            row['expected'] = None
+        elif fault == 'wrong_category_status':
+            row['status'] = 'partial'
+        elif fault == 'wrong_total_status':
+            coverage['status'] = 'partial'
+        elif fault == 'duplicate_id':
+            row['expected'].append(OPERATOR)
+        elif fault == 'unexpected_match':
+            row['expected'] = []
+        elif fault == 'overlapping_conflict':
+            row['conflicts'] = [OPERATOR]
+        elif fault == 'missing_partition':
+            row['matched'] = []
+        elif fault == 'missing_name':
+            path = candidate / header['unit_catalogs']['operator']
+            path.write_text(json.dumps({OPERATOR: {'name': ''}}))
+        elif fault == 'missing_portrait':
+            header['atlases'] = []
+        else:
+            header['provenance']['operator'][OPERATOR]['portrait'] = []
+    rewrite(candidate, damage)
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'previous_snapshot' and receipt['version'] == old_version
+    assert receipt['rejected'][0]['selection'] == 'candidate'
+    assert receipt['status'] == 'degraded' and receipt['coverage']['status'] == 'unverified'
+    assert (old / game_assets.MANIFESTS[0]).read_bytes() == before
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        assert archive.read('ArkDPS/collector/assets/game-assets.json') == before
+
+
+def test_full_package_keeps_verified_coverage_with_expected_ids_and_evidence(tmp_path, monkeypatch):
+    candidate, result = verified_candidate(tmp_path / 'inputs')
+    bundle, _ = build_owned_package(tmp_path, monkeypatch, candidate)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'candidate' and receipt['version'] == result['version']
+    assert receipt['coverage'] == result['coverage'] and receipt['status'] == 'ready'
+    assert receipt['warnings'] == []
+
+
+def test_empty_verified_claim_uses_minimal_first_install_fallback(tmp_path, monkeypatch):
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [], candidate)
+    assert result['coverage']['status'] == 'unverified'
+    rewrite(candidate, lambda header: header.update(coverage={'status': 'verified', 'expected': None}))
+    bundle, _ = build_owned_package(tmp_path, monkeypatch, candidate)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'empty_catalog' and receipt['rejected']
+    assert receipt['coverage']['status'] == 'unverified' and receipt['status'] == 'degraded'
+    assert game_assets.load_snapshot(bundle / 'collector').version == receipt['version']
+
+
+def test_partial_candidate_keeps_coverage_and_deduplicates_existing_warnings(tmp_path, monkeypatch):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    write_snapshot(old)
+    result = update_game_assets(TARGET, [], candidate, previous_root=old,
+                               expected={'operator': [OPERATOR, 'char_missing']})
+    bundle, _ = build_owned_package(tmp_path, monkeypatch, candidate)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'candidate' and receipt['coverage'] == result['coverage']
+    assert receipt['status'] == 'degraded'
+    missing = [w for w in receipt['warnings'] if w['code'].startswith('missing_')]
+    assert len(missing) == 7  # Five retained units lack portraits; the expected new unit lacks both.
+    assert {(w['code'], w['id'], w['fallback']) for w in missing if w['id'] == 'char_missing'} == {
+        ('missing_name', 'char_missing', 'native_id'), ('missing_portrait', 'char_missing', 'placeholder')}
+    assert len({(w['code'], w['category'], w['id'], w['reason'], w['fallback']) for w in missing}) == 7
+
+
+def test_default_full_package_reports_existing_missing_names_and_portraits(tmp_path, monkeypatch):
+    bundle, output = build_owned_package(tmp_path, monkeypatch, None, ROOT)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'bundled' and receipt['status'] == 'degraded'
+    assert receipt['version'] == '9e4ea0abcfc68e10d7a5dc0deb254ca766c68c18628487a527ef869e335d610a'
+    missing = [warning for warning in receipt['warnings'] if warning['code'].startswith('missing_')]
+    assert Counter(w['code'] for w in missing) == {'missing_portrait': 433, 'missing_name': 171}
+    assert len({(w['code'], w['category'], w['id'], w['reason'], w['fallback']) for w in missing}) == 604
+    by_id = {(w['code'], w['id']): w for w in missing}
+    assert by_id['missing_name', 'trap_106_smpow']['fallback'] == 'native_id'
+    assert by_id['missing_portrait', 'trap_002_emp']['fallback'] == 'placeholder'
+    assert all(w['category'] in CATEGORIES and w['id'] and w['sources'] for w in missing)
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        assert json.loads(archive.read('ArkDPS/collector/game-assets-build.json')) == receipt
 
 
 def product_projection(root, library, monkeypatch):
@@ -251,6 +376,23 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
     (tmp_path / 'reader.stderr.txt').write_text(result.stderr, encoding='utf-8')
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'package assets PASS' in result.stdout
+    installed = tmp_path / 'installed-target/collector'
+    python_reader = RUN([sys.executable, '-I', '-c', '''
+import json, os, pathlib, sys
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+os.environ.pop('ARKDPS_GAME_ASSET_MANIFESTS', None)
+import game_assets
+assert pathlib.Path(game_assets.__file__).resolve() == root / 'game_assets.py'
+library = game_assets.current()
+print(json.dumps(dict(version=library.version, unit=library.resolve_unit(sys.argv[2]).name,
+                      stage=library.resolve_stage(sys.argv[3]).label)))
+''', str(installed), OPERATOR, STAGE], cwd=installed, capture_output=True, encoding='utf-8')
+    (tmp_path / 'python-reader.stdout.txt').write_text(python_reader.stdout, encoding='utf-8')
+    (tmp_path / 'python-reader.stderr.txt').write_text(python_reader.stderr, encoding='utf-8')
+    assert python_reader.returncode == 0, python_reader.stdout + python_reader.stderr
+    assert json.loads(python_reader.stdout) == dict(version=selected.version,
+        unit=selected.resolve_unit(OPERATOR).name, stage=selected.resolve_stage(STAGE).label)
     restarted = game_assets.load_snapshot(tmp_path / 'installed-target/collector')
     assert restarted.version == selected.version
     assert restarted.resolve_unit(OPERATOR) == selected.resolve_unit(OPERATOR)
@@ -259,4 +401,5 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
         scope='owned-runtime ZIPs and real headless updater/readers; no game or desktop input',
         asset_version=restarted.version, full_sha256=package.digest(full),
         update_sha256=package.digest(layered), reused=reuse, reader_exit=result.returncode,
+        python_reader_exit=python_reader.returncode,
         png_sha256=package.digest(tmp_path / 'installed-target.png')), indent=2), encoding='utf-8')
