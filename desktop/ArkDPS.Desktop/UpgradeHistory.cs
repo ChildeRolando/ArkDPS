@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ArkDPS.Desktop;
+
+internal sealed record SuccessfulRelease(ReleaseVersion Version, string ManifestSha256);
+internal sealed record UpgradeNotice(string Id, SuccessfulRelease Release, ReleaseNotesSnapshot Snapshot,
+    bool CurrentVersionOnly, bool Read = false)
+{
+    internal string Title => CurrentVersionOnly ? $"v{Release.Version} 的更新内容"
+        : $"v{Snapshot.From} → v{Snapshot.Target} 的更新内容";
+}
+internal sealed record UpgradeHistoryState(int Schema, SuccessfulRelease? LastSuccess, UpgradeNotice[] Notices);
+
+/// <summary>The updater owns this journal, independently of settings, statistics and prunable bundles.</summary>
+internal sealed class UpgradeHistory(string stateDirectory)
+{
+    internal const string FileName = "upgrade-history.json";
+    private string StateFile => Path.Combine(stateDirectory, FileName);
+
+    internal UpgradeHistoryState Read()
+    {
+        UpdatePackage.RequirePlainFileIfPresent(StateFile);
+        try
+        {
+            var state = JsonSerializer.Deserialize<UpgradeHistoryState>(File.ReadAllBytes(StateFile));
+            if (state is not { Schema: 1, Notices: not null } ||
+                state.LastSuccess is { } last && !ValidIdentity(last) ||
+                state.Notices.Any(n => n == null || n.Snapshot == null || n.Release == null ||
+                    string.IsNullOrWhiteSpace(n.Id) || !ValidIdentity(n.Release) || n.Snapshot.Target != n.Release.Version ||
+                    n.Snapshot.Versions == null || n.Snapshot.Gaps == null ||
+                    n.Snapshot.Versions.Any(note => note == null) ||
+                    (n.CurrentVersionOnly ? n.Snapshot.From != n.Snapshot.Target
+                        : n.Snapshot.From.CompareTo(n.Snapshot.Target) >= 0)) ||
+                state.Notices.Select(n => n.Id).Distinct().Count() != state.Notices.Length)
+                throw new InvalidDataException("升级说明记录无效。");
+            return state;
+        }
+        catch (FileNotFoundException) { return new(1, null, []); }
+        catch (DirectoryNotFoundException) { return new(1, null, []); }
+    }
+
+    private static bool ValidIdentity(SuccessfulRelease release) =>
+        release.ManifestSha256 is { } digest && ReleaseUpdate.IsSha256(digest) &&
+        release.Version.Major >= 0 && release.Version.Minor >= 0 && release.Version.Patch >= 0 && release.Version.Candidate >= 0;
+
+    // Call only after UI, hello, first snapshot and (for activation) the existing Proceed transaction.
+    internal UpgradeHistoryState Ready(SuccessfulRelease running, ReleaseNotesResult notes,
+        PortableLaunchKind kind, bool startupReady, UpdateNotesBinding? binding = null,
+        ReleaseUpdate? committed = null, ReleaseVersion? verifiedPrevious = null)
+    {
+        var state = Read();
+        if (!startupReady || kind is PortableLaunchKind.Probe or PortableLaunchKind.Recover) return state;
+        if (state.LastSuccess == running) return state;
+
+        ReleaseVersion? from = state.LastSuccess?.Version ?? verifiedPrevious;
+        ReleaseNotesSnapshot? snapshot = null;
+        if ((from == null || from.Value.CompareTo(running.Version) < 0) &&
+            committed?.Version == running.Version && binding != null && binding.ReleaseId == committed.ReleaseId &&
+            binding.CandidateFingerprint == committed.SourceFingerprint())
+        {
+            snapshot = binding.Replay(committed, notes);
+            if (snapshot != null) from = snapshot.From;
+        }
+        bool first = from == null;
+        bool upgrade = from is { } previous && previous.CompareTo(running.Version) < 0;
+        var notices = state.Notices.ToList();
+        if ((first || upgrade) && !notices.Any(n => n.Release == running))
+        {
+            var target = committed ?? new ReleaseUpdate(running.Version, 0, 0, null);
+            snapshot ??= notes.View(from ?? running.Version, target, []);
+            if (first)
+                snapshot = new(running.Version, running.Version,
+                    [new(running.Version, target.Published, false, notes.Notes?.TargetBody)],
+                    notes.Notes?.TargetBody == null ? ["本版更新正文暂不可用。"] : [], notes.Sha256);
+            notices.Add(new(Guid.NewGuid().ToString("N"), running, snapshot, first));
+        }
+        var next = new UpgradeHistoryState(1, running, notices.ToArray());
+        Write(next); // Success identity and the complete offline snapshot have one commit point.
+        return next;
+    }
+
+    internal static UpgradeNotice[] Visible(UpgradeHistoryState state, SuccessfulRelease running, bool unreadOnly) =>
+        state.Notices.Where(n => (!unreadOnly || !n.Read) &&
+            n.Release.Version.CompareTo(running.Version) <= 0 &&
+            (n.Release.Version != running.Version || n.Release == running)).Reverse().ToArray();
+
+    internal void Acknowledge(IEnumerable<string> presentedIds)
+    {
+        var ids = presentedIds.ToHashSet(StringComparer.Ordinal);
+        var state = Read();
+        Write(state with { Notices = state.Notices.Select(n => ids.Contains(n.Id) ? n with { Read = true } : n).ToArray() });
+    }
+
+    private void Write(UpgradeHistoryState state)
+    {
+        Directory.CreateDirectory(stateDirectory);
+        UpdatePackage.RequirePlainFileIfPresent(StateFile);
+        string temporary = StateFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, state);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, StateFile, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    internal static async Task<(SuccessfulRelease Identity, ReleaseNotesResult Notes)> ReadPackage(
+        string bundle, ReleaseVersion version)
+    {
+        string manifestPath = Path.Combine(bundle, "metadata", "release.json");
+        UpdatePackage.RequirePlainFileIfPresent(manifestPath);
+        byte[] manifest = await File.ReadAllBytesAsync(manifestPath);
+        using var document = JsonDocument.Parse(manifest);
+        if (document.RootElement.Text("version") != version.ToString())
+            throw new InvalidDataException("运行版本与发行清单不一致。");
+        var identity = new SuccessfulRelease(version, Convert.ToHexStringLower(SHA256.HashData(manifest)));
+        string expected = document.RootElement.Get("files").Text(ReleaseNotes.PackagePath);
+        if (ReleaseUpdate.IsSha256(expected))
+        {
+            try
+            {
+                string path = Path.Combine(bundle, ReleaseNotes.PackagePath.Replace('/', Path.DirectorySeparatorChar));
+                UpdatePackage.RequirePlainFileIfPresent(path);
+                await using var stream = File.OpenRead(path);
+                byte[] bytes = await ReleaseNotes.ReadBounded(stream, ReleaseNotes.MaximumBytes, CancellationToken.None);
+                if (Convert.ToHexStringLower(SHA256.HashData(bytes)) == expected.ToLowerInvariant())
+                    return (identity, ReleaseNotes.Parse(bytes, new(version, 0, 0, null), default));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return (identity, new(null, null, "包内更新正文暂不可用。"));
+    }
+}

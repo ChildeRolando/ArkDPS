@@ -1,16 +1,56 @@
 using System;
+using System.Collections.Generic;
+using System.Windows.Controls;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace ArkDPS.Desktop;
 
 internal partial class UpdateNotesWindow : Window
 {
     internal event Action? RetryRequested;
+    internal event Action<string>? NoticePresented;
+    private IReadOnlyList<UpgradeNotice> notices = [];
+    private bool rendered;
 
-    internal UpdateNotesWindow() => InitializeComponent();
+    internal UpdateNotesWindow()
+    {
+        InitializeComponent();
+        ContentRendered += (_, _) => { rendered = true; ReportPresentedNotice(); };
+    }
+
+    internal void PresentNotices(IReadOnlyList<UpgradeNotice> groups, SuccessfulRelease running)
+    {
+        notices = groups;
+        NoticeGroups.Items.Clear();
+        foreach (var group in groups)
+            NoticeGroups.Items.Add((group.Release == running ? "本次更新 · " : "此前未读 · ") + group.Title);
+        NoticeGroups.Visibility = groups.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        NoticeGroups.SelectedIndex = 0;
+    }
+
+    private void NoticeGroupChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (NoticeGroups.SelectedIndex < 0 || NoticeGroups.SelectedIndex >= notices.Count) return;
+        var notice = notices[NoticeGroups.SelectedIndex];
+        Present(NoticeGroups.SelectedItem as string ?? notice.Title, notice.Snapshot,
+            notice.Snapshot.Gaps.Count > 0 ? "部分版本的更新说明暂不可用。" : "", canRetry: false);
+        string id = notice.Id;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (IsVisible && NoticeGroups.SelectedIndex >= 0 && notices[NoticeGroups.SelectedIndex].Id == id)
+                ReportPresentedNotice();
+        }, DispatcherPriority.ContextIdle);
+    }
+
+    private void ReportPresentedNotice()
+    {
+        if (rendered && NoticeGroups.SelectedIndex >= 0 && NoticeGroups.SelectedIndex < notices.Count)
+            NoticePresented?.Invoke(notices[NoticeGroups.SelectedIndex].Id);
+    }
 
     internal void Present(string title, ReleaseNotesSnapshot? snapshot, string status, bool canRetry)
     {

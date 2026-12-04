@@ -12,7 +12,11 @@
    <RowDefinition Height="*"/>
    <RowDefinition Height="Auto"/>
   </Grid.RowDefinitions>
-  <TextBlock x:Name="RangeTitle" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
+  <StackPanel>
+   <ComboBox x:Name="NoticeGroups" Visibility="Collapsed" SelectionChanged="NoticeGroupChanged"
+             AutomationProperties.Name="更新通知组" Margin="0,0,0,12"/>
+   <TextBlock x:Name="RangeTitle" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
+  </StackPanel>
   <TextBlock x:Name="NotesStatus" Grid.Row="1" Margin="0,8,0,12" TextWrapping="Wrap"
              AutomationProperties.LiveSetting="Polite"/>
   <FlowDocumentScrollViewer x:Name="NotesReader" Grid.Row="2" IsToolBarVisible="False"

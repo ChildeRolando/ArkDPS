@@ -277,6 +277,25 @@ internal static class UpdatePackage
     internal static string VerifyDirectory(string bundle, ReleaseVersion version, CancellationToken token = default) =>
         VerifyDirectory(bundle, version, token, verifyPayload: true);
 
+    // Installed roots also contain mutable runtime and updater directories. Verify the declared payload only.
+    internal static void VerifyInstalledPayload(string bundle, ReleaseVersion version)
+    {
+        byte[] manifest = ReadManifest(bundle);
+        using var document = JsonDocument.Parse(manifest);
+        var files = ReadManifestFiles(document.RootElement, version, default, out _);
+        var directories = CheckBundleRoot(bundle);
+        long expanded = manifest.Length;
+        foreach (var (relative, hash) in files)
+        {
+            string path = PackagePath(bundle, relative);
+            RequirePlainParents(path, directories);
+            RequirePlainFileIfPresent(path);
+            using var stream = File.OpenRead(path);
+            expanded = CheckSize(relative, stream.Length, expanded);
+            RequireHash(stream, hash);
+        }
+    }
+
     private static string VerifyDirectory(string bundle, ReleaseVersion version, CancellationToken token, bool verifyPayload)
     {
         byte[] manifestBytes = ReadManifest(bundle);

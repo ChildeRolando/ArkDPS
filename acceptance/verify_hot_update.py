@@ -157,7 +157,20 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
         start_receipt = launch(scenario)
         receipts = {case: require_result(start_receipt, outcome, expected)}
         if scenario == 'success':
+            updated_history = receipts[case]['upgrade_history']
+            target_notices = [n for n in updated_history['Notices'] if n['Snapshot']['Target'] ==
+                              updated_history['LastSuccess']['Version']]
+            assert len(target_notices) == 1 and not target_notices[0]['Read'], updated_history
             receipts[case + '_relaunch'] = require_result(launch('relaunch'), 'selected', new)
+            restored = receipts[case + '_relaunch']['upgrade_history']
+            assert len(restored['Notices']) == len(updated_history['Notices']), restored
+            assert next(n for n in restored['Notices'] if n['Id'] == target_notices[0]['Id'])['Read'], restored
+            receipts[case]['offline_notes_verified'] = True
+            receipts[case + '_relaunch']['unread_restored_and_closed'] = True
+        elif scenario in ('failure', 'old_exit_failure'):
+            lifecycle = receipts[case]['upgrade_history']
+            assert len(lifecycle['Notices']) == 1, lifecycle
+            assert lifecycle['LastSuccess']['Version'] == lifecycle['Notices'][0]['Snapshot']['Target'], lifecycle
     if expected_downloads is not None:
         transfers = read_receipt(start_receipt.with_suffix('.downloads.json'))
         assert transfers == expected_downloads, (case, transfers, expected_downloads)

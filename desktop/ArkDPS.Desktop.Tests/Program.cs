@@ -81,6 +81,7 @@ internal static class Program
         if (args is ["--release-notes"])
         {
             ReleaseNotesTests.Run();
+            UpgradeHistoryTests.Run();
             return;
         }
         if (args is ["--event-capture-pause"])
@@ -195,6 +196,7 @@ internal static class Program
         DesktopLogTests.Run();
         BridgeStartupTests.Run();
         ReleaseNotesTests.Run();
+        UpgradeHistoryTests.Run();
         using var recovery = JsonDocument.Parse("""
             [{"game_time":11,"remaining_hp":900,"remaining_hp_complete":true},
              {"game_time":17,"remaining_hp":500,"remaining_hp_complete":true,"break_before":true},
