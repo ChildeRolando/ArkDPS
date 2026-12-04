@@ -145,7 +145,7 @@ def stage_claims(inputs):
         canonical = min(normal_ids)
         for key in normal_ids:
             for fields, refs in rows[key].items():
-                yield ('stage', raw, 'display'), (canonical, *fields) if fields[2] else None, {
+                yield ('stage', raw, 'display'), (canonical, *fields) if fields[1] or fields[2] else None, {
                     ref for pair in refs for ref in pair if ref is not None}
         for alias in rows.keys() - {raw}:
             yield ('stage', alias, 'alias'), raw, {

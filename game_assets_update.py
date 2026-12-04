@@ -135,8 +135,6 @@ class _Previous:
             for native_id in rows.keys() | overrides.keys():
                 unit_groups[native_id] = category
                 unit = snapshot.resolve_unit(native_id)
-                if not unit.known and not (unit.code or unit.description):
-                    continue
                 source = None
                 if native_id in overrides:
                     source = f'previous_override:{category}:{native_id}'
@@ -379,6 +377,7 @@ def _merge(claims, previous, records, warnings):
 
     displaced_stages = {}
     rejected_overlaps = set()
+    overlap_conflicts = []
     for key in tuple(values):
         category, native_id, field = key
         raw_key = category, native_id, 'display'
@@ -407,10 +406,7 @@ def _merge(claims, previous, records, warnings):
             del values[present], origins[present]
             if len(reviewed) != 1:
                 conflicts.add(present)
-                fallback = (_fallback(raw_key, _has_stage_label(raw_key, values)) if retained == raw_key else
-                            'previous_alias' if retained == key else 'short_code')
-                warnings.append(_warning('conflict', present, sources,
-                                         'alias and native level claim the same ID', fallback))
+                overlap_conflicts.append((present, sources))
 
     # Decide target stages first: rejecting their edits can make dependent aliases usable.
     # Cycles retain their own reliable native names; aliases entering a cycle can then use them.
@@ -456,6 +452,17 @@ def _merge(claims, previous, records, warnings):
         elif key not in conflicts:
             warnings.append(_warning('missing_name', key, _choose(claims.get(key, ()))[1],
                                      f'alias target has no verified display name: {target}', fallback))
+    # Later rejected edits can restore an alias target. Report the final readable mapping.
+    for key, sources in overlap_conflicts:
+        category, native_id, _ = key
+        retained = category, native_id, 'alias'
+        if retained in values:
+            target_key = category, values[retained], 'display'
+        else:
+            retained = target_key = category, native_id, 'display'
+        warnings.append(_warning('conflict', key, sources,
+                                 'alias and native level claim the same ID',
+                                 _fallback(retained, _has_stage_label(target_key, values))))
     return values, origins, verified, conflicts
 
 
@@ -482,8 +489,9 @@ def _coverage(expected, values, verified, conflicts):
             display = category, native_id, 'display'
             if category == 'stage':
                 alias = category, native_id, 'alias'
-                known = display in verified or (
-                    alias in verified and ('stage', values[alias], 'display') in verified)
+                known = (display in verified and _has_value(display, values)) or (
+                    alias in verified and ('stage', values[alias], 'display') in verified
+                    and _has_value(('stage', values[alias], 'display'), values))
             else:
                 known = display in verified and (category, native_id, 'portrait') in verified
             if known and native_id not in conflicting:
