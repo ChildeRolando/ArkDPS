@@ -90,11 +90,17 @@ internal sealed class UpgradeHistory(string stateDirectory)
         ReleaseNotesSnapshot? snapshot = null;
         // The host verified this binding against the committed bundle's .source receipt.
         // Older parents omit discovery-only properties when serializing ReleaseUpdate; do not rederive that identity.
-        if ((from == null || from.Value.CompareTo(running.Version) < 0 || sameSuccess && newInstallation) &&
+        if ((newInstallation || from == null || from.Value.CompareTo(running.Version) < 0) &&
             committed?.Version == running.Version && binding != null)
         {
             snapshot = binding.Replay(committed, notes);
-            if (snapshot != null) from = snapshot.From;
+            if (snapshot != null)
+            {
+                from = snapshot.From;
+                // Recovery can retain a different or higher LastSuccess. The verified new installation
+                // is an upgrade from its actual source and may acknowledge its presented notices.
+                canAcknowledge = true;
+            }
         }
         bool first = from == null;
         bool upgrade = from is { } previous && previous.CompareTo(running.Version) < 0;

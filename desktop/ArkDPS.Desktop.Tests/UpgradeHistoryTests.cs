@@ -125,6 +125,7 @@ internal static class UpgradeHistoryTests
             CheckReinstall(root);
             CheckDowngradeAcknowledgement(root);
             CheckRecoveryReinstall(root);
+            CheckRecoveryBindingGuards(root);
             CheckConcurrentAcknowledgements(root);
             CheckOversizedNotes(root);
             CheckNoticeGrouping();
@@ -162,6 +163,9 @@ internal static class UpgradeHistoryTests
                 case "reinstall": CheckReinstall(root); break;
                 case "downgrade": CheckDowngradeAcknowledgement(root); break;
                 case "recovery-reinstall": CheckRecoveryReinstall(root); break;
+                case "recovery-replacement": CheckRecoveryReinstall(root, "replacement"); break;
+                case "recovery-lower-target": CheckRecoveryReinstall(root, "lower-target"); break;
+                case "recovery-binding-guards": CheckRecoveryBindingGuards(root); break;
                 case "concurrent": CheckConcurrentAcknowledgements(root); break;
                 case "oversized": CheckOversizedNotes(root); break;
                 default: throw new ArgumentException("Unknown upgrade regression: " + name);
@@ -218,18 +222,22 @@ internal static class UpgradeHistoryTests
             "upgrade after a manual downgrade uses the actual lower baseline");
     }
 
-    private static void CheckRecoveryReinstall(string root)
+    private static void CheckRecoveryReinstall(string root, string? scenario = null)
     {
+        var b = Identity(1); var c = Identity(3);
+        var cases = new[] { (Name: "same-package", Running: c),
+            (Name: "replacement", Running: new SuccessfulRelease(c.Version, new string('9', 64))),
+            (Name: "lower-target", Running: Identity(2)) };
+        foreach (var test in cases.Where(test => scenario == null || test.Name == scenario))
         foreach (bool read in new[] { false, true })
         {
-            string directory = Path.Combine(root, "recovery-reinstall-" + read);
+            string directory = Path.Combine(root, "recovery-" + test.Name + "-" + read);
             var history = new UpgradeHistory(directory);
-            var b = Identity(1); var c = Identity(2);
-            var target = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64));
-            var binding = UpdateNotesBinding.Create(b.Version, new StagedUpdate(target, root) { Notes = Notes(2) }, []);
+            var oldTarget = new ReleaseUpdate(c.Version, 11, 100, new string('a', 64));
+            var oldBinding = UpdateNotesBinding.Create(b.Version, new StagedUpdate(oldTarget, root) { Notes = Notes(3) }, []);
             history.Ready(b, Notes(1), PortableLaunchKind.Selected, true);
             history.Acknowledge(history.Read().Notices.Select(n => n.Id));
-            var old = history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target,
+            var old = history.Ready(c, Notes(3), PortableLaunchKind.Activate, true, oldBinding, oldTarget,
                 installationId: new string('1', 32)).State.Notices.Last();
             if (read) history.Acknowledge([old.Id]);
             byte[] before = File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName));
@@ -237,33 +245,81 @@ internal static class UpgradeHistoryTests
             Check(!recovered.CanAcknowledge && recovered.State.LastSuccess == c &&
                 before.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName))),
                 "recovery preserves higher successful identity and read flags");
-            history.Ready(c, Notes(2), PortableLaunchKind.Probe, true, binding, target, installationId: new string('2', 32));
-            history.Ready(c, Notes(2), PortableLaunchKind.Activate, false, binding, target, installationId: new string('2', 32));
+            var running = test.Running;
+            var target = new ReleaseUpdate(running.Version, 12, 100, new string('b', 64));
+            var notes = Notes(running.Version.Minor);
+            var binding = UpdateNotesBinding.Create(b.Version, new StagedUpdate(target, root) { Notes = notes }, []);
+            history.Ready(running, notes, PortableLaunchKind.Probe, true, binding, target, installationId: new string('2', 32));
+            history.Ready(running, notes, PortableLaunchKind.Recover, true, binding, target, installationId: new string('2', 32));
+            history.Ready(running, notes, PortableLaunchKind.Activate, false, binding, target, installationId: new string('2', 32));
             Check(before.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName))),
                 "probe and incomplete activation do not consume the new installation");
             bool rejected = false;
             using (var lease = new FileStream(Path.Combine(directory, UpgradeHistory.FileName), FileMode.Open,
                 FileAccess.Read, FileShare.Read))
             {
-                try { history.Ready(c, Notes(2), PortableLaunchKind.Activate, true, binding, target,
+                try { history.Ready(running, notes, PortableLaunchKind.Activate, true, binding, target,
                     installationId: new string('2', 32)); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rejected = true; }
             }
             Check(rejected && before.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, UpgradeHistory.FileName))),
                 "failed atomic commit cannot consume the installation ID or discard its unread interval");
             // Selected also covers a crash after Proceed but before the history's atomic commit.
-            var ready = history.Ready(c, Notes(2), PortableLaunchKind.Selected, true, binding, target,
+            var ready = history.Ready(running, notes, PortableLaunchKind.Selected, true, binding, target,
                 installationId: new string('2', 32));
             var current = ready.State.Notices.Last();
-            Check(current.Id != old.Id && current.Snapshot.From == b.Version && !current.Read,
-                "reinstall after recovery creates the actual bound interval despite identical LastSuccess (read=" + read + ")");
+            Check(ready.State.Notices.Length == recovered.State.Notices.Length + 1 &&
+                current.Id != old.Id && current.Release == running && current.Snapshot.From == b.Version &&
+                current.Snapshot.Target == running.Version && !current.CurrentVersionOnly && !current.Read,
+                "recovery " + test.Name + " creates the actual bound interval (read=" + read + ")");
+            Check(ready.CanAcknowledge && ready.State.LastSuccess == running &&
+                ready.State.LastInstallationId == new string('2', 32),
+                "successful installation atomically commits its identity, interval and acknowledgement permission");
+            int visibleOlder = !read && running == c ? 1 : 0;
             Check(ready.State.Notices.Single(n => n.Id == old.Id).Read == read &&
-                UpgradeHistory.Visible(ready.State, c, true).Length == (read ? 1 : 2),
+                UpgradeHistory.Visible(ready.State, running, true).Length == 1 + visibleOlder,
                 "new installation preserves the older group's independent read state");
             history = new UpgradeHistory(directory);
-            Check(history.Ready(c, Notes(2), PortableLaunchKind.Selected, true, binding, target,
+            Check(history.Ready(running, notes, PortableLaunchKind.Selected, true, binding, target,
                 installationId: new string('2', 32)).State.Notices.Length == ready.State.Notices.Length,
                 "restart deduplicates the same committed installation after reopening the journal");
+            var offline = UpgradeHistory.Visible(history.Read(), running, false).First();
+            Check(offline.Id == current.Id && offline.Snapshot.From == b.Version &&
+                offline.Snapshot.Versions.First().Body == notes.Notes!.TargetBody,
+                "offline settings reopens this installation's saved interval and body");
+            if (ready.CanAcknowledge) history.Acknowledge([current.Id]);
+            var restarted = history.Ready(running, notes, PortableLaunchKind.Selected, true, binding, target,
+                installationId: new string('2', 32));
+            Check(restarted.State.Notices.Length == ready.State.Notices.Length &&
+                restarted.State.Notices.Last().Read && restarted.State.Notices.Single(n => n.Id == old.Id).Read == read,
+                "closing the new group and restarting preserves independent acknowledgements without a new notice");
+        }
+    }
+
+    private static void CheckRecoveryBindingGuards(string root)
+    {
+        var lower = Identity(1); var running = Identity(2); var higher = Identity(3);
+        var target = new ReleaseUpdate(running.Version, 12, 100, new string('b', 64));
+        var binding = UpdateNotesBinding.Create(lower.Version, new StagedUpdate(target, root) { Notes = Notes(2) }, []);
+        var cases = new[] {
+            (Name: "no-binding", Installation: new string('2', 32), Binding: (UpdateNotesBinding?)null),
+            (Name: "digest-conflict", Installation: new string('2', 32), Binding: binding with { Sha256 = new string('0', 64) }),
+            (Name: "not-an-upgrade", Installation: new string('2', 32), Binding: binding with { From = running.Version.ToString() }),
+            (Name: "invalid-id", Installation: "invalid", Binding: binding),
+            (Name: "processed-id", Installation: new string('1', 32), Binding: binding),
+        };
+        foreach (var test in cases)
+        {
+            var history = new UpgradeHistory(Path.Combine(root, test.Name));
+            var higherTarget = new ReleaseUpdate(higher.Version, 11, 100, new string('a', 64));
+            var before = history.Ready(higher, Notes(3), PortableLaunchKind.Activate, true,
+                committed: higherTarget, installationId: new string('1', 32)).State;
+            history.Ready(lower, Notes(1), PortableLaunchKind.Recover, true);
+            var ready = history.Ready(running, Notes(2), PortableLaunchKind.Selected, true,
+                test.Binding, target, installationId: test.Installation);
+            Check(!ready.CanAcknowledge && ready.State.Notices.Length == before.Notices.Length &&
+                UpgradeHistory.Visible(ready.State, running, true).Length == 0,
+                "recovery binding guard preserves downgrade semantics: " + test.Name);
         }
     }
 

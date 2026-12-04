@@ -22,6 +22,7 @@ from connection import ConnectionConfig, ConnectionConfigStore
 from layout_store import Layout, LayoutStore
 from package_windows import (FRIDA_SERVER_LICENSE_NAME, UPDATE_PROTOCOL, archive_name, digest, unpack,
                              update_archive_name)
+from release_notes import NOTES_PATH, TEST_VERSION, generate_notes, json_bytes, sha256, version_key
 from test_battle_history import record
 from windows_manifest import require_admin_test_host, verify_executable_manifest
 
@@ -37,6 +38,30 @@ def release_manifest(archive):
     assert manifest['format'] == 2 and manifest['update_protocol'] == UPDATE_PROTOCOL
     assert manifest['frida'] is not None and archive.name == archive_name(manifest['version'], True)
     return manifest
+
+
+def recovery_archive(source, output, version, label):
+    """Independent synthetic release inputs; never modify the committed changelog or release catalog."""
+    changelog = f'## {version}\n\n- Offline recovery acceptance: {label}.\n'.encode()
+    catalog = json_bytes(dict(schema_version=1, releases=[], unverified=[]))
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'CHANGELOG.md').write_bytes(changelog)
+    (output / 'public_releases.json').write_bytes(catalog)
+    archive = output / archive_name(version, True)
+    with zipfile.ZipFile(source) as original, zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as candidate:
+        manifest = json.loads(original.read('ArkDPS/metadata/release.json'))
+        notes = json_bytes(generate_notes(changelog, catalog, version, manifest['head'], test=version == TEST_VERSION))
+        manifest['version'] = version
+        manifest['files'][NOTES_PATH] = sha256(notes)
+        for item in original.infolist():
+            if item.filename == 'ArkDPS/metadata/release.json':
+                payload = json_bytes(manifest)
+            elif item.filename == 'ArkDPS/' + NOTES_PATH:
+                payload = notes
+            else:
+                payload = original.read(item)
+            candidate.writestr(item, payload)
+    return archive, release_manifest(archive)
 
 
 def read_receipt(path):
@@ -114,13 +139,14 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
         DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(install / 'dotnet-extraction'),
         DOTNET_MULTILEVEL_LOOKUP='0', PATH=str(Path(os.environ['WINDIR']) / 'System32'))
 
-    def launch(mode, *, label=None, launcher=executable, runtime=state, child_kind=None):
+    def launch(mode, *, label=None, launcher=executable, runtime=state, child_kind=None,
+               candidate=target, candidate_version=new['version']):
         label = mode if label is None else label
         receipt_path = install / f'process-{label}.json'
         request = install / f'request-{label}.json'
-        payload = dict(archive=str(target), version=new['version'],
+        payload = dict(archive=str(candidate), version=candidate_version,
             receipt=str(receipt_path), scenario=mode)
-        if layered is not None:
+        if layered is not None and candidate == target:
             payload['layered_archive'] = str(layered)
         request.write_text(json.dumps(payload), encoding='utf-8')
         arguments = ['--offline', '--state-dir', str(runtime), '--verify-update', str(request)]
@@ -135,12 +161,13 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
             raise AssertionError((case, mode, process.returncode, receipt_path, failure))
         return receipt_path
 
-    def require_result(receipt_path, outcome, expected):
+    def require_result(receipt_path, outcome, expected, *, expected_bundle=None):
         receipt = read_receipt(receipt_path)
         assert receipt['outcome'] == outcome, receipt
         assert receipt['version'] == expected['version'] and receipt['protocol'] == expected['protocol'], receipt
         assert Path(receipt['state_directory']).resolve() == state.resolve()
-        expected_executable = staged / executable.name if expected is new else executable
+        expected_directory = expected_bundle or (staged if expected is new else bundle)
+        expected_executable = expected_directory / executable.name
         assert Path(receipt['executable']).resolve() == expected_executable.resolve()
         wait_for_exit(receipt['pid'])
         return receipt
@@ -242,6 +269,37 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
             assert len(restarted['upgrade_history']['Notices']) == len(after_reinstall['Notices']), restarted
             assert restarted['upgrade_history']['Notices'][-1]['Read'], restarted
             receipts['reinstall_relaunch_deduplicated'] = restarted
+
+            # Fork the actual durable pre-reinstallation checkpoint for each changed release.
+            # Both candidates pass real discovery, archive checks, Probe and Proceed from Recover.
+            lower_version = f"{version_key(new['version'])[0] - 1}.0.0"
+            assert version_key(old['version']) < version_key(lower_version) < version_key(new['version'])
+            for label, version in (('recovery_replacement', new['version']), ('recovery_lower_target', lower_version)):
+                candidate, candidate_manifest = recovery_archive(target, install / label, version, label)
+                candidate_digest = digest(candidate)
+                candidate_bundle = versions / f'{version}-{candidate_digest[:16]}'
+                journal.write_bytes(json_bytes(before_reinstall))
+                path = launch('recovery_reinstall', label=label, child_kind=3,
+                              candidate=candidate, candidate_version=version)
+                changed = require_result(path, 'updated', candidate_manifest, expected_bundle=candidate_bundle)
+                saved = changed['upgrade_history']
+                current = saved['Notices'][-1]
+                assert saved['LastSuccess'] == current['Release'] != before_reinstall['LastSuccess'], changed
+                assert saved['LastInstallationId'] != before_reinstall['LastInstallationId'], changed
+                assert saved['Notices'][:-1] == before_reinstall['Notices'], changed
+                assert current['Snapshot']['From'] == downgraded['upgrade_history']['LastSuccess']['Version'], changed
+                assert current['Snapshot']['Target'] == saved['LastSuccess']['Version'] and not current['Read'], changed
+                assert current['Snapshot']['Versions'][0]['Body'] == f'- Offline recovery acceptance: {label}.', changed
+                assert not changed['recovery_notes_read_only_verified'], changed
+                changed['archive_sha256'] = candidate_digest
+                changed['manifest_sha256'] = digest(candidate_bundle / 'metadata/release.json')
+                assert saved['LastSuccess']['ManifestSha256'] == changed['manifest_sha256'], changed
+                receipts[label] = changed
+                path = launch('relaunch', label=label + '-relaunch', candidate=candidate, candidate_version=version)
+                reopened = require_result(path, 'selected', candidate_manifest, expected_bundle=candidate_bundle)
+                assert len(reopened['upgrade_history']['Notices']) == len(saved['Notices']), reopened
+                assert reopened['upgrade_history']['Notices'][-1]['Read'], reopened
+                receipts[label + '_relaunch'] = reopened
     elif scenario == 'tampered':
         assert not any(versions.glob('*/ArkDPS.Desktop.exe'))
     elif scenario == 'old_exit_failure':
