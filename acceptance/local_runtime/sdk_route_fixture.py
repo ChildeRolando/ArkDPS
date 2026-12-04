@@ -15,14 +15,14 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from acceptance.local_runtime.frida_fixture import (http_fixture, read_fixture_line, rpc, HTTP_BODY)
-from acceptance.local_runtime.sdk_route_inputs import fixture_descriptor, sha256
+from acceptance.local_runtime.sdk_route_inputs import fixture_descriptor, sha256, add_dispatch_helper
 from acceptance.local_runtime.sdk_route_observer import SdkRouteScript, public_receipt, SCRIPT, policy_digest
 from acceptance.local_runtime.serve import write_json
 from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 from native_pc.probe_native_pc import WindowsApi, same_path
 
 CASES = ('positive', 'empty_configuration', 'malformed_length', 'invalid_json', 'wrong_target',
-         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch', 'qt_positive', 'qt_unknown', 'qt_api_fingerprint', 'qt_oversized', 'qt_app_query')
+         'late_ready', 'wrong_build', 'wrong_module', 'wrong_birth', 'expired_configuration', 'empty_object', 'late_module', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'router_hash_mismatch', 'qt_positive', 'qt_unknown', 'qt_api_fingerprint', 'qt_oversized', 'qt_app_query', 'synthetic_login','synthetic_unknown','synthetic_thread','synthetic_expired','synthetic_destroyed')
 EXPECTED = {'qt_api_fingerprint':'entry_fingerprint_mismatch','qt_oversized':'qt_request_api_failed', 'qt_unknown':'unknown_sdk_target', 'router_hash_mismatch':'unregistered_extra_configuration', 'empty_configuration': 'empty_configuration', 'malformed_length': 'malformed_string_length',
             'invalid_json': 'invalid_configuration_json', 'wrong_target': 'unknown_original_target',
             'late_ready': 'entry_coverage_missing', 'wrong_build': 'module_identity_mismatch',
@@ -36,7 +36,7 @@ CALLS = ('SDK.InitLibrary', 'SDK.PreInit', 'SDK.GameUpdateInit', 'Client.InitSys
 APP_QUERY_SOURCE='https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3'
 APP_QUERY_PATH='/app/v1/config?appCode=0123456789abcdef&platform=3'
 
-def one_case(frida, executable, gadget, work, case, policy):
+def one_case(frida, executable, gadget, work, case, policy, helper=None):
     case_root = work / case
     case_root.mkdir()
     nonce, token = secrets.token_hex(16), secrets.token_urlsafe(32)
@@ -59,8 +59,8 @@ def one_case(frida, executable, gadget, work, case, policy):
             if (identity['pid'] != child.pid or identity['birth_filetime'] != birth
                     or child.poll() is not None or not same_path(api.image_path(int(child._handle)), executable)):
                 raise RuntimeError('owned_handle_identity_mismatch')
-            if case in ('qt_positive','qt_app_query'):
-                source = APP_QUERY_SOURCE if case=='qt_app_query' else 'https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private'
+            if case in ('qt_positive','qt_app_query','synthetic_login','synthetic_unknown','synthetic_thread','synthetic_expired','synthetic_destroyed'):
+                source = 'https://as.hypergryph.com/user/auth/v1/token_by_phone_password' if case.startswith('synthetic_') else APP_QUERY_SOURCE if case=='qt_app_query' else 'https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private'
                 local = policy['routes'][0]['local'].split('/ark50-fixture')[0]+APP_QUERY_PATH if case=='qt_app_query' else policy['routes'][0]['local']
                 policy = {**policy,'routes':[*policy['routes'],{'original':source,'local':local}]}
             binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
@@ -74,12 +74,18 @@ def one_case(frida, executable, gadget, work, case, policy):
                 binding = fixture_descriptor(executable, policy, int((time.time() + 120) * 1000))
                 binding.update(pid=child.pid, created=str(birth), image_path=str(executable),run_id=nonce,
                                file_root=str(case_root),public_files=['sdk-'+nonce+'.bin'])
+            if case.startswith('synthetic_'):
+                if helper is None: raise ValueError('MSVC_dispatch_fixture_required')
+                binding['private_synthetic_identity']={'phone':'00000000000','password':'fixture-synthetic-password'}
+                add_dispatch_helper(binding,helper)
+                if case=='synthetic_expired': binding['expires_unix_ms']=int(time.time()*1000)+2000
             if case == 'qt_api_fingerprint': binding['modules'][0]['qt_api']['request_url']['prefix_sha256']='0'*64
             if case == 'late_module': binding['early_modules'] = [executable.name]
             if case == 'wrong_build': binding['modules'][0]['sha256'] = '0' * 64
             if case == 'wrong_module': binding['modules'][0]['path'] = str(work / 'foreign.exe')
             if case == 'wrong_birth': binding['created'] = str(birth + 1)
             if case == 'expired_configuration': binding['expires_unix_ms'] = int(time.time() * 1000) - 1
+            binding['private_journal_path']=str(case_root/'private-sdk-events.jsonl')
             write_json(case_root / 'binding.json', binding)
             outcome.update(process=identity, script_sha256=sha256(SCRIPT),
                            binding_sha256=sha256(case_root / 'binding.json'), policy_sha256=binding['policy_sha256'])
@@ -109,7 +115,14 @@ def one_case(frida, executable, gadget, work, case, policy):
                 child.stdin.write(b'R'); child.stdin.flush()
                 native = read_fixture_line(child, case_root / 'native.jsonl', 1)
                 observed = observer.receipt()
+                if observer.script_error is not None:
+                    raise RuntimeError('fixture_script_error: '+str(observer.script_error))
                 write_json(case_root / 'private-observation.json', observed)
+                journal=[json.loads(line) for line in (case_root/'private-sdk-events.jsonl').read_text(encoding='utf-8').splitlines()]
+                if not journal or any(e['pid']!=child.pid or e['run_id']!=binding['run_id'] for e in journal):
+                    raise RuntimeError('private_journal_identity_or_events_missing')
+                if [e['kind'] for e in journal] != [e['kind'] for e in observed['events'] if e['kind'] in {e['kind'] for e in journal}]:
+                    raise RuntimeError('private_journal_order_drift')
                 outcome['observation'] = public_receipt(observed)
                 outcome['native'] = native
                 calls = [row['name'] for row in observed['events'] if row['kind'] == 'call']
@@ -125,6 +138,14 @@ def one_case(frida, executable, gadget, work, case, policy):
                 expected_calls = list(CALLS) + (['SDK.LatestGameCallback','Client.CheckGameInfoAction'] if native['consumed'] else [])
                 if case in ('qt_positive','qt_unknown','qt_oversized','qt_app_query'):
                     expected_calls.insert(len(CALLS),'SDK.QtCreateRequest')
+                    if native['consumed']:
+                        expected_calls[len(CALLS)+1:len(CALLS)+1]=['SDK.HgAppConfig','SDK.HgServerTime','SDK.HgInitReady','SDK.Message']
+                        stages=[(e['name'],e['value']) for e in observed['events'] if e['kind']=='sdk_stage']
+                        if stages != [('SDK.HgAppConfig',0),('SDK.HgServerTime',0),('SDK.HgInitReady',True)]:
+                            raise RuntimeError('typed_sdk_stage_sequence_missing')
+                        message=next(e for e in observed['events'] if e['kind']=='sdk_message')
+                        if message['method']!='OnInitSuccess' or message['status']!={'code':0}:
+                            raise RuntimeError('sdk_message_boundary_missing')
                     sdk_request = next((e for e in observed['events'] if e['kind']=='sdk_request'),None)
                     if case != 'qt_oversized' and (sdk_request['private_target'] != (APP_QUERY_SOURCE if case=='qt_app_query' else 'https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private') or 'sdk-private' in json.dumps(public_receipt(observed))):
                         raise RuntimeError('sdk_target_capture_or_privacy_failed')
@@ -133,6 +154,15 @@ def one_case(frida, executable, gadget, work, case, policy):
                         raise RuntimeError('registered_sdk_target_not_converted')
                     if case in ('qt_unknown','qt_oversized') and (converted_sdk or native['sdk_target_chars']!=0):
                         raise RuntimeError('unregistered_sdk_target_not_emptied')
+                if case.startswith('synthetic_'):
+                    extra=['SDK.EventGet','SDK.HgAppConfig','SDK.HgServerTime','SDK.HgInitReady','SDK.WidgetShow']
+                    if case in ('synthetic_login','synthetic_unknown'): extra+=['SDK.EventPost','SDK.QtCreateRequest']
+                    if case=='synthetic_destroyed': extra+=['SDK.ObjectDestroy']
+                    expected_calls[len(CALLS):len(CALLS)]=extra
+                    if native['auth_arguments'] is not (case in ('synthetic_login','synthetic_unknown')) or not any(e['kind']=='synthetic_auth_queued' for e in observed['events']):
+                        raise RuntimeError('native_synthetic_business_api_arguments_invalid')
+                    if 'fixture-synthetic-password' in json.dumps(public_receipt(observed)):
+                        raise RuntimeError('synthetic_identity_public_leak')
                 if case == 'router_override':
                     expected_calls.insert(expected_calls.index('Client.ConfirmExtraConfig'),'Client.OverrideRouter')
                     expected_calls.append('Client.SetNetworkResponse')
@@ -154,10 +184,10 @@ def one_case(frida, executable, gadget, work, case, policy):
                 if [row.get('index') for row in observed['events'] if row['kind'] == 'call' and row.get('name') == 'SDK.LoadExtraConfigNative'] != [42]:
                     raise RuntimeError('native_action_index_missing')
                 converted = [row for row in observed['events'] if row['kind'] == 'converted']
-                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'qt_positive', 'qt_app_query', 'local_unavailable'):
+                if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'qt_positive', 'qt_app_query', 'synthetic_login', 'local_unavailable'):
                     if observed['failed'] is not None or len(converted) != 1:
                         raise RuntimeError('registered_original_not_converted')
-                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'qt_positive', 'qt_app_query') and (native['consumed'] is not True or
+                    if case in ('positive', 'network_fields_privacy', 'callback_burst', 'windows_query', 'router_override', 'qt_positive', 'qt_app_query', 'synthetic_login') and (native['consumed'] is not True or
                             native['http'] != {'status': 200, 'bytes': len(HTTP_BODY)}):
                         raise RuntimeError('native_client_did_not_consume_local_response')
                     if native['consumed']:
@@ -167,6 +197,13 @@ def one_case(frida, executable, gadget, work, case, policy):
                             raise RuntimeError('native_version_consumption_boundary_missing')
                     if case == 'local_unavailable' and native['consumed'] is not False:
                         raise RuntimeError('unavailable_local_target_was_not_rejected')
+                elif case in ('synthetic_thread','synthetic_expired','synthetic_destroyed'):
+                    expected='sdk_event_source_destroyed' if case=='synthetic_destroyed' else 'synthetic_auth_dispatch_failed'
+                    if observed['failed']!=expected or native['consumed'] or native['sdk_target_chars']!=0 or observed['synthetic_dispatch_state']!=(-5 if case=='synthetic_destroyed' else -2):
+                        raise RuntimeError('invalid_queued_call_not_refused')
+                elif case=='synthetic_unknown':
+                    if observed['failed']!='unknown_sdk_target' or native['consumed'] or native['sdk_target_chars']!=0 or observed['synthetic_dispatch_state']!=3:
+                        raise RuntimeError('queued_unknown_target_not_refused')
                 elif case in ('qt_unknown','qt_oversized'):
                     if observed['failed']!=EXPECTED[case] or len(converted)!=1 or native['consumed']:
                         raise RuntimeError('sdk_unknown_not_failed_closed_after_version')
@@ -237,7 +274,7 @@ def one_case(frida, executable, gadget, work, case, policy):
     return outcome
 
 
-def run(package, compiler, root, selected=None):
+def run(package, compiler, root, selected=None, msvc_env=None, dispatch_build=None):
     import frida
     gadget_source = package / 'collector' / 'vendor' / 'frida' / FRIDA_VERSION / GADGET_NAME
     if (os.name != 'nt' or struct.calcsize('P') != 8 or sys.version_info[:3] != (3, 12, 10)
@@ -247,9 +284,20 @@ def run(package, compiler, root, selected=None):
     work = root / ('sdk-returns-' + secrets.token_hex(8)); work.mkdir(parents=True)
     print('Native SDK return fixture: ' + str(work), flush=True)
     executable, gadget = work / 'ark50-sdk-fixture.exe', work / 'ark50-sdk-gadget.dll'
-    env = {**os.environ, 'PATH': str(compiler.parent) + os.pathsep + os.environ['PATH']}
-    subprocess.run([str(compiler), '-std=c++17', '-O2', '-static', '-municode', str(Path(__file__).with_suffix('.cpp')),
-                    '-o', str(executable), '-lwinhttp'], env=env, check=True, timeout=40)
+    helper=None
+    if msvc_env is not None:
+        if dispatch_build is None: raise ValueError('dispatch_build_required')
+        build=json.loads((dispatch_build/'build.json').read_text())
+        helper=dispatch_build/'ark50_sdk_dispatch.dll'
+        if build['dll_sha256']!=sha256(helper) or build['source_sha256']!=sha256(Path(__file__).with_name('sdk_dispatch.cpp')):
+            raise ValueError('dispatch_build_hash_mismatch')
+        script=work/'build.cmd'
+        script.write_text(f'@echo off\ncall "{msvc_env}" >nul\nif errorlevel 1 exit /b %errorlevel%\ncl /nologo /std:c++17 /O2 /MT /EHsc "{Path(__file__).with_suffix(".cpp")}" /Fe:"{executable}" /Fo:"{work / "fixture.obj"}" /link winhttp.lib /INCREMENTAL:NO /OPT:NOICF > "{work / "build.log"}" 2>&1\nexit /b %errorlevel%\n',encoding='utf-8')
+        subprocess.run(['cmd.exe','/d','/c',str(script)],check=True,timeout=60,cwd=work)
+    else:
+        env = {**os.environ, 'PATH': str(compiler.parent) + os.pathsep + os.environ['PATH']}
+        subprocess.run([str(compiler), '-std=c++17', '-O2', '-static', '-municode', str(Path(__file__).with_suffix('.cpp')),
+                        '-o', str(executable), '-lwinhttp'], env=env, check=True, timeout=40)
     shutil.copyfile(gadget_source, gadget)
     if sha256(gadget) != GADGET_SHA256: raise RuntimeError('gadget_copy_hash_changed')
     cases = []
@@ -258,14 +306,15 @@ def run(package, compiler, root, selected=None):
             'original': 'https://ark50.fixture.invalid/version?appcode=80&source=synthetic',
             'local': 'http://127.0.0.1:' + str(port) + '/ark50-fixture/shared'}]}
         for case in CASES:
+            if case.startswith('synthetic_') and helper is None and selected is None: continue
             if case != 'windows_query' and (selected is None or case in selected):
-                cases.append(one_case(frida, executable, gadget, work, case, policy))
+                cases.append(one_case(frida, executable, gadget, work, case, policy,helper))
         expected_paths=[]
         for result in cases:
             case=result['case']
             if case=='qt_app_query': expected_paths.extend(['/ark50-fixture/shared',APP_QUERY_PATH])
-            elif case=='qt_positive': expected_paths.extend(['/ark50-fixture/shared']*2)
-            elif case in ('positive','network_fields_privacy','callback_burst','router_override','qt_unknown','qt_oversized'):
+            elif case in ('qt_positive','synthetic_login'): expected_paths.extend(['/ark50-fixture/shared']*2)
+            elif case in ('synthetic_thread','synthetic_expired','synthetic_destroyed','synthetic_unknown','positive','network_fields_privacy','callback_burst','router_override','qt_unknown','qt_oversized'):
                 expected_paths.append('/ark50-fixture/shared')
         if requests != [{'method':'GET','path':path,'status':200,'bytes':len(HTTP_BODY)} for path in expected_paths]:
             raise RuntimeError('server_saw_missing_or_extra_requests')
@@ -300,6 +349,8 @@ if __name__ == '__main__':
     parser.add_argument('--package', type=Path, required=True)
     parser.add_argument('--compiler', type=Path, required=True)
     parser.add_argument('--run-root', type=Path, required=True)
+    parser.add_argument('--msvc-env',type=Path)
+    parser.add_argument('--dispatch-build',type=Path)
     parser.add_argument('--case', action='append', choices=CASES + ('local_unavailable', 'candidate_capture_only'))
     args = parser.parse_args()
-    run(args.package.resolve(strict=True), args.compiler.resolve(strict=True), args.run_root.resolve(), args.case)
+    run(args.package.resolve(strict=True), args.compiler.resolve(strict=True), args.run_root.resolve(), args.case,args.msvc_env,args.dispatch_build)

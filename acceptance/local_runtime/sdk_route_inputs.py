@@ -15,6 +15,7 @@ GAME_ENTRIES = {
     'Client.InitSystems': (0x2cc9d30, None),
     'Client.ConfirmExtraConfig': (0x6b11e80, None),
     'SDK.DataActionCallback': (0x5e112b0, None),
+    'SDK.Message': (0x5e13550, None),
     'SDK.LatestGameCallback': (0x1f2a080, None),
     'Client.CheckGameInfoAction': (0x1f2b0d0, None),
     'SDK.GetLatestGame': (0x6ac9380, None),
@@ -30,18 +31,28 @@ STRING_EXPORTS = {'length': 'il2cpp_string_length', 'chars': 'il2cpp_string_char
 FIXTURE_ENTRIES = {
     'SDK.InitLibrary': 'Ark50InitLibrary', 'SDK.PreInit': 'Ark50PreInit',
     'Client.InitSystems': 'Ark50InitSystems', 'Client.ConfirmExtraConfig': 'Ark50ConfirmConfig',
-    'SDK.LoadExtraConfigNative': 'Ark50LoadSdk', 'SDK.DataActionCallback': 'Ark50DataCallback',
+    'SDK.LoadExtraConfigNative': 'Ark50LoadSdk', 'SDK.DataActionCallback': 'Ark50DataCallback', 'SDK.Message':'Ark50SdkMessage',
     'SDK.LatestGameCallback': 'Ark50LatestGameCallback',
     'SDK.GameUpdateInit': 'Ark50GameUpdateInit',
     'Client.OverrideRouter': 'Ark50OverrideRouter',
     'Client.SetNetworkResponse': 'Ark50SetNetworkResponse',
     'SDK.QtCreateRequest': 'Ark50QtCreateRequest',
+    'SDK.ObjectDestroy':'Ark50ObjectDestroy','SDK.EventGet':'Ark50EventGet','SDK.EventPost':'Ark50EventPost','SDK.WidgetShow':'Ark50WidgetShow',
+    'SDK.HgAppConfig':'Ark50HgAppConfig','SDK.HgServerTime':'Ark50HgServerTime','SDK.HgInitReady':'Ark50HgInitReady',
     'Client.CheckGameInfoAction': 'Ark50CheckGameInfoAction',
     'SDK.LoadExtraConfig': 'Ark50LoadExtraConfig', 'Client.BuildVersionUrl': 'Ark50BuildVersionUrl',
 }
 
 
 OBSERVATION_OPTIONS = {
+    "SDK.ObjectDestroy":{"argument_kind":"sdk_object_destroy"},
+    "SDK.EventGet":{"argument_kind":"sdk_event_source"},
+    "SDK.EventPost":{"argument_kind":"sdk_event_post"},
+    "SDK.WidgetShow":{"argument_kind":"sdk_widget_show"},
+    "SDK.HgAppConfig":{"scalar_param":1,"scalar_kind":"network_error"},
+    "SDK.HgServerTime":{"scalar_param":1,"scalar_kind":"network_error"},
+    "SDK.HgInitReady":{"scalar_param":1,"scalar_kind":"success_bool"},
+    "SDK.Message":{"argument_kind":"sdk_message","tag_param":0,"payload_param":1},
     "SDK.DataActionCallback": {
         "index_param": 0
     },
@@ -132,24 +143,43 @@ def game_descriptor(game, policy, expires_unix_ms):
                 entry['index_param'] = 0
             sdk['entries'].append(entry)
         if filename == 'U8SDK.dll':
+            sdk['qt_api']={'sdk_login':pin_entry(pe,export='HGU8SDKLogin')}
+        if filename == 'U8SDK.dll':
             # InitLibrary calls this verified body directly, bypassing the named
             # PreInit export. Observe time only; decode no native parameters.
             sdk['entries'].append({'name': 'SDK.PreInitBody', 'sdk_init': True,
                                    **pin_entry(pe, rva=0x67e00)})
+        if filename == 'hgsdk.dll':
+            sdk['qt_api']={key:pin_entry(pe,rva=rva) for key,rva in {'sdk_event_post':0x85c10,'map_insert':0x43c10,'map_destroy':0x15a80}.items()}
+            sdk['entries'].append({'name':'SDK.EventGet','argument_kind':'sdk_event_source',**pin_entry(pe,rva=0x86220)})
+            sdk['entries'].append({'name':'SDK.EventPost','argument_kind':'sdk_event_post',**pin_entry(pe,rva=0x85c10)})
+            # Qt moc metadata pins QHgSdkImpl::onAppConfig/onServerTimer
+            # (this, NetworkError, const opaque-result&) and initReady(this,bool).
+            # Only the verified scalar is read; result structures stay opaque.
+            for name,rva in {'SDK.HgAppConfig':0x737a0,'SDK.HgServerTime':0x73ca0,'SDK.HgInitReady':0xafb60}.items():
+                sdk['entries'].append({'name':name,**pin_entry(pe,rva=rva),**OBSERVATION_OPTIONS[name]})
         modules.append(sdk)
     # These Qt SDK dependencies are pinned separately; the existing 17-file
     # client admission remains mandatory. Named exports plus x64 bodies establish
     # MSVC this/sret ordering; no SDK account/config pointer is guessed.
     for filename, expected, functions in (
-        ('Qt5Core.dll','8966411e8882de9b99368877062db4b2b09c77537f19207cec1152160285034f',{"to_encoded":"?toEncoded@QUrl@@QEBA?AVQByteArray@@V?$QUrlTwoFlags@W4UrlFormattingOption@QUrl@@W4ComponentFormattingOption@2@@@@Z","data":"?constData@QByteArray@@QEBAPEBDXZ","size":"?size@QByteArray@@QEBAHXZ","bytes_destroy":"??1QByteArray@@QEAA@XZ","url_destroy":"??1QUrl@@QEAA@XZ","string_from_utf8":"?fromUtf8@QString@@SA?AV1@PEBDH@Z","string_destroy":"??1QString@@QEAA@XZ","url_from_string":"??0QUrl@@QEAA@AEBVQString@@W4ParsingMode@0@@Z"}),
+        ('Qt5Core.dll','8966411e8882de9b99368877062db4b2b09c77537f19207cec1152160285034f',{"bytes_from_utf8":"??0QByteArray@@QEAA@PEBDH@Z","map_create":"?createData@QMapDataBase@@SAPEAU1@XZ","inherits":"?inherits@QObject@@QEBA_NPEBD@Z","to_encoded":"?toEncoded@QUrl@@QEBA?AVQByteArray@@V?$QUrlTwoFlags@W4UrlFormattingOption@QUrl@@W4ComponentFormattingOption@2@@@@Z","data":"?constData@QByteArray@@QEBAPEBDXZ","size":"?size@QByteArray@@QEBAHXZ","bytes_destroy":"??1QByteArray@@QEAA@XZ","url_destroy":"??1QUrl@@QEAA@XZ","string_from_utf8":"?fromUtf8@QString@@SA?AV1@PEBDH@Z","string_destroy":"??1QString@@QEAA@XZ","url_from_string":"??0QUrl@@QEAA@AEBVQString@@W4ParsingMode@0@@Z"}),
         ('Qt5Network.dll','a945c01410c751fdd44307cba7d03c9e4ebf1b93ac230867472790e2e4f33da7',{"request_url":"?url@QNetworkRequest@@QEBA?AVQUrl@@XZ","request_copy":"??0QNetworkRequest@@QEAA@AEBV0@@Z","request_empty":"??0QNetworkRequest@@QEAA@XZ","request_set_url":"?setUrl@QNetworkRequest@@QEAAXAEBVQUrl@@@Z","request_destroy":"??1QNetworkRequest@@QEAA@XZ"})):
         sdk, pe = module(game / filename, expected)
         sdk['qt_api'] = {name:pin_entry(pe,export=export) for name,export in functions.items()}
+        if filename == 'Qt5Core.dll':
+            sdk['entries'].append({'name':'SDK.ObjectDestroy','argument_kind':'sdk_object_destroy',**pin_entry(pe,export='??1QObject@@UEAA@XZ')})
         if filename == 'Qt5Network.dll':
             sdk['entries'].append({'name':'SDK.QtCreateRequest','argument_kind':'qt_request',
                 **pin_entry(pe,export='?createRequest@QNetworkAccessManager@@MEAAPEAVQNetworkReply@@W4Operation@1@AEBVQNetworkRequest@@PEAVQIODevice@@@Z')})
         modules.append(sdk)
-    result.update(modules=modules, early_modules=['GameAssembly.dll', 'U8SDK.dll', 'hgsdk.dll','Qt5Network.dll'],
+    dispatch,pe=module(game/'QtUIFrame.dll','8ccaaf651d0de4979d4f5f0cb998058725a9e4da181acbaab0636098e2aa8059')
+    dispatch['qt_api']={'sdk_dispatch':pin_entry(pe,export='workAsynPluginThread_UIFrame')}
+    modules.append(dispatch)
+    widgets,pe=module(game/'Qt5Widgets.dll','44626713dfd5a7f845cc99227ae2f4cde856b70fa1cf04105dae609ec293f8db')
+    widgets['entries']=[{'name':'SDK.WidgetShow','argument_kind':'sdk_widget_show',**pin_entry(pe,export='?show@QWidget@@QEAAXXZ')}]
+    modules.append(widgets)
+    result.update(modules=modules, early_modules=['GameAssembly.dll', 'U8SDK.dll', 'hgsdk.dll','Qt5Network.dll','Qt5Widgets.dll'],
                   file_prefixes=['u8data/config/', 'sdkdata/'],
                   public_files=[name.lower() for name in json.loads((HERE / 'distribution_config_inputs.json').read_text())])
     return result
@@ -173,6 +203,8 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
         entry.update(OBSERVATION_OPTIONS.get(name, {}))
         image['entries'].append(entry)
     image['qt_api'] = {key:pin_entry(pe,export=export) for key,export in {
+        'sdk_dispatch':'Ark50Dispatch','sdk_login':'Ark50SdkLogin','sdk_event_post':'Ark50EventPost','map_insert':'Ark50MapInsert','map_destroy':'Ark50MapDestroy',
+        'bytes_from_utf8':'Ark50BytesUtf8','map_create':'Ark50MapCreate','inherits':'Ark50Inherits',
         'request_url':'Ark50QtUrl','to_encoded':'Ark50QtEncoded','data':'Ark50QtData','size':'Ark50QtSize',
         'bytes_destroy':'Ark50QtDestroy','url_destroy':'Ark50QtDestroy','string_destroy':'Ark50QtDestroy',
         'string_from_utf8':'Ark50QtUtf8','url_from_string':'Ark50QtFromString','request_copy':'Ark50QtCopy',
@@ -180,3 +212,10 @@ def fixture_descriptor(executable, policy, expires_unix_ms):
     result.update(modules=[image], file_prefixes=['sdk-'],
                   fixture_state={'module': image['name'], **pin_entry(pe, export='Ark50InitializationState')})
     return result
+
+
+def add_dispatch_helper(binding,path):
+    helper,pe=module(path,sha256(path))
+    helper['qt_api']={key:pin_entry(pe,export=name) for key,name in {'helper_submit':'Ark50SubmitSynthetic','helper_stage':'Ark50DispatchStage','helper_state':'Ark50DispatchState','helper_cancel':'Ark50CancelSynthetic'}.items()}
+    binding['modules'].append(helper)
+    binding['dispatch_helper']={'path':helper['path'],'sha256':helper['sha256']}

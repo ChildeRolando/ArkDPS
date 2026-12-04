@@ -146,3 +146,40 @@ Write-Receipt 'root-created.json' @{pid=5160}
         stdout,stderr=child.communicate(timeout=10)
     assert child.returncode == 0, stderr
     assert json.loads((tmp_path/'private/root-created.json').read_text(encoding='utf-8-sig')) == {'pid':5160}
+
+
+def test_unresolved_native_pid_keys_do_not_destroy_final_receipt(tmp_path):
+    source=Path(client.__file__).with_name('host_direct_observation.ps1')
+    script=tmp_path/'issues.ps1'
+    script.write_text('''
+param([string]$Source,[string]$RunRoot)
+$ErrorActionPreference='Stop'
+$tokens=$null; $errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
+foreach($name in @('Convert-PidIssues','Write-Receipt')) {
+    $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$issues=@{}; $issues[[uint32]36548]='native_parent_birth_or_image_mismatch'
+$oldFailed=$false
+try { $issues | ConvertTo-Json -ErrorAction Stop | Out-Null } catch { $oldFailed=$true }
+if(!$oldFailed) { throw 'historical integer-key failure was not reproduced' }
+$private=Join-Path $RunRoot 'private'; [IO.Directory]::CreateDirectory($private) | Out-Null
+Write-Receipt 'host-bootstrap.json' @{unresolved_descendants=(Convert-PidIssues $issues)}
+[IO.File]::ReadAllText((Join-Path $private 'host-bootstrap.json'))
+''',encoding='utf-8-sig')
+    from acceptance.local_runtime.prepare_sdk_route import windows_powershell_env
+    shell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    result=subprocess.run([str(shell),'-NoProfile','-File',str(script),str(source),str(tmp_path)],
+        capture_output=True,text=True,timeout=15,env=windows_powershell_env())
+    assert result.returncode==0,result.stderr
+    assert json.loads(result.stdout)=={'unresolved_descendants':{'36548':'native_parent_birth_or_image_mismatch'}}
+
+
+def test_native_exit_preserves_last_sdk_evidence_and_first_failure():
+    before={'ready':True,'failed':None,'events':[{'kind':'sdk_request'}],'entries':[{'coverage':'covered'}]}
+    after=client.observed_root_exit(before)
+    assert after['events']==before['events'] and after['entries']==before['entries']
+    assert after['ready'] is False and after['failed']=='root_exited' and after['root_exited']
+    assert before['ready'] is True
+    assert client.observed_root_exit({**before,'failed':'unknown_sdk_target'})['failed']=='unknown_sdk_target'

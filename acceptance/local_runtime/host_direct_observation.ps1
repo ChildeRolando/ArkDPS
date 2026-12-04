@@ -23,6 +23,12 @@ function Assert-PlainPath($Path) {
     }
 }
 
+function Convert-PidIssues([hashtable]$Issues) {
+    $result = @{}
+    foreach ($key in $Issues.Keys) { $result[[string]$key] = $Issues[$key] }
+    return $result
+}
+
 function Write-Receipt($Name, $Value) {
     # Use a distinct file for each stage so launch intent survives observer failure.
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 10))
@@ -712,7 +718,7 @@ try {
         }
     } catch { $receipt['readback_error'] = @(Get-Failure $_) }
     $receipt.modules = $modules
-    $receipt.unresolved_descendants = $issues
+    $receipt.unresolved_descendants = Convert-PidIssues $issues
     $receipt.network.targets = @($targets.Values)
     try {
         if (Test-Path -LiteralPath $log -PathType Leaf) { $receipt.unity_log_bytes = (Get-Item -LiteralPath $log).Length }

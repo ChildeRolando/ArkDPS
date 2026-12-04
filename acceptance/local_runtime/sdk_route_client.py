@@ -11,7 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from acceptance.local_runtime.sdk_route_observer import RuntimeSdkRouteSession, public_receipt
+from acceptance.local_runtime.sdk_route_observer import RuntimeSdkRouteSession, public_receipt, validate_synthetic_identity
 from native_pc.frida_runtime import NativePcFridaRuntime, RuntimeState, FRIDA_VERSION
 from native_pc.probe_native_pc import WindowsApi, ApiFailure, PC_2801_BUILD_ID, same_path, verify_build
 from native_pc.windows_dll_loader import WindowsDllLoader
@@ -193,6 +193,12 @@ class OwnedRootApi:
             if handle is not None: self.api.close(handle)
 
 
+def observed_root_exit(previous):
+    # Never erase the last successfully read SDK evidence when a native root dies.
+    previous=dict(previous or {})
+    return {**previous,'ready':False,'failed':previous.get('failed') or 'root_exited','root_exited':True}
+
+
 def run(run_root, expected):
     import frida
     if sys.version_info[:3] != (3, 12, 10) or frida.__version__ != FRIDA_VERSION:
@@ -237,7 +243,16 @@ def run(run_root, expected):
         receipt['root'] = {'pid': api.pid, 'created': str(api.birth)}
         binding.update(script_sha256=route['script_sha256'], pid=api.pid, created=str(api.birth), image_path=str(api.game_root / 'Arknights.exe'),
                        run_id=plan['run_id'])
+        if 'synthetic_identity_file' in binding:
+            identity_spec=binding['synthetic_identity_file']
+            identity_path=run_root/'private-inputs'/'synthetic-account.json'
+            if (identity_spec['path']!='private-inputs/synthetic-account.json' or sha256(identity_path)!=identity_spec['sha256']):
+                raise ValueError('private_synthetic_identity_hash_mismatch')
+            binding['private_synthetic_identity']=validate_synthetic_identity(json.loads(identity_path.read_text(encoding='utf-8')))
         deadline = time.monotonic() + route['observation_seconds']
+        journal_path=private/'sdk-events.jsonl'
+        with journal_path.open('x',encoding='utf-8'): pass
+        binding['private_journal_path']=str(journal_path)
         receipt['stage'] = 'ordinary_loader_authenticate_create_script_load_armed'
         session = RuntimeSdkRouteSession(runtime, binding)
         observer = session.start()
@@ -246,10 +261,11 @@ def run(run_root, expected):
         receipt['stage'] = 'observe_covered_sdk_and_version_returns'
         while api.alive() and time.monotonic() < deadline:
             observed = observer.receipt()
+            receipt['observation']=observed
             if observed['failed'] is not None or observer.fatal.is_set():
                 break
             time.sleep(.1)
-        receipt['observation'] = observer.receipt() if api.alive() else {'ready': False, 'failed': 'root_exited', 'events': []}
+        receipt['observation'] = observer.receipt() if api.alive() else observed_root_exit(receipt.get('observation'))
         receipt['script_error'] = observer.script_error
     except BaseException as error:
         receipt['first_error'] = {'type': type(error).__name__, 'detail': str(error),
@@ -284,6 +300,17 @@ def run(run_root, expected):
             receipt['cleanup_errors'].append('session_release: ' + str(error))
         try: runtime.close()
         except Exception as error: receipt['cleanup_errors'].append('runtime_release: ' + str(error))
+        journal=private/'sdk-events.jsonl'
+        if journal.exists():
+            receipt['event_journal']=[]
+            if journal.stat().st_size<=512*1024:
+                for line in journal.read_text(encoding='utf-8').splitlines():
+                    try:
+                        row=json.loads(line)
+                        if row['pid']!=api.pid or row['run_id']!=plan['run_id']: raise ValueError('journal_identity_mismatch')
+                        receipt['event_journal'].append(row)
+                    except (ValueError,KeyError): receipt['journal_incomplete']=True
+            else: receipt['journal_incomplete']=True
         receipt['runtime'] = runtime.describe()
         receipt['startup_diagnostic'] = {key: receipt['runtime'].get(key) for key in ('loader', 'module_query', 'code')}
         receipt['coverage'] = measurement_coverage(receipt.get('observation', {}))
@@ -292,7 +319,7 @@ def run(run_root, expected):
         if 'observation' in public: public['observation'] = public_receipt(public['observation'])
         # Runtime leases contain no authentication token, but remain private ownership data.
         public.pop('runtime', None)
-        write_new(run_root / 'sdk-route-summary.json', public)
+        write_new(run_root / 'sdk-route-summary.json', public_receipt(public))
     observed = receipt.get('observation', {})
     return 0 if receipt['first_error'] is None and receipt.get('script_error') is None and not receipt['cleanup_errors'] and observed.get('failed') is None and observed.get('ready') and receipt['coverage']['measurement_complete'] else 1
 

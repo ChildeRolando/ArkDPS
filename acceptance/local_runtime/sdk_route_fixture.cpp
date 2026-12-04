@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <memory>
 #include <new>
+#include <map>
+#include <functional>
+#include <thread>
 
 // Owned stand-ins for the verified MSVC Qt this/sret call shapes. This fixture
 // never loads client SDK/Qt DLLs; real SDK behavior remains a separate measure.
@@ -45,6 +48,46 @@ void* Ark50QtCreateRequest(void*, int32_t, const QtFixtureValue* request, void*)
     qtConsumed=qtTargetChars && Ark50OwnedGet(url.data(),uint32_t(url.size()),&qtHttp);
     return nullptr;
 }
+
+struct FixtureMap { volatile LONG ref=1; DWORD magic=0x41524b35; std::map<std::string,std::string> values; };
+static LONG mapAllocations=0; static bool invalidMapFree=false; static FixtureMap* retainedMap=nullptr;
+static uint64_t sdkEventSource[4]{};
+static bool authArguments=false;
+static bool unknownAuthTarget=false;
+static volatile LONG loginRequested=0;
+static std::function<void()> queuedSdkWork;
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50Dispatch(std::function<void()> work) { queuedSdkWork=std::move(work); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50MapCreate() { InterlockedIncrement(&mapAllocations); return new FixtureMap; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50MapDestroy(FixtureMap* data) { if(data->magic!=0x41524b35 || data->ref!=0) { invalidMapFree=true; return; } delete data; InterlockedDecrement(&mapAllocations); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50MapInsert(FixtureMap** map,void* out,const QtFixtureValue* key,const QtFixtureValue* value) {
+    (*map)->values[*key->text]=*value->text; return out;
+}
+extern "C" __declspec(dllexport) __declspec(noinline)
+void* Ark50BytesUtf8(void* out,const char* data,int length) { return Ark50QtUtf8(out,data,length); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+bool Ark50Inherits(void* object,const char* name) { return object==sdkEventSource && (std::strcmp(name,"LoginWidget")==0 || std::strcmp(name,"NetWorkImpl")==0); }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50ObjectDestroy(void*) { ++sdkEventSource[1]; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50EventGet(void*) { ++sdkEventSource[2]; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50EventPost(void* source,int action,FixtureMap** cookies,FixtureMap** headers,QtFixtureValue* body,std::function<void()> callback) {
+    if(action!=302) return;
+    const std::string expected=R"({"phone":"00000000000","password":"fixture-synthetic-password"})";
+    authArguments=source==sdkEventSource && (*cookies)->values.empty() && (*headers)->values["Content-Type"]=="application/json" &&
+        *body->text==expected && !callback;
+    if(!authArguments) return;
+    retainedMap=*headers; InterlockedIncrement(&retainedMap->ref);
+    QtFixtureValue request{std::make_shared<std::string>(unknownAuthTarget ? "https://as.hypergryph.com/unregistered-auth" : "https://as.hypergryph.com/user/auth/v1/token_by_phone_password")};
+    Ark50QtCreateRequest(nullptr,4,&request,body);
+}
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50WidgetShow(void*) { ++sdkEventSource[3]; }
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50SdkLogin() { InterlockedExchange(&loginRequested,1); }
 
 struct ReturnString { void* klass; void* monitor; int32_t length; wchar_t chars[1]; };
 static ReturnString* configValue;
@@ -97,6 +140,12 @@ void Ark50OverrideRouter(void*, ReturnString* value) { markers += value->length;
 
 extern "C" __declspec(dllexport) __declspec(noinline)
 bool Ark50SetNetworkResponse(void*, ReturnString* data) { markers += data->length; return data->length > 0; }
+
+extern "C" __declspec(dllexport) __declspec(noinline)
+void Ark50HgAppConfig(void*, int error, void*) { markers += error+1; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50HgServerTime(void*, int error, void*) { markers += error+2; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50HgInitReady(void*, bool success) { markers += success ? 4 : 0; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50SdkMessage(ReturnString* tag, ReturnString* value) { markers += tag->length + value->length; }
 
 struct LatestInfo {
     void* klass; void* monitor; int32_t code; int32_t pad;
@@ -189,6 +238,28 @@ int wmain(int argc, wchar_t** argv) {
         Ark50QtCreateRequest(nullptr,2,&request,nullptr);
         if (*request.text != originalSdk) return 14;
         consumed=qtConsumed; http=qtHttp;
+        if (consumed) { Ark50HgAppConfig(nullptr,0,nullptr); Ark50HgServerTime(nullptr,0,nullptr); Ark50HgInitReady(nullptr,true); }
+        if (consumed) Ark50SdkMessage(Ark50StringNew(L"OnInitSuccess",13),Ark50StringNew(L"{\"code\":0}",10));
+    }
+    if (scenario.rfind(L"synthetic_",0)==0 && consumed) {
+        unknownAuthTarget=scenario==L"synthetic_unknown";
+        Ark50EventGet(sdkEventSource);
+        Ark50HgAppConfig(nullptr,0,nullptr); Ark50HgServerTime(nullptr,0,nullptr); Ark50HgInitReady(nullptr,true);
+        const ULONGLONG loginDeadline=GetTickCount64()+2000;
+        while(!InterlockedCompareExchange(&loginRequested,0,0) && GetTickCount64()<loginDeadline) Sleep(1);
+        if(loginRequested) Ark50WidgetShow(sdkEventSource);
+        if(scenario==L"synthetic_destroyed") Ark50ObjectDestroy(sdkEventSource);
+        if(scenario==L"synthetic_expired") Sleep(2200);
+        if(queuedSdkWork) {
+            auto task=std::move(queuedSdkWork);
+            if(scenario==L"synthetic_thread") { std::thread worker(std::move(task)); worker.join(); } else task();
+        }
+        if(retainedMap) {
+            if(retainedMap->ref!=1 || retainedMap->values["Content-Type"]!="application/json") return 17;
+            if(InterlockedDecrement(&retainedMap->ref)==0) Ark50MapDestroy(retainedMap);
+        }
+        if(invalidMapFree || mapAllocations!=0) return 18;
+        consumed=authArguments && qtConsumed; http=qtHttp;
     }
     if (consumed) {
         const std::wstring reply=L"{\"code\":0,\"action\":0,\"state\":0,\"version\":\"80.0.0\"}";
@@ -201,9 +272,9 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     std::printf("{\"nonce\":\"%ls\",\"file_ticks\":%llu,\"read_bytes\":%ld,\"handle\":\"0x%llx\","
-        "\"sdk_target_chars\":%llu,\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
+        "\"auth_arguments\":%s,\"sdk_target_chars\":%llu,\"config_chars\":%ld,\"consumed\":%s,\"http\":{\"status\":%lu,\"bytes\":%lu}}\n", nonce.c_str(),
         static_cast<unsigned long long>(elapsed), long(count),
-        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), static_cast<unsigned long long>(qtTargetChars), long(configChars),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)), authArguments ? "true" : "false", static_cast<unsigned long long>(qtTargetChars), long(configChars),
         consumed ? "true" : "false", http.status, http.bytes);
     std::fflush(stdout);
     return std::getchar() == 'Q' ? 0 : 9;

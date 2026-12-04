@@ -8,7 +8,14 @@ const handles = new Map();
 const pins = [];
 const hooks = [];
 const installed = new Set();
-const qt = Object.create(null);
+const qt = Object.create(null), qtAddresses=Object.create(null);
+let sdkInitialized=false, sdkLoginIssued=false, syntheticPostIssued=false, eventSource=null;
+const synthetic=plan.private_synthetic_identity;
+if (synthetic!==undefined && (Object.keys(synthetic).sort().join(',')!=='password,phone' ||
+    !/^000[0-9]{8}$/.test(synthetic.phone) || typeof synthetic.password!=='string' ||
+    synthetic.password.length<20 || synthetic.password.length>96 ||
+    !plan.policy.routes.some(r=>r.original==='https://as.hypergryph.com/user/auth/v1/token_by_phone_password')))
+    throw new Error('invalid_private_synthetic_identity');
 const entryStates = new Map();
 const coverageGaps = [];
 for (const module of plan.modules) for (const entry of module.entries) {
@@ -35,6 +42,12 @@ function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
     const row = Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details);
     events.push(row);
+    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','rejected'].includes(kind)) {
+        try {
+            const journal=new File(plan.private_journal_path,'a');
+            try { journal.write(JSON.stringify(Object.assign({pid:Process.id,run_id:plan.run_id},row))+'\n'); journal.flush(); } finally { journal.close(); }
+        } catch(error) { failed=failed||'private_journal_failed'; notify('sdk_route_failed',{code:'private_journal_failed'}); }
+    }
     if (kind.startsWith('module_') || kind === 'installation_stage')
         notify('sdk_route_progress', Object.assign({ kind }, details));
     return row;
@@ -143,6 +156,11 @@ function qtCall(key,...args) {
 
 function installQtApi(module, specs) {
     const signatures = {
+        helper_stage:['int',[]],helper_cancel:['void',[]],helper_submit:['int',['pointer']],helper_state:['int',[]],sdk_dispatch:['void',['pointer']],
+        sdk_login:['void',[]],sdk_event_post:['void',['pointer','int','pointer','pointer','pointer','pointer']],
+        map_create:['pointer',[]],map_destroy:['void',['pointer']],
+        map_insert:['pointer',['pointer','pointer','pointer','pointer']],
+        bytes_from_utf8:['pointer',['pointer','pointer','int']],inherits:['bool',['pointer','pointer']],
         to_encoded:['pointer',['pointer','pointer','int']], data:['pointer',['pointer']], size:['int',['pointer']],
         bytes_destroy:['void',['pointer']], url_destroy:['void',['pointer']],
         string_from_utf8:['pointer',['pointer','pointer','int']], string_destroy:['void',['pointer']],
@@ -152,7 +170,10 @@ function installQtApi(module, specs) {
     };
     for (const [key,spec] of Object.entries(specs)) {
         if (signatures[key] === undefined) throw new Error('unknown_qt_api');
-        qt[key] = new NativeFunction(target(module,spec),...signatures[key],{scheduling:'exclusive'});
+        const address=target(module,spec); qtAddresses[key]=address;
+        qt[key] = new NativeFunction(address,...signatures[key],{scheduling:'exclusive',
+            // Default preserves Interceptor callbacks; do not reactivate Stalker.
+            traps:'default'});
     }
 }
 
@@ -192,6 +213,34 @@ function qtAdaptedRequest(original, local) {
     } finally {
         if (hasUrl) qtCall('url_destroy',url);
         if (hasString) qtCall('string_destroy',string);
+    }
+}
+
+// SDK NetWorkImpl::post(action,cookies,headers,body,callback) is the same
+// verified path used by LoginWidget's password handler (action 302). No UI
+// values, button slots, account flags or server results are written.
+function postSyntheticIdentity(widget, thread) {
+    if (synthetic===undefined || syntheticPostIssued || !sdkLoginIssued || !sdkInitialized) return;
+    if (!qtCall('inherits',widget,Memory.allocUtf8String('LoginWidget'))) return;
+    if (!ready || failed!==null || Date.now()>=plan.expires_unix_ms) { fail('synthetic_login_not_ready'); return; }
+    if (eventSource===null) { fail('sdk_event_source_missing'); return; }
+    if (eventSource.thread!==thread) {
+        event('sdk_event_thread_mismatch',{observed:eventSource.thread,requested:thread}); fail('sdk_event_thread_changed'); return;
+    }
+    syntheticPostIssued=true;
+    try {
+        const request=Memory.alloc(112);
+        const pointers=['sdk_dispatch','sdk_event_post','map_create','map_destroy','map_insert','string_from_utf8',
+            'string_destroy','bytes_from_utf8','bytes_destroy'].map(key=>qtAddresses[key]);
+        pointers.push(eventSource.pointer,Memory.allocUtf8String(synthetic.phone),Memory.allocUtf8String(synthetic.password));
+        pointers.forEach((value,index)=>request.add(index*8).writePointer(value));
+        request.add(96).writeU32(eventSource.thread); request.add(100).writeU32(1); request.add(104).writeU64(plan.expires_unix_ms);
+        const accepted=qtCall('helper_submit',request);
+        event('synthetic_auth_queued',{action:302,source_rva:eventSource.rva,thread,dispatch_result:accepted});
+        if(accepted!==1) fail('synthetic_auth_dispatch_rejected');
+    } catch(error) {
+        event('synthetic_auth_api_error',{api:error.api||'helper_submit',private_error:error.private_detail||String(error)});
+        fail('synthetic_auth_api_failed');
     }
 }
 
@@ -268,6 +317,38 @@ function installBoundary(moduleName, spec, address) {
                     args[2]=this.qtOwnedRequest;
                 }
             }
+            if (spec.scalar_param !== undefined) {
+                const scalar=args[spec.scalar_param].toInt32();
+                event('sdk_stage',{module:moduleName,name:spec.name,value_kind:spec.scalar_kind,
+                    value:spec.scalar_kind==='success_bool' ? (scalar & 255)!==0 : scalar});
+            }
+            if (['sdk_event_post','sdk_event_source'].includes(spec.argument_kind) && !syntheticPostIssued) {
+                const module=Process.getModuleByName(moduleName);
+                if (qt.inherits!==undefined && qtCall('inherits',args[0],Memory.allocUtf8String('NetWorkImpl')))
+                    {
+                        eventSource={pointer:args[0],thread:this.threadId,rva:spec.rva??null};
+                        event('sdk_event_source',{name:spec.name,rva:eventSource.rva,thread:eventSource.thread});
+                    }
+            }
+            if (spec.argument_kind === 'sdk_object_destroy' && eventSource!==null && args[0].equals(eventSource.pointer)) {
+                eventSource=null;
+                if(qt.helper_cancel!==undefined) qtCall('helper_cancel');
+                fail('sdk_event_source_destroyed');
+            }
+            if (spec.argument_kind === 'sdk_widget_show') this.sdkWidget=args[0];
+            if (spec.scalar_kind==='success_bool') this.sdkInitSuccess=(args[spec.scalar_param].toInt32() & 255)!==0;
+            if (spec.argument_kind === 'sdk_message') {
+                try {
+                    const tag=args[spec.tag_param].isNull() ? '' : stringValue(args[spec.tag_param]);
+                    const value=args[spec.payload_param].isNull() ? null : stringValue(args[spec.payload_param]);
+                    let body=null;
+                    if (value!==null) try { body=JSON.parse(value); } catch (_) { /* SDK permits plain text. */ }
+                    const status=Object.create(null);
+                    for (const key of ['code','result','status']) if (typeof body?.[key]==='number') status[key]=body[key];
+                    event('sdk_message',{module:moduleName,name:spec.name,method:/^[A-Za-z0-9_]{1,64}$/.test(tag) ? tag : {chars:tag.length,sha256:digest(tag)},
+                        payload:value===null ? {type:'null'} : {chars:value.length,sha256:digest(value),structure:shape(body,0)},status});
+                } catch (error) { fail('sdk_message_decode_failed'); }
+            }
             if (spec.argument_kind === 'network_response') {
                 try {
                     const value = stringValue(args[spec.string_param]);
@@ -320,6 +401,19 @@ function installBoundary(moduleName, spec, address) {
 
         },
         onLeave(result) {
+            if (this.sdkInitSuccess===true) {
+                sdkInitialized=true;
+                if (synthetic!==undefined && !sdkLoginIssued && ready && failed===null && Date.now()<plan.expires_unix_ms) {
+                    sdkLoginIssued=true;
+                    event('normal_sdk_login_requested',{entry:'HGU8SDKLogin',thread:this.threadId});
+                    setImmediate(()=>{
+                        if(!ready || failed!==null || Date.now()>=plan.expires_unix_ms) return;
+                        try { qtCall('sdk_login'); }
+                        catch(error) { event('synthetic_auth_api_error',{api:error.api,private_error:error.private_detail}); fail('normal_sdk_login_api_failed'); }
+                    });
+                }
+            }
+            if (this.sdkWidget!==undefined) postSyntheticIdentity(this.sdkWidget,this.threadId);
             if (this.qtOwnedRequest !== undefined && this.qtOwnedRequest !== null)
                 qtCall('request_destroy',this.qtOwnedRequest);
             if (this.networkResponse !== undefined)
@@ -514,6 +608,15 @@ if (Process.platform !== 'windows' || Process.arch !== 'x64' || Process.id !== p
     Date.now() >= plan.expires_unix_ms || digest(JSON.stringify(plan.policy)) !== plan.policy_sha256) {
     throw new Error('process_or_configuration_mismatch');
 }
+Process.setExceptionHandler(details=>{
+    if(details.type==='access-violation' || details.type==='illegal-instruction') {
+        const module=Process.findModuleByAddress(details.address);
+        event('native_exception',{exception_type:details.type,operation:details.memory?.operation??null,
+            module:module?.name??null,rva:module===null ? null : details.address.sub(module.base).toUInt32(),
+            helper_stage:qt.helper_stage===undefined ? null : qtCall('helper_stage')});
+    }
+    return false; // Observe only; preserve normal Windows/application handling.
+});
 // Initial target presence is a per-module observation gap. Module callbacks
 // report it with the affected entries; absence of a future dependency is no gap.
 if (failed === null) {
@@ -531,8 +634,14 @@ if (failed === null) {
     notify('sdk_route_armed', { pending: pending() });
     maybeReady();
 }
+if(plan.dispatch_helper!==undefined && failed===null) {
+    if(fileHash(plan.dispatch_helper.path)!==plan.dispatch_helper.sha256) throw new Error('dispatch_helper_hash_mismatch');
+    Module.load(plan.dispatch_helper.path);
+}
 rpc.exports = {
-    receipt() { return { watcher_armed: armed, ready, failed, installation_stage: installationStage,
+    receipt() {
+        if(synthetic!==undefined && qt.helper_state!==undefined && qtCall('helper_state')<0) fail('synthetic_auth_dispatch_failed');
+        return { synthetic_dispatch_state:synthetic===undefined || qt.helper_state===undefined ? null : qtCall('helper_state'), watcher_armed: armed, ready, failed, installation_stage: installationStage,
         modules: Array.from(moduleStates.values()), entries: Array.from(entryStates.values()),
         coverage_gaps: coverageGaps, pending: pending(), pid: Process.id,
         run_id: plan.run_id, policy_sha256: plan.policy_sha256, events }; },

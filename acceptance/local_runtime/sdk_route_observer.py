@@ -68,6 +68,15 @@ def validate_policy(policy):
         seen.add(route['original'])
 
 
+def validate_synthetic_identity(value):
+    if (not isinstance(value,dict) or set(value)!={'phone','password'}
+            or not isinstance(value['phone'],str) or re.fullmatch(r'000[0-9]{8}',value['phone']) is None
+            or not isinstance(value['password'],str) or not 20<=len(value['password'])<=96
+            or re.fullmatch(r'[A-Za-z0-9_-]+',value['password']) is None):
+        raise ValueError('only_owned_synthetic_identity_allowed')
+    return value
+
+
 def public_receipt(value):
     # Private fields may be nested in event structures. Never publish their values.
     if isinstance(value, dict):

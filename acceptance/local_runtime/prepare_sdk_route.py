@@ -11,8 +11,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from acceptance.local_runtime.sdk_route_inputs import game_descriptor, sha256
-from acceptance.local_runtime.sdk_route_observer import SCRIPT, policy_digest
+from acceptance.local_runtime.sdk_route_inputs import game_descriptor, sha256, add_dispatch_helper
+from acceptance.local_runtime.sdk_route_observer import SCRIPT, policy_digest, validate_synthetic_identity
 from native_pc.frida_runtime import FRIDA_VERSION, GADGET_NAME, GADGET_SHA256
 
 GAME = Path('D:/ArkDPS-ARK40/CN-2.8.01/game')
@@ -42,7 +42,15 @@ def windows_powershell_env():
     return child
 
 
-def freeze(policy_path, ttl_seconds):
+def freeze_synthetic_identity(source,run_root):
+    assert_plain(source.resolve(strict=True))
+    identity=validate_synthetic_identity(json.loads(source.read_text(encoding='utf-8')))
+    target=run_root/'private-inputs'/'synthetic-account.json'
+    target.parent.mkdir(); target.write_text(json.dumps(identity),encoding='utf-8')
+    return target,{'path':target.relative_to(run_root).as_posix(),'sha256':sha256(target)}
+
+
+def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None):
     if not 120 <= ttl_seconds <= 3600:
         raise ValueError('SDK route TTL must be 120..3600 seconds')
     policy = {'schema': 1, 'candidate': True, 'routes': []} if policy_path is None else json.loads(policy_path.read_text())
@@ -84,6 +92,19 @@ def freeze(policy_path, ttl_seconds):
     target = collector / 'vendor/frida' / FRIDA_VERSION / GADGET_NAME
     target.parent.mkdir(parents=True)
     shutil.copyfile(asset, target); copied.append(target)
+    if synthetic_account is not None:
+        if dispatch_build is None: raise ValueError('MSVC_dispatch_build_required')
+        build=json.loads((dispatch_build/'build.json').read_text(encoding='utf-8'))
+        helper=dispatch_build/'ark50_sdk_dispatch.dll'
+        if build['source_sha256']!=sha256(HERE/'sdk_dispatch.cpp') or build['dll_sha256']!=sha256(helper):
+            raise ValueError('dispatch_build_hash_mismatch')
+        target,identity_spec=freeze_synthetic_identity(synthetic_account,run_root)
+        copied.append(target)
+        dll=target.parent/'ark50_sdk_dispatch.dll'; shutil.copyfile(helper,dll)
+        if sha256(dll)!=build['dll_sha256']: raise ValueError('dispatch_helper_copy_mismatch')
+        copied.append(dll)
+        add_dispatch_helper(binding,dll)
+        binding['synthetic_identity_file']=identity_spec
     binding_path = run_root / 'sdk-route-binding.json'
     binding_path.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     copied.append(binding_path)
@@ -113,6 +134,8 @@ def freeze(policy_path, ttl_seconds):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--policy', type=Path)
+    parser.add_argument('--dispatch-build',type=Path)
+    parser.add_argument('--synthetic-account',type=Path,help='Owned loopback service account only (000 prefix); copied privately and hash-pinned.')
     parser.add_argument('--ttl-seconds', type=int, default=900)
     args = parser.parse_args()
-    freeze(args.policy, args.ttl_seconds)
+    freeze(args.policy, args.ttl_seconds,args.synthetic_account,args.dispatch_build)
