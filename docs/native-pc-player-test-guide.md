@@ -43,7 +43,7 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 ### 启动前工作包
 
-`acceptance/local_runtime/plan_client.py` 只读核对源客户端、已有测试副本和候选目标卷。`--include-files` 输出计划负载与副本缺件的逐文件清单。容量按文件逻辑字节计，在负载之外为运行和回滚保留 20 GiB。发行包随附文件（含 `UnityPlayer.pdb`）计入容量、缺件检查和冻结集合，复制后逐文件读回 SHA-256。持久账号状态、下载缓存及运行日志排除在负载之外。安装元数据单独列出，只有确认来自同版干净发行输入才可复制。测试副本保持独立文件，避免指向现有安装的符号链接、联接和硬链接。
+`acceptance/local_runtime/plan_client.py` 只读核对源客户端、已有测试副本和候选目标卷。`--include-files` 输出计划负载与副本缺件的逐文件清单。`stage_client.py freeze` 从同一负载生成 SHA-256 清单，`stage_client.py copy` 先重新核对清单的路径集合和固定指纹，再复制并读回 SHA-256。已有文件逐项核验，遇到额外文件、同名异内容或链接就停止，保留现场。容量在负载之外仍为运行和回滚保留 20 GiB。发行包随附文件（含 `UnityPlayer.pdb`）计入负载，持久账号状态、SDK 私有状态及下载缓存排除。
 
 ```powershell
 python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $approvedRoot --include-files
@@ -53,11 +53,28 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 固定服务端首跳为 `http://127.0.0.1:31040/api/remote_config/1/prod/default/Windows/network_config`。真实 HTTP 响应已核对 `V080` 及 `gs`、`u8`、`hv`、`hu` 四项回环地址。`--hold-seconds` 给后续启动留出前台取证窗口。该窗口从服务检查成功后起算，最长 600 秒，结束时清理本轮自有服务。
 
+#### 启动器兼容准备
+
+默认负载用于直接启动，三项安装元数据只列入源盘点。要准备供启动器识别的副本，给计划、冻结和复制命令都传入 `--launcher-install-evidence`。使用经核实的同版回执，如 `launcher-install-metadata-repair-20261204.json`，其中记录源路径、启动器实际解析时间、安装版本和入口、入口 MD5 一致结论、源/副本三文件 SHA-256，以及三项安装元数据的大小和已读回 SHA-256。程序重新核对当前源构建和三项元数据字节；配置缺失、空文件、证据过期或冻结清单少项均失败。回执应来自真实解析和读回。安装版本 `80.0.0` 与构建标签 `2.8.01` 是不同字段。
+
+待用户维护结束后，使用已核实的同版源、证据和专用输出。`$gameCopy` 指向实际游戏根目录，`$freeze` 位于独立回执目录且尚未创建。先实施只读计划，再按需执行冻结和复制。
+
+```powershell
+python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $gameCopy `
+  --launcher-install-evidence $launcherEvidence --include-files
+python -B acceptance/local_runtime/stage_client.py freeze --source $gameRoot --manifest $freeze `
+  --launcher-install-evidence $launcherEvidence
+python -B acceptance/local_runtime/stage_client.py copy --source $gameRoot --manifest $freeze `
+  --target $gameCopy --launcher-install-evidence $launcherEvidence
+```
+
+为已有副本运行只读计划时加 `--existing $gameCopy`。`launcher_precheck_passed` 检查负载缺项、大小、构建和三项元数据的实际 SHA-256。识别及更新结果以启动器实际读回为准。新版改动需重新冻结，旧活动轮次和旧哈希只作历史证据。原外部 `ark40-resource-stage.py` 及其 `held_metadata` 回执保留追溯，新的冻结和复制用仓库入口。
+
 ### ARK-40 冷启动观察工作包
 
 `bootstrap_observation` 用于确认当前签名客户端的冷启动行为与首跳，先于 ARK-50 的真实首跳接入。观察窗口内停用本地服务、使用空白测试状态、不登录、不加载 adapter 或采集插件。即使观察成功，`runtime_ready=false`，ARK-39 仍等待真实本地就绪回执。
 
-#### 冻结输入与三项元数据
+#### 直接启动的历史冻结输入与三项元数据
 
 | 文件 | 静态判定 | 本轮决定 |
 | --- | --- | --- |
@@ -65,7 +82,9 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 | `verify_files` | 1,478,064 字节，不透明二进制。同一启动器二进制引用该名称，所扫客户端/SDK 无字面引用。 | 按启动器校验清单候选排除在直接启动输入之外。用打开文件事件复核。 |
 | `config.ini` | 176 字节、非 UTF-8，未匹配常见 INI 节。字面引用也仅见于启动器 `Games.exe`。内容和客户端必要性未定。 | 保持缺席。若观测到读取失败影响启动，只接受固定同版干净发行件或可溯源的正式生成器。 |
 
-以上是类型和归属推断。扫描覆盖指定 EXE/DLL 的 ASCII 与 UTF-16LE 字面名称，动态生成路径和间接读取仍待取证。两份已固定服务端 ZIP 和冻结资源索引都没有三项元数据。官方 PC 指引提供启动器下载路径，未提供可从现有清单还原这三项的格式或固定 2.8.01 净包。当前可重复核对的必需输入是准入三文件、基础与热更新清单及其随附负载。禁止用原安装的未知 `config.ini`、账号数据库、启动器缓存、SDK 私有目录或猜测的空文件补齐。计划回执输出文件形态及已知名称命中数项。[官方 PC 安装指引](https://ak.hypergryph.com/news/0717)
+上表是直接启动准备阶段的静态推断，来自 ASCII 和 UTF-16LE 字面名称扫描。两份固定服务端 ZIP 和冻结资源索引均未提供三项元数据。2026-12-04 启动器实际对副本根执行 `ReadGameConfig`，报告配置缺失且入口文件有效，随后才尝试子目录 `Arknights`。同日修复在核对同版三文件 SHA-256、官方解析入口及入口 MD5 后仅新增三项安装元数据，共 3,788,192 字节，三项 SHA-256 均读回一致。这个已核实的集合可以用于上述启动器兼容模式。未知 `config.ini` 继续保留原位。账号数据库、SDK 私有状态、启动器缓存和猜写的空配置均无资格加入负载。[官方 PC 安装指引](https://ak.hypergryph.com/news/0717)
+
+修复回执冻结时尚未取得识别结果。随后同日 16:08–16:10 的启动器日志已从副本 `game` 根解析 `80.0.0` 和 `Arknights.exe`，规范化路径仍为 `game`，用户现场也看到「开始游戏」。启动后仍提示更新并打开官网。随后日志中的 `GameConfig null` 和版本请求构造保留为线索，实际 URL、响应、SDK 初始化成功和本地服务消费均未取证。[ARK-50](https://multica.ai/arkdps/issues/ARK-50)
 
 以下命令从仓库根执行。`$freeze` 指向 ARK-40 资源读回附件中的 `ark40-source-sha256.json`，`$inputs` 指向两份固定服务端 ZIP 所在目录。`$work` 是当前执行者专用的、已存在的回执目录。
 

@@ -39,14 +39,37 @@ def directory_entries(root):
     def fail(error):
         raise error
 
+    inspect_path(root)
     for folder, dirs, files in os.walk(root, onerror=fail):
         for name in dirs + files:
             path = Path(folder) / name
-            status = path.lstat()
-            if status.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise ValueError(f'Cannot inventory through junction or symlink: {path.relative_to(root)}')
+            status = inspect_path(path)
             if stat.S_ISREG(status.st_mode):
                 yield path.relative_to(root), status.st_size
+
+
+def inspect_path(path):
+    status = path.lstat()
+    if status.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f'Cannot use junction or symlink: {path}')
+    return status
+
+
+def file_sha256(path, size):
+    before = inspect_path(path)
+    if not stat.S_ISREG(before.st_mode) or before.st_size != size or path.resolve() != path:
+        raise ValueError(f'Unexpected file path, type or size: {path}')
+    checksum = hashlib.sha256()
+    read = 0
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            checksum.update(block)
+            read += len(block)
+    after = inspect_path(path)
+    if read != size or (before.st_ino, before.st_size, before.st_mtime_ns) != (
+            after.st_ino, after.st_size, after.st_mtime_ns):
+        raise ValueError(f'File changed while hashing: {path}')
+    return checksum.hexdigest()
 
 
 def totals(entries):
@@ -75,10 +98,48 @@ def read_app_id(executable):
         wfp.FwpmFreeMemory0(ctypes.byref(allocated))
 
 
-def snapshot(root, existing, target, *, include_files):
+def launcher_metadata(root, build, files, evidence_path):
+    observed = {name.casefold() for name in files}
+    missing = sorted(INSTALL_METADATA - observed)
+    if missing:
+        raise ValueError('Launcher install metadata missing: ' + ', '.join(missing))
+    if observed != INSTALL_METADATA or len(files) != len(INSTALL_METADATA):
+        raise ValueError('Expected exactly three root-level installation metadata files')
+
+    evidence = json.loads(evidence_path.read_text(encoding='utf-8-sig'))
+    parsed = evidence.get('evidence', {})
+    if (Path(evidence.get('source_root', '')) != root
+            or evidence.get('launcher_config_entry_md5_matches_source_and_copy') is not True
+            or not parsed.get('original_config_parse_time_local')
+            or not parsed.get('source_config_launch_version')
+            or parsed.get('source_config_entry', '').casefold() != 'arknights.exe'):
+        raise ValueError('Launcher evidence must bind the source to the official parsed entry')
+    checks = evidence.get('build_checks', {})
+    for row in build['files']:
+        check = checks.get(row['file'], {})
+        if check.get('source_sha256') != row['sha256'] or check.get('copy_sha256') != row['sha256']:
+            raise ValueError(f'Launcher evidence build mismatch: {row["file"]}')
+
+    recorded = {row['name'].casefold(): row for row in evidence.get('created_files', [])}
+    if recorded.keys() != INSTALL_METADATA or len(evidence['created_files']) != len(INSTALL_METADATA):
+        raise ValueError('Launcher evidence must contain exactly the three installation metadata files')
+    hashes = {}
+    for name, size in files.items():
+        row = recorded[name.casefold()]
+        if (size <= 0 or row.get('bytes') != size or row.get('readback_matched') is not True
+                or file_sha256(root / name, size) != row.get('sha256')):
+            raise ValueError(f'Launcher install metadata does not match verified bytes: {name}')
+        hashes[name] = row['sha256']
+    return hashes
+
+
+def source_payload(root, launcher_install_evidence=None):
     sys.path.insert(0, str(REPO))
     from native_pc.probe_native_pc import verify_build
 
+    if root.resolve(strict=True) != root:
+        raise ValueError('Source must be an absolute path without aliases')
+    inspect_path(root)
     build, _ = verify_build(root)
     if build.get('source_build') != WINDOWS_X64_BUILD or not build.get('known_build'):
         raise ValueError('Source client failed the existing official x64 2.8.01 build gate')
@@ -94,8 +155,24 @@ def snapshot(root, existing, target, *, include_files):
     groups = {}
     for path, size in directory_entries(root):
         groups.setdefault(group_for(path), {})[path.as_posix()] = size
+    install_hashes = {}
+    if launcher_install_evidence is not None:
+        install_hashes = launcher_metadata(root, build, groups.get('opaque_install_metadata', {}),
+                                           launcher_install_evidence)
     payload = {name: size for group, files in groups.items()
-               if group != 'excluded_state' for name, size in files.items()}
+               if group not in {'excluded_state', 'opaque_install_metadata'}
+               for name, size in files.items()}
+    payload.update({name: groups['opaque_install_metadata'][name] for name in install_hashes})
+    pinned = {row['file']: row['sha256'] for row in build.get('files', [])}
+    pinned.update({(BASE / MANIFEST).as_posix(): resources['base']['sha256'],
+                   (UPDATE / MANIFEST).as_posix(): resources['overlay']['sha256']})
+    pinned.update(install_hashes)
+    return build, resources, groups, payload, pinned
+
+
+def snapshot(root, existing, target, *, include_files, launcher_install_evidence=None):
+    build, resources, groups, payload, pinned = source_payload(root, launcher_install_evidence)
+    from native_pc.probe_native_pc import verify_build
 
     original_app = root / 'Arknights.exe'
     app_id = read_app_id(original_app)
@@ -118,6 +195,12 @@ def snapshot(root, existing, target, *, include_files):
         if include_files:
             summary['missing_paths'] = sorted(missing)
             summary['size_mismatch_paths'] = sorted(changed)
+        if launcher_install_evidence is not None:
+            mismatched = [name for name in sorted(groups['opaque_install_metadata'])
+                          if name in files_on_disk and name not in changed
+                          and file_sha256(copy / name, payload[name]) != pinned[name]]
+            summary['launcher_metadata_hash_mismatch_paths'] = mismatched
+            summary['launcher_precheck_passed'] = not (missing or changed or mismatched) and copy_build == build
         checked.append(summary)
 
     free = shutil.disk_usage(target.anchor).free
@@ -126,6 +209,8 @@ def snapshot(root, existing, target, *, include_files):
         'observed_utc': datetime.now(timezone.utc).isoformat(),
         'runtime_ready': False,
         'client_started': False,
+        'payload_mode': 'direct' if launcher_install_evidence is None else 'launcher-compatible',
+        'launcher_recognition_verified': False,
         'source': str(root),
         'source_build': build,
         'embedded_execution_level': execution_level(original_app),
@@ -152,9 +237,14 @@ if __name__ == '__main__':
     parser.add_argument('--target', required=True, type=Path, help='Proposed absolute path, only used for reads')
     parser.add_argument('--existing', action='append', default=[], type=Path, help='Previously staged test client')
     parser.add_argument('--include-files', action='store_true', help='Include every candidate payload file and size')
+    parser.add_argument('--launcher-install-evidence', type=Path,
+                        help='Use launcher-compatible payload with verified same-build metadata')
     args = parser.parse_args()
     if not args.target.is_absolute():
         parser.error('--target must be an absolute Windows path')
-    result = snapshot(args.source.resolve(strict=True), [path.resolve(strict=True) for path in args.existing],
-                      args.target, include_files=args.include_files)
+    result = snapshot(args.source.absolute(), [path.absolute() for path in args.existing],
+                      args.target, include_files=args.include_files,
+                      launcher_install_evidence=args.launcher_install_evidence)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    sys.exit(any(not copy['launcher_precheck_passed'] for copy in result['existing_test_copies']
+                 if 'launcher_precheck_passed' in copy))
