@@ -247,7 +247,9 @@ $round = & .\acceptance\local_runtime\prepare_host_direct.ps1 -ObserveSdk | Conv
 
 READY 之后，夹具创建随机标记文件并做 32 轮真实打开、读取和关闭。原生 QPC 独立计时，控制器核对每轮标记、句柄、读取长度和关闭结果，再核对真实 WinHTTP 请求、服务端访问记录及返回长度。回执分别记录 1 毫秒以内的轮数及整套事件是否齐全。Gadget 认证令牌随夹具退出删除。[Frida Gadget](https://frida.re/docs/gadget/)
 
-这组回执的被测对象是自有夹具。真实客户端的 SDK 初始化、请求和响应消费仍待取证。源安装与专用副本的基础和热更清单版本相同。安装清单、`config.ini` 和两项 SDK 状态文件的存在差异只作为待验证线索。两个时段的 Unity 日志属于不同进程，用户口述的版本提示也缺服务响应正文。`runtime_ready=false`。
+这组回执的被测对象是自有夹具。真实客户端的 SDK 初始化、请求和响应消费仍待取证。在旧 2.8.01 样本中，源安装与专用副本的基础和热更清单版本相同。安装清单、`config.ini` 和两项 SDK 状态文件的存在差异只作为待验证线索。两个时段的 Unity 日志属于不同进程，用户口述的版本提示也缺服务响应正文。`runtime_ready=false`。
+
+专用副本升级后，先确认实际文件版本、布局和构建指纹，再重新冻结准入清单。保留既有未知构建拒绝行为，旧版本哈希和运行回执只用于复核旧构建。
 
 固定国服 2.8.01 旧实机日志经过 `U8Config._ValidateGameConfig`、`CreateGetLatestGameRequest` 和 `BuildGameUpdateV2ApiUrl`。版本 29 元数据中，`SDKInterfaceWIN.HGU8SDKLoadExtraConfig` 是接受 `Int32 index`、返回 `Void` 的 P/Invoke。托管 `LoadExtraConfig` 和 `PublicLoadExtraConfig` 返回 `String`。这为观察提供类型线索，配置来源与时序仍以实机样本为准。仅以属性权限打开专用副本中白名单内的文件，Win32 文件使用查询若失败则保留 NTSTATUS。原安装的 SDK 状态文件保存原位。旧首跳夹具仍用于路由回归，整票的 `runtime_ready` 由真实客户端对 LocalArknights 的请求、响应消费、SDK／资源链及 BetterBattle 就绪共同授予。[Windows 文件信息类](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
 
