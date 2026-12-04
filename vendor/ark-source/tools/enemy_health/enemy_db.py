@@ -128,6 +128,14 @@ def load_enemy_db(tables_dir=None):
     """加载敌人数据库 (带缓存); 失败返回 {}"""
     global _db_cache, _db_cache_key
     use_bundle = tables_dir is None
+    if use_bundle:
+        try:
+            from game_assets import current
+        except ModuleNotFoundError as exc:
+            if exc.name != 'game_assets':
+                raise
+        else:
+            return current().enemy_labels()
     if tables_dir is None:
         here = os.path.dirname(os.path.abspath(__file__))
         tables_dir = os.path.join(here, '..', '..', 'data', 'tables')

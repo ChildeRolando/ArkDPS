@@ -11,6 +11,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Mapping
 import math
 import time
+from game_assets import current as game_assets
 
 try:  # The vendored reader is available whenever collector.py is imported.
     from tools.enemy_health import game_structs as _gs
@@ -609,11 +610,7 @@ class EnemyTimeline:
 
 
 def _load_enemy_db():
-    try:
-        from tools.enemy_health.enemy_db import load_enemy_db
-        return load_enemy_db()
-    except Exception:
-        return None
+    return game_assets().enemy_labels()
 
 
 def bootstrap_at_battle(reader):
@@ -731,7 +728,6 @@ class EnemyTelemetry:
         self._pending_events = defaultdict(list)
         self._finished = set()
         self._phase_calibration = set()
-        self._trap_catalog = None
         self._native_start = None
         self._native_frame = self._native_time = None
         self._native_events_lost = False
@@ -942,15 +938,6 @@ class EnemyTelemetry:
             result.update(observed_subset_only=True, enemy_state_complete=False)
         return result
 
-    def _enemy_name(self, eid, name):
-        if name and name != eid:
-            return name
-        if not eid.startswith('trap_'):
-            return name
-        if self._trap_catalog is None:
-            self._trap_catalog = _load_enemy_db() or {}
-        return (self._trap_catalog.get(eid) or {}).get('name') or eid
-
     def _record_entries(self, observation):
         if observation is None:
             return
@@ -978,7 +965,7 @@ class EnemyTelemetry:
         identity = (getattr(self.reader, '_db', None) or {}).get(eid) or {}
         return dict(
             instance_uid=uid, roster_id=None, spawn_order=None, eid=eid,
-            name=self._enemy_name(eid, identity.get('name')) or eid,
+            name=game_assets().resolve_unit(eid).name,
             code=identity.get('code') or '',
             lifecycle='entered', alive=None, state_id=None, state='未知',
             spawn_frame=None, spawn_time=None, end_frame=None, end_reason=None,
@@ -1378,7 +1365,7 @@ class EnemyTelemetry:
             return 'stale', message
         rows = enemy_rows(snapshot)
         for row in rows:
-            row['name'] = self._enemy_name(row['eid'], row['name'])
+            row['name'] = game_assets().resolve_unit(row['eid'], row['name']).name
         if self._stream_complete is None:
             self._rows = rows
         else:
@@ -1395,7 +1382,7 @@ class EnemyTelemetry:
                 self._seeded = self._stream_complete
         planned = enemy_rows(snapshot, include_pending=True)
         for row in planned:
-            row['name'] = self._enemy_name(row['eid'], row['name'])
+            row['name'] = game_assets().resolve_unit(row['eid'], row['name']).name
         # Conditional branches only count once observed; scheduled waves form
         # the deterministic stage HP pool even when a poll misses a short life.
         self._cache_plan([row for row in planned if row['lifecycle'] in ENTERED_LIFECYCLES
