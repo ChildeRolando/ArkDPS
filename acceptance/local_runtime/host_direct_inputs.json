@@ -1,0 +1,14 @@
+{
+  "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+  "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+  "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+  "UnityPlayer.dll": "864f3c8169a1097c68d93ff4911fce5bc39ce2673dbbc4f7238bdb0de5dcde13",
+  "ArknightsBase.dll": "e653a4c3847d6e999549267ececaa9cdae10d0c7c74245ca7f029b8c2fa3b0f1",
+  "hgsdk.dll": "0a761f71682b48cfbed1ff322a2cc5d64e6fd5b11f0f214cb9edce474f44745b",
+  "U8SDK.dll": "b2cca3f7338d43290dbd0edbaa93b2ac73f44b1ddd43ca515a61255f0d3a7bc9",
+  "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+  "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+  "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e",
+  "Arknights_Data/boot.config": "05fed2bd3653e7ddd1d72edda708164232753c522ac89c68e7b580dbea07d378",
+  "UnityPlayer.pdb": "1357f0d93f233abcd0d682b2f7c4949d86ee4268edcb45165de399a8964b3fb1"
+}

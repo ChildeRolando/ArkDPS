@@ -23,7 +23,7 @@ def record_display(record):
     """Metadata for the history browser and the share header."""
     data = record.display_metadata()
     metadata = data['metadata']
-    stage = stage_names.resolve(metadata['stage_id'])
+    stage = stage_names.resolve(metadata['stage_id'], metadata.get('stage_name'))
     unverified = record.unverified_autochess_scope
     practice = {True: '演习', False: '正式', None: '演习状态未知'}[None if unverified else metadata['practice']]
     outcome = OUTCOMES['unknown' if unverified else metadata['outcome']]
@@ -65,7 +65,8 @@ def record_display(record):
 
 def record_stage(record):
     """Readable stage label plus the untouched native stage_id."""
-    return stage_names.resolve(record.metadata['stage_id'])
+    metadata = record.metadata
+    return stage_names.resolve(metadata['stage_id'], metadata.get('stage_name'))
 
 
 def record_statistics(record, *, for_panel=False):
@@ -88,9 +89,9 @@ def json_bytes(record):
     # Validate a fresh copy; never replace raw values with compact display values
     # or compatibility rows.
     data = BattleRecord.from_dict(record.to_dict()).to_dict()
-    # The raw stage_id stays authoritative; the display block only adds the
-    # resolved name and any warning needed to interpret the data.
-    data['display'] = {'stage': stage_names.display_fields(data['metadata']['stage_id'])}
+    metadata = data['metadata']
+    data['display'] = {'stage': stage_names.display_fields(metadata['stage_id'], metadata.get('stage_name')),
+                       **record.display_units()}
     if record.unverified_autochess_scope:
         data['display']['scope_warning'] = AUTOCHESS_SNAPSHOT_NOTE
     capture = record_display(record)

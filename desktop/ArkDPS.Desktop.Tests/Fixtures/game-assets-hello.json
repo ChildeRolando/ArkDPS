@@ -1,0 +1,20 @@
+{
+  "version": "portrait-fixture",
+  "atlases": [
+    {
+      "manifest": "assets/portraits/manifest.json",
+      "normal": "assets/portraits/normal.png",
+      "muted": "assets/portraits/muted.png"
+    },
+    {
+      "manifest": "assets/enemy_portraits/manifest.json",
+      "normal": "assets/enemy_portraits/normal.png",
+      "muted": "assets/enemy_portraits/muted.png"
+    },
+    {
+      "manifest": "assets/trap_portraits/manifest.json",
+      "normal": "assets/trap_portraits/normal.png",
+      "muted": "assets/trap_portraits/muted.png"
+    }
+  ]
+}

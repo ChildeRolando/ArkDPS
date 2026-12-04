@@ -8,3 +8,13 @@ tests/fixtures/event_probe_business/*.json -text whitespace=blank-at-eol,blank-a
 tests/fixtures/event_probe_business/*.jsonl -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Keep the checked-in upstream notice byte-identical to its recorded SHA-256.
 assets/licenses/*.txt -text
+
+# The game asset manifest and its JSON inputs are hashed as shipped.
+assets/game-assets*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+assets/portraits/manifest.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+assets/enemy_portraits/manifest.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+assets/trap_portraits/manifest.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+vendor/ark-source/game_data/catalogs/char_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+vendor/ark-source/game_data/catalogs/enemy_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+vendor/ark-source/game_data/catalogs/stage_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+vendor/ark-source/game_data/catalogs/trap_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

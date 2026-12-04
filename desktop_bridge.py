@@ -48,6 +48,7 @@ from panel_model import (Category, EventAvailability, PanelConfig, Ranking, Rate
                          live_damage_rates, panel_statistics, render_panel, rows_from_statistics,
                          settled_boss_damage_rates, team_status, format_compact)
 import stage_names
+from game_assets import current as game_assets, display_enemies, display_statistics
 from snapshot_adapter import FrameMismatch
 
 PROTOCOL_VERSION = 1
@@ -432,8 +433,7 @@ class DesktopState:
         self._source_request_revision = None
         self._source_request_platform = self.connection.platform
         self._awaiting_source = False
-        self.warnings = [x for x in (loaded.warning, config.warning,
-                                     stage_names.catalog().warning) if x]
+        self.warnings = [x for x in (loaded.warning, config.warning) if x]
         if self.native_hook_profile is not None:
             self.warnings.append('此独立便携包固定使用 ArkPie PC 事件后端。')
             if (directory / 'connection.json').is_file():
@@ -531,11 +531,7 @@ class DesktopState:
         for record in records:
             item = record_display(record)
             # Readable labels and the native id both match, so old records stay searchable.
-            if record.unverified_autochess_scope:
-                rows = record_statistics(record, for_panel=True)['rows']
-                names = (row.get('name') or cid for cid, row in rows.items())
-            else:
-                names = record.operator_names
+            names = record.operator_names
             item['search'] = ' '.join((*item['labels'], item['date'], ' '.join(names),
                                       item['stage_raw'] or '')).casefold()
             history.append(item)
@@ -976,7 +972,7 @@ class DesktopState:
         if context is not None and scope_key in context['scopes']:
             _, scoped, rows = context['scopes'][scope_key]
         else:
-            scoped = panel_statistics(config, statistics, history=history)
+            scoped = display_statistics(panel_statistics(config, statistics, history=history))
             rows = rows_from_statistics(scoped)
             if context is not None:
                 context['scopes'][scope_key] = statistics, scoped, rows
@@ -1039,6 +1035,7 @@ class DesktopState:
             number_units=number_units)
         for entry in view['entries']:
             entry['bar_color'] = {'damage': '#F2AC7A', 'healing': '#73B78A', 'shield': '#9ABFCE'}[config.category.value]
+            entry['portrait_id'] = source[entry['owner_id']]['portrait_id']
         view['source'] = {owner: {key: deepcopy(value) for key, value in row.items() if key in INSPECTOR_SOURCE_FIELDS}
                           for owner, row in source.items()}
         if scope_label := statistics.get('display_scope_label'):
@@ -1058,13 +1055,7 @@ class DesktopState:
             if owner not in view['source']:
                 continue
             uid = actor.get('uid', actor.get('actor_uid', actor.get('unique_id')))
-            identity = dict(actor_uid=uid, player_side=side if side is not None else actor.get('player_side'),
-                            portrait_id=actor.get('cid'))
-            # Older records appended the actor UID to the display name. Keep
-            # the identity fields and ledger key while presenting the name.
-            name = view['source'][owner].get('name')
-            if isinstance(name, str):
-                identity['name'] = name.removesuffix(f' · {uid}')
+            identity = dict(actor_uid=uid, player_side=side if side is not None else actor.get('player_side'))
             if (owner_uid := player_uid if player_uid is not None else actor.get('player_uid')) is not None:
                 identity['player_uid'] = owner_uid
             view['source'][owner] = dict(view['source'][owner], **identity)
@@ -1298,8 +1289,8 @@ class DesktopState:
                     live_analysis=analysis[0],
                     boss_live_analysis=analysis[1],
                     boss_effective_live_analysis=analysis[2],
-                    enemy=sample.get('enemy') or dict(status='starting', error=None,
-                        ready=False, rows=[], totals={}, series=[]),
+                    enemy=display_enemies(sample.get('enemy')) if sample.get('enemy') else
+                        dict(status='starting', error=None, ready=False, rows=[], totals={}, series=[]),
                     history=self._history_index, history_selected=self._selected_history(),
                     history_notice=self.history_notice)
 
@@ -2634,7 +2625,7 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                     frida_version = None
                 result = dict(transport='stdio-jsonl', worker='ArkDPS Python', version=PROTOCOL_VERSION,
                               python=sys.version.split()[0], executable=sys.executable, frida=frida_version,
-                              request_replay=True)
+                              request_replay=True, game_assets=game_assets().desktop_atlases())
                 if state.native_hook_profile is not None:
                     result['native_hook_candidate'] = state.native_hook_profile
                 kind = 'hello'

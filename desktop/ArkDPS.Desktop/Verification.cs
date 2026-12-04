@@ -1016,9 +1016,9 @@ public partial class MainWindow
         }), "trap-fixture", "");
         Require(trap.Name=="“汲营枯枝”" && trap.Portrait is System.Windows.Media.Imaging.CroppedBitmap
                 { PixelWidth:48, PixelHeight:48 } &&
-                EnemyPortraits.Get(trap.Eid,true) is System.Windows.Media.Imaging.CroppedBitmap
+                GameAssetPortraits.Get(trap.Eid,true) is System.Windows.Media.Imaging.CroppedBitmap
                 { PixelWidth:48, PixelHeight:48 } &&
-                EnemyPortraits.Get("trap_missing_fixture",false)==null,
+                GameAssetPortraits.Get("trap_missing_fixture",false)==null,
             "enemy cards did not load exact trap portraits and preserve the unknown fallback");
 
         await Navigate("live");

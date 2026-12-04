@@ -18,12 +18,11 @@ ACTIVITY = 'Activities/ACT3D0/level_act3d0_08'
 CATALOG = Path(stage_names.__file__).resolve().parent / 'vendor/ark-source/game_data/catalogs/stage_names.json'
 
 
-def test_bundled_catalog_matches_the_pinned_bundle_version():
+def test_bundled_catalog_version_is_independent_of_the_layout_bundle():
     catalog = stage_names.catalog()
-    assert not catalog.warning
     assert len(catalog.stages) > 3000
     manifest = json.loads((CATALOG.parents[1] / 'manifest.json').read_text(encoding='utf-8'))
-    assert catalog.data_version == manifest['data_version']
+    assert catalog.data_version and catalog.data_version != manifest['data_version']
 
 
 def test_main_activity_and_roguelike_ids_resolve_to_readable_names():
@@ -52,19 +51,17 @@ def test_main_activity_and_roguelike_ids_resolve_to_readable_names():
 def test_unknown_ids_use_a_readable_short_code_and_keep_the_raw_id(raw, label):
     display = stage_names.resolve(raw)
     assert not display.known and display.label == label
-    assert '未收录于关卡表' in display.detail and raw in display.detail
+    assert display.description == f'代号 {label}' and raw in display.detail
     assert '/' not in display.label
 
 
-def test_missing_or_mismatched_catalog_is_reported_instead_of_silent_paths(tmp_path):
+def test_explicit_legacy_catalog_uses_short_code_on_failure_and_ignores_layout_metadata(tmp_path):
     missing = stage_names.StageCatalog(tmp_path / 'stage_names.json', tmp_path / 'manifest.json')
-    assert '未找到' in missing.warning and 'stage_names.json' in missing.warning
     assert missing.resolve(MAIN).label == 'main_01-07'
-    assert '版本未知' in stage_names.StageCatalog(CATALOG, tmp_path / 'manifest.json').warning
 
     broken = tmp_path / 'broken.json'
     broken.write_text('{', encoding='utf-8')
-    assert '无法解析' in stage_names.StageCatalog(broken, tmp_path / 'manifest.json').warning
+    assert stage_names.StageCatalog(broken, tmp_path / 'manifest.json').resolve(MAIN).label == 'main_01-07'
 
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps({'data_version': '2026-11-01-ea7475c2dad5'}), encoding='utf-8')
@@ -73,8 +70,7 @@ def test_missing_or_mismatched_catalog_is_reported_instead_of_silent_paths(tmp_p
     stale = tmp_path / 'stale.json'
     stale.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     catalog = stage_names.StageCatalog(stale, manifest)
-    assert '版本不匹配' in catalog.warning and '重新生成' in catalog.warning
-    assert catalog.resolve(MAIN).label == '1-7'  # data still usable, problem surfaced
+    assert catalog.resolve(MAIN).label == '1-7'
 
 
 def test_old_archive_keeps_raw_stage_and_displays_resolved_name_without_rewrite(tmp_path):

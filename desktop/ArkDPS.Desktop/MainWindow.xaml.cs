@@ -162,8 +162,10 @@ public partial class MainWindow : Window
     {
         try
         {
-            bridge=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory);
+            bridge=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory,
+                GameAssetPortraits.Pin(App.Root));
             await bridge.ConnectAsync();
+            GameAssetPortraits.Bind(bridge.Hello.Get("game_assets"));
             var reply=await bridge.RequestAsync("snapshot");ApplyState(reply.Get("state"));
             if (App.VerifyInternalCapture)
             {
@@ -1406,11 +1408,13 @@ public partial class MainWindow : Window
             catch(Exception ex){RecordUiError(ex);}
         }
         stop.ThrowIfCancellationRequested();
-        var replacement=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory);
+        var replacement=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory,
+            GameAssetPortraits.Pin(App.Root));
         bridge=replacement;
         var timeout=TimeSpan.FromSeconds(5);
         await replacement.ConnectAsync(cancellationToken:stop);
         stop.ThrowIfCancellationRequested();
+        GameAssetPortraits.Bind(replacement.Hello.Get("game_assets"));
         var reply=await replacement.RequestAsync("snapshot",timeoutOverride:timeout);
         stop.ThrowIfCancellationRequested();
         var state=reply.Get("state");
