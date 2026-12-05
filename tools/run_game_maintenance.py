@@ -294,8 +294,9 @@ def _valid_assets(state, directory):
 
 def _cached_assets(state, directory):
     # Transient unverified sources are retried even if their fallback was valid.
-    return _valid_assets(state, directory) and not any(
-        w['code'] == 'source_unverified' for w in state['assets']['warnings'])
+    return (state.get('asset_input_verification') == 'verified'
+        and _valid_assets(state, directory) and not any(
+            w['code'] == 'source_unverified' for w in state['assets']['warnings']))
 
 
 def _verify_validation_inputs(request, layout, inputs, state, path):
@@ -312,6 +313,24 @@ def _verify_validation_inputs(request, layout, inputs, state, path):
         _block_validation(state, path, 'candidate_changed')
         raise ValueError('asset candidate changed during validation; rerun to regenerate')
     _verify_pc_inputs(request, inputs, state, path)
+
+
+def _verify_asset_inputs(request, layout, inputs, state, path):
+    _verify_validation_inputs(request, layout, inputs, state, path)
+    fallback = state['assets']['fallback']
+    if fallback.get('path'):
+        # T02 may have read a replacement snapshot that was restored before our recheck.
+        try:
+            relative = Path(fallback['path']).relative_to(
+                Path(request['previous_root']) / 'assets').as_posix()
+            digest = inputs['previous_snapshot'].get(relative)
+            matches = (digest is not None and fallback['manifest_sha256'] == digest
+                       and fallback['version'] == digest)
+        except (KeyError, TypeError, ValueError):
+            matches = False
+        if not matches:
+            _block_validation(state, path, 'inputs_changed')
+            raise ValueError('asset generation inputs changed: previous snapshot receipt mismatch')
 
 
 def _cached_check(receipt, directory):
@@ -394,7 +413,11 @@ def run(request, output):
                 expected=request.get('expected') if resource_coverage['status'] == 'provided' else None,
                 previous_root=previous,
                 revisions=request.get('revisions'))
-            state.update(assets=result, asset_directory=candidate.name, asset_files=_tree(candidate))
+            state.update(assets=result, asset_directory=candidate.name, asset_files=_tree(candidate),
+                         asset_input_verification='pending')
+            _save(path, state)
+            _verify_asset_inputs(request, layout, inputs, state, path)
+            state['asset_input_verification'] = 'verified'
             _save(path, state)
         state['phase'] = 'validation'
         _save(path, state)

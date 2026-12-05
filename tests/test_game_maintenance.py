@@ -515,6 +515,94 @@ def test_interrupt_after_assets_recovers_validated_candidate(setup, monkeypatch)
     assert count.read_text() == '1'
 
 
+@pytest.mark.parametrize('restore_before_return', [False, True])
+def test_drifted_previous_snapshot_is_not_reused_after_restore(
+        setup, tmp_path, monkeypatch, restore_before_return):
+    request, output, count, _ = setup
+    previous = tmp_path / 'previous'
+    original_version = write_snapshot(previous, name='Original fallback name')
+    original_files = {p: p.read_bytes() for p in previous.rglob('*') if p.is_file()}
+    request.update(previous_root=str(previous), sources=[])
+    generate = M.update_game_assets
+
+    def restore():
+        for path, content in original_files.items():
+            path.write_bytes(content)
+
+    def changed_snapshot(*args, **kwargs):
+        write_snapshot(previous, name='Changed fallback name')
+        result = generate(*args, **kwargs)
+        if restore_before_return:
+            restore()
+        return result
+
+    monkeypatch.setattr(M, 'update_game_assets', changed_snapshot)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    rejected = M._json(state_path)
+    rejected_candidate = state_path.parent / rejected['asset_directory']
+    assert rejected['automation_status'] == 'blocked'
+    assert rejected['assets']['fallback']['manifest_sha256'] != original_version
+    assert game_assets.load_snapshot(rejected_candidate).resolve_unit(
+        'char_002_amiya').name == 'Changed fallback name'
+    assert not (state_path.parent / 'report.json').exists()
+    restore()
+    monkeypatch.setattr(M, 'update_game_assets', generate)
+    recovered = M.run(request, output)
+    fresh = M.run(request, tmp_path / 'fresh')
+    assert recovered['identity'] == rejected['identity'] == fresh['identity']
+    assert recovered['assets']['path'] != rejected['assets']['path']
+    assert recovered['assets']['fallback']['manifest_sha256'] == original_version
+    assert recovered['assets']['manifest_sha256'] == fresh['assets']['manifest_sha256']
+    for report in (recovered, fresh):
+        candidate = Path(report['assets']['path']).parents[1]
+        assert game_assets.load_snapshot(candidate).resolve_unit(
+            'char_002_amiya').name == 'Original fallback name'
+        assert report['automation_status'] == 'completed_with_warnings'
+    assert M.run(request, output)['assets']['path'] == recovered['assets']['path']
+    assert count.read_text() == '2'
+    assert M._tree(rejected_candidate) == rejected['asset_files']
+
+
+def test_interrupted_asset_input_verification_regenerates_candidate(setup, monkeypatch):
+    request, output, count, _ = setup
+    save = M._save
+
+    def interrupt_after_candidate_save(path, value):
+        save(path, value)
+        if path.name == 'state.json' and value.get('phase') == 'assets' and value.get('assets'):
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(M, '_save', interrupt_after_candidate_save)
+    with pytest.raises(KeyboardInterrupt):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    interrupted = M._json(state_path)
+    assert not count.exists()
+    monkeypatch.setattr(M, '_save', save)
+    recovered = M.run(request, output)
+    assert recovered['assets']['path'] != interrupted['assets']['path']
+    assert recovered['assets']['manifest_sha256'] == interrupted['assets']['manifest_sha256']
+    assert recovered['automation_status'] == 'completed'
+    assert count.read_text() == '1'
+    assert M._tree(state_path.parent / interrupted['asset_directory']) == interrupted['asset_files']
+
+
+def test_legacy_candidate_without_asset_input_verification_is_regenerated(setup):
+    request, output, count, _ = setup
+    first = M.run(request, output)
+    state_path = Path(first['evidence_directory']) / 'state.json'
+    state = M._json(state_path)
+    state.pop('asset_input_verification', None)
+    M._save(state_path, state)
+    recovered = M.run(request, output)
+    assert recovered['assets']['path'] != first['assets']['path']
+    assert recovered['assets']['manifest_sha256'] == first['assets']['manifest_sha256']
+    assert recovered['automation_status'] == 'completed'
+    assert count.read_text() == '2'
+
+
 def test_check_reuse_requires_atomic_final_verification_save(setup, monkeypatch):
     request, output, count, _ = setup
     original_save = M._save
