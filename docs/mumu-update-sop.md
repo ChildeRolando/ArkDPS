@@ -1,6 +1,6 @@
 # 明日方舟客户端更新适配流程
 
-MuMu 和 PC 的例行更新以构建指纹、采集布局证据和离线回归为验收依据。已验证的构建继续使用现有配置。新构建通过下面的检查后即可交付。实机对局用于按需验证运行期行为。
+MuMu 和 PC 的例行更新以构建指纹、采集布局证据和离线回归为验收依据。已验证的构建继续使用现有配置。下面的检查产出可审阅候选；实际发布仍须独立回执。实机对局用于按需验证运行期行为。
 
 ## 1. 识别实际构建
 
@@ -12,7 +12,7 @@ MuMu 从仓库根目录运行 `python tools/check_mumu_update.py`。工具查询
 | 1 | `layout_review_needed` | 以两个指纹去重，启动构建对比。 |
 | 2 | `download_error` | 记录下载或校验错误，稍后重试。 |
 
-定时执行时，先用 `--release-only` 查看下载地址、APK 长度和服务端返回的标识，发生变化后再计算指纹。这个入口覆盖官服 Android，渠道服按各自的分发包取证。
+维护者可先用 `--release-only` 查看下载地址、APK 长度和服务端返回的标识，再计算布局指纹；这个元信息检查不能替代独立素材检查。本流程不增加定时服务。这个入口覆盖官服 Android，渠道服按各自的分发包取证。
 
 PC 按渠道记录启动器更新后的安装文件。用 [PC 构建校验](../native_pc/probe_native_pc.py) 的 `verify_build` 核对 `Arknights.exe`、`GameAssembly.dll` 和 `global-metadata.dat` 的 SHA-256，可在游戏关闭时进行。三项都必须匹配同一构建。显示版本号用于记录测试覆盖，采集准入以文件指纹为准。
 
@@ -59,9 +59,64 @@ python tools/update_game_assets.py .\asset-request.json .\runtime\asset-candidat
 
 `tools/build_portraits.py`、`tools/build_enemy_portraits.py`、`tools/build_trap_names.py` 和 `tools/build_stage_names.py` 均使用同一请求文件和候选目录参数。旧的单表或单图集输出参数已由完整候选入口替代。
 
+## 一次维护与恢复记录（ARK-57）
+
+维护者在干净、已提交的候选检出中运行一次入口。MuMu 官服复用上面的 APK 检测；PC 官服/B服复用 `verify_build` 对三项安装文件的完整构建校验，并核对渠道，拒绝混搭及错渠道。不会启动游戏、改布局登记、激活素材或发布软件。
+
+```powershell
+python tools/run_game_maintenance.py .\runtime\maintenance-request.json .\runtime\maintenance
+```
+
+请求在原素材请求的 `target`、`sources`、`previous_root`、`expected`、`revisions` 之外，增加以下维护字段。文件路径相对于请求文件；检查命令从候选仓库根目录运行。
+
+| 字段 | 要求 |
+| --- | --- |
+| `candidate_commit` | 当前干净 HEAD 的完整 SHA，代码或布局修复后使用新提交。 |
+| `platform` / `channel` | `mumu/official`、`pc/official` 或 `pc/bilibili`。PC 同时提供 `game_root`。 |
+| `target` / `resource_evidence` | `target.version` 是显示版本；`target.resource_revision` 独立标识本次资源。`resource_evidence.provider` 记录可审阅来源（URL、文件或维护记录），`revision` 须对应该资源身份。其 `expected_source` 另含清单来源 `provider`、来源版本 `revision` 和绑定实际 `expected` 内容的 `sha256`。缺少目标或清单依据、版本/摘要不匹配时，保留原请求及明确缺口，覆盖为未证实，完成带警告。 |
+| `checks` | 可省略，默认运行维护、素材、Android 检测、PC 构建与旧 UI 封存专项。替换时每项含唯一 `name`、`kind`（offline/live）、参数数组 `command`，可设 `required`（默认 true）、`timeout`（默认 300 秒，1–1800）。至少一项必需离线检查。按影响补齐采集、统计、归档等相关回归。 |
+| `check_inputs` | 检查还依赖仓库外文件时列出其路径，纳入输入摘要。候选代码、命令中的文件及有效参数也绑定本轮。自定义检查须在该检查的 `environment_inputs` 数组列出影响结果的其他环境变量名；不得列秘密或凭据，回执会保存所列变量的值或缺省标记。 |
+| `live_required` / `live_reason` | 静态输入无法确认的运行期变化设 true，须提供必需 live 检查并显式设 `isolated_test_instance=true`；否则填写不需实机的理由。live 命令使用附录现有隔离验收入口，禁止占用用户桌面。 |
+| `uncovered` | 明确列出未实测机制；离线合成通过不能写成实机通过。 |
+
+来源锁定、下载、解析、合并、修订和候选生成仅由 `game_assets_update.update_game_assets` 完成。维护工具只传公开接口输入、保存回执，并用公开读取器核验完整候选，不补写素材私有文件。纯资源更新或 `known_layout` 均执行这一步。`sources: []` 仅表示明确请求沿用旧/部分资料，不表示已经核对上游最新资料。
+
+`expected_source.sha256` 是 `expected` 对象的规范 JSON 摘要：`json.dumps(expected, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)` 后加一个 LF，以 UTF-8 编码计算 SHA-256。来源与清单依据齐全只表示允许核对，逐类匹配、缺失、冲突和覆盖仍完全由 T02 计算。缺少上述依据时维护入口向 T02 传 `expected=None`，保留请求内的原清单和摘要供审阅，不把固定输入中 ID 匹配冒充本次资源覆盖；报告的 `resource_coverage_evidence` 和 `maintenance_warnings` 明确列出缺口。
+
+证据放在输出目录的输入摘要子目录。输入身份包含目标及候选提交、全部来源锁定和本地实测摘要/不可用状态、旧 assets 全部文件摘要、本地修订、预期清单摘要或缺省标记、布局/二进制结果及有效检查参数。任一输入改变产生独立记录，重新生成候选并运行检查；回归过程中输入或候选变化拒绝完成。
+
+PC 身份直接使用 `verify_build` 回执中三项文件的实际摘要。在生成/复用候选前以及签发完成回执前，重新读取磁盘并与该组摘要逐项比较；启动器切换或文件丢失时保存 `inputs_changed / blocked` 状态，保留原验证指纹且不生成完成报告，重跑须重新校验布局。检查身份和逐项回执保存 `PYTEST_ADDOPTS`、`PYTEST_PLUGINS`、`PYTEST_DISABLE_PLUGIN_AUTOLOAD`、`PYTHONPATH`、`PYTHONHOME`、`PYTHONHASHSEED`、`PYTHONUTF8`、`PYTHONIOENCODING`、两个素材根配置及声明的 `environment_inputs`。检查子进程使用该次捕获的环境；这些有效参数变化使旧成功回执失效，运行中变化拒绝完成。
+
+`state.json` 原子保存阶段、独立候选和检查回执。相同输入重新检查布局，并复用通过读取校验且逐文件摘要一致的候选及成功检查日志；失败检查、缺失/变动日志或不可用来源会重试。通用输入复核或 PC 指纹复核发现漂移，或输入/候选身份无法复核时，在保存 `inputs_changed / blocked` 的同一次原子写入中，将现有检查回执标记 `invalidated_by: inputs_changed`，保留实际退出码和原日志。生成后的素材候选在验证期间变化时，同样原子保存 `candidate_changed / blocked` 和 `invalidated_by: candidate_changed`；即使恢复原字节、回到原身份，也必须重新运行这些检查，不能复用阻断轮次的通过结果。中断发生在候选完成而回执未保存之间时生成新目录，保留原目录取证。每轮开始归档上一份终态报告，避免未完成重试暴露旧完成报告。进程锁防止同输入并发写入；硬终止遗留 `running.lock` 时先核对其中 PID 已退出，并与 `multica daemon status --output json` 核对，之后仅移除这份锁再重跑，不按进程名终止服务。
+
+T02 返回新候选时，先以 `asset_input_verification=pending` 原子保存产物与原回执。开始任何检查前，复核本轮全部绑定输入、候选提交、候选文件及 PC 指纹，并将 T02 回执实际采用的旧快照路径、版本和 manifest 摘要与输入身份中的文件摘要核对。全部通过后才原子保存 `verified`，允许同输入恢复复用；生成期间替换快照、甚至在返回前恢复原字节，也不能把另一份快照的候选登记为已验证。复核失败或完成原子保存前中断，候选仅保留取证，重跑生成新目录并重跑依赖检查。缺少此标记的旧状态也重新生成；已独立完成输入复核的候选仍可在后续检查中断后正常复用。
+
+新检查的实际退出码和日志先以 `input_verification=pending` 保存；仅在本轮输入、候选提交、素材候选及 PC 指纹最终复核通过后，随一次原子终态写入提升为 `verified`。只有已提升、成功且日志摘要匹配的回执可以复用。最终复核或原子写入前中断，恢复原字节也必须重跑待复核检查；原日志及独立校验通过的素材候选保留。缺少此标记的旧回执同样重跑，不推断已完成复核。
+
+每项新检查保存实际回执后、开始下一项检查前，立即复核绑定输入、候选提交、素材候选及 PC 指纹，沿用上述原子阻断和回执作废规则。下一项检查恢复原字节不能掩盖上一项检查使用了变更输入；逐项复核通过也仍保留 pending，必须等待最终复核和原子终态写入。固定输入回归分别让首项真实子进程读取变更后的 PC 文件或显式检查输入，第二项才恢复原字节，验证在第二项启动前阻断；恢复后与空目录运行均实际重跑、退出 7，原日志保持不变。
+
+`report.json` 保存目标/渠道、实际二进制摘要、资源证据、来源身份、旧/新快照版本、逐类预期/匹配/缺失/冲突 ID、差异、实际回退与新旧 warning、检查命令/退出码/日志摘要以及未覆盖机制；`report.md` 为审阅入口。回执分别记录：
+
+- `layout_status`：已知布局、待审查或检查失败；素材完成不改变采集准入。
+- `asset_status` / `asset_coverage`：素材结果与目标覆盖独立；无可靠清单保持 unverified，上游下载成功、零差异或旧快照存在均不证明最新。
+- `validation_status`：必需检查的实际结果；失败或未取得证据不能被素材 warning 掩盖。
+- `automation_status`：completed、completed_with_warnings 或 blocked；阻断时 `stop_stage` 指向布局、素材或验证阶段，输入变化/中断保留在 state 中。
+- `review_status=pending_review`、`publication_status=not_published`：每次运行和恢复都等待独立审阅，绝不自动发布。
+
+资料缺项、冲突、上游滞后/不可用且可回退时允许 completed_with_warnings；校验失败、未知布局及必需回归失败仍阻断。所有素材 warning 只在开发维护报告/构建域出现。候选完成不等于资源覆盖完整、全部机制实测或已发布。审阅后继续下面的完整包、增量包与回退流程，只有原发布流程的实际回执才能记录已发布；本入口不写发布状态。
+
+固定输入验收见 `tests/test_game_maintenance.py`：已知二进制下纯资源变化、素材未变、上游滞后/不可用、有/无旧库、布局未知、强制检查失败、中断恢复、所有绑定输入变化、候选/日志篡改和渠道混搭；另覆盖布局验证后/检查中磁盘文件替换及恢复、真实 pytest 筛选器变更后的退出码 5、自定义环境变化，以及资源目标/清单证据缺失或不匹配。素材消费、统计身份及历史原文仍由 T01/T02 和原专项回归保护。
+
+中断恢复回归还覆盖第一项检查落盘、第二项检查前中断，再恢复 PC 文件或显式检查输入并与空目录运行对照：两者均实际重跑并以退出码 7 阻断，旧日志保持不变；原子终态写入前中断及无复核标记的旧回执也不得复用。
+
+素材生成恢复回归使用真实 T02 和读取器：身份登记原旧快照后，生成前替换为另一份格式正确快照，分别保持替换文件至复核、以及在 T02 返回前恢复原字节。两种情况均阻断；恢复原快照重跑与空目录产物摘要和实际名称一致，拒绝的候选目录保持原样。另覆盖候选已保存但输入复核未完成时中断，以及无素材复核标记的旧状态。
+
+pytest 筛选器夹具显式指定自身 `--rootdir`，保持 CI 仓库与临时目录跨 Windows 盘符时仍只收集该固定用例；自动推断盘符根目录产生的系统目录权限错误不作为成功或跳过处理。
+
+
 ## 3. 运行离线回归并构建
 
-同一候选需覆盖新版和保留支持的旧版布局，验证错误指纹与混搭文件会被拒绝。运行受影响的快照、事件、归档和回放回归，用受控用例核对变动的字段和边界。保存构建摘要、布局证据与测试结果。已知构建且配置无需变更时，保留检测回执即可。
+同一候选需覆盖新版和保留支持的旧版布局，验证错误指纹与混搭文件会被拒绝。运行受影响的快照、事件、归档和回放回归，用受控用例核对变动的字段和边界。保存构建摘要、布局证据与测试结果。已知构建且配置无需变更时保留布局检测回执，仍须独立调用素材更新接口并运行受影响离线检查；二进制未变不能证明素材未变或最新。
 
 用通过检查的采集提交构建完整包和增量包，验证文件哈希、嵌入式 Python 启动及包内清单，分发沿用 [Windows 发布流程](windows-release.md)。保留上一个完整包用于回退。
 
