@@ -586,7 +586,7 @@ def test_legacy_stage_missing_names_remain_existing(tmp_path, bundled, with_expe
 
 
 @pytest.mark.parametrize('availability, secondary_available', [
-    ('unverified', True), ('unverified', False), (None, True),
+    ('unverified', True), ('unverified', False), (None, True), (None, False),
 ])
 def test_previous_snapshot_selection_checks_provenance(tmp_path, availability, secondary_available):
     old = tmp_path / 'old'
@@ -608,16 +608,11 @@ def test_previous_snapshot_selection_checks_provenance(tmp_path, availability, s
     result = update_game_assets(TARGET, [], candidate, previous_root=old)
     assert result['status'] == 'degraded', result['error']
     snapshot = game_assets.load_snapshot(candidate)
-    if availability is None:
-        assert result['fallback']['version'] == sha256(raw).hexdigest()
-        assert ('invalid_previous', None) not in warnings(result)
-        assert snapshot.resolve_unit(NPC).name == 'Primary NPC'
-    else:
-        assert result['fallback']['version'] == secondary
-        expected_fallback = 'previous_snapshot' if secondary_available else 'empty_catalog'
-        assert result['fallback']['kind'] == expected_fallback
-        assert warnings(result)['invalid_previous', None]['fallback'] == expected_fallback
-        assert snapshot.resolve_unit(NPC).name == ('同名单位' if secondary_available else NPC)
+    assert result['fallback']['version'] == secondary
+    expected_fallback = 'previous_snapshot' if secondary_available else 'empty_catalog'
+    assert result['fallback']['kind'] == expected_fallback
+    assert warnings(result)['invalid_previous', None]['fallback'] == expected_fallback
+    assert snapshot.resolve_unit(NPC).name == ('同名单位' if secondary_available else NPC)
     assert manifest_path.read_bytes() == raw
 
 
