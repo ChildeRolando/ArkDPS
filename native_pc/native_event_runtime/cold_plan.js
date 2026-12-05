@@ -96,7 +96,9 @@ function __arkdpsPrepareColdMetadata(meta){
    __arkdpsColdClassIdentities.get(key).add(address);
    __arkdpsColdMetadataSeal(k.add(0x58),8);
    const bytes=__arkdpsColdMetadataRead(k.add(0x58),8);
-   const parent=ptr(new DataView(bytes).getBigUint64(0,true));
+   // The cold metadata word is a bigint; Frida 17's ptr() rejects bigint, so
+   // the decimal string is the only host-neutral representation.
+   const parent=ptr(new DataView(bytes).getBigUint64(0,true).toString());
    parents.set(address,parent.toString());k=parent;
   }
  };

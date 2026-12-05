@@ -16,7 +16,7 @@ function applyHpLeafFacts(span,compress){
     ||active!==0||activeHooks.size||activeApplyScopes.size||enemyHpWrites.size
     ||!Number.isSafeInteger(epoch)||!Number.isSafeInteger(epoch+count))return 0;
  const {enemy,klass,uid,closingUid,eid,born,frame,fixed,attributeCount,attributeWords}=span;
- if(!enemy||enemy.isNull()||!ptr(klass).equals(enemyEntryConfig.enemy)||born!==1||!uid
+ if(!enemy||enemy.isNull()||!ptr(String(klass)).equals(enemyEntryConfig.enemy)||born!==1||!uid
     ||typeof eid!=='string'||!eid||!Number.isInteger(frame)||frame<0||typeof fixed!=='bigint'
     ||closingUid!==uid||awaitingEnemyTile.has(uid)||pendingEnemyRebirth.has(uid))return 0;
  const game_time=Number(fixed)/4294967296;
