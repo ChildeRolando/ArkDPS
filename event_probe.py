@@ -645,6 +645,7 @@ _STREAM_GAP_REASONS = {
     'invalid retained partial prefix JSON': 'partial_prefix_shape',
     'invalid retained partial prefix reply': 'partial_prefix_shape',
     'retained partial prefix page is unavailable': 'partial_prefix_unavailable',
+    'invalid retained partial prefix previous owner': 'partial_prefix_owner',
 }
 _STREAM_GAP_FRAMES = {
     'battle_lifecycle': frozenset(('poll', '_acquire', 'acquire', '_consume', 'consume',
@@ -655,7 +656,8 @@ _STREAM_GAP_FRAMES = {
         'validate_ack_mark', 'verified_pending_scope_start', '_verified_pending_scope_anchor',
         'pending_scope_anchor', 'pending_scope_successor', '_verified_autochess_event_window',
         'verified_autochess_event_window', 'bind_native_autochess_pair', 'check_cursor_lifetime',
-        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin')),
+        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin',
+        '_retained_partial_scope_owner', '_retained_scope_split', '_retained_event_identity')),
     'event_capture': frozenset(('read_pending_scope_prefix', 'acknowledge_event_batch',
         'read_event_batch', 'ingest', 'baseline', '_read_long_round_start_prefix', 'read_partial_scope_prefix')),
     'event_stream': frozenset(('baseline_barrier', 'ingest', 'consume')),
@@ -1468,14 +1470,81 @@ def _verified_pending_scope_anchor(anchor, *, allow_epoch_advance=False):
     return point, identity, contract
 
 
+def _retained_partial_scope_owner(previous, sample):
+    """Bind the published capture's own last accepted sample as a tail owner."""
+    if not isinstance(previous, dict) or set(previous) != {'sample', 'mark'}:
+        raise StreamGap('invalid retained partial prefix previous owner')
+    owner, mark = previous['sample'], previous['mark']
+    context = owner.get('autochess_context') if isinstance(owner, dict) else None
+    if (not isinstance(owner, dict) or not isinstance(context, dict)
+            or context.get('status') not in ('available', 'partial')
+            or type(owner.get('frame')) is not int or owner['frame'] < 0
+            or not _round_start_time(owner.get('game_time'))
+            or owner.get('state') != 2 or owner.get('native_counter_scope') != 'events_only'
+            or owner.get('native_session', owner.get('session'))
+               != sample.get('native_session', sample.get('session'))
+            or (owner.get('battle_metadata') or {}).get('platform')
+               != (sample.get('battle_metadata') or {}).get('platform')):
+        return None
+    try:
+        # Mirror the current window's own admission: optional match/mode fields
+        # must neither be required of, nor introduced by, this older owner.
+        accounts = _autochess_scope_accounts(context, require_match=False)
+    except StreamGap:
+        return None
+    if mark is not None and (not isinstance(mark, dict)
+                             or autochess_event_mark_context(owner, mark) != context):
+        # A capture can hold a successor-style tail whose last mark already
+        # belongs to a later window. Its sample proves no old-scope tail, so
+        # fall back to the strict current-window proof instead of rejecting.
+        return None
+    return accounts
+
+
+def _retained_event_identity(record):
+    from autochess_context import native_autochess_event_identity
+    return native_autochess_event_identity(record) if isinstance(record, dict) else None
+
+
+def _retained_scope_split(records, identity, owner):
+    """Index of the first current-scope record, -1 if some record has no owner."""
+    current = tuple(identity[0][key] for key in ('scope_key', 'phase', 'round'))
+    if owner is None:
+        return 0
+    previous = tuple(owner[0][key] for key in ('scope_key', 'phase', 'round'))
+    split = None
+    for number, record in enumerate(records):
+        target = _retained_event_identity(record)
+        if split is None and target == current:
+            split = number
+        elif split is None and target != previous:
+            return -1
+    return len(records) if split is None else split
+
+
 def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
-    """Verify retained current-scope facts, without inventing a past snapshot."""
+    """Verify retained facts after the accepted cursor, without inventing a snapshot.
+
+    Version 1 facts all belong to the current window. Version 2 also names the
+    published capture's own last accepted sample and mark. A retained prefix
+    can cross a round or sub-phase boundary and begin with that owner's
+    delayed tail: those records keep the capture-time scope and clock they
+    were stamped with, so a strict current-window proof would reject a real
+    transition. Only the owner's accepted identity can prove that tail, and
+    the new generation consumes those records as ordered receipts without
+    reducing them under its own scope. An unadmitted middle scope stays
+    unprovable, so a new baseline can never acknowledge it away.
+    """
     if not isinstance(evidence, dict) or 'partial_scope_prefix' not in evidence:
         return None
     tx = evidence['partial_scope_prefix']
-    if (not isinstance(tx, dict) or set(tx) != {'version', 'after', 'pages'}
-            or type(tx['version']) is not int or tx['version'] != 1
-            or not _round_start_integer(tx['after']) or not isinstance(tx['pages'], list)
+    if (not isinstance(tx, dict) or type(tx.get('version')) is not int
+            or tx['version'] not in (1, 2) or not isinstance(tx.get('pages'), list)):
+        raise StreamGap('invalid retained partial scope prefix')
+    if (tx['version'] == 1 and set(tx) != {'version', 'after', 'pages'}
+            or tx['version'] == 2 and set(tx) != {'version', 'after', 'pages', 'previous'}):
+        raise StreamGap('invalid retained partial scope prefix')
+    if (not _round_start_integer(tx['after'])
             or not isinstance(sample, dict)
             or any(not isinstance(evidence.get(key), dict) for key in ('before', 'after', 'drain'))
             or not isinstance(sample.get('battle_metadata'), dict)
@@ -1533,31 +1602,80 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
         records.extend(events)
         cursor = page['through']
     try:
-        size = len(json.dumps(dict(sample=sample, evidence=evidence),
-                              ensure_ascii=True, allow_nan=False).encode('utf-8'))
+        # The raw pages already contain every record; serializing both the
+        # pages and drain.events counted the same evidence twice and rejected
+        # real 5k-20k record prefixes at the byte budget.
+        size = len(json.dumps(tx['pages'], ensure_ascii=True, allow_nan=False).encode('utf-8'))
     except (TypeError, ValueError, OverflowError) as exc:
         raise StreamGap('invalid retained partial prefix JSON') from exc
     if cursor != through or size > _PENDING_SCOPE_BYTES or not records:
         raise StreamGap('retained partial prefix does not reach its watermark')
-    from autochess_context import native_autochess_event_identity
     scope = tuple(identity[0][key] for key in ('scope_key', 'phase', 'round'))
-    frame, when = -1, -1
+    mode = identity[4]
+    owner = _retained_partial_scope_owner(tx['previous'], sample) if tx['version'] == 2 else None
+    old_scope = tuple(owner[0][key] for key in ('scope_key', 'phase', 'round')) if owner is not None else None
+    old_mode = owner[4] if owner is not None else None
+    split = _retained_scope_split(records, identity, owner)
+    if split == -1:
+        allowed = {scope} | ({old_scope} if old_scope is not None else set())
+        failed = next((number, record) for number, record in enumerate(records, after + 1)
+                      if _retained_event_identity(record) not in allowed)
+        raise _annotate_partial_prefix_failure(
+            StreamGap('retained partial event has a different sequence/scope/clock'), failed[1],
+            number=failed[0], after=after, through=through, records=records, frame=-1, when=-1,
+            sample=sample, evidence=evidence, identity=identity, scope=scope)
+    if split == len(records):
+        # Only the accepted owner's delayed tail is retained. Its clock cannot
+        # bound a new window that has not produced its first record yet, so
+        # keep the owner open and retry instead of installing an empty window
+        # whose clock would reject the new round's first hit.
+        raise ObserverReadRetry('retained prefix awaits its current-scope head')
+    old_frame = old_when = frame = when = -1
     for number, record in enumerate(records, after + 1):
+        in_old = number - after - 1 < split
+        if in_old:
+            expected, expected_mode = old_scope, old_mode
+            accounts, expected_scope = owner, old_scope
+            lower_frame, lower_time = old_frame, old_when
+        else:
+            expected, expected_mode = scope, mode
+            accounts, expected_scope = identity, scope
+            lower_frame, lower_time = frame, when
+        stamp = record.get('native_autochess_scope') if isinstance(record, dict) else None
         if (not isinstance(record, dict) or type(record.get('sequence')) is not int or record['sequence'] != number
-                or type(record.get('frame')) is not int or not max(frame, 0) <= record['frame'] <= sample['frame']
-                or not _round_start_time(record.get('game_time')) or not max(when, 0) <= record['game_time'] <= sample['game_time']
-                or record['frame'] == frame and record['game_time'] != when
-                or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']
-                or native_autochess_event_identity(record) != scope
-                or record['native_autochess_scope'].get('collection_mode') != identity[4]):
+                or type(record.get('frame')) is not int or record['frame'] < max(lower_frame, 0)
+                or not _round_start_time(record.get('game_time')) or record['game_time'] < max(lower_time, 0)
+                or record['frame'] == lower_frame and record['game_time'] != lower_time
+                # The owner's delayed tail keeps its own capture-time clock; a
+                # later scope may even run a smaller clock. Only the current
+                # head is bounded by this independent window.
+                or not in_old and (record['frame'] > sample['frame'] or record['game_time'] > sample['game_time']
+                    or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time'])):
             raise _annotate_partial_prefix_failure(
                 StreamGap('retained partial event has a different sequence/scope/clock'), record,
-                number=number, after=after, through=through, records=records, frame=frame, when=when,
-                sample=sample, evidence=evidence, identity=identity, scope=scope)
-        frame, when = record['frame'], record['game_time']
+                number=number, after=after, through=through, records=records,
+                frame=lower_frame, when=lower_time,
+                sample=sample, evidence=evidence, identity=accounts, scope=expected_scope)
+        if (_retained_event_identity(record) != expected
+                or (stamp or {}).get('collection_mode') != expected_mode):
+            raise _annotate_partial_prefix_failure(
+                StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                number=number, after=after, through=through, records=records,
+                frame=lower_frame, when=lower_time,
+                sample=sample, evidence=evidence, identity=accounts, scope=expected_scope)
+        if in_old:
+            old_frame, old_when = record['frame'], record['game_time']
+        else:
+            frame, when = record['frame'], record['game_time']
     if evidence['drain'].get('events') != records:
         raise StreamGap('retained partial drain differs from its raw pages')
-    return dict(after=after, frame=records[0]['frame'], game_time=records[0]['game_time'], events=deepcopy(records))
+    head = records[split]
+    # The new stream skips every retained tail record as an ordered receipt and
+    # starts reducing at the head, so its baseline is the last skipped sequence
+    # (``records[split - 1]``, whose sequence is ``after + split``).
+    baseline = after + split
+    return dict(after=baseline, frame=head['frame'], game_time=head['game_time'],
+                events=deepcopy(records), old_through=None if not split else after + split)
 
 
 def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evidence, *, after, previous_cursor=None):

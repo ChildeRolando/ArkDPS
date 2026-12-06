@@ -1143,8 +1143,14 @@ class BattleFeed:
             # A baseline-only read would discard the new scope's first output.
             # Keep the real independent window and read every retained record
             # after the already accepted cursor before installing this scope.
+            # The accepted capture is named as owner so a retained prefix that
+            # began with its delayed round tail is proved rather than rejected.
+            owner = None
+            if not published_capture.closed and published_event_mark is not None:
+                owner = dict(sample=deepcopy(published_capture.last_sample),
+                             mark=deepcopy(published_event_mark))
             result = read_partial_scope_prefix(observer, stream.sequence, result, sample,
-                cursor_lifetime=cursor_lifetime)
+                cursor_lifetime=cursor_lifetime, previous=owner)
         # A valid empty combat window is already a usable partial baseline.
         # Waiting for its first output adds an unnecessary cross-scope owner.
         return result, False

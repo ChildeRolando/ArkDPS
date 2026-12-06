@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from frida_gadget_asset import stage_gadget, gadget_metadata
 import release_notes
 from windows_manifest import verify_executable_manifest
-DEFAULT_VERSION = '1.0.0-rc.58'
+DEFAULT_VERSION = '1.0.0-rc.59'
 UPDATE_PROTOCOL = 1
 PACKAGE_DIRECTORIES = {'collector', 'python', 'metadata', 'licenses'}
 ExecutableName = 'ArkDPS.Desktop.exe'
