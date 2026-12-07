@@ -61,7 +61,7 @@ def main():
         return
     if args.fixture=='sampling':
         cases=[]
-        for case in ['', '--gap', '--receipt', '--receipt-type', '--publication-budget', '--parse-resource', '--journal-resource', '--mode-commit']:
+        for case in ['', '--gap', '--receipt', '--receipt-type', '--publication-budget', '--parse-resource', '--journal-resource', '--mode-commit', '--retire-ack']:
             run=subprocess.run([str(binary), *([case] if case else [])],cwd=ROOT,capture_output=True,text=True,timeout=15)
             (output/('sampling'+case+'.log')).write_text(run.stdout+run.stderr)
             assert run.returncode==0 and 'PASS_NATIVE_SAMPLING_CHECKPOINT' in run.stdout,(case,run.returncode,run.stdout,run.stderr)

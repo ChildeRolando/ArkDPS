@@ -392,7 +392,10 @@ def sanitize_native_retained_state(data):
     native = ('sample_id', 'queue_epoch', 'configuration_count', 'role_count', 'receiver_count', 'replay_depth')
     js = ('event_count', 'context_count', 'event_bytes', 'journal_marks', 'journal_metadata_bytes',
         'formula_threads', 'formula_candidates', 'shield_frames', 'shield_targets',
-        'shield_unknown_frames', 'shield_unknown_targets', 'scope_graphs', 'publication_graphs', 'mode_entries')
+        'shield_unknown_frames', 'shield_unknown_targets', 'scope_graphs', 'publication_graphs', 'mode_entries',
+        'unknown_sources', 'engagement_unknown_sources', 'active_modifier_threads', 'active_apply_threads',
+        'enemy_class_entries', 'source_lineage_entries', 'class_name_entries', 'class_namespace_entries',
+        'class_lineage_entries', 'terminal_class_entries', 'auto_layout_entries')
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
             or type(data.get('pending_retirement')) is not bool or type(data.get('js_available')) is not bool
             or any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53 - 1 for key in native)

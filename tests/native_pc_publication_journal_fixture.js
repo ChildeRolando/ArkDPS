@@ -189,4 +189,40 @@ for(const stage of ['copy','marks_slice','marks_push']){
  const q=new Journal(),published=q.publish(wide,projection(0));
  check(published.native_publication.closed_ticket==='18446744073709551615');
 }
+// An ACKed prefix can never be served again, so its certificates retire.
+{
+ const j=new Journal(),first=j.publish(record(1),projection(1));
+ check(read(j,first,0,1).events.length===1);
+ j.ack(1,n=>j.ownerStore.ack(n));
+ const before=j.metadataBytes,retired=j.retireAcknowledged(1);
+ check(retired.retired===0&&j.marks.length===1&&j.metadataBytes===before,
+  'the newest certificate must survive retirement');
+ const second=j.publish(record(2),projection(2,1,3,1));
+ check(!second.retry&&j.marks.length===2);
+ const released=j.retireAcknowledged(2);
+ check(released.retired===1&&j.marks.length===1&&j.metadataBytes===j.marks[0].bytes,
+  'an ACKed certificate must retire its retained bytes');
+ check(j.select(first.native_publication.token)===null&&j.select(second.native_publication.token)===j.latest,
+  'retirement keeps the current certificate readable');
+ check(j.retireAcknowledged(2).retired===0,'retirement must be idempotent');
+ check(j.retireAcknowledged(0).retired===0,'an empty acknowledged prefix retires nothing');
+ check(j.failure===null&&j.latest!==null);
+}
+// Retirement never manufactures a failure or rewrites journal state.
+{
+ const j=new Journal(),m=j.publish(record(1),projection(0));
+ const before=journalState(j);
+ assert.throws(()=>j.retireAcknowledged('1'));
+ assert.throws(()=>j.retireAcknowledged(-1));
+ unchanged(j,before);
+ check(j.failure===null&&j.failureDiagnostic===null&&j.select(m.native_publication.token)===before.latest);
+}
+// A failed journal rejects retirement without touching its retained prefix.
+{
+ const j=new Journal(),p=projection(0);p.mark.error='shared producer queue overflow';
+ check(j.publish(record(1),p).native_publication_failure===true);
+ const before=journalState(j);
+ check(j.retireAcknowledged(1).retired===0);
+ unchanged(j,before);
+}
 process.stdout.write(JSON.stringify({checks,live_reads:0,live_calls:0})+'\n');

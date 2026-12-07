@@ -190,6 +190,26 @@ class ArkdpsPublicationJournal {
   this.publishedThrough=floor;
   this.latest=null;
  }
+ // A served prefix is never re-read: read() requires after >= retainedFloor,
+ // which only advances, and through <= mark.sequence. A mark whose sequence
+ // the ACKed prefix has passed can therefore never answer another read, and
+ // its read_fields copy (memberships, quality, diagnostics) is dead weight
+ // carried across rounds and matches. Retire only those, keeping the newest
+ // certificate for select()/mark(), and validate before committing.
+ retireAcknowledged(acknowledged){
+  if(this.failure)return {retired:0,metadata_bytes:this.metadataBytes};
+  if(!this.integer(acknowledged))throw Error('invalid publication retirement');
+  let keep=this.marks.length?this.marks.length-1:0;
+  for(let index=0;index<this.marks.length;++index)
+   if(this.marks[index].mark.sequence>=acknowledged){keep=index;break;}
+  if(!keep)return {retired:0,metadata_bytes:this.metadataBytes};
+  let released=0;
+  for(let index=0;index<keep;++index)released+=this.marks[index].bytes;
+  const marks=this.marks.slice(keep);
+  // Every allocating step precedes both reference swaps.
+  this.marks=marks;this.metadataBytes=this.metadataBytes-released;
+  return {retired:keep,metadata_bytes:this.metadataBytes};
+ }
  copy(value){return JSON.parse(JSON.stringify(value));}
  select(token){
   if(typeof token!=='string')return null;
@@ -238,6 +258,9 @@ class ArkdpsPublicationJournal {
 }
 const __arkdpsPublicationJournal=new ArkdpsPublicationJournal();
 function __arkdpsPublishClosedRecord(record,projection,receiptOnly=false){return __arkdpsPublicationJournal.publish(record,projection,receiptOnly);}
+// The worker calls this after an ACK so retired certificates die with the
+// prefix they described instead of riding along for the rest of the session.
+function __arkdpsRetirePublishedPrefix(acknowledged){return __arkdpsPublicationJournal.retireAcknowledged(acknowledged);}
 function __arkdpsPublicationRequest(command){
  switch(command.operation){
   case 'mark':{

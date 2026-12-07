@@ -507,6 +507,9 @@ function resetDamageSettlementScope(){
  if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('settlement_scope_changed');
  damageSettlementClock=null;
  damageSettlementScope++;
+ // A new battle begins here. Ambiguous source ids named by the previous battle
+ // are not evidence about this one, whose ids are renumbered from scratch.
+ unknownSources.clear();engagementUnknownSources.clear();
  enemyDamageUnknown=false;
  damageSettlementIssue=null;
  damageSettlementUnlocalizedUnknown=false;
@@ -4256,6 +4259,16 @@ function __arkdpsRetentionDiagnostics(){
  const result={version:1,event_count:eventStore.events.length,context_count:eventStore.contexts.length,
   event_bytes:eventStore.retainedBytes,formula_threads:pendingFormulaDamage.size,
   formula_candidates:total(pendingFormulaDamage,b=>b.hits.size+b.unowned.size+b.factories.size+b.postFormulaAttacks.size+b.postFormulaHits.size),
+  // Retained lookup caches that never cross a match boundary and are not
+  // otherwise visible: class metadata, enemy classification, source lineage,
+  // layout geometry and terminal names. A monotonic count here is evidence of
+  // cross-match retention, not of a live battle.
+  unknown_sources:unknownSources.size,engagement_unknown_sources:engagementUnknownSources.size,
+  active_modifier_threads:activeModifiers.size,active_apply_threads:activeApplyScopes.size,
+  enemy_class_entries:enemyClassCache.size,source_lineage_entries:sourceCharacterLineage.size,
+  class_name_entries:immutableClassNames.size,class_namespace_entries:immutableClassNamespaces.size,
+  class_lineage_entries:immutableClassLineages.size,terminal_class_entries:terminalClassNames.size,
+  auto_layout_entries:nativeAutoLayouts.size,
   shield_frames:shieldByFrame.size,shield_targets:total(shieldByFrame,b=>b.size),
   shield_unknown_frames:shieldUnknownByFrame.size,shield_unknown_targets:total(shieldUnknownByFrame,b=>b.size)};
  if(typeof __arkdpsPublicationJournal==='object'){
