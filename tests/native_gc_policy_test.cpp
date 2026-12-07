@@ -51,8 +51,15 @@ int main(int argc,char** argv) {
         check(arkdps::gc::threshold_for(8*mib)==12*mib,"hysteresis must be 1.5x below the limit");
         check(arkdps::gc::threshold_for(400*mib)==mib*400+(mib*112>>1),
             "near the limit the threshold must clamp into the remaining headroom");
-        check(!arkdps::gc::collect_due(arkdps::gc::collect_watermark-1),"collection below the watermark");
-        check(arkdps::gc::collect_due(arkdps::gc::collect_watermark),"collection at the watermark");
+        // Edge trigger: the same sample never collects twice, a fresh sample
+        // does, and two collections never land inside the minimum interval.
+        constexpr auto low=arkdps::gc::collect_watermark-1;
+        check(!arkdps::gc::collect_edge(7,0,10'000,0,low),"below the watermark never collects");
+        check(arkdps::gc::collect_edge(7,0,10'000,0,arkdps::gc::collect_watermark),"a fresh high sample collects");
+        check(!arkdps::gc::collect_edge(7,7,20'000,0,arkdps::gc::collect_watermark),"the same sample collects once");
+        check(arkdps::gc::collect_edge(8,7,20'000,0,arkdps::gc::collect_watermark),"a new sample collects again");
+        check(!arkdps::gc::collect_edge(8,7,10'500,10'000,arkdps::gc::collect_watermark),"the interval bounds the rate");
+        check(arkdps::gc::collect_edge(8,7,11'000,10'000,arkdps::gc::collect_watermark),"collection resumes after the interval");
         // The live heap at a 1.5x threshold must still be below the limit: this
         // is why the watermark is half, not two thirds.
         check(quickjs_threshold(arkdps::gc::collect_watermark)<=limit,
@@ -62,9 +69,14 @@ int main(int argc,char** argv) {
             for (const char* required:{"JS_SetMemoryLimit(runtime.runtime, arkdps::gc::memory_limit);",
                     "JS_ComputeMemoryUsage(runtime.runtime, &usage);",
                     "JS_SetGCThreshold(runtime.runtime, arkdps::gc::threshold_for(live));",
-                    "&&arkdps::gc::collect_due(static_cast<std::size_t>(runtime.retention.memory.malloc_size))",
-                    "collect_quiet_heap(runtime);"})
+                    "&&arkdps::gc::collect_edge(runtime.retention.sample_id,runtime.collected_sample_id,",
+                    "collect_quiet_heap(runtime);",
+                    "runtime.collected_sample_id = runtime.retention.sample_id;",
+                    "runtime.last_forced_gc_ms = static_cast<std::uint64_t>("})
                 check(engine.find(required)!=std::string::npos,required);
+            // The watermark must not be re-evaluated once per worker poll.
+            check(engine.find("collect_due(static_cast<std::size_t>(runtime.retention.memory.malloc_size))")
+                    ==std::string::npos,"the poll loop must use the sample edge, not the stale value");
             // The dead-diagnostic GC site must now re-arm the threshold too.
             const auto recovery=engine.find("collect_quiet_heap(runtime);");
             check(recovery!=std::string::npos&&engine.find("    JS_RunGC(runtime.runtime);\r\n    const auto reset_resource_exception")

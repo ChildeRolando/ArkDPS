@@ -327,10 +327,10 @@ def test_round_origin_cannot_discard_a_mixed_scope_prefix(tmp_path, monkeypatch,
         return poll(owner)
     monkeypatch.setattr(OwnedRoundStart, 'poll', observed)
     # Even a real v3 zero does not admit the unread intermediate-scope 2000.
-    # Its owner was never installed; no new baseline may ACK it away.
-    message = ('reset old prefix no longer has an open admitted owner' if origin_present
-               else 'retained partial event')
-    with pytest.raises(StreamGap, match=message):
+    # Its owner was never installed; no new baseline may ACK it away. With a
+    # retained owner the proof now reaches the record identity check instead
+    # of stopping at the owner gate; the rejection is the same property.
+    with pytest.raises(StreamGap, match='retained partial event'):
         enter_late(tmp_path, prefix_fault=None if origin_present else 'absent',
                    unadmitted_prefix=True)
     source = seen[-1]

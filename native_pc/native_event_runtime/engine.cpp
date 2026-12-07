@@ -131,6 +131,7 @@ struct Runtime {
         std::uint32_t js_present=0;
     } retention;
     std::chrono::steady_clock::time_point next_retention_sample{};
+    std::uint64_t collected_sample_id=0, last_forced_gc_ms=0;
     std::size_t deferred_record_size=0;
     std::uint64_t batch_calls=0,batch_issued=0,batch_finalized=0,batch_barriers=0,single_replayed=0;
     unsigned maximum_batch_edges=0;
@@ -1829,6 +1830,18 @@ void collect_quiet_heap(Runtime& runtime) noexcept {
     JS_ComputeMemoryUsage(runtime.runtime, &usage);
     const auto live = usage.malloc_size >= 0 ? static_cast<std::size_t>(usage.malloc_size) : 0;
     JS_SetGCThreshold(runtime.runtime, arkdps::gc::threshold_for(live));
+    // Record what the collection actually left behind. Without this the next
+    // poll re-reads the pre-collection sample, believes the heap is still over
+    // the watermark, and collects again - the very loop the edge trigger in
+    // drain_captures now prevents. Writing back also makes the published
+    // vm_memory sample agree with the collector's own post-GC state.
+    if (usage.malloc_size >= 0) {
+        runtime.retention.memory.malloc_size = usage.malloc_size;
+        runtime.retention.memory_available = true;
+        runtime.collected_sample_id = runtime.retention.sample_id;
+    }
+    runtime.last_forced_gc_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 std::string capture_control(Runtime& runtime, const nlohmann::json& command) {
     using Json = nlohmann::json;
@@ -2235,8 +2248,12 @@ bool drain_captures() noexcept {
     // reducer is provably quiet and no callback can own a heap value. The
     // measurement is the 10s retention sample, i.e. at most one sample stale;
     // the watermark leaves a quarter of the limit as headroom for that lag.
+    const auto now_ms=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
     if(runtime.retention.sampled&&runtime.retention.memory_available
-            &&arkdps::gc::collect_due(static_cast<std::size_t>(runtime.retention.memory.malloc_size))
+            &&arkdps::gc::collect_edge(runtime.retention.sample_id,runtime.collected_sample_id,
+                now_ms,runtime.last_forced_gc_ms,
+                static_cast<std::size_t>(runtime.retention.memory.malloc_size))
             &&!runtime.replay_active&&!arkdps::owned_js::binding().active
             &&runtime.active.load(std::memory_order_acquire)==0&&!JS_HasException(runtime.context))
         collect_quiet_heap(runtime);

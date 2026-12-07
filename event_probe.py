@@ -646,6 +646,70 @@ _STREAM_GAP_REASONS = {
     'invalid retained partial prefix reply': 'partial_prefix_shape',
     'retained partial prefix page is unavailable': 'partial_prefix_unavailable',
     'invalid retained partial prefix previous owner': 'partial_prefix_owner',
+    # Long-tail messages that used to surface as 'unclassified'. Each is a
+    # distinct rejection site worth telling apart in the field; none of them
+    # carries source identities or event payloads.
+    'invalid AutoChess read scope or account table': 'event_scope_accounts',
+    'invalid AutoChess read clock or roots': 'event_scope_clock',
+    'pending scope read requires a raw native frame': 'pending_raw_frame',
+    'invalid pending scope anchor shape': 'pending_anchor_shape',
+    'invalid pending scope successor shape': 'pending_successor_shape',
+    'invalid pending scope successor raw sample': 'pending_successor_sample',
+    'invalid pending scope transaction': 'pending_transaction',
+    'invalid pending scope transaction JSON': 'pending_transaction_json',
+    'invalid pending scope raw JSON': 'pending_json',
+    'invalid positive-time empty scope witness': 'pending_empty_witness',
+    'pending scope anchor consumer fields disagree with raw source': 'pending_anchor_source',
+    'pending scope baseline source/accounts changed': 'pending_baseline_changed',
+    'pending scope successor disagrees with its independent raw window': 'pending_successor_window',
+    'pending scope prefix page range is invalid': 'pending_page_range',
+    'pending scope prefix page is unavailable or busy': 'pending_page_unavailable',
+    'pending scope prefix page changed source/scope/accounts': 'pending_page_binding',
+    'pending scope page epoch regressed or lacks callback entry': 'pending_page_epoch',
+    'pending scope prefix does not reach release watermark': 'pending_release_incomplete',
+    'pending scope prefix exceeds page budget': 'pending_page_budget',
+    'pending scope recorded transaction exceeds byte budget': 'pending_recorded_budget',
+    'pending scope published drain differs from its raw pages': 'pending_drain_differs',
+    'pending scope release drain is unavailable': 'pending_release_unavailable',
+    'pending scope release drain has an invalid callback epoch': 'pending_release_epoch',
+    'pending scope release drain changed its source/scope': 'pending_release_changed',
+    'pending scope release lacks an event-only sample': 'pending_release_sample',
+    'pending scope event has a different sequence/scope/capture clock': 'pending_event_identity',
+    'incomplete pending scope event prefix': 'pending_prefix_incomplete',
+    'invalid bounded event batch': 'bounded_batch_shape',
+    'invalid bounded event record': 'bounded_record_shape',
+    'event record does not match the bounded watermark': 'bounded_record_watermark',
+    'event batch is out of order or has a conflicting replay': 'bounded_batch_order',
+    'event replay conflicts with the accepted record': 'bounded_replay_conflict',
+    'event sequence does not reach the bounded watermark': 'bounded_watermark_short',
+    'unsupported event probe quality contract': 'quality_contract',
+    'missing native PC battle or build identity': 'native_identity_missing',
+    'observer data belongs to a different or unverified native PC battle or build': 'native_binding_mismatch',
+    'cooperative PC event data belongs to a different or unverified stage': 'native_stage_mismatch',
+    'missing bound MuMu AutoChess identity': 'android_identity_missing',
+    'unregistered host event probe contract': 'contract_unregistered',
+    'unsupported event probe contract': 'contract_unsupported',
+    'native PC probe contract cannot weaken verified proof': 'contract_weakened',
+    'event probe cursor lifetime changed during acquisition; phase=': 'cursor_lifetime',
+    'invalid native battle-start producer fence': 'battle_start_fence',
+    'incomplete native battle-start prefix': 'battle_start_incomplete',
+    'native battle-start prefix has a different scope, sequence or clock': 'battle_start_identity',
+    'ordinary native prefix contains a conflicting AutoChess scope': 'battle_start_scope_conflict',
+    'native battle-start event transport binding changed': 'battle_start_binding',
+    'native battle-start event raw frame changed': 'battle_start_frame',
+    'native battle-start event raw clock changed': 'battle_start_clock',
+    'invalid AutoChess round-start producer fence': 'round_start_fence',
+    'AutoChess round start lacks the current independently bound battle': 'round_start_binding',
+    'AutoChess round-start scope or account table changed': 'round_start_scope',
+    'incomplete AutoChess round-start event prefix': 'round_start_incomplete',
+    'nonconsecutive AutoChess round-start event prefix': 'round_start_sequence',
+    'AutoChess round-start event has a different scope or clock': 'round_start_identity',
+    'invalid AutoChess round-start quality declaration': 'round_start_quality',
+    'invalid AutoChess round-start source quality': 'round_start_source_quality',
+    'invalid settlement failure sample': 'settlement_sample',
+    'invalid settlement failure sample scope': 'settlement_sample_scope',
+    'invalid settlement failure sample scope proof': 'settlement_sample_proof',
+    'invalid settlement failure samples declaration': 'settlement_samples',
 }
 _STREAM_GAP_FRAMES = {
     'battle_lifecycle': frozenset(('poll', '_acquire', 'acquire', '_consume', 'consume',
@@ -1398,10 +1462,23 @@ def verified_pending_scope_successor(raw):
     return point, context
 
 
-def _autochess_scope_accounts(context, *, require_match=True):
-    """Identity of a normalized combat scope, without borrowing live membership."""
+# Phases that carry a real combat window. A normalized context in any other
+# phase is a transition (preparation, settlement, pause) and proves no combat
+# identity; the battle state machine separately treats 7 and 3 as legitimate
+# round endings, so the two must not be confused.
+_COMBAT_PHASES = (4, 5, 6)
+
+
+def _autochess_scope_accounts(context, *, require_match=True, phases=_COMBAT_PHASES):
+    """Identity of a normalized combat scope, without borrowing live membership.
+
+    ``phases`` is explicit because proving an *owner* and proving the *current*
+    window are different questions. An owner is any previously accepted combat
+    identity, including the settlement/preparation frames a round ends on; the
+    current window must still be a live combat phase.
+    """
     if (context is None or context.get('status') not in ('available', 'partial')
-            or context.get('phase') not in (4, 5, 6)
+            or (phases is not None and context.get('phase') not in phases)
             or require_match and (not context.get('match_key') or context.get('self_player_uid') is None
                                   or context.get('collection_mode') not in ('all', 'local'))):
         raise StreamGap('invalid AutoChess read scope or account table')
@@ -1410,7 +1487,8 @@ def _autochess_scope_accounts(context, *, require_match=True):
             tuple(sorted((row['index'], row['uid']) for row in context['players'])))
 
 
-def autochess_raw_read_scope(payload, *, require_native_frame=False, require_match_accounts=True):
+def autochess_raw_read_scope(payload, *, require_native_frame=False, require_match_accounts=True,
+                             phases=_COMBAT_PHASES):
     """Interpret the one raw read envelope used by zero and late-start origins.
 
     Existing zero-origin reads permit their historical frame fallback. The new
@@ -1428,14 +1506,15 @@ def autochess_raw_read_scope(payload, *, require_native_frame=False, require_mat
         raise StreamGap('pending scope read requires a raw native frame')
     context = normalize_native_autochess(payload.get('native_autochess_context'), expected_frame=frame,
         expected_game_time=int(fixed) / (1 << 32), expected_scope_key=scope)
-    return context, _autochess_scope_accounts(context, require_match=require_match_accounts)
+    return context, _autochess_scope_accounts(context, require_match=require_match_accounts, phases=phases)
 
 
-def _pending_scope_identity(sample, mark, *, read=False, require_match=True):
+def _pending_scope_identity(sample, mark, *, read=False, require_match=True, phases=_COMBAT_PHASES):
     if read:
-        return autochess_raw_read_scope(mark, require_native_frame=True, require_match_accounts=require_match)
+        return autochess_raw_read_scope(mark, require_native_frame=True,
+                                        require_match_accounts=require_match, phases=phases)
     context = autochess_event_mark_context(sample, mark)
-    return context, _autochess_scope_accounts(context, require_match=require_match)
+    return context, _autochess_scope_accounts(context, require_match=require_match, phases=phases)
 
 
 def _verified_pending_scope_anchor(anchor, *, allow_epoch_advance=False):
@@ -1488,8 +1567,11 @@ def _retained_partial_scope_owner(previous, sample):
         return None
     try:
         # Mirror the current window's own admission: optional match/mode fields
-        # must neither be required of, nor introduced by, this older owner.
-        accounts = _autochess_scope_accounts(context, require_match=False)
+        # must neither be required of, nor introduced by, this older owner. The
+        # owner may have been accepted in the settlement or preparation frame
+        # the round ended on, so any bound phase is admissible here; the current
+        # head is still proven strictly against the live combat window.
+        accounts = _autochess_scope_accounts(context, require_match=False, phases=None)
     except StreamGap:
         return None
     if mark is not None and (not isinstance(mark, dict)
@@ -1559,6 +1641,16 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
         anchor=sample.get('autochess_snapshot_anchor', sample))
     if sequence != through or context != sample.get('autochess_context'):
         raise StreamGap('retained partial prefix changed its independent window')
+    # Reading the retained prefix is only meaningful inside a live combat
+    # window. A sample taken in the settlement or preparation frame cannot
+    # prove the current scope's accounts, and the same frame legitimately ends
+    # a round for the state machine. Retry instead of raising a StreamGap:
+    # closing the capture here destroys the owner reference the next attempt
+    # needs, which turned a one-frame transition into a multi-minute outage.
+    window_context = autochess_event_mark_context(sample, evidence['after'])
+    if (isinstance(window_context, dict)
+            and window_context.get('phase') not in _COMBAT_PHASES):
+        raise ObserverReadRetry('retained prefix awaits its current combat window')
     _, identity = _pending_scope_identity(sample, evidence['after'], require_match=False)
     contract = contract_for(sample=sample, descriptor=evidence['drain'].get('probe_contract'))
     platform = (sample.get('battle_metadata') or {}).get('platform')

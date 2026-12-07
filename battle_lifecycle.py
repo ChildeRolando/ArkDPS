@@ -669,6 +669,24 @@ def _verified_autochess_successor_cursor(previous, mark, successor, evidence, st
         return False
 
 
+def _retained_capture_owner(published_capture, mark):
+    """The last accepted owner of a published capture, open or closed.
+
+    Closing a capture stops admission and acknowledgement; it does not erase
+    the round it last accepted. Requiring an open capture here dropped the one
+    reference that can attribute that round's delayed tail, so the next
+    partial-prefix proof rejected the whole prefix and the outage lasted until
+    an external queue reset. The sample itself is transport-only and is never
+    reused to admit new events.
+    """
+    if published_capture is None or not isinstance(mark, dict):
+        return None
+    sample = getattr(published_capture, 'last_sample', None)
+    if not isinstance(sample, dict) or not sample:
+        return None
+    return dict(sample=deepcopy(sample), mark=deepcopy(mark))
+
+
 class BattleFeed:
     """Issue generations at acquisition, before any asynchronous UI queue."""
 
@@ -1123,10 +1141,13 @@ class BattleFeed:
                 verified_autochess_round_start(sample, result['drain'], result['after'])
                 if point.get('version') in (1, 2):
                     raise CaptureRetry('retained old prefix awaits its producer closing clock')
-                if published_capture.closed:
+                # A closed capture still owns the delayed records of the round it
+                # last accepted. Losing that reference here rejected the reset
+                # prefix outright, which is the long-outage signature.
+                retained = _retained_capture_owner(published_capture, published_event_mark)
+                if retained is None:
                     raise StreamGap('reset old prefix no longer has an open admitted owner')
-                previous = published_capture.last_sample
-                tail_owner = dict(previous_sample=deepcopy(previous), accepted_mark=deepcopy(published_event_mark),
+                tail_owner = dict(previous_sample=retained['sample'], accepted_mark=retained['mark'],
                                   reset_origin=deepcopy(result))
                 origin = getattr(published_capture, 'scope_successor_origin_mark', None)
                 if origin is not None:
@@ -1145,10 +1166,10 @@ class BattleFeed:
             # after the already accepted cursor before installing this scope.
             # The accepted capture is named as owner so a retained prefix that
             # began with its delayed round tail is proved rather than rejected.
-            owner = None
-            if not published_capture.closed and published_event_mark is not None:
-                owner = dict(sample=deepcopy(published_capture.last_sample),
-                             mark=deepcopy(published_event_mark))
+            # Keep the accepted owner across a closed capture: it still proves
+            # the delayed tail of the round it last accepted, and losing this
+            # reference is what turned a one-frame transition into a long gap.
+            owner = _retained_capture_owner(published_capture, published_event_mark)
             result = read_partial_scope_prefix(observer, stream.sequence, result, sample,
                 cursor_lifetime=cursor_lifetime, previous=owner)
         # A valid empty combat window is already a usable partial baseline.
@@ -1382,15 +1403,17 @@ class BattleFeed:
                 tail_sample['native_session'] = sample['session']
                 tail_sample['session'] = f'{self.id}:{published_generation}'
                 tail_owner = None
-                if not published_capture.closed and tail_scope_candidate:
-                    tail_owner = dict(previous_sample=deepcopy(previous), accepted_mark=deepcopy(published_event_mark))
+                retained = _retained_capture_owner(published_capture, published_event_mark)
+                if tail_scope_candidate and retained is not None:
+                    tail_owner = dict(previous_sample=retained['sample'],
+                                      accepted_mark=retained['mark'])
                     origin = getattr(published_capture, 'scope_successor_origin_mark', None)
                     if origin is not None:
                         tail_owner['previous_cursor'] = dict(sequence=stream.sequence, frame=stream.frame,
                             game_time=stream.game_time, origin_mark=deepcopy(origin))
                 bounded = read_partial_scope_prefix(observer, stream.sequence, bounded, tail_sample,
                     cursor_lifetime=self._acquiring_cursor[1], successor_tail=tail_owner)
-                if 'scope_successor_tail' in bounded:
+                if 'scope_successor_tail' in bounded and tail_owner is not None:
                     observation = self._emit('preparing', tail_sample, roster,
                         reason='awaiting_round_start', events=bounded, observer=observer)
                     return replace(observation, generation=published_generation)
