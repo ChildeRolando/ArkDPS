@@ -96,9 +96,9 @@ class ResearchFailure(RuntimeError):
         super().__init__(reason)
 
 
-def _require(condition, reason, status='unsupported_layout'):
+def _require(condition, reason, status='unsupported_layout', diagnostic=None):
     if not condition:
-        raise ResearchFailure(status, reason)
+        raise ResearchFailure(status, reason, diagnostic)
 
 
 class BoundedReader:
@@ -527,7 +527,15 @@ class NativePcBattleProbe:
         clock_before = reader.read(clock_fields + CLOCK_FRAME, 12)
         raw = reader.read(battle, BATTLE_READ_SIZE)
         actual_class, native, logger, level, state = self._battle_fields(raw)
-        _require(actual_class == klass, 'battle_object_class_mismatch')
+        # A mismatch here discards the whole frame, so record what was actually
+        # seen. A bare reason cannot tell a torn-down singleton (class 0), a
+        # slot taken over by another battle, or a valid class with bad state.
+        _require(actual_class == klass, 'battle_object_class_mismatch', diagnostic={
+            'actual_class': actual_class, 'expected_class': klass,
+            'battle': battle, 'state': state, 'native': native,
+            'logger': logger, 'level': level,
+            'singleton_fields': singleton_fields, 'clock_fields': clock_fields,
+        })
         if state not in (2, 3) or not native or not logger or not level:
             self._identity = self._last_clock = None
             raise ResearchFailure('battle_not_ready', 'battle_roots_not_ready')
@@ -627,6 +635,8 @@ class NativePcBattleProbe:
                     process_instance_before=list(birth_before), process_instance_after=list(birth_after))
         except ResearchFailure as error:
             report = {'status': error.status, 'reason': error.reason, 'research_only': True}
+            if error.diagnostic is not None:
+                report['diagnostic'] = error.diagnostic
         except access.ApiFailure as error:
             report = {'status': 'read_failed', 'reason': 'windows_api_failed',
                       'diagnostic': error.diagnostic(), 'research_only': True}
