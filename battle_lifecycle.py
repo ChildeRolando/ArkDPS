@@ -752,6 +752,11 @@ class BattleFeed:
         self.current_lifecycle = None
         detail = (dict(type=type(error).__name__, message=str(error).partition('\n')[0][:240])
                   if error is not None else None)
+        # Carry the structured diagnostic the sample layer attached. Without it
+        # the capture only proves "a gap happened", not why the frame failed.
+        diagnostic = getattr(error, 'diagnostic', None)
+        if detail is not None and isinstance(diagnostic, dict) and diagnostic:
+            detail['diagnostic'] = deepcopy(diagnostic)
         return self._emit('gap', reason=reason, read_error=detail)
 
     def _end(self, reason, sample=None, roster=None, *, observer=None, capture=None):
