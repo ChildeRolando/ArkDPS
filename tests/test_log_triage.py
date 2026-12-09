@@ -612,3 +612,64 @@ def test_panel_reports_a_disabled_arm(store):
     analyser = analyser_mod.Analyser(store, arm_mod.Arm(name="off"))
     text = cli_mod.render_panel(store, [], analyser, since=1)
     assert "未启用" in text
+
+
+# --------------------------------------------------- in-place panel drawing
+
+class _Sink:
+    def __init__(self):
+        self.chunks = []
+
+    def write(self, text):
+        self.chunks.append(text)
+
+    def flush(self):
+        pass
+
+
+def test_panel_redraw_moves_the_cursor_back_instead_of_appending():
+    sink = _Sink()
+    panel = cli_mod.LivePanel(sink)
+    assert panel.draw("A1\nA2\nA3") is True
+    before = len(sink.chunks)
+    assert panel.draw("B1\nB2\nB3") is True
+    frame = sink.chunks[-1]
+    assert len(sink.chunks) == before + 1
+    # Cursor up three rows, then each line cleared and rewritten in place.
+    assert frame.startswith("\x1b[3A")
+    assert frame.count("\x1b[2K") == 3
+    # The new frame must not contain the old content: nothing is appended.
+    assert "A1" not in frame
+    # And nothing clears the whole screen.
+    assert "\x1b[2J" not in frame
+
+
+def test_panel_skips_an_unchanged_frame():
+    sink = _Sink()
+    panel = cli_mod.LivePanel(sink)
+    panel.draw("same")
+    before = len(sink.chunks)
+    assert panel.draw("same") is False
+    assert len(sink.chunks) == before
+
+
+def test_panel_blanks_rows_when_the_frame_shrinks():
+    sink = _Sink()
+    panel = cli_mod.LivePanel(sink)
+    panel.draw("A1\nA2\nA3")
+    panel.draw("B1")
+    frame = sink.chunks[-1]
+    # Two extra rows are blanked and the cursor returns to the frame's last row.
+    assert frame.count("\x1b[2K") == 3
+    assert "\x1b[2A" in frame
+    assert panel.drawn == 1
+
+
+def test_panel_finish_leaves_the_cursor_below_the_block():
+    sink = _Sink()
+    panel = cli_mod.LivePanel(sink)
+    panel.draw("A1\nA2")
+    panel.finish()
+    assert sink.chunks[-1] == "\n"
+    assert panel.drawn == 0
+    assert panel.last is None
