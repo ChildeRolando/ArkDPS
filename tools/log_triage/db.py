@@ -638,6 +638,55 @@ class TriageDB:
             params.append(int(limit))
             return [dict(row) for row in self.connection.execute(sql, params)]
 
+    def seeds(self, *, limit=200, offset=0, tag=None, rule=None, query=None):
+        """Seed rows for the console's investigation list, newest first.
+
+        ``tag='pending'`` means "the analyser has not judged it yet"; any other
+        tag matches ``agent_tag``. ``query`` is a substring of signal, rule or
+        run, so an operator can jump from a code they saw in the capture.
+        """
+        where, params = ['seed = 1'], []
+        if tag == 'pending':
+            where.append('agent_at IS NULL')
+        elif tag and tag != 'all':
+            where.append('agent_tag = ?')
+            params.append(tag)
+        if rule:
+            where.append('rule = ?')
+            params.append(rule)
+        if query:
+            like = '%' + query + '%'
+            where.append('(signal LIKE ? OR rule LIKE ? OR run LIKE ? OR note LIKE ?)')
+            params.extend([like, like, like, like])
+        clause = ' AND '.join(where)
+        with self._locked():
+            total = self.connection.execute(
+                'SELECT COUNT(*) FROM kept WHERE ' + clause, params).fetchone()[0]
+            rows = self.connection.execute(
+                'SELECT id, run, rule, kind, signal, utc, kept_at, agent_tag, '
+                'agent_keep, agent_confidence, agent_at, agent_before, agent_after '
+                'FROM kept WHERE ' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
+                params + [int(limit), int(offset)]).fetchall()
+            return {'total': int(total), 'items': [dict(row) for row in rows]}
+
+    def seed(self, kept_id):
+        """One seed row with everything the detail page shows."""
+        with self._locked():
+            row = self.connection.execute(
+                'SELECT id, run, part, line_no, kind, signal, utc, rule, note, '
+                'raw_bytes, seed, agent_tag, agent_keep, agent_before, agent_after, '
+                'agent_reason, agent_arm, agent_at, agent_confidence, agent_evidence, '
+                'resolved, kept_at FROM kept WHERE id = ? AND seed = 1',
+                (int(kept_id),)).fetchone()
+            return dict(row) if row is not None else None
+
+    def seed_rules(self):
+        """Rule hit counts, for the console's filter chips."""
+        with self._locked():
+            return [dict(row) for row in self.connection.execute(
+                'SELECT rule, COUNT(*) AS n, SUM(agent_at IS NULL) AS pending '
+                'FROM kept WHERE seed = 1 GROUP BY rule ORDER BY n DESC, rule')]
+
     def seed_summary(self, seed_id, *, around=12, max_chars=2400):
         """A compact text view of one episode, for the analyser prompt.
 
@@ -809,7 +858,7 @@ class TriageDB:
             for row in rows:
                 raw = decompress(row['body'])
                 text = raw.decode('utf-8', 'replace')
-                if len(text) > max_chars:
+                if max_chars and len(text) > max_chars:
                     text = text[:max_chars] + '…（已截断）'
                 is_seed = (row['id'] == kept['id'] if source == 'kept'
                            else row['line_no'] == kept['line_no'])
