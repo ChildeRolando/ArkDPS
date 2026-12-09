@@ -267,12 +267,16 @@ python tools\log_triage\cli.py budget           # 立即执行一次清理
   "timeout_seconds": 120,
   "interval_seconds": 5,
   "batch": 2,
-  "only_rules": ["battle-object-class-mismatch", "..."]
+  "only_rules": []
 }
 ```
 
-`only_rules` 限定哪些规则命中的事件组会送给模型。留空表示全部送，
-只在事件组很少时才合理。
+分工是：`rules.json` 负责**尽量不漏**地捞候选（命中只表示值得留存，不表示确定是 bug），
+模型负责**粗筛**，给每个候选打 `root-cause / signal / noise / unknown`。所以
+`only_rules` 默认是空列表——**空 = 每个留存事件组都送给模型**。填列表只是一个节流阀，
+在模型调用成本顶不住时才用；注意它会让名单外的规则静默地拿不到标签，新增规则也不会
+自动进入名单。分工如果反过来，只把已知根因的规则送模型，就等于在模型之前先按答案筛
+一遍，捞不到任何新故障。
 
 标注只写 `kept` 表的新列，**不删除任何记录**：判定成 `noise` 也只是标记，
 删除仍由 10 GB 预算按「已解决优先、最旧优先」决定。

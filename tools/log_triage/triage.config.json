@@ -20,8 +20,6 @@
     "timeout_seconds": 120,
     "interval_seconds": 5,
     "batch": 2,
-    "only_rules": ["battle-object-class-mismatch", "gap-without-readable-error",
-                   "retained-partial-prefix", "capture-error-any", "observer-error",
-                   "native-hook-request-failed", "native-replay-recovery-required"]
+    "only_rules": []
   }
 }
