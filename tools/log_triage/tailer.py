@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 # tools/ is not a package (no __init__.py); modules here import each other by
@@ -93,32 +94,41 @@ class Tailer:
 
     # ------------------------------------------------------------- reading
 
-    def read_new(self):
-        """One pass over every part file. Returns ``(records_read, kept_count)``."""
+    def read_new(self, *, rescan=False):
+        """One pass over every part file. Returns ``(records_read, kept_count)``.
+
+        ``rescan`` ignores stored offsets and re-reads every file from the start.
+        Records already present are skipped by the table's uniqueness, so this
+        is safe; it costs I/O only. Use it after the database was rebuilt or a
+        capture directory was moved, where offsets no longer describe what has
+        actually been ingested.
+        """
         total = 0
         kept = 0
+        if rescan:
+            self.offsets.clear()
         for path in discover(self.root):
             try:
-                got, took = self._read_part(path)
+                got, took = self._read_part(path, rescan=rescan)
             except OSError as exc:
                 # A rotation may delete the file between listing and opening.
                 self._report(exc)
                 continue
             total += got
             kept += took
-        if total:
+        if total or rescan:
             self._save_offsets()
         return total, kept
 
-    def _read_part(self, path):
+    def _read_part(self, path, *, rescan=False):
         key = path.name
-        cursor = self.offsets.get(key)
+        cursor = None if rescan else self.offsets.get(key)
         try:
             size = path.stat().st_size
         except OSError:
             return 0, 0
         if cursor is None or cursor.get('size', 0) > size:
-            # New file, or it was truncated/replaced: start from zero.
+            # New file, unknown file, or one truncated/replaced: start at zero.
             cursor = {'offset': 0, 'line': 0, 'size': 0}
         start = cursor['offset']
         if start >= size:
@@ -207,6 +217,21 @@ class Tailer:
         self.stopped = True
 
 
+def parse_log_time(utc):
+    """Turn an ISO-8601 UTC stamp into epoch seconds, or None if absent.
+
+    The capture writer stamps a minority of records with `utc` (238 of 8,055 in
+    one measured run), so this is a best-effort ordering key, not a guarantee.
+    """
+    if not isinstance(utc, str) or not utc:
+        return None
+    text = utc.strip().replace('Z', '+00:00')
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def make_row(line, *, run, part, line_no):
     """Build a database row from one raw line, or None if it is not a record."""
     body = line.rstrip(b'\r\n')
@@ -233,6 +258,7 @@ def make_row(line, *, run, part, line_no):
         'kind': kind if isinstance(kind, str) else None,
         'signal': signal_of(kind, data),
         'utc': utc,
+        'log_time': parse_log_time(utc),
         'raw': body,
         'record': record,
     }

@@ -98,6 +98,63 @@ def status_line(config, database, rules):
     return database.status_line(rule_ids=[rule.id for rule in rules])
 
 
+def render_panel(database, rules, analyser, *, since=None):
+    """A redrawn panel: cleared screen, figures, agent state, then history.
+
+    Redrawing needs a terminal. When stdout is a pipe or a file (redirected to a
+    log), the escape codes would fill it with junk, so the caller falls back to
+    the line mode.
+    """
+    snap = database.status(rule_ids=[rule.id for rule in rules])
+    counters, budget = snap['counters'], snap['budget']
+    mib, gib = 1024 ** 2, 1024 ** 3
+    tags = snap['agent_tags']
+
+    def size(value):
+        return ('%.1f MB' % (value / mib)) if value >= 100 * mib else ('%.0f KB' % (value / 1024))
+
+    busy = analyser.busy() if analyser is not None else None
+    if analyser is None:
+        agent_state = '无分析器'
+    elif not analyser.arm.available:
+        agent_state = '未启用（%s）' % (analyser.arm.resolve_error or '手臂关闭')
+    elif busy is not None:
+        agent_state = '正在分析事件组 %d（%.0f 秒）' % busy
+    else:
+        agent_state = '空闲'
+
+    pct = 100.0 * budget['kept_bytes'] / max(budget['kept_limit_bytes'], 1)
+    bar_width = 28
+    filled = min(bar_width, int(bar_width * pct / 100.0))
+    bar = '█' * filled + '░' * (bar_width - filled)
+
+    lines = [
+        'ArkDPS 日志分诊',
+        '─' * 72,
+        '  已扫描日志   %10d 行' % counters['lines_scanned'],
+        '  已入库       %10d 条' % counters['records_ingested'],
+        '  发现错误     %10d 组' % counters['errors_found'],
+        '  永久留存     %10d 条' % counters['kept_records'],
+        '─' * 72,
+        '  已分析       %10d 组   失败 %d' % (counters['analysed'],
+                                              counters['analysis_failed']),
+        '  待分析       %10d 组' % snap['seeds_unjudged'],
+        '  Agent        %s' % agent_state,
+        '─' * 72,
+        '  临时存储     %10s / %d 分钟窗口' % (size(budget['raw_bytes']),
+                                            budget['raw_seconds'] // 60),
+        '  永久存储     %10s  [%s] %.1f%% of %.0f GB'
+        % (size(budget['kept_bytes']), bar, pct, budget['kept_limit_bytes'] / gib),
+        '─' * 72,
+        '  标签         ' + ('  '.join('%s %d' % (tag, count)
+                                       for tag, count in sorted(tags.items()) if count)
+                              or '（暂无）'),
+    ]
+    if since is not None:
+        lines.append('  运行时长     %d 分 %02d 秒' % divmod(int(since), 60))
+    return '\n'.join(lines)
+
+
 def cmd_watch(args):
     config = load_config(args.config)
     require_captures(config)
@@ -105,26 +162,35 @@ def cmd_watch(args):
         tailer, sink, rules = build_tailer(config, database)
         analyser = analyser_from_config(config, database,
                                         on_error=lambda message: print(message, flush=True))
+        interactive = sys.stdout.isatty() and not args.once
         print('监视 %s' % config['captures'], flush=True)
         print('数据库 %s' % config['database'], flush=True)
         print('出厂规则 %d 条，轮询 %.1f s' % (len(rules), tailer.poll_seconds), flush=True)
         if analyser.start():
-            section = config.get('analysis') or {}
             print('分析手臂 %s/%s，每 %.0f s 取 %d 条'
                   % (analyser.arm.name, analyser.arm.model, analyser.interval,
                      analyser.batch), flush=True)
-        print('状态面板每 %.0f s 刷新；按 Ctrl+C 停止。' % args.status_seconds,
-              flush=True)
+        if interactive:
+            print('面板每 %.0f s 刷新；按 Ctrl+C 停止。' % args.status_seconds, flush=True)
+            time.sleep(max(0.4, args.status_seconds * 0.25))
+        elif not args.once:
+            print('输出被重定向，改用逐行状态。', flush=True)
         stop_panel = threading.Event()
+        started = time.monotonic()
 
         def panel():
-            # A clocked one-line panel rather than a redrawn screen: the window
-            # may be redirected to a file, and sparse lines stay readable there.
-            # The first line is deliberately delayed one interval so it reflects
-            # an initial pass instead of printing zeros before anything is read.
             while not stop_panel.wait(args.status_seconds):
                 try:
-                    print(status_line(config, database, rules), flush=True)
+                    if interactive:
+                        # Clear the screen then redraw: a live dashboard rather
+                        # than an append log.
+                        sys.stdout.write('\x1b[2J\x1b[H')
+                        sys.stdout.write(render_panel(database, rules, analyser,
+                                                      since=time.monotonic() - started))
+                        sys.stdout.write('\n按 Ctrl+C 停止。\n')
+                        sys.stdout.flush()
+                    else:
+                        print(status_line(config, database, rules), flush=True)
                 except Exception as exc:
                     print('状态面板异常：%s: %s' % (type(exc).__name__, exc), flush=True)
 
@@ -135,13 +201,15 @@ def cmd_watch(args):
         try:
             tailer.watch(once=args.once)
         except KeyboardInterrupt:
-            print('已停止', flush=True)
+            pass
         finally:
             stop_panel.set()
             analyser.stop()
-            print('最终状态：' + status_line(config, database, rules), flush=True)
+            print('\n已停止。最终状态：', flush=True)
+            print(render_panel(database, rules, analyser,
+                               since=time.monotonic() - started), flush=True)
             if analyser.counts['judged'] or analyser.counts['failed']:
-                print('分析统计：判定 %(judged)d，失败 %(failed)d，跳过 %(skipped)d'
+                print('本次分析：判定 %(judged)d，失败 %(failed)d，跳过 %(skipped)d'
                       % analyser.counts, flush=True)
     return 0
 
@@ -185,7 +253,7 @@ def cmd_import(args):
     require_captures(config)
     with open_db(config) as database:
         tailer, sink, rules = build_tailer(config, database)
-        total, kept = tailer.read_new()
+        total, kept = tailer.read_new(rescan=args.rescan)
         database.expire_raw()
         database.cleanup_kept()
         database.check_alert()
@@ -291,6 +359,8 @@ def build_parser():
     status.set_defaults(func=cmd_status)
 
     imp = sub.add_parser('import', help='一次性导入现有采集文件')
+    imp.add_argument('--rescan', action='store_true',
+                     help='忽略已存偏移，从头重读所有文件（去重仍生效）')
     imp.set_defaults(func=cmd_import)
 
     analyse = sub.add_parser('analyse', help='立即让模型判定未标注的事件组')

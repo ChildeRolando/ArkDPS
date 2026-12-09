@@ -32,6 +32,8 @@ tailer_mod = _load("tailer")
 keeper_mod = _load("keeper")
 mcp_mod = _load("mcp_server")
 cli_mod = _load("cli")
+arm_mod = _load("arm")
+analyser_mod = _load("analyser")
 
 RUN = "wpf-20261208-102028-704130-bbfd039f6fab4fc99affa5e503766aed"
 
@@ -459,3 +461,154 @@ def test_keeper_advances_error_and_kept_counters(tmp_path, store):
     tailer_mod.Tailer(tmp_path, store, sink=sink).read_new()
     assert store.counter("errors_found") == 1
     assert store.counter("kept_records") >= 2
+
+
+# ------------------------------------------------------- migration / rescan
+
+def _old_schema_db(path):
+    """A database exactly as an earlier build left it, without the newer columns."""
+    import sqlite3
+    connection = sqlite3.connect(str(path))
+    connection.executescript(
+        """
+        CREATE TABLE raw (
+            id INTEGER PRIMARY KEY, sha TEXT NOT NULL, run TEXT NOT NULL,
+            part TEXT NOT NULL, line_no INTEGER NOT NULL, kind TEXT, signal TEXT,
+            utc TEXT, ingested REAL NOT NULL, raw_bytes INTEGER NOT NULL,
+            body BLOB NOT NULL, UNIQUE (part, line_no));
+        CREATE TABLE kept (
+            id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, run TEXT NOT NULL,
+            part TEXT NOT NULL, line_no INTEGER NOT NULL, kind TEXT, signal TEXT,
+            utc TEXT, ingested REAL NOT NULL, raw_bytes INTEGER NOT NULL,
+            body BLOB NOT NULL, rule TEXT, note TEXT,
+            resolved INTEGER NOT NULL DEFAULT 0, kept_at REAL NOT NULL);
+        CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """)
+    connection.execute(
+        "INSERT INTO kept (sha, run, part, line_no, kind, signal, ingested, "
+        "raw_bytes, body, kept_at) VALUES ('x', 'r', 'p', 1, 'k', 's', 0, 3, ?, 0)",
+        (zlib.compress(b'old'),))
+    connection.commit()
+    connection.close()
+
+
+def test_opening_an_old_database_adds_columns_without_losing_rows(tmp_path):
+    path = tmp_path / "old.db"
+    _old_schema_db(path)
+    database = db.TriageDB(path, raw_seconds=10 ** 9, alert_bytes=10 ** 9,
+                           limit_bytes=10 ** 9)
+    try:
+        assert "log_time" in database._columns("raw")
+        assert "agent_tag" in database._columns("kept")
+        assert "seed" in database._columns("kept")
+        assert database.budget()["kept_records"] == 1
+        assert zlib.decompress(database.connection.execute(
+            "SELECT body FROM kept").fetchone()[0]) == b"old"
+    finally:
+        database.close()
+
+
+def test_migration_is_idempotent(tmp_path):
+    path = tmp_path / "old.db"
+    _old_schema_db(path)
+    for _ in range(3):
+        database = db.TriageDB(path, raw_seconds=10 ** 9, alert_bytes=10 ** 9,
+                               limit_bytes=10 ** 9)
+        database.close()
+    database = db.TriageDB(path, raw_seconds=10 ** 9, alert_bytes=10 ** 9,
+                           limit_bytes=10 ** 9)
+    try:
+        assert database.budget()["kept_records"] == 1
+    finally:
+        database.close()
+
+
+def test_rescan_rereads_files_already_offset(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    write_lines(captures, 1, [sample(1), obs("waiting")])
+    tailer = tailer_mod.Tailer(captures, store)
+    assert tailer.read_new() == (2, 0)
+    # A normal pass has nothing new.
+    assert tailer.read_new() == (0, 0)
+    # A rescan re-reads from zero; the unique constraint keeps it idempotent.
+    assert tailer.read_new(rescan=True) == (2, 0)
+    assert store.budget()["raw_records"] == 2
+
+
+def test_rescan_finds_records_after_the_database_is_rebuilt(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    write_lines(captures, 1, [sample(1), sample(2), obs("waiting")])
+    # The first tailer establishes offsets, then its database is discarded while
+    # the files stay put — the case where offset-only tracking would skip them.
+    tailer_mod.Tailer(captures, store).read_new()
+    fresh = db.TriageDB(tmp_path / "rebuilt.db", raw_seconds=10 ** 9,
+                        alert_bytes=10 ** 9, limit_bytes=10 ** 9)
+    try:
+        assert tailer_mod.Tailer(captures, fresh).read_new() == (3, 0)
+    finally:
+        fresh.close()
+
+
+# ------------------------------------------------------------ log timestamps
+
+def test_parse_log_time_reads_iso_utc():
+    from datetime import datetime, timezone
+    value = tailer_mod.parse_log_time("2026-12-08T13:05:45.209336+00:00")
+    expected = datetime(2026, 12, 8, 13, 5, 45, 209336,
+                        tzinfo=timezone.utc).timestamp()
+    assert abs(value - expected) < 0.001
+
+
+def test_parse_log_time_handles_z_suffix_and_garbage():
+    assert tailer_mod.parse_log_time("2026-12-08T13:05:45Z") is not None
+    assert tailer_mod.parse_log_time("not a timestamp") is None
+    assert tailer_mod.parse_log_time(None) is None
+
+
+def test_log_time_is_stored_on_ingest(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    record = obs("waiting")
+    record["data"]["utc"] = "2026-12-08T13:05:45.209336+00:00"
+    write_lines(captures, 1, [record])
+    tailer_mod.Tailer(captures, store).read_new()
+    stored = store.connection.execute("SELECT log_time FROM raw").fetchone()[0]
+    assert stored is not None and stored > 0
+
+
+# ----------------------------------------------------------------- the panel
+
+def test_panel_shows_agent_state_when_idle(store):
+    class IdleArm:
+        available = True
+        name = model = "fake"
+        resolve_error = None
+
+    analyser = analyser_mod.Analyser(store, IdleArm())
+    text = cli_mod.render_panel(store, [], analyser, since=12)
+    assert "Agent" in text
+    assert "空闲" in text
+    assert "已扫描日志" in text
+    assert "永久存储" in text
+    assert "12 秒" in text or "0 分 12 秒" in text
+
+
+def test_panel_shows_which_episode_the_agent_is_on(store):
+    class BusyArm:
+        available = True
+        name = model = "fake"
+        resolve_error = None
+
+    analyser = analyser_mod.Analyser(store, BusyArm())
+    analyser.current_seed = 4242
+    analyser.started_at = __import__("time").monotonic() - 3
+    text = cli_mod.render_panel(store, [], analyser, since=10)
+    assert "正在分析事件组 4242" in text
+
+
+def test_panel_reports_a_disabled_arm(store):
+    analyser = analyser_mod.Analyser(store, arm_mod.Arm(name="off"))
+    text = cli_mod.render_panel(store, [], analyser, since=1)
+    assert "未启用" in text
