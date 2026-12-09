@@ -1,0 +1,11 @@
+{
+  "captures": "C:/Users/Roland/Desktop/ArkDPS-1.0.0-rc.60-win-x64/collector/runtime/captures",
+  "database": "triage.db",
+  "poll_seconds": 10.0,
+  "raw_seconds": 1800,
+  "alert_bytes": 6442450944,
+  "limit_bytes": 10737418240,
+  "context_before": 200,
+  "context_after": 40,
+  "rules": "rules.json"
+}
