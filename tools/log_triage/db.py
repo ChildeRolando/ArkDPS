@@ -289,8 +289,15 @@ class TriageDB:
                  'analysed', 'analysis_failed')
         return {name: self.counter(name) for name in names}
 
-    def status(self, *, rule_ids=None):
-        """One snapshot of everything an operator wants to see at a glance."""
+    def status(self, *, rule_ids=None, analyse_rules=None):
+        """One snapshot of everything an operator wants to see at a glance.
+
+        ``analyse_rules`` mirrors the analyser's ``only_rules`` filter: when it
+        is given, ``seeds_unjudged`` counts only seeds the analyser will actually
+        pick up, and ``seeds_excluded`` counts the rest. Without it the panel
+        said "2 待分析" while the agent was idle — true only if you knew those
+        two rules were filtered out.
+        """
         with self._locked():
             budget = self.budget()
             annotation = self.annotation_stats()
@@ -306,6 +313,16 @@ class TriageDB:
                 'SELECT COUNT(*) FROM kept WHERE seed = 1').fetchone()[0]
             unjudged = self.connection.execute(
                 'SELECT COUNT(*) FROM kept WHERE seed = 1 AND agent_at IS NULL').fetchone()[0]
+            excluded = 0
+            if analyse_rules:
+                placeholders = ','.join('?' * len(analyse_rules))
+                unjudged = self.connection.execute(
+                    'SELECT COUNT(*) FROM kept WHERE seed = 1 AND agent_at IS NULL '
+                    'AND rule IN (%s)' % placeholders, list(analyse_rules)).fetchone()[0]
+                excluded = self.connection.execute(
+                    'SELECT COUNT(*) FROM kept WHERE seed = 1 AND agent_at IS NULL '
+                    'AND rule NOT IN (%s)' % placeholders,
+                    list(analyse_rules)).fetchone()[0]
             counters = self.counters()
             resolved = self.connection.execute(
                 'SELECT COUNT(*) FROM kept WHERE resolved = 1').fetchone()[0]
@@ -314,15 +331,16 @@ class TriageDB:
             'budget': budget,
             'seeds_total': seed_total,
             'seeds_unjudged': unjudged,
+            'seeds_excluded': excluded,
             'kept_resolved': resolved,
             'agent_tags': annotation,
             'rules_hit': rules,
             'encountered': encountered,
         }
 
-    def status_line(self, *, rule_ids=None):
+    def status_line(self, *, rule_ids=None, analyse_rules=None):
         """The status as one dense line, for a clocked console panel."""
-        snap = self.status(rule_ids=rule_ids)
+        snap = self.status(rule_ids=rule_ids, analyse_rules=analyse_rules)
         counters, budget = snap['counters'], snap['budget']
         mib = 1024 ** 2
         gib = 1024 ** 3
@@ -341,7 +359,7 @@ class TriageDB:
         return (
             '扫描 %(lines)d 行 | 入库 %(records)d | 命中错误 %(errors)d | '
             '留存 %(kept_records)d 条 | 已分析 %(analysed)d 失败 %(failed)d | '
-            '待分析 %(pending)d | 临时 %(temporary)s / %(raw_min).0f 分钟 | '
+            '待分析 %(pending)d%(excluded)s | 临时 %(temporary)s / %(raw_min).0f 分钟 | '
             '永久 %(permanent)s（%(pct).1f%% of %(limit_gb).0f GB）'
             % {
                 'lines': counters['lines_scanned'],
@@ -351,6 +369,8 @@ class TriageDB:
                 'analysed': analysed,
                 'failed': counters['analysis_failed'],
                 'pending': snap['seeds_unjudged'],
+                'excluded': ('（另有 %d 组未启用）' % snap['seeds_excluded']
+                             if snap['seeds_excluded'] else ''),
                 'temporary': temporary,
                 'raw_min': budget['raw_seconds'] / 60.0,
                 'permanent': permanent,

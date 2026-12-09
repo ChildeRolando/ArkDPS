@@ -430,6 +430,34 @@ def test_status_reports_both_storages_and_queue(store):
     assert status["budget"]["kept_records"] == 1
 
 
+def test_status_counts_only_the_seeds_the_analyser_will_pick_up(store):
+    for line_no, rule in ((1, "battle-object-class-mismatch"),
+                          (2, "lifecycle-entered-gap")):
+        raw = ('{"kind":"x","line":%d}' % line_no).encode()
+        store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p",
+                       "line_no": line_no, "kind": "lifecycle_observation",
+                       "signal": "gap", "utc": None, "raw": raw, "record": {}}])
+        store.keep_ids([line_no], rule=rule, before=0, after=0)
+    status = store.status(
+        rule_ids=["battle-object-class-mismatch", "lifecycle-entered-gap"],
+        analyse_rules=["battle-object-class-mismatch"])
+    # One seed is waiting for the model; the other is filtered out by
+    # only_rules, so the agent is right to be idle but the panel must say why.
+    assert status["seeds_unjudged"] == 1
+    assert status["seeds_excluded"] == 1
+
+
+def test_status_line_names_the_seeds_outside_only_rules(store):
+    raw = b'{"kind":"x","pad":"gap"}'
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "lifecycle_observation", "signal": "gap", "utc": None,
+                   "raw": raw, "record": {}}])
+    store.keep_ids([1], rule="lifecycle-entered-gap", before=0, after=0)
+    line = store.status_line(analyse_rules=["battle-object-class-mismatch"])
+    assert "待分析 0" in line
+    assert "另有 1 组未启用" in line
+
+
 def test_status_line_contains_every_figure_an_operator_asks_for(store):
     store.bump("lines_scanned", 1200)
     store.bump("records_ingested", 900)
@@ -617,6 +645,28 @@ def test_panel_reports_a_disabled_arm(store):
     assert "未启用" in text
 
 
+def test_panel_says_how_many_seeds_only_rules_filters_out(store):
+    for line_no, rule in ((1, "battle-object-class-mismatch"),
+                          (2, "lifecycle-entered-gap")):
+        raw = ('{"kind":"x","line":%d}' % line_no).encode()
+        store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p",
+                       "line_no": line_no, "kind": "lifecycle_observation",
+                       "signal": "gap", "utc": None, "raw": raw, "record": {}}])
+        store.keep_ids([line_no], rule=rule, before=0, after=0)
+
+    class IdleArm:
+        available = True
+        name = model = "fake"
+        resolve_error = None
+
+    analyser = analyser_mod.Analyser(store, IdleArm(),
+                                     only_severity=["battle-object-class-mismatch"])
+    text = cli_mod.render_panel(store, [], analyser, since=1)
+    pending = next(line for line in text.split("\n") if "待分析" in line)
+    assert pending.split()[1] == "1"
+    assert "另有 1 组规则未启用" in pending
+
+
 # --------------------------------------------------- in-place panel drawing
 
 class _Sink:
@@ -638,12 +688,13 @@ def test_panel_redraw_moves_the_cursor_back_instead_of_appending():
     assert panel.draw("B1\nB2\nB3") is True
     frame = sink.chunks[-1]
     assert len(sink.chunks) == before + 1
-    # Cursor up three rows, then each line cleared and rewritten in place.
-    assert frame.startswith("\x1b[3A")
+    # The cursor sits on the last row, so the first row is two steps up.
+    assert frame.startswith("\x1b[2A")
     assert frame.count("\x1b[2K") == 3
     # The new frame must not contain the old content: nothing is appended.
     assert "A1" not in frame
-    # And nothing clears the whole screen.
+    # Clearing starts at the cursor and runs downwards; the screen above the
+    # block (banner, scrollback) is never cleared.
     assert "\x1b[2J" not in frame
 
 
@@ -662,9 +713,10 @@ def test_panel_blanks_rows_when_the_frame_shrinks():
     panel.draw("A1\nA2\nA3")
     panel.draw("B1")
     frame = sink.chunks[-1]
-    # Two extra rows are blanked and the cursor returns to the frame's last row.
-    assert frame.count("\x1b[2K") == 3
+    # One row up, the single new line, then everything below it erased.
     assert "\x1b[2A" in frame
+    assert frame.count("\x1b[2K") == 1
+    assert "\x1b[J" in frame
     assert panel.drawn == 1
 
 
@@ -676,6 +728,24 @@ def test_panel_finish_leaves_the_cursor_below_the_block():
     assert sink.chunks[-1] == "\n"
     assert panel.drawn == 0
     assert panel.last is None
+
+
+def test_panel_truncates_lines_so_they_never_wrap():
+    sink = _Sink()
+    panel = cli_mod.LivePanel(sink, width=10)
+    panel.draw("x" * 100)
+    frame = sink.chunks[-1]
+    assert "x" * 10 in frame
+    assert "x" * 11 not in frame
+
+
+def test_panel_counts_cjk_labels_as_two_columns():
+    sink = _Sink()
+    panel = cli_mod.LivePanel(sink, width=10)
+    panel.draw("中文中文中文")
+    frame = sink.chunks[-1]
+    assert "中文中文中" in frame
+    assert "中文中文中文" not in frame
 
 
 # ------------------------------------------------------- discovery & choosing

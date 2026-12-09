@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -149,9 +152,13 @@ def discovery_roots_only(roots, config=None):
     return [entry['path'] for entry in entries if entry.get('path')]
 
 
-def status_line(config, database, rules):
+def status_line(config, database, rules, analyser=None):
     """The one-line status panel, safe to call from any thread."""
-    return database.status_line(rule_ids=[rule.id for rule in rules])
+    analyse_rules = None
+    if analyser is not None:
+        analyse_rules = analyser.only_severity or None
+    return database.status_line(rule_ids=[rule.id for rule in rules],
+                                analyse_rules=analyse_rules)
 
 
 def render_panel(database, rules, analyser, *, since=None):
@@ -161,7 +168,11 @@ def render_panel(database, rules, analyser, *, since=None):
     log), the escape codes would fill it with junk, so the caller falls back to
     the line mode.
     """
-    snap = database.status(rule_ids=[rule.id for rule in rules])
+    analyse_rules = None
+    if analyser is not None:
+        analyse_rules = analyser.only_severity or None
+    snap = database.status(rule_ids=[rule.id for rule in rules],
+                           analyse_rules=analyse_rules)
     counters, budget = snap['counters'], snap['budget']
     mib, gib = 1024 ** 2, 1024 ** 3
     tags = snap['agent_tags']
@@ -194,7 +205,10 @@ def render_panel(database, rules, analyser, *, since=None):
         '─' * 72,
         '  已分析       %10d 组   失败 %d' % (counters['analysed'],
                                               counters['analysis_failed']),
-        '  待分析       %10d 组' % snap['seeds_unjudged'],
+        '  待分析       %10d 组%s' % (
+            snap['seeds_unjudged'],
+            ('（另有 %d 组规则未启用）' % snap['seeds_excluded']
+             if snap['seeds_excluded'] else '')),
         '  Agent        %s' % agent_state,
         '─' * 72,
         '  临时存储     %10s / %d 分钟窗口' % (size(budget['raw_bytes']),
@@ -211,6 +225,39 @@ def render_panel(database, rules, analyser, *, since=None):
     return '\n'.join(lines)
 
 
+def _char_width(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
+
+
+def _fit(text, width):
+    """Truncate ``text`` to ``width`` terminal columns so a line cannot wrap."""
+    if width <= 0:
+        return ''
+    used = 0
+    for index, char in enumerate(text):
+        used += _char_width(char)
+        if used > width:
+            return text[:index]
+    return text
+
+
+def _display_width(text):
+    return sum(_char_width(char) for char in text)
+
+
+def _rows(text, width):
+    """How many physical terminal rows ``text`` occupies at ``width`` columns."""
+    if width <= 0:
+        return 1
+    total = 0
+    for line in text.split('\n'):
+        used = _display_width(line)
+        total += max(1, -(-used // width))
+    return total
+
+
 class LivePanel:
     """Redraws one block in place instead of appending a new one each time.
 
@@ -219,40 +266,58 @@ class LivePanel:
     terminal) makes a recorded session a wall of repeated frames and makes the
     scrollback useless.
 
-    Two details that matter:
+    Three details that matter:
 
     * Each line is erased to end-of-line before being written, so a shorter
       replacement does not leave the tail of the longer one behind.
     * A frame identical to the previous one is not written at all. A panel that
       only redraws when a figure actually changes stays quiet when idle.
+    * Every line is truncated to the terminal width first. A wrapped line
+      occupies two physical rows, so the cursor-up count would no longer match
+      the frame and old rows would be left behind — which is exactly how a
+      banner holding 110-character capture paths left a column of stale
+      "运行时长" lines. Stops counting code points, not columns: CJK labels are
+      two columns wide.
     """
 
-    def __init__(self, stream=None):
+    def __init__(self, stream=None, width=None):
         self.stream = stream if stream is not None else sys.stdout
+        self.fixed_width = width
         self.drawn = 0
         self.last = None
 
+    def _width(self):
+        if self.fixed_width:
+            return int(self.fixed_width)
+        try:
+            return os.get_terminal_size(self.stream.fileno()).columns
+        except (AttributeError, OSError, ValueError):
+            return shutil.get_terminal_size((80, 24)).columns
+
     def draw(self, text):
-        if text == self.last:
+        width = self._width()
+        fitted = '\n'.join(_fit(line, width) for line in text.split('\n'))
+        if fitted == self.last:
             return False
-        self.last = text
-        lines = text.split('\n')
+        lines = fitted.split('\n')
         out = []
         if self.drawn:
-            # Move up to the first row of the block we own and clear forward,
-            # but never scroll past the top of the terminal scrollback.
-            out.append('\x1b[%dA' % self.drawn)
+            # The cursor sits on the frame's last row, so reaching its first
+            # row takes rows-1 steps, not rows. Moving up rows drifted the whole
+            # block one row north on every tick until it hit the screen top,
+            # leaving each frame's last line behind as a column of stale
+            # "运行时长" rows.
+            rows = _rows(self.last, width)
+            if rows > 1:
+                out.append('\x1b[%dA' % (rows - 1))
         for index, line in enumerate(lines):
             out.append('\r\x1b[2K' + line)
             if index < len(lines) - 1:
                 out.append('\n')
-        if len(lines) < self.drawn:
-            # Blank out rows the new frame no longer covers, then come back up
-            # so the cursor sits on the frame's last row rather than below it.
-            missing = self.drawn - len(lines)
-            for _ in range(missing):
-                out.append('\n\r\x1b[2K')
-            out.append('\x1b[%dA' % missing)
+        # Erase anything the new frame does not cover (shrunken frame, or rows
+        # left over from an earlier drift), down to the end of the screen.
+        out.append('\x1b[J')
+        self.last = fitted
         self.drawn = len(lines)
         out.append('\r')
         self.stream.write(''.join(out))
@@ -325,7 +390,8 @@ def cmd_watch(args):
                         # appended and the scrollback stays clean.
                         panel.draw(banner() + '\n\n' + frame())
                     else:
-                        print(status_line(config, database, rules), flush=True)
+                        print(status_line(config, database, rules, analyser),
+                              flush=True)
                 except Exception as exc:
                     print('状态面板异常：%s: %s' % (type(exc).__name__, exc), flush=True)
 
@@ -376,8 +442,11 @@ def cmd_discover(args):
 def cmd_status(args):
     config = load_config(args.config)
     rules = _rules.load_rules(config['rules'])
+    section = config.get('analysis') or {}
+    analyse_rules = section.get('only_rules') or None
     with open_db(config) as database:
-        print(json.dumps(database.status(rule_ids=[rule.id for rule in rules]),
+        print(json.dumps(database.status(rule_ids=[rule.id for rule in rules],
+                                         analyse_rules=analyse_rules),
                          indent=2, ensure_ascii=False))
     return 0
 
