@@ -147,6 +147,7 @@ class TriageDB:
                 kind      TEXT,
                 signal    TEXT,
                 utc       TEXT,
+                log_time  REAL,
                 ingested  REAL    NOT NULL,
                 raw_bytes INTEGER NOT NULL,
                 body      BLOB    NOT NULL,
@@ -183,8 +184,8 @@ class TriageDB:
             );
             CREATE INDEX IF NOT EXISTS kept_resolved ON kept (resolved);
             CREATE INDEX IF NOT EXISTS kept_kept_at  ON kept (kept_at);
-            CREATE INDEX IF NOT EXISTS kept_seed     ON kept (seed);
-            CREATE INDEX IF NOT EXISTS kept_agent    ON kept (agent_at, seed);
+            -- kept_seed / kept_agent are created in _migrate(), after the
+            -- columns they reference are guaranteed to exist on old databases.
 
             CREATE TABLE IF NOT EXISTS state (
                 name  TEXT PRIMARY KEY,
@@ -213,6 +214,40 @@ class TriageDB:
             """
         )
         self._set_state_default('schema_version', str(SCHEMA_VERSION))
+        self._migrate()
+
+    def _columns(self, table):
+        return {row['name'] for row in
+                self.connection.execute('PRAGMA table_info(%s)' % table)}
+
+    def _migrate(self):
+        """Bring a database written by an older build up to the current schema.
+
+        `CREATE TABLE IF NOT EXISTS` silently does nothing when the table is
+        already there, so a new column has to be added explicitly. Every step is
+        additive: no column is ever dropped or retyped, so an upgrade cannot
+        lose evidence.
+        """
+        raw_columns = self._columns('raw')
+        if 'log_time' not in raw_columns:
+            self.connection.execute('ALTER TABLE raw ADD COLUMN log_time REAL')
+        kept_columns = self._columns('kept')
+        for column, decl in (('agent_tag', 'TEXT'), ('agent_keep', 'INTEGER'),
+                             ('agent_before', 'INTEGER'), ('agent_after', 'INTEGER'),
+                             ('agent_reason', 'TEXT'), ('agent_arm', 'TEXT'),
+                             ('agent_at', 'REAL'), ('seed', 'INTEGER NOT NULL DEFAULT 0')):
+            if column not in kept_columns:
+                self.connection.execute(
+                    'ALTER TABLE kept ADD COLUMN %s %s' % (column, decl))
+        # Indexes reference columns that may only have just been added.
+        self.connection.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS raw_log_time ON raw (log_time);
+            CREATE INDEX IF NOT EXISTS kept_seed     ON kept (seed);
+            CREATE INDEX IF NOT EXISTS kept_agent    ON kept (agent_at, seed);
+            """
+        )
+        self._set_state('schema_version', str(SCHEMA_VERSION))
 
     def _get_state(self, name, default=None):
         row = self.connection.execute(
@@ -350,10 +385,12 @@ class TriageDB:
                     raw = row['raw']
                     cursor = db.execute(
                         'INSERT OR IGNORE INTO raw '
-                        '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, body) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        '(sha, run, part, line_no, kind, signal, utc, log_time, '
+                        'ingested, raw_bytes, body) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
-                         row['signal'], row['utc'], now, len(raw), compress(raw)))
+                         row['signal'], row['utc'], row.get('log_time'),
+                         now, len(raw), compress(raw)))
                     if cursor.rowcount:
                         inserted.append((cursor.lastrowid, row))
                 db.execute('COMMIT')

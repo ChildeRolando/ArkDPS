@@ -45,6 +45,9 @@ class Analyser:
         self.thread = None
         self.stopped = threading.Event()
         self.counts = {'judged': 0, 'failed': 0, 'skipped': 0}
+        # What the panel shows as "analysing now". A seed id, or None when idle.
+        self.current_seed = None
+        self.started_at = None
 
     # ------------------------------------------------------------- lifecycle
 
@@ -98,7 +101,13 @@ class Analyser:
                 self.counts['skipped'] += 1
                 worked += 1
                 continue
-            decision = self.arm.decide(summary)
+            self.current_seed = seed['id']
+            self.started_at = time.monotonic()
+            try:
+                decision = self.arm.decide(summary)
+            finally:
+                self.current_seed = None
+                self.started_at = None
             if decision is None:
                 self.db.mark_analysis_failed(seed['id'], '模型未给出可用判定')
                 self.db.bump('analysis_failed')
@@ -109,6 +118,13 @@ class Analyser:
                 self.counts['judged'] += 1
             worked += 1
         return worked
+
+    def busy(self):
+        """(seed_id, seconds elapsed) while a call is in flight, else None."""
+        seed = self.current_seed
+        if seed is None or self.started_at is None:
+            return None
+        return seed, time.monotonic() - self.started_at
 
     def _report(self, message):
         if self.on_error is not None:
