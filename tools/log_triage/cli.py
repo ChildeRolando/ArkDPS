@@ -35,6 +35,7 @@ CONFIG_NAME = 'triage.config.json'
 DEFAULT_CONFIG = {
     'captures': [],
     'discover_roots': None,
+    'discover_seconds': 8.0,
     'database': 'triage.db',
     'poll_seconds': 10.0,
     'raw_seconds': _db.RAW_SECONDS_DEFAULT,
@@ -125,16 +126,26 @@ def resolve_captures(config, *, interactive=None):
     if roots is None:
         roots = discovery.default_roots()
     if not interactive:
-        return configured if configured else discovery_roots_only(roots)
-    chosen, candidates = selector.choose_for_run(roots, configured=configured)
+        return configured if configured else discovery_roots_only(roots, config)
+    chosen, candidates = selector.choose_for_run(
+        roots, configured=configured,
+        budget_seconds=_discover_seconds(config))
     if chosen:
         return chosen
-    return discovery_roots_only(roots)
+    return discovery_roots_only(roots, config)
 
 
-def discovery_roots_only(roots):
+def _discover_seconds(config):
+    try:
+        return float(config.get('discover_seconds') or 8.0)
+    except (TypeError, ValueError):
+        return 8.0
+
+
+def discovery_roots_only(roots, config=None):
     """Everything discovery finds, for non-interactive runs with no config."""
-    entries, _truncated = discovery.discover(roots)
+    seconds = _discover_seconds(config) if config else 8.0
+    entries, _truncated = discovery.discover(roots, budget_seconds=seconds)
     return [entry['path'] for entry in entries if entry.get('path')]
 
 
@@ -343,7 +354,10 @@ def cmd_discover(args):
     """List the capture directories discovery can see, with enough to choose."""
     config = load_config(args.config)
     roots = args.roots or config.get('discover_roots') or discovery.default_roots()
-    entries, truncated = discovery.discover(roots, on_error=lambda _e: None)
+    cut = []
+    entries, truncated = discovery.discover(
+        roots, budget_seconds=_discover_seconds(config),
+        on_error=lambda _e: None, truncated_roots=cut)
     if not entries:
         print('未发现采集目录。搜索范围：%s' % '、'.join(str(root) for root in roots))
         return 1
@@ -353,7 +367,8 @@ def cmd_discover(args):
         print('%s%s' % (mark, selector._format_row(index, entry)))
         print('    %s' % entry['path'])
     if truncated:
-        print('\n（搜索超时，结果可能不全；用 --roots 缩小范围）')
+        print('\n（搜索超时，未扫完：%s；用 --roots 缩小范围或调大 '
+              'discover_seconds）' % '、'.join(str(root) for root in cut))
     print('\n* = 配置里已选。用 --roots 改搜索范围。')
     return 0
 
@@ -510,7 +525,9 @@ def build_parser():
     watch.set_defaults(func=cmd_watch)
 
     disc = sub.add_parser('discover', help='列出自动发现的采集目录')
-    disc.add_argument('--roots', nargs='+', help='搜索起点（默认桌面、下载盘等）')
+    disc.add_argument('--roots', nargs='+',
+                      help='搜索起点（默认 C/E 盘桌面、multica 工作目录、'
+                           'E:\\文档\\ChatGPT\\ArkDPS）')
     disc.set_defaults(func=cmd_discover)
 
     status = sub.add_parser('status', help='打印一次当前状态（JSON）')

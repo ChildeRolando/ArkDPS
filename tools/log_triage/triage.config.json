@@ -4,6 +4,7 @@
     "C:/Users/Roland/Desktop/ArkDPS-rc60-diag-build/ArkDPS-win-x64-stwa7zzq/collector/runtime/captures"
   ],
   "discover_roots": null,
+  "discover_seconds": 8.0,
   "database": "D:/ArkDPS-Triage/triage.db",
   "poll_seconds": 10.0,
   "raw_seconds": 1800,
