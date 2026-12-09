@@ -23,6 +23,7 @@ if str(_HERE) not in sys.path:
 
 import db as _db
 import rules as _rules
+from analyser import analyser_from_config
 from keeper import RuleSink
 from tailer import Tailer
 
@@ -96,13 +97,50 @@ def cmd_watch(args):
     require_captures(config)
     with open_db(config) as database:
         tailer, sink, rules = build_tailer(config, database)
+        analyser = analyser_from_config(config, database,
+                                        on_error=lambda message: print(message, flush=True))
         print('监视 %s' % config['captures'], flush=True)
         print('数据库 %s' % config['database'], flush=True)
         print('出厂规则 %d 条，轮询 %.1f s' % (len(rules), tailer.poll_seconds), flush=True)
+        if analyser.start():
+            section = config.get('analysis') or {}
+            print('分析手臂 %s/%s，每 %.0f s 取 %d 条'
+                  % (analyser.arm.name, analyser.arm.model, analyser.interval,
+                     analyser.batch), flush=True)
         try:
             tailer.watch(once=args.once)
         except KeyboardInterrupt:
             print('已停止', flush=True)
+        finally:
+            analyser.stop()
+            if analyser.counts['judged'] or analyser.counts['failed']:
+                print('分析统计：判定 %(judged)d，失败 %(failed)d，跳过 %(skipped)d'
+                      % analyser.counts, flush=True)
+    return 0
+
+
+def cmd_analyse(args):
+    """Judge unlabelled seeds once, on demand, and report what was decided."""
+    config = load_config(args.config)
+    with open_db(config) as database:
+        analyser = analyser_from_config(config, database,
+                                        on_error=lambda message: print(message, flush=True))
+        if not analyser.arm.available:
+            print('分析手臂不可用：%s' % (analyser.arm.resolve_error or '未启用'), flush=True)
+            return 2
+        analyser.interval = 0
+        for _ in range(max(1, args.rounds)):
+            worked = analyser.run_once()
+            if not worked:
+                break
+        print(json.dumps(analyser.counts, ensure_ascii=False), flush=True)
+    return 0
+
+
+def cmd_annotations(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        print(json.dumps(database.annotation_stats(), indent=2, ensure_ascii=False))
     return 0
 
 
@@ -213,6 +251,13 @@ def build_parser():
 
     imp = sub.add_parser('import', help='一次性导入现有采集文件')
     imp.set_defaults(func=cmd_import)
+
+    analyse = sub.add_parser('analyse', help='立即让模型判定未标注的事件组')
+    analyse.add_argument('--rounds', type=int, default=1)
+    analyse.set_defaults(func=cmd_analyse)
+
+    annotations = sub.add_parser('annotations', help='标注统计')
+    annotations.set_defaults(func=cmd_annotations)
 
     search = sub.add_parser('search', help='全文检索')
     search.add_argument('query')
