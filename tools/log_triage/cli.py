@@ -155,6 +155,64 @@ def render_panel(database, rules, analyser, *, since=None):
     return '\n'.join(lines)
 
 
+class LivePanel:
+    """Redraws one block in place instead of appending a new one each time.
+
+    Interactive CLIs move the cursor back to the top of their block and rewrite
+    the lines underneath. Appending a fresh screen (or clearing the whole
+    terminal) makes a recorded session a wall of repeated frames and makes the
+    scrollback useless.
+
+    Two details that matter:
+
+    * Each line is erased to end-of-line before being written, so a shorter
+      replacement does not leave the tail of the longer one behind.
+    * A frame identical to the previous one is not written at all. A panel that
+      only redraws when a figure actually changes stays quiet when idle.
+    """
+
+    def __init__(self, stream=None):
+        self.stream = stream if stream is not None else sys.stdout
+        self.drawn = 0
+        self.last = None
+
+    def draw(self, text):
+        if text == self.last:
+            return False
+        self.last = text
+        lines = text.split('\n')
+        out = []
+        if self.drawn:
+            # Move up to the first row of the block we own and clear forward,
+            # but never scroll past the top of the terminal scrollback.
+            out.append('\x1b[%dA' % self.drawn)
+        for index, line in enumerate(lines):
+            out.append('\r\x1b[2K' + line)
+            if index < len(lines) - 1:
+                out.append('\n')
+        if len(lines) < self.drawn:
+            # Blank out rows the new frame no longer covers, then come back up
+            # so the cursor sits on the frame's last row rather than below it.
+            missing = self.drawn - len(lines)
+            for _ in range(missing):
+                out.append('\n\r\x1b[2K')
+            out.append('\x1b[%dA' % missing)
+        self.drawn = len(lines)
+        out.append('\r')
+        self.stream.write(''.join(out))
+        self.stream.flush()
+        return True
+
+    def finish(self, text=None):
+        """Leave the block in its final state and let the cursor sit below it."""
+        if text is not None:
+            self.draw(text)
+        self.stream.write('\n')
+        self.stream.flush()
+        self.drawn = 0
+        self.last = None
+
+
 def cmd_watch(args):
     config = load_config(args.config)
     require_captures(config)
@@ -163,41 +221,49 @@ def cmd_watch(args):
         analyser = analyser_from_config(config, database,
                                         on_error=lambda message: print(message, flush=True))
         interactive = sys.stdout.isatty() and not args.once
-        print('监视 %s' % config['captures'], flush=True)
-        print('数据库 %s' % config['database'], flush=True)
-        print('出厂规则 %d 条，轮询 %.1f s' % (len(rules), tailer.poll_seconds), flush=True)
-        if analyser.start():
-            print('分析手臂 %s/%s，每 %.0f s 取 %d 条'
-                  % (analyser.arm.name, analyser.arm.model, analyser.interval,
-                     analyser.batch), flush=True)
-        if interactive:
-            print('面板每 %.0f s 刷新；按 Ctrl+C 停止。' % args.status_seconds, flush=True)
-            time.sleep(max(0.4, args.status_seconds * 0.25))
-        elif not args.once:
-            print('输出被重定向，改用逐行状态。', flush=True)
         stop_panel = threading.Event()
         started = time.monotonic()
+        panel = LivePanel() if interactive else None
 
-        def panel():
+        def frame():
+            return render_panel(database, rules, analyser,
+                                since=time.monotonic() - started)
+
+        def banner():
+            lines = ['监视 %s' % config['captures'],
+                     '数据库 %s' % config['database'],
+                     '出厂规则 %d 条，轮询 %.1f s' % (len(rules), tailer.poll_seconds)]
+            if analyser.arm is not None and analyser.arm.available:
+                lines.append('分析手臂 %s/%s，每 %.0f s 取 %d 条'
+                             % (analyser.arm.name, analyser.arm.model,
+                                analyser.interval, analyser.batch))
+            lines.append('面板每 %.0f s 刷新；按 Ctrl+C 停止。' % args.status_seconds)
+            return '\n'.join(lines)
+
+        if interactive:
+            panel.draw(banner() + '\n\n' + frame())
+        else:
+            print(banner(), flush=True)
+            if not args.once:
+                print('输出被重定向，改用逐行状态。', flush=True)
+
+        analyser.start()
+
+        def paint():
             while not stop_panel.wait(args.status_seconds):
                 try:
                     if interactive:
-                        # Clear the screen then redraw: a live dashboard rather
-                        # than an append log.
-                        sys.stdout.write('\x1b[2J\x1b[H')
-                        sys.stdout.write(render_panel(database, rules, analyser,
-                                                      since=time.monotonic() - started))
-                        sys.stdout.write('\n按 Ctrl+C 停止。\n')
-                        sys.stdout.flush()
+                        # Rewrite the same block in place. The frame includes the
+                        # elapsed time, so it differs each tick; nothing is
+                        # appended and the scrollback stays clean.
+                        panel.draw(banner() + '\n\n' + frame())
                     else:
                         print(status_line(config, database, rules), flush=True)
                 except Exception as exc:
                     print('状态面板异常：%s: %s' % (type(exc).__name__, exc), flush=True)
 
-        painter = None
         if not args.once:
-            painter = threading.Thread(target=panel, name='triage-panel', daemon=True)
-            painter.start()
+            threading.Thread(target=paint, name='triage-panel', daemon=True).start()
         try:
             tailer.watch(once=args.once)
         except KeyboardInterrupt:
@@ -205,9 +271,12 @@ def cmd_watch(args):
         finally:
             stop_panel.set()
             analyser.stop()
-            print('\n已停止。最终状态：', flush=True)
-            print(render_panel(database, rules, analyser,
-                               since=time.monotonic() - started), flush=True)
+            if interactive:
+                panel.finish(banner() + '\n\n' + frame() + '\n\n已停止。')
+            else:
+                print('\n已停止。最终状态：', flush=True)
+                print(render_panel(database, rules, analyser,
+                                   since=time.monotonic() - started), flush=True)
             if analyser.counts['judged'] or analyser.counts['failed']:
                 print('本次分析：判定 %(judged)d，失败 %(failed)d，跳过 %(skipped)d'
                       % analyser.counts, flush=True)
