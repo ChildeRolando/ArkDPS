@@ -54,17 +54,30 @@ def discover(root):
 
 
 class Tailer:
-    """Reads new lines out of capture part files and hands them to a sink."""
+    """Reads new lines out of capture part files and hands them to a sink.
 
-    def __init__(self, root, db, *, poll_seconds=DEFAULT_POLL_SECONDS, sink=None,
+    Several capture directories may be watched at once: each installed build
+    writes its own, and evidence is deleted per directory. Offsets are keyed by
+    directory *and* file name, because two builds routinely produce parts with
+    identical names (same run id shape, same part number).
+    """
+
+    def __init__(self, roots, db, *, poll_seconds=DEFAULT_POLL_SECONDS, sink=None,
                  on_error=None):
-        self.root = Path(root)
+        if isinstance(roots, (str, Path)):
+            roots = [roots]
+        self.roots = [Path(root) for root in roots]
         self.db = db
         self.poll_seconds = poll_seconds
         self.sink = sink
         self.on_error = on_error
         self.offsets = self._load_offsets()
         self.stopped = False
+
+    @property
+    def root(self):
+        """The first root, kept for callers that only watch one directory."""
+        return self.roots[0] if self.roots else None
 
     # ------------------------------------------------------------ offsets
 
@@ -107,21 +120,37 @@ class Tailer:
         kept = 0
         if rescan:
             self.offsets.clear()
-        for path in discover(self.root):
-            try:
-                got, took = self._read_part(path, rescan=rescan)
-            except OSError as exc:
-                # A rotation may delete the file between listing and opening.
-                self._report(exc)
-                continue
-            total += got
-            kept += took
+        for root in self.roots:
+            for path in discover(root):
+                key = self._offset_key(root, path)
+                try:
+                    got, took = self._read_part(path, key, rescan=rescan)
+                except OSError as exc:
+                    # A rotation may delete the file between listing and opening.
+                    self._report(exc)
+                    continue
+                total += got
+                kept += took
         if total or rescan:
             self._save_offsets()
         return total, kept
 
-    def _read_part(self, path, *, rescan=False):
-        key = path.name
+    @staticmethod
+    def _offset_key(root, path):
+        """Offsets are per build: two builds reuse part names exactly.
+
+        The capture directory is always named ``captures``, so the directory
+        *name* identifies nothing; the build root (two levels up) does. The same
+        string becomes the ``part`` value in the database, so ``UNIQUE(part,
+        line_no)`` cannot collapse two builds' parts into one.
+        """
+        root = Path(root)
+        build = root.parents[2].name if len(root.parts) >= 3 else str(root)
+        return '%s/%s' % (build, Path(path).name)
+
+    def _read_part(self, path, key=None, *, rescan=False):
+        part_name = path.name
+        key = key or part_name
         cursor = None if rescan else self.offsets.get(key)
         try:
             size = path.stat().st_size
@@ -136,8 +165,12 @@ class Tailer:
             self.offsets[key] = cursor
             return 0, 0
 
-        match = CAPTURE_NAME.fullmatch(key)
-        run = match.group('run') if match else key
+        match = CAPTURE_NAME.fullmatch(part_name)
+        run = match.group('run') if match else part_name
+        # Two builds produce identically named parts, so the stored identity
+        # carries the directory too; otherwise one build's records would collide
+        # with the other's on UNIQUE(part, line_no) and half would be dropped.
+        stored_part = key
         rows = []
         scannable = 0
         line_no = int(cursor.get('line', 0))
@@ -155,11 +188,11 @@ class Tailer:
                 if len(line) > MAX_LINE_BYTES:
                     line_no += 1
                     self._report(ValueError('%s 第 %d 行超过 %d 字节，已跳过'
-                                            % (key, line_no, MAX_LINE_BYTES)))
+                                            % (part_name, line_no, MAX_LINE_BYTES)))
                     cursor['offset'] = stream.tell()
                     cursor['line'] = line_no
                     continue
-                row = make_row(line, run=run, part=key, line_no=line_no)
+                row = make_row(line, run=run, part=stored_part, line_no=line_no)
                 line_no += 1
                 scannable += 1
                 cursor['offset'] = stream.tell()

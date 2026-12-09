@@ -1,5 +1,9 @@
 {
-  "captures": "C:/Users/Roland/Desktop/ArkDPS-1.0.0-rc.60-win-x64/collector/runtime/captures",
+  "captures": [
+    "C:/Users/Roland/Desktop/ArkDPS-1.0.0-rc.60-win-x64/collector/runtime/captures",
+    "C:/Users/Roland/Desktop/ArkDPS-rc60-diag-build/ArkDPS-win-x64-stwa7zzq/collector/runtime/captures"
+  ],
+  "discover_roots": null,
   "database": "D:/ArkDPS-Triage/triage.db",
   "poll_seconds": 10.0,
   "raw_seconds": 1800,
