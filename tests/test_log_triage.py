@@ -1,0 +1,386 @@
+"""Behaviour of the log triage service: ingestion, keeping, budgets, MCP.
+
+Every test builds its own capture directory and database, so nothing here
+depends on the real captures on this machine.
+"""
+import importlib.util
+import json
+import sys
+import zlib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL_DIR = ROOT / "tools" / "log_triage"
+
+
+def _load(name):
+    if str(TOOL_DIR) not in sys.path:
+        sys.path.insert(0, str(TOOL_DIR))
+    path = TOOL_DIR / (name + ".py")
+    spec = importlib.util.spec_from_file_location("_triage_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+db = _load("db")
+rules_mod = _load("rules")
+tailer_mod = _load("tailer")
+keeper_mod = _load("keeper")
+mcp_mod = _load("mcp_server")
+cli_mod = _load("cli")
+
+RUN = "wpf-20261208-102028-704130-bbfd039f6fab4fc99affa5e503766aed"
+
+
+def part_name(index):
+    return "%s-part-%06d.jsonl" % (RUN, index)
+
+
+def write_lines(directory, index, records):
+    path = Path(directory) / part_name(index)
+    with path.open("wb") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False).encode("utf-8") + b"\n")
+    return path
+
+
+def obs(kind, **data):
+    payload = {"feed": "f", "sequence": 1, "generation": 1, "kind": kind,
+               "sample": None, "roster": None, "reason": None, "events": None,
+               "lifecycle": None, "round_reset": None, "read_error": None,
+               "autochess_successor": None}
+    payload.update(data)
+    return {"kind": "lifecycle_observation", "data": payload}
+
+
+def sample(n=1, size=50):
+    return obs("sample", events={"drain": {"events": [{"i": i, "pad": "x" * size}
+                                                    for i in range(n)]}})
+
+
+@pytest.fixture()
+def store(tmp_path):
+    database = db.TriageDB(tmp_path / "t.db", raw_seconds=10 ** 9,
+                           alert_bytes=1024, limit_bytes=4096)
+    yield database
+    database.close()
+
+
+# --------------------------------------------------------------- db behaviour
+
+def test_round_trip_preserves_original_bytes(store):
+    raw = b'{"kind":"x","data":{"a":1}}'
+    row = {"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+           "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}}
+    store.ingest([row])
+    found = store.episode(1, before=0, after=0)
+    assert found["records"][0]["text"].encode("utf-8") == raw
+    assert found["records"][0]["verified"] is True
+    assert found["records"][0]["sha256"] == db.line_sha(raw)
+
+
+def test_ingest_is_idempotent_per_part_and_line(store):
+    raw = b'{"kind":"x"}'
+    row = {"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 7,
+           "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}}
+    assert len(store.ingest([row])) == 1
+    assert len(store.ingest([row])) == 0
+
+
+def test_stored_bytes_are_compressed(store):
+    raw = b'{"kind":"x","data":{"pad":"' + b"a" * 5000 + b'"}}'
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}}])
+    body = store.connection.execute("SELECT body FROM raw").fetchone()["body"]
+    assert len(body) < len(raw) / 4
+    assert db.decompress(body) == raw
+
+
+def test_expire_raw_keeps_kept_rows(store):
+    raw = b'{"kind":"x"}'
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}}])
+    store.keep_ids([1], rule="manual", before=0, after=0)
+    store.connection.execute("UPDATE raw SET ingested = 0")
+    assert store.expire_raw() == 1
+    assert store.budget()["raw_records"] == 0
+    assert store.budget()["kept_records"] == 1
+
+
+def test_cleanup_deletes_resolved_before_unresolved(store):
+    rows = []
+    for i in range(1, 9):
+        raw = ('{"kind":"x","n":%d}' % i).encode()
+        rows.append({"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": i,
+                     "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}})
+    store.ingest(rows)
+    for i in range(1, 9):
+        store.keep_ids([i], rule="manual", before=0, after=0)
+    ids = [row["id"] for row in store.connection.execute(
+        "SELECT id FROM kept ORDER BY id")]
+    store.mark(ids[:4], resolved=True)
+    store.cleanup_kept(limit_bytes=1)
+    left = {row["resolved"] for row in store.connection.execute(
+        "SELECT resolved FROM kept")}
+    # Once everything fits nowhere, only the guard prevents infinite looping;
+    # what matters is that resolved rows went first.
+    assert store.budget()["kept_records"] < 8
+    assert left in ({0}, set())
+
+
+def test_alert_written_once_per_level_change(store, tmp_path):
+    # Repeating bytes would compress below the threshold, so use random bytes
+    # escaped as JSON: this test is about the budget rule, not the compressor.
+    import os
+    pad = os.urandom(3000).hex()
+    raw = ('{"kind":"x","pad":"%s"}' % pad).encode()
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}}])
+    store.keep_ids([1], rule="manual", before=0, after=0)
+    state = store.check_alert()
+    assert state["level"] == "alert"
+    payload = json.loads((tmp_path / "ALERT.json").read_text(encoding="utf-8"))
+    assert payload["level"] == "alert"
+    assert payload["bytes"] >= 1024
+
+
+def test_budget_reports_both_tables(store):
+    budget = store.budget()
+    assert set(budget) >= {"kept_records", "kept_bytes", "raw_records", "raw_bytes",
+                           "kept_alert_bytes", "kept_limit_bytes"}
+
+
+# ---------------------------------------------------------------- rule engine
+
+def test_factory_rules_match_the_real_disconnect_signature():
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
+    record = obs("gap", reason="read_unavailable", read_error={
+        "type": "SnapshotGap",
+        "message": "PC 采样暂不可用（battle_object_class_mismatch）"})
+    hits = [rule.id for rule in rules_mod.matched_rules(rules, record)]
+    assert "battle-object-class-mismatch" in hits
+
+
+def test_gap_without_error_matches_its_own_rule():
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
+    record = obs("gap", reason="capture_stopped", read_error=None)
+    hits = [rule.id for rule in rules_mod.matched_rules(rules, record)]
+    assert hits == ["gap-without-readable-error"]
+
+
+def test_designed_retries_are_not_kept():
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
+    for code in ("native_clock_busy", "observer_retry", "event_barrier_busy"):
+        record = {"kind": "capture_retry", "data": {"code": code, "error_type": "CaptureRetry"}}
+        assert rules_mod.matched_rules(rules, record) == []
+
+
+def test_rule_comparisons():
+    rule = rules_mod.Rule({"id": "r", "where": [
+        {"path": "a.b", "cmp": "contains", "value": "x"},
+        {"path": "n", "cmp": "in", "value": [1, 2]},
+        {"path": "l.1", "cmp": "eq", "value": "z"},
+        {"path": "s", "cmp": "exists"},
+        {"path": "gone", "cmp": "absent"},
+    ]})
+    assert rule.matches({"a": {"b": "qxq"}, "n": 2, "l": ["y", "z"], "s": 0})
+    assert not rule.matches({"a": {"b": "qqq"}, "n": 2, "l": ["y", "z"], "s": 0})
+
+
+# ------------------------------------------------------------------- tailing
+
+def test_tailer_reads_incrementally_and_resumes(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    path = write_lines(captures, 1, [sample(1), obs("waiting")])
+    tailer = tailer_mod.Tailer(captures, store)
+    assert tailer.read_new() == (2, 0)
+    assert store.budget()["raw_records"] == 2
+
+    with path.open("ab") as handle:
+        handle.write(json.dumps(sample(2), ensure_ascii=False).encode("utf-8") + b"\n")
+    assert tailer.read_new() == (1, 0)
+    assert store.budget()["raw_records"] == 3
+
+    # A restart must not re-read what was already committed.
+    again = tailer_mod.Tailer(captures, store)
+    assert again.read_new() == (0, 0)
+
+
+def test_tailer_ignores_a_partial_trailing_line(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    path = captures / part_name(1)
+    complete = json.dumps(sample(1), ensure_ascii=False).encode("utf-8") + b"\n"
+    path.write_bytes(complete + b'{"kind":"lifecycle_observ')
+    tailer = tailer_mod.Tailer(captures, store)
+    assert tailer.read_new() == (1, 0)
+
+    path.write_bytes(complete + json.dumps(obs("waiting")).encode("utf-8") + b"\n")
+    assert tailer.read_new() == (1, 0)
+    assert store.budget()["raw_records"] == 2
+
+
+def test_tailer_survives_a_part_file_disappearing(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    write_lines(captures, 1, [sample(1)])
+    tailer = tailer_mod.Tailer(captures, store)
+    tailer.read_new()
+    (captures / part_name(1)).unlink()
+    assert tailer.read_new() == (0, 0)
+
+
+def test_tailer_skips_unknown_files(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    (captures / "notes.jsonl").write_text('{"kind":"x"}\n', encoding="utf-8")
+    assert tailer_mod.Tailer(captures, store).read_new() == (0, 0)
+
+
+# ---------------------------------------------------------------- attribution
+
+def test_rule_attribution_survives_being_inside_another_window(tmp_path, store):
+    """A hit reached by an earlier record's context must still be a seed."""
+    records = [sample(1)] * 5
+    records[2] = obs("gap", read_error={"type": "SnapshotGap",
+                                        "message": "battle_object_class_mismatch"})
+    path = write_lines(tmp_path, 1, records)
+    tailer = tailer_mod.Tailer(tmp_path, store)
+    tailer.read_new()
+    inserted = store.connection.execute("SELECT id FROM raw ORDER BY id").fetchall()
+    # Simulate the ordering hazard: keep the first row (a context window reaching
+    # the gap), then keep the gap row itself.
+    gap_row = inserted[2]["id"]
+    store.keep_ids([inserted[0]["id"]], rule="other", before=2, after=2)
+    store.keep_ids([gap_row], rule="gap-rule", before=2, after=2)
+    row = store.connection.execute(
+        "SELECT seed, rule FROM kept WHERE sha = ?",
+        (db.line_sha(json.dumps(records[2], ensure_ascii=False).encode("utf-8")),)).fetchone()
+    assert row["seed"] == 1
+    assert row["rule"] == "gap-rule"
+
+
+def test_keeper_marks_every_hit_in_one_pass(tmp_path, store):
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
+    sink = keeper_mod.RuleSink(store, rules, before=1, after=1)
+    path = write_lines(tmp_path, 1, [
+        obs("gap", read_error={"type": "SnapshotGap",
+                               "message": "battle_object_class_mismatch"}),
+        obs("waiting"),
+    ])
+    tailer = tailer_mod.Tailer(tmp_path, store, sink=sink)
+    tailer.read_new()
+    seeds = store.connection.execute(
+        "SELECT rule FROM kept WHERE seed = 1 ORDER BY id").fetchall()
+    assert [row["rule"] for row in seeds] == ["battle-object-class-mismatch"]
+
+
+# ----------------------------------------------------------------------- MCP
+
+class _NonClosing:
+    """Proxy that forwards everything but suppresses close()."""
+
+    def __init__(self, database):
+        self._database = database
+
+    def __getattr__(self, name):
+        return getattr(self._database, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class FakeHandler(mcp_mod.ToolHandler):
+    def __init__(self, database):
+        self.database = database
+
+    def open(self):
+        # Hand back a non-closing view: the fixture owns the connection.
+        return _NonClosing(self.database)
+
+
+@pytest.fixture()
+def handler(store):
+    return FakeHandler(store)
+
+
+def test_mcp_initialize_and_list(handler):
+    reply = mcp_mod.dispatch({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                              "params": {}}, handler)
+    assert reply["result"]["serverInfo"]["name"] == "arkdps-log-triage"
+    names = [tool["name"] for tool in
+             mcp_mod.dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                              handler)["result"]["tools"]]
+    assert names == ["search", "episode", "timeline", "stats", "promote", "mark", "alerts"]
+
+
+def test_mcp_notifications_get_no_reply(handler):
+    assert mcp_mod.dispatch({"jsonrpc": "2.0", "method": "notifications/initialized"},
+                            handler) is None
+
+
+def test_mcp_unknown_tool_is_an_error(handler):
+    reply = mcp_mod.dispatch({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                              "params": {"name": "nope", "arguments": {}}}, handler)
+    assert reply["error"]["code"] == -32601
+
+
+def test_mcp_promote_then_mark(handler, store):
+    raw = b'{"kind":"x","pad":"' + b"a" * 100 + b'"}'
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "x", "signal": "x", "utc": None, "raw": raw, "record": {}}])
+    promoted = mcp_mod.dispatch(
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "promote", "arguments": {"ids": [1], "before": 0, "after": 0}}},
+        handler)
+    assert json.loads(promoted["result"]["content"][0]["text"])["promoted"] == 1
+    marked = mcp_mod.dispatch(
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+         "params": {"name": "mark", "arguments": {"ids": [1], "resolved": True}}},
+        handler)
+    assert json.loads(marked["result"]["content"][0]["text"])["updated"] == 1
+    assert store.connection.execute("SELECT resolved FROM kept").fetchone()[0] == 1
+
+
+def test_mcp_search_finds_the_kept_signal(handler, store):
+    raw = json.dumps(obs("gap", read_error={"type": "SnapshotGap",
+                                            "message": "battle_object_class_mismatch"}),
+                     ensure_ascii=False).encode("utf-8")
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "lifecycle_observation", "signal": db.signal_of(
+                       "lifecycle_observation", json.loads(raw)["data"]),
+                   "utc": None, "raw": raw, "record": {}}])
+    store.keep_ids([1], rule="r", before=0, after=0)
+    reply = mcp_mod.dispatch(
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+         "params": {"name": "search",
+                    "arguments": {"query": "battle_object_class_mismatch"}}}, handler)
+    hits = json.loads(reply["result"]["content"][0]["text"])
+    assert len(hits) == 1 and hits[0]["kind"] == "lifecycle_observation"
+
+
+# ---------------------------------------------------------------------- config
+
+def test_config_resolves_relative_paths(tmp_path):
+    config_path = tmp_path / "triage.config.json"
+    config_path.write_text(json.dumps({"captures": "caps", "database": "x.db",
+                                       "rules": "rules.json"}), encoding="utf-8")
+    config = cli_mod.load_config(str(config_path))
+    assert Path(config["captures"]) == tmp_path / "caps"
+    assert Path(config["database"]) == tmp_path / "x.db"
+
+
+def test_shipped_config_points_at_the_installed_captures():
+    config = cli_mod.load_config(str(TOOL_DIR / "triage.config.json"))
+    assert Path(config["captures"]).as_posix().endswith("collector/runtime/captures")
+    assert config["raw_seconds"] == 1800
+    assert config["alert_bytes"] == 6 * 1024 ** 3
+    assert config["limit_bytes"] == 10 * 1024 ** 3

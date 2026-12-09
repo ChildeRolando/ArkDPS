@@ -1,0 +1,281 @@
+"""Command line for the log triage service.
+
+Run it directly; ``tools/`` is not a package:
+
+    python tools\\log_triage\\cli.py watch
+    python tools\\log_triage\\cli.py stats
+    python tools\\log_triage\\cli.py search "battle_object_class_mismatch"
+    python tools\\log_triage\\cli.py episode 1234
+    python tools\\log_triage\\cli.py mark 12 13 --resolved
+    python tools\\log_triage\\cli.py import
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import db as _db
+import rules as _rules
+from keeper import RuleSink
+from tailer import Tailer
+
+CONFIG_NAME = 'triage.config.json'
+
+DEFAULT_CONFIG = {
+    'captures': '',
+    'database': 'triage.db',
+    'poll_seconds': 10.0,
+    'raw_seconds': _db.RAW_SECONDS_DEFAULT,
+    'alert_bytes': _db.ALERT_BYTES_DEFAULT,
+    'limit_bytes': _db.LIMIT_BYTES_DEFAULT,
+    'context_before': _db.CONTEXT_BEFORE_DEFAULT,
+    'context_after': _db.CONTEXT_AFTER_DEFAULT,
+    'rules': 'rules.json',
+}
+
+
+def load_config(explicit=None):
+    """Read ``triage.config.json``; fall back to built-in defaults."""
+    path = Path(explicit) if explicit else _HERE / CONFIG_NAME
+    config = dict(DEFAULT_CONFIG)
+    if path.is_file():
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            raise ValueError('配置文件必须是 JSON 对象：%s' % path)
+        config.update({k: v for k, v in data.items() if v is not None})
+        config['_path'] = str(path)
+    else:
+        config['_path'] = str(path)
+    base = path.parent
+
+    def resolve(name, value):
+        if not value:
+            return ''
+        candidate = Path(value)
+        return str(candidate if candidate.is_absolute() else base / candidate)
+
+    config['captures'] = resolve('captures', config.get('captures'))
+    config['database'] = resolve('database', config['database'])
+    config['rules'] = resolve('rules', config['rules'])
+    return config
+
+
+def open_db(config):
+    return _db.TriageDB(config['database'],
+                        raw_seconds=float(config['raw_seconds']),
+                        alert_bytes=int(config['alert_bytes']),
+                        limit_bytes=int(config['limit_bytes']))
+
+
+def build_tailer(config, database, rules_path=None):
+    rules = _rules.load_rules(rules_path or config['rules'])
+    sink = RuleSink(database, rules, before=int(config['context_before']),
+                    after=int(config['context_after']))
+    tailer = Tailer(config['captures'], database,
+                    poll_seconds=float(config['poll_seconds']), sink=sink)
+    return tailer, sink, rules
+
+
+def require_captures(config):
+    if not config['captures']:
+        raise SystemExit('未配置采集目录。在 %s 里写 "captures": "<captures 目录>"'
+                         % config['_path'])
+    if not Path(config['captures']).is_dir():
+        raise SystemExit('采集目录不存在：%s' % config['captures'])
+
+
+def cmd_watch(args):
+    config = load_config(args.config)
+    require_captures(config)
+    with open_db(config) as database:
+        tailer, sink, rules = build_tailer(config, database)
+        print('监视 %s' % config['captures'], flush=True)
+        print('数据库 %s' % config['database'], flush=True)
+        print('出厂规则 %d 条，轮询 %.1f s' % (len(rules), tailer.poll_seconds), flush=True)
+        try:
+            tailer.watch(once=args.once)
+        except KeyboardInterrupt:
+            print('已停止', flush=True)
+    return 0
+
+
+def cmd_import(args):
+    config = load_config(args.config)
+    require_captures(config)
+    with open_db(config) as database:
+        tailer, sink, rules = build_tailer(config, database)
+        total, kept = tailer.read_new()
+        database.expire_raw()
+        database.cleanup_kept()
+        database.check_alert()
+        print('导入 %d 条，保留 %d 条' % (total, kept), flush=True)
+        print(json.dumps(database.budget(), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_search(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        rows = database.search(args.query, limit=args.limit, table=args.table)
+    if not rows:
+        print('无结果', flush=True)
+        return 0
+    for row in rows:
+        print('%8d  %-22s %-28s %s' % (
+            row['id'], (row['kind'] or '')[:22],
+            (row['utc'] or '')[:28], (row['signal'] or '')[:120]), flush=True)
+    return 0
+
+
+def cmd_episode(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        result = database.episode(args.id, before=args.before, after=args.after,
+                                  table=args.table)
+    if result is None:
+        print('没有 id=%s' % args.id, flush=True)
+        return 1
+    for record in result['records']:
+        marker = '>' if record['id'] == result['seed'] else ' '
+        intact = '' if record['verified'] else ' [SHA 不符]'
+        print('%s %8d %-24s %s%s' % (marker, record['id'], (record['kind'] or '')[:24],
+                                     (record['text'] or '')[:200], intact), flush=True)
+    return 0
+
+
+def cmd_stats(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        data = database.stats()
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_alerts(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        print(json.dumps(database.alerts(), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_mark(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        changed = database.mark(args.ids, resolved=not args.unresolved)
+    print('更新 %d 条' % changed, flush=True)
+    return 0
+
+
+def cmd_promote(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        count = database.keep_ids(args.raw_ids, rule='manual',
+                                  note=args.note or 'agent',
+                                  before=args.before, after=args.after)
+        database.check_alert()
+    print('提升 %d 条' % count, flush=True)
+    return 0
+
+
+def cmd_rules(args):
+    rules = _rules.load_rules(args.rules)
+    print(json.dumps([rule.describe() for rule in rules], indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_budget(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        before = database.budget()
+        freed = database.cleanup_kept()
+        after = database.budget()
+    print(json.dumps({'before': before, 'freed_bytes': freed, 'after': after},
+                     indent=2, ensure_ascii=False))
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog='log_triage', description='ArkDPS 日志筛选与留存服务')
+    parser.add_argument('--config', help='配置文件路径（默认在工具目录下）')
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    watch = sub.add_parser('watch', help='常驻监视采集目录')
+    watch.add_argument('--once', action='store_true', help='只跑一轮')
+    watch.set_defaults(func=cmd_watch)
+
+    imp = sub.add_parser('import', help='一次性导入现有采集文件')
+    imp.set_defaults(func=cmd_import)
+
+    search = sub.add_parser('search', help='全文检索')
+    search.add_argument('query')
+    search.add_argument('--limit', type=int, default=50)
+    search.add_argument('--table', choices=('kept', 'raw'), default='kept')
+    search.set_defaults(func=cmd_search)
+
+    episode = sub.add_parser('episode', help='取某条记录前后的上下文')
+    episode.add_argument('id', type=int)
+    episode.add_argument('--before', type=int, default=_db.CONTEXT_BEFORE_DEFAULT)
+    episode.add_argument('--after', type=int, default=_db.CONTEXT_AFTER_DEFAULT)
+    episode.add_argument('--table', choices=('kept', 'raw'), default='raw')
+    episode.set_defaults(func=cmd_episode)
+
+    stats = sub.add_parser('stats', help='体积与预算')
+    stats.set_defaults(func=cmd_stats)
+
+    alerts = sub.add_parser('alerts', help='读报警状态')
+    alerts.set_defaults(func=cmd_alerts)
+
+    mark = sub.add_parser('mark', help='标记已解决/未解决')
+    mark.add_argument('ids', type=int, nargs='+')
+    mark.add_argument('--resolved', action='store_true', default=True)
+    mark.add_argument('--unresolved', action='store_true')
+    mark.set_defaults(func=cmd_mark)
+
+    promote = sub.add_parser('promote', help='把 raw 里的记录提升进留存')
+    promote.add_argument('raw_ids', type=int, nargs='+')
+    promote.add_argument('--note')
+    promote.add_argument('--before', type=int, default=_db.CONTEXT_BEFORE_DEFAULT)
+    promote.add_argument('--after', type=int, default=_db.CONTEXT_AFTER_DEFAULT)
+    promote.set_defaults(func=cmd_promote)
+
+    rule_cmd = sub.add_parser('rules', help='列出规则')
+    rule_cmd.add_argument('--rules')
+    rule_cmd.set_defaults(func=cmd_rules)
+
+    budget = sub.add_parser('budget', help='立即执行一次预算清理')
+    budget.set_defaults(func=cmd_budget)
+    return parser
+
+
+def configure_output():
+    """Make stdout/stderr survive a console whose codepage lacks our characters.
+
+    Record signals contain Chinese text on the PC backend, and a cp437 console
+    would otherwise raise UnicodeEncodeError and abort a query that succeeded.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
+
+
+def main(argv=None):
+    configure_output()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if getattr(args, 'rules', None) is None and args.command == 'rules':
+        args.rules = str(_HERE / 'rules.json')
+    return args.func(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -68,3 +68,4 @@
 - [ADR 0003：WPF 展示与 Python 子进程](adr/0003-wpf-python-worker.md)
 - [ADR 0002：接敌伤害与治疗使用独立活跃区间](adr/0002-separate-engagement-windows.md)
 - [ADR 0006：元素爆条伤害按最后元素损伤来源归属](adr/0006-elemental-burst-attribution.md)
+- [ADR 0007：日志留存用 SQLite 双表与手写 JSON-RPC](adr/0007-log-triage-store.md) — 调试日志整文件轮转会静默丢弃稀有证据；按 30 分钟全量 + 规则命中留存分层，原始行压缩并校验 SHA-256。
