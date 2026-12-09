@@ -7,5 +7,16 @@
   "limit_bytes": 10737418240,
   "context_before": 200,
   "context_after": 40,
-  "rules": "rules.json"
+  "rules": "rules.json",
+  "analysis": {
+    "enabled": true,
+    "arm": "claude",
+    "model": "opus",
+    "timeout_seconds": 120,
+    "interval_seconds": 5,
+    "batch": 2,
+    "only_rules": ["battle-object-class-mismatch", "gap-without-readable-error",
+                   "retained-partial-prefix", "capture-error-any", "observer-error",
+                   "native-hook-request-failed", "native-replay-recovery-required"]
+  }
 }

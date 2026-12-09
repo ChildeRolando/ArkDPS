@@ -23,6 +23,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -109,9 +110,24 @@ class TriageDB:
         self.alert_path = (Path(alert_path) if alert_path is not None
                            else self.path.parent / 'ALERT.json')
         self.connection = sqlite3.connect(str(self.path), timeout=30.0,
-                                          isolation_level=None)
+                                          isolation_level=None,
+                                          check_same_thread=False)
+        # The tailer and the analyser run on different threads and both write.
+        # One connection with an explicit lock keeps their transactions from
+        # interleaving, which is simpler and more predictable than a connection
+        # pool when the write volume is one record at a time.
+        self.lock = threading.RLock()
         self.connection.row_factory = sqlite3.Row
         self._init_schema()
+
+    def _locked(self):
+        """Serialize access to the shared connection.
+
+        The tailer and the analyser are separate threads and both write. Every
+        public method that touches the connection takes this lock, so no
+        transaction can interleave with another on the same connection.
+        """
+        return self.lock
 
     # ---------------------------------------------------------------- schema
 
@@ -155,12 +171,20 @@ class TriageDB:
                 rule      TEXT,
                 note      TEXT,
                 seed      INTEGER NOT NULL DEFAULT 0,
+                agent_tag    TEXT,
+                agent_keep   INTEGER,
+                agent_before INTEGER,
+                agent_after  INTEGER,
+                agent_reason TEXT,
+                agent_arm    TEXT,
+                agent_at     REAL,
                 resolved  INTEGER NOT NULL DEFAULT 0,
                 kept_at   REAL    NOT NULL
             );
             CREATE INDEX IF NOT EXISTS kept_resolved ON kept (resolved);
             CREATE INDEX IF NOT EXISTS kept_kept_at  ON kept (kept_at);
             CREATE INDEX IF NOT EXISTS kept_seed     ON kept (seed);
+            CREATE INDEX IF NOT EXISTS kept_agent    ON kept (agent_at, seed);
 
             CREATE TABLE IF NOT EXISTS state (
                 name  TEXT PRIMARY KEY,
@@ -222,52 +246,55 @@ class TriageDB:
         ``kind``, ``signal``, ``utc``, ``raw`` (original bytes) and ``record``
         (the decoded object, for rule evaluation).
         """
-        if not rows:
-            return []
-        inserted = []
-        now = time.time()
-        db = self.connection
-        db.execute('BEGIN IMMEDIATE')
-        try:
-            for row in rows:
-                raw = row['raw']
-                cursor = db.execute(
-                    'INSERT OR IGNORE INTO raw '
-                    '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, body) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
-                     row['signal'], row['utc'], now, len(raw), compress(raw)))
-                if cursor.rowcount:
-                    inserted.append((cursor.lastrowid, row))
-            db.execute('COMMIT')
-        except Exception:
-            db.execute('ROLLBACK')
-            raise
-        return inserted
+        with self._locked():
+            if not rows:
+                return []
+            inserted = []
+            now = time.time()
+            db = self.connection
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                for row in rows:
+                    raw = row['raw']
+                    cursor = db.execute(
+                        'INSERT OR IGNORE INTO raw '
+                        '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, body) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
+                         row['signal'], row['utc'], now, len(raw), compress(raw)))
+                    if cursor.rowcount:
+                        inserted.append((cursor.lastrowid, row))
+                db.execute('COMMIT')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return inserted
 
     # ------------------------------------------------------------- retention
 
     def expire_raw(self, now=None):
         """Drop raw rows older than the window. Kept rows are untouched."""
-        cutoff = (now if now is not None else time.time()) - self.raw_seconds
-        cursor = self.connection.execute(
-            'DELETE FROM raw WHERE ingested < ?', (cutoff,))
-        return cursor.rowcount
+        with self._locked():
+            cutoff = (now if now is not None else time.time()) - self.raw_seconds
+            cursor = self.connection.execute(
+                'DELETE FROM raw WHERE ingested < ?', (cutoff,))
+            return cursor.rowcount
 
     def budget(self):
-        kept = self.connection.execute(
-            'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS b FROM kept').fetchone()
-        raw = self.connection.execute(
-            'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS b FROM raw').fetchone()
-        return {
-            'kept_records': kept['n'],
-            'kept_bytes': kept['b'],
-            'kept_alert_bytes': self.alert_bytes,
-            'kept_limit_bytes': self.limit_bytes,
-            'raw_records': raw['n'],
-            'raw_bytes': raw['b'],
-            'raw_seconds': self.raw_seconds,
-        }
+        with self._locked():
+            kept = self.connection.execute(
+                'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS b FROM kept').fetchone()
+            raw = self.connection.execute(
+                'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS b FROM raw').fetchone()
+            return {
+                'kept_records': kept['n'],
+                'kept_bytes': kept['b'],
+                'kept_alert_bytes': self.alert_bytes,
+                'kept_limit_bytes': self.limit_bytes,
+                'raw_records': raw['n'],
+                'raw_bytes': raw['b'],
+                'raw_seconds': self.raw_seconds,
+            }
 
     def cleanup_kept(self, limit_bytes=None):
         """Delete kept evidence until the table fits.
@@ -275,47 +302,49 @@ class TriageDB:
         Resolved evidence goes first, oldest first; unresolved only after all
         resolved evidence is gone.
         """
-        limit = self.limit_bytes if limit_bytes is None else limit_bytes
-        db = self.connection
-        total = db.execute('SELECT COALESCE(SUM(LENGTH(body)), 0) FROM kept').fetchone()[0]
-        freed = 0
-        while total > limit:
-            batch, size = [], 0
-            for row in db.execute(
-                    'SELECT id, LENGTH(body) AS n FROM kept '
-                    'ORDER BY resolved DESC, kept_at ASC, id ASC LIMIT 2000'):
-                batch.append(row['id'])
-                size += row['n']
-                if size >= CLEANUP_BATCH_BYTES:
+        with self._locked():
+            limit = self.limit_bytes if limit_bytes is None else limit_bytes
+            db = self.connection
+            total = db.execute('SELECT COALESCE(SUM(LENGTH(body)), 0) FROM kept').fetchone()[0]
+            freed = 0
+            while total > limit:
+                batch, size = [], 0
+                for row in db.execute(
+                        'SELECT id, LENGTH(body) AS n FROM kept '
+                        'ORDER BY resolved DESC, kept_at ASC, id ASC LIMIT 2000'):
+                    batch.append(row['id'])
+                    size += row['n']
+                    if size >= CLEANUP_BATCH_BYTES:
+                        break
+                if not batch:
                     break
-            if not batch:
-                break
-            db.execute('BEGIN IMMEDIATE')
-            try:
-                db.executemany('DELETE FROM kept WHERE id = ?', [(i,) for i in batch])
-                db.execute('COMMIT')
-            except Exception:
-                db.execute('ROLLBACK')
-                raise
-            total -= size
-            freed += size
-        return freed
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    db.executemany('DELETE FROM kept WHERE id = ?', [(i,) for i in batch])
+                    db.execute('COMMIT')
+                except Exception:
+                    db.execute('ROLLBACK')
+                    raise
+                total -= size
+                freed += size
+            return freed
 
     def check_alert(self):
         """Write ALERT.json when kept crosses the alert line. Returns the state."""
-        used = self.connection.execute(
-            'SELECT COALESCE(SUM(LENGTH(body)), 0) FROM kept').fetchone()[0]
-        level = ('limit' if used >= self.limit_bytes else
-                 'alert' if used >= self.alert_bytes else 'ok')
-        previous = self._get_state('alert_level', 'ok')
-        if level != previous:
-            self._set_state('alert_level', level)
-            if level in ('alert', 'limit'):
-                self._write_alert(level, used)
-                notify('ArkDPS 日志留存已达 %s（%.1f GB）' % (
-                    '上限，开始自动清理' if level == 'limit' else '报警线', used / 1024 ** 3))
-        return {'level': level, 'bytes': used,
-                'alert_bytes': self.alert_bytes, 'limit_bytes': self.limit_bytes}
+        with self._locked():
+            used = self.connection.execute(
+                'SELECT COALESCE(SUM(LENGTH(body)), 0) FROM kept').fetchone()[0]
+            level = ('limit' if used >= self.limit_bytes else
+                     'alert' if used >= self.alert_bytes else 'ok')
+            previous = self._get_state('alert_level', 'ok')
+            if level != previous:
+                self._set_state('alert_level', level)
+                if level in ('alert', 'limit'):
+                    self._write_alert(level, used)
+                    notify('ArkDPS 日志留存已达 %s（%.1f GB）' % (
+                        '上限，开始自动清理' if level == 'limit' else '报警线', used / 1024 ** 3))
+            return {'level': level, 'bytes': used,
+                    'alert_bytes': self.alert_bytes, 'limit_bytes': self.limit_bytes}
 
     def _write_alert(self, level, used):
         payload = {
@@ -334,10 +363,11 @@ class TriageDB:
             pass
 
     def alerts(self):
-        try:
-            return json.loads(self.alert_path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return {'level': 'ok', 'bytes': self.budget()['kept_bytes']}
+        with self._locked():
+            try:
+                return json.loads(self.alert_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return {'level': 'ok', 'bytes': self.budget()['kept_bytes']}
 
     # ---------------------------------------------------------------- keeping
 
@@ -353,160 +383,266 @@ class TriageDB:
         ``labels`` optionally maps a raw id to ``(rule, note)`` for per-record
         attribution; ids absent from it use the ``rule``/``note`` arguments.
         """
-        raw_ids = sorted({int(i) for i in raw_ids})
-        if not raw_ids:
-            return 0
-        labels = labels or {}
-        db = self.connection
+        with self._locked():
+            raw_ids = sorted({int(i) for i in raw_ids})
+            if not raw_ids:
+                return 0
+            labels = labels or {}
+            db = self.connection
 
-        # Resolve runs and decide which seeds open a window.
-        seeds = []
-        window_starts = []
-        for raw_id in raw_ids:
-            seed = db.execute('SELECT run FROM raw WHERE id = ?', (raw_id,)).fetchone()
-            if seed is None:
-                continue
-            seeds.append((raw_id, seed['run']))
-            if window_starts and seed['run'] == window_starts[-1][0] \
-                    and raw_id - window_starts[-1][1] <= before:
-                continue
-            window_starts.append((seed['run'], raw_id))
-        if not seeds:
-            return 0
-        seed_ids = {raw_id for raw_id, _ in seeds}
-
-        wanted = {}
-        for run, raw_id in window_starts:
-            for row in db.execute(
-                    'SELECT id FROM raw WHERE run = ? AND id BETWEEN ? AND ?',
-                    (run, raw_id - before, raw_id + after)):
-                wanted.setdefault(row['id'], raw_id)
-
-        now = time.time()
-        count = 0
-        db.execute('BEGIN IMMEDIATE')
-        try:
-            for raw_id in sorted(wanted):
-                row = db.execute(
-                    'SELECT sha, run, part, line_no, kind, signal, utc, ingested, '
-                    'raw_bytes, body FROM raw WHERE id = ?', (raw_id,)).fetchone()
-                if row is None:
+            # Resolve runs and decide which seeds open a window.
+            seeds = []
+            window_starts = []
+            for raw_id in raw_ids:
+                seed = db.execute('SELECT run FROM raw WHERE id = ?', (raw_id,)).fetchone()
+                if seed is None:
                     continue
-                is_seed = raw_id in seed_ids
-                own_rule, own_note = labels.get(raw_id, (rule, note))
-                # Only a matched record carries a rule name; context rows keep
-                # them NULL so `rule` never overstates what fired.
-                cursor = db.execute(
-                    'INSERT OR IGNORE INTO kept '
-                    '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, '
-                    'body, rule, note, seed, resolved, kept_at) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
-                    (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
-                     row['signal'], row['utc'], row['ingested'], row['raw_bytes'],
-                     row['body'], own_rule if is_seed else None,
-                     own_note if is_seed else None, 1 if is_seed else 0, now))
-                count += cursor.rowcount
-                if not cursor.rowcount and is_seed:
-                    # Already present as context; promote it to a seed now that
-                    # we know a rule matched it.
-                    count += db.execute(
-                        'UPDATE kept SET seed = 1, rule = ?, note = ? '
-                        'WHERE sha = ? AND seed = 0', (own_rule, own_note, row['sha'])).rowcount
-            db.execute('COMMIT')
-        except Exception:
-            db.execute('ROLLBACK')
-            raise
-        return count
+                seeds.append((raw_id, seed['run']))
+                if window_starts and seed['run'] == window_starts[-1][0] \
+                        and raw_id - window_starts[-1][1] <= before:
+                    continue
+                window_starts.append((seed['run'], raw_id))
+            if not seeds:
+                return 0
+            seed_ids = {raw_id for raw_id, _ in seeds}
+
+            wanted = {}
+            for run, raw_id in window_starts:
+                for row in db.execute(
+                        'SELECT id FROM raw WHERE run = ? AND id BETWEEN ? AND ?',
+                        (run, raw_id - before, raw_id + after)):
+                    wanted.setdefault(row['id'], raw_id)
+
+            now = time.time()
+            count = 0
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                for raw_id in sorted(wanted):
+                    row = db.execute(
+                        'SELECT sha, run, part, line_no, kind, signal, utc, ingested, '
+                        'raw_bytes, body FROM raw WHERE id = ?', (raw_id,)).fetchone()
+                    if row is None:
+                        continue
+                    is_seed = raw_id in seed_ids
+                    own_rule, own_note = labels.get(raw_id, (rule, note))
+                    # Only a matched record carries a rule name; context rows keep
+                    # them NULL so `rule` never overstates what fired.
+                    cursor = db.execute(
+                        'INSERT OR IGNORE INTO kept '
+                        '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, '
+                        'body, rule, note, seed, resolved, kept_at) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+                        (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
+                         row['signal'], row['utc'], row['ingested'], row['raw_bytes'],
+                         row['body'], own_rule if is_seed else None,
+                         own_note if is_seed else None, 1 if is_seed else 0, now))
+                    count += cursor.rowcount
+                    if not cursor.rowcount and is_seed:
+                        # Already present as context; promote it to a seed now that
+                        # we know a rule matched it.
+                        count += db.execute(
+                            'UPDATE kept SET seed = 1, rule = ?, note = ? '
+                            'WHERE sha = ? AND seed = 0', (own_rule, own_note, row['sha'])).rowcount
+                db.execute('COMMIT')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return count
 
     def mark(self, kept_ids, resolved):
-        status = 1 if resolved else 0
-        db = self.connection
-        db.execute('BEGIN IMMEDIATE')
-        try:
-            changed = 0
-            for kept_id in kept_ids:
-                changed += db.execute(
-                    'UPDATE kept SET resolved = ? WHERE id = ?',
-                    (status, int(kept_id))).rowcount
-            db.execute('COMMIT')
-        except Exception:
-            db.execute('ROLLBACK')
-            raise
-        return changed
+        with self._locked():
+            status = 1 if resolved else 0
+            db = self.connection
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                changed = 0
+                for kept_id in kept_ids:
+                    changed += db.execute(
+                        'UPDATE kept SET resolved = ? WHERE id = ?',
+                        (status, int(kept_id))).rowcount
+                db.execute('COMMIT')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return changed
+
+    # ------------------------------------------------------- agent annotation
+
+    def unanalysed_seeds(self, *, limit=20, severity=None):
+        """Kept seeds the agent has not judged yet, oldest first.
+
+        Only seeds are returned: context rows belong to a seed's episode and
+        judging them separately would produce many verdicts for one event.
+        """
+        with self._locked():
+            sql = ('SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, rule, note, '
+                   'kept_at FROM kept WHERE seed = 1 AND agent_at IS NULL')
+            params = []
+            if severity is not None:
+                sql += ' AND rule IN (%s)' % ','.join('?' * len(severity))
+                params.extend(severity)
+            sql += ' ORDER BY id LIMIT ?'
+            params.append(int(limit))
+            return [dict(row) for row in self.connection.execute(sql, params)]
+
+    def seed_summary(self, seed_id, *, around=12, max_chars=2400):
+        """A compact text view of one episode, for the analyser prompt.
+
+        Deliberately not the raw JSON: the largest records here are ~700 KiB and
+        most of that is repeated state. The projection keeps what a decision
+        needs — record kind, error codes, reasons and the shape of transitions.
+        """
+        with self._locked():
+            db = self.connection
+            seed = db.execute('SELECT id, run FROM kept WHERE id = ?', (int(seed_id),)).fetchone()
+            if seed is None:
+                return None
+            rows = db.execute(
+                'SELECT id, seed, kind, signal, utc FROM kept '
+                'WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id',
+                (seed['run'], seed['id'] - around, seed['id'] + around)).fetchall()
+            lines = []
+            for row in rows:
+                marker = '*' if row['id'] == seed_id else ' '
+                signal = (row['signal'] or '')
+                lines.append('%s%04d %-24s %s' % (marker, row['id'], (row['kind'] or '')[:24],
+                                                  signal[:160]))
+            text = '\n'.join(lines)
+            if len(text) > max_chars:
+                text = text[:max_chars] + '\n…（已截断）'
+            return text
+
+    def annotate(self, seed_id, decision):
+        """Store one arm verdict on a seed and record it on its episode.
+
+        A verdict never deletes anything and never reorders the budget: cleanup
+        still runs on the resolved/oldest rule. A 'noise' tag is information for
+        a human, not an instruction to drop evidence.
+        """
+        with self._locked():
+            db = self.connection
+            now = time.time()
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                changed = db.execute(
+                    'UPDATE kept SET agent_tag = ?, agent_keep = ?, agent_before = ?, '
+                    'agent_after = ?, agent_reason = ?, agent_arm = ?, agent_at = ? '
+                    'WHERE id = ?',
+                    (decision['tag'], 1 if decision['keep'] else 0,
+                     int(decision['before']), int(decision['after']),
+                     decision['reason'], decision.get('arm'), now, int(seed_id))).rowcount
+                db.execute('COMMIT')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return changed
+
+    def mark_analysis_failed(self, seed_id, reason):
+        """Record that an arm tried and could not judge, so the queue advances.
+
+        Without this a permanently failing arm would retry the same seed forever
+        and block everything behind it.
+        """
+        with self._locked():
+            db = self.connection
+            now = time.time()
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                changed = db.execute(
+                    'UPDATE kept SET agent_tag = ?, agent_reason = ?, agent_arm = ?, '
+                    'agent_at = ? WHERE id = ?',
+                    ('unknown', ('判定失败：' + str(reason))[:500], 'failed', now,
+                     int(seed_id))).rowcount
+                db.execute('COMMIT')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return changed
+
+    def annotation_stats(self):
+        with self._locked():
+            rows = self.connection.execute(
+                'SELECT agent_tag, COUNT(*) AS n FROM kept WHERE seed = 1 '
+                'GROUP BY agent_tag').fetchall()
+            return {row['agent_tag'] or 'unjudged': row['n'] for row in rows}
 
     # -------------------------------------------------------------- querying
 
     def search(self, query, *, limit=50, table='kept'):
         """Full-text search over the short signal projection."""
-        if table not in ('kept', 'raw'):
-            raise ValueError('unknown table')
-        fts = 'kept_fts' if table == 'kept' else 'raw_fts'
-        rows = self.connection.execute(
-            'SELECT t.id, t.run, t.part, t.line_no, t.kind, t.signal, t.utc, '
-            't.raw_bytes, t.resolved, t.rule, t.kept_at '
-            'FROM %s f JOIN %s t ON t.id = f.rowid '
-            'WHERE %s MATCH ? ORDER BY rank LIMIT ?' % (fts, table, fts),
-            (query, int(limit))).fetchall()
-        return [dict(row) for row in rows]
+        with self._locked():
+            if table not in ('kept', 'raw'):
+                raise ValueError('unknown table')
+            fts = 'kept_fts' if table == 'kept' else 'raw_fts'
+            rows = self.connection.execute(
+                'SELECT t.id, t.run, t.part, t.line_no, t.kind, t.signal, t.utc, '
+                't.raw_bytes, t.resolved, t.rule, t.kept_at '
+                'FROM %s f JOIN %s t ON t.id = f.rowid '
+                'WHERE %s MATCH ? ORDER BY rank LIMIT ?' % (fts, table, fts),
+                (query, int(limit))).fetchall()
+            return [dict(row) for row in rows]
 
     def episode(self, raw_id, *, before=CONTEXT_BEFORE_DEFAULT, after=CONTEXT_AFTER_DEFAULT,
                 table='raw'):
         """Return a window of records around one row, original bytes included."""
-        if table not in ('kept', 'raw'):
-            raise ValueError('unknown table')
-        db = self.connection
-        seed = db.execute('SELECT run, id FROM %s WHERE id = ?' % table,
-                          (int(raw_id),)).fetchone()
-        if seed is None:
-            return None
-        rows = db.execute(
-            'SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, body, sha '
-            'FROM %s WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id'
-            % table, (seed['run'], seed['id'] - before, seed['id'] + after)).fetchall()
-        records = []
-        for row in rows:
-            raw = decompress(row['body'])
-            records.append({
-                'id': row['id'],
-                'part': row['part'],
-                'line_no': row['line_no'],
-                'kind': row['kind'],
-                'utc': row['utc'],
-                'raw_bytes': row['raw_bytes'],
-                'sha256': row['sha'],
-                'verified': line_sha(raw) == row['sha'],
-                'text': raw.decode('utf-8', 'replace'),
-            })
-        return {'seed': int(raw_id), 'table': table, 'records': records}
+        with self._locked():
+            if table not in ('kept', 'raw'):
+                raise ValueError('unknown table')
+            db = self.connection
+            seed = db.execute('SELECT run, id FROM %s WHERE id = ?' % table,
+                              (int(raw_id),)).fetchone()
+            if seed is None:
+                return None
+            rows = db.execute(
+                'SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, body, sha '
+                'FROM %s WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id'
+                % table, (seed['run'], seed['id'] - before, seed['id'] + after)).fetchall()
+            records = []
+            for row in rows:
+                raw = decompress(row['body'])
+                records.append({
+                    'id': row['id'],
+                    'part': row['part'],
+                    'line_no': row['line_no'],
+                    'kind': row['kind'],
+                    'utc': row['utc'],
+                    'raw_bytes': row['raw_bytes'],
+                    'sha256': row['sha'],
+                    'verified': line_sha(raw) == row['sha'],
+                    'text': raw.decode('utf-8', 'replace'),
+                })
+            return {'seed': int(raw_id), 'table': table, 'records': records}
 
     def timeline(self, since=None, until=None, *, limit=500, table='kept'):
-        if table not in ('kept', 'raw'):
-            raise ValueError('unknown table')
-        stamp = 'kept_at' if table == 'kept' else 'ingested'
-        sql = ('SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, %s AS at '
-               'FROM %s' % (stamp, table))
-        clauses, params = [], []
-        if since is not None:
-            clauses.append('%s >= ?' % stamp)
-            params.append(float(since))
-        if until is not None:
-            clauses.append('%s <= ?' % stamp)
-            params.append(float(until))
-        if clauses:
-            sql += ' WHERE ' + ' AND '.join(clauses)
-        sql += ' ORDER BY %s LIMIT ?' % stamp
-        params.append(int(limit))
-        return [dict(row) for row in self.connection.execute(sql, params).fetchall()]
+        with self._locked():
+            if table not in ('kept', 'raw'):
+                raise ValueError('unknown table')
+            stamp = 'kept_at' if table == 'kept' else 'ingested'
+            sql = ('SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, %s AS at '
+                   'FROM %s' % (stamp, table))
+            clauses, params = [], []
+            if since is not None:
+                clauses.append('%s >= ?' % stamp)
+                params.append(float(since))
+            if until is not None:
+                clauses.append('%s <= ?' % stamp)
+                params.append(float(until))
+            if clauses:
+                sql += ' WHERE ' + ' AND '.join(clauses)
+            sql += ' ORDER BY %s LIMIT ?' % stamp
+            params.append(int(limit))
+            return [dict(row) for row in self.connection.execute(sql, params).fetchall()]
 
     def stats(self):
-        kinds = [dict(row) for row in self.connection.execute(
-            'SELECT kind, COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS bytes, '
-            'SUM(resolved) AS resolved FROM kept GROUP BY kind ORDER BY bytes DESC')]
-        raw_kinds = [dict(row) for row in self.connection.execute(
-            'SELECT kind, COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS bytes '
-            'FROM raw GROUP BY kind ORDER BY bytes DESC')]
-        return {'budget': self.budget(), 'kept_kinds': kinds, 'raw_kinds': raw_kinds,
-                'alert': self.alerts()}
+        with self._locked():
+            kinds = [dict(row) for row in self.connection.execute(
+                'SELECT kind, COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS bytes, '
+                'SUM(resolved) AS resolved FROM kept GROUP BY kind ORDER BY bytes DESC')]
+            raw_kinds = [dict(row) for row in self.connection.execute(
+                'SELECT kind, COUNT(*) AS n, COALESCE(SUM(LENGTH(body)), 0) AS bytes '
+                'FROM raw GROUP BY kind ORDER BY bytes DESC')]
+            return {'budget': self.budget(), 'kept_kinds': kinds, 'raw_kinds': raw_kinds,
+                    'alert': self.alerts()}
 
 
 def notify(message):

@@ -51,9 +51,53 @@ python tools\log_triage\cli.py search "关键词"   # 检索留存（默认）�
 python tools\log_triage\cli.py episode 1085     # 某条记录的前后文，逐行显示 SHA 是否一致
 python tools\log_triage\cli.py promote 1085     # 手动把 raw 记录提升进留存
 python tools\log_triage\cli.py mark 12 13 --resolved
+python tools\log_triage\cli.py analyse          # 立即让模型判定未标注的事件组
+python tools\log_triage\cli.py annotations      # 标注统计
 python tools\log_triage\cli.py rules            # 列出当前规则
 python tools\log_triage\cli.py budget           # 立即执行一次清理
 ```
+
+## 模型作为流水线一环
+
+无人值守时，`watch` 会在后台线程里把「规则命中但还没被判定」的事件组送给模型，
+让它打标签（`root-cause` / `signal` / `noise` / `unknown`）并给出建议留存范围。
+
+**模型不在采集的写入路径上。** 这是实测逼出来的：
+
+- 单次调用 5–10 秒，而爆发期采集 215 MB/分钟。同步调用会拖垮采集。
+- 手臂会因额度耗尽、超时、鉴权失败而不可用。如果它在写盘路径上，一次额度错误
+  就变成一次数据丢失。
+
+所以规则命中**先同步抄走**（证据永不丢），模型**事后异步**标注。模型挂了只丢标签，
+不丢记录：采集继续，记录仍按规则留存，只是标成「未经判定」。
+
+配置在 `triage.config.json` 的 `analysis` 段：
+
+```json
+"analysis": {
+  "enabled": true,
+  "arm": "claude",          // claude | codex | off
+  "model": "opus",
+  "timeout_seconds": 120,
+  "interval_seconds": 5,
+  "batch": 2,
+  "only_rules": ["battle-object-class-mismatch", "..."]
+}
+```
+
+`only_rules` 限定哪些规则命中的事件组会送给模型。留空表示全部送，
+只在事件组很少时才合理。
+
+标注只写 `kept` 表的新列，**不删除任何记录**：判定成 `noise` 也只是标记，
+删除仍由 10 GB 预算按「已解决优先、最旧优先」决定。
+
+### 两个实测坑
+
+- **prompt 必须走 stdin，不能作为命令行参数。** 含中文的多行 prompt 经过
+  Windows 的 `.cmd` 包装会被截断，模型会回答「你只发了指令、没有日志」。
+- **必须用空目录作为工作目录并禁用工具。** 否则模型会去翻当前目录的文件，
+  单次调用从 7 秒变成 125 秒。
+
 
 ## 规则
 
