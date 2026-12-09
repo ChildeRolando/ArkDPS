@@ -63,6 +63,10 @@ class Analyser:
 
     def stop(self, timeout=5.0):
         self.stopped.set()
+        if self.arm is not None:
+            # A real investigation may be minutes into a call; do not leave the
+            # agent subprocess running after the watcher exits.
+            self.arm.cancel()
         if self.thread is not None:
             self.thread.join(timeout)
 
@@ -104,7 +108,7 @@ class Analyser:
             self.current_seed = seed['id']
             self.started_at = time.monotonic()
             try:
-                decision = self.arm.decide(summary)
+                decision = self.arm.decide(summary, seed=seed)
             finally:
                 self.current_seed = None
                 self.started_at = None
@@ -148,7 +152,8 @@ def analyser_from_config(config, database, on_error=None):
     arm = _arm.Arm(name=name, model=section.get('model', 'opus'),
                    timeout=float(section.get('timeout_seconds',
                                              _arm.DEFAULT_TIMEOUT)),
-                   on_error=on_error)
+                   workspace=section.get('workspace') or config.get('workspace'),
+                   database=config.get('database'), on_error=on_error)
     return Analyser(database, arm,
                     interval=float(section.get('interval_seconds', 5.0)),
                     batch=int(section.get('batch', 4)),

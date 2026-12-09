@@ -56,6 +56,7 @@
 - [统计核心输入契约](statistics-core.md) — 离线统计核心的输入与口径。
 - [累计、生命周期与本地战绩](snapshot-adapter.md#本地战绩ark-8) — 冻结交接、版本化 BattleRecord、最近 100 局读取及故障诊断。
 - [实时事件采集入口与验收](event-capture.md) — 可选观察器、共享采集入口、覆盖语义和宿主机验收命令。
+- [采集日志事件语义表](log-event-semantics.md) — 记录类型、字段、生命周期观察、原生诊断、错误码与分诊查询方法。
 - [事件探针与共享统计接口](event-probe-interface.md) — MuMu/PC 探针契约、质量声明、共享统计口径和离线一致性回归。
 - [PC 自研事件后端内部候选](internal-event-backend.md) — 合作生产者接入、受控验证及候选包。
 - [PC ArkPie 事件后端](native-pc-native-hooks.md) — 设置与启动、标准便携包集成、同局对账及实机验收记录。

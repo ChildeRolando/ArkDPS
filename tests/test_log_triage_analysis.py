@@ -51,6 +51,25 @@ def test_parse_takes_the_object_out_of_prose():
     assert arm_mod.parse_decision(body)["before"] == 10
 
 
+def test_parse_keeps_the_evidence_an_investigation_returns():
+    body = ('{"tag":"root-cause","keep":true,"before":200,"after":40,"reason":"x",'
+            '"confidence":0.82,"cause":"类不匹配","evidence":[{"source":"a.py:1",'
+            '"note":"丢弃整帧"}],"related_ids":[7,8]}')
+    decision = arm_mod.parse_decision(body)
+    assert decision["confidence"] == 0.82
+    assert decision["cause"] == "类不匹配"
+    assert decision["evidence"] == [{"source": "a.py:1", "note": "丢弃整帧"}]
+    assert decision["related_ids"] == [7, 8]
+
+
+def test_parse_drops_out_of_range_extras_without_rejecting_the_verdict():
+    body = ('{"tag":"signal","keep":true,"before":1,"after":1,"reason":"x",'
+            '"confidence":1.5,"related_ids":["bad",3]}')
+    decision = arm_mod.parse_decision(body)
+    assert "confidence" not in decision
+    assert decision["related_ids"] == [3]
+
+
 @pytest.mark.parametrize("body", [
     "",
     "我无法判断",
@@ -97,7 +116,7 @@ def _fake_cli(tmp_path, reply):
 def test_arm_sends_the_prompt_on_stdin_not_argv(tmp_path, monkeypatch):
     reply = '{"tag":"root-cause","keep":true,"before":200,"after":40,"reason":"ok"}'
     command, captured = _fake_cli(tmp_path, reply)
-    monkeypatch.setattr(arm_mod, "_claude_command", lambda _model: command)
+    monkeypatch.setattr(arm_mod, "_claude_command", lambda *args, **kwargs: command)
     arm = arm_mod.Arm(name="claude", model="opus")
     decision = arm.decide("0001 lifecycle_state state=gap")
     assert decision["tag"] == "root-cause"
@@ -108,9 +127,36 @@ def test_arm_sends_the_prompt_on_stdin_not_argv(tmp_path, monkeypatch):
     assert decision["arm"] == "claude"
 
 
+def test_arm_points_the_agent_at_the_project_and_the_seed(tmp_path, monkeypatch):
+    reply = '{"tag":"signal","keep":true,"before":10,"after":5,"reason":"ok"}'
+    command, captured = _fake_cli(tmp_path, reply)
+    monkeypatch.setattr(arm_mod, "_claude_command", lambda *args, **kwargs: command)
+    arm = arm_mod.Arm(name="claude", database=r"D:\triage.db")
+    seed = {"id": 200, "run": "wpf-20261208", "rule": "lifecycle-entered-gap",
+            "line_no": 441, "kind": "lifecycle_state", "utc": "2026-12-08T10:20:28"}
+    assert arm.decide("0199 ...", seed=seed)["tag"] == "signal"
+    sent = captured.read_text(encoding="utf-8")
+    for fragment in ("docs/log-event-semantics.md", "D:\\triage.db",
+                     "kept id: 200", "行号: 441", "context <kept id>"):
+        assert fragment in sent
+
+
+def test_claude_command_grants_read_tools_and_denies_writes(monkeypatch):
+    monkeypatch.setattr(arm_mod.shutil, "which",
+                        lambda name: "claude.cmd" if name.startswith("claude") else None)
+    command = arm_mod._claude_command("opus")
+    assert command[-1] == "-p"
+    tools = command[command.index("--tools") + 1]
+    assert tools == "Read,Grep,Glob,Bash"
+    assert command[command.index("--allowedTools") + 1] == tools
+    denied = command[command.index("--disallowedTools") + 1]
+    assert "Write" in denied and "WebFetch" in denied
+    assert "--max-turns" not in command  # not supported by the installed CLI
+
+
 def test_arm_records_a_failure_when_the_model_replies_with_prose(tmp_path, monkeypatch):
     command, _ = _fake_cli(tmp_path, "我无法判断这段日志")
-    monkeypatch.setattr(arm_mod, "_claude_command", lambda _model: command)
+    monkeypatch.setattr(arm_mod, "_claude_command", lambda *args, **kwargs: command)
     problems = []
     arm = arm_mod.Arm(name="claude", on_error=problems.append)
     assert arm.decide("summary") is None
@@ -121,7 +167,7 @@ def test_arm_records_a_timeout_as_a_failure(tmp_path, monkeypatch):
     script = tmp_path / "slow.py"
     script.write_text("import time; time.sleep(30)", encoding="utf-8")
     monkeypatch.setattr(arm_mod, "_claude_command",
-                        lambda _model: [sys.executable, str(script)])
+                        lambda *args, **kwargs: [sys.executable, str(script)])
     problems = []
     arm = arm_mod.Arm(name="claude", timeout=1.0, on_error=problems.append)
     assert arm.decide("summary") is None
@@ -165,6 +211,49 @@ def test_annotation_is_stored_without_deleting_anything(store):
     assert (row["agent_tag"], row["agent_keep"], row["resolved"]) == ("noise", 0, 0)
     # A noise verdict is information, not an instruction to drop evidence.
     assert store.budget()["kept_records"] == 1
+
+
+def test_annotation_stores_the_investigation_evidence(store):
+    seed_id = _seed(store, "gap")
+    store.annotate(seed_id, {
+        "tag": "root-cause", "keep": True, "before": 200, "after": 40,
+        "reason": "类不匹配", "arm": "claude", "confidence": 0.7, "cause": "丢弃整帧",
+        "evidence": [{"source": "collector.py:60", "note": "SnapshotGap"}],
+        "related_ids": [7], "model": "opus", "elapsed_seconds": 12.5})
+    row = store.connection.execute(
+        "SELECT agent_confidence, agent_evidence FROM kept WHERE id = ?",
+        (seed_id,)).fetchone()
+    assert abs(row["agent_confidence"] - 0.7) < 1e-9
+    evidence = json.loads(row["agent_evidence"])
+    assert evidence["cause"] == "丢弃整帧"
+    assert evidence["evidence"][0]["source"] == "collector.py:60"
+    assert evidence["elapsed_seconds"] == 12.5
+
+
+def test_kept_context_returns_the_original_json_window(store):
+    ids = [_seed(store, "line %d" % index, line_no=index) for index in range(1, 6)]
+    result = store.kept_context(ids[2], before=2, after=2)
+    assert result is not None
+    assert [record["line_no"] for record in result["records"]] == [1, 2, 3, 4, 5]
+    seed = next(record for record in result["records"] if record["is_seed"])
+    assert seed["line_no"] == 3
+    assert '"line 3"' in seed["text"]
+    assert all(record["verified"] for record in result["records"])
+
+
+def test_kept_context_truncates_oversized_records(store):
+    seed_id = _seed(store, "x" * 200)
+    result = store.kept_context(seed_id, max_chars=20)
+    assert result["records"][0]["text"].endswith("…（已截断）")
+
+
+def test_kept_context_falls_back_to_kept_when_raw_expired(store):
+    ids = [_seed(store, "line %d" % index, line_no=index) for index in range(1, 4)]
+    store.connection.execute("DELETE FROM raw")
+    result = store.kept_context(ids[1], before=1, after=1)
+    assert result["source"] == "kept"
+    assert any(record["is_seed"] for record in result["records"])
+    assert all(record["verified"] for record in result["records"])
 
 
 def test_analysed_seed_leaves_the_queue(store):
@@ -213,8 +302,8 @@ class _ScriptedArm:
         self.resolve_error = None
         self.seen = []
 
-    def decide(self, summary):
-        self.seen.append(summary)
+    def decide(self, summary, *, seed=None):
+        self.seen.append((summary, seed))
         reply = self.replies.pop(0) if self.replies else None
         return reply
 
@@ -256,7 +345,7 @@ def test_analyser_survives_an_exception_from_the_arm(store):
         name = model = "boom"
         resolve_error = None
 
-        def decide(self, summary):
+        def decide(self, summary, *, seed=None):
             raise RuntimeError("arm crashed")
 
     _seed(store, "gap")

@@ -39,6 +39,7 @@ DEFAULT_CONFIG = {
     'captures': [],
     'discover_roots': None,
     'discover_seconds': 8.0,
+    'workspace': None,
     'database': 'triage.db',
     'poll_seconds': 10.0,
     'raw_seconds': _db.RAW_SECONDS_DEFAULT,
@@ -84,6 +85,8 @@ def load_config(explicit=None):
         config['discover_roots'] = [resolve(item) for item in roots if item]
     config['database'] = resolve(config['database'])
     config['rules'] = resolve(config['rules'])
+    if config.get('workspace'):
+        config['workspace'] = resolve(config['workspace'])
     return config
 
 
@@ -528,6 +531,30 @@ def cmd_episode(args):
     return 0
 
 
+def cmd_context(args):
+    """Print the original JSON window around a kept seed, not the projection."""
+    config = load_config(args.config)
+    with open_db(config) as database:
+        result = database.kept_context(args.id, before=args.before,
+                                       after=args.after, max_chars=args.max_chars)
+    if result is None:
+        print('没有 id=%s' % args.id, flush=True)
+        return 1
+    if not result['records']:
+        print('id=%s 没有任何原始记录（raw 已过期且 kept 里也没有）' % args.id,
+              flush=True)
+        return 1
+    if result['source'] == 'kept':
+        print('（raw 已过期，以下为 kept 留存副本；ids 是 kept 序列）', flush=True)
+    for record in result['records']:
+        marker = '>' if record['is_seed'] else ' '
+        intact = '' if record['verified'] else ' [SHA 不符]'
+        print('%s %8d %-24s %s%s' % (
+            marker, record['line_no'], (record['kind'] or '')[:24],
+            record['text'], intact), flush=True)
+    return 0
+
+
 def cmd_stats(args):
     config = load_config(args.config)
     with open_db(config) as database:
@@ -628,6 +655,14 @@ def build_parser():
     episode.add_argument('--after', type=int, default=_db.CONTEXT_AFTER_DEFAULT)
     episode.add_argument('--table', choices=('kept', 'raw'), default='raw')
     episode.set_defaults(func=cmd_episode)
+
+    context = sub.add_parser('context', help='按 seed 的分片和行号取原始记录全文窗口')
+    context.add_argument('id', type=int)
+    context.add_argument('--before', type=int, default=40)
+    context.add_argument('--after', type=int, default=40)
+    context.add_argument('--max-chars', type=int, default=4000,
+                         help='单条原始记录的最大字符数，默认 4000')
+    context.set_defaults(func=cmd_context)
 
     stats = sub.add_parser('stats', help='体积与预算')
     stats.set_defaults(func=cmd_stats)

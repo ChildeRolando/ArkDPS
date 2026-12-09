@@ -7,7 +7,8 @@
 占用 84% 的是 `desktop_enemy_state_delta_v1`，15% 是 `lifecycle_observation`；真正与故障
 相关的记录加起来不到 10 KiB。所以本工具**不负责省盘**，它负责在证据被删掉之前把它抄走。
 
-背景与取舍见 [ADR 0007](../../docs/adr/0007-log-triage-store.md)。
+背景与取舍见 [ADR 0007](../../docs/adr/0007-log-triage-store.md)。日志里每种记录是什么
+意思、字段怎么读，见[采集日志事件语义表](../../docs/log-event-semantics.md)。
 
 ## 启动
 
@@ -234,10 +235,11 @@ python tools\log_triage\cli.py status           # 打印一次当前状态（JSO
 python tools\log_triage\cli.py import           # 一次性导入（--rescan 从头重读，--discover 含全部发现）
 python tools\log_triage\cli.py stats            # 体积与预算
 python tools\log_triage\cli.py search "关键词"   # 检索留存（默认）；--table raw 检索最近窗口
-python tools\log_triage\cli.py episode 1085     # 某条记录的前后文，逐行显示 SHA 是否一致
+python tools\log_triage\cli.py episode 1085     # 某条留存记录的前后文，逐行显示 SHA 是否一致
+python tools\log_triage\cli.py context 1085 --before 60 --after 60   # 按 seed 行号取原始 JSON 全文
 python tools\log_triage\cli.py promote 1085     # 手动把 raw 记录提升进留存
 python tools\log_triage\cli.py mark 12 13 --resolved
-python tools\log_triage\cli.py analyse          # 立即让模型判定未标注的事件组
+python tools\log_triage\cli.py analyse          # 立即让 Agent 判定未标注的事件组
 python tools\log_triage\cli.py annotations      # 标注统计
 python tools\log_triage\cli.py rules            # 列出当前规则
 python tools\log_triage\cli.py budget           # 立即执行一次清理
@@ -245,16 +247,20 @@ python tools\log_triage\cli.py budget           # 立即执行一次清理
 
 ## 模型作为流水线一环
 
-无人值守时，`watch` 会在后台线程里把「规则命中但还没被判定」的事件组送给模型，
-让它打标签（`root-cause` / `signal` / `noise` / `unknown`）并给出建议留存范围。
+无人值守时，`watch` 会在后台线程里把「规则命中但还没被判定」的事件组交给一个**调查型
+Agent**：它跑在仓库里，允许读文件、Grep 代码、查分诊数据库，先读
+[事件语义表](../../docs/log-event-semantics.md) 和运行时文档，再看 seed 前后的原始 JSON，
+最后给出标签（`root-cause` / `signal` / `noise` / `unknown`）、置信度和证据。
+一次可能要几分钟。这不是 5 秒级的摘要分类：只给模型一段压缩摘要，它连项目在做什么、
+每条事件意味着什么都不清楚，标签没有意义。
 
-**模型不在采集的写入路径上。** 这是实测逼出来的：
+**模型仍然不在采集的写入路径上。** 这是实测逼出来的：
 
-- 单次调用 5–10 秒，而爆发期采集 215 MB/分钟。同步调用会拖垮采集。
+- 一次调查是分钟级，而爆发期采集 215 MB/分钟。同步调用会拖垮采集。
 - 手臂会因额度耗尽、超时、鉴权失败而不可用。如果它在写盘路径上，一次额度错误
   就变成一次数据丢失。
 
-所以规则命中**先同步抄走**（证据永不丢），模型**事后异步**标注。模型挂了只丢标签，
+所以规则命中**先同步抄走**（证据永不丢），模型**事后异步**调查。模型挂了只丢标签，
 不丢记录：采集继续，记录仍按规则留存，只是标成「未经判定」。
 
 配置在 `triage.config.json` 的 `analysis` 段：
@@ -264,29 +270,34 @@ python tools\log_triage\cli.py budget           # 立即执行一次清理
   "enabled": true,
   "arm": "claude",          // claude | codex | off
   "model": "opus",
-  "timeout_seconds": 120,
+  "timeout_seconds": 300,
   "interval_seconds": 5,
   "batch": 2,
   "only_rules": []
 }
 ```
 
-分工是：`rules.json` 负责**尽量不漏**地捞候选（命中只表示值得留存，不表示确定是 bug），
-模型负责**粗筛**，给每个候选打 `root-cause / signal / noise / unknown`。所以
-`only_rules` 默认是空列表——**空 = 每个留存事件组都送给模型**。填列表只是一个节流阀，
-在模型调用成本顶不住时才用；注意它会让名单外的规则静默地拿不到标签，新增规则也不会
-自动进入名单。分工如果反过来，只把已知根因的规则送模型，就等于在模型之前先按答案筛
-一遍，捞不到任何新故障。
+顶层的 `workspace` 是 Agent 的工作目录；留空时按 `tools/log_triage` 反推仓库根。
+Agent 只允许 `Read` / `Grep` / `Glob` / `Bash`，明确禁用写文件、编辑和联网，工具调用
+工具调用次数在提示词里约束（30 次以内）。`timeout_seconds` 是硬超时，超时会终止子进程并记为未判定。
 
-标注只写 `kept` 表的新列，**不删除任何记录**：判定成 `noise` 也只是标记，
-删除仍由 10 GB 预算按「已解决优先、最旧优先」决定。
+分工是：`rules.json` 负责**尽量不漏**地捞候选（命中只表示值得留存，不表示确定是 bug），
+Agent 负责**调查**，给每个候选打标签并附上证据。所以 `only_rules` 默认是空列表——
+**空 = 每个留存事件组都送给 Agent**。填列表只是一个节流阀，在调用成本顶不住时才用；
+注意它会让名单外的规则静默地拿不到标签，新增规则也不会自动进入名单。分工如果反过来，
+只把已知根因的规则送模型，就等于在模型之前先按答案筛一遍，捞不到任何新故障。
+
+判定写回 `kept` 的 `agent_*` 列（标签、范围、理由、手臂、置信度、证据 JSON），
+**不删除任何记录**：判定成 `noise` 也只是标记，删除仍由 10 GB 预算按
+「已解决优先、最旧优先」决定。
 
 ### 两个实测坑
 
 - **prompt 必须走 stdin，不能作为命令行参数。** 含中文的多行 prompt 经过
   Windows 的 `.cmd` 包装会被截断，模型会回答「你只发了指令、没有日志」。
-- **必须用空目录作为工作目录并禁用工具。** 否则模型会去翻当前目录的文件，
-  单次调用从 7 秒变成 125 秒。
+- **工作目录和工具必须显式限定。** 早期版本用空目录加禁用工具，是为了让模型别去
+  翻当前目录；现在反过来，必须让它读项目，但要固定 `cwd` 为仓库根，只开只读工具，
+  并在 prompt 里给足语义表和查询命令，否则它会自己乱找，把一次调查拖成十分钟。
 
 
 ## 规则
