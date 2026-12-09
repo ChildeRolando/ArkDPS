@@ -87,6 +87,7 @@ class Analyser:
             summary = self.db.seed_summary(seed['id'])
             if summary is None:
                 self.db.mark_analysis_failed(seed['id'], '摘要缺失')
+                self.db.bump('analysis_failed')
                 self.counts['failed'] += 1
                 worked += 1
                 continue
@@ -100,9 +101,11 @@ class Analyser:
             decision = self.arm.decide(summary)
             if decision is None:
                 self.db.mark_analysis_failed(seed['id'], '模型未给出可用判定')
+                self.db.bump('analysis_failed')
                 self.counts['failed'] += 1
             else:
                 self.db.annotate(seed['id'], decision)
+                self.db.bump('analysed')
                 self.counts['judged'] += 1
             worked += 1
         return worked

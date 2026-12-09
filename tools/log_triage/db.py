@@ -231,6 +231,98 @@ class TriageDB:
     def close(self):
         self.connection.close()
 
+    # --------------------------------------------------------------- counters
+
+    def bump(self, name, amount=1):
+        """Add to a persistent counter. Survives restarts; totals are cumulative."""
+        with self._locked():
+            self.connection.execute(
+                'INSERT INTO state (name, value) VALUES (?, ?) '
+                'ON CONFLICT(name) DO UPDATE SET value = '
+                'CAST(CAST(value AS INTEGER) + ? AS TEXT)',
+                ('counter:' + name, int(amount), int(amount)))
+
+    def counter(self, name):
+        raw = self._get_state('counter:' + name, '0')
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return 0
+
+    def counters(self):
+        names = ('lines_scanned', 'records_ingested', 'errors_found', 'kept_records',
+                 'analysed', 'analysis_failed')
+        return {name: self.counter(name) for name in names}
+
+    def status(self, *, rule_ids=None):
+        """One snapshot of everything an operator wants to see at a glance."""
+        with self._locked():
+            budget = self.budget()
+            annotation = self.annotation_stats()
+            encountered, rules = {}, {}
+            if rule_ids:
+                placeholders = ','.join('?' * len(rule_ids))
+                for row in self.connection.execute(
+                        'SELECT rule, COUNT(*) AS n FROM kept '
+                        'WHERE seed = 1 AND rule IN (%s) GROUP BY rule' % placeholders,
+                        list(rule_ids)):
+                    rules[row['rule']] = row['n']
+            seed_total = self.connection.execute(
+                'SELECT COUNT(*) FROM kept WHERE seed = 1').fetchone()[0]
+            unjudged = self.connection.execute(
+                'SELECT COUNT(*) FROM kept WHERE seed = 1 AND agent_at IS NULL').fetchone()[0]
+            counters = self.counters()
+            resolved = self.connection.execute(
+                'SELECT COUNT(*) FROM kept WHERE resolved = 1').fetchone()[0]
+        return {
+            'counters': counters,
+            'budget': budget,
+            'seeds_total': seed_total,
+            'seeds_unjudged': unjudged,
+            'kept_resolved': resolved,
+            'agent_tags': annotation,
+            'rules_hit': rules,
+            'encountered': encountered,
+        }
+
+    def status_line(self, *, rule_ids=None):
+        """The status as one dense line, for a clocked console panel."""
+        snap = self.status(rule_ids=rule_ids)
+        counters, budget = snap['counters'], snap['budget']
+        mib = 1024 ** 2
+        gib = 1024 ** 3
+        # Use the counter, not the tag histogram: the histogram includes rows
+        # labelled in earlier runs, while this figure means "judged by this
+        # tool's analyser so far".
+        analysed = counters['analysed']
+        if budget['kept_bytes'] >= 100 * mib:
+            permanent = '%.1f MB' % (budget['kept_bytes'] / mib)
+        else:
+            permanent = '%.0f KB' % (budget['kept_bytes'] / 1024.0)
+        if budget['raw_bytes'] >= 100 * mib:
+            temporary = '%.1f MB' % (budget['raw_bytes'] / mib)
+        else:
+            temporary = '%.0f KB' % (budget['raw_bytes'] / 1024.0)
+        return (
+            '扫描 %(lines)d 行 | 入库 %(records)d | 命中错误 %(errors)d | '
+            '留存 %(kept_records)d 条 | 已分析 %(analysed)d 失败 %(failed)d | '
+            '待分析 %(pending)d | 临时 %(temporary)s / %(raw_min).0f 分钟 | '
+            '永久 %(permanent)s（%(pct).1f%% of %(limit_gb).0f GB）'
+            % {
+                'lines': counters['lines_scanned'],
+                'records': counters['records_ingested'],
+                'errors': counters['errors_found'],
+                'kept_records': counters['kept_records'],
+                'analysed': analysed,
+                'failed': counters['analysis_failed'],
+                'pending': snap['seeds_unjudged'],
+                'temporary': temporary,
+                'raw_min': budget['raw_seconds'] / 60.0,
+                'permanent': permanent,
+                'pct': 100.0 * budget['kept_bytes'] / max(budget['kept_limit_bytes'], 1),
+                'limit_gb': budget['kept_limit_bytes'] / gib,
+            })
+
     def __enter__(self):
         return self
 
