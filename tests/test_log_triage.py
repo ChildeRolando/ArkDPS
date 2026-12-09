@@ -376,13 +376,16 @@ def test_config_resolves_relative_paths(tmp_path):
     config_path.write_text(json.dumps({"captures": "caps", "database": "x.db",
                                        "rules": "rules.json"}), encoding="utf-8")
     config = cli_mod.load_config(str(config_path))
-    assert Path(config["captures"]) == tmp_path / "caps"
+    # A single string is normalised to a one-element list.
+    assert config["captures"] == [str(tmp_path / "caps")]
     assert Path(config["database"]) == tmp_path / "x.db"
 
 
 def test_shipped_config_points_at_the_installed_captures():
     config = cli_mod.load_config(str(TOOL_DIR / "triage.config.json"))
-    assert Path(config["captures"]).as_posix().endswith("collector/runtime/captures")
+    assert config["captures"]
+    assert all(Path(path).as_posix().endswith("collector/runtime/captures")
+               for path in config["captures"])
     assert config["raw_seconds"] == 1800
     assert config["alert_bytes"] == 6 * 1024 ** 3
     assert config["limit_bytes"] == 10 * 1024 ** 3
@@ -673,3 +676,139 @@ def test_panel_finish_leaves_the_cursor_below_the_block():
     assert sink.chunks[-1] == "\n"
     assert panel.drawn == 0
     assert panel.last is None
+
+
+# ------------------------------------------------------- discovery & choosing
+
+def _make_build(root, build_name, parts=1, records=3, run_suffix="a"):
+    """Create a fake build tree with a capture directory."""
+    import os
+    captures = Path(root) / build_name / "collector" / "runtime" / "captures"
+    captures.mkdir(parents=True)
+    run = "wpf-20261210-070000-000000-" + run_suffix * 32
+    for index in range(1, parts + 1):
+        path = captures / ("%s-part-%06d.jsonl" % (run, index))
+        with path.open("w", encoding="utf-8", newline="\n") as handle:
+            for n in range(records):
+                handle.write(json.dumps(
+                    {"kind": "lifecycle_observation",
+                     "data": {"kind": "waiting", "sequence": n}},
+                    ensure_ascii=False) + "\n")
+    return captures
+
+
+def test_discovery_finds_builds_by_directory_shape(tmp_path):
+    discovery = _load("discovery")
+    first = _make_build(tmp_path, "Build-A", parts=2)
+    second = _make_build(tmp_path, "Build-B", parts=1)
+    found, truncated = discovery.discover([str(tmp_path)])
+    assert truncated is False
+    paths = {entry["path"] for entry in found}
+    assert str(first) in paths and str(second) in paths
+    entry = next(item for item in found if item["path"] == str(first))
+    assert entry["parts"] == 2
+    assert entry["bytes"] > 0
+
+
+def test_discovery_ignores_unrelated_directories(tmp_path):
+    discovery = _load("discovery")
+    stray = tmp_path / "random" / "captures"
+    stray.mkdir(parents=True)
+    found, _ = discovery.discover([str(tmp_path)])
+    assert found == []
+
+
+def test_discovery_respects_the_depth_cap(tmp_path):
+    discovery = _load("discovery")
+    deep = tmp_path
+    for _ in range(12):
+        deep = deep / "nested"
+    target = deep / "B" / "collector" / "runtime" / "captures"
+    target.mkdir(parents=True)
+    found, _ = discovery.discover([str(tmp_path)], max_depth=4)
+    assert found == []
+
+
+def test_discovery_skips_heavy_unrelated_directories(tmp_path):
+    discovery = _load("discovery")
+    _make_build(tmp_path / "node_modules", "Build-C")
+    found, _ = discovery.discover([str(tmp_path)])
+    assert found == []
+
+
+def test_choice_parser_accepts_ranges_and_keywords():
+    selector = _load("selector")
+    assert selector.parse_choice("1,3", 4) == [0, 2]
+    assert selector.parse_choice("1-3", 4) == [0, 1, 2]
+    assert selector.parse_choice("all", 4) == [0, 1, 2, 3]
+    assert selector.parse_choice("none", 4) == []
+    assert selector.parse_choice("", 4) is None
+    assert selector.parse_choice("9", 4) is None
+    assert selector.parse_choice("abc", 4) is None
+    assert selector.parse_choice("3-1", 4) is None
+
+
+def test_menu_preselects_the_configured_directory(tmp_path):
+    selector = _load("selector")
+    discovery = _load("discovery")
+    first = _make_build(tmp_path, "Build-A")
+    _make_build(tmp_path, "Build-B")
+    found, _ = discovery.discover([str(tmp_path)])
+    out = __import__("io").StringIO()
+    answers = iter([""])
+    chosen = selector.choose(found, input_fn=lambda _p: next(answers),
+                             output=out, configured=[str(first)])
+    assert chosen == [str(first)]
+    assert "*" in out.getvalue()
+
+
+def test_menu_returns_the_directories_the_user_picked(tmp_path):
+    selector = _load("selector")
+    discovery = _load("discovery")
+    _make_build(tmp_path, "Build-A")
+    _make_build(tmp_path, "Build-B")
+    found, _ = discovery.discover([str(tmp_path)])
+    out = __import__("io").StringIO()
+    answers = iter(["2"])
+    chosen = selector.choose(found, input_fn=lambda _prompt: next(answers),
+                             output=out, configured=[])
+    assert len(chosen) == 1
+    assert chosen[0] == found[1]["path"]
+
+
+# ------------------------------------------------------- multi-directory tail
+
+def test_two_builds_with_the_same_part_names_are_both_read(tmp_path):
+    first = _make_build(tmp_path, "Build-A", records=3, run_suffix="a")
+    second = _make_build(tmp_path, "Build-B", records=2, run_suffix="a")
+    database = db.TriageDB(tmp_path / "multi.db", raw_seconds=10 ** 9,
+                           alert_bytes=10 ** 9, limit_bytes=10 ** 9)
+    try:
+        tailer = tailer_mod.Tailer([first, second], database)
+        assert tailer.read_new() == (5, 0)
+        assert database.budget()["raw_records"] == 5
+        # Each directory keeps its own offset, so neither steals the other's.
+        assert tailer_mod.Tailer([first, second], database).read_new() == (0, 0)
+        parts = [row[0] for row in database.connection.execute(
+            "SELECT DISTINCT part FROM raw")]
+        assert len(parts) == 2
+    finally:
+        database.close()
+
+
+def test_single_directory_is_still_accepted(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    write_lines(captures, 1, [sample(1)])
+    assert tailer_mod.Tailer(captures, store).read_new() == (1, 0)
+
+
+def test_config_accepts_a_list_or_a_single_string(tmp_path):
+    single = tmp_path / "single.json"
+    single.write_text(json.dumps({"captures": "caps"}), encoding="utf-8")
+    assert cli_mod.load_config(str(single))["captures"] == [str(tmp_path / "caps")]
+
+    many = tmp_path / "many.json"
+    many.write_text(json.dumps({"captures": ["a", "b"]}), encoding="utf-8")
+    assert cli_mod.load_config(str(many))["captures"] == [
+        str(tmp_path / "a"), str(tmp_path / "b")]

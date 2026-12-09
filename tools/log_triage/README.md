@@ -79,6 +79,47 @@ ArkDPS 日志分诊
 灌转义字符。计数存在数据库里，`watch` 重启后接着累加，不会归零。随时另开窗口
 `cli.py status` 看完整 JSON。
 
+## 采集目录从哪来
+
+每个 ArkDPS 便携包是自包含的：日志目录由**正在运行的那个包**推出
+（`collector/runtime/captures`），所以装了几个版本就有几份互不相干的日志。只盯一个写死的
+路径，等于放弃其它构建的全部证据——而那些正是整文件轮转最先删掉的。
+
+所以启动时是「发现 + 勾选」：
+
+- `watch` 启动会先自动发现，然后列出候选目录让你选：
+
+```
+发现的采集目录（按最近写入排序）：
+   [1] …rkDPS-rc60-diag-build\ArkDPS-win-x64-stwa7zzq  457.3 MB  0 秒前   8 分片  1 个 run
+*  [2] …ers\Roland\Desktop\ArkDPS-1.0.0-rc.60-win-x64    498.5 MB  1 天前   8 分片  1 个 run
+   [3] …1.0.0-rc.60\ArkDPS-1.0.0-rc.60-win-x64\ArkDPS     85.5 MB  1 天前   2 分片  1 个 run
+   [4] …1.0.0-rc.59\ArkDPS-1.0.0-rc.59-win-x64\ArkDPS       7.0 MB  2 天前   1 分片  1 个 run
+
+默认保留上次的选择（2）
+输入编号选择：1,3 / 1-2 / all / none；回车沿用默认。
+```
+
+- `*` 是配置里已选的目录；回车沿用它们，输入编号可改选。选择只对本次运行生效。
+- 不带终端（作为服务、或输出被重定向）时不弹菜单，直接用配置里的目录——服务不能卡在提示上。
+- `cli.py discover` 只列不选，方便先看一眼。
+- `--no-prompt` 跳过菜单。
+
+### 发现的范围与代价
+
+默认只搜桌面、下载、文档这些「人真的会解压便携包」的地方。搜索有深度上限（7 层）和
+10 秒时间预算，并跳过 `node_modules`、`.git`、`Program Files` 这类不可能藏构建的目录。
+超时会明说「结果可能不全」——静默漏掉一个旧构建和它不存在看起来是一样的，那不行。
+
+用 `discover --roots <目录>...` 可以扩大范围，但别直接指向整个盘：扫一个大盘要几分钟，
+菜单等于没用。
+
+### 多个目录同时监视
+
+目录之间完全独立：偏移按「构建名 + 文件名」分别记录，数据库里的 `part` 标识也带构建名。
+两个构建产出同名分片（同名 run、同 part 号）是常态，若只按文件名去重，后一个会被当成
+"已读过"而整份丢弃——实测用两个假构建验证过这一点。
+
 ## 已有日志与重复扫描
 
 采集目录里已存在的文件**会被扫描**：一个全新数据库指向真实 `captures/` 目录，一次
@@ -166,9 +207,10 @@ codex mcp list          # 确认
 ## 命令
 
 ```
-python tools\log_triage\cli.py watch            # 常驻
+python tools\log_triage\cli.py discover         # 列出自动发现的采集目录
+python tools\log_triage\cli.py watch            # 常驻（启动时勾选目录；--no-prompt 跳过）
 python tools\log_triage\cli.py status           # 打印一次当前状态（JSON）
-python tools\log_triage\cli.py import           # 一次性导入（--rescan 从头重读）
+python tools\log_triage\cli.py import           # 一次性导入（--rescan 从头重读，--discover 含全部发现）
 python tools\log_triage\cli.py stats            # 体积与预算
 python tools\log_triage\cli.py search "关键词"   # 检索留存（默认）；--table raw 检索最近窗口
 python tools\log_triage\cli.py episode 1085     # 某条记录的前后文，逐行显示 SHA 是否一致

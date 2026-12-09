@@ -23,7 +23,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import db as _db
+import discovery
 import rules as _rules
+import selector
 from analyser import analyser_from_config
 from keeper import RuleSink
 from tailer import Tailer
@@ -31,7 +33,8 @@ from tailer import Tailer
 CONFIG_NAME = 'triage.config.json'
 
 DEFAULT_CONFIG = {
-    'captures': '',
+    'captures': [],
+    'discover_roots': None,
     'database': 'triage.db',
     'poll_seconds': 10.0,
     'raw_seconds': _db.RAW_SECONDS_DEFAULT,
@@ -57,15 +60,26 @@ def load_config(explicit=None):
         config['_path'] = str(path)
     base = path.parent
 
-    def resolve(name, value):
+    def resolve(value):
         if not value:
             return ''
         candidate = Path(value)
         return str(candidate if candidate.is_absolute() else base / candidate)
 
-    config['captures'] = resolve('captures', config.get('captures'))
-    config['database'] = resolve('database', config['database'])
-    config['rules'] = resolve('rules', config['rules'])
+    # `captures` may be one path or a list; both are normalised to a list.
+    raw_captures = config.get('captures') or []
+    if isinstance(raw_captures, str):
+        raw_captures = [raw_captures] if raw_captures.strip() else []
+    config['captures'] = [resolve(item) for item in raw_captures if item]
+    roots = config.get('discover_roots')
+    if roots is None:
+        config['discover_roots'] = None
+    else:
+        if isinstance(roots, str):
+            roots = [roots]
+        config['discover_roots'] = [resolve(item) for item in roots if item]
+    config['database'] = resolve(config['database'])
+    config['rules'] = resolve(config['rules'])
     return config
 
 
@@ -76,21 +90,52 @@ def open_db(config):
                         limit_bytes=int(config['limit_bytes']))
 
 
-def build_tailer(config, database, rules_path=None):
+def build_tailer(config, database, rules_path=None, captures=None):
     rules = _rules.load_rules(rules_path or config['rules'])
     sink = RuleSink(database, rules, before=int(config['context_before']),
                     after=int(config['context_after']))
-    tailer = Tailer(config['captures'], database,
+    roots = list(config['captures']) if captures is None else list(captures)
+    tailer = Tailer(roots, database,
                     poll_seconds=float(config['poll_seconds']), sink=sink)
     return tailer, sink, rules
 
 
 def require_captures(config):
     if not config['captures']:
-        raise SystemExit('未配置采集目录。在 %s 里写 "captures": "<captures 目录>"'
-                         % config['_path'])
-    if not Path(config['captures']).is_dir():
-        raise SystemExit('采集目录不存在：%s' % config['captures'])
+        raise SystemExit(
+            '未配置采集目录。在 %s 里写 "captures": ["<captures 目录>", ...]，'
+            '或改用 discover_roots 让工具自动发现。' % config['_path'])
+    missing = [path for path in config['captures'] if not Path(path).is_dir()]
+    if missing:
+        raise SystemExit('采集目录不存在：%s' % '、'.join(missing))
+
+
+def resolve_captures(config, *, interactive=None):
+    """Decide which directories to watch for this run.
+
+    Interactive terminals get a menu built from discovery, because more than one
+    build is usually installed and guessing would either miss evidence or drag
+    in stale builds. Without a terminal the configured list is used as-is: a
+    service must never block on a prompt.
+    """
+    if interactive is None:
+        interactive = sys.stdin.isatty()
+    configured = list(config['captures'])
+    roots = config.get('discover_roots')
+    if roots is None:
+        roots = discovery.default_roots()
+    if not interactive:
+        return configured if configured else discovery_roots_only(roots)
+    chosen, candidates = selector.choose_for_run(roots, configured=configured)
+    if chosen:
+        return chosen
+    return discovery_roots_only(roots)
+
+
+def discovery_roots_only(roots):
+    """Everything discovery finds, for non-interactive runs with no config."""
+    entries, _truncated = discovery.discover(roots)
+    return [entry['path'] for entry in entries if entry.get('path')]
 
 
 def status_line(config, database, rules):
@@ -215,9 +260,17 @@ class LivePanel:
 
 def cmd_watch(args):
     config = load_config(args.config)
-    require_captures(config)
+    captures = resolve_captures(config,
+                                interactive=False if args.no_prompt else None)
+    captures = [path for path in captures if Path(path).is_dir()]
+    if not captures:
+        raise SystemExit('没有可监视的采集目录。用 --discover-only 看看自动发现了什么，'
+                         '或在 %s 里配置 captures。' % config['_path'])
+    print('监视 %d 个目录：' % len(captures), flush=True)
+    for path in captures:
+        print('  %s' % path, flush=True)
     with open_db(config) as database:
-        tailer, sink, rules = build_tailer(config, database)
+        tailer, sink, rules = build_tailer(config, database, captures=captures)
         analyser = analyser_from_config(config, database,
                                         on_error=lambda message: print(message, flush=True))
         interactive = sys.stdout.isatty() and not args.once
@@ -230,9 +283,12 @@ def cmd_watch(args):
                                 since=time.monotonic() - started)
 
         def banner():
-            lines = ['监视 %s' % config['captures'],
-                     '数据库 %s' % config['database'],
-                     '出厂规则 %d 条，轮询 %.1f s' % (len(rules), tailer.poll_seconds)]
+            lines = ['监视 %d 个目录' % len(captures)]
+            for path in captures:
+                lines.append('  ' + path)
+            lines.append('数据库 %s' % config['database'])
+            lines.append('出厂规则 %d 条，轮询 %.1f s'
+                         % (len(rules), tailer.poll_seconds))
             if analyser.arm is not None and analyser.arm.available:
                 lines.append('分析手臂 %s/%s，每 %.0f s 取 %d 条'
                              % (analyser.arm.name, analyser.arm.model,
@@ -283,10 +339,29 @@ def cmd_watch(args):
     return 0
 
 
+def cmd_discover(args):
+    """List the capture directories discovery can see, with enough to choose."""
+    config = load_config(args.config)
+    roots = args.roots or config.get('discover_roots') or discovery.default_roots()
+    entries, truncated = discovery.discover(roots, on_error=lambda _e: None)
+    if not entries:
+        print('未发现采集目录。搜索范围：%s' % '、'.join(str(root) for root in roots))
+        return 1
+    configured = {str(Path(path)) for path in config['captures']}
+    for index, entry in enumerate(entries, 1):
+        mark = '*' if str(Path(entry['path'])) in configured else ' '
+        print('%s%s' % (mark, selector._format_row(index, entry)))
+        print('    %s' % entry['path'])
+    if truncated:
+        print('\n（搜索超时，结果可能不全；用 --roots 缩小范围）')
+    print('\n* = 配置里已选。用 --roots 改搜索范围。')
+    return 0
+
+
 def cmd_status(args):
     config = load_config(args.config)
+    rules = _rules.load_rules(config['rules'])
     with open_db(config) as database:
-        _, _, rules = build_tailer(config, database)
         print(json.dumps(database.status(rule_ids=[rule.id for rule in rules]),
                          indent=2, ensure_ascii=False))
     return 0
@@ -319,9 +394,17 @@ def cmd_annotations(args):
 
 def cmd_import(args):
     config = load_config(args.config)
-    require_captures(config)
+    captures = (resolve_captures(config, interactive=False) if args.discover
+                else list(config['captures']))
+    captures = [path for path in captures if Path(path).is_dir()]
+    if not captures:
+        raise SystemExit('没有可导入的采集目录。加 --discover 自动发现，或在 %s 里配置。'
+                         % config['_path'])
+    print('导入 %d 个目录：' % len(captures), flush=True)
+    for path in captures:
+        print('  %s' % path, flush=True)
     with open_db(config) as database:
-        tailer, sink, rules = build_tailer(config, database)
+        tailer, sink, rules = build_tailer(config, database, captures=captures)
         total, kept = tailer.read_new(rescan=args.rescan)
         database.expire_raw()
         database.cleanup_kept()
@@ -422,7 +505,13 @@ def build_parser():
     watch.add_argument('--once', action='store_true', help='只跑一轮')
     watch.add_argument('--status-seconds', type=float, default=5.0,
                        help='状态面板刷新间隔（秒），默认 5')
+    watch.add_argument('--no-prompt', action='store_true',
+                       help='不弹选择菜单，直接用配置里的目录')
     watch.set_defaults(func=cmd_watch)
+
+    disc = sub.add_parser('discover', help='列出自动发现的采集目录')
+    disc.add_argument('--roots', nargs='+', help='搜索起点（默认桌面、下载盘等）')
+    disc.set_defaults(func=cmd_discover)
 
     status = sub.add_parser('status', help='打印一次当前状态（JSON）')
     status.set_defaults(func=cmd_status)
@@ -430,6 +519,8 @@ def build_parser():
     imp = sub.add_parser('import', help='一次性导入现有采集文件')
     imp.add_argument('--rescan', action='store_true',
                      help='忽略已存偏移，从头重读所有文件（去重仍生效）')
+    imp.add_argument('--discover', action='store_true',
+                     help='导入自动发现的全部目录，而不是配置里那几个')
     imp.set_defaults(func=cmd_import)
 
     analyse = sub.add_parser('analyse', help='立即让模型判定未标注的事件组')
