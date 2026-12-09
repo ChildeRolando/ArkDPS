@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -92,6 +93,11 @@ def require_captures(config):
         raise SystemExit('采集目录不存在：%s' % config['captures'])
 
 
+def status_line(config, database, rules):
+    """The one-line status panel, safe to call from any thread."""
+    return database.status_line(rule_ids=[rule.id for rule in rules])
+
+
 def cmd_watch(args):
     config = load_config(args.config)
     require_captures(config)
@@ -107,15 +113,45 @@ def cmd_watch(args):
             print('分析手臂 %s/%s，每 %.0f s 取 %d 条'
                   % (analyser.arm.name, analyser.arm.model, analyser.interval,
                      analyser.batch), flush=True)
+        print('状态面板每 %.0f s 刷新；按 Ctrl+C 停止。' % args.status_seconds,
+              flush=True)
+        stop_panel = threading.Event()
+
+        def panel():
+            # A clocked one-line panel rather than a redrawn screen: the window
+            # may be redirected to a file, and sparse lines stay readable there.
+            # The first line is deliberately delayed one interval so it reflects
+            # an initial pass instead of printing zeros before anything is read.
+            while not stop_panel.wait(args.status_seconds):
+                try:
+                    print(status_line(config, database, rules), flush=True)
+                except Exception as exc:
+                    print('状态面板异常：%s: %s' % (type(exc).__name__, exc), flush=True)
+
+        painter = None
+        if not args.once:
+            painter = threading.Thread(target=panel, name='triage-panel', daemon=True)
+            painter.start()
         try:
             tailer.watch(once=args.once)
         except KeyboardInterrupt:
             print('已停止', flush=True)
         finally:
+            stop_panel.set()
             analyser.stop()
+            print('最终状态：' + status_line(config, database, rules), flush=True)
             if analyser.counts['judged'] or analyser.counts['failed']:
                 print('分析统计：判定 %(judged)d，失败 %(failed)d，跳过 %(skipped)d'
                       % analyser.counts, flush=True)
+    return 0
+
+
+def cmd_status(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        _, _, rules = build_tailer(config, database)
+        print(json.dumps(database.status(rule_ids=[rule.id for rule in rules]),
+                         indent=2, ensure_ascii=False))
     return 0
 
 
@@ -247,7 +283,12 @@ def build_parser():
 
     watch = sub.add_parser('watch', help='常驻监视采集目录')
     watch.add_argument('--once', action='store_true', help='只跑一轮')
+    watch.add_argument('--status-seconds', type=float, default=5.0,
+                       help='状态面板刷新间隔（秒），默认 5')
     watch.set_defaults(func=cmd_watch)
+
+    status = sub.add_parser('status', help='打印一次当前状态（JSON）')
+    status.set_defaults(func=cmd_status)
 
     imp = sub.add_parser('import', help='一次性导入现有采集文件')
     imp.set_defaults(func=cmd_import)

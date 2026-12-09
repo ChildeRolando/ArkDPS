@@ -384,3 +384,78 @@ def test_shipped_config_points_at_the_installed_captures():
     assert config["raw_seconds"] == 1800
     assert config["alert_bytes"] == 6 * 1024 ** 3
     assert config["limit_bytes"] == 10 * 1024 ** 3
+
+
+# ------------------------------------------------------------------- status
+
+def test_counters_are_persistent_and_cumulative(store):
+    store.bump("lines_scanned", 5)
+    store.bump("lines_scanned", 3)
+    assert store.counter("lines_scanned") == 8
+    # A fresh handle on the same file sees the same totals.
+    again = db.TriageDB(store.path, raw_seconds=10 ** 9,
+                        alert_bytes=10 ** 9, limit_bytes=10 ** 9)
+    try:
+        assert again.counter("lines_scanned") == 8
+    finally:
+        again.close()
+
+
+def test_unknown_counter_reads_as_zero(store):
+    assert store.counter("never_set") == 0
+
+
+def test_counters_report_every_documented_name(store):
+    assert set(store.counters()) == {
+        "lines_scanned", "records_ingested", "errors_found", "kept_records",
+        "analysed", "analysis_failed"}
+
+
+def test_status_reports_both_storages_and_queue(store):
+    raw = b'{"kind":"x","pad":"gap"}'
+    store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": 1,
+                   "kind": "lifecycle_observation", "signal": "gap", "utc": None,
+                   "raw": raw, "record": {}}])
+    store.keep_ids([1], rule="battle-object-class-mismatch", before=0, after=0)
+    status = store.status(rule_ids=["battle-object-class-mismatch"])
+    assert status["seeds_total"] == 1
+    assert status["seeds_unjudged"] == 1
+    assert status["rules_hit"] == {"battle-object-class-mismatch": 1}
+    assert status["budget"]["raw_records"] == 1
+    assert status["budget"]["kept_records"] == 1
+
+
+def test_status_line_contains_every_figure_an_operator_asks_for(store):
+    store.bump("lines_scanned", 1200)
+    store.bump("records_ingested", 900)
+    store.bump("errors_found", 3)
+    store.bump("kept_records", 40)
+    store.bump("analysed", 25)
+    line = store.status_line()
+    for fragment in ("1200", "900", "40", "25", "临时", "永久", "待分析"):
+        assert fragment in line, fragment
+
+
+def test_tailer_advances_scan_and_ingest_counters(tmp_path, store):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    write_lines(captures, 1, [sample(1), obs("waiting"), obs("waiting")])
+    tailer_mod.Tailer(captures, store).read_new()
+    assert store.counter("lines_scanned") == 3
+    assert store.counter("records_ingested") == 3
+    # Re-reading the same file must not inflate the counters.
+    tailer_mod.Tailer(captures, store).read_new()
+    assert store.counter("lines_scanned") == 3
+
+
+def test_keeper_advances_error_and_kept_counters(tmp_path, store):
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
+    sink = keeper_mod.RuleSink(store, rules, before=1, after=1)
+    write_lines(tmp_path, 1, [
+        obs("gap", read_error={"type": "SnapshotGap",
+                               "message": "battle_object_class_mismatch"}),
+        obs("waiting"),
+    ])
+    tailer_mod.Tailer(tmp_path, store, sink=sink).read_new()
+    assert store.counter("errors_found") == 1
+    assert store.counter("kept_records") >= 2

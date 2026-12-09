@@ -51,12 +51,15 @@ class RuleSink:
             labels[raw_id] = (rule.id, '; '.join(h.note for h in hits if h.note) or None)
         if not seeds:
             return 0
+        self.db.bump('errors_found', len(seeds))
         try:
             kept = self.db.keep_ids(seeds, before=self.before, after=self.after,
                                     labels=labels)
         except Exception as exc:
             self._report(exc)
             return 0
+        if kept:
+            self.db.bump('kept_records', kept)
         self.kept_total += kept
         return kept
 

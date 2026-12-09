@@ -41,6 +41,25 @@ python tools\log_triage\cli.py import
 
 `kept` 超 10 GB 时按「先删已解决、同组最旧优先」清理；未解决的证据最后才动。
 
+## 实时状态面板
+
+`watch` 运行时会每隔几秒打印一行状态（默认 5 秒，`--status-seconds` 可调）：
+
+```
+扫描 120430 行 | 入库 98450 | 命中错误 7 | 留存 1850 条 | 已分析 5 失败 0 |
+待分析 2 | 临时 118.3 MB / 30 分钟 | 永久 412.6 MB（4.0% of 10 GB）
+```
+
+- **扫描 / 入库**：读过的原始行数、去重后真正写进 `raw` 的记录数（同一行重读不重复计）
+- **命中错误**：被规则判为值得留存的事件组数
+- **留存**：`kept` 里累计写入的行数（含上下文行）
+- **已分析 / 失败 / 待分析**：模型判定的成功、失败、排队数
+- **临时**：`raw` 当前占盘与过期窗口
+- **永久**：`kept` 当前占盘，以及相对 10 GB 预算的比例
+
+运行结束后会再打印一行「最终状态」。计数存在数据库里，`watch` 重启后接着累加，
+不会归零。随时另开一个窗口 `cli.py status` 看完整 JSON。
+
 ## 数据库在哪
 
 **不在仓库里。** 采集日志每分钟 61 MB、`kept` 预算到 10 GB，放在工作树里会让 git、
@@ -117,6 +136,7 @@ codex mcp list          # 确认
 
 ```
 python tools\log_triage\cli.py watch            # 常驻
+python tools\log_triage\cli.py status           # 打印一次当前状态（JSON）
 python tools\log_triage\cli.py import           # 一次性导入
 python tools\log_triage\cli.py stats            # 体积与预算
 python tools\log_triage\cli.py search "关键词"   # 检索留存（默认）；--table raw 检索最近窗口

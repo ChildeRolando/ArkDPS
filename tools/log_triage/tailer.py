@@ -129,6 +129,7 @@ class Tailer:
         match = CAPTURE_NAME.fullmatch(key)
         run = match.group('run') if match else key
         rows = []
+        scannable = 0
         line_no = int(cursor.get('line', 0))
         with path.open('rb') as stream:
             stream.seek(start)
@@ -150,6 +151,7 @@ class Tailer:
                     continue
                 row = make_row(line, run=run, part=key, line_no=line_no)
                 line_no += 1
+                scannable += 1
                 cursor['offset'] = stream.tell()
                 cursor['line'] = line_no
                 if row is not None:
@@ -157,12 +159,16 @@ class Tailer:
 
         cursor['size'] = size
         self.offsets[key] = cursor
+        if scannable:
+            self.db.bump('lines_scanned', scannable)
         if not rows:
             return 0, 0
         return self._ingest(rows)
 
     def _ingest(self, rows):
         inserted = self.db.ingest(rows)
+        if inserted:
+            self.db.bump('records_ingested', len(inserted))
         if not inserted:
             return len(rows), 0
         kept = 0
