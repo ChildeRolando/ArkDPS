@@ -80,15 +80,36 @@ raw = zlib.decompress(body)          # 原始行，可校验 sha256(raw) == sha
 只有一种情况：让**另一个 Agent 会话**自主检索，而不是你自己写脚本。MCP 是模型客户端
 连上来的协议；自己的分析脚本读 SQLite 更直接。
 
-要注册，在 `C:\Users\Roland\.claude.json` 的 `mcpServers` 加：
+### Claude Code
+
+在 `C:\Users\Roland\.claude.json` 的顶层 `mcpServers` 加：
 
 ```json
 "arkdps-log-triage": {
   "type": "stdio",
-  "command": "<python.exe 绝对路径>",
-  "args": ["<仓库>\\tools\\log_triage\\mcp_server.py"]
+  "command": "F:/Code/python/python.exe",
+  "args": ["<仓库>/tools/log_triage/mcp_server.py"],
+  "env": {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 }
 ```
+
+改完要重启 Claude Code 才会加载。
+
+### Codex
+
+```bash
+codex mcp add arkdps-log-triage \
+  --env PYTHONIOENCODING=utf-8 --env PYTHONUTF8=1 \
+  -- "<python.exe>" "<仓库>/tools/log_triage/mcp_server.py"
+codex mcp list          # 确认
+```
+
+它写进 `~/.codex/config.toml` 的 `[mcp_servers.arkdps-log-triage]`。
+
+### 解释器
+
+服务只用标准库（`sqlite3` 含 FTS5），任何 3.10+ 的 CPython 都能跑。选一个不随发行包
+更新而消失的解释器，不要用便携包内的 `python\python.exe`。
 
 工具：`search` / `episode` / `timeline` / `stats` / `promote` / `mark` / `alerts`。
 
