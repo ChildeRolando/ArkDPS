@@ -736,6 +736,45 @@ def test_discovery_skips_heavy_unrelated_directories(tmp_path):
     assert found == []
 
 
+def test_default_roots_are_the_configured_working_directories(tmp_path):
+    discovery = _load("discovery")
+    first = tmp_path / "one"
+    second = tmp_path / "two"
+    first.mkdir()
+    second.mkdir()
+    original = discovery.DEFAULT_ROOTS
+    discovery.DEFAULT_ROOTS = (str(first), str(second), str(tmp_path / "missing"))
+    try:
+        roots = discovery.default_roots()
+    finally:
+        discovery.DEFAULT_ROOTS = original
+    assert roots == [first, second]
+
+
+def test_one_dead_root_does_not_hide_a_live_one(tmp_path):
+    discovery = _load("discovery")
+    build = _make_build(tmp_path, "Build-A")
+    found, truncated = discovery.discover(
+        [str(tmp_path / "does-not-exist"), str(tmp_path)])
+    assert truncated is False
+    assert {entry["path"] for entry in found} == {str(build)}
+
+
+def test_a_build_is_found_below_a_name_matched_container(tmp_path):
+    discovery = _load("discovery")
+    container = tmp_path / "arkdps-workspace"
+    inner = container / "task" / "workdir"
+    build = inner / "ArkDPS" / "collector" / "runtime" / "captures"
+    build.mkdir(parents=True)
+    run = "wpf-20261210-070000-000000-" + "a" * 32
+    (build / ("%s-part-000001.jsonl" % run)).write_text(
+        json.dumps({"kind": "lifecycle_observation"}) + "\n", encoding="utf-8")
+    # The container matches by name at depth 0 and stops the shallow hunt;
+    # the journal is several levels down, so stage two has to find it.
+    found, _ = discovery.discover([str(tmp_path)])
+    assert [entry["path"] for entry in found] == [str(build)]
+
+
 def test_choice_parser_accepts_ranges_and_keywords():
     selector = _load("selector")
     assert selector.parse_choice("1,3", 4) == [0, 2]

@@ -120,12 +120,14 @@ def choose(candidates, *, input_fn=None, output=None, configured=None):
     return list(configured or [])
 
 
-def choose_for_run(roots, *, configured=None, input_fn=None, output=None):
+def choose_for_run(roots, *, configured=None, input_fn=None, output=None,
+                   budget_seconds=8.0):
     """Discover then ask. Falls back to ``configured`` without a terminal."""
     configured = list(configured or [])
     if not sys.stdin.isatty():
         return configured, []
-    candidates, truncated = discovery.discover(roots, on_error=lambda _e: None)
+    candidates, truncated = discovery.discover(
+        roots, budget_seconds=budget_seconds, on_error=lambda _e: None)
     if not candidates:
         return configured, []
     if truncated and output is not None:
