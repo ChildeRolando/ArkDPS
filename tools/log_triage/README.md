@@ -41,6 +41,57 @@ python tools\log_triage\cli.py import
 
 `kept` 超 10 GB 时按「先删已解决、同组最旧优先」清理；未解决的证据最后才动。
 
+## 数据库在哪
+
+**不在仓库里。** 采集日志每分钟 61 MB、`kept` 预算到 10 GB，放在工作树里会让 git、
+备份和磁盘清理都很难受。`triage.config.json` 的 `database` 是绝对路径，指向仓库之外的
+独立目录；换机器只改这一行。`triage.db` 与 `ALERT.json` 不进版本库。
+
+## 拿筛选结果做进一步分析
+
+直接读 SQLite 就行，**不需要 MCP**：
+
+```python
+import sqlite3, zlib
+db = sqlite3.connect(r"<triage.config.json 里的 database>")
+for row in db.execute("SELECT id, kind, rule, agent_tag, agent_reason FROM kept "
+                      "WHERE seed = 1 AND agent_tag = 'root-cause'"):
+    print(row)
+
+body, sha = db.execute("SELECT body, sha FROM kept WHERE id = ?", (201,)).fetchone()
+raw = zlib.decompress(body)          # 原始行，可校验 sha256(raw) == sha
+```
+
+`kept` 的关键列：
+
+| 列 | 含义 |
+| --- | --- |
+| `seed` | 1 = 规则真正命中的记录，0 = 它的上下文行 |
+| `rule` | 命中的规则 id（只有 seed 有） |
+| `agent_tag` / `agent_keep` | 模型判定的标签与留存建议 |
+| `agent_before` / `agent_after` | 模型建议的留存范围 |
+| `agent_reason` | 模型给的一句话理由 |
+| `resolved` | 已解决状态，预算清理时优先删 |
+| `body` | zlib 压缩的原始行 |
+| `sha` | 原始行 SHA-256，用于验证未被改写 |
+
+## MCP 什么时候才需要
+
+只有一种情况：让**另一个 Agent 会话**自主检索，而不是你自己写脚本。MCP 是模型客户端
+连上来的协议；自己的分析脚本读 SQLite 更直接。
+
+要注册，在 `C:\Users\Roland\.claude.json` 的 `mcpServers` 加：
+
+```json
+"arkdps-log-triage": {
+  "type": "stdio",
+  "command": "<python.exe 绝对路径>",
+  "args": ["<仓库>\\tools\\log_triage\\mcp_server.py"]
+}
+```
+
+工具：`search` / `episode` / `timeline` / `stats` / `promote` / `mark` / `alerts`。
+
 ## 命令
 
 ```
@@ -117,20 +168,6 @@ python tools\log_triage\cli.py budget           # 立即执行一次清理
 
 **规则命中只表示「值得保留」，不表示「这一定是 BUG」。**
 
-## 给 Agent 用（MCP）
-
-`mcp_server.py` 是手写 stdio JSON-RPC 服务，不需要任何第三方包。注册到
-`C:\Users\Roland\.claude.json` 的 `mcpServers`：
-
-```json
-"arkdps-log-triage": {
-  "type": "stdio",
-  "command": "<python.exe 绝对路径>",
-  "args": ["<仓库>\\tools\\log_triage\\mcp_server.py"]
-}
-```
-
-工具：`search` / `episode` / `timeline` / `stats` / `promote` / `mark` / `alerts`。
 `promote` 与 `mark` 是仅有的两个写操作；预算清理不暴露给 Agent，由服务自己跑。
 
 ## 边界
