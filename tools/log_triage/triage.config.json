@@ -5,6 +5,7 @@
   ],
   "discover_roots": null,
   "discover_seconds": 8.0,
+  "workspace": null,
   "database": "D:/ArkDPS-Triage/triage.db",
   "poll_seconds": 10.0,
   "raw_seconds": 1800,
@@ -17,7 +18,7 @@
     "enabled": true,
     "arm": "claude",
     "model": "opus",
-    "timeout_seconds": 120,
+    "timeout_seconds": 300,
     "interval_seconds": 5,
     "batch": 2,
     "only_rules": []

@@ -179,6 +179,8 @@ class TriageDB:
                 agent_reason TEXT,
                 agent_arm    TEXT,
                 agent_at     REAL,
+                agent_confidence REAL,
+                agent_evidence   TEXT,
                 resolved  INTEGER NOT NULL DEFAULT 0,
                 kept_at   REAL    NOT NULL
             );
@@ -235,7 +237,9 @@ class TriageDB:
         for column, decl in (('agent_tag', 'TEXT'), ('agent_keep', 'INTEGER'),
                              ('agent_before', 'INTEGER'), ('agent_after', 'INTEGER'),
                              ('agent_reason', 'TEXT'), ('agent_arm', 'TEXT'),
-                             ('agent_at', 'REAL'), ('seed', 'INTEGER NOT NULL DEFAULT 0')):
+                             ('agent_at', 'REAL'), ('agent_confidence', 'REAL'),
+                             ('agent_evidence', 'TEXT'),
+                             ('seed', 'INTEGER NOT NULL DEFAULT 0')):
             if column not in kept_columns:
                 self.connection.execute(
                     'ALTER TABLE kept ADD COLUMN %s %s' % (column, decl))
@@ -671,15 +675,23 @@ class TriageDB:
         with self._locked():
             db = self.connection
             now = time.time()
+            extras = {key: decision.get(key) for key in
+                      ('cause', 'evidence', 'related_ids', 'model', 'elapsed_seconds')
+                      if decision.get(key) is not None}
+            evidence = json.dumps(extras, ensure_ascii=False) if extras else None
+            confidence = decision.get('confidence')
+            if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+                confidence = None
             db.execute('BEGIN IMMEDIATE')
             try:
                 changed = db.execute(
                     'UPDATE kept SET agent_tag = ?, agent_keep = ?, agent_before = ?, '
-                    'agent_after = ?, agent_reason = ?, agent_arm = ?, agent_at = ? '
-                    'WHERE id = ?',
+                    'agent_after = ?, agent_reason = ?, agent_arm = ?, agent_at = ?, '
+                    'agent_confidence = ?, agent_evidence = ? WHERE id = ?',
                     (decision['tag'], 1 if decision['keep'] else 0,
                      int(decision['before']), int(decision['after']),
-                     decision['reason'], decision.get('arm'), now, int(seed_id))).rowcount
+                     decision['reason'], decision.get('arm'), now,
+                     confidence, evidence, int(seed_id))).rowcount
                 db.execute('COMMIT')
             except Exception:
                 db.execute('ROLLBACK')
@@ -761,6 +773,58 @@ class TriageDB:
                     'text': raw.decode('utf-8', 'replace'),
                 })
             return {'seed': int(raw_id), 'table': table, 'records': records}
+
+    def kept_context(self, kept_id, *, before=40, after=40, max_chars=4000):
+        """Full original records around a kept row, for an investigating agent.
+
+        ``episode`` shows the kept projection, which truncates each signal to a
+        couple of hundred characters. An agent needs the original JSON to read
+        ``read_error.diagnostic`` and friends. Prefer the ``raw`` table (the
+        exact part/line_no window); once raw has expired, fall back to the kept
+        rows of the same run so old seeds can still be investigated.
+        """
+        with self._locked():
+            kept = self.connection.execute(
+                'SELECT id, run, part, line_no FROM kept WHERE id = ?',
+                (int(kept_id),)).fetchone()
+            if kept is None:
+                return None
+            rows = self.connection.execute(
+                'SELECT id, part, line_no, kind, utc, body, sha FROM raw '
+                'WHERE part = ? AND line_no BETWEEN ? AND ? ORDER BY line_no',
+                (kept['part'], int(kept['line_no']) - int(before),
+                 int(kept['line_no']) + int(after))).fetchall()
+            source = 'raw'
+            if not rows:
+                # raw keeps 30 minutes; kept is the permanent copy. Its ids are
+                # a different sequence, so this window is anchored on the seed's
+                # kept id instead of the original line number.
+                rows = self.connection.execute(
+                    'SELECT id, part, line_no, kind, utc, body, sha FROM kept '
+                    'WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id',
+                    (kept['run'], int(kept_id) - int(before),
+                     int(kept_id) + int(after))).fetchall()
+                source = 'kept'
+            records = []
+            for row in rows:
+                raw = decompress(row['body'])
+                text = raw.decode('utf-8', 'replace')
+                if len(text) > max_chars:
+                    text = text[:max_chars] + '…（已截断）'
+                is_seed = (row['id'] == kept['id'] if source == 'kept'
+                           else row['line_no'] == kept['line_no'])
+                records.append({
+                    'id': row['id'],
+                    'line_no': row['line_no'],
+                    'kind': row['kind'],
+                    'utc': row['utc'],
+                    'is_seed': is_seed,
+                    'verified': line_sha(raw) == row['sha'],
+                    'text': text,
+                })
+            return {'seed': int(kept_id), 'run': kept['run'],
+                    'part': kept['part'], 'line_no': kept['line_no'],
+                    'source': source, 'records': records}
 
     def timeline(self, since=None, until=None, *, limit=500, table='kept'):
         with self._locked():
