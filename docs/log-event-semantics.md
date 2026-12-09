@@ -140,6 +140,10 @@ python tools/log_triage/cli.py search "battle_object_class_mismatch" --table raw
 python tools/log_triage/cli.py search "gap" --table kept
 ```
 
+同一份数据也可以开网页控制台看：`start-triage-gui.cmd`（或
+`python tools/log_triage/gui.py --open`）。事件组页的“上下文窗口”与 `context` 等价，
+“原始记录”把同一条记录格式化成缩进 JSON；`--no-watch` 用来只看已有数据库。
+
 `context` 按 seed 的 `part` + `line_no` 找到**原始记录**窗口并打印完整 JSON（单条超过
 `--max-chars` 才截断），是判断“日志原话”的首选。`raw` 只保留 30 分钟；过期后它会自动
 退回 `kept` 里同 run 的留存副本并在输出里注明。需要自定义查询时直接开只读连接：

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ArkDPS 日志分诊</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <header class="topbar">
+    <a class="brand" href="#/status" aria-label="ArkDPS 日志分诊，回到运行状态">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 13h4l2.5-7 3 14 3-9 2.5 4 4-.5"></path>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <strong>日志分诊</strong>
+        <small>ArkDPS · 本地控制台</small>
+      </span>
+    </a>
+
+    <nav class="tabs" aria-label="视图">
+      <a class="tab" href="#/status" data-view="status">运行状态</a>
+      <a class="tab" href="#/seeds" data-view="seeds">事件组</a>
+    </nav>
+
+    <div class="conn" id="conn" role="status" aria-live="polite" aria-atomic="true">
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span id="conn-text">正在连接…</span>
+    </div>
+  </header>
+
+  <div class="flash" id="flash" role="alert" hidden></div>
+
+  <main id="main">
+    <noscript>
+      <p class="notice">控制台需要 JavaScript。数据仍可用 <code>cli.py status</code>、
+        <code>cli.py search</code> 查看。</p>
+    </noscript>
+    <!-- ---------------------------------------------------------- status -->
+    <section class="view" id="view-status" hidden aria-labelledby="status-title">
+      <div class="view-head">
+        <div>
+          <h1 id="status-title">运行状态</h1>
+          <p class="lede">规则在写入路径上留存证据，分析 Agent 异步补标签。这里读的是同一条流水线。</p>
+        </div>
+        <p class="head-meta" id="status-meta" role="status" aria-live="polite" aria-atomic="true"></p>
+      </div>
+
+      <div class="kpi-grid" id="kpis"></div>
+
+      <div class="grid-2">
+        <section class="card" aria-labelledby="agent-title">
+          <header class="card-head">
+            <h2 id="agent-title">分析 Agent</h2>
+            <span class="pill" id="agent-pill">—</span>
+          </header>
+          <div id="agent-body" class="agent-body"></div>
+        </section>
+
+        <section class="card" aria-labelledby="storage-title">
+          <header class="card-head">
+            <h2 id="storage-title">存储预算</h2>
+            <span class="pill" id="storage-pill">—</span>
+          </header>
+          <div id="storage-body" class="storage-body"></div>
+        </section>
+      </div>
+
+      <div class="grid-2">
+        <section class="card" aria-labelledby="tags-title">
+          <header class="card-head">
+            <h2 id="tags-title">判定分布</h2>
+            <span class="pill subtle" id="tags-pill">—</span>
+          </header>
+          <div id="tags-body" class="tags-body"></div>
+        </section>
+
+        <section class="card" aria-labelledby="captures-title">
+          <header class="card-head">
+            <h2 id="captures-title">监视目录</h2>
+            <span class="pill subtle" id="captures-pill">—</span>
+          </header>
+          <div id="captures-body" class="captures-body"></div>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="recent-title">
+        <header class="card-head">
+          <h2 id="recent-title">最新事件组</h2>
+          <a class="link-more" href="#/seeds">查看全部 →</a>
+        </header>
+        <ul class="recent-list" id="recent-list"></ul>
+      </section>
+    </section>
+
+    <!-- ----------------------------------------------------------- seeds -->
+    <section class="view" id="view-seeds" hidden aria-labelledby="seeds-title">
+      <div class="view-head">
+        <div>
+          <h1 id="seeds-title">事件组</h1>
+          <p class="lede">一个事件组是一段被规则命中的日志及其上下文。Agent 的判定只是线索，证据永远保留。</p>
+        </div>
+        <p class="head-meta" id="seeds-meta" role="status" aria-live="polite" aria-atomic="true"></p>
+      </div>
+
+      <div class="split">
+        <div class="card list-card">
+          <div class="filters" id="tag-filters" role="group" aria-label="按判定筛选"></div>
+
+          <div class="search-row">
+            <label class="search">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4.2-4.2"></path>
+              </svg>
+              <input id="seed-search" type="search" autocomplete="off" spellcheck="false"
+                     placeholder="搜索信号、规则或运行 ID（/ 聚焦）" aria-label="搜索事件组">
+            </label>
+            <label class="rule-select">
+              <span class="visually-hidden">按规则筛选</span>
+              <select id="rule-filter" aria-label="按规则筛选"></select>
+            </label>
+          </div>
+
+          <p class="list-meta" id="seed-count" role="status" aria-live="polite" aria-atomic="true"></p>
+          <ul class="seed-list" id="seed-list" aria-label="事件组列表"></ul>
+          <div class="list-foot" id="list-foot"></div>
+        </div>
+
+        <div class="card detail-card" id="seed-detail" role="region" aria-label="事件组详情" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>本地控制台，仅监听回环地址 · 数据库 <code id="foot-db">—</code></span>
+    <span class="foot-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换事件组 · <kbd>/</kbd> 搜索</span>
+  </footer>
+</body>
+</html>
