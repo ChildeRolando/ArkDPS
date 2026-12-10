@@ -331,9 +331,14 @@ def test_round_origin_cannot_discard_a_mixed_scope_prefix(tmp_path, monkeypatch,
     # Its owner was never installed; no new baseline may ACK it away. With a
     # retained owner the proof now reaches the record identity check instead
     # of stopping at the owner gate; the rejection is the same property.
-    with pytest.raises(StreamGap, match='retained partial event'):
+    with pytest.raises(StreamGap, match='retained partial event') as failure:
         enter_late(tmp_path, prefix_fault=None if origin_present else 'absent',
                    unadmitted_prefix=True)
+    if origin_present:
+        detail = failure.value.partial_prefix_failure
+        assert detail['condition'] == 'scope_identity'
+        assert detail['expected_sequence'] == detail['actual_sequence'] == 5
+        assert (detail['after'], detail['through'], detail['record_count']) == (4, 7, 3)
     source = seen[-1]
     assert source.ack == 4
     retained = [event for event in source.battle.records if event['sequence'] > source.ack]

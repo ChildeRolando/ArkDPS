@@ -864,11 +864,13 @@ def sanitize_partial_prefix_failure(value):
 
 
 def _annotate_partial_prefix_failure(error, record, *, number, after, through, records,
-        frame, when, sample, evidence, identity, scope):
+        frame, when, sample, evidence, identity, scope, scope_mismatch=False):
     """Only called after the original guard fails, from already-owned values."""
     from autochess_context import native_autochess_event_identity
     if not isinstance(record, dict):
         condition = 'record_shape'
+    elif scope_mismatch:
+        condition = 'scope_stamp_invalid' if native_autochess_event_identity(record) is None else 'scope_identity'
     elif type(record.get('sequence')) is not int or record['sequence'] != number:
         condition = 'sequence'
     elif type(record.get('frame')) is not int:
@@ -1960,8 +1962,19 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
             if resetting and number == reset_point['sequence'] + 1:
                 frame, when = 0, 0
             identity_at_record = native_autochess_event_identity(record)
-            if resetting and (number <= reset_point['sequence']) != (identity_at_record == scope):
-                raise ValueError('reset prefix crosses an unproved clock/scope boundary')
+            if resetting:
+                before_zero = number <= reset_point['sequence']
+                expected_scope = scope if before_zero else current_scope
+                if identity_at_record != expected_scope:
+                    if closed_reset:
+                        owner = old if before_zero else sample['autochess_context']
+                        raise _annotate_partial_prefix_failure(
+                            StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                            number=number, after=after, through=window_through, records=window_records,
+                            frame=frame, when=when, sample=sample, evidence=evidence,
+                            identity=_autochess_scope_accounts(owner, require_match=False, phases=None),
+                            scope=expected_scope, scope_mismatch=True)
+                    raise ValueError('reset prefix crosses an unproved clock/scope boundary')
             if identity_at_record == current_scope:
                 suffix = True
             elif identity_at_record != scope or suffix:
@@ -1991,6 +2004,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,
                     upper_clock=reset_point['previous_clock'] if resetting else sample, resetting=resetting)
     except (KeyError, TypeError, ValueError, AttributeError) as error:
+        if closed_reset and isinstance(error, StreamGap):
+            raise
         raise StreamGap('invalid retained combat successor tail') from error
 
 
