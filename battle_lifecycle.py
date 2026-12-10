@@ -1408,22 +1408,25 @@ class BattleFeed:
                 tail_sample['native_session'] = sample['session']
                 tail_sample['session'] = f'{self.id}:{published_generation}'
                 tail_owner = None
-                retained = _retained_capture_owner(published_capture, published_event_mark)
-                if tail_scope_candidate and retained is not None:
+                retained = (_retained_capture_owner(published_capture, published_event_mark)
+                            if tail_scope_candidate else None)
+                if retained is not None and not published_capture.closed:
                     tail_owner = dict(previous_sample=retained['sample'],
                                       accepted_mark=retained['mark'])
                     origin = getattr(published_capture, 'scope_successor_origin_mark', None)
                     if origin is not None:
                         tail_owner['previous_cursor'] = dict(sequence=stream.sequence, frame=stream.frame,
                             game_time=stream.game_time, origin_mark=deepcopy(origin))
+                # A closed consumer cannot ingest another tail. Its last accepted
+                # sample can still prove receipts preceding the new owner's first hit.
                 bounded = read_partial_scope_prefix(observer, stream.sequence, bounded, tail_sample,
-                    cursor_lifetime=self._acquiring_cursor[1], successor_tail=tail_owner)
+                    cursor_lifetime=self._acquiring_cursor[1], successor_tail=tail_owner,
+                    previous=retained if published_capture.closed else None)
                 if 'scope_successor_tail' in bounded and tail_owner is not None:
                     observation = self._emit('preparing', tail_sample, roster,
                         reason='awaiting_round_start', events=bounded, observer=observer)
                     return replace(observation, generation=published_generation)
-                # Every retained record is independently proved current-scope;
-                # late/continuous-clock combat remains a real partial start.
+                # The current-scope suffix starts a partial capture in the new generation.
                 events, preparing = bounded, False
 
         # Preparation has no owner baseline. Keep the observer attached and

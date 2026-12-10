@@ -11,6 +11,7 @@ import pytest
 
 from battle_lifecycle import BattleSessions
 from capture_battles import observation_from_json
+from event_capture import CaptureRetry
 from event_probe import StreamGap
 from test_autochess_scope_end import OwnedScopeEnd, old_local
 
@@ -132,7 +133,7 @@ def test_defense_assist_cross_scope_collection_mode_is_a_new_owner(platform):
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
-def test_defense_assist_true_missing_record_keeps_raw_prefix_and_ack(platform):
+def test_defense_assist_recovers_closed_capture_after_missing_page(platform):
     case = OwnedScopeEnd(platform, phase=4, mode='all')
     source = case.fixture
     case.advance(1.25, amount=75)
@@ -147,6 +148,30 @@ def test_defense_assist_true_missing_record_keeps_raw_prefix_and_ack(platform):
     assert source.runtime.sessions.adapter.event_stream.sequence == commits[-1]
     assert source.runtime.display_sample()['multiplayer']['players'][2]['observed_damage'] == 300
     assert source.runtime.sessions.event_status == 'gap'
+
+    install_range_reader(case)
+    with pytest.raises(CaptureRetry, match='awaits its current-scope head'):
+        source.poll()
+    assert source.commits == commits
+    case.advance(1.75, amount=75)
+    recovered = source.poll()
+    sessions = source.runtime.sessions
+    assert recovered.kind == 'sample' and sessions.event_status == 'recording'
+    assert source.commits[-1] == commits[-1] + 2
+    assert sessions.adapter.event_stream.baseline_sequence == commits[-1] + 1
+    archive, = sessions.pop_archives()
+    assert archive['event_status'] == 'gap' and old_local(archive)['observed_damage'] == 300
+    source.poll()
+    player = sessions.multiplayer.result()['players'][2]
+    assert player['observed_damage'] == 75 and player['coverage_complete'] is False
+    assert sessions.adapter.statistics.event_coverage_broken
+
+    replay = BattleSessions(recovered.feed)
+    for observation in case.records:
+        assert replay.consume(observation_from_json(asdict(observation)))
+    assert list(replay.pop_archives()) == [archive]
+    assert replay.multiplayer.result() == sessions.multiplayer.result()
+    assert replay.adapter.event_stream.sequence == source.commits[-1]
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
