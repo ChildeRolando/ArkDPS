@@ -65,6 +65,13 @@ def test_retained_owner_accepts_a_transition_frame():
     assert owner is not None and owner[0]['phase'] == 7
 
 
+@pytest.mark.parametrize('phase', ['acquisition', 'pending_prefix', 'accepted_before_acquisition'])
+def test_cursor_lifetime_gap_keeps_its_reason_across_phases(phase):
+    with pytest.raises(probe.StreamGap) as caught:
+        probe.check_cursor_lifetime(object(), object(), phase=phase)
+    assert probe.stream_gap_failure_context(caught.value, 'acquire')['reason'] == 'cursor_lifetime'
+
+
 def test_reason_map_classifies_every_raise_site():
     import re
     from pathlib import Path

@@ -129,7 +129,8 @@ def check_cursor_lifetime(probe, lifetime, *, phase='acquisition'):
         detail = dict(version=1, reason='cursor_lifetime_changed', phase=phase,
                       owner_matches=True, observer_present=probe is not None,
                       expected_present=lifetime is not None, actual_present=actual is not None)
-        error = StreamGap('event probe cursor lifetime changed during acquisition; phase=' + phase)
+        # The phase travels in cursor_failure; keep the classification key stable.
+        error = StreamGap('event probe cursor lifetime changed during acquisition')
         error.cursor_failure = detail
         raise error
 
@@ -690,7 +691,7 @@ _STREAM_GAP_REASONS = {
     'unregistered host event probe contract': 'contract_unregistered',
     'unsupported event probe contract': 'contract_unsupported',
     'native PC probe contract cannot weaken verified proof': 'contract_weakened',
-    'event probe cursor lifetime changed during acquisition; phase=': 'cursor_lifetime',
+    'event probe cursor lifetime changed during acquisition': 'cursor_lifetime',
     'invalid native battle-start producer fence': 'battle_start_fence',
     'incomplete native battle-start prefix': 'battle_start_incomplete',
     'native battle-start prefix has a different scope, sequence or clock': 'battle_start_identity',

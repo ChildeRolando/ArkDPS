@@ -1830,16 +1830,9 @@ void collect_quiet_heap(Runtime& runtime) noexcept {
     JS_ComputeMemoryUsage(runtime.runtime, &usage);
     const auto live = usage.malloc_size >= 0 ? static_cast<std::size_t>(usage.malloc_size) : 0;
     JS_SetGCThreshold(runtime.runtime, arkdps::gc::threshold_for(live));
-    // Record what the collection actually left behind. Without this the next
-    // poll re-reads the pre-collection sample, believes the heap is still over
-    // the watermark, and collects again - the very loop the edge trigger in
-    // drain_captures now prevents. Writing back also makes the published
-    // vm_memory sample agree with the collector's own post-GC state.
-    if (usage.malloc_size >= 0) {
-        runtime.retention.memory.malloc_size = usage.malloc_size;
-        runtime.retention.memory_available = true;
-        runtime.collected_sample_id = runtime.retention.sample_id;
-    }
+    // The sample timestamp and all of its counters belong to the same read.
+    // Consume this edge even if the post-GC measurement was unavailable.
+    runtime.collected_sample_id = runtime.retention.sample_id;
     runtime.last_forced_gc_ms = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
