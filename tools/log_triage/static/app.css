@@ -1586,3 +1586,116 @@ kbd {
 }
 .collection-game .collection-tags { margin: 6px 0; }
 .collection-game .collection-seed-list { margin-top: 6px; }
+
+/* Collapsible game sections and inline seed cards */
+.collection-game-toggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.collection-game-toggle:hover .collection-game-title { color: var(--accent); }
+.collection-game-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.game-chevron {
+  width: 12px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  line-height: 1;
+}
+.collection-game-range {
+  margin-left: auto;
+  color: var(--fg-dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.collection-game-body { padding-top: 8px; }
+.collection-game-body[hidden] { display: none; }
+
+.collection-seed-row { cursor: pointer; }
+.collection-seed-row[aria-expanded="true"] {
+  background: rgba(148, 163, 184, 0.06);
+  border-left-color: var(--accent);
+}
+.collection-seed-row:focus-visible { outline-offset: 1px; }
+
+.inline-seed-card {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin: 4px 0 8px 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: rgba(148, 163, 184, 0.05);
+}
+.inline-seed-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.inline-seed-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.inline-seed-head .btn { margin-left: auto; }
+.inline-seed-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+  margin-bottom: 8px;
+  color: var(--fg-dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.inline-seed-meta span { min-width: 0; overflow-wrap: anywhere; }
+.collection-game-body, .collection-seed-list { min-width: 0; }
+.inline-seed-card .verdict { margin-top: 8px; }
+.inline-seed-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.inline-group-link {
+  padding: 3px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+}
+.inline-group-link:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+  text-decoration: none;
+}
+.inline-seed-open {
+  display: inline-block;
+  margin-top: 10px;
+  color: var(--accent);
+  font-size: 11px;
+}
+.inline-loading {
+  margin: 0;
+  color: var(--fg-dim);
+  font-size: 11.5px;
+}

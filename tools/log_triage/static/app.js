@@ -36,7 +36,14 @@ const state = {
   incidentBusy: false,
   collectionKind: 'episode',
   collectionId: null,
+  collectionDetail: null,
   collections: null,
+  expandedGames: new Set(),
+  expandedSeeds: new Set(),
+  inlineSeeds: new Map(),
+  inlineLoading: new Set(),
+  focusSeedId: null,
+  focusGameId: null,
   captureItems: [],
   captureRoots: null,
   captureBusy: false,
@@ -236,6 +243,12 @@ function renderRoute() {
     }
     setConn('live', '实时');
   } else if (route.view === 'collections') {
+    if (state.collectionKind !== route.kind || state.collectionId !== route.id) {
+      state.expandedGames = new Set();
+      state.expandedSeeds = new Set();
+      state.inlineSeeds = new Map();
+      state.inlineLoading = new Set();
+    }
     state.collectionKind = route.kind;
     state.collectionId = route.id;
     loadCollections(route.kind, route.id);
@@ -1102,32 +1115,199 @@ function renderCollectionDetail(payload, kind) {
     const games = node('section', 'collection-games');
     games.append(node('h3', null, `Game · 小局（${num(payload.games.length)}）`));
     for (const game of payload.games) {
+      const open = state.expandedGames.has(game.id);
       const card = node('section', 'collection-game');
-      const top = node('div', 'collection-game-top');
-      top.append(node('span', 'collection-game-title', game.label || 'game 未定位'),
-                 node('span', 'collection-count', `${num(game.seed_count)} seed`),
-                 node('span', 'collection-count', `${num(game.issue_count)} issue`));
-      card.append(top);
-      card.append(node('p', 'collection-meta', collectionRange(game)));
-      if (game.tags && typeof game.tags === 'object') card.append(collectionTagList(game.tags));
+      if (open) card.dataset.open = 'true';
+      const toggle = Object.assign(document.createElement('button'), {
+        type: 'button', className: 'collection-game-toggle',
+      });
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.dataset.gameId = String(game.id);
+      toggle.append(
+        node('span', 'game-chevron', open ? '▾' : '▸'),
+        node('span', 'collection-game-title', game.label || 'game 未定位'),
+        node('span', 'collection-count', `${num(game.seed_count)} seed`),
+        node('span', 'collection-count', `${num(game.issue_count)} issue`),
+        node('span', 'collection-game-range', collectionRange(game)),
+      );
+      const body = node('div', 'collection-game-body');
+      body.hidden = !open;
+      if (game.tags && typeof game.tags === 'object') body.append(collectionTagList(game.tags));
       const seedList = node('div', 'collection-seed-list');
       for (const seedId of game.seeds || []) {
         const seed = byId.get(seedId);
-        if (seed) seedList.append(seedRow(seed));
+        if (seed) appendCollectionSeed(seedList, seed);
       }
-      card.append(seedList);
+      body.append(seedList);
+      toggle.addEventListener('click', () => {
+        if (state.expandedGames.has(game.id)) state.expandedGames.delete(game.id);
+        else state.expandedGames.add(game.id);
+        state.focusGameId = game.id;
+        rerenderCollectionDetail(kind);
+      });
+      card.append(toggle, body);
       games.append(card);
     }
     host.append(games);
+    focusCollectionTarget(host);
     return;
   }
 
   const members = node('section', 'collection-members');
   members.append(node('h3', null, `成员 Seed（${num((payload.seeds || []).length)}）`));
   const seedList = node('div', 'collection-seed-list');
-  for (const seed of payload.seeds || []) seedList.append(seedRow(seed));
+  for (const seed of payload.seeds || []) appendCollectionSeed(seedList, seed);
   members.append(seedList);
   host.append(members);
+  focusCollectionTarget(host);
+}
+
+function rerenderCollectionDetail(kind = state.collectionKind) {
+  if (!state.collectionDetail) return;
+  const host = $('#collections-detail');
+  const scrollTop = host.scrollTop;
+  renderCollectionDetail(state.collectionDetail, kind);
+  host.scrollTop = scrollTop;
+}
+
+function focusCollectionTarget(host) {
+  if (state.focusSeedId) {
+    const row = host.querySelector(`.collection-seed-row[data-seed-id="${state.focusSeedId}"]`);
+    state.focusSeedId = null;
+    if (row) row.focus();
+  } else if (state.focusGameId) {
+    const game = host.querySelector(`.collection-game-toggle[data-game-id="${state.focusGameId}"]`);
+    state.focusGameId = null;
+    if (game) game.focus();
+  }
+}
+
+function collectionSeedRow(seed) {
+  const tag = displayTag(seed);
+  const open = state.expandedSeeds.has(seed.id);
+  const row = node('div', 'seed-row collection-seed-row');
+  row.tabIndex = 0;
+  row.setAttribute('role', 'button');
+  row.setAttribute('aria-expanded', String(open));
+  row.dataset.seedId = String(seed.id);
+  if (state.seedId === seed.id || open) row.setAttribute('aria-current', 'true');
+  const top = node('span', 'row-top');
+  top.append(badge(tag), node('span', 'row-id', `#${seed.id}`),
+             node('span', 'row-time', relTime(seed.kept_at)));
+  row.append(top, node('span', 'row-rule', seed.rule || '（手动留存）'));
+  if (seed.signal) row.append(node('span', 'row-snippet', squeeze(seed.signal, 180)));
+  const toggle = () => {
+    if (state.expandedSeeds.has(seed.id)) state.expandedSeeds.delete(seed.id);
+    else state.expandedSeeds.add(seed.id);
+    state.focusSeedId = seed.id;
+    rerenderCollectionDetail();
+  };
+  row.addEventListener('click', toggle);
+  row.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      toggle();
+    }
+  });
+  return row;
+}
+
+function appendCollectionSeed(seedList, seed) {
+  seedList.append(collectionSeedRow(seed));
+  if (!state.expandedSeeds.has(seed.id)) return;
+  const payload = state.inlineSeeds.get(seed.id) || null;
+  seedList.append(inlineSeedCard(seed, payload));
+  if (!state.inlineSeeds.has(seed.id)) loadInlineSeed(seed.id);
+}
+
+function inlineSeedCard(seed, payload) {
+  const card = node('section', 'inline-seed-card');
+  card.dataset.seedId = String(seed.id);
+  if (payload && payload.error) {
+    card.append(node('p', 'inline-loading', `#${seed.id} 读取失败：${payload.error}`));
+    return card;
+  }
+  if (!payload) {
+    card.append(node('p', 'inline-loading', `正在读取 #${seed.id} …`));
+    return card;
+  }
+  const detail = payload.seed || seed;
+  const head = node('header', 'inline-seed-head');
+  const title = node('div', 'inline-seed-title');
+  title.append(node('span', 'row-id', `#${detail.id}`), badge(displayTag(detail)),
+               node('span', 'collection-count', `${detail.rule || '（手动留存）'} · ${detail.kind || '—'}`));
+  const close = Object.assign(document.createElement('button'), {
+    type: 'button', className: 'btn subtle', textContent: '收起',
+  });
+  close.addEventListener('click', (event) => {
+    event.stopPropagation();
+    state.expandedSeeds.delete(seed.id);
+    state.focusSeedId = seed.id;
+    rerenderCollectionDetail();
+  });
+  head.append(title, close);
+  card.append(head);
+
+  const meta = node('div', 'inline-seed-meta');
+  const partName = detail.part ? String(detail.part).split('/').pop() : '—';
+  const partSpan = node('span', null,
+    `分片 ${squeeze(partName, 56)} · 行 ${detail.line_no == null ? '—' : detail.line_no}`);
+  partSpan.title = partName;
+  meta.append(
+    partSpan,
+    node('span', null, detail.utc || '无事件时间'),
+    node('span', null, `留存 ${fmtDate(detail.kept_at)}`),
+    node('span', null, fmtBytes(detail.raw_bytes)),
+  );
+  card.append(meta);
+  if (detail.note) card.append(node('p', 'detail-note', detail.note));
+  card.append(renderVerdict(payload));
+
+  const groups = payload.groups || {};
+  const links = node('div', 'inline-seed-groups');
+  if (groups.episode) links.append(inlineGroupLink('episode', groups.episode));
+  if (groups.game) links.append(inlineGroupLink('game', groups.game));
+  if (groups.issue) links.append(inlineGroupLink('issue', groups.issue));
+  if (links.children.length) card.append(links);
+
+  card.append(Object.assign(document.createElement('a'), {
+    className: 'inline-seed-open',
+    href: `#/seeds/${seed.id}`,
+    textContent: '在事件排查中打开完整上下文 →',
+  }));
+  return card;
+}
+
+function inlineGroupLink(kind, item) {
+  let href = collectionHref(kind, item.id);
+  let label = '';
+  if (kind === 'episode') {
+    label = `EP · ${item.session_key || item.id}`;
+  } else if (kind === 'game') {
+    href = collectionHref('episode', item.episode_id);
+    label = `GAME · ${item.label || '未定位'}`;
+  } else {
+    label = `ISSUE · ${item.label || item.rule || '未命名'}`;
+  }
+  return Object.assign(document.createElement('a'), {
+    className: 'inline-group-link', href, textContent: squeeze(label, 48),
+  });
+}
+
+async function loadInlineSeed(seedId) {
+  if (state.inlineLoading.has(seedId)) return;
+  state.inlineLoading.add(seedId);
+  try {
+    const payload = await api(`/api/seeds/${seedId}?before=2&after=2&max_chars=800`);
+    state.inlineSeeds.set(seedId, payload);
+  } catch (err) {
+    state.inlineSeeds.set(seedId, { error: err.message });
+  } finally {
+    state.inlineLoading.delete(seedId);
+  }
+  if (state.expandedSeeds.has(seedId) && state.view === 'collections') {
+    rerenderCollectionDetail();
+  }
 }
 
 async function loadCollections(kind, id, { quiet = false } = {}) {
@@ -1147,9 +1327,11 @@ async function loadCollections(kind, id, { quiet = false } = {}) {
       const detail = await api(`${endpoint}/${encodeURIComponent(id)}`);
       if (state.view === 'collections' && state.collectionKind === kind
           && state.collectionId === id) {
-        renderCollectionDetail(detail, kind);
+        state.collectionDetail = detail;
+        rerenderCollectionDetail(kind);
       }
     } else if (!quiet || !$('#collections-detail').children.length) {
+      state.collectionDetail = null;
       renderCollectionDetail(null, kind);
     }
     setConn('live', '实时');
