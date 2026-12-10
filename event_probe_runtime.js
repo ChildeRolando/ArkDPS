@@ -1,4 +1,8 @@
 // Shared ArkDPS event runtime; platform adapters own metadata, ABI and binding.
+// A DataView bigint is a valid pointer value in QuickJS but not in every
+// embedded engine: Frida 17's ptr() rejects bigint with 'expected a pointer'.
+// Normalize at each read so both hosts accept the same raw word. The decimal
+// string keeps the exact 64-bit value and needs no float rounding.
 const il=Process.getModuleByName(probeAdapter.moduleName);
 const characterDataOffset=probeAdapter.characterDataOffset??0x538;
 const enemyTileOffset=probeAdapter.enemyTileOffset??0x360;
@@ -20,7 +24,7 @@ function immutableClassParent(klass){
  if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()&&typeof probeAdapter.captureImmutableMetadata==='function'){
   const bytes=probeAdapter.captureImmutableMetadata(klass.add(0x58),8);
   if(bytes===null||bytes.byteLength!==8)throw new Error('immutable class parent unavailable');
-  return ptr(new DataView(bytes).getBigUint64(0,true));
+  return ptr((new DataView(bytes).getBigUint64(0,true)).toString());
  }
  return klass.add(0x58).readPointer();
 }
@@ -2195,7 +2199,7 @@ function isEnemy(object,klass=object.readPointer()) {
  return enemyClassCache.get(key);
 }
 function stageTrapId(object,id=targetKey(object),io=null) {
- return id?.startsWith('trap_')&&enemyEntryConfig.assignable(enemyEntryConfig.bObject,io?ptr(io.trapClass(object)):object.readPointer())?id:null;
+ return id?.startsWith('trap_')&&enemyEntryConfig.assignable(enemyEntryConfig.bObject,io?ptr(io.trapClass(object).toString()):object.readPointer())?id:null;
 }
 function recordEnemyFinish(when,label,evidence){
  const scope=when.native_autochess_scope;
@@ -3125,7 +3129,8 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   }
   if(io===null)io=hpObservationIo('entry',enemy);
   const identity=io.identity(enemy);
-  const klass=ptr(identity[0]),uid=identity[1];
+  // HP observation identity words are raw bigints in both providers.
+  const klass=ptr(identity[0].toString()),uid=identity[1];
   enemyTarget=isEnemy(enemy,klass);
   // Before Born, enemy HP initialization is covered by enemy_enter.
   // Stage traps never create an entry; the host admits them via snapshot.
@@ -3915,7 +3920,7 @@ function terminalIdentity(controller,controllerClass,reject){
  // Read that witness before asking for a block whose bytes require the gate.
  // Live adapters retain their single block read and validate its class below.
  let controllerFields=nativeOffset===0x10&&!captured?checkedNativeView(controller,0x18):null;
- const klass=controllerFields?ptr(controllerFields.getBigUint64(0,true)):controller.readPointer();
+ const klass=controllerFields?ptr(controllerFields.getBigUint64(0,true).toString()):controller.readPointer();
  if(!klass.equals(controllerClass)){
   if(!reject)return null;
   let observed=null;
@@ -3926,10 +3931,10 @@ function terminalIdentity(controller,controllerClass,reject){
  if(nativeOffset===0x10&&!controllerFields)controllerFields=checkedNativeView(controller,0x18);
  // Keep the class check on the block too; the preliminary captured class word
  // is not authority for any subsequently supplied block.
- if(controllerFields&&!ptr(controllerFields.getBigUint64(0,true)).equals(controllerClass))
+ if(controllerFields&&!ptr(controllerFields.getBigUint64(0,true).toString()).equals(controllerClass))
   return reject?.('controller_class_mismatch')??null;
  // Use the same two ownership references as the guarded native snapshot.
- const native=controllerFields?ptr(controllerFields.getBigUint64(0x10,true)):controller.add(nativeOffset).readPointer();
+ const native=controllerFields?ptr(controllerFields.getBigUint64(0x10,true).toString()):controller.add(nativeOffset).readPointer();
  const logger=controller.add(probeAdapter.loggerOffset).readPointer();
  const level=controller.add(probeAdapter.levelOffset).readPointer();
  if(native.isNull())return reject?.('native_missing')??null;
@@ -3938,12 +3943,12 @@ function terminalIdentity(controller,controllerClass,reject){
  if(!native.add(probeAdapter.nativeOwnerOffset??0x28).readPointer().equals(controller))return reject?.('native_owner_mismatch')??null;
  const loggerFields=(probeAdapter.loggerOwnerOffset??0x18)===0x18&&(probeAdapter.statsOffset??0x30)===0x30?
   checkedNativeView(logger,0x38):null;
- const loggerClass=terminalClassName(loggerFields?ptr(loggerFields.getBigUint64(0,true)):logger.readPointer());
+ const loggerClass=terminalClassName(loggerFields?ptr(loggerFields.getBigUint64(0,true).toString()):logger.readPointer());
  if(loggerClass!=='BattleLogger')return reject?.('logger_class_mismatch',loggerClass)??null;
- if(!(loggerFields?ptr(loggerFields.getBigUint64(0x18,true)):logger.add(probeAdapter.loggerOwnerOffset??0x18).readPointer()).equals(controller))return reject?.('logger_owner_mismatch')??null;
+ if(!(loggerFields?ptr(loggerFields.getBigUint64(0x18,true).toString()):logger.add(probeAdapter.loggerOwnerOffset??0x18).readPointer()).equals(controller))return reject?.('logger_owner_mismatch')??null;
  const levelClass=terminalClassName(level.readPointer());
  if(levelClass!=='LevelData')return reject?.('level_class_mismatch',levelClass)??null;
- const stats=loggerFields?ptr(loggerFields.getBigUint64(0x30,true)):logger.add(probeAdapter.statsOffset??0x30).readPointer();
+ const stats=loggerFields?ptr(loggerFields.getBigUint64(0x30,true).toString()):logger.add(probeAdapter.statsOffset??0x30).readPointer();
  if(stats.isNull())return reject?.('stats_missing')??null;
  const statsClass=terminalClassName(stats.readPointer());
  if(statsClass!=='BattleStats')return reject?.('stats_class_mismatch',statsClass)??null;

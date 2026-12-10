@@ -30,7 +30,7 @@ import release_notes
 from game_assets import MANIFESTS, read_snapshot
 from game_assets_update import stage_game_assets
 from windows_manifest import verify_executable_manifest
-DEFAULT_VERSION = '1.0.0-rc.57'
+DEFAULT_VERSION = '1.0.0-rc.58'
 UPDATE_PROTOCOL = 1
 PACKAGE_DIRECTORIES = {'collector', 'python', 'metadata', 'licenses'}
 ExecutableName = 'ArkDPS.Desktop.exe'
