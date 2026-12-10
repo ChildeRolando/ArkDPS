@@ -189,7 +189,8 @@ class _Previous:
     def fallback(self):
         return dict(kind='previous_snapshot' if self.manifest else 'empty_catalog',
                     path=str(self.root / self.manifest) if self.manifest else None,
-                    version=self.version or None, manifest_sha256=self.version or None)
+                    version=self.version or None, manifest_sha256=self.version or None,
+                    validation=dict(invalid=self.invalid, primary_invalid=self.primary_invalid))
 
 
 def _source_records(locks, previous, warnings):
@@ -720,7 +721,8 @@ def inspect_previous_snapshot(previous_root=None):
     """Return the fallback identity selected by the same rules as candidate generation.
 
     This read-only receipt includes an explicit empty catalog when no previous
-    snapshot can be used. Selection and validation remain owned by this module.
+    snapshot can be used and the validation state that determines warnings.
+    Both come from the same read, as in candidate generation.
     """
     return _Previous(previous_root).fallback()
 

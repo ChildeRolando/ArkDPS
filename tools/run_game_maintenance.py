@@ -318,8 +318,8 @@ def _verify_validation_inputs(request, layout, inputs, state, path):
 
 def _verify_asset_inputs(request, layout, inputs, state, path):
     _verify_validation_inputs(request, layout, inputs, state, path)
-    # A transiently missing/corrupt primary can select another manifest or the
-    # empty catalog even if every input byte is restored before this recheck.
+    # Bind selection and validation together: missing/corrupt primary states can
+    # select the same backup yet produce different warnings and candidate bytes.
     if state['assets']['fallback'] != inputs['previous_selection']:
         _block_validation(state, path, 'inputs_changed')
         raise ValueError('asset generation inputs changed: previous snapshot selection mismatch')

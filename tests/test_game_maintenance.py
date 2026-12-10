@@ -622,6 +622,80 @@ def test_transient_previous_snapshot_selection_is_rejected_before_checks(
     assert M._tree(rejected_candidate) == rejected['asset_files']
 
 
+@pytest.mark.parametrize('original_state', ['missing', 'corrupt'])
+@pytest.mark.parametrize('backup', [False, True])
+def test_transient_primary_validation_change_rejects_same_fallback(
+        setup, tmp_path, monkeypatch, original_state, backup):
+    request, output, count, _ = setup
+    previous = tmp_path / 'previous'
+    request.update(previous_root=str(previous), sources=[],
+                   expected={category: [] for category in request['expected']})
+    request['resource_evidence']['expected_source']['sha256'] = M._digest(request['expected'])
+    generate = M.update_game_assets
+    if backup:
+        # A complete empty fixture isolates invalid_previous and completion status.
+        result = generate(request['target'], [], previous, expected=request['expected'])
+        assert result['status'] == 'updated'
+        (previous / game_assets.MANIFESTS[0]).rename(previous / game_assets.MANIFESTS[1])
+    manifest = previous / game_assets.MANIFESTS[0]
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    corrupt = b'corrupt manifest'
+
+    def set_primary(state):
+        if state == 'missing':
+            manifest.unlink(missing_ok=True)
+        else:
+            manifest.write_bytes(corrupt)
+
+    set_primary(original_state)
+
+    def transient_validation(*args, **kwargs):
+        set_primary('corrupt' if original_state == 'missing' else 'missing')
+        try:
+            return generate(*args, **kwargs)
+        finally:
+            set_primary(original_state)
+
+    monkeypatch.setattr(M, 'update_game_assets', transient_validation)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    rejected = M._json(state_path)
+    rejected_candidate = state_path.parent / rejected['asset_directory']
+    assert rejected['phase'] == 'inputs_changed'
+    assert rejected['automation_status'] == 'blocked'
+    assert rejected['asset_input_verification'] == 'pending'
+    assert rejected['checks'] == {}
+    assert not count.exists()
+    assert not (state_path.parent / 'report.json').exists()
+    assert not (state_path.parent / 'running.lock').exists()
+    # The selected snapshot is identical; its validation context is the changed input.
+    for key in ('kind', 'path', 'version', 'manifest_sha256'):
+        assert rejected['assets']['fallback'][key] == rejected['inputs']['previous_selection'][key]
+
+    monkeypatch.setattr(M, 'update_game_assets', generate)
+    recovered = M.run(request, output)
+    fresh = M.run(request, tmp_path / 'fresh')
+    assert recovered['identity'] == rejected['identity'] == fresh['identity']
+    assert recovered['assets']['path'] != rejected['assets']['path']
+    for key in ('manifest_sha256', 'fallback', 'warnings', 'differences'):
+        assert recovered['assets'][key] == fresh['assets'][key]
+    for report in (recovered, fresh):
+        assert report['inputs']['previous_selection'] == report['assets']['fallback']
+        assert report['assets']['fallback']['validation'] == dict(
+            invalid=not backup, primary_invalid=original_state == 'corrupt')
+        assert any(w['code'] == 'invalid_previous' for w in report['assets']['warnings']) == (
+            not backup or original_state == 'corrupt')
+        assert report['automation_status'] == (
+            'completed' if backup and original_state == 'missing' else 'completed_with_warnings')
+        assert (report['assets']['manifest_sha256'] != rejected['assets']['manifest_sha256']) == backup
+    reused = M.run(request, output)
+    assert reused['assets']['path'] == recovered['assets']['path']
+    assert reused['checks'] == recovered['checks']
+    assert count.read_text() == '2'
+    assert M._tree(rejected_candidate) == rejected['asset_files']
+
+
 @pytest.mark.parametrize('damage', ['missing', 'corrupt'])
 @pytest.mark.parametrize('backup', [False, True])
 def test_stable_previous_snapshot_degradation_remains_reusable(
