@@ -42,9 +42,15 @@ python acceptance/local_runtime/prepare_sdk_route.py --local-service $localServi
 
 共存专用观察预算85秒、根 owner95秒；普通 SDK 路径仍为35/45秒。辅助控制器在出生前武装，只接收原 owner 的 PID/出生并重复核验。它早期预加载生产 DLL，等真实本地业务就绪再通过固定官方加载器启动 Framework，随后才初始化生产采集。实际部署/命中、离开/再开两局以及无重复事件必须另行核验原始事件、逻辑帧和战局范围；正伤害发布仅是控制器触发条件，不是最终 go。
 
-PR #107 返修补齐两项离线守卫。每轮重放须先看到请求已消费后新写入的主战局 `battle=1`；两次 `leave` 均须等到本次请求消费、命令发出后新写入的 `ok=1` / `已离开本地战斗，返回 ...` 与主战局 `battle=0` 同一稳定快照。伤害行的 `battle` 是统计编号，不能作为离场依据；旧快照、失败结果、未消费请求及截断写入均不放行。`coexistence-result.json` 的 `sandbox_leaves` 分别绑定轮次、采集 session、命令时间和状态摘要；只有两次确认后才记 `sandbox_leave_observed=true`。
+PR #107 的每轮重放先冻结生产日志字节边界和所有已见 session/battle_id，再发出命令。请求消费后须取得新鲜稳定快照，同时满足 `ok=1`、`录像回放已装载：scenario.json，...`、主战局 `battle=1`、场景指定 stage、`phase=replay`、`replay active=1 file=scenario.json`。保留该启动快照，仅消费字节边界后的完整生产发布；发布时间与原始 observed_at 均须晚于命令，session 必须属于当前 PID/原生出生，session 与 battle_id 都不能来自启动前或上一轮。样本帧及事件 watermark 帧须落在本轮启动与命中时的活跃回放快照帧之间，watermark 序号须为正。失败回放、另一关卡和第二轮启动前的其他战局命中均不能借作本轮证据。
 
-宿主收尾先发布含当前 run_id / plan_sha256 的私有 `coexistence-cancel.json`；即使还未写出 `root-created.json`，等待中的辅助控制器也会产出取消失败回执并关闭运行时。宿主等15秒后仍未退出时，仅用保留的本轮启动句柄终止该辅助进程，再等5秒确认；强制收尾仍记失败。取消发布失败也继续回收，未确认退出则不主动释放辅助进程句柄或启动锁。`tests/test_local_coexistence.py` 和 `tests/test_sdk_host_verdict.py` 覆盖上述边界，普通自有 Python 辅助进程验证无根取消；这些离线/非游戏检查不改写既有实机 no-go，不授予部署、命中或真实沙箱复位能力。
+两次 `leave` 均须等到本次请求消费、命令发出后新写入的 `ok=1` / `已离开本地战斗，返回 ...` 与主战局 `battle=0` 同一稳定快照。伤害行的 `battle` 是统计编号，不能作为离场依据；旧快照、失败结果、未消费请求及截断写入均不放行。`coexistence-result.json` 的 rounds 保存启动/命中快照、日志边界与发布位置；sandbox_leaves 绑定同轮 session、battle_id、命中帧及本次离场命令/快照，只有两次确认后才记 `sandbox_leave_observed=true`。这些关联仍是控制证据，不能替代原始部署/命中事件、覆盖和去重验收。
+
+宿主收尾先发布含当前 run_id / plan_sha256 的私有 `coexistence-cancel.json`；即使还未写出 `root-created.json`，等待中的辅助控制器也会产出取消失败回执并关闭运行时。宿主等15秒后仍未退出时，仅用保留的本轮启动句柄终止该辅助进程，再等5秒确认；强制收尾仍记失败。取消发布失败也继续回收，未确认退出则不主动释放辅助进程句柄或启动锁。
+
+Windows 会在宿主退出时释放文件锁，因此仅保留句柄不足以保护下一轮。现有启动锁 `runs/.m1-host-direct.lock` 现在同时持久保存 SDK/共存辅助进程登记：Start-Process 前 Flush(true) 写入 pending，取得原启动句柄后记录 PID/原生出生。下一轮在独占锁内逐个查询；同一出生仍活跃或无法查询时拒绝启动。已退出、PID 不存在或 PID 已复用且出生不同才可清空登记并继续。Dispose 和宿主退出均不主动抹除登记；pending、截断或不合法日志保持拒绝，不能以删除锁文件重试。此类不确定启动需先按原轮次私有回执和真实进程身份确认自有辅助进程退出，保留原日志，再在独占、已确认空闲的环境修复登记；不得按进程名杀进程或自动清除未知记录。后续运行须重新冻结更新后的 owner/native 文件。
+
+`tests/test_local_coexistence.py` 和 `tests/test_sdk_host_verdict.py` 覆盖上述边界，含两轮真实日志读者的合成正负例、普通自有 Python 辅助进程无根取消，以及真实 Windows 锁/辅助进程在宿主实际退出后的拒绝与恢复。后者只注入终止未确认分支，不声称实机发生同样故障。离线/非游戏检查不改写既有实机 no-go，不授予部署、命中或真实沙箱复位能力。
 
 真实失败分别保留：SDK 就绪后官方 window-hook 等待超时；remote-thread 返回 `entry_did_not_complete`、线程值 `0xDEADC0DE`、阶段0/模块0。较早顺序曾让 Framework 达到 `framework_ready`，日志确认基础插件启动，但随后 SDK DLL 加载失败。SDK-first 则未确认 ArkPie 映射；native-first 的后续轮次确认 Gadget 映射后仍在认证端点就绪处超时。延后生产采集初始化也未解除这一边界。结果不能归因为已证实的 ACE 拒绝，更不能通过改 ACE、手工映射或通用执行器规避。收尾改为一旦自有根退出便立即产出失败回执，宿主不能用 SDK 局部成功掩盖共存控制器失败。
 

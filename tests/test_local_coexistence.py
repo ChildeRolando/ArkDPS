@@ -38,7 +38,8 @@ def write_status(framework, *, battle=0, damage_battle=0, ok=1,
                  message=coexistence.LEAVE_RESULT_PREFIX + 'HOME', mtime_ns=200):
     path = framework / 'BetterBattle.status'
     path.write_text(f'ok={ok}\n{message}\nbattle={battle} playing=0 paused=0 '
-                    f'state=-1 phase=idle cost=0 frame=0 stage=\n'
+                    f'state=2 phase={"replay" if battle else "idle"} cost=0 frame=500 stage=wk_armor_5\n'
+                    f'replay active={battle} frame=500 file=scenario.json\n'
                     f'damage available=0 battle={damage_battle} sequence=0\n', encoding='utf-8')
     os.utime(path, ns=(mtime_ns, mtime_ns))
 
@@ -68,12 +69,60 @@ def test_sandbox_leave_uses_main_snapshot_even_when_damage_has_nonzero_battle_id
     assert status['result'] == coexistence.LEAVE_RESULT_PREFIX + 'HOME'
 
 
+@pytest.mark.parametrize('fault', ['failed', 'wrong_stage', 'inactive', 'wrong_file', 'other_result'])
+def test_second_replay_must_succeed_for_the_requested_scenario(tmp_path, fault):
+    framework = tmp_path / 'framework'
+    output = tmp_path / 'capture'
+    framework.mkdir()
+    output.mkdir()
+    (framework / 'scenario.json').write_text(json.dumps({'meta': {'stage_id': 'wk_armor_5'}}))
+    for name in ('battle_operations.json', 'battle_timeline.json'):
+        (framework / name).write_text('{}')
+    commands = []
+    current_round = 0
+
+    def command(text):
+        nonlocal current_round
+        commands.append(text)
+        stamp = len(commands) * 1000
+        if text.startswith('replay start'):
+            current_round += 1
+            bad = current_round == 2
+            status = ('ok=0' if bad and fault == 'failed' else 'ok=1') + '\n'
+            status += ('failed' if bad and fault in ('failed', 'other_result') else
+                       '录像回放已装载：scenario.json，2 个操作，seed=20261203，普通关卡') + '\n'
+            status += ('battle=1 playing=1 paused=0 state=2 phase=replay cost=0 frame=500 stage=' +
+                       ('wrong_stage' if bad and fault == 'wrong_stage' else 'wk_armor_5') + '\n')
+            status += ('replay active=' + ('0' if bad and fault == 'inactive' else '1') +
+                       ' frame=500 file=' + ('other.json' if bad and fault == 'wrong_file' else 'scenario.json') + '\n')
+            (framework / 'BetterBattle.status').write_text(status, encoding='utf-8')
+            os.utime(framework / 'BetterBattle.status', ns=(stamp + 100, stamp + 100))
+        else:
+            write_status(framework, mtime_ns=stamp + 100)
+        return stamp
+
+    def wait_for(check, label):
+        value = check()
+        if not value:
+            raise TimeoutError(label)
+        return value
+
+    result = {'rounds': []}
+    with pytest.raises(TimeoutError, match='round 2 active battle timeout'):
+        coexistence.run_sandbox_rounds(framework, output, command, wait_for,
+                                      lambda *args: {'session': str(current_round), 'battle_id': str(current_round)}, result)
+    assert commands == ['replay start scenario.json', 'leave', 'replay start scenario.json']
+    assert len(result.get('sandbox_leaves', [])) == 1
+    assert not result.get('sandbox_leave_observed')
+
+
 @pytest.mark.parametrize('bad_round,stale', [(0, False), (1, False), (2, False), (1, True), (2, True)])
 def test_each_round_waits_for_its_own_leave_before_reset_or_success(tmp_path, bad_round, stale):
     framework = tmp_path / 'framework'
     output = tmp_path / 'capture'
     framework.mkdir()
     output.mkdir()
+    (framework / 'scenario.json').write_text(json.dumps({'meta': {'stage_id': 'wk_armor_5'}}))
     for filename in ('battle_operations.json', 'battle_timeline.json'):
         (framework / filename).write_text('{}')
     commands = []
@@ -85,7 +134,7 @@ def test_each_round_waits_for_its_own_leave_before_reset_or_success(tmp_path, ba
         issued_ns = len(commands) * 1000
         if text.startswith('replay start'):
             current_round += 1
-            write_status(framework, battle=1, message='replay started', mtime_ns=issued_ns + 100)
+            write_status(framework, battle=1, message=coexistence.REPLAY_RESULT_PREFIX + '2 个操作', mtime_ns=issued_ns + 100)
         else:
             write_status(framework, battle=int(current_round == bad_round and not stale),
                          mtime_ns=issued_ns - 100 if current_round == bad_round and stale else issued_ns + 100)
@@ -98,7 +147,8 @@ def test_each_round_waits_for_its_own_leave_before_reset_or_success(tmp_path, ba
         return value
 
     result = {'rounds': []}
-    args = (framework, output, command, wait_for, lambda: {'session': [current_round, 123]}, result)
+    args = (framework, output, command, wait_for,
+            lambda *args: {'session': [current_round, 123], 'battle_id': str(current_round)}, result)
     if bad_round:
         with pytest.raises(TimeoutError, match=f'round {bad_round} sandbox leave timeout'):
             coexistence.run_sandbox_rounds(*args)
@@ -111,6 +161,111 @@ def test_each_round_waits_for_its_own_leave_before_reset_or_success(tmp_path, ba
         assert [leave['session'] for leave in result['sandbox_leaves']] == [[1, 123], [2, 123]]
         assert [leave['round'] for leave in result['sandbox_leaves']] == [1, 2]
         assert commands == ['replay start scenario.json', 'leave'] * 2
+
+
+def publication(*, session='123:456:controller-1', battle='battle-1', frame=510, wall=5.0):
+    return {'kind': 'published', 'wall': wall, 'data': {
+        'session': session, 'battle_id': battle, 'frame': frame, 'game_time': frame / 30,
+        'observed_at': wall, 'event_status': 'recording',
+        'event_watermark': {'frame': frame - 1, 'sequence': 20},
+        'statistics': {'rows': {'operator': {'observed_damage': 20}}}}}
+
+
+@pytest.mark.parametrize('fault', [None, 'before_command', 'old_session', 'old_battle', 'foreign_birth',
+                                  'old_observation', 'old_wall', 'frame_before', 'frame_after',
+                                  'old_watermark', 'future_watermark', 'missing_watermark', 'zero_sequence',
+                                  'partial_line'])
+def test_publication_requires_this_round_birth_scope_and_frame_window(tmp_path, fault):
+    journal = tmp_path / 'capture.jsonl'
+    old = publication(session='123:456:previous-controller', battle='old-battle', wall=1.0)
+    journal.write_text(json.dumps(old) + '\n', encoding='utf-8')
+    row = publication()
+    if fault == 'before_command':
+        # A different positive battle was already published before round two.
+        with journal.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row) + '\n')
+    boundary = coexistence.publication_boundary(journal)
+    data = row['data']
+    if fault == 'old_session': data['session'] = old['data']['session']
+    if fault == 'old_battle': data['battle_id'] = old['data']['battle_id']
+    if fault == 'foreign_birth': data['session'] = '123:999:controller-1'
+    if fault == 'old_observation': data['observed_at'] = 3.0
+    if fault == 'old_wall': row['wall'] = 3.0
+    if fault == 'frame_before': data['frame'] = 499
+    if fault == 'frame_after': data['frame'] = 521
+    if fault == 'old_watermark': data['event_watermark']['frame'] = 499
+    if fault == 'future_watermark': data['event_watermark']['frame'] = 511
+    if fault == 'missing_watermark': data['event_watermark'] = None
+    if fault == 'zero_sequence': data['event_watermark']['sequence'] = 0
+    if fault != 'before_command':
+        with journal.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row) + ('' if fault == 'partial_line' else '\n'))
+    sample = coexistence.positive_publication(journal, boundary, 4_000_000_000,
+        {'frame': 500}, {'frame': 520}, {'pid': 123, 'birth_filetime': 456})
+    assert (sample is not None) is (fault is None)
+    if sample:
+        assert sample['battle_id'] == 'battle-1'
+        assert sample['publication']['offset'] == boundary['offset']
+
+
+@pytest.mark.parametrize('stale_second', [False, True])
+def test_second_round_requires_its_own_postcommand_battle(tmp_path, stale_second):
+    framework = tmp_path / 'framework'
+    output = tmp_path / 'capture'
+    framework.mkdir()
+    output.mkdir()
+    (framework / 'scenario.json').write_text(json.dumps({'meta': {'stage_id': 'wk_armor_5'}}))
+    for name in ('battle_operations.json', 'battle_timeline.json'):
+        (framework / name).write_text('{}')
+    journal = output / 'capture.jsonl'
+    commands = []
+
+    def command(text):
+        commands.append(text)
+        stamp = len(commands) * 1_000_000_000
+        if text == 'leave':
+            # An unrelated battle publishes before the next command is sent.
+            with journal.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps(publication(session='123:456:other', battle='other', wall=2.5)) + '\n')
+            write_status(framework, mtime_ns=stamp + 100)
+        else:
+            write_status(framework, battle=1, message=coexistence.REPLAY_RESULT_PREFIX + '2 个操作', mtime_ns=stamp + 100)
+            if len(commands) == 1 or not stale_second:
+                number = 1 if len(commands) == 1 else 2
+                row = publication(session=f'123:456:controller-{number}', battle=f'battle-{number}',
+                                  frame=500, wall=len(commands) + .5)
+                row['data']['event_watermark']['frame'] = 500
+                with journal.open('a', encoding='utf-8') as stream:
+                    stream.write(json.dumps(row) + '\n')
+        return stamp
+
+    def wait_for(check, label):
+        value = check()
+        if not value:
+            raise TimeoutError(label)
+        return value
+
+    # watermark and snapshot frame have to cover the hit in this first round.
+    def read_hit(*args):
+        return coexistence.positive_publication(journal, *args, {'pid': 123, 'birth_filetime': 456})
+
+    result = {'rounds': []}
+    if stale_second:
+        with pytest.raises(TimeoutError, match='round 2 real hit timeout'):
+            coexistence.run_sandbox_rounds(framework, output, command, wait_for, read_hit, result)
+        assert commands == ['replay start scenario.json', 'leave', 'replay start scenario.json']
+        assert len(result['rounds']) == len(result['sandbox_leaves']) == 1
+        assert not result.get('sandbox_leave_observed')
+    else:
+        coexistence.run_sandbox_rounds(framework, output, command, wait_for, read_hit, result)
+        assert commands == ['replay start scenario.json', 'leave'] * 2
+        assert result['sandbox_leave_observed'] is True
+        assert [item['battle_id'] for item in result['rounds']] == ['battle-1', 'battle-2']
+        for hit, leave in zip(result['rounds'], result['sandbox_leaves']):
+            assert hit['start_status']['stage'] == 'wk_armor_5'
+            assert hit['start_status']['frame'] <= hit['frame'] <= hit['hit_status']['frame']
+            assert hit['publication']['offset'] >= hit['boundary']['offset']
+            assert (hit['session'], hit['battle_id'], hit['frame']) == (leave['session'], leave['battle_id'], leave['hit_frame'])
 
 
 @pytest.mark.parametrize('foreign', [False, True])

@@ -92,6 +92,7 @@ def read_json(path):
 
 
 LEAVE_RESULT_PREFIX = '已离开本地战斗，返回 '
+REPLAY_RESULT_PREFIX = '录像回放已装载：scenario.json，'
 
 
 def battle_status_after(framework, issued_ns):
@@ -114,8 +115,11 @@ def battle_status_after(framework, issued_ns):
         if (not lines[2].startswith('battle=') or fields.get('battle') not in ('0', '1')
                 or not fields.get('frame', '').isdecimal()):
             return None
+        replay_lines = [line for line in lines[3:] if line.startswith('replay ')]
+        replay = dict(token.split('=', 1) for token in replay_lines[0].split()[1:]) if len(replay_lines) == 1 else {}
         return {'ok': lines[0] == 'ok=1', 'result': lines[1], 'battle': int(fields['battle']),
                 'frame': int(fields['frame']), 'stage': fields.get('stage', ''),
+                'phase': fields.get('phase'), 'replay': replay,
                 'mtime_ns': after.st_mtime_ns, 'sha256': hashlib.sha256(raw).hexdigest()}
     except (OSError, UnicodeDecodeError, ValueError):
         # The upstream writer truncates in place; retry an incomplete read.
@@ -130,21 +134,90 @@ def sandbox_leave_after(framework, issued_ns):
     return None
 
 
+def active_replay_after(framework, issued_ns, stage):
+    status = battle_status_after(framework, issued_ns)
+    if (status and status['ok'] and status['result'].startswith(REPLAY_RESULT_PREFIX)
+            and status['battle'] == 1 and status['stage'] == stage and status['phase'] == 'replay'
+            and status['replay'].get('active') == '1' and status['replay'].get('file') == 'scenario.json'):
+        return status
+    return None
+
+
+def publication_boundary(journal):
+    """Freeze byte position and all prior scopes before issuing this round's command."""
+    boundary = {'offset': 0, 'sessions': [], 'battles': []}
+    if journal.exists():
+        with journal.open('rb') as stream:
+            for line in stream:
+                boundary['offset'] = stream.tell()
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if row.get('kind') == 'published':
+                    data = row['data']
+                    for field, key in (('session', 'sessions'), ('battle_id', 'battles')):
+                        if data.get(field) and data[field] not in boundary[key]:
+                            boundary[key].append(data[field])
+    return boundary
+
+
+def positive_publication(journal, boundary, issued_ns, first_status, current_status, root):
+    """Only this birth, a new battle scope, and this replay's logical-frame window."""
+    if not journal.exists():
+        return None
+    with journal.open('rb') as stream:
+        stream.seek(boundary['offset'])
+        while True:
+            offset = stream.tell()
+            line = stream.readline()
+            if not line.endswith(b'\n'):
+                return None
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if row.get('kind') != 'published':
+                continue
+            data = row['data']
+            sample = positive_sample(data)
+            if not sample:
+                continue
+            frame, mark = sample['frame'], sample['event_watermark'] or {}
+            wall, observed = row.get('wall'), data.get('observed_at')
+            birth = f"{root['pid']}:{root['birth_filetime']}:"
+            if (not isinstance(sample['session'], str) or not sample['session'].startswith(birth)
+                    or sample['session'] in boundary['sessions'] or not sample['battle_id']
+                    or sample['battle_id'] in boundary['battles']
+                    or type(frame) is not int or not first_status['frame'] <= frame <= current_status['frame']
+                    or type(mark.get('frame')) is not int or not first_status['frame'] <= mark['frame'] <= frame
+                    or type(mark.get('sequence')) is not int or mark['sequence'] <= 0
+                    or any(type(value) not in (int, float) or not math.isfinite(value)
+                           or value * 1e9 <= issued_ns for value in (wall, observed))):
+                continue
+            return dict(sample, publication={'offset': offset, 'end': stream.tell(), 'wall': wall,
+                                             'observed_at': observed})
+
+
 def run_sandbox_rounds(framework, output, command, wait_for, positive_publication, result):
     """Both rounds need their own active snapshot and acknowledged sandbox leave."""
+    stage = read_json(framework / 'scenario.json')['meta']['stage_id']
     for round_number in (1, 2):
+        boundary = publication_boundary(output / 'capture.jsonl')
         started_ns = command('replay start scenario.json')
-
-        def active_snapshot():
-            status = battle_status_after(framework, started_ns)
-            return status if (status and status['battle'] == 1
-                              and not status['result'].startswith(LEAVE_RESULT_PREFIX)) else None
-
-        wait_for(active_snapshot, f'round {round_number} active battle timeout')
+        active = wait_for(lambda: active_replay_after(framework, started_ns, stage),
+                          f'round {round_number} active battle timeout')
 
         def new_hit():
-            item = positive_publication()
-            return item if item and (not result['rounds'] or item['session'] != result['rounds'][-1]['session']) else None
+            current = active_replay_after(framework, started_ns, stage)
+            if not current:
+                return None
+            item = positive_publication(boundary, started_ns, active, current)
+            if (item and all(item['session'] != old['session'] and item['battle_id'] != old['battle_id']
+                             for old in result['rounds'])):
+                return dict(item, round=round_number, started_ns=started_ns, boundary=boundary,
+                            start_status=active, hit_status=current)
+            return None
 
         sample = wait_for(new_hit, f'round {round_number} real hit timeout')
         result['rounds'].append(sample)
@@ -155,7 +228,8 @@ def run_sandbox_rounds(framework, output, command, wait_for, positive_publicatio
         status = wait_for(lambda: sandbox_leave_after(framework, issued_ns),
                           f'round {round_number} sandbox leave timeout')
         result.setdefault('sandbox_leaves', []).append(
-            {'round': round_number, 'session': sample['session'], 'issued_ns': issued_ns, 'status': status})
+            {'round': round_number, 'session': sample['session'], 'battle_id': sample['battle_id'],
+             'hit_frame': sample.get('frame'), 'issued_ns': issued_ns, 'status': status})
     result['sandbox_leave_observed'] = True
 
 
@@ -286,21 +360,6 @@ def run(run_root, expected):
         finally:
             api.close(handle)
 
-    def positive_publication():
-        journal = output / 'capture.jsonl'
-        if not journal.exists():
-            return None
-        last = None
-        with journal.open(encoding='utf-8') as stream:
-            for line in stream:
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if row['kind'] == 'published':
-                    last = positive_sample(row['data']) or last
-        return last
-
     try:
         runtime.start()
         wait_for(lambda: runtime.status == RuntimeState.WAITING_PROCESS, 'ArkPie arm timeout')
@@ -350,7 +409,8 @@ def run(run_root, expected):
         if ready['event_status'] != 'ready' or tuple(ready['process_instance']) != (root['pid'], root['birth_filetime']):
             raise ValueError('ArkPie_ready_identity_mismatch')
         result['arkpie_ready'] = ready
-        run_sandbox_rounds(framework, output, command, wait_for, positive_publication, result)
+        run_sandbox_rounds(framework, output, command, wait_for,
+                          lambda *args: positive_publication(output / 'capture.jsonl', *args, root), result)
     except Exception as error:
         result['error'] = {'type': type(error).__name__, 'message': str(error)}
     finally:

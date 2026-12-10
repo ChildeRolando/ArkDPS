@@ -45,6 +45,9 @@ def test_owner_retains_redirected_controller_exit_code(tmp_path, exit_code):
     (tmp_path / 'controller.py').write_text(f'import time; time.sleep(.1); raise SystemExit({exit_code})')
     result = owner_script(tmp_path, '''
 $sdkRoute=@{python=$Python}; $controller=Join-Path $RunRoot 'controller.py'; $PlanSha256='test'
+Add-Type -Path (Join-Path (Split-Path $Source) 'host_direct_native.cs')
+$launchGate=[Ark40M1.Native]::AcquireLaunchGate($RunRoot)
+$launchGate.BeginHelper('sdk')
 $text=[IO.File]::ReadAllText($Source)
 $begin=$text.IndexOf('$sdkController = Start-Process')
 $end=$text.IndexOf('$armedFile =', $begin)
@@ -56,7 +59,7 @@ try {
     $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=$code
         process_start_coverage=@{complete=$true}}
     @{controller_exit=$code; host_exit=(Get-ObservationExitCode $receipt)} | ConvertTo-Json -Compress
-} finally { $sdkController.Dispose() }
+} finally { $sdkController.Dispose(); $launchGate.Dispose() }
 ''')
     assert result == {'controller_exit': exit_code, 'host_exit': int(exit_code != 0)}
 
@@ -191,6 +194,103 @@ try {
     assert result['confirmed'] is True and result['root_exists'] is False
     assert result['output'] == 'coexistence_cancelled'
     assert result['receipt'] == {'coexistence_controller_exit': 1, 'coexistence_exit_confirmed': True}
+
+
+def test_live_helper_blocks_next_launch_after_owner_process_actually_exits(tmp_path):
+    # Use the real startup block, OS lock and helper. Only termination confirmation
+    # is fault-injected; the old owner must actually exit before reacquisition.
+    (tmp_path / 'helper.py').write_text('import time; time.sleep(60)')
+    (tmp_path / 'exiting-owner.ps1').write_text(r'''
+param($Source,$RunRoot,$Python)
+$ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+Add-Type -Path (Join-Path (Split-Path $Source) 'host_direct_native.cs')
+$tokens=$null; $errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
+foreach ($name in @('Get-Failure','Write-Receipt','Get-ObservationExitCode')) {
+    $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$private=Join-Path $RunRoot 'private'; $plan=@{run_id='owned-run'}; $PlanSha256=('a'*64)
+$receipt=[ordered]@{root_only_stop='not_started'; first_error=@('launch refused'); process_start_coverage=@{complete=$false}}
+$coexistence=@{python=$Python}; $entry=Join-Path $RunRoot 'helper.py'
+$coexistenceExitConfirmed=$false; $owned=@{}; $process=$null; $processStarts=$null
+$launchGate=[Ark40M1.Native]::AcquireLaunchGate($RunRoot)
+$text=[IO.File]::ReadAllText($Source)
+$begin=$text.IndexOf("        `$launchGate.BeginHelper('coexistence')")
+if ($begin -lt 0) {$begin=$text.IndexOf('        $coexistenceController = Start-Process')}
+$end=$text.IndexOf('        $armDeadline =', $begin)
+. ([scriptblock]::Create($text.Substring($begin,$end-$begin)))
+$realHelper=$coexistenceController
+$observed=[Ark40M1.Native]::FromLaunch($realHelper.SafeHandle)
+# Model the reported WaitForExit(false) branch without killing the real helper.
+$coexistenceController=[pscustomobject]@{ExitCode=1}
+$coexistenceController | Add-Member ScriptMethod WaitForExit {param($ms) return $false}
+$coexistenceController | Add-Member ScriptMethod Kill {}
+$coexistenceController | Add-Member ScriptMethod Dispose {throw 'unconfirmed helper disposed'}
+$begin=$text.IndexOf('    if ($coexistenceController) {')
+$end=$text.IndexOf('    if ($sdkController) {', $begin)
+. ([scriptblock]::Create($text.Substring($begin,$end-$begin)))
+@{pid=$observed.Pid; born=[string]$observed.Born; confirmed=$coexistenceExitConfirmed} |
+    ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $private 'helper-probe.json') -Encoding UTF8
+$gateTry=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.TryStatementAst] -and
+    $n.Finally -and $n.Finally.Extent.Text.Contains('if ($launchGate')},$true))[-1]
+. ([scriptblock]::Create($gateTry.Extent.Text))
+exit (Get-ObservationExitCode $receipt)
+''', encoding='utf-8-sig')
+    result = owner_script(tmp_path, r'''
+Add-Type -Path (Join-Path (Split-Path $Source) 'host_direct_native.cs')
+$shell=(Get-Command powershell.exe).Source
+$owner=Start-Process $shell -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-File',
+    ('"'+(Join-Path $RunRoot 'exiting-owner.ps1')+'"'), ('"'+$Source+'"'), ('"'+$RunRoot+'"'), ('"'+$Python+'"')) `
+    -RedirectStandardOutput (Join-Path $private 'owner.stdout') -RedirectStandardError (Join-Path $private 'owner.stderr')
+$null=$owner.Handle; $helper=$null; $gate=$null
+try {
+    if (!$owner.WaitForExit(10000)) {throw 'fixture owner did not exit'}
+    $probe=Get-Content (Join-Path $private 'helper-probe.json') -Raw | ConvertFrom-Json
+    $helper=Get-Process -Id $probe.pid; $null=$helper.Handle
+    $observed=[Ark40M1.Native]::FromLaunch($helper.SafeHandle)
+    if ([string]$observed.Born -ne $probe.born) {throw 'fixture helper birth changed'}
+    $rejected=$false; $reason=''
+    try {$gate=[Ark40M1.Native]::AcquireLaunchGate($RunRoot)} catch {$rejected=$true; $reason=$_.Exception.Message}
+    if ($gate) {$gate.Dispose(); $gate=$null}
+    $alive=(!$helper.HasExited)
+    $helper.Kill(); if (!$helper.WaitForExit(3000)) {throw 'fixture helper cleanup failed'}
+    $gate=[Ark40M1.Native]::AcquireLaunchGate($RunRoot)
+    @{owner_exit=$owner.ExitCode; confirmed=$probe.confirmed; helper_alive=$alive
+        rejected=$rejected; reason=$reason; reacquired_after_helper_exit=($null -ne $gate)} | ConvertTo-Json -Compress
+} finally {
+    if ($gate) {$gate.Dispose()}
+    if ($helper) {if (!$helper.HasExited) {$helper.Kill(); $null=$helper.WaitForExit(3000)}; $helper.Dispose()}
+    if (!$owner.HasExited) {$owner.Kill(); $null=$owner.WaitForExit(3000)}; $owner.Dispose()
+}
+''')
+    assert result['owner_exit'] == 1 and result['confirmed'] is False
+    assert result['helper_alive'] is True and result['rejected'] is True, result
+    assert 'Prior M1 helper is still active' in result['reason'], result
+    assert result['reacquired_after_helper_exit'] is True
+
+
+@pytest.mark.parametrize('journal', ['pending', 'truncated', 'reused_pid', 'empty'])
+def test_launch_gate_journal_fails_closed_for_uncertain_launch_but_allows_reused_pid(tmp_path, journal):
+    (tmp_path / 'journal-case').write_text(journal)
+    result = owner_script(tmp_path, r'''
+Add-Type -Path (Join-Path (Split-Path $Source) 'host_direct_native.cs')
+$mode=Get-Content (Join-Path $RunRoot 'journal-case')
+$text=''
+if ($mode -eq 'pending') {$text="M1-HELPERS-1`ncoexistence pending`n"}
+if ($mode -eq 'truncated') {$text="M1-HELPERS-1`ncoexistence 123"}
+if ($mode -eq 'reused_pid') {
+    $me=Get-Process -Id $PID
+    $observed=[Ark40M1.Native]::FromLaunch($me.SafeHandle)
+    $text="M1-HELPERS-1`ncoexistence $PID $($observed.Born-1)`n"
+}
+[IO.File]::WriteAllText((Join-Path $RunRoot '.m1-host-direct.lock'),$text)
+$gate=$null; $accepted=$false
+try {$gate=[Ark40M1.Native]::AcquireLaunchGate($RunRoot); $accepted=$true} catch {}
+finally {if ($gate) {$gate.Dispose()}}
+@{accepted=$accepted} | ConvertTo-Json -Compress
+''')
+    assert result['accepted'] is (journal in ('reused_pid', 'empty'))
 
 
 def test_unconfirmed_native_child_fails_without_being_stopped_by_owner(tmp_path):

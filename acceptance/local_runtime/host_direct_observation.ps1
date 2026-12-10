@@ -715,10 +715,12 @@ try {
         }
         $coexistence = $plan.coexistence
         $entry = Join-Path $RunRoot $coexistence.entry
+        $launchGate.BeginHelper('coexistence')
         $coexistenceController = Start-Process -FilePath $coexistence.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
             '-B', ('"' + $entry + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
         ) -RedirectStandardOutput (Join-Path $private 'coexistence.stdout') -RedirectStandardError (Join-Path $private 'coexistence.stderr')
         $null = $coexistenceController.Handle
+        $launchGate.RecordHelper('coexistence', $coexistenceController.SafeHandle)
         $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
         while (-not (Test-Path -LiteralPath (Join-Path $private 'coexistence-armed.json'))) {
             if ($coexistenceController.HasExited) { throw 'Coexistence controller exited before arming.' }
@@ -731,12 +733,14 @@ try {
     }
     if ($sdkRoute) {
         $controller = Join-Path $RunRoot $sdkRoute.entry
+        $launchGate.BeginHelper('sdk')
         $sdkController = Start-Process -FilePath $sdkRoute.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
             '-B', ('"' + $controller + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
         ) -RedirectStandardOutput (Join-Path $private 'sdk-controller.stdout') -RedirectStandardError (Join-Path $private 'sdk-controller.stderr')
         # PS5.1 drops the exit status of a redirected Start-Process unless its
         # handle is retained before exit. Keep it until the final integer read.
         $null = $sdkController.Handle
+        $launchGate.RecordHelper('sdk', $sdkController.SafeHandle)
         $armedFile = Join-Path $private 'sdk-route-armed.json'
         $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
         while (-not (Test-Path -LiteralPath $armedFile)) {
