@@ -52,14 +52,28 @@ def proof(path):
         return dict(sha256=release.stream_digest(stream), size=path.stat().st_size)
 
 
+def saved_version(version):
+    major, minor, patch, _, candidate = release.notes.version_key(version)
+    return dict(Major=major, Minor=minor, Patch=patch, Candidate=candidate)
+
+
+def verify_notes_interval(snapshot, source_version, target_version):
+    require(snapshot.get('From') == saved_version(source_version)
+            and snapshot.get('Target') == saved_version(target_version),
+            'saved notes interval differs from package versions')
+
+
 def verify_notes_windows(preview, offline, snapshot, source_version, target_version):
     """Compare observations of the rendered product windows with the saved notice."""
+    verify_notes_interval(snapshot, source_version, target_version)
     for window in (preview, offline):
         require(window.get('content_rendered') is True and window.get('reader_visible') is True,
                 'notes window did not finish rendering')
         require(window.get('snapshot') == snapshot and bool(window.get('rendered_text')),
                 'notes window differs from saved notice')
-    require(preview.get('title') == f'v{source_version} → v{target_version} 的更新内容', 'wrong preview interval')
+    title = f'v{source_version} → v{target_version} 的更新内容'
+    require(preview.get('title') == title, 'wrong preview interval')
+    require(offline.get('title') in (title, '本次更新 · ' + title), 'wrong offline interval')
     require(preview['rendered_text'] == offline['rendered_text']
             and preview.get('status') == offline.get('status') and isinstance(preview.get('status'), str),
             'before/after notes windows differ')
@@ -125,6 +139,12 @@ def hot_update(path, base, target, head):
         require(history['LastSuccess'] == restored['LastSuccess'], 'restart changed successful identity: ' + name)
         current = [n for n in history['Notices'] if n['Release'] == history['LastSuccess']]
         require(len(current) == 1 and current[0]['Read'] is False, 'missing unread target notice: ' + name)
+        source_version = LEGACY_VERSION if name == 'legacy_rc48' else data['source_version']
+        verify_notes_interval(current[0]['Snapshot'], source_version, data['target_version'])
+        require(current[0].get('CurrentVersionOnly') is False,
+                'reliable source lost its notes interval: ' + name)
+        require(current[0]['Release']['Version'] == saved_version(data['target_version']),
+                'successful identity differs from target package: ' + name)
         if name != 'legacy_rc48':
             windows = installed['notes_windows']
             verify_notes_windows(windows['before'], windows['after'], current[0]['Snapshot'],
@@ -154,9 +174,7 @@ def hot_update(path, base, target, head):
                 for key in ('helper_pid', 'candidate_pid')), 'missing interrupted process evidence')
     recovered = result('interrupted_relaunch', 'selected', data['source_version'])
     version = recovered['upgrade_history']['LastSuccess']['Version']
-    parts = release.notes.version_key(data['source_version'])
-    require(version == dict(zip(('Major', 'Minor', 'Patch', 'Candidate'),
-                                (*parts[:3], parts[4]))),
+    require(version == saved_version(data['source_version']),
             'interrupted restart advanced successful identity')
     require(cases['tampered']['outcome'] == 'rejected', 'tampered package was not rejected')
     return dict(receipt=proof(path), scenarios=sorted(cases), scope=data['limitations'])

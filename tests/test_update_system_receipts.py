@@ -29,18 +29,23 @@ def inputs(tmp_path):
         scenarios={name: {} for name in J.HOT_CASES}, limitations=['synthetic data'])
     version = dict(Major=999, Minor=0, Patch=0, Candidate=0)
     history = dict(LastSuccess=dict(Version=version), Notices=[
-        dict(Id='target', Release=dict(Version=version), Read=False,
-             Snapshot=dict(Target=version))])
+        dict(Id='target', Release=dict(Version=copy.deepcopy(version)), Read=False,
+             CurrentVersionOnly=False,
+             Snapshot=dict(From=dict(Major=1, Minor=0, Patch=0, Candidate=1), Target=copy.deepcopy(version)))])
     for name in ('full_only', 'layered', 'layered_fallback', 'legacy_rc48'):
+        case_history = copy.deepcopy(history)
+        if name == 'legacy_rc48':
+            case_history['Notices'][0]['Snapshot']['From']['Candidate'] = 48
         data['scenarios'][name] = dict(outcome='updated', before_after_notes_verified=True,
-            offline_notes_verified=True, version='999.0.0', upgrade_history=copy.deepcopy(history))
+            offline_notes_verified=True, version='999.0.0', upgrade_history=copy.deepcopy(case_history))
         data['scenarios'][name + '_relaunch'] = dict(unread_restored_and_closed=True,
-            outcome='selected', version='999.0.0', upgrade_history=copy.deepcopy(history))
+            outcome='selected', version='999.0.0', upgrade_history=copy.deepcopy(case_history))
         data['scenarios'][name + '_relaunch']['upgrade_history']['Notices'][0]['Read'] = True
-        window = dict(snapshot=copy.deepcopy(history['Notices'][0]['Snapshot']),
+        window = dict(snapshot=copy.deepcopy(case_history['Notices'][0]['Snapshot']),
             title='v1.0.0-rc.1 → v999.0.0 的更新内容', status='', rendered_text='v999.0.0\nBody',
             content_rendered=True, reader_visible=True)
         data['scenarios'][name]['notes_windows'] = dict(before=copy.deepcopy(window), after=copy.deepcopy(window))
+        data['scenarios'][name]['notes_windows']['after']['title'] = '本次更新 · ' + window['title']
     for name in ('failure', 'old_exit_failure'):
         data['scenarios'][name] = dict(outcome='rolled_back', version='1.0.0-rc.1',
                                       recovery_notes_read_only_verified=True)
@@ -126,6 +131,72 @@ def test_gate_requires_rendered_product_window_before_installation(tmp_path, fie
     path.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises((ValueError, KeyError)):
         J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('title', [None, '', 'v0.9.0 → v999.0.0 的更新内容',
+    '本次更新 · v1.0.0-rc.1 → v998.0.0 的更新内容',
+    '此前未读 · v1.0.0-rc.1 → v999.0.0 的更新内容'])
+def test_gate_rejects_wrong_offline_window_interval(tmp_path, title):
+    base, target, data = inputs(tmp_path)
+    data['scenarios']['layered']['notes_windows']['after']['title'] = title
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['full_only', 'layered', 'layered_fallback', 'legacy_rc48'])
+@pytest.mark.parametrize('fault', ['from', 'target', 'missing_from', 'missing_target', 'current_only', 'missing_mode', 'release'])
+def test_gate_binds_saved_notice_to_actual_package_interval(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    installed = data['scenarios'][scenario]
+    notice = installed['upgrade_history']['Notices'][0]
+    if fault in ('from', 'target'):
+        notice['Snapshot'][fault.capitalize()]['Candidate'] = 47
+    elif fault in ('missing_from', 'missing_target'):
+        del notice['Snapshot'][fault.removeprefix('missing_').capitalize()]
+    elif fault == 'current_only':
+        notice['CurrentVersionOnly'] = True
+    elif fault == 'missing_mode':
+        del notice['CurrentVersionOnly']
+    else:
+        notice['Release']['Version']['Major'] = 998
+        installed['upgrade_history']['LastSuccess'] = copy.deepcopy(notice['Release'])
+    # Keep every observation internally consistent: only the real package interval exposes the lie.
+    for window in installed['notes_windows'].values():
+        window['snapshot'] = copy.deepcopy(notice['Snapshot'])
+    restored = copy.deepcopy(installed['upgrade_history'])
+    restored['Notices'][0]['Read'] = True
+    data['scenarios'][scenario + '_relaunch']['upgrade_history'] = restored
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('prefixed', [False, True])
+def test_shared_window_check_accepts_current_notice_title(tmp_path, prefixed):
+    _, _, data = inputs(tmp_path)
+    case = data['scenarios']['full_only']
+    windows = case['notes_windows']
+    if not prefixed:
+        windows['after']['title'] = windows['before']['title']
+    J.verify_notes_windows(windows['before'], windows['after'],
+        case['upgrade_history']['Notices'][0]['Snapshot'], data['source_version'], data['target_version'])
+
+
+@pytest.mark.parametrize('field', ['From', 'Target'])
+def test_package_window_check_rejects_internally_consistent_wrong_snapshot(tmp_path, field):
+    _, _, data = inputs(tmp_path)
+    case = data['scenarios']['full_only']
+    snapshot = case['upgrade_history']['Notices'][0]['Snapshot']
+    snapshot[field]['Candidate'] = 47
+    windows = case['notes_windows']
+    for window in windows.values():
+        window['snapshot'] = copy.deepcopy(snapshot)
+    with pytest.raises(ValueError, match='interval differs'):
+        J.verify_notes_windows(windows['before'], windows['after'], snapshot,
+            data['source_version'], data['target_version'])
 
 
 @pytest.mark.parametrize('fault', [
