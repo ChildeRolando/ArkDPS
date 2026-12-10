@@ -16,6 +16,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import quote, urlsplit
@@ -219,13 +220,13 @@ def wait_for(process, ready, label, timeout=75):
     raise TimeoutError(f'{label} failed to become ready within {timeout} seconds')
 
 
-def request(port, path, data=None, *, raw=False, status=200):
+def request(port, path, data=None, *, raw=False, status=200, headers=None):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
     try:
         if data is None:
-            conn.request('GET', path)
+            conn.request('GET', path, headers=headers or {})
         else:
-            conn.request('POST', path, json.dumps(data), {'Content-Type': 'application/json'})
+            conn.request('POST', path, json.dumps(data), {'Content-Type': 'application/json', **(headers or {})})
         response = conn.getresponse()
         if response.status != status:
             raise RuntimeError(f'{path} returned HTTP {response.status}')
@@ -243,15 +244,48 @@ def listener_addresses(pid):
                    and fields[2] in {'0.0.0.0:0', '[::]:0'}})
 
 
+def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply, version):
+    fixture = request_client(port)
+    client = fixture['client']
+    trace = client.get('registration', {}).get('trace')
+    matching = []
+    if trace:
+        # The response can arrive before Tomcat finishes writing the access row.
+        access_log = work / 'first-hop-access.log'
+        deadline = time.monotonic() + 2
+        while True:
+            if access_log.is_file():
+                matching = [row for row in access_log.read_text(encoding='utf-8').splitlines()
+                            if row.startswith(trace + ' ')]
+            if len(matching) >= 2 or not client['config_accepted'] or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+
+    bootstrap = {key: bootstrap_reply[key] for key in ('funcVer', *CORE_TARGETS)}
+    fixture['localarknights'] = {'commit': PIN, 'service': service_receipt['service'], 'access_log_rows': matching,
+                                'loopback_jar_sha256': service_receipt['loopback_jar_sha256'],
+                                'bootstrap_response': bootstrap, 'version_response': version}
+    expected_access = [f'{trace} 127.0.0.1 GET {path} 200' for path in
+                       (WINDOWS_BOOTSTRAP, '/config/prod/official/Windows/version')]
+    fixture['correlated'] = (fixture['client_exit_code'] == 0 and client['config_accepted']
+                             and matching == expected_access and client['config'] == bootstrap
+                             and client['advertised_client'] == version['clientVersion'])
+    write_json(work / 'first-hop-fixture.json', fixture)
+    if not fixture['correlated']:
+        raise RuntimeError('Owned first-hop fixture request, response or server trace did not match')
+
+
 def run(java, inputs, resource_manifest, run_root, *, resource_client=None, resource_index=None,
-        http_port=0, hold_seconds=0):
+        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False, stop_file=None):
     db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
     require_hash(server_zip, SERVER_ZIP_SHA)
     run_root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix='run-', dir=run_root))
-    print(f'Run artifacts: {work}', flush=True)
+    public_work = Path(tempfile.mkdtemp(prefix='run-', dir=run_root))
+    work = public_work / 'private' if protocol_fixture else public_work
+    work.mkdir(exist_ok=True)
+    print(f'Run artifacts: {public_work}', flush=True)
     server, mysql, database = work / 'server', work / 'mysql', work / 'database'
     extract(mysql_zip, 'mysql-8.0.46-winx64/', mysql,
             lambda p: p.parts[0] in {'bin', 'lib', 'share'} and p.suffix != '.pdb')
@@ -321,8 +355,22 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
             java_env = os.environ.copy()
             for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
                 java_env.pop(name, None)
+            java_options = ['--server.address=127.0.0.1']
+            if first_hop_fixture or protocol_fixture:
+                if __package__ in (None, ''):
+                    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+                from acceptance.local_runtime.first_hop import TRACE_HEADER, run_fixture
+
+                java_options += ['--server.tomcat.accesslog.enabled=true',
+                                 f'--server.tomcat.accesslog.directory={work}',
+                                 '--server.tomcat.accesslog.prefix=first-hop-access',
+                                 '--server.tomcat.accesslog.suffix=.log',
+                                 '--server.tomcat.accesslog.rotate=false',
+                                 '--server.tomcat.accesslog.buffered=false',
+                                 ('--server.tomcat.accesslog.pattern=%{' + TRACE_HEADER + '}i %a %m %U %s' if first_hop_fixture
+                                  else '--server.tomcat.accesslog.pattern=%t %a %m %U %s %b')]
             app = start(stack, [str(java), '-Dfile.encoding=UTF-8', '-Dark40.loopback=true', '-jar', str(local_jar),
-                                '--server.address=127.0.0.1'], work / 'server.log', server, env=java_env)
+                                *java_options], work / 'server.log', server, env=java_env)
             receipt['service'] = identity(app)
 
             def app_ready():
@@ -337,7 +385,7 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
             if receipt['service']['listeners'] != [f'127.0.0.1:{port}']:
                 raise RuntimeError('Could not prove LocalArknights listener is owned and bound only to loopback')
 
-            phone = '00000000000'
+            phone = '000' + f'{secrets.randbelow(10**8):08d}' if protocol_fixture else '00000000000'
             password = secrets.token_urlsafe(24)
             registered = request(port, '/user/register', {'account': phone, 'password': password, 'smsCode': '000000'})
             logged_in = request(port, '/user/auth/v1/token_by_phone_password', {'phone': phone, 'password': password})
@@ -375,6 +423,9 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
             receipt['advertised_windows_resources'] = version['resVersion']
             if version['clientVersion'] != '2.8.01' or version['resVersion'] != WINDOWS_ASSETS:
                 raise RuntimeError('Unexpected version returned by the local service')
+            if first_hop_fixture:
+                verify_fixture(run_fixture, port, work, receipt, bootstrap_reply, version)
+                receipt['first_hop_fixture_correlated'] = True
             asset_path = f'/assetbundle/official/Windows/assets/{WINDOWS_ASSETS}'
             if resource_manifest or overlay:
                 data = request(port, asset_path + '/hot_update_list.json', raw=True)
@@ -392,21 +443,38 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                     **probe, 'url_path': path, 'http_status': 200, 'response_sha256': digest}}
             request(port, asset_path + '/ark40-absent.dat', raw=True, status=404)
             receipt['missing_asset_status'] = 404
+            if protocol_fixture:
+                if __package__ in (None, ''):
+                    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+                from acceptance.local_runtime.protocol_fixture import verify_protocol
+                receipt['protocol_fixture'] = verify_protocol(request, port, work, config, registered, logged_in, db_query)
             if hold_seconds:
                 print(f'Local service and account verified at {url}. Holding for {hold_seconds} seconds.', flush=True)
                 # The ready probe here belongs to the server. It does not assert any client state.
                 deadline = time.monotonic() + hold_seconds
                 while time.monotonic() < deadline:
+                    if stop_file is not None and stop_file.is_file():
+                        receipt['hold_stop_requested'] = True
+                        break
                     if app.poll() is not None or db.poll() is not None:
                         raise RuntimeError('An owned process exited during the requested hold')
                     time.sleep(min(1, max(0, deadline - time.monotonic())))
     except Exception as error:
         receipt['error'] = str(error)
+        if protocol_fixture and (work / 'protocol-report.json').is_file():
+            receipt['protocol_fixture'] = json.loads((work / 'protocol-report.json').read_text(encoding='utf-8'))
         raise
     finally:
         receipt['owned_process_exit_codes'] = {label: process.poll() for label, process in
                                                (('database', db), ('service', app)) if process is not None}
-        write_json(work / 'service-receipt.json', receipt)
+        if protocol_fixture:
+            receipt['owned_listeners_after_exit'] = {label: listener_addresses(process.pid) for label, process in
+                (('database', db), ('service', app)) if process is not None}
+            receipt['cleanup_confirmed'] = (all(code is not None for code in receipt['owned_process_exit_codes'].values())
+                and all(not rows for rows in receipt['owned_listeners_after_exit'].values()))
+        write_json(public_work / 'service-receipt.json', receipt)
+        if protocol_fixture and not receipt['cleanup_confirmed']:
+            raise RuntimeError('Owned service/database cleanup not confirmed')
     print(json.dumps(receipt, indent=2), flush=True)
 
 
@@ -420,11 +488,19 @@ if __name__ == '__main__':
     cli.add_argument('--resource-index', type=Path, help='Frozen staged-overlay.sha256.json from the client probe')
     cli.add_argument('--http-port', type=int, default=0, help='Fixed loopback service port, or 0 to allocate one')
     cli.add_argument('--hold-seconds', type=int, default=0, help='Keep the verified runtime alive in this foreground run')
+    cli.add_argument('--stop-file', type=Path, help='Fresh stop marker below --run-root; releases only this owned service hold')
+    cli.add_argument('--first-hop-fixture', action='store_true', help='Correlate an owned fixture with server access logs')
+    cli.add_argument('--protocol-fixture', action='store_true', help='Verify full synthetic local authentication and Windows protocol shapes; private run data stays in private/')
     args = cli.parse_args()
     if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
         cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
+    if args.stop_file is not None:
+        args.stop_file = args.stop_file.resolve()
+        if not args.stop_file.is_relative_to(args.run_root.resolve()) or args.stop_file.exists():
+            cli.error('--stop-file must be fresh and below --run-root')
     if bool(args.resource_client) != bool(args.resource_index) or (args.resource_client and args.resource_manifest):
         cli.error('Provide --resource-client and --resource-index together, or use --resource-manifest alone')
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
         args.run_root.resolve(), resource_client=args.resource_client, resource_index=args.resource_index,
-        http_port=args.http_port, hold_seconds=args.hold_seconds)
+        http_port=args.http_port, hold_seconds=args.hold_seconds,
+        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture, stop_file=args.stop_file)

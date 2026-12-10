@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -22,6 +23,181 @@ namespace Ark40M1
         public string Address;
         public int Port;
         public int State;
+    }
+
+    public sealed class ProcessStart
+    {
+        public int Pid;
+        public Observed Process;
+        public string Error;
+    }
+
+    // Per-launch process accounting, including processes which exit between samples.
+    // No job termination, kill-on-close, breakaway, UI or resource limits are enabled.
+    public sealed class ProcessStarts : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PortAssociation { public IntPtr Key, Port; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Accounting
+        {
+            public long User, Kernel, PeriodUser, PeriodKernel;
+            public uint Faults, Total, Active, Terminated;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct Startup
+        {
+            public int Size;
+            public string Reserved, Desktop, Title;
+            public int X, Y, Width, Height, XChars, YChars, Fill, Flags;
+            public short Show, ReservedSize;
+            public IntPtr ReservedBytes, Input, Output, Error;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Created { public IntPtr Process, Thread; public int Pid, Tid; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateJobObjectW(IntPtr security, string name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeFileHandle CreateIoCompletionPort(IntPtr file, IntPtr port, IntPtr key, uint threads);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref PortAssociation info, int size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out Accounting info, int size, IntPtr returned);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetQueuedCompletionStatus(SafeFileHandle port, out uint message, out IntPtr key, out IntPtr value, uint wait);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateProcessW(string image, StringBuilder command, IntPtr ps, IntPtr ts,
+            bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out Created created);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint ResumeThread(IntPtr thread);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, out bool member);
+
+        private SafeFileHandle job, port;
+        private readonly HashSet<int> seen = new HashSet<int>();
+        public readonly long ArmedFiletime;
+        public int RootPid { get; private set; }
+        public bool Failed { get; private set; }
+        public int StartsSeen { get { return seen.Count; } }
+        public bool RootSeen { get { return seen.Contains(RootPid); } }
+
+        public ProcessStarts()
+        {
+            try
+            {
+                job = CreateJobObjectW(IntPtr.Zero, null);
+                if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                port = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, IntPtr.Zero, 1);
+                if (port.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var association = new PortAssociation { Key = new IntPtr(1), Port = port.DangerousGetHandle() };
+                if (!SetInformationJobObject(job, 7, ref association, Marshal.SizeOf(typeof(PortAssociation))))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                ArmedFiletime = DateTime.UtcNow.ToFileTimeUtc();
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public System.Diagnostics.Process Launch(string image, string arguments, string directory, bool hidden)
+        {
+            if (RootPid != 0 || !Path.IsPathRooted(image) || image.Contains("\""))
+                throw new InvalidOperationException("One absolute launch per process recorder");
+            var startup = new Startup { Size = Marshal.SizeOf(typeof(Startup)), Flags = 1, Show = (short)(hidden ? 0 : 1) };
+            Created created;
+            // Nothing in the new process executes until accounting and notifications
+            // are attached. Failure closes only this exact suspended launch.
+            if (!CreateProcessW(image, new StringBuilder("\"" + image + "\" " + arguments), IntPtr.Zero, IntPtr.Zero,
+                false, hidden ? 0x08000004u : 0x14u, IntPtr.Zero, directory, ref startup, out created)) // SUSPENDED | NO_WINDOW/NEW_CONSOLE
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            System.Diagnostics.Process process = null;
+            bool resumed = false;
+            using (var launchHandle = new SafeProcessHandle(created.Process, true))
+            try
+            {
+                if (!AssignProcessToJobObject(job, created.Process))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Assign suspended root to process recorder");
+                RootPid = created.Pid;
+                process = System.Diagnostics.Process.GetProcessById(created.Pid);
+                var retained = process.Handle;
+                if (ResumeThread(created.Thread) == UInt32.MaxValue)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                resumed = true;
+                return process;
+            }
+            finally
+            {
+                CloseHandle(created.Thread);
+                if (!resumed)
+                {
+                    try
+                    {
+                        if (!Native.TerminateProcess(launchHandle, 1) && !Native.Signaled(launchHandle))
+                            throw new Win32Exception(Marshal.GetLastWin32Error(), "Stop failed suspended launch");
+                        if (Native.WaitForSingleObject(launchHandle, 10000) != 0)
+                            throw new InvalidOperationException("Failed suspended launch exit unconfirmed");
+                    }
+                    finally { if (process != null) process.Dispose(); }
+                }
+            }
+        }
+
+        public ProcessStart[] Drain()
+        {
+            var result = new List<ProcessStart>();
+            for (int index = 0; index < 4096; index++)
+            {
+                uint message; IntPtr key, value;
+                if (!GetQueuedCompletionStatus(port, out message, out key, out value, 0))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 258) return result.ToArray();
+                    Failed = true;
+                    throw new Win32Exception(error);
+                }
+                if (key != new IntPtr(1)) { Failed = true; continue; }
+                if (message != 6) continue; // JOB_OBJECT_MSG_NEW_PROCESS
+                int pid = checked((int)value.ToInt64());
+                var row = new ProcessStart { Pid = pid };
+                result.Add(row);
+                if (!seen.Add(pid)) { Failed = true; row.Error = "process_id_reused_or_duplicate_start"; continue; }
+                if (pid == RootPid) continue;
+                SafeProcessHandle handle = null;
+                try
+                {
+                    handle = Native.OpenProcess(0x101000, false, pid);
+                    if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    bool member;
+                    if (!IsProcessInJob(handle, job, out member) || !member)
+                        throw new InvalidOperationException("Process start no longer belongs to this launch");
+                    row.Process = new Observed(handle, true, false);
+                    handle = null;
+                }
+                catch (Exception error) { row.Error = "process_start_identity_unavailable: " + error.Message; }
+                finally { if (handle != null) handle.Dispose(); }
+            }
+            Failed = true;
+            throw new InvalidOperationException("Process notification drain exceeded bound");
+        }
+
+        public uint[] Counts()
+        {
+            Accounting info;
+            if (!QueryInformationJobObject(job, 1, out info, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
+            {
+                Failed = true;
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return new[] { info.Total, info.Active };
+        }
+
+        public void Dispose()
+        {
+            if (port != null) port.Dispose();
+            if (job != null) job.Dispose();
+        }
     }
 
     public sealed class Observed : IDisposable
@@ -93,6 +269,14 @@ namespace Ark40M1
             if (!Exited) throw new Win32Exception(error);
         }
 
+        public string[] SdkOpenFiles(string copyRoot)
+        {
+            if (Image == null || !Image.StartsWith(copyRoot + "\\", StringComparison.OrdinalIgnoreCase) || Exited)
+                return new string[0];
+            string[] files = Native.SdkOpenFiles(Pid, copyRoot);
+            return Exited ? new string[0] : files;
+        }
+
         public void Dispose() { if (ownsHandle) handle.Dispose(); }
     }
 
@@ -116,7 +300,7 @@ namespace Ark40M1
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern uint GetProcessId(SafeProcessHandle h);
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int id);
+        internal static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int id);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetProcessTimes(SafeProcessHandle h, out long creation, out long exit,
             out long kernel, out long user);
@@ -125,7 +309,7 @@ namespace Ark40M1
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern bool TerminateProcess(SafeProcessHandle h, uint code);
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint WaitForSingleObject(SafeProcessHandle h, uint millis);
+        internal static extern uint WaitForSingleObject(SafeProcessHandle h, uint millis);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
         internal static extern bool QueryFullProcessImageNameW(SafeProcessHandle h, int flags, StringBuilder path,
             ref int size);
@@ -141,6 +325,103 @@ namespace Ark40M1
         [DllImport("iphlpapi.dll")]
         private static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sorted,
             int family, int tableClass, uint reserved);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoStatus
+        {
+            public IntPtr Status, Information;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileAttributeTag
+        {
+            public uint Attributes, ReparseTag;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind,
+            out FileAttributeTag info, uint size);
+        [DllImport("ntdll.dll")]
+        private static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus io,
+            IntPtr buffer, uint size, int kind);
+
+        public static SafeFileHandle AcquireLaunchGate(string runsRoot)
+        {
+            string path = Path.Combine(runsRoot, ".m1-host-direct.lock");
+            // OPEN_ALWAYS, no sharing, and inspect the final component without following it.
+            var handle = CreateFileW(path, 0xC0000000, 0, IntPtr.Zero, 4, 0x00200000, IntPtr.Zero);
+            bool acquired = false;
+            try
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 32) throw new Win32Exception(error, "M1 launch gate is held by another run");
+                    throw new Win32Exception(error, "CreateFileW(M1 launch gate)");
+                }
+                FileAttributeTag info;
+                if (!GetFileInformationByHandleEx(handle, 9, out info, 8)) // FileAttributeTagInfo
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Read M1 launch gate attributes");
+                if ((info.Attributes & 0x410) != 0) // FILE_ATTRIBUTE_REPARSE_POINT | DIRECTORY
+                    throw new InvalidOperationException("M1 launch gate must be a regular file");
+                acquired = true;
+                return handle;
+            }
+            finally { if (!acquired) handle.Dispose(); }
+        }
+
+        // Point-in-time file use. A match does not prove a read or reveal transient opens.
+        internal static string[] SdkOpenFiles(int pid, string copyRoot)
+        {
+            var result = new List<string>();
+            foreach (string relative in new[] { @"sdkdata\sdk_hgsdk_config.bin", @"sdkdata\sdk_hgsdk_config.gryph", "config.ini" })
+            {
+                string file = Path.Combine(copyRoot, relative);
+                string directory = Path.GetDirectoryName(file);
+                if (Directory.Exists(directory) && (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Linked SDK observation directory");
+                if (File.Exists(file) && (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Linked SDK observation input");
+
+                // Read attributes only and share all access, including delete.
+                using (var handle = CreateFileW(file, 0x80, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
+                {
+                    if (handle.IsInvalid)
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        if (error == 2 || error == 3) continue;
+                        throw new Win32Exception(error, "CreateFileW(SDK file attributes)");
+                    }
+                    const int size = 8192;
+                    IntPtr buffer = Marshal.AllocHGlobal(size);
+                    try
+                    {
+                        IoStatus io;
+                        int status = NtQueryInformationFile(handle, out io, buffer, size, 47); // FileProcessIdsUsingFileInformation
+                        if (status != 0)
+                            throw new InvalidOperationException("NtQueryInformationFile(FileProcessIdsUsingFileInformation): 0x" +
+                                status.ToString("X8"));
+                        long used = io.Information.ToInt64();
+                        if (used < 8 || used > size) throw new InvalidOperationException("Invalid SDK file use buffer length");
+                        int count = Marshal.ReadInt32(buffer);
+                        if (count < 0 || count > (used - 8) / 8) throw new InvalidOperationException("Invalid SDK file use entry count");
+                        for (int index = 0; index < count; ++index)
+                        {
+                            if (Marshal.ReadInt64(buffer, 8 + index * 8) == pid)
+                            {
+                                result.Add(relative);
+                                break;
+                            }
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(buffer); }
+                }
+            }
+            return result.ToArray();
+        }
 
         internal static bool Signaled(SafeProcessHandle h)
         {
