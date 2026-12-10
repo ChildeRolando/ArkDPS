@@ -1823,7 +1823,8 @@ def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evi
         raise StreamGap('invalid retained reset combat tail') from error
 
 
-def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None, previous_cursor=None, _partition=False):
+def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None,
+                                  previous_cursor=None, closed_reset=False, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.
 
     The successor sample is an upper bound, never an old-scope snapshot.
@@ -1832,7 +1833,17 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
     from event_stream import baseline_barrier
     import json
     try:
-        tx = evidence['scope_successor_tail']
+        if closed_reset:
+            # The pages span both clock domains. The old owner comes exclusively
+            # from the consumer; the outer zero fence supplies the new origin.
+            prefix = evidence['closed_reset_prefix']
+            if not isinstance(prefix, dict) or set(prefix) != {'version', 'after', 'pages'}:
+                raise ValueError('invalid closed reset prefix')
+            tx = dict(prefix, previous_sample=previous, accepted_mark=accepted_mark, reset_origin=evidence)
+            if previous_cursor is not None:
+                tx['previous_cursor'] = previous_cursor
+        else:
+            tx = evidence['scope_successor_tail']
         required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
         if (not isinstance(tx, dict) or not required <= set(tx)
                 or set(tx) - required - {'window_pages', 'previous_cursor', 'reset_origin'}
@@ -1934,8 +1945,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         records = read_pages(tx['pages'], through)
         window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
         if ('window_pages' not in tx and through != window_through
-                or evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
-                                             probe_contract=contract.describe())
+                or not closed_reset and evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
+                                                                  probe_contract=contract.describe())
                 or len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES):
             raise ValueError('successor tail incomplete window')
         from autochess_context import native_autochess_event_identity
@@ -1971,7 +1982,10 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
             raise ValueError('reset tail does not reach the physical old-clock boundary')
         if not after < old_through:
             raise ValueError('successor tail has no old record')
-        if not _partition and (through != old_through or records != window_records[:through - after]):
+        if closed_reset and not NativePcBinding._same(
+                records[old_through - after:], evidence['drain']['autochess_round_start_events']):
+            raise ValueError('reset replay differs from independently read suffix')
+        if not closed_reset and not _partition and (through != old_through or records != window_records[:through - after]):
             raise ValueError('successor tail must consume exactly the proved old prefix')
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,

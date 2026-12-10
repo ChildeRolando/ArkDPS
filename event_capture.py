@@ -189,7 +189,7 @@ def read_event_batch(observer, sequence, *, baseline=False):
 
 
 def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime,
-                              successor_tail=None, previous=None):
+                              successor_tail=None, previous=None, closed_reset=False):
     """Read an owned current-scope prefix; neither baseline nor ACK is advanced.
 
     ``previous`` names the published capture's own accepted sample and mark.
@@ -232,6 +232,13 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
         records.extend(batch['events'])
         cursor = end
     tx = dict(version=1, after=after, pages=pages)
+    if closed_reset:
+        from event_probe import verified_scope_successor_tail
+        result = dict(evidence, closed_reset_prefix=tx)
+        verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
+            sample, result, previous_sequence=after, previous_cursor=successor_tail.get('previous_cursor'),
+            closed_reset=True)
+        return result
     drain = dict(pages[-1]['batch'], events=records, probe_contract=contract.describe())
     if previous is not None:
         tx = dict(tx, version=2, previous=deepcopy(previous))

@@ -181,6 +181,70 @@ def test_reset_v3_page_retry_does_not_commit_then_exact_source_replies_recover(b
     assert list(replay.pop_archives()) == list(source.runtime.sessions.pop_archives())
 
 
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+def test_closed_capture_recovers_at_a_proved_reset_without_reducing_its_tail(boss, platform):
+    if platform == 'native_pc':
+        case, source = boss, prepared_reset_tail(boss)
+    else:
+        case, _ = prepared_android_reset_tail()
+        source = case.fixture
+    read = source.observer.read_round_start_range
+    source.observer.read_round_start_range = lambda after, through: dict(read(after, through), events=[])
+    with pytest.raises(StreamGap):
+        source.poll()
+    sessions = source.runtime.sessions
+    assert sessions.capture.closed and source.commits[-1] == 1
+    assert local_damage(source) == 300
+
+    def wrong_suffix(after, through):
+        batch = deepcopy(read(after, through))
+        batch['events'][-1]['amount'] += 1
+        return batch
+
+    source.observer.read_round_start_range = wrong_suffix
+    with pytest.raises(StreamGap):
+        source.poll()
+    assert sessions.capture.closed and source.commits[-1] == 1
+    source.observer.read_round_start_range = read
+    recovered = source.poll()
+    assert recovered.kind == 'sample' and sessions.event_status == 'recording'
+    assert sessions.adapter.event_stream.baseline_sequence == 2 and source.commits[-1] == 3
+    assert local_damage(source) == 75
+    source.poll()
+    assert local_damage(source) == 75
+    archive, = sessions.pop_archives()
+    assert archive['event_status'] == 'gap'
+    assert archive['last_sample']['multiplayer']['players'][2]['observed_damage'] == 300
+
+    replay = BattleSessions(recovered.feed)
+    assert sum('closed_reset_prefix' in (record.events or {}) for record in case.records) == 1
+    for record in case.records:
+        if 'closed_reset_prefix' in (record.events or {}):
+            for fault in ('missing_pages', 'after', 'old_scope', 'changed_suffix', 'wrong_kind'):
+                raw = asdict(record)
+                evidence = raw['events']
+                proof = evidence['closed_reset_prefix']
+                if fault == 'missing_pages':
+                    del evidence['closed_reset_prefix']
+                elif fault == 'after':
+                    proof['after'] -= 1
+                elif fault == 'old_scope':
+                    proof['pages'][0]['batch']['events'][0]['native_autochess_scope']['round'] += 1
+                elif fault == 'changed_suffix':
+                    proof['pages'][-1]['batch']['events'][-1]['amount'] += 1
+                else:
+                    raw['kind'] = 'preparing'
+                sequence = replay.sequence
+                with pytest.raises(StreamGap):
+                    replay.consume(observation_from_json(raw))
+                assert replay.sequence == sequence and replay.adapter.event_stream.sequence == 1
+                assert replay.multiplayer.result()['players'][2]['observed_damage'] == 300
+                assert list(replay.pop_archives()) == []
+        assert replay.consume(observation_from_json(asdict(record)))
+    assert list(replay.pop_archives()) == [archive]
+    assert replay.multiplayer.result() == sessions.multiplayer.result()
+
+
 def test_three_adjacent_reset_domains_keep_every_old_and_new_hit_once(boss):
     case, source = boss, boss.fixture
     observer = source.observer
@@ -211,7 +275,7 @@ def test_three_adjacent_reset_domains_keep_every_old_and_new_hit_once(boss):
     assert replay.multiplayer.result() == source.runtime.sessions.multiplayer.result()
 
 
-def test_android_uses_its_own_root_session_guard_for_reset_old_and_new_prefixes():
+def prepared_android_reset_tail():
     from test_autochess_scope_end import OwnedScopeEnd
     case = OwnedScopeEnd('android', phase=6, mode='all')
     source = case.fixture
@@ -237,6 +301,12 @@ def test_android_uses_its_own_root_session_guard_for_reset_old_and_new_prefixes(
     install_observed_zero_receipt(case, previous_clock={
         'frame': 45, 'game_time': 1.5, 'native_fixed_time': str(3 << 31)})
     case.advance(.5, amount=75)
+    return case, old
+
+
+def test_android_uses_its_own_root_session_guard_for_reset_old_and_new_prefixes():
+    case, old = prepared_android_reset_tail()
+    source = case.fixture
     held = source.poll()
     assert held.kind == 'preparing' and held.events['drain']['events'] == [old]
     assert local_damage(source) == 375 and max(source.commits) == 2
