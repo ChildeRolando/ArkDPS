@@ -5,7 +5,7 @@ This is an offline acceptance gate, never a publication or live-game receipt.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import sys
@@ -69,17 +69,30 @@ def version_text(version):
     return text + (f"-rc.{version['Candidate']}" if version['Candidate'] else '')
 
 
+def publication_time(value):
+    if value is None:
+        return None
+    require(isinstance(value, str), 'publication timestamp must be a string or null')
+    published = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    require(published.utcoffset() is not None, 'publication timestamp requires a timezone')
+    return published.astimezone(timezone.utc)
+
+
 def verify_notes_content(snapshot, package):
     """Compare saved bodies with independently verified target-package bytes."""
     require(snapshot['Sha256'] == package['notes_sha256'], 'saved notes digest differs from target package')
     source = release.notes.version_key(version_text(snapshot['From']))
     target = release.notes.version_key(version_text(snapshot['Target']))
     entries = [package['notes']['target'], *package['notes']['history']]
-    expected = [(saved_version(e['version']), e['body'], e.get('status') == 'withdrawn')
+    # The simulated release API has no target publication date. Historical dates
+    # come from the independently verified catalog, including withdrawn/null-body entries.
+    expected = [(saved_version(e['version']), e['body'], e.get('status') == 'withdrawn',
+                 publication_time(e.get('published_at')))
                 for e in sorted(entries, key=lambda e: release.notes.version_key(e['version']), reverse=True)
                 if source < release.notes.version_key(e['version']) <= target]
-    observed = [(e['Version'], e['Body'], e['Withdrawn']) for e in snapshot['Versions']]
-    require(observed == expected, 'saved notes bodies differ from target package')
+    observed = [(e['Version'], e['Body'], e['Withdrawn'], publication_time(e['Published']))
+                for e in snapshot['Versions']]
+    require(observed == expected, 'saved notes content or dates differ from target package')
     # ReleaseNotes.Parse adds absent-body gaps; View clips unknown ranges at From.
     missing = list(package['notes']['missing'])
     declared = {e['version'] for e in missing if 'version' in e}
@@ -104,7 +117,7 @@ def verify_notes_rendered(window, snapshot):
     for note in snapshot['Versions']:
         heading = 'v' + version_text(note['Version']) + ('（已撤回）' if note['Withdrawn'] else '')
         if note['Published'] is not None:
-            heading += '  ·  ' + datetime.fromisoformat(note['Published'].replace('Z', '+00:00')).strftime('%Y-%m-%d')
+            heading += '  ·  ' + publication_time(note['Published']).strftime('%Y-%m-%d')
         body = note['Body'] if note['Body'] is not None else '正文暂不可用'
         blocks.extend([heading, body])
     expected = [block.replace('\r\n', '\n') for block in blocks]
@@ -380,9 +393,13 @@ def asset_cases(regression, head):
                 archive, release.MANIFEST_PATH, release.MAX_MANIFEST_BYTES))
             notes_bytes = release.member(archive, release.notes.NOTES_PATH, release.notes.MAX_NOTES_BYTES)
             asset_bytes = release.member(archive, 'collector/' + MANIFESTS[0], release.MAX_MANIFEST_BYTES)
-        full_manifest = release.verify_archive(full, manifest, notes_bytes, layered=False)
-        require(release.verify_archive(delta, manifest, notes_bytes, layered=True) == full_manifest,
+        expected = dict(version=release.notes.TEST_VERSION, head=head)
+        full_manifest = release.verify_archive(full, expected, notes_bytes, layered=False)
+        require(release.verify_archive(delta, expected, notes_bytes, layered=True) == full_manifest,
                 'asset case full/incremental manifests differ')
+        notes = release.notes.read_json(notes_bytes)
+        require(notes['target']['head'] == head and notes['target']['version'] == expected['version'],
+                'asset case notes use another candidate')
         require(release.notes.sha256(asset_bytes) == manifest['game_assets']['version'] == data['asset_version'],
                 'asset reader snapshot differs from its package')
         cases[name] = dict(receipt=proof(path), **data)

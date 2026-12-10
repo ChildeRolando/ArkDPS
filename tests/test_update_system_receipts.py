@@ -1,6 +1,7 @@
 """Reject incomplete or mixed candidate evidence at the joint acceptance boundary."""
 import importlib.util
 import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import zipfile
@@ -22,8 +23,9 @@ RECOVERY_CASES = [
 
 def notes_fixture(version):
     return dict(target=dict(version=version, body='Body'), history=[
-        dict(version='1.2.0-rc.2', body=None, status='published'),
-        dict(version='1.2.0-rc.1', body='Retained withdrawn body', status='withdrawn')],
+        dict(version='1.2.0-rc.2', body=None, status='published', published_at='2026-01-02T00:30:00Z'),
+        dict(version='1.2.0-rc.1', body='Retained withdrawn body', status='withdrawn',
+             published_at='2026-01-01T00:00:00Z')],
         missing=[dict(version='1.2.0-rc.2', reason='missing_changelog'),
                  dict(version='1.1.0-rc.1', reason='public_history_unverified'),
                  dict(version='1.1.0-rc.2', reason='public_history_unverified'),
@@ -32,7 +34,7 @@ def notes_fixture(version):
 
 def snapshot_fixture(source, target, digest, notes):
     entries = [dict(Version=J.saved_version(e['version']), Body=e['body'],
-                    Withdrawn=e.get('status') == 'withdrawn', Published=None)
+                    Withdrawn=e.get('status') == 'withdrawn', Published=e.get('published_at'))
                for e in [notes['target'], *notes['history']]
                if J.release.notes.version_key(source) < J.release.notes.version_key(e['version'])
                   <= J.release.notes.version_key(target)]
@@ -51,7 +53,8 @@ def rendered_blocks(snapshot):
     for n in snapshot['Versions']:
         heading = 'v' + version_text(n['Version']) + ('（已撤回）' if n['Withdrawn'] else '')
         if n['Published']:
-            heading += '  ·  ' + n['Published'][:10]
+            heading += '  ·  ' + datetime.fromisoformat(n['Published'].replace('Z', '+00:00')).astimezone(
+                timezone.utc).strftime('%Y-%m-%d')
         blocks.extend([heading, n['Body'] if n['Body'] is not None else '正文暂不可用'])
     return blocks
 
@@ -629,6 +632,97 @@ def test_hot_update_gate_rejects_mixed_or_incomplete_proofs(tmp_path, fault):
             J.hot_update(path, base, target, HEAD)
     else:
         assert len(J.hot_update(path, base, target, HEAD)['scenarios']) == 21
+
+
+@pytest.mark.parametrize('scenario', ['full_only', 'layered', 'layered_fallback', 'legacy_rc48'])
+@pytest.mark.parametrize('index', [0, 1, 2])
+@pytest.mark.parametrize('fault', ['omitted', 'missing', 'wrong', 'naive', 'invalid', 'non_string'])
+def test_notes_dates_must_match_the_verified_package_even_when_all_copies_agree(tmp_path, scenario, index, fault):
+    base, target, data = inputs(tmp_path)
+    case = data['scenarios'][scenario]
+    snapshot = case['upgrade_history']['Notices'][0]['Snapshot']
+    original = copy.deepcopy(snapshot)
+    note = snapshot['Versions'][index]
+    if fault == 'missing':
+        del note['Published']
+    else:
+        note['Published'] = dict(omitted=None, wrong='2000-01-01T00:00:00Z',
+            naive='2026-01-02T00:30:00', invalid='bad date', non_string=123)[fault]
+    # Keep the saved notice, restart and both window observations mutually consistent.
+    for observed in data['scenarios'].values():
+        for notice in observed.get('upgrade_history', {}).get('Notices', []):
+            if notice['Snapshot'] == original:
+                notice['Snapshot'] = copy.deepcopy(snapshot)
+        for window in observed.get('notes_windows', {}).values():
+            if window['snapshot'] == original:
+                window['snapshot'] = copy.deepcopy(snapshot)
+                if fault in ('omitted', 'wrong'):
+                    window.update(rendered_text=rendered(snapshot), rendered_blocks=rendered_blocks(snapshot))
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    if index == 0 and fault == 'omitted':  # The simulated target has no published_at metadata.
+        assert len(J.hot_update(path, base, target, HEAD)['scenarios']) == 21
+    else:
+        with pytest.raises((ValueError, KeyError)):
+            J.hot_update(path, base, target, HEAD)
+
+
+def test_notes_dates_accept_equivalent_utc_instants_and_require_known_target_metadata(tmp_path):
+    _, target, data = inputs(tmp_path)
+    snapshot = data['scenarios']['full_only']['upgrade_history']['Notices'][0]['Snapshot']
+    snapshot['Versions'][1]['Published'] = '2026-01-01T19:30:00-05:00'
+    J.verify_notes_content(snapshot, target)
+    window = dict(rendered_blocks=rendered_blocks(snapshot), rendered_text=rendered(snapshot),
+                  status='部分版本的更新说明暂不可用。')
+    J.verify_notes_rendered(window, snapshot)
+    assert '2026-01-02' in window['rendered_blocks'][6]
+    target['notes']['target']['published_at'] = '2026-02-01T00:00:00Z'
+    with pytest.raises(ValueError):
+        J.verify_notes_content(snapshot, target)
+    snapshot['Versions'][0]['Published'] = '2026-02-01T00:00:00+00:00'
+    J.verify_notes_content(snapshot, target)
+
+
+@pytest.mark.parametrize('fault', [None, 'both_manifests', 'full_manifest', 'delta_manifest', 'notes_head', 'notes_version'])
+def test_asset_matrix_binds_package_manifests_and_notes_to_the_receipt_candidate(tmp_path, fault):
+    for name in J.ASSET_CASES:
+        directory = tmp_path / ('test_zip_update_uses_target_hashes_' + name)
+        output = directory / 'output'
+        output.mkdir(parents=True)
+        png = directory / 'installed-target.png'
+        png.write_bytes(b'owned screenshot fixture')
+        notes = J.release.notes.json_bytes(dict(target=dict(
+            version='998.0.0' if fault == 'notes_version' else '999.0.0',
+            head='b' * 40 if fault == 'notes_head' else HEAD)))
+        header = b'owned asset manifest'
+        payloads = {J.release.notes.NOTES_PATH: notes, 'collector/' + J.MANIFESTS[0]: header}
+        manifest = dict(version='999.0.0', head=HEAD,
+            update_protocol=J.release.package.UPDATE_PROTOCOL, update_executable=J.release.package.ExecutableName,
+            files={key: J.release.notes.sha256(raw) for key, raw in payloads.items()},
+            update_shared_paths=[key for key in payloads if J.release.package.shared_update_path(key)],
+            game_assets=dict(version=J.release.notes.sha256(header)))
+        for layered in (False, True):
+            changed = fault == 'both_manifests' or fault == ('delta_manifest' if layered else 'full_manifest')
+            candidate = dict(manifest, head='b' * 40) if changed else manifest
+            archive_name = J.release.package.archive_name('999.0.0', True)
+            if layered:
+                archive_name = J.release.package.update_archive_name(archive_name)
+            with zipfile.ZipFile(output / archive_name, 'w') as archive:
+                archive.writestr('ArkDPS/metadata/release.json', J.release.notes.json_bytes(candidate))
+                for key, raw in payloads.items():
+                    if not layered or key not in manifest['update_shared_paths']:
+                        archive.writestr('ArkDPS/' + key, raw)
+        data = dict(scenario=name, source_head=HEAD, reader_exit=0, python_reader_exit=0,
+            reused=name == 'same', png_sha256=J.proof(png)['sha256'], asset_version=manifest['game_assets']['version'],
+            full_sha256=J.proof(output / J.release.package.archive_name('999.0.0', True))['sha256'],
+            update_sha256=J.proof(output / J.release.package.update_archive_name(
+                J.release.package.archive_name('999.0.0', True)))['sha256'])
+        (directory / 'receipt.json').write_text(json.dumps(data), encoding='utf-8')
+    if fault:
+        with pytest.raises(ValueError, match='release identity|notes use another candidate'):
+            J.asset_cases(tmp_path, HEAD)
+    else:
+        assert J.asset_cases(tmp_path, HEAD).keys() == J.ASSET_CASES
 
 
 def test_missing_asset_matrix_is_not_a_pass(tmp_path):
