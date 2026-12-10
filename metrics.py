@@ -445,6 +445,10 @@ def sanitize_native_source_diagnostics(data):
     if utc is not None:
         result['utc'] = utc
     result['recovery'] = {key: counters[key] for key in NATIVE_RECOVERY_COUNTERS}
+    # Only the recovery reply observes this code before the old queue is reset.
+    code = data.get('queue_recovery_code')
+    if type(code) is int and 1 <= code <= 255:
+        result['queue_recovery_code'] = code
     for key, sanitize in (('vm_memory', sanitize_native_vm_memory),
                           ('retained_state', sanitize_native_retained_state),
                           ('last_runtime_failure', sanitize_native_runtime_failure),

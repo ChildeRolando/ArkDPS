@@ -1004,7 +1004,8 @@ class NativeHookEventProbe:
         except Exception:
             pass  # Even diagnostic allocation failure cannot affect recovery.
 
-    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None, force=False):
+    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None,
+                                  queue_recovery_code=None, force=False):
         """Cache bounded worker measurements; never request a sample or grant an ACK."""
         try:
             self._prepare_diagnostic_identity()
@@ -1038,7 +1039,8 @@ class NativeHookEventProbe:
             data = sanitize_native_source_diagnostics(dict(version=1, pid=identity[0],
                 process_created_filetime=identity[1], queue_epoch=self._native_queue_generation,
                 utc=datetime.now(timezone.utc).isoformat(),
-                recovery=self._diagnostic_recovery, vm_memory=self._diagnostic_vm,
+                recovery=self._diagnostic_recovery, queue_recovery_code=queue_recovery_code,
+                vm_memory=self._diagnostic_vm,
                 retained_state=self._diagnostic_retained, last_runtime_failure=self._diagnostic_runtime_failure,
                 last_runtime_failure_epoch=self._diagnostic_runtime_failure_epoch,
                 last_runtime_failure_utc=self._diagnostic_runtime_failure_utc,
@@ -1679,7 +1681,8 @@ class NativeHookEventProbe:
                 raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
             self._audit_source_diagnostics(result.get('native_async_capture'),
-                runtime_failure=result.get('runtime_failure'), force=True)
+                runtime_failure=result.get('runtime_failure'),
+                queue_recovery_code=result.get('native_queue_failure_code'), force=True)
             if result.get('native_queue_failure_code') == 11:
                 failure = sanitize_native_runtime_failure(result.get('runtime_failure'))
                 if self._timing_sink is not None:

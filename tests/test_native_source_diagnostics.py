@@ -189,6 +189,26 @@ def test_actual_reconnect_attempts_failures_and_successes_are_counted_without_re
     assert counts['queue_attempts'] == 0 and probe._acknowledged_sequence == 8
 
 
+@pytest.mark.parametrize('code', [4, 10, True, '4', None, 0, 256])
+def test_recovery_audit_keeps_only_the_reporting_queues_numeric_cause(code):
+    reply = dict(queue_epoch=1, retry=True, mark_retry_reason='native_queue_recovery_required',
+                 native_queue_generation=1, native_queue_failure_code=code)
+    probe = configured_probe(TestPipe(lambda *_: reply.copy()))
+    records = []
+    probe.set_request_timing_audit(lambda *row: records.append(row), enabled=lambda: False)
+    with pytest.raises(ObserverReadRetry):
+        probe._raw_request('mark')
+    event, data = records[-1]
+    assert event == 'native_source_diagnostics' and data['queue_epoch'] == 1
+    if type(code) is int and 1 <= code <= 255:
+        assert data['queue_recovery_code'] == code
+    else:
+        assert 'queue_recovery_code' not in data
+    probe._native_queue_generation = 2
+    probe._audit_source_diagnostics(force=True)
+    assert 'queue_recovery_code' not in records[-1][1]
+
+
 def test_queue_drain_retry_is_distinct_from_failure_and_keeps_real_ack():
     responses = iter([dict(queue_epoch=1, retry=True),
         dict(queue_epoch=2, native_queue_reset=dict(version=1, generation=2, sequence=10))])
