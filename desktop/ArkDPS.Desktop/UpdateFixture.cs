@@ -69,8 +69,28 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
     internal void WriteFailure(Exception error) =>
         Write(Receipt, new { outcome = "fixture_error", error = error.ToString(), pid = Environment.ProcessId });
 
-    internal void WritePreview(ReleaseNotesSnapshot snapshot) =>
-        Write(Path.ChangeExtension(Receipt, ".preview.json"), snapshot);
+    internal void WriteNotesWindow(string suffix, UpdateNotesWindow window)
+    {
+        if (!window.IsVisible || !window.HasRendered || window.PresentedSnapshot is not { } snapshot ||
+            !window.NotesReader.IsVisible || window.NotesReader.Document == null)
+            throw new InvalidOperationException("Release notes window did not render its snapshot.");
+        string text = new System.Windows.Documents.TextRange(window.NotesReader.Document.ContentStart,
+            window.NotesReader.Document.ContentEnd).Text;
+        static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal);
+        foreach (var note in snapshot.Versions)
+            if (!text.Contains($"v{note.Version}", StringComparison.Ordinal) ||
+                !Normalize(text).Contains(Normalize(note.Body ?? "正文暂不可用"), StringComparison.Ordinal))
+                throw new InvalidOperationException("Release notes window omitted a version or body.");
+        foreach (var gap in snapshot.Gaps)
+            if (!text.Contains(gap, StringComparison.Ordinal))
+                throw new InvalidOperationException("Release notes window omitted a gap.");
+        Screenshot.Window(window, Path.ChangeExtension(Receipt, suffix + ".png"));
+        Write(Path.ChangeExtension(Receipt, suffix + ".json"), new
+        {
+            snapshot, title = window.RangeTitle.Text, status = window.NotesStatus.Text,
+            rendered_text = text, content_rendered = window.HasRendered, reader_visible = window.NotesReader.IsVisible,
+        });
+    }
 
     private static void Write<T>(string receipt, T result)
     {
@@ -202,7 +222,10 @@ public partial class MainWindow
         using var http = new HttpClient(handler);
         var updates = new ReleaseUpdates(http, allowTestRelease: true);
         installedUpdateVersion = installed;
-        availableUpdate = (await updates.Check(installed)).Latest([]);
+        var discovery = await updates.Check(installed);
+        activeUpdateService = updates;
+        publicUpdateReleases = discovery.PublicReleases;
+        availableUpdate = discovery.Latest([]);
         if (availableUpdate is not { CanDownload: true } target || target.Version != fixture.Version)
             throw new InvalidOperationException("Offline update fixture did not resolve the requested release.");
         try
@@ -218,9 +241,16 @@ public partial class MainWindow
         }
         if (stagedUpdate == null || !bridge.CanSend)
             throw new InvalidOperationException("Offline update staging failed or interrupted the current worker.");
-        var verifiedNotes = await UpdatePackage.ReadVerifiedReleaseNotes(stagedUpdate.Release,
-            stagedUpdate.Directory, CancellationToken.None);
-        fixture.WritePreview(verifiedNotes.View(installed, stagedUpdate.Release, publicUpdateReleases));
+        // Use the same routed click and rendering path as the discovery notification.
+        UpdateDownload.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline &&
+            (updateNotesWindow is not { HasRendered: true, PresentedSnapshot: not null } || notesRequest != null))
+            await Task.Delay(50);
+        if (updateNotesWindow is not { IsVisible: true } preview || notesRequest != null)
+            throw new InvalidOperationException("Discovery entry did not open completed update notes.");
+        fixture.WriteNotesWindow(".preview", preview);
+        preview.Close();
         await ApplyStagedUpdateAsync(confirm: false);
     }
 
@@ -266,6 +296,7 @@ public partial class MainWindow
             if (note.Body != null && !NormalizeLines(rendered).Contains(NormalizeLines(note.Body), StringComparison.Ordinal))
                 throw new InvalidOperationException("Offline window omitted saved release body.");
         Screenshot.Window(window, Path.ChangeExtension(fixture.Receipt, ".notes.png"));
+        fixture.WriteNotesWindow(".offline-notes", window);
         if (outcome == "updated")
         {
             // Leave the reader unclosed; owner teardown must preserve it for the next same-version run.

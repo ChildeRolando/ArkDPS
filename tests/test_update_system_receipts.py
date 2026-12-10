@@ -1,5 +1,6 @@
 """Reject incomplete or mixed candidate evidence at the joint acceptance boundary."""
 import importlib.util
+import copy
 import json
 from pathlib import Path
 import zipfile
@@ -15,28 +16,120 @@ HEAD = 'a' * 40
 
 def inputs(tmp_path):
     base = dict(target=dict(version='1.0.0-rc.1'), assets={
-        'ArkDPS-1.0.0-rc.1-win-x64.zip': dict(sha256='b' * 64)})
+        'ArkDPS-1.0.0-rc.1-win-x64.zip': dict(sha256='b' * 64, size=100)})
     target = dict(target=dict(version='999.0.0'), assets={
-        'ArkDPS-999.0.0-win-x64.zip': dict(sha256='c' * 64),
-        'ArkDPS-999.0.0-win-x64-update.zip': dict(sha256='d' * 64)})
+        'ArkDPS-999.0.0-win-x64.zip': dict(sha256='c' * 64, size=100),
+        'ArkDPS-999.0.0-win-x64-update.zip': dict(sha256='d' * 64, size=10)},
+        files={'licenses/shared.txt': 'e' * 64}, update_shared_paths=['licenses/shared.txt'])
     data = dict(status='PASS_OFFLINE_HOT_UPDATE', source_head=HEAD, target_head=HEAD,
         source_version='1.0.0-rc.1', target_version='999.0.0',
         source_archive_sha256='b' * 64, target_archive_sha256='c' * 64,
-        layered_archive_sha256='d' * 64, legacy_source=dict(archive_sha256=J.LEGACY_SHA256),
+        layered_archive_sha256='d' * 64, legacy_source=dict(archive_sha256=J.LEGACY_SHA256,
+            version='1.0.0-rc.48', head='1701cb40f6aa9c25323468d9f7c9d40511ab52c9'),
         scenarios={name: {} for name in J.HOT_CASES}, limitations=['synthetic data'])
-    for name in ('full_only', 'layered', 'layered_fallback'):
+    version = dict(Major=999, Minor=0, Patch=0, Candidate=0)
+    history = dict(LastSuccess=dict(Version=version), Notices=[
+        dict(Id='target', Release=dict(Version=version), Read=False,
+             Snapshot=dict(Target=version))])
+    for name in ('full_only', 'layered', 'layered_fallback', 'legacy_rc48'):
         data['scenarios'][name] = dict(outcome='updated', before_after_notes_verified=True,
-                                      offline_notes_verified=True)
-        data['scenarios'][name + '_relaunch'] = dict(unread_restored_and_closed=True)
+            offline_notes_verified=True, version='999.0.0', upgrade_history=copy.deepcopy(history))
+        data['scenarios'][name + '_relaunch'] = dict(unread_restored_and_closed=True,
+            outcome='selected', version='999.0.0', upgrade_history=copy.deepcopy(history))
+        data['scenarios'][name + '_relaunch']['upgrade_history']['Notices'][0]['Read'] = True
+        window = dict(snapshot=copy.deepcopy(history['Notices'][0]['Snapshot']),
+            title='v1.0.0-rc.1 → v999.0.0 的更新内容', status='', rendered_text='v999.0.0\nBody',
+            content_rendered=True, reader_visible=True)
+        data['scenarios'][name]['notes_windows'] = dict(before=copy.deepcopy(window), after=copy.deepcopy(window))
     for name in ('failure', 'old_exit_failure'):
-        data['scenarios'][name] = dict(outcome='rolled_back', recovery_notes_read_only_verified=True)
-    data['scenarios']['legacy_rc48'] = dict(legacy_notes_interval_verified=True)
+        data['scenarios'][name] = dict(outcome='rolled_back', version='1.0.0-rc.1',
+                                      recovery_notes_read_only_verified=True)
+    data['scenarios']['legacy_rc48']['legacy_notes_interval_verified'] = True
+    data['scenarios']['full_only']['downloads'] = [dict(asset_id=987654321, bytes=100)]
+    data['scenarios']['layered']['downloads'] = [dict(asset_id=987654322, bytes=10)]
+    data['scenarios']['layered_fallback']['downloads'] = [
+        dict(asset_id=987654322, bytes=10), dict(asset_id=987654321, bytes=100)]
+    data['scenarios']['layered_fallback']['donor_mismatch'] = dict(path='licenses/shared.txt',
+        installed_sha256='f' * 64, target_sha256='e' * 64)
+    data['scenarios']['interrupted'] = dict(helper_pid=1, candidate_pid=2)
+    data['scenarios']['interrupted_relaunch'] = dict(outcome='selected', version='1.0.0-rc.1',
+        upgrade_history=dict(LastSuccess=dict(Version=dict(Major=1, Minor=0, Patch=0, Candidate=1))))
     data['scenarios']['tampered'] = dict(outcome='rejected')
     return base, target, data
 
 
+@pytest.mark.parametrize('scenario,field,replacement', [
+    ('layered_fallback', 'donor_mismatch', None),
+    ('layered_fallback', 'downloads', None),
+    ('layered_fallback', 'downloads', [dict(asset_id=987654322, bytes=10)]),
+    ('layered_fallback', 'downloads', [dict(asset_id=987654321, bytes=100), dict(asset_id=987654322, bytes=10)]),
+    ('layered_fallback', 'downloads', [dict(asset_id=987654322, bytes=10), dict(asset_id=987654321, bytes=99)]),
+    ('layered_fallback', 'donor_mismatch', dict(path='licenses/shared.txt', installed_sha256='e'*64, target_sha256='e'*64)),
+    ('layered_fallback', 'donor_mismatch', dict(path='licenses/shared.txt', installed_sha256='f'*64, target_sha256='f'*64)),
+    ('layered_fallback', 'donor_mismatch', dict(path='unknown', installed_sha256='f'*64, target_sha256='e'*64)),
+    ('legacy_rc48', 'offline_notes_verified', None),
+    ('legacy_rc48', 'outcome', 'rolled_back'),
+    ('legacy_rc48_relaunch', None, {}),
+    ('legacy_rc48_relaunch', 'unread_restored_and_closed', False),
+    ('legacy_rc48_relaunch', 'outcome', 'updated'),
+    ('legacy_rc48_relaunch', 'version', '1.0.0-rc.48'),
+    ('legacy_rc48_relaunch', 'upgrade_history', {}),
+    ('interrupted', None, {}),
+    ('interrupted_relaunch', None, {}),
+    ('interrupted_relaunch', 'outcome', 'updated'),
+    ('interrupted_relaunch', 'version', '999.0.0'),
+    ('interrupted_relaunch', 'upgrade_history', dict(LastSuccess=dict(Version=dict(Major=999, Minor=0, Patch=0, Candidate=0)))),
+])
+def test_hot_update_gate_rejects_missing_or_contradictory_recovery_evidence(tmp_path, scenario, field, replacement):
+    base, target, data = inputs(tmp_path)
+    if field is None:
+        data['scenarios'][scenario] = replacement
+    elif replacement is None:
+        del data['scenarios'][scenario][field]
+    else:
+        data['scenarios'][scenario][field] = replacement
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('fault', ['unread', 'snapshot', 'extra_notice'])
+def test_unread_confirmation_must_preserve_the_original_notice(tmp_path, fault):
+    base, target, data = inputs(tmp_path)
+    notices = data['scenarios']['legacy_rc48_relaunch']['upgrade_history']['Notices']
+    if fault == 'unread':
+        notices[0]['Read'] = False
+    elif fault == 'snapshot':
+        notices[0]['Snapshot']['Target']['Major'] = 998
+    else:
+        notices.append(copy.deepcopy(notices[0]))
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('field,replacement', [
+    (None, None), ('content_rendered', False), ('reader_visible', False),
+    ('snapshot', {}), ('rendered_text', ''), ('rendered_text', 'omitted body'),
+    ('status', 'loading'), ('title', 'v0.9.0 → v999.0.0 的更新内容'),
+])
+def test_gate_requires_rendered_product_window_before_installation(tmp_path, field, replacement):
+    base, target, data = inputs(tmp_path)
+    case = data['scenarios']['layered']
+    if field is None:
+        del case['notes_windows']
+    else:
+        case['notes_windows']['before'][field] = replacement
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
 @pytest.mark.parametrize('fault', [
-    None, 'head', 'package', 'missing', 'preview', 'unread', 'legacy', 'rollback', 'tampered'])
+    None, 'head', 'package', 'missing', 'preview', 'unread', 'legacy', 'legacy_version', 'legacy_head', 'rollback', 'tampered'])
 def test_hot_update_gate_rejects_mixed_or_incomplete_proofs(tmp_path, fault):
     base, target, data = inputs(tmp_path)
     if fault == 'head':
@@ -51,6 +144,10 @@ def test_hot_update_gate_rejects_mixed_or_incomplete_proofs(tmp_path, fault):
         data['scenarios']['layered_relaunch']['unread_restored_and_closed'] = False
     elif fault == 'legacy':
         data['legacy_source']['archive_sha256'] = 'e' * 64
+    elif fault == 'legacy_version':
+        data['legacy_source']['version'] = '1.0.0-rc.47'
+    elif fault == 'legacy_head':
+        data['legacy_source']['head'] = 'e' * 40
     elif fault == 'rollback':
         data['scenarios']['failure']['outcome'] = 'updated'
     elif fault == 'tampered':

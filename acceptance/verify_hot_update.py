@@ -25,6 +25,7 @@ from package_windows import (FRIDA_SERVER_LICENSE_NAME, UPDATE_PROTOCOL, archive
 from release_notes import NOTES_PATH, TEST_VERSION, generate_notes, json_bytes, sha256, version_key
 from test_battle_history import record
 from windows_manifest import require_admin_test_host, verify_executable_manifest
+from verify_update_system import verify_notes_windows
 
 FULL_ASSET_ID = 987654321
 LAYERED_ASSET_ID = 987654322
@@ -194,7 +195,11 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
             assert len(target_notices) == 1 and not target_notices[0]['Read'], updated_history
             preview_path = start_receipt.with_suffix('.preview.json')
             if preview_path.is_file():
-                assert read_receipt(preview_path) == target_notices[0]['Snapshot'], case
+                preview = read_receipt(preview_path)
+                offline = read_receipt(start_receipt.with_suffix('.offline-notes.json'))
+                verify_notes_windows(preview, offline, target_notices[0]['Snapshot'], old['version'], new['version'])
+                assert preview_path.with_suffix('.png').stat().st_size > 0
+                receipts[case]['notes_windows'] = dict(before=preview, after=offline)
                 receipts[case]['before_after_notes_verified'] = True
             else:
                 # The published rc.48 parent cannot emit the new preview fixture.

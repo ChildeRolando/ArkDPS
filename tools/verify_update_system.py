@@ -33,6 +33,8 @@ MAINTENANCE_CASES = {
     'failed_check': ('known_layout', 'updated', 'verified', 'failed', 'blocked', 'validation'),
 }
 LEGACY_SHA256 = '4c3c05d9fbbe5b3c787b28ce53724316f573cb562ed1af4d4fa2ff905c6f0bb3'
+LEGACY_VERSION = '1.0.0-rc.48'
+LEGACY_HEAD = '1701cb40f6aa9c25323468d9f7c9d40511ab52c9'
 
 
 def require(condition, message):
@@ -48,6 +50,19 @@ def proof(path):
     path = Path(path)
     with path.open('rb') as stream:
         return dict(sha256=release.stream_digest(stream), size=path.stat().st_size)
+
+
+def verify_notes_windows(preview, offline, snapshot, source_version, target_version):
+    """Compare observations of the rendered product windows with the saved notice."""
+    for window in (preview, offline):
+        require(window.get('content_rendered') is True and window.get('reader_visible') is True,
+                'notes window did not finish rendering')
+        require(window.get('snapshot') == snapshot and bool(window.get('rendered_text')),
+                'notes window differs from saved notice')
+    require(preview.get('title') == f'v{source_version} → v{target_version} 的更新内容', 'wrong preview interval')
+    require(preview['rendered_text'] == offline['rendered_text']
+            and preview.get('status') == offline.get('status') and isinstance(preview.get('status'), str),
+            'before/after notes windows differ')
 
 
 def bundle(directory, head, *, test=False):
@@ -68,7 +83,8 @@ def bundle(directory, head, *, test=False):
         notes_bytes = archive.read('ArkDPS/' + release.notes.NOTES_PATH)
         notes = release.notes.read_json(notes_bytes)
     return dict(target=target, assets=assets, manifest_sha256=release.notes.sha256(manifest_bytes),
-                files=manifest['files'], asset_version=version, sources=header['sources'],
+                files=manifest['files'], update_shared_paths=manifest['update_shared_paths'],
+                asset_version=version, sources=header['sources'],
                 asset_report=asset_report, notes_sha256=release.notes.sha256(notes_bytes),
                 notes_source=notes['source'])
 
@@ -87,20 +103,61 @@ def hot_update(path, base, target, head):
         if layered:
             name = release.package.update_archive_name(name)
         require(data[key] == candidate['assets'][name]['sha256'], 'hot update package digest mismatch: ' + key)
-    require(data['legacy_source']['archive_sha256'] == LEGACY_SHA256, 'legacy package is not the pinned release')
+    require(data['legacy_source'] == dict(archive_sha256=LEGACY_SHA256, version=LEGACY_VERSION, head=LEGACY_HEAD),
+            'legacy package is not the pinned release')
     cases = data['scenarios']
     require(HOT_CASES <= cases.keys(), 'hot update scenarios are missing')
-    for name in ('full_only', 'layered', 'layered_fallback'):
-        require(cases[name]['outcome'] == 'updated'
-                and cases[name].get('before_after_notes_verified') is True
-                and cases[name].get('offline_notes_verified') is True, 'missing notes proof: ' + name)
-        require(cases[name + '_relaunch'].get('unread_restored_and_closed') is True,
+    def result(name, outcome, version):
+        case = cases[name]
+        require(case.get('outcome') == outcome and case.get('version') == version,
+                'wrong outcome/version: ' + name)
+        return case
+
+    for name in ('full_only', 'layered', 'layered_fallback', 'legacy_rc48'):
+        installed = result(name, 'updated', data['target_version'])
+        restarted = result(name + '_relaunch', 'selected', data['target_version'])
+        require(installed.get('offline_notes_verified') is True, 'missing offline notes proof: ' + name)
+        if name != 'legacy_rc48':
+            require(installed.get('before_after_notes_verified') is True, 'missing notes proof: ' + name)
+        require(restarted.get('unread_restored_and_closed') is True,
                 'missing unread restart proof: ' + name)
+        history, restored = installed['upgrade_history'], restarted['upgrade_history']
+        require(history['LastSuccess'] == restored['LastSuccess'], 'restart changed successful identity: ' + name)
+        current = [n for n in history['Notices'] if n['Release'] == history['LastSuccess']]
+        require(len(current) == 1 and current[0]['Read'] is False, 'missing unread target notice: ' + name)
+        if name != 'legacy_rc48':
+            windows = installed['notes_windows']
+            verify_notes_windows(windows['before'], windows['after'], current[0]['Snapshot'],
+                                 data['source_version'], data['target_version'])
+        expected = [dict(n, Read=True) if n['Id'] == current[0]['Id'] else n for n in history['Notices']]
+        require(restored['Notices'] == expected, 'restart changed notice or did not acknowledge it: ' + name)
     require(cases['legacy_rc48'].get('legacy_notes_interval_verified') is True,
             'missing legacy interval proof')
     for name in ('failure', 'old_exit_failure'):
-        require(cases[name]['outcome'] == 'rolled_back'
-                and cases[name]['recovery_notes_read_only_verified'] is True, 'missing rollback proof: ' + name)
+        require(result(name, 'rolled_back', data['source_version'])['recovery_notes_read_only_verified'] is True,
+                'missing rollback proof: ' + name)
+    full = target['assets'][release.package.archive_name(data['target_version'], True)]
+    delta = target['assets'][release.package.update_archive_name(release.package.archive_name(data['target_version'], True))]
+    full_transfer = dict(asset_id=987654321, bytes=full['size'])
+    delta_transfer = dict(asset_id=987654322, bytes=delta['size'])
+    for name, transfers in (('full_only', [full_transfer]), ('layered', [delta_transfer]),
+                            ('layered_fallback', [delta_transfer, full_transfer])):
+        require(cases[name].get('downloads') == transfers, 'missing/wrong package transfers: ' + name)
+    donor = cases['layered_fallback'].get('donor_mismatch', {})
+    donor_path = donor.get('path')
+    require(donor_path in target['update_shared_paths']
+            and donor.get('target_sha256') == target['files'].get(donor_path)
+            and re.fullmatch(r'[0-9a-f]{64}', donor.get('installed_sha256', '')) is not None
+            and donor['installed_sha256'] != donor['target_sha256'], 'missing/invalid shared donor mismatch')
+    interrupted = cases['interrupted']
+    require(all(type(interrupted.get(key)) is int and interrupted[key] > 0
+                for key in ('helper_pid', 'candidate_pid')), 'missing interrupted process evidence')
+    recovered = result('interrupted_relaunch', 'selected', data['source_version'])
+    version = recovered['upgrade_history']['LastSuccess']['Version']
+    parts = release.notes.version_key(data['source_version'])
+    require(version == dict(zip(('Major', 'Minor', 'Patch', 'Candidate'),
+                                (*parts[:3], parts[4]))),
+            'interrupted restart advanced successful identity')
     require(cases['tampered']['outcome'] == 'rejected', 'tampered package was not rejected')
     return dict(receipt=proof(path), scenarios=sorted(cases), scope=data['limitations'])
 
