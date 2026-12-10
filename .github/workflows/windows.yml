@@ -37,9 +37,17 @@ jobs:
         run: dotnet build desktop/ArkDPS.Desktop/ArkDPS.Desktop.csproj --configuration Release --nologo
       - name: Verify WPF projections and connection guards without desktop input
         run: dotnet run --project desktop/ArkDPS.Desktop.Tests/ArkDPS.Desktop.Tests.csproj --configuration Release --no-launch-profile
-      - name: Add Windows native backend compiler
+      - name: Prepare Windows native compilers
         shell: pwsh
-        run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+        run: |
+          if (!(Test-Path 'C:\Program Files\LLVM\bin\clang.exe')) {
+            choco install llvm --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+          Add-Content $env:GITHUB_PATH 'C:\Program Files\LLVM\bin'
+      - name: Verify native thread identity and capture queue
+        run: python -m pytest tests/test_native_lane_thread_identity.py tests/test_native_capture_budget.py -q
       - name: Build WPF portable package (the only distribution entry)
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
       - name: Verify the Windows candidate and its release notes

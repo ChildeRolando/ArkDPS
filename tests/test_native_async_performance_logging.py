@@ -32,6 +32,7 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
                   native_async_capture=untimed_async())
     result['native_async_capture']['lane_metrics'][0]['ordinary_cold_edges'] = 3
     result['native_async_capture']['thread_birth_cache_slot_available'] = False
+    result['native_async_capture']['thread_birth_cache_kind'] = 'per_entry_query'
     def request(operation, **arguments):
         calls.append((operation, arguments))
         return result
@@ -62,6 +63,7 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
     assert all(r['data']['async_capture']['captured_prefix_lag_records'] == 2 for r in rows[1:])
     assert all(r['data']['async_capture']['lane_metrics'][0]['ordinary_cold_edges'] == 3 for r in rows[1:])
     assert all(r['data']['async_capture']['thread_birth_cache_slot_available'] is False for r in rows[1:])
+    assert all(r['data']['async_capture']['thread_birth_cache_kind'] == 'per_entry_query' for r in rows[1:])
 
 
 @pytest.mark.parametrize('value', [None, True, -1, 21])
@@ -72,6 +74,22 @@ def test_unavailable_ordinary_cold_count_preserves_other_lane_metrics(value):
     row = sanitize_native_async_capture(snapshot, identity=(123, 99))['lane_metrics'][0]
     assert row['available'] and row['captured_records'] == 20
     assert 'ordinary_cold_edges' not in row
+
+
+def test_planned_span_counts_preserve_old_and_inconsistent_lane_diagnostics():
+    snapshot = untimed_async()
+    lane = snapshot['lane_metrics'][0]
+    fields = dict(planned_span_edges=16, planned_span_records=2, planned_timing_samples=1)
+    def sanitized():
+        return sanitize_native_async_capture(snapshot, identity=(123, 99))['lane_metrics'][0]
+    assert not fields.keys() & sanitized().keys()
+    lane.update(fields)
+    assert all(sanitized()[key] == value for key, value in fields.items())
+    for key, invalid in (('planned_span_edges', True), ('planned_span_records', 17), ('planned_timing_samples', 5)):
+        lane[key] = invalid
+        row = sanitized()
+        assert row['available'] and not fields.keys() & row.keys()
+        lane.update(fields)
 
 
 @pytest.fixture

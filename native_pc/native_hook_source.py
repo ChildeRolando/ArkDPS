@@ -106,9 +106,9 @@ PROVIDER = 'arkdps-native-hooks'
 PROTOCOL = 1
 RUNTIME_SOURCES = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h',
                    'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h',
-                   'capture_queue.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
+                   'capture_queue.h', 'capture_planned_span.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
                    'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                   'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
+                   'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
                    'quickjs-2025-09-13-autoinit-retry.json')
 NATIVE_HOOK_LICENSES = {
     'quickjs-LICENSE': '598fd7fc928e4350abce36e337ba5a1346923c5c692f5be92c3d8e29ddd7c18d',

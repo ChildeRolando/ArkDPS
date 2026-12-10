@@ -61,9 +61,15 @@ jobs:
           python-version: '3.10.10'
           architecture: x64
 
-      - name: Add Windows native backend compiler
+      - name: Prepare Windows native compilers
         shell: pwsh
-        run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+        run: |
+          if (!(Test-Path 'C:\Program Files\LLVM\bin\clang.exe')) {
+            choco install llvm --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+          Add-Content $env:GITHUB_PATH 'C:\Program Files\LLVM\bin'
 
       - name: Build recovery DLL
         shell: pwsh

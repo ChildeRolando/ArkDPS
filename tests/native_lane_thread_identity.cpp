@@ -11,18 +11,18 @@ static bool deny_slot = false;
 static bool deny_write = false;
 static unsigned allocated = 0, freed = 0;
 
-static DWORD WINAPI counted_slot() {
+[[maybe_unused]] static DWORD WINAPI counted_slot() {
     const auto slot = deny_slot ? TLS_OUT_OF_INDEXES : TlsAlloc();
     if (slot != TLS_OUT_OF_INDEXES) ++allocated;
     return slot;
 }
 
-static BOOL WINAPI counted_free(DWORD slot) {
+[[maybe_unused]] static BOOL WINAPI counted_free(DWORD slot) {
     ++freed;
     return TlsFree(slot);
 }
 
-static BOOL WINAPI optional_write(DWORD slot, LPVOID value) {
+[[maybe_unused]] static BOOL WINAPI optional_write(DWORD slot, LPVOID value) {
     if (!deny_write) return TlsSetValue(slot, value);
     SetLastError(ERROR_NOT_ENOUGH_MEMORY);
     return FALSE;
@@ -62,6 +62,11 @@ static std::uint64_t actual_birth() {
 }
 
 static const CaptureLanes::Config config{{1, 1024}, {1, 1024}};
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+constexpr unsigned first_two_pool_reads=1;
+#else
+constexpr unsigned first_two_pool_reads=2;
+#endif
 
 static void multiple_pools_and_reset() {
     CaptureLanes first(config), second(config);
@@ -75,7 +80,7 @@ static void multiple_pools_and_reset() {
         assert(second.current() == other);
     }
     assert(original->birth == birth && other->birth == birth);
-    assert(birth_reads == reads_before + 2);
+    assert(birth_reads == reads_before + first_two_pool_reads);
 
     // The OS thread survives an owner reset; its cached identity must find a
     // new slot after another live thread acquires the previously owned slot.
@@ -95,7 +100,7 @@ static void multiple_pools_and_reset() {
     assert(second.current() == other);
     release.store(true);
     occupying.join();
-    assert(birth_reads == reads_before + 3);
+    assert(birth_reads == reads_before + first_two_pool_reads + 1);
 }
 
 static void independent_births_and_reused_id() {
@@ -131,9 +136,11 @@ static void failed_queries_are_retried() {
     std::thread visitor([&] {
         fail_next_reads = 2;
         assert(!ordinary.current());
+        assert(GetLastError() == ERROR_ACCESS_DENIED);
         assert(ordinary.failure == static_cast<unsigned>(LaneFault::thread_identity));
         assert(ordinary.terminal_failure == ordinary.failure.load());
         assert(!entering.current(true));
+        assert(GetLastError() == ERROR_ACCESS_DENIED);
         assert(entering.failure == static_cast<unsigned>(LaneFault::entry_unavailable));
         assert(entering.terminal_failure == 0);
         for (const auto& slot : entering.lanes) assert(slot->owner == 0);
@@ -149,6 +156,7 @@ static void failed_queries_are_retried() {
     assert(birth_reads == reads_before + 3);
 }
 
+#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
 static void optional_cache_failures() {
     auto uncached = [] {
         const auto reads_before = birth_reads.load();
@@ -184,11 +192,40 @@ static void optional_cache_failures() {
     assert(GetLastError() == ERROR_BUSY && pool.failure == 0);
     assert(birth_reads == reads_before + 2);
 }
+#endif
 
-int main() {
+extern "C" __declspec(dllexport) void check_thread_contracts() {
     multiple_pools_and_reset();
     independent_births_and_reused_id();
     failed_queries_are_retried();
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+    assert(allocated == 0 && freed == 0);
+#else
     optional_cache_failures();
     assert(allocated != 0 && allocated == freed);
+#endif
+}
+
+// Called on different real OS threads by a self-owned loader after it has
+// exhausted the low TLS slots. Time only current(), excluding pool setup.
+extern "C" __declspec(dllexport) unsigned visit_saturated(unsigned count, double* ns) {
+    CaptureLanes pool(config);
+    const auto expected=actual_birth();
+    const auto before=birth_reads.load();
+    SetLastError(ERROR_BUSY);
+    auto* lane=pool.current();
+    assert(lane && lane->birth==expected && GetLastError()==ERROR_BUSY);
+    LARGE_INTEGER start, end, frequency;
+    assert(QueryPerformanceFrequency(&frequency) && QueryPerformanceCounter(&start));
+    SetLastError(ERROR_BUSY);
+    for(unsigned i=0;i<count;++i) {
+        assert(pool.current()==lane);
+    }
+    assert(GetLastError()==ERROR_BUSY && QueryPerformanceCounter(&end));
+    *ns=double(end.QuadPart-start.QuadPart)*1.e9/frequency.QuadPart/count;
+    return birth_reads.load()-before;
+}
+
+int main() {
+    check_thread_contracts();
 }
