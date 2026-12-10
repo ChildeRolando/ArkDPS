@@ -95,6 +95,147 @@ def test_witnessed_boss_head_survives_intervening_settlement(boss):
     assert_replay(source, boss.records)
 
 
+def mismatch_acquired_roster(runtime, monkeypatch):
+    acquire = runtime._acquire
+
+    def short_roster(*args, **kwargs):
+        observation = acquire(*args, **kwargs)
+        return replace(observation, roster=replace(observation.roster, frame=observation.roster.frame + 1))
+
+    monkeypatch.setattr(runtime, '_acquire', short_roster)
+
+
+def acquire_handoff(case, monkeypatch):
+    # Keep poll's separate fatal-gap publication out of transaction tests.
+    source = case.fixture
+    with monkeypatch.context() as acquire_only:
+        acquire_only.setattr(source, 'poll', lambda: source.runtime._acquire(source.collector, source.observer))
+        return checkpoint_handoff(case)
+
+
+def test_old_tail_waits_for_matched_roster_without_recording_or_acknowledging(boss, monkeypatch):
+    source = boss.fixture
+    runtime = source.runtime
+    sessions = runtime.sessions
+    published = sessions.adapter, sessions.capture, sessions.multiplayer
+    commits = list(source.commits)
+    journal_count = len(boss.records)
+    with monkeypatch.context() as fault:
+        mismatch_acquired_roster(runtime, fault)
+        with pytest.raises(CaptureRetry):
+            checkpoint_handoff(boss)
+    assert all(old is current for old, current in zip(published, (sessions.adapter, sessions.capture, sessions.multiplayer)))
+    assert source.commits == commits and len(boss.records) == journal_count
+    assert sessions.adapter.event_stream.sequence == sessions.multiplayer.recording_sequence == 1
+    assert local_damage(source) == 300 and not sessions.multiplayer._closed
+    tail = source.poll()
+    assert tail.events['sequence'] == 2 and source.commits == [*commits, 2]
+    assert local_damage(source) == 375
+    assert_replay(source, boss.records)
+
+
+@pytest.mark.parametrize('status', ['absent', 'gap', 'uninitialized'])
+def test_old_tail_still_advances_basic_stream_when_multiplayer_was_unavailable(boss, status):
+    source = boss.fixture
+    sessions = source.runtime.sessions
+    if status == 'absent':
+        sessions.multiplayer = None
+    elif status == 'gap':
+        sessions.multiplayer.gap('earlier projection gap')
+    else:
+        from multiplayer_battle import MultiplayerBattleStatistics
+        sessions.multiplayer = MultiplayerBattleStatistics()
+        sessions.multiplayer_error = 'earlier projection failure'
+    previous = sessions._multiplayer_result()
+    tail = checkpoint_handoff(boss)
+    assert tail.events['sequence'] == sessions.adapter.event_stream.sequence == source.commits[-1] == 2
+    assert sessions.event_status == 'recording' and sessions._multiplayer_result() == previous
+
+
+def test_degraded_player_projection_cannot_pass_a_short_roster_to_the_next_owner(boss, monkeypatch):
+    source = boss.fixture
+    runtime = source.runtime
+    sessions = runtime.sessions
+    sessions.multiplayer.gap('earlier projection gap')
+    mismatch_acquired_roster(runtime, monkeypatch)
+    tail = checkpoint_handoff(boss)
+    assert tail.kind == 'preparing' and source.commits == [0, 1, 2]
+    assert sessions.adapter.event_stream.sequence == 2 and sessions.event_status == 'recording'
+    assert 'head' not in sessions.capture.scope_successor_window
+
+
+def test_old_tail_silent_multiplayer_rejection_rolls_back_before_journal_and_ack(boss, monkeypatch):
+    from multiplayer_battle import MultiplayerBattleStatistics
+
+    source = boss.fixture
+    sessions = source.runtime.sessions
+    before = sessions.live()
+    published = sessions.adapter, sessions.capture, sessions.multiplayer
+    journal = list(boss.records)
+    commits = list(source.commits)
+    tail = acquire_handoff(boss, monkeypatch)
+
+    def reject(player_stats, *args, **kwargs):
+        player_stats.gap('late projection rejection')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(MultiplayerBattleStatistics, 'consume', reject)
+        with pytest.raises(StreamGap):
+            source.runtime._consume(tail)
+    assert all(old is current for old, current in zip(published, (sessions.adapter, sessions.capture, sessions.multiplayer)))
+    assert sessions.live() == before and boss.records == journal and source.commits == commits
+
+
+def test_old_tail_journal_failure_keeps_original_owner_and_ack(boss, monkeypatch):
+    source = boss.fixture
+    runtime = source.runtime
+    sessions = runtime.sessions
+    old_capture = sessions.capture
+    commits = list(source.commits)
+    tail = acquire_handoff(boss, monkeypatch)
+
+    def failed_write(observation):
+        assert observation is tail and sessions.capture is old_capture
+        assert sessions.adapter.event_stream.sequence == sessions.multiplayer.recording_sequence == 1
+        raise OSError('injected journal failure')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime, 'record', failed_write)
+        with pytest.raises(OSError, match='injected journal failure'):
+            runtime._consume(tail)
+    assert sessions.capture is old_capture and source.commits == commits
+    assert runtime._consume(tail)
+    runtime._acknowledge_observation(tail, source.observer, True)
+    assert source.commits == [*commits, 2] and sessions.multiplayer.recording_sequence == 2
+
+
+def test_old_tail_pause_projection_failure_leaves_the_previous_view_and_journal(boss, monkeypatch):
+    source = boss.fixture
+    runtime = source.runtime
+    sessions = runtime.sessions
+    before = sessions.live()
+    old_sample = deepcopy(sessions.latest_sample)
+    old_capture = sessions.capture
+    journal = list(boss.records)
+    tail = acquire_handoff(boss, monkeypatch)
+    paused = replace(tail, events=dict(tail.events, capture_pause_tail=True))
+    mark_fragment = type(sessions)._mark_capture_pause_coverage
+
+    def failed_projection(candidate):
+        mark_fragment(candidate)
+        raise RuntimeError('injected pause projection failure')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(type(sessions), '_mark_capture_pause_coverage', failed_projection)
+        with pytest.raises(RuntimeError, match='injected pause projection failure'):
+            runtime._consume(paused)
+    assert sessions.capture is old_capture and sessions.latest_sample == old_sample
+    assert sessions.live() == before and boss.records == journal and source.commits == [0, 1]
+    assert runtime._consume(paused)
+    runtime._acknowledge_observation(paused, source.observer, True)
+    assert source.commits == [0, 1, 2] and local_damage(source) == 375
+
+
 @pytest.mark.parametrize('fault', ['full_token', 'short_after', 'over_budget', 'head_build_memory', 'head_copy_memory'])
 def test_successor_only_failure_keeps_old_tail_commit(boss, monkeypatch, fault):
     import battle_lifecycle

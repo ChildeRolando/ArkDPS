@@ -1060,6 +1060,11 @@ class MultiplayerBattleStatistics:
             apply_event_quality(player.statistics, scoped, damage_quality,
                                 baseline_frame=player.stream.baseline_frame, initial_drain=initial)
 
+    @property
+    def recording_sequence(self):
+        """The last accepted event while this player projection is recording."""
+        return self._sequence if self._enabled and not self._closed and not self._ended else None
+
     def consume(self, sample, roster: RosterSnapshot, sequence=None, drained=None, *, mark=None,
                 round_id=None, return_result=True, terminal=False, partial_prefix=None, successor_tail=None):
         stage = str((sample.get('battle_metadata') or {}).get('stage_id') or '')

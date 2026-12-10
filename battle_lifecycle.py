@@ -8,7 +8,7 @@ from __future__ import annotations
 from metrics import timed
 from collections import deque
 from contextlib import nullcontext
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 import math
 import re
@@ -2320,7 +2320,7 @@ class BattleSessions:
             raise StreamGap('retained successor head has no matching accepted tail')
         return replace(observation, events=dict(head, capture_pause_tail=True) if pause else head)
 
-    def consume(self, observation):
+    def consume(self, observation, *, record_accepted_tail=None):
         if (observation.feed != self.feed_id or
                 observation.sequence <= self.sequence or
                 observation.generation < max(self.generation, self.preparing_generation or 0)):
@@ -2348,29 +2348,47 @@ class BattleSessions:
             cursor = _successor_tail_cursor(self.capture, stream)
             verified_scope_successor_tail(self.capture.last_sample, self._last_event_mark,
                 observation.sample, evidence, previous_sequence=stream.sequence, previous_cursor=cursor)
+            player_prefix_open = self.multiplayer is not None and self.multiplayer.recording_sequence is not None
+            roster_matches = (isinstance(observation.roster, RosterSnapshot)
+                              and type(observation.roster.frame) is int
+                              and observation.roster.frame == observation.sample['frame'])
+            if player_prefix_open and not roster_matches:
+                raise CaptureRetry('旧尾事件等待同帧编队快照')
             adapter, capture, multiplayer = deepcopy((self.adapter, self.capture, self.multiplayer),
                 {id(self.capture.observer): self.capture.observer})
             capture.adapter = adapter
             capture.ingest(observation.sample, observation.roster, evidence['sequence'], evidence['drain'],
                            mark=evidence['after'], successor_tail=evidence)
-            if multiplayer is not None:
+            if player_prefix_open:
                 multiplayer.consume(observation.sample, observation.roster, evidence['sequence'], evidence['drain'],
                     mark=evidence['after'], round_id=self.battle_id, return_result=False, successor_tail=evidence)
-            mark = deepcopy(evidence['after'])
+            if capture.closed or adapter.event_stream.sequence != evidence['sequence']:
+                raise StreamGap('old tail was not accepted by the basic event stream')
+            updates = dict(adapter=adapter, capture=capture, multiplayer=multiplayer,
+                _last_event_mark=deepcopy(evidence['after']), sequence=observation.sequence,
+                state='preparing', connection='connected', reason=observation.reason,
+                metadata=dict(self.metadata, final_counter_status='unknown',
+                              scope_successor_tail_through=evidence['sequence']))
+            if evidence.get('capture_pause_tail') is True:
+                # Pause also refreshes the published snapshot and player view.
+                paused = copy(self)
+                paused.__dict__.update(updates)
+                if self.latest_sample is not None:
+                    paused.latest_sample = self.latest_sample.copy()
+                paused._mark_capture_pause_coverage()
+                updates.update(latest_sample=paused.latest_sample, multiplayer_error=paused.multiplayer_error)
+            if player_prefix_open and multiplayer.recording_sequence != evidence['sequence']:
+                raise StreamGap('old tail was not accepted by the active player projection')
             try:
-                head = retained_successor_head(observation.sample, evidence)
+                head = retained_successor_head(observation.sample, evidence) if roster_matches else None
                 if head is not None:
                     capture.scope_successor_window['head'] = deepcopy((replace(observation, events=None), head))
             except MemoryError:
                 # An optional retained window may be much larger than the proved old tail.
                 pass
-            self.adapter, self.capture, self.multiplayer, self._last_event_mark = adapter, capture, multiplayer, mark
-            if evidence.get('capture_pause_tail') is True:
-                self._mark_capture_pause_coverage()
-            self.metadata['final_counter_status'] = 'unknown'
-            self.metadata['scope_successor_tail_through'] = evidence['sequence']
-            self.sequence = observation.sequence
-            self.state, self.connection, self.reason = 'preparing', 'connected', observation.reason
+            if record_accepted_tail is not None:
+                record_accepted_tail(observation)
+            self.__dict__.update(updates)
             return True
         self.preflight_event_window(observation)
         if ((observation.events or {}).get('capture_pause_tail') is True
@@ -2961,12 +2979,18 @@ class BattleRuntime:
             check_cursor_lifetime(receipt[1], receipt[2])
         self.sessions.preflight_event_window(observation)
         installing = observation.kind == 'sample' and observation.generation > self.sessions.generation
-        if not installing:
+        old_tail = 'scope_successor_tail' in (observation.events or {})
+        if not installing and not old_tail:
             # Existing prefixes, especially terminal tails, retain their
             # journal -> consume -> ACK ordering.
             self.record(observation)
         try:
-            consumed = self.sessions.consume(observation)
+            # A tail is validated on isolated reducers. Journal it after both
+            # accept, while the published owner and producer ACK are unchanged.
+            if old_tail:
+                consumed = self.sessions.consume(observation, record_accepted_tail=self.record)
+            else:
+                consumed = self.sessions.consume(observation)
             if installing:
                 # A retried new generation has not committed this observation.
                 # Recording it earlier lets replay install a generation that
