@@ -385,6 +385,7 @@ def _reviewed(refs, records):
 
 def _merge(claims, previous, records, warnings):
     values, origins, verified, conflicts = {}, {}, set(), set()
+    unit_conflicts = set()
     for key in sorted(claims.keys() | previous.values.keys()):
         proposals = claims.get(key, ())
         value, sources, conflicted = _choose(proposals)
@@ -401,6 +402,8 @@ def _merge(claims, previous, records, warnings):
             continue
         if conflicted:
             conflicts.add(key)
+            if key[0] in UNIT_TYPES:
+                unit_conflicts.add((*key, 'conflict'))
             warnings.append(_warning('conflict', key, sources, 'competing entries at the same priority',
                                      _fallback(key, _has_value(key, previous.values))))
         if value is not None:
@@ -430,6 +433,7 @@ def _merge(claims, previous, records, warnings):
                     values.pop(key, None)
                     origins.pop(key, None)
                 conflicts.add(key)
+                unit_conflicts.add((*key, 'category_conflict'))
                 warnings.append(_warning('category_conflict', key, _choose(claims.get(key, ()))[1],
                                          'native ID claimed by more than one unit category',
                                          _fallback(key, _has_value(key, values))))
@@ -522,7 +526,7 @@ def _merge(claims, previous, records, warnings):
             warning['fallback'] = 'verified_alias' if alias_key in verified else 'previous_alias'
         else:
             warning['fallback'] = 'short_code'
-    return values, origins, verified, conflicts
+    return values, origins, verified, conflicts, unit_conflicts
 
 
 def _expected_ids(expected):
@@ -704,7 +708,7 @@ def _stage_rows(values):
     return stages
 
 
-def _field_verification(target, values, origins, records, verified):
+def _field_verification(target, values, origins, records, verified, unit_conflicts):
     # Bind the merge's field decisions to the values the serialized reader sees.
     serialized = dict(values)
     serialized.update({('stage', native_id, 'display'): row
@@ -718,10 +722,13 @@ def _field_verification(target, values, origins, records, verified):
         fields.setdefault(category, {}).setdefault(native_id, {})[field] = dict(
             verified=key in verified, value_sha256=_digest(_bytes(value)),
             sources={ref: _digest(_bytes(records[ref])) for ref in origins.get(key, ())})
-    return dict(target_sha256=_digest(_bytes(target)), fields=fields)
+    return dict(target_sha256=_digest(_bytes(target)), fields=fields,
+                unit_conflicts=[dict(category=category, id=native_id, field=field, code=code)
+                                for category, native_id, field, code in sorted(unit_conflicts)])
 
 
-def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded, verified):
+def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded,
+                     verified, unit_conflicts):
     manifest = MANIFESTS[0]
     files = {}
 
@@ -751,7 +758,8 @@ def _write_candidate(root, target, values, origins, records, coverage, warnings,
     write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=_provenance(origins),
                                 unit_catalogs=unit_catalogs, unit_overrides={}, stage_catalog=stage_catalog,
                                 atlases=atlases, files=files, coverage=coverage, warnings=warnings,
-                                verification=_field_verification(target, values, origins, records, verified))))
+                                verification=_field_verification(target, values, origins, records,
+                                                                 verified, unit_conflicts))))
     return files[manifest], portrait_locations
 
 
@@ -830,7 +838,7 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
         records, loaded, names = _source_records(sources, previous, warnings)
         claims = _proposals(loaded)
         _apply_revisions(revisions, claims, records, loaded, names, previous.values)
-        values, origins, verified, conflicts = _merge(claims, previous, records, warnings)
+        values, origins, verified, conflicts, unit_conflicts = _merge(claims, previous, records, warnings)
         warnings.extend(_missing(values, origins, claims, expected, conflicts))
         warnings.extend(_unverified_fields(expected, values, origins, verified, conflicts))
         for warning in warnings:
@@ -855,7 +863,8 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
                                          ignore_cleanup_errors=True) as temporary:
             staging = Path(temporary) / 'snapshot'
             version, portrait_locations = _write_candidate(
-                staging, target, values, origins, records, coverage, warnings, previous, loaded, verified)
+                staging, target, values, origins, records, coverage, warnings, previous, loaded,
+                verified, unit_conflicts)
             asset_identity = _validate_candidate(staging, version, values, origins, records, portrait_locations)
             status = 'degraded' if warnings or coverage['status'] != 'verified' else (
                 'unchanged' if version == previous.version else 'updated')
@@ -890,7 +899,15 @@ def _validate_package_verification(header, snapshot):
                 raise ValueError('invalid asset field verification status')
             if status:
                 verified.add(key)
-        if evidence != _field_verification(target, snapshot.values, snapshot.origins, snapshot.sources, verified):
+        unit_conflicts = set()
+        for row in evidence['unit_conflicts']:
+            category, native_id, field, code = (row[key] for key in ('category', 'id', 'field', 'code'))
+            if (not _valid_id(category, native_id) or category not in UNIT_TYPES
+                    or field not in ('display', 'portrait') or code not in ('conflict', 'category_conflict')):
+                raise ValueError('invalid unit conflict verification')
+            unit_conflicts.add((category, native_id, field, code))
+        if evidence != _field_verification(target, snapshot.values, snapshot.origins, snapshot.sources,
+                                           verified, unit_conflicts):
             raise ValueError('asset field verification differs from target, values or sources')
         return verified
     except (KeyError, TypeError) as error:
@@ -935,6 +952,7 @@ def _validate_package_stage_conflicts(header, snapshot, conflicts=None, verified
 
 def _validate_package_unit_conflicts(header, snapshot, conflicts=None, verified=None):
     reported = {category: set() for category in UNIT_TYPES}
+    fields = []
     for warning in header.get('warnings', []):
         category, code = warning['category'], warning['code']
         if category not in UNIT_TYPES or code not in ('conflict', 'category_conflict'):
@@ -945,14 +963,32 @@ def _validate_package_unit_conflicts(header, snapshot, conflicts=None, verified=
                 or any(not isinstance(ref, str) for ref in refs)
                 or (code == 'conflict' and not refs)):
             raise ValueError('invalid unit conflict warning')
-        # A classification conflict can also retain a previous field with no
-        # proposal of its own; its selected origins were validated by _Previous.
-        _validate_source_refs(refs, snapshot.sources, native_id, header['files'])
         key = category, native_id, field
+        fallback = _fallback(key, _has_value(key, snapshot.values))
+        # Classification warnings describe rejected proposals, not selected origins.
+        # A failed portrait input needs its own matching receipt; _Previous still
+        # strictly validates every source actually used by the installed snapshot.
+        for ref in refs:
+            source = snapshot.sources.get(ref, {})
+            if (code == 'category_conflict' and field == 'portrait'
+                    and source.get('availability') == 'unverified'
+                    and (source.get('kind'), source.get('category'), source.get('id')) == (
+                        'portrait', category, native_id)):
+                if not any((w['code'], w['category'], w['id'], w['field'], w['fallback']) == (
+                        'source_unverified', category, native_id, field, fallback)
+                        and label(w['reason']) and isinstance(w['sources'], list) and ref in w['sources']
+                        for w in header['warnings']):
+                    raise ValueError('unit conflict has no matching unavailable source receipt')
+            else:
+                _validate_source_refs([ref], snapshot.sources, native_id, header['files'])
         if ((verified is not None and key in verified)
-                or warning['fallback'] != _fallback(key, _has_value(key, snapshot.values))):
+                or warning['fallback'] != fallback):
             raise ValueError(f'inconsistent unit conflict fallback: {category}/{native_id}/{field}')
         reported[category].add(native_id)
+        fields.append(dict(category=category, id=native_id, field=field, code=code))
+    if verified is not None and sorted(fields, key=_bytes) != sorted(
+            header['verification']['unit_conflicts'], key=_bytes):
+        raise ValueError('unit conflict fields and warnings disagree')
     if conflicts is not None and reported != conflicts:
         raise ValueError('unit conflict coverage and warnings disagree')
 
