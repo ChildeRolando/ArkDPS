@@ -69,6 +69,9 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
     internal void WriteFailure(Exception error) =>
         Write(Receipt, new { outcome = "fixture_error", error = error.ToString(), pid = Environment.ProcessId });
 
+    internal void WritePreview(ReleaseNotesSnapshot snapshot) =>
+        Write(Path.ChangeExtension(Receipt, ".preview.json"), snapshot);
+
     private static void Write<T>(string receipt, T result)
     {
         string temporary = receipt + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -215,6 +218,9 @@ public partial class MainWindow
         }
         if (stagedUpdate == null || !bridge.CanSend)
             throw new InvalidOperationException("Offline update staging failed or interrupted the current worker.");
+        var verifiedNotes = await UpdatePackage.ReadVerifiedReleaseNotes(stagedUpdate.Release,
+            stagedUpdate.Directory, CancellationToken.None);
+        fixture.WritePreview(verifiedNotes.View(installed, stagedUpdate.Release, publicUpdateReleases));
         await ApplyStagedUpdateAsync(confirm: false);
     }
 

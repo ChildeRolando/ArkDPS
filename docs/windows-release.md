@@ -183,6 +183,31 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 
 Windows 作业预算为 35 分钟，覆盖全量回归、两次便携包构建以及完整包、增量包、rc.48 的热升级、重启和回滚矩阵。达到作业时限而中断的场景保留为未通过；只有对应候选的热升级步骤成功且 `runtime/update-validation/receipt.json` 完整，才能作为该矩阵的通过证据。
 
+### 更新系统联合候选（ARK-61）
+
+合并后的程序更新说明、独立素材快照与游戏维护流程以同一候选提交验收。Windows CI 显式检出 PR 的 head；`ARKDPS_CANDIDATE_SHA` 同时用于包清单、热升级、素材读取夹具、维护矩阵及 artifact 名称，不能将旧票或另一提交的通过回执并入本次通过。
+
+在上文包级与交互验收全部完成后运行：
+
+```powershell
+python tools/verify_update_system.py --base-directory runtime/ci-build --target-directory runtime/ci-update-target --hot-update runtime/update-validation/receipt.json --regression runtime/ci-regression --head $env:ARKDPS_CANDIDATE_SHA --output runtime/update-system/receipt.json
+```
+
+联合入口复用发行校验器，重新读取完整/增量 ZIP、逐文件摘要、说明旁路文件和校验文件，核对素材清单/构建回执版本、来源及许可文件。输出记录候选 SHA、正式候选与 `999.0.0` 测试目标的包摘要、说明来源、素材版本与来源、原回执摘要及未覆盖项。缺输入、不同候选、缺场景或摘要不符均失败，不留下先前成功的输出文件。
+
+| 验收范围 | 实际证据与边界 |
+| --- | --- |
+| 完整/增量一致交付 | 两组包沿用 `verify-candidate`，说明、素材与全部载荷均按清单摘要核对。测试目标使用独立说明夹具，不进入公开历史。 |
+| 新/旧父更新器、前后同区间 | 热升级 21 场景；新父在安装前保存已验证的说明视图，与新版就绪后的离线视图逐字段比较。公开 rc.48 无新增夹具接口，核对从其可靠版本恢复的区间；不要求旧父提供新字段。 |
+| 未读、裁剪、失败与回退 | 同一热升级回执记录离线正文、未读恢复/确认、重启、降级只读、同包重装、替换包和较低合法目标；失败、旧进程退出失败、坏摘要及中断保持各自结果。连续未读和目录裁剪另由 WPF 无窗口生命周期检查覆盖。 |
+| 素材独立变化与共享层 | 七组真实无窗口更新器/读取器用例覆盖相同、名称、头像、关卡、坐标、缺失、损坏。其 ZIP 使用自有运行时替身，单独标注 scope，不冒充正式便携包；重启读取与 PNG、包摘要随回执保留。 |
+| 维护完成与发布分开 | 固定合成布局运行真实素材接口与检查子进程；纯资源更新完成，上游滞后保留旧素材且覆盖未证实，未知布局及必需检查退出 7 均阻断。四份报告、日志和候选快照摘要可复核。 |
+| 展示、统计与归档 | `tests/test_game_assets.py` 与包级投影覆盖实时/历史、多玩家 owner、PNG/JSON、首领分类、数值和归档不变；素材 warning 不进入用户提示，既有运行故障提示仍保留。 |
+| 隔离 Windows | 交互与真实便携包启动只在 Actions runner 上执行。本地仅运行专项回归、WPF 构建及无窗口读取器。 |
+| 可审阅交付 | `windows-wpf-candidate-<head>` 保存联合 JSON 和原始证据。通过状态仅为 `PASS_OFFLINE_UPDATE_SYSTEM`，审阅为待审、发布为未发布；实际公开发行仍走既有草稿/发布回执。 |
+
+维护矩阵中的布局和游戏资料为明确的合成输入，不证明真实游戏布局、最新上游资源、实机对局、性能、混合 DPI 或物理托盘交互已验收。日常专项测试不会自动生成完整联合通过回执；只有同候选的所有输入可用且联合入口成功时才可引用该结果。
+
 ### ArkPie 终局续接
 
 相关 PR 会运行 [Windows native terminal handoff](../.github/workflows/windows-native-terminal-handoff.yml)。它用 PR 的夹具和 ARK-32 的固定恢复基线构建并测试自有进程。复核其他恢复候选时，在 Actions 手动运行该工作流并填写完整 `candidate_sha`。

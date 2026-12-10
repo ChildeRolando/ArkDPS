@@ -26,6 +26,8 @@ python -m ziglang cc -target aarch64-linux-musl -static -O2 -o memsrv memsrv.c
 
 ## GUI 干员头像
 
+联合候选验收沿用下述来源与权利声明，不引入新素材来源。`tools/verify_update_system.py` 将包内素材清单的来源锁、素材版本、逐文件摘要和构建回执与同一候选提交关联；维护矩阵的自有图像及合成布局另标 scope，不作为游戏资料授权、最新覆盖或实机验证的证据。完整/增量包保留原许可文件，公开发行继续由维护者审阅。
+
 `assets/portraits/normal.png` 和 `muted.png` 包含 468 个干员的基础头像。应用名称目录补充了卫戍干员「暴躁铁皮」，构建图集时也使用该目录。
 来源为 [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/avatar)，
 固定提交 `62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac`。该仓库声明静态资源版权属于

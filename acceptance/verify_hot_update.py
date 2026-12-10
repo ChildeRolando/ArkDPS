@@ -192,6 +192,19 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
             target_notices = [n for n in updated_history['Notices'] if n['Snapshot']['Target'] ==
                               updated_history['LastSuccess']['Version']]
             assert len(target_notices) == 1 and not target_notices[0]['Read'], updated_history
+            preview_path = start_receipt.with_suffix('.preview.json')
+            if preview_path.is_file():
+                assert read_receipt(preview_path) == target_notices[0]['Snapshot'], case
+                receipts[case]['before_after_notes_verified'] = True
+            else:
+                # The published rc.48 parent cannot emit the new preview fixture.
+                assert old['version'] == LEGACY_VERSION, case
+                before = target_notices[0]['Snapshot']['From']
+                parts = f"{before['Major']}.{before['Minor']}.{before['Patch']}"
+                if before['Candidate']:
+                    parts += f"-rc.{before['Candidate']}"
+                assert parts == old['version'] and not target_notices[0]['CurrentVersionOnly'], case
+                receipts[case]['legacy_notes_interval_verified'] = True
             receipts[case + '_relaunch'] = require_result(launch('relaunch'), 'selected', new)
             restored = receipts[case + '_relaunch']['upgrade_history']
             assert len(restored['Notices']) == len(updated_history['Notices']), restored

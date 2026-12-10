@@ -1487,6 +1487,8 @@ print(json.dumps(dict(version=library.version, unit=library.resolve_unit(sys.arg
     assert restarted.resolve_unit(OPERATOR) == selected.resolve_unit(OPERATOR)
     assert restarted.resolve_stage(STAGE) == selected.resolve_stage(STAGE)
     (tmp_path / 'receipt.json').write_text(json.dumps(dict(scenario=change,
+        source_head=RUN(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True,
+                        text=True, check=True).stdout.strip(),
         scope='owned-runtime ZIPs and real headless updater/readers; no game or desktop input',
         asset_version=restarted.version, full_sha256=package.digest(full),
         update_sha256=package.digest(layered), reused=reuse, reader_exit=result.returncode,
