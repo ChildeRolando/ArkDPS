@@ -902,6 +902,30 @@ def _validate_package_stage_conflicts(header, snapshot, conflicts=None, verified
         raise ValueError('stage conflict coverage and warnings disagree')
 
 
+def _validate_package_unit_conflicts(header, snapshot, conflicts=None, verified=None):
+    reported = {category: set() for category in UNIT_TYPES}
+    for warning in header.get('warnings', []):
+        category, code = warning['category'], warning['code']
+        if category not in UNIT_TYPES or code not in ('conflict', 'category_conflict'):
+            continue
+        native_id, field, refs = warning['id'], warning['field'], warning['sources']
+        if (not _valid_id(category, native_id) or field not in ('display', 'portrait')
+                or not label(warning['reason']) or not isinstance(refs, list)
+                or any(not isinstance(ref, str) for ref in refs)
+                or (code == 'conflict' and not refs)):
+            raise ValueError('invalid unit conflict warning')
+        # A classification conflict can also retain a previous field with no
+        # proposal of its own; its selected origins were validated by _Previous.
+        _validate_source_refs(refs, snapshot.sources, native_id, header['files'])
+        key = category, native_id, field
+        if ((verified is not None and key in verified)
+                or warning['fallback'] != _fallback(key, _has_value(key, snapshot.values))):
+            raise ValueError(f'inconsistent unit conflict fallback: {category}/{native_id}/{field}')
+        reported[category].add(native_id)
+    if conflicts is not None and reported != conflicts:
+        raise ValueError('unit conflict coverage and warnings disagree')
+
+
 def _validate_package_evidence(header, snapshot):
     current = 'target' in header or 'verification' in header or any(
         _CURRENT_SOURCE_FIELDS & record.keys() for record in snapshot.sources.values())
@@ -921,6 +945,7 @@ def _validate_package_evidence(header, snapshot):
     # Older snapshots explicitly leave target coverage unknown.
     if not current and coverage == {'status': 'unverified', 'expected': None}:
         _validate_package_stage_conflicts(header, snapshot)
+        _validate_package_unit_conflicts(header, snapshot)
         return {}
     if (not isinstance(coverage, dict) or set(coverage) != {'status', 'categories'}
             or not isinstance(coverage['categories'], dict)
@@ -963,6 +988,9 @@ def _validate_package_evidence(header, snapshot):
         raise ValueError('asset coverage status or ID partitions are inconsistent')
     _validate_package_stage_conflicts(header, snapshot,
                                      set(coverage['categories']['stage']['conflicts']), field_verified)
+    _validate_package_unit_conflicts(header, snapshot,
+                                    {category: set(coverage['categories'][category]['conflicts'])
+                                     for category in UNIT_TYPES}, field_verified)
     return expected
 
 

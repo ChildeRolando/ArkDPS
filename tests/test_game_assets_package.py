@@ -461,6 +461,191 @@ def test_full_zip_validates_stage_conflict_receipt(tmp_path, monkeypatch, bundle
             for p in candidate.rglob('*') if p.is_file()} == candidate_before
 
 
+@pytest.mark.parametrize('category', CATEGORIES[:-1])
+@pytest.mark.parametrize('field', ['display', 'portrait'])
+@pytest.mark.parametrize('retained', [False, True])
+@pytest.mark.parametrize('bundled', [False, True])
+@pytest.mark.parametrize('fault', ['none', 'missing', 'wrong_fallback', 'missing_sources', 'unknown_source'])
+def test_full_zip_validates_unit_conflict_receipts(
+        tmp_path, monkeypatch, category, field, retained, bundled, fault):
+    native_id = dict(operator=OPERATOR, summon='token_fixture', enemy='enemy_fixture',
+                     device='trap_fixture', npc='npc_fixture')[category]
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    old_sources = [lock(tmp_path, 'old-name', 'units', {native_id: 'Retained name'}, category=category),
+                   lock(tmp_path, 'old.png', 'portrait', PNG, category=category, id=native_id)]
+    prior = update_game_assets(dict(TARGET, version='previous'), old_sources, old)
+    assert prior['version'], prior['error']
+    old_bytes = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    sources = [lock(tmp_path, 'first-name', 'units', {native_id: 'First name'}, category=category),
+               lock(tmp_path, 'first.png', 'portrait', PNG, category=category, id=native_id)]
+    if field == 'display':
+        sources.append(lock(tmp_path, 'second-name', 'units', {native_id: 'Second name'}, category=category))
+    else:
+        pixels = BytesIO()
+        Image.new('RGBA', (1, 1), 'red').save(pixels, format='PNG')
+        sources.append(lock(tmp_path, 'second.png', 'portrait', pixels.getvalue(),
+                            category=category, id=native_id))
+    # A conflict outside the target IDs must still degrade a fully verified target.
+    expected = {group: [] for group in CATEGORIES}
+    result = update_game_assets(TARGET, sources, candidate, expected=expected,
+                                previous_root=old if retained else None)
+    assert result['status'] == 'degraded', result['error']
+    assert result['coverage']['status'] == 'verified'
+    assert result['coverage']['categories'][category]['conflicts'] == [native_id]
+    def matches(warning):
+        return (warning['code'], warning['category'], warning['id'], warning['field']) == (
+            'conflict', category, native_id, field)
+    header = json.loads((candidate / game_assets.MANIFESTS[0]).read_bytes())
+    original, = [w for w in header['warnings'] if matches(w)]
+    fallback = ('previous_name' if retained else 'native_id') if field == 'display' else (
+        'previous_portrait' if retained else 'placeholder')
+    assert original['fallback'] == fallback
+    def damage(header):
+        if fault == 'missing':
+            header['warnings'] = [w for w in header['warnings'] if not matches(w)]
+        for warning in header['warnings']:
+            if matches(warning):
+                if fault == 'wrong_fallback':
+                    warning['fallback'] = dict(previous_name='native_id', native_id='previous_name',
+                                               previous_portrait='placeholder', placeholder='previous_portrait')[fallback]
+                elif fault == 'missing_sources':
+                    warning['sources'] = []
+                elif fault == 'unknown_source':
+                    warning['sources'] = ['unknown-source']
+    rewrite(candidate, damage)
+    candidate_bytes = {p.relative_to(candidate): p.read_bytes()
+                       for p in candidate.rglob('*') if p.is_file()}
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if bundled else None)
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        root = tmp_path / 'installed/ArkDPS/collector'
+        receipt = json.loads((root / 'game-assets-build.json').read_bytes())
+        library = game_assets.load_snapshot(root)
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert receipt['status'] == 'degraded'
+        unit = library.resolve_unit(native_id)
+        if fault == 'none':
+            assert receipt['selection'] == 'candidate' and not receipt['rejected']
+            assert [w for w in receipt['warnings'] if matches(w)] == [original]
+            assert receipt['coverage'] == result['coverage']
+            assert library.version == sha256(candidate_bytes[Path(game_assets.MANIFESTS[0])]).hexdigest()
+            assert unit.name == (('Retained name' if retained else native_id)
+                                 if field == 'display' else 'First name')
+            assert unit.portrait_known == (retained if field == 'portrait' else True)
+        else:
+            assert receipt['selection'] == ('previous_snapshot' if bundled else 'empty_catalog')
+            assert receipt['rejected'][0]['selection'] == 'candidate'
+            assert 'unit conflict' in receipt['rejected'][0]['reason'] or (
+                fault == 'unknown_source' and 'asset source' in receipt['rejected'][0]['reason'])
+            assert unit.name == ('Retained name' if bundled else native_id)
+            assert unit.portrait_known == bundled
+            if bundled:
+                assert library.version == prior['version']
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == old_bytes
+    assert {p.relative_to(candidate): p.read_bytes()
+            for p in candidate.rglob('*') if p.is_file()} == candidate_bytes
+
+
+@pytest.mark.parametrize('expected', [None, {}, {'operator': [OPERATOR]}])
+@pytest.mark.parametrize('fault', ['none', 'missing', 'extra', 'invalid_field', 'verified_field'])
+def test_package_checks_unit_conflicts_independent_of_expected_ids(tmp_path, expected, fault):
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [
+        lock(tmp_path, 'first', 'units', {OPERATOR: 'First name'}, category='operator'),
+        lock(tmp_path, 'second', 'units', {OPERATOR: 'Second name'}, category='operator'),
+        lock(tmp_path, 'portrait', 'portrait', PNG, category='operator', id=OPERATOR),
+    ], candidate, expected=expected)
+    assert result['version'], result['error']
+    def damage(header):
+        if fault == 'missing':
+            header['warnings'] = [w for w in header['warnings'] if w['code'] != 'conflict']
+        elif fault == 'extra':
+            header['coverage']['categories']['operator']['conflicts'] = []
+            # Keep coverage internally consistent; only the warning/partition comparison rejects this.
+            if expected and expected.get('operator'):
+                header['coverage']['categories']['operator']['missing'] = [OPERATOR]
+        elif fault in ('invalid_field', 'verified_field'):
+            warning = next(w for w in header['warnings'] if w['code'] == 'conflict')
+            warning['field'] = 'alias' if fault == 'invalid_field' else 'portrait'
+            if fault == 'verified_field':
+                warning['fallback'] = 'previous_portrait'
+    rewrite(candidate, damage)
+    receipt = stage_game_assets(tmp_path / 'installed', previous_root=None, candidate_root=candidate)
+    assert receipt['selection'] == ('candidate' if fault == 'none' else 'empty_catalog')
+    assert receipt['status'] == 'degraded'
+    if fault != 'none':
+        assert 'unit conflict' in receipt['rejected'][0]['reason']
+
+
+def test_package_keeps_classification_conflict_for_retained_fields_without_proposals(tmp_path):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    prior = update_game_assets(dict(TARGET, version='previous'), [
+        lock(tmp_path, 'old-name', 'units', {OPERATOR: 'Retained name'}, category='operator'),
+        lock(tmp_path, 'old.png', 'portrait', PNG, category='operator', id=OPERATOR),
+    ], old)
+    assert prior['version'], prior['error']
+    result = update_game_assets(TARGET, [
+        lock(tmp_path, 'other-category', 'units', {OPERATOR: 'Wrong category'}, category='npc'),
+    ], candidate, previous_root=old)
+    assert result['version'], result['error']
+    retained = [w for w in result['warnings'] if (w['code'], w['category']) == ('category_conflict', 'operator')]
+    assert {w['fallback'] for w in retained} == {'previous_name', 'previous_portrait'}
+    assert all(not w['sources'] for w in retained)
+    receipt = stage_game_assets(tmp_path / 'installed', previous_root=None, candidate_root=candidate)
+    assert receipt['selection'] == 'candidate' and not receipt['rejected']
+    library = game_assets.load_snapshot(tmp_path / 'installed')
+    assert library.resolve_unit(OPERATOR).name == 'Retained name'
+    assert library.resolve_unit(OPERATOR).portrait_known
+
+
+@pytest.mark.parametrize('category', CATEGORIES[:-1])
+@pytest.mark.parametrize('bundled', [False, True])
+@pytest.mark.parametrize('fault', ['none', 'missing', 'wrong_fallback'])
+def test_full_zip_validates_unit_category_conflicts(tmp_path, monkeypatch, category, bundled, fault):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    old_version = write_snapshot(old)
+    other = CATEGORIES[(CATEGORIES.index(category) + 1) % 5]
+    sources = [lock(tmp_path, group, 'units', {OPERATOR: 'Unresolved name'}, category=group)
+               for group in (category, other)]
+    result = update_game_assets(TARGET, sources, candidate)
+    assert result['status'] == 'degraded', result['error']
+    assert result['coverage']['categories'][category]['expected'] is None
+    assert result['coverage']['categories'][category]['conflicts'] == [OPERATOR]
+    def matches(w):
+        return (w['code'], w['category'], w['id']) == ('category_conflict', category, OPERATOR)
+    header = json.loads((candidate / game_assets.MANIFESTS[0]).read_bytes())
+    original, = [w for w in header['warnings'] if matches(w)]
+    def damage(header):
+        if fault == 'missing':
+            header['warnings'] = [w for w in header['warnings'] if not matches(w)]
+        elif fault == 'wrong_fallback':
+            next(w for w in header['warnings'] if matches(w))['fallback'] = 'previous_name'
+    rewrite(candidate, damage)
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if bundled else None)
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        root = tmp_path / 'installed/ArkDPS/collector'
+        receipt = json.loads((root / 'game-assets-build.json').read_bytes())
+        library = game_assets.load_snapshot(root)
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert receipt['status'] == 'degraded'
+        if fault == 'none':
+            assert receipt['selection'] == 'candidate' and not receipt['rejected']
+            assert [w for w in receipt['warnings'] if matches(w)] == [original]
+            assert not library.resolve_unit(OPERATOR).known
+        else:
+            assert receipt['selection'] == ('previous_snapshot' if bundled else 'empty_catalog')
+            assert 'unit conflict' in receipt['rejected'][0]['reason']
+            if bundled:
+                assert library.version == old_version
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+
+
 @pytest.mark.parametrize('bundled', [False, True])
 @pytest.mark.parametrize('expected_known', [False, True])
 @pytest.mark.parametrize('fault', ['none', 'absent', 'legacy'])
