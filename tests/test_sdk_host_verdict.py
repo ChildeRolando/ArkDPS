@@ -74,6 +74,17 @@ Write-Receipt 'host-bootstrap.json' $receipt
     assert json.loads((tmp_path / 'private/host-bootstrap.json').read_text(encoding='utf-8-sig')) == result['receipt']
 
 
+@pytest.mark.parametrize('exit_code', [0, 1])
+def test_coexistence_failure_cannot_inherit_sdk_success(tmp_path, exit_code):
+    result = owner_script(tmp_path, '''
+$receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=0
+    coexistence_controller_exit=''' + str(exit_code) + '''
+    process_start_coverage=@{complete=$true}}
+@{host_exit=(Get-ObservationExitCode $receipt)} | ConvertTo-Json -Compress
+''')
+    assert result['host_exit'] == int(exit_code != 0)
+
+
 def test_unconfirmed_native_child_fails_without_being_stopped_by_owner(tmp_path):
     (tmp_path / 'parent.py').write_text('''
 import subprocess, sys, time

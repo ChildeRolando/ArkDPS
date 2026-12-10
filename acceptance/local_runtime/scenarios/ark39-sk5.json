@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "meta": {
+    "source": "ark39-fixed-upstream-sk5-fixture",
+    "stage_id": "wk_armor_5",
+    "stage_code": "SK-5",
+    "seed": 20261203,
+    "game_mode": {
+      "mode_type": 1,
+      "is_deterministic": true,
+      "allow_manual_tick": false,
+      "player_side": 0
+    },
+    "start": {
+      "kind": "normal",
+      "text": "wk_armor_5",
+      "path": "Obt/Weekly/level_weekly_armor_5",
+      "squad": [{
+        "id": "char_1045_svash2", "level": 90, "evolve": 2,
+        "potential": 5, "trust": 100,
+        "skill_index": 2, "skill_level": 10,
+        "module_id": "", "module_level": 0
+      }]
+    }
+  },
+  "tree": {
+    "root_id": "n1",
+    "current_id": "n1",
+    "active_path": ["n1"],
+    "nodes": [{
+      "id": "n1", "parent_id": "", "fork_frame": 0, "end_frame": 2243,
+      "operations": {
+        "487": [["deploy", "char_1045_svash2", 0, [2, 5]]],
+        "2243": [["withdraw", "char_1045_svash2"]]
+      }
+    }]
+  }
+}

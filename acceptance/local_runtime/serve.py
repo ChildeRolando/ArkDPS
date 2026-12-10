@@ -53,6 +53,12 @@ def write_json(path, contents):
     path.write_text(json.dumps(contents, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
+def database_query(command, query):
+    return subprocess.run(command, input=query, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding='utf-8', timeout=15,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
 def stage_windows_overlay(client, index, destination):
     index_bytes = index.read_bytes()
     if hashlib.sha256(index_bytes).hexdigest() != WINDOWS_OVERLAY_INDEX_SHA:
@@ -276,7 +282,10 @@ def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply,
 
 
 def run(java, inputs, resource_manifest, run_root, *, resource_client=None, resource_index=None,
-        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False, stop_file=None):
+        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False, stop_file=None,
+        test_account_profile=False):
+    if test_account_profile and not protocol_fixture:
+        raise ValueError('test_account_profile_requires_owned_protocol_fixture')
     db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
@@ -338,11 +347,10 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                                '--mysqlx=OFF', '--skip-log-bin', f'--init-file={bootstrap}'],
                        work / 'database.log', work)
             db_cli = [str(bin_path / 'mysql.exe'), f'--defaults-file={account_file}', 'ark40',
-                      '--batch', '--skip-column-names']
+                      '--batch', '--skip-column-names', '--default-character-set=utf8mb4']
 
             def db_query(query):
-                return subprocess.run([*db_cli, '-e', query], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+                return database_query(db_cli, query)
 
             wait_for(db, lambda: db_query('SELECT 1').returncode == 0, 'MySQL')
             receipt['database'] = identity(db)
@@ -448,6 +456,10 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
                 from acceptance.local_runtime.protocol_fixture import verify_protocol
                 receipt['protocol_fixture'] = verify_protocol(request, port, work, config, registered, logged_in, db_query)
+            if test_account_profile:
+                from acceptance.local_runtime.test_account_profile import apply_owned_profile
+                receipt['test_account_profile'] = apply_owned_profile(
+                    server, work, port, config, phone, logged_in['data']['token'], db_query, request)
             if hold_seconds:
                 print(f'Local service and account verified at {url}. Holding for {hold_seconds} seconds.', flush=True)
                 # The ready probe here belongs to the server. It does not assert any client state.
@@ -491,6 +503,8 @@ if __name__ == '__main__':
     cli.add_argument('--stop-file', type=Path, help='Fresh stop marker below --run-root; releases only this owned service hold')
     cli.add_argument('--first-hop-fixture', action='store_true', help='Correlate an owned fixture with server access logs')
     cli.add_argument('--protocol-fixture', action='store_true', help='Verify full synthetic local authentication and Windows protocol shapes; private run data stays in private/')
+    cli.add_argument('--test-account-profile', action='store_true',
+                     help='Provision and verify the owned synthetic account after its real first login')
     args = cli.parse_args()
     if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
         cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
@@ -503,4 +517,5 @@ if __name__ == '__main__':
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
         args.run_root.resolve(), resource_client=args.resource_client, resource_index=args.resource_index,
         http_port=args.http_port, hold_seconds=args.hold_seconds,
-        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture, stop_file=args.stop_file)
+        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture, stop_file=args.stop_file,
+        test_account_profile=args.test_account_profile)

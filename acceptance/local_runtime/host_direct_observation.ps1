@@ -196,6 +196,8 @@ function Get-ObservationExitCode($Receipt) {
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
     if ($Receipt.Contains('sdk_route_cleanup_error') -or
         ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
+    if ($Receipt.Contains('coexistence_cleanup_error') -or
+        ($Receipt.Contains('coexistence_controller_exit') -and $Receipt.coexistence_controller_exit -ne 0)) { return 1 }
     if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { return 1 }
     if ($Receipt.Contains('unregistered_descendants') -and $Receipt.unregistered_descendants.Count) { return 1 }
     if (-not $Receipt.Contains('process_start_coverage') -or -not $Receipt.process_start_coverage -or
@@ -638,6 +640,7 @@ $knownModules = @('UnityPlayer.dll', 'GameAssembly.dll', 'ArknightsBase.dll', 'h
 $root = $null
 $process = $null
 $sdkController = $null
+$coexistenceController = $null
 $processStarts = $null
 $clock = [Diagnostics.Stopwatch]::new()
 $launchGate = $null
@@ -705,6 +708,26 @@ try {
         }
     }
     $receipt.product_backup.complete = $true
+    if ($plan.PSObject.Properties['coexistence']) {
+        if ($sdkRoute.owner_deadline_seconds -ne 95 -or $sdkRoute.observation_seconds -ne 85) {
+            throw 'Invalid bounded coexistence budget.'
+        }
+        $coexistence = $plan.coexistence
+        $entry = Join-Path $RunRoot $coexistence.entry
+        $coexistenceController = Start-Process -FilePath $coexistence.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-B', ('"' + $entry + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
+        ) -RedirectStandardOutput (Join-Path $private 'coexistence.stdout') -RedirectStandardError (Join-Path $private 'coexistence.stderr')
+        $null = $coexistenceController.Handle
+        $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path -LiteralPath (Join-Path $private 'coexistence-armed.json'))) {
+            if ($coexistenceController.HasExited) { throw 'Coexistence controller exited before arming.' }
+            if ([DateTime]::UtcNow -ge $armDeadline) { throw 'Coexistence controller arming timeout.' }
+            Start-Sleep -Milliseconds 25
+        }
+        $armed = Get-Content -LiteralPath (Join-Path $private 'coexistence-armed.json') -Raw | ConvertFrom-Json
+        if ($armed.run_id -cne $plan.run_id) { throw 'Coexistence arming run mismatch.' }
+        $receipt['coexistence_controller_pid'] = $coexistenceController.Id
+    }
     if ($sdkRoute) {
         $controller = Join-Path $RunRoot $sdkRoute.entry
         $sdkController = Start-Process -FilePath $sdkRoute.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
@@ -726,9 +749,10 @@ try {
     }
     Assert-ClientAbsent
     if ($observeSdk -and $deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
+    $observationSeconds = if ($plan.PSObject.Properties['coexistence']) { 95 } else { 45 }
     Write-Receipt 'launch-intent.json' ([ordered]@{ requested_utc = [DateTime]::UtcNow.ToString('o')
         exe = $exe; cwd = $game; arguments = @('-logFile', $log); window_style = 'Normal'
-        observation_seconds = 45; owned_root_exit_wait_seconds = 10 })
+        observation_seconds = $observationSeconds; owned_root_exit_wait_seconds = 10 })
     $receipt.outcome = 'launch_requested'
     $processStarts = [Ark40M1.ProcessStarts]::new()
     $process = $processStarts.Launch($exe, ('-logFile "' + $log + '"'), $game, $false)
@@ -742,7 +766,7 @@ try {
     $created['owner_pid'] = $PID
     Write-Receipt 'root-created.json' $created
     $rootExitSeen = -1
-    while ($clock.ElapsedMilliseconds -lt 45000) {
+    while ($clock.ElapsedMilliseconds -lt ($observationSeconds * 1000)) {
         Receive-ProcessStarts $processStarts $owned $issues $allowedChildren $unregistered
         Find-Children $owned $issues $allowedChildren $unregistered
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
@@ -854,6 +878,15 @@ try {
             } catch { $receipt.sdk_observation.sdk_module_identity[$name] = @{ errors = @(Get-Failure $_) } }
         }
         if ($receipt.root) { $receipt.sdk_observation['file_audit'] = Read-ExistingFileAudit $receipt.root $game }
+    }
+    if ($coexistenceController) {
+        try {
+            if (-not $coexistenceController.WaitForExit(15000)) {
+                throw 'Coexistence controller cleanup timeout.'
+            }
+            $receipt['coexistence_controller_exit'] = $coexistenceController.ExitCode
+        } catch { $receipt['coexistence_cleanup_error'] = @(Get-Failure $_) }
+        finally { $coexistenceController.Dispose() }
     }
     if ($sdkController) {
         try {
