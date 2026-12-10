@@ -339,5 +339,256 @@
     "rendered lobby stability",
     "normal terminal result"
   ],
-  "receipt_semantics": "Frozen/preflight/host/service receipts retain their own false default; only final owned SDK controller business evidence grants local-ready. Round a predates the projection code and is kept unchanged. Round b failure is preserved."
+  "receipt_semantics": "Frozen/preflight/host/service receipts retain their own false default; only final owned SDK controller business evidence grants local-ready. Round a predates the projection code and is kept unchanged. Round b failure is preserved.",
+  "review_repair": {
+    "source_base": "67afa56a1f6272efa97a12985bd7dacabfb96ad2",
+    "findings_addressed": [
+      "R1",
+      "R2",
+      "R3"
+    ],
+    "runtime_ready": true,
+    "code_files": {
+      "acceptance/local_runtime/host_direct_observation.ps1": {
+        "worktree_sha256": "abea6a35c55653d3c738a16e93a67142b4fc8a21f7a4fd362442f91d50812683",
+        "lf_sha256": "6c00f424f9ba9312ea6cb11e9905a9ea313081c331c5dfff821ede1220d9d6d9"
+      },
+      "acceptance/local_runtime/sdk_route_client.py": {
+        "worktree_sha256": "7e762e0902a8ac85dc0091253f2e644dee136669445bf2a0dc1e740b6452ab1b",
+        "lf_sha256": "03df1bb465acee0ad10d64c731292edc9c5b930ed462d614c9f7135cadd49bd7"
+      },
+      "acceptance/local_runtime/sdk_route_inputs.py": {
+        "worktree_sha256": "d2ade461e1ff4d7b524b6cf96f55647c9ddd041d4b4f4fe0a571de8c183e196d",
+        "lf_sha256": "fa9d4472093bcd7907b1a7fac1335e4e8d7a49400111d4c0c813651a1c6b2ac8"
+      },
+      "acceptance/local_runtime/prepare_sdk_route.py": {
+        "worktree_sha256": "723004f4efc12a0c9a7ff3afd59d2315da9d8379f3ad6e674764f8b7a0f339d2",
+        "lf_sha256": "bd3046f878ee5bf6054a503eb810518ee6b5fc39d3afd96d8dc41c4ed258e8c9"
+      },
+      "acceptance/local_runtime/sdk_route_probe.js": {
+        "worktree_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+        "lf_sha256": "d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869"
+      },
+      "native_pc/inspect_sdk_pe.py": {
+        "worktree_sha256": "09186298b3bb8ed7c4d359d2468be72202397397bddc1107f22e9cfe9a1fa5e9",
+        "lf_sha256": "1b89b23e23c23b33ea228e2e3c1294b9a55d5a15f69951703ed2a1970d9a6a6d"
+      },
+      "native_pc/inspect_sdk_routing_native.py": {
+        "worktree_sha256": "023b07ed1c5ef7a2a2792cef9bbe2082d20323a774d0ee9f27e3037a79348437",
+        "lf_sha256": "3f1e6c290e880277c2b769a994b3f810a207b261f9c6bc6faef541f991a00f66"
+      },
+      "native_pc/inspect_lifecycle_metadata.py": {
+        "worktree_sha256": "f55d471f017d71e9f5f62d03ba27d800a527be0024cf632d553d45696d3c1993",
+        "lf_sha256": "816c13faf5ced7daa1a68c87d08b8875b645776a41fc6f15a5774b1f294dc09f"
+      }
+    },
+    "runs": [
+      {
+        "label": "repair-failed",
+        "run_id": "9e81dbd5-6917-49f5-a150-5e2f1efbf5f0",
+        "plan_sha256": "88196ef7aa6fa2cb8aab1df2e8cae6a255845386e212278e4758c334d245b910",
+        "policy_sha256": "c23c7c5b1a18ec7e2a14eee06824fd32e317db91cfa701ec5599b732ae60982a",
+        "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+        "sdk_summary_sha256": "a54f8c3466c2c510d1258520103f399b68a3da6d9904bdbc6836c68e824e9d1c",
+        "host_receipt_sha256": "de584d16529a8fad812917710573e6e80c5d5782ab2eed308e8ed2017a1dfc17",
+        "host_process_check_sha256": "d86c6de4efcc9ea480de62ab3ed32fada4bdd693c08d91a74d72d7651ca57ae3",
+        "root": {
+          "pid": 53128,
+          "parent_pid": 0,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413690406142105,
+          "birth_utc": "2026-12-10T09:37:20.6142105Z",
+          "exit_filetime": 134413690496154018,
+          "exit_utc": "2026-12-10T09:37:29.6154018Z",
+          "exit_code_hex": "0x00000001"
+        },
+        "runtime_ready": false,
+        "local_ready": {
+          "normal_owned_game_workflow": true,
+          "measurement_complete": false,
+          "local_network_consumed": false,
+          "synthetic_sdk_consumed": false,
+          "u8_completed": false,
+          "game_login_consumed": false,
+          "game_sync_consumed": false,
+          "player_ready": false,
+          "home_requested": false,
+          "business_order": false,
+          "owned_root_released": true,
+          "owned_process_tree_verified": true,
+          "no_controller_failure": false,
+          "runtime_ready": false,
+          "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+        },
+        "first_error": {
+          "type": "OperationCancelledError",
+          "detail": "operation was cancelled",
+          "api": null,
+          "code": null,
+          "win32_error": null,
+          "ntstatus": null
+        },
+        "cleanup_errors": [],
+        "host_controller_exit": 1,
+        "host_exit_code": 1,
+        "unresolved_descendants": {},
+        "events": []
+      },
+      {
+        "label": "repair-ready",
+        "run_id": "648cc1bb-46ea-4f85-a6dd-bc949a430b20",
+        "plan_sha256": "aa3c09ea050c2e25a837af73722f520f47e157bf089ffbc3a0c09673d2cc1b20",
+        "policy_sha256": "c23c7c5b1a18ec7e2a14eee06824fd32e317db91cfa701ec5599b732ae60982a",
+        "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+        "sdk_summary_sha256": "7a27a0a6488800fd9d94a2437e322a687d05151ecd43294cfd906f8e90381987",
+        "host_receipt_sha256": "ad5228402e91c99cee5596f213bf54d207a136f7d95b0d0e48c1c62eea50e05c",
+        "host_process_check_sha256": "171e2612c4880a7cb636c16bc836e017e5f500405ba88cea9c1f79163b8e95e4",
+        "root": {
+          "pid": 30168,
+          "parent_pid": 0,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413691448842735,
+          "birth_utc": "2026-12-10T09:39:04.8842735Z",
+          "exit_filetime": 134413691802746460,
+          "exit_utc": "2026-12-10T09:39:40.2746460Z",
+          "exit_code_hex": "0x00000001"
+        },
+        "runtime_ready": true,
+        "local_ready": {
+          "normal_owned_game_workflow": true,
+          "measurement_complete": true,
+          "local_network_consumed": true,
+          "synthetic_sdk_consumed": true,
+          "u8_completed": true,
+          "game_login_consumed": true,
+          "game_sync_consumed": true,
+          "player_ready": true,
+          "home_requested": true,
+          "business_order": true,
+          "owned_root_released": true,
+          "owned_process_tree_verified": true,
+          "no_controller_failure": true,
+          "runtime_ready": true,
+          "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+        },
+        "first_error": null,
+        "cleanup_errors": [],
+        "host_controller_exit": 0,
+        "host_exit_code": 0,
+        "unresolved_descendants": {},
+        "events": [
+          {
+            "sequence": 491,
+            "kind": "configuration"
+          },
+          {
+            "sequence": 492,
+            "kind": "configuration_converted"
+          },
+          {
+            "sequence": 497,
+            "kind": "version_url"
+          },
+          {
+            "sequence": 498,
+            "kind": "converted"
+          },
+          {
+            "sequence": 503,
+            "kind": "converted"
+          },
+          {
+            "sequence": 505,
+            "kind": "network_response"
+          },
+          {
+            "sequence": 508,
+            "kind": "converted"
+          },
+          {
+            "sequence": 610,
+            "kind": "managed_sdk_login_result",
+            "accepted": true
+          },
+          {
+            "sequence": 617,
+            "kind": "u8_auth_response",
+            "accepted": true
+          },
+          {
+            "sequence": 621,
+            "kind": "u8_auth_completed",
+            "accepted": true
+          },
+          {
+            "sequence": 624,
+            "kind": "game_response_consumed",
+            "boundary": "game_login_response",
+            "accepted": true
+          },
+          {
+            "sequence": 630,
+            "kind": "u8_auth_response",
+            "accepted": true
+          },
+          {
+            "sequence": 633,
+            "kind": "u8_auth_completed",
+            "accepted": true
+          },
+          {
+            "sequence": 636,
+            "kind": "game_response_consumed",
+            "boundary": "game_sync_response",
+            "accepted": true
+          },
+          {
+            "sequence": 638,
+            "kind": "game_response_consumed",
+            "boundary": "game_login_response",
+            "accepted": true
+          },
+          {
+            "sequence": 640,
+            "kind": "game_response_consumed",
+            "boundary": "game_sync_response",
+            "accepted": true
+          },
+          {
+            "sequence": 645,
+            "kind": "game_local_player_ready",
+            "login_accepted": true,
+            "sync_accepted": true
+          },
+          {
+            "sequence": 647,
+            "kind": "game_home_requested",
+            "login_accepted": true,
+            "sync_accepted": true
+          }
+        ]
+      }
+    ],
+    "native_fixture_passed": 8,
+    "native_script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+    "windows_regression": {
+      "passed": 8550,
+      "skipped": 30,
+      "exit_code": 0
+    },
+    "focused_regression": {
+      "passed": 83,
+      "exit_code": 0
+    },
+    "guard_mutation_detected": true,
+    "client_input_count": 17,
+    "client_input_readback_unchanged": true,
+    "service_cleanup_confirmed": true,
+    "freeze_recovery": "An old dispatch build was rejected before launch because its source bytes differed. Rebuilt from this checkout; fresh native matrix and frozen run used that build.",
+    "scope": "M1 warm-cache player ready and home requested. No rendered lobby, battle, terminal, full offline or ARK39 coexistence claim."
+  }
 }

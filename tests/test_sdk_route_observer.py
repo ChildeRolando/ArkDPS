@@ -323,7 +323,11 @@ def business_receipt():
     ]
     observed['events'] += [dict(row, sequence=index) for index, row in enumerate(rows, 11)]
     return {'observation': observed, 'first_error': None, 'script_error': None,
-            'cleanup_errors': [], 'root_exit_confirmed_before_release': True}
+            'cleanup_errors': [], 'root_exit_confirmed_before_release': True,
+            'run_id': 'owned-run', 'plan_sha256': 'a' * 64, 'root': {'pid': 5160, 'created': '123'},
+            'host_process_check': {'run_id': 'owned-run', 'plan_sha256': 'a' * 64,
+                'root': {'pid': 5160, 'birth_filetime': 123}, 'root_only_stop': 'exit_confirmed',
+                'unresolved_descendants': {}, 'exit_code': 0}}
 
 
 def test_local_ready_requires_business_consumption_not_measurement_alone():
@@ -333,6 +337,26 @@ def test_local_ready_requires_business_consumption_not_measurement_alone():
     assert not local_ready_evidence(receipt, normal_game_startup=False)['runtime_ready']
     receipt['observation']['events'] = receipt['observation']['events'][:4]
     assert not local_ready_evidence(receipt, normal_game_startup=True)['runtime_ready']
+
+
+@pytest.mark.parametrize('fault', ['missing', 'run', 'plan', 'pid', 'birth', 'root_alive',
+                                  'unresolved', 'failed', 'null_exit', 'false_exit'])
+def test_local_ready_requires_same_round_host_process_verdict(fault):
+    from acceptance.local_runtime.sdk_route_client import local_ready_evidence
+    receipt = business_receipt()
+    check = receipt['host_process_check']
+    if fault == 'missing': receipt.pop('host_process_check')
+    if fault == 'run': check['run_id'] = 'previous-run'
+    if fault == 'plan': check['plan_sha256'] = 'b' * 64
+    if fault == 'pid': check['root']['pid'] += 1
+    if fault == 'birth': check['root']['birth_filetime'] += 1
+    if fault == 'root_alive': check['root_only_stop'] = 'exit_unconfirmed'
+    if fault == 'unresolved': check['unresolved_descendants'] = {'36548': 'native_parent_birth_or_image_mismatch'}
+    if fault == 'failed': check['exit_code'] = 1
+    if fault == 'null_exit': check['exit_code'] = None
+    if fault == 'false_exit': check['exit_code'] = False
+    verdict = local_ready_evidence(receipt, normal_game_startup=True)
+    assert not verdict['runtime_ready'] and not verdict['owned_process_tree_verified']
 
 
 @pytest.mark.parametrize('fault', ['network', 'sdk_identity', 'u8', 'login', 'sync', 'player', 'home',

@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 import time
 
-from tools.inspect_sdk_pe import exports
-from tools.inspect_sdk_routing_native import DiskPe
+from native_pc.inspect_sdk_pe import exports
+from native_pc.inspect_sdk_routing_native import DiskPe
 from acceptance.local_runtime.sdk_route_observer import policy_digest, SCRIPT
 
 HERE = Path(__file__).resolve().parent

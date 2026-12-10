@@ -132,6 +132,21 @@ def measurement_coverage(observed):
             'scope': 'First observed calls after each verified hook; not proof of loader/static initialization before module notification.'}
 
 
+def host_process_verified(receipt):
+    """Only the retained-handle host can finish the process ownership check."""
+    check = receipt.get('host_process_check') or {}
+    root, checked_root = receipt.get('root') or {}, check.get('root') or {}
+    plan_hash = receipt.get('plan_sha256')
+    return (isinstance(plan_hash, str) and len(plan_hash) == 64
+            and check.get('plan_sha256') == plan_hash
+            and bool(receipt.get('run_id')) and check.get('run_id') == receipt['run_id']
+            and type(root.get('pid')) is int and checked_root.get('pid') == root['pid']
+            and bool(root.get('created')) and str(checked_root.get('birth_filetime')) == root['created']
+            and check.get('root_only_stop') == 'exit_confirmed'
+            and check.get('unresolved_descendants') == {}
+            and type(check.get('exit_code')) is int and check['exit_code'] == 0)
+
+
 def local_ready_evidence(receipt, *, normal_game_startup):
     """Project observed business consumption; this does not make replay a game run."""
     observed = receipt.get('observation', {})
@@ -161,6 +176,7 @@ def local_ready_evidence(receipt, *, normal_game_startup):
         'business_order': all(type(value) is int and value > 0 for value in sequence)
             and all(a < b for a, b in zip(sequence, sequence[1:])),
         'owned_root_released': receipt.get('root_exit_confirmed_before_release') is True,
+        'owned_process_tree_verified': host_process_verified(receipt),
         'no_controller_failure': receipt.get('first_error') is None
             and receipt.get('script_error') is None and receipt.get('cleanup_errors') == [],
     }
@@ -244,7 +260,7 @@ def run(run_root, expected):
     binding = json.loads((run_root / route['binding_file']).read_text(encoding='utf-8'))
     root_path = private / 'root-created.json'
     api = OwnedRootApi(Path(route['game_root']))
-    receipt = {'runtime_ready': False, 'run_id': plan['run_id'], 'stage': 'arm_owned_watcher',
+    receipt = {'runtime_ready': False, 'run_id': plan['run_id'], 'plan_sha256': expected, 'stage': 'arm_owned_watcher',
                'input_count': len(plan['files']), 'first_error': None, 'cleanup_errors': []}
     session = None
     root = None
@@ -349,6 +365,15 @@ def run(run_root, expected):
             else: receipt['journal_incomplete']=True
         receipt['runtime'] = runtime.describe()
         receipt['startup_diagnostic'] = {key: receipt['runtime'].get(key) for key in ('loader', 'module_query', 'code')}
+        if root is not None:
+            try:
+                check_path = private / 'host-process-check.json'
+                receipt['host_process_check'] = wait_native_record(check_path, time.monotonic() + 12)
+                receipt['host_process_check_sha256'] = sha256(check_path)
+                if not host_process_verified(receipt):
+                    raise ValueError('host_process_ownership_check_failed')
+            except Exception as error:
+                receipt['cleanup_errors'].append('host_process_check: ' + str(error))
         receipt['coverage'] = measurement_coverage(receipt.get('observation', {}))
         receipt['local_ready'] = local_ready_evidence(receipt, normal_game_startup=binding.get('normal_game_startup'))
         receipt['runtime_ready'] = receipt['local_ready']['runtime_ready']
@@ -359,7 +384,7 @@ def run(run_root, expected):
         public.pop('runtime', None)
         write_new(run_root / 'sdk-route-summary.json', public_receipt(public))
     observed = receipt.get('observation', {})
-    return 0 if receipt['first_error'] is None and receipt.get('script_error') is None and not receipt['cleanup_errors'] and observed.get('failed') is None and observed.get('ready') and receipt['coverage']['measurement_complete'] else 1
+    return 0 if receipt['first_error'] is None and receipt.get('script_error') is None and not receipt['cleanup_errors'] and observed.get('failed') is None and observed.get('ready') and receipt['coverage']['measurement_complete'] and host_process_verified(receipt) else 1
 
 
 if __name__ == '__main__':

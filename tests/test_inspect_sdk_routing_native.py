@@ -2,8 +2,8 @@ import struct
 
 import pytest
 
-from tools.inspect_sdk_routing_native import DiskPe, NativeMetadata
-from tools.inspect_sdk_pe import analyze as inspect_sdk_pe, config_strings, exports
+from native_pc.inspect_sdk_routing_native import DiskPe, NativeMetadata
+from native_pc.inspect_sdk_pe import analyze as inspect_sdk_pe, config_strings, exports
 
 
 @pytest.fixture
@@ -188,7 +188,7 @@ def test_sdk_hash_mismatch_stops_before_any_disassembler(tmp_path, monkeypatch):
     path.write_bytes(b'untrusted input')
     def unexpected(*args, **kwargs):
         pytest.fail('An unverified SDK reached the disassembler')
-    monkeypatch.setattr('tools.inspect_sdk_pe.subprocess.check_output', unexpected)
+    monkeypatch.setattr('native_pc.inspect_sdk_pe.subprocess.check_output', unexpected)
     with pytest.raises(ValueError, match='SHA-256 mismatch'):
         inspect_sdk_pe(path, '0' * 64, tmp_path / 'not-executed.exe')
 

@@ -33,7 +33,7 @@ function Write-Receipt($Name, $Value) {
     # Use a distinct file for each stage so launch intent survives observer failure.
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 10))
     $path = Join-Path $RunRoot $Name
-    if ($Name -in @('root-created.json', 'host-bootstrap.json')) {
+    if ($Name -in @('root-created.json', 'host-bootstrap.json', 'host-process-check.json')) {
         $path = Join-Path $private $Name
     }
     # Publish only after the exclusive writer has flushed and closed. Move in the
@@ -69,6 +69,7 @@ function Find-Children($Owned, $Issues) {
                 $child = [Ark40M1.Native]::OpenChild($row, $Owned[$row.Parent])
                 if ($null -ne $child) {
                     $Owned.Add($child.Pid, $child)
+                    $Issues.Remove($child.Pid)
                     $added = $true
                 } elseif (-not $Issues.ContainsKey($row.Pid)) {
                     $Issues[$row.Pid] = 'native_parent_birth_or_image_mismatch'
@@ -108,6 +109,7 @@ function Get-ObservationExitCode($Receipt) {
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
     if ($Receipt.Contains('sdk_route_cleanup_error') -or
         ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
+    if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { return 1 }
     return 0
 }
 
@@ -604,6 +606,9 @@ try {
         $sdkController = Start-Process -FilePath $sdkRoute.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
             '-B', ('"' + $controller + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
         ) -RedirectStandardOutput (Join-Path $private 'sdk-controller.stdout') -RedirectStandardError (Join-Path $private 'sdk-controller.stderr')
+        # PS5.1 drops the exit status of a redirected Start-Process unless its
+        # handle is retained before exit. Keep it until the final integer read.
+        $null = $sdkController.Handle
         $armedFile = Join-Path $private 'sdk-route-armed.json'
         $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
         while (-not (Test-Path -LiteralPath $armedFile)) {
@@ -712,6 +717,7 @@ try {
         }
     } catch { $receipt['cleanup_error'] = @(Get-Failure $_) }
     try {
+        if ($null -ne $root) { Find-Children $owned $issues }
         if ($null -ne $root) { $receipt.root = Convert-Process $root $exe $game }
         foreach ($member in $owned.Values) {
             if ($member -ne $root) { $receipt.processes += Convert-Process $member $null $game }
@@ -742,12 +748,18 @@ try {
     }
     if ($sdkController) {
         try {
+            # Publish the host's process verdict before waiting for the controller.
+            # The controller consumes this same-round record before granting ready.
+            Write-Receipt 'host-process-check.json' ([ordered]@{ run_id = $plan.run_id; plan_sha256 = $PlanSha256
+                root = $receipt.root; root_only_stop = $receipt.root_only_stop
+                unresolved_descendants = $receipt.unresolved_descendants; exit_code = (Get-ObservationExitCode $receipt) })
             if (-not $sdkController.WaitForExit(40000)) {
                 $sdkController.Kill()
                 $sdkController.WaitForExit(5000) | Out-Null
                 throw 'SDK controller cleanup timeout; only this helper was stopped.'
             }
             $receipt['sdk_route_controller_exit'] = $sdkController.ExitCode
+            if ($receipt.sdk_route_controller_exit -isnot [int]) { throw 'SDK controller exit code unavailable.' }
             $summary = Join-Path $RunRoot 'sdk-route-summary.json'
             if (Test-Path -LiteralPath $summary) { $receipt['sdk_route_summary_sha256'] = (Get-FileHash -LiteralPath $summary).Hash.ToLowerInvariant() }
         } catch { $receipt['sdk_route_cleanup_error'] = @(Get-Failure $_) }

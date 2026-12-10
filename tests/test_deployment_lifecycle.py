@@ -399,7 +399,7 @@ def test_selected_real_pc_disk_metadata_confirms_runtime_lifecycle_and_cast_sign
 
 
 def test_verified_v080_disk_metadata_uses_its_own_post_integrity_fingerprint():
-    from tools.inspect_lifecycle_metadata import inspect
+    from native_pc.inspect_lifecycle_metadata import inspect
     frozen = json.loads((ROOT / 'tests/fixtures/event_probe_business/20261204-pc-v080-lifecycle-metadata-v29.json').read_text(encoding='utf-8'))
     digest = 'b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084'
     assert frozen['metadata_sha256'] == digest

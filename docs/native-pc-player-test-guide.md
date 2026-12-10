@@ -6,7 +6,11 @@
 
 同一固定 CN PC 2.8.01 构建已在自有新进程实际消费 LocalArknights 版本/Windows 引导、SDK 合成身份、U8 及游戏 LoginResponse/SyncDataResponse，并进入 PlayerReady → HomeRequested。当前证据为 acceptance/local_runtime/evidence/ark50-m1-local-ready-20261210.json；原始公开 SDK 回执及脱敏服务访问增量随 ARK-50 评论附件交付，完整配置/账号/SQL/产品备份保留各轮 private。下文旧的 runtime_ready=false 均保留为各次历史结果，不能覆盖本节当前结论。
 
-有效轮次 c1f89089-27e8-4fca-ab79-53cc9da9bfc1 的控制器实际输出 runtime_ready=true。它绑定 root4052 的原生出生及 17 项输入、Gadget/SDK/Qt 指纹，计划 SHA 8b9be9db2e4c7375fd0b8ab082f8baeea5f438d1523d2983610f3f5fc722213f，脚本 SHA d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869。SDK/U8、游戏登录与同步的摘要关联均通过；agreement_version 的实际精确 token 查询转换后命中本轮 24019 服务，随后两个就绪事件均携带 login_accepted/sync_accepted=true。控制器确认根退出后才发布能力回执。
+当前有效轮次为评审返修后的 648cc1bb-46ea-4f85-a6dd-bc949a430b20：root30168 出生于 2026-12-10T09:39:04.8842735Z，09:39:40.274646Z 确认退出；同轮 24020 本地服务请求、SDK/U8、游戏登录与同步、PlayerReady/HomeRequested 均已核对。SDK 的 runtime_ready=true，宿主读回控制器整数退出码 0，生产 Get-ObservationExitCode 对原始宿主回执得到 0，unresolved_descendants 为空。新计划 SHA 为 aa3c09ea050c2e25a837af73722f520f47e157bf089ffbc3a0c09673d2cc1b20；精确计划、脚本与两端回执 SHA 以仓库证据索引的 review_repair 为准。
+
+历史 c1f89089 取得相同业务消费，但其 PowerShell 5.1 宿主曾丢失控制器退出码，读成 null；独立评审据此拒绝整票通过。原回执及其 runtime_ready=true 原值保留，不能作为已修复宿主的验收证据。本轮 9e81dbd5 在 create_script 阶段有界取消，也保留为失败：宿主控制器退出码和生产宿主判定均为 1，SDK 为 false。随后新冻结轮次 648cc1bb 才通过，未提高 RPC 或 owner 时限。
+
+三项评审返修分别由测试固化：磁盘分析器现归 native_pc.inspect_*，原 tools/inspect_*.py 保留命令入口，避免占用 Android vendor 的 tools 包；控制器启动后立即保留进程句柄，读回整数退出码后才释放；最终无法确认身份的子进程使宿主与 SDK 同时失败，清理仍只针对原归属句柄。完整 Windows Python 回归为 8550 passed / 30 skipped，补充后的专项回归 83 passed，子进程守卫变异被业务负例捕获。当前检出使用 CRLF，实际共享脚本 SHA 为 0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961，已配合同一新建助手复跑 8 项真实原生夹具；源码 LF 指纹另存索引，未把换行不同的字节直接宣称同哈希。17 项客户端输入读回不变，Java/MySQL 已退出且监听为空。
 
 范围是 M1 已有资源缓存上的本地玩家就绪与请求进入首页，未证明首页渲染稳定、战斗、BetterBattle/ArkPie 共存、正常终局或 M2 全断网。后者由相应下游验收。本轮没有下载缺失战斗资源；本地版本/资源配置已消费，固定清单 200+SHA 和缺资源 404 由服务协议检查保留。普通宿主网络、协议/客服/pkg.file_path 中仍存在的外部元数据不能扩称全链离线。SDK 请求/版本边界仍对未登记目标拒绝。
 
@@ -36,7 +40,7 @@ python acceptance/local_runtime/prepare_sdk_route.py --local-service http://127.
 
 文件/模块监听先武装；每个 SDK 入口在自身已核实的 hook 安装后首次调用，允许 InitLibrary 正常嵌套加载未来模块。完整目标就绪与各入口覆盖分别记账；不是要求未来依赖未加载前所有 SDK 均不得初始化。配置返回/URL 构造在实际返回和请求发生前适配，配置对象与正常登录工作流只通过已核实类型/签名的普通接口进入，不写成功标志或伪造回调。
 
-最终 sdk-route-summary.json 的 local_ready 同时要求完整测量覆盖、本地网络真实消费、合成 SDK code、U8 完成、最新游戏登录/同步成功、PlayerReady/HomeRequested 严格顺序、根退出和无控制器清理错误。普通准备/服务/host 回执不拥有业务能力，保留其 false 默认；观察覆盖完成也不等于业务就绪。夹具/replay 不授予真实运行能力。
+最终 sdk-route-summary.json 的 local_ready 同时要求完整测量覆盖、本地网络真实消费、合成 SDK code、U8 完成、最新游戏登录/同步成功、PlayerReady/HomeRequested 严格顺序、根退出和无控制器清理错误。宿主在根退出后再检查子进程，原子发布 private/host-process-check.json；SDK 只接受相同 run_id、计划 SHA、根 PID/出生、退出已确认、无未确认子进程及整数 exit_code=0 的记录，再授予 owned_process_tree_verified。缺失、超时、错身份或失败记录都保持未就绪。宿主随后等待控制器并核对其整数退出码；业务回执与宿主判定须同轮一致。普通准备/服务/host 回执不拥有业务能力，保留其 false 默认；观察覆盖完成也不等于业务就绪。夹具/replay 不授予真实运行能力。
 
 等待该轮根按原始句柄确认退出，才允许下一轮。结束时在本轮 $serviceRoot 创建 owned-stop.json 并收集 service-receipt.json，必须确认 Java/MySQL 已退出且监听均为空。本次两组服务均已收尾；根停止不证明共享 SDK/机器状态全部回收，tree_and_machine_cleanup 仍为 unverified。进程退出即卸载适配，17 项文件读回不变；已知产品 HKCU/LocalLow 的原备份保留私有，禁止在用户进程运行时自动覆盖共享状态。
 

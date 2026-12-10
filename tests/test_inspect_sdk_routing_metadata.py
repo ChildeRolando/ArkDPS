@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from tools import inspect_lifecycle_metadata as metadata
+from native_pc import inspect_lifecycle_metadata as metadata
 
 
 @pytest.fixture
