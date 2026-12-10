@@ -34,6 +34,9 @@ const state = {
   incident: null,
   incidentQuery: '',
   incidentBusy: false,
+  captureItems: [],
+  captureRoots: null,
+  captureBusy: false,
   last: { status: 0, recent: 0, seeds: 0, detail: 0 },
   inflight: new Set(),
   conn: 'connecting',
@@ -451,9 +454,13 @@ function captureState(entry) {
 function renderCaptures(s) {
   const host = $('#captures-body');
   const pill = $('#captures-pill');
+  const canChoose = !s.read_only;
+  $('#capture-select').hidden = !canChoose;
   if (!s.captures.length) {
-    pill.textContent = '未监视';
-    host.replaceChildren(node('p', 'empty', '只读模式或没有可监视的采集目录。'));
+    pill.textContent = canChoose ? '未选择' : '未监视';
+    host.replaceChildren(node('p', 'empty', canChoose
+      ? '还没有选择采集目录。点右上角「选择目录」扫描本机 ArkDPS 构建。'
+      : '只读模式：不监视采集目录。'));
     return;
   }
   const fresh = s.captures.filter((entry) => entry.fresh).length;
@@ -487,6 +494,153 @@ function renderCaptures(s) {
   host.replaceChildren(table);
 }
 
+function renderCaptureCount() {
+  const checked = state.captureItems.filter((item) => item.checked && item.exists).length;
+  $('#capture-count').textContent = `${checked} / ${state.captureItems.length} 已选择`;
+}
+
+function renderCaptureList() {
+  const host = $('#capture-list');
+  host.replaceChildren();
+  if (!state.captureItems.length) {
+    host.append(node('p', 'empty', '没有发现采集目录。可以在下方手动添加路径。'));
+    renderCaptureCount();
+    return;
+  }
+  state.captureItems.forEach((item, index) => {
+    const row = node('label', 'capture-row');
+    if (item.exists === false) row.dataset.missing = 'true';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'capture-check';
+    box.checked = Boolean(item.checked);
+    box.dataset.index = String(index);
+    box.setAttribute('aria-label', `监视 ${item.path}`);
+    const info = node('span', 'capture-info');
+    info.append(node('b', 'capture-build', item.build || item.path),
+                node('code', 'capture-path', item.path));
+    const stats = node('span', 'capture-stats');
+    const bits = [];
+    if (item.bytes) bits.push(fmtBytes(item.bytes));
+    if (item.parts) bits.push(`${num(item.parts)} 分片`);
+    if (item.runs) bits.push(`${num(item.runs)} 个 run`);
+    if (item.last_write) bits.push(`${relTime(item.last_write)}写入`);
+    stats.textContent = bits.join(' · ') || '未发现分片';
+    const badgeNode = node('span', 'capture-badge',
+      item.exists === false ? '目录不存在' : item.manual ? '手动' : item.discovered ? '已发现' : '配置内');
+    if (item.exists === false) badgeNode.dataset.tone = 'danger';
+    row.append(box, info, stats, badgeNode);
+    host.append(row);
+  });
+  const roots = state.captureRoots;
+  if (roots) {
+    const note = roots.truncated
+      ? `扫描超时：${(roots.truncated_roots || []).join('、') || '部分起点'} 未扫完，列表可能不全。`
+      : `发现起点：${(roots.roots || []).join('、')}`;
+    $('#capture-roots').textContent = note;
+  }
+  renderCaptureCount();
+}
+
+async function loadDiscovery() {
+  if (state.captureBusy) return;
+  state.captureBusy = true;
+  $('#capture-hint').textContent = '正在扫描本机 ArkDPS 构建（最多约 10 秒）…';
+  $('#capture-error').hidden = true;
+  $('#capture-apply').disabled = true;
+  $('#capture-refresh').disabled = true;
+  try {
+    const data = await api('/api/discovery');
+    state.captureRoots = data;
+    state.captureItems = (data.items || []).map((item) => ({
+      ...item, checked: Boolean(item.configured),
+    }));
+    renderCaptureList();
+    const found = state.captureItems.filter((item) => item.discovered).length;
+    $('#capture-hint').textContent = `扫描到 ${found} 个采集目录；勾选后保存并应用。`
+      + '保存会写入配置文件，并立即切换当前监视。';
+  } catch (err) {
+    state.captureItems = [];
+    renderCaptureList();
+    $('#capture-hint').textContent = '扫描失败。';
+    $('#capture-error').textContent = err.message;
+    $('#capture-error').hidden = false;
+  } finally {
+    state.captureBusy = false;
+    $('#capture-apply').disabled = false;
+    $('#capture-refresh').disabled = false;
+  }
+}
+
+function openCaptureDialog() {
+  const dialog = $('#capture-dialog');
+  if (!dialog.open) dialog.showModal();
+  loadDiscovery();
+}
+
+function addManualCapture() {
+  const input = $('#capture-path');
+  const value = input.value.trim();
+  if (!value) return;
+  const normalized = value.replace(/[\\/]+$/, '');
+  let item = state.captureItems.find((row) =>
+    row.path.replace(/[\\/]+$/, '') === normalized);
+  if (item) {
+    item.checked = true;
+    item.exists = true;
+  } else {
+    item = {
+      path: value, build: value.split(/[\\/]/).filter(Boolean).pop() || value,
+      bytes: 0, parts: 0, runs: 0, last_write: null, age_seconds: null,
+      configured: false, exists: true, discovered: false, manual: true,
+      checked: true,
+    };
+    state.captureItems.push(item);
+  }
+  input.value = '';
+  renderCaptureList();
+}
+
+async function applyCaptures() {
+  if (state.captureBusy) return;
+  const error = $('#capture-error');
+  error.hidden = true;
+  const chosen = state.captureItems.filter((item) => item.checked);
+  const missing = chosen.filter((item) => item.exists === false);
+  if (missing.length) {
+    error.textContent = `这些目录不存在，请取消勾选：${missing.map((item) => item.path).join('、')}`;
+    error.hidden = false;
+    return;
+  }
+  state.captureBusy = true;
+  $('#capture-apply').disabled = true;
+  try {
+    const payload = await api('/api/captures', {
+      method: 'POST', body: { captures: chosen.map((item) => item.path) },
+    });
+    if (payload.status) {
+      state.status = payload.status;
+      renderLive(payload.status);
+      renderKpis(payload.status);
+      renderAgent(payload.status);
+      renderStorage(payload.status);
+      renderTags(payload.status);
+      renderCaptures(payload.status);
+      renderStatusMeta(payload.status);
+    }
+    $('#capture-dialog').close();
+    loadStatus();
+    loadRecent();
+  } catch (err) {
+    error.textContent = `保存失败：${err.message}`;
+    error.hidden = false;
+  } finally {
+    state.captureBusy = false;
+    $('#capture-apply').disabled = false;
+  }
+}
+
+
 function renderRecent(payload) {
   const host = $('#recent-list');
   if (document.activeElement && document.activeElement.closest('#recent-list')) return;
@@ -510,7 +664,8 @@ function renderRecent(payload) {
 }
 
 function renderStatusMeta(s) {
-  const bits = [s.watching ? '监视中' : '只读模式', `更新于 ${fmtClock(s.generated_at)}`];
+  const mode = s.read_only ? '只读模式' : s.watching ? '监视中' : '未选择目录';
+  const bits = [mode, `更新于 ${fmtClock(s.generated_at)}`];
   if (s.uptime_seconds != null) bits.push(`控制台 ${fmtDuration(s.uptime_seconds)}`);
   bits.push(`数据库 ${fmtBytes(s.database.size_bytes)}`);
   $('#status-meta').textContent = bits.join(' · ');
@@ -562,9 +717,20 @@ function renderLive(s) {
   const card = node('section', 'card live-card');
   const head = node('header', 'card-head');
   const active = live.sessions.some((row) => row.active);
-  const pill = node('span', 'pill',
-    active ? '运行中' : s.watching ? '无新数据' : '历史 / 只读');
-  pill.dataset.tone = active ? 'accent' : 'warn';
+  let stateLabel = '历史 / 只读';
+  let stateTone = 'info';
+  if (!s.read_only && !s.watching) {
+    stateLabel = '未选择目录';
+    stateTone = 'warn';
+  } else if (active) {
+    stateLabel = '运行中';
+    stateTone = 'accent';
+  } else if (!s.read_only) {
+    stateLabel = '无新数据';
+    stateTone = 'warn';
+  }
+  const pill = node('span', 'pill', stateLabel);
+  pill.dataset.tone = stateTone;
   head.append(node('h2', null, '当前会话'), pill);
   card.append(head);
 
@@ -1211,6 +1377,30 @@ function bindInputs() {
     const button = event.target.closest('button[data-record]');
     if (!button) return;
     openRecord(button.dataset.record, button.dataset.table || 'raw');
+  });
+
+  const captureDialog = $('#capture-dialog');
+  $('#capture-select').addEventListener('click', openCaptureDialog);
+  $('#capture-close').addEventListener('click', () => captureDialog.close());
+  captureDialog.addEventListener('click', (event) => {
+    if (event.target === captureDialog) captureDialog.close();
+  });
+  $('#capture-refresh').addEventListener('click', loadDiscovery);
+  $('#capture-add').addEventListener('click', addManualCapture);
+  $('#capture-path').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    addManualCapture();
+  });
+  $('#capture-apply').addEventListener('click', applyCaptures);
+  $('#capture-list').addEventListener('change', (event) => {
+    const box = event.target.closest('input[data-index]');
+    if (!box) return;
+    const item = state.captureItems[Number(box.dataset.index)];
+    if (item) {
+      item.checked = box.checked;
+      renderCaptureCount();
+    }
   });
 
   const dialog = $('#record-dialog');

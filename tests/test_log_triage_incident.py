@@ -381,14 +381,20 @@ def test_keeper_clusters_one_low_fps_episode(tmp_path):
 
 def test_live_status_names_build_process_and_history(incident_db):
     status = gui.build_status(incident_db, {"database": str(incident_db.path)},
-                              [], captures=[], watching=False)
+                              [], captures=[], watching=False, read_only=True)
     live = status["live"]
     assert live["build"]["version"] == "1.0.0-rc.60"
     assert live["build"]["head"].startswith("117afdcd")
     assert live["process"]["pid"] == PID
     assert live["records"] > 0
     assert live["last_event_utc"]
+    assert status["read_only"] is True
     assert live["warning"]["code"] == "history"
+
+    idle = gui.build_status(incident_db, {"database": str(incident_db.path)},
+                            [], captures=[], watching=False)
+    assert idle["read_only"] is False
+    assert idle["live"]["warning"]["code"] == "not-watching"
 
     empty = db.TriageDB(incident_db.path.parent / "empty.db")
     status = gui.build_status(empty, {"database": str(empty.path)}, [])

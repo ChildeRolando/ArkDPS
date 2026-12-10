@@ -22,6 +22,7 @@ import argparse
 import errno
 import json
 import mimetypes
+import os
 import re
 import sys
 import threading
@@ -93,6 +94,108 @@ def capture_health(roots, *, now=None):
     return entries
 
 
+def save_captures(config, captures):
+    """Persist the chosen directories without dropping other config keys."""
+    path = Path(config.get('_path') or '')
+    data = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+    data['captures'] = [str(item) for item in captures]
+    if path.parent:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n',
+                    encoding='utf-8')
+
+
+def discovery_payload(config, configured, *, now=None):
+    """The same candidates the terminal menu shows, plus manual entries."""
+    roots = config.get('discover_roots')
+    if not roots:
+        roots = _discovery.default_roots()
+    seconds = float(config.get('discover_seconds') or 8.0)
+    truncated_roots = []
+    entries, truncated = _discovery.discover(
+        roots, budget_seconds=seconds, truncated_roots=truncated_roots)
+    now = time.time() if now is None else now
+
+    chosen, chosen_ids = [], set()
+    for raw in configured or ():
+        path = Path(str(raw))
+        if path.is_dir():
+            chosen.append(path)
+            chosen_ids.add(os.path.normcase(str(path.resolve())))
+
+    items, seen = [], set()
+    for entry in entries:
+        path = Path(entry['path'])
+        try:
+            identity = os.path.normcase(str(path.resolve()))
+        except OSError:
+            identity = os.path.normcase(str(path))
+        seen.add(identity)
+        last = entry.get('last_write')
+        items.append({
+            'path': str(path),
+            'build': entry.get('build') or path.name,
+            'bytes': int(entry.get('bytes') or 0),
+            'parts': int(entry.get('parts') or 0),
+            'runs': len(entry.get('runs') or []),
+            'last_write': last,
+            'age_seconds': None if last is None else max(0.0, now - float(last)),
+            'configured': identity in chosen_ids,
+            'exists': True,
+            'discovered': True,
+        })
+    # Configured directories that discovery did not return are still shown, so
+    # an operator can keep or remove them deliberately.
+    for path in chosen:
+        identity = os.path.normcase(str(path.resolve()))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        parts = list(path.glob('*.jsonl'))
+        size, newest = 0, None
+        for item in parts:
+            if _tailer.CAPTURE_NAME.fullmatch(item.name) is None:
+                continue
+            try:
+                stat = item.stat()
+            except OSError:
+                continue
+            size += stat.st_size
+            if newest is None or stat.st_mtime > newest:
+                newest = stat.st_mtime
+        items.append({
+            'path': str(path), 'build': path.name, 'bytes': size,
+            'parts': len(parts), 'runs': 0, 'last_write': newest,
+            'age_seconds': None if newest is None else max(0.0, now - newest),
+            'configured': True, 'exists': True, 'discovered': False,
+        })
+    for raw in configured or ():
+        path = Path(str(raw))
+        if path.is_dir():
+            continue
+        items.append({
+            'path': str(path), 'build': path.name, 'bytes': 0, 'parts': 0,
+            'runs': 0, 'last_write': None, 'age_seconds': None,
+            'configured': True, 'exists': False, 'discovered': False,
+        })
+    items.sort(key=lambda item: (not item['configured'],
+                                 -(item['last_write'] or 0)))
+    return {
+        'roots': [str(root) for root in roots],
+        'truncated': bool(truncated),
+        'truncated_roots': [str(root) for root in truncated_roots],
+        'configured': [str(path) for path in chosen],
+        'items': items,
+    }
+
+
 def _record_data(database, record_id):
     item = database.record(record_id)
     if item is None:
@@ -105,7 +208,7 @@ def _record_data(database, record_id):
 
 
 def live_status(database, captures=(), *, shell_desktop=None, watching=False,
-                now=None):
+                read_only=False, now=None):
     """Current package, run, process and last event time.
 
     The first question at the front line was "which build is this, is the game
@@ -198,11 +301,15 @@ def live_status(database, captures=(), *, shell_desktop=None, watching=False,
         warning = {'code': 'no-data',
                    'message': '数据库还没有任何记录：当前没有可排查的运行数据。'
                               '确认游戏和采集端已经启动，并检查下方采集目录。'}
-    elif not watching:
+    elif not watching and read_only:
         when = _incident.iso(last_event) or '未知时间'
         warning = {'code': 'history',
                    'message': '只读模式：这是历史数据，最后一条事件在 %s。'
                               '要跟踪当前运行，请用一键启动脚本重新打开控制台。' % when}
+    elif not watching:
+        warning = {'code': 'not-watching',
+                   'message': '还没有选择采集目录，当前没有在写入。'
+                              '在下方「监视目录」里扫描并勾选要监视的构建目录。'}
     elif age is not None and age > LIVE_STALE_SECONDS:
         warning = {'code': 'stale',
                    'message': '当前运行已 %.0f 秒没有写入新事件（最后一条在 %s）；'
@@ -264,7 +371,8 @@ def _agent_payload(analyser):
 
 
 def build_status(database, config, rules, analyser=None, *, captures=(),
-                 watching=False, started_at=None, shell_desktop=None):
+                 watching=False, started_at=None, shell_desktop=None,
+                 read_only=False):
     """Everything the dashboard shows, in one JSON object."""
     rule_ids = [getattr(rule, 'id', rule) for rule in (rules or [])]
     analyse_rules = None
@@ -288,6 +396,7 @@ def build_status(database, config, rules, analyser=None, *, captures=(),
         'generated_at': time.time(),
         'uptime_seconds': uptime,
         'watching': bool(watching),
+        'read_only': bool(read_only),
         'database': {'path': str(db_path), 'exists': db_exists,
                      'size_bytes': size_bytes},
         'counters': dict(snap['counters']),
@@ -307,7 +416,7 @@ def build_status(database, config, rules, analyser=None, *, captures=(),
         'capture_roots': [str(root) for root in captures],
         'shell_desktop': str(shell_desktop) if shell_desktop else None,
         'live': live_status(database, capture_entries, shell_desktop=shell_desktop,
-                            watching=watching),
+                            watching=watching, read_only=read_only),
     }
 
 
@@ -369,14 +478,76 @@ class Runtime:
         self.tailer = tailer
         self.analyser = analyser
         self.watching = tailer is not None
+        self.allow_watch = True
+        self.tailer_thread = None
+        self.watch_lock = threading.Lock()
         self.shell_desktop = shell_desktop
         self.started_at = time.monotonic()
+
+    def start_watching(self, captures):
+        """Build and start a watcher for ``captures`` in this process."""
+        tailer, _sink, rules = _cli.build_tailer(
+            self.config, self.database, captures=captures)
+        self.rules = rules
+        self.tailer = tailer
+        self.captures = [str(path) for path in captures]
+        self.watching = True
+        thread = threading.Thread(target=tailer.watch, name='triage-tailer',
+                                  daemon=True)
+        self.tailer_thread = thread
+        thread.start()
+
+    def stop_watching(self):
+        tailer = self.tailer
+        thread = self.tailer_thread
+        self.tailer = None
+        self.tailer_thread = None
+        self.watching = False
+        if tailer is not None:
+            tailer.stop()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+    def set_captures(self, paths):
+        """Validate, persist and apply a new directory selection."""
+        clean, seen, missing = [], set(), []
+        config_dir = Path(self.config.get('_path') or '.').parent
+        for raw in paths or []:
+            text = str(raw).strip()
+            if not text:
+                continue
+            path = Path(text).expanduser()
+            if not path.is_absolute():
+                path = config_dir / path
+            try:
+                path = path.resolve()
+            except OSError:
+                pass
+            if not path.is_dir():
+                missing.append(str(path))
+                continue
+            identity = os.path.normcase(str(path))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            clean.append(str(path))
+        if missing:
+            raise ValueError('目录不存在：%s' % '、'.join(missing))
+        with self.watch_lock:
+            self.config['captures'] = list(clean)
+            save_captures(self.config, clean)
+            if self.allow_watch:
+                self.stop_watching()
+                if clean:
+                    self.start_watching(clean)
+        return list(clean)
 
     def status(self):
         return build_status(self.database, self.config, self.rules,
                             self.analyser, captures=self.captures,
                             watching=self.watching, started_at=self.started_at,
-                            shell_desktop=self.shell_desktop)
+                            shell_desktop=self.shell_desktop,
+                            read_only=not self.allow_watch)
 
     def rules_payload(self):
         return {'rules': [rule.describe() for rule in self.rules]}
@@ -459,6 +630,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     return self._json(self.runtime.status())
                 if route == '/api/rules':
                     return self._json(self.runtime.rules_payload())
+                if route == '/api/discovery':
+                    return self._json(discovery_payload(
+                        self.runtime.config, self.runtime.captures))
                 if route == '/api/incident':
                     return self._json(_incident.build_incident(
                         self.runtime.database,
@@ -499,6 +673,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         return self._json({'ok': False, 'error': '没有这个事件组'}, 404)
                     return self._json(payload)
             else:
+                if route == '/api/captures':
+                    return self._set_captures()
                 match = re.fullmatch(r'/api/seeds/(\d+)/resolved', route)
                 if match:
                     return self._resolve(int(match.group(1)))
@@ -512,6 +688,31 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 pass
 
     # ------------------------------------------------------------- actions
+
+    def _set_captures(self):
+        if not self.runtime.allow_watch:
+            return self._json({'ok': False,
+                               'error': '只读模式（--no-watch）不能切换监视目录'}, 409)
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            body = json.loads(self.rfile.read(length) or b'{}') if length else {}
+        except (ValueError, OSError):
+            return self._json({'ok': False, 'error': '请求体不是 JSON'}, 400)
+        paths = body.get('captures')
+        if paths is None:
+            paths = body.get('paths')
+        if isinstance(paths, str):
+            paths = [paths]
+        if not isinstance(paths, list) or any(not isinstance(path, str)
+                                              for path in paths):
+            return self._json({'ok': False,
+                               'error': 'captures 必须是目录路径数组'}, 400)
+        try:
+            clean = self.runtime.set_captures(paths)
+        except ValueError as exc:
+            return self._json({'ok': False, 'error': str(exc)}, 400)
+        return self._json({'ok': True, 'captures': clean,
+                           'status': self.runtime.status()})
 
     def _resolve(self, kept_id):
         try:
@@ -582,6 +783,8 @@ def build_parser():
     parser.add_argument('--open', action='store_true', help='启动后打开浏览器')
     parser.add_argument('--no-watch', action='store_true',
                         help='只读模式：不启动采集监视和分析器，查看已有数据库')
+    parser.add_argument('--no-prompt', action='store_true',
+                        help='启动时跳过采集目录选择菜单（仍可在网页里选择）')
     parser.add_argument('--verbose', action='store_true', help='打印每条 HTTP 请求')
     return parser
 
@@ -590,7 +793,7 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     config = _cli.load_config(args.config)
     rules = _rules.load_rules(config['rules'])
-    captures, tailer, analyser = [], None, None
+    captures, analyser = [], None
     desktop = _discovery.shell_desktop()
 
     if args.no_watch:
@@ -602,11 +805,11 @@ def main(argv=None):
         print('只读模式：不启动采集监视和分析器。', flush=True)
     else:
         captures = [path for path in
-                    _cli.resolve_captures(config, interactive=False)
+                    _cli.resolve_captures(config, interactive=not args.no_prompt)
                     if Path(path).is_dir()]
         if not captures:
-            print('没有可监视的采集目录，控制台以只读方式运行。'
-                  '用 `python tools\\log_triage\\cli.py discover` 查看自动发现结果，'
+            print('还没有选择采集目录。启动后可在网页「监视目录」里扫描并勾选；'
+                  '用 `python tools\\log_triage\\cli.py discover` 也可以先看自动发现结果，'
                   '或在 %s 里配置 captures。' % config['_path'], flush=True)
         else:
             print('监视 %d 个目录：' % len(captures), flush=True)
@@ -614,17 +817,17 @@ def main(argv=None):
                 print('  %s' % path, flush=True)
 
     with _cli.open_db(config) as database:
-        if captures and not args.no_watch:
-            tailer, _sink, rules = _cli.build_tailer(config, database,
-                                                     captures=captures)
         if not args.no_watch:
             analyser = analyser_from_config(
                 config, database,
                 on_error=lambda message: print(message, flush=True))
 
         runtime = Runtime(config, database, rules, captures=captures,
-                          tailer=tailer, analyser=analyser,
+                          tailer=None, analyser=analyser,
                           shell_desktop=desktop)
+        runtime.allow_watch = not args.no_watch
+        if captures and not args.no_watch:
+            runtime.start_watching(captures)
         server, port = bind(args.host, args.port, runtime)
         ConsoleHandler.quiet = not args.verbose
         url = 'http://%s:%d/' % (args.host, port)
@@ -645,9 +848,6 @@ def main(argv=None):
 
         if analyser is not None:
             analyser.start()
-        if tailer is not None:
-            threading.Thread(target=tailer.watch, name='triage-tailer',
-                             daemon=True).start()
         threading.Thread(target=server.serve_forever, name='triage-http',
                          daemon=True).start()
         if args.open:
@@ -662,8 +862,7 @@ def main(argv=None):
             server.server_close()
             if analyser is not None:
                 analyser.stop()
-            if tailer is not None:
-                tailer.stop()
+            runtime.stop_watching()
     return 0
 
 

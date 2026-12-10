@@ -1367,3 +1367,78 @@ kbd {
   .timeline-kind { grid-column: 2; }
   .timeline-summary { grid-column: 1 / -1; }
 }
+
+/* ---------------------------------------------------- capture selection */
+
+.ghost-btn.small { padding: 3px 10px; font-size: 11.5px; }
+
+.capture-dialog {
+  width: min(920px, 94vw);
+  max-height: 86vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+}
+.capture-dialog::backdrop { background: rgba(2, 6, 23, 0.78); }
+.capture-body {
+  padding: 0 var(--pad-4);
+  max-height: 58vh;
+  overflow: auto;
+}
+.capture-list { display: flex; flex-direction: column; gap: 6px; }
+.capture-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  cursor: pointer;
+}
+.capture-row:hover { border-color: var(--border); }
+.capture-row[data-missing="true"] { border-color: rgba(239, 68, 68, 0.4); background: var(--danger-soft); }
+.capture-check { width: 16px; height: 16px; accent-color: var(--accent); }
+.capture-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.capture-build { font-size: 13px; font-weight: 650; }
+.capture-path {
+  color: var(--fg-muted);
+  font: 11px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.capture-stats { color: var(--fg-dim); font-size: 11px; white-space: nowrap; }
+.capture-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.capture-badge[data-tone="danger"] { color: var(--danger); border-color: rgba(239, 68, 68, 0.4); background: var(--danger-soft); }
+.capture-note { margin-top: 10px; color: var(--fg-dim); font-size: 11px; overflow-wrap: anywhere; }
+.capture-manual { margin-top: 12px; }
+.capture-manual > label { display: block; margin-bottom: 4px; color: var(--fg-muted); font-size: 11.5px; }
+.capture-add-row { display: flex; gap: 8px; }
+.capture-add-row input {
+  flex: 1;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  color: var(--fg);
+  font: 12px var(--font-mono);
+}
+.capture-add-row input:focus { border-color: var(--info); outline: none; }
+.capture-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: var(--pad-3) var(--pad-4);
+  border-top: 1px solid var(--border-soft);
+}
+.capture-foot #capture-count { margin-left: auto; }

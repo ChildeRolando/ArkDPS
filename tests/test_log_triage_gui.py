@@ -351,6 +351,7 @@ def incident_console(tmp_path):
     database.ingest(records)
     runtime = gui.Runtime({"database": str(database.path)}, database, [],
                           captures=[], tailer=None, analyser=None)
+    runtime.allow_watch = False
     server = gui.ConsoleServer(("127.0.0.1", 0), gui.ConsoleHandler, runtime)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -391,3 +392,78 @@ def test_console_incident_and_raw_record(incident_console):
     assert status == 404
     status, _kind, _data = request(host, port, "/api/records/1?table=nope")
     assert status == 200  # unknown table falls back to raw, not an error path
+
+
+def test_discovery_payload_shows_configured_and_extras(tmp_path, monkeypatch):
+    discovered = tmp_path / "build-a" / "captures"
+    configured = tmp_path / "build-b" / "captures"
+    discovered.mkdir(parents=True)
+    configured.mkdir(parents=True)
+
+    def fake_discover(roots, *, budget_seconds=8.0, truncated_roots=None, **_):
+        return ([{
+            "path": str(discovered), "build": "build-a", "bytes": 100,
+            "parts": 2, "runs": ["run-a"], "newest": "part-1",
+            "last_write": time.time() - 60,
+        }], False)
+
+    monkeypatch.setattr(gui._discovery, "discover", fake_discover)
+    payload = gui.discovery_payload(
+        {"discover_roots": [str(tmp_path)], "discover_seconds": 1.0},
+        [str(configured)])
+
+    by_path = {item["path"]: item for item in payload["items"]}
+    assert by_path[str(discovered)]["discovered"] is True
+    assert by_path[str(discovered)]["configured"] is False
+    assert by_path[str(configured)]["configured"] is True
+    assert by_path[str(configured)]["discovered"] is False
+    assert payload["configured"] == [str(configured)]
+    assert payload["roots"] == [str(tmp_path)]
+
+
+def test_runtime_set_captures_persists_and_restarts(tmp_path):
+    config_path = tmp_path / "triage.config.json"
+    config_path.write_text(json.dumps({"captures": [], "keep": 1}),
+                           encoding="utf-8")
+    chosen = tmp_path / "captures"
+    chosen.mkdir()
+    database = db.TriageDB(tmp_path / "t.db", raw_seconds=10 ** 9)
+    runtime = gui.Runtime({"_path": str(config_path), "captures": []},
+                          database, [], captures=[], tailer=None)
+    runtime.allow_watch = True
+    calls = []
+    runtime.stop_watching = lambda: calls.append(("stop",))
+    runtime.start_watching = lambda paths: calls.append(("start", list(paths)))
+
+    clean = runtime.set_captures([str(chosen), str(chosen)])
+    assert clean == [str(chosen.resolve())]
+    assert calls == [("stop",), ("start", [str(chosen.resolve())])]
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["captures"] == clean
+    assert saved["keep"] == 1  # unrelated keys are preserved
+
+    with pytest.raises(ValueError):
+        runtime.set_captures([str(tmp_path / "missing")])
+    database.close()
+
+
+def test_read_only_runtime_refuses_capture_selection(tmp_path):
+    database = db.TriageDB(tmp_path / "t.db", raw_seconds=10 ** 9)
+    runtime = gui.Runtime({"_path": str(tmp_path / "c.json"), "captures": []},
+                          database, [], captures=[], tailer=None)
+    runtime.allow_watch = False
+    server = gui.ConsoleServer(("127.0.0.1", 0), gui.ConsoleHandler, runtime)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        status, _kind, data = request(
+            host, port, "/api/captures", method="POST",
+            body={"captures": [str(tmp_path)]})
+        assert status == 409
+        assert "只读" in json.loads(data.decode("utf-8"))["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        database.close()

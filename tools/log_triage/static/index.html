@@ -88,6 +88,7 @@
           <header class="card-head">
             <h2 id="captures-title">监视目录</h2>
             <span class="pill subtle" id="captures-pill">—</span>
+            <button type="button" class="ghost-btn small" id="capture-select" hidden>选择目录</button>
           </header>
           <div id="captures-body" class="captures-body"></div>
         </section>
@@ -170,6 +171,34 @@
       </div>
     </section>
   </main>
+
+  <dialog class="capture-dialog" id="capture-dialog" aria-labelledby="capture-title">
+    <header class="record-head">
+      <div>
+        <h2 id="capture-title">选择监视目录</h2>
+        <p class="record-meta" id="capture-hint">正在扫描本机 ArkDPS 构建…</p>
+      </div>
+      <button type="button" class="ghost-btn" id="capture-close">关闭</button>
+    </header>
+    <div class="capture-body">
+      <div class="capture-list" id="capture-list"></div>
+      <p class="capture-note" id="capture-roots"></p>
+      <div class="capture-manual">
+        <label for="capture-path">手动添加目录</label>
+        <div class="capture-add-row">
+          <input id="capture-path" type="text" spellcheck="false"
+                 placeholder="例如 E:\Desktop\ArkDPS-...\collector\runtime\captures">
+          <button type="button" class="ghost-btn" id="capture-add">添加</button>
+        </div>
+      </div>
+      <p class="notice" id="capture-error" hidden></p>
+    </div>
+    <footer class="capture-foot">
+      <button type="button" class="ghost-btn" id="capture-refresh">重新扫描</button>
+      <span id="capture-count" class="list-meta"></span>
+      <button type="button" class="primary-btn" id="capture-apply">保存并应用</button>
+    </footer>
+  </dialog>
 
   <dialog class="record-dialog" id="record-dialog" aria-labelledby="record-title">
     <header class="record-head">
