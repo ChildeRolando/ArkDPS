@@ -5,10 +5,17 @@ a slot taken over by a different battle, or a valid class with bad state.
 These tests pin the diagnostic values that make the difference observable in
 a capture, and pin that they survive the sample() -> SnapshotGap -> gap path.
 """
+import json
 import pytest
 
+from capture_cli import json_value
+from collection_session import CollectionSession
+from desktop_audit import DesktopCaptureJournal
+from event_capture import CaptureRetry
+from native_pc_collector import NativePcCollector
 from native_pc import probe_native_pc_battle as battle
 from test_native_pc_battle_probe import FakeApi
+from test_native_pc_collector import Probe
 
 
 @pytest.fixture
@@ -92,6 +99,31 @@ def test_class_mismatch_zero_class_is_distinguishable(runtime):
     assert report['reason'] == 'battle_object_class_mismatch'
     assert report['diagnostic']['actual_class'] == 0
     assert report['diagnostic']['expected_class'] == p['klass']
+
+
+def test_class_mismatch_survives_the_detailed_desktop_journal(runtime, tmp_path):
+    root, api, pointers = runtime
+    actual = api.allocate()
+    api.put(pointers['controller'], '<Q', actual)
+    with battle.NativePcBattleProbe(root, api) as probe:
+        report = probe.sample()
+    collector = NativePcCollector(root, probe_factory=lambda _: Probe([report]))
+    directory = tmp_path / 'captures'
+    with DesktopCaptureJournal(directory, encoder=json_value, warn=pytest.fail,
+                               debug_mode=True) as journal:
+        session = CollectionSession(None, None, collector=collector, frida_remote='', audit=journal.write)
+        try:
+            session.connect()
+            with pytest.raises(CaptureRetry):
+                session.read()
+        finally:
+            session.close()
+    rows = [json.loads(line) for part in directory.glob('*.jsonl')
+            for line in part.read_text(encoding='utf-8').splitlines()]
+    gap, = [row['data'] for row in rows if row['kind'] == 'lifecycle_observation'
+            and row['data']['reason'] == 'read_unavailable']
+    assert gap['read_error']['diagnostic']['actual_class'] == actual
+    assert gap['read_error']['diagnostic']['expected_class'] == pointers['klass']
 
 
 def test_research_failure_without_diagnostic_keeps_report_shape(runtime):
