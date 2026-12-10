@@ -74,7 +74,9 @@
   ],
   "diagnostic_pass": true,
   "issue": "ARK-46",
-  "status": "blocked",
+  "status": "bounded_no_go_report",
+  "client_compatibility": "unknown",
+  "conclusion": "Within the currently obtainable inputs and recorded search scope, both 2p and 4p recordings are missing; current result is no-go for both. Client compatibility remains unknown.",
   "date_utc": "2026-12-10T13:13:11.829210+00:00",
   "baseline_commit": "cfaaf475538642d740b5a3443644c234486a8ae6",
   "prerequisite": {
@@ -215,19 +217,33 @@
       "evidence": "no player configuration granted to ARK-47; next minimum experiment recorded"
     }
   ],
-  "blocker": {
+  "next_positive_go_probe": {
     "kind": "external_recording_input",
+    "scope": "Input needed for a future positive capability probe; not a prerequisite for independent review of this bounded no-go report.",
     "missing": [
       "act3autochess_battle_replay_2p.bin",
       "act3autochess_battle_replay_4p.bin",
       "act3autochess_battle_replay.bin"
     ],
-    "release_condition": "At least one authorized CN PC 2.8.01-compatible real recording with provenance/SHA, exact players/template/initial state, ordered messages and requests through preparation/combat/next preparation/next combat.",
+    "input_requirement": "At least one authorized CN PC 2.8.01-compatible real recording with provenance/SHA, exact players/template/initial state, ordered messages and requests through preparation/combat/next preparation/next combat.",
     "next_experiment": "Validate complete frames, op300 round-trip, count and identity mapping; add owned loopback listener configuration in the existing coordinator; then run a fresh client and production backend with real scope/clock/callback and coverage/ACK evidence. Other player count remains separately gated."
   },
   "real_client_runs_this_turn": 0,
   "production_code_changed": false,
-  "review_registration": "not_submitted_missing_real_evidence",
+  "report_review": {
+    "decision": "pending_existing_review_loop",
+    "positive_recording_required_to_submit_report": false,
+    "report_acceptance_does_not_grant_downstream_capability": true,
+    "downstream_rule": "ARK-47 must independently require a real positive go for the applicable build and exact player/template configuration. The current empty go set blocks both 2p and 4p even if this research report later reaches Done.",
+    "original_evidence": {
+      "author_commit": "7c7277efd0267e33c67cb9ac60e5c44b4d386513",
+      "comment_id": "01a2601b-92d0-772d-ad72-0e2c73f5743b",
+      "attachment_id": "01a2601b-90b6-7f02-baae-0cfddb4d0f3f",
+      "filename": "ARK-46-fixed-replay-inputs-20261210.zip",
+      "sha256": "f36993bb26e9781ea1b4b2418f5515e879b9645d9f473c280c3cf3d9a6260ea9",
+      "retention": "Original archive and diagnostics remain unchanged, including the original author's blocked submission disposition. Only report submission semantics are corrected here."
+    }
+  },
   "not_granted": [
     "ARK-47 2p",
     "ARK-47 4p",
