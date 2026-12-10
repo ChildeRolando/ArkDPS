@@ -821,7 +821,7 @@ function warmInactiveHeaderGeometry(cache,tuples){
     ?value.map(([type,offset,low,high])=>{
      if(type==='p'){
       if(![low,high].every(word=>Number.isInteger(word)&&word>=0&&word<=0xffffffff))throw new Error('invalid header pointer comparison');
-      return [type,address.add(offset),ptr(BigInt(low)+BigInt(high)*4294967296n)];
+      return [type,address.add(offset),ptr((BigInt(low)+BigInt(high)*4294967296n).toString())];
      }
      return [type,address.add(offset),low];
     }):[[kind,address,value]];
@@ -1003,7 +1003,7 @@ function capturedGuardValue(guard,role,geometry=null,chunks=null,proof=null){
    const after=raw?capturedUtf16(raw):address.add(0x14).readUtf16String(before.length);
    if(after!==before)throw new Error('captured publication string changed');
   }else{
-   const after=raw?(kind==='p'?ptr(raw.getBigUint64(0,true)):kind==='i'?raw.getInt32(0,true):kind==='u'?raw.getUint32(0,true):kind==='b'?raw.getUint8(0):Number(raw.getBigUint64(0,true))):
+   const after=raw?(kind==='p'?ptr(raw.getBigUint64(0,true).toString()):kind==='i'?raw.getInt32(0,true):kind==='u'?raw.getUint32(0,true):kind==='b'?raw.getUint8(0):Number(raw.getBigUint64(0,true))):
     kind==='p'?address.readPointer():kind==='i'?address.readS32():kind==='u'?address.readU32():kind==='b'?address.readU8():address.readU64().toNumber();
    if(kind==='p'?!after.equals(before):after!==before)throw new Error('captured publication input changed');
   }
@@ -1073,7 +1073,7 @@ function decodeCapturedScopeField(field,when,raw,primitive=null,primitiveOffset=
  }
  if(field.kind===2){if(raw)scopeBlockView(raw,field.bytes,field.expected,'captured scope guard changed');else scopeBlock(address,field.bytes,field.expected,'captured scope guard changed');return null;}
  if(field.kind===3){const current=primitive!==null?primitive[primitiveOffset]:raw?raw.getInt32(0,true):address.readS32();if(field.expected!==null&&field.expected!==undefined&&current!==field.expected)throw new Error('captured scope integer changed');return current;}
- const current=primitive!==null?ptr(primitive[primitiveOffset]):raw?ptr(raw.getBigUint64(0,true)):address.readPointer();
+ const current=primitive!==null?ptr((primitive[primitiveOffset]).toString()):raw?ptr(raw.getBigUint64(0,true).toString()):address.readPointer();
  if(field.expectedPointer!==null&&!current.equals(field.expectedPointer))throw new Error('captured scope pointer changed');
  if(field.classCheck===1&&className(current)!=='BattleLogger'||field.classCheck===2&&className(current)!=='BattleStats')throw new Error('captured scope class changed');
  return current;

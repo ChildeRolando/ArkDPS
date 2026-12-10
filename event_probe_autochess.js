@@ -300,7 +300,7 @@ function autoMetadataView(address,size){
  return new DataView(address.readByteArray(size));
 }
 function autoMetadataPointer(address,read=null){return typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()?
- ptr(autoMetadataView(address,8).getBigUint64(0,true)):read?read.p(address):address.readPointer();}
+ ptr((autoMetadataView(address,8).getBigUint64(0,true)).toString()):read?read.p(address):address.readPointer();}
 function autoMetadataU16(address){return typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()?
  autoMetadataView(address,2).getUint16(0,true):address.readU16();}
 function autoMetadataU32(address){return typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()?
