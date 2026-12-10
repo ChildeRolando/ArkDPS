@@ -22,7 +22,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from game_assets import read_snapshot
-from game_assets_update import update_game_assets
+from game_assets_update import inspect_previous_snapshot, update_game_assets
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 COMMIT = re.compile(r'[0-9a-f]{40}')
@@ -249,8 +249,9 @@ def _inputs(request, layout):
         path = Path(name).resolve()
         check_files[str(path)] = _file(path)
     previous = request.get('previous_root')
-    return dict(schema_version=1, request=request, layout=layout, source_files=source_files,
+    return dict(schema_version=2, request=request, layout=layout, source_files=source_files,
                 previous_snapshot=_tree(Path(previous) / 'assets') if previous else {'absent': True},
+                previous_selection=inspect_previous_snapshot(previous),
                 revisions=_digest(request.get('revisions')),
                 expected=_digest(request['expected']) if 'expected' in request else 'absent',
                 # Bind layout to the bytes verify_build actually checked, not a later read.
@@ -317,20 +318,11 @@ def _verify_validation_inputs(request, layout, inputs, state, path):
 
 def _verify_asset_inputs(request, layout, inputs, state, path):
     _verify_validation_inputs(request, layout, inputs, state, path)
-    fallback = state['assets']['fallback']
-    if fallback.get('path'):
-        # T02 may have read a replacement snapshot that was restored before our recheck.
-        try:
-            relative = Path(fallback['path']).relative_to(
-                Path(request['previous_root']) / 'assets').as_posix()
-            digest = inputs['previous_snapshot'].get(relative)
-            matches = (digest is not None and fallback['manifest_sha256'] == digest
-                       and fallback['version'] == digest)
-        except (KeyError, TypeError, ValueError):
-            matches = False
-        if not matches:
-            _block_validation(state, path, 'inputs_changed')
-            raise ValueError('asset generation inputs changed: previous snapshot receipt mismatch')
+    # A transiently missing/corrupt primary can select another manifest or the
+    # empty catalog even if every input byte is restored before this recheck.
+    if state['assets']['fallback'] != inputs['previous_selection']:
+        _block_validation(state, path, 'inputs_changed')
+        raise ValueError('asset generation inputs changed: previous snapshot selection mismatch')
 
 
 def _cached_check(receipt, directory):

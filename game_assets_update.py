@@ -716,6 +716,15 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
                 raise ValueError(f'inconsistent unit presentation: {native_id}')
 
 
+def inspect_previous_snapshot(previous_root=None):
+    """Return the fallback identity selected by the same rules as candidate generation.
+
+    This read-only receipt includes an explicit empty catalog when no previous
+    snapshot can be used. Selection and validation remain owned by this module.
+    """
+    return _Previous(previous_root).fallback()
+
+
 def update_game_assets(target, sources, candidate_dir, *, expected=None, previous_root=None, revisions=None):
     """Build a new T01 snapshot and return its maintenance receipt.
 

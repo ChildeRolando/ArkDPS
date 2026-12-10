@@ -565,6 +565,91 @@ def test_drifted_previous_snapshot_is_not_reused_after_restore(
     assert M._tree(rejected_candidate) == rejected['asset_files']
 
 
+@pytest.mark.parametrize('damage', ['missing', 'corrupt'])
+@pytest.mark.parametrize('backup', [False, True])
+def test_transient_previous_snapshot_selection_is_rejected_before_checks(
+        setup, tmp_path, monkeypatch, damage, backup):
+    request, output, count, _ = setup
+    previous = tmp_path / 'previous'
+    original_version = write_snapshot(previous, name='Original fallback name')
+    if backup:
+        write_snapshot(previous, previous=True, name='Backup fallback name')
+    manifest = previous / game_assets.MANIFESTS[0]
+    original = manifest.read_bytes()
+    request.update(previous_root=str(previous), sources=[])
+    generate = M.update_game_assets
+
+    def transient_selection(*args, **kwargs):
+        if damage == 'missing':
+            manifest.unlink()
+        else:
+            manifest.write_bytes(b'corrupt manifest')
+        try:
+            return generate(*args, **kwargs)
+        finally:
+            manifest.write_bytes(original)
+
+    monkeypatch.setattr(M, 'update_game_assets', transient_selection)
+    with pytest.raises(ValueError, match='inputs changed'):
+        M.run(request, output)
+    state_path, = output.glob('*/state.json')
+    rejected = M._json(state_path)
+    rejected_candidate = state_path.parent / rejected['asset_directory']
+    assert rejected['automation_status'] == 'blocked'
+    assert rejected['asset_input_verification'] == 'pending'
+    assert rejected['checks'] == {}
+    assert not count.exists()
+    assert not (state_path.parent / 'report.json').exists()
+    assert rejected['assets']['fallback']['kind'] == (
+        'previous_snapshot' if backup else 'empty_catalog')
+    assert rejected['assets']['fallback']['manifest_sha256'] != original_version
+    assert game_assets.load_snapshot(rejected_candidate).resolve_unit('char_002_amiya').name == (
+        'Backup fallback name' if backup else 'char_002_amiya')
+
+    monkeypatch.setattr(M, 'update_game_assets', generate)
+    recovered = M.run(request, output)
+    fresh = M.run(request, tmp_path / 'fresh')
+    assert recovered['identity'] == rejected['identity'] == fresh['identity']
+    assert recovered['assets']['path'] != rejected['assets']['path']
+    assert recovered['assets']['manifest_sha256'] == fresh['assets']['manifest_sha256']
+    for report in (recovered, fresh):
+        assert report['assets']['fallback']['manifest_sha256'] == original_version
+        assert game_assets.load_snapshot(Path(report['assets']['path']).parents[1]).resolve_unit(
+            'char_002_amiya').name == 'Original fallback name'
+        assert report['automation_status'] == 'completed_with_warnings'
+    assert M.run(request, output)['assets']['path'] == recovered['assets']['path']
+    assert count.read_text() == '2'
+    assert M._tree(rejected_candidate) == rejected['asset_files']
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt'])
+@pytest.mark.parametrize('backup', [False, True])
+def test_stable_previous_snapshot_degradation_remains_reusable(
+        setup, tmp_path, damage, backup):
+    request, output, count, _ = setup
+    previous = tmp_path / 'previous'
+    write_snapshot(previous, name='Unavailable primary')
+    if backup:
+        write_snapshot(previous, previous=True, name='Stable backup')
+    manifest = previous / game_assets.MANIFESTS[0]
+    if damage == 'missing':
+        manifest.unlink()
+    else:
+        manifest.write_bytes(b'corrupt manifest')
+    request.update(previous_root=str(previous), sources=[])
+    first = M.run(request, output)
+    second = M.run(request, output)
+    assert first['assets']['fallback']['kind'] == (
+        'previous_snapshot' if backup else 'empty_catalog')
+    assert first['inputs']['previous_selection'] == first['assets']['fallback']
+    assert first['assets']['path'] == second['assets']['path']
+    assert first['checks'] == second['checks']
+    assert first['automation_status'] == second['automation_status'] == 'completed_with_warnings'
+    assert game_assets.load_snapshot(Path(first['assets']['path']).parents[1]).resolve_unit(
+        'char_002_amiya').name == ('Stable backup' if backup else 'char_002_amiya')
+    assert count.read_text() == '1'
+
+
 def test_interrupted_asset_input_verification_regenerates_candidate(setup, monkeypatch):
     request, output, count, _ = setup
     save = M._save
