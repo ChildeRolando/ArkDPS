@@ -144,6 +144,7 @@ def host_process_verified(receipt):
             and bool(root.get('created')) and str(checked_root.get('birth_filetime')) == root['created']
             and check.get('root_only_stop') == 'exit_confirmed'
             and check.get('unresolved_descendants') == {}
+            and check.get('unregistered_descendants') == {}
             and type(check.get('exit_code')) is int and check['exit_code'] == 0)
 
 

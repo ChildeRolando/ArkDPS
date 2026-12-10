@@ -590,5 +590,223 @@
     "service_cleanup_confirmed": true,
     "freeze_recovery": "An old dispatch build was rejected before launch because its source bytes differed. Rebuilt from this checkout; fresh native matrix and frozen run used that build.",
     "scope": "M1 warm-cache player ready and home requested. No rendered lobby, battle, terminal, full offline or ARK39 coexistence claim."
+  },
+  "child_registration_repair": {
+    "source_base": "96cb6c5b4c6dfbc907acfb0cec274412c73ff218",
+    "finding": "R3",
+    "behavior": "Retain native ownership handles for observation; admit descendants only by frozen copy path and SHA; latch unregistered descendants separately; both host and SDK reject.",
+    "code_files": {
+      "acceptance/local_runtime/host_direct_observation.ps1": {
+        "worktree_sha256": "e02224db2ed2ff4235f7b530b8566bebc6bdd81da07e6c2506a08252f196f48f",
+        "lf_sha256": "eef36fbe464ef66700aa7f35e95ce93a8f69b7404ec58e3e2e7db2d68138f98d"
+      },
+      "acceptance/local_runtime/prepare_host_direct.ps1": {
+        "worktree_sha256": "4f8a756cc8e66c7b1d1cb73618e65f314fd5ffd1b5034b03c2a80abe1b7a4284",
+        "lf_sha256": "c373aae6c2da3f153351c500a27fc9825e0b4a6d601d8ff6071b296c0eba0524"
+      },
+      "acceptance/local_runtime/sdk_route_client.py": {
+        "worktree_sha256": "4355f1ffd58438259e05085f572998f28403689de0d1e61fbed9566638a1ccd3",
+        "lf_sha256": "f1418a9ed7b8d7a5b62811cd0ec35536b8fdf2c1cb24b48c3d7794adb4f42dd5"
+      }
+    },
+    "native_cases": {
+      "missing": {
+        "unregistered": {
+          "15164": "image_not_registered"
+        },
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710273470596,
+            "pid": 51024
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {
+            "15164": "image_not_registered"
+          },
+          "exit_code": 1
+        },
+        "host_exit": 1,
+        "root_birth": "134413710273470596",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 51024,
+        "child_pid": 15164
+      },
+      "valid": {
+        "unregistered": {},
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710281689320,
+            "pid": 44092
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {},
+          "exit_code": 0
+        },
+        "host_exit": 0,
+        "root_birth": "134413710281689320",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 44092,
+        "child_pid": 32728
+      },
+      "wrong_hash": {
+        "unregistered": {
+          "50340": [
+            {
+              "type": "RuntimeException",
+              "hresult": "0x80131501",
+              "native_code": null,
+              "message": "Frozen input hash mismatch: F:\\Code\\python\\python.exe"
+            }
+          ]
+        },
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710290040115,
+            "pid": 51652
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {
+            "50340": [
+              {
+                "type": "RuntimeException",
+                "hresult": "0x80131501",
+                "native_code": null,
+                "message": "Frozen input hash mismatch: F:\\Code\\python\\python.exe"
+              }
+            ]
+          },
+          "exit_code": 1
+        },
+        "host_exit": 1,
+        "root_birth": "134413710290040115",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 51652,
+        "child_pid": 50340
+      },
+      "wrong_path": {
+        "unregistered": {
+          "31556": "image_not_registered"
+        },
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710298416856,
+            "pid": 54700
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {
+            "31556": "image_not_registered"
+          },
+          "exit_code": 1
+        },
+        "host_exit": 1,
+        "root_birth": "134413710298416856",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 54700,
+        "child_pid": 31556
+      }
+    },
+    "baseline": {
+      "head": "96cb6c5b4c6dfbc907acfb0cec274412c73ff218",
+      "failed": 3,
+      "passed": 1,
+      "exit_code": 1,
+      "harness_note": "An unused throwing Get-AllowedChildImages symbol was appended for AST extraction only; baseline native discovery, host verdict and SDK checks were unmodified."
+    },
+    "mutations": {
+      "host": {
+        "mutation_detected": true,
+        "test_exit_code": 1,
+        "summary": "3 failed, 1 passed, 14 deselected in 3.94s"
+      },
+      "sdk": {
+        "mutation_detected": true,
+        "test_exit_code": 1,
+        "summary": "2 failed, 64 deselected in 0.64s"
+      }
+    },
+    "focused_regression": {
+      "passed": 167,
+      "exit_code": 0,
+      "command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; python -m pytest tests/test_sdk_host_verdict.py tests/test_sdk_route_observer.py tests/test_sdk_route_receipt_publication.py tests/test_prepare_sdk_local_policy.py tests/test_sdk_synthetic_identity.py tests/test_sdk_import_compatibility.py tests/test_local_runtime_client_payload.py tests/test_local_runtime_first_hop.py tests/test_local_runtime_protocol.py tests/test_local_runtime_service_resources.py tests/test_no_legacy_tk.py -q --assert=plain --tb=short"
+    },
+    "frozen_plan": {
+      "run_id": "dd8b0f45-a15e-47d9-be94-12407f0749d2",
+      "plan_sha256": "ddb79bb3b48b77f74fd0d8de8f4c076b2f4d7c4e1b98761d990530fc6788b6cd",
+      "allowed_child_images": {
+        "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+        "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+        "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e"
+      },
+      "verified_inputs": 17,
+      "client_input_readback_unchanged": true,
+      "preflight_exit": 1,
+      "existing_client_refused_before_attempt": true
+    },
+    "new_game_executed": false,
+    "existing_process": {
+      "pid": 44108,
+      "cim_created_local": "2026-12-10T18:03:32.742187+08:00",
+      "parent_pid": 7224,
+      "native_identity": "not acquired; not owned"
+    },
+    "historical_business_evidence": {
+      "run_id": "648cc1bb-46ea-4f85-a6dd-bc949a430b20",
+      "sdk_summary_sha256": "7a27a0a6488800fd9d94a2437e322a687d05151ecd43294cfd906f8e90381987",
+      "host_receipt_sha256": "ad5228402e91c99cee5596f213bf54d207a136f7d95b0d0e48c1c62eea50e05c",
+      "recorded_runtime_ready": true,
+      "observed_descendants": [
+        {
+          "pid": 52652,
+          "parent_pid": 30168,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413691571950474,
+          "birth_utc": "2026-12-10T09:39:17.1950474Z",
+          "exit_filetime": 0,
+          "exit_utc": null,
+          "exit_code_hex": null
+        }
+      ],
+      "descendant_paths_in_new_registration": true,
+      "accepted_by_hardened_controller": false,
+      "scope": "Reuse independent review verification of local consumption and PlayerReady/HomeRequested; original receipts unchanged. No new game ready grant in this repair."
+    },
+    "service": {
+      "run": "run-7aelb3n8",
+      "receipt_sha256": "a9fc1af947282869d4f4b41001a241388f51eba7617a43a1de19715da4c05b17",
+      "service_healthy": true,
+      "protocol_pass": true,
+      "cleanup_confirmed": true,
+      "owned_process_exit_codes": {
+        "database": 0,
+        "service": 1
+      },
+      "owned_listeners_after_exit": {
+        "database": [],
+        "service": []
+      }
+    },
+    "scope": "R3 registration guard repair; fixtures do not grant runtime_ready. M1 warm cache business evidence is historical; no M2/terminal/ARK39 claim."
   }
 }

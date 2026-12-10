@@ -22,6 +22,10 @@ foreach ($name in @('host_direct_observation.ps1', 'host_direct_native.cs', 'inv
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try { $sid = $identity.User.Value } finally { $identity.Dispose() }
+$allowedChildren = [ordered]@{}
+foreach ($name in @('PlatformProcess.exe', 'QtWebEngineProcess.exe', 'CefView/CefViewWing.exe')) {
+    $allowedChildren[$name] = $files.PSObject.Properties[$name].Value
+}
 $plan = [ordered]@{
     run_id = $id
     variant = 'normal-window'
@@ -29,6 +33,7 @@ $plan = [ordered]@{
     observer_sha256 = (Get-FileHash -LiteralPath (Join-Path $root 'host_direct_observation.ps1')).Hash.ToLowerInvariant()
     native_sha256 = (Get-FileHash -LiteralPath (Join-Path $root 'host_direct_native.cs')).Hash.ToLowerInvariant()
     files = $files
+    allowed_child_images = $allowedChildren
 }
 if ($ObserveSdk) { $plan['observe_sdk'] = $true }
 $planPath = Join-Path $root 'plan.json'

@@ -327,7 +327,7 @@ def business_receipt():
             'run_id': 'owned-run', 'plan_sha256': 'a' * 64, 'root': {'pid': 5160, 'created': '123'},
             'host_process_check': {'run_id': 'owned-run', 'plan_sha256': 'a' * 64,
                 'root': {'pid': 5160, 'birth_filetime': 123}, 'root_only_stop': 'exit_confirmed',
-                'unresolved_descendants': {}, 'exit_code': 0}}
+                'unresolved_descendants': {}, 'unregistered_descendants': {}, 'exit_code': 0}}
 
 
 def test_local_ready_requires_business_consumption_not_measurement_alone():
@@ -340,7 +340,7 @@ def test_local_ready_requires_business_consumption_not_measurement_alone():
 
 
 @pytest.mark.parametrize('fault', ['missing', 'run', 'plan', 'pid', 'birth', 'root_alive',
-                                  'unresolved', 'failed', 'null_exit', 'false_exit'])
+                                  'unresolved', 'unregistered', 'missing_registration', 'failed', 'null_exit', 'false_exit'])
 def test_local_ready_requires_same_round_host_process_verdict(fault):
     from acceptance.local_runtime.sdk_route_client import local_ready_evidence
     receipt = business_receipt()
@@ -352,6 +352,8 @@ def test_local_ready_requires_same_round_host_process_verdict(fault):
     if fault == 'birth': check['root']['birth_filetime'] += 1
     if fault == 'root_alive': check['root_only_stop'] = 'exit_unconfirmed'
     if fault == 'unresolved': check['unresolved_descendants'] = {'36548': 'native_parent_birth_or_image_mismatch'}
+    if fault == 'unregistered': check['unregistered_descendants'] = {'36548': 'image_not_registered'}
+    if fault == 'missing_registration': check.pop('unregistered_descendants')
     if fault == 'failed': check['exit_code'] = 1
     if fault == 'null_exit': check['exit_code'] = None
     if fault == 'false_exit': check['exit_code'] = False

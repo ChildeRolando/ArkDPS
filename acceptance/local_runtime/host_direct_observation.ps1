@@ -59,7 +59,24 @@ function Get-Failure($Record) {
     $chain
 }
 
-function Find-Children($Owned, $Issues) {
+function Get-AllowedChildImages($Plan, $GameRoot) {
+    if (-not $Plan.PSObject.Properties['allowed_child_images']) { throw 'Frozen child registration missing.' }
+    $allowed = @{}
+    foreach ($entry in $Plan.allowed_child_images.PSObject.Properties) {
+        $file = $Plan.files.PSObject.Properties[$entry.Name]
+        if (-not $file -or $entry.Value -cnotmatch '^[a-f0-9]{64}$' -or $entry.Value -cne $file.Value -or
+            [IO.Path]::IsPathRooted($entry.Name) -or ($entry.Name -split '[/\\]') -contains '..' -or
+            [IO.Path]::GetExtension($entry.Name) -ine '.exe') { throw 'Invalid frozen child registration.' }
+        $path = [IO.Path]::GetFullPath((Join-Path $GameRoot $entry.Name))
+        if (-not $path.StartsWith($GameRoot + '\', [StringComparison]::OrdinalIgnoreCase) -or $allowed.ContainsKey($path)) {
+            throw 'Child registration outside copy or duplicated.'
+        }
+        $allowed[$path] = $entry.Value
+    }
+    return $allowed
+}
+
+function Find-Children($Owned, $Issues, $AllowedChildren, $Unregistered) {
     $rows = [Ark40M1.Native]::Snapshot()
     do {
         $added = $false
@@ -70,6 +87,16 @@ function Find-Children($Owned, $Issues) {
                 if ($null -ne $child) {
                     $Owned.Add($child.Pid, $child)
                     $Issues.Remove($child.Pid)
+                    # Native ownership permits observation, not admission or termination.
+                    # Keep registration failures even after the child exits or is seen again.
+                    if (-not $AllowedChildren.ContainsKey($child.Image)) {
+                        $Unregistered[$child.Pid] = 'image_not_registered'
+                    } else {
+                        try {
+                            Assert-PlainPath $child.Image
+                            Assert-FileHash $child.Image $AllowedChildren[$child.Image]
+                        } catch { $Unregistered[$child.Pid] = @(Get-Failure $_) }
+                    }
                     $added = $true
                 } elseif (-not $Issues.ContainsKey($row.Pid)) {
                     $Issues[$row.Pid] = 'native_parent_birth_or_image_mismatch'
@@ -110,6 +137,7 @@ function Get-ObservationExitCode($Receipt) {
     if ($Receipt.Contains('sdk_route_cleanup_error') -or
         ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
     if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { return 1 }
+    if ($Receipt.Contains('unregistered_descendants') -and $Receipt.unregistered_descendants.Count) { return 1 }
     return 0
 }
 
@@ -292,10 +320,12 @@ function Test-Observer {
         $oldCimBirth = $oldRootBirth - 2
         if ($oldCimBirth -ge $oldRootBirth -or $oldCimBirth -eq $oldRootBirth) { throw 'Old comparisons should fail' }
         $issues = @{}
+        $unregistered = @{}
+        $allowedChildren = @{}; $allowedChildren[$shell] = (Get-FileHash -LiteralPath $shell).Hash
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $children = @()
         while (-not $children.Count -and $clock.ElapsedMilliseconds -lt 5000) {
-            Find-Children $owned $issues
+            Find-Children $owned $issues $allowedChildren $unregistered
             $children = @($owned.Values | Where-Object { $_.Parent -eq $root.Pid -and $_.Image -eq $shell })
             Start-Sleep -Milliseconds 40
         }
@@ -498,6 +528,7 @@ foreach ($entry in $plan.files.PSObject.Properties) {
     Assert-PlainPath $file
     Assert-FileHash $file $entry.Value
 }
+$allowedChildren = Get-AllowedChildImages $plan $game
 Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString($nativeBytes))
 function Assert-ClientAbsent {
     if (@([Ark40M1.Native]::Snapshot() | Where-Object { $_.Name -eq 'Arknights.exe' }).Count) {
@@ -522,13 +553,14 @@ $receipt = [ordered]@{ run_id = $plan.run_id; outcome = 'setup_failed'; runtime_
     bootstrap_observation = 'not_executed'; local_first_hop = 'unverified'
     root_only_stop = 'not_needed'; forced_root_termination = $false; tree_and_machine_cleanup = 'unverified'; first_error = @()
     product_backup = [ordered]@{ registry_exported = $false; locallow_files = 0; complete = $false }
-    elapsed_ms = 0; root = $null; processes = @(); modules = @(); unresolved_descendants = @{}
+    elapsed_ms = 0; root = $null; processes = @(); modules = @(); unresolved_descendants = @{}; unregistered_descendants = @{}
     unity_log_seen_utc = $null; unity_log_bytes = 0; network = [ordered]@{
         coverage = 'Sampled IPv4/IPv6 TCP peers by live retained handle. UDP/DNS, shared services and between-sample traffic are unknown.'
         ipv4_reads = 0; ipv6_reads = 0; errors = @{}; targets = @()
     } }
 $owned = @{}
 $issues = @{}
+$unregistered = @{}
 $targets = @{}
 $modules = @{}
 $knownModules = @('UnityPlayer.dll', 'GameAssembly.dll', 'ArknightsBase.dll', 'hgsdk.dll', 'U8SDK.dll')
@@ -638,7 +670,7 @@ try {
     Write-Receipt 'root-created.json' $created
     $rootExitSeen = -1
     while ($clock.ElapsedMilliseconds -lt 45000) {
-        Find-Children $owned $issues
+        Find-Children $owned $issues $allowedChildren $unregistered
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
         if ($sdkRoute) {
             $stopFile = Join-Path $private 'sdk-route-stop-request.json'
@@ -717,7 +749,7 @@ try {
         }
     } catch { $receipt['cleanup_error'] = @(Get-Failure $_) }
     try {
-        if ($null -ne $root) { Find-Children $owned $issues }
+        if ($null -ne $root) { Find-Children $owned $issues $allowedChildren $unregistered }
         if ($null -ne $root) { $receipt.root = Convert-Process $root $exe $game }
         foreach ($member in $owned.Values) {
             if ($member -ne $root) { $receipt.processes += Convert-Process $member $null $game }
@@ -725,6 +757,7 @@ try {
     } catch { $receipt['readback_error'] = @(Get-Failure $_) }
     $receipt.modules = $modules
     $receipt.unresolved_descendants = Convert-PidIssues $issues
+    $receipt.unregistered_descendants = Convert-PidIssues $unregistered
     $receipt.network.targets = @($targets.Values)
     try {
         if (Test-Path -LiteralPath $log -PathType Leaf) { $receipt.unity_log_bytes = (Get-Item -LiteralPath $log).Length }
@@ -752,7 +785,8 @@ try {
             # The controller consumes this same-round record before granting ready.
             Write-Receipt 'host-process-check.json' ([ordered]@{ run_id = $plan.run_id; plan_sha256 = $PlanSha256
                 root = $receipt.root; root_only_stop = $receipt.root_only_stop
-                unresolved_descendants = $receipt.unresolved_descendants; exit_code = (Get-ObservationExitCode $receipt) })
+                unresolved_descendants = $receipt.unresolved_descendants
+                unregistered_descendants = $receipt.unregistered_descendants; exit_code = (Get-ObservationExitCode $receipt) })
             if (-not $sdkController.WaitForExit(40000)) {
                 $sdkController.Kill()
                 $sdkController.WaitForExit(5000) | Out-Null
