@@ -4,7 +4,7 @@
 
 ## ARK-39 本地测试账号与共存边界（2026-12-10）
 
-当前结论为 **no-go，ARK-39 未完成**。同构建的本地 SDK 正向对照成立，生产 ArkPie、SDK 和 BetterBattle 的完整组合尚未取得真实部署/命中。证据索引为 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261210.json`。下列账号配置成功不授予战斗共存能力，附加 `damage_meter` 的对照仍以基础组合通过为前置。
+当前游戏能力结论为 **no-go**。同构建的本地 SDK 正向对照成立，生产 ArkPie、SDK 和 BetterBattle 的完整组合尚未取得真实部署/命中。证据索引为 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261210.json`。下列账号配置成功不授予战斗共存能力，附加 `damage_meter` 的对照仍以基础组合通过为前置。监督于16:12Z明确要求完成普通 fixture 控制后，将负面调查、账号配置和守卫一并交原 Review Loop 判断交付范围；该交审不把 no-go 改成正向能力，也不由作者手工 Done。
 
 本轮新增的 `serve.py --test-account-profile` 必须与 `--protocol-fixture` 一起使用。它在真实首次 `/account/login` 把 `data/defaultSyncData.json` 写入账号后、服务释放给游戏前应用配置；每次重建新数据库和合成账号均执行相同过程。只接受本轮回环服务、唯一合成号码及匹配 UID/secret。先私有备份，再以旧文档 SHA 和 UID/号码为条件事务更新，通过 MySQL UTF-8 标准输入发送大 SQL，账号全文不进入进程参数。
 
@@ -47,6 +47,16 @@ python acceptance/local_runtime/prepare_sdk_route.py --local-service $localServi
 后续 `852c5d29-cc07-4ecf-87bc-aeff83ad4fbc`（PID37064，出生 UTC15:57:04.1942277）已越过上述 SDK 端点，在生产 ArkPie 早期预加载后实际消费本地登录/同步并请求首页。此时尚未初始化生产采集，官方 remote-thread 仍返回阶段0/模块0及 `0xDEADC0DE`，故 Framework 启动是该轮首个确定失败点。宿主和 SDK 最终退出判定均为1；不能从业务阶段已就绪改写最终 `runtime_ready=false`。再试 window-hook 的 `c711eea5` 在 SDK 端点处先超时，未执行 Framework，不能算该顺序下新的 window-hook 结论。各轮原始失败与未执行项分别保留。
 
 当前解除条件是固定构建下正常 SDK、生产 ArkPie 与框架启动的可支持组合；如必须更换固定框架材料，需要明确产品取舍。下一次实验只围绕首个启动边界，不能从更换游戏版本或改写成功回调取得 go。尚无部署/命中、统计插件对照或沙箱复位证据；BetterBattle 对 FinishGame 的改写明确保留，正常终局和 M2 全断网均为 unverified。
+
+### 普通官方 Host 控制（16:24–16:25Z）
+
+新下载的同 pin 官方源码 ZIP 通过 CRC 校验，并按固定 `.gitattributes` 规范化后与 Git tree `838f0fb3` 的4218个 blob 逐一相符；归档原字节 SHA 为 `2e51dbf8fefb32306a3e912fae78ed2812eb9b986dbe8dfc8a069866141e306b`。旧的无效源码 ZIP 未使用。工作区过长路径和 MSVC 936 代码页两个准备问题分别通过较短自有目录和私有构建参数 `/utf-8` 排除，没有改官方源码。使用 CMake3.29.5/MSVC19.41，Release/x64、并发2，仅构建 `ArkFrameworkHost` 及它声明的依赖。
+
+两个新 control 目录各复制11个原发布 Loader、根 DLL 和插件 DLL，只额外加入同 pin 的 Host（SHA `030a50f53b1b419f4f038e1876aa527e23fa11ed4b8828980646e696708ed442`）；构建产生的 ArkImGui/damage_meter 未覆盖发布字节。普通权限的官方 `--self-test --timeout-seconds 25` 对 remote-thread、window-hook 各实际执行一次，均返回 `self_test_rendered_and_exited`。remote-thread 的 Host PID30624 出生16:24:42.6507115Z，phase4；window-hook 的 Host PID24748 出生16:25:18.9696412Z，phase2。两轮 Host 均约13秒自退、退出码0，Loader退出码0，无强制清理，所有固定文件摘要在执行后仍相符，最后无本轮进程残留。
+
+完整官方回执、PID/出生/映像/退出和构建摘要在 `acceptance/local_runtime/evidence/ark39-loader-control-20261210.json`。这只证明该机器上固定加载器/依赖可作用于自有 D3D11 Host。日志中 BetterBattle 因 Host 没有 IL2CPP 而等待导出，是非游戏环境的正常限制；合成 Damage Meter 输出不能替代生产 ArkPie 或真实部署/命中。原852c5d29的 phase0/module0/0xDEADC0DE不改写，不据此确认 ACE 原因；本轮没有启动、附加或结束任何游戏，没有新UAC。
+
+下一步选择为向上游索取当前构建支持的普通启动流程及有界阶段/错误诊断，而不是重复不变组合或假设存在新 release。[上游支持草稿](ark39-framework-support-draft.md)仅供审阅，未实际发消息或创建 Issue。普通 fixture PASS 和 no-go 报告被接受均不能授予 ARK-41 实际能力；下游仍须检查适用版本的真实正向 go。
 
 ## ARK-50 当前 M1 本地接入（2026-12-10）
 
