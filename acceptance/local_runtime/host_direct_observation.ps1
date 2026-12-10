@@ -33,7 +33,7 @@ function Write-Receipt($Name, $Value) {
     # Use a distinct file for each stage so launch intent survives observer failure.
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 10))
     $path = Join-Path $RunRoot $Name
-    if ($Name -in @('root-created.json', 'host-bootstrap.json', 'host-process-check.json')) {
+    if ($Name -in @('root-created.json', 'host-bootstrap.json', 'host-process-check.json', 'coexistence-cancel.json')) {
         $path = Join-Path $private $Name
     }
     # Publish only after the exclusive writer has flushed and closed. Move in the
@@ -641,6 +641,7 @@ $root = $null
 $process = $null
 $sdkController = $null
 $coexistenceController = $null
+$coexistenceExitConfirmed = $false
 $processStarts = $null
 $clock = [Diagnostics.Stopwatch]::new()
 $launchGate = $null
@@ -881,12 +882,24 @@ try {
     }
     if ($coexistenceController) {
         try {
+            try { Write-Receipt 'coexistence-cancel.json' @{ run_id = $plan.run_id; plan_sha256 = $PlanSha256 } }
+            catch { $receipt['coexistence_cleanup_error'] = @(Get-Failure $_) }
             if (-not $coexistenceController.WaitForExit(15000)) {
-                throw 'Coexistence controller cleanup timeout.'
+                # This is the retained launch handle, never a PID/name lookup.
+                $coexistenceController.Kill()
+                $coexistenceExitConfirmed = $coexistenceController.WaitForExit(5000)
+                if (-not $coexistenceExitConfirmed) { throw 'Coexistence helper termination unconfirmed.' }
+                $receipt['coexistence_controller_exit'] = $coexistenceController.ExitCode
+                throw 'Coexistence controller cleanup timeout; only this helper was stopped and exit confirmed.'
             }
+            $coexistenceExitConfirmed = $true
             $receipt['coexistence_controller_exit'] = $coexistenceController.ExitCode
+            if ($receipt.coexistence_controller_exit -isnot [int]) { throw 'Coexistence controller exit code unavailable.' }
         } catch { $receipt['coexistence_cleanup_error'] = @(Get-Failure $_) }
-        finally { $coexistenceController.Dispose() }
+        finally {
+            $receipt['coexistence_exit_confirmed'] = $coexistenceExitConfirmed
+            if ($coexistenceExitConfirmed) { $coexistenceController.Dispose() }
+        }
     }
     if ($sdkController) {
         try {
@@ -921,7 +934,9 @@ try {
             foreach ($member in $owned.Values) { $member.Dispose() }
             if ($process) { $process.Dispose() }
             if ($processStarts) { $processStarts.Dispose() }
-        } finally { if ($launchGate) { $launchGate.Dispose() } }
+        } finally {
+            if ($launchGate -and (-not $coexistenceController -or $coexistenceExitConfirmed)) { $launchGate.Dispose() }
+        }
     }
 }
 exit (Get-ObservationExitCode $receipt)

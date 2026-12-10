@@ -85,6 +85,114 @@ $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_
     assert result['host_exit'] == int(exit_code != 0)
 
 
+@pytest.mark.parametrize('timeout,confirmed,publish_failure', [
+    (False, True, False), (True, True, False), (True, False, False), (True, True, True)])
+def test_launch_refusal_reclaims_coexistence_helper_before_releasing_gate(tmp_path, timeout, confirmed, publish_failure):
+    # Run the production finally block with no root-created.json. The handle stub
+    # rejects disposal while alive and models a helper ignoring cancellation.
+    result = owner_script(tmp_path, '''
+$plan=@{run_id='owned-run'}; $PlanSha256=('a'*64)
+$receipt=[ordered]@{root_only_stop='not_started'; first_error=@('client already exists')
+    process_start_coverage=@{complete=$false}}
+$coexistenceExitConfirmed=$false
+$script:timeout=''' + ('$true' if timeout else '$false') + '''
+$script:confirmed=''' + ('$true' if confirmed else '$false') + '''
+''' + ("function Write-Receipt($Name,$Value) {throw 'cancel publication failed'}\n" if publish_failure else '') + '''
+$coexistenceController=[pscustomobject]@{alive=$true; disposed=$false; killed=$false; ExitCode=1; waits=@()}
+$coexistenceController | Add-Member ScriptMethod WaitForExit {
+    param($ms)
+    $this.waits += $ms
+    if ($this.killed -and !$script:confirmed) {return $false}
+    if ($this.alive -and ($script:timeout -or !(Test-Path (Join-Path $private 'coexistence-cancel.json')))) {return $false}
+    $this.alive=$false
+    return $true
+}
+$coexistenceController | Add-Member ScriptMethod Kill {$this.killed=$true; if ($script:confirmed) {$this.alive=$false}}
+$coexistenceController | Add-Member ScriptMethod Dispose {
+    if ($this.alive) {throw 'live helper handle disposed'}
+    $this.disposed=$true
+}
+$text=[IO.File]::ReadAllText($Source)
+$begin=$text.IndexOf('    if ($coexistenceController) {')
+$end=$text.IndexOf('    if ($sdkController) {', $begin)
+. ([scriptblock]::Create($text.Substring($begin,$end-$begin)))
+$owned=@{}; $process=$null; $processStarts=$null
+$launchGate=[pscustomobject]@{released=$false}
+$launchGate | Add-Member ScriptMethod Dispose {
+    if ($coexistenceController.alive -or !$coexistenceExitConfirmed) {throw 'gate released before confirmed helper exit'}
+    $this.released=$true
+}
+$gateTry=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.TryStatementAst] -and
+    $n.Finally -and $n.Finally.Extent.Text.Contains('if ($launchGate')},$true))[-1]
+. ([scriptblock]::Create($gateTry.Extent.Text))
+@{alive=$coexistenceController.alive; disposed=$coexistenceController.disposed
+    killed=$coexistenceController.killed; waits=$coexistenceController.waits
+    confirmed=$coexistenceExitConfirmed; gate_released=$launchGate.released; receipt=$receipt} | ConvertTo-Json -Depth 8 -Compress
+''')
+    assert result['alive'] is (not confirmed) and result['disposed'] is confirmed, result
+    assert result['confirmed'] is confirmed and result['gate_released'] is confirmed, result
+    assert result['killed'] is timeout, result
+    assert result['waits'] == ([15000, 5000] if timeout else [15000]), result
+    assert ('coexistence_cleanup_error' in result['receipt']) is timeout, result
+    if confirmed:
+        assert result['receipt']['coexistence_controller_exit'] == 1
+    assert result['receipt']['coexistence_exit_confirmed'] is confirmed
+    if publish_failure:
+        assert not (tmp_path / 'private/coexistence-cancel.json').exists()
+    else:
+        assert json.loads((tmp_path / 'private/coexistence-cancel.json').read_text(encoding='utf-8-sig')) == {
+            'run_id': 'owned-run', 'plan_sha256': 'a' * 64}
+
+
+def test_real_owned_helper_exits_on_cancel_without_a_game_root(tmp_path):
+    repo = str(Path(__file__).resolve().parents[1])
+    (tmp_path / 'controller.py').write_text('''
+import sys, time
+from pathlib import Path
+sys.path.insert(0, ''' + repr(repo) + ''')
+from acceptance.local_runtime.coexistence import check_cancelled
+private = Path(sys.argv[1])
+(private / 'waiting').write_text('armed')
+while True:
+    try:
+        check_cancelled(private, 'owned-run', 'a' * 64)
+    except RuntimeError as error:
+        print(str(error), flush=True)
+        raise SystemExit(1)
+    time.sleep(.01)
+''', encoding='utf-8')
+    result = owner_script(tmp_path, '''
+$plan=@{run_id='owned-run'}; $PlanSha256=('a'*64); $receipt=[ordered]@{}
+$coexistenceExitConfirmed=$false
+$coexistenceController=Start-Process $Python -WindowStyle Hidden -PassThru -ArgumentList @(
+    '-B', ('"'+(Join-Path $RunRoot 'controller.py')+'"'), ('"'+$private+'"')) `
+    -RedirectStandardOutput (Join-Path $private 'stdout') -RedirectStandardError (Join-Path $private 'stderr')
+$null=$coexistenceController.Handle
+try {
+    $until=[DateTime]::UtcNow.AddSeconds(5)
+    while (!(Test-Path (Join-Path $private 'waiting'))) {
+        if ($coexistenceController.HasExited -or [DateTime]::UtcNow -gt $until) {throw 'helper did not arm'}
+        Start-Sleep -Milliseconds 10
+    }
+    $text=[IO.File]::ReadAllText($Source)
+    $begin=$text.IndexOf('    if ($coexistenceController) {')
+    $end=$text.IndexOf('    if ($sdkController) {', $begin)
+    . ([scriptblock]::Create($text.Substring($begin,$end-$begin)))
+    @{confirmed=$coexistenceExitConfirmed; receipt=$receipt
+        root_exists=(Test-Path (Join-Path $private 'root-created.json'))
+        output=([IO.File]::ReadAllText((Join-Path $private 'stdout')).Trim())} | ConvertTo-Json -Depth 5 -Compress
+} finally {
+    # The production block disposes only after confirming exit.
+    if (!$coexistenceExitConfirmed) {
+        $coexistenceController.Kill(); $null=$coexistenceController.WaitForExit(3000); $coexistenceController.Dispose()
+    }
+}
+''')
+    assert result['confirmed'] is True and result['root_exists'] is False
+    assert result['output'] == 'coexistence_cancelled'
+    assert result['receipt'] == {'coexistence_controller_exit': 1, 'coexistence_exit_confirmed': True}
+
+
 def test_unconfirmed_native_child_fails_without_being_stopped_by_owner(tmp_path):
     (tmp_path / 'parent.py').write_text('''
 import subprocess, sys, time

@@ -91,6 +91,82 @@ def read_json(path):
         return None
 
 
+LEAVE_RESULT_PREFIX = '已离开本地战斗，返回 '
+
+
+def battle_status_after(framework, issued_ns):
+    """Read the pinned plugin's main snapshot, never its damage battle counter."""
+    path = framework / 'BetterBattle.status'
+    try:
+        with path.open('rb') as stream:
+            before = os.fstat(stream.fileno())
+            raw = stream.read()
+            after = os.fstat(stream.fileno())
+        version = lambda stat: (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if (version(before) != version(after) or version(after) != version(path.stat())
+                or len(raw) != after.st_size or after.st_mtime_ns <= issued_ns
+                or (framework / 'BetterBattle.request').exists()):
+            return None
+        lines = raw.decode('utf-8').splitlines()
+        if len(lines) < 3 or lines[0] not in ('ok=0', 'ok=1') or not raw.endswith(b'\n'):
+            return None
+        fields = dict(token.split('=', 1) for token in lines[2].split())
+        if (not lines[2].startswith('battle=') or fields.get('battle') not in ('0', '1')
+                or not fields.get('frame', '').isdecimal()):
+            return None
+        return {'ok': lines[0] == 'ok=1', 'result': lines[1], 'battle': int(fields['battle']),
+                'frame': int(fields['frame']), 'stage': fields.get('stage', ''),
+                'mtime_ns': after.st_mtime_ns, 'sha256': hashlib.sha256(raw).hexdigest()}
+    except (OSError, UnicodeDecodeError, ValueError):
+        # The upstream writer truncates in place; retry an incomplete read.
+        return None
+
+
+def sandbox_leave_after(framework, issued_ns):
+    status = battle_status_after(framework, issued_ns)
+    if (status and status['ok'] and status['result'].startswith(LEAVE_RESULT_PREFIX)
+            and status['battle'] == 0):
+        return status
+    return None
+
+
+def run_sandbox_rounds(framework, output, command, wait_for, positive_publication, result):
+    """Both rounds need their own active snapshot and acknowledged sandbox leave."""
+    for round_number in (1, 2):
+        started_ns = command('replay start scenario.json')
+
+        def active_snapshot():
+            status = battle_status_after(framework, started_ns)
+            return status if (status and status['battle'] == 1
+                              and not status['result'].startswith(LEAVE_RESULT_PREFIX)) else None
+
+        wait_for(active_snapshot, f'round {round_number} active battle timeout')
+
+        def new_hit():
+            item = positive_publication()
+            return item if item and (not result['rounds'] or item['session'] != result['rounds'][-1]['session']) else None
+
+        sample = wait_for(new_hit, f'round {round_number} real hit timeout')
+        result['rounds'].append(sample)
+        if round_number == 1:
+            shutil.copyfile(framework / 'battle_operations.json', output / 'first-operations.json')
+            shutil.copyfile(framework / 'battle_timeline.json', output / 'first-timeline.json')
+        issued_ns = command('leave')
+        status = wait_for(lambda: sandbox_leave_after(framework, issued_ns),
+                          f'round {round_number} sandbox leave timeout')
+        result.setdefault('sandbox_leaves', []).append(
+            {'round': round_number, 'session': sample['session'], 'issued_ns': issued_ns, 'status': status})
+    result['sandbox_leave_observed'] = True
+
+
+def check_cancelled(private, run_id, expected):
+    cancellation = read_json(private / 'coexistence-cancel.json')
+    if cancellation is not None:
+        if cancellation != {'run_id': run_id, 'plan_sha256': expected}:
+            raise ValueError('coexistence_cancel_identity_mismatch')
+        raise RuntimeError('coexistence_cancelled')
+
+
 def positive_sample(sample):
     """A control trigger from event statistics, never a coexistence go certificate."""
     if sample.get('event_status') not in ('recording', 'finished'):
@@ -130,6 +206,7 @@ def run(run_root, expected):
 
     class OwnedApi(WindowsApi):
         def named_processes(self):
+            check_cancelled(private, plan['run_id'], expected)
             root = read_json(root_path)
             if root is None:
                 return []
@@ -149,6 +226,7 @@ def run(run_root, expected):
 
     def wait_for(check, label):
         while time.monotonic() < deadline:
+            check_cancelled(private, plan['run_id'], expected)
             root = result.get('root')
             if root is not None:
                 handle = None
@@ -180,8 +258,10 @@ def run(run_root, expected):
         temporary = path.with_suffix('.writing')
         with temporary.open('x', encoding='utf-8') as stream:
             stream.write(text + '\n')
+        issued_ns = time.time_ns()
         temporary.rename(path)
-        result['stages'].append({'command': text, 'monotonic': time.monotonic()})
+        result['stages'].append({'command': text, 'monotonic': time.monotonic(), 'issued_ns': issued_ns})
+        return issued_ns
 
     def load_framework(root):
         handle = api.open_process(root['pid'], 0x1000)
@@ -270,21 +350,7 @@ def run(run_root, expected):
         if ready['event_status'] != 'ready' or tuple(ready['process_instance']) != (root['pid'], root['birth_filetime']):
             raise ValueError('ArkPie_ready_identity_mismatch')
         result['arkpie_ready'] = ready
-        command('replay start scenario.json')
-        first = wait_for(positive_publication, 'first real hit timeout')
-        result['rounds'].append(first)
-        shutil.copyfile(framework / 'battle_operations.json', output / 'first-operations.json')
-        shutil.copyfile(framework / 'battle_timeline.json', output / 'first-timeline.json')
-        command('leave')
-        wait_for(lambda: 'battle=0' in (framework / 'BetterBattle.status').read_text(encoding='utf-8'),
-                 'sandbox leave timeout')
-        result['sandbox_leave_observed'] = True
-        command('replay start scenario.json')
-        def second_publication():
-            item = positive_publication()
-            return item if item and item['session'] != first['session'] else None
-        result['rounds'].append(wait_for(second_publication, 'reset first hit timeout'))
-        command('leave')
+        run_sandbox_rounds(framework, output, command, wait_for, positive_publication, result)
     except Exception as error:
         result['error'] = {'type': type(error).__name__, 'message': str(error)}
     finally:
