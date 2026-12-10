@@ -96,4 +96,3 @@ def test_missing_input_clears_old_success_receipt(tmp_path):
                 '--hot-update', str(tmp_path / 'missing.json'), '--regression', str(tmp_path),
                 '--head', HEAD, '--output', str(output)])
     assert not output.exists()
-

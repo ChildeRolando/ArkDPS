@@ -68,4 +68,3 @@ def test_joint_candidate_receipts(setup, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='log changed'):
         joint.maintenance(index, head)
     log.write_bytes(original_log)
-
