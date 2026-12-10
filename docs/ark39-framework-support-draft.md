@@ -22,9 +22,10 @@ The logs show the core running and all three plugins loading and unloading. Bett
 The release ZIP omits `ArkFrameworkHost.exe`. A missing-Host self-test is not a valid negative control. Fetch the source archive for the exact commit, verify ZIP CRC and canonical Git blobs against tree `838f0fb383243dfa2f3eb64a29b72ba54bfb2ddb`, then use the existing Windows x64 MSVC/CMake toolchain:
 
 ```powershell
-cmake -S $source -B $build -G 'Visual Studio 17 2022' -A x64 -DBUILD_TESTING=OFF `
+# Point $cmake to the installed cmake.exe (3.29.5-msvc4 in this run).
+& $cmake -S $source -B $build -G 'Visual Studio 17 2022' -A x64 -DBUILD_TESTING=OFF `
   '-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /utf-8'
-cmake --build $build --config Release --target ArkFrameworkHost --parallel 2
+& $cmake --build $build --config Release --target ArkFrameworkHost --parallel 2
 ```
 
 In fresh control directories, stage the exact released `ArkFrameworkLoader.exe`, root DLLs and plugin DLLs, plus only `$build/dist/ArkFrameworkHost.exe`. Do not include stale battle JSON, status/cache files or the optional WebView application. Use one method per directory and wait for the owned Host to auto-close:

@@ -287,5 +287,31 @@
         }
       }
     }
-  ]
+  ],
+  "game_client_inputs": {
+    "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+    "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+    "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084"
+  },
+  "game_candidate": {
+    "tag": "v1.0.0-rc.58",
+    "head": "b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+    "archive_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+    "production_arkpie_sha256": "404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10"
+  },
+  "validation": {
+    "observer_ast_parse": true,
+    "duplicate_guard_refused": true,
+    "duplicate_guard_exit_code": 1,
+    "reservation_unchanged": true,
+    "final_owned_process_count": 0,
+    "reviewed_head": "d4ea99a1de2cccbc70cdb157715a5f26541db28f",
+    "clean_checkout_before_checks": true,
+    "focused_pytest_passed": 142,
+    "focused_pytest_seconds": 23.94,
+    "focused_pytest_command": "python -m pytest tests/test_local_test_account_profile.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_prepare_sdk_local_policy.py tests/test_sdk_route_receipt_publication.py tests/test_sdk_route_observer.py -q --assert=plain",
+    "focused_pytest_env": {
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"
+    }
+  }
 }
