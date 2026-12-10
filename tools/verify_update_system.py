@@ -63,20 +63,39 @@ def verify_notes_interval(snapshot, source_version, target_version):
             'saved notes interval differs from package versions')
 
 
-def verify_notes_windows(preview, offline, snapshot, source_version, target_version):
-    """Compare observations of the rendered product windows with the saved notice."""
+def verify_notes_windows(preview, offline, snapshot, source_version, target_version, *, preview_required=True):
+    """Bind rendered windows to the saved notice; rc.48 has no preview fixture."""
     verify_notes_interval(snapshot, source_version, target_version)
-    for window in (preview, offline):
-        require(window.get('content_rendered') is True and window.get('reader_visible') is True,
+    require(preview is not None or not preview_required, 'missing preview window')
+    for window in ((offline,) if preview is None else (preview, offline)):
+        require(isinstance(window, dict) and window.get('content_rendered') is True
+                and window.get('reader_visible') is True,
                 'notes window did not finish rendering')
-        require(window.get('snapshot') == snapshot and bool(window.get('rendered_text')),
+        require(window.get('snapshot') == snapshot and isinstance(window.get('rendered_text'), str)
+                and bool(window['rendered_text']) and isinstance(window.get('status'), str),
                 'notes window differs from saved notice')
     title = f'v{source_version} → v{target_version} 的更新内容'
-    require(preview.get('title') == title, 'wrong preview interval')
     require(offline.get('title') in (title, '本次更新 · ' + title), 'wrong offline interval')
+    if preview is None:
+        return
+    require(preview.get('title') == title, 'wrong preview interval')
     require(preview['rendered_text'] == offline['rendered_text']
-            and preview.get('status') == offline.get('status') and isinstance(preview.get('status'), str),
+            and preview['status'] == offline['status'],
             'before/after notes windows differ')
+
+
+def verify_rollback_history(history, source_version, manifest_sha256):
+    """The fresh fixture's source notice must survive recovery without advancement."""
+    version = saved_version(source_version)
+    identity = dict(Version=version, ManifestSha256=manifest_sha256)
+    require(history['LastSuccess'] == identity, 'rollback changed successful source identity')
+    notices = history['Notices']
+    require(len(notices) == 1, 'rollback changed source notice count')
+    notice = notices[0]
+    require(notice['Release'] == identity and notice.get('Read') is False
+            and notice.get('CurrentVersionOnly') is True,
+            'rollback changed source notice identity or flags')
+    verify_notes_interval(notice['Snapshot'], source_version, source_version)
 
 
 def bundle(directory, head, *, test=False):
@@ -136,6 +155,9 @@ def hot_update(path, base, target, head):
         require(restarted.get('unread_restored_and_closed') is True,
                 'missing unread restart proof: ' + name)
         history, restored = installed['upgrade_history'], restarted['upgrade_history']
+        require(history['LastSuccess'] == dict(Version=saved_version(data['target_version']),
+                ManifestSha256=target['manifest_sha256']),
+                'successful identity differs from target package: ' + name)
         require(history['LastSuccess'] == restored['LastSuccess'], 'restart changed successful identity: ' + name)
         current = [n for n in history['Notices'] if n['Release'] == history['LastSuccess']]
         require(len(current) == 1 and current[0]['Read'] is False, 'missing unread target notice: ' + name)
@@ -143,19 +165,19 @@ def hot_update(path, base, target, head):
         verify_notes_interval(current[0]['Snapshot'], source_version, data['target_version'])
         require(current[0].get('CurrentVersionOnly') is False,
                 'reliable source lost its notes interval: ' + name)
-        require(current[0]['Release']['Version'] == saved_version(data['target_version']),
-                'successful identity differs from target package: ' + name)
-        if name != 'legacy_rc48':
-            windows = installed['notes_windows']
-            verify_notes_windows(windows['before'], windows['after'], current[0]['Snapshot'],
-                                 data['source_version'], data['target_version'])
+        windows = installed['notes_windows']
+        preview = None if name == 'legacy_rc48' else windows['before']
+        verify_notes_windows(preview, windows['after'], current[0]['Snapshot'],
+                             source_version, data['target_version'], preview_required=name != 'legacy_rc48')
         expected = [dict(n, Read=True) if n['Id'] == current[0]['Id'] else n for n in history['Notices']]
         require(restored['Notices'] == expected, 'restart changed notice or did not acknowledge it: ' + name)
     require(cases['legacy_rc48'].get('legacy_notes_interval_verified') is True,
             'missing legacy interval proof')
     for name in ('failure', 'old_exit_failure'):
-        require(result(name, 'rolled_back', data['source_version'])['recovery_notes_read_only_verified'] is True,
+        rolled_back = result(name, 'rolled_back', data['source_version'])
+        require(rolled_back['recovery_notes_read_only_verified'] is True,
                 'missing rollback proof: ' + name)
+        verify_rollback_history(rolled_back['upgrade_history'], data['source_version'], base['manifest_sha256'])
     full = target['assets'][release.package.archive_name(data['target_version'], True)]
     delta = target['assets'][release.package.update_archive_name(release.package.archive_name(data['target_version'], True))]
     full_transfer = dict(asset_id=987654321, bytes=full['size'])

@@ -15,9 +15,9 @@ HEAD = 'a' * 40
 
 
 def inputs(tmp_path):
-    base = dict(target=dict(version='1.0.0-rc.1'), assets={
+    base = dict(target=dict(version='1.0.0-rc.1'), manifest_sha256='1' * 64, assets={
         'ArkDPS-1.0.0-rc.1-win-x64.zip': dict(sha256='b' * 64, size=100)})
-    target = dict(target=dict(version='999.0.0'), assets={
+    target = dict(target=dict(version='999.0.0'), manifest_sha256='2' * 64, assets={
         'ArkDPS-999.0.0-win-x64.zip': dict(sha256='c' * 64, size=100),
         'ArkDPS-999.0.0-win-x64-update.zip': dict(sha256='d' * 64, size=10)},
         files={'licenses/shared.txt': 'e' * 64}, update_shared_paths=['licenses/shared.txt'])
@@ -28,8 +28,9 @@ def inputs(tmp_path):
             version='1.0.0-rc.48', head='1701cb40f6aa9c25323468d9f7c9d40511ab52c9'),
         scenarios={name: {} for name in J.HOT_CASES}, limitations=['synthetic data'])
     version = dict(Major=999, Minor=0, Patch=0, Candidate=0)
-    history = dict(LastSuccess=dict(Version=version), Notices=[
-        dict(Id='target', Release=dict(Version=copy.deepcopy(version)), Read=False,
+    identity = dict(Version=version, ManifestSha256=target['manifest_sha256'])
+    history = dict(LastSuccess=copy.deepcopy(identity), Notices=[
+        dict(Id='target', Release=copy.deepcopy(identity), Read=False,
              CurrentVersionOnly=False,
              Snapshot=dict(From=dict(Major=1, Minor=0, Patch=0, Candidate=1), Target=copy.deepcopy(version)))])
     for name in ('full_only', 'layered', 'layered_fallback', 'legacy_rc48'):
@@ -46,9 +47,17 @@ def inputs(tmp_path):
             content_rendered=True, reader_visible=True)
         data['scenarios'][name]['notes_windows'] = dict(before=copy.deepcopy(window), after=copy.deepcopy(window))
         data['scenarios'][name]['notes_windows']['after']['title'] = '本次更新 · ' + window['title']
+        if name == 'legacy_rc48':
+            del data['scenarios'][name]['notes_windows']['before']
+            data['scenarios'][name]['notes_windows']['after']['title'] = '本次更新 · v1.0.0-rc.48 → v999.0.0 的更新内容'
+    source_version = dict(Major=1, Minor=0, Patch=0, Candidate=1)
+    source_identity = dict(Version=source_version, ManifestSha256=base['manifest_sha256'])
+    source_history = dict(LastSuccess=copy.deepcopy(source_identity), Notices=[
+        dict(Id='source', Release=copy.deepcopy(source_identity), Read=False, CurrentVersionOnly=True,
+             Snapshot=dict(From=copy.deepcopy(source_version), Target=copy.deepcopy(source_version)))])
     for name in ('failure', 'old_exit_failure'):
         data['scenarios'][name] = dict(outcome='rolled_back', version='1.0.0-rc.1',
-                                      recovery_notes_read_only_verified=True)
+            recovery_notes_read_only_verified=True, upgrade_history=copy.deepcopy(source_history))
     data['scenarios']['legacy_rc48']['legacy_notes_interval_verified'] = True
     data['scenarios']['full_only']['downloads'] = [dict(asset_id=987654321, bytes=100)]
     data['scenarios']['layered']['downloads'] = [dict(asset_id=987654322, bytes=10)]
@@ -133,6 +142,16 @@ def test_gate_requires_rendered_product_window_before_installation(tmp_path, fie
         J.hot_update(path, base, target, HEAD)
 
 
+@pytest.mark.parametrize('scenario', ['full_only', 'layered', 'layered_fallback'])
+def test_only_legacy_parent_may_omit_preview(tmp_path, scenario):
+    base, target, data = inputs(tmp_path)
+    data['scenarios'][scenario]['notes_windows']['before'] = None
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError):
+        J.hot_update(path, base, target, HEAD)
+
+
 @pytest.mark.parametrize('title', [None, '', 'v0.9.0 → v999.0.0 的更新内容',
     '本次更新 · v1.0.0-rc.1 → v998.0.0 的更新内容',
     '此前未读 · v1.0.0-rc.1 → v999.0.0 的更新内容'])
@@ -142,6 +161,82 @@ def test_gate_rejects_wrong_offline_window_interval(tmp_path, title):
     path = tmp_path / 'hot.json'
     path.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises(ValueError):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('fault', ['windows', 'after', 'title', 'rendered', 'visible',
+    'snapshot', 'body', 'status'])
+def test_legacy_gate_requires_actual_offline_window(tmp_path, fault):
+    base, target, data = inputs(tmp_path)
+    installed = data['scenarios']['legacy_rc48']
+    windows = installed['notes_windows']
+    if fault == 'windows':
+        del installed['notes_windows']
+    elif fault == 'after':
+        del windows['after']
+    else:
+        field, value = dict(title=('title', '本次更新 · v1.0.0-rc.47 → v999.0.0 的更新内容'),
+            rendered=('content_rendered', False), visible=('reader_visible', False),
+            snapshot=('snapshot', {}), body=('rendered_text', ''), status=('status', None))[fault]
+        windows['after'][field] = value
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['full_only', 'layered', 'layered_fallback', 'legacy_rc48'])
+@pytest.mark.parametrize('digest', ['source', 'replacement', 'missing'])
+def test_success_identity_requires_target_manifest_even_when_all_records_agree(tmp_path, scenario, digest):
+    base, target, data = inputs(tmp_path)
+    for name in (scenario, scenario + '_relaunch'):
+        history = data['scenarios'][name]['upgrade_history']
+        for identity in (history['LastSuccess'], history['Notices'][0]['Release']):
+            if digest == 'missing':
+                del identity['ManifestSha256']
+            else:
+                identity['ManifestSha256'] = base['manifest_sha256'] if digest == 'source' else '3' * 64
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['failure', 'old_exit_failure'])
+@pytest.mark.parametrize('fault', ['history', 'identity', 'target_success', 'source_digest',
+    'missing_digest', 'notices', 'target_notice', 'extra_notice', 'read', 'mode', 'from', 'target'])
+def test_rollback_requires_unchanged_source_success_and_unread_notice(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    case = data['scenarios'][scenario]
+    history = case['upgrade_history']
+    notice = history['Notices'][0]
+    if fault == 'history':
+        del case['upgrade_history']
+    elif fault == 'identity':
+        del history['LastSuccess']
+    elif fault == 'target_success':
+        case['upgrade_history'] = copy.deepcopy(data['scenarios']['layered']['upgrade_history'])
+    elif fault == 'source_digest':
+        history['LastSuccess']['ManifestSha256'] = target['manifest_sha256']
+        notice['Release'] = copy.deepcopy(history['LastSuccess'])
+    elif fault == 'missing_digest':
+        del history['LastSuccess']['ManifestSha256']
+        del notice['Release']['ManifestSha256']
+    elif fault == 'notices':
+        del history['Notices']
+    elif fault == 'target_notice':
+        notice['Release'] = copy.deepcopy(data['scenarios']['layered']['upgrade_history']['LastSuccess'])
+    elif fault == 'extra_notice':
+        history['Notices'].append(copy.deepcopy(data['scenarios']['layered']['upgrade_history']['Notices'][0]))
+    elif fault == 'read':
+        notice['Read'] = True
+    elif fault == 'mode':
+        notice['CurrentVersionOnly'] = False
+    else:
+        notice['Snapshot'][fault.capitalize()]['Major'] = 999
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
         J.hot_update(path, base, target, HEAD)
 
 
