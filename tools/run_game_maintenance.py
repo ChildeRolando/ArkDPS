@@ -443,7 +443,7 @@ def run(request, output):
             target=request['target'], platform=request['platform'], channel=request['channel'],
             resource_evidence=request.get('resource_evidence'), inputs=inputs,
             resource_coverage_evidence=resource_coverage, maintenance_warnings=maintenance_warnings,
-            layout_status=layout['status'], layout=layout, asset_status=assets['status'],
+            layout_status=layout['status'], layout=layout, asset_status=assets['asset_status'],
             asset_coverage=assets['coverage'], assets=assets, validation_status=validation,
             checks=list(state['checks'].values()), automation_status=status, stop_stage=stop,
             review_status='pending_review', publication_status='not_published',

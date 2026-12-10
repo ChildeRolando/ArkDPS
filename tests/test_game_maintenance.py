@@ -416,6 +416,7 @@ def test_known_layout_resource_only_update_and_same_input_recovery(setup):
     assert first['assets']['path'] == again['assets']['path']
     assert M._json(Path(again['evidence_directory']) / 'report.json') == again
     changed = deepcopy(request)
+    changed['previous_root'] = str(candidate)
     changed['target']['resource_revision'] = 'res-2'
     changed['resource_evidence']['revision'] = 'res-2'
     changed['resource_evidence']['expected_source']['revision'] = 'res-2'
@@ -424,6 +425,7 @@ def test_known_layout_resource_only_update_and_same_input_recovery(setup):
     second = M.run(changed, output)
     assert second['identity'] != first['identity']
     assert second['automation_status'] == 'completed'
+    assert second['asset_status'] == 'updated'
     assert second['asset_coverage']['status'] == 'verified'
     assert second['layout'] == first['layout']
     assert game_assets.load_snapshot(Path(second['assets']['path']).parents[1]).resolve_unit(
@@ -1011,6 +1013,39 @@ def test_unchanged_assets_still_get_independent_receipt(setup):
     assert second['asset_status'] == 'unchanged'
     assert second['automation_status'] == 'completed'
     assert second['assets']['manifest_sha256'] == first['assets']['manifest_sha256']
+
+
+@pytest.mark.parametrize('display_version', ['resource-1', 'resource-2'])
+def test_binary_only_update_keeps_assets_unchanged(setup, monkeypatch, display_version):
+    request, output, count, _ = setup
+    first = M.run(request, output)
+    request['previous_root'] = str(Path(first['assets']['path']).parents[1])
+    request['target']['version'] = display_version
+    monkeypatch.setattr(M, '_layout', lambda _: dict(
+        status='known_layout', il2cpp_sha256='d' * 64, metadata_sha256='e' * 64))
+    second = M.run(request, output)
+    assert second['layout'] != first['layout']
+    assert second['layout_status'] == 'known_layout'
+    assert second['asset_status'] == 'unchanged'
+    assert second['assets']['asset_status'] == 'unchanged'
+    assert second['assets']['sources'] == first['assets']['sources']
+    assert second['asset_coverage'] == first['asset_coverage']
+    assert not second['assets']['warnings']
+    assert all(not entries for group in second['assets']['differences'].values()
+               for entries in group.values())
+    manifest = M._json(second['assets']['path'])
+    assert manifest['target'] == second['target']
+    assert second['assets']['manifest_sha256'] == M._file(second['assets']['path'])
+    assert (second['assets']['manifest_sha256'] == first['assets']['manifest_sha256']) == (
+        display_version == first['target']['version'])
+    assert second['automation_status'] == 'completed'
+    assert second['review_status'] == 'pending_review'
+    assert second['publication_status'] == 'not_published'
+    assert count.read_text() == '2'
+    again = M.run(request, output)
+    assert again['asset_status'] == 'unchanged'
+    assert again['assets']['path'] == second['assets']['path']
+    assert count.read_text() == '2'
 
 
 def test_asset_generation_failure_cannot_claim_completion(setup):
