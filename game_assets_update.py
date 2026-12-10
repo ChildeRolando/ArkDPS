@@ -651,15 +651,21 @@ def _portraits(values, previous, loaded, write):
                 keep[native_id] = entry
         if not keep:
             continue
-        locations.update({native_id: (atlas['manifest'], entry['index']) for native_id, entry in keep.items()})
         index = dict(original, portraits=keep)
         if 'missing' in index:
             index['missing'] = [native_id for native_id in original['missing'] if native_id not in assets]
+        selected = atlas
+        if index != original:
+            # The original path/digest remains source evidence for retained cells.
+            # A filtered index is a derived artifact, never that same input file.
+            raw_index = _bytes(index)
+            selected = dict(atlas, manifest=f'assets/updated_portraits/{_digest(raw_index)}/manifest.json')
+        locations.update({native_id: (selected['manifest'], entry['index']) for native_id, entry in keep.items()})
         for name, raw in content.items():
             if name == atlas['manifest'] and index != original:
-                raw = _bytes(index)
+                name, raw = selected['manifest'], raw_index
             write(name, raw)
-        atlases.append(atlas)
+        atlases.append(selected)
 
     new_ids = sorted(assets.keys() - locations.keys())
     if not new_ids:

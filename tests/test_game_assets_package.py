@@ -2,6 +2,7 @@
 from hashlib import sha256
 from io import BytesIO
 from collections import Counter
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -262,6 +263,80 @@ def test_full_package_keeps_verified_coverage_with_expected_ids_and_evidence(tmp
     assert receipt['selection'] == 'candidate' and receipt['version'] == result['version']
     assert receipt['coverage'] == result['coverage'] and receipt['status'] == 'ready'
     assert receipt['warnings'] == []
+
+
+@pytest.mark.parametrize('category,manifest', [
+    ('operator', 'assets/portraits/manifest.json'),
+    ('enemy', 'assets/enemy_portraits/manifest.json'),
+    ('device', 'assets/trap_portraits/manifest.json'),
+])
+def test_full_zip_replaces_bundled_portrait_and_preserves_other_cells_and_sources(
+        tmp_path, monkeypatch, category, manifest):
+    old_header = json.loads((ROOT / game_assets.MANIFESTS[0]).read_bytes())
+    old_index = json.loads((ROOT / manifest).read_bytes())
+    native_id, retained_id = list(old_index['portraits'])[:2]
+    before = {name: (ROOT / name).read_bytes()
+              for name in [game_assets.MANIFESTS[0], *old_header['files']]}
+    pixels = BytesIO()
+    Image.new('RGBA', (48, 48), (255, 0, 0, 255)).save(pixels, format='PNG')
+    source = lock(tmp_path, 'replacement.png', 'portrait', pixels.getvalue(),
+                  category=category, id=native_id)
+    candidate = tmp_path / 'candidate'
+    result = update_game_assets(TARGET, [source], candidate, previous_root=ROOT)
+    assert result['status'] == 'degraded' and result['version'], result['error']
+    assert result['version'] != sha256(before[game_assets.MANIFESTS[0]]).hexdigest()
+    header = json.loads((candidate / game_assets.MANIFESTS[0]).read_bytes())
+    retained = next(atlas for atlas in header['atlases']
+                    if retained_id in json.loads((candidate / atlas['manifest']).read_bytes())['portraits'])
+    assert retained['manifest'] != manifest
+    assert manifest not in header['files']
+    assert header['sources']['bundled_atlases']['inputs'][manifest] == old_header['files'][manifest]
+    assert header['provenance'][category][retained_id]['portrait'] == ['bundled_atlases']
+    replacement_ref, = header['provenance'][category][native_id]['portrait']
+    assert all(header['sources'][replacement_ref][key] == source[key]
+               for key in ('name', 'provider', 'path', 'revision', 'sha256', 'rights'))
+    filtered = json.loads((candidate / retained['manifest']).read_bytes())
+    assert filtered['portraits'] == {key: value for key, value in old_index['portraits'].items()
+                                     if key != native_id}
+    assert header['files'][retained['manifest']] != old_header['files'][manifest]
+    # Identical input selects the same derived index path and snapshot version.
+    replay = update_game_assets(TARGET, [source], tmp_path / 'replay', previous_root=ROOT)
+    assert replay['version'] == result['version'], replay['error']
+    # A later update can retain this derived index without changing its input evidence.
+    carried = tmp_path / 'carried'
+    carry_result = update_game_assets(TARGET, [], carried, previous_root=candidate)
+    assert carry_result['version'], carry_result['error']
+    assert game_assets.load_snapshot(carried).portrait_location(retained_id) == (
+        retained['manifest'], old_index['portraits'][retained_id]['index'])
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, ROOT)
+    receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
+    assert receipt['selection'] == 'candidate' and not receipt['rejected']
+    assert receipt['version'] == result['version']
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+        archive.extractall(tmp_path / 'installed')
+    installed = tmp_path / 'installed/ArkDPS/collector'
+    library = game_assets.load_snapshot(installed)
+    assert library.version == result['version'] == release['game_assets']['version']
+    assert (installed / game_assets.MANIFESTS[0]).read_bytes() == (candidate / game_assets.MANIFESTS[0]).read_bytes()
+    assert library.resolve_unit(native_id) == replace(
+        game_assets.load_snapshot(ROOT).resolve_unit(native_id), version=result['version'])
+    old_atlas = next(atlas for atlas in old_header['atlases'] if atlas['manifest'] == manifest)
+    for atlas in header['atlases']:
+        index = json.loads((installed / atlas['manifest']).read_bytes())
+        if native_id in index['portraits']:
+            assert index['portraits'][native_id]['source_sha256'] == source['sha256']
+            for mode, color in [('normal', (255, 0, 0, 255)), ('muted', (76, 76, 76, 255))]:
+                with Image.open(installed / atlas[mode]) as image:
+                    assert image.getpixel((0, 0)) == color
+        elif atlas['manifest'] == retained['manifest']:
+            assert library.portrait_location(retained_id) == (
+                retained['manifest'], old_index['portraits'][retained_id]['index'])
+            for mode in ('normal', 'muted'):
+                assert (installed / atlas[mode]).read_bytes() == before[old_atlas[mode]]
+    assert {name: (ROOT / name).read_bytes() for name in before} == before
 
 
 @pytest.mark.parametrize('previous', [False, True])
