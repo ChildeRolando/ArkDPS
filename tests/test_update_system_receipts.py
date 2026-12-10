@@ -24,7 +24,10 @@ def notes_fixture(version):
     return dict(target=dict(version=version, body='Body'), history=[
         dict(version='1.2.0-rc.2', body=None, status='published'),
         dict(version='1.2.0-rc.1', body='Retained withdrawn body', status='withdrawn')],
-        missing=[dict(version='1.2.0-rc.2', reason='missing_changelog')])
+        missing=[dict(version='1.2.0-rc.2', reason='missing_changelog'),
+                 dict(version='1.1.0-rc.1', reason='public_history_unverified'),
+                 dict(version='1.1.0-rc.2', reason='public_history_unverified'),
+                 dict(after_version='0.9.0', before_version='1.1.0', reason='public_history_unverified')])
 
 
 def snapshot_fixture(source, target, digest, notes):
@@ -34,14 +37,23 @@ def snapshot_fixture(source, target, digest, notes):
                if J.release.notes.version_key(source) < J.release.notes.version_key(e['version'])
                   <= J.release.notes.version_key(target)]
     return dict(From=J.saved_version(source), Target=J.saved_version(target),
-                Versions=entries, Gaps=['v1.2.0-rc.2 缺少更新正文。'], Sha256=digest)
+                Versions=entries, Gaps=['v1.2.0-rc.2 缺少更新正文。',
+                    'v1.1.0-rc.1 的公开发行记录暂无法核实。', 'v1.1.0-rc.2 的公开发行记录暂无法核实。',
+                    f'v{source} 至 v1.1.0 之间的公开发行记录暂无法核实。'], Sha256=digest)
 
 
 def rendered(snapshot):
-    return '\n'.join([*snapshot['Gaps'], *[
-        'v' + version_text(n['Version']) + ('（已撤回）' if n['Withdrawn'] else '')
-        + '\n' + (n['Body'] if n['Body'] is not None else '正文暂不可用')
-        for n in snapshot['Versions']]])
+    return ''.join(block + '\n' for block in rendered_blocks(snapshot))
+
+
+def rendered_blocks(snapshot):
+    blocks = list(snapshot['Gaps'])
+    for n in snapshot['Versions']:
+        heading = 'v' + version_text(n['Version']) + ('（已撤回）' if n['Withdrawn'] else '')
+        if n['Published']:
+            heading += '  ·  ' + n['Published'][:10]
+        blocks.extend([heading, n['Body'] if n['Body'] is not None else '正文暂不可用'])
+    return blocks
 
 
 def version_text(version):
@@ -52,10 +64,10 @@ def version_text(version):
 def inputs(tmp_path):
     base = dict(target=dict(version='1.0.0-rc.1'), manifest_sha256='1' * 64, assets={
         'ArkDPS-1.0.0-rc.1-win-x64.zip': dict(sha256='b' * 64, size=100)})
-    target = dict(target=dict(version='999.0.0'), manifest_sha256='2' * 64, assets={
+    target = dict(target=dict(version='999.0.0', head=HEAD), manifest_sha256='2' * 64, assets={
         'ArkDPS-999.0.0-win-x64.zip': dict(sha256='c' * 64, size=100),
         'ArkDPS-999.0.0-win-x64-update.zip': dict(sha256='d' * 64, size=10)},
-        files={'licenses/shared.txt': 'e' * 64}, update_shared_paths=['licenses/shared.txt'])
+        files={'licenses/shared.txt': J.release.notes.sha256(b'shared payload')}, update_shared_paths=['licenses/shared.txt'])
     base.update(notes_sha256='6' * 64, notes=notes_fixture('1.0.0-rc.1'))
     target.update(notes_sha256='7' * 64, notes=notes_fixture('999.0.0'))
     data = dict(status='PASS_OFFLINE_HOT_UPDATE', source_head=HEAD, target_head=HEAD,
@@ -74,14 +86,16 @@ def inputs(tmp_path):
         case_history = copy.deepcopy(history)
         if name == 'legacy_rc48':
             case_history['Notices'][0]['Snapshot']['From']['Candidate'] = 48
+            case_history['Notices'][0]['Snapshot']['Gaps'][-1] = 'v1.0.0-rc.48 至 v1.1.0 之间的公开发行记录暂无法核实。'
         data['scenarios'][name] = dict(outcome='updated', before_after_notes_verified=True,
             offline_notes_verified=True, version='999.0.0', upgrade_history=copy.deepcopy(case_history))
         data['scenarios'][name + '_relaunch'] = dict(unread_restored_and_closed=True,
             outcome='selected', version='999.0.0', upgrade_history=copy.deepcopy(case_history))
         data['scenarios'][name + '_relaunch']['upgrade_history']['Notices'][0]['Read'] = True
         window = dict(snapshot=copy.deepcopy(case_history['Notices'][0]['Snapshot']),
-            title='v1.0.0-rc.1 → v999.0.0 的更新内容', status='',
+            title='v1.0.0-rc.1 → v999.0.0 的更新内容', status='部分版本的更新说明暂不可用。',
             rendered_text=rendered(case_history['Notices'][0]['Snapshot']),
+            rendered_blocks=rendered_blocks(case_history['Notices'][0]['Snapshot']),
             content_rendered=True, reader_visible=True)
         data['scenarios'][name]['notes_windows'] = dict(before=copy.deepcopy(window), after=copy.deepcopy(window))
         data['scenarios'][name]['notes_windows']['after']['title'] = '本次更新 · ' + window['title']
@@ -104,7 +118,7 @@ def inputs(tmp_path):
     data['scenarios']['layered_fallback']['downloads'] = [
         dict(asset_id=987654322, bytes=10), dict(asset_id=987654321, bytes=100)]
     data['scenarios']['layered_fallback']['donor_mismatch'] = dict(path='licenses/shared.txt',
-        installed_sha256='f' * 64, target_sha256='e' * 64)
+        installed_sha256='f' * 64, target_sha256=target['files']['licenses/shared.txt'])
     data['scenarios']['interrupted'] = dict(helper_pid=1, candidate_pid=2)
     data['scenarios']['interrupted_relaunch'] = dict(outcome='selected', version='1.0.0-rc.1',
         upgrade_history=copy.deepcopy(source_history))
@@ -131,7 +145,29 @@ def inputs(tmp_path):
         data['scenarios'][name] = dict(outcome='updated', version=v,
             recovery_notes_read_only_verified=False, upgrade_history=saved)
         if name != 'recovery_same_package_reinstall':
-            data['scenarios'][name].update(manifest_sha256=sha, archive_sha256=str(index + 5) * 64)
+            material = tmp_path / name
+            material.mkdir()
+            notes = J.release.notes.json_bytes(J.release.notes.generate_notes(
+                f'## {v}\n\n- Offline recovery acceptance: {name}.\n'.encode(),
+                J.release.notes.json_bytes(dict(schema_version=1, releases=[], unverified=[])),
+                v, HEAD, test=v == '999.0.0'))
+            manifest = J.release.notes.json_bytes(dict(version=v, head=HEAD,
+                update_protocol=J.release.package.UPDATE_PROTOCOL, update_executable=J.release.package.ExecutableName,
+                files={**target['files'], J.release.notes.NOTES_PATH: J.release.notes.sha256(notes)}))
+            archive = material / J.release.package.archive_name(v, True)
+            with zipfile.ZipFile(archive, 'w') as package:
+                package.writestr('ArkDPS/metadata/release.json', manifest)
+                package.writestr('ArkDPS/' + J.release.notes.NOTES_PATH, notes)
+                package.writestr('ArkDPS/licenses/shared.txt', b'shared payload')
+            (material / 'installed-release.json').write_bytes(manifest)
+            (material / 'installed-notes.json').write_bytes(notes)
+            data['scenarios'][name].update(manifest_sha256=J.release.notes.sha256(manifest),
+                archive_sha256=J.proof(archive)['sha256'], package_evidence=dict(
+                    archive=archive.relative_to(tmp_path).as_posix(),
+                    installed_manifest=f'{name}/installed-release.json', installed_notes=f'{name}/installed-notes.json'))
+            saved['LastSuccess']['ManifestSha256'] = J.release.notes.sha256(manifest)
+            notice['Release']['ManifestSha256'] = J.release.notes.sha256(manifest)
+            notice['Snapshot']['Sha256'] = J.release.notes.sha256(notes)
         data['scenarios'][restart] = copy.deepcopy(data['scenarios'][name])
         data['scenarios'][restart]['outcome'] = 'selected'
         data['scenarios'][restart]['upgrade_history']['Notices'][-1]['Read'] = True
@@ -211,6 +247,81 @@ def test_notes_must_render_the_target_package_artifact(tmp_path, scenario, fault
     path.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises((ValueError, KeyError)):
         J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['full_only', 'layered', 'layered_fallback', 'legacy_rc48'])
+@pytest.mark.parametrize('fault', ['omitted_gaps', 'wrong_gap', 'extra_gap', 'missing_status', 'swapped_bodies', 'swapped_blocks'])
+def test_notes_gap_and_paragraph_evidence_cannot_agree_on_a_false_view(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    installed = data['scenarios'][scenario]
+    snapshot = installed['upgrade_history']['Notices'][0]['Snapshot']
+    if fault == 'omitted_gaps':
+        snapshot['Gaps'] = []
+    elif fault == 'wrong_gap':
+        snapshot['Gaps'][-1] = 'An unrelated unknown interval'
+    elif fault == 'extra_gap':
+        snapshot['Gaps'].append('An invented gap')
+    for window in installed['notes_windows'].values():
+        window.update(snapshot=copy.deepcopy(snapshot), rendered_text=rendered(snapshot),
+                      rendered_blocks=rendered_blocks(snapshot))
+        if fault in ('omitted_gaps', 'missing_status'):
+            window['status'] = ''
+        if fault in ('swapped_bodies', 'swapped_blocks'):
+            blocks = window['rendered_blocks']
+            blocks[-1], blocks[-3] = blocks[-3], blocks[-1]
+            if fault == 'swapped_bodies':
+                window['rendered_text'] = ''.join(block + '\n' for block in blocks)
+    restored = copy.deepcopy(installed['upgrade_history'])
+    restored['Notices'][0]['Read'] = True
+    data['scenarios'][scenario + '_relaunch']['upgrade_history'] = restored
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['recovery_replacement', 'recovery_lower_target'])
+@pytest.mark.parametrize('fault', ['archive_digest', 'notes_digest', 'manifest_digest',
+    'archive_bytes', 'manifest_bytes', 'notes_bytes', 'missing_archive'])
+def test_recovery_identity_requires_actual_variant_package_bytes(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    case = data['scenarios'][scenario]
+    if fault == 'archive_digest':
+        case['archive_sha256'] = data['target_archive_sha256']
+    elif fault == 'notes_digest':
+        for name in (scenario, scenario + '_relaunch'):
+            data['scenarios'][name]['upgrade_history']['Notices'][-1]['Snapshot']['Sha256'] = target['notes_sha256']
+    elif fault == 'manifest_digest':
+        case['manifest_sha256'] = target['manifest_sha256']
+        for name in (scenario, scenario + '_relaunch'):
+            history = data['scenarios'][name]['upgrade_history']
+            history['LastSuccess']['ManifestSha256'] = target['manifest_sha256']
+            history['Notices'][-1]['Release']['ManifestSha256'] = target['manifest_sha256']
+    else:
+        key = dict(archive_bytes='archive', manifest_bytes='installed_manifest',
+                   notes_bytes='installed_notes', missing_archive='archive')[fault]
+        item = tmp_path / case['package_evidence'][key]
+        if fault == 'missing_archive':
+            item.unlink()
+        else:
+            item.write_bytes(b'changed material')
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, OSError, zipfile.BadZipFile)):
+        J.hot_update(path, base, target, HEAD)
+
+
+def test_variant_identity_material_can_be_verified_after_download(tmp_path):
+    base, target, data = inputs(tmp_path)
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    original = J.hot_update(path, base, target, HEAD)
+    relocated = tmp_path.with_name(tmp_path.name + '-downloaded')
+    tmp_path.rename(relocated)
+    try:
+        assert J.hot_update(relocated / path.name, base, target, HEAD) == original
+    finally:
+        relocated.rename(tmp_path)
 
 
 @pytest.mark.parametrize('fault', ['digest', 'missing_digest', 'notices', 'extra_notice', 'read', 'mode'])

@@ -20,10 +20,12 @@ def test_joint_candidate_receipts(setup, tmp_path, monkeypatch):
     request['checks'] = [dict(name='display-regression', kind='offline', required=True,
         command=[sys.executable, '-m', 'pytest', 'tests/test_game_assets.py',
                  'tests/test_stage_names.py', '-q', '--assert=plain'], timeout=120)]
-    reports = {}
+    reports, candidates = {}, {}
     def run(name, current):
         report = M.run(current, output / name)
-        reports[name] = (Path(report['evidence_directory']) / 'report.json').relative_to(tmp_path).as_posix()
+        report_directory = Path(report['evidence_directory'])
+        reports[name] = (report_directory / 'report.json').relative_to(tmp_path).as_posix()
+        candidates[name] = Path(report['assets']['path']).relative_to(report_directory).as_posix()
         return report
     good = run('resource_only', request)
     assert good['asset_status'] == 'updated' and good['asset_coverage']['status'] == 'verified'
@@ -45,11 +47,18 @@ def test_joint_candidate_receipts(setup, tmp_path, monkeypatch):
     assert unknown['automation_status'] == 'blocked' and unknown['stop_stage'] == 'layout'
     index = tmp_path / 'joint-receipt.json'
     index.write_text(json.dumps(dict(source_head=head, scope='synthetic_layout_offline',
-                                    reports=reports)), encoding='utf-8')
+                                    reports=reports, candidates=candidates)), encoding='utf-8')
     spec = importlib.util.spec_from_file_location('joint_acceptance', M.ROOT / 'tools/verify_update_system.py')
     joint = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(joint)
     assert set(joint.maintenance(index, head)['scenarios']) == set(reports)
+    # Preserve the original reports, including their now-stale runner paths.
+    relocated = tmp_path.with_name(tmp_path.name + '-downloaded')
+    tmp_path.rename(relocated)
+    try:
+        assert set(joint.maintenance(relocated / index.name, head)['scenarios']) == set(reports)
+    finally:
+        relocated.rename(tmp_path)
     # A PASS label cannot conceal publication, false coverage or a changed log.
     report_path = tmp_path / reports['upstream_lag']
     original = report_path.read_bytes()

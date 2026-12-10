@@ -137,6 +137,8 @@ jobs:
             runtime/wpf-source/
             runtime/package-validation/
             runtime/update-validation/receipt.json
+            runtime/update-validation/*/recovery_replacement/
+            runtime/update-validation/*/recovery_lower_target/
             runtime/update-validation/*/process-*.json
             runtime/update-validation/*/process-*.json.interrupted
             runtime/update-validation/*/process-*.notes.png

@@ -76,20 +76,35 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
             throw new InvalidOperationException("Release notes window did not render its snapshot.");
         string text = new System.Windows.Documents.TextRange(window.NotesReader.Document.ContentStart,
             window.NotesReader.Document.ContentEnd).Text;
-        static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal);
-        foreach (var note in snapshot.Versions)
-            if (!text.Contains($"v{note.Version}", StringComparison.Ordinal) ||
-                !Normalize(text).Contains(Normalize(note.Body ?? "正文暂不可用"), StringComparison.Ordinal))
-                throw new InvalidOperationException("Release notes window omitted a version or body.");
-        foreach (var gap in snapshot.Gaps)
-            if (!text.Contains(gap, StringComparison.Ordinal))
-                throw new InvalidOperationException("Release notes window omitted a gap.");
+        var blocks = VerifyNotesParagraphs(window.NotesReader.Document, snapshot);
         Screenshot.Window(window, Path.ChangeExtension(Receipt, suffix + ".png"));
         Write(Path.ChangeExtension(Receipt, suffix + ".json"), new
         {
             snapshot, title = window.RangeTitle.Text, status = window.NotesStatus.Text,
-            rendered_text = text, content_rendered = window.HasRendered, reader_visible = window.NotesReader.IsVisible,
+            rendered_text = text, rendered_blocks = blocks,
+            content_rendered = window.HasRendered, reader_visible = window.NotesReader.IsVisible,
         });
+    }
+
+    internal static string[] VerifyNotesParagraphs(System.Windows.Documents.FlowDocument document,
+        ReleaseNotesSnapshot snapshot)
+    {
+        string text = new System.Windows.Documents.TextRange(document.ContentStart, document.ContentEnd).Text;
+        static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var blocks = document.Blocks.Select(block =>
+            new System.Windows.Documents.TextRange(block.ContentStart, block.ContentEnd).Text).ToArray();
+        var expected = snapshot.Gaps.ToList();
+        foreach (var note in snapshot.Versions)
+        {
+            string heading = $"v{note.Version}" + (note.Withdrawn ? "（已撤回）" : "");
+            if (note.Published is { } published) heading += $"  ·  {published:yyyy-MM-dd}";
+            expected.Add(heading);
+            expected.Add(note.Body ?? "正文暂不可用");
+        }
+        if (!blocks.Select(Normalize).SequenceEqual(expected.Select(Normalize)) ||
+            Normalize(text) != Normalize(string.Concat(blocks.Select(block => block + "\n"))))
+            throw new InvalidOperationException("Release notes paragraphs differ from their version groups.");
+        return blocks;
     }
 
     private static void Write<T>(string receipt, T result)

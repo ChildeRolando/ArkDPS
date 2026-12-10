@@ -5,6 +5,7 @@ This is an offline acceptance gate, never a publication or live-game receipt.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 import re
 import sys
@@ -79,19 +80,39 @@ def verify_notes_content(snapshot, package):
                 if source < release.notes.version_key(e['version']) <= target]
     observed = [(e['Version'], e['Body'], e['Withdrawn']) for e in snapshot['Versions']]
     require(observed == expected, 'saved notes bodies differ from target package')
+    # ReleaseNotes.Parse adds absent-body gaps; View clips unknown ranges at From.
+    missing = list(package['notes']['missing'])
+    declared = {e['version'] for e in missing if 'version' in e}
+    missing.extend(dict(version=e['version'], reason='missing_changelog') for e in entries
+                   if e['body'] is None and e['version'] not in declared)
+    gaps = []
+    for gap in missing:
+        if 'version' in gap:
+            if release.notes.version_key(gap['version']) > source:
+                message = (' 缺少更新正文。' if gap['reason'] == 'missing_changelog'
+                           else ' 的公开发行记录暂无法核实。')
+                gaps.append('v' + gap['version'] + message)
+        elif release.notes.version_key(gap['before_version']) > source:
+            start = max(gap['after_version'], version_text(snapshot['From']), key=release.notes.version_key)
+            gaps.append(f"v{start} 至 v{gap['before_version']} 之间的公开发行记录暂无法核实。")
+    require(snapshot['Gaps'] == gaps, 'saved notes gaps differ from target package')
 
 
 def verify_notes_rendered(window, snapshot):
-    # Match the per-version check in UpdateFixture.WriteNotesWindow, including
-    # unavailable bodies and legitimate public-history gaps.
-    text = window['rendered_text'].replace('\r\n', '\n')
+    # Observe paragraph boundaries as well as full text: a body's version matters.
+    blocks = list(snapshot['Gaps'])
     for note in snapshot['Versions']:
         heading = 'v' + version_text(note['Version']) + ('（已撤回）' if note['Withdrawn'] else '')
+        if note['Published'] is not None:
+            heading += '  ·  ' + datetime.fromisoformat(note['Published'].replace('Z', '+00:00')).strftime('%Y-%m-%d')
         body = note['Body'] if note['Body'] is not None else '正文暂不可用'
-        require(heading in text and body.replace('\r\n', '\n') in text,
-                'notes window omitted a version or body')
-    require(all(gap.replace('\r\n', '\n') in text for gap in snapshot['Gaps']),
-            'notes window omitted a gap')
+        blocks.extend([heading, body])
+    expected = [block.replace('\r\n', '\n') for block in blocks]
+    require([block.replace('\r\n', '\n') for block in window['rendered_blocks']] == expected
+            and window['rendered_text'].replace('\r\n', '\n') == ''.join(block + '\n' for block in expected),
+            'notes window paragraphs differ from saved version groups')
+    require(window['status'] == ('部分版本的更新说明暂不可用。' if snapshot['Gaps'] else ''),
+            'notes window status differs from verified gaps')
 
 
 def verify_notes_windows(preview, offline, snapshot, source_version, target_version, *, preview_required=True):
@@ -130,7 +151,40 @@ def verify_rollback_history(history, source_version, manifest_sha256):
     verify_notes_interval(notice['Snapshot'], source_version, source_version)
 
 
-def verify_recovery_cases(cases, base, target):
+def verify_recovery_package(case, target, evidence_root):
+    """Re-read the variant ZIP and copies of the actually installed identity bytes."""
+    materials = {name: evidence_path(evidence_root, relative)
+                 for name, relative in case['package_evidence'].items()}
+    archive = materials['archive']
+    require(proof(archive)['sha256'] == case['archive_sha256'], 'recovery archive digest differs')
+    notes_bytes = materials['installed_notes'].read_bytes()
+    manifest_bytes = release.verify_archive(archive, dict(version=case['version'], head=target['target']['head']),
+                                            notes_bytes, layered=False)
+    require(manifest_bytes == materials['installed_manifest'].read_bytes()
+            and release.notes.sha256(manifest_bytes) == case['manifest_sha256'],
+            'recovery installed manifest differs from archive')
+    notes_digest = release.notes.sha256(notes_bytes)
+    manifest = release.notes.read_json(manifest_bytes)
+    require(manifest['files'] == {**target['files'], release.notes.NOTES_PATH: notes_digest},
+            'recovery variant changed unrelated candidate files')
+    notes = release.notes.read_json(notes_bytes)
+    require(notes['target']['head'] == target['target']['head'] and notes['target']['version'] == case['version'],
+            'recovery notes use another candidate')
+    return dict(notes=notes, notes_sha256=notes_digest,
+                evidence={name: dict(path=case['package_evidence'][name], **proof(path))
+                          for name, path in materials.items()})
+
+
+def evidence_path(root, relative):
+    path = Path(relative)
+    require(not path.is_absolute() and path.parts and '..' not in path.parts,
+            'evidence path must be relative to its receipt')
+    resolved = (Path(root) / path).resolve()
+    require(resolved.is_relative_to(Path(root).resolve()), 'evidence path escapes its receipt directory')
+    return resolved
+
+
+def verify_recovery_cases(cases, base, target, evidence_root):
     """Validate the durable checkpoint, new installation and restart transitions."""
     source_version, target_version = base['target']['version'], target['target']['version']
     source_identity = dict(Version=saved_version(source_version), ManifestSha256=base['manifest_sha256'])
@@ -154,6 +208,7 @@ def verify_recovery_cases(cases, base, target):
     lower_version = f"{release.notes.version_key(target_version)[0] - 1}.0.0"
     require(release.notes.version_key(source_version) < release.notes.version_key(lower_version)
             < release.notes.version_key(target_version), 'invalid lower recovery target')
+    packages = {}
     for name, restart, version in (
             ('recovery_same_package_reinstall', 'reinstall_relaunch_deduplicated', target_version),
             ('recovery_replacement', 'recovery_replacement_relaunch', target_version),
@@ -184,12 +239,16 @@ def verify_recovery_cases(cases, base, target):
         if same_package:
             verify_notes_content(current['Snapshot'], target)
         else:
+            package = verify_recovery_package(cases[name], target, evidence_root)
+            verify_notes_content(current['Snapshot'], package)
+            packages[name] = package['evidence']
             require(re.fullmatch(r'[0-9a-f]{64}', current['Snapshot']['Sha256']) is not None
                     and current['Snapshot']['Versions'] == [dict(Version=saved_version(version),
                         Body=f'- Offline recovery acceptance: {name}.', Published=None, Withdrawn=False)]
                     and current['Snapshot']['Gaps'] == [], 'wrong changed recovery notes: ' + name)
         require(restored == dict(saved, Notices=[*notices[:-1], dict(current, Read=True)]),
                 'recovery restart changed state or failed to acknowledge: ' + name)
+    return packages
 
 
 def bundle(directory, head, *, test=False):
@@ -291,9 +350,10 @@ def hot_update(path, base, target, head):
                 for key in ('helper_pid', 'candidate_pid')), 'missing interrupted process evidence')
     recovered = result('interrupted_relaunch', 'selected', data['source_version'])
     verify_rollback_history(recovered['upgrade_history'], data['source_version'], base['manifest_sha256'])
-    verify_recovery_cases(cases, base, target)
+    recovery_packages = verify_recovery_cases(cases, base, target, Path(path).parent)
     require(cases['tampered']['outcome'] == 'rejected', 'tampered package was not rejected')
-    return dict(receipt=proof(path), scenarios=sorted(cases), scope=data['limitations'])
+    return dict(receipt=proof(path), scenarios=sorted(cases), recovery_packages=recovery_packages,
+                scope=data['limitations'])
 
 
 def asset_cases(regression, head):
@@ -365,7 +425,7 @@ def maintenance(path, head):
                 item = report_path.parent / filename
                 require(proof(item)['sha256'] == digest, 'maintenance log changed')
                 logs[filename] = proof(item)
-        candidate = Path(report['assets']['path'])
+        candidate = evidence_path(report_path.parent, index['candidates'][name])
         require(proof(candidate)['sha256'] == report['assets']['manifest_sha256'],
                 'maintenance candidate digest differs')
         snapshot = read_snapshot(candidate.parent.parent, MANIFESTS[0])

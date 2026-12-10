@@ -8,6 +8,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -322,6 +323,14 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
                 assert not changed['recovery_notes_read_only_verified'], changed
                 changed['archive_sha256'] = candidate_digest
                 changed['manifest_sha256'] = digest(candidate_bundle / 'metadata/release.json')
+                # Preserve raw installed bytes separately from the generated ZIP.
+                material = candidate.parent
+                shutil.copyfile(candidate_bundle / 'metadata/release.json', material / 'installed-release.json')
+                shutil.copyfile(candidate_bundle / NOTES_PATH, material / 'installed-notes.json')
+                changed['package_evidence'] = dict(
+                    archive=candidate.relative_to(output).as_posix(),
+                    installed_manifest=(material / 'installed-release.json').relative_to(output).as_posix(),
+                    installed_notes=(material / 'installed-notes.json').relative_to(output).as_posix())
                 assert saved['LastSuccess']['ManifestSha256'] == changed['manifest_sha256'], changed
                 receipts[label] = changed
                 path = launch('relaunch', label=label + '-relaunch', candidate=candidate, candidate_version=version)
@@ -331,7 +340,8 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
                 receipts[label + '_relaunch'] = reopened
             verify_recovery_cases(receipts,
                 dict(target=old, manifest_sha256=digest(old_manifest_path)),
-                dict(target=new, manifest_sha256=target_identity['ManifestSha256'], **notes_package))
+                dict(target=new, files=new['files'], manifest_sha256=target_identity['ManifestSha256'], **notes_package),
+                output)
     elif scenario == 'tampered':
         assert not any(versions.glob('*/ArkDPS.Desktop.exe'))
     elif scenario == 'old_exit_failure':
