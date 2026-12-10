@@ -112,6 +112,7 @@ struct Lane {
     // One producer writes this cache line; only worker reads diagnostic mirrors.
     struct alignas(64) ProducerCounts {
         std::atomic<std::uint64_t> records{0}, bytes{0}, peak_records{0}, peak_bytes{0}, uncertain_records{0};
+        std::atomic<std::uint64_t> ordinary_cold_edges{0};
     } submitted;
     // Only worker writes this cache line; producer reads reclamation mirrors.
     struct alignas(64) ConsumerCounts {
@@ -126,6 +127,7 @@ struct LaneMetricSnapshot {
     unsigned generation=0;
     std::uint64_t submitted=0, consumed=0, submitted_bytes=0, consumed_bytes=0;
     std::uint64_t peak_records=0, peak_bytes=0, age_samples=0, uncertain_records=0;
+    std::uint64_t ordinary_cold_edges=0;
     bool consistent=false, age_available=false;
     std::optional<std::uint64_t> resident_records, resident_bytes, last_age, maximum_age, observed_pending_age;
 };
@@ -147,6 +149,7 @@ inline LaneMetricSnapshot lane_metric_snapshot(const Lane& lane, bool timing_ena
     result.submitted_bytes=lane.submitted.bytes.load(std::memory_order_acquire);
     result.consumed_bytes=lane.consumed.bytes.load(std::memory_order_relaxed);
     result.uncertain_records=lane.submitted.uncertain_records.load(std::memory_order_relaxed);
+    result.ordinary_cold_edges=lane.submitted.ordinary_cold_edges.load(std::memory_order_relaxed);
     result.consistent=result.submitted>=result.consumed && result.submitted_bytes>=result.consumed_bytes && result.uncertain_records<=result.submitted;
     if (result.consistent) {
         result.resident_records=result.submitted-result.consumed;
@@ -310,6 +313,11 @@ public:
         }
         if(header.capture_concurrent)lane.submitted.uncertain_records.store(
             lane.submitted.uncertain_records.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+        // Producer-side mirror stays current even when replay is far behind.
+        // Forced, publication and explicit zero-finish projections have other causes.
+        if(header.cold_revision && !header.projection_candidate && !header.zero_finish_cold)
+            lane.submitted.ordinary_cold_edges.store(
+                lane.submitted.ordinary_cold_edges.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
         const auto records=lane.submitted.records.load(std::memory_order_relaxed)+1;
         const auto bytes=lane.submitted.bytes.load(std::memory_order_relaxed)+offset;
         lane.submitted.records.store(records,std::memory_order_relaxed);
@@ -419,6 +427,7 @@ public:
         if (lane.worker_thread_handle) { CloseHandle(lane.worker_thread_handle); lane.worker_thread_handle=nullptr; }
         // This slot's metrics now belong only to its next birth/generation.
         lane.submitted.uncertain_records.store(0,std::memory_order_relaxed);
+        lane.submitted.ordinary_cold_edges.store(0,std::memory_order_relaxed);
         lane.submitted.records.store(0,std::memory_order_relaxed); lane.submitted.bytes.store(0,std::memory_order_relaxed);
         lane.submitted.peak_records.store(0,std::memory_order_relaxed); lane.submitted.peak_bytes.store(0,std::memory_order_relaxed);
         lane.consumed.records.store(0,std::memory_order_relaxed); lane.consumed.bytes.store(0,std::memory_order_relaxed);
@@ -491,6 +500,7 @@ public:
             if(lane->worker_thread_handle)CloseHandle(lane->worker_thread_handle);
             lane->worker_thread_handle=nullptr;lane->worker_handle_tid=0;lane->worker_handle_birth=0;
             lane->submitted.uncertain_records.store(0,std::memory_order_relaxed);
+            lane->submitted.ordinary_cold_edges.store(0,std::memory_order_relaxed);
             lane->submitted.records.store(0,std::memory_order_relaxed);lane->submitted.bytes.store(0,std::memory_order_relaxed);
             lane->submitted.peak_records.store(0,std::memory_order_relaxed);lane->submitted.peak_bytes.store(0,std::memory_order_relaxed);
             lane->consumed.records.store(0,std::memory_order_relaxed);lane->consumed.bytes.store(0,std::memory_order_relaxed);

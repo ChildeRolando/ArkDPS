@@ -617,6 +617,10 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         clean = dict(available=True, lane=row['lane'], thread_birth=birth,
                      counter_snapshot_consistent=row['counter_snapshot_consistent'], queue_age_available=row['queue_age_available'])
         clean.update((key, row[key]) for key in lane_numbers + nullable)
+        # Older producers have no cold-path count. With split counter reads,
+        # retain the other lane metrics even if this individual count is unusable.
+        if integer(row.get('ordinary_cold_edges'), row['captured_records']):
+            clean['ordinary_cold_edges'] = row['ordinary_cold_edges']
         result['lane_metrics'].append(clean); by_lane[row['lane']] = clean
     timing = data.get('callback_timing')
     if type(timing) is dict and timing.get('available') is False and timing.get('reason') in ('unsupported_semantics', 'invalid_samples'):
