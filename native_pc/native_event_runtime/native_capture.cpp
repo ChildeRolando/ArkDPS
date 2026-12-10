@@ -105,22 +105,29 @@ Error capture_string(const Field& field, std::uintptr_t address, Writer& writer,
     std::size_t bytes = 0; std::uint32_t text_offset = 0;
     auto finish = [&](Error original) noexcept -> Error {
         const auto failed_address = writer.attempted_address; const auto failed_size = writer.attempted_size;
-        std::uintptr_t after_class = 0; std::int32_t after_length = 0;
+        std::uintptr_t after_class = 0;
         if (has_class) {
             const auto error = writer.raw(address, &after_class, 8);
             if (error != Error::ok) return error == Error::bounds ? error : Error::changed_guard;
             if (after_class != klass) return Error::changed_guard;
         }
         if (has_length) {
-            const auto error = writer.raw(length_address, &after_length, 4);
+            // The length is immediately followed by UTF-16 units. Re-read
+            // exactly the observed ranges at close and check both openings.
+            std::array<std::byte, sizeof(length) + max_string_units * 2> repeated;
+            const auto closing_bytes = has_text ? bytes : 0;
+            const auto error = writer.raw(length_address, repeated.data(), sizeof(length) + closing_bytes);
             if (error != Error::ok) return error == Error::bounds ? error : Error::changed_guard;
-            if (after_length != length) return Error::changed_guard;
-        }
-        std::array<std::byte, max_string_units * 2> repeated;
-        if (has_text && bytes) {
-            const auto error = writer.raw(text, repeated.data(), bytes);
-            if (error != Error::ok) return error == Error::bounds ? error : Error::changed_guard;
-            if (std::memcmp(writer.out.bytes.data() + text_offset, repeated.data(), bytes)) return Error::changed_guard;
+            if (std::memcmp(&length, repeated.data(), sizeof(length))) {
+                writer.attempted_size = sizeof(length);
+                return Error::changed_guard;
+            }
+            if (closing_bytes && std::memcmp(writer.out.bytes.data() + text_offset,
+                                              repeated.data() + sizeof(length), closing_bytes)) {
+                writer.attempted_address = text;
+                writer.attempted_size = static_cast<std::uint32_t>(closing_bytes);
+                return Error::changed_guard;
+            }
         }
         if (original != Error::ok) {
             writer.attempted_address = failed_address; writer.attempted_size = failed_size;
@@ -151,7 +158,7 @@ Error capture_string(const Field& field, std::uintptr_t address, Writer& writer,
 // invalidates every byte, rather than retaining a plausible partial roster.
 struct ProjectionWitness {
     std::uintptr_t address;
-    std::array<std::byte, max_element_bytes> bytes;
+    std::uint32_t offset;
     std::uint16_t size;
 };
 bool local_error(Error error) noexcept {
@@ -172,10 +179,11 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         if (size > max_element_bytes) return Error::bounds;
         auto& witness = witnesses[witness_count];
         witness.address = address; witness.size = static_cast<std::uint16_t>(size);
-        const auto error = writer.scalar(field, address, witness.bytes.data(), size);
+        witness.offset = writer.out.byte_count;
+        const auto error = writer.copy(field, address, size);
         if (error == Error::ok) {
             ++witness_count;
-            if (target && size) std::memcpy(target, witness.bytes.data(), size);
+            if (target && size) std::memcpy(target, writer.out.bytes.data() + witness.offset, size);
         }
         return error;
     };
@@ -183,13 +191,36 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         const auto failed_address = writer.attempted_address;
         const auto failed_size = writer.attempted_size;
         std::array<std::byte, max_element_bytes> repeated;
-        for (std::size_t i = 0; i < witness_count; ++i) {
-            const auto& witness = witnesses[i];
-            const auto error = writer.raw(witness.address, repeated.data(), witness.size);
+        for (std::size_t i = 0; i < witness_count;) {
+            // Coalesce only consecutive, touching witnesses in this node at close.
+            // Every opening already passed the range-overflow check in Writer::copy.
+            auto first = witnesses[i].address;
+            auto last = first + witnesses[i].size;
+            std::size_t end = i + 1;
+            while (end < witness_count) {
+                const auto& next = witnesses[end];
+                const auto next_end = next.address + next.size;
+                if (next.address > last || next_end < first) break;
+                const auto low = std::min(first, next.address);
+                const auto high = std::max(last, next_end);
+                if (high - low > repeated.size()) break;
+                first = low;
+                last = high;
+                ++end;
+            }
+            const auto error = writer.raw(first, repeated.data(), last - first);
             // A failed closing witness is never a row-local unavailable leaf:
             // there is no proof that already traversed pointers stayed valid.
             if (error != Error::ok) return error == Error::bounds ? error : Error::changed_guard;
-            if (std::memcmp(witness.bytes.data(), repeated.data(), witness.size)) return Error::changed_guard;
+            do {
+                const auto& opening = witnesses[i];
+                if (std::memcmp(writer.out.bytes.data() + opening.offset,
+                                repeated.data() + (opening.address - first), opening.size)) {
+                    writer.attempted_address = opening.address;
+                    writer.attempted_size = opening.size;
+                    return Error::changed_guard;
+                }
+            } while (++i < end);
         }
         if (original != Error::ok) {
             writer.attempted_address = failed_address; writer.attempted_size = failed_size;
