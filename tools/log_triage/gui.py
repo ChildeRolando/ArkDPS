@@ -37,6 +37,8 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import cli as _cli
+import discovery as _discovery
+import incident as _incident
 import rules as _rules
 import tailer as _tailer
 from analyser import analyser_from_config
@@ -45,6 +47,7 @@ STATIC_DIR = _HERE / 'static'
 DEFAULT_HOST = '127.0.0.1'
 DEFAULT_PORT = 8765
 FRESH_SECONDS = 120.0
+LIVE_STALE_SECONDS = 120.0
 
 
 # --------------------------------------------------------------- payloads
@@ -90,6 +93,154 @@ def capture_health(roots, *, now=None):
     return entries
 
 
+def _record_data(database, record_id):
+    item = database.record(record_id)
+    if item is None:
+        return None, None
+    try:
+        body = json.loads(item.get('text') or '{}')
+    except (TypeError, ValueError):
+        return item, None
+    return item, body if isinstance(body, dict) else None
+
+
+def live_status(database, captures=(), *, shell_desktop=None, watching=False,
+                now=None):
+    """Current package, run, process and last event time.
+
+    The first question at the front line was "which build is this, is the game
+    still writing?" — not "which rule fired". This block answers it from the
+    store and the watched directories, and says plainly when the current run
+    has no data instead of letting an old archive look live.
+    """
+    now = time.time() if now is None else now
+    with database._locked():
+        db = database.connection
+        totals = db.execute(
+            'SELECT COUNT(*) AS records, MAX(log_time) AS last_event, '
+            'MAX(ingested) AS last_ingest FROM raw').fetchone()
+        header = db.execute(
+            "SELECT id, run, log_time, part, line_no FROM raw "
+            "WHERE kind = 'log_header' "
+            "ORDER BY (log_time IS NULL), log_time DESC, id DESC LIMIT 1").fetchone()
+        runs = db.execute(
+            'SELECT run, COUNT(*) AS records, MIN(log_time) AS first_event, '
+            'MAX(log_time) AS last_event FROM raw '
+            'WHERE run IS NOT NULL AND log_time IS NOT NULL '
+            'GROUP BY run ORDER BY last_event DESC LIMIT 5').fetchall()
+        process_rows = db.execute(
+            "SELECT id, kind, log_time, utc, part, line_no FROM raw "
+            "WHERE kind IN ('game_fps', 'native_capture_pressure', "
+            "'native_performance_timing') "
+            "ORDER BY (log_time IS NULL), log_time DESC, id DESC LIMIT 12").fetchall()
+        fps_row = db.execute(
+            'SELECT log_time, utc, fps FROM raw '
+            'WHERE kind = \'game_fps\' AND fps IS NOT NULL '
+            'ORDER BY log_time DESC LIMIT 1').fetchone()
+        health_row = db.execute(
+            'SELECT log_time, utc, age_ms, gap_ms FROM raw '
+            "WHERE kind = 'capture_health' ORDER BY log_time DESC LIMIT 1").fetchone()
+        backlog_row = db.execute(
+            'SELECT log_time, utc, backlog, failure_code FROM raw '
+            'WHERE backlog IS NOT NULL ORDER BY log_time DESC LIMIT 1').fetchone()
+
+    build = None
+    if header is not None:
+        item, body = _record_data(database, header['id'])
+        data = (body or {}).get('data') or {}
+        info = data.get('build') or {}
+        build = {
+            'run': header['run'],
+            'version': info.get('version'),
+            'head': info.get('head'),
+            'protocol': info.get('protocol'),
+            'frida': info.get('frida'),
+            'desktop_run_id': data.get('desktop_run_id'),
+            'source': data.get('source'),
+            'utc': data.get('utc') or (item or {}).get('utc'),
+            'part': header['part'],
+            'line_no': header['line_no'],
+        }
+
+    process = None
+    for process_row in process_rows:
+        item, body = _record_data(database, process_row['id'])
+        data = (body or {}).get('data') or {}
+        capture = data.get('async_capture') or {}
+        pid = data.get('pid', capture.get('pid'))
+        created = data.get('process_created_filetime',
+                           capture.get('process_created_filetime'))
+        if pid is not None or created is not None:
+            process = {'pid': pid, 'created_filetime': created,
+                       'kind': process_row['kind'],
+                       'utc': (item or {}).get('utc'),
+                       'part': process_row['part'],
+                       'line_no': process_row['line_no']}
+            break
+
+    last_event = totals['last_event'] if totals else None
+    last_ingest = totals['last_ingest'] if totals else None
+    records = int(totals['records'] or 0) if totals else 0
+    age = None if last_event is None else max(0.0, now - float(last_event))
+    session = [{
+        'run': row['run'],
+        'records': int(row['records'] or 0),
+        'first_event': row['first_event'],
+        'last_event': row['last_event'],
+        'last_event_utc': _incident.iso(row['last_event']),
+        'active': bool(watching and row['last_event'] is not None
+                       and now - float(row['last_event']) < LIVE_STALE_SECONDS),
+    } for row in runs]
+
+    warning = None
+    fresh_captures = [entry for entry in captures if entry.get('fresh')]
+    if not records:
+        warning = {'code': 'no-data',
+                   'message': '数据库还没有任何记录：当前没有可排查的运行数据。'
+                              '确认游戏和采集端已经启动，并检查下方采集目录。'}
+    elif not watching:
+        when = _incident.iso(last_event) or '未知时间'
+        warning = {'code': 'history',
+                   'message': '只读模式：这是历史数据，最后一条事件在 %s。'
+                              '要跟踪当前运行，请用一键启动脚本重新打开控制台。' % when}
+    elif age is not None and age > LIVE_STALE_SECONDS:
+        warning = {'code': 'stale',
+                   'message': '当前运行已 %.0f 秒没有写入新事件（最后一条在 %s）；'
+                              '可能游戏已退出或采集端断开。'
+                              % (age, _incident.iso(last_event))}
+    elif captures and not fresh_captures:
+        warning = {'code': 'capture-stale',
+                   'message': '采集目录存在，但没有任何分片在最近 %d 秒内写入；'
+                              '当前运行没有数据。' % int(FRESH_SECONDS)}
+
+    return {
+        'build': build,
+        'run': (build or {}).get('run') or (session[0]['run'] if session else None),
+        'process': process,
+        'records': records,
+        'last_event': last_event,
+        'last_event_utc': _incident.iso(last_event),
+        'last_event_age_seconds': age,
+        'last_ingest': last_ingest,
+        'last_ingest_utc': _incident.iso(last_ingest),
+        'sessions': session,
+        'shell_desktop': str(shell_desktop) if shell_desktop else None,
+        'latest_fps': ({'at': fps_row['log_time'], 'at_utc': _incident.iso(fps_row['log_time']),
+                        'fps': fps_row['fps']} if fps_row is not None else None),
+        'latest_health': ({'at': health_row['log_time'],
+                           'at_utc': _incident.iso(health_row['log_time']),
+                           'age_ms': health_row['age_ms'],
+                           'gap_ms': health_row['gap_ms']}
+                          if health_row is not None else None),
+        'latest_backlog': ({'at': backlog_row['log_time'],
+                            'at_utc': _incident.iso(backlog_row['log_time']),
+                            'backlog': backlog_row['backlog'],
+                            'failure_code': backlog_row['failure_code']}
+                           if backlog_row is not None else None),
+        'warning': warning,
+    }
+
+
 def _agent_payload(analyser):
     if analyser is None:
         return None
@@ -113,7 +264,7 @@ def _agent_payload(analyser):
 
 
 def build_status(database, config, rules, analyser=None, *, captures=(),
-                 watching=False, started_at=None):
+                 watching=False, started_at=None, shell_desktop=None):
     """Everything the dashboard shows, in one JSON object."""
     rule_ids = [getattr(rule, 'id', rule) for rule in (rules or [])]
     analyse_rules = None
@@ -132,6 +283,7 @@ def build_status(database, config, rules, analyser=None, *, captures=(),
     except OSError:
         size_bytes, db_exists = 0, False
     uptime = None if started_at is None else max(0.0, time.monotonic() - started_at)
+    capture_entries = capture_health(captures) if captures else []
     return {
         'generated_at': time.time(),
         'uptime_seconds': uptime,
@@ -151,8 +303,11 @@ def build_status(database, config, rules, analyser=None, *, captures=(),
         'tags': dict(snap['agent_tags']),
         'rules_hit': dict(snap['rules_hit']),
         'agent': _agent_payload(analyser),
-        'captures': capture_health(captures) if captures else [],
+        'captures': capture_entries,
         'capture_roots': [str(root) for root in captures],
+        'shell_desktop': str(shell_desktop) if shell_desktop else None,
+        'live': live_status(database, capture_entries, shell_desktop=shell_desktop,
+                            watching=watching),
     }
 
 
@@ -193,11 +348,20 @@ def build_seed(database, kept_id, *, before=40, after=40, max_chars=4000,
     }
 
 
+def build_record(database, record_id, *, table='raw'):
+    """One raw record with its original text, for evidence expansion."""
+    item = database.record(record_id, table=table)
+    if item is None:
+        return None
+    item['part_name'] = Path(item['part']).name
+    return item
+
+
 class Runtime:
     """What the request handler reads; built once in ``main``."""
 
     def __init__(self, config, database, rules, *, captures=(), tailer=None,
-                 analyser=None):
+                 analyser=None, shell_desktop=None):
         self.config = config
         self.database = database
         self.rules = rules
@@ -205,12 +369,14 @@ class Runtime:
         self.tailer = tailer
         self.analyser = analyser
         self.watching = tailer is not None
+        self.shell_desktop = shell_desktop
         self.started_at = time.monotonic()
 
     def status(self):
         return build_status(self.database, self.config, self.rules,
                             self.analyser, captures=self.captures,
-                            watching=self.watching, started_at=self.started_at)
+                            watching=self.watching, started_at=self.started_at,
+                            shell_desktop=self.shell_desktop)
 
     def rules_payload(self):
         return {'rules': [rule.describe() for rule in self.rules]}
@@ -233,6 +399,18 @@ def _int_param(params, name, default, *, low=None, high=None):
 def _str_param(params, name, default='', *, limit=200):
     value = str(params.get(name, [default])[0]).strip()
     return value[:limit]
+
+
+def _float_param(params, name, default, *, low=None, high=None):
+    try:
+        value = float(params.get(name, [default])[0])
+    except (TypeError, ValueError):
+        value = float(default)
+    if low is not None:
+        value = max(low, value)
+    if high is not None:
+        value = min(high, value)
+    return value
 
 
 class ConsoleServer(ThreadingHTTPServer):
@@ -281,6 +459,26 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     return self._json(self.runtime.status())
                 if route == '/api/rules':
                     return self._json(self.runtime.rules_payload())
+                if route == '/api/incident':
+                    return self._json(_incident.build_incident(
+                        self.runtime.database,
+                        _str_param(params, 'q', limit=500),
+                        since=_incident.parse_time(_str_param(params, 'since')),
+                        until=_incident.parse_time(_str_param(params, 'until')),
+                        fps_threshold=_float_param(params, 'fps', 45.0,
+                                                   low=1.0, high=1000.0),
+                        backlog_threshold=_int_param(params, 'backlog', 10000,
+                                                     low=1, high=10 ** 9)))
+                match = re.fullmatch(r'/api/records/(\d+)', route)
+                if match:
+                    table = _str_param(params, 'table', 'raw')
+                    if table not in ('raw', 'kept'):
+                        table = 'raw'
+                    payload = build_record(self.runtime.database,
+                                           int(match.group(1)), table=table)
+                    if payload is None:
+                        return self._json({'ok': False, 'error': '没有这条记录'}, 404)
+                    return self._json(payload)
                 if route == '/api/seeds':
                     return self._json(build_seeds(
                         self.runtime.database,
@@ -393,11 +591,14 @@ def main(argv=None):
     config = _cli.load_config(args.config)
     rules = _rules.load_rules(config['rules'])
     captures, tailer, analyser = [], None, None
+    desktop = _discovery.shell_desktop()
 
     if args.no_watch:
-        # Read-only mode still shows the configured directories' health, but
-        # never runs discovery: an 8 s scan is not worth it for a viewer.
-        captures = [path for path in config['captures'] if Path(path).is_dir()]
+        # Read-only mode still shows the configured or discovered directories'
+        # health (including the redirected desktop), but never watches them.
+        captures = [path for path in
+                    _cli.resolve_captures(config, interactive=False)
+                    if Path(path).is_dir()]
         print('只读模式：不启动采集监视和分析器。', flush=True)
     else:
         captures = [path for path in
@@ -422,7 +623,8 @@ def main(argv=None):
                 on_error=lambda message: print(message, flush=True))
 
         runtime = Runtime(config, database, rules, captures=captures,
-                          tailer=tailer, analyser=analyser)
+                          tailer=tailer, analyser=analyser,
+                          shell_desktop=desktop)
         server, port = bind(args.host, args.port, runtime)
         ConsoleHandler.quiet = not args.verbose
         url = 'http://%s:%d/' % (args.host, port)

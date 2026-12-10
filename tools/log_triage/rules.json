@@ -119,6 +119,81 @@
         {"path": "data.code", "cmp": "in",
          "value": ["host_gap_source_preserved", "unclassified"]}
       ]
+    },
+    {
+      "id": "capture-health-stale",
+      "note": "采集样本已过期（age_ms ≥ 1500），玩家报「数据已过期」时的事件组。单次短重试（<1.5 s）不保留。",
+      "severity": "signal",
+      "kind": "capture_health",
+      "before": 10,
+      "after": 10,
+      "cluster_seconds": 8,
+      "where": [
+        {"path": "data.phase", "cmp": "eq", "value": "stale"},
+        {"path": "data.age_ms", "cmp": "gte", "value": 1500}
+      ]
+    },
+    {
+      "id": "capture-health-recovered",
+      "note": "采集从过期恢复，gap_ms ≥ 2000。与 stale 成对保留，恢复时刻才是「停了多久」的证据。",
+      "severity": "signal",
+      "kind": "capture_health",
+      "before": 10,
+      "after": 10,
+      "cluster_seconds": 8,
+      "where": [
+        {"path": "data.phase", "cmp": "eq", "value": "recovered"},
+        {"path": "data.gap_ms", "cmp": "gte", "value": 2000}
+      ]
+    },
+    {
+      "id": "capture-pressure-high",
+      "note": "原生采集积压 ≥ 10000 条边界。积压不必然导致掉帧，但掉帧时它是否同窗是证据。",
+      "severity": "signal",
+      "kind": ["native_capture_pressure", "native_performance_timing"],
+      "before": 5,
+      "after": 5,
+      "cluster_seconds": 8,
+      "where": [
+        {"path": "data.async_capture.captured_prefix_lag_records",
+         "cmp": "gte", "value": 10000}
+      ]
+    },
+    {
+      "id": "capture-pressure-failed",
+      "note": "原生采集上报 failure_code 非 0。",
+      "severity": "root-cause",
+      "kind": ["native_capture_pressure", "native_performance_timing"],
+      "before": 5,
+      "after": 5,
+      "cluster_seconds": 8,
+      "where": [
+        {"path": "data.async_capture.failure_code", "cmp": "gt", "value": 0}
+      ]
+    },
+    {
+      "id": "game-fps-critical",
+      "note": "DXGI 秒窗 FPS ≤ 30，严重掉帧或停帧。30–45 的持续低帧由现场查询按事件时间给出，不逐秒留存；同一段低帧只开一个事件组。",
+      "severity": "signal",
+      "kind": "game_fps",
+      "before": 0,
+      "after": 20,
+      "cluster_seconds": 12,
+      "where": [
+        {"path": "data.status", "cmp": "eq", "value": "ok"},
+        {"path": "data.fps", "cmp": "lte", "value": 30}
+      ]
+    },
+    {
+      "id": "game-fps-low-episode",
+      "note": "采集端上报的低帧区间（open/end/ongoing），自带最低 FPS、低于 30/45 的秒数、最差窗口和进程身份。中度持续低帧不靠单秒阈值。",
+      "severity": "signal",
+      "kind": "game_fps_low_episode",
+      "before": 5,
+      "after": 5,
+      "where": [
+        {"path": "data.state", "cmp": "in", "value": ["open", "ongoing", "end"]}
+      ]
     }
   ]
 }

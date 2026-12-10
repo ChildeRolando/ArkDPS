@@ -300,7 +300,7 @@ def discover(roots, *, max_depth=None, budget_seconds=8.0, on_error=None,
 #: Nothing else is searched, so startup stays predictable no matter how large
 #: the rest of the disk is. ``discover --roots`` or ``discover_roots`` in the
 #: config overrides it.
-DEFAULT_ROOTS = (
+_BASE_ROOTS = (
     '~/Desktop',
     'E:/Desktop',
     'D:/AgentWorkspaces/Multica/desktop-api.multica.ai',
@@ -308,17 +308,59 @@ DEFAULT_ROOTS = (
 )
 
 
+def shell_desktop():
+    """The desktop Windows actually uses, which is often redirected to E:.
+
+    ``~/Desktop`` is only ``%USERPROFILE%\\Desktop``; when the shell folder was
+    moved, that path can be empty while the real desktop lives elsewhere. The
+    frontline trial lost the current build for exactly this reason.
+    """
+    if os.name != 'nt':
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r'Software\Microsoft\Windows\CurrentVersion\Explorer'
+                r'\User Shell Folders') as key:
+            value, _kind = winreg.QueryValueEx(key, 'Desktop')
+        return Path(os.path.expandvars(str(value)))
+    except (OSError, ValueError):
+        return None
+
+
+def _default_root_values():
+    values = list(_BASE_ROOTS)
+    desktop = shell_desktop()
+    if desktop is not None:
+        values.insert(0, str(desktop))
+    return tuple(values)
+
+
+DEFAULT_ROOTS = _default_root_values()
+
+
 def default_roots():
-    """The four directories this machine keeps ArkDPS work in.
+    """The working directories this machine keeps ArkDPS builds in.
 
     Only existing directories are returned, so a machine without the E: drive
-    simply gets a shorter list rather than errors.
+    simply gets a shorter list rather than errors. The redirected shell desktop
+    is included explicitly instead of assuming ``~/Desktop``.
     """
     roots = []
+    seen = set()
     for item in DEFAULT_ROOTS:
         path = Path(item).expanduser()
-        if path.is_dir():
-            roots.append(path)
+        try:
+            if not path.is_dir():
+                continue
+            identity = os.path.normcase(str(path.resolve()))
+        except OSError:
+            continue
+        if identity in seen:
+            continue
+        seen.add(identity)
+        roots.append(path)
     return roots
 
 

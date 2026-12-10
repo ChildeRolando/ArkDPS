@@ -295,3 +295,99 @@ def test_console_clamps_query_parameters(console):
     listing = get_json(host, port, "/api/seeds?limit=99999&offset=-4")
     assert listing["filters"]["limit"] <= 1000
     assert listing["filters"]["offset"] == 0
+
+
+@pytest.fixture()
+def incident_console(tmp_path):
+    """A tiny round-10 low-FPS run for the symptom and raw-record endpoints."""
+    from datetime import datetime, timezone
+    from urllib.parse import quote
+
+    def stamp(at):
+        return datetime.fromtimestamp(at, tz=timezone.utc).isoformat(
+            timespec="milliseconds")
+
+    base = 1796903683.0
+    run = "wpf-20261208-100000-000000-" + "ef" * 16
+
+    def row(kind, data, at, line):
+        record = {"kind": kind, "data": data}
+        raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        return {
+            "sha": db.line_sha(raw), "run": run, "part": "p1",
+            "line_no": line, "kind": kind, "signal": kind,
+            "utc": stamp(at), "log_time": at, "raw": raw, "record": record,
+        }
+
+    records = [
+        row("log_header", {
+            "utc": stamp(base - 100), "source": "game_fps",
+            "build": {"version": "1.0.0-rc.60",
+                      "head": "117afdcd2b6acb3797940c858c807168f00e2ac8"},
+        }, base - 100, 1),
+        row("lifecycle_observation", {
+            "kind": "sample", "generation": 95,
+            "sample": {"frame": 1000, "observed_at": base, "paused": False,
+                       "autochess_context": {"round": 10}},
+        }, base, 2),
+    ]
+    line = 3
+    for offset, fps in ((10, 60.0), (20, 20.0), (21, 20.0), (22, 20.0)):
+        records.append(row("game_fps", {
+            "status": "ok", "fps": fps, "observed_at_utc": stamp(base + offset),
+            "duration_ms": 1000, "pid": 40272,
+            "process_created_filetime": 134413944496437447,
+        }, base + offset, line))
+        line += 1
+    records.append(row("lifecycle_observation", {
+        "kind": "sample", "generation": 95,
+        "sample": {"frame": 1100, "observed_at": base + 30, "paused": False,
+                   "autochess_context": {"round": 10}},
+    }, base + 30, line))
+    records[1]["round"] = 10
+    records[-1]["round"] = 10
+
+    database = db.TriageDB(tmp_path / "incident.db", raw_seconds=10 ** 9)
+    database.ingest(records)
+    runtime = gui.Runtime({"database": str(database.path)}, database, [],
+                          captures=[], tailer=None, analyser=None)
+    server = gui.ConsoleServer(("127.0.0.1", 0), gui.ConsoleHandler, runtime)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        yield database, host, port, base
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        database.close()
+
+
+def test_console_incident_and_raw_record(incident_console):
+    from urllib.parse import quote
+    _database, host, port, _base = incident_console
+
+    incident = get_json(host, port,
+                        "/api/incident?q=" + quote("第10回合 低帧"))
+    assert incident["summary"]["verdict"] == "low-fps"
+    assert incident["summary"]["low_fps_windows"] == 1
+    assert incident["window"]["source"] == "round"
+    sustained = [item for item in incident["fps_windows"] if item["sustained"]]
+    assert sustained and sustained[0]["seconds"] == 3
+    record_id = sustained[0]["raw_ids"][0]
+
+    record = get_json(host, port, "/api/records/%d?table=raw" % record_id)
+    assert record["kind"] == "game_fps"
+    assert record["verified"] is True
+    assert record["line_no"] >= 1
+    assert json.loads(record["text"])["data"]["fps"] == 20.0
+
+    status = get_json(host, port, "/api/status")
+    assert status["live"]["build"]["version"] == "1.0.0-rc.60"
+    assert status["live"]["warning"]["code"] == "history"
+
+    status, _kind, _data = request(host, port, "/api/records/999999")
+    assert status == 404
+    status, _kind, _data = request(host, port, "/api/records/1?table=nope")
+    assert status == 200  # unknown table falls back to raw, not an error path

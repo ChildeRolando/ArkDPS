@@ -125,7 +125,11 @@
   一条 seed + 上下文 = 一个“事件组”。
 - 规则命中只表示“值得保留”，**不表示一定是 bug**；`rules.json` 的 `severity` 是
   分诊优先级，不是结论。
-- `part` 是“构建名/文件名”，不是日志里的字段；`line_no` 是该分片内的行号。
+- `part` 是“构建名/文件名”，不是日志里的字段；`line_no` 是该分片内 **1-based** 行号，
+  与编辑器和验收回执一致。
+- `log_time` 是记录自己的**事件时间**，依次取 `utc`、`observed_at_utc`、
+  `window_end_utc`、生命周期样本的 `sample.observed_at`。它和 `ingested` 不同：导入旧
+  归档后，`ingested` 是今天，`log_time` 仍是当时。
 - `episode` / `context` 命令会自动解压并校验 SHA，直接看文本即可。
 
 ## 8. 调查方法
@@ -138,11 +142,14 @@ python tools/log_triage/cli.py episode 200 --table kept    # seed 及留存上�
 python tools/log_triage/cli.py context 200 --before 60 --after 60
 python tools/log_triage/cli.py search "battle_object_class_mismatch" --table raw --limit 50
 python tools/log_triage/cli.py search "gap" --table kept
+python tools/log_triage/cli.py incident 第10回合 卡顿 数据已过期   # 事件时间窗口 + 证据缺口
 ```
 
 同一份数据也可以开网页控制台看：`start-triage-gui.cmd`（或
 `python tools/log_triage/gui.py --open`）。事件组页的“上下文窗口”与 `context` 等价，
 “原始记录”把同一条记录格式化成缩进 JSON；`--no-watch` 用来只看已有数据库。
+“事件排查”页与 `incident` 命令同源：输入玩家症状或回合号，得到一条事件时间线，
+窗口和结论都引用分片行号，证据不足会直接列出缺口。
 
 `context` 按 seed 的 `part` + `line_no` 找到**原始记录**窗口并打印完整 JSON（单条超过
 `--max-chars` 才截断），是判断“日志原话”的首选。`raw` 只保留 30 分钟；过期后它会自动

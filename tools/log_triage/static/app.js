@@ -31,6 +31,9 @@ const state = {
   detailSig: '',
   detailTab: 'context',
   ctx: { before: 40, after: 40, maxChars: 4000 },
+  incident: null,
+  incidentQuery: '',
+  incidentBusy: false,
   last: { status: 0, recent: 0, seeds: 0, detail: 0 },
   inflight: new Set(),
   conn: 'connecting',
@@ -175,6 +178,11 @@ function noteError(label, err) {
 
 function parseHash() {
   const hash = location.hash || '#/status';
+  if (hash === '#/incident' || hash.startsWith('#/incident?')) {
+    const queryAt = hash.indexOf('?');
+    const params = new URLSearchParams(queryAt >= 0 ? hash.slice(queryAt + 1) : '');
+    return { view: 'incident', id: null, q: params.get('q') || '' };
+  }
   const seed = /^#\/seeds(?:\/(\d+))?$/.exec(hash);
   if (seed) return { view: 'seeds', id: seed[1] ? Number(seed[1]) : null };
   return { view: 'status', id: null };
@@ -186,17 +194,29 @@ function renderRoute() {
   state.seedId = route.id;
   $('#view-status').hidden = route.view !== 'status';
   $('#view-seeds').hidden = route.view !== 'seeds';
+  $('#view-incident').hidden = route.view !== 'incident';
   $$('.tab').forEach((tab) => {
     if (tab.dataset.view === route.view) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   });
-  document.title = route.view === 'seeds'
-    ? (route.id ? `事件组 #${route.id} · ArkDPS 日志分诊` : '事件组 · ArkDPS 日志分诊')
-    : '运行状态 · ArkDPS 日志分诊';
+  document.title = route.view === 'incident'
+    ? '事件排查 · ArkDPS 日志分诊'
+    : route.view === 'seeds'
+      ? (route.id ? `事件组 #${route.id} · ArkDPS 日志分诊` : '事件组 · ArkDPS 日志分诊')
+      : '运行状态 · ArkDPS 日志分诊';
 
   if (route.view === 'status') {
     loadStatus();
     loadRecent();
+  } else if (route.view === 'incident') {
+    if (route.q) {
+      $('#incident-q').value = route.q;
+      if (route.q !== state.incidentQuery) loadIncident(route.q);
+      else if (state.incident) renderIncident(state.incident);
+    } else if (state.incident) {
+      renderIncident(state.incident);
+    }
+    setConn('live', '实时');
   } else {
     loadSeeds();
     if (route.id) loadDetail(route.id);
@@ -361,9 +381,12 @@ function renderStorage(s) {
   const raw = node('div', 'storage-row');
   const rawLine = node('div', 'storage-line');
   const rawLeft = node('span');
+  const rawWindow = b.raw_seconds >= 365 * 86400
+    ? '长期'
+    : `${Math.round(b.raw_seconds / 60)} 分钟`;
   rawLeft.append('临时窗口 ',
     node('span', 'num', fmtBytes(b.raw_bytes)),
-    node('span', 'sub', ` · ${Math.round(b.raw_seconds / 60)} 分钟 · ${num(b.raw_records)} 条`));
+    node('span', 'sub', ` · ${rawWindow} · ${num(b.raw_records)} 条`));
   rawLine.append(rawLeft, node('span', 'sub', '按时间滚动'));
   raw.append(rawLine);
 
@@ -494,6 +517,107 @@ function renderStatusMeta(s) {
   $('#foot-db').textContent = s.database.path;
 }
 
+function fmtIso(value, withDate = false) {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return '—';
+  return withDate ? fmtDate(ms / 1000) : fmtClock(ms / 1000);
+}
+
+function shortRun(run) {
+  if (!run) return '—';
+  const parts = String(run).split('-');
+  if (parts.length >= 4) {
+    const date = parts[1] || '';
+    const time = parts[2] || '';
+    const tail = parts[parts.length - 1] || '';
+    return `${date.slice(4, 6)}-${date.slice(6, 8)} ${time.slice(0, 2)}:${time.slice(2, 4)}`
+         + ` · ${tail.slice(0, 8)}`;
+  }
+  return squeeze(run, 28);
+}
+
+function liveItem(label, value, sub) {
+  const row = node('div', 'live-item');
+  row.append(node('span', 'live-label', label), node('b', 'live-value', value));
+  if (sub) row.append(node('span', 'live-sub', sub));
+  return row;
+}
+
+function liveSignal(label, value, tone, sub) {
+  const row = node('span', 'live-signal');
+  if (tone) row.dataset.tone = tone;
+  row.append(node('span', 'live-label', label), node('b', null, value));
+  if (sub) row.append(node('span', 'live-sub', sub));
+  return row;
+}
+
+function renderLive(s) {
+  const host = $('#live-card');
+  host.replaceChildren();
+  const live = s.live;
+  if (!live) {
+    host.append(node('p', 'empty', '没有当前会话信息。'));
+    return;
+  }
+  const card = node('section', 'card live-card');
+  const head = node('header', 'card-head');
+  const active = live.sessions.some((row) => row.active);
+  const pill = node('span', 'pill',
+    active ? '运行中' : s.watching ? '无新数据' : '历史 / 只读');
+  pill.dataset.tone = active ? 'accent' : 'warn';
+  head.append(node('h2', null, '当前会话'), pill);
+  card.append(head);
+
+  if (live.warning) {
+    const warn = node('div', 'live-warning', live.warning.message);
+    warn.dataset.code = live.warning.code;
+    warn.setAttribute('role', 'status');
+    card.append(warn);
+  }
+
+  const build = live.build;
+  const grid = node('div', 'live-grid');
+  grid.append(
+    liveItem('包版本', build ? (build.version || '—') : '未找到 log_header',
+      build ? `commit ${build.head ? build.head.slice(0, 12) : '—'} · 构建 ${fmtIso(build.utc, true)}`
+            : '导入包含 log_header 的采集后可见'),
+    liveItem('运行', shortRun(live.run), live.run || '—'),
+    liveItem('进程', live.process ? `PID ${live.process.pid ?? '—'}` : '—',
+      live.process ? `${live.process.kind} · ${fmtIso(live.process.utc)}`
+                   : '最近记录未带进程身份'),
+    liveItem('最近事件', live.last_event ? relTime(live.last_event) : '—',
+      live.last_event_utc ? fmtIso(live.last_event_utc, true) : '还没有事件'),
+  );
+  if (s.shell_desktop) {
+    grid.append(liveItem('桌面（Shell）', s.shell_desktop, '重定向桌面已参与采集发现'));
+  }
+  card.append(grid);
+
+  const sig = node('div', 'live-signals');
+  if (live.latest_fps) {
+    const fps = Number(live.latest_fps.fps);
+    sig.append(liveSignal('最新 FPS', `${fps} FPS`,
+      fps < 45 ? 'warn' : 'ok', fmtIso(live.latest_fps.at_utc)));
+  }
+  if (live.latest_health) {
+    const age = live.latest_health.age_ms;
+    const gap = live.latest_health.gap_ms;
+    sig.append(liveSignal('采集年龄',
+      age == null ? '—' : `${age} ms`,
+      age != null && age >= 1500 ? 'warn' : 'ok',
+      gap == null ? '' : `恢复 gap ${gap} ms`));
+  }
+  if (live.latest_backlog) {
+    const backlog = Number(live.latest_backlog.backlog);
+    sig.append(liveSignal('采集积压', num(backlog),
+      backlog >= 10000 ? 'warn' : 'ok', fmtIso(live.latest_backlog.at_utc)));
+  }
+  sig.append(liveSignal('入库记录', num(live.records), null,
+    `最后入库 ${live.last_ingest ? relTime(live.last_ingest) : '—'}`));
+  card.append(sig);
+  host.append(card);
+}
+
 async function loadStatus() {
   if (state.inflight.has('status')) return;
   state.inflight.add('status');
@@ -501,6 +625,7 @@ async function loadStatus() {
     const payload = await api('/api/status');
     state.status = payload;
     state.last.status = Date.now();
+    renderLive(payload);
     renderKpis(payload);
     renderAgent(payload);
     renderStorage(payload);
@@ -1071,6 +1196,29 @@ function bindInputs() {
     search.select();
   });
 
+  const incidentForm = $('#incident-form');
+  incidentForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    loadIncident($('#incident-q').value.trim());
+  });
+  $$('#incident-form [data-query]').forEach((button) => {
+    button.addEventListener('click', () => {
+      $('#incident-q').value = button.dataset.query;
+      loadIncident(button.dataset.query);
+    });
+  });
+  $('#incident-result').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-record]');
+    if (!button) return;
+    openRecord(button.dataset.record, button.dataset.table || 'raw');
+  });
+
+  const dialog = $('#record-dialog');
+  $('#record-close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) setConn('paused', '已暂停');
     else {
@@ -1080,7 +1228,258 @@ function bindInputs() {
   });
 }
 
-/* --------------------------------------------------------------- clock */
+/* ------------------------------------------------------------ incident */
+
+const VERDICT_META = {
+  freeze:        { label: '游戏停帧已证实', tone: 'danger' },
+  'low-fps':     { label: '持续低帧已证实', tone: 'warn' },
+  'capture-stale': { label: '采集过期已证实', tone: 'info' },
+  insufficient:  { label: '证据不足', tone: null },
+};
+const SOURCE_LABEL = {
+  round: '按回合定位', anomaly: '按异常定位', explicit: '指定时间范围',
+  recent: '最近 5 分钟', empty: '空库',
+};
+
+function statChip(label, value) {
+  const chip = node('span', 'stat-chip');
+  chip.append(node('span', null, label), node('b', null, value));
+  return chip;
+}
+
+function rawLinks(ids, table = 'raw', limit = 4) {
+  const wrap = node('span', 'raw-links');
+  const list = ids || [];
+  for (const id of list.slice(0, limit)) {
+    const button = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'raw-link', textContent: `#${id}`,
+      title: '查看这条原始记录',
+    });
+    button.dataset.record = id;
+    button.dataset.table = table;
+    wrap.append(button);
+  }
+  if (list.length > limit) wrap.append(node('span', 'raw-more', `+${list.length - limit}`));
+  return wrap;
+}
+
+function dataTable(headers, rows) {
+  const table = node('table', 'table');
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  for (const label of headers) headRow.append(node('th', null, label));
+  thead.append(headRow);
+  const tbody = document.createElement('tbody');
+  for (const cells of rows) {
+    const tr = document.createElement('tr');
+    for (const cell of cells) {
+      const td = document.createElement('td');
+      if (cell instanceof Node) td.append(cell);
+      else td.textContent = cell == null ? '—' : String(cell);
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  return table;
+}
+
+function incidentCard(title, count, body) {
+  const card = node('section', 'card incident-block');
+  const head = node('header', 'card-head');
+  const h = node('h2', null, title);
+  head.append(h);
+  if (count != null) head.append(node('span', 'pill subtle', String(count)));
+  card.append(head, body);
+  return card;
+}
+
+function renderIncident(data) {
+  state.incident = data;
+  const host = $('#incident-result');
+  host.replaceChildren();
+  const summary = data.summary;
+  const meta = $('#incident-meta');
+  if (!summary) {
+    $('#incident-meta').textContent = '';
+    const card = node('section', 'card incident-block');
+    card.append(node('h2', null, '无法定位'));
+    const list = node('ul', 'gap-list');
+    for (const gap of data.gaps || ['没有可用的排查结果。']) {
+      list.append(node('li', null, gap));
+    }
+    card.append(list);
+    host.append(card);
+    return;
+  }
+
+  const win = data.window || {};
+  meta.textContent = `更新于 ${fmtClock(Date.now() / 1000)} · ${num(summary.records)} 条记录`
+    + (summary.table === 'kept' ? ' · raw 已过期，使用留存副本' : '');
+
+  const metaInfo = VERDICT_META[summary.verdict] || VERDICT_META.insufficient;
+  const verdict = node('section', 'card incident-verdict');
+  verdict.dataset.verdict = summary.verdict;
+  const row = node('div', 'verdict-row');
+  const badgeNode = node('span', 'verdict-badge', metaInfo.label);
+  if (metaInfo.tone) badgeNode.dataset.tone = metaInfo.tone;
+  row.append(badgeNode, node('h2', null, summary.headline || ''));
+  verdict.append(row);
+  verdict.append(node('p', 'verdict-meta',
+    `事件窗口 ${fmtIso(win.since_utc, true)} – ${fmtIso(win.until_utc, true)}`
+    + ` · ${SOURCE_LABEL[win.source] || win.source || '—'}`
+    + ` · ${num(summary.records)} 条记录`));
+  const chips = node('div', 'verdict-chips');
+  chips.append(
+    statChip('持续低帧', `${num(summary.low_fps_windows)} 段`),
+    statChip('低于 30 FPS', `${num(summary.low_fps_below_30_seconds)} 秒`),
+    statChip('单秒回落', `${num(summary.transient_dips)} 段`),
+    statChip('帧停', `${num(summary.frame_stalls)}`),
+    statChip('采集过期', `${num(summary.stale_pairs)} 对`),
+    statChip('最大 gap', summary.max_gap_ms ? `${num(summary.max_gap_ms)} ms` : '—'),
+    statChip('最大积压', summary.max_backlog == null ? '—' : num(summary.max_backlog)),
+  );
+  verdict.append(chips);
+  host.append(verdict);
+
+  const sustained = (data.fps_windows || []).filter((item) => item.sustained);
+  if (sustained.length) {
+    const rows = sustained.map((item) => [
+      `${fmtIso(item.start_utc)} – ${fmtIso(item.end_utc)}`,
+      `${item.seconds} 秒`,
+      `${item.min_fps}`,
+      `${item.median_fps}`,
+      `${item.below_30 || 0} 秒`,
+      rawLinks(item.raw_ids),
+    ]);
+    host.append(incidentCard('持续低帧窗口', `${sustained.length} 段`,
+      dataTable(['时间', '时长', '最低 FPS', '中位 FPS', '低于 30', '原始记录'], rows)));
+  }
+
+  const transient = (data.fps_windows || []).filter((item) => !item.sustained);
+  if (transient.length) {
+    const fold = document.createElement('details');
+    fold.className = 'card incident-block';
+    const summaryNode = document.createElement('summary');
+    summaryNode.textContent = `普通回落 ${transient.length} 段（单秒或接近正常，未升级为异常窗口）`;
+    fold.append(summaryNode);
+    const rows = transient.map((item) => [
+      `${fmtIso(item.start_utc)} – ${fmtIso(item.end_utc)}`,
+      `${item.seconds} 秒`,
+      `${item.min_fps}`,
+      rawLinks(item.raw_ids, 'raw', 3),
+    ]);
+    fold.append(dataTable(['时间', '时长', '最低 FPS', '原始记录'], rows));
+    host.append(fold);
+  }
+
+  if ((data.frame_stalls || []).length) {
+    const rows = data.frame_stalls.map((item) => [
+      `${fmtIso(item.start_utc)} – ${fmtIso(item.end_utc)}`,
+      `frame ${item.frame}`,
+      `${item.duration_seconds} 秒`,
+      `${item.samples}`,
+      item.fps_overlap ? '是' : '否',
+      rawLinks(item.raw_ids),
+    ]);
+    host.append(incidentCard('采样帧停住', `${data.frame_stalls.length} 段`,
+      dataTable(['时间', '帧号', '时长', '样本', '与低帧同窗', '原始记录'], rows)));
+  }
+
+  if ((data.health_pairs || []).length) {
+    const rows = data.health_pairs.map((item) => [
+      `${fmtIso(item.start_utc)} → ${item.end_utc ? fmtIso(item.end_utc) : '未恢复'}`,
+      `${item.max_age_ms} ms`,
+      item.gap_ms == null ? '—' : `${item.gap_ms} ms`,
+      item.retry_count == null ? '—' : String(item.retry_count),
+      rawLinks([item.stale_id, item.recovered_id].filter((id) => id != null)),
+    ]);
+    host.append(incidentCard('采集样本过期', `${data.health_pairs.length} 对`,
+      dataTable(['过期 → 恢复', '最大 age', '恢复 gap', '重试', '原始记录'], rows)));
+  }
+
+  if ((data.pressure || []).length) {
+    const spikes = data.pressure;
+    const rows = spikes.slice(0, 20).map((item) => [
+      fmtIso(item.at_utc),
+      num(item.backlog),
+      item.failure_code == null ? '—' : String(item.failure_code),
+      rawLinks([item.id]),
+    ]);
+    const body = dataTable(['时间', '积压边界', 'failure_code', '原始记录'], rows);
+    if (spikes.length > 20) body.append(node('p', 'list-meta', `另有 ${spikes.length - 20} 条，用 CLI --json 查看。`));
+    host.append(incidentCard('采集积压', `${spikes.length} 条`, body));
+  }
+
+  if ((data.timeline || []).length) {
+    const list = node('div', 'timeline');
+    for (const item of data.timeline.slice(0, 300)) {
+      const row = node('div', 'timeline-row');
+      row.dataset.kind = item.kind || '';
+      row.append(
+        node('time', 'timeline-time', fmtIso(item.at_utc)),
+        node('span', 'timeline-kind', item.kind || '—'),
+        node('span', 'timeline-summary', item.summary || ''),
+      );
+      if (item.id != null) row.append(rawLinks([item.id], item.table || 'raw', 1));
+      list.append(row);
+    }
+    if (data.timeline.length > 300) {
+      list.append(node('p', 'list-meta', `另有 ${data.timeline.length - 300} 条，用 CLI --json 查看完整时间线。`));
+    }
+    host.append(incidentCard('事件时间线', `${data.timeline.length} 条`, list));
+  }
+
+  if ((data.gaps || []).length) {
+    const list = node('ul', 'gap-list');
+    for (const gap of data.gaps) list.append(node('li', null, gap));
+    host.append(incidentCard('证据缺口', null, list));
+  }
+}
+
+function setIncidentHash(query) {
+  const next = '#/incident' + (query ? `?q=${encodeURIComponent(query)}` : '');
+  if (location.hash !== next) history.replaceState(null, '', next);
+}
+
+async function loadIncident(query) {
+  if (state.incidentBusy) return;
+  state.incidentBusy = true;
+  state.incidentQuery = query;
+  setIncidentHash(query);
+  $('#incident-meta').textContent = '正在按事件时间排查…';
+  try {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    const data = await api(`/api/incident?${params}`);
+    renderIncident(data);
+    setConn('live', '实时');
+  } catch (err) {
+    noteError('事件排查', err);
+  } finally {
+    state.incidentBusy = false;
+  }
+}
+
+async function openRecord(id, table = 'raw') {
+  const dialog = $('#record-dialog');
+  $('#record-title').textContent = `原始记录 #${id}`;
+  $('#record-meta').textContent = '加载中…';
+  $('#record-text').textContent = '';
+  if (!dialog.open) dialog.showModal();
+  try {
+    const rec = await api(`/api/records/${id}?table=${encodeURIComponent(table)}`);
+    $('#record-title').textContent = `原始记录 #${id} · ${rec.kind || '—'}`;
+    const where = `${rec.part_name || rec.part || '—'}:${rec.line_no ?? '—'}`;
+    $('#record-meta').textContent = `${where} · SHA ${rec.sha ? rec.sha.slice(0, 12) : '—'}`
+      + ` · ${rec.verified ? '校验通过' : '校验失败'}`;
+    $('#record-text').textContent = rec.text || '';
+  } catch (err) {
+    $('#record-meta').textContent = `读取失败：${err.message}`;
+  }
+}
+
+
 
 function tick() {
   if (document.hidden) return;

@@ -44,13 +44,20 @@ python tools\log_triage\gui.py --open
 `static/` 下的原生 HTML/CSS/JS，不引 CDN 或外部字体，离线可用。Ctrl+C 同时停止监视、
 分析器和 HTTP 服务。
 
-- **运行状态**：扫描/入库/命中/留存计数，永久存储预算（报警线、上限、百分比），Agent
-  状态（空闲、正在分析的事件组与已用时间、本次判定/失败/跳过），每个采集目录的分片数、
-  大小、最近写入与活跃状态，以及最近的事件组。
+- **运行状态**：最上方是「当前会话」：包版本与 commit（来自 `log_header`）、运行 ID、
+  游戏进程 PID、最近事件时间、最新 FPS / 采集年龄 / 积压，以及 Windows 重定向后的
+  真实桌面路径。只读模式、库为空或超过 120 秒没有新事件时会明确警告，不让旧归档冒充
+  当前运行。其下是扫描/入库/命中/留存计数，永久存储预算（报警线、上限、百分比），
+  Agent 状态（空闲、正在分析的事件组与已用时间、本次判定/失败/跳过），每个采集目录的
+  分片数、大小、最近写入与活跃状态，以及最近的事件组。
 - **事件组**：左侧按标签（全部/待分析/根因/信号/噪音/未知）、规则和全文搜索筛选，
   `↑` `↓` 在列表中移动；右侧是单个 seed 的页面：元数据、Agent 判定（标签、置信度、
   cause/reason、前后窗口、耗时）、证据来源列表、关联事件组，以及「上下文窗口」「原始
   记录」两个页签。上下文页签可以改前后条数和单条上限（「全文」不截断）后重新加载。
+- **事件排查**：输入玩家原话（如「第 10 回合卡顿、数据已过期」）或回合号，按**事件时间**
+  给出 FPS、采样帧、采集年龄与积压的一条时间线；每条窗口都带分片行号，点开即可看原始
+  JSON。支持 `#/incident?q=…` 深链，方便把一次排查结果原样发给别人。见下文
+  [性能排查](#性能排查incident)。
 - **标记已解决**写 `kept.resolved`，与 `cli.py mark` 相同；控制台没有其它写操作。
 
 端口被占用时自动顺延到下一个（`--port` 指定起点，默认 8765）。默认只监听
@@ -62,6 +69,35 @@ python tools\log_triage\gui.py --no-watch --open
 
 页面每 2.5–6 秒轮询一次；事件组详情在未判定时 4 秒刷新、已判定后 12 秒刷新，浏览器
 标签页隐藏时暂停。新事件组的判定仍由后台分析器补上，控制台不阻塞读取。
+
+## 性能排查（incident）
+
+一线报障通常只有一句「第 10 回合卡顿，数据已过期」。`incident` 把这句话变成一次查询：
+
+```
+python tools\log_triage\cli.py incident 第10回合 卡顿 数据已过期
+python tools\log_triage\cli.py incident 第13回合 --json
+python tools\log_triage\cli.py incident --since 2026-12-10T12:04:00+00:00 --until 2026-12-10T12:09:00+00:00
+```
+
+- **按事件时间**：窗口优先用 `autochess_context.round`；没有回合号时用最近的 FPS/采集
+  异常窗口；`--since` / `--until` 可显式指定。时间线按记录自己的时间
+  （`utc` / `observed_at_utc` / `window_end_utc` / `sample.observed_at`）排序，不用入库
+  时间；导入旧归档也不会把时间线压成一团。
+- **持续 vs 单次**：低于阈值的连续秒窗中，≥3 秒且最低 ≤40 FPS 才算「持续低帧窗口」；
+  单秒或 41–44 FPS 的小幅回落仍显示在时间线里，但只作普通记录，不升级为异常窗口。
+- **结论分级**：帧号停住且与低帧同窗 → `freeze`（游戏停帧已证实）；有持续低帧 →
+  `low-fps`；只有过期/恢复对 → `capture-stale`；证据不足 → `insufficient`。
+- **证据缺口**：每次都写明日志能证明什么、不能证明什么。采集/桥接层和游戏帧计数能证明
+  「停帧已发生」，但**不能**定位具体阻塞在哪个游戏函数；积压与低帧同窗只说明相关，不说明
+  因果。归档后的低帧还会对照同秒的预留/处理/发布水位。
+- 回合窗口在回合结束后保留 30 秒尾部（不跨入下一回合），覆盖归档后、退场前的低帧与
+  积压；回合不存在时直接报「没有该回合」并列出可用回合，不会悄悄拿别的时段回答。
+- 每条异常引用 `part` 与 **1-based** 行号；原始记录同时给出 SHA-256 校验结果，可在
+  控制台点开或由 `context` 命令读取全文。`--fps-threshold`（默认 45）和 `--backlog`
+  （默认 10000）只影响本次查询。
+
+`raw` 过期后同一查询会自动改用 `kept` 副本，并在结果中标注「时间线可能不完整」。
 
 ## 两个区域
 
@@ -145,10 +181,11 @@ ArkDPS 日志分诊
 
 ### 发现的范围与代价
 
-默认只搜这四处，其它位置不扫：
+默认搜索实际桌面加几个常见工作目录，其它位置不扫：
 
-- `~/Desktop`（C 盘桌面）
-- `E:\Desktop`
+- Windows Shell 的桌面（注册表 `User Shell Folders\Desktop`）。它可能是 `E:\Desktop`，
+  也可能重定向到别处；一线试用就是因为假设 `%USERPROFILE%\Desktop` 而漏掉了当前构建。
+- `~/Desktop`（兼容没有重定向的环境；与上面重复时自动去重）
 - `D:\AgentWorkspaces\Multica\desktop-api.multica.ai`（multica 工作目录）
 - `E:\文档\ChatGPT\ArkDPS`（claude / codex 工作目录）
 
@@ -183,8 +220,11 @@ multica 工作目录下几百个任务 checkout 扫不完，但不会拖住其�
 被改名、数据库被重建、目录被搬走之后，用 `import --rescan` 从头重读是安全的——已入库
 的记录会被唯一约束挡掉，不会重复。
 
-记录还带 `log_time`（来自日志自身的 `utc`）。实测只有少数记录带时间戳（一次 8,055 条里
-238 条），所以它用于排序与排查，不作为去重的唯一依据。
+记录还带 `log_time`（**事件时间**，不是入库时间）：优先取 `utc`，其次
+`observed_at_utc` / `window_end_utc`，生命周期样本再取 `sample.observed_at`。FPS 和
+生命周期记录大多没有顶层 `utc`，只按 `utc` 排序会把它们全部落到时间线末尾。实测一次
+8,055 条里只有 238 条带顶层 `utc`，所以 `log_time` 用于排序与排查，不作为去重的唯一
+依据。`line_no` 是**分片内 1-based 行号**，与编辑器和验收回执一致。
 
 ## 数据库在哪
 
@@ -256,7 +296,7 @@ codex mcp list          # 确认
 服务只用标准库（`sqlite3` 含 FTS5），任何 3.10+ 的 CPython 都能跑。选一个不随发行包
 更新而消失的解释器，不要用便携包内的 `python\python.exe`。
 
-工具：`search` / `episode` / `timeline` / `stats` / `promote` / `mark` / `alerts`。
+工具：`search` / `episode` / `timeline` / `incident` / `stats` / `promote` / `mark` / `alerts`。
 
 ## 命令
 
@@ -269,6 +309,8 @@ python tools\log_triage\cli.py stats            # 体积与预算
 python tools\log_triage\cli.py search "关键词"   # 检索留存（默认）；--table raw 检索最近窗口
 python tools\log_triage\cli.py episode 1085     # 某条留存记录的前后文，逐行显示 SHA 是否一致
 python tools\log_triage\cli.py context 1085 --before 60 --after 60   # 按 seed 行号取原始 JSON 全文
+python tools\log_triage\cli.py incident 第10回合 卡顿 数据已过期     # 按玩家症状与事件时间还原窗口
+python tools\log_triage\cli.py incident 第15回合 --json             # 完整结果（窗口、时间线、缺口）
 python tools\log_triage\cli.py promote 1085     # 手动把 raw 记录提升进留存
 python tools\log_triage\cli.py mark 12 13 --resolved
 python tools\log_triage\cli.py analyse          # 立即让 Agent 判定未标注的事件组
@@ -344,7 +386,22 @@ Agent 负责**调查**，给每个候选打标签并附上证据。所以 `only_
  "where": [{"path": "data.kind", "cmp": "eq", "value": "gap"}]}
 ```
 
-`cmp` 支持 `eq` / `in` / `contains` / `re` / `exists` / `absent`。路径用点分隔，数字段索引列表。
+`cmp` 支持 `eq` / `in` / `contains` / `re` / `exists` / `absent`，以及数值比较
+`gte` / `lte` / `gt` / `lt`。路径用点分隔，数字段索引列表。`kind` 可以是字符串，也可以
+是字符串数组——积压同时出现在 `native_capture_pressure` 和 `native_performance_timing`
+两种记录里，验收看到的 66,604 最大积压就在后者。可选字段：
+
+- `before` / `after`：这条规则命中时保留多少条前后文。FPS 单秒记录不需要 gap 那样的
+  200 行窗口，否则每个低帧秒都会拖进大量生命周期 JSON。
+- `cluster_seconds`：同一规则在此秒数内的连续命中只生成一个 seed，其余仍作为上下文
+  保留。15 秒低帧是一个事件组，不是 15 个。
+
+出厂的性能留存规则：`capture-health-stale`（age ≥1500 ms）、
+`capture-health-recovered`（gap ≥2000 ms）、`capture-pressure-high`（积压 ≥10000）、
+`capture-pressure-failed`（`failure_code` > 0）、`game-fps-critical`（`game_fps` 中
+fps ≤30）、`game-fps-low-episode`（新采集端的 `game_fps_low_episode` open/ongoing/end）。
+旧采集端只写 FPS 秒样本，`incident` 会从秒样本重建窗口；新采集端自带低帧区间时优先使用
+采集端记录。
 
 出厂规则来自断连调查中确认为真实信号的那些（`battle_object_class_mismatch`、
 `retained partial prefix`、`observer_error`、`native_hook_request_failed` 等）。

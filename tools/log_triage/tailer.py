@@ -24,7 +24,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from db import line_sha, signal_of
+from db import event_time_of, line_sha, metrics_of, signal_of
 
 CAPTURE_NAME = re.compile(
     r'(?P<run>wpf-\d{8}-\d{6}-\d{6}-[0-9a-f]{32})(?:-part-(?P<part>\d{6,}))?\.jsonl',
@@ -192,7 +192,10 @@ class Tailer:
                     cursor['offset'] = stream.tell()
                     cursor['line'] = line_no
                     continue
-                row = make_row(line, run=run, part=stored_part, line_no=line_no)
+                # Stored line numbers are 1-based, like an editor and like the
+                # acceptance citations; the cursor keeps counting lines read.
+                row = make_row(line, run=run, part=stored_part,
+                               line_no=line_no + 1)
                 line_no += 1
                 scannable += 1
                 cursor['offset'] = stream.tell()
@@ -279,10 +282,17 @@ def make_row(line, *, run, part, line_no):
     kind = record.get('kind')
     data = record.get('data')
     utc = None
-    if isinstance(data, dict) and isinstance(data.get('utc'), str):
-        utc = data['utc']
-    elif isinstance(record.get('utc'), str):
-        utc = record['utc']
+    for container in (record, data):
+        if not isinstance(container, dict):
+            continue
+        for key in ('utc', 'observed_at_utc', 'window_end_utc'):
+            stamp = container.get(key)
+            if isinstance(stamp, str) and stamp:
+                utc = stamp
+                break
+        if utc:
+            break
+    metrics = metrics_of(kind, data)
     return {
         'sha': line_sha(body),
         'run': run,
@@ -291,7 +301,17 @@ def make_row(line, *, run, part, line_no):
         'kind': kind if isinstance(kind, str) else None,
         'signal': signal_of(kind, data),
         'utc': utc,
-        'log_time': parse_log_time(utc),
+        # Event time, not import time. FPS/lifecycle records only carry
+        # observed_at(_utc), so parse_log_time(utc) alone would leave them
+        # unsorted; event_time_of also reads those fields.
+        'log_time': event_time_of(record) or parse_log_time(utc),
+        'round': metrics['round'],
+        'frame': metrics['frame'],
+        'fps': metrics['fps'],
+        'age_ms': metrics['age_ms'],
+        'gap_ms': metrics['gap_ms'],
+        'backlog': metrics['backlog'],
+        'failure_code': metrics['failure_code'],
         'raw': body,
         'record': record,
     }

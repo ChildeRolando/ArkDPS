@@ -27,6 +27,7 @@ if str(_HERE) not in sys.path:
 
 import db as _db
 import discovery
+import incident
 import rules as _rules
 import selector
 from analyser import analyser_from_config
@@ -555,6 +556,112 @@ def cmd_context(args):
     return 0
 
 
+def _short_part(part):
+    text = str(part or '')
+    for separator in ('\\', '/'):
+        if separator in text:
+            text = text.rsplit(separator, 1)[-1]
+    return text
+
+
+def cmd_incident(args):
+    """Player symptom / round -> one event-time incident timeline."""
+    config = load_config(args.config)
+    text = ' '.join(args.query).strip()
+    with open_db(config) as database:
+        result = incident.build_incident(
+            database, text, since=incident.parse_time(args.since),
+            until=incident.parse_time(args.until),
+            fps_threshold=args.fps_threshold,
+            backlog_threshold=args.backlog)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get('summary') else 1
+    window = result.get('window') or {}
+    summary = result.get('summary') or {}
+    if not summary:
+        print('查询 %s' % (text or '（全部）'), flush=True)
+        for gap in result.get('gaps') or []:
+            print('  - %s' % gap, flush=True)
+        return 1
+    print('查询 %s' % (text or '（全部）'), flush=True)
+    print('窗口 %s – %s（%s，%s）' % (
+        window.get('since_utc'), window.get('until_utc'),
+        window.get('source'), summary.get('table')), flush=True)
+    print('结论 %s：%s' % (summary.get('verdict'), summary.get('headline')), flush=True)
+    print('  持续低帧 %s 段/%s 秒（<30 FPS：%s 秒）· 单秒回落 %s · '
+          '采集端区间 %s · 过期对 %s · 最大 gap %s ms · 最大积压 %s · 帧停 %s' % (
+              summary.get('low_fps_windows'), summary.get('low_fps_seconds'),
+              summary.get('low_fps_below_30_seconds'), summary.get('transient_dips'),
+              summary.get('fps_episodes'), summary.get('stale_pairs'),
+              summary.get('max_gap_ms'), summary.get('max_backlog'),
+              summary.get('frame_stalls')), flush=True)
+
+    windows = result.get('fps_windows') or []
+    sustained = [item for item in windows if item.get('sustained')]
+    transient = [item for item in windows if not item.get('sustained')]
+    if sustained:
+        print('\n持续低帧窗口（< %s FPS）' % summary.get('fps_threshold'), flush=True)
+        for item in sustained[:12]:
+            print('  %s – %s  %ss  最低 %s  中位 %s  raw %s' % (
+                item['start_utc'][11:23], item['end_utc'][11:23],
+                item['seconds'], item['min_fps'], item['median_fps'],
+                ','.join(str(value) for value in item['raw_ids'][:4])), flush=True)
+    if transient:
+        print('\n普通回落（未升级为异常窗口）', flush=True)
+        for item in transient[:12]:
+            print('  %s – %s  %ss  最低 %s  中位 %s  raw %s' % (
+                item['start_utc'][11:23], item['end_utc'][11:23],
+                item['seconds'], item['min_fps'], item['median_fps'],
+                ','.join(str(value) for value in item['raw_ids'][:4])), flush=True)
+    for item in (result.get('fps_episodes') or [])[:8]:
+        print('  采集端区间 %s – %s  state=%s 最低 %s  below30=%s below45=%s' % (
+            (item.get('start_utc') or '')[11:23], (item.get('end_utc') or '')[11:23],
+            ','.join(item.get('states') or []), item.get('minimum_fps'),
+            item.get('below_30'), item.get('below_45')), flush=True)
+
+    for item in (result.get('frame_stalls') or [])[:6]:
+        print('  帧停 %s – %s  frame=%s  %s 样本%s' % (
+            (item.get('start_utc') or '')[11:23], (item.get('end_utc') or '')[11:23],
+            item.get('frame'), item.get('duration_seconds'), item.get('samples')),
+            flush=True)
+
+    pairs = result.get('health_pairs') or []
+    if pairs:
+        print('\n采集过期', flush=True)
+        for item in pairs[:12]:
+            print('  %s → %s  age %s ms  gap %s ms  retry %s  raw %s → %s' % (
+                (item.get('start_utc') or '')[11:23],
+                (item.get('end_utc') or '未恢复')[11:23],
+                item.get('max_age_ms'), item.get('gap_ms'), item.get('retry_count'),
+                item.get('stale_id'), item.get('recovered_id')), flush=True)
+
+    spikes = result.get('pressure') or []
+    if spikes:
+        print('\n采集积压', flush=True)
+        for item in spikes[:8]:
+            print('  %s  backlog=%s failure=%s  raw %s' % (
+                (item.get('at_utc') or '')[11:23], item.get('backlog'),
+                item.get('failure_code'), item.get('id')), flush=True)
+
+    timeline = result.get('timeline') or []
+    if timeline:
+        print('\n时间线（事件时间，前 %d 条）' % min(40, len(timeline)), flush=True)
+        for item in timeline[:40]:
+            print('  %s %-30s %-52s raw %s %s:%s' % (
+                (item.get('at_utc') or '')[11:23], (item.get('kind') or '')[:30],
+                (item.get('summary') or '')[:52], item.get('id'),
+                _short_part(item.get('part')), item.get('line_no')), flush=True)
+        if len(timeline) > 40:
+            print('  … 另有 %d 条，用 --json 取完整时间线' % (len(timeline) - 40),
+                  flush=True)
+
+    print('\n证据缺口', flush=True)
+    for gap in result.get('gaps') or []:
+        print('  - %s' % gap, flush=True)
+    return 0
+
+
 def cmd_stats(args):
     config = load_config(args.config)
     with open_db(config) as database:
@@ -663,6 +770,19 @@ def build_parser():
     context.add_argument('--max-chars', type=int, default=4000,
                          help='单条原始记录的最大字符数，默认 4000')
     context.set_defaults(func=cmd_context)
+
+    scene = sub.add_parser(
+        'incident', help='从玩家症状/回合定位现场，按事件时间给出一条时间线')
+    scene.add_argument('query', nargs='*',
+                       help='例如：第10回合卡顿、数据已过期')
+    scene.add_argument('--since', help='事件时间起点，ISO 或 epoch 秒')
+    scene.add_argument('--until', help='事件时间终点，ISO 或 epoch 秒')
+    scene.add_argument('--fps-threshold', type=float, default=45.0,
+                       help='低帧阈值，默认 45')
+    scene.add_argument('--backlog', type=int, default=10000,
+                       help='积压阈值，默认 10000 条边界')
+    scene.add_argument('--json', action='store_true', help='输出完整 JSON')
+    scene.set_defaults(func=cmd_incident)
 
     stats = sub.add_parser('stats', help='体积与预算')
     stats.set_defaults(func=cmd_stats)

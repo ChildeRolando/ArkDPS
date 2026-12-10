@@ -42,19 +42,100 @@ COMPRESS_LEVEL = 6
 CONTEXT_BEFORE_DEFAULT = 200
 CONTEXT_AFTER_DEFAULT = 40
 
-_SIGNAL_FIELDS = ('code', 'error_type', 'reason', 'state', 'kind', 'previous')
+_SIGNAL_FIELDS = ('code', 'error_type', 'reason', 'state', 'kind', 'previous',
+                  'phase', 'status', 'fps', 'frame', 'round', 'age_ms', 'gap_ms')
 
 
-def compress(raw):
-    return zlib.compress(raw, COMPRESS_LEVEL)
+def _metric_int(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
-def decompress(body):
-    return zlib.decompress(body)
+def _metric_float(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
 
 
-def line_sha(raw):
-    return hashlib.sha256(raw).hexdigest()
+def metrics_of(kind, data):
+    """Numeric fields the performance/incident views filter on.
+
+    They are pulled out at ingest so a round or a stale sample is an indexed
+    column instead of a JSON substring search. The record body stays the source
+    of truth; these are projections, never edits.
+    """
+    metrics = {'round': None, 'frame': None, 'fps': None,
+               'age_ms': None, 'gap_ms': None, 'backlog': None,
+               'failure_code': None}
+    if not isinstance(data, dict):
+        return metrics
+    sample = data.get('sample')
+    context = data.get('autochess_context')
+    if isinstance(sample, dict):
+        metrics['frame'] = _metric_int(sample.get('frame'))
+        if isinstance(sample.get('autochess_context'), dict):
+            context = sample['autochess_context']
+    if isinstance(context, dict):
+        metrics['round'] = _metric_int(context.get('round'))
+    if metrics['round'] is None:
+        metrics['round'] = _metric_int(data.get('round'))
+    if kind == 'game_fps':
+        metrics['fps'] = _metric_float(data.get('fps'))
+    elif kind == 'capture_health':
+        metrics['age_ms'] = _metric_int(data.get('age_ms'))
+        metrics['gap_ms'] = _metric_int(data.get('gap_ms'))
+    # Both native_capture_pressure and native_performance_timing carry the
+    # async_capture block. The acceptance's largest observed backlog (66,604)
+    # sits in native_performance_timing, not in the pressure record.
+    async_capture = data.get('async_capture')
+    if isinstance(async_capture, dict):
+        metrics['backlog'] = _metric_int(
+            async_capture.get('captured_prefix_lag_records'))
+        metrics['failure_code'] = _metric_int(
+            async_capture.get('failure_code'))
+    return metrics
+
+
+def event_time_of(record):
+    """The best event-time epoch a record carries, for an event timeline.
+
+    The capture journal stamps few records with a top-level ``utc`` (238 of
+    8,055 in one measured run). FPS and lifecycle records instead carry
+    ``observed_at_utc`` / ``observed_at``; without those the record would be
+    ordered by import time, which is exactly the trap the frontline trial hit
+    when it imported an old incident.
+    """
+    if not isinstance(record, dict):
+        return None
+    data = record.get('data')
+    containers = [record]
+    if isinstance(data, dict):
+        containers.append(data)
+    for container in containers:
+        for key in ('utc', 'observed_at_utc', 'window_end_utc'):
+            stamp = container.get(key)
+            if isinstance(stamp, str) and stamp:
+                from tailer import parse_log_time
+                value = parse_log_time(stamp)
+                if value is not None:
+                    return value
+    if isinstance(data, dict):
+        sample = data.get('sample')
+        if isinstance(sample, dict):
+            value = sample.get('observed_at')
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+        value = data.get('observed_at')
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
 
 
 def signal_of(kind, data):
@@ -67,6 +148,20 @@ def signal_of(kind, data):
             value = data.get(name)
             if isinstance(value, (str, int)) and not isinstance(value, bool):
                 parts.append(str(value))
+        sample = data.get('sample')
+        if isinstance(sample, dict):
+            for name in ('frame', 'round', 'paused'):
+                value = sample.get(name)
+                if isinstance(value, (int, str)):
+                    parts.append(str(value))
+            context = sample.get('autochess_context')
+            if isinstance(context, dict) and context.get('round') is not None:
+                parts.append('round=%s' % context['round'])
+        pressure = data.get('async_capture')
+        if isinstance(pressure, dict):
+            lag = pressure.get('captured_prefix_lag_records')
+            if isinstance(lag, int) and not isinstance(lag, bool):
+                parts.append('backlog=%s' % lag)
         detail = data.get('read_error')
         if isinstance(detail, dict):
             parts.append(str(detail.get('type')))
@@ -84,6 +179,18 @@ def signal_of(kind, data):
     # full-text tokenizer.
     text = ' '.join(part for part in parts if part and part != 'None')
     return ' '.join(text.split())[:600]
+
+
+def compress(raw):
+    return zlib.compress(raw, COMPRESS_LEVEL)
+
+
+def decompress(body):
+    return zlib.decompress(body)
+
+
+def line_sha(raw):
+    return hashlib.sha256(raw).hexdigest()
 
 
 def parse_utc(record):
@@ -148,6 +255,13 @@ class TriageDB:
                 signal    TEXT,
                 utc       TEXT,
                 log_time  REAL,
+                round     INTEGER,
+                frame     INTEGER,
+                fps       REAL,
+                age_ms    INTEGER,
+                gap_ms    INTEGER,
+                backlog   INTEGER,
+                failure_code INTEGER,
                 ingested  REAL    NOT NULL,
                 raw_bytes INTEGER NOT NULL,
                 body      BLOB    NOT NULL,
@@ -166,6 +280,14 @@ class TriageDB:
                 kind      TEXT,
                 signal    TEXT,
                 utc       TEXT,
+                log_time  REAL,
+                round     INTEGER,
+                frame     INTEGER,
+                fps       REAL,
+                age_ms    INTEGER,
+                gap_ms    INTEGER,
+                backlog   INTEGER,
+                failure_code INTEGER,
                 ingested  REAL    NOT NULL,
                 raw_bytes INTEGER NOT NULL,
                 body      BLOB    NOT NULL,
@@ -231,15 +353,24 @@ class TriageDB:
         lose evidence.
         """
         raw_columns = self._columns('raw')
-        if 'log_time' not in raw_columns:
-            self.connection.execute('ALTER TABLE raw ADD COLUMN log_time REAL')
+        for column, decl in (('log_time', 'REAL'), ('round', 'INTEGER'),
+                             ('frame', 'INTEGER'), ('fps', 'REAL'),
+                             ('age_ms', 'INTEGER'), ('gap_ms', 'INTEGER'),
+                             ('backlog', 'INTEGER'), ('failure_code', 'INTEGER')):
+            if column not in raw_columns:
+                self.connection.execute(
+                    'ALTER TABLE raw ADD COLUMN %s %s' % (column, decl))
         kept_columns = self._columns('kept')
         for column, decl in (('agent_tag', 'TEXT'), ('agent_keep', 'INTEGER'),
                              ('agent_before', 'INTEGER'), ('agent_after', 'INTEGER'),
                              ('agent_reason', 'TEXT'), ('agent_arm', 'TEXT'),
                              ('agent_at', 'REAL'), ('agent_confidence', 'REAL'),
                              ('agent_evidence', 'TEXT'),
-                             ('seed', 'INTEGER NOT NULL DEFAULT 0')):
+                             ('seed', 'INTEGER NOT NULL DEFAULT 0'),
+                             ('log_time', 'REAL'), ('round', 'INTEGER'),
+                             ('frame', 'INTEGER'), ('fps', 'REAL'),
+                             ('age_ms', 'INTEGER'), ('gap_ms', 'INTEGER'),
+                             ('backlog', 'INTEGER'), ('failure_code', 'INTEGER')):
             if column not in kept_columns:
                 self.connection.execute(
                     'ALTER TABLE kept ADD COLUMN %s %s' % (column, decl))
@@ -247,10 +378,28 @@ class TriageDB:
         self.connection.executescript(
             """
             CREATE INDEX IF NOT EXISTS raw_log_time ON raw (log_time);
-            CREATE INDEX IF NOT EXISTS kept_seed     ON kept (seed);
-            CREATE INDEX IF NOT EXISTS kept_agent    ON kept (agent_at, seed);
+            CREATE INDEX IF NOT EXISTS raw_round    ON raw (round);
+            CREATE INDEX IF NOT EXISTS raw_event    ON raw (kind, log_time);
+            CREATE INDEX IF NOT EXISTS kept_seed    ON kept (seed);
+            CREATE INDEX IF NOT EXISTS kept_agent   ON kept (agent_at, seed);
+            CREATE INDEX IF NOT EXISTS kept_log_time ON kept (log_time);
+            CREATE INDEX IF NOT EXISTS kept_round   ON kept (round);
+            CREATE INDEX IF NOT EXISTS kept_event   ON kept (kind, log_time);
             """
         )
+        # Line numbers are 1-based from the tailer. Databases written by the
+        # earlier 0-based build are shifted once; the two-step offset avoids
+        # colliding with UNIQUE(part, line_no) while every row moves by one.
+        if self._get_state('line_no_base') != '1':
+            for table in ('raw', 'kept'):
+                count = self.connection.execute(
+                    'SELECT COUNT(*) FROM %s' % table).fetchone()[0]
+                if count:
+                    self.connection.execute(
+                        'UPDATE %s SET line_no = line_no + 1000000000' % table)
+                    self.connection.execute(
+                        'UPDATE %s SET line_no = line_no - 999999999' % table)
+            self._set_state('line_no_base', '1')
         self._set_state('schema_version', str(SCHEMA_VERSION))
 
     def _get_state(self, name, default=None):
@@ -410,10 +559,14 @@ class TriageDB:
                     cursor = db.execute(
                         'INSERT OR IGNORE INTO raw '
                         '(sha, run, part, line_no, kind, signal, utc, log_time, '
+                        'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
                         'ingested, raw_bytes, body) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
                          row['signal'], row['utc'], row.get('log_time'),
+                         row.get('round'), row.get('frame'), row.get('fps'),
+                         row.get('age_ms'), row.get('gap_ms'), row.get('backlog'),
+                         row.get('failure_code'),
                          now, len(raw), compress(raw)))
                     if cursor.rowcount:
                         inserted.append((cursor.lastrowid, row))
@@ -572,8 +725,10 @@ class TriageDB:
             try:
                 for raw_id in sorted(wanted):
                     row = db.execute(
-                        'SELECT sha, run, part, line_no, kind, signal, utc, ingested, '
-                        'raw_bytes, body FROM raw WHERE id = ?', (raw_id,)).fetchone()
+                        'SELECT sha, run, part, line_no, kind, signal, utc, log_time, '
+                        'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
+                        'ingested, raw_bytes, body FROM raw WHERE id = ?',
+                        (raw_id,)).fetchone()
                     if row is None:
                         continue
                     is_seed = raw_id in seed_ids
@@ -582,11 +737,16 @@ class TriageDB:
                     # them NULL so `rule` never overstates what fired.
                     cursor = db.execute(
                         'INSERT OR IGNORE INTO kept '
-                        '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, '
-                        'body, rule, note, seed, resolved, kept_at) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+                        '(sha, run, part, line_no, kind, signal, utc, log_time, '
+                        'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
+                        'ingested, raw_bytes, body, rule, note, seed, resolved, kept_at) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '
+                        '?, ?, ?, ?, ?, 0, ?)',
                         (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
-                         row['signal'], row['utc'], row['ingested'], row['raw_bytes'],
+                         row['signal'], row['utc'], row['log_time'], row['round'],
+                         row['frame'], row['fps'], row['age_ms'], row['gap_ms'],
+                         row['backlog'], row['failure_code'],
+                         row['ingested'], row['raw_bytes'],
                          row['body'], own_rule if is_seed else None,
                          own_note if is_seed else None, 1 if is_seed else 0, now))
                     count += cursor.rowcount
@@ -875,12 +1035,25 @@ class TriageDB:
                     'part': kept['part'], 'line_no': kept['line_no'],
                     'source': source, 'records': records}
 
-    def timeline(self, since=None, until=None, *, limit=500, table='kept'):
+    def timeline(self, since=None, until=None, *, limit=500, table='kept',
+                 by='ingest'):
+        """Rows ordered by import time or by the record's own event time.
+
+        ``by='event'`` uses ``log_time``, which is filled from the record's
+        ``utc`` / ``observed_at_utc`` / ``sample.observed_at`` at ingest. When
+        an old incident is imported later, import order and incident order are
+        hours apart; ordering by import time silently answers the wrong
+        question.
+        """
         with self._locked():
             if table not in ('kept', 'raw'):
                 raise ValueError('unknown table')
-            stamp = 'kept_at' if table == 'kept' else 'ingested'
-            sql = ('SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, %s AS at '
+            if by not in ('ingest', 'event'):
+                raise ValueError('by must be ingest or event')
+            stamp = ('log_time' if by == 'event'
+                     else 'kept_at' if table == 'kept' else 'ingested')
+            sql = ('SELECT id, run, part, line_no, kind, signal, utc, log_time, '
+                   'round, frame, fps, age_ms, backlog, raw_bytes, %s AS at '
                    'FROM %s' % (stamp, table))
             clauses, params = [], []
             if since is not None:
@@ -894,6 +1067,57 @@ class TriageDB:
             sql += ' ORDER BY %s LIMIT ?' % stamp
             params.append(int(limit))
             return [dict(row) for row in self.connection.execute(sql, params).fetchall()]
+
+    def event_range(self, since, until, *, kinds=None, table='raw', limit=4000):
+        """Records whose own clock falls in ``[since, until]``, decompressed.
+
+        Used by the incident view. Only the requested kinds are decoded: a
+        lifecycle sample is hundreds of kilobytes and the window may hold
+        seconds of them, so widening this query is a deliberate act.
+        """
+        with self._locked():
+            if table not in ('kept', 'raw'):
+                raise ValueError('unknown table')
+            sql = ('SELECT id, run, part, line_no, kind, signal, utc, log_time, '
+                   'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
+                   'raw_bytes, body '
+                   'FROM %s WHERE log_time BETWEEN ? AND ?' % table)
+            params = [float(since), float(until)]
+            if kinds:
+                kinds = list(kinds)
+                sql += ' AND kind IN (%s)' % ','.join('?' * len(kinds))
+                params.extend(kinds)
+            sql += ' ORDER BY log_time, id LIMIT ?'
+            params.append(int(limit))
+            records = []
+            for row in self.connection.execute(sql, params):
+                raw = decompress(row['body'])
+                item = dict(row)
+                item.pop('body', None)
+                item['text'] = raw.decode('utf-8', 'replace')
+                item['table'] = table
+                records.append(item)
+            return records
+
+    def record(self, record_id, *, table='raw'):
+        """One decompressed row plus its SHA, for the raw-record viewer."""
+        with self._locked():
+            if table not in ('kept', 'raw'):
+                raise ValueError('unknown table')
+            row = self.connection.execute(
+                'SELECT id, run, part, line_no, kind, signal, utc, log_time, '
+                'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
+                'raw_bytes, sha, body, ingested '
+                'FROM %s WHERE id = ?' % table, (int(record_id),)).fetchone()
+            if row is None:
+                return None
+            raw = decompress(row['body'])
+            item = dict(row)
+            item.pop('body', None)
+            item['verified'] = line_sha(raw) == row['sha']
+            item['text'] = raw.decode('utf-8', 'replace')
+            item['table'] = table
+            return item
 
     def stats(self):
         with self._locked():

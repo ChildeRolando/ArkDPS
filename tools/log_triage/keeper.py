@@ -32,6 +32,7 @@ class RuleSink:
         self.on_error = on_error
         self.pending = []
         self.kept_total = 0
+        self._last_seed = {}
 
     def __call__(self, inserted):
         """Keep every record a rule matched, in one merged pass.
@@ -42,19 +43,38 @@ class RuleSink:
         """
         seeds = []
         labels = {}
+        by_window = {}
         for raw_id, row in inserted:
             hits = _rules.matched_rules(self.rules, row['record'])
             if not hits:
                 continue
             rule = self._strongest(hits)
+            stamp = row.get('log_time')
+            cluster = rule.cluster_seconds
+            if cluster and stamp is not None:
+                previous = self._last_seed.get(rule.id)
+                if previous is not None and 0 <= stamp - previous < cluster:
+                    # Part of the episode already seeded a moment ago. It is
+                    # inside that seed's context window, so it is kept as
+                    # context without becoming a second event group.
+                    continue
+                self._last_seed[rule.id] = stamp
             seeds.append(raw_id)
+            before = self.before if rule.before is None else int(rule.before)
+            after = self.after if rule.after is None else int(rule.after)
+            by_window.setdefault((before, after), []).append(raw_id)
             labels[raw_id] = (rule.id, '; '.join(h.note for h in hits if h.note) or None)
         if not seeds:
             return 0
         self.db.bump('errors_found', len(seeds))
+        kept = 0
         try:
-            kept = self.db.keep_ids(seeds, before=self.before, after=self.after,
-                                    labels=labels)
+            # Rules may carry their own context size. Each group is one merged
+            # pass, so a run of low-FPS seconds becomes one episode instead of
+            # one copy per second.
+            for (before, after), group in by_window.items():
+                kept += self.db.keep_ids(group, before=before, after=after,
+                                         labels=labels)
         except Exception as exc:
             self._report(exc)
             return 0

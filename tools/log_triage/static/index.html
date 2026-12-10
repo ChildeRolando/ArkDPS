@@ -27,6 +27,7 @@
     <nav class="tabs" aria-label="视图">
       <a class="tab" href="#/status" data-view="status">运行状态</a>
       <a class="tab" href="#/seeds" data-view="seeds">事件组</a>
+      <a class="tab" href="#/incident" data-view="incident">事件排查</a>
     </nav>
 
     <div class="conn" id="conn" role="status" aria-live="polite" aria-atomic="true">
@@ -47,10 +48,12 @@
       <div class="view-head">
         <div>
           <h1 id="status-title">运行状态</h1>
-          <p class="lede">规则在写入路径上留存证据，分析 Agent 异步补标签。这里读的是同一条流水线。</p>
+          <p class="lede">先确认当前包、会话和日志是否还在写入，再看规则与 Agent；这里读的是同一条流水线。</p>
         </div>
         <p class="head-meta" id="status-meta" role="status" aria-live="polite" aria-atomic="true"></p>
       </div>
+
+      <div class="live-wrap" id="live-card" aria-live="polite"></div>
 
       <div class="kpi-grid" id="kpis"></div>
 
@@ -135,7 +138,49 @@
         <div class="card detail-card" id="seed-detail" role="region" aria-label="事件组详情" aria-live="polite"></div>
       </div>
     </section>
+
+    <!-- --------------------------------------------------------- incident -->
+    <section class="view" id="view-incident" hidden aria-labelledby="incident-title">
+      <div class="view-head">
+        <div>
+          <h1 id="incident-title">事件排查</h1>
+          <p class="lede">输入玩家症状或回合号。结果按事件时间排列 FPS、采样帧、采集年龄与积压；每条异常都引用分片行号，证据不足会直接写明。</p>
+        </div>
+        <p class="head-meta" id="incident-meta" role="status" aria-live="polite" aria-atomic="true"></p>
+      </div>
+
+      <form class="card incident-form" id="incident-form" role="search">
+        <label class="search incident-q">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4.2-4.2"></path>
+          </svg>
+          <input id="incident-q" type="search" autocomplete="off" spellcheck="false"
+                 placeholder="例如：第 10 回合卡顿、数据已过期" aria-label="玩家症状或回合号">
+        </label>
+        <button class="primary-btn" type="submit">开始排查</button>
+        <div class="incident-examples" role="group" aria-label="示例症状">
+          <button type="button" class="chip" data-query="第 10 回合卡顿 数据已过期">第 10 回合卡顿</button>
+          <button type="button" class="chip" data-query="第 13 回合卡顿">第 13 回合低帧</button>
+          <button type="button" class="chip" data-query="采集积压">采集积压</button>
+        </div>
+      </form>
+
+      <div class="incident-result" id="incident-result" aria-live="polite">
+        <p class="empty">输入症状后开始排查。没有回合号时，会按数据库内最近的异常窗口定位。</p>
+      </div>
+    </section>
   </main>
+
+  <dialog class="record-dialog" id="record-dialog" aria-labelledby="record-title">
+    <header class="record-head">
+      <div>
+        <h2 id="record-title">原始记录</h2>
+        <p class="record-meta" id="record-meta"></p>
+      </div>
+      <button type="button" class="ghost-btn" id="record-close">关闭</button>
+    </header>
+    <pre class="record-text" id="record-text" tabindex="0"></pre>
+  </dialog>
 
   <footer class="foot">
     <span>本地控制台，仅监听回环地址 · 数据库 <code id="foot-db">—</code></span>
