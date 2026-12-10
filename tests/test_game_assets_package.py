@@ -180,6 +180,30 @@ def verified_candidate(root):
     return candidate, result
 
 
+def test_display_version_only_update_keeps_asset_status_and_full_target_package_proof(tmp_path):
+    old, first = verified_candidate(tmp_path / 'inputs')
+    inputs, candidate = tmp_path / 'inputs', tmp_path / 'candidate'
+    target = dict(TARGET, version='next-display-version')
+    result = update_game_assets(target, [
+        lock(inputs, 'characters', 'characters', {OPERATOR: {'name': 'Verified name'}}),
+        lock(inputs, 'portrait.png', 'portrait', PNG, category='operator', id=OPERATOR),
+        lock(inputs, 'stages', 'stages', stage('Verified stage')),
+    ], candidate, previous_root=old,
+        expected={category: row['expected'] for category, row in first['coverage']['categories'].items()})
+    assert result['status'] == 'updated' and result['asset_status'] == 'unchanged'
+    assert result['version'] != first['version'] and not result['warnings']
+    receipt = stage_game_assets(tmp_path / 'installed', previous_root=old, candidate_root=candidate)
+    assert receipt['selection'] == 'candidate' and not receipt['rejected']
+    assert receipt['version'] == result['version']
+    # Asset comparison ignores display version; package proof must still reject
+    # a different full target even when all catalog/source/member bytes match.
+    rewrite(candidate, lambda header: header['target'].update(version='unbound-version'))
+    rejected = stage_game_assets(tmp_path / 'rejected', previous_root=old, candidate_root=candidate)
+    assert rejected['selection'] == 'previous_snapshot'
+    assert rejected['version'] == first['version']
+    assert 'verification' in rejected['rejected'][0]['reason']
+
+
 @pytest.mark.parametrize('fault', ['no_expected_manifest', 'missing_category', 'unknown_category',
     'missing_expected', 'wrong_category_status', 'wrong_total_status', 'duplicate_id',
     'unexpected_match', 'overlapping_conflict', 'missing_partition', 'missing_name',

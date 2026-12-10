@@ -31,6 +31,19 @@ def _digest(raw):
     return sha256(raw).hexdigest()
 
 
+def _asset_identity(header):
+    # The display version changes snapshot identity without changing the assets.
+    content = dict(header)
+    if isinstance(content.get('target'), dict):
+        content['target'] = {key: value for key, value in content['target'].items() if key != 'version'}
+        if isinstance(content.get('verification'), dict):
+            # Normalize the derived target fingerprint only for asset comparison.
+            # The installed proof still binds the complete target, including version.
+            content['verification'] = dict(content['verification'],
+                                           target_sha256=_digest(_bytes(content['target'])))
+    return _digest(_bytes(content))
+
+
 def _valid_id(category, native_id):
     if category == 'stage':
         return stage_id(native_id)
@@ -111,6 +124,7 @@ class _Previous:
         self.root = Path(root).resolve() if root is not None else None
         self.manifest = None
         self.version = ''
+        self.asset_identity = None
         self.values = {}
         self.origins = {}
         self.sources = {}
@@ -138,6 +152,7 @@ class _Previous:
         if _digest(raw) != snapshot.version:
             raise ValueError('previous asset manifest changed while reading')
         header = _json(raw)
+        asset_identity = _asset_identity(header)
 
         def member(name):
             content = _member(self.root, name).read_bytes()
@@ -217,14 +232,16 @@ class _Previous:
         reports = _merge_warning_reports([*header.get('warnings', []),
             *_missing(values, origins, {}, {'stage': stage_aliases}, set())])
         warnings = {_warn_key(warning) for warning in reports}
-        return dict(manifest=manifest, version=snapshot.version, values=values, origins=origins,
+        return dict(manifest=manifest, version=snapshot.version, asset_identity=asset_identity,
+                    values=values, origins=origins,
                     sources=sources, atlases=atlases, uncategorized_portraits=uncategorized,
                     warnings=warnings, warning_reports=reports, invalid=False)
 
     def fallback(self):
         return dict(kind='previous_snapshot' if self.manifest else 'empty_catalog',
                     path=str(self.root / self.manifest) if self.manifest else None,
-                    version=self.version or None, manifest_sha256=self.version or None)
+                    version=self.version or None, manifest_sha256=self.version or None,
+                    validation=dict(invalid=self.invalid, primary_invalid=self.primary_invalid))
 
 
 def _source_records(locks, previous, warnings):
@@ -771,6 +788,17 @@ def _validate_candidate(root, version, values, origins, records, portrait_locati
             unit = snapshot.resolve_unit(native_id)
             if (unit.name, unit.code, unit.description) != (value[0] or native_id, value[1], value[2]):
                 raise ValueError(f'inconsistent unit presentation: {native_id}')
+    return _asset_identity(header)
+
+
+def inspect_previous_snapshot(previous_root=None):
+    """Return the fallback identity selected by the same rules as candidate generation.
+
+    This read-only receipt includes an explicit empty catalog when no previous
+    snapshot can be used and the validation state that determines warnings.
+    Both come from the same read, as in candidate generation.
+    """
+    return _Previous(previous_root).fallback()
 
 
 def update_game_assets(target, sources, candidate_dir, *, expected=None, previous_root=None, revisions=None):
@@ -788,7 +816,8 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
         warnings.append(_warning('invalid_previous', ('catalog', None, ''), [],
                                  'previous primary manifest failed validation', 'previous_snapshot'))
     candidate = Path(candidate_dir).resolve()
-    result = dict(status='failed', target=target, version=None, path=None, manifest_sha256=None,
+    result = dict(status='failed', asset_status='failed', target=target, version=None, path=None,
+                  manifest_sha256=None,
                   fallback=previous.fallback(), sources={}, coverage=_coverage({}, {}, set(), set()),
                   differences={}, warnings=[], fallbacks=[], error=None)
     try:
@@ -827,10 +856,12 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
             staging = Path(temporary) / 'snapshot'
             version, portrait_locations = _write_candidate(
                 staging, target, values, origins, records, coverage, warnings, previous, loaded, verified)
-            _validate_candidate(staging, version, values, origins, records, portrait_locations)
+            asset_identity = _validate_candidate(staging, version, values, origins, records, portrait_locations)
             status = 'degraded' if warnings or coverage['status'] != 'verified' else (
                 'unchanged' if version == previous.version else 'updated')
-            receipt = dict(result, status=status, version=version, path=MANIFESTS[0],
+            asset_status = status if status == 'degraded' else (
+                'unchanged' if asset_identity == previous.asset_identity else 'updated')
+            receipt = dict(result, status=status, asset_status=asset_status, version=version, path=MANIFESTS[0],
                            manifest_sha256=version)
             portable = dict(receipt, fallback=dict(receipt['fallback'], path=previous.manifest))
             (staging / 'update-report.json').write_bytes(_bytes(portable))

@@ -135,6 +135,7 @@ def test_conflicts_retained_rows_and_partial_coverage(tmp_path):
                                 tmp_path / 'candidate', previous_root=old,
                                 expected={'operator': [OPERATOR], 'stage': [STAGE, 'missing']})
     assert result['status'] == 'degraded', result['error']
+    assert result['asset_status'] == 'degraded'
     assert result['fallback']['version'] == old_version
     assert result['coverage']['status'] == 'unverified'
     assert result['coverage']['categories']['operator']['conflicts'] == [OPERATOR]
@@ -156,6 +157,47 @@ def test_conflicts_retained_rows_and_partial_coverage(tmp_path):
     assert library.resolve_stage(STAGE).name == '当前关卡'
     assert library.resolve_stage('first').name == ''
     assert game_assets.load_snapshot(old).version == old_version
+
+
+@pytest.mark.parametrize('changed', ['display_version', 'resource_revision', 'source', 'content', 'coverage'])
+def test_asset_status_distinguishes_display_version_from_resource_evidence(tmp_path, changed):
+    target = dict(version='2.8.01', resource_revision='res-1', channel='CN')
+    sources = [lock(tmp_path, 'npc', 'units', {NPC: 'Owned NPC'}, category='npc'),
+               lock(tmp_path, 'portrait.png', 'portrait', PNG, category='npc', id=NPC)]
+    expected = {category: [NPC] if category == 'npc' else []
+                for category in ('operator', 'summon', 'enemy', 'device', 'npc', 'stage')}
+    old = tmp_path / 'old'
+    first = update_game_assets(target, sources, old, expected=expected)
+    assert first['status'] == first['asset_status'] == 'updated'
+    target['version'] = '2.8.02'
+    if changed == 'resource_revision':
+        target['resource_revision'] = 'res-2'
+    elif changed == 'source':
+        sources[0]['revision'] = 'fixture-v3'
+    elif changed == 'content':
+        sources[0] = lock(tmp_path, 'npc', 'units', {NPC: 'Updated NPC'}, category='npc')
+    elif changed == 'coverage':
+        expected['npc'] = []
+    candidate = tmp_path / 'candidate'
+    second = update_game_assets(target, sources, candidate, previous_root=old, expected=expected)
+    assert second['status'] == 'updated'
+    assert second['asset_status'] == ('unchanged' if changed == 'display_version' else 'updated')
+    assert second['manifest_sha256'] != first['manifest_sha256']
+    assert second['manifest_sha256'] == sha256((candidate / MANIFEST).read_bytes()).hexdigest()
+    assert second['coverage']['status'] == 'verified'
+    assert not second['warnings']
+    assert json.loads((candidate / MANIFEST).read_bytes())['target'] == target
+    assert json.loads((candidate / 'update-report.json').read_bytes())['asset_status'] == second['asset_status']
+    if changed in ('display_version', 'resource_revision', 'coverage'):
+        assert all(not entries for group in second['differences'].values() for entries in group.values())
+    if changed == 'display_version':
+        before = json.loads((old / MANIFEST).read_bytes())
+        after = json.loads((candidate / MANIFEST).read_bytes())
+        assert before['verification']['target_sha256'] != after['verification']['target_sha256']
+        assert before['verification']['fields'] == after['verification']['fields']
+        before['target']['version'] = target['version']
+        before['verification']['target_sha256'] = after['verification']['target_sha256']
+        assert before == after
 
 
 def test_reviewed_revision_overrides_priority_and_survives_later_omission(tmp_path):
@@ -858,6 +900,7 @@ def test_damaged_candidate_is_never_published(tmp_path, monkeypatch, old_availab
     candidate = tmp_path / 'candidate'
     result = update_game_assets(TARGET, [portrait, other, unverified], candidate, previous_root=old)
     assert result['status'] == 'failed'
+    assert result['asset_status'] == 'failed'
     assert not candidate.exists()
     assert result['fallback']['version'] == old_version
     assert result['fallback']['kind'] == ('previous_snapshot' if old_available else 'empty_catalog')
