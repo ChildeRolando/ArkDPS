@@ -25,7 +25,8 @@ from package_windows import (FRIDA_SERVER_LICENSE_NAME, UPDATE_PROTOCOL, archive
 from release_notes import NOTES_PATH, TEST_VERSION, generate_notes, json_bytes, sha256, version_key
 from test_battle_history import record
 from windows_manifest import require_admin_test_host, verify_executable_manifest
-from verify_update_system import saved_version, verify_notes_windows, verify_rollback_history
+from verify_update_system import (saved_version, verify_notes_content, verify_notes_windows,
+                                  verify_recovery_cases, verify_rollback_history)
 
 FULL_ASSET_ID = 987654321
 LAYERED_ASSET_ID = 987654322
@@ -182,6 +183,8 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
         assert not (versions.parent / 'selection.json').exists()
         receipts = {case: interrupted,
                     case + '_relaunch': require_result(launch('relaunch'), 'selected', old)}
+        verify_rollback_history(receipts[case + '_relaunch']['upgrade_history'],
+                                old['version'], digest(old_manifest_path))
     else:
         outcome = {'success': 'updated', 'failure': 'rolled_back', 'tampered': 'rejected',
                    'old_exit_failure': 'rolled_back'}[scenario]
@@ -193,9 +196,12 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
             with zipfile.ZipFile(target) as package:
                 target_identity = dict(Version=saved_version(new['version']),
                     ManifestSha256=sha256(package.read('ArkDPS/metadata/release.json')))
+                notes_bytes = package.read('ArkDPS/' + NOTES_PATH)
+            notes_package = dict(notes_sha256=sha256(notes_bytes), notes=json.loads(notes_bytes))
             assert updated_history['LastSuccess'] == target_identity, updated_history
             target_notices = [n for n in updated_history['Notices'] if n['Release'] == target_identity]
             assert len(target_notices) == 1 and not target_notices[0]['Read'], updated_history
+            verify_notes_content(target_notices[0]['Snapshot'], notes_package)
             preview_path = start_receipt.with_suffix('.preview.json')
             offline = read_receipt(start_receipt.with_suffix('.offline-notes.json'))
             if preview_path.is_file():
@@ -323,6 +329,9 @@ def verify_scenario(source, target, old, new, primary_digest, output, case, scen
                 assert len(reopened['upgrade_history']['Notices']) == len(saved['Notices']), reopened
                 assert reopened['upgrade_history']['Notices'][-1]['Read'], reopened
                 receipts[label + '_relaunch'] = reopened
+            verify_recovery_cases(receipts,
+                dict(target=old, manifest_sha256=digest(old_manifest_path)),
+                dict(target=new, manifest_sha256=target_identity['ManifestSha256'], **notes_package))
     elif scenario == 'tampered':
         assert not any(versions.glob('*/ArkDPS.Desktop.exe'))
     elif scenario == 'old_exit_failure':

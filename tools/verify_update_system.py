@@ -63,6 +63,37 @@ def verify_notes_interval(snapshot, source_version, target_version):
             'saved notes interval differs from package versions')
 
 
+def version_text(version):
+    text = f"{version['Major']}.{version['Minor']}.{version['Patch']}"
+    return text + (f"-rc.{version['Candidate']}" if version['Candidate'] else '')
+
+
+def verify_notes_content(snapshot, package):
+    """Compare saved bodies with independently verified target-package bytes."""
+    require(snapshot['Sha256'] == package['notes_sha256'], 'saved notes digest differs from target package')
+    source = release.notes.version_key(version_text(snapshot['From']))
+    target = release.notes.version_key(version_text(snapshot['Target']))
+    entries = [package['notes']['target'], *package['notes']['history']]
+    expected = [(saved_version(e['version']), e['body'], e.get('status') == 'withdrawn')
+                for e in sorted(entries, key=lambda e: release.notes.version_key(e['version']), reverse=True)
+                if source < release.notes.version_key(e['version']) <= target]
+    observed = [(e['Version'], e['Body'], e['Withdrawn']) for e in snapshot['Versions']]
+    require(observed == expected, 'saved notes bodies differ from target package')
+
+
+def verify_notes_rendered(window, snapshot):
+    # Match the per-version check in UpdateFixture.WriteNotesWindow, including
+    # unavailable bodies and legitimate public-history gaps.
+    text = window['rendered_text'].replace('\r\n', '\n')
+    for note in snapshot['Versions']:
+        heading = 'v' + version_text(note['Version']) + ('（已撤回）' if note['Withdrawn'] else '')
+        body = note['Body'] if note['Body'] is not None else '正文暂不可用'
+        require(heading in text and body.replace('\r\n', '\n') in text,
+                'notes window omitted a version or body')
+    require(all(gap.replace('\r\n', '\n') in text for gap in snapshot['Gaps']),
+            'notes window omitted a gap')
+
+
 def verify_notes_windows(preview, offline, snapshot, source_version, target_version, *, preview_required=True):
     """Bind rendered windows to the saved notice; rc.48 has no preview fixture."""
     verify_notes_interval(snapshot, source_version, target_version)
@@ -74,6 +105,7 @@ def verify_notes_windows(preview, offline, snapshot, source_version, target_vers
         require(window.get('snapshot') == snapshot and isinstance(window.get('rendered_text'), str)
                 and bool(window['rendered_text']) and isinstance(window.get('status'), str),
                 'notes window differs from saved notice')
+        verify_notes_rendered(window, snapshot)
     title = f'v{source_version} → v{target_version} 的更新内容'
     require(offline.get('title') in (title, '本次更新 · ' + title), 'wrong offline interval')
     if preview is None:
@@ -98,6 +130,68 @@ def verify_rollback_history(history, source_version, manifest_sha256):
     verify_notes_interval(notice['Snapshot'], source_version, source_version)
 
 
+def verify_recovery_cases(cases, base, target):
+    """Validate the durable checkpoint, new installation and restart transitions."""
+    source_version, target_version = base['target']['version'], target['target']['version']
+    source_identity = dict(Version=saved_version(source_version), ManifestSha256=base['manifest_sha256'])
+    checkpoint = cases['full_only_relaunch']['upgrade_history']
+
+    def history(name, outcome, version, read_only):
+        case = cases[name]
+        require(case['outcome'] == outcome and case['version'] == version
+                and case['recovery_notes_read_only_verified'] is read_only,
+                'wrong recovery result: ' + name)
+        return case['upgrade_history']
+
+    damaged = history('relaunch_damaged_runtime', 'selected', source_version, True)
+    require(damaged == checkpoint, 'damaged runtime changed the retained successful history')
+    downgraded = history('manual_downgrade_read_only', 'selected', source_version, True)
+    require(downgraded == dict(checkpoint, LastSuccess=source_identity),
+            'manual downgrade changed retained notices or source identity')
+    previous_id = checkpoint['LastInstallationId']
+    require(isinstance(previous_id, str) and re.fullmatch(r'[0-9a-f]{32}', previous_id) is not None,
+            'missing previous installation identity')
+    lower_version = f"{release.notes.version_key(target_version)[0] - 1}.0.0"
+    require(release.notes.version_key(source_version) < release.notes.version_key(lower_version)
+            < release.notes.version_key(target_version), 'invalid lower recovery target')
+    for name, restart, version in (
+            ('recovery_same_package_reinstall', 'reinstall_relaunch_deduplicated', target_version),
+            ('recovery_replacement', 'recovery_replacement_relaunch', target_version),
+            ('recovery_lower_target', 'recovery_lower_target_relaunch', lower_version)):
+        saved = history(name, 'updated', version, False)
+        restored = history(restart, 'selected', version, False)
+        same_package = name == 'recovery_same_package_reinstall'
+        manifest = target['manifest_sha256'] if same_package else cases[name]['manifest_sha256']
+        if not same_package:
+            require(re.fullmatch(r'[0-9a-f]{64}', manifest) is not None
+                    and manifest != target['manifest_sha256']
+                    and re.fullmatch(r'[0-9a-f]{64}', cases[name]['archive_sha256']) is not None,
+                    'missing changed recovery package identity: ' + name)
+        identity = dict(Version=saved_version(version), ManifestSha256=manifest)
+        installation_id = saved['LastInstallationId']
+        require(isinstance(installation_id, str) and re.fullmatch(r'[0-9a-f]{32}', installation_id) is not None
+                and installation_id != previous_id, 'recovery reused installation identity: ' + name)
+        notices = saved['Notices']
+        require(len(notices) == len(checkpoint['Notices']) + 1
+                and notices[:-1] == checkpoint['Notices'], 'recovery changed retained notices: ' + name)
+        current = notices[-1]
+        require(saved['LastSuccess'] == current['Release'] == identity
+                and current['Read'] is False and current['CurrentVersionOnly'] is False
+                and isinstance(current['Id'], str) and bool(current['Id'])
+                and current['Id'] not in {n['Id'] for n in notices[:-1]},
+                'recovery did not create a new unread success notice: ' + name)
+        verify_notes_interval(current['Snapshot'], source_version, version)
+        if same_package:
+            verify_notes_content(current['Snapshot'], target)
+        else:
+            require(re.fullmatch(r'[0-9a-f]{64}', current['Snapshot']['Sha256']) is not None
+                    and current['Snapshot']['Versions'] == [dict(Version=saved_version(version),
+                        Body=f'- Offline recovery acceptance: {name}.', Published=None, Withdrawn=False)]
+                    and current['Snapshot']['Gaps'] == [], 'wrong changed recovery notes: ' + name)
+        require(restored == dict(saved, Notices=[*notices[:-1], dict(current, Read=True)]),
+                'recovery restart changed state or failed to acknowledge: ' + name)
+
+
 def bundle(directory, head, *, test=False):
     directory = Path(directory)
     archives = list(directory.glob('ArkDPS-*-win-x64.zip'))
@@ -119,7 +213,7 @@ def bundle(directory, head, *, test=False):
                 files=manifest['files'], update_shared_paths=manifest['update_shared_paths'],
                 asset_version=version, sources=header['sources'],
                 asset_report=asset_report, notes_sha256=release.notes.sha256(notes_bytes),
-                notes_source=notes['source'])
+                notes_source=notes['source'], notes=notes)
 
 
 def hot_update(path, base, target, head):
@@ -163,6 +257,7 @@ def hot_update(path, base, target, head):
         require(len(current) == 1 and current[0]['Read'] is False, 'missing unread target notice: ' + name)
         source_version = LEGACY_VERSION if name == 'legacy_rc48' else data['source_version']
         verify_notes_interval(current[0]['Snapshot'], source_version, data['target_version'])
+        verify_notes_content(current[0]['Snapshot'], target)
         require(current[0].get('CurrentVersionOnly') is False,
                 'reliable source lost its notes interval: ' + name)
         windows = installed['notes_windows']
@@ -195,9 +290,8 @@ def hot_update(path, base, target, head):
     require(all(type(interrupted.get(key)) is int and interrupted[key] > 0
                 for key in ('helper_pid', 'candidate_pid')), 'missing interrupted process evidence')
     recovered = result('interrupted_relaunch', 'selected', data['source_version'])
-    version = recovered['upgrade_history']['LastSuccess']['Version']
-    require(version == saved_version(data['source_version']),
-            'interrupted restart advanced successful identity')
+    verify_rollback_history(recovered['upgrade_history'], data['source_version'], base['manifest_sha256'])
+    verify_recovery_cases(cases, base, target)
     require(cases['tampered']['outcome'] == 'rejected', 'tampered package was not rejected')
     return dict(receipt=proof(path), scenarios=sorted(cases), scope=data['limitations'])
 

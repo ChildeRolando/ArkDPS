@@ -12,6 +12,41 @@ SPEC = importlib.util.spec_from_file_location('joint_verifier',
 J = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(J)
 HEAD = 'a' * 40
+RECOVERY_CASES = [
+    'relaunch_damaged_runtime', 'manual_downgrade_read_only',
+    'recovery_same_package_reinstall', 'reinstall_relaunch_deduplicated',
+    'recovery_replacement', 'recovery_replacement_relaunch',
+    'recovery_lower_target', 'recovery_lower_target_relaunch',
+]
+
+
+def notes_fixture(version):
+    return dict(target=dict(version=version, body='Body'), history=[
+        dict(version='1.2.0-rc.2', body=None, status='published'),
+        dict(version='1.2.0-rc.1', body='Retained withdrawn body', status='withdrawn')],
+        missing=[dict(version='1.2.0-rc.2', reason='missing_changelog')])
+
+
+def snapshot_fixture(source, target, digest, notes):
+    entries = [dict(Version=J.saved_version(e['version']), Body=e['body'],
+                    Withdrawn=e.get('status') == 'withdrawn', Published=None)
+               for e in [notes['target'], *notes['history']]
+               if J.release.notes.version_key(source) < J.release.notes.version_key(e['version'])
+                  <= J.release.notes.version_key(target)]
+    return dict(From=J.saved_version(source), Target=J.saved_version(target),
+                Versions=entries, Gaps=['v1.2.0-rc.2 缺少更新正文。'], Sha256=digest)
+
+
+def rendered(snapshot):
+    return '\n'.join([*snapshot['Gaps'], *[
+        'v' + version_text(n['Version']) + ('（已撤回）' if n['Withdrawn'] else '')
+        + '\n' + (n['Body'] if n['Body'] is not None else '正文暂不可用')
+        for n in snapshot['Versions']]])
+
+
+def version_text(version):
+    result = f"{version['Major']}.{version['Minor']}.{version['Patch']}"
+    return result + (f"-rc.{version['Candidate']}" if version['Candidate'] else '')
 
 
 def inputs(tmp_path):
@@ -21,6 +56,8 @@ def inputs(tmp_path):
         'ArkDPS-999.0.0-win-x64.zip': dict(sha256='c' * 64, size=100),
         'ArkDPS-999.0.0-win-x64-update.zip': dict(sha256='d' * 64, size=10)},
         files={'licenses/shared.txt': 'e' * 64}, update_shared_paths=['licenses/shared.txt'])
+    base.update(notes_sha256='6' * 64, notes=notes_fixture('1.0.0-rc.1'))
+    target.update(notes_sha256='7' * 64, notes=notes_fixture('999.0.0'))
     data = dict(status='PASS_OFFLINE_HOT_UPDATE', source_head=HEAD, target_head=HEAD,
         source_version='1.0.0-rc.1', target_version='999.0.0',
         source_archive_sha256='b' * 64, target_archive_sha256='c' * 64,
@@ -29,10 +66,10 @@ def inputs(tmp_path):
         scenarios={name: {} for name in J.HOT_CASES}, limitations=['synthetic data'])
     version = dict(Major=999, Minor=0, Patch=0, Candidate=0)
     identity = dict(Version=version, ManifestSha256=target['manifest_sha256'])
-    history = dict(LastSuccess=copy.deepcopy(identity), Notices=[
+    history = dict(Schema=1, LastSuccess=copy.deepcopy(identity), LastInstallationId='a' * 32, Notices=[
         dict(Id='target', Release=copy.deepcopy(identity), Read=False,
              CurrentVersionOnly=False,
-             Snapshot=dict(From=dict(Major=1, Minor=0, Patch=0, Candidate=1), Target=copy.deepcopy(version)))])
+             Snapshot=snapshot_fixture('1.0.0-rc.1', '999.0.0', target['notes_sha256'], target['notes']))])
     for name in ('full_only', 'layered', 'layered_fallback', 'legacy_rc48'):
         case_history = copy.deepcopy(history)
         if name == 'legacy_rc48':
@@ -43,7 +80,8 @@ def inputs(tmp_path):
             outcome='selected', version='999.0.0', upgrade_history=copy.deepcopy(case_history))
         data['scenarios'][name + '_relaunch']['upgrade_history']['Notices'][0]['Read'] = True
         window = dict(snapshot=copy.deepcopy(case_history['Notices'][0]['Snapshot']),
-            title='v1.0.0-rc.1 → v999.0.0 的更新内容', status='', rendered_text='v999.0.0\nBody',
+            title='v1.0.0-rc.1 → v999.0.0 的更新内容', status='',
+            rendered_text=rendered(case_history['Notices'][0]['Snapshot']),
             content_rendered=True, reader_visible=True)
         data['scenarios'][name]['notes_windows'] = dict(before=copy.deepcopy(window), after=copy.deepcopy(window))
         data['scenarios'][name]['notes_windows']['after']['title'] = '本次更新 · ' + window['title']
@@ -52,9 +90,11 @@ def inputs(tmp_path):
             data['scenarios'][name]['notes_windows']['after']['title'] = '本次更新 · v1.0.0-rc.48 → v999.0.0 的更新内容'
     source_version = dict(Major=1, Minor=0, Patch=0, Candidate=1)
     source_identity = dict(Version=source_version, ManifestSha256=base['manifest_sha256'])
-    source_history = dict(LastSuccess=copy.deepcopy(source_identity), Notices=[
+    source_history = dict(Schema=1, LastSuccess=copy.deepcopy(source_identity), LastInstallationId=None, Notices=[
         dict(Id='source', Release=copy.deepcopy(source_identity), Read=False, CurrentVersionOnly=True,
-             Snapshot=dict(From=copy.deepcopy(source_version), Target=copy.deepcopy(source_version)))])
+             Snapshot=dict(From=copy.deepcopy(source_version), Target=copy.deepcopy(source_version),
+                 Versions=[dict(Version=copy.deepcopy(source_version), Body='Body', Withdrawn=False, Published=None)],
+                 Gaps=[], Sha256=base['notes_sha256']))])
     for name in ('failure', 'old_exit_failure'):
         data['scenarios'][name] = dict(outcome='rolled_back', version='1.0.0-rc.1',
             recovery_notes_read_only_verified=True, upgrade_history=copy.deepcopy(source_history))
@@ -67,7 +107,34 @@ def inputs(tmp_path):
         installed_sha256='f' * 64, target_sha256='e' * 64)
     data['scenarios']['interrupted'] = dict(helper_pid=1, candidate_pid=2)
     data['scenarios']['interrupted_relaunch'] = dict(outcome='selected', version='1.0.0-rc.1',
-        upgrade_history=dict(LastSuccess=dict(Version=dict(Major=1, Minor=0, Patch=0, Candidate=1))))
+        upgrade_history=copy.deepcopy(source_history))
+    checkpoint = data['scenarios']['full_only_relaunch']['upgrade_history']
+    for name in ('relaunch_damaged_runtime', 'manual_downgrade_read_only'):
+        data['scenarios'][name] = dict(outcome='selected', version='1.0.0-rc.1',
+            recovery_notes_read_only_verified=True, upgrade_history=copy.deepcopy(checkpoint))
+    data['scenarios']['manual_downgrade_read_only']['upgrade_history']['LastSuccess'] = copy.deepcopy(source_identity)
+    for index, (name, restart, v, sha) in enumerate((
+        ('recovery_same_package_reinstall', 'reinstall_relaunch_deduplicated', '999.0.0', target['manifest_sha256']),
+        ('recovery_replacement', 'recovery_replacement_relaunch', '999.0.0', '3' * 64),
+        ('recovery_lower_target', 'recovery_lower_target_relaunch', '998.0.0', '4' * 64),
+    )):
+        saved = copy.deepcopy(checkpoint)
+        saved['LastInstallationId'] = str(index + 1) * 32
+        saved['LastSuccess'] = dict(Version=J.saved_version(v), ManifestSha256=sha)
+        notice = copy.deepcopy(history['Notices'][0])
+        notice.update(Id=name, Release=copy.deepcopy(saved['LastSuccess']))
+        if name != 'recovery_same_package_reinstall':
+            notice['Snapshot'] = dict(From=copy.deepcopy(source_version), Target=J.saved_version(v),
+                Versions=[dict(Version=J.saved_version(v), Body=f'- Offline recovery acceptance: {name}.',
+                               Withdrawn=False, Published=None)], Gaps=[], Sha256=f'{index + 8:x}' * 64)
+        saved['Notices'].append(notice)
+        data['scenarios'][name] = dict(outcome='updated', version=v,
+            recovery_notes_read_only_verified=False, upgrade_history=saved)
+        if name != 'recovery_same_package_reinstall':
+            data['scenarios'][name].update(manifest_sha256=sha, archive_sha256=str(index + 5) * 64)
+        data['scenarios'][restart] = copy.deepcopy(data['scenarios'][name])
+        data['scenarios'][restart]['outcome'] = 'selected'
+        data['scenarios'][restart]['upgrade_history']['Notices'][-1]['Read'] = True
     data['scenarios']['tampered'] = dict(outcome='rejected')
     return base, target, data
 
@@ -102,6 +169,132 @@ def test_hot_update_gate_rejects_missing_or_contradictory_recovery_evidence(tmp_
         del data['scenarios'][scenario][field]
     else:
         data['scenarios'][scenario][field] = replacement
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['full_only', 'layered', 'layered_fallback', 'legacy_rc48'])
+@pytest.mark.parametrize('fault', ['visible_body', 'body', 'history_body', 'omitted_version',
+    'withdrawn', 'digest', 'missing_digest', 'missing_placeholder', 'missing_gap'])
+def test_notes_must_render_the_target_package_artifact(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    installed = data['scenarios'][scenario]
+    snapshot = installed['upgrade_history']['Notices'][0]['Snapshot']
+    if fault == 'body':
+        snapshot['Versions'][0]['Body'] = 'Unrelated body'
+    elif fault == 'history_body':
+        snapshot['Versions'][-1]['Body'] = 'Unrelated history'
+    elif fault == 'omitted_version':
+        snapshot['Versions'].pop()
+    elif fault == 'withdrawn':
+        snapshot['Versions'][-1]['Withdrawn'] = False
+    elif fault == 'digest':
+        snapshot['Sha256'] = base['notes_sha256']
+    elif fault == 'missing_digest':
+        del snapshot['Sha256']
+    # Make saved state and every observed copy agree; only the package exposes tampering.
+    for window in installed['notes_windows'].values():
+        window['snapshot'] = copy.deepcopy(snapshot)
+        window['rendered_text'] = rendered(snapshot)
+        if fault == 'visible_body':
+            window['rendered_text'] = 'Unrelated visible text'
+        elif fault == 'missing_placeholder':
+            window['rendered_text'] = window['rendered_text'].replace('正文暂不可用', '')
+        elif fault == 'missing_gap':
+            window['rendered_text'] = window['rendered_text'].replace(snapshot['Gaps'][0], '')
+    restored = copy.deepcopy(installed['upgrade_history'])
+    restored['Notices'][0]['Read'] = True
+    data['scenarios'][scenario + '_relaunch']['upgrade_history'] = restored
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('fault', ['digest', 'missing_digest', 'notices', 'extra_notice', 'read', 'mode'])
+def test_interrupted_restart_preserves_full_source_history(tmp_path, fault):
+    base, target, data = inputs(tmp_path)
+    history = data['scenarios']['interrupted_relaunch']['upgrade_history']
+    if fault == 'digest':
+        history['LastSuccess']['ManifestSha256'] = target['manifest_sha256']
+    elif fault == 'missing_digest':
+        del history['LastSuccess']['ManifestSha256']
+    elif fault == 'notices':
+        del history['Notices']
+    elif fault == 'extra_notice':
+        history['Notices'].append(copy.deepcopy(data['scenarios']['layered']['upgrade_history']['Notices'][0]))
+    else:
+        history['Notices'][0]['Read' if fault == 'read' else 'CurrentVersionOnly'] = fault == 'read'
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', RECOVERY_CASES)
+@pytest.mark.parametrize('fault', ['empty', 'outcome', 'version', 'read_only', 'identity',
+    'notices', 'prior_notice', 'installation'])
+def test_recovery_cases_require_results_and_preserved_state(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    case = data['scenarios'][scenario]
+    if fault == 'empty':
+        case.clear()
+    elif fault in ('outcome', 'version'):
+        case[fault] = 'wrong'
+    elif fault == 'read_only':
+        case['recovery_notes_read_only_verified'] = not case['recovery_notes_read_only_verified']
+    else:
+        history = case['upgrade_history']
+        if fault == 'identity':
+            history['LastSuccess']['ManifestSha256'] = 'f' * 64
+        elif fault == 'notices':
+            history['Notices'] = []
+        elif fault == 'prior_notice':
+            history['Notices'][0]['Id'] = 'rewritten'
+        else:
+            history['LastInstallationId'] = None
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['recovery_same_package_reinstall', 'recovery_replacement', 'recovery_lower_target'])
+@pytest.mark.parametrize('fault', ['reused_installation', 'reused_notice', 'read', 'from', 'target', 'release', 'mode'])
+def test_reinstallation_requires_a_new_unread_notice_and_actual_interval(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    history = data['scenarios'][scenario]['upgrade_history']
+    notice = history['Notices'][-1]
+    if fault == 'reused_installation':
+        history['LastInstallationId'] = data['scenarios']['relaunch_damaged_runtime']['upgrade_history']['LastInstallationId']
+    elif fault == 'reused_notice':
+        notice['Id'] = history['Notices'][0]['Id']
+    elif fault in ('read', 'mode'):
+        notice['Read' if fault == 'read' else 'CurrentVersionOnly'] = True
+    elif fault == 'release':
+        notice['Release']['ManifestSha256'] = 'f' * 64
+    else:
+        notice['Snapshot'][fault.capitalize()]['Major'] = 997
+    path = tmp_path / 'hot.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises((ValueError, KeyError)):
+        J.hot_update(path, base, target, HEAD)
+
+
+@pytest.mark.parametrize('scenario', ['reinstall_relaunch_deduplicated',
+    'recovery_replacement_relaunch', 'recovery_lower_target_relaunch'])
+@pytest.mark.parametrize('fault', ['unread', 'extra_notice', 'snapshot'])
+def test_reinstall_restart_only_acknowledges_the_new_notice(tmp_path, scenario, fault):
+    base, target, data = inputs(tmp_path)
+    notices = data['scenarios'][scenario]['upgrade_history']['Notices']
+    if fault == 'unread':
+        notices[-1]['Read'] = False
+    elif fault == 'extra_notice':
+        notices.append(copy.deepcopy(notices[-1]))
+    else:
+        notices[-1]['Snapshot']['Versions'][0]['Body'] = 'rewritten'
     path = tmp_path / 'hot.json'
     path.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises((ValueError, KeyError)):
