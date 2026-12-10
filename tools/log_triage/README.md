@@ -302,7 +302,7 @@ Agent**：它跑在仓库里，允许读文件、Grep 代码、查分诊数据�
   "enabled": true,
   "arm": "claude",          // claude | codex | off
   "model": "opus",
-  "timeout_seconds": 300,
+  "timeout_seconds": 600,
   "interval_seconds": 5,
   "batch": 2,
   "only_rules": []
@@ -311,7 +311,9 @@ Agent**：它跑在仓库里，允许读文件、Grep 代码、查分诊数据�
 
 顶层的 `workspace` 是 Agent 的工作目录；留空时按 `tools/log_triage` 反推仓库根。
 Agent 只允许 `Read` / `Grep` / `Glob` / `Bash`，明确禁用写文件、编辑和联网，工具调用
-工具调用次数在提示词里约束（30 次以内）。`timeout_seconds` 是硬超时，超时会终止子进程并记为未判定。
+次数在提示词里约束（30 次以内）。`timeout_seconds` 是硬超时，超时会终止子进程并记为未判定。
+真实调查常见 4–5 分钟：2026-12-10 用 300 秒跑完 18 组时有 3 组因为刚好卡在 5 分钟被
+记为「未判定」，调到 600 秒后这 3 组全部正常给出结论。别把它当分类器的 5 秒预算用。
 
 分工是：`rules.json` 负责**尽量不漏**地捞候选（命中只表示值得留存，不表示确定是 bug），
 Agent 负责**调查**，给每个候选打标签并附上证据。所以 `only_rules` 默认是空列表——

@@ -18,7 +18,7 @@
     "enabled": true,
     "arm": "claude",
     "model": "opus",
-    "timeout_seconds": 300,
+    "timeout_seconds": 600,
     "interval_seconds": 5,
     "batch": 2,
     "only_rules": []
