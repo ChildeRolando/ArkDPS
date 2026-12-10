@@ -166,6 +166,82 @@ def test_pending_fresh_consumes_lifecycle_without_building_unpublishable_pairs(m
     assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
 
 
+def scheduled_wait(request, **overrides):
+    return dict(dict(retry=True, error=None, stopped=False, active=2, active_hooks=[],
+                     mark_retry_reason='native_fresh_publication_not_ready', native_sample_request=request),
+                **overrides)
+
+
+@pytest.mark.parametrize('sampling', ['fresh', 'confirm'])
+def test_owned_scheduler_wait_resumes_at_the_next_poll_and_acknowledges_once(monkeypatch, sampling):
+    from event_probe import PublicationPending
+
+    source, probe, _, _ = world()
+    probe._sampling_scheduler_supported = True
+    assert source.poll().kind == 'sample'
+    source.advance(1, [source.scoped_hit(1, 3, 75)])
+    request = probe._raw_request
+    issued = '8' if sampling == 'fresh' else '9'
+    calls = []
+
+    def waiting_then_ready(operation, **kwargs):
+        if kwargs.get('sampling') == sampling:
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return scheduled_wait(issued)
+        return request(operation, **kwargs)
+
+    monkeypatch.setattr(probe, '_raw_request', waiting_then_ready)
+    with pytest.raises(CaptureRetry) as rejected:
+        source.poll()
+    assert isinstance(rejected.value.__cause__, PublicationPending)
+    assert len(calls) == 1 and source.commits == [0] and len(source.queue) == 1
+    assert source.poll().kind == 'sample'
+    assert [a.get('sample_request') for a in calls] == [None, issued]
+    if sampling == 'confirm':
+        assert calls[0]['publication_token'] == calls[1]['publication_token']
+    assert source.commits == [0, 1] and source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 75
+
+
+@pytest.mark.parametrize('sampling', ['fresh', 'confirm'])
+def test_foreign_pending_sample_request_cannot_replace_a_resumed_request(monkeypatch, sampling):
+    from event_probe import PublicationPending
+    from event_stream import StreamGap
+
+    _, probe, _, _ = world()
+    probe._sampling_scheduler_supported = True
+    opening = probe.mark()
+    mark = probe.mark if sampling == 'fresh' else lambda: probe.confirm_mark(opening)
+    replies = iter([scheduled_wait('8'), scheduled_wait('10')])
+    calls = []
+
+    def foreign_reply(operation, **kwargs):
+        calls.append(kwargs)
+        return next(replies)
+
+    monkeypatch.setattr(probe, '_raw_request', foreign_reply)
+    with pytest.raises(PublicationPending):
+        mark()
+    with pytest.raises(StreamGap):
+        mark()
+    assert [a.get('sample_request') for a in calls] == [None, '8']
+    assert probe._sample_request is None and probe._confirm_sample_request is None
+
+
+@pytest.mark.parametrize('change', [
+    {'mark_retry_reason': 'callback_pending_at_start'}, {'active_hooks': ['guarded_callback']},
+    {'native_sample_request': None},
+])
+def test_scheduler_keeps_a_real_callback_fence_or_unowned_reply_on_the_busy_path(monkeypatch, change):
+    from event_probe import CallbackBusyMark
+
+    _, probe, _, _ = world()
+    probe._sampling_scheduler_supported = True
+    monkeypatch.setattr(probe, '_raw_request', lambda *a, **kw: scheduled_wait('8', **change))
+    with pytest.raises(CallbackBusyMark):
+        probe.mark()
+
+
 def test_repeated_pending_confirmation_keeps_one_owned_copy_of_business_data(monkeypatch):
     import battle_lifecycle
 
@@ -224,12 +300,14 @@ def test_projected_window_still_requires_independent_barrier(monkeypatch, fault)
         assert evidence.get('error') and 'sequence' not in evidence
 
 
+@pytest.mark.parametrize('scheduler', [False, True])
 @pytest.mark.parametrize('boundary', ['absent', 'finished', 'stage', 'clock_busy', 'invalid_guard',
                                        'legacy', 'callback', 'has_rejection_policy'])
-def test_pending_fresh_observes_real_lifecycle_boundaries(monkeypatch, boundary):
+def test_pending_fresh_observes_real_lifecycle_boundaries(monkeypatch, boundary, scheduler):
     from collector import NativeClockBusy, SnapshotGap
 
     source, probe, _, _ = world()
+    probe._sampling_scheduler_supported = scheduler
     assert source.poll().kind == 'sample'
     collector = source.collector
     read = collector.process.sample
@@ -258,11 +336,14 @@ def test_pending_fresh_observes_real_lifecycle_boundaries(monkeypatch, boundary)
 
     def pending(operation, **kwargs):
         if kwargs.get('sampling') == 'fresh':
-            reply = dict(retry=True, mark_retry_reason='native_fresh_publication_not_ready')
-            if boundary != 'legacy':
-                reply['native_sample_request'] = '8'
+            reply = (scheduled_wait('8') if scheduler else
+                     dict(retry=True, native_sample_request='8', mark_retry_reason='native_fresh_publication_not_ready'))
+            if boundary == 'legacy':
+                del reply['native_sample_request']
             if boundary == 'callback':
                 reply['active'] = 1
+                if scheduler:
+                    reply['mark_retry_reason'] = 'callback_pending_at_start'
             return reply
         return request(operation, **kwargs)
 

@@ -28,6 +28,7 @@ import time
 from connection import VersionStatus
 from event_observer import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
+                         CallbackBusyMark, PublicationPending,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range,
                          request_capture_pause, check_cursor_lifetime, native_queue_reset_receipt,
@@ -1823,6 +1824,7 @@ class NativeHookEventProbe:
         def bind(raw):
             async_protocol = 'native_async_capture' in raw
             raw.pop('native_async_capture', None)
+            scheduler_wait = False
             if operation == 'mark' and self._sampling_supported:
                 request = raw.get('native_sample_request')
                 if request is not None and (not isinstance(request, str)
@@ -1831,13 +1833,30 @@ class NativeHookEventProbe:
                     raise RuntimeError('PC 采样请求身份无效')
                 resumable = (raw.get('retry')
                     and raw.get('mark_retry_reason') != 'native_publication_token_expired')
+                scheduled = self._sampling_scheduler_supported and arguments.get('sampling') in ('fresh', 'confirm')
+                issued = arguments.get('sample_request')
+                if (scheduled and resumable and not raw.get('error') and not raw.get('stopped')
+                        and issued is not None and request is not None and request != issued):
+                    self._sample_request = None
+                    self.cancel_sampling_confirmation()
+                    raise StreamGap('PC 采样重试返回了不同的请求身份')
+                scheduler_wait = (scheduled and request is not None and raw.get('retry') is True
+                    and raw.get('stopped') is False and raw.get('error') is None and raw.get('active_hooks') == []
+                    and raw.get('mark_retry_reason') == 'native_fresh_publication_not_ready')
                 if arguments.get('sampling') == 'confirm':
                     self._confirm_sample_request = request if resumable else None
                 if arguments.get('sampling') == 'fresh':
                     # Binding can yield before returning to mark(). Keep the
                     # still-unfulfilled producer request across that retry.
                     self._sample_request = request if resumable else None
-            result = self.binding.bind(operation, raw)
+            try:
+                result = self.binding.bind(operation, raw)
+            except CallbackBusyMark:
+                if not scheduler_wait:
+                    raise
+                # This reply names an unfinished sampling request. Its active count is
+                # a snapshot at timeout. It did not reject the mark on a callback fence.
+                raise PublicationPending('PC 原生采样发布尚未就绪') from None
             if operation in ('mark', 'read') and not any(result.get(key) for key in ('retry', 'error', 'stopped')):
                 publication = result.get('native_publication')
                 if publication is not None or async_protocol:
