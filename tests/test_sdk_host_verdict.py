@@ -353,3 +353,26 @@ try {
     assert result['host_exit'] == int(not accepted), result
     assert host_process_verified({'host_process_check': result['process_check'], 'run_id': 'owned-run',
         'plan_sha256': 'a' * 64, 'root': {'pid': result['root_pid'], 'created': result['root_birth']}}) is accepted, result
+
+
+@pytest.mark.parametrize('observed_starts', [2, 3])
+def test_start_notification_count_is_independent_of_verified_process_count(tmp_path, observed_starts):
+    # Controlled counter values isolate notification loss from the existing real
+    # native fixture which discards a notification after StartsSeen was updated.
+    result = owner_script(tmp_path, '''
+$root=[pscustomobject]@{Pid=5160; Born=123}
+$owned=@{5160=$root; 5161=$null; 5162=$null}
+$capture=[pscustomobject]@{RootPid=5160; ArmedFiletime=122; Failed=$false; RootSeen=$true; StartsSeen=''' + str(observed_starts) + '''}
+$capture | Add-Member ScriptMethod Drain {return @()}
+$capture | Add-Member ScriptMethod Counts {return [uint32[]]@(3,0)}
+$coverage=Complete-ProcessStarts $capture $root $owned @{} @{} @{}
+$receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); process_start_coverage=$coverage}
+@{verified_count=$owned.Count; coverage=$coverage; host_exit=(Get-ObservationExitCode $receipt)} |
+    ConvertTo-Json -Depth 5 -Compress
+''')
+    coverage = result['coverage']
+    assert result['verified_count'] == coverage['total_processes'] == 3
+    assert coverage['observed_starts'] == observed_starts and coverage['active_processes'] == 0
+    assert coverage['complete'] is (observed_starts == 3), result
+    assert result['host_exit'] == int(observed_starts != 3), result
+    (tmp_path / 'count-result.json').write_text(json.dumps(result, indent=2))

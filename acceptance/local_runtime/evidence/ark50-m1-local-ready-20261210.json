@@ -1169,5 +1169,158 @@
       "Historical 648cc1bb business consumption remains unmodified; old host records cannot grant new readiness.",
       "No M2 isolation, normal terminal result, rendered lobby, cold resource or ARK39 coexistence claim."
     ]
+  },
+  "job_start_revalidation_attempt": {
+    "observed_source_sha": "63dcac490f22953f24dbf805c1a8a44e85772680",
+    "captured_utc": "2026-12-10T11:35:08.590002+00:00",
+    "scope": "R5 counter regression and fresh M1 execution attempt; no new client runtime_ready",
+    "code_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "acceptance/local_runtime/host_direct_observation.ps1": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "acceptance/local_runtime/sdk_route_client.py": "236b08c38bd9f927d03939d98597b6bab12c4ed5efd09002788b0a3383619557",
+      "acceptance/local_runtime/sdk_route_probe.js": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961"
+    },
+    "run_id": "dacd9f9f-6422-4cb6-b4e2-b0eb71dea83e",
+    "plan_sha256": "1cfd944ebdb62e653f24e6a80e9be213e5e01528d55fc8eb33f41d3c0706a299",
+    "policy_sha256": "5cacb47b79aec00ffa4a14ea1c1f7257e49410b5646098e6a4547055f0efb0fb",
+    "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+    "host_observer_sha256": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+    "host_native_sha256": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+    "frozen_input_count": 17,
+    "allowed_child_images": {
+      "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+      "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+      "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e"
+    },
+    "runtime_ready": false,
+    "preflight_exit_code": 1,
+    "preflight_reason": "An Arknights client is already present. This run will not attach, launch or stop it.",
+    "attempt_created": false,
+    "sdk_summary_created": false,
+    "foreign_client": {
+      "pid": 30992,
+      "parent_pid": 8904,
+      "birth_utc": "2026-12-10T11:30:23.3777685Z",
+      "native_name": "Arknights.exe",
+      "checks": [
+        "Get-Process PID and StartTime",
+        "Ark40M1.Native.Snapshot"
+      ]
+    },
+    "service_receipt": {
+      "localarknights_commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+      "upstream_jar_sha256": "8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47",
+      "loopback_jar_sha256": "58a327739a286ede0ccb123e9015315bb403eae2937175be436976e338bf7217",
+      "database_target": "127.0.0.1:63145",
+      "service_target": "http://127.0.0.1:63143",
+      "database": {
+        "pid": 9448,
+        "created_utc": "2026-12-10T11:32:14.385221+00:00",
+        "listeners": [
+          "127.0.0.1:63145"
+        ]
+      },
+      "service": {
+        "pid": 29540,
+        "created_utc": "2026-12-10T11:32:15.630735+00:00",
+        "listeners": [
+          "127.0.0.1:63143"
+        ]
+      },
+      "mysql_version": "8.0.46",
+      "service_healthy": true,
+      "local_account_verified": true,
+      "advertised_windows_client": "2.8.01",
+      "advertised_windows_resources": "26-11-27-15-08-30-14016618",
+      "served_resource_manifest_sha256": "050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0",
+      "missing_asset_status": 404,
+      "hold_stop_requested": true,
+      "owned_process_exit_codes": {
+        "database": 0,
+        "service": 1
+      },
+      "owned_listeners_after_exit": {
+        "database": [],
+        "service": []
+      },
+      "cleanup_confirmed": true
+    },
+    "service_protocol_pass": true,
+    "service_owner_exit_code": 0,
+    "dependencies": {
+      "java": {
+        "exit_code": 0,
+        "version": "openjdk version \"17.0.1\" 2021-10-19\nOpenJDK Runtime Environment Temurin-17.0.1+12 (build 17.0.1+12)\nOpenJDK 64-Bit Server VM Temurin-17.0.1+12 (build 17.0.1+12, mixed mode, sharing)"
+      },
+      "javac": {
+        "exit_code": 0,
+        "version": "javac 17.0.1"
+      },
+      "mysql-8.0.46-winx64.zip": {
+        "sha256": "28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4d",
+        "verified": true
+      },
+      "localarknights.zip": {
+        "sha256": "5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c",
+        "verified": true
+      },
+      "hot_update_list.json": {
+        "sha256": "050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0",
+        "verified": true
+      }
+    },
+    "r5_tests": {
+      "command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; python -m pytest tests/test_sdk_host_verdict.py -q --assert=plain --tb=short --basetemp runtime/job-resume-20261210/host-tests",
+      "exit_code": 0,
+      "passed": 27,
+      "seconds": 21.55,
+      "controlled_counter_results": [
+        {
+          "host_exit": 1,
+          "verified_count": 3,
+          "coverage": {
+            "source": "job_completion_port_and_accounting",
+            "armed_filetime": "122",
+            "root_pid": 5160,
+            "root_birth_filetime": "123",
+            "total_processes": 3,
+            "observed_starts": 2,
+            "active_processes": 0,
+            "complete": false
+          }
+        },
+        {
+          "host_exit": 0,
+          "verified_count": 3,
+          "coverage": {
+            "source": "job_completion_port_and_accounting",
+            "armed_filetime": "122",
+            "root_pid": 5160,
+            "root_birth_filetime": "123",
+            "total_processes": 3,
+            "observed_starts": 3,
+            "active_processes": 0,
+            "complete": true
+          }
+        }
+      ],
+      "mutation": {
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_host_verdict.py::test_start_notification_count_is_independent_of_verified_process_count[2]",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "runtime\\job-resume-20261210\\r5-mutant\\test"
+        ],
+        "exit_code": 1,
+        "caught": true
+      }
+    },
+    "restoration": "Existing client user exits PID30992 normally. Recheck no existing game, start a new owned service and synthetic identity, freeze a new current-candidate SDK plan and TTL, then use existing verified bridge for same-round host/SDK M1 validation.",
+    "audit": "Formal round5 BLOCKED remains unchanged. No reviewer identity, queue state or result file was modified."
   }
 }
