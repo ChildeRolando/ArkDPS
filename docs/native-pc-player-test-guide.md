@@ -2,6 +2,28 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
+## ARK-46 卫戍固定协议输入边界（2026-12-10）
+
+当前 **2p no-go / 4p no-go，均因缺少可用的战斗录制输入**。两者都未运行真实卫戍客户端，不能据此判断客户端本身不兼容。ARK-50 的 M1 本地就绪不授予卫戍能力；ARK-47 的这两种配置均不可执行。本票尚缺真实准备→交战→下一准备→下一交战及生产回调证据，不能按完整能力交付关闭。
+
+本次检出基线为 `cfaaf475538642d740b5a3443644c234486a8ae6`（ARK-50 PR #90 合并）。D 盘专用副本的 EXE、GameAssembly、元数据重新计算 SHA-256，全部匹配 `host_direct_inputs.json`。服务端继续固定 `7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62`；源码 ZIP SHA-256 为 `5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c`，原始 JAR SHA-256 为 `8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47`。
+
+固定源码的 `AutoChessBattleServer.Replay.load` 从服务工作目录的 `replay/`、再从 `work/replay/` 读 `act3autochess_battle_replay_2p.bin` 或 `act3autochess_battle_replay_4p.bin`，缺件还会尝试 `act3autochess_battle_replay.bin`。这些文件在完整固定 Git 树、已核 SHA 的 ZIP、内嵌 JAR，以及已知 D 盘副本/项目任务工作区/监督 scratch 输入目录中均不存在。查找只证明这三个约定名称在上述范围内缺席，不证明其他位置或未知名称的录制不存在。上游的[固定版本说明](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/Update.md)也将战斗服标为依赖回放，不提供自由编队能力。
+
+另从上游 [v0.5.3.0-Beta Release](https://github.com/loongling/LocalArknights/releases/tag/v0.5.3.0-Beta) 下载公开 ZIP（49,797,323 字节），完成 CRC 与 SHA-256 检查，也未找到这三个约定录制文件。它仅用于查找替代输入，没有用旧 Release 替换固定运行配置；摘要保存在证据索引的 `alternate_source`。
+
+最小复现直接使用原始 JAR 的类：在全新空工作目录调用 `Replay.pick(2, syntheticUid)` 和 `Replay.pick(4, syntheticUid)`，两次都返回 `null`；调用 `buildAllState` 后按其实际字段顺序读取，兜底为 **1 名玩家、0 枚棋子**。编译与执行均退出 0，仅证明缺件诊断成立。该离线诊断没有启动 Spring 服务、监听端口或游戏，没有加载 ArkDPS 生产采集。可复跑 Python 驱动、Java 源码、原始 stdout/stderr 和摘要通过 ARK-46 评论附件交付；索引见 `acceptance/local_runtime/evidence/ark46-fixed-replay-20261210.json`。
+
+源码已明确的限制如下，均非本轮真实客户端验证结论：
+
+- 录制是连续的 `[op:int32 BE][payload_len:int32 BE][payload]` 固定消息。回放把过滤后消息按 **每条 100 ms** 调度，没有复现原始网络间隔或证明客户端逻辑帧。
+- 跳过 op 2、6、320、328；327→328 和 319→320 由当前请求应答；378 只记录请求，379 依赖录制。不能从结算消息反推真实交战或正常终局。
+- op300 仅在语法自检通过且房间人数与模板一致时替换身份/名片。棋子、初始局面及模式/关卡/Boss 仍由模板冻结；其他消息不因此自动完成身份替换。
+- 上游人数不匹配时只警告并继续用样本；语法自检或改写失败可回退原始 op300。这些回退不符合本票 go 门槛，后续测试协调层必须拒绝，不能把 4p 当 2p 或原身份当合成身份。
+- ARK-50 的 `serve.loopback_jar` 明确停用两个卫戍监听器。本轮未改服务启动方式；取得录制后，须在现有协调层补自有回环端口及精确端点配置，再运行卫戍验证。
+
+解除当前阻塞的最小输入是至少一份获准使用、与固定 CN PC 2.8.01 协议相符的真实 2p 或 4p 服务端录制，覆盖两个交战阶段及中间准备阶段，并附来源/摘要、人数、mode/stage/Boss、模板棋子和初始状态、消息顺序/时序及对应请求。另一人数配置继续独立判定；不合成缺少的帧，也不静默改客户端版本。输入到位后先验证完整帧边界、op300 自检/人数/身份映射，再通过自有本地服务、新出生客户端与生产后端验证实际 battle、角色/玩家归属、回合、逻辑时钟和所需回调，沿用现有覆盖与 ACK 门槛。只有实际通过的确切模板能授予 ARK-47 执行能力。
+
 ## ARK-50 当前 M1 本地接入（2026-12-10）
 
 同一固定 CN PC 2.8.01 构建已在自有新进程实际消费 LocalArknights 版本/Windows 引导、SDK 合成身份、U8 及游戏 LoginResponse/SyncDataResponse，并进入 PlayerReady → HomeRequested。当前证据为 acceptance/local_runtime/evidence/ark50-m1-local-ready-20261210.json；原始公开 SDK 回执及脱敏服务访问增量随 ARK-50 评论附件交付，完整配置/账号/SQL/产品备份保留各轮 private。下文旧的 runtime_ready=false 均保留为各次历史结果，不能覆盖本节当前结论。

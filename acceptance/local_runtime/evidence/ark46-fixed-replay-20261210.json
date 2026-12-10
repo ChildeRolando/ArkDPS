@@ -1,0 +1,270 @@
+{
+  "schema": 1,
+  "kind": "offline_missing_recording_diagnostic",
+  "upstream_commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+  "archive_sha256": "5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c",
+  "client_replay_executed": false,
+  "production_hooks_verified": false,
+  "go_configurations": [],
+  "checks": [
+    {
+      "name": "javac",
+      "exit_code": 0
+    },
+    {
+      "name": "java",
+      "exit_code": 0
+    }
+  ],
+  "sources": {
+    "AutoChessBattleServer.java": {
+      "sha256": "585e0aa4a3311a9f29010bcf517501d852d2413597443cc4baf6dec81a9f795b",
+      "upstream_path": "src/main/java/com/hypergryph/arknights/game/autochessBattle/AutoChessBattleServer.java"
+    },
+    "AutoChessBattleContext.java": {
+      "sha256": "0777cc641300a32f10f2227ea7b288e79831a37d180fb5ccf5b621a6ccc3be1b",
+      "upstream_path": "src/main/java/com/hypergryph/arknights/game/autochessBattle/AutoChessBattleContext.java"
+    },
+    "Op300.java": {
+      "sha256": "c4d559912e14a6a25c94a421f6207fe96d3ab7d98a0dbae3d2b8c24121595887",
+      "upstream_path": "src/main/java/com/hypergryph/arknights/game/autochessBattle/Op300.java"
+    }
+  },
+  "archive_recordings": [],
+  "jar_sha256": "8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47",
+  "jar_recordings": [],
+  "local_searches": [
+    {
+      "root_index": 0,
+      "returncode": 1,
+      "matches": 0
+    },
+    {
+      "root_index": 1,
+      "returncode": 1,
+      "matches": 0
+    },
+    {
+      "root_index": 2,
+      "returncode": 1,
+      "matches": 0
+    }
+  ],
+  "configurations": [
+    {
+      "players": 2,
+      "result": "no-go",
+      "first_boundary": "missing_recording",
+      "recording_sha256": null,
+      "template": null,
+      "initial_state": null,
+      "prepare_combat_prepare_combat": "not_executed",
+      "production_battle_ownership_round_clock_callbacks": "not_verified"
+    },
+    {
+      "players": 4,
+      "result": "no-go",
+      "first_boundary": "missing_recording",
+      "recording_sha256": null,
+      "template": null,
+      "initial_state": null,
+      "prepare_combat_prepare_combat": "not_executed",
+      "production_battle_ownership_round_clock_callbacks": "not_verified"
+    }
+  ],
+  "diagnostic_pass": true,
+  "issue": "ARK-46",
+  "status": "blocked",
+  "date_utc": "2026-12-10T13:13:11.829210+00:00",
+  "baseline_commit": "cfaaf475538642d740b5a3443644c234486a8ae6",
+  "prerequisite": {
+    "issue": "ARK-50",
+    "state": "done",
+    "pr": 90,
+    "merge_commit": "cfaaf475538642d740b5a3443644c234486a8ae6",
+    "capability": "M1 local PlayerReady -> HomeRequested, warm resources only"
+  },
+  "client_build": "CN Windows 2.8.01",
+  "client_admission": [
+    {
+      "path": "Arknights.exe",
+      "sha256": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+      "matches_admission": true
+    },
+    {
+      "path": "GameAssembly.dll",
+      "sha256": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+      "matches_admission": true
+    },
+    {
+      "path": "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat",
+      "sha256": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+      "matches_admission": true
+    }
+  ],
+  "github_tree": {
+    "recording_paths": [],
+    "truncated": false
+  },
+  "local_search_scope": [
+    "dedicated D-drive client and run artifacts",
+    "Multica project task workspaces",
+    "supervision scratch"
+  ],
+  "local_search_flags": [
+    "--files",
+    "--hidden",
+    "--no-ignore",
+    "exclude .git",
+    "only the three upstream recording filenames"
+  ],
+  "local_search_limit": "No symlinks followed; unknown filenames and other directories are not covered.",
+  "packaged_jar_observation": {
+    "players_2_replay": null,
+    "players_4_replay": null,
+    "fallback_players": 1,
+    "fallback_chess": 0
+  },
+  "source_only_behavior": {
+    "file_paths": [
+      "replay/<recording>",
+      "work/replay/<recording>"
+    ],
+    "legacy_fallback": "act3autochess_battle_replay.bin",
+    "frame_format": "big-endian op:int32, payload_length:int32, payload bytes",
+    "scheduled_interval_ms": 100,
+    "filtered_ops": [
+      2,
+      6,
+      320,
+      328
+    ],
+    "live_replies": [
+      "327 -> 328",
+      "319 -> 320"
+    ],
+    "settlement": "378 logged; 379 from recording",
+    "op300_rewrite": "only identity/profile; syntax self-check and matching player count required",
+    "template_fixed": [
+      "mode",
+      "stage",
+      "bosses",
+      "pieces",
+      "initial board"
+    ],
+    "unacceptable_upstream_fallbacks": [
+      "mismatched player count warns then continues",
+      "op300 self-check or rewrite failure can retain original identities"
+    ],
+    "ark50_service": "serve.loopback_jar disables room and battle listeners"
+  },
+  "negative_controls": [
+    {
+      "name": "wrong_sha",
+      "actual_exit_code": 2,
+      "expected_rejection": true,
+      "no_capability_receipt": true
+    },
+    {
+      "name": "recording_present",
+      "actual_exit_code": 1,
+      "expected_rejection": true,
+      "no_capability_receipt": true
+    },
+    {
+      "name": "synthetic_marker_removed",
+      "pass": true
+    }
+  ],
+  "mutation_control": {
+    "inverted_missing_recording_condition": true,
+    "javac_exit_code": 0,
+    "java_exit_code": 1,
+    "expected_assertion_failure": true,
+    "original_probe_unchanged": true
+  },
+  "acceptance_outcomes": [
+    {
+      "criterion": 1,
+      "outcome": "partial",
+      "evidence": "client/server fixed; recording/template/initial state absent"
+    },
+    {
+      "criterion": 2,
+      "outcome": "partial",
+      "evidence": "2p and 4p no-go due to missing input; no real phase cycle"
+    },
+    {
+      "criterion": 3,
+      "outcome": "not_met",
+      "evidence": "actual battle/ownership/round/clock/production callbacks not verified"
+    },
+    {
+      "criterion": 4,
+      "outcome": "source_analysis_only",
+      "evidence": "scheduling, replies and identity/template limitations inspected; no client consumption"
+    },
+    {
+      "criterion": 5,
+      "outcome": "partial",
+      "evidence": "first failure and packaged-JAR minimal reproduction delivered; no usable real sample"
+    },
+    {
+      "criterion": 6,
+      "outcome": "met_for_no_go",
+      "evidence": "no player configuration granted to ARK-47; next minimum experiment recorded"
+    }
+  ],
+  "blocker": {
+    "kind": "external_recording_input",
+    "missing": [
+      "act3autochess_battle_replay_2p.bin",
+      "act3autochess_battle_replay_4p.bin",
+      "act3autochess_battle_replay.bin"
+    ],
+    "release_condition": "At least one authorized CN PC 2.8.01-compatible real recording with provenance/SHA, exact players/template/initial state, ordered messages and requests through preparation/combat/next preparation/next combat.",
+    "next_experiment": "Validate complete frames, op300 round-trip, count and identity mapping; add owned loopback listener configuration in the existing coordinator; then run a fresh client and production backend with real scope/clock/callback and coverage/ACK evidence. Other player count remains separately gated."
+  },
+  "real_client_runs_this_turn": 0,
+  "production_code_changed": false,
+  "review_registration": "not_submitted_missing_real_evidence",
+  "not_granted": [
+    "ARK-47 2p",
+    "ARK-47 4p",
+    "free team composition",
+    "arbitrary new-mechanism simulation",
+    "normal terminal",
+    "M2 offline cold start"
+  ],
+  "public_evidence_files": {
+    "probe_pinned_replay.py": "ef56105d64250be7bce547c48631628410d8c2f8d5c04323abc3fc1ad7278637",
+    "README.md": "e9b6e35805fc064384292754ec645572523cd7a4a12d99f9916ad431d74c338d",
+    "client-admission.json": "3d2233a9fd2f05d6b367971a4b3d51de004ff225d33a634515871af56cdb8080",
+    "github-tree.json": "d0ecd9f0fb7d60e8103c7e199fd5c71243e34b30f2fa2f0a6e9cacc6b6bcd0a3",
+    "pinned-jar-inclusive-search/report.json": "b24fdf52c415dc481131cea7584dcee2e03a280f6ad4d0e2e29239e06c6f8b47",
+    "pinned-jar-inclusive-search/MissingReplayProbe.java": "7cb022efb6e4e7689527a4bcdfc09856dabeff5c50d939699c30bd4aa4673925",
+    "pinned-jar-inclusive-search/javac.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "pinned-jar-inclusive-search/javac.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "pinned-jar-inclusive-search/java.stdout": "75750531901dd3e49013f8df020139aedcf31f9694485534ed772517e17587f4",
+    "pinned-jar-inclusive-search/java.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "negative-controls/checks.json": "069b01ac177e633945803b55b49df941c162d56c95b0355b847025039eb7faff",
+    "negative-controls/wrong_sha.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "negative-controls/wrong_sha.stderr": "10be2505014dc665ea35a514e5d52798be0b0e117f0f7a0a74c8f3249ee44624",
+    "negative-controls/recording_present.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "negative-controls/recording_present.stderr": "95903bb82798ff553d109d88866c41d7e58e80712363f78cdb50ead7cbcb787a",
+    "mutation-control/checks.json": "17ce1d91b4092e2a57396ed2faa19cea088377505b207110dc116348b9085453",
+    "mutation-control/java.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "mutation-control/java.stderr": "af420e77690b976480b898cc64037ab85f86d65d71770c89f9051788990b4aa4",
+    "release-inventory.json": "63a6549fdd4f94f52d1819a756cdb52cad35aee919909900f1ac7e15afab583c"
+  },
+  "alternate_source": {
+    "repository": "loongling/LocalArknights",
+    "tag": "v0.5.3.0-Beta",
+    "asset": "LocalArknights_v0.5.3.0.Beta.zip",
+    "bytes": 49797323,
+    "sha256": "d426bf6d1a3baf01eda13629eb174128dc39103c55a3b363e56e037623f9c988",
+    "zip_crc_verified": true,
+    "recording_paths": [],
+    "use": "alternate recording source inventory only; not a substitute service/client revision"
+  }
+}
