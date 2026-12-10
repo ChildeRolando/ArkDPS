@@ -32,7 +32,7 @@ from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProb
                          bind_native_autochess_pair, contract_for, native_autochess_context_bound,
                          native_identity_sampling_mark, TerminalReadRetry,
                          verified_autochess_round_start, autochess_round_start_origin,
-                         verified_partial_scope_prefix,
+                         verified_partial_scope_prefix, retained_successor_head, NativePcBinding,
                          pending_scope_anchor, verified_pending_scope_start,
                          pending_scope_successor, verified_pending_scope_successor,
                          _verified_pending_scope_anchor,
@@ -2297,6 +2297,29 @@ class BattleSessions:
                 return
             raise StreamGap('invalid retained reset combat tail')
 
+    def _resolve_successor_head(self, observation):
+        evidence = observation.events or {}
+        if 'scope_successor_head' not in evidence:
+            return observation
+        receipt = getattr(self.capture, 'scope_successor_window', None) or {}
+        held, head = receipt.get('head', (None, None))
+        pause = evidence.get('capture_pause_tail') is True
+        reference = (dict(sequence=head['sequence'], scope_successor_head=dict(
+            version=1, observation=held.sequence, after=receipt['sequence'])) if head is not None else None)
+        if reference is not None and pause:
+            reference['capture_pause_tail'] = True
+        if (held is None or observation.kind != 'sample' or observation.generation != held.generation + 1
+                or self.sequence != held.sequence or observation.sequence != held.sequence + 1
+                or self.capture.closed or self._archived or self._terminal_seen
+                or self.preparing_generation is not None
+                or observation.autochess_successor is not None or observation.round_reset is not None
+                or observation.roster != held.roster or observation.lifecycle != held.lifecycle
+                or not NativePcBinding._same(observation.sample, dict(held.sample,
+                    session=f'{self.feed_id}:{observation.generation}'))
+                or not NativePcBinding._same(evidence, reference)):
+            raise StreamGap('retained successor head has no matching accepted tail')
+        return replace(observation, events=dict(head, capture_pause_tail=True) if pause else head)
+
     def consume(self, observation):
         if (observation.feed != self.feed_id or
                 observation.sequence <= self.sequence or
@@ -2304,6 +2327,8 @@ class BattleSessions:
             return False
         if observation.kind not in ('sample', 'terminal', 'gap', 'end', 'waiting', 'preparing', 'scope_unavailable'):
             raise ValueError('unknown observation kind')
+        if not getattr(self, '_installing_generation', False):
+            observation = self._resolve_successor_head(observation)
         if (not getattr(self, '_installing_generation', False)
                 and (observation.kind == 'sample' or 'closed_reset_prefix' in (observation.events or {}))):
             self._verify_closed_reset(observation)
@@ -2331,8 +2356,15 @@ class BattleSessions:
             if multiplayer is not None:
                 multiplayer.consume(observation.sample, observation.roster, evidence['sequence'], evidence['drain'],
                     mark=evidence['after'], round_id=self.battle_id, return_result=False, successor_tail=evidence)
-            self.adapter, self.capture, self.multiplayer = adapter, capture, multiplayer
-            self._last_event_mark = deepcopy(evidence['after'])
+            mark = deepcopy(evidence['after'])
+            try:
+                head = retained_successor_head(observation.sample, evidence)
+                if head is not None:
+                    capture.scope_successor_window['head'] = deepcopy((replace(observation, events=None), head))
+            except MemoryError:
+                # An optional retained window may be much larger than the proved old tail.
+                pass
+            self.adapter, self.capture, self.multiplayer, self._last_event_mark = adapter, capture, multiplayer, mark
             if evidence.get('capture_pause_tail') is True:
                 self._mark_capture_pause_coverage()
             self.metadata['final_counter_status'] = 'unknown'
@@ -2374,8 +2406,20 @@ class BattleSessions:
                 # Bind the journal's claimed owner before archiving this generation.
                 accepted_owner = dict(sample=self.capture.last_sample if self.capture is not None else None,
                                       mark=self._last_event_mark)
-                verified_partial_scope_prefix(observation.sample, observation.events,
-                                              previous_sequence=accepted_sequence, accepted_owner=accepted_owner)
+                if 'scope_successor_head' in observation.events:
+                    receipt = getattr(self.capture, 'scope_successor_window', None) or {}
+                    held, head = receipt.get('head', (None, None))
+                    if (held is None or receipt['sequence'] != accepted_sequence
+                            or head['partial_scope_prefix'] is not observation.events['partial_scope_prefix']):
+                        raise StreamGap('retained successor head has no matching accepted tail')
+                    tx = head['partial_scope_prefix']
+                    checked = verified_partial_scope_prefix(observation.sample, head,
+                        previous_sequence=tx['after'], accepted_owner=tx['previous'])
+                    if checked['old_through'] != accepted_sequence:
+                        raise StreamGap('retained successor head does not follow the accepted split')
+                else:
+                    verified_partial_scope_prefix(observation.sample, observation.events,
+                                                  previous_sequence=accepted_sequence, accepted_owner=accepted_owner)
             pending_fields = {'pending_scope_start', 'pending_scope_exit', 'pending_scope_end',
                               'pending_scope_superseded'} & (observation.events or {}).keys()
             if pending_fields and observation.generation <= self.generation:
@@ -2468,6 +2512,13 @@ class BattleSessions:
                         error._generation_install_retry = (self, observation)
                         raise
                     if consumed:
+                        if 'scope_successor_head' in (observation.events or {}):
+                            stream = candidate.adapter.event_stream
+                            if (candidate.event_status != 'recording' or stream is None
+                                    or stream.sequence != observation.events['sequence']
+                                    or candidate.multiplayer is None or candidate.multiplayer_error is not None
+                                    or candidate.multiplayer._sequence != stream.sequence):
+                                raise StreamGap('retained successor head was not reduced by both consumers')
                         self._archive('new_battle', successor=observation)
                         archives = self._archives
                         archives.extend(candidate._archives)
@@ -2618,6 +2669,9 @@ class BattleSessions:
         if ((observation.events or {}).get('capture_pause_tail') is True and self.adapter is not None
                 and observation.generation == self.generation):
             self._mark_capture_pause_coverage()
+        window = getattr(self.capture, 'scope_successor_window', None)
+        if window is not None:
+            window.pop('head', None)
         self.sequence = observation.sequence
         return True
 
@@ -2687,6 +2741,27 @@ class BattleRuntime:
         self.record = lambda observation: None
         self._pending_event_ack = None
         self._accepted_event_observer = None
+        self._successor_head_source = None
+
+    def _release_successor_head(self):
+        window = getattr(self.sessions.capture, 'scope_successor_window', None)
+        if window is not None:
+            window.pop('head', None)
+        self._successor_head_source = None
+
+    @staticmethod
+    def _successor_source(collector, observer):
+        from collector import collector_process
+        try:
+            options = getattr(observer, '_mark_options', None)
+            return (collector, observer, probe_cursor_lifetime(observer),
+                    tuple(collector_process(collector).process_instance),
+                    getattr(observer, '_capture_control_revision', None),
+                    getattr(observer, '_capture_control_generation', None),
+                    getattr(observer, 'capture_paused', False),
+                    tuple(sorted(options().items())) if callable(options) else None)
+        except (AttributeError, TypeError, KeyError, ValueError, RuntimeError, OSError):
+            return None
 
     @property
     def pending_terminal_archive(self):
@@ -2799,7 +2874,7 @@ class BattleRuntime:
         if not ack_ready and not snapshot_only:
             raise CaptureRetry('accepted event prefix acknowledgement is pending before pause')
         observation = self._acquire(collector, observer, event_sequence_limit=sequence)
-        evidence = observation.events or {}
+        evidence = self.sessions._resolve_successor_head(observation).events or {}
         typed_tail = 'scope_successor_tail' in evidence
         if snapshot_only and (observation.generation != self.sessions.generation
                 or evidence.get('sequence') != pending[1]):
@@ -2812,7 +2887,7 @@ class BattleRuntime:
             check_cursor_lifetime(observer, cursor_lifetime)
         # This marker only lowers coverage. Sessions still validates every old
         # tail/new origin/partial prefix and performs its own atomic install.
-        observation = replace(observation, events=dict(evidence, capture_pause_tail=True))
+        observation = replace(observation, events=dict(observation.events, capture_pause_tail=True))
         consumed = self._consume(observation)
         self._acknowledge_observation(observation, observer, consumed)
         return observation
@@ -2855,6 +2930,7 @@ class BattleRuntime:
         # remain untouched, and the existing durable history queue retains ownership.
         feed = BattleFeed()
         sessions = self.sessions.next_capture_segment(reason, feed.id, queue_reset=queue_reset, queue_gap=queue_gap)
+        self._release_successor_head()
         self.feed, self.sessions = feed, sessions
         self.view = BattleView(self.sessions)
         self._accepted_event_observer = None
@@ -2896,6 +2972,13 @@ class BattleRuntime:
                 # Recording it earlier lets replay install a generation that
                 # live rolled back, then reject its real pending-start retry.
                 self.record(observation)
+            if consumed and 'scope_successor_head' in (observation.events or {}):
+                self.sessions.capture.scope_successor_head_through = observation.events['sequence']
+                self.feed.generation = observation.generation
+                self.feed.frame = observation.sample['frame']
+                self.feed.clock = observation.sample['game_time']
+                self.feed.autochess_identity = deepcopy(observation.sample['autochess_context']['identity'])
+                self._successor_head_source = None
             if consumed and self.sessions._last_event_mark is not None:
                 self.feed._queue_reset_origin = None
             pending = self.feed._pending_scope
@@ -2965,11 +3048,40 @@ class BattleRuntime:
                 and accepted[0] is observer and len(accepted) > 2
                 and probe_cursor_lifetime(observer) is not accepted[2]):
             self.feed._cancel_sampling_transaction()
+            self._release_successor_head()
             check_cursor_lifetime(observer, accepted[2], phase='accepted_before_acquisition')
         if (accepted is not None and accepted[1] == self.sessions.generation
                 and (len(accepted) < 3 or probe_cursor_lifetime(accepted[0]) is accepted[2])):
             published_observer = accepted[0]
-        return self.feed.acquire(collector, observer,
+        window = getattr(self.sessions.capture, 'scope_successor_window', None) or {}
+        head = window.get('head')
+        source = self._successor_head_source
+        if head is not None:
+            held, evidence = head
+            if (source is not None and observer is published_observer and not self.sessions.capture.closed
+                    and self.sessions.sequence == held.sequence
+                    and held.sequence <= self.feed.sequence <= held.sequence + 1
+                    and self._successor_source(collector, observer) == source):
+                if self._pending_event_ack is not None:
+                    raise CaptureRetry('retained successor head awaits acknowledged old tail')
+                if event_sequence_limit is not None and evidence['sequence'] > event_sequence_limit:
+                    raise StreamGap('event capture control target precedes the retained successor prefix')
+                self.feed._acquiring_cursor = observer, source[2]
+                self.feed.current_lifecycle = held.lifecycle
+                sample = dict(held.sample, session=f'{held.feed}:{held.generation + 1}')
+                self.feed.autochess_scene = autochess_scene(sample)
+                self.feed.autochess_exited = False
+                reference = dict(sequence=evidence['sequence'], scope_successor_head=dict(
+                    version=1, observation=held.sequence, after=window['sequence']))
+                # An installation that rolled back must retry the same journal
+                # position. No later observation may be displaced by this head.
+                self.feed.sequence = held.sequence + 1
+                self.feed._emitted_cursor = self.feed.sequence, observer, source[2]
+                return replace(held, kind='sample', reason='', sequence=self.feed.sequence,
+                               generation=held.generation + 1, events=reference,
+                               sample=deepcopy(sample), lifecycle=deepcopy(held.lifecycle))
+            self._release_successor_head()
+        observation = self.feed.acquire(collector, observer,
                                  published_generation=self.sessions.generation,
                                  preparing_generation=self.sessions.preparing_generation,
                                  published_capture=self.sessions.capture,
@@ -2977,6 +3089,11 @@ class BattleRuntime:
                                  published_event_mark=self.sessions._last_event_mark,
                                  **({'event_sequence_limit': event_sequence_limit}
                                     if event_sequence_limit is not None else {}))
+        if 'window_pages' in ((observation.events or {}).get('scope_successor_tail') or {}):
+            self._successor_head_source = self._successor_source(collector, observer)
+        else:
+            self._successor_head_source = None
+        return observation
 
     def _acknowledge_observation(self, observation, observer, consumed):
         """Release accepted data without turning a lost ack response into a gap."""
@@ -3001,6 +3118,10 @@ class BattleRuntime:
         current_ack = False
         if consumed and observer is not None and self.sessions.event_status in ('recording', 'finished'):
             evidence = observation.events or {}
+            if 'scope_successor_head' in evidence:
+                # Sessions reconstructed the referenced raw read and attested
+                # both reducers before committing this generation.
+                evidence = dict(evidence, after=self.sessions._last_event_mark, drain=None)
             stream = self.sessions.adapter.event_stream
             if ('drain' in evidence and stream is not None
                     and stream.sequence == evidence['sequence']
@@ -3073,11 +3194,13 @@ class BattleRuntime:
         stage = 'acknowledge'
         try:
             retried = self._retry_accepted_event_ack(observer)
-            if (retried is False and self._pending_event_ack is not None
-                    and self.sessions.metadata.get('scope_successor_tail_through') == self._pending_event_ack[1]):
-                # The old tail is already reduced. Hold its existing issued
-                # Frida receipt before a new-generation preparation can retire
-                # the owner; never read or reduce that prefix a second time.
+            pending = self._pending_event_ack
+            if (pending is not None and (
+                    retried is False and self.sessions.metadata.get('scope_successor_tail_through') == pending[1]
+                    or len(pending) > 4 and pending[0] is observer and probe_cursor_lifetime(observer) is pending[4]
+                    and getattr(self.sessions.capture, 'scope_successor_head_through', None) == pending[1])):
+                # Both sides of an admitted split retain their own issued ACK.
+                # A later preparation must not retire its owner mid-retry.
                 raise CaptureRetry('accepted combat tail acknowledgement is pending')
             stage = 'acquire'
             observation = self._acquire(collector, observer)
@@ -3133,12 +3256,14 @@ class BattleRuntime:
         return observation
 
     def process_changed(self):
+        self._release_successor_head()
         self._pending_event_ack = None
         self._accepted_event_observer = None
         self.feed.current_lifecycle = None
         self._consume(self.feed._end('process_changed'))
 
     def disconnected(self, reason):
+        self._release_successor_head()
         self._pending_event_ack = None
         self._accepted_event_observer = None
         observation = self.feed.gap(reason)
@@ -3147,6 +3272,8 @@ class BattleRuntime:
         return observation
 
     def observer_retired(self, observer):
+        if self._successor_head_source is not None and self._successor_head_source[1] is observer:
+            self._release_successor_head()
         reset = self.feed._queue_reset_origin
         if reset is not None and reset[0] is observer:
             self.feed._queue_reset_origin = None

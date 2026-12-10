@@ -1850,6 +1850,63 @@ def compact_scope_tail_pages(pages, through):
     return compact
 
 
+def retained_successor_head(sample, evidence):
+    """Recover a current combat suffix from the actual pages of an admitted split."""
+    try:
+        return _retained_successor_head(sample, evidence)
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OverflowError):
+        # Only the optional continuation failed. The old reducer already
+        # proved its independent short read and still owns that ACK.
+        return None
+
+
+def _retained_successor_head(sample, evidence):
+    tx = evidence['scope_successor_tail']
+    closing = evidence['after']
+    publication = closing.get('native_publication')
+    split = evidence['sequence']
+    if ('window_pages' not in tx or 'reset_origin' in tx
+            or (sample.get('battle_metadata') or {}).get('platform') != 'native_pc'
+            or not isinstance(publication, dict) or publication.get('kind') != 'sampling_checkpoint'
+            or publication.get('sequence') != closing['sequence']
+            or not all(isinstance(publication.get(key), str) and publication[key]
+                       for key in ('token', 'sample_request', 'sampling_serial'))
+            or not tx['after'] < split < closing['sequence']):
+        return None
+    from native_pc.native_hook_source import NativeHookEventProbe
+    NativeHookEventProbe._validated_publication_token(closing)
+    for page in (*tx['pages'], *tx['window_pages']):
+        start, end, batch = page['after'], page['through'], page['batch']
+        if (any(type(batch.get(key)) is not int or batch[key] != expected for key, expected in
+                (('after', start), ('through', end), ('sequence', closing['sequence'])))
+                or not NativePcBinding._same(batch.get('native_publication'), publication)):
+            return None
+    pages, records = [], []
+    for page in tx['window_pages']:
+        start, end, batch = page['after'], page['through'], page['batch']
+        if tx['version'] == 2:
+            offset = max(0, min(end, split) - start)
+            prefix = evidence['drain']['events'][start - tx['after']:start - tx['after'] + offset]
+            if page['prefix_sha256'] != _tail_page_digest(prefix):
+                return None
+            batch = dict(batch, events=prefix + batch['events'])
+        pages.append(dict(after=start, through=end, batch=batch))
+        records.extend(batch['events'])
+    # A prior short read can end only the old owner's stream. Keep the full
+    # pages' original request bounds, including all records below the split.
+    old = dict(sample=tx['previous_sample'],
+               mark=(tx.get('previous_cursor') or {}).get('origin_mark', tx['accepted_mark']))
+    contract = contract_for(sample=sample)
+    prefix = dict(version=2, after=tx['after'], previous=old, pages=pages)
+    if len(json.dumps(prefix, ensure_ascii=True, allow_nan=False)) > _PENDING_SCOPE_BYTES:
+        return None
+    head = dict(before=evidence['before'], after=closing, sequence=closing['sequence'],
+                drain=dict(pages[-1]['batch'], events=records, probe_contract=contract.describe()),
+                partial_scope_prefix=prefix, scope_successor_head=split)
+    checked = verified_partial_scope_prefix(sample, head, previous_sequence=tx['after'], accepted_owner=old)
+    return head if checked['old_through'] == split else None
+
+
 def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None,
                                   previous_cursor=None, closed_reset=False, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.

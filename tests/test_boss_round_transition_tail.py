@@ -1,6 +1,7 @@
 """A next-round header cannot reassign old combat output or start a battle."""
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,207 @@ def boss(monkeypatch):
 
 def local_damage(source):
     return source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage']
+
+
+def checkpoint_mark(result):
+    sequence = result['sequence']
+    checkpoint = dict(version=1, kind='sampling_checkpoint', token=f'0:{sequence + 1}',
+                      sequence=sequence, epoch=result['epoch'], sampling_serial=str(sequence + 1),
+                      sample_request=str(sequence + 1), closed_ticket='0', activity_begin='0', activity_end='0')
+    return dict(result, native_publication=checkpoint)
+
+
+def checkpoint_handoff(case, *, page_fault=None, old_hits=1):
+    source = case.fixture
+    mark, read = source.observer.mark, source.observer.read_round_start_range
+
+    def publication():
+        return checkpoint_mark(mark())
+
+    def raw_range(after, through):
+        closing = publication()
+        batch = dict(read(after, through), after=after, through=through, sequence=closing['sequence'],
+                     native_publication=closing['native_publication'])
+        if page_fault == 'full_token' and through == closing['sequence']:
+            batch['native_publication']['token'] = '0:9999'
+        if page_fault == 'short_after' and through != closing['sequence']:
+            batch['after'] += 1
+        if page_fault == 'unknown_kind':
+            for event in batch['events']:
+                if event['sequence'] == closing['sequence']:
+                    event['kind'] = 'unknown_kind'
+        return batch
+
+    source.observer.mark = publication
+    source.observer.read_round_start_range = raw_range
+    for _ in range(old_hits):
+        case.advance(1.25, amount=75)
+    case.advance(1.5, phase=6, next_round=True, amount=25)
+    return source.poll()
+
+
+def test_witnessed_boss_head_survives_intervening_settlement(boss):
+    source = boss.fixture
+    held = checkpoint_handoff(boss)
+    assert held.kind == 'preparing' and source.commits[-1] == 2 and local_damage(source) == 375
+    boss.advance(2, phase=101)
+    head = source.poll()
+    assert head.kind == 'sample' and source.commits[-1] == 3
+    assert head.sample['frame'] == held.sample['frame']
+    assert head.sample['autochess_context']['identity'] == held.sample['autochess_context']['identity']
+    assert local_damage(source) == 25
+    assert set(head.events) == {'scope_successor_head', 'sequence'}
+    assert head.autochess_successor is None
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['coverage_complete'] is False
+    assert_replay(source, boss.records)
+
+
+@pytest.mark.parametrize('fault', ['full_token', 'short_after', 'over_budget', 'head_build_memory', 'head_copy_memory'])
+def test_successor_only_failure_keeps_old_tail_commit(boss, monkeypatch, fault):
+    import battle_lifecycle
+    import event_probe
+
+    failures = []
+    old_hits = 1
+    if fault == 'over_budget':
+        old_hits = 6
+        monkeypatch.setattr(event_probe, '_PENDING_SCOPE_PAGE_SIZE', 2)
+        build = event_probe._retained_successor_head
+        def small_budget(sample, evidence):
+            with monkeypatch.context() as limit:
+                limit.setattr(event_probe, '_PENDING_SCOPE_BYTES', 256)
+                return build(sample, evidence)
+        monkeypatch.setattr(event_probe, '_retained_successor_head', small_budget)
+    elif fault == 'head_build_memory':
+        def fail_build(sample, evidence):
+            failures.append(evidence['sequence'])
+            raise MemoryError
+        monkeypatch.setattr(event_probe, '_retained_successor_head', fail_build)
+    elif fault == 'head_copy_memory':
+        copy = battle_lifecycle.deepcopy
+        def fail_head_copy(value, *args):
+            if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], battle_lifecycle.BattleObservation):
+                failures.append(value[1]['scope_successor_head'])
+                raise MemoryError
+            return copy(value, *args)
+        monkeypatch.setattr(battle_lifecycle, 'deepcopy', fail_head_copy)
+    held = checkpoint_handoff(boss, page_fault=fault, old_hits=old_hits)
+    source = boss.fixture
+    old_cut = old_hits + 1
+    if fault == 'over_budget':
+        tx = held.events['scope_successor_tail']
+        assert tx['version'] == 2 and len(tx['window_pages']) == 4
+    elif fault.endswith('memory'):
+        assert failures == [old_cut]
+    assert held.events['sequence'] == source.commits[-1] == old_cut
+    assert source.runtime.sessions.sequence == held.sequence
+    assert source.runtime.sessions._last_event_mark == held.events['after']
+    assert [event['sequence'] for event in source.queue] == [old_cut + 1]
+    assert local_damage(source) == 300 + 75 * old_hits
+    assert 'head' not in source.runtime.sessions.capture.scope_successor_window
+
+
+def test_unknown_successor_record_never_commits_new_generation(boss):
+    source = boss.fixture
+    held = checkpoint_handoff(boss, page_fault='unknown_kind')
+    with pytest.raises(StreamGap):
+        source.poll()
+    assert source.commits[-1] == 2 and source.runtime.sessions.generation == held.generation
+    assert [event['sequence'] for event in source.queue] == [3]
+
+
+def test_compact_multipage_head_is_not_rewritten_as_a_suffix_page(boss, monkeypatch):
+    import event_probe
+    monkeypatch.setattr(event_probe, '_PENDING_SCOPE_PAGE_SIZE', 2)
+    held = checkpoint_handoff(boss, old_hits=4)
+    source = boss.fixture
+    tx = held.events['scope_successor_tail']
+    assert tx['version'] == 2
+    assert [(page['after'], page['through']) for page in tx['window_pages']] == [(1, 3), (3, 5), (5, 6)]
+    assert source.commits[-1] == 5 and local_damage(source) == 600
+    head = source.poll()
+    assert head.events['sequence'] == 6 and 'drain' not in head.events
+    assert source.commits[-1] == 6 and local_damage(source) == 25
+    assert_replay(source, boss.records)
+
+
+def test_control_tail_accepts_exact_head_only_after_its_old_cut(boss):
+    from event_probe import probe_cursor_lifetime
+    source = boss.fixture
+    checkpoint_handoff(boss)
+    runtime = source.runtime
+    cursor = probe_cursor_lifetime(source.observer)
+    with pytest.raises(StreamGap):
+        runtime.poll_control_tail(source.collector, source.observer, 2, 0,
+                                  source_owner=source.observer, cursor_lifetime=cursor)
+    assert source.commits[-1] == 2
+    head = runtime.poll_control_tail(source.collector, source.observer, 3, 0,
+                                     source_owner=source.observer, cursor_lifetime=cursor)
+    assert head.events['capture_pause_tail'] is True and 'drain' not in head.events
+    assert runtime.control_tail_ready(3) and local_damage(source) == 25
+    assert_replay(source, boss.records)
+
+
+def test_failed_successor_install_retries_same_reference_without_double_count(boss, monkeypatch):
+    source = boss.fixture
+    held = checkpoint_handoff(boss)
+    attribute = BattleSessions._source_attribution
+    attempts = []
+    def fail_once(observation, *args, **kwargs):
+        if 'scope_successor_head' in (observation.events or {}) and not attempts:
+            attempts.append(observation.sequence)
+            raise CaptureRetry('temporary mapping failure')
+        return attribute(observation, *args, **kwargs)
+    monkeypatch.setattr(BattleSessions, '_source_attribution', staticmethod(fail_once))
+    with pytest.raises(CaptureRetry):
+        source.poll()
+    assert source.commits[-1] == 2 and boss.records[-1].sequence == held.sequence
+    assert local_damage(source) == 375
+    head = source.poll()
+    assert head.sequence == held.sequence + 1 == attempts[0]
+    assert source.commits[-1] == 3 and local_damage(source) == 25
+    assert_replay(source, boss.records)
+
+
+@pytest.mark.parametrize('change', ['observer', 'cursor', 'mode'])
+def test_replacement_cannot_consume_saved_successor(boss, change):
+    from event_probe import reset_probe_cursor
+    source = boss.fixture
+    previous = source.observer
+    checkpoint_handoff(boss)
+    if change == 'observer':
+        source.runtime.observer_retired(previous)
+        source.observer = SimpleNamespace(**vars(previous))
+    elif change == 'cursor':
+        reset_probe_cursor(previous)
+    else:
+        previous._capture_control_revision = 1
+    boss.advance(2, phase=101)
+    try:
+        record = source.poll()
+        assert 'scope_successor_head' not in (record.events or {})
+    except (CaptureRetry, StreamGap):
+        pass
+    assert source.commits[-1] == 2 and local_damage(source) == 375
+    assert not (source.runtime.sessions.capture.scope_successor_window or {}).get('head')
+
+
+def test_replay_rejects_late_successor_reference(boss):
+    source = boss.fixture
+    held = checkpoint_handoff(boss)
+    source.poll()
+    head = boss.records[-1]
+    replay = BattleSessions(held.feed)
+    for record in boss.records[:-1]:
+        assert replay.consume(observation_from_json(asdict(record)))
+    with pytest.raises(StreamGap):
+        replay.consume(replace(head, sequence=head.sequence + 1))
+    intermediate = replace(held, kind='preparing', events=None, reason='empty_roster',
+                           sequence=head.sequence, generation=head.generation)
+    assert replay.consume(intermediate)
+    with pytest.raises(StreamGap):
+        replay.consume(replace(head, sequence=head.sequence + 1))
+    assert replay.adapter.event_stream.sequence == 2
 
 
 def assert_replay(source, records):
@@ -175,6 +377,14 @@ def test_android_round_header_waits_without_reassigning_old_tail(has_tail):
 
 
 def test_real_frida_unknown_tail_ack_retries_without_new_read_or_double_count(monkeypatch):
+    check_unknown_tail_ack(monkeypatch, with_head=False)
+
+
+def test_real_frida_unknown_tail_ack_delays_original_successor_head(monkeypatch):
+    check_unknown_tail_ack(monkeypatch, with_head=True)
+
+
+def check_unknown_tail_ack(monkeypatch, with_head):
     import test_autochess_scope_end
     from types import SimpleNamespace
     from event_observer import FridaEventObserver, ObserverStatus
@@ -191,6 +401,7 @@ def test_real_frida_unknown_tail_ack_retries_without_new_read_or_double_count(mo
             probe.session = SimpleNamespace(is_detached=False)
             self.operations = []
             self.lost = 2
+            self.head_lost = 2 if with_head else 0
             self.remote_ack = 0
 
             def post(request):
@@ -198,15 +409,24 @@ def test_real_frida_unknown_tail_ack_retries_without_new_read_or_double_count(mo
                 self.operations.append((operation, request.get('sequence')))
                 if operation == 'mark':
                     reply = original.mark()
+                    if with_head:
+                        reply = checkpoint_mark(reply)
                 elif operation == 'read':
                     reply = dict(original.read_through(request['through']), events=deepcopy([
                         event for event in self.queue if request['after'] < event['sequence'] <= request['through']]))
+                    if with_head:
+                        closing = checkpoint_mark(original.mark())
+                        reply.update(after=request['after'], through=request['through'], sequence=closing['sequence'],
+                                     native_publication=closing['native_publication'])
                 elif operation == 'ack':
                     sequence = request['sequence']
                     original.commit_events(sequence)
                     self.remote_ack = max(self.remote_ack, sequence)
                     if sequence == 2 and self.lost:
                         self.lost -= 1
+                        return
+                    if sequence == 3 and self.head_lost:
+                        self.head_lost -= 1
                         return
                     reply = dict(acknowledged=self.remote_ack)
                 else:
@@ -222,7 +442,7 @@ def test_real_frida_unknown_tail_ack_retries_without_new_read_or_double_count(mo
     source = case.fixture
     source.collector.process.process_alive = lambda: True
     case.advance(1.25, amount=75)
-    case.advance(1.5, phase=6, next_round=True)
+    case.advance(1.5, phase=6, next_round=True, amount=25 if with_head else None)
     assert source.poll().kind == 'preparing'
     assert local_damage(source) == 375
     pending = source.runtime._pending_event_ack
@@ -234,10 +454,22 @@ def test_real_frida_unknown_tail_ack_retries_without_new_read_or_double_count(mo
     assert source.runtime._pending_event_ack is pending
     assert local_damage(source) == 375
     assert source.observer.status is ObserverStatus.READY
-    assert source.poll().kind == 'preparing'
+    if with_head:
+        case.advance(2, phase=101)
+    assert source.poll().kind == ('sample' if with_head else 'preparing')
+    if with_head:
+        assert source.runtime._pending_event_ack is not None
+        count = len(source.operations)
+        with pytest.raises(CaptureRetry):
+            source.poll()
+        assert source.operations[count:] == [('ack', 3)]
+        assert local_damage(source) == 25
+        source.poll()
+        assert [position for op, position in source.operations if op == 'ack' and position == 3] == [3, 3, 3]
     assert source.runtime._pending_event_ack is None
     assert [seq for operation, seq in source.operations if operation == 'ack' and seq == 2] == [2, 2, 2]
-    assert source.remote_ack == 2 and source.queue == []
+    assert source.remote_ack == (3 if with_head else 2) and source.queue == []
+    assert local_damage(source) == (25 if with_head else 375)
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
