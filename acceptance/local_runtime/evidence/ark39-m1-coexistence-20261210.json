@@ -2317,5 +2317,36 @@
     "sdkdata/sdk_hgsdk_config.gryph": "dce545a372ad63f5ccd263bf4bbe0aea63237a66a32a1d05f523bde260e75c0f",
     "sdkdata/sdk_hgsdk_config.bin": "68f095422e5287864af54f26d1416256e4841fa31c5f98c77d603077e65c531a"
   },
-  "scenario_sha256": "186da9a2b0b90dc1c91816ccd297d38c9a0ce0771297a26af34f1ac872034d01"
+  "scenario_sha256": "186da9a2b0b90dc1c91816ccd297d38c9a0ce0771297a26af34f1ac872034d01",
+  "verification": {
+    "reviewed_code_head": "3041f894763dd8e08263743c825a2ed322906a4e",
+    "clean_checkout_before_checks": true,
+    "pytest_command": "python -m pytest tests/test_local_test_account_profile.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_prepare_sdk_local_policy.py tests/test_sdk_route_receipt_publication.py tests/test_sdk_route_observer.py -q --assert=plain",
+    "pytest_env": {
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"
+    },
+    "pytest_passed": 142,
+    "pytest_seconds": 25.0,
+    "host_coexistence_guard_mutation": {
+      "expected_failure_caught": true,
+      "failed": 1,
+      "passed": 1
+    },
+    "scenario_parser": {
+      "source_commit": "a2ae65f37282c9ba2d64b759ce918ecaa82be87d",
+      "exe_sha256": "6fc1829d1b72da3c034199306b538171301e2aef76d13f3c79fc6c350db7f4c5",
+      "exit_code": 0,
+      "stage": "wk_armor_5",
+      "seed": 20261203,
+      "frames": [
+        487,
+        2243
+      ]
+    },
+    "latest_published_prerelease_observed": "v1.0.0-rc.58",
+    "final_17_client_input_hashes_unchanged": true,
+    "final_existing_game_count": 0,
+    "final_owned_service_process_count": 0,
+    "ci": "not_dispatched; business acceptance blocked"
+  }
 }
