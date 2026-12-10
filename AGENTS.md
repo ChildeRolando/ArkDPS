@@ -17,6 +17,7 @@
 | 伤害口径、来源归属、战局切换、归档 | [统计核心](docs/statistics-core.md)、[累计与战绩契约](docs/snapshot-adapter.md)、[战局生命周期](battle_lifecycle.py) |
 | 实机复现与事件对账 | [实机实验手册](docs/experiment-playbook.md)、[MAA 作业目录](acceptance/maa/README.md) |
 | Windows 构建、验收与分发 | [便携包构建与发布验收](docs/windows-release.md)、[Windows CI](.github/workflows/windows.yml) |
+| 修改更新日志、Release 正文或更新弹窗文案 | [面向用户的更新说明原则](docs/windows-release.md#更新说明文案) |
 
 其他设计决定、研究记录和历史证据见[文档索引](docs/README.md)。新增、移动或废弃文档时更新该索引。
 
