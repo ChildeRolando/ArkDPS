@@ -227,6 +227,24 @@ static void worker_retention_diagnostics(JSContext* c) {
  assert(wire.at("vm_memory").at("malloc_limit")==512ull*1024*1024&&wire.at("retained_state").at("event_count")==7);
  assert(!wire.at("retained_state").contains("context_count"));
  sample_retention_on_worker(runtime);assert(runtime.retention.sample_id==1);
+ // Backlog, unclosed scopes and in-flight publication must delay the detailed
+ // graph walk, including its JS helper. The allocator guard still samples.
+ const auto first_tick=runtime.retention.sampled_at_qpc;
+ const auto pending_survey=[&] {
+  runtime.next_retention_sample={};runtime.next_gc_sample={};
+  const auto previous=runtime.gc_sample_id;
+  sample_retention_on_worker(runtime);
+  assert(runtime.retention.sample_id==1 && runtime.retention.sampled_at_qpc==first_tick);
+  assert(runtime.gc_sample_id==previous+1 && runtime.gc_sample_bytes==JS_ArkDpsMallocSize(runtime.runtime));
+  JSMemoryUsage expected{};JS_ComputeMemoryUsage(runtime.runtime,&expected);
+  assert(runtime.gc_sample_bytes==static_cast<std::size_t>(expected.malloc_size));
+  sample_retention_on_worker(runtime);assert(runtime.gc_sample_id==previous+1);
+ };
+ runtime.lanes->reserved.fetch_add(1);pending_survey();runtime.lanes->reserved.fetch_sub(1);
+ runtime.sampling_cut_pending=true;pending_survey();runtime.sampling_cut_pending=false;
+ runtime.deferred_record_size=1;pending_survey();runtime.deferred_record_size=0;
+ runtime.lanes->pending_publication=9;pending_survey();runtime.lanes->pending_publication=0;
+ runtime.active=1;pending_survey();runtime.active=0;
  runtime.queue_epoch=2;runtime.next_retention_sample={};
  auto original=JS_NewError(c);JS_Throw(c,JS_DupValue(c,original));
  sample_retention_on_worker(runtime);assert(runtime.retention.sample_id==1);
@@ -251,6 +269,12 @@ static void worker_retention_diagnostics(JSContext* c) {
  script(c,"globalThis.diagnosticLargeGraph=Array.from({length:100000},(_,uid)=>({uid,hp:1000,position:[uid%12,uid%9]}));");
  runtime.next_retention_sample={};sample_retention_on_worker(runtime);
  assert(runtime.retention.memory_available&&runtime.retention.memory.obj_count>200000&&!JS_HasException(c));
+ JSMemoryUsage before_gc{};JS_ComputeMemoryUsage(runtime.runtime,&before_gc);
+ assert(JS_ArkDpsMallocSize(runtime.runtime)==static_cast<std::size_t>(before_gc.malloc_size));
+ collect_quiet_heap(runtime);
+ JSMemoryUsage after_gc{};JS_ComputeMemoryUsage(runtime.runtime,&after_gc);
+ assert(JS_ArkDpsMallocSize(runtime.runtime)==static_cast<std::size_t>(after_gc.malloc_size));
+ assert(runtime.collected_sample_id==runtime.gc_sample_id);
  std::cout<<"NATIVE_DIAGNOSTIC_SAMPLE malloc="<<runtime.retention.memory.malloc_size<<" objects="<<runtime.retention.memory.obj_count
   <<" duration_us="<<runtime.retention.duration_us<<"\n";
  script(c,"diagnosticLargeGraph=null;");JS_RunGC(runtime.runtime);

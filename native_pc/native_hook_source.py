@@ -28,6 +28,7 @@ import time
 from connection import VersionStatus
 from event_observer import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
+                         CallbackBusyMark, PublicationPending,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range,
                          request_capture_pause, check_cursor_lifetime, native_queue_reset_receipt,
@@ -105,9 +106,9 @@ PROVIDER = 'arkdps-native-hooks'
 PROTOCOL = 1
 RUNTIME_SOURCES = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h',
                    'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h',
-                   'capture_queue.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
+                   'capture_queue.h', 'capture_planned_span.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
                    'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                   'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
+                   'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
                    'quickjs-2025-09-13-autoinit-retry.json')
 NATIVE_HOOK_LICENSES = {
     'quickjs-LICENSE': '598fd7fc928e4350abce36e337ba5a1346923c5c692f5be92c3d8e29ddd7c18d',
@@ -1004,7 +1005,8 @@ class NativeHookEventProbe:
         except Exception:
             pass  # Even diagnostic allocation failure cannot affect recovery.
 
-    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None, force=False):
+    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None,
+                                  queue_recovery_code=None, force=False):
         """Cache bounded worker measurements; never request a sample or grant an ACK."""
         try:
             self._prepare_diagnostic_identity()
@@ -1038,7 +1040,8 @@ class NativeHookEventProbe:
             data = sanitize_native_source_diagnostics(dict(version=1, pid=identity[0],
                 process_created_filetime=identity[1], queue_epoch=self._native_queue_generation,
                 utc=datetime.now(timezone.utc).isoformat(),
-                recovery=self._diagnostic_recovery, vm_memory=self._diagnostic_vm,
+                recovery=self._diagnostic_recovery, queue_recovery_code=queue_recovery_code,
+                vm_memory=self._diagnostic_vm,
                 retained_state=self._diagnostic_retained, last_runtime_failure=self._diagnostic_runtime_failure,
                 last_runtime_failure_epoch=self._diagnostic_runtime_failure_epoch,
                 last_runtime_failure_utc=self._diagnostic_runtime_failure_utc,
@@ -1679,7 +1682,8 @@ class NativeHookEventProbe:
                 raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
             self._audit_source_diagnostics(result.get('native_async_capture'),
-                runtime_failure=result.get('runtime_failure'), force=True)
+                runtime_failure=result.get('runtime_failure'),
+                queue_recovery_code=result.get('native_queue_failure_code'), force=True)
             if result.get('native_queue_failure_code') == 11:
                 failure = sanitize_native_runtime_failure(result.get('runtime_failure'))
                 if self._timing_sink is not None:
@@ -1820,6 +1824,7 @@ class NativeHookEventProbe:
         def bind(raw):
             async_protocol = 'native_async_capture' in raw
             raw.pop('native_async_capture', None)
+            scheduler_wait = False
             if operation == 'mark' and self._sampling_supported:
                 request = raw.get('native_sample_request')
                 if request is not None and (not isinstance(request, str)
@@ -1828,13 +1833,30 @@ class NativeHookEventProbe:
                     raise RuntimeError('PC 采样请求身份无效')
                 resumable = (raw.get('retry')
                     and raw.get('mark_retry_reason') != 'native_publication_token_expired')
+                scheduled = self._sampling_scheduler_supported and arguments.get('sampling') in ('fresh', 'confirm')
+                issued = arguments.get('sample_request')
+                if (scheduled and resumable and not raw.get('error') and not raw.get('stopped')
+                        and issued is not None and request is not None and request != issued):
+                    self._sample_request = None
+                    self.cancel_sampling_confirmation()
+                    raise StreamGap('PC 采样重试返回了不同的请求身份')
+                scheduler_wait = (scheduled and request is not None and raw.get('retry') is True
+                    and raw.get('stopped') is False and raw.get('error') is None and raw.get('active_hooks') == []
+                    and raw.get('mark_retry_reason') == 'native_fresh_publication_not_ready')
                 if arguments.get('sampling') == 'confirm':
                     self._confirm_sample_request = request if resumable else None
                 if arguments.get('sampling') == 'fresh':
                     # Binding can yield before returning to mark(). Keep the
                     # still-unfulfilled producer request across that retry.
                     self._sample_request = request if resumable else None
-            result = self.binding.bind(operation, raw)
+            try:
+                result = self.binding.bind(operation, raw)
+            except CallbackBusyMark:
+                if not scheduler_wait:
+                    raise
+                # This reply names an unfinished sampling request. Its active count is
+                # a snapshot at timeout. It did not reject the mark on a callback fence.
+                raise PublicationPending('PC 原生采样发布尚未就绪') from None
             if operation in ('mark', 'read') and not any(result.get(key) for key in ('retry', 'error', 'stopped')):
                 publication = result.get('native_publication')
                 if publication is not None or async_protocol:

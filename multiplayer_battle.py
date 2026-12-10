@@ -13,7 +13,7 @@ from math import isfinite
 from autochess_context import (lookup_native_actor, native_actor_lookup, native_autochess_event_identity,
                               native_autochess_scope_id, resolve_native_event_member, verified_roster_token_host)
 from character_catalog import load_character_names
-from event_stream import EventStream, StreamGap
+from event_stream import EventStream, StreamGap, copy_event_record
 from event_capture import apply_event_quality
 from event_probe import (contract_for, event_processing_payload, autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
                          autochess_round_start_origin, settlement_source_quality_clear,
@@ -918,7 +918,7 @@ class MultiplayerBattleStatistics:
                 if prior != event:
                     raise StreamGap('multiplayer event replay conflicts')
                 continue
-            pending[seq] = deepcopy(event)
+            pending[seq] = copy_event_record(event)
         events = [event for seq, event in pending.items() if seq <= through]
         last_seq = self._sequence
         clock = self._now
@@ -1059,6 +1059,18 @@ class MultiplayerBattleStatistics:
                         if entry.player_side == side and entry.cid in (payload.get(field) or ())]
             apply_event_quality(player.statistics, scoped, damage_quality,
                                 baseline_frame=player.stream.baseline_frame, initial_drain=initial)
+
+    @property
+    def recording_sequence(self):
+        """The last accepted event while this player projection is recording."""
+        return self._sequence if self._enabled and not self._closed and not self._ended else None
+
+    def copy_receipts(self, memo):
+        """Keep all aliases within the private copy of a staged round transition."""
+        copy_event_record(self._received, memo)
+        for player in self._players.values():
+            if player.stream is not None:
+                copy_event_record(player.stream.received, memo)
 
     def consume(self, sample, roster: RosterSnapshot, sequence=None, drained=None, *, mark=None,
                 round_id=None, return_result=True, terminal=False, partial_prefix=None, successor_tail=None):
@@ -1321,8 +1333,9 @@ class MultiplayerBattleStatistics:
                 if state == 'elemental' and event['kind'] == 'damage_settlement':
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
+                common_payload = event_processing_payload(event)
                 for player_side, player in self._players.items():
-                    payload = event_processing_payload(event)
+                    payload = common_payload.copy()
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
                         instance = payload.get('target_instance')
                         matches = [(uid, bar) for uid, bar in player.statistics.settlement_bars.items()

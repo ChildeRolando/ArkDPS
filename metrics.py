@@ -445,6 +445,10 @@ def sanitize_native_source_diagnostics(data):
     if utc is not None:
         result['utc'] = utc
     result['recovery'] = {key: counters[key] for key in NATIVE_RECOVERY_COUNTERS}
+    # Only the recovery reply observes this code before the old queue is reset.
+    code = data.get('queue_recovery_code')
+    if type(code) is int and 1 <= code <= 255:
+        result['queue_recovery_code'] = code
     for key, sanitize in (('vm_memory', sanitize_native_vm_memory),
                           ('retained_state', sanitize_native_retained_state),
                           ('last_runtime_failure', sanitize_native_runtime_failure),
@@ -524,6 +528,10 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         return unavailable('invalid_numbers')
     result = dict(schema=1, version=1, available=True, pid=bound[0], process_created_filetime=bound[1])
     result.update((key, data[key]) for key in numbers + booleans)
+    if type(data.get('thread_birth_cache_slot_available')) is bool:
+        result['thread_birth_cache_slot_available'] = data['thread_birth_cache_slot_available']
+    if data.get('thread_birth_cache_kind') in ('static_tls', 'low_tls_slot', 'per_entry_query'):
+        result['thread_birth_cache_kind'] = data['thread_birth_cache_kind']
     epoch = data.get('queue_epoch')
     if type(epoch) is int and 1 <= epoch <= 2**53 - 1:
         result['queue_epoch'] = epoch
@@ -617,6 +625,15 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         clean = dict(available=True, lane=row['lane'], thread_birth=birth,
                      counter_snapshot_consistent=row['counter_snapshot_consistent'], queue_age_available=row['queue_age_available'])
         clean.update((key, row[key]) for key in lane_numbers + nullable)
+        # Older producers have no cold-path count. With split counter reads,
+        # retain the other lane metrics even if this individual count is unusable.
+        if integer(row.get('ordinary_cold_edges'), row['captured_records']):
+            clean['ordinary_cold_edges'] = row['ordinary_cold_edges']
+        span_fields = ('planned_span_edges', 'planned_span_records', 'planned_timing_samples')
+        if (all(integer(row.get(key), row['captured_records']) for key in span_fields)
+                and row['planned_span_records'] <= row['planned_span_edges']
+                and row['planned_timing_samples'] <= row['captured_records'] - row['planned_span_edges']):
+            clean.update((key, row[key]) for key in span_fields)
         result['lane_metrics'].append(clean); by_lane[row['lane']] = clean
     timing = data.get('callback_timing')
     if type(timing) is dict and timing.get('available') is False and timing.get('reason') in ('unsupported_semantics', 'invalid_samples'):

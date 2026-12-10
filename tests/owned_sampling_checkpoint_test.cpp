@@ -1,5 +1,10 @@
 // Actual engine checkpoint/owned-view/journal over memory owned by this process.
+#include <windows.h>
+static unsigned worker_sleeps=0;
+static void record_worker_sleep(DWORD duration){++worker_sleeps;::Sleep(duration);}
+#define Sleep record_worker_sleep
 #include "../native_pc/native_event_runtime/engine.cpp"
+#undef Sleep
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -31,6 +36,67 @@ static JSValue constrained_publication(JSContext* c,JSValueConst,int count,JSVal
 static JSValue constrain_heap(JSContext*,JSValueConst,int,JSValueConst*){
  JS_SetMemoryLimit(state().runtime,1);return JS_UNDEFINED;
 }
+
+static void check_interrupted_planned_parent(Runtime& r,JSValueConst global,const Json& plan) {
+ auto* c=r.context;
+ auto& lane=*r.lanes->lanes[0];
+ const auto base=r.processed_ticket;
+ assert(r.published_ticket==base&&r.closed_ticket==base);
+ script(c,R"(
+   const replayed=[];
+   globalThis.parentCallbacks={onEnter(){throw Error('empty entry ran JS');},onLeave(){replayed.push('parent leave');}};
+   globalThis.childCallbacks={onEnter(){this.open=true;replayed.push('child entry');},onLeave(){
+     if(!this.open)throw Error('wrong child receiver');replayed.push('child leave');
+   }};
+   function declineProjection(record){replayed.push('projection '+record.ticket);return null;}
+ )");
+ r.hooks[0]->callbacks=JS_GetPropertyStr(c,global,"parentCallbacks");
+ auto child=std::make_unique<Hook>();child->capture_plan=compile_plan(plan,0);
+ child->callbacks=JS_GetPropertyStr(c,global,"childCallbacks");r.hooks.push_back(std::move(child));
+ r.replay_dispatch=JS_GetPropertyStr(c,global,"__arkdpsReplayDispatch");
+ JS_FreeValue(c,r.prefix_projection);r.prefix_projection=JS_GetPropertyStr(c,global,"declineProjection");
+
+ const auto submit=[&](unsigned offset,unsigned invocation,Phase phase,bool planned,unsigned hook) {
+  RecordHeader h{};h.ticket=base+offset;h.invocation=base+invocation;h.hook_id=hook;
+  h.phase=phase;h.depth=h.active=1;h.planned_hp_omission=planned;
+  h.thread_id=GetCurrentThreadId();h.thread_birth=lane.birth.load();h.scope_unavailable=true;
+  h.activity_begin=h.invocation;h.activity=h.activity_begin+(phase==Phase::leave);
+  h.closed_after=phase==Phase::leave;
+  if(!planned){h.depth=h.active=2;h.parent=base+3;h.active_after=phase==Phase::leave?1:0;h.closed_after=false;}
+  if(offset==6){h.publication_request=42;h.projection_candidate=true;}
+  assert(r.lanes->publish(lane,h));r.lanes->reserved.store(h.ticket);
+ };
+ submit(1,1,Phase::entry,true,0);submit(2,1,Phase::leave,true,0);
+ submit(3,3,Phase::entry,true,0);
+ submit(4,4,Phase::entry,false,1);submit(5,4,Phase::leave,false,1);
+ submit(6,3,Phase::leave,true,0);
+ r.sampling_cut_header.ticket=base+3;
+ for(unsigned attempt=0;r.processed_ticket<base+3;++attempt) {
+  assert(attempt<32);drain_captures_with_batch(false);
+  if(!r.fatal.empty())throw std::runtime_error(r.fatal+" "+r.runtime_failure.dump());
+ }
+ assert(r.processed_ticket==base+3&&r.closed_ticket==base+2&&r.replay_depth[0]==1);
+ assert(r.receivers[0][0].id==base+3&&r.receivers[0][0].hook==r.hooks[0].get());
+ assert(r.published_ticket==base&&r.delivered_sequence==0);
+ r.sampling_cut_pending=false;
+ for(unsigned attempt=0;r.processed_ticket<base+6;++attempt) {
+  assert(attempt<32);drain_captures_with_batch(false);
+  if(!r.fatal.empty())throw std::runtime_error(r.fatal+" "+r.runtime_failure.dump());
+ }
+ assert(r.closed_ticket==base+6&&r.replay_depth[0]==0&&r.planned_hp_edges==base+3);
+ assert(r.published_ticket==base&&r.delivered_sequence==0&&r.acknowledged_sequence==0);
+ script(c,"if(JSON.stringify(replayed)!==JSON.stringify(['child entry','child leave','parent leave','projection "+
+        std::to_string(base+6)+"']))throw Error(JSON.stringify(replayed));");
+ // A mechanically eligible run is still untrusted until its actual hook's
+ // immutable plan authorizes omission. Fail before the first logical edge.
+ submit(7,7,Phase::entry,true,1);submit(8,7,Phase::leave,true,1);
+ const auto next=r.lanes->next_ready(base+7);
+ assert(next&&next->source==CaptureLanes::Source::planned_hp_span);
+ drain_captures_with_batch(false);
+ assert(r.lanes->failure.load()==static_cast<unsigned>(LaneFault::replay_structure));
+ assert(r.processed_ticket==base+6&&r.closed_ticket==base+6&&r.replay_depth[0]==0);
+ assert(r.planned_hp_edges==base+3&&r.delivered_sequence==0&&r.acknowledged_sequence==0);
+}
 int main(int argc,char** argv){
  auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
  assert(JS_ArkDpsPrepareResourceErrors(c)==0);
@@ -48,6 +114,75 @@ int main(int argc,char** argv){
  r.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");r.prefix_projection=JS_GetPropertyStr(c,global,"checkpointProjection");r.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");r.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");r.publication_retire=JS_GetPropertyStr(c,global,"__arkdpsRetirePublishedPrefix");r.initialized=true;
  if(argc==2) {
   const std::string arm=argv[1];
+  if(arm=="--mark-backlog") {
+   constexpr unsigned records=8192;
+   CaptureLanes::Config ready;ready.lane_queue={records,records*sizeof(RecordHeader)};ready.spill={16,65536};
+   r.lanes=std::make_unique<CaptureLanes>(ready);
+   auto& lane=*r.lanes->lanes[0];assert(r.lanes->current()==&lane);
+   auto hook=std::make_unique<Hook>();
+   hook->capture_plan.snapshot_hp=hook->capture_plan.hp_profile=true;
+   r.hooks.push_back(std::move(hook));
+   for(unsigned ticket=1;ticket<=records;++ticket) {
+    const bool entry=ticket%2==1;
+    RecordHeader h{};h.ticket=ticket;h.invocation=entry?ticket:ticket-1;
+    h.phase=entry?Phase::entry:Phase::leave;h.depth=h.active=1;
+    h.thread_id=GetCurrentThreadId();h.thread_birth=lane.birth.load();h.closed_after=!entry;
+    h.activity_begin=h.invocation;h.activity=entry?h.activity_begin:h.activity_begin+1;
+    h.scope_unavailable=true;h.planned_hp_omission=true;
+    assert(r.lanes->publish(lane,h));
+   }
+   r.lanes->reserved.store(records);
+   // Split the same published run at both open and closed boundaries. A
+   // held sampling cut stops replay even when its next edge is already owned.
+   r.sampling_cut_pending=true;
+   r.sampling_cut_kind=r.sample_kind;
+   r.sampling_cut_header.publication_request=r.sample_request;
+   bool saw_span=false;
+   for(const unsigned cut:{1u,2u,19u,60u,61u,127u}) {
+    const auto next=r.lanes->next_ready(r.processed_ticket+1);
+    assert(next);
+    saw_span|=next->source==CaptureLanes::Source::planned_hp_span;
+    r.sampling_cut_header.ticket=cut;
+    for(unsigned attempt=0;r.processed_ticket<cut;++attempt) {
+     assert(attempt<32);
+     drain_captures_with_batch(false);
+     assert(r.fatal.empty()&&r.lanes->failure.load()==0);
+    }
+    assert(r.processed_ticket==cut&&r.closed_ticket==cut-cut%2);
+    assert(r.replay_depth[0]==cut%2&&r.planned_hp_edges==cut);
+    const auto& parent=r.receivers[0][0];
+    assert(parent.id==(cut%2?cut:0)&&parent.hook==(cut%2?r.hooks[0].get():nullptr));
+    assert(parent.planned_hp_omission==bool(cut%2)&&JS_IsUndefined(parent.receiver));
+    assert(!r.publication_ready&&r.published_ticket==0&&r.delivered_sequence==0&&r.acknowledged_sequence==0);
+   }
+   assert(saw_span);
+   r.sampling_cut_pending=false;
+   Json command={{"operation","mark"},{"sampling","fresh"}}, reply;
+   const auto started=std::chrono::steady_clock::now();
+   unsigned requests=0;
+   do {
+    assert(++requests<=32);
+    reply=Json::parse(arkdps::request_on_worker(command.dump()));
+    if(reply.value("retry",false))command["sample_request"]=reply.at("native_sample_request");
+   }while(reply.value("retry",false));
+   const double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+   const auto backlog_sleeps=worker_sleeps;
+   assert(r.published_ticket==records&&r.processed_ticket==records&&r.closed_ticket==records);
+   assert(r.planned_hp_edges==records&&r.lanes->failure.load()==0&&r.acknowledged_sequence==0);
+   // The next reserved ticket has no acquired record. A frozen prefix must
+   // wait without repeatedly sampling it or publishing past that ticket.
+   r.lanes->reserved.store(records+1);
+   const auto waiting_attempts=r.sampling_attempts;
+   const auto waiting=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"fresh\"}"));
+   const auto frozen_attempts=r.sampling_attempts-waiting_attempts;
+   std::cout<<"MARK_BACKLOG edges="<<records<<" sleeps="<<backlog_sleeps<<" requests="<<requests
+            <<" elapsed_ms="<<elapsed<<" unavailable_sleeps="<<worker_sleeps-backlog_sleeps
+            <<" frozen_attempts="<<frozen_attempts<<std::endl;
+   assert(waiting.at("retry")==true&&r.sampling_cut_pending&&r.processed_ticket==records&&r.closed_ticket==records);
+   assert(backlog_sleeps==0&&worker_sleeps>backlog_sleeps&&frozen_attempts==1);
+   check_interrupted_planned_parent(r,global,plan);
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT fresh mark drains ready work and waits for missing input\n";return 0;
+  }
   if(arm=="--parse-resource"||arm=="--journal-resource") {
    if(arm=="--parse-resource")JS_SetMemoryLimit(r.runtime,1);
    else {
@@ -130,6 +265,33 @@ int main(int argc,char** argv){
   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT "<<arm<<" rejects without advancing publication; bounded diagnostic\n";return 0;
  }
  assert(argc==1);
+ // An ordinary wire read and a terminal read with reserved metadata both
+ // preserve nested data. Neither may advance the delivered prefix over a gap.
+ script(c,R"JS(
+  function testWireRead(command,forWire) {
+   if(forWire!==true) throw Error('wire request must be worker-selected');
+   const event={sequence:command.test_sequence,value:{name:'尾部 } \"',pieces:[null,3]}};
+   const result={events:[event],error:null,retry:false};
+   if(command.operation==='terminal_read')Object.assign(result,{
+    native_async_capture:'untrusted',native_quiet_boundary_version:1,native_deferred_callbacks:7});
+   return result;
+  }
+ )JS");
+ const auto journal_request=r.publication_request;
+ r.publication_request=JS_GetPropertyStr(c,global,"testWireRead");
+ for(const auto* operation:{"read","terminal_read"}) {
+  r.delivered_sequence=0;
+  Json request={{"operation",operation},{"after",0},{"through",1},{"test_sequence",2}};
+  const auto gap=Json::parse(arkdps::request_on_worker(request.dump()));
+  assert(r.delivered_sequence==0&&gap.at("events").at(0).at("sequence")==2);
+  request["test_sequence"]=1;
+  const auto result=Json::parse(arkdps::request_on_worker(request.dump()));
+  assert(r.delivered_sequence==1&&result.at("native_async_capture").at("delivered_event_sequence")==0);
+  assert(!result.contains("native_quiet_boundary_version")&&!result.contains("native_deferred_callbacks"));
+  assert(result.at("events").at(0).at("value").at("name")==u8"尾部 } \"");
+  assert(result.at("events").at(0).at("value").at("pieces")==Json::array({nullptr,3}));
+ }
+ JS_FreeValue(c,r.publication_request);r.publication_request=journal_request;r.delivered_sequence=0;
  // No hook traffic: two real samples retain raw=0, sequence=0 and read new bytes.
  r.sample_request=1;assert(sample_checkpoint(r,1));const auto first=r.completed_sample_token;
  assert(r.published_ticket==0&&r.processed_ticket==0&&r.closed_ticket==0&&r.lanes->reserved.load()==0);

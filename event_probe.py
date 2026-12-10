@@ -210,6 +210,10 @@ class CallbackBusyMark(ObserverReadRetry):
     """A decoded live mark found an in-flight callback before it could commit."""
 
 
+class PublicationPending(ObserverReadRetry):
+    """The native sampling protocol returned an explicit unready publication."""
+
+
 class TerminalReadRetry(ObserverReadRetry):
     """A decoded, available final source needs quiet/OnDestroy completion.
 
@@ -1825,6 +1829,84 @@ def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evi
         raise StreamGap('invalid retained reset combat tail') from error
 
 
+def _tail_page_digest(records):
+    return sha256(json.dumps(records, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                             separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+class ScopeTailBudgetExceeded(StreamGap):
+    """The complete successor-tail envelope exceeds the journal byte budget."""
+
+
+def compact_scope_tail_pages(pages, through):
+    """Keep each source page's own digest where the drain already carries its records."""
+    compact = []
+    for page in pages:
+        overlap = max(0, min(page['through'], through) - page['after'])
+        batch = page['batch']
+        events = batch['events']
+        compact.append(dict(page, prefix_sha256=_tail_page_digest(events[:overlap]),
+                            batch=dict(batch, events=events[overlap:])))
+    return compact
+
+
+def retained_successor_head(sample, evidence):
+    """Recover a current combat suffix from the actual pages of an admitted split."""
+    try:
+        return _retained_successor_head(sample, evidence)
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OverflowError):
+        # Only the optional continuation failed. The old reducer already
+        # proved its independent short read and still owns that ACK.
+        return None
+
+
+def _retained_successor_head(sample, evidence):
+    tx = evidence['scope_successor_tail']
+    closing = evidence['after']
+    publication = closing.get('native_publication')
+    split = evidence['sequence']
+    if ('window_pages' not in tx or 'reset_origin' in tx
+            or (sample.get('battle_metadata') or {}).get('platform') != 'native_pc'
+            or not isinstance(publication, dict) or publication.get('kind') != 'sampling_checkpoint'
+            or publication.get('sequence') != closing['sequence']
+            or not all(isinstance(publication.get(key), str) and publication[key]
+                       for key in ('token', 'sample_request', 'sampling_serial'))
+            or not tx['after'] < split < closing['sequence']):
+        return None
+    from native_pc.native_hook_source import NativeHookEventProbe
+    NativeHookEventProbe._validated_publication_token(closing)
+    for page in (*tx['pages'], *tx['window_pages']):
+        start, end, batch = page['after'], page['through'], page['batch']
+        if (any(type(batch.get(key)) is not int or batch[key] != expected for key, expected in
+                (('after', start), ('through', end), ('sequence', closing['sequence'])))
+                or not NativePcBinding._same(batch.get('native_publication'), publication)):
+            return None
+    pages, records = [], []
+    for page in tx['window_pages']:
+        start, end, batch = page['after'], page['through'], page['batch']
+        if tx['version'] == 2:
+            offset = max(0, min(end, split) - start)
+            prefix = evidence['drain']['events'][start - tx['after']:start - tx['after'] + offset]
+            if page['prefix_sha256'] != _tail_page_digest(prefix):
+                return None
+            batch = dict(batch, events=prefix + batch['events'])
+        pages.append(dict(after=start, through=end, batch=batch))
+        records.extend(batch['events'])
+    # A prior short read can end only the old owner's stream. Keep the full
+    # pages' original request bounds, including all records below the split.
+    old = dict(sample=tx['previous_sample'],
+               mark=(tx.get('previous_cursor') or {}).get('origin_mark', tx['accepted_mark']))
+    contract = contract_for(sample=sample)
+    prefix = dict(version=2, after=tx['after'], previous=old, pages=pages)
+    if len(json.dumps(prefix, ensure_ascii=True, allow_nan=False)) > _PENDING_SCOPE_BYTES:
+        return None
+    head = dict(before=evidence['before'], after=closing, sequence=closing['sequence'],
+                drain=dict(pages[-1]['batch'], events=records, probe_contract=contract.describe()),
+                partial_scope_prefix=prefix, scope_successor_head=split)
+    checked = verified_partial_scope_prefix(sample, head, previous_sequence=tx['after'], accepted_owner=old)
+    return head if checked['old_through'] == split else None
+
+
 def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None,
                                   previous_cursor=None, closed_reset=False, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.
@@ -1849,10 +1931,12 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
         if (not isinstance(tx, dict) or not required <= set(tx)
                 or set(tx) - required - {'window_pages', 'previous_cursor', 'reset_origin'}
-                or type(tx['version']) is not int or tx['version'] != 1 or tx['previous_sample'] != previous
+                or type(tx['version']) is not int or tx['version'] not in (1, 2)
+                or closed_reset and tx['version'] != 1 or tx['previous_sample'] != previous
                 or tx['accepted_mark'] != accepted_mark or not isinstance(tx['pages'], list)):
             raise ValueError('invalid successor tail transaction')
         after, through = tx['after'], evidence['sequence']
+        compact = tx['version'] == 2
         resetting = 'reset_origin' in tx
         if (not _round_start_integer(after) or not _round_start_integer(through)
                 or not after < through <= after + _ROUND_START_PREFIX_LIMIT
@@ -1916,17 +2000,31 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                     or type(fence.get('epoch')) is not int or fence['epoch'] <= accepted_mark['epoch']
                     or different_binding(evidence['after'] if resetting else accepted_mark, fence)):
                 raise ValueError('successor tail changed source boundary')
+        if len(json.dumps(evidence, ensure_ascii=True, allow_nan=False)) > _PENDING_SCOPE_BYTES:
+            raise ScopeTailBudgetExceeded('successor tail exceeds byte budget')
+        if compact:
+            drain_records = evidence['drain']['events']
+            if not isinstance(drain_records, list) or len(drain_records) != through - after:
+                raise ValueError('successor tail drain does not cover its cursor range')
+        page_fields = {'after', 'through', 'batch', 'prefix_sha256'} if compact else {'after', 'through', 'batch'}
         def read_pages(pages, end):
             records, cursor = [], after
             if not isinstance(pages, list) or not pages or len(pages) > (_ROUND_START_PREFIX_LIMIT + _PENDING_SCOPE_PAGE_SIZE - 1) // _PENDING_SCOPE_PAGE_SIZE:
                 raise ValueError('successor tail page budget')
             for page in pages:
-                if (not isinstance(page, dict) or set(page) != {'after', 'through', 'batch'}
+                if (not isinstance(page, dict) or set(page) != page_fields
                         or type(page['after']) is not int or page['after'] != cursor
                         or type(page['through']) is not int
                         or not cursor < page['through'] <= min(cursor + _PENDING_SCOPE_PAGE_SIZE, end)):
                     raise ValueError('successor tail page gap')
                 batch = page['batch']
+                if compact:
+                    stop = max(cursor, min(page['through'], through))
+                    prefix = drain_records[cursor - after:stop - after]
+                    if (page['prefix_sha256'] != _tail_page_digest(prefix)
+                            or not isinstance(batch['events'], list)):
+                        raise ValueError('successor tail differs from its acquired page')
+                    batch = dict(batch, events=prefix + batch['events'])
                 if (not isinstance(batch, dict) or not isinstance(batch.get('events'), list)
                         or batch.get('error') or batch.get('stopped') or batch.get('retry')
                         or 'active' in batch and (type(batch['active']) is not int or batch['active'] != 0)
@@ -1948,8 +2046,7 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
         if ('window_pages' not in tx and through != window_through
                 or not closed_reset and evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
-                                                                  probe_contract=contract.describe())
-                or len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES):
+                                                                  probe_contract=contract.describe())):
             raise ValueError('successor tail incomplete window')
         from autochess_context import native_autochess_event_identity
         old = previous['autochess_context']
@@ -2003,6 +2100,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,
                     upper_clock=reset_point['previous_clock'] if resetting else sample, resetting=resetting)
+    except ScopeTailBudgetExceeded:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         if closed_reset and isinstance(error, StreamGap):
             raise
@@ -2855,8 +2954,11 @@ class NativePcBinding:
                     raise CallbackBusyMark(f'PC 事件来源 {operation} · {detail}')
             if not detail and operation == 'mark' and type(result.get('native_frame')) is int:
                 detail = '独立战局时钟与采样标记未能对齐'
-            raise ObserverReadRetry(f'PC 事件来源 {operation} · {detail}' if detail else
-                                    f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
+            retry = (PublicationPending if operation == 'mark'
+                     and result.get('mark_retry_reason') == 'native_fresh_publication_not_ready'
+                     else ObserverReadRetry)
+            raise retry(f'PC 事件来源 {operation} · {detail}' if detail else
+                        f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
         generation = result.get('native_generation')
         if type(generation) is not int or generation < 0:
             raise RuntimeError('PC 事件来源 缺少事件世代')

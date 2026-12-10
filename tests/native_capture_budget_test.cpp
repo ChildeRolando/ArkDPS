@@ -49,6 +49,72 @@ static void consume(CaptureLanes& lanes,std::uint64_t expected){const auto ready
  RecordHeader h;std::memcpy(&h,output.data(),sizeof h);assert(h.ticket==expected&&size==sizeof h+sizeof(Segment)+sizeof(FieldState)+h.byte_count);
  const auto start=size-h.byte_count;for(unsigned i=0;i<h.byte_count;++i)assert(output[start+i]==std::byte(i));
  owner->consumed.records.fetch_add(1,std::memory_order_release);owner->consumed.bytes.fetch_add(size,std::memory_order_release);}
+static void planned_storage_and_timing() {
+ CaptureLanes::Config c;c.lane_queue={4,4096};c.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(c);auto* lane=lanes.current();assert(lane);
+ // The standalone publisher exposes only its ordinary queue to its reader.
+ {
+  auto standalone=std::make_unique<Lane>();
+  auto edge=header(*standalone,1);
+  edge.planned_hp_omission=true;edge.active=edge.depth=1;edge.thread_id=7;edge.thread_birth=11;
+  assert(simple_planned_hp_edge(edge));
+  std::atomic<unsigned> failure{0};
+  assert(CaptureLanes::publish_to_lane(*standalone,edge,failure));
+  std::uint64_t ticket=0;std::size_t size=0;
+  assert(standalone->queue.try_pop(ticket,output.data(),output.size(),size)==CaptureQueue::PopResult::popped);
+  assert(ticket==1 && size==sizeof(RecordHeader) && !standalone->planned_spans.peek());
+ }
+ {
+  CaptureLanes damaged(c);
+  auto* owner=damaged.current();
+  auto edge=header(*owner,1);
+  edge.planned_hp_omission=true;edge.active=edge.depth=1;
+  edge.thread_id=owner->owner.load()==7?8:7;
+  assert(damaged.publish(*owner,edge));
+  auto ready=damaged.next_ready(1);
+  assert(ready && !damaged.take_planned_hp_span(*ready,1));
+  assert(damaged.terminal_failure==static_cast<unsigned>(LaneFault::invalid_record));
+ }
+ const auto descriptor=PlannedHpSpanQueue::descriptor_bytes();
+ std::uint64_t encoded=0;
+ for(unsigned i=1;i<=130;++i) {
+  auto h=header(*lane,i);h.planned_hp_omission=true;h.active=h.depth=1;h.thread_id=lane->owner.load();
+  h.activity_begin=(i-1)/2*2+1;h.activity=i;h.closed_after=i%2==0;
+  if(h.closed_after)h.invocation=i-1;
+  h.captured_qpc=100+i;
+  std::size_t storage=123;
+  forbid_allocation=true;assert(lanes.publish(*lane,h,&storage));forbid_allocation=false;
+  const auto expected=i%64==1 ? sizeof h : i%64==2 ? descriptor : 0;
+  assert(storage==expected);encoded+=storage;
+ }
+ auto status=lane_metric_snapshot(*lane,false,0);
+ assert(status.submitted==130 && status.submitted_bytes==encoded && status.resident_bytes==encoded);
+ assert(status.planned_span_edges==127 && status.planned_span_records==3 && status.planned_timing_samples==3);
+ for(unsigned i=1;i<=130;) {
+  auto ready=lanes.next_ready(i);assert(ready);
+  if(i%64==1) {
+   std::size_t size=0;std::uint64_t ticket=0;Lane* owner=nullptr;
+   assert(lanes.try_pop(*ready,ticket,output.data(),output.size(),size,owner)==CaptureQueue::PopResult::popped);
+   RecordHeader h;std::memcpy(&h,output.data(),sizeof h);
+   assert(owner==lane && size==sizeof h && ticket==i && h.captured_qpc==100+i);
+   ++owner->consumed.records;owner->consumed.bytes+=size;++i;
+  } else {
+   assert(ready->source==CaptureLanes::Source::planned_hp_span);
+   auto span=lanes.take_planned_hp_span(*ready,UINT64_MAX);
+   assert(span && span->first_ticket==i && span->last_ticket==(std::min)(130u,i+62));
+   i=static_cast<unsigned>(span->last_ticket)+1;
+  }
+ }
+ assert(!lanes.next_ready(131));
+ status=lane_metric_snapshot(*lane,false,0);
+ assert(status.consistent && status.resident_records==0 && status.resident_bytes==descriptor);
+ assert(status.submitted_bytes-status.consumed_bytes==descriptor);
+ lanes.discard_quiescent();
+ assert(lane_metric_snapshot(*lane,false,0).resident_bytes==0);
+ assert(lanes.reset_quiescent_owners());
+ status=lane_metric_snapshot(*lane,false,0);
+ assert(!status.submitted_bytes && !status.consumed_bytes && !status.planned_span_edges && !status.planned_timing_samples);
+}
 static void geometry(){
  static_assert(CaptureQueue::metadata_record_size()==sizeof(std::uint64_t)+2*sizeof(std::size_t));
  for(auto value:{511u,2049u}){bool rejected=false;try{CaptureLanes::budget_config(value);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);}
@@ -231,7 +297,7 @@ static void owner_reset_and_admitted_identity(){
  assert(!overlapping.owner_capacity_pending&&overlapping.failure==static_cast<unsigned>(LaneFault::queue_full));
  assert(overlapping.current());
 }
-int main(){geometry();bounds();capture_budget_scope();owner_reset_and_admitted_identity();discard_quiescent_queue();partial_bank_revisit();preparation_backoff();
+int main(){geometry();planned_storage_and_timing();bounds();capture_budget_scope();owner_reset_and_admitted_identity();discard_quiescent_queue();partial_bank_revisit();preparation_backoff();
 #ifdef _WIN32
  writer_excludes_trim();
 #endif

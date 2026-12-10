@@ -203,8 +203,9 @@ class _PresentWindows:
                 if window < oldest:
                     return
                 del self.counts[oldest]
-            counts = self.counts.setdefault(window, {})
-            counts[chain] = counts.get(chain, 0) + 1
+            chains = self.counts.setdefault(window, {})
+            count, longest = chains.get(chain, (0, 0))
+            chains[chain] = count + 1, max(longest, ticks - started)
 
     def collect(self, ticks, loss=False):
         # Real-time ETW flushes its buffers once per second. Group by QPC event
@@ -220,15 +221,16 @@ class _PresentWindows:
                 self.pending.clear()
                 self.candidate = self.candidate_window = None
                 self.invalid = None
-                return 'lost', None, affected, code
+                return 'lost', None, affected, code, None
             if latest < self.next_window:
-                return 'warming', None, None, None
+                return 'warming', None, None, None, None
             # On a long worker pause publish only the most recent completed
             # window instead of backfilling apparently live samples.
             for window in tuple(self.counts):
                 if window < latest:
                     del self.counts[window]
-            counts = self.counts.pop(latest, {})
+            chains = self.counts.pop(latest, {})
+            counts = {chain: pair[0] for chain, pair in chains.items()}
             self.next_window = latest + 1
             best = max(counts, key=counts.get) if counts else None
             if best is not None and sum(value == counts[best] for value in counts.values()) > 1:
@@ -245,11 +247,14 @@ class _PresentWindows:
                     primary_count = counts[best]
                 else:
                     self.candidate, self.candidate_window = best, latest
-                    return 'warming', None, latest, None
+                    return 'warming', None, latest, None, None
             self.candidate = self.candidate_window = None
             if self.primary is None:
-                return 'waiting', None, latest, 'awaiting_presents'
-            return 'ok', primary_count, latest, None
+                return 'waiting', None, latest, 'awaiting_presents', None
+            # A call spanning a stall belongs to its successful completion window.
+            longest_us = (chains[self.primary][1] * 1_000_000 // self.frequency
+                          if primary_count else None)
+            return 'ok', primary_count, latest, None, longest_us
 
 
 def _consume_present(record, pid, windows):
@@ -368,11 +373,11 @@ class _DxgiTrace:
         props = self._properties()
         self.api.check(self.api.ControlTraceW(self.session, None, C.byref(props), 0), 'dxgi_etw_query')
         loss = (props.events_lost, props.realtime_buffers_lost)
-        status, count, window, code = self.windows.collect(self.api.qpc(), loss != self.loss)
+        status, count, window, code, longest_us = self.windows.collect(self.api.qpc(), loss != self.loss)
         self.loss = loss
         if window is None:
-            return status, count, None, None, code
-        return status, count, self.origin_utc + window, self.origin_utc + window + 1, code
+            return status, count, None, None, code, None
+        return status, count, self.origin_utc + window, self.origin_utc + window + 1, code, longest_us
 
     def close(self):
         if self.session.value:
@@ -533,9 +538,11 @@ class GameFpsMonitor:
                         if trace is None:
                             trace = self._trace_factory(target)
                             trace_valid = True
-                        status, count, start, end, code = trace.poll()
+                        status, count, start, end, code, longest_us = trace.poll()
                         sample = _sample(sequence, target, status, fps=count, count=count,
                                          start=start, end=end, code=code)
+                        if longest_us is not None:
+                            sample['longest_completed_present_us'] = longest_us
                     else:
                         if android is None:
                             android = self._new_android(target)

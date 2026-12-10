@@ -18,12 +18,13 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 template<std::size_t Capacity> struct OwnedArena {
     static constexpr std::uintptr_t base = 0x10000;
     std::array<std::byte, Capacity> memory{};
-    unsigned reads = 0, mutate_at = 0, mutation_offset = 0;
+    unsigned reads = 0, mutate_at = 0, mutation_offset = 0, fail_at = 0;
     std::uintptr_t mutate_on_address = 0;
     template<class T> void set(std::size_t offset, T value) { std::memcpy(memory.data() + offset, &value, sizeof(value)); }
     static bool read(void* context, std::uintptr_t address, void* out, std::size_t size) noexcept {
         auto& self = *static_cast<OwnedArena*>(context);
         if (++self.reads == self.mutate_at) self.template set<std::uint32_t>(self.mutation_offset, 99);
+        if (self.reads == self.fail_at) return false;
         if (self.mutate_on_address && address == self.mutate_on_address) {
             self.mutate_on_address = 0; self.template set<std::uint32_t>(self.mutation_offset, 99);
         }
@@ -137,10 +138,17 @@ int main() {
     arena.set<std::int32_t>(16, 2); arena.set<std::uint32_t>(20, 0x00420041);
     arena.reads = 0; arena.mutate_at = 4; arena.mutation_offset = 8;
     assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::ok);
-    assert(owned.read_count == 6 && owned.read_bytes == 32);
+    assert(owned.read_count == 5 && owned.read_bytes == 32);
     arena.reads = 0; arena.mutate_at = 5; arena.mutation_offset = 16;
     assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    assert(owned.fields[0].attempted_address == Arena::base + 16);
+    arena.set<std::int32_t>(16, 2); arena.reads = 0; arena.mutation_offset = 20;
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    assert(owned.fields[0].attempted_address == Arena::base + 20);
     arena.mutate_at = 0; arena.mutation_offset = 0;
+    arena.reads = 0; arena.fail_at = 5;
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    arena.fail_at = 0;
     arena.set<std::int32_t>(16, 201);
     assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::invalid_length);
     arena.set<std::int32_t>(16, 1); arena.set<std::uintptr_t>(0, 0x778);
@@ -212,9 +220,46 @@ int main() {
     }
     assert(validate_plan(p) == Error::ok);
     assert(capture(p, Phase::entry, c, LargeArena::read, &large, owned) == Error::ok);
-    assert(owned.read_count == 1026 && owned.read_bytes == 111624 && owned.byte_count == 55816);
+    assert(owned.read_count == 898 && owned.read_bytes == 111624 && owned.byte_count == 55816);
     p.max_bytes = 111623;
     assert(validate_plan(p) == Error::bounds);
+
+    // A class gate opens before its typed body. Both original segments remain
+    // readable, and both independent observations must agree with the close.
+    p = plan(); p.field_count = 1; p.fields[0] = field(1, 1, 0, 0);
+    p.fields[0].kind = Kind::projection_tree; p.projection_count = 1;
+    auto& typed = p.projections[0]; typed.bytes = 16; typed.gate = TypeGate::exact;
+    typed.expected_class = 0x777;
+    arena.set<std::uintptr_t>(0, 0x777); arena.set<std::uint32_t>(8, 4567);
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::ok);
+    assert(owned.read_count == 3 && owned.read_bytes == 40 && owned.segment_count == 2);
+    assert(owned.segments[0].size == 8 && owned.segments[1].size == 16);
+    assert(read_snapshot(owned, 1, 7, 1, Arena::base + 8, &value, 4) == Error::ok && value == 4567);
+    arena.reads = 0; arena.mutate_at = 2; arena.mutation_offset = 0;
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    arena.set<std::uintptr_t>(0, 0x777); arena.reads = 0; arena.mutate_at = 3; arena.mutation_offset = 8;
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    arena.reads = 0; arena.mutate_at = 0; arena.mutation_offset = 0; arena.fail_at = 3;
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    assert(read_snapshot(owned, 1, 7, 1, Arena::base + 8, &value, 4) == Error::changed_guard);
+    arena.fail_at = 0;
+
+    // A list can store its items pointer just before its count. Close
+    // adjacent openings together, but never use an unread gap as a witness.
+    p.projections[0] = ProjectionNode{};
+    auto& list = p.projections[0]; list.kind = ProjectionKind::array;
+    list.element_bytes = 8; list.max_count = 1; list.items_offset = 0; list.count_offset = 8;
+    arena.set<std::uintptr_t>(0, 0); arena.set<std::uint32_t>(8, 0);
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::ok);
+    assert(owned.read_count == 3 && owned.read_bytes == 24 && owned.segment_count == 2);
+    arena.reads = 0; arena.mutate_at = 3; arena.mutation_offset = 0;
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    arena.reads = 0; arena.mutation_offset = 8; arena.set<std::uintptr_t>(0, 0);
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::changed_guard);
+    arena.mutate_at = 0; arena.mutation_offset = 0;
+    list.count_offset = 12; arena.set<std::uint32_t>(12, 0);
+    assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::ok);
+    assert(owned.read_count == 4 && owned.read_bytes == 24 && owned.segment_count == 2);
 
     // Cold projection starts from the CURRENT root and expands the CURRENT
     // count/slots. Mixed dictionary values expose class only until typed.

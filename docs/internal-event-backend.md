@@ -6,7 +6,7 @@
 
 ## 从源码验证
 
-需要 Windows x64 的 Python、支持 C++17 的 MinGW-w64 `g++` 和构建 WPF 所需的 .NET 10 SDK。内置场景都使用自有测试数据。
+需要 Windows x64 的 Python、支持 C++17 的 MinGW-w64 `g++` 和构建 WPF 所需的 .NET 10 SDK。构建产品原生 DLL 还需要可编译 Windows GNU 目标的 Clang。内置场景都使用自有测试数据。
 
 ```powershell
 python native_pc/internal_event_host/build.py

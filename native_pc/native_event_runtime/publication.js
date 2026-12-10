@@ -216,7 +216,7 @@ class ArkdpsPublicationJournal {
   return this.marks.find(mark=>mark.token===token)??null;
  }
  mark(){return this.failure?this.failed():this.latest?this.copy(this.latest.mark):this.retry('native_publication_not_ready');}
- read(command,served){
+ read(command,served,forWire=false){
   if(this.failure)return this.failed();
   const pub=this.select(command.publication_token),after=command.after,through=command.through;
   if(!pub)return this.retry('native_publication_token_expired');
@@ -234,8 +234,12 @@ class ArkdpsPublicationJournal {
    return this.fail('native publication retained prefix is incomplete');
   const base=terminal?pub.terminal:pub.fields;
   const result=this.copy(base);
+  // The worker immediately serializes its reply. Store entries are already
+  // deeply frozen, and callers of the in-VM API still receive mutable copies.
   Object.assign(result,{error:null,retry:false,stopped:false,active:0,active_hooks:[],after,through,
-   events:entries.map(entry=>this.copy(entry)),hp_context:retained.hp_context.map(entry=>this.copy(entry.context)),native_publication:this.copy(pub.mark.native_publication)});
+   events:forWire?entries:entries.map(entry=>this.copy(entry)),
+   hp_context:retained.hp_context.map(entry=>forWire?entry.context:this.copy(entry.context)),
+   native_publication:this.copy(pub.mark.native_publication)});
   if(terminal)Object.assign(result,{terminal_only:true,terminal_read_version:1});
   // Construct the entire owned reply before advancing the producer's served
   // watermark. A publication alone can never authorize ACK.
@@ -261,7 +265,7 @@ function __arkdpsPublishClosedRecord(record,projection,receiptOnly=false){return
 // The worker calls this after an ACK so retired certificates die with the
 // prefix they described instead of riding along for the rest of the session.
 function __arkdpsRetirePublishedPrefix(acknowledged){return __arkdpsPublicationJournal.retireAcknowledged(acknowledged);}
-function __arkdpsPublicationRequest(command){
+function __arkdpsPublicationRequest(command,forWire=false){
  switch(command.operation){
   case 'mark':{
    if(command.sampling==='receipt'){
@@ -270,7 +274,7 @@ function __arkdpsPublicationRequest(command){
    }
    return __arkdpsPublicationJournal.mark();
   }
-  case 'read':case 'terminal_read':return __arkdpsPublicationJournal.read(command,__arkdpsPublicationServed);
+  case 'read':case 'terminal_read':return __arkdpsPublicationJournal.read(command,__arkdpsPublicationServed,forWire);
   case 'ack':return __arkdpsPublicationJournal.ack(command.sequence,sequence=>rpc.exports.ackEvents(sequence));
   default:throw new Error('unknown native publication request');
  }

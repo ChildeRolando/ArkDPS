@@ -5,6 +5,7 @@ callback or ACK prefix. These tests exercise that order with explicit fences.
 """
 from copy import deepcopy
 from dataclasses import asdict, replace
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,103 @@ from capture_battles import observation_from_json
 from event_capture import CaptureRetry
 from event_probe import StreamGap
 from test_autochess_scope_end import OwnedScopeEnd, old_local
+
+
+def test_single_page_tail_budget_includes_sample_and_fences(monkeypatch):
+    import event_probe
+
+    def handoff():
+        case = OwnedScopeEnd('native_pc', phase=4, mode='all')
+        install_range_reader(case)
+        case.advance(1.25, amount=75)
+        case.advance(1.5, phase=5)
+        return case.fixture
+
+    original = handoff().poll().events
+    proof = original['scope_successor_tail']
+    assert proof['version'] == 1 and len(proof['pages']) == 1
+
+    def encoded(value):
+        return len(json.dumps(value, ensure_ascii=True, allow_nan=False))
+
+    packed = deepcopy(original)
+    packed['scope_successor_tail'].update(
+        version=2, pages=event_probe.compact_scope_tail_pages(proof['pages'], original['sequence']))
+    budget = (encoded(packed) + encoded(original)) // 2
+    assert 2 * encoded(proof['pages'][0]) < budget
+    assert encoded(packed) <= budget < encoded(original)
+    monkeypatch.setattr(event_probe, '_PENDING_SCOPE_BYTES', budget)
+
+    source = handoff()
+    acquired = []
+    read_page = source.observer.read_round_start_range
+    def read(after, through):
+        acquired.append((after, through))
+        return read_page(after, through)
+    source.observer.read_round_start_range = read
+    result = source.poll()
+    assert result.kind == 'preparing'
+    tail = result.events['scope_successor_tail']
+    assert tail['version'] == 2 and encoded(result.events) <= budget
+    assert acquired == [(tail['after'], result.events['sequence'])]
+    assert source.commits[-1] == result.events['sequence']
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 375
+
+    rejected = handoff()
+    commits = list(rejected.commits)
+    monkeypatch.setattr(event_probe, '_PENDING_SCOPE_BYTES', encoded(packed) - 128)
+    with pytest.raises(StreamGap):
+        rejected.poll()
+    assert rejected.commits == commits
+
+
+@pytest.mark.parametrize('has_suffix', [False, True])
+def test_large_owned_tail_counts_each_receipt_once_within_the_journal_budget(monkeypatch, has_suffix):
+    import event_probe
+    case = OwnedScopeEnd('native_pc', phase=4, mode='all')
+    source = case.fixture
+    install_range_reader(case)
+    for _ in range(320):
+        case.advance(1.25, amount=75)
+    source_records = list(source.queue)
+    raw_size = len(json.dumps(source_records).encode())
+    budget = raw_size * 3 // 2
+    monkeypatch.setattr(event_probe, '_PENDING_SCOPE_BYTES', budget)
+    case.advance(1.5, phase=5, amount=25 if has_suffix else None)
+    result = source.poll()
+    assert result.kind == 'preparing'
+    encoded_size = len(json.dumps(result.events).encode())
+    assert encoded_size <= budget
+    assert source.commits[-1] == source_records[-1]['sequence']
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 300 + 320 * 75
+    assert result.events['drain']['events'] == source_records
+
+    replay = BattleSessions(result.feed)
+    for observation in case.records[:-1]:
+        assert replay.consume(observation_from_json(asdict(observation)))
+    mutated = asdict(result)
+    mutated['events']['drain']['events'][0]['amount'] += 1
+    with pytest.raises(StreamGap):
+        replay.consume(observation_from_json(mutated))
+    if has_suffix:
+        wrong_page = asdict(result)
+        wrong_page['events']['scope_successor_tail']['window_pages'][0]['prefix_sha256'] = '0' * 64
+        with pytest.raises(StreamGap):
+            replay.consume(observation_from_json(wrong_page))
+    with monkeypatch.context() as constrained:
+        constrained.setattr(event_probe, '_PENDING_SCOPE_BYTES', encoded_size - 1)
+        with pytest.raises(StreamGap):
+            replay.consume(observation_from_json(asdict(result)))
+    assert replay.adapter.event_stream.sequence == 1
+    assert replay.consume(observation_from_json(asdict(result)))
+    case.advance(1.75, amount=None if has_suffix else 25)
+    current = source.poll()
+    assert replay.consume(observation_from_json(asdict(current)))
+    assert replay.multiplayer.result() == source.runtime.sessions.multiplayer.result()
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 25
+    archive, = source.runtime.sessions.pop_archives()
+    assert old_local(archive)['observed_damage'] == 300 + 320 * 75
+    assert list(replay.pop_archives()) == [archive]
 
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])

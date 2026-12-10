@@ -65,12 +65,23 @@ int main() {
     // state allocation, then start and submit on the same native object.
     auto* worker=new arkdps::EngineWorker;
     std::function<void()> initialize=[]{};
-    std::function<bool()> poll=[]{return false;};
+    static std::atomic<bool> observed_waiting{false};
+    std::function<bool()> poll=[worker]{
+        if(!observed_waiting.load()) {
+            // Poll runs before the host job. A pending submit must be visible
+            // while the worker could still defer its optional heap survey.
+            while(!worker->has_waiting_job())std::this_thread::yield();
+            observed_waiting.store(true);
+        }
+        return false;
+    };
     bool thread_failed=false;allocations_before_failure=0;
     try{worker->start(initialize,poll);}catch(const std::bad_alloc&){thread_failed=true;}
     allocations_before_failure=-1;assert(thread_failed);
     worker->start(initialize,poll);
     worker->wait_initialized();
+    assert(!worker->has_waiting_job());
     assert(worker->submit([]{return std::string("healthy after failed thread allocation");})=="healthy after failed thread allocation");
+    assert(observed_waiting.load()&&!worker->has_waiting_job());
     std::cout<<"PASS native configuration allocation rollback "<<role_failures<<' '<<retirement_failures<<'\n';
 }

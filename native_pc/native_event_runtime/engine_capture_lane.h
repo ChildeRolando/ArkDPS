@@ -1,5 +1,6 @@
 #pragma once
 #include "capture_queue.h"
+#include "capture_planned_span.h"
 #include "capture_spill_pool.h"
 #include "native_capture.h"
 #include <windows.h>
@@ -9,6 +10,9 @@
 #include <memory>
 
 namespace arkdps::capture {
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+extern "C" unsigned long long* arkdps_thread_birth_cache() noexcept;
+#endif
 struct CaptureConfiguration;
 constexpr unsigned lane_count = 16, invocation_depth = 256;
 inline bool structural_error(Error error) noexcept {
@@ -82,6 +86,18 @@ struct RecordHeader {
     Error error = Error::ok;
 };
 static_assert(sizeof(RecordHeader)==312,"capture header changed: update its version and owned consumers");
+inline bool simple_planned_hp_edge(const RecordHeader& h) noexcept {
+    if(!h.planned_hp_omission || !h.ticket || !h.thread_birth || !h.thread_id
+            || h.depth!=1 || h.parent || h.active!=1 || h.active_after || h.capture_concurrent
+            || h.error!=Error::ok || h.byte_count || h.segment_count || h.field_count
+            || h.parent_checkpoint_count || h.checkpoint || h.configuration_id
+            || h.mode_epoch!=h.scope_mode_epoch || h.scope_revision || h.publication_revision
+            || h.cold_revision || h.publication_request || h.publication_captured
+            || h.projection_candidate || h.zero_finish_cold || !h.scope_unavailable)return false;
+    if(h.phase==Phase::entry)return h.invocation==h.ticket && !h.closed_after && h.activity==h.activity_begin;
+    return h.phase==Phase::leave && h.ticket>1 && h.invocation==h.ticket-1 && h.closed_after
+        && h.activity_begin!=UINT64_MAX && h.activity==h.activity_begin+1;
+}
 inline bool entry_capture_concurrent(unsigned active,unsigned depth,std::uint64_t begin,std::uint64_t end,unsigned active_end) noexcept {
     return active>depth || active_end>depth || begin!=end;
 }
@@ -106,12 +122,16 @@ struct Lane {
     std::uint64_t worker_handle_birth=0;
     std::array<InvocationState, invocation_depth> calls{};
     CaptureQueue queue;
+    PlannedHpSpanQueue planned_spans;
+    unsigned planned_timing_phase=0;
     Snapshot snapshot{};
     std::array<ParentCheckpoint,invocation_depth> parent_checkpoints{};
     std::array<std::byte, record_capacity> scratch{};
     // One producer writes this cache line; only worker reads diagnostic mirrors.
     struct alignas(64) ProducerCounts {
         std::atomic<std::uint64_t> records{0}, bytes{0}, peak_records{0}, peak_bytes{0}, uncertain_records{0};
+        std::atomic<std::uint64_t> ordinary_cold_edges{0};
+        std::atomic<std::uint64_t> planned_span_edges{0}, planned_span_records{0}, planned_timing_samples{0};
     } submitted;
     // Only worker writes this cache line; producer reads reclamation mirrors.
     struct alignas(64) ConsumerCounts {
@@ -126,6 +146,8 @@ struct LaneMetricSnapshot {
     unsigned generation=0;
     std::uint64_t submitted=0, consumed=0, submitted_bytes=0, consumed_bytes=0;
     std::uint64_t peak_records=0, peak_bytes=0, age_samples=0, uncertain_records=0;
+    std::uint64_t ordinary_cold_edges=0;
+    std::uint64_t planned_span_edges=0, planned_span_records=0, planned_timing_samples=0;
     bool consistent=false, age_available=false;
     std::optional<std::uint64_t> resident_records, resident_bytes, last_age, maximum_age, observed_pending_age;
 };
@@ -144,9 +166,16 @@ inline LaneMetricSnapshot lane_metric_snapshot(const Lane& lane, bool timing_ena
     result.generation=lane.generation.load(std::memory_order_acquire);
     result.submitted=lane.submitted.records.load(std::memory_order_acquire);
     result.consumed=lane.consumed.records.load(std::memory_order_relaxed);
-    result.submitted_bytes=lane.submitted.bytes.load(std::memory_order_acquire);
-    result.consumed_bytes=lane.consumed.bytes.load(std::memory_order_relaxed);
+    const auto storage=lane.planned_spans.storage();
+    result.submitted_bytes=lane.submitted.bytes.load(std::memory_order_acquire)
+        +storage.created*PlannedHpSpanQueue::descriptor_bytes();
+    result.consumed_bytes=lane.consumed.bytes.load(std::memory_order_relaxed)
+        +storage.released*PlannedHpSpanQueue::descriptor_bytes();
+    result.planned_span_edges=lane.submitted.planned_span_edges.load(std::memory_order_relaxed);
+    result.planned_span_records=storage.created;
+    result.planned_timing_samples=lane.submitted.planned_timing_samples.load(std::memory_order_relaxed);
     result.uncertain_records=lane.submitted.uncertain_records.load(std::memory_order_relaxed);
+    result.ordinary_cold_edges=lane.submitted.ordinary_cold_edges.load(std::memory_order_relaxed);
     result.consistent=result.submitted>=result.consumed && result.submitted_bytes>=result.consumed_bytes && result.uncertain_records<=result.submitted;
     if (result.consistent) {
         result.resident_records=result.submitted-result.consumed;
@@ -182,7 +211,7 @@ public:
         if(c.spill.banks<c.spill.warm_banks)throw std::invalid_argument("capture queue budget cannot prepare warm banks");
         return c;
     }
-    enum class Source : std::uint8_t { private_lane, spill_bank };
+    enum class Source : std::uint8_t { private_lane, spill_bank, planned_hp_span };
     struct ReadyRecord { std::uint64_t ticket=0; Source source=Source::private_lane; std::uint16_t index=0; };
     CaptureLanes() : CaptureLanes(Config{}) {}
     explicit CaptureLanes(Config config) : config_(config),spill_(config.spill) {
@@ -198,17 +227,71 @@ public:
             auto* snapshot = reinterpret_cast<volatile unsigned char*>(&lane->snapshot);
             for (std::size_t i=0;i<sizeof lane->snapshot;++i) snapshot[i]=0;
         }
+        // Standalone builds without the native TLS object use a low slot.
+#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+        // Allocate once on the worker. Keep only a low slot so the producer
+        // does not need expansion storage on first use of this optional cache.
+        if constexpr (sizeof(void*) >= sizeof(std::uint64_t)) {
+            const DWORD index=TlsAlloc();
+            if (index<TLS_MINIMUM_AVAILABLE) birth_slot_=index;
+            else if (index!=TLS_OUT_OF_INDEXES) TlsFree(index);
+        }
+#endif
+    }
+    ~CaptureLanes() {
+#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+        if (birth_slot_!=TLS_OUT_OF_INDEXES) TlsFree(birth_slot_);
+#endif
+    }
+    bool has_thread_birth_cache_slot() const noexcept {
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+        return true;
+#else
+        return birth_slot_!=TLS_OUT_OF_INDEXES;
+#endif
+    }
+    const char* thread_birth_cache_kind() const noexcept {
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+        return "static_tls";
+#else
+        return has_thread_birth_cache_slot()?"low_tls_slot":"per_entry_query";
+#endif
     }
     void poison(LaneFault fault) noexcept {
         record_lane_fault(failure,fault,&terminal_failure);
     }
     Lane* current(bool entry_unavailable=false) noexcept {
-        FILETIME created{}, exited{}, kernel{}, user{};
-        if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
-            poison(entry_unavailable?LaneFault::entry_unavailable:LaneFault::thread_identity); return nullptr;
+        // Store the immutable FILETIME itself. A new OS thread starts empty
+        // even when its TID has been reused; lane ownership is checked below.
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+        auto* const cached_birth=arkdps_thread_birth_cache();
+        std::uint64_t birth=*cached_birth;
+#else
+        std::uint64_t birth=0;
+        if (birth_slot_!=TLS_OUT_OF_INDEXES) {
+            const auto last_error=GetLastError(); // TlsGetValue clears it.
+            birth=reinterpret_cast<std::uintptr_t>(TlsGetValue(birth_slot_));
+            SetLastError(last_error);
+        }
+#endif
+        if (!birth) {
+            FILETIME created{}, exited{}, kernel{}, user{};
+            if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+                poison(entry_unavailable?LaneFault::entry_unavailable:LaneFault::thread_identity);
+                return nullptr;
+            }
+            birth=(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;
+#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+            *cached_birth=birth;
+#else
+            if (birth_slot_!=TLS_OUT_OF_INDEXES) {
+                const auto last_error=GetLastError();
+                TlsSetValue(birth_slot_,reinterpret_cast<void*>(static_cast<std::uintptr_t>(birth)));
+                SetLastError(last_error);
+            }
+#endif
         }
         const auto tid=GetCurrentThreadId();
-        const auto birth=(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;
         for (auto& lane : lanes)
             if (lane->owner.load(std::memory_order_acquire)==tid && lane->birth.load(std::memory_order_relaxed)==birth) return lane.get();
         for (auto& lane : lanes) {
@@ -235,18 +318,49 @@ public:
         }
         return found;
     }
-    bool publish(Lane& lane, RecordHeader header) noexcept {
+    bool publish(Lane& lane, const RecordHeader& header,std::size_t* encoded_bytes=nullptr) noexcept {
+        if(encoded_bytes)*encoded_bytes=0;
         if (header.lane>=lane_count || lanes[header.lane].get()!=&lane) { poison(LaneFault::invalid_record); return false; }
-        return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_,&terminal_failure);
+        return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_,&terminal_failure,encoded_bytes);
     }
     // Three-argument API remains a private-queue-only fixture/legacy entry.
-    static bool publish_to_lane(Lane& lane, RecordHeader header, std::atomic<unsigned>& failure,
+    static bool publish_to_lane(Lane& lane, const RecordHeader& input, std::atomic<unsigned>& failure,
                                 CaptureSpillPool* spill=nullptr,QueueFailureSnapshot* diagnostic=nullptr,
                                 std::atomic<unsigned>* diagnostic_state=nullptr,
-                                std::atomic<unsigned>* terminal_failure=nullptr) noexcept {
+                                std::atomic<unsigned>* terminal_failure=nullptr,std::size_t* encoded_bytes=nullptr) noexcept {
+        if(encoded_bytes)*encoded_bytes=0;
         const auto& snapshot=lane.snapshot;
+        bool keep_timestamp=false;
+        if(spill && input.planned_hp_omission && !snapshot.segment_count && !snapshot.field_count
+                && !snapshot.byte_count && !snapshot.checkpoint && snapshot.error==Error::ok
+                && simple_planned_hp_edge(input)) {
+            // Retain the original timestamp of one in 64 otherwise equivalent
+            // timed boundaries per lane. A span never supplies a queue-age sample.
+            if(input.captured_qpc) {
+                keep_timestamp=lane.planned_timing_phase==0;
+                lane.planned_timing_phase=(lane.planned_timing_phase+1)%64;
+            }
+            if(!keep_timestamp) {
+                const PlannedHpSpan edge{input.ticket,input.ticket,input.thread_birth,input.mode_epoch,
+                    input.hook_id,input.lane,input.thread_id,input.phase==Phase::entry};
+                const auto write=lane.planned_spans.push(edge);
+                if(write!=PlannedHpSpanQueue::Write::full) {
+                    lane.submitted.planned_span_edges.store(
+                        lane.submitted.planned_span_edges.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+                    if(write==PlannedHpSpanQueue::Write::created) {
+                        if(encoded_bytes)*encoded_bytes=PlannedHpSpanQueue::descriptor_bytes();
+                        lane.submitted.planned_span_records.store(
+                            lane.submitted.planned_span_records.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+                        update_peak_bytes(lane);
+                    }
+                    count_record(lane);
+                    return true;
+                }
+            }
+        }
+        lane.planned_spans.seal();
         if (snapshot.segment_count>max_segments || snapshot.field_count>max_fields || snapshot.byte_count>max_bytes
-            || header.parent_checkpoint_count>invocation_depth) {
+            || input.parent_checkpoint_count>invocation_depth) {
             record_lane_fault(failure,LaneFault::invalid_record,terminal_failure);
             return false;
         }
@@ -259,20 +373,28 @@ public:
             record_lane_fault(failure,LaneFault::capture_budget,terminal_failure);
             return false;
         }
+        auto header=input;
         header.segment_count=snapshot.segment_count; header.field_count=snapshot.field_count;
         header.byte_count=snapshot.byte_count; header.error=snapshot.error;
         header.checkpoint=snapshot.checkpoint;
-        std::size_t offset=0;
-        auto append=[&](const void* source, std::size_t size) {
-            std::memcpy(lane.scratch.data()+offset, source, size); offset+=size;
-        };
-        append(&header, sizeof header);
-        append(lane.parent_checkpoints.data(),header.parent_checkpoint_count*sizeof(ParentCheckpoint));
-        append(snapshot.segments.data(), snapshot.segment_count*sizeof(Segment));
-        append(snapshot.fields.data(), snapshot.field_count*sizeof(FieldState));
-        append(snapshot.bytes.data(), snapshot.byte_count);
-        if (!lane.queue.push(header.ticket, lane.scratch.data(), offset)
-            && !(spill && spill->try_push(lane.spill_owner_tag.load(std::memory_order_relaxed),header.ticket,lane.scratch.data(),offset,&lane.spill_cursor))) {
+        // A planned boundary without attachments already is the full wire record.
+        // Both destinations copy the header into owned storage before returning.
+        const void* payload=&header;
+        std::size_t offset=sizeof header;
+        if (!header.planned_hp_omission || header.parent_checkpoint_count || snapshot.segment_count
+            || snapshot.field_count || snapshot.byte_count) {
+            payload=lane.scratch.data();
+            std::memcpy(lane.scratch.data(), &header, sizeof header);
+            auto append=[&](const void* source, std::size_t size) {
+                std::memcpy(lane.scratch.data()+offset, source, size); offset+=size;
+            };
+            append(lane.parent_checkpoints.data(),header.parent_checkpoint_count*sizeof(ParentCheckpoint));
+            append(snapshot.segments.data(), snapshot.segment_count*sizeof(Segment));
+            append(snapshot.fields.data(), snapshot.field_count*sizeof(FieldState));
+            append(snapshot.bytes.data(), snapshot.byte_count);
+        }
+        if (!lane.queue.push(header.ticket,payload,offset)
+            && !(spill && spill->try_push(lane.spill_owner_tag.load(std::memory_order_relaxed),header.ticket,payload,offset,&lane.spill_cursor))) {
             unsigned empty=0;
             if(diagnostic&&diagnostic_state&&diagnostic_state->compare_exchange_strong(empty,1,std::memory_order_acq_rel)) {
                 diagnostic->ticket=header.ticket;diagnostic->lane=header.lane;diagnostic->attempted_bytes=offset;
@@ -284,31 +406,47 @@ public:
         }
         if(header.capture_concurrent)lane.submitted.uncertain_records.store(
             lane.submitted.uncertain_records.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
-        const auto records=lane.submitted.records.load(std::memory_order_relaxed)+1;
+        if(encoded_bytes)*encoded_bytes=offset;
+        if(keep_timestamp)lane.submitted.planned_timing_samples.store(
+            lane.submitted.planned_timing_samples.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+        // Producer-side mirror stays current even when replay is far behind.
+        // Forced, publication and explicit zero-finish projections have other causes.
+        if(header.cold_revision && !header.projection_candidate && !header.zero_finish_cold)
+            lane.submitted.ordinary_cold_edges.store(
+                lane.submitted.ordinary_cold_edges.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
         const auto bytes=lane.submitted.bytes.load(std::memory_order_relaxed)+offset;
-        lane.submitted.records.store(records,std::memory_order_relaxed);
         lane.submitted.bytes.store(bytes,std::memory_order_relaxed);
-        const auto reclaimed_records=lane.consumed.records.load(std::memory_order_acquire);
-        const auto reclaimed_bytes=lane.consumed.bytes.load(std::memory_order_acquire);
-        const auto resident_records=records-reclaimed_records;
-        const auto resident_bytes=bytes-reclaimed_bytes;
+        count_record(lane);
+        update_peak_bytes(lane);
+        return true;
+    }
+    static void count_record(Lane& lane) noexcept {
+        const auto records=lane.submitted.records.load(std::memory_order_relaxed)+1;
+        lane.submitted.records.store(records,std::memory_order_relaxed);
+        const auto resident_records=records-lane.consumed.records.load(std::memory_order_acquire);
         if (resident_records>lane.submitted.peak_records.load(std::memory_order_relaxed))
             lane.submitted.peak_records.store(resident_records,std::memory_order_relaxed);
+    }
+    static void update_peak_bytes(Lane& lane) noexcept {
+        const auto bytes=lane.submitted.bytes.load(std::memory_order_relaxed);
+        const auto resident_bytes=bytes-lane.consumed.bytes.load(std::memory_order_acquire)
+            +lane.planned_spans.allocated_slots()*PlannedHpSpanQueue::descriptor_bytes();
         if (resident_bytes>lane.submitted.peak_bytes.load(std::memory_order_relaxed))
             lane.submitted.peak_bytes.store(resident_bytes,std::memory_order_relaxed);
-        return true;
     }
     // Worker only. The expected raw prefix can be in any private or spill
     // bank; a later head is never treated as permission to skip a reserved ID.
     std::optional<ReadyRecord> next_ready(std::uint64_t expected) const noexcept {
         // Storage hint only. A later head never licenses skipping a ticket.
         if(last_ready_){const auto& previous=*last_ready_;
-            const auto head=previous.source==Source::private_lane?lanes[previous.index]->queue.head_ticket():spill_.head_ticket(previous.index);
+            const auto head=head_ticket(previous.source,previous.index);
             if(head&&*head==expected)return ReadyRecord{expected,previous.source,previous.index};
         }
         for (std::uint16_t i=0;i<lane_count;++i) {
             const auto head=lanes[i]->queue.head_ticket();
             if (head && *head==expected) {last_ready_=ReadyRecord{expected,Source::private_lane,i};return last_ready_;}
+            const auto span=lanes[i]->planned_spans.peek();
+            if(span && span->first_ticket==expected){last_ready_=ReadyRecord{expected,Source::planned_hp_span,i};return last_ready_;}
         }
         for (std::uint16_t i=0;i<spill_.configured_banks();++i) {
             const auto head=spill_.head_ticket(i);
@@ -316,10 +454,32 @@ public:
         }
         return std::nullopt;
     }
+    std::optional<std::uint64_t> head_ticket(Source source,std::uint16_t index) const noexcept {
+        if(source==Source::private_lane)return lanes[index]->queue.head_ticket();
+        if(source==Source::spill_bank)return spill_.head_ticket(index);
+        const auto span=lanes[index]->planned_spans.peek();
+        if(span)return span->first_ticket;
+        return std::nullopt;
+    }
+    std::optional<PlannedHpSpan> take_planned_hp_span(const ReadyRecord& ready,std::uint64_t limit) noexcept {
+        if(ready.source!=Source::planned_hp_span || ready.index>=lane_count)return std::nullopt;
+        auto& lane=*lanes[ready.index];
+        const auto span=lane.planned_spans.take(ready.ticket,limit);
+        if(!span)return std::nullopt;
+        if(span->lane!=ready.index || span->thread_id!=lane.owner.load(std::memory_order_acquire)
+                || span->thread_birth!=lane.birth.load(std::memory_order_acquire)) {
+            poison(LaneFault::invalid_record);return std::nullopt;
+        }
+        observe_pending_head(lane,std::nullopt,0);
+        const auto count=span->last_ticket-span->first_ticket+1;
+        lane.consumed.records.store(lane.consumed.records.load(std::memory_order_relaxed)+count,std::memory_order_release);
+        return span;
+    }
     CaptureQueue::PopResult try_pop(const ReadyRecord& ready, std::uint64_t& ticket, void* destination,
                                     std::size_t capacity, std::size_t& size, Lane*& owner) noexcept {
         owner=nullptr;
         CaptureQueue::PopResult result;
+        if(ready.source==Source::planned_hp_span){size=0;return CaptureQueue::PopResult::empty;}
         if (ready.source==Source::private_lane && ready.index<lane_count)
             result=lanes[ready.index]->queue.try_pop(ticket,destination,capacity,size);
         else if (ready.source==Source::spill_bank && ready.index<spill_.configured_banks())
@@ -350,7 +510,7 @@ public:
         auto& lane=*lanes[index];
         const auto tid=lane.owner.load(std::memory_order_acquire);
         if (!tid || tid==MAXDWORD || lane.depth.load(std::memory_order_acquire)
-            || lane.queue.head_ticket()) return false;
+            || lane.queue.head_ticket() || lane.planned_spans.peek()) return false;
         const auto tag=lane.spill_owner_tag.load(std::memory_order_acquire);
         // Empty assigned banks still retain an owner; release these under the
         // pool's writer exclusion before deciding that a tag is quiescent.
@@ -383,7 +543,7 @@ public:
         auto expected=tid;
         if (!lane.owner.compare_exchange_strong(expected,MAXDWORD,std::memory_order_acq_rel)) return false;
         if (lane.birth.load(std::memory_order_acquire)!=birth || lane.depth.load(std::memory_order_acquire)
-            || lane.queue.head_ticket() || spill_.has_owner_pending(tag)) {
+            || lane.queue.head_ticket() || lane.planned_spans.peek() || spill_.has_owner_pending(tag)) {
             lane.owner.store(tid,std::memory_order_release); return false;
         }
         const auto next=static_cast<std::uint64_t>(tag)+lane_count;
@@ -392,7 +552,10 @@ public:
         }
         if (lane.worker_thread_handle) { CloseHandle(lane.worker_thread_handle); lane.worker_thread_handle=nullptr; }
         // This slot's metrics now belong only to its next birth/generation.
+        lane.planned_spans.discard_quiescent();
+        reset_planned_counters(lane);
         lane.submitted.uncertain_records.store(0,std::memory_order_relaxed);
+        lane.submitted.ordinary_cold_edges.store(0,std::memory_order_relaxed);
         lane.submitted.records.store(0,std::memory_order_relaxed); lane.submitted.bytes.store(0,std::memory_order_relaxed);
         lane.submitted.peak_records.store(0,std::memory_order_relaxed); lane.submitted.peak_bytes.store(0,std::memory_order_relaxed);
         lane.consumed.records.store(0,std::memory_order_relaxed); lane.consumed.bytes.store(0,std::memory_order_relaxed);
@@ -437,6 +600,7 @@ public:
     void discard_quiescent() noexcept {
         for (auto& lane : lanes) {
             lane->queue.discard_quiescent();
+            lane->planned_spans.discard_quiescent();
             lane->spill_cursor=CaptureSpillPool::ProducerCursor{};
             lane->consumed.records.store(lane->submitted.records.load(std::memory_order_relaxed),std::memory_order_relaxed);
             lane->consumed.bytes.store(lane->submitted.bytes.load(std::memory_order_relaxed),std::memory_order_relaxed);
@@ -456,15 +620,18 @@ public:
         if(enabled.load(std::memory_order_acquire)||!calls_quiescent())return false;
         for(const auto& lane:lanes) {
             const auto tag=lane->spill_owner_tag.load(std::memory_order_relaxed);
-            if(lane->queue.head_ticket()||spill_.has_owner_pending(tag))return false;
+            if(lane->queue.head_ticket()||lane->planned_spans.peek()||spill_.has_owner_pending(tag))return false;
             if(static_cast<std::uint64_t>(tag)+lane_count>CaptureSpillPool::owner_mask) {
                 poison(LaneFault::owner_tag_exhausted);return false;
             }
         }
         for(auto& lane:lanes) {
+            lane->planned_spans.discard_quiescent();
+            reset_planned_counters(*lane);
             if(lane->worker_thread_handle)CloseHandle(lane->worker_thread_handle);
             lane->worker_thread_handle=nullptr;lane->worker_handle_tid=0;lane->worker_handle_birth=0;
             lane->submitted.uncertain_records.store(0,std::memory_order_relaxed);
+            lane->submitted.ordinary_cold_edges.store(0,std::memory_order_relaxed);
             lane->submitted.records.store(0,std::memory_order_relaxed);lane->submitted.bytes.store(0,std::memory_order_relaxed);
             lane->submitted.peak_records.store(0,std::memory_order_relaxed);lane->submitted.peak_bytes.store(0,std::memory_order_relaxed);
             lane->consumed.records.store(0,std::memory_order_relaxed);lane->consumed.bytes.store(0,std::memory_order_relaxed);
@@ -510,6 +677,16 @@ public:
     std::atomic<std::uint64_t> publication_claim{0};
     std::atomic<unsigned> publication_attempts{0};
 private:
+    static void reset_planned_counters(Lane& lane) noexcept {
+        lane.planned_spans.reset_quiescent();
+        lane.planned_timing_phase=0;
+        lane.submitted.planned_span_edges.store(0,std::memory_order_relaxed);
+        lane.submitted.planned_span_records.store(0,std::memory_order_relaxed);
+        lane.submitted.planned_timing_samples.store(0,std::memory_order_relaxed);
+    }
+#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+    DWORD birth_slot_=TLS_OUT_OF_INDEXES;
+#endif
     std::atomic<unsigned> entry_pins_{0};
     static constexpr std::size_t capture_working_per_lane()noexcept {
         return sizeof(decltype(Lane::calls))+sizeof(decltype(Lane::snapshot))

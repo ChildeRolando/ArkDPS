@@ -112,9 +112,18 @@ public:
                     try{prepare(i);}catch(...){prepare_failures_.fetch_add(1,std::memory_order_relaxed);next_prepare_retry_ms_=clock_ms()+1000;}break;
                 }
         }
-        if(prepared_banks()<=config_.warm_banks||free_banks()<=config_.warm_banks)return;
+        // An unused reserve bank can be old even as the pool keeps running
+        // short. Wait for the reserve surplus to persist before releasing it.
+        if(prepared_banks()<=config_.warm_banks||free_banks()<=config_.warm_banks){
+            surplus_since_ms_.reset();
+            return;
+        }
+        // Reaping and preparation above may have stamped a newly free bank.
+        const auto trim_now=clock_ms();
+        if(!surplus_since_ms_)surplus_since_ms_=trim_now;
+        if(trim_now-*surplus_since_ms_<config_.idle_milliseconds)return;
         for(std::size_t i=config_.banks;i-->0;){auto& bank=banks_[i];
-            if(!bank.queue||now-bank.empty_since<config_.idle_milliseconds)continue;
+            if(!bank.queue||trim_now-bank.empty_since<config_.idle_milliseconds)continue;
             auto expected=0u;
             if(!bank.owner.compare_exchange_strong(expected,releasing,std::memory_order_acq_rel))continue;
             // A producer that removed a free hint but lost the owner CAS cannot
@@ -207,6 +216,7 @@ private:
     std::atomic<std::uint32_t> prepared_{0};
     std::atomic<std::uint64_t> trimmed_{0},prepare_failures_{0};
     std::uint64_t next_prepare_retry_ms_=0;
+    std::optional<std::uint64_t> surplus_since_ms_;
     std::size_t reap_cursor_=0;
 };
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free&&std::atomic<std::uint64_t>::is_always_lock_free,

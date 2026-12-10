@@ -13,6 +13,29 @@ from deployment_lifecycle import lifecycle_proof
 from event_probe import BarrierBusy, StreamGap, contract_for
 
 
+_RECORD_SCALARS = frozenset((str, int, float, bool, type(None)))
+
+
+def copy_event_record(record, memo=None):
+    """Detach the replay receipt. Most wire fields are immutable JSON scalars."""
+    return _copy_record_value(record, {} if memo is None else memo)
+
+
+def _copy_record_value(value, memo):
+    if type(value) is not dict:
+        return deepcopy(value, memo)
+    identity = id(value)
+    if identity in memo:
+        return memo[identity]
+    result = {}
+    memo[identity] = result
+    for key, item in value.items():
+        if type(key) is not str:
+            key = deepcopy(key, memo)
+        result[key] = item if type(item) in _RECORD_SCALARS else _copy_record_value(item, memo)
+    return result
+
+
 def validate_event_binding(sample, *payloads):
     """Compatibility entry point for recordings without a live probe owner."""
     descriptor = next((p['probe_contract'] for p in payloads
@@ -110,7 +133,7 @@ class EventStream:
         self.frame = frame
         self.game_time = game_time
         if replay_record is not None and not self._retain_owned_replay_records:
-            payload = deepcopy(replay_record)
+            payload = copy_event_record(replay_record)
         self.received[sequence] = payload
 
     def _observe_unresolved_source(self, source, source_keys, kind, amount, target_instance, *, damage_type):

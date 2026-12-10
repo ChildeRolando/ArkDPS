@@ -139,7 +139,17 @@ def native_c_flags(quickjs, minhook_include):
             '-DCONFIG_VERSION="2025-09-13"', '-I', str(quickjs), '-I', str(minhook_include)]
 
 
-def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None, offline=False):
+def compile_thread_birth_tls(source, obj, compiler='clang'):
+    clang = which(compiler)
+    if not clang:
+        raise ValueError(f'Clang is required for the Windows native thread-birth cache: {compiler}')
+    flags = ['--target=x86_64-w64-windows-gnu', '-std=c11', '-O2', '-ffreestanding', '-fno-emulated-tls']
+    run([clang, *flags, '-c', str(source), '-o', str(obj)], check=True)
+    version = run([clang, '--version'], capture_output=True, text=True, check=True).stdout.splitlines()[0].split(' (')[0]
+    return dict(kind='static_tls', compiler=version, flags=flags)
+
+
+def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compiler='clang', cache=None, offline=False):
     cpp = which(compiler)
     if cpp is None:
         raise ValueError(f'C++ compiler not found: {compiler}')
@@ -156,9 +166,9 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
         stage = Path(temporary)
         source_files = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h',
                         'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h',
-                        'capture_queue.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
+                        'capture_queue.h', 'capture_planned_span.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
                         'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                        'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
+                        'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
         snapshots = {name: (SOURCE / name).read_bytes() for name in source_files}
         for name, contents in snapshots.items():
             (stage / name).write_bytes(contents)
@@ -193,6 +203,9 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
             'static constexpr const char* arkdps_cold_plan_source = R"ARKDPS_COLD('
             + cold + ')ARKDPS_COLD";\n', encoding='utf-8')
         objects = []
+        tls_object = stage / 'thread_birth_tls.o'
+        tls_backend = compile_thread_birth_tls(stage / 'thread_birth_tls.c', tls_object, tls_compiler)
+        objects.append(str(tls_object))
         cflags = native_c_flags(quickjs, minhook / 'include')
         c_sources = quickjs_c_sources(quickjs)
         c_sources += [minhook / 'src' / name for name in ('buffer.c', 'hook.c', 'trampoline.c', 'hde/hde64.c')]
@@ -201,7 +214,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
             run([cc, *cflags, '-c', str(source), '-o', str(obj)], env=env, check=True)
             objects.append(str(obj))
         binary = stage / output.name
-        run([cpp, '-std=c++17', '-O2', '-Wall', '-Wextra', '-shared', '-static',
+        run([cpp, '-std=c++17', '-O2', '-Wall', '-Wextra', '-shared', '-static', '-DARKDPS_NATIVE_THREAD_BIRTH_TLS=1',
              '-I', str(stage), '-isystem', str(public_headers), '-I', str(minhook / 'include'),
              str(stage / 'engine.cpp'), str(stage / 'native_capture.cpp'), str(stage / 'server.cpp'), *objects,
              '-lpsapi', '-ladvapi32', '-lwinpthread', '-lm', '-o', str(binary)], env=env, check=True)
@@ -212,6 +225,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
             'nlohmann-json-LICENSE.MIT': artifacts['nlohmann-json-LICENSE.MIT'],
         }
         manifest = dict(protocol=1, provider='arkdps-native-hooks', sha256=sha256(binary.read_bytes()).hexdigest(),
+                        thread_birth_cache=tls_backend,
                         dependencies=[dict(file=name, url=url, sha256=digest) for name, url, digest in ARCHIVES + JSON_FILES],
                         licenses={name: sha256(data).hexdigest() for name, data in licenses.items()},
                         sources={name: sha256(contents).hexdigest() for name, contents in snapshots.items()})
@@ -228,11 +242,13 @@ def main():
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument('--compiler', default='g++')
     parser.add_argument('--c-compiler')
+    parser.add_argument('--tls-compiler', default='clang', help='Clang for the Windows native TLS object')
     parser.add_argument('--cache', type=Path)
     parser.add_argument('--offline', action='store_true')
     args = parser.parse_args()
     try:
-        print(build(args.output, compiler=args.compiler, c_compiler=args.c_compiler, cache=args.cache, offline=args.offline))
+        print(build(args.output, compiler=args.compiler, c_compiler=args.c_compiler, tls_compiler=args.tls_compiler,
+                    cache=args.cache, offline=args.offline))
     except (OSError, ValueError, CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
 

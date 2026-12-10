@@ -36,7 +36,7 @@ rc.40 的 B 服入口与事件绑定经离线回归验证，B 服实机战斗尚
 
 ## 构建与单来源采集
 
-在仓库根目录执行，使用 Windows x64 Python 和 MinGW-w64 GCC/G++：
+在仓库根目录执行。构建需要 Windows x64 Python、MinGW-w64 GCC/G++ 和带 Windows GNU 目标的 Clang。Clang 仅编译队列的静态线程出生时间缓存，可通过 `--tls-compiler` 指定路径。
 
 ```powershell
 python native_pc/native_event_runtime/build.py
