@@ -13,7 +13,7 @@ from math import isfinite
 from autochess_context import (lookup_native_actor, native_actor_lookup, native_autochess_event_identity,
                               native_autochess_scope_id, resolve_native_event_member, verified_roster_token_host)
 from character_catalog import load_character_names
-from event_stream import EventStream, StreamGap
+from event_stream import EventStream, StreamGap, copy_event_record
 from event_capture import apply_event_quality
 from event_probe import (contract_for, event_processing_payload, autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
                          autochess_round_start_origin, settlement_source_quality_clear,
@@ -918,7 +918,7 @@ class MultiplayerBattleStatistics:
                 if prior != event:
                     raise StreamGap('multiplayer event replay conflicts')
                 continue
-            pending[seq] = deepcopy(event)
+            pending[seq] = copy_event_record(event)
         events = [event for seq, event in pending.items() if seq <= through]
         last_seq = self._sequence
         clock = self._now
@@ -1321,8 +1321,9 @@ class MultiplayerBattleStatistics:
                 if state == 'elemental' and event['kind'] == 'damage_settlement':
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
+                common_payload = event_processing_payload(event)
                 for player_side, player in self._players.items():
-                    payload = event_processing_payload(event)
+                    payload = common_payload.copy()
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
                         instance = payload.get('target_instance')
                         matches = [(uid, bar) for uid, bar in player.statistics.settlement_bars.items()

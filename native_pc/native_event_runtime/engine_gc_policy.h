@@ -29,9 +29,8 @@ constexpr std::size_t threshold_for(std::size_t live) noexcept {
 // The watermark is evaluated once per memory sample, never once per poll. A
 // sample is at most ten seconds stale, but re-collecting on every worker poll
 // while the stored value stayed high ran thousands of full collections a
-// second inside the game process. Each collection also costs one
-// JS_ComputeMemoryUsage pass (20-140 ms at production heap sizes), so the
-// process spent its time in the collector instead of the game.
+// second inside the game process. The watermark uses the allocator counter
+// directly and stays active when detailed heap diagnostics are deferred.
 // Belt and braces: even if a sample is replaced, never force two collections
 // closer together than this.
 constexpr std::uint64_t minimum_interval_ms = 1000;

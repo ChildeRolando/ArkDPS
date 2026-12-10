@@ -24,7 +24,7 @@ from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
 from event_observer import ObserverReadRetry
-from event_probe import (CallbackBusyMark, MuMuAutoChessProbeContract, NativePcProbeContract,
+from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProbeContract, NativePcProbeContract,
                          android_autochess_event_window, android_autochess_mark_context,
                          annotate_barrier_busy, annotate_pending_handoff_failure, stream_gap_failure_context,
                          autochess_event_mark_context, verified_autochess_event_window,
@@ -972,7 +972,9 @@ class BattleFeed:
         transaction = self._sampling_transaction
         guarded_pair = getattr(collector, 'read_guarded_pair', None)
         if transaction is not None:
-            sample, roster = deepcopy(transaction['sample']), deepcopy(transaction['roster'])
+            # The transaction owns its nested business data. Projection only
+            # replaces top-level fields after the closing mark succeeds.
+            sample, roster = dict(transaction['sample']), transaction['roster']
             after, events = before, None
         elif guarded_pair is not None:
             sample, roster = guarded_pair(before)
@@ -1009,12 +1011,12 @@ class BattleFeed:
                 events = self._guarded_events(observer, opening, sample, capture)
             except CaptureRetry:
                 if getattr(observer, '_confirm_sample_request', None) is not None:
-                    owner = self._sampling_owner(collector, observer)
-                    if owner is not None:
-                        self._sampling_transaction = dict(observer=observer, owner=owner,
-                            started=transaction['started'] if transaction is not None else time.monotonic(),
-                            before=deepcopy(before), opening=opening,
-                            sample=deepcopy(sample), roster=deepcopy(roster))
+                    if transaction is None:
+                        owner = self._sampling_owner(collector, observer)
+                        if owner is not None:
+                            self._sampling_transaction = dict(observer=observer, owner=owner,
+                                started=time.monotonic(), before=deepcopy(before), opening=opening,
+                                sample=deepcopy(sample), roster=deepcopy(roster))
                 else:
                     self._cancel_sampling_transaction()
                 raise
@@ -1316,6 +1318,19 @@ class BattleFeed:
                 self.retired_session = None
                 return observation
             return self.gap('scene_transition')
+        if (opening is not None and isinstance(opening[1], PublicationPending)
+                and getattr(observer, '_sample_request', None) is not None
+                and observer is published_observer and self.identity == identity
+                and self.autochess_identity is not None and not self.terminal
+                and before.get('state') == 2 and not stage_changed and _native_pc_autochess(metadata, stage)
+                and not callable(getattr(observer, 'reject_unverified_frame', None))):
+            # A genuine lifecycle above still catches departures, replacements
+            # and FINISHED. This normal combat poll cannot publish without its
+            # opening. Consume the report without constructing an unused pair.
+            discard = getattr(collector, 'discard_guarded_pair', None)
+            if callable(discard):
+                discard(before)
+                raise CaptureRetry(str(opening[1])) from opening[1]
         try:
             capture = published_capture if published_generation == self.generation else None
             sample, roster, events = self._read_pair(collector, before, observer, opening, capture=capture)

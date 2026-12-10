@@ -528,7 +528,7 @@ class NativePcCollector:
         self._enemy_observations.reset()
         self._enemy_events.reset()
 
-    def read_guarded_pair(self, lifecycle):
+    def _take_guarded_report(self, lifecycle):
         pending, self._pending = self._pending, None
         if pending is None or pending[0] is not lifecycle:
             self._rollback_optional()
@@ -544,7 +544,6 @@ class NativePcCollector:
             key = missing[0]
             raise SnapshotGap(f'PC 同帧数据不完整（{raw.get(f"{key}_reason", key)}）')
         self._observe_stage_plan(raw)
-        rows = [] if 'actor_rows' in missing else raw['actor_rows']
         battle = lifecycle['battle']
         if self._enemy_battle != battle:
             self._reset_enemy_observation()
@@ -553,10 +552,21 @@ class NativePcCollector:
             observed = time.monotonic()
             self._enemy_snapshot = (observed, raw['frame'], raw['game_time'], raw)
             self._next_enemy = max(self._next_enemy, observed + ENEMY_SAMPLE_INTERVAL)
+        return report, missing
+
+    def discard_guarded_pair(self, lifecycle):
+        """Consume an already-read report and its optional sampling deadlines."""
+        self._take_guarded_report(lifecycle)
+        self._optional_attempt = None
+
+    def read_guarded_pair(self, lifecycle):
+        report, missing = self._take_guarded_report(lifecycle)
+        raw = report['sample']
+        rows = [] if 'actor_rows' in missing else raw['actor_rows']
         # BattlePlayerData is a legacy witness, not the AutoChess account table.
         # A candidate still needs the existing independent event binding before
         # the adapter can accept it; an empty roster never certifies ownership.
-        roster = RosterSnapshot(raw['frame']) if event_candidate else _roster(raw)
+        roster = RosterSnapshot(raw['frame']) if missing else _roster(raw)
         sample = dict(session=':'.join(map(str, (*self.process.process_instance, *lifecycle['battle']))),
                       frame=raw['frame'], game_time=raw['game_time'], battle_identity=lifecycle['battle'],
                       state=raw['battle_state'], speed=raw.get('speed_level'), paused=raw.get('paused'),
@@ -568,7 +578,7 @@ class NativePcCollector:
                       observed_at=time.time(), captured_monotonic=time.monotonic())
         if 'native_window_guard' in raw:
             sample['native_window_guard'] = deepcopy(raw['native_window_guard'])
-        if event_candidate:
+        if missing:
             sample['native_counter_scope'] = 'events_only'
             if raw.get('presence_status') in ('available', 'unavailable'):
                 presence = raw.get('presence') or {}

@@ -130,8 +130,9 @@ struct Runtime {
         std::array<std::uint64_t,25> js_counts{};
         std::uint32_t js_present=0;
     } retention;
-    std::chrono::steady_clock::time_point next_retention_sample{};
-    std::uint64_t collected_sample_id=0, last_forced_gc_ms=0;
+    std::chrono::steady_clock::time_point next_retention_sample{}, next_gc_sample{};
+    std::size_t gc_sample_bytes=0;
+    std::uint64_t gc_sample_id=0, collected_sample_id=0, last_forced_gc_ms=0;
     std::size_t deferred_record_size=0;
     std::uint64_t batch_calls=0,batch_issued=0,batch_finalized=0,batch_barriers=0,single_replayed=0;
     unsigned maximum_batch_edges=0;
@@ -614,9 +615,8 @@ std::string exception(JSContext* context) {
 void latch_vm_resource(JSContext* context,unsigned kind) noexcept {
     auto& runtime=state();
     if(!runtime.vm_exception_kind) {
-        JSMemoryUsage usage{};JS_ComputeMemoryUsage(JS_GetRuntime(context),&usage);
         runtime.vm_exception_kind=kind;
-        runtime.vm_memory_bytes=usage.malloc_size>=0?static_cast<std::uint64_t>(usage.malloc_size):0;
+        runtime.vm_memory_bytes=JS_ArkDpsMallocSize(JS_GetRuntime(context));
     }
     if(!runtime.resource_abort_kind) {
         const auto& owner=arkdps::owned_js::binding();
@@ -1703,8 +1703,23 @@ void sample_retention_on_worker(Runtime& runtime) noexcept {
     if(!runtime.initialized||!runtime.runtime||!c||runtime.replay_active
             ||arkdps::owned_js::binding().active||JS_HasException(c))return;
     const auto now=std::chrono::steady_clock::now();
+    // The GC watermark keeps its ten-second cadence even when the reducer
+    // stays backlogged. This counter belongs only to the owning QuickJS VM.
+    constexpr auto interval=std::chrono::seconds(10);
+    if(now>=runtime.next_gc_sample) {
+        runtime.gc_sample_bytes=JS_ArkDpsMallocSize(runtime.runtime);
+        ++runtime.gc_sample_id;
+        runtime.next_gc_sample=now+interval;
+    }
     if(now<runtime.next_retention_sample||runtime.retention.sample_id==diagnostic_max_integer)return;
-    runtime.next_retention_sample=now+std::chrono::seconds(10);
+    // Keep the previous detailed observation, with its original sample ID and
+    // clock. A pending publication or replay gets the next worker turn first.
+    if(runtime.sampling_cut_pending||runtime.deferred_record_size
+            ||runtime.active.load(std::memory_order_acquire)!=0
+            ||runtime.lanes->pending_publication.load(std::memory_order_acquire)!=0
+            ||runtime.processed_ticket!=runtime.lanes->reserved.load(std::memory_order_acquire)
+            ||runtime.worker.has_waiting_job())return;
+    runtime.next_retention_sample=now+interval;
     Runtime::RetentionDiagnostics next;
     next.sampled=true;next.sample_id=runtime.retention.sample_id+1;next.queue_epoch=runtime.queue_epoch;
     LARGE_INTEGER frequency{},started{},finished{};
@@ -1826,13 +1841,10 @@ void retire_published_prefix(Runtime& runtime) noexcept {
 void collect_quiet_heap(Runtime& runtime) noexcept {
     if (!runtime.runtime) return;
     JS_RunGC(runtime.runtime);
-    JSMemoryUsage usage{};
-    JS_ComputeMemoryUsage(runtime.runtime, &usage);
-    const auto live = usage.malloc_size >= 0 ? static_cast<std::size_t>(usage.malloc_size) : 0;
+    const auto live = JS_ArkDpsMallocSize(runtime.runtime);
     JS_SetGCThreshold(runtime.runtime, arkdps::gc::threshold_for(live));
-    // The sample timestamp and all of its counters belong to the same read.
-    // Consume this edge even if the post-GC measurement was unavailable.
-    runtime.collected_sample_id = runtime.retention.sample_id;
+    // Consume the allocator sample that triggered this collection.
+    runtime.collected_sample_id = runtime.gc_sample_id;
     runtime.last_forced_gc_ms = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -2239,14 +2251,11 @@ bool drain_captures(bool publish_pending) noexcept {
     // saturated live heap would otherwise keep allocating until the hard limit
     // refuses and the probe dies. Collect here, on the worker, while the
     // reducer is provably quiet and no callback can own a heap value. The
-    // measurement is the 10s retention sample, i.e. at most one sample stale;
-    // the watermark leaves a quarter of the limit as headroom for that lag.
+    // allocator sample is independent of the more expensive diagnostic survey.
     const auto now_ms=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
-    if(runtime.retention.sampled&&runtime.retention.memory_available
-            &&arkdps::gc::collect_edge(runtime.retention.sample_id,runtime.collected_sample_id,
-                now_ms,runtime.last_forced_gc_ms,
-                static_cast<std::size_t>(runtime.retention.memory.malloc_size))
+    if(runtime.gc_sample_id && arkdps::gc::collect_edge(runtime.gc_sample_id,runtime.collected_sample_id,
+                now_ms,runtime.last_forced_gc_ms,runtime.gc_sample_bytes)
             &&!runtime.replay_active&&!arkdps::owned_js::binding().active
             &&runtime.active.load(std::memory_order_acquire)==0&&!JS_HasException(runtime.context))
         collect_quiet_heap(runtime);
@@ -3170,7 +3179,9 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     // Publication requests are pure journal operations. C++ primitives must
     // reject live access even when a script catches the resulting exception.
     runtime.replay_active=publication_operation;
-    auto value=JS_Call(runtime.context,publication_operation ? runtime.publication_request : runtime.dispatch,JS_UNDEFINED,1,&argument);
+    const bool read_operation=operation=="read"||operation=="terminal_read";
+    std::array<JSValue,2> arguments{{argument,JS_TRUE}};
+    auto value=JS_Call(runtime.context,publication_operation ? runtime.publication_request : runtime.dispatch,JS_UNDEFINED,read_operation?2:1,arguments.data());
     runtime.replay_active=false;
     JS_FreeValue(runtime.context,argument);
     if (JS_IsException(value)) throw std::runtime_error(exception(runtime.context));
@@ -3194,8 +3205,20 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     }
 
     if (!response.is_object()) throw std::runtime_error("native worker reply must be an object");
-    response.erase("native_quiet_boundary_version"); response.erase("native_deferred_callbacks");
-    response["native_async_capture"]=async_state();
+    // JSONStringify already produced a complete object. Extend its bytes once
+    // for ordinary reads. Keep the native validation of the parsed event
+    // sequence below and the existing replacement rules for reserved fields.
+    const bool extend_read=read_operation&&!response.empty()&&!response.contains("native_async_capture")
+        &&!response.contains("native_quiet_boundary_version")&&!response.contains("native_deferred_callbacks");
+    if (extend_read) {
+        encoded.pop_back();
+        encoded += ",\"native_async_capture\":";
+        encoded += async_state().dump();
+        encoded += '}';
+    } else {
+        response.erase("native_quiet_boundary_version"); response.erase("native_deferred_callbacks");
+        response["native_async_capture"]=async_state();
+    }
     if(operation=="mark" && command.contains("sample_request"))response["native_sample_request"]=command.at("sample_request");
     if ((operation=="read" || operation=="terminal_read") && response.value("error",nlohmann::json()).is_null()
                && !response.value("retry",false) && response.contains("events") && response.at("events").is_array()) {
@@ -3218,6 +3241,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             {"callback_sampling",0},{"capture_timing_available",false}};
         if (diagnostic_snapshot) response["native_timing"]=timing_snapshot();
     }
+    if (extend_read) return encoded;
     return response.dump();
 }
 void initialize(const std::string& source, std::uint32_t event_queue_memory_mib) {

@@ -54,6 +54,14 @@ function read(j,p,after,through,operation='read',served=()=>{}){
  assert.throws(()=>{p.events[1].amount=900;});p.mark.native_autochess_context.memberships[0].uid=999;assert.throws(()=>{p.hp_context[0].context.hp=0;});
  const served=[],first=read(j,m,0,2,'read',n=>served.push(n));
  check(first.events[1].amount===2&&first.hp_context[0].hp===10);
+ const command={operation:'read',publication_token:m.native_publication.token,after:0,through:2};
+ const wire=j.read(command,n=>j.ownerStore.served(n),true);
+ assert.deepEqual(plain(wire),plain(first));
+ assert.equal(wire.events[0],p.events[0]);
+ assert.equal(wire.hp_context[0],p.hp_context[0].context);
+ assert.throws(()=>{wire.hp_context[0].hp=0;});
+ const host=plain(wire);host.events[0].amount=900;host.hp_context[0].hp=0;
+ check(read(j,m,0,2).events[0].amount===1&&read(j,m,0,2).hp_context[0].hp===10);
  check(j.mark().native_autochess_context.memberships[0].uid===7);
  first.events[0].amount=1000;
  check(read(j,m,0,2).events[0].amount===1);

@@ -210,6 +210,10 @@ class CallbackBusyMark(ObserverReadRetry):
     """A decoded live mark found an in-flight callback before it could commit."""
 
 
+class PublicationPending(ObserverReadRetry):
+    """The native sampling protocol returned an explicit unready publication."""
+
+
 class TerminalReadRetry(ObserverReadRetry):
     """A decoded, available final source needs quiet/OnDestroy completion.
 
@@ -2893,8 +2897,11 @@ class NativePcBinding:
                     raise CallbackBusyMark(f'PC 事件来源 {operation} · {detail}')
             if not detail and operation == 'mark' and type(result.get('native_frame')) is int:
                 detail = '独立战局时钟与采样标记未能对齐'
-            raise ObserverReadRetry(f'PC 事件来源 {operation} · {detail}' if detail else
-                                    f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
+            retry = (PublicationPending if operation == 'mark'
+                     and result.get('mark_retry_reason') == 'native_fresh_publication_not_ready'
+                     else ObserverReadRetry)
+            raise retry(f'PC 事件来源 {operation} · {detail}' if detail else
+                        f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
         generation = result.get('native_generation')
         if type(generation) is not int or generation < 0:
             raise RuntimeError('PC 事件来源 缺少事件世代')

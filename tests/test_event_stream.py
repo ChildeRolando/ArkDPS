@@ -24,6 +24,18 @@ def test_same_frame_after_barrier_and_replay_do_not_change_snapshot():
     assert stats.result()['rows']['host']['observed_damage'] == 20
 
 
+def test_nested_receipt_is_detached_without_changing_shared_proofs():
+    _, receiver = stream()
+    proof = {'values': [21, None]}
+    raw = {'proof': proof, 'references': [proof]}
+    receiver.accept(session='battle', sequence=11, frame=900, game_time=30,
+                    source='a', kind='damage', amount=20, replay_record=raw)
+    stored = receiver.received[11]
+    proof['values'].append(99)
+    assert stored['proof']['values'] == [21, None]
+    assert stored['references'][0] is stored['proof']
+
+
 def test_barrier_retries_when_the_native_battle_changes_without_a_clock_change():
     before = dict(sequence=10, epoch=4, active=0, frame=1, game_time=0,
                   damage_settlement_scope=3)

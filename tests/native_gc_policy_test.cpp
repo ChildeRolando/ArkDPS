@@ -67,11 +67,11 @@ int main(int argc,char** argv) {
         if (argc==2) {
             const auto engine=read(argv[1]);
             for (const char* required:{"JS_SetMemoryLimit(runtime.runtime, arkdps::gc::memory_limit);",
-                    "JS_ComputeMemoryUsage(runtime.runtime, &usage);",
+                    "const auto live = JS_ArkDpsMallocSize(runtime.runtime);",
                     "JS_SetGCThreshold(runtime.runtime, arkdps::gc::threshold_for(live));",
-                    "&&arkdps::gc::collect_edge(runtime.retention.sample_id,runtime.collected_sample_id,",
+                    "arkdps::gc::collect_edge(runtime.gc_sample_id,runtime.collected_sample_id,",
                     "collect_quiet_heap(runtime);",
-                    "runtime.collected_sample_id = runtime.retention.sample_id;",
+                    "runtime.collected_sample_id = runtime.gc_sample_id;",
                     "runtime.last_forced_gc_ms = static_cast<std::uint64_t>("})
                 check(engine.find(required)!=std::string::npos,required);
             // The watermark must not be re-evaluated once per worker poll.

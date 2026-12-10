@@ -177,6 +177,33 @@ int main(int argc,char** argv){
   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT "<<arm<<" rejects without advancing publication; bounded diagnostic\n";return 0;
  }
  assert(argc==1);
+ // An ordinary wire read and a terminal read with reserved metadata both
+ // preserve nested data. Neither may advance the delivered prefix over a gap.
+ script(c,R"JS(
+  function testWireRead(command,forWire) {
+   if(forWire!==true) throw Error('wire request must be worker-selected');
+   const event={sequence:command.test_sequence,value:{name:'尾部 } \"',pieces:[null,3]}};
+   const result={events:[event],error:null,retry:false};
+   if(command.operation==='terminal_read')Object.assign(result,{
+    native_async_capture:'untrusted',native_quiet_boundary_version:1,native_deferred_callbacks:7});
+   return result;
+  }
+ )JS");
+ const auto journal_request=r.publication_request;
+ r.publication_request=JS_GetPropertyStr(c,global,"testWireRead");
+ for(const auto* operation:{"read","terminal_read"}) {
+  r.delivered_sequence=0;
+  Json request={{"operation",operation},{"after",0},{"through",1},{"test_sequence",2}};
+  const auto gap=Json::parse(arkdps::request_on_worker(request.dump()));
+  assert(r.delivered_sequence==0&&gap.at("events").at(0).at("sequence")==2);
+  request["test_sequence"]=1;
+  const auto result=Json::parse(arkdps::request_on_worker(request.dump()));
+  assert(r.delivered_sequence==1&&result.at("native_async_capture").at("delivered_event_sequence")==0);
+  assert(!result.contains("native_quiet_boundary_version")&&!result.contains("native_deferred_callbacks"));
+  assert(result.at("events").at(0).at("value").at("name")==u8"尾部 } \"");
+  assert(result.at("events").at(0).at("value").at("pieces")==Json::array({nullptr,3}));
+ }
+ JS_FreeValue(c,r.publication_request);r.publication_request=journal_request;r.delivered_sequence=0;
  // No hook traffic: two real samples retain raw=0, sequence=0 and read new bytes.
  r.sample_request=1;assert(sample_checkpoint(r,1));const auto first=r.completed_sample_token;
  assert(r.published_ticket==0&&r.processed_ticket==0&&r.closed_ticket==0&&r.lanes->reserved.load()==0);

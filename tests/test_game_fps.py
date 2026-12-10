@@ -30,10 +30,27 @@ def test_exact_windows_count_only_successful_present_and_zero_when_stalled():
     _frame(windows, 120, flags=1)
     _frame(windows, 121, result=0x887A000A)
     _frame(windows, 122, chain=0)
-    assert windows.collect(224) == ('warming', None, None, None)
-    assert windows.collect(225) == ('warming', None, 0, None)
-    assert windows.collect(325) == ('ok', 2, 1, None)
-    assert windows.collect(425) == ('ok', 0, 2, None)
+    assert windows.collect(224) == ('warming', None, None, None, None)
+    assert windows.collect(225) == ('warming', None, 0, None, None)
+    assert windows.collect(325) == ('ok', 2, 1, None, 10_000)
+    assert windows.collect(425) == ('ok', 0, 2, None, None)
+
+
+def test_duration_of_a_call_spanning_zero_fps_is_reported_only_after_completion():
+    windows = fps._PresentWindows(0, 100)
+    _frame(windows, 10)
+    _frame(windows, 110)
+    windows.start(1, 195, 5, 0)
+    windows.start(2, 180, 6, 0)  # A slower call on an overlay chain.
+    assert windows.collect(225)[0] == 'warming'
+    assert windows.collect(325) == ('ok', 1, 1, None, 10_000)
+    for ticks in (425, 525, 625):
+        assert windows.collect(ticks) == ('ok', 0, ticks // 100 - 2, None, None)
+    windows.stop(1, 506, 0)
+    windows.stop(2, 530, 0)
+    _frame(windows, 540)
+    assert windows.collect(725) == ('ok', 2, 5, None, 3_110_000)
+    assert windows.collect(825) == ('ok', 0, 6, None, None)
 
 
 def test_zero_windows_keep_dominant_chain_but_sustained_replacement_recovers():
@@ -60,13 +77,13 @@ def test_loss_and_late_events_produce_unavailable_and_reject_contaminated_window
     assert windows.collect(225)[0] == 'warming'
     assert windows.collect(325)[:2] == ('ok', 1)
     _frame(windows, 122)
-    assert windows.collect(425) == ('lost', None, 1, 'dxgi_etw_late_delivery')
+    assert windows.collect(425) == ('lost', None, 1, 'dxgi_etw_late_delivery', None)
     _frame(windows, 450)
-    assert windows.collect(525) == ('warming', None, None, None)
+    assert windows.collect(525) == ('warming', None, None, None, None)
     _frame(windows, 510)
-    assert windows.collect(725) == ('ok', 1, 5, None)
-    assert windows.collect(825, loss=True) == ('lost', None, None, 'dxgi_etw_lost')
-    assert windows.collect(925) == ('warming', None, None, None)
+    assert windows.collect(725) == ('ok', 1, 5, None, 10_000)
+    assert windows.collect(825, loss=True) == ('lost', None, None, 'dxgi_etw_lost', None)
+    assert windows.collect(925) == ('warming', None, None, None, None)
 
 
 def test_successful_orphan_stop_after_first_window_invalidates_its_bucket():
@@ -76,7 +93,7 @@ def test_successful_orphan_stop_after_first_window_invalidates_its_bucket():
     assert windows.collect(225)[0] == 'warming'
     assert windows.collect(325)[:2] == ('ok', 1)
     windows.stop(1, 220, 0)
-    assert windows.collect(425) == ('lost', None, 2, 'dxgi_etw_present_pair')
+    assert windows.collect(425) == ('lost', None, 2, 'dxgi_etw_present_pair', None)
 
 
 def _event(windows, event_id, data, *, pid=42, ticks=0, flags=0):
@@ -101,9 +118,9 @@ def test_etw_payload_filter_decodes_target_pid_and_rejects_truncated_records(poi
         _event(windows, 42, start, pid=41, ticks=ticks + 2, flags=flags)
         _event(windows, 43, bytes(4), pid=41, ticks=ticks + 3)
     assert windows.collect(225)[0] == 'warming'
-    assert windows.collect(325) == ('ok', 1, 1, None)
+    assert windows.collect(325) == ('ok', 1, 1, None, 10_000)
     _event(windows, 42, b'bad', ticks=215, flags=flags)
-    assert windows.collect(425) == ('lost', None, 2, 'dxgi_etw_present_format')
+    assert windows.collect(425) == ('lost', None, 2, 'dxgi_etw_present_format', None)
 
 
 def test_resolution_needs_explicit_current_process_instance_or_android_endpoint():
@@ -165,7 +182,7 @@ def test_monitor_owns_close_retry_when_connection_instance_changes():
             instances.append(self)
 
         def poll(self):
-            return 'ok', self.target.pid, 100, 101, None
+            return 'ok', self.target.pid, 100, 101, None, 1234
 
         def close(self):
             self.close_attempts += 1
@@ -176,6 +193,7 @@ def test_monitor_owns_close_retry_when_connection_instance_changes():
     try:
         monitor.configure(*_native())
         first = samples.get(timeout=3)
+        assert first['longest_completed_present_us'] == 1234
         assert (first['pid'], first['fps'], first['duration_ms']) == (42, 42, 1000)
         first['fps'] = -1
         assert monitor.snapshot()['fps'] == 42
