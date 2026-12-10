@@ -110,7 +110,11 @@ struct ManagedObject { void* klass; };
 static ManagedObject managedSdk{&managedWin},managedForeign{&managedOther},managedPromise{&managedPromiseTag},managedDialog{&managedDialogClass},managedHgOwner{&managedOwnerClass};
 struct ManagedMethod { unsigned token; bool isStatic; };
 static ManagedMethod managedGetter{100663601,true},managedLogin{100663627,false},managedBusiness{100664745,false},managedMetaMethod{100663658,false},managedAccountMethod{100664714,true};
+static int managedPreloginClass=0; static ManagedObject managedPrelogin{&managedPreloginClass};
+static ManagedMethod managedTransition{100811028,false};static LONG preloginTransitions=0;
+static int managedLoginResponseClass=0,managedSyncResponseClass=0;
 static int managedLoginViewClass=0; static ManagedObject managedLoginView{&managedLoginViewClass};
+static ManagedMethod managedPublicAuth{100663629,false};static LONG sdkAuthInvocations=0;
 static ManagedMethod managedGameMain{100810491,false};static LONG gameMainInvocations=0;
 static void* RecentSyntheticAccount();
 struct SdkMetaFixture;
@@ -126,7 +130,10 @@ extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_domain(
 extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_assembly(void*,const char* name) { return std::strcmp(name,"Hypergryph.OneChannel.dll")==0 ? &managedBase : std::strcmp(name,"Assembly-CSharp.dll")==0 ? &managedGame : nullptr; }
 extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_image(void* p) { return p; }
 extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_klass(void*,const char* ns,const char* name) {
+    if(std::strcmp(ns,"Torappu.UI.HotUpdate")==0 && std::strcmp(name,"HotUpdateViewController")==0) return &managedPreloginClass;
     if(std::strcmp(ns,"Torappu.UI.Login")==0 && std::strcmp(name,"LoginViewController")==0) return &managedLoginViewClass;
+    if(std::strcmp(ns,"Torappu")==0 && std::strcmp(name,"LoginResponse")==0) return &managedLoginResponseClass;
+    if(std::strcmp(ns,"Torappu")==0 && std::strcmp(name,"SyncDataResponse")==0) return &managedSyncResponseClass;
     if(std::strcmp(ns,"U8.SDK")==0 && std::strcmp(name,"SDKMeta")==0) return &managedMetaClass;
     if(std::strcmp(ns,"HGSDK.V2")==0 && std::strcmp(name,"HGSDKV2")==0) return &managedOwnerClass;
     if(std::strcmp(ns,"HGSDK.V2")==0 && std::strcmp(name,"HGSDKV2LoginDialog")==0) return &managedDialogClass;
@@ -134,6 +141,8 @@ extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_klass(v
     return std::strcmp(name,"U8SDKInterface")==0 ? &managedBase : std::strcmp(name,"SDKInterfaceWIN")==0 ? &managedWin : nullptr;
 }
 extern "C" __declspec(dllexport) __declspec(noinline) ManagedMethod* Ark50Managed_method(void*,const char* name,int count) {
+    if(count==0 && std::strcmp(name,"OnPanelFinishClick")==0) return &managedTransition;
+    if(count==1 && std::strcmp(name,"PublicAuth")==0) return &managedPublicAuth;
     if(count==1 && std::strcmp(name,"StartMainLoginProcess")==0) return &managedGameMain;
     if(count==0 && std::strcmp(name,"GetRecentLoginUserFromSDK")==0) return &managedAccountMethod;
     if(count==0 && std::strcmp(name,"PublicLoadSDKMeta")==0) return &managedMetaMethod;
@@ -142,7 +151,7 @@ extern "C" __declspec(dllexport) __declspec(noinline) ManagedMethod* Ark50Manage
 }
 extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_token(ManagedMethod* m) { return m->token+(managedWrongToken ? 1 : 0); }
 extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_flags(ManagedMethod* m,unsigned* impl) { *impl=0; return m->isStatic ? 2198 : 134; }
-extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_count(ManagedMethod* m) { return m==&managedBusiness ? 2 : m==&managedGameMain ? 1 : 0; }
+extern "C" __declspec(dllexport) __declspec(noinline) unsigned Ark50Managed_count(ManagedMethod* m) { return m==&managedBusiness ? 2 : (m==&managedGameMain || m==&managedPublicAuth) ? 1 : 0; }
 extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_object_class(ManagedObject* p) { return p->klass; }
 extern "C" __declspec(dllexport) __declspec(noinline) bool Ark50Managed_assignable(void* b,void* c) { return b==&managedBase && c==&managedWin; }
 extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_thread() { return GetCurrentThreadId()==managedMainThread ? &managedThreadTag : nullptr; }
@@ -154,6 +163,8 @@ extern "C" __declspec(dllexport) __declspec(noinline) void* Ark50Managed_invoke(
     if(method==&managedBusiness && object==&managedDialog && args && static_cast<void**>(args)[0] && *static_cast<int*>(static_cast<void**>(args)[0])==1 && IsSyntheticManagedPhone(static_cast<void**>(args)[1])) {
         InterlockedIncrement(&managedBusinessInvocations); Ark50SdkLogin(); return nullptr;
     }
+    if(method==&managedTransition && object==&managedPrelogin && !args) { InterlockedIncrement(&preloginTransitions);return nullptr; }
+    if(method==&managedPublicAuth && object==&managedSdk && args) { InterlockedIncrement(&sdkAuthInvocations);return &managedPromise; }
     if(method==&managedGameMain && object==&managedLoginView && args && !static_cast<void**>(args)[0]) { InterlockedIncrement(&gameMainInvocations); return nullptr; }
     if(args) { *exception=&managedForeign; return nullptr; }
     if(method==&managedGetter && !object) return managedWrongObject ? &managedForeign : &managedSdk;
@@ -248,6 +259,9 @@ bool Ark50CheckGameInfoAction(LatestInfo* data) { return data->code == 0 && data
 int Ark50SdkReturnFixtureMain(int argc, wchar_t** argv) {
 #else
 
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50ReadyToLoginWork() { ++markers; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50PublicAuth() { ++markers; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50GameSdkCompleted(){ ++markers; }
 extern "C" __declspec(dllexport) __declspec(noinline) void Ark50LoginViewStart(void*) { ++markers; }
 extern "C" __declspec(dllexport) __declspec(noinline) void Ark50StartMainLogin(void*,void*) { ++markers; }
 extern "C" __declspec(dllexport) __declspec(noinline) void Ark50InvokeU8Auth(void*,ReturnString*) { ++markers; }
@@ -257,11 +271,32 @@ extern "C" __declspec(dllexport) __declspec(noinline) void Ark50U8Post(void*,U8P
     HttpReceipt receipt{}; if(request->url && request->url->length>0) gameConsumed=Ark50OwnedGet(request->url->chars,request->url->length,&receipt)!=0;
 }
 
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50PreloginStart(void*) { ++markers; }
+static ReturnString* authUrlValue=nullptr;static bool rejectU8Result=false;
+extern "C" __declspec(dllexport) __declspec(noinline) ReturnString* Ark50AuthUrl() { ++markers;return authUrlValue; }
+struct U8AuthResponseFixture { int32_t result=0,pad=0;ReturnString* uid=nullptr;ReturnString* channelUid=nullptr;ReturnString* token=nullptr; };
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50AuthResult(void*,U8AuthResponseFixture*) { ++markers; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50AuthCompleted(void*,void*) { ++markers; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50U8AuthResponse(U8AuthResponseFixture* result,ReturnString*) {
+    result->result=rejectU8Result ? 1 : 0;result->uid=Ark50StringNew(L"12345678",8);result->channelUid=Ark50StringNew(L"12345678",8);
+    result->token=Ark50StringNew(L"0123456789abcdef0123456789abcdef",32);
+}
+
+
+struct LoginResponseFixture {void* klass=&managedLoginResponseClass;void* monitor=nullptr;int32_t result=0,pad=0;ReturnString* uid=nullptr;ReturnString* secret=nullptr;int32_t license=0,pad2=0;ReturnString* major=nullptr;};
+struct SyncResponseFixture {void* klass=&managedSyncResponseClass;void* monitor=nullptr;void* user=nullptr;void* delta=nullptr;int32_t result=0,pad=0;int64_t ts=1;};
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50LoginResponse(void*,LoginResponseFixture* response){ markers+=response->result; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50SyncResponse(void*,SyncResponseFixture* response){ markers+=response->result; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50PlayerReady(void*,bool){ ++markers; }
+extern "C" __declspec(dllexport) __declspec(noinline) void Ark50HomeRequested(void*){ ++markers; }
+
 int wmain(int argc, wchar_t** argv) {
 #endif
     if (argc != 5 || !is_nonce(argv[2])) return 2;
     const std::wstring nonce(argv[2]), scenario(argv[4]);
-    managedMainThread=GetCurrentThreadId();
+    const bool clientWorkflow=scenario==L"synthetic_client_workflow";
+    managedMainThread=GetCurrentThreadId();rejectU8Result=scenario==L"synthetic_u8_rejected";
     managedWrongObject=scenario==L"synthetic_wrong_object"; managedWrongToken=scenario==L"synthetic_wrong_method";
     if (scenario == L"late_ready") Ark50InitLibrary();
     const HMODULE gadget = LoadLibraryW(argv[1]);
@@ -334,8 +369,8 @@ int wmain(int argc, wchar_t** argv) {
     BOOL consumed = FALSE;
     if (target && target->length > 0 && target->length <= 65536)
         consumed = Ark50OwnedGet(target->chars, uint32_t(target->length), &http);
-    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized" || scenario == L"qt_app_query" || scenario == L"qt_basic_query") {
-        const std::string originalSdk=(scenario==L"qt_basic_query" ? "https://as.hypergryph.com/user/info/v1/basic?token=0123456789abcdef0123456789abcdef" : scenario==L"qt_app_query" ? "https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3" : "https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private") + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
+    if (scenario == L"qt_positive" || scenario == L"qt_unknown" || scenario == L"qt_oversized" || scenario == L"qt_app_query" || scenario == L"qt_basic_query" || scenario == L"qt_agreement_query") {
+        const std::string originalSdk=(scenario==L"qt_agreement_query" ? "https://as.hypergryph.com/u8/user/info/v2/agreement_version?token=0123456789abcdef0123456789abcdef" : scenario==L"qt_basic_query" ? "https://as.hypergryph.com/user/info/v1/basic?token=0123456789abcdef0123456789abcdef" : scenario==L"qt_app_query" ? "https://as.hypergryph.com/app/v1/config?appCode=0123456789abcdef&platform=3" : "https://sdk.fixture.invalid/app/v1/config?nonce=sdk-private") + (scenario==L"qt_oversized" ? std::string(8193,'x') : std::string());
         QtFixtureValue request{std::make_shared<std::string>(originalSdk)};
         Ark50QtCreateRequest(nullptr,2,&request,nullptr);
         if (*request.text != originalSdk) return 14;
@@ -347,13 +382,15 @@ int wmain(int argc, wchar_t** argv) {
         unknownAuthTarget=scenario==L"synthetic_unknown";
         Ark50EventGet(sdkEventSource);
         Ark50HgAppConfig(nullptr,0,nullptr); Ark50HgServerTime(nullptr,0,nullptr); Ark50HgInitReady(nullptr,true);
-        Ark50LoginViewStart(&managedLoginView);
+        if(!clientWorkflow && (scenario!=L"synthetic_sdk_auth" && scenario!=L"synthetic_u8_rejected")) Ark50LoginViewStart(&managedLoginView);
+        else { Ark50PreloginStart(&managedPrelogin);Ark50ReadyToLoginWork(); }
         const std::wstring localTarget(target->chars,target->length),origin=localTarget.substr(0,localTarget.find(L'/',7));
         const std::wstring network=L"{\"gs\":\""+origin+L"\",\"as\":\""+origin+L"\",\"u8\":\""+origin+L"/u8\"}";
         Ark50SetNetworkResponse(nullptr,Ark50StringNew(network.data(),int(network.size())));
         Ark50ManagedFrame();
         if(managedInvokeCount!=0) return 19; // Dispatcher leave is not the Unity tick boundary.
         Ark50TickFrame();
+        if(clientWorkflow) { if(preloginTransitions!=1 || managedInvokeCount!=0) return 25;Ark50LoginViewStart(&managedLoginView);Ark50PublicLogin(&managedSdk); }
         if(managedPluginQueued) { Ark50LoginContinuation(); Ark50LoginWithPlugin(); Ark50NativePluginLogin();
             if(Ark50NativePluginReady(&managedHgOwner)) Ark50LoginRender(scenario==L"synthetic_wrong_dialog" ? &managedForeign : &managedDialog); }
         const ULONGLONG loginDeadline=GetTickCount64()+2000;
@@ -380,12 +417,34 @@ int wmain(int argc, wchar_t** argv) {
             std::wstring sdkResult=LR"({"isSuc":true,"type":1,"code":"0123456789abcdef0123456789abcdef","uid":"12345678","token":"fixture-private-auth-token"})";
             if(scenario==L"synthetic_bad_result") sdkResult.replace(sdkResult.find(L"true"),4,L"false");
             Ark50LoginResult(nullptr,Ark50StringNew(sdkResult.data(),int(sdkResult.size())));
+            if(clientWorkflow) Ark50GameSdkCompleted();
             Ark50TickFrame();
-            if(gameMainInvocations!=(scenario==L"synthetic_bad_result" ? 0 : 1)) return 21;
+            if((scenario==L"synthetic_sdk_auth" || scenario==L"synthetic_u8_rejected")) {
+                authUrlValue=Ark50StringNew(L"https://u8.fixture.invalid/user/v1/getToken",43);
+                ReturnString* authUrl=Ark50AuthUrl();HttpReceipt receipt{};
+                if(!Ark50OwnedGet(authUrl->chars,authUrl->length,&receipt)) return 23;
+                U8AuthResponseFixture response{};
+                const std::wstring authBody=LR"({"result":0,"uid":"12345678","channelUid":"12345678","token":"0123456789abcdef0123456789abcdef"})";
+                Ark50U8AuthResponse(&response,Ark50StringNew(authBody.data(),int(authBody.size())));
+                Ark50AuthResult(nullptr,&response);if(!rejectU8Result) Ark50AuthCompleted(nullptr,nullptr);
+                Ark50TickFrame();if(preloginTransitions!=(rejectU8Result ? 0 : 1)) return 24;
+                if(!rejectU8Result) { Ark50LoginViewStart(&managedLoginView);Ark50TickFrame(); }
+            }
+            if(gameMainInvocations!=((scenario==L"synthetic_bad_result" || rejectU8Result) ? 0 : 1) || sdkAuthInvocations!=((scenario==L"synthetic_sdk_auth" || scenario==L"synthetic_u8_rejected") ? 1 : 0)) return 21;
             const std::wstring u8Target=L"https://u8.fixture.invalid/user/v1/getToken";
             U8PostRequest request{Ark50StringNew(u8Target.data(),int(u8Target.size())),Ark50StringNew(LR"({"token":"fixture-secret"})",26),Ark50StringNew(L"application/json",16),nullptr};
-            if(scenario!=L"synthetic_bad_result") Ark50U8Post(nullptr,&request,nullptr);
-            if(gameConsumed!=(scenario!=L"synthetic_bad_result" && scenario!=L"synthetic_u8_unknown")) return 22;
+            if(scenario!=L"synthetic_bad_result" && !rejectU8Result) Ark50U8Post(nullptr,&request,nullptr);
+            if(gameConsumed!=(scenario!=L"synthetic_bad_result" && scenario!=L"synthetic_u8_unknown" && !rejectU8Result)) return 22;
+            if(clientWorkflow && gameConsumed) {
+                U8AuthResponseFixture response{};const std::wstring authBody=LR"({"result":0})";
+                Ark50U8AuthResponse(&response,Ark50StringNew(authBody.data(),int(authBody.size())));Ark50AuthResult(nullptr,&response);Ark50AuthCompleted(nullptr,nullptr);
+            }
+            if((clientWorkflow || scenario==L"synthetic_sdk_auth" || scenario==L"synthetic_u8_rejected") && !rejectU8Result) {
+                LoginResponseFixture login{};login.uid=Ark50StringNew(L"12345678",8);login.secret=Ark50StringNew(L"0123456789abcdef0123456789abcdef",32);
+                Ark50LoginResponse(nullptr,&login);SyncResponseFixture sync{};Ark50SyncResponse(nullptr,&sync);Ark50PlayerReady(nullptr,false);Ark50HomeRequested(nullptr);
+                // A rejected subsequent login must not retain the prior sync acceptance.
+                if(clientWorkflow) { login.result=1;Ark50LoginResponse(nullptr,&login);Ark50PlayerReady(nullptr,false);Ark50HomeRequested(nullptr); }
+            }
         }
         const std::wstring reply=L"{\"code\":0,\"action\":0,\"state\":0,\"version\":\"80.0.0\"}";
         Ark50LatestGameCallback(nullptr,Ark50StringNew(reply.data(),int32_t(reply.size())));

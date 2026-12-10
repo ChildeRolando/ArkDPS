@@ -40,3 +40,13 @@ def test_sdk_basic_preserves_exact_token_query_privately():
         with pytest.raises(ValueError): validate_policy({**policy,'routes':[{'original':source,'local':bad}]})
     assert public_receipt({'event_journal':[{'private_target':source,'target':source.split('?')[0]}]})=={
         'event_journal':[{'target':source.split('?')[0]}]}
+
+
+@pytest.mark.parametrize('seconds',[0,36,45,120])
+def test_freeze_rejects_windows_that_exceed_the_fixed_owner_budget(monkeypatch,seconds):
+    from acceptance.local_runtime import prepare_sdk_route as prepare
+    def unexpected_input_read(*args):
+        raise AssertionError('invalid window reached input preparation')
+    monkeypatch.setattr(prepare,'assert_plain',unexpected_input_read)
+    with pytest.raises(ValueError,match='45-second owner budget'):
+        prepare.freeze(None,900,observation_seconds=seconds)

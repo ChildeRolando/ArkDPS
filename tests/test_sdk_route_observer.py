@@ -297,3 +297,14 @@ def test_sdk_app_config_preserves_its_observed_required_query():
     for bad in (local.split('?')[0],local.replace('platform=3','platform=2'),local+'&token=secret'):
         value['routes'][0]['local']=bad
         with pytest.raises(ValueError): observer.policy_digest(value)
+
+
+@pytest.mark.parametrize('local_suffix', ['', '?token=ffffffffffffffffffffffffffffffff', '?token=0123456789abcdef0123456789abcdef&extra=1'])
+def test_observed_agreement_token_query_is_never_dropped_or_changed(local_suffix):
+    original='https://as.hypergryph.com/u8/user/info/v2/agreement_version?token=0123456789abcdef0123456789abcdef'
+    policy={'schema':1,'candidate':True,'routes':[{'original':original,'local':'http://127.0.0.1:18080/u8/user/info/v2/agreement_version'+local_suffix}]}
+    with pytest.raises(ValueError): observer.validate_policy(policy)
+
+def test_observed_agreement_token_query_can_be_exactly_preserved():
+    path='/u8/user/info/v2/agreement_version?token=0123456789abcdef0123456789abcdef'
+    observer.validate_policy({'schema':1,'candidate':True,'routes':[{'original':'https://as.hypergryph.com'+path,'local':'http://127.0.0.1:18080'+path}]})

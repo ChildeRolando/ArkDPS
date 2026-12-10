@@ -494,6 +494,16 @@ def analyze(metadata_path, image_path, metadata_sha256, image_sha256, objdump):
         'U8.SDK.SDKInterfaceWIN..ctor',
         'Torappu.Network.Networker.OverrideNetworkOptions', 'Torappu.Network.Networker.OverrideNetworkRouterUrl',
         'Torappu.Config.U8Config.InitExtConfig.NetworkOptions.ToNetworkConfig',
+        'U8.SDK.U8SDKInterface.PublicLogin','U8.SDK.U8SDKInterface.PublicAuth',
+        'U8.SDK.U8SDKInterface.<>c__DisplayClass55_1.<PublicAuth>b__1',
+        'U8.SDK.U8SDKInterface.<>c__DisplayClass55_2.<PublicAuth>b__3',
+        'U8.SDK.SDKExternalToolsShortcut._AuthUrl','U8.SDK.SDKExternalToolsShortcut.U8AuthResponse.LoadFromJSON',
+        'Torappu.UI.HotUpdate.HotUpdateViewController.OnPanelFinishClick',
+        'Torappu.UI.HotUpdate.HotUpdateViewController.ReadyToLoginNode.Work',
+        'Torappu.UI.Login.LoginViewController.StartMainLoginProcess',
+        'Torappu.UI.Login.LoginViewController._LoginServiceSuccess',
+        'Torappu.UI.Login.LoginViewController._SyncDataServiceSuccess',
+        'Torappu.UI.Login.LoginViewController.<>c__DisplayClass57_0.<_SDKLoginImpl>b__0',
     } and method['native_rva'] is not None}
     related.update(edge['primary_rva'] for edge in direct_callers if edge['primary_rva'] is not None)
     for body in list(disassemblies.values()):
@@ -517,7 +527,10 @@ def analyze(metadata_path, image_path, metadata_sha256, image_sha256, objdump):
                     'Torappu.Network.Networker.Configuration', 'Torappu.Config.GetLatestGameRequest',
                     'U8.SDK.SDKInterfaceWIN.<>c__DisplayClass35_0',
                     'Torappu.SDK.HGLatestGameInfo','Torappu.SDK.HGGameUpdateInterface',
-                    'Torappu.UI.HotUpdate.GameUpdateSDK.Callback','Torappu.UI.HotUpdate.GameUpdateUtils'}:
+                    'Torappu.UI.HotUpdate.GameUpdateSDK.Callback','Torappu.UI.HotUpdate.GameUpdateUtils',
+                    'U8.SDK.U8LoginResult','U8.SDK.U8SDKInterface.AuthStatus','U8.SDK.SDKExternalToolsShortcut.U8AuthResponse',
+                    'Torappu.LoginResponse','Torappu.SyncDataResponse','Torappu.UI.Login.LoginViewController',
+                    'Torappu.UI.HotUpdate.HotUpdateViewController','Torappu.UI.HotUpdate.HotUpdateViewController.ReadyToLoginNode'}:
             definition = metadata.types[index]
             related_types[name] = {
                 'type_definition_index': index, 'native_fields': metadata.fields(index),

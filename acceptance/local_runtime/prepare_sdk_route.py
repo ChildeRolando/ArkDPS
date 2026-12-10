@@ -51,7 +51,9 @@ def freeze_synthetic_identity(source,run_root):
     return target,{'path':target.relative_to(run_root).as_posix(),'sha256':sha256(target)}
 
 
-def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None):
+def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None, observation_seconds=25):
+    if observation_seconds not in (25,35):
+        raise ValueError('Observation must remain within the fixed 45-second owner budget')
     if not 120 <= ttl_seconds <= 3600:
         raise ValueError('SDK route TTL must be 120..3600 seconds')
     policy = {'schema': 1, 'candidate': True, 'routes': []} if policy_path is None else json.loads(policy_path.read_text())
@@ -118,7 +120,7 @@ def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None
         'expires_unix_ms': expires, 'policy_sha256': policy_hash, 'script_sha256': sha256(SCRIPT),
         'bundle_files': {str(path.relative_to(run_root)): sha256(path) for path in copied},
         'python_files': {str(path): sha256(path) for path in python_paths},
-        'observation_seconds': 25, 'owner_deadline_seconds': 45, 'root_exit_wait_seconds': 10,
+        'observation_seconds': observation_seconds, 'owner_deadline_seconds': 45, 'root_exit_wait_seconds': 10,
         'runtime_ready': False}
     # This is this preparer's new, unconsumed plan; the old external plan is not reused.
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
@@ -139,5 +141,6 @@ if __name__ == '__main__':
     parser.add_argument('--dispatch-build',type=Path)
     parser.add_argument('--synthetic-account',type=Path,help='Owned loopback service account only (000 prefix); copied privately and hash-pinned.')
     parser.add_argument('--ttl-seconds', type=int, default=900)
+    parser.add_argument('--observation-seconds',type=int,choices=(25,35),default=25)
     args = parser.parse_args()
-    freeze(args.policy, args.ttl_seconds,args.synthetic_account,args.dispatch_build)
+    freeze(args.policy, args.ttl_seconds,args.synthetic_account,args.dispatch_build,args.observation_seconds)

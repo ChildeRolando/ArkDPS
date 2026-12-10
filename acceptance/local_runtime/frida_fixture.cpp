@@ -73,7 +73,8 @@ BOOL Ark50OwnedGet(const wchar_t* url, uint32_t chars, HttpReceipt* result) {
         const std::wstring query(parts.lpszExtraInfo, parts.dwExtraInfoLength);
         if (!((path == L"/api/game/get_latest" && query == L"?platform=Windows") ||
               (path == L"/app/v1/config" && query == L"?appCode=0123456789abcdef&platform=3") ||
-              (path == L"/user/info/v1/basic" && query == L"?token=0123456789abcdef0123456789abcdef"))) return FALSE;
+              (path == L"/user/info/v1/basic" && query == L"?token=0123456789abcdef0123456789abcdef") ||
+              (path == L"/u8/user/info/v2/agreement_version" && query == L"?token=0123456789abcdef0123456789abcdef"))) return FALSE;
         path += query;
     }
     HttpHandle session{WinHttpOpen(L"Ark50OwnedFixture/1", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};

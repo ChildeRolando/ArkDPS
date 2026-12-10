@@ -10,7 +10,7 @@ const hooks = [];
 const installed = new Set();
 const qt = Object.create(null), qtAddresses=Object.create(null), managed=Object.create(null);
 let sdkInitialized=false, sdkLoginIssued=false, nativeSdkLoginIssued=false, pluginLoginPending=false, nativePluginVerified=false, nativePluginReady=false, syntheticPostIssued=false, eventSource=null;
-let sdkLoginAccepted=false,sdkAccountMatches=false,gameLoginController=null,gameThread=null,gameLoginIssued=false,localNetworkReady=false;
+let sdkLoginAccepted=false,sdkAccountMatches=false,gameLoginController=null,gameThread=null,gameLoginIssued=false,localNetworkReady=false,sdkAuthIssued=false,preloginView=null,preloginThread=null,preloginReady=false,preloginRequested=false,u8AuthAccepted=false,u8AuthCompleted=false,u8UidDigest=null,gameLoginAccepted=false,gameSyncAccepted=false,gameSdkCompleted=false;
 const synthetic=plan.private_synthetic_identity;
 if (synthetic!==undefined && (Object.keys(synthetic).sort().join(',')!=='password,phone' ||
     !/^000[0-9]{8}$/.test(synthetic.phone) || typeof synthetic.password!=='string' ||
@@ -44,7 +44,7 @@ function event(kind, details) {
     if (events.length >= 2048) { failed = failed || 'event_limit'; return; }
     const row = Object.assign({ sequence: ++sequence, kind, qpc: stamp() }, details);
     events.push(row);
-    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','normal_native_sdk_login_requested','managed_sdk_business_login_invoked','sdk_metadata','post_grant_sdk_metadata_observed','sdk_grant_result','sdk_widget_shown','sdk_cached_account','managed_sdk_login_result','game_login_view','game_login_requested','game_u8_request','game_u8_request_converted','rejected'].includes(kind)) {
+    if(plan.private_journal_path!==undefined && ['configuration','configuration_converted','version_url','request_url','converted','sdk_request','sdk_request_converted','sdk_stage','sdk_event_source','sdk_event_thread_mismatch','normal_sdk_login_requested','synthetic_auth_queued','synthetic_auth_api_error','network_response','native_exception','sdk_async_callback','managed_sdk_login_invoked','managed_sdk_api_error','normal_sdk_login_observed','normal_native_sdk_login_requested','managed_sdk_business_login_invoked','sdk_metadata','post_grant_sdk_metadata_observed','sdk_grant_result','sdk_widget_shown','sdk_cached_account','managed_sdk_login_result','game_login_view','game_login_requested','normal_sdk_auth_requested','normal_prelogin_transition','u8_auth_response','u8_auth_completed','game_response_consumed','game_local_player_ready','game_home_requested','game_u8_request','game_u8_request_converted','rejected'].includes(kind)) {
         try {
             const journal=new File(plan.private_journal_path,'a');
             try { journal.write(JSON.stringify(Object.assign({pid:Process.id,run_id:plan.run_id},row))+'\n'); journal.flush(); } finally { journal.close(); }
@@ -139,6 +139,11 @@ function networkTargets(config) {
 }
 
 function localRouteAllowed(route) {
+    if(/^https:\/\/as\.hypergryph\.com\/u8\/user\/info\/v2\/agreement_version(?:[?]|$)/.test(route.original)) {
+        const source=/^https:\/\/as\.hypergryph\.com\/u8\/user\/info\/v2\/agreement_version\?(token=[a-f0-9]{32})$/.exec(route.original);
+        const local=/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/u8\/user\/info\/v2\/agreement_version\?(.+)$/.exec(route.local);
+        return source!==null && local!==null && source[1]===local[1];
+    }
     if(new RegExp('^https://as[.]hypergryph[.]com/user/info/v1/basic(?:[?]|$)').test(route.original)) {
         const source=new RegExp('^https://as[.]hypergryph[.]com/user/info/v1/basic[?](token=[a-f0-9]{32})$').exec(route.original);
         const local=new RegExp('^http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}/user/info/v1/basic[?](.+)$').exec(route.local);
@@ -197,7 +202,7 @@ function installManagedApi(module,specs) {
     }
 }
 function invokeManagedSdkLogin(thread) {
-    if(synthetic===undefined || sdkLoginIssued || !sdkInitialized || !ready || failed!==null) return;
+    if(plan.normal_game_startup===true || synthetic===undefined || sdkLoginIssued || !sdkInitialized || !ready || failed!==null) return;
     if(Date.now()>=plan.expires_unix_ms) { fail('expired_configuration'); return; }
     try {
         if(managed.thread().isNull()) throw new Error('managed_sdk_thread_not_attached');
@@ -335,6 +340,7 @@ function captureGameLoginView(object,thread) {
     gameLoginController=object;gameThread=thread;event('game_login_view',{thread,verified:true});
 }
 function invokeGameLogin(thread) {
+    if(plan.normal_game_startup===true && !gameSdkCompleted) return;
     if(synthetic===undefined || gameLoginIssued || gameLoginController===null || !sdkLoginAccepted || !sdkAccountMatches || !localNetworkReady || !ready || failed!==null) return;
     try {
         if(Date.now()>=plan.expires_unix_ms) throw new Error('expired_configuration');
@@ -348,6 +354,77 @@ function invokeGameLogin(thread) {
         managed.invoke(method,gameLoginController,args,exception);
         if(!exception.readPointer().isNull()) throw new Error('game_login_invocation_exception');
     } catch(error) {event('managed_sdk_api_error',{code:error.message});fail(error.message);}
+}
+
+
+function invokeSdkAuth(thread) {
+    if(plan.normal_game_startup===true || synthetic===undefined || sdkAuthIssued || gameLoginController!==null || !sdkLoginAccepted || !sdkAccountMatches || !localNetworkReady || !ready || failed!==null) return;
+    try {
+        if(Date.now()>=plan.expires_unix_ms) throw new Error('expired_configuration');
+        if(managed.thread().isNull()) throw new Error('managed_sdk_thread_not_attached');
+        const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Hypergryph.OneChannel.dll'));
+        const klass=managed.klass(managed.image(assembly),Memory.allocUtf8String('U8.SDK'),Memory.allocUtf8String('U8SDKInterface'));
+        const getter=managed.method(klass,Memory.allocUtf8String('get_Instance'),0),method=managed.method(klass,Memory.allocUtf8String('PublicAuth'),1),impl=Memory.alloc(4);impl.writeU32(0);
+        if(getter.isNull() || managed.token(getter)!==100663601 || method.isNull() || managed.token(method)!==100663629 || managed.count(method)!==1 || (managed.flags(method,impl)&16)!==0) throw new Error('managed_sdk_auth_method_mismatch');
+        const exception=Memory.alloc(8);exception.writePointer(ptr(0));
+        const instance=managed.invoke(getter,ptr(0),ptr(0),exception);
+        if(!exception.readPointer().isNull() || instance.isNull() || !managed.assignable(klass,managed.object_class(instance))) throw new Error('managed_sdk_auth_instance_mismatch');
+        const args=Memory.alloc(8);args.writePointer(makeString(''));
+        sdkAuthIssued=true;event('normal_sdk_auth_requested',{method_token:100663629,thread,empty_captcha:true});
+        const promise=managed.invoke(method,instance,args,exception);
+        if(!exception.readPointer().isNull() || promise.isNull()) throw new Error('managed_sdk_auth_invocation_exception');
+        const handle=api.retain(promise,0);if(handle===0) throw new Error('managed_sdk_auth_retention_failed');pins.push(handle);
+    } catch(error) {event('managed_sdk_api_error',{code:error.message});fail(error.message);}
+}
+
+
+function observeU8Result(object,info,source) {
+    // U8AuthResponse is a value type: unboxed result/uid/channelUid/token.
+    const fields={result:object.readS32()};
+    for(const [key,offset] of [['uid',8],['channelUid',16],['token',24]]) {
+        const value=object.add(offset).readPointer(),text=value.isNull() ? '' : stringValue(value);
+        fields[key]={chars:text.length,sha256:digest(text)};
+    }
+    const expected=plan.policy.routes.map(r=>/^https:\/\/as\.hypergryph\.com\/user\/info\/v1\/basic\?token=([a-f0-9]{32})$/.exec(r.original)).find(x=>x!==null)?.[1];
+    u8AuthAccepted=fields.result===0 && fields.uid.chars>0 && expected!==undefined && fields.token.sha256===digest(expected);
+    if(u8AuthAccepted) u8UidDigest=fields.uid.sha256;
+    event('u8_auth_response',Object.assign(info,{fields,accepted:u8AuthAccepted,source}));
+    if(synthetic!==undefined && !u8AuthAccepted) fail('synthetic_u8_auth_rejected');
+
+}
+
+function requestNormalPreloginTransition(thread) {
+    if(synthetic===undefined || preloginRequested || preloginView===null || !preloginReady || !localNetworkReady || !ready || failed!==null) return;
+    // Opening the normal login workflow grants no authentication. In client
+    // mode that workflow owns PublicLogin; standalone SDK probes remain separate.
+    if(plan.normal_game_startup===true ? !sdkInitialized : !u8AuthAccepted || !u8AuthCompleted || !sdkLoginAccepted || !sdkAccountMatches) return;
+    try {
+        if(Date.now()>=plan.expires_unix_ms) throw new Error('expired_configuration');
+        if(thread!==preloginThread || managed.thread().isNull()) throw new Error('prelogin_thread_mismatch');
+        const klass=managed.object_class(preloginView),method=managed.method(klass,Memory.allocUtf8String('OnPanelFinishClick'),0),impl=Memory.alloc(4);impl.writeU32(0);
+        if(method.isNull() || managed.token(method)!==100811028 || managed.count(method)!==0 || (managed.flags(method,impl)&16)!==0) throw new Error('prelogin_transition_method_mismatch');
+        const exception=Memory.alloc(8);exception.writePointer(ptr(0));preloginRequested=true;
+        event('normal_prelogin_transition',{entry:'HotUpdateViewController.OnPanelFinishClick',token:100811028,thread,ready_node_observed:true,u8_response_accepted:u8AuthAccepted,normal_game_startup:plan.normal_game_startup===true});
+        managed.invoke(method,preloginView,ptr(0),exception);
+        if(!exception.readPointer().isNull()) throw new Error('prelogin_transition_exception');
+    } catch(error) {event('managed_sdk_api_error',{code:error.message});fail(error.message);}
+}
+
+
+function observeGameResponse(object,kind) {
+    // Every new login response starts a new acceptance cycle, including refusals.
+    if(kind==='game_login_response') {gameLoginAccepted=false;gameSyncAccepted=false;}
+    const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Assembly-CSharp.dll'));
+    const klass=managed.klass(managed.image(assembly),Memory.allocUtf8String('Torappu'),Memory.allocUtf8String(kind==='game_login_response' ? 'LoginResponse' : 'SyncDataResponse'));
+    if(object.isNull() || klass.isNull() || !managed.object_class(object).equals(klass)) throw new Error('game_response_class_mismatch');
+    const fields={result:object.add(kind==='game_login_response' ? 16 : 32).readS32()};
+    if(kind==='game_login_response') {
+        for(const [key,offset] of [['uid',24],['secret',32]]) {const value=object.add(offset).readPointer(),text=value.isNull() ? '' : stringValue(value);fields[key]={chars:text.length,sha256:digest(text)};}
+        fields.service_license_version=object.add(40).readS32();
+        const expected=plan.policy.routes.map(r=>/^https:\/\/as\.hypergryph\.com\/user\/info\/v1\/basic\?token=([a-f0-9]{32})$/.exec(r.original)).find(x=>x!==null)?.[1];
+        gameLoginAccepted=fields.result===0 && u8UidDigest!==null && fields.uid.sha256===u8UidDigest && expected!==undefined && fields.secret.sha256===digest(expected);
+    } else {fields.ts=object.add(40).readS64().toString();gameSyncAccepted=fields.result===0 && gameLoginAccepted && BigInt(fields.ts)>0n;}
+    event('game_response_consumed',{boundary:kind,fields,accepted:kind==='game_login_response' ? gameLoginAccepted : gameSyncAccepted});
 }
 
 function qtRequestUrl(request) {
@@ -489,6 +566,34 @@ function installBoundary(moduleName, spec, address) {
                     this.qtOwnedRequest=qtAdaptedRequest(args[2],null);
                     args[2]=this.qtOwnedRequest;
                 }
+            }
+            if(['game_login_response','game_sync_response'].includes(spec.argument_kind)) {
+                try {observeGameResponse(args[1],spec.argument_kind);}catch(error){fail(error.message);}
+            }
+            if(spec.name==='Client.InvokeU8Auth' && plan.normal_game_startup===true) gameLoginIssued=true;
+            if(spec.name==='Client.PlayerReady') event('game_local_player_ready',{login_accepted:gameLoginAccepted,sync_accepted:gameSyncAccepted,create_role:(args[1].toInt32()&255)!==0});
+            if(spec.name==='Client.HomeRequested') event('game_home_requested',{login_accepted:gameLoginAccepted,sync_accepted:gameSyncAccepted});
+            if(spec.argument_kind==='prelogin_view' && synthetic!==undefined && preloginView===null) {
+                try {
+                    const assembly=managed.assembly(managed.domain(),Memory.allocUtf8String('Assembly-CSharp.dll'));
+                    const klass=managed.klass(managed.image(assembly),Memory.allocUtf8String('Torappu.UI.HotUpdate'),Memory.allocUtf8String('HotUpdateViewController'));
+                    if(klass.isNull() || !managed.object_class(args[0]).equals(klass)) throw new Error('prelogin_view_type_mismatch');
+                    const handle=api.retain(args[0],0);if(handle===0) throw new Error('prelogin_retention_failed');pins.push(handle);
+                    preloginView=args[0];preloginThread=this.threadId;
+                } catch(error) {fail(error.message);}
+            }
+            if(spec.argument_kind==='u8_auth_result') {
+                try { observeU8Result(args[1],{},'normal_PublicAuth_success_continuation'); }
+                catch(error) {fail('u8_auth_result_decode_failed');}
+            }
+            if(spec.name==='SDK.AuthCompleted') {
+                u8AuthCompleted=u8AuthAccepted;
+                event('u8_auth_completed',{accepted:u8AuthCompleted,thread:this.threadId});
+            }
+            if(spec.argument_kind==='u8_auth_response') {
+                this.u8ResponseObject=args[0];
+                try { const text=stringValue(args[spec.string_param]);this.u8ResponseInfo={chars:text.length,sha256:digest(text),structure:shape(JSON.parse(text),0)}; }
+                catch(error) {fail('u8_auth_response_decode_failed');}
             }
             if(spec.argument_kind==='game_login_view') {
                 try { captureGameLoginView(args[0],this.threadId); } catch(error) {fail(error.message);}
@@ -638,7 +743,14 @@ function installBoundary(moduleName, spec, address) {
 
         },
         onLeave(result) {
+            if(spec.name==='Client.GameSdkCompleted') gameSdkCompleted=true;
             if(this.sdkInitSuccess===true) sdkInitialized=true;
+            if(spec.name==='Client.ReadyToLoginWork') preloginReady=true;
+            if(this.u8ResponseObject!==undefined && this.u8ResponseInfo!==undefined) {
+                try {
+                    observeU8Result(this.u8ResponseObject,this.u8ResponseInfo,'normal_parser_return');
+                } catch(error) {fail('u8_auth_result_decode_failed');}
+            }
             if(spec.name==='SDK.HgGrantResult' && this.sdkGrantError===0) grantObserved=true;
             if(spec.argument_kind==='sdk_metadata_return') observeSdkMetadata(result,state);
             if(spec.name==='SDK.LoginWithPlugin') pluginLoginPending=true;
@@ -648,6 +760,8 @@ function installBoundary(moduleName, spec, address) {
                 invokeManagedSdkLogin(this.threadId);
                 observePostGrantMetadata(this.threadId);
                 invokeGameLogin(this.threadId);
+                invokeSdkAuth(this.threadId);
+                requestNormalPreloginTransition(this.threadId);
 
             }
             if (this.sdkWidget!==undefined) {

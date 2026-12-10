@@ -17,6 +17,18 @@ GAME_ENTRIES = {
     'SDK.DataActionCallback': (0x5e112b0, None),
     'SDK.ManagedFrame':(0x5e29ad0,None),
     'SDK.TickFrame':(0x5e25de0,None),
+    'Client.GameSdkCompleted':(32485744,None),
+    'Client.LoginResponse':(32455104,None),
+    'Client.SyncResponse':(32462048,None),
+    'Client.PlayerReady':(32458144,None),
+    'Client.HomeRequested':(32452672,None),
+    'Client.PreloginStart':(32610832,None),
+    'SDK.AuthResult':(98659600,None),
+    'SDK.AuthCompleted':(98660640,None),
+    'SDK.AuthUrl':(98607952,'observed_url'),
+    'SDK.U8AuthResponse':(98685888,None),
+    'Client.ReadyToLoginWork':(32658064,None),
+    'SDK.PublicAuth':(98703296,None),
     'Client.LoginViewStart':(32450512,None),
     'Client.StartMainLogin':(32450272,None),
     'Client.InvokeU8Auth':(32454560,None),
@@ -60,6 +72,11 @@ FIXTURE_ENTRIES = {
     'SDK.Metadata':'Ark50LoadSdkMetadata',
     'SDK.NativePluginLogin':'Ark50NativePluginLogin','SDK.NativePluginReady':'Ark50NativePluginReady','SDK.LoginRender':'Ark50LoginRender',
     'SDK.NativeLogin':'Ark50SdkLogin','SDK.LoginWithPlugin':'Ark50LoginWithPlugin','SDK.WinLogin':'Ark50WinLogin','SDK.IsNativePlugin':'Ark50IsNativePlugin',
+    'Client.GameSdkCompleted':'Ark50GameSdkCompleted',
+    'Client.LoginResponse':'Ark50LoginResponse','Client.SyncResponse':'Ark50SyncResponse','Client.PlayerReady':'Ark50PlayerReady','Client.HomeRequested':'Ark50HomeRequested',
+    'SDK.AuthResult':'Ark50AuthResult','SDK.AuthCompleted':'Ark50AuthCompleted',
+    'Client.PreloginStart':'Ark50PreloginStart','SDK.AuthUrl':'Ark50AuthUrl','SDK.U8AuthResponse':'Ark50U8AuthResponse',
+    'SDK.PublicAuth':'Ark50PublicAuth','Client.ReadyToLoginWork':'Ark50ReadyToLoginWork',
     'Client.LoginViewStart':'Ark50LoginViewStart','Client.StartMainLogin':'Ark50StartMainLogin','Client.InvokeU8Auth':'Ark50InvokeU8Auth','Client.U8Post':'Ark50U8Post',
     'SDK.LoginResult':'Ark50LoginResult','SDK.LoginFailure':'Ark50LoginFailure',
     'SDK.LoginContinuation':'Ark50LoginContinuation','SDK.NextFrameDispatch':'Ark50NextFrameDispatch','SDK.ManagedInitSuccess':'Ark50ManagedInitSuccess',
@@ -74,6 +91,11 @@ FIXTURE_ENTRIES = {
 
 OBSERVATION_OPTIONS = {
     'SDK.ManagedFrame':{'argument_kind':'managed_frame'},'SDK.TickFrame':{'argument_kind':'managed_frame'},
+    'Client.LoginResponse':{'argument_kind':'game_login_response'},
+    'Client.SyncResponse':{'argument_kind':'game_sync_response'},
+    'Client.PreloginStart':{'argument_kind':'prelogin_view'},
+    'SDK.U8AuthResponse':{'argument_kind':'u8_auth_response','string_param':1},
+    'SDK.AuthResult':{'argument_kind':'u8_auth_result'},
     'Client.LoginViewStart':{'argument_kind':'game_login_view'},
     'Client.U8Post':{'argument_kind':'game_u8_post'},
     'SDK.PublicLogin':{'argument_kind':'managed_login_entry'},
@@ -169,6 +191,7 @@ def game_descriptor(game, policy, expires_unix_ms):
     game = Path(game).resolve(strict=True)
     pins = json.loads((HERE / 'host_direct_inputs.json').read_text())
     result = common(policy, game, expires_unix_ms)
+    result['normal_game_startup'] = True
     assembly, pe = module(game / 'GameAssembly.dll', pins['GameAssembly.dll'])
     assembly['string_api'] = {name: pin_entry(pe, export=export) for name, export in STRING_EXPORTS.items()}
     assembly['managed_api']={name:pin_entry(pe,export=export) for name,export in MANAGED_EXPORTS.items()}
