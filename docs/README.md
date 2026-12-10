@@ -10,6 +10,9 @@
 
 ## 实验与实证
 
+- [rc.47 维护者验收记录](release-evidence/rc47.md) — 完整保留原发布准备、采集实现、验证结果与未完成事项。
+- [rc.42 维护者验收记录](release-evidence/rc42.md) — 完整保留原重构说明、性能证据与发行验收记录。
+- [rc.14 维护者验收记录](release-evidence/rc14.md) — 完整保留原 PC 实机数据、启动迁移与已知问题记录。
 - [H7-4 开局与嵌套结算根因修复](h7-4-root-fixes.md) — rc.46 实机失败证据、普通 PC 冷绑定发布与零帧前缀、敌情血池下限和干员时长。
 - [手动对局性能计时](performance-timings.md) — 低开销开关、原生/宿主/WPF 阶段、日志解释与 rc.43 私有计时包验收。
 - [PC 原生现场采集与单消费者](native-capture-worker.md) — 现场快照、队列、共享归约、采样调度、单一事件存储及重构收口变更控制。
@@ -36,9 +39,9 @@
 
 ## 发布
 
-- [rc.47 采集重构发布说明](release-rc47.md) — 有界现场取证、普通 PC 冷交接与零帧前缀、生命周期显示及已知性能限制。
-- [rc.42 重构版发布说明](release-rc42.md) — 共用采集与统计链路收敛、小局交接、历史兼容及测13手动迁移说明。
-- [rc.14 发布说明与实机覆盖](release-rc14.md) — PC/MuMu 整合、始终管理员启动、一次迁移与实机验证边界。
+- [rc.47 用户发布说明](release-rc47.md) — 统计与敌情显示变化，以及升级和游戏启动顺序。
+- [rc.42 用户发布说明](release-rc42.md) — 技能、小局与旧战绩显示修复，以及私测版手动迁移步骤。
+- [rc.14 用户发布说明](release-rc14.md) — 官服 PC 统计、MuMu 自动检测、管理员启动与一次迁移步骤。
 - [Windows WPF 便携包构建与发布验收](windows-release.md) — 当前唯一分发入口：构建、验收、CI 与许可边界。
 - [明日方舟客户端更新适配流程](mumu-update-sop.md) — MuMu 和 PC 的构建校验、布局核对、离线回归及按需实机核对。
 - [旧 ARK-14 Tk 候选归档](archive/legacy-tk/windows-release-ark14.md) — 已封存的 PyInstaller/Tk 候选记录，只作历史追溯。
