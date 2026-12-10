@@ -1065,6 +1065,13 @@ class MultiplayerBattleStatistics:
         """The last accepted event while this player projection is recording."""
         return self._sequence if self._enabled and not self._closed and not self._ended else None
 
+    def copy_receipts(self, memo):
+        """Keep all aliases within the private copy of a staged round transition."""
+        copy_event_record(self._received, memo)
+        for player in self._players.values():
+            if player.stream is not None:
+                copy_event_record(player.stream.received, memo)
+
     def consume(self, sample, roster: RosterSnapshot, sequence=None, drained=None, *, mark=None,
                 round_id=None, return_result=True, terminal=False, partial_prefix=None, successor_tail=None):
         stage = str((sample.get('battle_metadata') or {}).get('stage_id') or '')

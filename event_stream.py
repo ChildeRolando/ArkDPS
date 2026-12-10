@@ -16,9 +16,9 @@ from event_probe import BarrierBusy, StreamGap, contract_for
 _RECORD_SCALARS = frozenset((str, int, float, bool, type(None)))
 
 
-def copy_event_record(record):
+def copy_event_record(record, memo=None):
     """Detach the replay receipt. Most wire fields are immutable JSON scalars."""
-    return _copy_record_value(record, {})
+    return _copy_record_value(record, {} if memo is None else memo)
 
 
 def _copy_record_value(value, memo):

@@ -1,7 +1,25 @@
+from copy import deepcopy
+
 import pytest
 
-from event_stream import BarrierBusy, EventStream, StreamGap, baseline_barrier
+from event_stream import BarrierBusy, EventStream, StreamGap, baseline_barrier, copy_event_record
 from stats_core import Statistics
+
+
+def test_receipt_copy_detaches_a_shared_history_without_splitting_its_proofs():
+    proof = {'amounts': [75]}
+    record = {'proof': proof}
+    world, player = {1: record}, {1: record}
+    memo = {}
+    copy_event_record(world, memo)
+    copy_event_record(player, memo)
+    staged_world, staged_player, staged_proof = deepcopy((world, player, proof), memo)
+
+    assert staged_world is not world and staged_player is not player
+    assert staged_world[1] is staged_player[1] and staged_world[1] is not record
+    assert staged_player[1]['proof'] is staged_proof and staged_proof is not proof
+    staged_proof['amounts'].append(2)
+    assert proof['amounts'] == [75]
 
 
 def stream():

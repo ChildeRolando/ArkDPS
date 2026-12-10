@@ -38,7 +38,7 @@ from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProb
                          _verified_pending_scope_anchor,
                          settlement_source_quality_clear, settlement_failure_samples,
                          probe_cursor_lifetime, check_cursor_lifetime)
-from event_stream import StreamGap, BarrierBusy, baseline_barrier
+from event_stream import StreamGap, BarrierBusy, baseline_barrier, copy_event_record
 from panel_model import team_status
 from roster import RosterSnapshot
 
@@ -2354,8 +2354,14 @@ class BattleSessions:
                               and observation.roster.frame == observation.sample['frame'])
             if player_prefix_open and not roster_matches:
                 raise CaptureRetry('旧尾事件等待同帧编队快照')
-            adapter, capture, multiplayer = deepcopy((self.adapter, self.capture, self.multiplayer),
-                {id(self.capture.observer): self.capture.observer})
+            # Historical wire receipts dominate the copy in long battles. Stage
+            # them with the same memo so proofs shared across players stay shared
+            # inside the transaction and remain separate from the published owner.
+            memo = {id(self.capture.observer): self.capture.observer}
+            copy_event_record(stream.received, memo)
+            if self.multiplayer is not None:
+                self.multiplayer.copy_receipts(memo)
+            adapter, capture, multiplayer = deepcopy((self.adapter, self.capture, self.multiplayer), memo)
             capture.adapter = adapter
             capture.ingest(observation.sample, observation.roster, evidence['sequence'], evidence['drain'],
                            mark=evidence['after'], successor_tail=evidence)
