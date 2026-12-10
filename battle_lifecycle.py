@@ -2316,8 +2316,11 @@ class BattleSessions:
                     accepted_sequence = stream.sequence if observation.generation > self.generation else None
                 if accepted_sequence is None:
                     raise StreamGap('partial scope prefix requires an uninitialized event stream and its accepted cursor')
+                # Bind the journal's claimed owner before archiving this generation.
+                accepted_owner = dict(sample=self.capture.last_sample if self.capture is not None else None,
+                                      mark=self._last_event_mark)
                 verified_partial_scope_prefix(observation.sample, observation.events,
-                                              previous_sequence=accepted_sequence)
+                                              previous_sequence=accepted_sequence, accepted_owner=accepted_owner)
             pending_fields = {'pending_scope_start', 'pending_scope_exit', 'pending_scope_end',
                               'pending_scope_superseded'} & (observation.events or {}).keys()
             if pending_fields and observation.generation <= self.generation:

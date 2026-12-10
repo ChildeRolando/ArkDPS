@@ -2,6 +2,7 @@
 """A late first native-PC sample must replay a producer-witnessed round origin."""
 from copy import deepcopy
 from dataclasses import asdict, replace
+import json
 
 import pytest
 
@@ -435,14 +436,7 @@ def test_late_peer_inherits_known_origin_only_without_unverified_skill_history(t
 
 
 
-def test_delayed_old_round_tail_is_proved_by_the_published_owner_not_discarded(tmp_path):
-    """The rc.58 round-11 failure: a retained prefix began with the capture's
-    own delayed old-scope tail, and the strict current-window proof rejected it.
-
-    The owner's accepted sample/mark proves that tail; it stays an ordered
-    receipt below the new baseline, the current head is reduced under the new
-    scope, and the cursor advances only through the head's watermark.
-    """
+def delayed_old_round_case(tmp_path):
     source = OwnedRoundStart(tmp_path)
     battle = source.battle
     journal = []
@@ -469,6 +463,12 @@ def test_delayed_old_round_tail_is_proved_by_the_published_owner_not_discarded(t
     first = source.poll()
     assert first.kind == 'sample'
     assert source.ack == 6
+    return source, journal
+
+
+def test_delayed_old_round_tail_is_proved_by_the_published_owner_not_discarded(tmp_path):
+    source, journal = delayed_old_round_case(tmp_path)
+    battle = source.battle
     # The owner's tail is retained as a receipt, never reduced as new damage.
     assert source.local()['observed_damage'] == 31
     stream = battle.runtime.sessions.adapter.event_stream
@@ -486,6 +486,43 @@ def test_delayed_old_round_tail_is_proved_by_the_published_owner_not_discarded(t
         assert replay.consume(observation_from_json(asdict(record)))
     assert replay.multiplayer.result() == battle.runtime.sessions.multiplayer.result()
     assert list(replay.pop_archives()) == list(battle.runtime.sessions.pop_archives())
+
+
+@pytest.mark.parametrize('fault', ['wrong_round', 'different_mark'])
+def test_replayed_tail_must_name_the_sample_and_mark_actually_accepted(tmp_path, fault):
+    source, journal = delayed_old_round_case(tmp_path)
+    records = json.loads(json.dumps([asdict(row) for row in journal], default=sorted))
+    replay = BattleSessions(source.battle.runtime.feed.id)
+    for raw in records[:-1]:
+        assert replay.consume(observation_from_json(raw))
+    original = records[-1]
+    forged = deepcopy(original)
+    events = forged['events']
+    tx = events['partial_scope_prefix']
+    assert tx['version'] == 2
+    owner = tx['previous']
+    if fault == 'wrong_round':
+        # The page, drain and claimed owner agree internally on a round the
+        # consumer never admitted. Only the preceding journal rows disprove it.
+        context = owner['sample']['autochess_context']
+        assert context['round'] == 4
+        context['round'] = context['identity']['round'] = 3
+        owner['mark']['native_autochess_context']['round'] = 3
+        for batch in (events['drain'], tx['pages'][0]['batch']):
+            batch['events'][0]['native_autochess_scope']['round'] = 3
+    else:
+        owner['mark']['sequence'] -= 1
+
+    accepted = replay.sequence
+    previous = deepcopy(replay.multiplayer.result())
+    with pytest.raises(StreamGap, match='previous owner'):
+        replay.consume(observation_from_json(forged))
+    assert replay.adapter.event_stream.sequence == 4
+    assert replay.sequence == accepted
+    assert replay.multiplayer.result() == previous
+    assert not replay.pop_archives()
+    assert replay.consume(observation_from_json(original))
+    assert replay.multiplayer.result() == source.battle.runtime.sessions.multiplayer.result()
 
 
 def test_unadmitted_middle_scope_is_still_unprovable_after_an_owner_is_named(tmp_path):

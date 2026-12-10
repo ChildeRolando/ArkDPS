@@ -1605,7 +1605,7 @@ def _retained_scope_split(records, identity, owner):
     return len(records) if split is None else split
 
 
-def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
+def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, accepted_owner=None):
     """Verify retained facts after the accepted cursor, without inventing a snapshot.
 
     Version 1 facts all belong to the current window. Version 2 also names the
@@ -1627,6 +1627,10 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
     if (tx['version'] == 1 and set(tx) != {'version', 'after', 'pages'}
             or tx['version'] == 2 and set(tx) != {'version', 'after', 'pages', 'previous'}):
         raise StreamGap('invalid retained partial scope prefix')
+    if tx['version'] == 2 and accepted_owner is not None:
+        if (accepted_owner['sample'] is None or accepted_owner['mark'] is None
+                or not NativePcBinding._same(accepted_owner, tx['previous'])):
+            raise StreamGap('invalid retained partial prefix previous owner')
     if (not _round_start_integer(tx['after'])
             or not isinstance(sample, dict)
             or any(not isinstance(evidence.get(key), dict) for key in ('before', 'after', 'drain'))
