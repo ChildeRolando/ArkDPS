@@ -11,7 +11,9 @@ Re-reading is harmless anyway: ``raw`` is unique on ``(part, line_no)``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -68,6 +70,7 @@ class Tailer:
             roots = [roots]
         self.roots = [Path(root) for root in roots]
         self.db = db
+        self.source_names = self._source_names()
         self.poll_seconds = poll_seconds
         self.sink = sink
         self.on_error = on_error
@@ -118,6 +121,7 @@ class Tailer:
         """
         total = 0
         kept = 0
+        previous_offsets = dict(self.offsets)
         if rescan:
             self.offsets.clear()
         for root in self.roots:
@@ -131,22 +135,30 @@ class Tailer:
                     continue
                 total += got
                 kept += took
-        if total or rescan:
+        if self.offsets != previous_offsets:
             self._save_offsets()
         return total, kept
 
-    @staticmethod
-    def _offset_key(root, path):
-        """Offsets are per build: two builds reuse part names exactly.
+    def _source_names(self):
+        """Persist distinct source names; retain unambiguous v1 build-name keys."""
+        roots = {root: os.path.normcase(str(root.resolve())) for root in self.roots}
+        builds = {root: root.parents[2].name if len(root.parents) >= 3 else root.name
+                  for root in roots}
+        with self.db._locked(), self.db._transaction():
+            assigned = json.loads(self.db._get_state('capture_sources', '{}'))
+            for root, path in roots.items():
+                if path in assigned:
+                    continue
+                name = builds[root]
+                collisions = {roots[item] for item in roots if builds[item] == name}
+                if len(collisions) > 1 or name in assigned.values() or not name:
+                    name = '@' + hashlib.sha256(os.fsencode(path)).hexdigest()
+                assigned[path] = name
+            self.db._set_state('capture_sources', json.dumps(assigned, sort_keys=True))
+            return {root: assigned[path] for root, path in roots.items()}
 
-        The capture directory is always named ``captures``, so the directory
-        *name* identifies nothing; the build root (two levels up) does. The same
-        string becomes the ``part`` value in the database, so ``UNIQUE(part,
-        line_no)`` cannot collapse two builds' parts into one.
-        """
-        root = Path(root)
-        build = root.parents[2].name if len(root.parts) >= 3 else str(root)
-        return '%s/%s' % (build, Path(path).name)
+    def _offset_key(self, root, path):
+        return self.source_names[root] + '/' + path.name
 
     def _read_part(self, path, key=None, *, rescan=False):
         part_name = path.name
@@ -159,6 +171,7 @@ class Tailer:
         if cursor is None or cursor.get('size', 0) > size:
             # New file, unknown file, or one truncated/replaced: start at zero.
             cursor = {'offset': 0, 'line': 0, 'size': 0}
+        cursor = dict(cursor)
         start = cursor['offset']
         if start >= size:
             cursor['size'] = size
@@ -172,62 +185,66 @@ class Tailer:
         # with the other's on UNIQUE(part, line_no) and half would be dropped.
         stored_part = key
         rows = []
-        scannable = 0
+        scanned = total = kept = batch_bytes = 0
         line_no = int(cursor.get('line', 0))
         with path.open('rb') as stream:
             stream.seek(start)
             while True:
-                beginning = stream.tell()
                 line = stream.readline(MAX_LINE_BYTES + 1)
                 if not line:
                     break
-                if not line.endswith(b'\n'):
-                    # A writer may be mid-line. Rewind and retry next poll.
-                    stream.seek(beginning)
+                oversized = len(line) > MAX_LINE_BYTES
+                if oversized:
+                    while line and not line.endswith(b'\n'):
+                        line = stream.readline(MAX_LINE_BYTES + 1)
+                if not line or not line.endswith(b'\n'):
+                    # Including an incomplete oversized line: it still occupies
+                    # exactly one source position when its terminator arrives.
                     break
-                if len(line) > MAX_LINE_BYTES:
+                if oversized:
                     line_no += 1
                     self._report(ValueError('%s 第 %d 行超过 %d 字节，已跳过'
                                             % (part_name, line_no, MAX_LINE_BYTES)))
-                    cursor['offset'] = stream.tell()
-                    cursor['line'] = line_no
+                    cursor.update(offset=stream.tell(), line=line_no)
+                    scanned += 1
                     continue
                 row = make_row(line, run=run, part=stored_part, line_no=line_no)
                 line_no += 1
-                scannable += 1
+                scanned += 1
                 cursor['offset'] = stream.tell()
                 cursor['line'] = line_no
                 if row is not None:
                     rows.append(row)
+                    batch_bytes += len(line)
+                    if batch_bytes >= 4 * 1024 * 1024:
+                        count, saved = self.db.ingest_capture(rows, self.sink)
+                        total += count
+                        kept += saved
+                        rows.clear()
+                        batch_bytes = 0
 
+        if rows:
+            count, saved = self.db.ingest_capture(rows, self.sink)
+            total += count
+            kept += saved
+        if scanned:
+            self.db.bump('lines_scanned', scanned)
         cursor['size'] = size
         self.offsets[key] = cursor
-        if scannable:
-            self.db.bump('lines_scanned', scannable)
-        if not rows:
-            return 0, 0
-        return self._ingest(rows)
-
-    def _ingest(self, rows):
-        inserted = self.db.ingest(rows)
-        if inserted:
-            self.db.bump('records_ingested', len(inserted))
-        if not inserted:
-            return len(rows), 0
-        kept = 0
-        if self.sink is not None:
-            try:
-                kept = self.sink(inserted) or 0
-            except Exception as exc:
-                self._report(exc)
-        return len(rows), kept
+        return total, kept
 
     # -------------------------------------------------------------- driving
 
     def watch(self, *, once=False):
         """Poll forever (or one pass). Returns when ``stop`` was called."""
         while not self.stopped:
-            total, kept = self.read_new()
+            try:
+                total, kept = self.read_new()
+            except Exception as exc:
+                if once:
+                    raise
+                self._report(exc)
+                total = kept = 0
             self.db.expire_raw()
             freed = self.db.cleanup_kept()
             self.db.check_alert()

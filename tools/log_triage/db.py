@@ -26,9 +26,10 @@ import sys
 import threading
 import time
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 RAW_SECONDS_DEFAULT = 30 * 60
 ALERT_BYTES_DEFAULT = 6 * 1024 ** 3
@@ -96,6 +97,38 @@ def parse_utc(record):
     return None
 
 
+KEPT_TABLE = """
+CREATE TABLE IF NOT EXISTS kept (
+    id        INTEGER PRIMARY KEY,
+    sha       TEXT    NOT NULL,
+    run       TEXT    NOT NULL,
+    part      TEXT    NOT NULL,
+    line_no   INTEGER NOT NULL,
+    kind      TEXT,
+    signal    TEXT,
+    utc       TEXT,
+    ingested  REAL    NOT NULL,
+    raw_bytes INTEGER NOT NULL,
+    body      BLOB    NOT NULL,
+    rule      TEXT,
+    note      TEXT,
+    seed      INTEGER NOT NULL DEFAULT 0,
+    agent_tag    TEXT,
+    agent_keep   INTEGER,
+    agent_before INTEGER,
+    agent_after  INTEGER,
+    agent_reason TEXT,
+    agent_arm    TEXT,
+    agent_at     REAL,
+    agent_confidence REAL,
+    agent_evidence   TEXT,
+    resolved  INTEGER NOT NULL DEFAULT 0,
+    kept_at   REAL    NOT NULL,
+    UNIQUE(part, line_no)
+)
+"""
+
+
 class TriageDB:
     """One SQLite file holding the hot window and the kept evidence."""
 
@@ -118,7 +151,11 @@ class TriageDB:
         # pool when the write volume is one record at a time.
         self.lock = threading.RLock()
         self.connection.row_factory = sqlite3.Row
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            self.connection.close()
+            raise
 
     def _locked(self):
         """Serialize access to the shared connection.
@@ -135,6 +172,7 @@ class TriageDB:
         db = self.connection
         db.execute('PRAGMA journal_mode=WAL')
         db.execute('PRAGMA synchronous=NORMAL')
+        db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA temp_store=MEMORY')
         db.executescript(
             """
@@ -157,38 +195,6 @@ class TriageDB:
             CREATE INDEX IF NOT EXISTS raw_sha      ON raw (sha);
             CREATE INDEX IF NOT EXISTS raw_kind     ON raw (kind);
 
-            CREATE TABLE IF NOT EXISTS kept (
-                id        INTEGER PRIMARY KEY,
-                sha       TEXT    NOT NULL UNIQUE,
-                run       TEXT    NOT NULL,
-                part      TEXT    NOT NULL,
-                line_no   INTEGER NOT NULL,
-                kind      TEXT,
-                signal    TEXT,
-                utc       TEXT,
-                ingested  REAL    NOT NULL,
-                raw_bytes INTEGER NOT NULL,
-                body      BLOB    NOT NULL,
-                rule      TEXT,
-                note      TEXT,
-                seed      INTEGER NOT NULL DEFAULT 0,
-                agent_tag    TEXT,
-                agent_keep   INTEGER,
-                agent_before INTEGER,
-                agent_after  INTEGER,
-                agent_reason TEXT,
-                agent_arm    TEXT,
-                agent_at     REAL,
-                agent_confidence REAL,
-                agent_evidence   TEXT,
-                resolved  INTEGER NOT NULL DEFAULT 0,
-                kept_at   REAL    NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS kept_resolved ON kept (resolved);
-            CREATE INDEX IF NOT EXISTS kept_kept_at  ON kept (kept_at);
-            -- kept_seed / kept_agent are created in _migrate(), after the
-            -- columns they reference are guaranteed to exist on old databases.
-
             CREATE TABLE IF NOT EXISTS state (
                 name  TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -206,51 +212,66 @@ class TriageDB:
                 INSERT INTO raw_fts (raw_fts, rowid, signal)
                     VALUES ('delete', old.id, old.signal);
             END;
-            CREATE TRIGGER IF NOT EXISTS kept_ai AFTER INSERT ON kept BEGIN
-                INSERT INTO kept_fts (rowid, signal) VALUES (new.id, new.signal);
-            END;
-            CREATE TRIGGER IF NOT EXISTS kept_ad AFTER DELETE ON kept BEGIN
-                INSERT INTO kept_fts (kept_fts, rowid, signal)
-                    VALUES ('delete', old.id, old.signal);
-            END;
             """
         )
-        self._set_state_default('schema_version', str(SCHEMA_VERSION))
-        self._migrate()
+        with self._transaction():
+            self._migrate()
+
+    @contextmanager
+    def _transaction(self):
+        """Join ingestion's transaction when keeping evidence in a sink callback."""
+        db = self.connection
+        if db.in_transaction:
+            yield
+            return
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+            db.execute('COMMIT')
+        except BaseException:
+            db.execute('ROLLBACK')
+            raise
 
     def _columns(self, table):
         return {row['name'] for row in
                 self.connection.execute('PRAGMA table_info(%s)' % table)}
 
     def _migrate(self):
-        """Bring a database written by an older build up to the current schema.
-
-        `CREATE TABLE IF NOT EXISTS` silently does nothing when the table is
-        already there, so a new column has to be added explicitly. Every step is
-        additive: no column is ever dropped or retyped, so an upgrade cannot
-        lose evidence.
-        """
-        raw_columns = self._columns('raw')
-        if 'log_time' not in raw_columns:
-            self.connection.execute('ALTER TABLE raw ADD COLUMN log_time REAL')
-        kept_columns = self._columns('kept')
-        for column, decl in (('agent_tag', 'TEXT'), ('agent_keep', 'INTEGER'),
-                             ('agent_before', 'INTEGER'), ('agent_after', 'INTEGER'),
-                             ('agent_reason', 'TEXT'), ('agent_arm', 'TEXT'),
-                             ('agent_at', 'REAL'), ('agent_confidence', 'REAL'),
-                             ('agent_evidence', 'TEXT'),
-                             ('seed', 'INTEGER NOT NULL DEFAULT 0')):
-            if column not in kept_columns:
-                self.connection.execute(
-                    'ALTER TABLE kept ADD COLUMN %s %s' % (column, decl))
-        # Indexes reference columns that may only have just been added.
-        self.connection.executescript(
-            """
-            CREATE INDEX IF NOT EXISTS raw_log_time ON raw (log_time);
-            CREATE INDEX IF NOT EXISTS kept_seed     ON kept (seed);
-            CREATE INDEX IF NOT EXISTS kept_agent    ON kept (agent_at, seed);
-            """
-        )
+        db = self.connection
+        if 'log_time' not in self._columns('raw'):
+            db.execute('ALTER TABLE raw ADD COLUMN log_time REAL')
+        version = int(self._get_state('schema_version', 1))
+        if version > SCHEMA_VERSION:
+            raise ValueError(f'unsupported triage schema version {version}')
+        old_columns = self._columns('kept')
+        if old_columns and version < SCHEMA_VERSION:
+            # Keep row ids: verdicts, resolved flags and evidence links refer to them.
+            db.execute('ALTER TABLE kept RENAME TO kept_v1')
+            db.execute(KEPT_TABLE)
+            columns = ','.join(sorted(old_columns))
+            db.execute(f'INSERT INTO kept ({columns}) SELECT {columns} FROM kept_v1')
+            db.execute('DROP TABLE kept_v1')
+            db.execute("INSERT INTO kept_fts(kept_fts) VALUES('rebuild')")
+            # Early databases may contain raw rows written before the FTS triggers.
+            db.execute("INSERT INTO raw_fts(raw_fts) VALUES('rebuild')")
+        else:
+            db.execute(KEPT_TABLE)
+        db.execute('CREATE INDEX IF NOT EXISTS raw_log_time ON raw(log_time)')
+        db.execute('CREATE INDEX IF NOT EXISTS kept_seed ON kept(seed)')
+        db.execute('CREATE INDEX IF NOT EXISTS kept_agent ON kept(agent_at,seed)')
+        db.execute('CREATE INDEX IF NOT EXISTS kept_resolved ON kept(resolved)')
+        db.execute('CREATE INDEX IF NOT EXISTS kept_kept_at ON kept(kept_at)')
+        for table in ('raw', 'kept'):
+            db.execute(f"CREATE INDEX IF NOT EXISTS {table}_position ON {table}"
+                       "(run, substr(part,1,instr(part,'/')), length(part), part, line_no)")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS kept_ai AFTER INSERT ON kept BEGIN
+            INSERT INTO kept_fts(rowid,signal) VALUES(new.id,new.signal); END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS kept_ad AFTER DELETE ON kept BEGIN
+            INSERT INTO kept_fts(kept_fts,rowid,signal) VALUES('delete',old.id,old.signal);
+            END""")
+        db.execute("""CREATE TABLE IF NOT EXISTS following_context (
+            seed_id INTEGER PRIMARY KEY REFERENCES kept(id) ON DELETE CASCADE,
+            part TEXT NOT NULL, line_no INTEGER NOT NULL, remaining INTEGER NOT NULL)""")
         self._set_state('schema_version', str(SCHEMA_VERSION))
 
     def _get_state(self, name, default=None):
@@ -262,10 +283,6 @@ class TriageDB:
         self.connection.execute(
             'INSERT INTO state (name, value) VALUES (?, ?) '
             'ON CONFLICT(name) DO UPDATE SET value = excluded.value', (name, str(value)))
-
-    def _set_state_default(self, name, value):
-        self.connection.execute(
-            'INSERT OR IGNORE INTO state (name, value) VALUES (?, ?)', (name, str(value)))
 
     def close(self):
         self.connection.close()
@@ -390,38 +407,43 @@ class TriageDB:
 
     # ------------------------------------------------------------ ingestion
 
-    def ingest(self, rows):
-        """Insert parsed records; return ``[(raw_id, record), ...]`` for new ones.
+    def _insert_raw(self, rows, revisit):
+        inserted, visited = [], []
+        now = time.time()
+        db = self.connection
+        for row in rows:
+            raw = row['raw']
+            cursor = db.execute(
+                'INSERT OR IGNORE INTO raw '
+                '(sha, run, part, line_no, kind, signal, utc, log_time, ingested, raw_bytes, body) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (row['sha'], row['run'], row['part'], row['line_no'], row['kind'], row['signal'],
+                 row['utc'], row.get('log_time'), now, len(raw), compress(raw)))
+            if cursor.rowcount:
+                item = (cursor.lastrowid, row)
+                inserted.append(item)
+                visited.append(item)
+            elif revisit:
+                old = db.execute('SELECT id,sha FROM raw WHERE part=? AND line_no=?',
+                                 (row['part'], row['line_no'])).fetchone()
+                if old['sha'] != row['sha']:
+                    raise ValueError('changed capture bytes at %s line %d' % (row['part'], row['line_no']))
+                visited.append((old['id'], row))
+        return inserted, visited
 
-        ``rows`` are dicts with ``sha``, ``run``, ``part``, ``line_no``,
-        ``kind``, ``signal``, ``utc``, ``raw`` (original bytes) and ``record``
-        (the decoded object, for rule evaluation).
-        """
-        with self._locked():
-            if not rows:
-                return []
-            inserted = []
-            now = time.time()
-            db = self.connection
-            db.execute('BEGIN IMMEDIATE')
-            try:
-                for row in rows:
-                    raw = row['raw']
-                    cursor = db.execute(
-                        'INSERT OR IGNORE INTO raw '
-                        '(sha, run, part, line_no, kind, signal, utc, log_time, '
-                        'ingested, raw_bytes, body) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
-                         row['signal'], row['utc'], row.get('log_time'),
-                         now, len(raw), compress(raw)))
-                    if cursor.rowcount:
-                        inserted.append((cursor.lastrowid, row))
-                db.execute('COMMIT')
-            except Exception:
-                db.execute('ROLLBACK')
-                raise
+    def ingest(self, rows):
+        """Return the newly inserted (raw id, record) pairs."""
+        with self._locked(), self._transaction():
+            inserted, _ = self._insert_raw(rows, False)
             return inserted
+
+    def ingest_capture(self, rows, sink):
+        """Commit raw, rule hits and following context together before advancing the tail."""
+        with self._locked(), self._transaction():
+            inserted, visited = self._insert_raw(rows, sink is not None)
+            kept = (sink(visited) or 0) if sink is not None else 0
+            self.bump('records_ingested', len(inserted))
+            return len(rows), kept
 
     # ------------------------------------------------------------- retention
 
@@ -524,82 +546,96 @@ class TriageDB:
 
     # ---------------------------------------------------------------- keeping
 
+    def _neighbours(self, table, point, count, *, following, columns='id, part, line_no'):
+        """Find neighbours in journal order within one source and run, across parts."""
+        if count <= 0:
+            return []
+        part = point['part']
+        # Source keys contain no slash; filenames include the run id followed by
+        # a zero-padded part number. Length sorts the unnumbered and longer parts.
+        source = part.rpartition('/')[0]
+        source = source + '/' if source else ''
+        op, order = ('>', 'ASC') if following else ('<', 'DESC')
+        return self.connection.execute(
+            f"SELECT {columns} FROM {table} WHERE run=? AND substr(part,1,instr(part,'/'))=? "
+            f"AND (length(part), part, line_no) {op} (?,?,?) "
+            f"ORDER BY length(part) {order}, part {order}, line_no {order} LIMIT ?",
+            (point['run'], source, len(part), part, point['line_no'], int(count))).fetchall()
+
+    def _ordered_window(self, table, anchor, before, after, columns):
+        left = self._neighbours(table, anchor, before, following=False, columns=columns)
+        right = self._neighbours(table, anchor, after, following=True, columns=columns)
+        return [*reversed(left), anchor, *right]
+
+    def _keep_row(self, raw_id, *, seed=False, rule=None, note=None):
+        db = self.connection
+        inserted = db.execute(
+            'INSERT INTO kept '
+            '(sha,run,part,line_no,kind,signal,utc,ingested,raw_bytes,body,seed,rule,note,kept_at) '
+            'SELECT sha,run,part,line_no,kind,signal,utc,ingested,raw_bytes,body,?,?,?,? '
+            'FROM raw WHERE id=? ON CONFLICT(part,line_no) DO NOTHING',
+            (int(seed), rule, note, time.time(), raw_id))
+        if inserted.rowcount or not seed:
+            return inserted.rowcount
+        # A previously copied context row is now a seed. Keep prior verdicts.
+        return db.execute(
+            'UPDATE kept SET seed=1, rule=?, note=? WHERE seed=0 AND (part,line_no)='
+            '(SELECT part,line_no FROM raw WHERE id=?)', (rule, note, raw_id)).rowcount
+
     def keep_ids(self, raw_ids, *, rule='manual', note=None,
                  before=CONTEXT_BEFORE_DEFAULT, after=CONTEXT_AFTER_DEFAULT, labels=None):
-        """Copy raw rows and their context into ``kept``.
-
-        Windows are merged so a run of nearby hits produces one episode rather
-        than 200 copies of the same rows. Every requested id is still marked as
-        a seed: which record a rule matched must never depend on whether some
-        other record's window happened to reach it first.
-
-        ``labels`` optionally maps a raw id to ``(rule, note)`` for per-record
-        attribution; ids absent from it use the ``rule``/``note`` arguments.
-        """
-        with self._locked():
-            raw_ids = sorted({int(i) for i in raw_ids})
-            if not raw_ids:
-                return 0
-            labels = labels or {}
-            db = self.connection
-
-            # Resolve runs and decide which seeds open a window.
-            seeds = []
-            window_starts = []
-            for raw_id in raw_ids:
-                seed = db.execute('SELECT run FROM raw WHERE id = ?', (raw_id,)).fetchone()
-                if seed is None:
+        """Retain every hit plus the union of its windows; resume unfinished right windows."""
+        labels = labels or {}
+        db = self.connection
+        with self._locked(), self._transaction():
+            added = 0
+            context_ids = set()
+            new_hits = 0
+            for raw_id in sorted(set(raw_ids)):
+                point = db.execute('SELECT run,part,line_no FROM raw WHERE id=?', (raw_id,)).fetchone()
+                if point is None:
                     continue
-                seeds.append((raw_id, seed['run']))
-                if window_starts and seed['run'] == window_starts[-1][0] \
-                        and raw_id - window_starts[-1][1] <= before:
-                    continue
-                window_starts.append((seed['run'], raw_id))
-            if not seeds:
-                return 0
-            seed_ids = {raw_id for raw_id, _ in seeds}
+                own_rule, own_note = labels.get(raw_id, (rule, note))
+                new_hits += self._keep_row(raw_id, seed=True, rule=own_rule, note=own_note)
+                left = self._neighbours('raw', point, before, following=False)
+                right = self._neighbours('raw', point, after, following=True)
+                context_ids.update(row['id'] for row in left)
+                context_ids.update(row['id'] for row in right)
+                if len(right) < after:
+                    last = right[-1] if right else point
+                    db.execute('INSERT INTO following_context(seed_id,part,line_no,remaining) '
+                               'SELECT id,?,?,? FROM kept WHERE part=? AND line_no=? '
+                               'ON CONFLICT(seed_id) DO NOTHING',
+                               (last['part'], last['line_no'], after - len(right),
+                                point['part'], point['line_no']))
+            if labels and new_hits:
+                self.bump('errors_found', new_hits)
+            for raw_id in sorted(context_ids):
+                added += self._keep_row(raw_id)
+            return new_hits + added
 
-            wanted = {}
-            for run, raw_id in window_starts:
-                for row in db.execute(
-                        'SELECT id FROM raw WHERE run = ? AND id BETWEEN ? AND ?',
-                        (run, raw_id - before, raw_id + after)):
-                    wanted.setdefault(row['id'], raw_id)
-
-            now = time.time()
+    def extend_context(self, run, part):
+        """Commit any new rows following earlier hits, including after rotation/restart."""
+        db = self.connection
+        source = part.rpartition('/')[0]
+        with self._locked(), self._transaction():
+            pending = db.execute(
+                "SELECT f.*,k.run FROM following_context f JOIN kept k ON k.id=f.seed_id "
+                "WHERE k.run=? AND substr(k.part,1,instr(k.part,'/'))=?",
+                (run, source + '/' if source else '')).fetchall()
             count = 0
-            db.execute('BEGIN IMMEDIATE')
-            try:
-                for raw_id in sorted(wanted):
-                    row = db.execute(
-                        'SELECT sha, run, part, line_no, kind, signal, utc, ingested, '
-                        'raw_bytes, body FROM raw WHERE id = ?', (raw_id,)).fetchone()
-                    if row is None:
-                        continue
-                    is_seed = raw_id in seed_ids
-                    own_rule, own_note = labels.get(raw_id, (rule, note))
-                    # Only a matched record carries a rule name; context rows keep
-                    # them NULL so `rule` never overstates what fired.
-                    cursor = db.execute(
-                        'INSERT OR IGNORE INTO kept '
-                        '(sha, run, part, line_no, kind, signal, utc, ingested, raw_bytes, '
-                        'body, rule, note, seed, resolved, kept_at) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
-                        (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
-                         row['signal'], row['utc'], row['ingested'], row['raw_bytes'],
-                         row['body'], own_rule if is_seed else None,
-                         own_note if is_seed else None, 1 if is_seed else 0, now))
-                    count += cursor.rowcount
-                    if not cursor.rowcount and is_seed:
-                        # Already present as context; promote it to a seed now that
-                        # we know a rule matched it.
-                        count += db.execute(
-                            'UPDATE kept SET seed = 1, rule = ?, note = ? '
-                            'WHERE sha = ? AND seed = 0', (own_rule, own_note, row['sha'])).rowcount
-                db.execute('COMMIT')
-            except Exception:
-                db.execute('ROLLBACK')
-                raise
+            for point in pending:
+                rows = self._neighbours('raw', point, point['remaining'], following=True)
+                if not rows:
+                    continue
+                for row in rows:
+                    count += self._keep_row(row['id'])
+                remaining = point['remaining'] - len(rows)
+                if remaining:
+                    db.execute('UPDATE following_context SET part=?,line_no=?,remaining=? WHERE seed_id=?',
+                               (rows[-1]['part'], rows[-1]['line_no'], remaining, point['seed_id']))
+                else:
+                    db.execute('DELETE FROM following_context WHERE seed_id=?', (point['seed_id'],))
             return count
 
     def mark(self, kept_ids, resolved):
@@ -696,13 +732,11 @@ class TriageDB:
         """
         with self._locked():
             db = self.connection
-            seed = db.execute('SELECT id, run FROM kept WHERE id = ?', (int(seed_id),)).fetchone()
+            columns = 'id,run,part,line_no,seed,kind,signal,utc'
+            seed = db.execute(f'SELECT {columns} FROM kept WHERE id=?', (seed_id,)).fetchone()
             if seed is None:
                 return None
-            rows = db.execute(
-                'SELECT id, seed, kind, signal, utc FROM kept '
-                'WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id',
-                (seed['run'], seed['id'] - around, seed['id'] + around)).fetchall()
+            rows = self._ordered_window('kept', seed, around, around, columns)
             lines = []
             for row in rows:
                 marker = '*' if row['id'] == seed_id else ' '
@@ -784,9 +818,10 @@ class TriageDB:
             if table not in ('kept', 'raw'):
                 raise ValueError('unknown table')
             fts = 'kept_fts' if table == 'kept' else 'raw_fts'
+            extra = ', t.resolved, t.rule, t.kept_at' if table == 'kept' else ''
             rows = self.connection.execute(
                 'SELECT t.id, t.run, t.part, t.line_no, t.kind, t.signal, t.utc, '
-                't.raw_bytes, t.resolved, t.rule, t.kept_at '
+                f't.raw_bytes{extra} '
                 'FROM %s f JOIN %s t ON t.id = f.rowid '
                 'WHERE %s MATCH ? ORDER BY rank LIMIT ?' % (fts, table, fts),
                 (query, int(limit))).fetchall()
@@ -799,14 +834,11 @@ class TriageDB:
             if table not in ('kept', 'raw'):
                 raise ValueError('unknown table')
             db = self.connection
-            seed = db.execute('SELECT run, id FROM %s WHERE id = ?' % table,
-                              (int(raw_id),)).fetchone()
+            columns = 'id,run,part,line_no,kind,signal,utc,raw_bytes,body,sha'
+            seed = db.execute(f'SELECT {columns} FROM {table} WHERE id=?', (raw_id,)).fetchone()
             if seed is None:
                 return None
-            rows = db.execute(
-                'SELECT id, run, part, line_no, kind, signal, utc, raw_bytes, body, sha '
-                'FROM %s WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id'
-                % table, (seed['run'], seed['id'] - before, seed['id'] + after)).fetchall()
+            rows = self._ordered_window(table, seed, before, after, columns)
             records = []
             for row in rows:
                 raw = decompress(row['body'])
@@ -833,35 +865,31 @@ class TriageDB:
         rows of the same run so old seeds can still be investigated.
         """
         with self._locked():
-            kept = self.connection.execute(
-                'SELECT id, run, part, line_no FROM kept WHERE id = ?',
-                (int(kept_id),)).fetchone()
+            columns = 'id,run,part,line_no,kind,utc,body,sha'
+            kept = self.connection.execute(f'SELECT {columns} FROM kept WHERE id=?',
+                                           (int(kept_id),)).fetchone()
             if kept is None:
                 return None
-            rows = self.connection.execute(
-                'SELECT id, part, line_no, kind, utc, body, sha FROM raw '
-                'WHERE part = ? AND line_no BETWEEN ? AND ? ORDER BY line_no',
-                (kept['part'], int(kept['line_no']) - int(before),
-                 int(kept['line_no']) + int(after))).fetchall()
-            source = 'raw'
-            if not rows:
-                # raw keeps 30 minutes; kept is the permanent copy. Its ids are
-                # a different sequence, so this window is anchored on the seed's
-                # kept id instead of the original line number.
-                rows = self.connection.execute(
-                    'SELECT id, part, line_no, kind, utc, body, sha FROM kept '
-                    'WHERE run = ? AND id BETWEEN ? AND ? ORDER BY id',
-                    (kept['run'], int(kept_id) - int(before),
-                     int(kept_id) + int(after))).fetchall()
-                source = 'kept'
+            origin = self.connection.execute(f'SELECT {columns} FROM raw WHERE part=? AND line_no=?',
+                                             (kept['part'], kept['line_no'])).fetchone()
+            source = 'raw' if origin is not None else 'kept'
+            # Some neighbours may have expired from raw before the seed. Union
+            # both windows and trim by source position rather than insertion id.
+            rows_by_position = {}
+            for table in ('kept', 'raw'):
+                for row in self._ordered_window(table, origin or kept, before, after, columns):
+                    rows_by_position[(len(row['part']), row['part'], row['line_no'])] = row
+            keys = sorted(rows_by_position)
+            center = keys.index((len(kept['part']), kept['part'], kept['line_no']))
+            window = keys[max(0, center - before):center + after + 1]
+            rows = (rows_by_position[key] for key in window)
             records = []
             for row in rows:
                 raw = decompress(row['body'])
                 text = raw.decode('utf-8', 'replace')
                 if max_chars and len(text) > max_chars:
                     text = text[:max_chars] + '…（已截断）'
-                is_seed = (row['id'] == kept['id'] if source == 'kept'
-                           else row['line_no'] == kept['line_no'])
+                is_seed = (row['part'], row['line_no']) == (kept['part'], kept['line_no'])
                 records.append({
                     'id': row['id'],
                     'line_no': row['line_no'],

@@ -5,8 +5,8 @@ before the 30-minute raw expiry could delete it. That ordering matters: the
 shipped journal deletes whole files without warning, so anything not copied at
 ingest time can vanish before an agent ever sees it.
 
-A hit keeps the matching record plus a window of raw rows around it. The window
-is copied at the same moment for the same reason.
+A hit immediately keeps the matching position and available neighbours. A durable
+cursor fills in following context as later records arrive.
 """
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ class RuleSink:
         self.before = _db.CONTEXT_BEFORE_DEFAULT if before is None else before
         self.after = _db.CONTEXT_AFTER_DEFAULT if after is None else after
         self.on_error = on_error
-        self.pending = []
         self.kept_total = 0
 
     def __call__(self, inserted):
@@ -49,15 +48,14 @@ class RuleSink:
             rule = self._strongest(hits)
             seeds.append(raw_id)
             labels[raw_id] = (rule.id, '; '.join(h.note for h in hits if h.note) or None)
-        if not seeds:
-            return 0
-        self.db.bump('errors_found', len(seeds))
         try:
-            kept = self.db.keep_ids(seeds, before=self.before, after=self.after,
-                                    labels=labels)
+            kept = self.db.keep_ids(seeds, before=self.before, after=self.after, labels=labels)
+            # A tailer batch is one part. Other callers can pass several streams.
+            for run, part in {(row['run'], row['part']) for _, row in inserted}:
+                kept += self.db.extend_context(run, part)
         except Exception as exc:
             self._report(exc)
-            return 0
+            raise  # Roll back ingestion so this position can be retried.
         if kept:
             self.db.bump('kept_records', kept)
         self.kept_total += kept
@@ -70,10 +68,6 @@ class RuleSink:
             if candidate.severity == 'root-cause':
                 return candidate
         return hits[0]
-
-    def tick(self):
-        """Called after each poll; nothing to flush, kept rows are committed."""
-        return None
 
     def _report(self, exc):
         if self.on_error is not None:
