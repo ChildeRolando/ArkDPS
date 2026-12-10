@@ -24,6 +24,9 @@ function validateConfig(config) {
   assert(['merge', 'squash', 'rebase'].includes(config.delivery?.merge_method ?? 'squash'), 'invalid merge method');
   assert(Number.isSafeInteger(config.delivery?.max_retry_attempts ?? 10) && (config.delivery?.max_retry_attempts ?? 10) > 0,
     'max_retry_attempts must be a positive integer');
+  const checks = config.delivery?.required_checks ?? [];
+  assert(Array.isArray(checks) && checks.every(nonempty) && new Set(checks).size === checks.length,
+    'required_checks must contain unique nonempty check-run names');
 }
 
 export function deliveryRequest(config, request) {
@@ -86,11 +89,22 @@ export function makeDeliveryIO(config, run = command) {
       assert(Array.isArray(pages) && pages.every(Array.isArray), 'status readback incomplete');
       return pages.flat().find(value => value.context === (config.delivery?.status_context ?? 'Review Loop v2')) ?? null;
     },
+    checks: async head => {
+      assert(sha(head), 'checks require a full candidate SHA');
+      const pages = await gh([`${api}/commits/${head}/check-runs?filter=latest&per_page=100`, '--paginate', '--slurp']);
+      if (!Array.isArray(pages) || !pages.length || !pages.every(page => Array.isArray(page.check_runs)
+        && Number.isSafeInteger(page.total_count) && page.total_count >= 0)) throw new Error('check-run readback incomplete');
+      const checks = pages.flatMap(page => page.check_runs);
+      if (pages.some(page => page.total_count !== checks.length)) throw new Error('check-run pagination incomplete or changed');
+      return checks;
+    },
     publish: request => gh([`${api}/statuses/${request.head_sha}`, '-f', 'state=success',
       '-f', `context=${config.delivery?.status_context ?? 'Review Loop v2'}`,
       '-f', `description=${description(request)}`, '-f', `target_url=${evidenceUrl(config, request)}`]),
+    disableAutoMerge: number => run(config.gh_path ?? 'gh', ['pr', 'merge', String(number), '--repo', config.repository, '--disable-auto']),
     merge: request => run(config.gh_path ?? 'gh', ['pr', 'merge', String(request.pr_number), '--repo', config.repository,
-      '--auto', '--match-head-commit', request.head_sha, `--${request.merge_method}`]),
+      ...((config.delivery?.required_checks ?? []).length ? [] : ['--auto']),
+      '--match-head-commit', request.head_sha, `--${request.merge_method}`]),
     // Publish evidence only on GitHub; it does not wake Multica agents.
     report: async (job, resultPath) => {
       const reportFile = resultPath + '.md';
@@ -175,6 +189,24 @@ export async function deliver(config, input, io = makeDeliveryIO(config)) {
       if (request.issue_id) issueMatches(config, request, await io.issue(request.issue_id));
       const shared = await io.sharedHead(request.pr_number, request.head_sha);
       if (shared.length) return await save('SHARED_HEAD', `commit status is shared with PR ${shared.join(', ')}`);
+      const required = config.delivery?.required_checks ?? [];
+      if (required.length) {
+        // Disarm server auto-merge before publishing a status that could release it.
+        let observed = await io.live(request.pr_number);
+        current = candidate(config, request, observed);
+        if (current === 'MERGED') return await closeout();
+        if (current !== 'OPEN') return await save(current);
+        if (observed.auto_merge != null) {
+          state.steps.disable_auto_merge = { attempted_at: new Date().toISOString() }; await save('DISABLING_AUTO_MERGE');
+          try { await io.disableAutoMerge(request.pr_number); } catch { /* Read back a potentially lost response. */ }
+          observed = await io.live(request.pr_number);
+          current = candidate(config, request, observed);
+          if (current === 'MERGED') return await closeout();
+          if (current !== 'OPEN') return await save(current);
+          if (observed.auto_merge != null) return await save('RETRY_IO', 'server auto-merge remains enabled; cannot enforce local CI wait');
+          state.steps.disable_auto_merge.confirmed_at = new Date().toISOString();
+        }
+      }
       // Own confirmed success can be reused. An unrelated green status cannot replace this acceptance.
       const observedStatus = await io.status(request.head_sha);
       if (!(state.steps.publish && statusMatches(config, request, observedStatus))) {
@@ -190,10 +222,24 @@ export async function deliver(config, input, io = makeDeliveryIO(config)) {
       current = await live();
       if (current === 'MERGED') return await closeout();
       if (current !== 'OPEN') return await save(current);
+      if (required.length) {
+        // --auto can merge immediately on an unprotected branch. Never infer CI from our own status.
+        const checks = await io.checks(request.head_sha);
+        if (!Array.isArray(checks) || !checks.every(check => nonempty(check.name) && check.head_sha === request.head_sha)) {
+          throw new Error('check-run readback does not match the accepted candidate');
+        }
+        const selected = checks.filter(check => required.includes(check.name));
+        state.steps.checks = { observed_at: new Date().toISOString(), head_sha: request.head_sha, required,
+          runs: selected.map(({ id, name, head_sha, status, conclusion, html_url }) => ({ id, name, head_sha, status, conclusion, html_url })) };
+        const waiting = required.filter(name => !selected.some(check => check.name === name)
+          || selected.some(check => check.name === name && (check.status !== 'completed' || check.conclusion !== 'success')));
+        if (waiting.length) return await save('WAITING_CHECKS', `required check-runs not successful: ${waiting.join(', ')}`);
+      }
       const pr = await io.live(request.pr_number);
       current = candidate(config, request, pr);
       if (current === 'MERGED') return await closeout();
       if (current !== 'OPEN') return await save(current);
+      if (required.length && pr.auto_merge != null) return await save('RETRY_IO', 'server auto-merge changed during CI readback');
       if (pr.auto_merge == null) {
         state.steps.merge = { attempted_at: new Date().toISOString() }; await save('MERGING');
         try { await io.merge(request); }

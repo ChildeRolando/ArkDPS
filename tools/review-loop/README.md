@@ -53,6 +53,10 @@ node <入口> complete-repair <配置> <工单或PR编号> <证据JSON路径>
 
 需要自动交付时再显式加入 `"delivery": { "enabled": true, "merge_method": "squash" }`。此时中台发布评审和检查，按 GitHub 的保护规则合并，读回已合并后关闭关联业务票。只给 PR 合并就能满足全部结束条件的项目开启自动关票；仍要部署或实机验收的项目用审核模式。不开自动交付时没有 GitHub 写操作。两种候选来源各有自己的本地队列；切换来源时应先结束在途任务，不导入其他实例的历史。
 
+项目要求 CI 时，在 `delivery` 显式配置 `"required_checks": ["windows"]`（实际 check-run 名称）。即使分支没有 GitHub 必需检查保护，中台也会在每次合并前读取完整候选 SHA 的最新分页 check-runs：每个指定名称必须存在，所有同名检查都须 `completed/success`。缺失、排队、运行中、失败、取消、跳过和未知结论均停在 `WAITING_CHECKS`，正常轮询不耗尽 IO 重试预算；查询失败或数据不完整不能当作通过。CI 成功后复用已有独立验收继续交付，不重启评审。原验收、CI 观察和实际合并分别记录。
+
+启用上述本地 CI 门禁后，先取消并读回已有的服务端 auto-merge，再发布验收状态；之后只在检查成功且候选身份复核通过时请求普通合并，不向 GitHub 留下等待中的 auto-merge。GitHub 自身保护规则仍生效，不使用 `--admin`。未配置 `required_checks` 的工作区继续采用原 GitHub 保护规则；本地门禁仅承诺所配置 check-run，不把 Reviewer 的 PASS 或自己的绿色状态替代 CI。它不能控制其他操作者的合并，也不能把读取检查与 GitHub 合并变成原子操作；有强制原子门禁需求时仍需仓库分支保护。
+
 本工具从已运行的 Review Loop `2099c95c58cdd46b8d28bd68ddab622a9fe286ca` 提取同票审核队列、Reviewer 池与可选 GitHub 交付。它是独立部署入口；已有实例继续用其原来固定的版本和配置。仓库产品验收标准仍归产品文档和工单所有。
 
 测试：`node --test "tools/review-loop/*.test.mjs"`。测试用本地 Git 远端和模拟 Multica，覆盖同票修复、候选变化与可选 GitHub 交付，不消费真实 Agent 配额。

@@ -222,3 +222,96 @@ test('an incomplete lock from a concurrently starting writer is retained', async
   assert.equal((await deliver(f.config, f.request, f.io)).status, 'ALREADY_RUNNING');
   assert.equal(f.calls.publish, 0);
 });
+
+const windowsCheck = (changes = {}) => ({ id: 101, name: 'windows', head_sha: HEAD,
+  status: 'completed', conclusion: 'success', ...changes });
+async function ciFixture(t, checks = [windowsCheck()]) {
+  const f = await fixture(t);
+  f.config.delivery.required_checks = ['windows'];
+  f.io.checks = async head => { assert.equal(head, HEAD); return structuredClone(checks); };
+  return { ...f, checks };
+}
+
+for (const [label, checks] of [
+  ['missing', []], ['other check', [windowsCheck({ name: 'unrelated' })]],
+  ['queued', [windowsCheck({ status: 'queued', conclusion: null })]],
+  ['running', [windowsCheck({ status: 'in_progress', conclusion: null })]],
+  ...['failure', 'cancelled', 'timed_out', 'skipped', 'neutral', null].map(conclusion => [String(conclusion), [windowsCheck({ conclusion })]]),
+  ['another matching check still running', [windowsCheck(), windowsCheck({ id: 102, status: 'in_progress', conclusion: null })]],
+]) test(`required Windows CI ${label} never merges or closes`, async t => {
+  const f = await ciFixture(t, checks);
+  assert.equal((await deliver(f.config, f.request, f.io)).status, 'WAITING_CHECKS');
+  assert.deepEqual([f.calls.merge, f.calls.close], [0, 0]);
+  assert.equal((await f.ledger()).steps.checks.head_sha, HEAD);
+});
+
+test('required CI wait survives polling and resumes existing acceptance once green', async t => {
+  const f = await ciFixture(t, [windowsCheck({ status: 'in_progress', conclusion: null })]);
+  for (let i = 0; i < 12; i++) assert.equal((await deliver(f.config, f.request, f.io)).status, 'WAITING_CHECKS');
+  assert.equal((await f.ledger()).retry_failures, undefined);
+  f.checks[0] = windowsCheck();
+  assert.equal((await reconcileDeliveries(f.config, f.io)).tasks[0].status, 'DONE');
+  await reconcileDeliveries(f.config, f.io);
+  assert.deepEqual([f.calls.publish, f.calls.merge, f.calls.close], [1, 1, 1]);
+  assert.equal((await f.ledger()).steps.checks.runs[0].id, 101);
+});
+
+test('green checks on another SHA and unavailable checks cannot grant delivery', async t => {
+  const f = await ciFixture(t, [windowsCheck({ head_sha: 'c'.repeat(40) })]);
+  assert.equal((await deliver(f.config, f.request, f.io)).status, 'RETRY_IO');
+  f.io.checks = async () => { throw new Error('network unavailable'); };
+  assert.equal((await deliver(f.config, f.request, f.io)).status, 'RETRY_IO');
+  assert.deepEqual([f.calls.merge, f.calls.close], [0, 0]);
+});
+
+test('head or explicitly reviewed base changing during CI readback cannot merge', async t => {
+  for (const field of ['head', 'base']) {
+    const f = await ciFixture(t); f.request.base_sha = BASE;
+    f.io.checks = async () => { f.pr[field].sha = 'c'.repeat(40); return [windowsCheck()]; };
+    assert.equal((await deliver(f.config, f.request, f.io)).status, field === 'head' ? 'CANDIDATE_CHANGED' : 'BASE_CHANGED');
+    assert.deepEqual([f.calls.merge, f.calls.close], [0, 0]);
+  }
+});
+
+test('required CI disables server auto-merge before publishing and waits for readback', async t => {
+  const f = await ciFixture(t, []); f.pr.auto_merge = { merge_method: 'squash' };
+  f.io.disableAutoMerge = async number => { assert.equal(number, 51); assert.equal(f.calls.publish, 0); };
+  assert.equal((await deliver(f.config, f.request, f.io)).status, 'RETRY_IO');
+  assert.deepEqual([f.calls.publish, f.calls.merge, f.calls.close], [0, 0, 0]);
+  f.io.disableAutoMerge = async () => { f.pr.auto_merge = null; throw new Error('response lost'); };
+  assert.equal((await deliver(f.config, f.request, f.io)).status, 'WAITING_CHECKS');
+  assert((await f.ledger()).steps.disable_auto_merge.confirmed_at);
+  assert.deepEqual([f.calls.publish, f.calls.merge, f.calls.close], [1, 0, 0]);
+});
+
+test('required CI adapter reads full-head paginated checks and requests immediate normal merge only', async t => {
+  const f = await ciFixture(t), calls = [];
+  const io = makeDeliveryIO(f.config, async (file, args) => {
+    calls.push(args);
+    return args[0] === 'api' ? JSON.stringify([{ total_count: 2, check_runs: [windowsCheck()] },
+      { total_count: 2, check_runs: [windowsCheck({ id: 102 })] }]) : '{}';
+  });
+  assert.equal((await io.checks(HEAD)).length, 2);
+  assert(calls[0][1].includes(`/commits/${HEAD}/check-runs?filter=latest&per_page=100`));
+  assert(calls[0].includes('--paginate') && calls[0].includes('--slurp'));
+  await io.merge(deliveryRequest(f.config, f.request)); await io.disableAutoMerge(51);
+  assert(calls[1].includes('--match-head-commit') && calls[1].includes(HEAD));
+  assert(!calls[1].includes('--auto') && !calls[1].includes('--admin'));
+  assert(calls[2].includes('--disable-auto'));
+});
+
+test('production check adapter rejects incomplete pagination before any merge', async t => {
+  const f = await ciFixture(t);
+  const adapter = makeDeliveryIO(f.config, async () => JSON.stringify([{ total_count: 2, check_runs: [windowsCheck()] }]));
+  f.io.checks = adapter.checks;
+  assert.equal((await deliver(f.config, f.request, f.io)).status, 'RETRY_IO');
+  assert.deepEqual([f.calls.merge, f.calls.close], [0, 0]);
+});
+
+test('required check names reject malformed configuration before publication', async t => {
+  for (const value of ['windows', [''], ['windows', 'windows']]) {
+    const f = await fixture(t); f.config.delivery.required_checks = value;
+    await assert.rejects(deliver(f.config, f.request, f.io), /required_checks/);
+    assert.equal(f.calls.publish, 0);
+  }
+});
