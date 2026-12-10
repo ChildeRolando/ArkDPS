@@ -308,3 +308,49 @@ def test_observed_agreement_token_query_is_never_dropped_or_changed(local_suffix
 def test_observed_agreement_token_query_can_be_exactly_preserved():
     path='/u8/user/info/v2/agreement_version?token=0123456789abcdef0123456789abcdef'
     observer.validate_policy({'schema':1,'candidate':True,'routes':[{'original':'https://as.hypergryph.com'+path,'local':'http://127.0.0.1:18080'+path}]})
+
+
+def business_receipt():
+    observed = covered_observation()
+    rows = [
+        {'kind': 'network_response', 'returned': True, 'synthetic_game_network_ready': True},
+        {'kind': 'managed_sdk_login_result', 'accepted': True, 'code_matches_synthetic': True},
+        {'kind': 'u8_auth_completed', 'accepted': True},
+        {'kind': 'game_response_consumed', 'boundary': 'game_login_response', 'accepted': True},
+        {'kind': 'game_response_consumed', 'boundary': 'game_sync_response', 'accepted': True},
+        {'kind': 'game_local_player_ready', 'login_accepted': True, 'sync_accepted': True},
+        {'kind': 'game_home_requested', 'login_accepted': True, 'sync_accepted': True},
+    ]
+    observed['events'] += [dict(row, sequence=index) for index, row in enumerate(rows, 11)]
+    return {'observation': observed, 'first_error': None, 'script_error': None,
+            'cleanup_errors': [], 'root_exit_confirmed_before_release': True}
+
+
+def test_local_ready_requires_business_consumption_not_measurement_alone():
+    from acceptance.local_runtime.sdk_route_client import local_ready_evidence
+    receipt = business_receipt()
+    assert local_ready_evidence(receipt, normal_game_startup=True)['runtime_ready']
+    assert not local_ready_evidence(receipt, normal_game_startup=False)['runtime_ready']
+    receipt['observation']['events'] = receipt['observation']['events'][:4]
+    assert not local_ready_evidence(receipt, normal_game_startup=True)['runtime_ready']
+
+
+@pytest.mark.parametrize('fault', ['network', 'sdk_identity', 'u8', 'login', 'sync', 'player', 'home',
+                                  'relogin', 'wrong_order', 'late_failure', 'root_alive', 'cleanup'])
+def test_local_ready_rejects_missing_or_stale_business_evidence(fault):
+    from acceptance.local_runtime.sdk_route_client import local_ready_evidence
+    receipt = business_receipt()
+    rows = receipt['observation']['events']
+    if fault == 'network': rows[4]['returned'] = False
+    if fault == 'sdk_identity': rows[5]['code_matches_synthetic'] = False
+    for index, kind in enumerate(('u8', 'login', 'sync'), 6):
+        if fault == kind: rows[index]['accepted'] = False
+    if fault == 'player': rows[9]['sync_accepted'] = False
+    if fault == 'home': rows[10]['login_accepted'] = False
+    if fault == 'relogin': rows.append({'kind': 'game_response_consumed',
+        'boundary': 'game_login_response', 'accepted': False, 'sequence': 18})
+    if fault == 'wrong_order': rows[8]['sequence'] = 18
+    if fault == 'late_failure': receipt['observation']['failed'] = 'unknown_sdk_target'
+    if fault == 'root_alive': receipt['root_exit_confirmed_before_release'] = False
+    if fault == 'cleanup': receipt['cleanup_errors'].append('release_failed')
+    assert not local_ready_evidence(receipt, normal_game_startup=True)['runtime_ready']

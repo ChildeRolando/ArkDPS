@@ -2,6 +2,44 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
+## ARK-50 当前 M1 本地接入（2026-12-10）
+
+同一固定 CN PC 2.8.01 构建已在自有新进程实际消费 LocalArknights 版本/Windows 引导、SDK 合成身份、U8 及游戏 LoginResponse/SyncDataResponse，并进入 PlayerReady → HomeRequested。当前证据为 acceptance/local_runtime/evidence/ark50-m1-local-ready-20261210.json；原始公开 SDK 回执及脱敏服务访问增量随 ARK-50 评论附件交付，完整配置/账号/SQL/产品备份保留各轮 private。下文旧的 runtime_ready=false 均保留为各次历史结果，不能覆盖本节当前结论。
+
+有效轮次 c1f89089-27e8-4fca-ab79-53cc9da9bfc1 的控制器实际输出 runtime_ready=true。它绑定 root4052 的原生出生及 17 项输入、Gadget/SDK/Qt 指纹，计划 SHA 8b9be9db2e4c7375fd0b8ab082f8baeea5f438d1523d2983610f3f5fc722213f，脚本 SHA d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869。SDK/U8、游戏登录与同步的摘要关联均通过；agreement_version 的实际精确 token 查询转换后命中本轮 24019 服务，随后两个就绪事件均携带 login_accepted/sync_accepted=true。控制器确认根退出后才发布能力回执。
+
+范围是 M1 已有资源缓存上的本地玩家就绪与请求进入首页，未证明首页渲染稳定、战斗、BetterBattle/ArkPie 共存、正常终局或 M2 全断网。后者由相应下游验收。本轮没有下载缺失战斗资源；本地版本/资源配置已消费，固定清单 200+SHA 和缺资源 404 由服务协议检查保留。普通宿主网络、协议/客服/pkg.file_path 中仍存在的外部元数据不能扩称全链离线。SDK 请求/版本边界仍对未登记目标拒绝。
+
+保留中间失败 fa75faa3：loader 成功，但未采得配置/登录消费；45 秒 owner 期限结束后 RPC 报 script has been destroyed，runtime_ready=false。该轮不能当游戏自然早退或 ACE 拒绝，也不提高时限掩盖。之后 c1f89089 通过同一脚本与同一新服务身份重新冻结成功。80bc310e 也取得 PlayerReady/HomeRequested，但旧控制器尚未实现能力投影，其原始 false 回执不重写。重建仍须逐轮检查真实结果，不能从历史成功推定新轮次成功。
+
+### 重建与收尾
+
+使用上文固定服务归档及原准入副本，不按目录名接纳新构建。先从仓库根目录在服务终端运行下面命令；等待输出 Local service and account verified。每次命令会创建全新数据库、000 前缀合成账号、私有基线 SQL、配置和派生 JAR，只监听回环。归档哈希固定在 serve.py；本次迁移后重新获取的两份原始归档逐一匹配，未沿用旧数据库或账号。
+
+```powershell
+python -B acceptance/local_runtime/serve.py --java $java --inputs $inputs --run-root $serviceRoot `
+  --resource-manifest $frozenWindowsManifest --http-port 24019 --hold-seconds 600 `
+  --stop-file (Join-Path $serviceRoot 'owned-stop.json') --protocol-fixture
+```
+
+在第二个终端把 $account 指向该次输出 run-*/private/test-account.private.json，然后执行：
+
+```powershell
+python acceptance/local_runtime/build_sdk_dispatch.py --msvc-env $vcvars64 --output $dispatchBuild
+python acceptance/local_runtime/prepare_sdk_route.py --local-service http://127.0.0.1:24019 `
+  --synthetic-account $account --dispatch-build $dispatchBuild --ttl-seconds 1800 --observation-seconds 35
+```
+
+--local-service 只接受显式回环 origin；先核实 Windows 版本/平铺引导及 gs/as/u8/hv/hu 的真实端口，再验证本轮合成密码和 OAuth code 关联，生成新的 private 策略。固定版本原始六项查询完整登记，本地仅适配 platform=Windows；app config 查询保留；basic/agreement 的 token 从当前合成身份重新取得并精确保留。没有通用转发、未知 URL 兜底或 TLS 忽略；ExtraConfig 只匹配已观察的完整摘要并替换 routerUrl。SDK 认证实际目标由 Qt 请求边界分别精确绑定，不能由 routerUrl 推定覆盖。
+
+运行新包输出的 preflight_command，确认同 SID、17 项输入通过且无既有游戏。仅通过已授权的正常管理员通道执行新包；本次使用已验证出生/到期的临时宿主及工作区队列，未来必须重新验证会话，不能复用 PID、过期 TTL、attempt 或旧冻结包。正常 invoke_host_direct.ps1 路径与一次性门禁仍可重建，无需依赖某个暂存 PID。35 秒控制器观察窗、45 秒 owner 上限、普通 loader、PID/出生、模块/入口与过期守卫均未放宽。
+
+文件/模块监听先武装；每个 SDK 入口在自身已核实的 hook 安装后首次调用，允许 InitLibrary 正常嵌套加载未来模块。完整目标就绪与各入口覆盖分别记账；不是要求未来依赖未加载前所有 SDK 均不得初始化。配置返回/URL 构造在实际返回和请求发生前适配，配置对象与正常登录工作流只通过已核实类型/签名的普通接口进入，不写成功标志或伪造回调。
+
+最终 sdk-route-summary.json 的 local_ready 同时要求完整测量覆盖、本地网络真实消费、合成 SDK code、U8 完成、最新游戏登录/同步成功、PlayerReady/HomeRequested 严格顺序、根退出和无控制器清理错误。普通准备/服务/host 回执不拥有业务能力，保留其 false 默认；观察覆盖完成也不等于业务就绪。夹具/replay 不授予真实运行能力。
+
+等待该轮根按原始句柄确认退出，才允许下一轮。结束时在本轮 $serviceRoot 创建 owned-stop.json 并收集 service-receipt.json，必须确认 Java/MySQL 已退出且监听均为空。本次两组服务均已收尾；根停止不证明共享 SDK/机器状态全部回收，tree_and_machine_cleanup 仍为 unverified。进程退出即卸载适配，17 项文件读回不变；已知产品 HKCU/LocalLow 的原备份保留私有，禁止在用户进程运行时自动覆盖共享状态。
+
 ## ARK-40 本地服务与客户端启动预检
 
 ### M1 本机直启观察
@@ -735,6 +773,6 @@ c76e213f 的真实正常 PublicAuth(token100663629/instance/String captcha) 已�
 
 9b319bad 真实客户端 LoginResponse.result0及UID/secret关联已消费；7e5ca10c 在45秒owner总期限内把控制器观察窗固定为35秒（8秒RPC/构建/过期/覆盖门禁不变），实际取得两次 SyncDataResponse.result0及ts的正常回调消费。完整就绪仍未授予：该轮随后捕获并拒绝未登记的 SDK agreement_version?token 目标。此请求只有一个32位小写十六进制token参数；新增适配仅精确保留同路径/同token，删改/附加字段均拒绝，同脚本原生HTTP夹具验证实际请求与隐私剥离。固定LocalArknights u8.java的响应结构status/data.authorized/isLatestUserAgreement由本地合成账号服务提供，既有上游本地协议链接不是客户端许可替代或全离线承诺。主登录现在等待游戏自己的唯一SDK完成继续32485744返回，已正常发生_InvokeU8Auth时不再代发主登录；不改任何SDK/游戏完成标志。
 
-2026-12-10 恢复仅完成离线候选：保留0819686之后全部10项未提交实现；7e5ca10c已消费SDK/U8/LoginResponse/SyncDataResponse，但在agreement_version目标拒绝后结束，没有PlayerReady/HomeRequested。5dbad85e仅有准备文件，不能算执行，所有12月5旧TTL/管理员宿主和桥均已失效。当前不启动游戏或UAC、不认领旧PID，runtime_ready仍false。未来实机需由监督安排全新管理员会话，先启动本轮固定本地服务/合成身份，再依据新凭据重新冻结精确路由并做17输入预检；不得续写旧计划或只替换其TTL。离线预检只证明输入，不证明本地服务存活或大厅可用。
+2026-12-10 08:03Z 离线阶段历史（已由本页开头的新实机结果推进）：保留0819686之后全部10项未提交实现；7e5ca10c已消费SDK/U8/LoginResponse/SyncDataResponse，但在agreement_version目标拒绝后结束，没有PlayerReady/HomeRequested。5dbad85e仅有准备文件，不能算执行，所有12月5旧TTL/管理员宿主和桥均已失效。当前不启动游戏或UAC、不认领旧PID，runtime_ready仍false。未来实机需由监督安排全新管理员会话，先启动本轮固定本地服务/合成身份，再依据新凭据重新冻结精确路由并做17输入预检；不得续写旧计划或只替换其TTL。离线预检只证明输入，不证明本地服务存活或大厅可用。
 
 新增同进程回归实际执行一次成功登录/同步，再返回拒绝的LoginResponse；每个新LoginResponse都会清除上一轮同步诊断，防止后续PlayerReady/HomeRequested携带旧的sync_accepted。旧实现已由该原生回归复现失败，修复后通过。agreement查询的缺失/改值/附加参数分别由Python策略检查和同脚本实际原生请求覆盖；测试进程中仅对畸形策略用局部patch越过Python语义检查，以独立验证JS拒绝，仍保持配置摘要和真实Frida/READY/调用生命周期，生产入口没有旁路。移除JS精确查询守卫的变异会被原生负例捕获。夹具及其受控失败不授予真实就绪。

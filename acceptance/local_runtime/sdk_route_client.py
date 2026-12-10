@@ -132,6 +132,42 @@ def measurement_coverage(observed):
             'scope': 'First observed calls after each verified hook; not proof of loader/static initialization before module notification.'}
 
 
+def local_ready_evidence(receipt, *, normal_game_startup):
+    """Project observed business consumption; this does not make replay a game run."""
+    observed = receipt.get('observation', {})
+    events = observed.get('events', [])
+    def last(kind, **fields):
+        return next((row for row in reversed(events) if row.get('kind') == kind
+                     and all(row.get(key) == value for key, value in fields.items())), {})
+    network = last('network_response')
+    sdk = last('managed_sdk_login_result')
+    u8 = last('u8_auth_completed')
+    login = last('game_response_consumed', boundary='game_login_response')
+    sync = last('game_response_consumed', boundary='game_sync_response')
+    player, home = last('game_local_player_ready'), last('game_home_requested')
+    sequence = [row.get('sequence', 0) for row in (network, sdk, u8, login, sync, player, home)]
+    flags = {
+        'normal_owned_game_workflow': normal_game_startup is True,
+        'measurement_complete': measurement_coverage(observed)['measurement_complete'],
+        'local_network_consumed': network.get('returned') is True
+            and network.get('synthetic_game_network_ready') is True,
+        'synthetic_sdk_consumed': sdk.get('accepted') is True
+            and sdk.get('code_matches_synthetic') is True,
+        'u8_completed': u8.get('accepted') is True,
+        'game_login_consumed': login.get('accepted') is True,
+        'game_sync_consumed': sync.get('accepted') is True,
+        'player_ready': player.get('login_accepted') is True and player.get('sync_accepted') is True,
+        'home_requested': home.get('login_accepted') is True and home.get('sync_accepted') is True,
+        'business_order': all(type(value) is int and value > 0 for value in sequence)
+            and all(a < b for a, b in zip(sequence, sequence[1:])),
+        'owned_root_released': receipt.get('root_exit_confirmed_before_release') is True,
+        'no_controller_failure': receipt.get('first_error') is None
+            and receipt.get('script_error') is None and receipt.get('cleanup_errors') == [],
+    }
+    return {**flags, 'runtime_ready': all(flags.values()),
+            'scope': 'M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim.'}
+
+
 class BasicProcess(ctypes.Structure):
     _fields_ = [(name, ctypes.c_void_p) for name in ('exit', 'peb', 'affinity', 'priority', 'pid', 'parent')]
 
@@ -314,6 +350,8 @@ def run(run_root, expected):
         receipt['runtime'] = runtime.describe()
         receipt['startup_diagnostic'] = {key: receipt['runtime'].get(key) for key in ('loader', 'module_query', 'code')}
         receipt['coverage'] = measurement_coverage(receipt.get('observation', {}))
+        receipt['local_ready'] = local_ready_evidence(receipt, normal_game_startup=binding.get('normal_game_startup'))
+        receipt['runtime_ready'] = receipt['local_ready']['runtime_ready']
         write_new(private / 'sdk-route-private.json', receipt)
         public = dict(receipt)
         if 'observation' in public: public['observation'] = public_receipt(public['observation'])
