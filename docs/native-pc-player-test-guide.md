@@ -6,6 +6,10 @@
 
 同一固定 CN PC 2.8.01 构建已在自有新进程实际消费 LocalArknights 版本/Windows 引导、SDK 合成身份、U8 及游戏 LoginResponse/SyncDataResponse，并进入 PlayerReady → HomeRequested。当前证据为 acceptance/local_runtime/evidence/ark50-m1-local-ready-20261210.json；原始公开 SDK 回执及脱敏服务访问增量随 ARK-50 评论附件交付，完整配置/账号/SQL/产品备份保留各轮 private。下文旧的 runtime_ready=false 均保留为各次历史结果，不能覆盖本节当前结论。
 
+新 Job 启动路径已在当前生产代码 bd5cf50 的新轮次 94f02d1b-cf53-4172-a481-845df9be0357 完成实测，待正式独立复评。自有根 PID26800 出生 2026-12-10T12:24:46.1438326Z，12:25:21.4105012Z 确认退出；同一轮的本地服务消费增量 20 条，SDK/U8、游戏登录/同步和 PlayerReady→HomeRequested 的严格顺序均成立，最终 SDK runtime_ready=true。物理 host-process-check 与 SDK 嵌入回执相同；Job 武装早于根出生，累计进程数=通知数=已确认根与子进程数=2，活跃数=0，complete=true，两类子进程拒绝表均为空。同 SID 管理员桥实际记录宿主退出码0，SDK控制器及冻结生产宿主判定也均为整数0。17项文件在收尾后重新计算仍等于原准入输入。新服务、身份、计划和 TTL 均独立创建，未复用 dacd9f9f；Java/MySQL 已退出且监听为空。原 round5 BLOCKED 与之前的预检失败保留，新证据索引为 job_start_m1_revalidation。
+
+该轮根在35秒观察结束后按原句柄强制收尾，游戏退出码1；PlatformProcess 子进程 PID30576 随后在12:25:21.7282933Z以0xC0000005退出，未对其请求终止。该异常原因尚未确认，完整退出记录保留；不能把 Job 排空或 M1 就绪改称正常 SDK 停机或正常终局。宿主/服务回执的 runtime_ready=false 默认仍不拥有业务授予权，真实就绪由同轮 SDK 控制器结合完整宿主覆盖授予。新提交只补本轮证据和手册，不修改实测生产代码或放宽守卫。
+
 最近经独立评审核实的业务消费轮次为 648cc1bb-46ea-4f85-a6dd-bc949a430b20：root30168 出生于 2026-12-10T09:39:04.8842735Z，09:39:40.274646Z 确认退出；同轮 24020 本地服务请求、SDK/U8、游戏登录与同步、PlayerReady/HomeRequested 均已核对。该轮 SDK 的 runtime_ready=true，宿主读回控制器整数退出码 0，当时的 Get-ObservationExitCode 对原始宿主回执得到 0，unresolved_descendants 为空。该计划 SHA 为 aa3c09ea050c2e25a837af73722f520f47e157bf089ffbc3a0c09673d2cc1b20；精确计划、脚本与两端回执 SHA 以仓库证据索引的 review_repair 为准。该历史回执没有后续新增的子进程事件覆盖字段，不能给新版控制器重新授予就绪。
 
 历史 c1f89089 取得相同业务消费，但其 PowerShell 5.1 宿主曾丢失控制器退出码，读成 null；独立评审据此拒绝整票通过。原回执及其 runtime_ready=true 原值保留，不能作为已修复宿主的验收证据。本轮 9e81dbd5 在 create_script 阶段有界取消，也保留为失败：宿主控制器退出码和生产宿主判定均为 1，SDK 为 false。随后新冻结轮次 648cc1bb 才通过，未提高 RPC 或 owner 时限。
