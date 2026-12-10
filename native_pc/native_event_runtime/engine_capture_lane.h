@@ -292,17 +292,24 @@ public:
         header.segment_count=snapshot.segment_count; header.field_count=snapshot.field_count;
         header.byte_count=snapshot.byte_count; header.error=snapshot.error;
         header.checkpoint=snapshot.checkpoint;
-        std::size_t offset=0;
-        auto append=[&](const void* source, std::size_t size) {
-            std::memcpy(lane.scratch.data()+offset, source, size); offset+=size;
-        };
-        append(&header, sizeof header);
-        append(lane.parent_checkpoints.data(),header.parent_checkpoint_count*sizeof(ParentCheckpoint));
-        append(snapshot.segments.data(), snapshot.segment_count*sizeof(Segment));
-        append(snapshot.fields.data(), snapshot.field_count*sizeof(FieldState));
-        append(snapshot.bytes.data(), snapshot.byte_count);
-        if (!lane.queue.push(header.ticket, lane.scratch.data(), offset)
-            && !(spill && spill->try_push(lane.spill_owner_tag.load(std::memory_order_relaxed),header.ticket,lane.scratch.data(),offset,&lane.spill_cursor))) {
+        // A planned boundary without attachments already is the full wire record.
+        // Both destinations copy the header into owned storage before returning.
+        const void* payload=&header;
+        std::size_t offset=sizeof header;
+        if (!header.planned_hp_omission || header.parent_checkpoint_count || snapshot.segment_count
+            || snapshot.field_count || snapshot.byte_count) {
+            payload=lane.scratch.data();
+            std::memcpy(lane.scratch.data(), &header, sizeof header);
+            auto append=[&](const void* source, std::size_t size) {
+                std::memcpy(lane.scratch.data()+offset, source, size); offset+=size;
+            };
+            append(lane.parent_checkpoints.data(),header.parent_checkpoint_count*sizeof(ParentCheckpoint));
+            append(snapshot.segments.data(), snapshot.segment_count*sizeof(Segment));
+            append(snapshot.fields.data(), snapshot.field_count*sizeof(FieldState));
+            append(snapshot.bytes.data(), snapshot.byte_count);
+        }
+        if (!lane.queue.push(header.ticket,payload,offset)
+            && !(spill && spill->try_push(lane.spill_owner_tag.load(std::memory_order_relaxed),header.ticket,payload,offset,&lane.spill_cursor))) {
             unsigned empty=0;
             if(diagnostic&&diagnostic_state&&diagnostic_state->compare_exchange_strong(empty,1,std::memory_order_acq_rel)) {
                 diagnostic->ticket=header.ticket;diagnostic->lane=header.lane;diagnostic->attempted_bytes=offset;

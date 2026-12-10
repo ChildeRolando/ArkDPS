@@ -69,7 +69,61 @@ static void pressure(unsigned paused_ms,unsigned duration_ms){
  assert(manager.reclaim_terminated(0,true));
  std::cout<<"pressure pause="<<paused_ms<<"ms edges="<<edges<<" peak="<<metric.peak_records<<" bytes="<<metric.peak_bytes<<" fault=0 hot_cpp_allocations=0\n";
 }
+static void owned_header_only_records() {
+    CaptureLanes manager({{1,1024},{2,1024}});
+    auto& lane=*manager.lanes[0];
+    lane.birth.store(41);
+    lane.snapshot.checkpoint=13;
+    lane.scratch[0]=std::byte{0x73};
+
+    // Keep a private entry and a spilled leave outstanding simultaneously.
+    for (unsigned ticket=1;ticket<=2;++ticket) {
+        auto h=header(lane,ticket);
+        h.planned_hp_omission=true;
+        h.closed_after=ticket==2;
+        h.args[0]=83+ticket;
+        h.args[15]=91+ticket;
+        h.publication_request=ticket==2?27:0;
+        assert(manager.publish(lane,h));
+        assert(lane.scratch[0]==std::byte{0x73});
+        h.args.fill(0);
+    }
+    for (unsigned expected=1;expected<=2;++expected) {
+        auto ready=manager.next_ready(expected);
+        assert(ready && ready->source==(expected==1?CaptureLanes::Source::private_lane:CaptureLanes::Source::spill_bank));
+        std::uint64_t ticket=0;
+        std::size_t size=0;
+        Lane* owner=nullptr;
+        assert(manager.try_pop(*ready,ticket,buffer.data(),sizeof(RecordHeader)-1,size,owner)
+            ==CaptureQueue::PopResult::destination_too_small);
+        assert(size==sizeof(RecordHeader) && !owner && manager.next_ready(expected));
+        assert(manager.try_pop(*ready,ticket,buffer.data(),buffer.size(),size,owner)==CaptureQueue::PopResult::popped);
+        RecordHeader h;
+        std::memcpy(&h,buffer.data(),sizeof h);
+        assert(owner==&lane && ticket==expected && h.ticket==ticket && h.invocation==1);
+        assert(h.phase==(expected==1?Phase::entry:Phase::leave) && h.closed_after==(expected==2));
+        assert(h.args[0]==83+expected && h.args[15]==91+expected && h.planned_hp_omission);
+        assert(h.checkpoint==13 && h.publication_request==(expected==2?27:0));
+        assert(size==sizeof h && h.byte_count==0 && h.segment_count==0 && h.field_count==0);
+        assert(!manager.next_ready(expected));
+    }
+
+    // A checkpoint alone is an attachment even if all other counts are zero.
+    auto h=header(lane,3);
+    h.planned_hp_omission=true;
+    h.parent_checkpoint_count=1;
+    lane.parent_checkpoints[0]={105,17,0};
+    assert(manager.publish(lane,h));
+    auto ready=manager.next_ready(3);
+    assert(ready);
+    std::uint64_t ticket=0;std::size_t size=0;Lane* owner=nullptr;
+    assert(manager.try_pop(*ready,ticket,buffer.data(),buffer.size(),size,owner)==CaptureQueue::PopResult::popped);
+    ParentCheckpoint checkpoint;
+    std::memcpy(&checkpoint,buffer.data()+sizeof h,sizeof checkpoint);
+    assert(size==sizeof h+sizeof checkpoint && checkpoint.invocation==105 && checkpoint.checkpoint==17);
+}
 int main(){
+ owned_header_only_records();
  static_assert(static_cast<unsigned>(LaneFault::queue_full)==4&&static_cast<unsigned>(LaneFault::publication_failure)==9);
  {
  auto malformed=std::make_unique<Lane>(CaptureQueue::Config{1,1024},1);std::atomic<unsigned> fault{0};
