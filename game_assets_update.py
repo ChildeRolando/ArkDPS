@@ -687,7 +687,24 @@ def _stage_rows(values):
     return stages
 
 
-def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded):
+def _field_verification(target, values, origins, records, verified):
+    # Bind the merge's field decisions to the values the serialized reader sees.
+    serialized = dict(values)
+    serialized.update({('stage', native_id, 'display'): row
+                       for native_id, row in _stage_rows(values).items()})
+    for category, native_id, field in values:
+        if category != 'stage':
+            serialized.setdefault((category, native_id, 'display'), ('', '', ''))
+    fields = {}
+    for key, value in sorted(serialized.items()):
+        category, native_id, field = key
+        fields.setdefault(category, {}).setdefault(native_id, {})[field] = dict(
+            verified=key in verified, value_sha256=_digest(_bytes(value)),
+            sources={ref: _digest(_bytes(records[ref])) for ref in origins.get(key, ())})
+    return dict(target_sha256=_digest(_bytes(target)), fields=fields)
+
+
+def _write_candidate(root, target, values, origins, records, coverage, warnings, previous, loaded, verified):
     manifest = MANIFESTS[0]
     files = {}
 
@@ -716,7 +733,8 @@ def _write_candidate(root, target, values, origins, records, coverage, warnings,
     atlases, portrait_locations = _portraits(values, previous, loaded, write)
     write(manifest, _bytes(dict(schema_version=1, target=target, sources=records, provenance=_provenance(origins),
                                 unit_catalogs=unit_catalogs, unit_overrides={}, stage_catalog=stage_catalog,
-                                atlases=atlases, files=files, coverage=coverage, warnings=warnings)))
+                                atlases=atlases, files=files, coverage=coverage, warnings=warnings,
+                                verification=_field_verification(target, values, origins, records, verified))))
     return files[manifest], portrait_locations
 
 
@@ -808,7 +826,7 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
                                          ignore_cleanup_errors=True) as temporary:
             staging = Path(temporary) / 'snapshot'
             version, portrait_locations = _write_candidate(
-                staging, target, values, origins, records, coverage, warnings, previous, loaded)
+                staging, target, values, origins, records, coverage, warnings, previous, loaded, verified)
             _validate_candidate(staging, version, values, origins, records, portrait_locations)
             status = 'degraded' if warnings or coverage['status'] != 'verified' else (
                 'unchanged' if version == previous.version else 'updated')
@@ -828,7 +846,27 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
     return result
 
 
-def _validate_package_stage_conflicts(header, snapshot, conflicts=None):
+def _validate_package_verification(header, snapshot):
+    try:
+        target, evidence = header['target'], header['verification']
+        if not isinstance(target, dict) or not label(target.get('version')):
+            raise ValueError('invalid asset verification target')
+        verified = set()
+        for key in snapshot.values:
+            category, native_id, field = key
+            status = evidence['fields'][category][native_id][field]['verified']
+            if type(status) is not bool:
+                raise ValueError('invalid asset field verification status')
+            if status:
+                verified.add(key)
+        if evidence != _field_verification(target, snapshot.values, snapshot.origins, snapshot.sources, verified):
+            raise ValueError('asset field verification differs from target, values or sources')
+        return verified
+    except (KeyError, TypeError) as error:
+        raise ValueError('missing or invalid asset field verification') from error
+
+
+def _validate_package_stage_conflicts(header, snapshot, conflicts=None, verified=None):
     reports = header.get('warnings', [])
     if not isinstance(reports, list):
         raise ValueError('invalid asset warning report')
@@ -851,9 +889,11 @@ def _validate_package_stage_conflicts(header, snapshot, conflicts=None):
             selected_field = 'display' if native_id in native_stages else 'alias'
             kind = 'stage' if selected_field == 'display' else 'alias'
             allowed = {'previous_' + kind}
-            # A conflicting field cannot independently verify its own value.
-            # A different selected mapping may be verified or retained.
-            if selected_field != field:
+            if verified is not None:
+                selected = ('stage', native_id, selected_field)
+                allowed = {('verified_' if selected in verified else 'previous_') + kind}
+            elif selected_field != field:
+                # Older snapshots have no field decisions to distinguish these states.
                 allowed.add('verified_' + kind)
         if warning['fallback'] not in allowed:
             raise ValueError(f'inconsistent stage conflict fallback: {native_id}')
@@ -863,7 +903,7 @@ def _validate_package_stage_conflicts(header, snapshot, conflicts=None):
 
 
 def _validate_package_evidence(header, snapshot):
-    current = 'target' in header or any(
+    current = 'target' in header or 'verification' in header or any(
         _CURRENT_SOURCE_FIELDS & record.keys() for record in snapshot.sources.values())
     if current:
         # The updater serializes reviewed names into catalogs with their origins.
@@ -876,16 +916,17 @@ def _validate_package_evidence(header, snapshot):
                          if field == 'display' else bool(value))
             if displayed and not snapshot.origins.get(key):
                 raise ValueError(f'missing asset source reference: {category}/{native_id}/{field}')
+    field_verified = _validate_package_verification(header, snapshot) if current else None
     coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
     # Older snapshots explicitly leave target coverage unknown.
-    if coverage == {'status': 'unverified', 'expected': None}:
+    if not current and coverage == {'status': 'unverified', 'expected': None}:
         _validate_package_stage_conflicts(header, snapshot)
         return {}
     if (not isinstance(coverage, dict) or set(coverage) != {'status', 'categories'}
             or not isinstance(coverage['categories'], dict)
             or set(coverage['categories']) != set(CATEGORIES)):
         raise ValueError('invalid asset coverage report: expected all categories')
-    expected, verified, conflicts = {}, set(), set()
+    expected, verified, conflicts = {}, set(field_verified or ()), set()
     for category, row in coverage['categories'].items():
         if not isinstance(row, dict) or set(row) != {'status', 'expected', 'matched', 'missing', 'conflicts'}:
             raise ValueError(f'invalid asset coverage category: {category}')
@@ -911,7 +952,8 @@ def _validate_package_evidence(header, snapshot):
                 refs = snapshot.origins.get(key, ())
                 evidence = [snapshot.sources[ref] for ref in refs
                             if snapshot.sources[ref].get('availability') == 'verified']
-                if not _has_value(key, snapshot.values) or not evidence:
+                if (not _has_value(key, snapshot.values) or not evidence
+                        or (current and key not in field_verified)):
                     raise ValueError(f'asset coverage match has no verified evidence: {category}/{native_id}')
                 # Legacy reviewed origins remain traceable, but only complete locks prove coverage.
                 for source in evidence:
@@ -920,7 +962,7 @@ def _validate_package_evidence(header, snapshot):
     if coverage != _coverage(expected, snapshot.values, verified, conflicts):
         raise ValueError('asset coverage status or ID partitions are inconsistent')
     _validate_package_stage_conflicts(header, snapshot,
-                                     set(coverage['categories']['stage']['conflicts']))
+                                     set(coverage['categories']['stage']['conflicts']), field_verified)
     return expected
 
 

@@ -368,7 +368,7 @@ def test_full_zip_reports_expected_stage_without_catalog_row(
 @pytest.mark.parametrize('bundled', [False, True])
 @pytest.mark.parametrize('mapping', ['previous_stage', 'short_code', 'verified_alias', 'previous_alias'])
 @pytest.mark.parametrize('fault', ['none', 'missing', 'wrong_fallback', 'wrong_mapping',
-                                 'missing_sources', 'changed_native'])
+                                 'missing_sources', 'changed_native', 'wrong_status'])
 def test_full_zip_validates_stage_conflict_receipt(tmp_path, monkeypatch, bundled, mapping, fault):
     old, candidate = tmp_path / 'old', tmp_path / 'candidate'
     write_snapshot(old, stage_name='Retained stage', stage_code='OLD-42')
@@ -419,6 +419,9 @@ def test_full_zip_validates_stage_conflict_receipt(tmp_path, monkeypatch, bundle
                     warning['fallback'] = 'previous_stage' if mapping == 'short_code' else 'short_code'
                 elif fault == 'wrong_mapping':
                     warning['fallback'] = 'previous_stage' if mapping.endswith('alias') else 'previous_alias'
+                elif fault == 'wrong_status':
+                    warning['fallback'] = ('previous_alias' if mapping == 'verified_alias' else
+                                           'verified_alias' if mapping == 'previous_alias' else 'verified_stage')
                 elif fault == 'missing_sources':
                     warning['sources'] = []
     rewrite(candidate, damage)
@@ -443,7 +446,8 @@ def test_full_zip_validates_stage_conflict_receipt(tmp_path, monkeypatch, bundle
         else:
             assert receipt['selection'] == ('previous_snapshot' if bundled else 'empty_catalog')
             assert receipt['rejected'][0]['selection'] == 'candidate'
-            assert 'stage conflict' in receipt['rejected'][0]['reason']
+            expected_reason = 'verification' if fault == 'changed_native' else 'stage conflict'
+            assert expected_reason in receipt['rejected'][0]['reason']
             if bundled:
                 assert library.version == old_version
                 assert library.resolve_stage(STAGE).label == 'OLD-42 Retained stage'
@@ -455,6 +459,110 @@ def test_full_zip_validates_stage_conflict_receipt(tmp_path, monkeypatch, bundle
     assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
     assert {p.relative_to(candidate): p.read_bytes()
             for p in candidate.rglob('*') if p.is_file()} == candidate_before
+
+
+@pytest.mark.parametrize('bundled', [False, True])
+@pytest.mark.parametrize('expected_known', [False, True])
+@pytest.mark.parametrize('fault', ['none', 'absent', 'legacy'])
+def test_full_zip_requires_current_coverage_with_conflicts(
+        tmp_path, monkeypatch, bundled, expected_known, fault):
+    old, candidate = tmp_path / 'old', tmp_path / 'candidate'
+    old_version = write_snapshot(old, stage_name='Retained stage')
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    sources = [lock(tmp_path, 'first', 'stages', stage('First name')),
+               lock(tmp_path, 'second', 'stages', stage('Second name'))]
+    result = update_game_assets(TARGET, sources, candidate,
+                                expected={'stage': [STAGE]} if expected_known else None)
+    assert result['status'] == 'degraded', result['error']
+    assert STAGE in result['coverage']['categories']['stage']['conflicts']
+    assert result['coverage']['status'] == 'unverified'
+    if not expected_known:
+        assert all(row['expected'] is None for row in result['coverage']['categories'].values())
+    def damage(header):
+        if fault == 'absent':
+            del header['coverage']
+        elif fault == 'legacy':
+            header['coverage'] = {'status': 'unverified', 'expected': None}
+        if fault != 'none':
+            header['warnings'] = [w for w in header['warnings'] if not (
+                w['code'] == 'conflict' and w['category'] == 'stage' and w['id'] == STAGE)]
+    rewrite(candidate, damage)
+    candidate_before = {p.relative_to(candidate): p.read_bytes()
+                        for p in candidate.rglob('*') if p.is_file()}
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, old if bundled else None)
+    release = json.loads((bundle / 'metadata/release.json').read_bytes())
+    with zipfile.ZipFile(output / package.archive_name(release['version'], True)) as archive:
+        archive.extractall(tmp_path / 'installed')
+        root = tmp_path / 'installed/ArkDPS/collector'
+        receipt = json.loads((root / 'game-assets-build.json').read_bytes())
+        library = game_assets.load_snapshot(root)
+        assert library.version == receipt['version'] == release['game_assets']['version']
+        assert receipt['status'] == 'degraded'
+        if fault == 'none':
+            assert receipt['selection'] == 'candidate' and not receipt['rejected']
+            assert receipt['coverage'] == result['coverage']
+            assert any(w['code'] == 'conflict' and w['id'] == STAGE for w in receipt['warnings'])
+            assert library.version == sha256(candidate_before[Path(game_assets.MANIFESTS[0])]).hexdigest()
+        else:
+            assert receipt['selection'] == ('previous_snapshot' if bundled else 'empty_catalog')
+            assert receipt['rejected'][0]['selection'] == 'candidate'
+            assert 'coverage' in receipt['rejected'][0]['reason']
+            if bundled:
+                assert library.version == old_version
+                assert library.resolve_stage(STAGE).name == 'Retained stage'
+            else:
+                assert not library.resolve_stage(STAGE).known
+        assert all(sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
+                   for name, digest in release['files'].items())
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+    assert {p.relative_to(candidate): p.read_bytes()
+            for p in candidate.rglob('*') if p.is_file()} == candidate_before
+
+
+@pytest.mark.parametrize('retained', [False, True])
+@pytest.mark.parametrize('fault', ['none', 'target', 'value', 'sources', 'source_record', 'missing',
+                                 'missing_field', 'non_boolean'])
+def test_package_field_verification_binds_selected_value_sources_and_target(tmp_path, retained, fault):
+    source = lock(tmp_path, 'stages', 'stages', stage('Locked name'))
+    candidate = tmp_path / 'current'
+    result = update_game_assets(TARGET, [source], candidate)
+    assert result['version'], result['error']
+    if retained:
+        previous, candidate = candidate, tmp_path / 'retained'
+        result = update_game_assets(dict(TARGET, version='next-target'), [], candidate, previous_root=previous)
+        assert result['version'], result['error']
+    def damage(header):
+        if fault == 'target':
+            header['target']['version'] = 'unrelated-target'
+        elif fault == 'value':
+            path = candidate / header['stage_catalog']
+            catalog = json.loads(path.read_bytes())
+            catalog['stages'][STAGE][3] = 'Unrelated value'
+            path.write_text(json.dumps(catalog), encoding='utf-8')
+        elif fault == 'sources':
+            ref = header['provenance']['stage'][STAGE]['display'][0]
+            header['sources']['other-ref'] = dict(header['sources'][ref])
+            header['provenance']['stage'][STAGE]['display'] = ['other-ref']
+        elif fault == 'source_record':
+            ref = header['provenance']['stage'][STAGE]['display'][0]
+            header['sources'][ref]['revision'] = 'unrelated-revision'
+        elif fault == 'missing':
+            del header['verification']
+        elif fault == 'missing_field':
+            del header['verification']['fields']['stage'][STAGE]['display']
+        elif fault == 'non_boolean':
+            header['verification']['fields']['stage'][STAGE]['display']['verified'] = int(not retained)
+    rewrite(candidate, damage)
+    before = {p.relative_to(candidate): p.read_bytes() for p in candidate.rglob('*') if p.is_file()}
+    receipt = stage_game_assets(tmp_path / 'bundle', previous_root=None, candidate_root=candidate)
+    if fault == 'none':
+        assert receipt['selection'] == 'candidate' and not receipt['rejected']
+        header = json.loads(before[Path(game_assets.MANIFESTS[0])])
+        assert header['verification']['fields']['stage'][STAGE]['display']['verified'] is (not retained)
+    else:
+        assert receipt['selection'] == 'empty_catalog'
+        assert 'verification' in receipt['rejected'][0]['reason']
+    assert {p.relative_to(candidate): p.read_bytes() for p in candidate.rglob('*') if p.is_file()} == before
 
 
 @pytest.mark.parametrize('previous', [False, True])
