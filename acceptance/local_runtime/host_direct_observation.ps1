@@ -86,7 +86,9 @@ function Find-Children($Owned, $Issues, $AllowedChildren, $Unregistered) {
                 $child = [Ark40M1.Native]::OpenChild($row, $Owned[$row.Parent])
                 if ($null -ne $child) {
                     $Owned.Add($child.Pid, $child)
-                    $Issues.Remove($child.Pid)
+                    if (-not ($Issues[$child.Pid] -is [string] -and $Issues[$child.Pid].StartsWith('process_start_'))) {
+                        $Issues.Remove($child.Pid)
+                    }
                     # Native ownership permits observation, not admission or termination.
                     # Keep registration failures even after the child exits or is seen again.
                     if (-not $AllowedChildren.ContainsKey($child.Image)) {
@@ -106,6 +108,64 @@ function Find-Children($Owned, $Issues, $AllowedChildren, $Unregistered) {
             }
         }
     } while ($added)
+}
+
+function Receive-ProcessStarts($Capture, $Owned, $Issues, $AllowedChildren, $Unregistered) {
+    $pending = @()
+    foreach ($event in $Capture.Drain()) {
+        if ($event.Error) { $Issues[$event.Pid] = $event.Error; continue }
+        if ($event.Pid -eq $Capture.RootPid) { continue }
+        $pending += $event.Process
+    }
+    # A notification can be delivered after its parent's; retain native handles
+    # while resolving this batch. Job membership alone never grants admission.
+    do {
+        $progress = $false
+        $remaining = @()
+        foreach ($child in $pending) {
+            if (-not $Owned.ContainsKey($child.Parent)) { $remaining += $child; continue }
+            $parent = $Owned[$child.Parent]
+            if ($child.Born -le $parent.Born -or ($parent.ExitTime -and $child.Born -gt $parent.ExitTime)) {
+                $Issues[$child.Pid] = 'process_start_parent_birth_mismatch'
+                $child.Dispose(); continue
+            }
+            if ($Owned.ContainsKey($child.Pid)) {
+                if ($Owned[$child.Pid].Born -ne $child.Born) { $Issues[$child.Pid] = 'process_start_pid_reused' }
+                $child.Dispose(); continue
+            }
+            $Owned.Add($child.Pid, $child)
+            if (-not $AllowedChildren.ContainsKey($child.Image)) { $Unregistered[$child.Pid] = 'image_not_registered' }
+            else {
+                try { Assert-PlainPath $child.Image; Assert-FileHash $child.Image $AllowedChildren[$child.Image] }
+                catch { $Unregistered[$child.Pid] = @(Get-Failure $_) }
+            }
+            $progress = $true
+        }
+        $pending = $remaining
+    } while ($progress -and $pending.Count)
+    foreach ($child in $pending) {
+        $Issues[$child.Pid] = 'process_start_parent_unresolved'
+        $child.Dispose()
+    }
+}
+
+function Complete-ProcessStarts($Capture, $Root, $Owned, $Issues, $AllowedChildren, $Unregistered) {
+    if (-not $Capture -or -not $Root) { throw 'Process start recorder or launch identity missing.' }
+    $drainClock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Receive-ProcessStarts $Capture $Owned $Issues $AllowedChildren $Unregistered
+        $counts = $Capture.Counts()
+        if ($counts[1] -eq 0 -and $counts[0] -eq $Capture.StartsSeen) { break }
+        Start-Sleep -Milliseconds 20
+    } while ($drainClock.ElapsedMilliseconds -lt 2000)
+    # Notification delivery is not guaranteed by Windows. Independent cumulative
+    # accounting includes exited processes; zero active makes these counts final.
+    [ordered]@{ source = 'job_completion_port_and_accounting'; armed_filetime = [string]$Capture.ArmedFiletime
+        root_pid = $Capture.RootPid; root_birth_filetime = [string]$Root.Born
+        total_processes = $counts[0]; observed_starts = $Capture.StartsSeen; active_processes = $counts[1]
+        complete = (-not $Capture.Failed -and $Capture.ArmedFiletime -lt $Root.Born -and
+            $Capture.RootPid -eq $Root.Pid -and $Capture.RootSeen -and $counts[0] -gt 0 -and
+            $counts[1] -eq 0 -and $counts[0] -eq $Capture.StartsSeen -and $counts[0] -eq $Owned.Count) }
 }
 
 function Convert-Process($Observed, $LaunchImage, $CopyRoot) {
@@ -138,6 +198,8 @@ function Get-ObservationExitCode($Receipt) {
         ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
     if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { return 1 }
     if ($Receipt.Contains('unregistered_descendants') -and $Receipt.unregistered_descendants.Count) { return 1 }
+    if (-not $Receipt.Contains('process_start_coverage') -or -not $Receipt.process_start_coverage -or
+        $Receipt.process_start_coverage.complete -ne $true) { return 1 }
     return 0
 }
 
@@ -304,7 +366,8 @@ function Test-Observer {
     $shell = Join-Path $PSHOME 'powershell.exe'
     $childCommand = "Start-Process -FilePath '$shell' -WindowStyle Hidden -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 3' -Wait"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
-    $process = Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded)
+    $capture = [Ark40M1.ProcessStarts]::new()
+    $process = $capture.Launch($shell, ('-NoProfile -EncodedCommand ' + $encoded), $PSHOME, $true)
     $owned = @{}
     try {
         $root = [Ark40M1.Native]::FromLaunch($process.SafeHandle)
@@ -322,9 +385,12 @@ function Test-Observer {
         $issues = @{}
         $unregistered = @{}
         $allowedChildren = @{}; $allowedChildren[$shell] = (Get-FileHash -LiteralPath $shell).Hash
+        $console = Join-Path $env:SystemRoot 'System32\conhost.exe'
+        $allowedChildren[$console] = (Get-FileHash -LiteralPath $console).Hash
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $children = @()
         while (-not $children.Count -and $clock.ElapsedMilliseconds -lt 5000) {
+            Receive-ProcessStarts $capture $owned $issues $allowedChildren $unregistered
             Find-Children $owned $issues $allowedChildren $unregistered
             $children = @($owned.Values | Where-Object { $_.Parent -eq $root.Pid -and $_.Image -eq $shell })
             Start-Sleep -Milliseconds 40
@@ -340,6 +406,9 @@ function Test-Observer {
         $forged.Name = 'unrelated.exe'
         if ($null -ne [Ark40M1.Native]::OpenChild($forged, $root)) { throw 'Forged snapshot image was accepted' }
         Wait-RootExit $process 6500 $fixtureReceipt
+        $fixtureReceipt['process_start_coverage'] = Complete-ProcessStarts $capture $root $owned $issues $allowedChildren $unregistered
+        $fixtureReceipt['unresolved_descendants'] = Convert-PidIssues $issues
+        $fixtureReceipt['unregistered_descendants'] = Convert-PidIssues $unregistered
         $confirmedCode = Get-ObservationExitCode $fixtureReceipt
         if ($fixtureReceipt.root_only_stop -ne 'exit_confirmed' -or $confirmedCode -ne 0 -or
             -not $root.ExitTime -or -not $child.ExitTime) { throw 'Fixture exit unconfirmed' }
@@ -357,6 +426,7 @@ function Test-Observer {
         if (-not $process.HasExited) { $process.Kill(); $null = $process.WaitForExit(3000) }
         foreach ($member in $owned.Values) { $member.Dispose() }
         $process.Dispose()
+        $capture.Dispose()
     }
 }
 
@@ -554,6 +624,7 @@ $receipt = [ordered]@{ run_id = $plan.run_id; outcome = 'setup_failed'; runtime_
     root_only_stop = 'not_needed'; forced_root_termination = $false; tree_and_machine_cleanup = 'unverified'; first_error = @()
     product_backup = [ordered]@{ registry_exported = $false; locallow_files = 0; complete = $false }
     elapsed_ms = 0; root = $null; processes = @(); modules = @(); unresolved_descendants = @{}; unregistered_descendants = @{}
+    process_start_coverage = $null
     unity_log_seen_utc = $null; unity_log_bytes = 0; network = [ordered]@{
         coverage = 'Sampled IPv4/IPv6 TCP peers by live retained handle. UDP/DNS, shared services and between-sample traffic are unknown.'
         ipv4_reads = 0; ipv6_reads = 0; errors = @{}; targets = @()
@@ -567,6 +638,7 @@ $knownModules = @('UnityPlayer.dll', 'GameAssembly.dll', 'ArknightsBase.dll', 'h
 $root = $null
 $process = $null
 $sdkController = $null
+$processStarts = $null
 $clock = [Diagnostics.Stopwatch]::new()
 $launchGate = $null
 $reserved = $false
@@ -658,7 +730,8 @@ try {
         exe = $exe; cwd = $game; arguments = @('-logFile', $log); window_style = 'Normal'
         observation_seconds = 45; owned_root_exit_wait_seconds = 10 })
     $receipt.outcome = 'launch_requested'
-    $process = Start-Process -FilePath $exe -WorkingDirectory $game -ArgumentList @('-logFile', ('"' + $log + '"')) -WindowStyle Normal -PassThru
+    $processStarts = [Ark40M1.ProcessStarts]::new()
+    $process = $processStarts.Launch($exe, ('-logFile "' + $log + '"'), $game, $false)
     $clock.Start()
     $root = [Ark40M1.Native]::FromLaunch($process.SafeHandle)
     if ($observeSdk -and $root.Image -ine $exe) { throw 'SDK observer launch handle image mismatch.' }
@@ -670,6 +743,7 @@ try {
     Write-Receipt 'root-created.json' $created
     $rootExitSeen = -1
     while ($clock.ElapsedMilliseconds -lt 45000) {
+        Receive-ProcessStarts $processStarts $owned $issues $allowedChildren $unregistered
         Find-Children $owned $issues $allowedChildren $unregistered
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
         if ($sdkRoute) {
@@ -748,6 +822,8 @@ try {
             Wait-RootExit $process 10000 $receipt
         }
     } catch { $receipt['cleanup_error'] = @(Get-Failure $_) }
+    try { $receipt.process_start_coverage = Complete-ProcessStarts $processStarts $root $owned $issues $allowedChildren $unregistered }
+    catch { $receipt['process_start_error'] = @(Get-Failure $_) }
     try {
         if ($null -ne $root) { Find-Children $owned $issues $allowedChildren $unregistered }
         if ($null -ne $root) { $receipt.root = Convert-Process $root $exe $game }
@@ -786,7 +862,8 @@ try {
             Write-Receipt 'host-process-check.json' ([ordered]@{ run_id = $plan.run_id; plan_sha256 = $PlanSha256
                 root = $receipt.root; root_only_stop = $receipt.root_only_stop
                 unresolved_descendants = $receipt.unresolved_descendants
-                unregistered_descendants = $receipt.unregistered_descendants; exit_code = (Get-ObservationExitCode $receipt) })
+                unregistered_descendants = $receipt.unregistered_descendants
+                process_start_coverage = $receipt.process_start_coverage; exit_code = (Get-ObservationExitCode $receipt) })
             if (-not $sdkController.WaitForExit(40000)) {
                 $sdkController.Kill()
                 $sdkController.WaitForExit(5000) | Out-Null
@@ -810,6 +887,7 @@ try {
         try {
             foreach ($member in $owned.Values) { $member.Dispose() }
             if ($process) { $process.Dispose() }
+            if ($processStarts) { $processStarts.Dispose() }
         } finally { if ($launchGate) { $launchGate.Dispose() } }
     }
 }

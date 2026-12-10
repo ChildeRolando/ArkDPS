@@ -137,6 +137,8 @@ def host_process_verified(receipt):
     check = receipt.get('host_process_check') or {}
     root, checked_root = receipt.get('root') or {}, check.get('root') or {}
     plan_hash = receipt.get('plan_sha256')
+    coverage = check.get('process_start_coverage') or {}
+    armed, born = coverage.get('armed_filetime'), root.get('created')
     return (isinstance(plan_hash, str) and len(plan_hash) == 64
             and check.get('plan_sha256') == plan_hash
             and bool(receipt.get('run_id')) and check.get('run_id') == receipt['run_id']
@@ -145,6 +147,15 @@ def host_process_verified(receipt):
             and check.get('root_only_stop') == 'exit_confirmed'
             and check.get('unresolved_descendants') == {}
             and check.get('unregistered_descendants') == {}
+            and coverage.get('source') == 'job_completion_port_and_accounting'
+            and coverage.get('complete') is True
+            and isinstance(armed, str) and armed.isdecimal() and isinstance(born, str) and born.isdecimal()
+            and 0 < int(armed) < int(born)
+            and coverage.get('root_pid') == root['pid']
+            and coverage.get('root_birth_filetime') == root['created']
+            and type(coverage.get('total_processes')) is int and coverage['total_processes'] > 0
+            and type(coverage.get('observed_starts')) is int and coverage['observed_starts'] == coverage['total_processes']
+            and type(coverage.get('active_processes')) is int and coverage['active_processes'] == 0
             and type(check.get('exit_code')) is int and check['exit_code'] == 0)
 
 

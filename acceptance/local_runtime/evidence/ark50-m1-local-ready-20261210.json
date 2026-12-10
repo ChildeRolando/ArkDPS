@@ -808,5 +808,366 @@
       }
     },
     "scope": "R3 registration guard repair; fixtures do not grant runtime_ready. M1 warm cache business evidence is historical; no M2/terminal/ARK39 claim."
+  },
+  "process_start_coverage_repair": {
+    "review_head_sha": "1b9cf853510f0ef4d94be5de2312d541cc3b02c5",
+    "finding": "R4",
+    "scope": "Per-round host process-start coverage repair; native ownership and frozen admission remain separate. Fixtures grant no runtime_ready.",
+    "captured_utc": "2026-12-10T10:43:00.928508+00:00",
+    "code_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "acceptance/local_runtime/host_direct_observation.ps1": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "acceptance/local_runtime/sdk_route_client.py": "236b08c38bd9f927d03939d98597b6bab12c4ed5efd09002788b0a3383619557",
+      "tests/test_sdk_host_verdict.py": "578c7797f309d1efb8b5390506d9b42a3bcadc36f2a729d8da9e59a378247019",
+      "tests/test_sdk_route_observer.py": "0be56f362793faaa4b17f234def98ac853590c5eb3bdbe833a23a402b4b27075"
+    },
+    "normalized_lf_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "6163d21c1e73623eb173dae4f50adcac4962c7ef30af6dc5628b0030f38e229c",
+      "acceptance/local_runtime/host_direct_observation.ps1": "d15c10f58c69c1292f575214b2ae491c1bb949c1a6ce4080cba8e0d666eb43de",
+      "acceptance/local_runtime/sdk_route_client.py": "9d2d279c385e8418f37bb41141171f6e09d1ae08f0182e0a74e5a738460eace8",
+      "tests/test_sdk_host_verdict.py": "708a4de31acdfc1b05a4fd16713d5b1fe1a25c14497948e4b64105965bf0d7e1",
+      "tests/test_sdk_route_observer.py": "1fda0be07de0c9933d2a38d25447bda66842b301b5484f8127ba92cc534e1938"
+    },
+    "baseline_negative": {
+      "head_sha": "1b9cf853510f0ef4d94be5de2312d541cc3b02c5",
+      "host_exit": 0,
+      "sdk_accepted": true,
+      "child": {
+        "pid": 50696,
+        "exit": 0,
+        "elapsed_ms": 14.999999984866008,
+        "birth_filetime": "134413726492044073",
+        "exit_filetime": "134413726492172679",
+        "lifetime_ms": 12.8606
+      }
+    },
+    "fixtures": {
+      "short_unregistered": {
+        "result_sha256": "902e7246a6ed9c868b787ba0e046c109b72ff736b35eebf1d4495a9bc04ecd4c",
+        "root_pid": 57336,
+        "root_birth_filetime": "134413729065088139",
+        "child": {
+          "pid": 56364,
+          "exit": 0,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729066882038",
+          "exit_filetime": "134413729067032311",
+          "lifetime_ms": 15.0273
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729065018698",
+          "root_pid": 57336,
+          "root_birth_filetime": "134413729065088139",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": false
+        },
+        "unresolved_descendants": {
+          "56364": "process_start_identity_unavailable: The parameter is incorrect"
+        },
+        "unregistered_descendants": {}
+      },
+      "short_registered": {
+        "result_sha256": "768cd779c011f88d31c79d188158e752062e761f0df1bc40e8ee62c1e2ef704a",
+        "root_pid": 31320,
+        "root_birth_filetime": "134413729074581643",
+        "child": {
+          "pid": 5096,
+          "exit": 0,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729076630988",
+          "exit_filetime": "134413729076784288",
+          "lifetime_ms": 15.33
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729074519744",
+          "root_pid": 31320,
+          "root_birth_filetime": "134413729074581643",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": false
+        },
+        "unresolved_descendants": {
+          "5096": "process_start_identity_unavailable: The parameter is incorrect"
+        },
+        "unregistered_descendants": {}
+      },
+      "registered": {
+        "result_sha256": "ffe975624c40ba593220238a9dfcec3f8d10f92c92683aec54d51e77bc69eb9d",
+        "root_pid": 32240,
+        "root_birth_filetime": "134413729084420123",
+        "child": {
+          "pid": 2432,
+          "exit": 0,
+          "elapsed_ms": 280.99999998812564,
+          "birth_filetime": "134413729086205389",
+          "exit_filetime": "134413729088965031",
+          "lifetime_ms": 275.9642
+        },
+        "host_exit": 0,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729084356336",
+          "root_pid": 32240,
+          "root_birth_filetime": "134413729084420123",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": true
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {}
+      },
+      "unregistered": {
+        "result_sha256": "5279a3df8b9467c29d33f3ec33b691c1b2f4df7bd72378b8b51239e5b7efe2b9",
+        "root_pid": 47772,
+        "root_birth_filetime": "134413729096803932",
+        "child": {
+          "pid": 45568,
+          "exit": 0,
+          "elapsed_ms": 280.99999998812564,
+          "birth_filetime": "134413729098788199",
+          "exit_filetime": "134413729101438944",
+          "lifetime_ms": 265.0745
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729096747232",
+          "root_pid": 47772,
+          "root_birth_filetime": "134413729096803932",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": true
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {
+          "45568": "image_not_registered"
+        }
+      },
+      "missing_event": {
+        "result_sha256": "1c5665b236f4858888d68ebee1f698d85538059371916846a1622dbe2740f30d",
+        "root_pid": 39536,
+        "root_birth_filetime": "134413729109004259",
+        "child": {
+          "pid": 45564,
+          "exit": 0,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729111038682",
+          "exit_filetime": "134413729111201249",
+          "lifetime_ms": 16.2567
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729108930274",
+          "root_pid": 39536,
+          "root_birth_filetime": "134413729109004259",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": false
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {}
+      },
+      "active_child": {
+        "result_sha256": "85750b8858bd742c16313a6831f13f069f218f84e1a2232e3ea8fc08aa73cd0f",
+        "root_pid": 46232,
+        "root_birth_filetime": "134413729119611425",
+        "child": {
+          "pid": 51500,
+          "exit": null,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729121721021",
+          "exit_filetime": "0",
+          "lifetime_ms": null
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 1,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729119553370",
+          "root_pid": 46232,
+          "root_birth_filetime": "134413729119611425",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 2,
+          "complete": false
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {}
+      },
+      "grandchild": {
+        "result_sha256": "75eceb5c5a23abfc219e287bc4b0fb3d7d3fcce8330155434c72f63d7da0e411",
+        "root_pid": 57116,
+        "root_birth_filetime": "134413729150225841",
+        "child": {
+          "pid": 54324,
+          "exit": 0,
+          "elapsed_ms": 156.00000001722947,
+          "birth_filetime": "134413729152363208",
+          "exit_filetime": "134413729153848325",
+          "lifetime_ms": 148.5117
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729150159367",
+          "root_pid": 57116,
+          "root_birth_filetime": "134413729150225841",
+          "total_processes": 4,
+          "observed_starts": 4,
+          "active_processes": 0,
+          "complete": true
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {
+          "54324": "image_not_registered",
+          "56520": "image_not_registered"
+        }
+      }
+    },
+    "checks": [
+      {
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_host_verdict.py",
+          "tests/test_sdk_route_observer.py",
+          "tests/test_sdk_route_receipt_publication.py",
+          "tests/test_prepare_sdk_local_policy.py",
+          "tests/test_sdk_synthetic_identity.py",
+          "tests/test_sdk_import_compatibility.py",
+          "tests/test_local_runtime_client_payload.py",
+          "tests/test_local_runtime_first_hop.py",
+          "tests/test_local_runtime_protocol.py",
+          "tests/test_local_runtime_service_resources.py",
+          "tests/test_no_legacy_tk.py",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "runtime/r4-final-source"
+        ],
+        "exit_code": 0,
+        "stdout": "........................................................................ [ 39%]\n........................................................................ [ 78%]\n........................................                                 [100%]\n184 passed in 42.11s\n"
+      },
+      {
+        "command": "Windows PowerShell 5.1 host_direct_observation.ps1 -Mode SelfTest (windows_powershell_env)",
+        "exit_code": 0,
+        "result_sha256": "f8762d6518e8056f7c912857adc71d455cd2ffca5002982d1769e9f90521eea2"
+      },
+      {
+        "command": "Windows PowerShell 5.1 AST parse and Add-Type host_direct_native.cs",
+        "exit_code": 0
+      },
+      {
+        "command": "git diff --check",
+        "exit_code": 0
+      }
+    ],
+    "mutations": [
+      {
+        "mutation": "host_accounting",
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_host_verdict.py::test_process_start_accounting_covers_between_snapshot_children[missing_event]",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "D:\\AgentWorkspaces\\Multica\\desktop-api.multica.ai\\arkdps-978bc1f63163\\ark-50-396ad448bbc5\\workdir\\ArkDPS\\runtime\\r4-checks\\host_accounting"
+        ],
+        "exit_code": 1,
+        "caught": true
+      },
+      {
+        "mutation": "sdk_coverage",
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_route_observer.py::test_local_ready_requires_same_round_host_process_verdict[incomplete_coverage]",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "D:\\AgentWorkspaces\\Multica\\desktop-api.multica.ai\\arkdps-978bc1f63163\\ark-50-396ad448bbc5\\workdir\\ArkDPS\\runtime\\r4-checks\\sdk_coverage"
+        ],
+        "exit_code": 1,
+        "caught": true
+      }
+    ],
+    "frozen_plan": {
+      "run_id": "df7660ab-b631-4ca2-9ca6-70eae9ecebdd",
+      "plan_sha256": "bffbf5d8aefeffddcb28873ff2e3545d203e8b3cc9dbe0d5e22f012bbb0c4644",
+      "observer_sha256": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "native_sha256": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "allowed_child_images": {
+        "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+        "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+        "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e"
+      },
+      "client_input_checks": {
+        "Arknights.exe": true,
+        "GameAssembly.dll": true,
+        "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": true,
+        "UnityPlayer.dll": true,
+        "ArknightsBase.dll": true,
+        "hgsdk.dll": true,
+        "U8SDK.dll": true,
+        "PlatformProcess.exe": true,
+        "QtWebEngineProcess.exe": true,
+        "CefView/CefViewWing.exe": true,
+        "Arknights_Data/boot.config": true,
+        "UnityPlayer.pdb": true,
+        "U8Data/config/config.gryph": true,
+        "U8Data/config/config.bin": true,
+        "U8Data/config/u8ExtraConfig.bin": true,
+        "sdkdata/sdk_hgsdk_config.gryph": true,
+        "sdkdata/sdk_hgsdk_config.bin": true
+      },
+      "preflight_exit": 1,
+      "reason": "An Arknights client is already present.",
+      "existing_client_pid": 44108,
+      "attempt_created": false
+    },
+    "change_control": {
+      "owner": "acceptance/local_runtime host and SDK receipt gate",
+      "invariant": "No process-tree readiness from snapshots alone; start coverage, native identity and frozen registration must all verify.",
+      "traceability": "Creation notifications plus independent cumulative job accounting, tied to same retained root birth and plan.",
+      "recovery": "No child termination authority. No kill-on-close or global changes. Active descendants cause failure.",
+      "abstractions": "ProcessStarts extends the existing host native observer only; no product or shared-provider abstraction."
+    },
+    "limitations": [
+      "Existing foreign client prevented any new game launch. No new game runtime_ready receipt.",
+      "CreateProcess suspended/job-before-resume launch is validated with owned Windows fixtures, not a fresh game process in this repair.",
+      "Historical 648cc1bb business consumption remains unmodified; old host records cannot grant new readiness.",
+      "No M2 isolation, normal terminal result, rendered lobby, cold resource or ARK39 coexistence claim."
+    ]
   }
 }

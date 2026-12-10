@@ -11,7 +11,8 @@ from acceptance.local_runtime.prepare_sdk_route import windows_powershell_env
 
 
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell 5.1 owner')
-SOURCE = Path(__file__).resolve().parents[1] / 'acceptance/local_runtime/host_direct_observation.ps1'
+SOURCE = Path(os.environ.get('SDK_HOST_VERDICT_SOURCE',
+    str(Path(__file__).resolve().parents[1] / 'acceptance/local_runtime/host_direct_observation.ps1')))
 
 
 def owner_script(tmp_path, body):
@@ -23,9 +24,9 @@ Set-StrictMode -Version Latest
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw 'owner parse error' }
-foreach ($name in @('Get-ObservationExitCode','Convert-PidIssues','Write-Receipt','Get-Failure','Assert-FileHash','Assert-PlainPath','Get-AllowedChildImages')) {
+foreach ($name in @('Get-ObservationExitCode','Convert-PidIssues','Write-Receipt','Get-Failure','Assert-FileHash','Assert-PlainPath','Get-AllowedChildImages','Find-Children','Receive-ProcessStarts','Complete-ProcessStarts')) {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
-    . ([scriptblock]::Create($fn.Extent.Text))
+    if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
 $private=Join-Path $RunRoot 'private'
 [IO.Directory]::CreateDirectory($private) | Out-Null
@@ -52,7 +53,8 @@ try {
     Start-Sleep -Milliseconds 500
     if (!$sdkController.WaitForExit(5000)) { throw 'controller timeout' }
     $code=$sdkController.ExitCode
-    $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=$code}
+    $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=$code
+        process_start_coverage=@{complete=$true}}
     @{controller_exit=$code; host_exit=(Get-ObservationExitCode $receipt)} | ConvertTo-Json -Compress
 } finally { $sdkController.Dispose() }
 ''')
@@ -123,7 +125,9 @@ def test_host_process_record_controls_sdk_verdict(tmp_path, unknown_child):
     result = owner_script(tmp_path, '''
 $plan=@{run_id='owned-run'}; $PlanSha256=('a'*64)
 $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@()
-    root=@{pid=5160; birth_filetime=123}; unresolved_descendants=@{}; unregistered_descendants=@{}}
+    root=@{pid=5160; birth_filetime=123}; unresolved_descendants=@{}; unregistered_descendants=@{}
+    process_start_coverage=@{source='job_completion_port_and_accounting'; complete=$true; root_pid=5160; armed_filetime='122'
+        root_birth_filetime='123'; total_processes=1; observed_starts=1; active_processes=0}}
 ''' + ("$receipt.unresolved_descendants=@{'36548'='native_parent_birth_or_image_mismatch'}\n" if unknown_child else '') + '''
 $text=[IO.File]::ReadAllText($Source)
 $begin=$text.IndexOf("Write-Receipt 'host-process-check.json'")
@@ -187,7 +191,10 @@ try {
     $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=0
         root=@{pid=$root.Pid; birth_filetime=$root.Born}
         unresolved_descendants=(Convert-PidIssues $issues)
-        unregistered_descendants=(Convert-PidIssues $unregistered)}
+        unregistered_descendants=(Convert-PidIssues $unregistered)
+        process_start_coverage=@{source='job_completion_port_and_accounting'; complete=$true; root_pid=$root.Pid
+            armed_filetime=[string]($root.Born-1); root_birth_filetime=[string]$root.Born
+            total_processes=$owned.Count; observed_starts=$owned.Count; active_processes=0}}
     $text=[IO.File]::ReadAllText($Source)
     $begin=$text.IndexOf("Write-Receipt 'host-process-check.json'")
     $end=$text.IndexOf('if (-not $sdkController.WaitForExit', $begin)
@@ -233,3 +240,116 @@ try {
     assert result['accepted'] is (fault is None), result
     if fault is None:
         assert result['count'] == 1 and result['digest'] == 'a' * 64
+
+
+@pytest.mark.parametrize('case', ['short_unregistered', 'short_registered', 'registered', 'unregistered',
+                                  'missing_event', 'active_child', 'grandchild'])
+def test_process_start_accounting_covers_between_snapshot_children(tmp_path, case):
+    # The parent waits for a gate so the first snapshot has no child. The short
+    # child finishes before the next snapshot, just like review R4's reproducer.
+    (tmp_path / 'parent.py').write_text('''
+import ctypes, json, os, pathlib, subprocess, sys, time
+base = pathlib.Path(__file__).parent
+(base / 'ready').touch()
+while not (base / 'go').exists(): time.sleep(.005)
+mode = (base / 'case').read_text()
+code = 'import time; time.sleep(20)' if mode == 'active_child' else 'pass'
+if mode in ('registered', 'unregistered'): code = 'import time; time.sleep(.2)'
+if mode == 'grandchild':
+    code = 'import subprocess,sys; subprocess.run([sys.executable,"-c","pass"])'
+before = time.monotonic()
+command = [os.environ['ComSpec'], '/d', '/c', 'exit', '0'] if mode.startswith('short_') or mode == 'missing_event' else [sys.executable, '-c', code]
+child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+(base / 'child-pid').write_text(str(child.pid))
+if mode != 'active_child': child.wait()
+times = [ctypes.c_ulonglong() for _ in range(4)]
+query_times = ctypes.WinDLL('kernel32', use_last_error=True).GetProcessTimes
+query_times.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+if not query_times(int(child._handle), *(ctypes.byref(t) for t in times)): raise ctypes.WinError(ctypes.get_last_error())
+(base / 'child-result.json').write_text(json.dumps({'pid': child.pid,
+    'exit': child.poll(), 'elapsed_ms': (time.monotonic()-before)*1000,
+    'birth_filetime': str(times[0].value), 'exit_filetime': str(times[1].value),
+    'lifetime_ms': (times[1].value-times[0].value)/10000 if times[1].value else None}))
+while not (base / 'finish').exists(): time.sleep(.005)
+''')
+    (tmp_path / 'case').write_text(case)
+    result = owner_script(tmp_path, '''
+Add-Type -Path (Join-Path (Split-Path $Source) 'host_direct_native.cs')
+$text=[IO.File]::ReadAllText($Source)
+$mode=[IO.File]::ReadAllText((Join-Path $RunRoot 'case'))
+$capture=$null; $process=$null; $fixtureChild=$null; $owned=@{}; $issues=@{}; $unregistered=@{}; $allowed=@{}
+$allowed[$Python]=(Get-FileHash -LiteralPath $Python).Hash
+if ($mode -in @('short_unregistered','unregistered','grandchild')) { $allowed=@{} }
+if ($mode -in @('short_registered','missing_event')) {
+    $allowed[$env:ComSpec]=(Get-FileHash -LiteralPath $env:ComSpec).Hash
+}
+$console=Join-Path $env:SystemRoot 'System32/conhost.exe'
+$allowed[$console]=(Get-FileHash -LiteralPath $console).Hash
+try {
+    if ($text.Contains('$processStarts.Launch')) {
+        $capture=[Ark40M1.ProcessStarts]::new()
+        $process=$capture.Launch($Python, ('"'+(Join-Path $RunRoot 'parent.py')+'"'), $RunRoot, $true)
+    } else {
+        $process=Start-Process $Python -WindowStyle Hidden -PassThru -ArgumentList ('"'+(Join-Path $RunRoot 'parent.py')+'"')
+    }
+    $root=[Ark40M1.Native]::FromLaunch($process.SafeHandle); $owned.Add($root.Pid,$root)
+    $until=[DateTime]::UtcNow.AddSeconds(5)
+    while (!(Test-Path (Join-Path $RunRoot 'ready'))) {
+        if ([DateTime]::UtcNow -gt $until) {throw 'fixture parent timeout'}
+        Start-Sleep -Milliseconds 10
+    }
+    Find-Children $owned $issues $allowed $unregistered
+    $initial=@($owned.Values | Where-Object {$_.Image -ieq $Python -and $_.Pid -ne $root.Pid})
+    if ($capture) { Receive-ProcessStarts $capture $owned $issues $allowed $unregistered }
+    [IO.File]::WriteAllText((Join-Path $RunRoot 'go'),'go')
+    while (!(Test-Path (Join-Path $RunRoot 'child-result.json'))) {
+        if ([DateTime]::UtcNow -gt $until) {throw 'fixture child timeout'}
+        if ($capture -and $mode -in @('registered','unregistered','grandchild','active_child')) {
+            Receive-ProcessStarts $capture $owned $issues $allowed $unregistered
+        }
+        Start-Sleep -Milliseconds 1
+    }
+    $childResult=Get-Content (Join-Path $RunRoot 'child-result.json') -Raw | ConvertFrom-Json
+    if ($mode -eq 'active_child') { $fixtureChild=Get-Process -Id $childResult.pid; $null=$fixtureChild.Handle }
+    $finalSnapshot=@([Ark40M1.Native]::Snapshot() | Where-Object {$_.Pid -eq $childResult.pid})
+    if ($capture -and $mode -eq 'missing_event') {
+        # Lose a real queued start deliberately. Cumulative accounting must expose
+        # the gap even though both snapshots are empty.
+        foreach ($event in $capture.Drain()) {if ($event.Process) {$event.Process.Dispose()}}
+    }
+    [IO.File]::WriteAllText((Join-Path $RunRoot 'finish'),'finish')
+    if (!$process.WaitForExit(3000)) {throw 'fixture parent did not exit'}
+    $coverage=$null
+    if ($capture) { $coverage=Complete-ProcessStarts $capture $root $owned $issues $allowed $unregistered }
+    Find-Children $owned $issues $allowed $unregistered
+    $plan=@{run_id='owned-run'}; $PlanSha256=('a'*64)
+    $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=0
+        root=@{pid=$root.Pid; birth_filetime=$root.Born}
+        unresolved_descendants=(Convert-PidIssues $issues); unregistered_descendants=(Convert-PidIssues $unregistered)
+        process_start_coverage=$coverage}
+    $begin=$text.IndexOf("Write-Receipt 'host-process-check.json'")
+    $end=$text.IndexOf('if (-not $sdkController.WaitForExit', $begin)
+    . ([scriptblock]::Create($text.Substring($begin, $end-$begin)))
+    @{host_exit=(Get-ObservationExitCode $receipt); initial_children=$initial.Count
+        final_snapshot_children=$finalSnapshot.Count; child=$childResult; root_pid=$root.Pid; root_birth=[string]$root.Born
+        process_check=(Get-Content (Join-Path $private 'host-process-check.json') -Raw | ConvertFrom-Json)} |
+        ConvertTo-Json -Depth 10 -Compress
+} finally {
+    if ($fixtureChild) {if (!$fixtureChild.HasExited) {$fixtureChild.Kill(); $null=$fixtureChild.WaitForExit(3000)}; $fixtureChild.Dispose()}
+    if ($process) {if (!$process.HasExited) {$process.Kill(); $null=$process.WaitForExit(3000)}; $process.Dispose()}
+    foreach ($member in $owned.Values) {$member.Dispose()}
+    if ($capture) {$capture.Dispose()}
+}
+''')
+    (tmp_path / 'observed-result.json').write_text(json.dumps(result, indent=2))
+    assert result['initial_children'] == 0, result
+    if case.startswith('short_'):
+        assert result['final_snapshot_children'] == 0 and result['child']['exit'] == 0, result
+        assert 0 <= result['child']['lifetime_ms'] < 125, result
+    from acceptance.local_runtime.sdk_route_client import host_process_verified
+    # Even a registered short process fails when its native birth/image/parent
+    # cannot be recovered; an empty snapshot can never grant ready.
+    accepted = case == 'registered'
+    assert result['host_exit'] == int(not accepted), result
+    assert host_process_verified({'host_process_check': result['process_check'], 'run_id': 'owned-run',
+        'plan_sha256': 'a' * 64, 'root': {'pid': result['root_pid'], 'created': result['root_birth']}}) is accepted, result

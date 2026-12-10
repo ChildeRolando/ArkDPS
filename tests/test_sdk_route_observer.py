@@ -327,7 +327,10 @@ def business_receipt():
             'run_id': 'owned-run', 'plan_sha256': 'a' * 64, 'root': {'pid': 5160, 'created': '123'},
             'host_process_check': {'run_id': 'owned-run', 'plan_sha256': 'a' * 64,
                 'root': {'pid': 5160, 'birth_filetime': 123}, 'root_only_stop': 'exit_confirmed',
-                'unresolved_descendants': {}, 'unregistered_descendants': {}, 'exit_code': 0}}
+                'unresolved_descendants': {}, 'unregistered_descendants': {}, 'exit_code': 0,
+                'process_start_coverage': {'source': 'job_completion_port_and_accounting', 'complete': True,
+                    'root_pid': 5160, 'root_birth_filetime': '123', 'armed_filetime': '122', 'total_processes': 1,
+                    'observed_starts': 1, 'active_processes': 0}}}
 
 
 def test_local_ready_requires_business_consumption_not_measurement_alone():
@@ -340,7 +343,9 @@ def test_local_ready_requires_business_consumption_not_measurement_alone():
 
 
 @pytest.mark.parametrize('fault', ['missing', 'run', 'plan', 'pid', 'birth', 'root_alive',
-                                  'unresolved', 'unregistered', 'missing_registration', 'failed', 'null_exit', 'false_exit'])
+                                  'unresolved', 'unregistered', 'missing_registration', 'failed', 'null_exit', 'false_exit',
+                                  'missing_coverage', 'incomplete_coverage', 'coverage_pid', 'coverage_birth',
+                                  'missing_event', 'active_process', 'empty_count', 'late_arm', 'missing_arm', 'false_active'])
 def test_local_ready_requires_same_round_host_process_verdict(fault):
     from acceptance.local_runtime.sdk_route_client import local_ready_evidence
     receipt = business_receipt()
@@ -357,6 +362,16 @@ def test_local_ready_requires_same_round_host_process_verdict(fault):
     if fault == 'failed': check['exit_code'] = 1
     if fault == 'null_exit': check['exit_code'] = None
     if fault == 'false_exit': check['exit_code'] = False
+    if fault == 'missing_coverage': check.pop('process_start_coverage')
+    if fault == 'incomplete_coverage': check['process_start_coverage']['complete'] = False
+    if fault == 'coverage_pid': check['process_start_coverage']['root_pid'] += 1
+    if fault == 'coverage_birth': check['process_start_coverage']['root_birth_filetime'] = '124'
+    if fault == 'missing_event': check['process_start_coverage']['observed_starts'] = 0
+    if fault == 'active_process': check['process_start_coverage']['active_processes'] = 1
+    if fault == 'empty_count': check['process_start_coverage']['total_processes'] = 0
+    if fault == 'late_arm': check['process_start_coverage']['armed_filetime'] = '124'
+    if fault == 'missing_arm': check['process_start_coverage'].pop('armed_filetime')
+    if fault == 'false_active': check['process_start_coverage']['active_processes'] = False
     verdict = local_ready_evidence(receipt, normal_game_startup=True)
     assert not verdict['runtime_ready'] and not verdict['owned_process_tree_verified']
 
