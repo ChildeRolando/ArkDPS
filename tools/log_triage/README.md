@@ -22,8 +22,7 @@ start-triage.cmd
 python tools\log_triage\cli.py watch
 ```
 
-Ctrl+C 停止。启动时先读 `triage.config.json`，默认盯当前安装包的
-`collector\runtime\captures`。换发行包后要改这个文件里的 `captures`。
+Ctrl+C 停止。启动时先读 `triage.config.json`，默认在当前用户桌面发现发行包。可用 `ARKDPS_TRIAGE_CONFIG` 指向本机 JSON 配置，以 `captures` 指定目录、以 `database` 指定已有数据库。Windows 未指定数据库时使用 `%LOCALAPPDATA%\ArkDPS-Triage\triage.db`。
 
 首次想导入已有分片（不启动常驻）：
 
@@ -39,7 +38,7 @@ python tools\log_triage\cli.py import
 python tools\log_triage\gui.py --open
 ```
 
-同一个进程里跑采集监视和分析器，并在 `http://127.0.0.1:8765/` 提供本地控制台。它只是
+同一个进程里运行采集监视；启用摘要标注后也会启动分析器，并在 `http://127.0.0.1:8765/` 提供本地控制台。它只是
 开发诊断界面，不是 `AGENTS.md` 里的 WPF 产品 UI；除 Python 标准库外没有依赖，前端是
 `static/` 下的原生 HTML/CSS/JS，不引 CDN 或外部字体，离线可用。Ctrl+C 同时停止监视、
 分析器和 HTTP 服务。
@@ -145,12 +144,7 @@ ArkDPS 日志分诊
 
 ### 发现的范围与代价
 
-默认只搜这四处，其它位置不扫：
-
-- `~/Desktop`（C 盘桌面）
-- `E:\Desktop`
-- `D:\AgentWorkspaces\Multica\desktop-api.multica.ai`（multica 工作目录）
-- `E:\文档\ChatGPT\ArkDPS`（claude / codex 工作目录）
+默认扫描当前用户的桌面。用本机 `discover_roots` 指定其他构建目录。
 
 发现分两级：先在**浅层**（3 层）找出像 ArkDPS 构建的目录——名字里带 arkdps，或直接
 含有 `collector/`；然后只在候选目录**内部**做 8 层深搜，找 `collector/runtime/captures`。
@@ -158,39 +152,25 @@ ArkDPS 日志分诊
 的构建里进行，所以给得宽。扫到构建根后整棵子树直接剪掉——下面全是嵌入式 Python 和桌面
 程序，日志已经在手上了。
 
-每个起点有独立的**时间预算**（默认 8 秒，`discover_seconds` 可调），并且并行扫描，
-整个发现固定控制在 **10 秒以内**：两个桌面起点各几百毫秒，ChatGPT 工作目录约 6.5 秒，
-multica 工作目录下几百个任务 checkout 扫不完，但不会拖住其它起点。前 3 层按修改时间从新
-到旧遍历，所以万一真的超时，先扫到的是最近的构建，被截掉的是最旧的那批。超时会列出
-**是哪个起点没扫完**——静默漏掉一个旧构建和它不存在看起来是一样的，那不行。确实需要
-完整扫 multica 就把 `discover_seconds` 调大（整棵树约 18 秒，会突破 10 秒上限）。
+每个起点有独立的时间预算（默认 8 秒，`discover_seconds` 可调）。多个起点并行扫描；超时会列出未扫完的起点。
 
 用 `discover --roots <目录>...` 可以另指定起点，但别直接指向整个盘：扫一个大盘要几分钟，
 菜单等于没用。
 
 ### 多个目录同时监视
 
-目录之间完全独立：偏移按「构建名 + 文件名」分别记录，数据库里的 `part` 标识也带构建名。
-两个构建产出同名分片（同名 run、同 part 号）是常态，若只按文件名去重，后一个会被当成
-"已读过"而整份丢弃——实测用两个假构建验证过这一点。
+工具按已登记采集目录和分片文件名生成 `part`，同名构建和同名分片也能分别检索。每条记录在分片内以行号定位，SHA-256 用于校验原文。把分片移到新目录或改名，会形成新的来源位置。
 
 ## 已有日志与重复扫描
 
-采集目录里已存在的文件**会被扫描**：一个全新数据库指向真实 `captures/` 目录，一次
-跑完能读到全部 8,055 条。第二次运行不会再读，因为偏移已经存了。
-
-去重有两层：偏移记录「读到哪」，`raw` 表对 `(part, line_no)` 唯一约束兜底。所以文件
-被改名、数据库被重建、目录被搬走之后，用 `import --rescan` 从头重读是安全的——已入库
-的记录会被唯一约束挡掉，不会重复。
+首次导入从已有分片的开头扫描，之后从已保存的偏移继续。`import --rescan` 可按当前规则重算同一来源已读过的行。同一分片的同一行再次命中时沿用已有记录。旧库遗漏的位置需要有原始分片才能找回。
 
 记录还带 `log_time`（来自日志自身的 `utc`）。实测只有少数记录带时间戳（一次 8,055 条里
 238 条），所以它用于排序与排查，不作为去重的唯一依据。
 
 ## 数据库在哪
 
-**不在仓库里。** 采集日志每分钟 61 MB、`kept` 预算到 10 GB，放在工作树里会让 git、
-备份和磁盘清理都很难受。`triage.config.json` 的 `database` 是绝对路径，指向仓库之外的
-独立目录；换机器只改这一行。`triage.db` 与 `ALERT.json` 不进版本库。
+Windows 默认使用当前账户的 `%LOCALAPPDATA%\ArkDPS-Triage\triage.db`。已有数据库可在本机配置的 `database` 字段填入原路径，通过 `ARKDPS_TRIAGE_CONFIG` 指定该配置；需要重扫的历史目录列入 `captures`。`triage.db` 与 `ALERT.json` 都保存在数据目录中。
 
 ## 拿筛选结果做进一步分析
 
@@ -227,12 +207,12 @@ raw = zlib.decompress(body)          # 原始行，可校验 sha256(raw) == sha
 
 ### Claude Code
 
-在 `C:\Users\Roland\.claude.json` 的顶层 `mcpServers` 加：
+在 `~/.claude.json` 的顶层 `mcpServers` 加：
 
 ```json
 "arkdps-log-triage": {
   "type": "stdio",
-  "command": "F:/Code/python/python.exe",
+  "command": "<Python 解释器绝对路径>",
   "args": ["<仓库>/tools/log_triage/mcp_server.py"],
   "env": {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 }
@@ -277,60 +257,17 @@ python tools\log_triage\cli.py rules            # 列出当前规则
 python tools\log_triage\cli.py budget           # 立即执行一次清理
 ```
 
-## 模型作为流水线一环
+## 可选的模型摘要标注
 
-无人值守时，`watch` 会在后台线程里把「规则命中但还没被判定」的事件组交给一个**调查型
-Agent**：它跑在仓库里，允许读文件、Grep 代码、查分诊数据库，先读
-[事件语义表](../../docs/log-event-semantics.md) 和运行时文档，再看 seed 前后的原始 JSON，
-最后给出标签（`root-cause` / `signal` / `noise` / `unknown`）、置信度和证据。
-一次可能要几分钟。这不是 5 秒级的摘要分类：只给模型一段压缩摘要，它连项目在做什么、
-每条事件意味着什么都不清楚，标签没有意义。
-
-**模型仍然不在采集的写入路径上。** 这是实测逼出来的：
-
-- 一次调查是分钟级，而爆发期采集 215 MB/分钟。同步调用会拖垮采集。
-- 手臂会因额度耗尽、超时、鉴权失败而不可用。如果它在写盘路径上，一次额度错误
-  就变成一次数据丢失。
-
-所以规则命中**先同步抄走**（证据永不丢），模型**事后异步**调查。模型挂了只丢标签，
-不丢记录：采集继续，记录仍按规则留存，只是标成「未经判定」。
-
-配置在 `triage.config.json` 的 `analysis` 段：
+默认在本机执行离线留存和查询。需要向模型服务发送数据时，在本机配置中显式设置：
 
 ```json
-"analysis": {
-  "enabled": true,
-  "arm": "claude",          // claude | codex | off
-  "model": "opus",
-  "timeout_seconds": 300,
-  "interval_seconds": 5,
-  "batch": 2,
-  "only_rules": []
-}
+{"analysis":{"enabled":true,"mode":"summary_only","arm":"claude","model":"opus"}}
 ```
 
-顶层的 `workspace` 是 Agent 的工作目录；留空时按 `tools/log_triage` 反推仓库根。
-Agent 只允许 `Read` / `Grep` / `Glob` / `Bash`，明确禁用写文件、编辑和联网，工具调用
-工具调用次数在提示词里约束（30 次以内）。`timeout_seconds` 是硬超时，超时会终止子进程并记为未判定。
+启用后，每个被选中事件的编号、运行、分片、行号、规则、信号、时间和上下文摘要会交给 Claude CLI 及其配置的模型服务。默认摘要最多 2,400 个字符；可能包含错误描述或标识符。原始数据库留在本机。旧版启用配置需要补上新模式才会恢复调用。
 
-分工是：`rules.json` 负责**尽量不漏**地捞候选（命中只表示值得留存，不表示确定是 bug），
-Agent 负责**调查**，给每个候选打标签并附上证据。所以 `only_rules` 默认是空列表——
-**空 = 每个留存事件组都送给 Agent**。填列表只是一个节流阀，在调用成本顶不住时才用；
-注意它会让名单外的规则静默地拿不到标签，新增规则也不会自动进入名单。分工如果反过来，
-只把已知根因的规则送模型，就等于在模型之前先按答案筛一遍，捞不到任何新故障。
-
-判定写回 `kept` 的 `agent_*` 列（标签、范围、理由、手臂、置信度、证据 JSON），
-**不删除任何记录**：判定成 `noise` 也只是标记，删除仍由 10 GB 预算按
-「已解决优先、最旧优先」决定。
-
-### 两个实测坑
-
-- **prompt 必须走 stdin，不能作为命令行参数。** 含中文的多行 prompt 经过
-  Windows 的 `.cmd` 包装会被截断，模型会回答「你只发了指令、没有日志」。
-- **工作目录和工具必须显式限定。** 早期版本用空目录加禁用工具，是为了让模型别去
-  翻当前目录；现在反过来，必须让它读项目，但要固定 `cwd` 为仓库根，只开只读工具，
-  并在 prompt 里给足语义表和查询命令，否则它会自己乱找，把一次调查拖成十分钟。
-
+程序自行读取留存库生成摘要。模型子进程在空临时目录运行，关闭工具、自定义命令和 MCP。它只能根据提供的摘要返回标签、置信度与依据。主程序校验结果后写入标签列，用户仍可在本地 CLI、MCP 或 Web 查看原始上下文。需要允许外部模型服务接收这些字段才启用。旧版可执行通用 shell 的调查方式和 Codex 模型适配留在实验分支。
 
 ## 规则
 

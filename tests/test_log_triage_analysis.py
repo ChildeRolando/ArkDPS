@@ -110,7 +110,7 @@ def _fake_cli(tmp_path, reply):
         pathlib.Path(%r).write_text(prompt, encoding="utf-8")
         print(json.dumps({"result": %r}))
     ''') % (str(captured), reply), encoding="utf-8")
-    return [sys.executable, str(script)], captured
+    return [sys.executable, '-X', 'utf8', str(script)], captured
 
 
 def test_arm_sends_the_prompt_on_stdin_not_argv(tmp_path, monkeypatch):
@@ -127,31 +127,39 @@ def test_arm_sends_the_prompt_on_stdin_not_argv(tmp_path, monkeypatch):
     assert decision["arm"] == "claude"
 
 
-def test_arm_points_the_agent_at_the_project_and_the_seed(tmp_path, monkeypatch):
+def test_arm_sends_seed_and_summary_from_an_empty_working_directory(tmp_path, monkeypatch):
     reply = '{"tag":"signal","keep":true,"before":10,"after":5,"reason":"ok"}'
     command, captured = _fake_cli(tmp_path, reply)
-    monkeypatch.setattr(arm_mod, "_claude_command", lambda *args, **kwargs: command)
-    arm = arm_mod.Arm(name="claude", database=r"D:\triage.db")
-    seed = {"id": 200, "run": "wpf-20261208", "rule": "lifecycle-entered-gap",
-            "line_no": 441, "kind": "lifecycle_state", "utc": "2026-12-08T10:20:28"}
+    script = Path(command[-1])
+    script.write_text('import os\nassert not os.listdir()\n' + script.read_text(encoding='utf-8'),
+                      encoding='utf-8')
+    monkeypatch.setattr(arm_mod, "_claude_command", lambda *args: command)
+    arm = arm_mod.Arm(name="claude")
+    seed = {"id": 200, "run": "wpf-20261208", "rule": "lifecycle-entered-gap", "line_no": 441}
     assert arm.decide("0199 ...", seed=seed)["tag"] == "signal"
     sent = captured.read_text(encoding="utf-8")
-    for fragment in ("docs/log-event-semantics.md", "D:\\triage.db",
-                     "kept id: 200", "行号: 441", "context <kept id>"):
-        assert fragment in sent
+    assert "kept id: 200" in sent and "行号: 441" in sent and "0199 ..." in sent
+    assert str(ROOT) not in sent and str(tmp_path) not in sent
 
 
-def test_claude_command_grants_read_tools_and_denies_writes(monkeypatch):
-    monkeypatch.setattr(arm_mod.shutil, "which",
-                        lambda name: "claude.cmd" if name.startswith("claude") else None)
-    command = arm_mod._claude_command("opus")
-    assert command[-1] == "-p"
-    tools = command[command.index("--tools") + 1]
-    assert tools == "Read,Grep,Glob,Bash"
-    assert command[command.index("--allowedTools") + 1] == tools
-    denied = command[command.index("--disallowedTools") + 1]
-    assert "Write" in denied and "WebFetch" in denied
-    assert "--max-turns" not in command  # not supported by the installed CLI
+def test_model_cannot_request_a_shell_or_configured_mcp_tools(monkeypatch):
+    monkeypatch.setattr(arm_mod.shutil, "which", lambda _: "claude")
+    assert arm_mod._claude_command("opus & other") is None
+    assert arm_mod._claude_command("--help") is None
+    cmd = arm_mod._claude_command("opus")
+    assert cmd[cmd.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in cmd and "--safe-mode" in cmd
+    assert "--disable-slash-commands" in cmd and "--allowedTools" not in cmd
+    assert arm_mod.Arm(name="codex").available is False
+
+
+@pytest.mark.parametrize("analysis", [{}, {"enabled": True}, {"enabled": "false", "mode": "summary_only"}])
+def test_missing_or_legacy_consent_stays_offline(analysis, monkeypatch):
+    def unexpected(*args):
+        pytest.fail("offline startup attempted to resolve a provider")
+    monkeypatch.setattr(analyser_mod._arm, "_claude_command", unexpected)
+    analyser = analyser_mod.analyser_from_config({"analysis": analysis}, None)
+    assert not analyser.start()
 
 
 def test_arm_records_a_failure_when_the_model_replies_with_prose(tmp_path, monkeypatch):

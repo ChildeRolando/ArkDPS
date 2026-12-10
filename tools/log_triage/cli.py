@@ -39,8 +39,7 @@ DEFAULT_CONFIG = {
     'captures': [],
     'discover_roots': None,
     'discover_seconds': 8.0,
-    'workspace': None,
-    'database': 'triage.db',
+    'database': None,
     'poll_seconds': 10.0,
     'raw_seconds': _db.RAW_SECONDS_DEFAULT,
     'alert_bytes': _db.ALERT_BYTES_DEFAULT,
@@ -53,8 +52,10 @@ DEFAULT_CONFIG = {
 
 def load_config(explicit=None):
     """Read ``triage.config.json``; fall back to built-in defaults."""
-    path = Path(explicit) if explicit else _HERE / CONFIG_NAME
+    local = explicit or os.environ.get('ARKDPS_TRIAGE_CONFIG')
+    path = Path(local) if local else _HERE / CONFIG_NAME
     config = dict(DEFAULT_CONFIG)
+    data = {}
     if path.is_file():
         data = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(data, dict):
@@ -83,10 +84,11 @@ def load_config(explicit=None):
         if isinstance(roots, str):
             roots = [roots]
         config['discover_roots'] = [resolve(item) for item in roots if item]
-    config['database'] = resolve(config['database'])
-    config['rules'] = resolve(config['rules'])
-    if config.get('workspace'):
-        config['workspace'] = resolve(config['workspace'])
+    local_data = os.environ.get('LOCALAPPDATA') or os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share'
+    config['database'] = (resolve(config['database']) if config['database']
+                          else str(Path(local_data) / 'ArkDPS-Triage' / 'triage.db'))
+    # A local config may override the rules; omitted rules use the shipped file.
+    config['rules'] = resolve(config['rules']) if 'rules' in data else str(_HERE / 'rules.json')
     return config
 
 
@@ -622,8 +624,7 @@ def build_parser():
 
     disc = sub.add_parser('discover', help='列出自动发现的采集目录')
     disc.add_argument('--roots', nargs='+',
-                      help='搜索起点（默认 C/E 盘桌面、multica 工作目录、'
-                           'E:\\文档\\ChatGPT\\ArkDPS）')
+                      help='搜索起点，默认当前用户桌面')
     disc.set_defaults(func=cmd_discover)
 
     status = sub.add_parser('status', help='打印一次当前状态（JSON）')

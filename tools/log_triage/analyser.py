@@ -145,15 +145,13 @@ def analyser_from_config(config, database, on_error=None):
     section = config.get('analysis') or {}
     if not isinstance(section, dict):
         raise ValueError('配置项 analysis 必须是对象')
-    enabled = section.get('enabled', True)
-    name = section.get('arm', 'claude')
-    if not enabled:
-        name = 'off'
+    # Older investigation configs granted shell access. Require explicit consent
+    # to this provider and the bounded summary format before sending any data.
+    enabled = section.get('enabled') is True and section.get('mode') == 'summary_only'
+    name = section.get('arm', 'claude') if enabled else 'off'
     arm = _arm.Arm(name=name, model=section.get('model', 'opus'),
-                   timeout=float(section.get('timeout_seconds',
-                                             _arm.DEFAULT_TIMEOUT)),
-                   workspace=section.get('workspace') or config.get('workspace'),
-                   database=config.get('database'), on_error=on_error)
+                   timeout=float(section.get('timeout_seconds', _arm.DEFAULT_TIMEOUT)),
+                   on_error=on_error)
     return Analyser(database, arm,
                     interval=float(section.get('interval_seconds', 5.0)),
                     batch=int(section.get('batch', 4)),

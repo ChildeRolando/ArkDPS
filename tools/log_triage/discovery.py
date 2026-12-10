@@ -295,25 +295,12 @@ def discover(roots, *, max_depth=None, budget_seconds=8.0, on_error=None,
     return entries, truncated
 
 
-#: Where this machine's builds live. Deliberately a fixed, small list: the
-#: user's desktops plus the agent working trees that unzip portable packages.
-#: Nothing else is searched, so startup stays predictable no matter how large
-#: the rest of the disk is. ``discover --roots`` or ``discover_roots`` in the
-#: config overrides it.
-DEFAULT_ROOTS = (
-    '~/Desktop',
-    'E:/Desktop',
-    'D:/AgentWorkspaces/Multica/desktop-api.multica.ai',
-    'E:/文档/ChatGPT/ArkDPS',
-)
+# Portable defaults. Additional scan roots are local configuration.
+DEFAULT_ROOTS = ('~/Desktop',)
 
 
 def default_roots():
-    """The four directories this machine keeps ArkDPS work in.
-
-    Only existing directories are returned, so a machine without the E: drive
-    simply gets a shorter list rather than errors.
-    """
+    """Return existing default scan roots."""
     roots = []
     for item in DEFAULT_ROOTS:
         path = Path(item).expanduser()

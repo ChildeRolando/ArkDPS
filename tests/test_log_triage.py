@@ -381,11 +381,12 @@ def test_config_resolves_relative_paths(tmp_path):
     assert Path(config["database"]) == tmp_path / "x.db"
 
 
-def test_shipped_config_points_at_the_installed_captures():
+def test_shipped_config_uses_local_storage_and_discovers_captures(tmp_path, monkeypatch):
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
     config = cli_mod.load_config(str(TOOL_DIR / "triage.config.json"))
-    assert config["captures"]
-    assert all(Path(path).as_posix().endswith("collector/runtime/captures")
-               for path in config["captures"])
+    assert config["captures"] == []
+    assert Path(config["database"]) == tmp_path / "ArkDPS-Triage" / "triage.db"
+    assert config["analysis"]["enabled"] is False
     assert config["raw_seconds"] == 1800
     assert config["alert_bytes"] == 6 * 1024 ** 3
     assert config["limit_bytes"] == 10 * 1024 ** 3
