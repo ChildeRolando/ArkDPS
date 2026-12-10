@@ -198,17 +198,43 @@ public:
             auto* snapshot = reinterpret_cast<volatile unsigned char*>(&lane->snapshot);
             for (std::size_t i=0;i<sizeof lane->snapshot;++i) snapshot[i]=0;
         }
+        // Allocate once on the worker. Keep only a low slot so the producer
+        // does not need expansion storage on first use of this optional cache.
+        if constexpr (sizeof(void*) >= sizeof(std::uint64_t)) {
+            const DWORD index=TlsAlloc();
+            if (index<TLS_MINIMUM_AVAILABLE) birth_slot_=index;
+            else if (index!=TLS_OUT_OF_INDEXES) TlsFree(index);
+        }
+    }
+    ~CaptureLanes() {
+        if (birth_slot_!=TLS_OUT_OF_INDEXES) TlsFree(birth_slot_);
     }
     void poison(LaneFault fault) noexcept {
         record_lane_fault(failure,fault,&terminal_failure);
     }
     Lane* current(bool entry_unavailable=false) noexcept {
-        FILETIME created{}, exited{}, kernel{}, user{};
-        if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
-            poison(entry_unavailable?LaneFault::entry_unavailable:LaneFault::thread_identity); return nullptr;
+        // Store the immutable FILETIME itself. A new OS thread starts empty
+        // even when its TID has been reused; lane ownership is checked below.
+        std::uint64_t birth=0;
+        if (birth_slot_!=TLS_OUT_OF_INDEXES) {
+            const auto last_error=GetLastError(); // TlsGetValue clears it.
+            birth=reinterpret_cast<std::uintptr_t>(TlsGetValue(birth_slot_));
+            SetLastError(last_error);
+        }
+        if (!birth) {
+            FILETIME created{}, exited{}, kernel{}, user{};
+            if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+                poison(entry_unavailable?LaneFault::entry_unavailable:LaneFault::thread_identity);
+                return nullptr;
+            }
+            birth=(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;
+            if (birth_slot_!=TLS_OUT_OF_INDEXES) {
+                const auto last_error=GetLastError();
+                TlsSetValue(birth_slot_,reinterpret_cast<void*>(static_cast<std::uintptr_t>(birth)));
+                SetLastError(last_error);
+            }
         }
         const auto tid=GetCurrentThreadId();
-        const auto birth=(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;
         for (auto& lane : lanes)
             if (lane->owner.load(std::memory_order_acquire)==tid && lane->birth.load(std::memory_order_relaxed)==birth) return lane.get();
         for (auto& lane : lanes) {
@@ -510,6 +536,7 @@ public:
     std::atomic<std::uint64_t> publication_claim{0};
     std::atomic<unsigned> publication_attempts{0};
 private:
+    DWORD birth_slot_=TLS_OUT_OF_INDEXES;
     std::atomic<unsigned> entry_pins_{0};
     static constexpr std::size_t capture_working_per_lane()noexcept {
         return sizeof(decltype(Lane::calls))+sizeof(decltype(Lane::snapshot))
