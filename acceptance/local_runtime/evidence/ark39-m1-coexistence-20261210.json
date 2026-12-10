@@ -170,7 +170,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "TimeoutError",
         "message": "production ArkPie ready timeout"
       },
@@ -295,7 +295,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeFailure",
         "message": "Observer DLL mapping was not confirmed (thread status 0xffffffff; not a Win32 error)"
       },
@@ -420,7 +420,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "normal_framework_loader_failed: 1"
       },
@@ -577,7 +577,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "normal_framework_loader_failed: 1"
       },
@@ -728,7 +728,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "Packaged capture: SampleUnavailable: PC 客户端暂不可读取（owned_process_exited）。"
       },
@@ -898,7 +898,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "normal_framework_loader_failed: 1"
       },
@@ -1055,7 +1055,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": null,
+      "coexistence_error": null,
       "framework_loader": null,
       "rounds": [],
       "frozen_coexistence": null,
@@ -1151,7 +1151,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "Packaged capture: ResearchFailure: owned_process_exited"
       },
@@ -1287,7 +1287,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "Packaged capture: ResearchFailure: owned_process_exited"
       },
@@ -1423,7 +1423,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "ArkPie startup: {'status': 'process_failed', 'code': 'loader_failed', 'error': 'Observer DLL mapping was not confirmed (thread status 0xffffffff; not a Win32 error)', 'lease': {'pid': 37768, 'created': 134413908939175525, 'source_build': 'win-x64:814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81'}, 'armed_filetime': 134413908916097143, 'watch_generation': 1, 'ready_generation': 0, 'active_observers': 0, 'expected_resident': False, 'cancelled': False, 'thread_alive': True, 'provider': 'arkdps-native-hooks', 'frida_required': False, 'material_ready': True, 'material_generation': 1, 'material_preflight_seconds': 0.11881870000070194, 'recovery': 'next_process', 'preparation': {'prepared': False, 'claimed': False, 'closed': False, 'process_instance': (37768, 134413908939175525), 'prepared_at': None, 'prepared_wall_time': None, 'expires_at': None, 'valid_seconds': 120.0, 'source_build': 'win-x64:814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81', 'source_sha256': 'b37900680d8f25bee9a4f93980a162eda5635d1c9e4f7dc6286f392c643ad326', 'dll_sha256': '404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10', 'hook_disable_confirmed': True, 'cleanup_errors': {}, 'loader': {'stage': 'complete', 'operation': 'GetModuleFileNameExW', 'check': 'loaded_component', 'pid': 37768, 'created_filetime': 134413908939175525, 'submitted': True, 'thread_exit_code': 4294967295, 'verification_complete': True, 'preparation_retries': 0, 'verification_retries': 0, 'last_error': None, 'verification_alive': True, 'process_exit_code': 259, 'module_query_attempted': True, 'module_query_succeeded': True, 'module_found': False, 'module_base': None, 'module_base_low32': None, 'return_matches': None, 'path_utf16_units': 184, 'path_utf16_bytes': 368, 'path_buffer_bytes': 370, 'loader_module_basename': 'KERNEL32.DLL', 'loader_export_rva': 260032, 'timing_seconds': {'load_started': 0.0047501999979431275, 'submitted': 0.046208599997044075, 'thread_completed': 0.1369881999999052, 'verification_started': 0.1369961999989755, 'verification_completed': 0.15751349999845843, 'closed': None}, 'handle_closed': False}}, 'pending_loader': False}"
       },
@@ -1560,7 +1560,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "Packaged capture: ResearchFailure: owned_process_exited"
       },
@@ -1704,7 +1704,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "TimeoutError",
         "message": "local business ready timeout"
       },
@@ -1841,7 +1841,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "owned_root_exited_before_local business ready timeout"
       },
@@ -1971,7 +1971,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": null,
+      "coexistence_error": null,
       "framework_loader": null,
       "rounds": [],
       "frozen_coexistence": null,
@@ -2060,7 +2060,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "normal_framework_loader_failed: 1"
       },
@@ -2231,7 +2231,7 @@
         "complete": true
       },
       "service_cleanup_confirmed": true,
-      "first_arkpie_failure": {
+      "coexistence_error": {
         "type": "RuntimeError",
         "message": "owned_root_exited_before_local business ready timeout"
       },
