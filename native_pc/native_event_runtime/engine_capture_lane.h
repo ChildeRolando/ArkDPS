@@ -212,6 +212,7 @@ public:
     ~CaptureLanes() {
         if (birth_slot_!=TLS_OUT_OF_INDEXES) TlsFree(birth_slot_);
     }
+    bool has_thread_birth_cache_slot() const noexcept { return birth_slot_!=TLS_OUT_OF_INDEXES; }
     void poison(LaneFault fault) noexcept {
         record_lane_fault(failure,fault,&terminal_failure);
     }

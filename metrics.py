@@ -524,6 +524,8 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         return unavailable('invalid_numbers')
     result = dict(schema=1, version=1, available=True, pid=bound[0], process_created_filetime=bound[1])
     result.update((key, data[key]) for key in numbers + booleans)
+    if type(data.get('thread_birth_cache_slot_available')) is bool:
+        result['thread_birth_cache_slot_available'] = data['thread_birth_cache_slot_available']
     epoch = data.get('queue_epoch')
     if type(epoch) is int and 1 <= epoch <= 2**53 - 1:
         result['queue_epoch'] = epoch
