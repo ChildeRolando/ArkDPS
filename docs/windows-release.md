@@ -181,6 +181,8 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 全量 pytest → 构建 WPF → 生成便携候选 ZIP → `verify_wpf.py` → `verify_wpf_package.py` →
 下载并校验已发布 rc.48 的 SHA-256 → 构建更高版本号的验收包并运行 `verify_hot_update.py` → 上传私有候选 artifact。rc.48 和更高版本号的验收包留在 CI 工作目录，候选 artifact 包含本次候选的完整包、增量包及验收回执。
 
+Windows 作业预算为 35 分钟，覆盖全量回归、两次便携包构建以及完整包、增量包、rc.48 的热升级、重启和回滚矩阵。达到作业时限而中断的场景保留为未通过；只有对应候选的热升级步骤成功且 `runtime/update-validation/receipt.json` 完整，才能作为该矩阵的通过证据。
+
 ### ArkPie 终局续接
 
 相关 PR 会运行 [Windows native terminal handoff](../.github/workflows/windows-native-terminal-handoff.yml)。它用 PR 的夹具和 ARK-32 的固定恢复基线构建并测试自有进程。复核其他恢复候选时，在 Actions 手动运行该工作流并填写完整 `candidate_sha`。
