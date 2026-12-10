@@ -17,6 +17,54 @@ from event_probe import StreamGap
 from test_autochess_scope_end import OwnedScopeEnd, old_local
 
 
+def test_single_page_tail_budget_includes_sample_and_fences(monkeypatch):
+    import event_probe
+
+    def handoff():
+        case = OwnedScopeEnd('native_pc', phase=4, mode='all')
+        install_range_reader(case)
+        case.advance(1.25, amount=75)
+        case.advance(1.5, phase=5)
+        return case.fixture
+
+    original = handoff().poll().events
+    proof = original['scope_successor_tail']
+    assert proof['version'] == 1 and len(proof['pages']) == 1
+
+    def encoded(value):
+        return len(json.dumps(value, ensure_ascii=True, allow_nan=False))
+
+    packed = deepcopy(original)
+    packed['scope_successor_tail'].update(
+        version=2, pages=event_probe.compact_scope_tail_pages(proof['pages'], original['sequence']))
+    budget = (encoded(packed) + encoded(original)) // 2
+    assert 2 * encoded(proof['pages'][0]) < budget
+    assert encoded(packed) <= budget < encoded(original)
+    monkeypatch.setattr(event_probe, '_PENDING_SCOPE_BYTES', budget)
+
+    source = handoff()
+    acquired = []
+    read_page = source.observer.read_round_start_range
+    def read(after, through):
+        acquired.append((after, through))
+        return read_page(after, through)
+    source.observer.read_round_start_range = read
+    result = source.poll()
+    assert result.kind == 'preparing'
+    tail = result.events['scope_successor_tail']
+    assert tail['version'] == 2 and encoded(result.events) <= budget
+    assert acquired == [(tail['after'], result.events['sequence'])]
+    assert source.commits[-1] == result.events['sequence']
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 375
+
+    rejected = handoff()
+    commits = list(rejected.commits)
+    monkeypatch.setattr(event_probe, '_PENDING_SCOPE_BYTES', encoded(packed) - 128)
+    with pytest.raises(StreamGap):
+        rejected.poll()
+    assert rejected.commits == commits
+
+
 @pytest.mark.parametrize('has_suffix', [False, True])
 def test_large_owned_tail_counts_each_receipt_once_within_the_journal_budget(monkeypatch, has_suffix):
     import event_probe

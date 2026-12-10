@@ -1830,6 +1830,10 @@ def _tail_page_digest(records):
                              separators=(',', ':')).encode('ascii')).hexdigest()
 
 
+class ScopeTailBudgetExceeded(StreamGap):
+    """The complete successor-tail envelope exceeds the journal byte budget."""
+
+
 def compact_scope_tail_pages(pages, through):
     """Keep each source page's own digest where the drain already carries its records."""
     compact = []
@@ -1935,8 +1939,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                     or type(fence.get('epoch')) is not int or fence['epoch'] <= accepted_mark['epoch']
                     or different_binding(evidence['after'] if resetting else accepted_mark, fence)):
                 raise ValueError('successor tail changed source boundary')
-        if len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES:
-            raise ValueError('successor tail exceeds byte budget')
+        if len(json.dumps(evidence, ensure_ascii=True, allow_nan=False)) > _PENDING_SCOPE_BYTES:
+            raise ScopeTailBudgetExceeded('successor tail exceeds byte budget')
         if compact:
             drain_records = evidence['drain']['events']
             if not isinstance(drain_records, list) or len(drain_records) != through - after:
@@ -2035,6 +2039,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,
                     upper_clock=reset_point['previous_clock'] if resetting else sample, resetting=resetting)
+    except ScopeTailBudgetExceeded:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         if closed_reset and isinstance(error, StreamGap):
             raise

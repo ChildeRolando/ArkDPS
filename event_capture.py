@@ -248,38 +248,47 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
         # the head boundary, and install skips the owner's proved tail.
         verified_partial_scope_prefix(sample, result, previous_sequence=after)
     else:
-        from event_probe import compact_scope_tail_pages, verified_scope_successor_tail
+        from event_probe import ScopeTailBudgetExceeded, compact_scope_tail_pages, verified_scope_successor_tail
         tx = result.pop('partial_scope_prefix')
         flat = {key: value for key, value in tx.items() if key != 'previous'}
         proof = dict(flat, **successor_tail)
-        copies = 3 if 'window_pages' in proof else 2
-        compact_tail = compact_tail or len(pages) > 1 or copies * size >= _PENDING_SCOPE_BYTES
-        if compact_tail:
-            proof.update(version=2, pages=compact_scope_tail_pages(pages, through))
-            if 'window_pages' in proof:
-                proof['window_pages'] = compact_scope_tail_pages(proof['window_pages'], through)
+        compact_tail = compact_tail or len(pages) > 1
         result['scope_successor_tail'] = proof
-        try:
-            if 'window_pages' not in successor_tail:
-                partition = verified_scope_successor_tail(successor_tail['previous_sample'],
-                    successor_tail['accepted_mark'], sample, result, previous_sequence=after,
-                    previous_cursor=successor_tail.get('previous_cursor'), _partition=True)
-                if partition['through'] < through:
-                    # Fetch an exact source-owned short range. Do not slice a
-                    # full raw page into a reply the source never supplied.
-                    shorter = dict(evidence, sequence=partition['through'])
-                    return read_partial_scope_prefix(observer, after, shorter, sample,
-                        cursor_lifetime=cursor_lifetime, compact_tail=compact_tail,
-                        successor_tail=dict(successor_tail, window_pages=deepcopy(pages)))
-            verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
-                                          sample, result, previous_sequence=after,
-                                          previous_cursor=successor_tail.get('previous_cursor'))
-        except StreamGap:
-            # The complete same-source prefix may instead prove that the new
-            # combat already has real output. Neither validator permits a mix.
-            result.pop('scope_successor_tail')
-            result['partial_scope_prefix'] = flat
-            verified_partial_scope_prefix(sample, result, previous_sequence=after)
+        while True:
+            if compact_tail:
+                proof.update(version=2, pages=compact_scope_tail_pages(pages, through))
+                if 'window_pages' in proof:
+                    proof['window_pages'] = compact_scope_tail_pages(successor_tail['window_pages'], through)
+            try:
+                if 'window_pages' not in successor_tail:
+                    partition = verified_scope_successor_tail(successor_tail['previous_sample'],
+                        successor_tail['accepted_mark'], sample, result, previous_sequence=after,
+                        previous_cursor=successor_tail.get('previous_cursor'), _partition=True)
+                    if partition['through'] < through:
+                        # Fetch an exact source-owned short range. Do not slice a
+                        # full raw page into a reply the source never supplied.
+                        shorter = dict(evidence, sequence=partition['through'])
+                        return read_partial_scope_prefix(observer, after, shorter, sample,
+                            cursor_lifetime=cursor_lifetime, compact_tail=compact_tail,
+                            successor_tail=dict(successor_tail, window_pages=deepcopy(pages)))
+                verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
+                                              sample, result, previous_sequence=after,
+                                              previous_cursor=successor_tail.get('previous_cursor'))
+                return result
+            except ScopeTailBudgetExceeded:
+                if not compact_tail:
+                    # The receiver measured the entire envelope, including
+                    # the sample and both fences. Reuse the pages we acquired.
+                    compact_tail = True
+                    continue
+            except StreamGap:
+                pass
+            break
+        # The complete same-source prefix may instead prove that the new
+        # combat already has real output. Neither validator permits a mix.
+        result.pop('scope_successor_tail')
+        result['partial_scope_prefix'] = flat
+        verified_partial_scope_prefix(sample, result, previous_sequence=after)
     return result
 
 
