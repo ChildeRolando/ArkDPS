@@ -1825,6 +1825,23 @@ def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evi
         raise StreamGap('invalid retained reset combat tail') from error
 
 
+def _tail_page_digest(records):
+    return sha256(json.dumps(records, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                             separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+def compact_scope_tail_pages(pages, through):
+    """Keep each source page's own digest where the drain already carries its records."""
+    compact = []
+    for page in pages:
+        overlap = max(0, min(page['through'], through) - page['after'])
+        batch = page['batch']
+        events = batch['events']
+        compact.append(dict(page, prefix_sha256=_tail_page_digest(events[:overlap]),
+                            batch=dict(batch, events=events[overlap:])))
+    return compact
+
+
 def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None,
                                   previous_cursor=None, closed_reset=False, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.
@@ -1849,10 +1866,12 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
         if (not isinstance(tx, dict) or not required <= set(tx)
                 or set(tx) - required - {'window_pages', 'previous_cursor', 'reset_origin'}
-                or type(tx['version']) is not int or tx['version'] != 1 or tx['previous_sample'] != previous
+                or type(tx['version']) is not int or tx['version'] not in (1, 2)
+                or closed_reset and tx['version'] != 1 or tx['previous_sample'] != previous
                 or tx['accepted_mark'] != accepted_mark or not isinstance(tx['pages'], list)):
             raise ValueError('invalid successor tail transaction')
         after, through = tx['after'], evidence['sequence']
+        compact = tx['version'] == 2
         resetting = 'reset_origin' in tx
         if (not _round_start_integer(after) or not _round_start_integer(through)
                 or not after < through <= after + _ROUND_START_PREFIX_LIMIT
@@ -1916,17 +1935,31 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                     or type(fence.get('epoch')) is not int or fence['epoch'] <= accepted_mark['epoch']
                     or different_binding(evidence['after'] if resetting else accepted_mark, fence)):
                 raise ValueError('successor tail changed source boundary')
+        if len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES:
+            raise ValueError('successor tail exceeds byte budget')
+        if compact:
+            drain_records = evidence['drain']['events']
+            if not isinstance(drain_records, list) or len(drain_records) != through - after:
+                raise ValueError('successor tail drain does not cover its cursor range')
+        page_fields = {'after', 'through', 'batch', 'prefix_sha256'} if compact else {'after', 'through', 'batch'}
         def read_pages(pages, end):
             records, cursor = [], after
             if not isinstance(pages, list) or not pages or len(pages) > (_ROUND_START_PREFIX_LIMIT + _PENDING_SCOPE_PAGE_SIZE - 1) // _PENDING_SCOPE_PAGE_SIZE:
                 raise ValueError('successor tail page budget')
             for page in pages:
-                if (not isinstance(page, dict) or set(page) != {'after', 'through', 'batch'}
+                if (not isinstance(page, dict) or set(page) != page_fields
                         or type(page['after']) is not int or page['after'] != cursor
                         or type(page['through']) is not int
                         or not cursor < page['through'] <= min(cursor + _PENDING_SCOPE_PAGE_SIZE, end)):
                     raise ValueError('successor tail page gap')
                 batch = page['batch']
+                if compact:
+                    stop = max(cursor, min(page['through'], through))
+                    prefix = drain_records[cursor - after:stop - after]
+                    if (page['prefix_sha256'] != _tail_page_digest(prefix)
+                            or not isinstance(batch['events'], list)):
+                        raise ValueError('successor tail differs from its acquired page')
+                    batch = dict(batch, events=prefix + batch['events'])
                 if (not isinstance(batch, dict) or not isinstance(batch.get('events'), list)
                         or batch.get('error') or batch.get('stopped') or batch.get('retry')
                         or 'active' in batch and (type(batch['active']) is not int or batch['active'] != 0)
@@ -1948,8 +1981,7 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
         if ('window_pages' not in tx and through != window_through
                 or not closed_reset and evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
-                                                                  probe_contract=contract.describe())
-                or len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES):
+                                                                  probe_contract=contract.describe())):
             raise ValueError('successor tail incomplete window')
         from autochess_context import native_autochess_event_identity
         old = previous['autochess_context']

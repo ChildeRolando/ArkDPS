@@ -189,7 +189,7 @@ def read_event_batch(observer, sequence, *, baseline=False):
 
 
 def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime,
-                              successor_tail=None, previous=None, closed_reset=False):
+                              successor_tail=None, previous=None, closed_reset=False, compact_tail=False):
     """Read an owned current-scope prefix; neither baseline nor ACK is advanced.
 
     ``previous`` names the published capture's own accepted sample and mark.
@@ -248,10 +248,17 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
         # the head boundary, and install skips the owner's proved tail.
         verified_partial_scope_prefix(sample, result, previous_sequence=after)
     else:
-        from event_probe import verified_scope_successor_tail
+        from event_probe import compact_scope_tail_pages, verified_scope_successor_tail
         tx = result.pop('partial_scope_prefix')
         flat = {key: value for key, value in tx.items() if key != 'previous'}
-        result['scope_successor_tail'] = dict(flat, **successor_tail)
+        proof = dict(flat, **successor_tail)
+        copies = 3 if 'window_pages' in proof else 2
+        compact_tail = compact_tail or len(pages) > 1 or copies * size >= _PENDING_SCOPE_BYTES
+        if compact_tail:
+            proof.update(version=2, pages=compact_scope_tail_pages(pages, through))
+            if 'window_pages' in proof:
+                proof['window_pages'] = compact_scope_tail_pages(proof['window_pages'], through)
+        result['scope_successor_tail'] = proof
         try:
             if 'window_pages' not in successor_tail:
                 partition = verified_scope_successor_tail(successor_tail['previous_sample'],
@@ -262,7 +269,7 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
                     # full raw page into a reply the source never supplied.
                     shorter = dict(evidence, sequence=partition['through'])
                     return read_partial_scope_prefix(observer, after, shorter, sample,
-                        cursor_lifetime=cursor_lifetime,
+                        cursor_lifetime=cursor_lifetime, compact_tail=compact_tail,
                         successor_tail=dict(successor_tail, window_pages=deepcopy(pages)))
             verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
                                           sample, result, previous_sequence=after,
