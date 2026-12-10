@@ -28,7 +28,7 @@ import time
 import zlib
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 RAW_SECONDS_DEFAULT = 30 * 60
 ALERT_BYTES_DEFAULT = 6 * 1024 ** 3
@@ -336,6 +336,7 @@ class TriageDB:
                 session_key TEXT NOT NULL,
                 run       TEXT,
                 feed      TEXT,
+                stage     TEXT,
                 label     TEXT,
                 first_log_time REAL,
                 last_log_time  REAL,
@@ -505,6 +506,9 @@ class TriageDB:
             if column not in game_columns:
                 self.connection.execute(
                     'ALTER TABLE game ADD COLUMN %s %s' % (column, decl))
+        episode_columns = self._columns('episode')
+        if 'stage' not in episode_columns:
+            self.connection.execute('ALTER TABLE episode ADD COLUMN stage TEXT')
         # Line numbers are 1-based from the tailer. Databases written by the
         # earlier 0-based build are shifted once; the two-step offset avoids
         # colliding with UNIQUE(part, line_no) while every row moves by one.

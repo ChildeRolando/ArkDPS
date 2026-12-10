@@ -55,16 +55,16 @@ def _sample(feed, generation, observed):
     })
 
 
-def _round_sample(feed, generation, observed, round_no, phase):
+def _round_sample(feed, generation, observed, round_no, phase, stage=None):
+    sample = {"session": "%s:%s" % (feed, generation),
+              "frame": 1, "observed_at": observed,
+              "autochess_context": {"phase_name": phase, "round": round_no},
+              "native_window_guard": {"battle_serial": round_no}}
+    if stage:
+        sample["battle_metadata"] = {"stage_id": stage}
     return _record("lifecycle_observation", {
-        "feed": feed,
-        "generation": generation,
-        "kind": "sample",
-        "sample": {"session": "%s:%s" % (feed, generation),
-                   "frame": 1, "observed_at": observed,
-                   "autochess_context": {"phase_name": phase,
-                                         "round": round_no},
-                   "native_window_guard": {"battle_serial": round_no}},
+        "feed": feed, "generation": generation, "kind": "sample",
+        "sample": sample,
     })
 
 
@@ -359,7 +359,7 @@ def test_fps_only_episode_gets_one_unlocated_game(database):
     assert game["seed_count"] == 3
 
 
-def test_game_labels_repeat_when_rounds_reset(database):
+def test_round_reset_starts_a_new_episode(database):
     inserted = _ingest(database, [
         _round_sample("feedA", 1, 1767225600.0, 1, "BATTLE"),
         _round_sample("feedA", 1, 1767225660.0, 2, "BATTLE"),
@@ -370,9 +370,50 @@ def test_game_labels_repeat_when_rounds_reset(database):
              for raw_id in raw_ids]
 
     result = database.derive_groups()
-    assert result["episodes"] == 1
+    assert result["episodes"] == 2
     assert result["games"] == 3
-    detail = database.episode_detail(database.episodes()["items"][0]["id"])
-    assert [game["label"] for game in detail["games"]] == ["D1", "D2", "D1"]
-    assert len({game["id"] for game in detail["games"]}) == 3
-    assert [game["seeds"] for game in detail["games"]] == [[seed] for seed in seeds]
+    episodes = database.episodes()["items"]
+    assert len({episode["label"] for episode in episodes}) == 2
+    details = [database.episode_detail(episode["id"]) for episode in episodes]
+    labels = sorted(game["label"] for detail in details
+                    for game in detail["games"])
+    assert labels == ["D1", "D1", "D2"]
+    for detail in details:
+        game_labels = [game["label"] for game in detail["games"]]
+        assert len(set(game_labels)) == len(game_labels)
+    members = [seed for detail in details for game in detail["games"]
+               for seed in game["seeds"]]
+    assert sorted(members) == sorted(seeds)
+
+
+def test_feed_spanning_two_runs_becomes_two_episodes(database):
+    stage_a = "Activities/ACT3AUTOCHESS/level_act3autochess_m03"
+    stage_b = "Activities/ACT3AUTOCHESS/level_act3autochess_m10"
+    inserted = _ingest(database, [
+        _round_sample("feedA", 1, 1767225600.0, 15, "BOSS_BATTLE", stage_a),
+        _gap("feedA", 1, 105, 104),
+        _round_sample("feedA", 1, 1767226200.0, 1, "BATTLE", stage_b),
+        _gap("feedA", 1, 107, 104),
+    ])
+    raw_ids = list(inserted)
+    first = _keep(database, raw_ids[1], "battle-object-class-mismatch")
+    second = _keep(database, raw_ids[3], "battle-object-class-mismatch")
+
+    result = database.derive_groups()
+    assert result["episodes"] == 2
+    episodes = {episode["stage"]: episode
+                for episode in database.episodes()["items"]}
+    assert set(episodes) == {stage_a, stage_b}
+    assert episodes[stage_a]["seed_count"] == 1
+    assert episodes[stage_b]["seed_count"] == 1
+    assert database.seed_groups(first)["episode"]["id"] == episodes[stage_a]["id"]
+    assert database.seed_groups(second)["episode"]["id"] == episodes[stage_b]["id"]
+    labels_a = [game["label"] for game in
+                database.episode_detail(episodes[stage_a]["id"])["games"]]
+    labels_b = [game["label"] for game in
+                database.episode_detail(episodes[stage_b]["id"])["games"]]
+    assert labels_a == ["D15"]
+    assert labels_b == ["D1"]
+    # the same 局号 may repeat across episodes, never inside one episode
+    assert len(set(labels_a)) == len(labels_a)
+    assert len(set(labels_b)) == len(labels_b)

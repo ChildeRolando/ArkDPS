@@ -95,9 +95,147 @@ def battle_serial(record):
     return serial if serial is not None and serial >= 1 else None
 
 
-def episode_id(session, feed):
-    raw = '%s\x00%s' % (session or '', feed or '')
+def episode_id(session, feed, start=None):
+    raw = '%s\x00%s\x00%s' % (
+        session or '', feed or '',
+        '' if start is None else '%.6f' % start)
     return hashlib.sha1(raw.encode('utf-8', 'replace')).hexdigest()[:16]
+
+
+def stage_of(record):
+    """The native stage id carried by a lifecycle sample."""
+    data = record.get('data') if isinstance(record, dict) else None
+    data = data if isinstance(data, dict) else {}
+    sample = data.get('sample') if isinstance(data.get('sample'), dict) else {}
+    meta = sample.get('battle_metadata') if isinstance(
+        sample.get('battle_metadata'), dict) else {}
+    stage = meta.get('stage_id')
+    if not isinstance(stage, str) or not stage:
+        guard = sample.get('native_window_guard')
+        guard = guard if isinstance(guard, dict) else {}
+        stage = guard.get('stage_id')
+        if not isinstance(stage, str) or not stage:
+            for edge in ('before', 'after'):
+                point = guard.get(edge)
+                if isinstance(point, dict) and isinstance(point.get('stage_id'), str):
+                    stage = point['stage_id']
+                    break
+    return stage if isinstance(stage, str) and stage else None
+
+
+def native_round(record):
+    """The native 局号, including preparation/loading samples."""
+    data = record.get('data') if isinstance(record, dict) else None
+    data = data if isinstance(data, dict) else {}
+    sample = data.get('sample') if isinstance(data.get('sample'), dict) else {}
+    context = sample.get('autochess_context')
+    context = context if isinstance(context, dict) else {}
+    return _as_int(context.get('round'))
+
+
+def short_stage(stage):
+    """A compact stage name for labels: ``...level_act3autochess_m10`` → ``m10``."""
+    if not stage:
+        return ''
+    tail = str(stage).rstrip('/').rsplit('/', 1)[-1]
+    if '_' in tail:
+        return tail.rsplit('_', 1)[-1]
+    return tail
+
+
+def _run_segments(samples):
+    """Split one feed's lifecycle samples into 卫戍大局 runs.
+
+    A run ends when the native stage changes or the round counter resets
+    (decreases). The captured feed can span the tail of one run and a whole
+    next run, which is why one feed may contain two ``D15`` games. Each sample
+    dict is annotated with its run so line/id maps can be built afterwards.
+    """
+    ordered = sorted(samples, key=lambda item: (
+        item.get('stamp') is None, item.get('stamp') or 0.0,
+        item.get('id') or 0))
+    runs = []
+    for sample in ordered:
+        run = runs[-1] if runs else None
+        stage, number = sample.get('stage'), sample.get('round')
+        split = (
+            run is None
+            or (run['stage'] and stage and run['stage'] != stage)
+            or (run['round'] is not None and number is not None
+                and number < run['round'])
+        )
+        if split:
+            run = {'stage': stage, 'round': number,
+                   'rounds': set(), 'stages': set(),
+                   'first': sample.get('stamp'), 'last': sample.get('stamp'),
+                   'first_utc': sample.get('utc'), 'last_utc': sample.get('utc'),
+                   'samples': 0}
+            runs.append(run)
+        else:
+            if stage and not run['stage']:
+                run['stage'] = stage
+            if number is not None:
+                run['round'] = number
+            stamp = sample.get('stamp')
+            if stamp is not None:
+                run['first'] = stamp if run['first'] is None else min(run['first'], stamp)
+                run['last'] = stamp if run['last'] is None else max(run['last'], stamp)
+            if sample.get('utc'):
+                run['last_utc'] = sample['utc']
+        if stage:
+            run['stages'].add(stage)
+        if number is not None:
+            run['rounds'].add(number)
+        run['samples'] += 1
+        sample['run'] = run
+    for index, run in enumerate(runs, start=1):
+        run['index'] = index
+        run['start'] = run['first']
+        run['end'] = runs[index]['first'] if index < len(runs) else None
+    return runs
+
+
+def _run_for_time(runs, stamp):
+    if not runs:
+        return None
+    if stamp is None:
+        return None
+    chosen = runs[0]
+    for run in runs:
+        if run['start'] is not None and run['start'] <= stamp:
+            chosen = run
+        elif run['start'] is not None and run['start'] > stamp:
+            break
+    return chosen
+
+
+def _run_for_row(row, record, runs, run_lines=(), run_ids=()):
+    """Place a record into a run: own stage/round, event time, line, then id."""
+    if not runs:
+        return None
+    stage, number = stage_of(record), native_round(record)
+    if stage is not None or number is not None:
+        matches = [run for run in runs
+                   if (stage is None or stage in run['stages'])
+                   and (number is None or number in run['rounds'])]
+        if matches:
+            stamp = _event_stamp(row)
+            if stamp is not None:
+                return min(matches, key=lambda run: _game_distance(run, stamp))
+            return matches[0]
+    stamp = _event_stamp(row)
+    if stamp is not None:
+        return _run_for_time(runs, stamp)
+    line = _as_int(row.get('line_no'))
+    part = row.get('part')
+    if part in run_lines and line is not None:
+        return min(run_lines[part],
+                   key=lambda item: (abs(item[0] - line), item[0]))[1]
+    row_id = _as_int(row.get('id'))
+    if row_id is not None and run_ids:
+        return min(run_ids,
+                   key=lambda item: (abs(item[0] - row_id), item[0]))[1]
+    return runs[0]
 
 
 def game_id(episode, mode, number, first):
@@ -357,15 +495,22 @@ def _utc(row):
     return str(value) if isinstance(value, str) and value else None
 
 
-def _new_episode(session, feed, *, run=None, first=None, last=None,
+def _new_episode(session, feed, *, run=None, stage=None, run_index=None,
+                 run_total=1, start=None, first=None, last=None,
                  first_utc=None, last_utc=None):
+    parts = [session or run or '未知会话',
+             ('feed ' + feed[:8]) if feed else '未定位 feed']
+    if stage:
+        parts.append(short_stage(stage))
+    if feed and run_total > 1 and run_index:
+        parts.append('run %d' % run_index)
     return {
-        'id': episode_id(session, feed),
+        'id': episode_id(session, feed, start),
         'session_key': session,
         'run': run,
         'feed': feed,
-        'label': '%s / %s' % (session or run or '未知会话',
-                               ('feed ' + feed[:8]) if feed else '未定位 feed'),
+        'stage': stage,
+        'label': ' / '.join(parts),
         'first': first,
         'last': last,
         'first_utc': first_utc,
@@ -377,6 +522,23 @@ def _new_episode(session, feed, *, run=None, first=None, last=None,
     }
 
 
+def _ensure_episode(episodes, session, feed, run, row, feed_runs):
+    start = run['start'] if run is not None else None
+    key = (session, feed, start)
+    item = episodes.get(key)
+    if item is None:
+        stamp = _event_stamp(row)
+        item = _new_episode(
+            session, feed, run=row.get('run'),
+            stage=run['stage'] if run is not None else None,
+            run_index=run['index'] if run is not None else None,
+            run_total=len(feed_runs), start=start,
+            first=stamp, last=stamp,
+            first_utc=_utc(row), last_utc=_utc(row))
+        episodes[key] = item
+    return key, item
+
+
 def _bump_episode(item, stamp, utc):
     if stamp is not None:
         item['first'] = stamp if item['first'] is None else min(item['first'], stamp)
@@ -386,7 +548,8 @@ def _bump_episode(item, stamp, utc):
         item['last_utc'] = utc if item['last_utc'] is None else max(item['last_utc'], utc)
 
 
-def _choose_episode(row, episodes, gen_feed, by_part):
+def _choose_episode(row, episodes, gen_feed, feed_part, runs, run_lines,
+                    run_ids):
     session = session_key(row.get('run'))
     record = _loads(row.get('body'))
     feed, generation = feed_generation(record)
@@ -394,26 +557,32 @@ def _choose_episode(row, episodes, gen_feed, by_part):
     if generation is None:
         generation = _as_int(row.get('generation'))
 
+    if not feed and generation is not None:
+        feed = gen_feed.get((session, generation))
+    if not feed:
+        found = feed_part.get(row.get('part'))
+        if found and found[0] == session:
+            feed = found[1]
+
     if isinstance(feed, str) and feed:
-        key = (session, feed)
-        if key not in episodes:
-            episodes[key] = _new_episode(session, feed, run=row.get('run'),
-                                          first=_stamp(row), last=_stamp(row),
-                                          first_utc=_utc(row), last_utc=_utc(row))
+        feed_runs = runs.get((session, feed), [])
+        run = _run_for_row(row, record, feed_runs,
+                           run_lines.get((session, feed), {}),
+                           run_ids.get((session, feed), []))
+        key, item = _ensure_episode(episodes, session, feed, run, row, feed_runs)
+        _bump_episode(item, _event_stamp(row), _utc(row))
         return key
 
-    if generation is not None:
-        found = gen_feed.get((session, generation))
-        if found:
-            return (session, found)
-
-    stamp = _stamp(row)
+    stamp = _event_stamp(row)
+    if stamp is None:
+        stamp = _stamp(row)
     if stamp is not None:
         inside = [key for key, item in episodes.items()
                   if key[0] == session and item['first'] is not None
                   and item['first'] <= stamp <= item['last']]
         if inside:
-            return min(inside, key=lambda key: abs((episodes[key]['first'] or stamp) - stamp))
+            return min(inside, key=lambda key: abs(
+                (episodes[key]['first'] or stamp) - stamp))
         nearest = [key for key in episodes if key[0] == session
                    and episodes[key]['first'] is not None]
         if nearest:
@@ -421,18 +590,12 @@ def _choose_episode(row, episodes, gen_feed, by_part):
                 abs((episodes[key]['first'] or stamp) - stamp),
                 abs((episodes[key]['last'] or stamp) - stamp)))
 
-    part = row.get('part')
-    line_no = _as_int(row.get('line_no'))
-    if part in by_part and line_no is not None:
-        chosen = min(by_part[part], key=lambda item: abs(item[0] - line_no))
-        if chosen[1]:
-            return (session, chosen[1])
-
-    key = (session, None)
+    key = (session, None, None)
     if key not in episodes:
-        episodes[key] = _new_episode(session, None, run=row.get('run'),
-                                      first=stamp, last=stamp,
-                                      first_utc=_utc(row), last_utc=_utc(row))
+        item = _new_episode(session, None, run=row.get('run'),
+                            first=stamp, last=stamp,
+                            first_utc=_utc(row), last_utc=_utc(row))
+        episodes[key] = item
     return key
 
 
@@ -453,7 +616,7 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
     # the game windows better coverage than retained context alone. They are
     # only read for their serial; their ids never update a kept row.
     raw_lifecycle = [dict(row) for row in connection.execute(
-        "SELECT run, feed, log_time, utc, body FROM raw "
+        "SELECT run, feed, part, line_no, log_time, utc, body FROM raw "
         "WHERE kind = 'lifecycle_observation' ORDER BY id")]
     seeds = [dict(row) for row in connection.execute(
         "SELECT id, run, feed, generation, part, line_no, log_time, utc, "
@@ -462,11 +625,58 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
 
     episodes = {}
     gen_feed = {}
-    by_part = {}
+    feed_part = {}
     game_samples = {}
     game_sample_ids = {}
     lifecycle_updates = []
 
+    # First pass: collect lifecycle samples per feed and split the feed into
+    # 卫戍大局 runs. A feed can keep capturing across a run boundary, so one
+    # feed may hold the tail of one run and the whole next run.
+    feed_samples = {}
+    kept_run = {}
+    for source, rows in (('kept', lifecycle), ('raw', raw_lifecycle)):
+        for row in rows:
+            record = _loads(row.get('body'))
+            feed, _generation = feed_generation(record)
+            feed = feed or row.get('feed')
+            if not feed:
+                continue
+            session = session_key(row.get('run'))
+            stage = stage_of(record)
+            number = native_round(record)
+            if stage is None and number is None:
+                continue
+            sample = {
+                'stamp': _event_stamp(row), 'stage': stage, 'round': number,
+                'part': row.get('part'), 'line': _as_int(row.get('line_no')),
+                'id': row.get('id') if source == 'kept' else None,
+                'utc': _utc(row), 'feed': feed, 'session': session,
+            }
+            feed_samples.setdefault((session, feed), []).append(sample)
+            if source == 'kept' and row.get('id') is not None:
+                kept_run[row['id']] = sample
+
+    runs = {key: _run_segments(samples)
+            for key, samples in feed_samples.items()}
+
+    # Line and kept-row-id maps let clock-less records land in the right run.
+    run_lines = {}
+    run_ids = {}
+    for (session, feed), samples in feed_samples.items():
+        for sample in samples:
+            run = sample.get('run')
+            if run is None:
+                continue
+            part = sample.get('part')
+            if part:
+                feed_part.setdefault(part, (session, feed))
+                if sample.get('line') is not None:
+                    run_lines.setdefault((session, feed), {}).setdefault(
+                        part, []).append((sample['line'], run))
+            if sample.get('id') is not None:
+                run_ids.setdefault((session, feed), []).append(
+                    (sample['id'], run))
     for row in lifecycle:
         session = session_key(row['run'])
         record = _loads(row['body'])
@@ -476,15 +686,16 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
             generation = _as_int(row.get('generation'))
         stamp, utc = _stamp(row), _utc(row)
         if feed:
-            key = (session, feed)
-            item = episodes.get(key)
-            if item is None:
-                item = _new_episode(session, feed, run=row['run'],
-                                    first=stamp, last=stamp,
-                                    first_utc=utc, last_utc=utc)
-                episodes[key] = item
-            else:
-                _bump_episode(item, stamp, utc)
+            feed_runs = runs.get((session, feed), [])
+            sample = kept_run.get(row['id'])
+            run = sample.get('run') if sample is not None else None
+            if run is None:
+                run = _run_for_row(row, record, feed_runs,
+                                   run_lines.get((session, feed), {}),
+                                   run_ids.get((session, feed), []))
+            key, item = _ensure_episode(episodes, session, feed, run, row,
+                                        feed_runs)
+            _bump_episode(item, stamp, utc)
             if generation is not None:
                 item['generations'].add(generation)
                 gen_feed.setdefault((session, generation), feed)
@@ -497,30 +708,36 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
                         (stamp, point[0], point[1], battle_serial(record), utc))
         if feed != row.get('feed') or generation != row.get('generation'):
             lifecycle_updates.append((feed, generation, row['id']))
-        if row.get('part') and feed:
-            by_part.setdefault(row['part'], []).append((row.get('line_no') or 0, feed))
 
     for row in raw_lifecycle:
+        session = session_key(row.get('run'))
         record = _loads(row.get('body'))
         feed, _generation = feed_generation(record)
         feed = feed or row.get('feed')
-        stamp = _stamp(row)
+        if not feed:
+            continue
+        stamp = _event_stamp(row)
         point = game_point(record)
-        if feed and point is not None and stamp is not None:
-            game_samples.setdefault((session_key(row.get('run')), feed), []).append(
-                (stamp, point[0], point[1], battle_serial(record), _utc(row)))
-
-    for items in by_part.values():
-        items.sort()
+        if point is None or stamp is None:
+            continue
+        feed_runs = runs.get((session, feed), [])
+        run = _run_for_row(row, record, feed_runs,
+                           run_lines.get((session, feed), {}),
+                           run_ids.get((session, feed), []))
+        key, _item = _ensure_episode(episodes, session, feed, run, row,
+                                     feed_runs)
+        game_samples.setdefault(key, []).append(
+            (stamp, point[0], point[1], battle_serial(record), _utc(row)))
 
     seed_episode = {}
     seed_updates = []
     for row in seeds:
-        key = _choose_episode(row, episodes, gen_feed, by_part)
+        key = _choose_episode(row, episodes, gen_feed, feed_part,
+                              runs, run_lines, run_ids)
         seed_episode[row['id']] = key
         item = episodes[key]
         item['seeds'].append(row['id'])
-        _bump_episode(item, _stamp(row), _utc(row))
+        _bump_episode(item, _event_stamp(row), _utc(row))
         item['tags'][row.get('agent_tag') or 'unjudged'] += 1
         record = _loads(row.get('body'))
         feed, generation = feed_generation(record)
@@ -707,7 +924,7 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
         game['tags_json'] = json.dumps(dict(game['tags']), ensure_ascii=False,
                                        sort_keys=True)
 
-    for (session, feed), item in episodes.items():
+    for item in episodes.values():
         counts = Counter(seed_issue.get(seed_id) for seed_id in item['seeds']
                          if seed_issue.get(seed_id))
         item['issues'] = set(counts)
@@ -729,14 +946,14 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
         db.execute('DELETE FROM issue')
         if listed:
             db.executemany(
-                'INSERT INTO episode (id, session_key, run, feed, label, '
+                'INSERT INTO episode (id, session_key, run, feed, stage, label, '
                 'first_log_time, last_log_time, first_utc, last_utc, generations, '
                 'seed_count, issue_count, tags, updated_at) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [(item['id'], item['session_key'], item['run'], item['feed'],
-                  item['label'], item['first'], item['last'], item['first_utc'],
-                  item['last_utc'], item['generations_json'], item['seed_count'],
-                  item['issue_count'], item['tags_json'], now)
+                  item['stage'], item['label'], item['first'], item['last'],
+                  item['first_utc'], item['last_utc'], item['generations_json'],
+                  item['seed_count'], item['issue_count'], item['tags_json'], now)
                  for item in listed.values()])
         if games:
             db.executemany(

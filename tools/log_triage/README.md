@@ -126,15 +126,17 @@ python tools\log_triage\cli.py incident --since 2026-12-10T12:04:00+00:00 --unti
 
 | 集合 | 划分依据 | 回答的问题 |
 | --- | --- | --- |
-| `episode` | 卫戍大局：`feed` + 启动会话（`wpf-YYYYMMDD-HHMMSS`） | 这一次启动里发生过什么？ |
+| `episode` | 卫戍大局：`feed` + 启动会话 + 大局边界（原生 stage 变化或局号重置） | 这一大局里发生过什么？ |
 | `game` | episode 内的小局：模式 + 原生局号（协防 `A1`–`A14`，防御 `D1`–`D15`） | 这一小局里发生了什么？ |
 | `issue` | Agent 判定出的机理：结构化签名 + `related_ids` | 这些跨局事件是不是同一个问题？ |
 
 `game` 是 `episode` 下的子层级，不是新的 seed 粒度。生命周期样本的
 `autochess_context.phase_name` 决定模式：`HELP_BATTLE` 是协防（`A`），`BATTLE` 与
 `BOSS_BATTLE` 是防御（`D`）；`round` 是该模式的局号。标签直接用局号，例如 `A5`、`D14`。
-game 一定有父 episode，所以局号不要求全局唯一：同一 episode 内重开游戏、局号重新计数时，
-`D3` 可以出现两次，靠父 episode 和小局自身的时间范围区分。
+game 一定有父 episode，所以局号不要求全局唯一：同一个 capture feed 可能跨越大局边界，
+此时会派生两个 episode，局号在各自 episode 内保持唯一。feed 内的边界由原生 `stage_id`
+变化或局号回退（例如 `D15` 之后重新出现 `D1`）确定；没有生命周期覆盖的 feed 仍只有一个
+episode。
 
 带局号的 seed 直接归入对应小局；FPS、健康、积压等不带局号的记录按事件时间落入窗口，
 没有事件时间的 gap 记录按同一分片内相邻生命周期记录的行号定位。没有生命周期覆盖的
@@ -145,8 +147,11 @@ issue 也可以跨多个 episode。例如 `battle_object_class_mismatch` 的 `ac
 在所有卫戍大局里是**同一个 issue**，但它可以在多个 episode、多个 game 里各出现一次；反过来
 同一小局里也可能同时有换局类字误拒、采集积压和低帧窗口三个 issue。
 
-- `episode` 优先用 `data.feed`；没有 feed 的健康/FPS/积压记录按 generation，其次按事件时间
-  或分片行号落到最近的 feed 窗口。找不到就归到该启动会话的「未定位 feed」episode。
+- `episode` 优先用 `data.feed`；同一 feed 内再按生命周期样本的 `stage_id` 和
+  `autochess_context.round` 切分大局：stage 变化或 round 回退即新 episode。带 stage/round
+  的 seed 直接归入对应 run；无事件时间的 gap 记录按同分片相邻生命周期样本的行号定位。
+  没有 feed 的健康/FPS/积压记录按 generation，其次按事件时间或分片行号落到最近的 feed
+  窗口。找不到就归到该启动会话的「未定位 feed」episode。
 - `issue` 的键来自结构化字段，不来自 Agent 的自由文本：类不匹配用 `delta / expected_align /
   state`，积压用 `failure_code / phase`，`capture-health-stale` 与 `-recovered` 合并为一个
   `capture-health` issue。Agent 在 `related_ids` 里显式关联的 seed 再合并。
