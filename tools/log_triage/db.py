@@ -28,7 +28,7 @@ import time
 import zlib
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 RAW_SECONDS_DEFAULT = 30 * 60
 ALERT_BYTES_DEFAULT = 6 * 1024 ** 3
@@ -355,6 +355,8 @@ class TriageDB:
                 id        TEXT PRIMARY KEY,
                 episode_id TEXT NOT NULL,
                 label     TEXT,
+                mode      TEXT,
+                round     INTEGER,
                 serial    INTEGER,
                 first_log_time REAL,
                 last_log_time  REAL,
@@ -481,6 +483,8 @@ class TriageDB:
                 id        TEXT PRIMARY KEY,
                 episode_id TEXT NOT NULL,
                 label     TEXT,
+                mode      TEXT,
+                round     INTEGER,
                 serial    INTEGER,
                 first_log_time REAL,
                 last_log_time  REAL,
@@ -496,6 +500,11 @@ class TriageDB:
             CREATE INDEX IF NOT EXISTS game_time    ON game (last_log_time);
             """
         )
+        game_columns = self._columns('game')
+        for column, decl in (('mode', 'TEXT'), ('round', 'INTEGER')):
+            if column not in game_columns:
+                self.connection.execute(
+                    'ALTER TABLE game ADD COLUMN %s %s' % (column, decl))
         # Line numbers are 1-based from the tailer. Databases written by the
         # earlier 0-based build are shifted once; the two-step offset avoids
         # colliding with UNIQUE(part, line_no) while every row moves by one.

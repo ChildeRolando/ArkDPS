@@ -100,28 +100,61 @@ def episode_id(session, feed):
     return hashlib.sha1(raw.encode('utf-8', 'replace')).hexdigest()[:16]
 
 
-def game_id(episode, serial, first):
-    raw = '%s\x00%s\x00%s' % (episode or '', 'none' if serial is None else serial,
-                                '' if first is None else '%.6f' % first)
+def game_id(episode, mode, number, first):
+    raw = '%s\x00%s\x00%s\x00%s' % (
+        episode or '', mode or 'none',
+        'none' if number is None else number,
+        '' if first is None else '%.6f' % first)
     return hashlib.sha1(raw.encode('utf-8', 'replace')).hexdigest()[:16]
 
 
-def _game_segments(samples):
-    """Split ordered ``(stamp, serial, utc)`` samples into contiguous games.
+# Phase names and numeric phase ids that denote the two SSS modes. Boss rounds
+# are the tail of 防御, so they share the D prefix.
+_PHASE_MODE = {4: 'D', 5: 'A', 6: 'D',
+               'BATTLE': 'D', 'BOSS_BATTLE': 'D', 'HELP_BATTLE': 'A'}
 
-    A serial normally covers one battle. If the game process restarts and the
-    serial later repeats, the serial change in between starts a new segment
-    instead of silently merging two unrelated games.
+
+def game_point(record):
+    """Return ``(mode, round)`` for a lifecycle sample, or ``None``.
+
+    The mode is ``A`` for 协防 (HELP_BATTLE) and ``D`` for 防御 (BATTLE and
+    BOSS_BATTLE); the round is the native 局号. Preparation and loading
+    samples carry no game point and only extend the neighbouring game.
     """
-    ordered = sorted(samples, key=lambda item: (item[0], item[1] or 0))
+    data = record.get('data') if isinstance(record, dict) else None
+    data = data if isinstance(data, dict) else {}
+    sample = data.get('sample') if isinstance(data.get('sample'), dict) else {}
+    context = sample.get('autochess_context')
+    context = context if isinstance(context, dict) else {}
+    phase = context.get('phase_name') or context.get('phase')
+    number = _as_int(context.get('round'))
+    mode = _PHASE_MODE.get(phase)
+    if mode is None or number is None or number < 1:
+        return None
+    return mode, number
+
+
+def _game_segments(samples):
+    """Split ordered ``(stamp, mode, round, serial, utc)`` samples into games.
+
+    A game is one 局号 inside its episode. Labels are therefore not unique:
+    ``D3`` can appear in two episodes, or twice in one episode when the game
+    process restarts and the round counter resets. The segment keeps the
+    first/last sample time so seed placement stays deterministic.
+    """
+    ordered = sorted(samples, key=lambda item: (item[0], item[1], item[2]))
     segments = []
-    for stamp, serial, utc in ordered:
-        if segments and segments[-1]['serial'] == serial:
+    for stamp, mode, number, serial, utc in ordered:
+        if (segments and segments[-1]['mode'] == mode
+                and segments[-1]['round'] == number):
             segments[-1]['last'] = max(segments[-1]['last'], stamp)
+            if serial is not None and segments[-1]['serial'] is None:
+                segments[-1]['serial'] = serial
             if utc:
                 segments[-1]['last_utc'] = utc
             continue
-        segments.append({'serial': serial, 'first': stamp, 'last': stamp,
+        segments.append({'mode': mode, 'round': number, 'serial': serial,
+                         'first': stamp, 'last': stamp,
                          'first_utc': utc, 'last_utc': utc})
     return segments
 
@@ -134,36 +167,51 @@ def _game_distance(segment, stamp):
     return 0.0
 
 
-def _choose_game(segments, stamp, serial, *, sample_id=None, sample_ids=()):
-    """Pick the game a seed belongs to: its own serial, time, then row order.
+def _pick_segment(matches, stamp):
+    """Choose among same-label segments; labels repeat when rounds reset."""
+    if not matches:
+        return None
+    if stamp is None:
+        return matches[0]
+    return min(matches, key=lambda segment: _game_distance(segment, stamp))
+
+
+def _choose_game(segments, stamp, point, *, sample_id=None, sample_ids=()):
+    """Pick the game a seed belongs to: its own 局号, time, then row order.
 
     Some gap records have no event time at all (``sample`` is null), so
     import time would put every one of them in the same game. Their row id is
     contiguous with the lifecycle samples from the same file, which gives a
-    deterministic position even for those records.
+    deterministic position even for those records. Labels are not unique, so
+    same-label candidates are narrowed by the nearest sample's clock.
     """
     if not segments:
         return None
-    if serial is not None:
+    nearest = None
+    if sample_id is not None and sample_ids:
+        nearest = min(sample_ids,
+                      key=lambda item: (abs(item[0] - sample_id), item[0]))
+    if point is not None:
         matches = [segment for segment in segments
-                   if segment['serial'] == serial]
+                   if (segment['mode'], segment['round']) == point]
         if matches:
-            if stamp is None:
-                return matches[0]
-            return min(matches, key=lambda segment: _game_distance(segment, stamp))
+            if stamp is not None:
+                return _pick_segment(matches, stamp)
+            if nearest is not None and (nearest[1], nearest[2]) == point:
+                return _pick_segment(matches, nearest[3])
+            return matches[0]
     if stamp is not None:
         inside = [segment for segment in segments
                   if segment['first'] <= stamp <= segment['last']]
         if inside:
             return inside[0]
         return min(segments, key=lambda segment: _game_distance(segment, stamp))
-    if sample_id is not None and sample_ids:
-        nearest = min(sample_ids,
-                      key=lambda item: (abs(item[0] - sample_id), item[0]))
+    if nearest is not None:
         matches = [segment for segment in segments
-                   if segment['serial'] == nearest[1]]
+                   if (segment['mode'], segment['round'])
+                   == (nearest[1], nearest[2])]
         if matches:
-            return matches[0]
+            return _pick_segment(matches, nearest[3])
     return segments[0]
 
 
@@ -440,11 +488,13 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
             if generation is not None:
                 item['generations'].add(generation)
                 gen_feed.setdefault((session, generation), feed)
-            serial = battle_serial(record)
-            if serial is not None:
-                game_sample_ids.setdefault(key, []).append((row['id'], serial))
+            point = game_point(record)
+            if point is not None:
+                game_sample_ids.setdefault(key, []).append(
+                    (row['id'], point[0], point[1], stamp))
                 if stamp is not None:
-                    game_samples.setdefault(key, []).append((stamp, serial, utc))
+                    game_samples.setdefault(key, []).append(
+                        (stamp, point[0], point[1], battle_serial(record), utc))
         if feed != row.get('feed') or generation != row.get('generation'):
             lifecycle_updates.append((feed, generation, row['id']))
         if row.get('part') and feed:
@@ -455,10 +505,10 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
         feed, _generation = feed_generation(record)
         feed = feed or row.get('feed')
         stamp = _stamp(row)
-        serial = battle_serial(record)
-        if feed and serial is not None and stamp is not None:
+        point = game_point(record)
+        if feed and point is not None and stamp is not None:
             game_samples.setdefault((session_key(row.get('run')), feed), []).append(
-                (stamp, serial, _utc(row)))
+                (stamp, point[0], point[1], battle_serial(record), _utc(row)))
 
     for items in by_part.values():
         items.sort()
@@ -493,7 +543,7 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
             stamps = [stamp for stamp in (_stamp(seed_rows[seed_id])
                                           for seed_id in item['seeds'])
                       if stamp is not None]
-            segments = [{'serial': None,
+            segments = [{'mode': None, 'round': None, 'serial': None,
                          'first': min(stamps) if stamps else None,
                          'last': max(stamps) if stamps else None,
                          'first_utc': None, 'last_utc': None}]
@@ -507,8 +557,9 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
         sample_ids = game_sample_ids.get(key, [])
         for seed_id in item['seeds']:
             row = seed_rows[seed_id]
+            record = _loads(row.get('body'))
             segment = _choose_game(segments, _event_stamp(row),
-                                   battle_serial(_loads(row.get('body'))),
+                                   game_point(record),
                                    sample_id=row['id'], sample_ids=sample_ids)
             if segment is not None:
                 seed_game[seed_id] = (item['id'], segment)
@@ -622,14 +673,17 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
 
     games = {}
     for seed_id, (episode, segment) in seed_game.items():
-        gid = game_id(episode, segment['serial'], segment['first'])
+        gid = game_id(episode, segment['mode'], segment['round'],
+                      segment['first'])
         game = games.get(gid)
         if game is None:
             game = {
                 'id': gid,
                 'episode_id': episode,
-                'label': ('game %d' % segment['serial']
-                          if segment['serial'] is not None else 'game 未定位'),
+                'label': ('%s%d' % (segment['mode'], segment['round'])
+                          if segment['mode'] is not None else 'game 未定位'),
+                'mode': segment['mode'],
+                'round': segment['round'],
                 'serial': segment['serial'],
                 'first': segment['first'],
                 'last': segment['last'],
@@ -642,7 +696,7 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
             games[gid] = game
         game['seeds'].append(seed_id)
         row = seed_rows[seed_id]
-        _bump_episode(game, _stamp(row), _utc(row))
+        _bump_episode(game, _event_stamp(row), _utc(row))
         game['tags'][row.get('agent_tag') or 'unjudged'] += 1
         if seed_issue.get(seed_id):
             game['issues'].add(seed_issue[seed_id])
@@ -686,12 +740,14 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
                  for item in listed.values()])
         if games:
             db.executemany(
-                'INSERT INTO game (id, episode_id, label, serial, first_log_time, '
-                'last_log_time, first_utc, last_utc, seed_count, issue_count, tags, '
-                'updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [(item['id'], item['episode_id'], item['label'], item['serial'],
-                  item['first'], item['last'], item['first_utc'], item['last_utc'],
-                  item['seed_count'], item['issue_count'], item['tags_json'], now)
+                'INSERT INTO game (id, episode_id, label, mode, round, serial, '
+                'first_log_time, last_log_time, first_utc, last_utc, seed_count, '
+                'issue_count, tags, updated_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [(item['id'], item['episode_id'], item['label'], item['mode'],
+                  item['round'], item['serial'], item['first'], item['last'],
+                  item['first_utc'], item['last_utc'], item['seed_count'],
+                  item['issue_count'], item['tags_json'], now)
                  for item in games.values()])
         if issues:
             db.executemany(
@@ -714,7 +770,8 @@ def derive(connection, *, now=None, version=GROUPS_VERSION):
         db.executemany(
             'UPDATE kept SET episode_id = ?, issue_id = ?, game_id = ? WHERE id = ?',
             [(episode_id(*seed_episode[seed_id]), seed_issue.get(seed_id),
-              game_id(seed_game[seed_id][0], seed_game[seed_id][1]['serial'],
+              game_id(seed_game[seed_id][0], seed_game[seed_id][1]['mode'],
+                      seed_game[seed_id][1]['round'],
                       seed_game[seed_id][1]['first'])
               if seed_id in seed_game else None, seed_id)
              for seed_id in seed_episode])

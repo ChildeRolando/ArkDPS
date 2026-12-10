@@ -124,13 +124,17 @@ python tools\log_triage\cli.py incident --since 2026-12-10T12:04:00+00:00 --unti
 | 集合 | 划分依据 | 回答的问题 |
 | --- | --- | --- |
 | `episode` | 卫戍大局：`feed` + 启动会话（`wpf-YYYYMMDD-HHMMSS`） | 这一次启动里发生过什么？ |
-| `game` | episode 内的小局：`native_window_guard.battle_serial` 连续窗口 | 这一小局里发生了什么？ |
+| `game` | episode 内的小局：模式 + 原生局号（协防 `A1`–`A14`，防御 `D1`–`D15`） | 这一小局里发生了什么？ |
 | `issue` | Agent 判定出的机理：结构化签名 + `related_ids` | 这些跨局事件是不是同一个问题？ |
 
-`game` 是 `episode` 下的子层级，不是新的 seed 粒度。生命周期样本携带的
-`battle_serial` 在受守卫根、关卡或时钟变化时递增，因此一个连续 serial 窗口就是一小局。
-带 serial 的 seed 直接归入对应小局；FPS、健康、积压等不带 serial 的记录按事件时间落入
-窗口，没有事件时间的 gap 记录按同一分片内相邻生命周期记录的行号定位。没有生命周期覆盖的
+`game` 是 `episode` 下的子层级，不是新的 seed 粒度。生命周期样本的
+`autochess_context.phase_name` 决定模式：`HELP_BATTLE` 是协防（`A`），`BATTLE` 与
+`BOSS_BATTLE` 是防御（`D`）；`round` 是该模式的局号。标签直接用局号，例如 `A5`、`D14`。
+game 一定有父 episode，所以局号不要求全局唯一：同一 episode 内重开游戏、局号重新计数时，
+`D3` 可以出现两次，靠父 episode 和小局自身的时间范围区分。
+
+带局号的 seed 直接归入对应小局；FPS、健康、积压等不带局号的记录按事件时间落入窗口，
+没有事件时间的 gap 记录按同一分片内相邻生命周期记录的行号定位。没有生命周期覆盖的
 FPS-only episode 仍会得到一个明确的「game 未定位」子层级，不会丢 seed。
 
 episode、game 与 issue 是多对多关系：一个 episode 可以包含多个 game 和多个 issue，一个

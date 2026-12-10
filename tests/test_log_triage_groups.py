@@ -55,14 +55,16 @@ def _sample(feed, generation, observed):
     })
 
 
-def _serial_sample(feed, generation, observed, serial):
+def _round_sample(feed, generation, observed, round_no, phase):
     return _record("lifecycle_observation", {
         "feed": feed,
         "generation": generation,
         "kind": "sample",
         "sample": {"session": "%s:%s" % (feed, generation),
                    "frame": 1, "observed_at": observed,
-                   "native_window_guard": {"battle_serial": serial}},
+                   "autochess_context": {"phase_name": phase,
+                                         "round": round_no},
+                   "native_window_guard": {"battle_serial": round_no}},
     })
 
 
@@ -299,12 +301,12 @@ def test_derive_is_idempotent(database):
     assert before == after
 
 
-def test_episode_splits_into_games_by_battle_serial(database):
+def test_episode_splits_into_games_by_round_and_mode(database):
     base = "2026-01-01T00:01:%02d+00:00"
     inserted = _ingest(database, [
-        _serial_sample("feedA", 1, 1767225600.0, 5),
+        _round_sample("feedA", 1, 1767225600.0, 1, "BATTLE"),
         _gap("feedA", 1, 105, 104),
-        _serial_sample("feedA", 1, 1767225660.0, 6),
+        _round_sample("feedA", 1, 1767225660.0, 2, "HELP_BATTLE"),
         _gap("feedA", 1, 107, 104),
         _fps(base % 62, 8),
     ])
@@ -320,17 +322,18 @@ def test_episode_splits_into_games_by_battle_serial(database):
     assert result["games"] == 2
     episode = database.episodes()["items"][0]
     detail = database.episode_detail(episode["id"])
-    games = {item["serial"]: item for item in detail["games"]}
-    assert set(games) == {5, 6}
-    assert games[5]["seed_count"] == 1
-    assert set(games[5]["seeds"]) == {first}
-    assert games[6]["seed_count"] == 2
-    assert set(games[6]["seeds"]) == {second, fps_seed}
-    assert games[5]["label"] == "game 5"
-    assert games[5]["episode_id"] == episode["id"]
+    games = {item["label"]: item for item in detail["games"]}
+    assert set(games) == {"D1", "A2"}
+    assert games["D1"]["seed_count"] == 1
+    assert set(games["D1"]["seeds"]) == {first}
+    assert games["A2"]["seed_count"] == 2
+    assert set(games["A2"]["seeds"]) == {second, fps_seed}
+    assert games["D1"]["mode"] == "D" and games["D1"]["round"] == 1
+    assert games["A2"]["mode"] == "A" and games["A2"]["round"] == 2
+    assert games["D1"]["episode_id"] == episode["id"]
 
     groups = database.seed_groups(fps_seed)
-    assert groups["game"]["serial"] == 6
+    assert (groups["game"]["mode"], groups["game"]["round"]) == ("A", 2)
     game_detail = database.game_detail(groups["game"]["id"])
     assert game_detail["game"]["seed_count"] == 2
     assert len(game_detail["seeds"]) == 2
@@ -354,3 +357,22 @@ def test_fps_only_episode_gets_one_unlocated_game(database):
     assert game["serial"] is None
     assert game["label"] == "game 未定位"
     assert game["seed_count"] == 3
+
+
+def test_game_labels_repeat_when_rounds_reset(database):
+    inserted = _ingest(database, [
+        _round_sample("feedA", 1, 1767225600.0, 1, "BATTLE"),
+        _round_sample("feedA", 1, 1767225660.0, 2, "BATTLE"),
+        _round_sample("feedA", 1, 1767225720.0, 1, "BATTLE"),
+    ])
+    raw_ids = list(inserted)
+    seeds = [_keep(database, raw_id, "lifecycle-entered-gap")
+             for raw_id in raw_ids]
+
+    result = database.derive_groups()
+    assert result["episodes"] == 1
+    assert result["games"] == 3
+    detail = database.episode_detail(database.episodes()["items"][0]["id"])
+    assert [game["label"] for game in detail["games"]] == ["D1", "D2", "D1"]
+    assert len({game["id"] for game in detail["games"]}) == 3
+    assert [game["seeds"] for game in detail["games"]] == [[seed] for seed in seeds]
