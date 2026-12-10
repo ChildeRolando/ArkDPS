@@ -828,6 +828,40 @@ def update_game_assets(target, sources, candidate_dir, *, expected=None, previou
     return result
 
 
+def _validate_package_stage_conflicts(header, snapshot, conflicts=None):
+    reports = header.get('warnings', [])
+    if not isinstance(reports, list):
+        raise ValueError('invalid asset warning report')
+    reports = [w for w in reports if (w['code'], w['category']) == ('conflict', 'stage')]
+    if reports:
+        reader = read_snapshot(snapshot.root, snapshot.manifest)
+        if reader.version != snapshot.version:
+            raise ValueError('stage conflict snapshot changed during validation')
+        native_stages = reader.stages
+    reported = set()
+    for warning in reports:
+        native_id, field, refs = warning['id'], warning['field'], warning['sources']
+        if (not stage_id(native_id) or field not in ('display', 'alias')
+                or not label(warning['reason']) or not isinstance(refs, list) or not refs
+                or any(not isinstance(ref, str) for ref in refs)):
+            raise ValueError('invalid stage conflict warning')
+        _validate_source_refs(refs, snapshot.sources, native_id, header['files'])
+        allowed = {'short_code'}
+        if reader.resolve_stage(native_id).known:
+            selected_field = 'display' if native_id in native_stages else 'alias'
+            kind = 'stage' if selected_field == 'display' else 'alias'
+            allowed = {'previous_' + kind}
+            # A conflicting field cannot independently verify its own value.
+            # A different selected mapping may be verified or retained.
+            if selected_field != field:
+                allowed.add('verified_' + kind)
+        if warning['fallback'] not in allowed:
+            raise ValueError(f'inconsistent stage conflict fallback: {native_id}')
+        reported.add(native_id)
+    if conflicts is not None and reported != conflicts:
+        raise ValueError('stage conflict coverage and warnings disagree')
+
+
 def _validate_package_evidence(header, snapshot):
     current = 'target' in header or any(
         _CURRENT_SOURCE_FIELDS & record.keys() for record in snapshot.sources.values())
@@ -845,6 +879,7 @@ def _validate_package_evidence(header, snapshot):
     coverage = header.get('coverage', {'status': 'unverified', 'expected': None})
     # Older snapshots explicitly leave target coverage unknown.
     if coverage == {'status': 'unverified', 'expected': None}:
+        _validate_package_stage_conflicts(header, snapshot)
         return {}
     if (not isinstance(coverage, dict) or set(coverage) != {'status', 'categories'}
             or not isinstance(coverage['categories'], dict)
@@ -884,6 +919,8 @@ def _validate_package_evidence(header, snapshot):
                 verified.add(key)
     if coverage != _coverage(expected, snapshot.values, verified, conflicts):
         raise ValueError('asset coverage status or ID partitions are inconsistent')
+    _validate_package_stage_conflicts(header, snapshot,
+                                     set(coverage['categories']['stage']['conflicts']))
     return expected
 
 
@@ -916,8 +953,6 @@ def stage_game_assets(destination, *, previous_root, candidate_root=None):
                 raw = _member(root, manifest).read_bytes()
                 header = _json(raw)
                 expected = _validate_package_evidence(header, previous)
-                if not isinstance(header.get('warnings', []), list):
-                    raise ValueError('invalid asset warning report')
                 files = header['files']
                 legacy = {f'vendor/ark-source/game_data/catalogs/{name}_names.json'
                           for name in ('char', 'enemy', 'trap', 'stage')}
