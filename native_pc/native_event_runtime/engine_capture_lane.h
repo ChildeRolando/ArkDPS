@@ -331,7 +331,7 @@ public:
         if(encoded_bytes)*encoded_bytes=0;
         const auto& snapshot=lane.snapshot;
         bool keep_timestamp=false;
-        if(input.planned_hp_omission && !snapshot.segment_count && !snapshot.field_count
+        if(spill && input.planned_hp_omission && !snapshot.segment_count && !snapshot.field_count
                 && !snapshot.byte_count && !snapshot.checkpoint && snapshot.error==Error::ok
                 && simple_planned_hp_edge(input)) {
             // Retain the original timestamp of one in 64 otherwise equivalent
@@ -466,7 +466,8 @@ public:
         auto& lane=*lanes[ready.index];
         const auto span=lane.planned_spans.take(ready.ticket,limit);
         if(!span)return std::nullopt;
-        if(span->lane!=ready.index || span->thread_birth!=lane.birth.load(std::memory_order_acquire)) {
+        if(span->lane!=ready.index || span->thread_id!=lane.owner.load(std::memory_order_acquire)
+                || span->thread_birth!=lane.birth.load(std::memory_order_acquire)) {
             poison(LaneFault::invalid_record);return std::nullopt;
         }
         observe_pending_head(lane,std::nullopt,0);

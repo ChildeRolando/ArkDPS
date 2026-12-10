@@ -52,6 +52,29 @@ static void consume(CaptureLanes& lanes,std::uint64_t expected){const auto ready
 static void planned_storage_and_timing() {
  CaptureLanes::Config c;c.lane_queue={4,4096};c.spill={1,4096,4,true,1,1,0};
  CaptureLanes lanes(c);auto* lane=lanes.current();assert(lane);
+ // The standalone publisher exposes only its ordinary queue to its reader.
+ {
+  auto standalone=std::make_unique<Lane>();
+  auto edge=header(*standalone,1);
+  edge.planned_hp_omission=true;edge.active=edge.depth=1;edge.thread_id=7;edge.thread_birth=11;
+  assert(simple_planned_hp_edge(edge));
+  std::atomic<unsigned> failure{0};
+  assert(CaptureLanes::publish_to_lane(*standalone,edge,failure));
+  std::uint64_t ticket=0;std::size_t size=0;
+  assert(standalone->queue.try_pop(ticket,output.data(),output.size(),size)==CaptureQueue::PopResult::popped);
+  assert(ticket==1 && size==sizeof(RecordHeader) && !standalone->planned_spans.peek());
+ }
+ {
+  CaptureLanes damaged(c);
+  auto* owner=damaged.current();
+  auto edge=header(*owner,1);
+  edge.planned_hp_omission=true;edge.active=edge.depth=1;
+  edge.thread_id=owner->owner.load()==7?8:7;
+  assert(damaged.publish(*owner,edge));
+  auto ready=damaged.next_ready(1);
+  assert(ready && !damaged.take_planned_hp_span(*ready,1));
+  assert(damaged.terminal_failure==static_cast<unsigned>(LaneFault::invalid_record));
+ }
  const auto descriptor=PlannedHpSpanQueue::descriptor_bytes();
  std::uint64_t encoded=0;
  for(unsigned i=1;i<=130;++i) {
