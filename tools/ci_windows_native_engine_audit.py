@@ -13,7 +13,10 @@ import xml.etree.ElementTree as ET
 
 from native_pc.native_event_runtime import build as hook_build
 
-ENGINE_CASE_COUNTS = {'bounded': 58, 'sampling': 8}
+ENGINE_CASE_COUNTS = {'bounded': 58}
+SAMPLING_CASES = frozenset(('normal', '--gap', '--receipt', '--receipt-type',
+                            '--publication-budget', '--parse-resource', '--journal-resource',
+                            '--mode-commit', '--retire-ack'))
 REQUIRED_DIAGNOSTIC_CASES = {'provider-diagnostic-identity', 'worker-retention-diagnostics',
                              'worker-dispatch-ownership', 'provider-secondary-recovery',
                              'provider-secondary-structural', 'queue-reset-ledger'}
@@ -23,12 +26,20 @@ INACTIVE_RETENTION_CASES = {'cold-inactive', 'warm-inactive', 'prepared-hp', 'sa
 def validate_engine_receipt(suite, path):
     report = json.loads(path.read_text(encoding='utf-8'))
     cases = report.get('cases')
+    if suite == 'sampling':
+        # Every arm must be present and proven, not merely the right number of them.
+        if (not isinstance(cases, list) or any(not isinstance(row, dict) or row.get('pass') is not True
+                                              or not isinstance(row.get('case'), str) for row in cases)
+                or {row.get('case') for row in cases} != SAMPLING_CASES
+                or len(cases) != len(SAMPLING_CASES)):
+            raise ValueError('Native engine case receipt is incomplete: ' + suite)
+        return len(cases)
     if (not isinstance(cases, list) or len(cases) != ENGINE_CASE_COUNTS[suite]
             or any(not isinstance(row, dict) or row.get('pass') is not True
                    or not isinstance(row.get('case'), str) or not row['case'] for row in cases)):
         raise ValueError('Native engine case receipt is incomplete: ' + suite)
     names = {row['case'] for row in cases}
-    if len(names) != len(cases) or (suite == 'bounded' and not REQUIRED_DIAGNOSTIC_CASES <= names):
+    if len(names) != len(cases) or not REQUIRED_DIAGNOSTIC_CASES <= names:
         raise ValueError('Native engine case identities differ: ' + suite)
     return len(cases)
 

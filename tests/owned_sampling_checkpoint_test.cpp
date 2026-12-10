@@ -45,7 +45,7 @@ int main(int argc,char** argv){
  Json plan{{"schema_version",1},{"complete",true},{"address","0x0"},{"profile","owned_checkpoint_test"},{"abi","win64-gp"},{"arg_count",0},{"arg_mask",0},{"max_bytes",1024},{"max_reads",16},{"globals",Json::array({address})},{"fields",fields},{"required_projections",Json::array()}};
  auto compiled=compile_plan(plan,0);r.configurations.intern(compiled);r.sampling_plan=std::make_unique<CompiledPlan>(std::move(compiled));
  script(c,"const clockAddress=ptr(BigInt('"+address+"'));let seen=[],lastRecord,terminalTest=false;function checkpointProjection(record){lastRecord=record;if(!Object.isFrozen(record)||!Object.isFrozen(record.facts))throw Error('mutable record');if(!__arkdpsVerifiedSamplingCheckpoint(record))throw Error('missing native checkpoint proof');const frame=__arkdpsReplayCheckpoint('clock_open',0,()=>clockAddress.readU32());const end=__arkdpsReplayCheckpoint('clock_close',0,()=>clockAddress.readU32());if(frame!==end)throw Error('clock changed');seen.push(frame);return {mark:{sequence:0,epoch:0,frame,game_time:frame,active:0,active_hooks:[],error:null,stopped:false,native_capture_scope_mode_epoch:0},acknowledged:0,events_after:0,events_through:0,events:[],hp_context:[],read_fields:{frame},terminal_read:terminalTest?{}:null};}");
- r.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");r.prefix_projection=JS_GetPropertyStr(c,global,"checkpointProjection");r.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");r.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");r.initialized=true;
+ r.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");r.prefix_projection=JS_GetPropertyStr(c,global,"checkpointProjection");r.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");r.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");r.publication_retire=JS_GetPropertyStr(c,global,"__arkdpsRetirePublishedPrefix");r.initialized=true;
  if(argc==2) {
   const std::string arm=argv[1];
   if(arm=="--parse-resource"||arm=="--journal-resource") {
@@ -73,6 +73,29 @@ int main(int argc,char** argv){
    configure_mode(Json{{"autochess_enabled",true}});JS_SetMemoryLimit(r.runtime,SIZE_MAX);
    assert(r.desired_mode==1&&r.capture_mode_epoch.load()==1&&r.lanes->failure.load()==0);
    std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT mode native commit requires no allocation after JS history commit\n";return 0;
+  }
+  if(arm=="--retire-ack") {
+   // An ACK runs the worker retirement hook with the acknowledged watermark, and
+   // retirement never drops the newest certificate because select()/mark() own it.
+   script(c,"globalThis.__arkdpsRetireCalls=[];const __retireAcknowledged=__arkdpsPublicationJournal.retireAcknowledged;"
+     "__arkdpsPublicationJournal.retireAcknowledged=function(acknowledged){__arkdpsRetireCalls.push(acknowledged);return __retireAcknowledged.call(this,acknowledged);};");
+   const auto mark=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"fresh\"}"));
+   assert(!mark.value("retry",false)&&mark.contains("native_publication"));
+   const auto first=mark.at("native_publication").at("token").get<std::string>();
+   const auto ack=Json::parse(arkdps::request_on_worker("{\"operation\":\"ack\",\"sequence\":0}"));
+   assert(ack.value("error",Json()).is_null()&&ack.value("acknowledged",-1)==0);
+   script(c,"if(__arkdpsRetireCalls.length!==1||__arkdpsRetireCalls[0]!==0)throw Error('ACK did not run retirement with its watermark');"
+     "if(__arkdpsPublicationJournal.select('"+first+"')===null)throw Error('newest certificate retired');");
+   // Once a later certificate exists the superseded prefix is dead weight: the
+   // ACKed certificate can never answer another read, the live one still can.
+   assert(sample_checkpoint(r,7));
+   const auto live=r.completed_sample_token;
+   script(c,"if(__arkdpsPublicationJournal.marks.length!==2)throw Error('expected two certificates');"
+     "if(__arkdpsPublicationJournal.retireAcknowledged(1).retired!==1)throw Error('superseded certificate did not retire');"
+     "if(__arkdpsPublicationJournal.select('"+first+"')!==null)throw Error('superseded certificate survived');"
+     "if(__arkdpsPublicationJournal.select('"+live+"')===null)throw Error('live certificate retired');");
+   assert(live!=first&&r.lanes->failure.load()==0&&r.fatal.empty());
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT ACK runs retirement on its watermark and retires only the superseded prefix\n";return 0;
   }
   if(arm=="--publication-budget") {
    script(c,"__arkdpsPublicationJournal.maxBytes=300;");
@@ -103,7 +126,7 @@ int main(int argc,char** argv){
    rejected=true;
   }
   assert(rejected&&!r.publication_ready&&r.published_ticket==0&&r.completed_sample_request==0&&r.lanes->reserved.load()==0);
-  arkdps::owned_js::end();for(auto value:{r.sampling_dispatch,r.prefix_projection,r.publication_publish,r.publication_request,global})JS_FreeValue(c,value);JS_FreeContext(c);JS_FreeRuntime(r.runtime);
+  arkdps::owned_js::end();for(auto value:{r.sampling_dispatch,r.prefix_projection,r.publication_publish,r.publication_request,r.publication_retire,global})JS_FreeValue(c,value);JS_FreeContext(c);JS_FreeRuntime(r.runtime);
   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT "<<arm<<" rejects without advancing publication; bounded diagnostic\n";return 0;
  }
  assert(argc==1);
@@ -227,7 +250,7 @@ int main(int argc,char** argv){
  script(c,"if(__arkdpsVerifiedSamplingCheckpoint(lastRecord))throw Error('lease escaped');const reused=new ArkdpsPublicationJournal();if(!reused.publish(lastRecord,{}).native_publication_failure)throw Error('brand reused');globalThis.__arkdpsConsumeSamplingCheckpoint=()=>true;if(__arkdpsVerifiedSamplingCheckpoint({kind:'sampling_checkpoint'}))throw Error('forged brand');const bad=new ArkdpsPublicationJournal();const failure=bad.publish({version:1,kind:'sampling_checkpoint',edge:'checkpoint',ticket:'0',sampling_serial:'99',activity_begin:'0',activity_end:'0',closed_after:true,active_after:0},{});if(!failure.native_publication_failure)throw Error('forged publication accepted');");
  // Structural capture faults poison rather than become an endless busy retry.
  r.sampling_plan->plan->max_reads=0;bool structural=false;try{sample_checkpoint(r,46);}catch(const std::exception& error){structural=std::string(error.what())=="native_sampling_failure:v1,s=1,c="+std::to_string(static_cast<unsigned>(LaneFault::publication_failure))+",j=0";}assert(structural&&r.lanes->failure.load()==static_cast<unsigned>(LaneFault::publication_failure));
- arkdps::owned_js::end();for(auto value:{r.sampling_dispatch,r.prefix_projection,r.publication_publish,r.publication_request,global})JS_FreeValue(c,value);JS_FreeContext(c);JS_FreeRuntime(r.runtime);
+ arkdps::owned_js::end();for(auto value:{r.sampling_dispatch,r.prefix_projection,r.publication_publish,r.publication_request,r.publication_retire,global})JS_FreeValue(c,value);JS_FreeContext(c);JS_FreeRuntime(r.runtime);
  std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT no hooks/paused/raw0/seq0/new clock/retry/confirm/active/open prefix/changed clock/forged brand\n";
  return 0;
 }

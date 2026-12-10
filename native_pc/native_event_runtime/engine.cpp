@@ -6,6 +6,7 @@
 #include "engine_capture_pipeline.h"
 #include "engine_terminal_fence.h"
 #include "engine_capture_timing.h"
+#include "engine_gc_policy.h"
 #include <windows.h>
 #include <psapi.h>
 #include <MinHook.h>
@@ -119,15 +120,18 @@ struct Runtime {
     JSValue replay_dispatch = JS_UNDEFINED, replay_batch = JS_UNDEFINED, batch_advance = JS_UNDEFINED;
     JSValue resource_abort=JS_UNDEFINED;
     JSValue retention_diagnostics=JS_UNDEFINED;
+    JSValue publication_retire=JS_UNDEFINED;
     struct RetentionDiagnostics {
         bool sampled=false,memory_available=false,js_available=false,pending_retirement=false;
         std::uint64_t sample_id=0,queue_epoch=0,sampled_at_qpc=0,qpc_frequency=0,duration_us=0;
         std::uint64_t configuration_count=0,role_count=0,receiver_count=0,replay_depth=0;
         JSMemoryUsage memory{};
-        std::array<std::uint64_t,14> js_counts{};
-        std::uint16_t js_present=0;
+        // One slot per JS subsystem count; kept in step with the names table.
+        std::array<std::uint64_t,25> js_counts{};
+        std::uint32_t js_present=0;
     } retention;
     std::chrono::steady_clock::time_point next_retention_sample{};
+    std::uint64_t collected_sample_id=0, last_forced_gc_ms=0;
     std::size_t deferred_record_size=0;
     std::uint64_t batch_calls=0,batch_issued=0,batch_finalized=0,batch_barriers=0,single_replayed=0;
     unsigned maximum_batch_edges=0;
@@ -1665,8 +1669,12 @@ std::string dispatch_request(Runtime& runtime, const std::string& json) {
 
 constexpr const char* retention_count_names[]{"event_count","context_count","event_bytes","journal_marks",
     "journal_metadata_bytes","formula_threads","formula_candidates","shield_frames","shield_targets",
-    "shield_unknown_frames","shield_unknown_targets","scope_graphs","publication_graphs","mode_entries"};
+    "shield_unknown_frames","shield_unknown_targets","scope_graphs","publication_graphs","mode_entries",
+    "unknown_sources","engagement_unknown_sources","active_modifier_threads","active_apply_threads",
+    "enemy_class_entries","source_lineage_entries","class_name_entries","class_namespace_entries",
+    "class_lineage_entries","terminal_class_entries","auto_layout_entries"};
 constexpr std::uint64_t diagnostic_max_integer=9007199254740991ULL;
+static_assert(std::size(retention_count_names)==25,"retention counters must match their JS slots");
 void capture_retention_diagnostics(Runtime& runtime,JSValueConst global) noexcept {
     auto* c=runtime.context;
     if(JS_HasException(c)||!JS_IsUndefined(runtime.retention_diagnostics))return;
@@ -1726,7 +1734,8 @@ void sample_retention_on_worker(Runtime& runtime) noexcept {
         if(valid)for(unsigned i=0;i<std::size(retention_count_names);++i) {
             const auto found=retention_count(c,value,retention_count_names[i],next.js_counts[i]);
             if(found<0){valid=false;break;}
-            if(found>0)next.js_present|=static_cast<std::uint16_t>(1u<<i);
+            // One bit per count; a wider mask keeps every field visible.
+            if(found>0)next.js_present|=static_cast<std::uint32_t>(1u<<i);
         }
         JS_FreeValue(c,value);
         if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
@@ -1790,6 +1799,43 @@ bool capture_quiet(Runtime& runtime, std::uint64_t& generation) {
 }
 
 bool drain_captures() noexcept;
+// ACKed event prefixes can never be served again. Retire their journal
+// certificates on the worker so a finished round or match stops carrying its
+// diagnostic copies into the next one. A missing or failed retirement is
+// observability only: it never rejects the ACK or changes stream state.
+void retire_published_prefix(Runtime& runtime) noexcept {
+    if (!runtime.runtime || JS_IsUndefined(runtime.publication_retire)) return;
+    auto* c=runtime.context;
+    if (JS_HasException(c) || runtime.replay_active || arkdps::owned_js::binding().active) return;
+    JS_UpdateStackTop(runtime.runtime);
+    auto argument=JS_NewInt64(c,static_cast<std::int64_t>(runtime.acknowledged_sequence));
+    const auto value=JS_Call(c,runtime.publication_retire,JS_UNDEFINED,1,&argument);
+    JS_FreeValue(c,argument);
+    if (JS_IsException(value)) {
+        const auto error=JS_GetException(c);JS_FreeValue(c,error);
+        if (JS_HasException(c)) { const auto pending=JS_GetException(c);JS_FreeValue(c,pending); }
+        return;
+    }
+    JS_FreeValue(c,value);
+}
+// js_trigger_gc re-derives the next threshold from the live heap with a 1.5x
+// hysteresis, which can land above the allocation limit and silently retire
+// the collector for the life of the process. Every collection this worker
+// performs therefore re-clamps the threshold through JS_SetGCThreshold. The
+// caller has established a quiet reducer: no replay lease, no active callback.
+void collect_quiet_heap(Runtime& runtime) noexcept {
+    if (!runtime.runtime) return;
+    JS_RunGC(runtime.runtime);
+    JSMemoryUsage usage{};
+    JS_ComputeMemoryUsage(runtime.runtime, &usage);
+    const auto live = usage.malloc_size >= 0 ? static_cast<std::size_t>(usage.malloc_size) : 0;
+    JS_SetGCThreshold(runtime.runtime, arkdps::gc::threshold_for(live));
+    // The sample timestamp and all of its counters belong to the same read.
+    // Consume this edge even if the post-GC measurement was unavailable.
+    runtime.collected_sample_id = runtime.retention.sample_id;
+    runtime.last_forced_gc_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 std::string capture_control(Runtime& runtime, const nlohmann::json& command) {
     using Json = nlohmann::json;
     const bool valid = command.contains("paused") && command["paused"].is_boolean()
@@ -2189,6 +2235,21 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
 bool drain_captures() noexcept {
     auto& runtime=state();const bool more=drain_captures_with_batch(true);
     if(queue_recovery_pending(runtime))return false;
+    // The collector only runs from js_trigger_gc on an object allocation, so a
+    // saturated live heap would otherwise keep allocating until the hard limit
+    // refuses and the probe dies. Collect here, on the worker, while the
+    // reducer is provably quiet and no callback can own a heap value. The
+    // measurement is the 10s retention sample, i.e. at most one sample stale;
+    // the watermark leaves a quarter of the limit as headroom for that lag.
+    const auto now_ms=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    if(runtime.retention.sampled&&runtime.retention.memory_available
+            &&arkdps::gc::collect_edge(runtime.retention.sample_id,runtime.collected_sample_id,
+                now_ms,runtime.last_forced_gc_ms,
+                static_cast<std::size_t>(runtime.retention.memory.malloc_size))
+            &&!runtime.replay_active&&!arkdps::owned_js::binding().active
+            &&runtime.active.load(std::memory_order_acquire)==0&&!JS_HasException(runtime.context))
+        collect_quiet_heap(runtime);
     if(runtime.fatal.empty())try{arkdps::publish_pending_sampling_checkpoint(runtime);}
     catch(const std::exception& error){
         if(queue_recovery_pending(runtime))return false;
@@ -2353,7 +2414,7 @@ void initialize_on_worker(const std::string& source) {
     if (status != MH_OK) throw std::runtime_error("could not initialize native hook library");
     runtime.runtime = JS_NewRuntime();
     if (!runtime.runtime) throw std::runtime_error("could not create JavaScript runtime");
-    JS_SetMemoryLimit(runtime.runtime, 512 * 1024 * 1024);
+    JS_SetMemoryLimit(runtime.runtime, arkdps::gc::memory_limit);
     JS_SetMaxStackSize(runtime.runtime, 256 * 1024);
     runtime.context = JS_NewContext(runtime.runtime);
     if (!runtime.context) throw std::runtime_error("could not create JavaScript context");
@@ -2419,6 +2480,7 @@ void initialize_on_worker(const std::string& source) {
 
         runtime.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");
         runtime.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");
+        runtime.publication_retire=JS_GetPropertyStr(c,global,"__arkdpsRetirePublishedPrefix");
         runtime.mode_state=JS_GetPropertyStr(c,global,"__arkdpsCaptureModeState");
         runtime.mode_install=JS_GetPropertyStr(c,global,"__arkdpsInstallCaptureMode");
         runtime.graph_retire=JS_GetPropertyStr(c,global,"__arkdpsRetireCaptureGraphs");
@@ -2750,7 +2812,7 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
     if(!queue_recovery_pending(runtime))throw std::runtime_error("native queue recovery lost its owned boundary");
     clear_replay_failure(runtime);
     if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
-    JS_RunGC(runtime.runtime);
+    collect_quiet_heap(runtime);
     const auto reset_resource_exception=[&](JSValue answer,unsigned stage) {
         if(!JS_IsException(answer))return false;
         auto error=JS_GetException(c);const auto kind=JS_ArkDpsResourceErrorKind(c,error);JS_FreeValue(c,error);
@@ -3136,8 +3198,10 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         }
         if (contiguous) runtime.delivered_sequence=(std::max)(runtime.delivered_sequence,through);
     }
-    if (operation=="ack" && response.value("error",nlohmann::json()).is_null() && response.contains("acknowledged"))
+    if (operation=="ack" && response.value("error",nlohmann::json()).is_null() && response.contains("acknowledged")) {
         runtime.acknowledged_sequence=arkdps::capture::plan_uint(response.at("acknowledged"),9007199254740991ULL);
+        retire_published_prefix(runtime);
+    }
     if (stopping) { response["native_quiet"]=true; response["active"]=0; }
     if (diagnostic) {
         response["native_timing_control"]={{"version",1},{"enabled",timing_state.enabled.load()},

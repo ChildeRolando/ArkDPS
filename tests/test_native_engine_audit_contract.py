@@ -29,6 +29,35 @@ def test_native_engine_receipt_counts_required_real_diagnostic_cases(tmp_path):
     assert validate_engine_receipt('bounded', path) == 58
 
 
+def sampling_receipt(tmp_path, names=None):
+    names = list(_module.SAMPLING_CASES if names is None else names)
+    path = tmp_path / 'sampling-receipt.json'
+    path.write_text(json.dumps({'cases': [{'case': name, 'pass': True} for name in names]}),
+                    encoding='utf-8')
+    return path
+
+
+def test_sampling_receipt_must_prove_every_arm_including_retire_ack(tmp_path):
+    assert validate_engine_receipt('sampling', sampling_receipt(tmp_path)) == 9
+    assert '--retire-ack' in _module.SAMPLING_CASES
+
+
+@pytest.mark.parametrize('damage', ['missing-arm', 'renamed-arm', 'unproven-arm'])
+def test_sampling_receipt_rejects_a_replaced_or_unproven_arm(tmp_path, damage):
+    names = list(_module.SAMPLING_CASES)
+    if damage == 'missing-arm':
+        names.pop()
+    elif damage == 'renamed-arm':
+        names[-1] = 'unrelated-case'
+    path = sampling_receipt(tmp_path, names)
+    if damage == 'unproven-arm':
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['cases'][-1]['pass'] = False
+        path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError, match='Native engine'):
+        validate_engine_receipt('sampling', path)
+
+
 @pytest.mark.parametrize('damage', ['missing', 'duplicate', 'failed', 'truthy', 'missing-diagnostic'])
 def test_native_engine_receipt_rejects_missing_or_unproven_cases(tmp_path, damage):
     path, cases = receipt(tmp_path)

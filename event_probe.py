@@ -129,7 +129,8 @@ def check_cursor_lifetime(probe, lifetime, *, phase='acquisition'):
         detail = dict(version=1, reason='cursor_lifetime_changed', phase=phase,
                       owner_matches=True, observer_present=probe is not None,
                       expected_present=lifetime is not None, actual_present=actual is not None)
-        error = StreamGap('event probe cursor lifetime changed during acquisition; phase=' + phase)
+        # The phase travels in cursor_failure; keep the classification key stable.
+        error = StreamGap('event probe cursor lifetime changed during acquisition')
         error.cursor_failure = detail
         raise error
 
@@ -645,6 +646,71 @@ _STREAM_GAP_REASONS = {
     'invalid retained partial prefix JSON': 'partial_prefix_shape',
     'invalid retained partial prefix reply': 'partial_prefix_shape',
     'retained partial prefix page is unavailable': 'partial_prefix_unavailable',
+    'invalid retained partial prefix previous owner': 'partial_prefix_owner',
+    # Long-tail messages that used to surface as 'unclassified'. Each is a
+    # distinct rejection site worth telling apart in the field; none of them
+    # carries source identities or event payloads.
+    'invalid AutoChess read scope or account table': 'event_scope_accounts',
+    'invalid AutoChess read clock or roots': 'event_scope_clock',
+    'pending scope read requires a raw native frame': 'pending_raw_frame',
+    'invalid pending scope anchor shape': 'pending_anchor_shape',
+    'invalid pending scope successor shape': 'pending_successor_shape',
+    'invalid pending scope successor raw sample': 'pending_successor_sample',
+    'invalid pending scope transaction': 'pending_transaction',
+    'invalid pending scope transaction JSON': 'pending_transaction_json',
+    'invalid pending scope raw JSON': 'pending_json',
+    'invalid positive-time empty scope witness': 'pending_empty_witness',
+    'pending scope anchor consumer fields disagree with raw source': 'pending_anchor_source',
+    'pending scope baseline source/accounts changed': 'pending_baseline_changed',
+    'pending scope successor disagrees with its independent raw window': 'pending_successor_window',
+    'pending scope prefix page range is invalid': 'pending_page_range',
+    'pending scope prefix page is unavailable or busy': 'pending_page_unavailable',
+    'pending scope prefix page changed source/scope/accounts': 'pending_page_binding',
+    'pending scope page epoch regressed or lacks callback entry': 'pending_page_epoch',
+    'pending scope prefix does not reach release watermark': 'pending_release_incomplete',
+    'pending scope prefix exceeds page budget': 'pending_page_budget',
+    'pending scope recorded transaction exceeds byte budget': 'pending_recorded_budget',
+    'pending scope published drain differs from its raw pages': 'pending_drain_differs',
+    'pending scope release drain is unavailable': 'pending_release_unavailable',
+    'pending scope release drain has an invalid callback epoch': 'pending_release_epoch',
+    'pending scope release drain changed its source/scope': 'pending_release_changed',
+    'pending scope release lacks an event-only sample': 'pending_release_sample',
+    'pending scope event has a different sequence/scope/capture clock': 'pending_event_identity',
+    'incomplete pending scope event prefix': 'pending_prefix_incomplete',
+    'invalid bounded event batch': 'bounded_batch_shape',
+    'invalid bounded event record': 'bounded_record_shape',
+    'event record does not match the bounded watermark': 'bounded_record_watermark',
+    'event batch is out of order or has a conflicting replay': 'bounded_batch_order',
+    'event replay conflicts with the accepted record': 'bounded_replay_conflict',
+    'event sequence does not reach the bounded watermark': 'bounded_watermark_short',
+    'unsupported event probe quality contract': 'quality_contract',
+    'missing native PC battle or build identity': 'native_identity_missing',
+    'observer data belongs to a different or unverified native PC battle or build': 'native_binding_mismatch',
+    'cooperative PC event data belongs to a different or unverified stage': 'native_stage_mismatch',
+    'missing bound MuMu AutoChess identity': 'android_identity_missing',
+    'unregistered host event probe contract': 'contract_unregistered',
+    'unsupported event probe contract': 'contract_unsupported',
+    'native PC probe contract cannot weaken verified proof': 'contract_weakened',
+    'event probe cursor lifetime changed during acquisition': 'cursor_lifetime',
+    'invalid native battle-start producer fence': 'battle_start_fence',
+    'incomplete native battle-start prefix': 'battle_start_incomplete',
+    'native battle-start prefix has a different scope, sequence or clock': 'battle_start_identity',
+    'ordinary native prefix contains a conflicting AutoChess scope': 'battle_start_scope_conflict',
+    'native battle-start event transport binding changed': 'battle_start_binding',
+    'native battle-start event raw frame changed': 'battle_start_frame',
+    'native battle-start event raw clock changed': 'battle_start_clock',
+    'invalid AutoChess round-start producer fence': 'round_start_fence',
+    'AutoChess round start lacks the current independently bound battle': 'round_start_binding',
+    'AutoChess round-start scope or account table changed': 'round_start_scope',
+    'incomplete AutoChess round-start event prefix': 'round_start_incomplete',
+    'nonconsecutive AutoChess round-start event prefix': 'round_start_sequence',
+    'AutoChess round-start event has a different scope or clock': 'round_start_identity',
+    'invalid AutoChess round-start quality declaration': 'round_start_quality',
+    'invalid AutoChess round-start source quality': 'round_start_source_quality',
+    'invalid settlement failure sample': 'settlement_sample',
+    'invalid settlement failure sample scope': 'settlement_sample_scope',
+    'invalid settlement failure sample scope proof': 'settlement_sample_proof',
+    'invalid settlement failure samples declaration': 'settlement_samples',
 }
 _STREAM_GAP_FRAMES = {
     'battle_lifecycle': frozenset(('poll', '_acquire', 'acquire', '_consume', 'consume',
@@ -655,7 +721,8 @@ _STREAM_GAP_FRAMES = {
         'validate_ack_mark', 'verified_pending_scope_start', '_verified_pending_scope_anchor',
         'pending_scope_anchor', 'pending_scope_successor', '_verified_autochess_event_window',
         'verified_autochess_event_window', 'bind_native_autochess_pair', 'check_cursor_lifetime',
-        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin')),
+        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin',
+        '_retained_partial_scope_owner', '_retained_scope_split', '_retained_event_identity')),
     'event_capture': frozenset(('read_pending_scope_prefix', 'acknowledge_event_batch',
         'read_event_batch', 'ingest', 'baseline', '_read_long_round_start_prefix', 'read_partial_scope_prefix')),
     'event_stream': frozenset(('baseline_barrier', 'ingest', 'consume')),
@@ -797,11 +864,13 @@ def sanitize_partial_prefix_failure(value):
 
 
 def _annotate_partial_prefix_failure(error, record, *, number, after, through, records,
-        frame, when, sample, evidence, identity, scope):
+        frame, when, sample, evidence, identity, scope, scope_mismatch=False):
     """Only called after the original guard fails, from already-owned values."""
     from autochess_context import native_autochess_event_identity
     if not isinstance(record, dict):
         condition = 'record_shape'
+    elif scope_mismatch:
+        condition = 'scope_stamp_invalid' if native_autochess_event_identity(record) is None else 'scope_identity'
     elif type(record.get('sequence')) is not int or record['sequence'] != number:
         condition = 'sequence'
     elif type(record.get('frame')) is not int:
@@ -1396,10 +1465,23 @@ def verified_pending_scope_successor(raw):
     return point, context
 
 
-def _autochess_scope_accounts(context, *, require_match=True):
-    """Identity of a normalized combat scope, without borrowing live membership."""
+# Phases that carry a real combat window. A normalized context in any other
+# phase is a transition (preparation, settlement, pause) and proves no combat
+# identity; the battle state machine separately treats 7 and 3 as legitimate
+# round endings, so the two must not be confused.
+_COMBAT_PHASES = (4, 5, 6)
+
+
+def _autochess_scope_accounts(context, *, require_match=True, phases=_COMBAT_PHASES):
+    """Identity of a normalized combat scope, without borrowing live membership.
+
+    ``phases`` is explicit because proving an *owner* and proving the *current*
+    window are different questions. An owner is any previously accepted combat
+    identity, including the settlement/preparation frames a round ends on; the
+    current window must still be a live combat phase.
+    """
     if (context is None or context.get('status') not in ('available', 'partial')
-            or context.get('phase') not in (4, 5, 6)
+            or (phases is not None and context.get('phase') not in phases)
             or require_match and (not context.get('match_key') or context.get('self_player_uid') is None
                                   or context.get('collection_mode') not in ('all', 'local'))):
         raise StreamGap('invalid AutoChess read scope or account table')
@@ -1408,7 +1490,8 @@ def _autochess_scope_accounts(context, *, require_match=True):
             tuple(sorted((row['index'], row['uid']) for row in context['players'])))
 
 
-def autochess_raw_read_scope(payload, *, require_native_frame=False, require_match_accounts=True):
+def autochess_raw_read_scope(payload, *, require_native_frame=False, require_match_accounts=True,
+                             phases=_COMBAT_PHASES):
     """Interpret the one raw read envelope used by zero and late-start origins.
 
     Existing zero-origin reads permit their historical frame fallback. The new
@@ -1426,14 +1509,15 @@ def autochess_raw_read_scope(payload, *, require_native_frame=False, require_mat
         raise StreamGap('pending scope read requires a raw native frame')
     context = normalize_native_autochess(payload.get('native_autochess_context'), expected_frame=frame,
         expected_game_time=int(fixed) / (1 << 32), expected_scope_key=scope)
-    return context, _autochess_scope_accounts(context, require_match=require_match_accounts)
+    return context, _autochess_scope_accounts(context, require_match=require_match_accounts, phases=phases)
 
 
-def _pending_scope_identity(sample, mark, *, read=False, require_match=True):
+def _pending_scope_identity(sample, mark, *, read=False, require_match=True, phases=_COMBAT_PHASES):
     if read:
-        return autochess_raw_read_scope(mark, require_native_frame=True, require_match_accounts=require_match)
+        return autochess_raw_read_scope(mark, require_native_frame=True,
+                                        require_match_accounts=require_match, phases=phases)
     context = autochess_event_mark_context(sample, mark)
-    return context, _autochess_scope_accounts(context, require_match=require_match)
+    return context, _autochess_scope_accounts(context, require_match=require_match, phases=phases)
 
 
 def _verified_pending_scope_anchor(anchor, *, allow_epoch_advance=False):
@@ -1468,14 +1552,88 @@ def _verified_pending_scope_anchor(anchor, *, allow_epoch_advance=False):
     return point, identity, contract
 
 
-def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
-    """Verify retained current-scope facts, without inventing a past snapshot."""
+def _retained_partial_scope_owner(previous, sample):
+    """Bind the published capture's own last accepted sample as a tail owner."""
+    if not isinstance(previous, dict) or set(previous) != {'sample', 'mark'}:
+        raise StreamGap('invalid retained partial prefix previous owner')
+    owner, mark = previous['sample'], previous['mark']
+    context = owner.get('autochess_context') if isinstance(owner, dict) else None
+    if (not isinstance(owner, dict) or not isinstance(context, dict)
+            or context.get('status') not in ('available', 'partial')
+            or type(owner.get('frame')) is not int or owner['frame'] < 0
+            or not _round_start_time(owner.get('game_time'))
+            or owner.get('state') != 2 or owner.get('native_counter_scope') != 'events_only'
+            or owner.get('native_session', owner.get('session'))
+               != sample.get('native_session', sample.get('session'))
+            or (owner.get('battle_metadata') or {}).get('platform')
+               != (sample.get('battle_metadata') or {}).get('platform')):
+        return None
+    try:
+        # Mirror the current window's own admission: optional match/mode fields
+        # must neither be required of, nor introduced by, this older owner. The
+        # owner may have been accepted in the settlement or preparation frame
+        # the round ended on, so any bound phase is admissible here; the current
+        # head is still proven strictly against the live combat window.
+        accounts = _autochess_scope_accounts(context, require_match=False, phases=None)
+    except StreamGap:
+        return None
+    if mark is not None and (not isinstance(mark, dict)
+                             or autochess_event_mark_context(owner, mark) != context):
+        # A capture can hold a successor-style tail whose last mark already
+        # belongs to a later window. Its sample proves no old-scope tail, so
+        # fall back to the strict current-window proof instead of rejecting.
+        return None
+    return accounts
+
+
+def _retained_event_identity(record):
+    from autochess_context import native_autochess_event_identity
+    return native_autochess_event_identity(record) if isinstance(record, dict) else None
+
+
+def _retained_scope_split(records, identity, owner):
+    """Index of the first current-scope record, -1 if some record has no owner."""
+    current = tuple(identity[0][key] for key in ('scope_key', 'phase', 'round'))
+    if owner is None:
+        return 0
+    previous = tuple(owner[0][key] for key in ('scope_key', 'phase', 'round'))
+    split = None
+    for number, record in enumerate(records):
+        target = _retained_event_identity(record)
+        if split is None and target == current:
+            split = number
+        elif split is None and target != previous:
+            return -1
+    return len(records) if split is None else split
+
+
+def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, accepted_owner=None):
+    """Verify retained facts after the accepted cursor, without inventing a snapshot.
+
+    Version 1 facts all belong to the current window. Version 2 also names the
+    published capture's own last accepted sample and mark. A retained prefix
+    can cross a round or sub-phase boundary and begin with that owner's
+    delayed tail: those records keep the capture-time scope and clock they
+    were stamped with, so a strict current-window proof would reject a real
+    transition. Only the owner's accepted identity can prove that tail, and
+    the new generation consumes those records as ordered receipts without
+    reducing them under its own scope. An unadmitted middle scope stays
+    unprovable, so a new baseline can never acknowledge it away.
+    """
     if not isinstance(evidence, dict) or 'partial_scope_prefix' not in evidence:
         return None
     tx = evidence['partial_scope_prefix']
-    if (not isinstance(tx, dict) or set(tx) != {'version', 'after', 'pages'}
-            or type(tx['version']) is not int or tx['version'] != 1
-            or not _round_start_integer(tx['after']) or not isinstance(tx['pages'], list)
+    if (not isinstance(tx, dict) or type(tx.get('version')) is not int
+            or tx['version'] not in (1, 2) or not isinstance(tx.get('pages'), list)):
+        raise StreamGap('invalid retained partial scope prefix')
+    if (tx['version'] == 1 and set(tx) != {'version', 'after', 'pages'}
+            or tx['version'] == 2 and set(tx) != {'version', 'after', 'pages', 'previous'}):
+        raise StreamGap('invalid retained partial scope prefix')
+    if tx['version'] == 2 and accepted_owner is not None:
+        if (accepted_owner['sample'] is None or accepted_owner['mark'] is None
+                or not NativePcBinding._same(accepted_owner, tx['previous'])):
+            raise StreamGap('invalid retained partial prefix previous owner')
+    if (not _round_start_integer(tx['after'])
             or not isinstance(sample, dict)
             or any(not isinstance(evidence.get(key), dict) for key in ('before', 'after', 'drain'))
             or not isinstance(sample.get('battle_metadata'), dict)
@@ -1490,6 +1648,16 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
         anchor=sample.get('autochess_snapshot_anchor', sample))
     if sequence != through or context != sample.get('autochess_context'):
         raise StreamGap('retained partial prefix changed its independent window')
+    # Reading the retained prefix is only meaningful inside a live combat
+    # window. A sample taken in the settlement or preparation frame cannot
+    # prove the current scope's accounts, and the same frame legitimately ends
+    # a round for the state machine. Retry instead of raising a StreamGap:
+    # closing the capture here destroys the owner reference the next attempt
+    # needs, which turned a one-frame transition into a multi-minute outage.
+    window_context = autochess_event_mark_context(sample, evidence['after'])
+    if (isinstance(window_context, dict)
+            and window_context.get('phase') not in _COMBAT_PHASES):
+        raise ObserverReadRetry('retained prefix awaits its current combat window')
     _, identity = _pending_scope_identity(sample, evidence['after'], require_match=False)
     contract = contract_for(sample=sample, descriptor=evidence['drain'].get('probe_contract'))
     platform = (sample.get('battle_metadata') or {}).get('platform')
@@ -1533,31 +1701,80 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
         records.extend(events)
         cursor = page['through']
     try:
-        size = len(json.dumps(dict(sample=sample, evidence=evidence),
-                              ensure_ascii=True, allow_nan=False).encode('utf-8'))
+        # The raw pages already contain every record; serializing both the
+        # pages and drain.events counted the same evidence twice and rejected
+        # real 5k-20k record prefixes at the byte budget.
+        size = len(json.dumps(tx['pages'], ensure_ascii=True, allow_nan=False).encode('utf-8'))
     except (TypeError, ValueError, OverflowError) as exc:
         raise StreamGap('invalid retained partial prefix JSON') from exc
     if cursor != through or size > _PENDING_SCOPE_BYTES or not records:
         raise StreamGap('retained partial prefix does not reach its watermark')
-    from autochess_context import native_autochess_event_identity
     scope = tuple(identity[0][key] for key in ('scope_key', 'phase', 'round'))
-    frame, when = -1, -1
+    mode = identity[4]
+    owner = _retained_partial_scope_owner(tx['previous'], sample) if tx['version'] == 2 else None
+    old_scope = tuple(owner[0][key] for key in ('scope_key', 'phase', 'round')) if owner is not None else None
+    old_mode = owner[4] if owner is not None else None
+    split = _retained_scope_split(records, identity, owner)
+    if split == -1:
+        allowed = {scope} | ({old_scope} if old_scope is not None else set())
+        failed = next((number, record) for number, record in enumerate(records, after + 1)
+                      if _retained_event_identity(record) not in allowed)
+        raise _annotate_partial_prefix_failure(
+            StreamGap('retained partial event has a different sequence/scope/clock'), failed[1],
+            number=failed[0], after=after, through=through, records=records, frame=-1, when=-1,
+            sample=sample, evidence=evidence, identity=identity, scope=scope)
+    if split == len(records):
+        # Only the accepted owner's delayed tail is retained. Its clock cannot
+        # bound a new window that has not produced its first record yet, so
+        # keep the owner open and retry instead of installing an empty window
+        # whose clock would reject the new round's first hit.
+        raise ObserverReadRetry('retained prefix awaits its current-scope head')
+    old_frame = old_when = frame = when = -1
     for number, record in enumerate(records, after + 1):
+        in_old = number - after - 1 < split
+        if in_old:
+            expected, expected_mode = old_scope, old_mode
+            accounts, expected_scope = owner, old_scope
+            lower_frame, lower_time = old_frame, old_when
+        else:
+            expected, expected_mode = scope, mode
+            accounts, expected_scope = identity, scope
+            lower_frame, lower_time = frame, when
+        stamp = record.get('native_autochess_scope') if isinstance(record, dict) else None
         if (not isinstance(record, dict) or type(record.get('sequence')) is not int or record['sequence'] != number
-                or type(record.get('frame')) is not int or not max(frame, 0) <= record['frame'] <= sample['frame']
-                or not _round_start_time(record.get('game_time')) or not max(when, 0) <= record['game_time'] <= sample['game_time']
-                or record['frame'] == frame and record['game_time'] != when
-                or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']
-                or native_autochess_event_identity(record) != scope
-                or record['native_autochess_scope'].get('collection_mode') != identity[4]):
+                or type(record.get('frame')) is not int or record['frame'] < max(lower_frame, 0)
+                or not _round_start_time(record.get('game_time')) or record['game_time'] < max(lower_time, 0)
+                or record['frame'] == lower_frame and record['game_time'] != lower_time
+                # The owner's delayed tail keeps its own capture-time clock; a
+                # later scope may even run a smaller clock. Only the current
+                # head is bounded by this independent window.
+                or not in_old and (record['frame'] > sample['frame'] or record['game_time'] > sample['game_time']
+                    or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time'])):
             raise _annotate_partial_prefix_failure(
                 StreamGap('retained partial event has a different sequence/scope/clock'), record,
-                number=number, after=after, through=through, records=records, frame=frame, when=when,
-                sample=sample, evidence=evidence, identity=identity, scope=scope)
-        frame, when = record['frame'], record['game_time']
+                number=number, after=after, through=through, records=records,
+                frame=lower_frame, when=lower_time,
+                sample=sample, evidence=evidence, identity=accounts, scope=expected_scope)
+        if (_retained_event_identity(record) != expected
+                or (stamp or {}).get('collection_mode') != expected_mode):
+            raise _annotate_partial_prefix_failure(
+                StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                number=number, after=after, through=through, records=records,
+                frame=lower_frame, when=lower_time,
+                sample=sample, evidence=evidence, identity=accounts, scope=expected_scope)
+        if in_old:
+            old_frame, old_when = record['frame'], record['game_time']
+        else:
+            frame, when = record['frame'], record['game_time']
     if evidence['drain'].get('events') != records:
         raise StreamGap('retained partial drain differs from its raw pages')
-    return dict(after=after, frame=records[0]['frame'], game_time=records[0]['game_time'], events=deepcopy(records))
+    head = records[split]
+    # The new stream skips every retained tail record as an ordered receipt and
+    # starts reducing at the head, so its baseline is the last skipped sequence
+    # (``records[split - 1]``, whose sequence is ``after + split``).
+    baseline = after + split
+    return dict(after=baseline, frame=head['frame'], game_time=head['game_time'],
+                events=deepcopy(records), old_through=None if not split else after + split)
 
 
 def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evidence, *, after, previous_cursor=None):
@@ -1608,7 +1825,8 @@ def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evi
         raise StreamGap('invalid retained reset combat tail') from error
 
 
-def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None, previous_cursor=None, _partition=False):
+def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None,
+                                  previous_cursor=None, closed_reset=False, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.
 
     The successor sample is an upper bound, never an old-scope snapshot.
@@ -1617,7 +1835,17 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
     from event_stream import baseline_barrier
     import json
     try:
-        tx = evidence['scope_successor_tail']
+        if closed_reset:
+            # The pages span both clock domains. The old owner comes exclusively
+            # from the consumer; the outer zero fence supplies the new origin.
+            prefix = evidence['closed_reset_prefix']
+            if not isinstance(prefix, dict) or set(prefix) != {'version', 'after', 'pages'}:
+                raise ValueError('invalid closed reset prefix')
+            tx = dict(prefix, previous_sample=previous, accepted_mark=accepted_mark, reset_origin=evidence)
+            if previous_cursor is not None:
+                tx['previous_cursor'] = previous_cursor
+        else:
+            tx = evidence['scope_successor_tail']
         required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
         if (not isinstance(tx, dict) or not required <= set(tx)
                 or set(tx) - required - {'window_pages', 'previous_cursor', 'reset_origin'}
@@ -1719,8 +1947,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         records = read_pages(tx['pages'], through)
         window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
         if ('window_pages' not in tx and through != window_through
-                or evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
-                                             probe_contract=contract.describe())
+                or not closed_reset and evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
+                                                                  probe_contract=contract.describe())
                 or len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES):
             raise ValueError('successor tail incomplete window')
         from autochess_context import native_autochess_event_identity
@@ -1734,8 +1962,19 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
             if resetting and number == reset_point['sequence'] + 1:
                 frame, when = 0, 0
             identity_at_record = native_autochess_event_identity(record)
-            if resetting and (number <= reset_point['sequence']) != (identity_at_record == scope):
-                raise ValueError('reset prefix crosses an unproved clock/scope boundary')
+            if resetting:
+                before_zero = number <= reset_point['sequence']
+                expected_scope = scope if before_zero else current_scope
+                if identity_at_record != expected_scope:
+                    if closed_reset:
+                        owner = old if before_zero else sample['autochess_context']
+                        raise _annotate_partial_prefix_failure(
+                            StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                            number=number, after=after, through=window_through, records=window_records,
+                            frame=frame, when=when, sample=sample, evidence=evidence,
+                            identity=_autochess_scope_accounts(owner, require_match=False, phases=None),
+                            scope=expected_scope, scope_mismatch=True)
+                    raise ValueError('reset prefix crosses an unproved clock/scope boundary')
             if identity_at_record == current_scope:
                 suffix = True
             elif identity_at_record != scope or suffix:
@@ -1756,12 +1995,17 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
             raise ValueError('reset tail does not reach the physical old-clock boundary')
         if not after < old_through:
             raise ValueError('successor tail has no old record')
-        if not _partition and (through != old_through or records != window_records[:through - after]):
+        if closed_reset and not NativePcBinding._same(
+                records[old_through - after:], evidence['drain']['autochess_round_start_events']):
+            raise ValueError('reset replay differs from independently read suffix')
+        if not closed_reset and not _partition and (through != old_through or records != window_records[:through - after]):
             raise ValueError('successor tail must consume exactly the proved old prefix')
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,
                     upper_clock=reset_point['previous_clock'] if resetting else sample, resetting=resetting)
     except (KeyError, TypeError, ValueError, AttributeError) as error:
+        if closed_reset and isinstance(error, StreamGap):
+            raise
         raise StreamGap('invalid retained combat successor tail') from error
 
 

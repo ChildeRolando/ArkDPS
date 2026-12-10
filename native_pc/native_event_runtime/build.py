@@ -155,7 +155,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
     with TemporaryDirectory(prefix='native-runtime-', dir=output.parent) as temporary:
         stage = Path(temporary)
         source_files = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h',
-                        'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h',
+                        'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h',
                         'capture_queue.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
                         'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
                         'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)

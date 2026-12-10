@@ -188,8 +188,15 @@ def read_event_batch(observer, sequence, *, baseline=False):
         raise CaptureRetry(str(exc)) from exc
 
 
-def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime, successor_tail=None):
-    """Read an owned current-scope prefix; neither baseline nor ACK is advanced."""
+def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime,
+                              successor_tail=None, previous=None, closed_reset=False):
+    """Read an owned current-scope prefix; neither baseline nor ACK is advanced.
+
+    ``previous`` names the published capture's own accepted sample and mark.
+    A prefix that begins with that owner's delayed old-scope tail is proved
+    against it, so the strict current-window validator cannot mistake a real
+    round transition for a foreign record.
+    """
     from event_probe import (_PENDING_SCOPE_PAGE_SIZE, _ROUND_START_PREFIX_LIMIT,
                              _PENDING_SCOPE_BYTES, check_cursor_lifetime, verified_partial_scope_prefix)
     import json
@@ -224,14 +231,27 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
         pages.append(deepcopy(page))
         records.extend(batch['events'])
         cursor = end
-    result = dict(evidence, drain=dict(pages[-1]['batch'], events=records, probe_contract=contract.describe()),
-                  partial_scope_prefix=dict(version=1, after=after, pages=pages))
+    tx = dict(version=1, after=after, pages=pages)
+    if closed_reset:
+        from event_probe import verified_scope_successor_tail
+        result = dict(evidence, closed_reset_prefix=tx)
+        verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
+            sample, result, previous_sequence=after, previous_cursor=successor_tail.get('previous_cursor'),
+            closed_reset=True)
+        return result
+    drain = dict(pages[-1]['batch'], events=records, probe_contract=contract.describe())
+    if previous is not None:
+        tx = dict(tx, version=2, previous=deepcopy(previous))
+    result = dict(evidence, drain=drain, partial_scope_prefix=tx)
     if successor_tail is None:
+        # The transaction stays at the accepted cursor; the validator returns
+        # the head boundary, and install skips the owner's proved tail.
         verified_partial_scope_prefix(sample, result, previous_sequence=after)
     else:
         from event_probe import verified_scope_successor_tail
         tx = result.pop('partial_scope_prefix')
-        result['scope_successor_tail'] = dict(tx, **successor_tail)
+        flat = {key: value for key, value in tx.items() if key != 'previous'}
+        result['scope_successor_tail'] = dict(flat, **successor_tail)
         try:
             if 'window_pages' not in successor_tail:
                 partition = verified_scope_successor_tail(successor_tail['previous_sample'],
@@ -251,7 +271,7 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
             # The complete same-source prefix may instead prove that the new
             # combat already has real output. Neither validator permits a mix.
             result.pop('scope_successor_tail')
-            result['partial_scope_prefix'] = tx
+            result['partial_scope_prefix'] = flat
             verified_partial_scope_prefix(sample, result, previous_sequence=after)
     return result
 
@@ -531,15 +551,29 @@ class LiveEventCapture:
             contract = contract_for(self.observer, sample, drained.get('probe_contract'))
             self.contract = contract
             contract.validate_binding(sample, mark)
-            if tail is None or not tail['resetting']:
-                contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream)
             from event_probe import verified_partial_scope_prefix
-            partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
-            if partial_prefix is not None and partial is None:
+            try:
+                partial = (verified_partial_scope_prefix(sample, partial_prefix)
+                           if partial_prefix is not None and 'drain' in partial_prefix else None)
+            except ObserverReadRetry as exc:
+                # Acquisition retries a tail-only prefix; install can only see
+                # one if the evidence it was handed is not this window's.
+                raise StreamGap('retained partial prefix evidence is missing') from exc
+            if partial_prefix is not None and partial is None and 'drain' in partial_prefix:
                 raise StreamGap('retained partial prefix evidence is missing')
+            if tail is None or not tail['resetting']:
+                if partial is None or partial.get('old_through') is None:
+                    # A proved owner tail keeps its own capture-time clock and
+                    # is skipped below the new baseline, so only a pure
+                    # current-window prefix is judged against this window.
+                    contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream)
             if partial is not None and (self.baseline_sequence is not None
                     or partial_prefix.get('drain') != drained or partial_prefix.get('sequence') != sequence
-                    or partial_prefix.get('after') != mark):
+                    or partial_prefix.get('after') != mark
+                    # The matched drains contain the whole retained prefix; the
+                    # proved head must reach this window's own watermark, which
+                    # is an independent read fact rather than the sample clock.
+                    or partial['events'][-1]['sequence'] != sequence):
                 raise StreamGap('retained partial prefix is not this initial captured window')
             if self.baseline_sequence is None:
                 origin = verified_native_battle_start(sample, drained, mark)

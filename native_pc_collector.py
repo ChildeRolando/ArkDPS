@@ -304,8 +304,12 @@ class NativePcCollector:
             self._reset_stage_plan()
             diagnostic = report.get('diagnostic')
             detail = (f'{diagnostic["api"]}({diagnostic["win32_error"]})'
-                      if diagnostic else report.get('reason'))
-            raise SnapshotGap(f'PC 采样暂不可用（{detail}）')
+                      if isinstance(diagnostic, dict) and 'api' in diagnostic and 'win32_error' in diagnostic
+                      else report.get('reason'))
+            # Keep the structured values on the exception itself. The message
+            # stays a plain string so existing callers and logs are unchanged.
+            raise SnapshotGap(f'PC 采样暂不可用（{detail}）',
+                              diagnostic=diagnostic if isinstance(diagnostic, dict) else None)
         raw = report['sample']
         # The probe can see a reset while the roster is unavailable. Keep that
         # boundary even if the next publishable frame has caught up to the old one.

@@ -10,6 +10,10 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The audit validates this exact list, so a new arm cannot silently outrun the count.
+SAMPLING_CASES = ('normal', '--gap', '--receipt', '--receipt-type', '--publication-budget',
+                  '--parse-resource', '--journal-resource', '--mode-commit', '--retire-ack')
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--stage', type=Path, required=True)
@@ -61,11 +65,12 @@ def main():
         return
     if args.fixture=='sampling':
         cases=[]
-        for case in ['', '--gap', '--receipt', '--receipt-type', '--publication-budget', '--parse-resource', '--journal-resource', '--mode-commit']:
+        for name in SAMPLING_CASES:
+            case = '' if name == 'normal' else name
             run=subprocess.run([str(binary), *([case] if case else [])],cwd=ROOT,capture_output=True,text=True,timeout=15)
             (output/('sampling'+case+'.log')).write_text(run.stdout+run.stderr)
             assert run.returncode==0 and 'PASS_NATIVE_SAMPLING_CHECKPOINT' in run.stdout,(case,run.returncode,run.stdout,run.stderr)
-            cases.append({'case':case or 'normal','pass':True})
+            cases.append({'case':name,'pass':True})
         (output/'receipt.json').write_text(json.dumps({**identity,'scope':'actual engine checkpoint/owned view/journal over self-owned memory','excluded':['game','FPS','production scope/publication graph'],'binary_sha256':digest(binary),'cases':cases,'pass':True},indent=2))
         print('PASS_NATIVE_SAMPLING_CHECKPOINT',output/'receipt.json');return
     if args.fixture=='light-hp':
