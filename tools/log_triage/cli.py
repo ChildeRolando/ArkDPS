@@ -61,9 +61,9 @@ def load_config(explicit=None):
         if not isinstance(data, dict):
             raise ValueError('配置文件必须是 JSON 对象：%s' % path)
         config.update({k: v for k, v in data.items() if v is not None})
-        config['_path'] = str(path)
-    else:
-        config['_path'] = str(path)
+    elif local:
+        raise SystemExit('找不到指定的日志工具配置文件：%s' % path)
+    config['_path'] = str(path)
     base = path.parent
 
     def resolve(value):

@@ -381,6 +381,17 @@ def test_config_resolves_relative_paths(tmp_path):
     assert Path(config["database"]) == tmp_path / "x.db"
 
 
+@pytest.mark.parametrize("via_env", [True, False])
+def test_selected_missing_config_stops_before_opening_a_database(tmp_path, monkeypatch, via_env):
+    missing = tmp_path / "missing.json"
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    if via_env:
+        monkeypatch.setenv("ARKDPS_TRIAGE_CONFIG", str(missing))
+    with pytest.raises(SystemExit, match="missing.json"):
+        cli_mod.load_config(None if via_env else missing)
+    assert not (tmp_path / "ArkDPS-Triage").exists()
+
+
 def test_shipped_config_uses_local_storage_and_discovers_captures(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
     config = cli_mod.load_config(str(TOOL_DIR / "triage.config.json"))

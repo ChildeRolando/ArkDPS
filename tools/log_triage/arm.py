@@ -143,18 +143,13 @@ reason（简短理由）。可附 confidence（0–1）、cause、evidence、rel
 def _seed_block(seed):
     if not seed:
         return '（未提供 seed 元数据，只能用下面的摘要判断）'
-    lines = ['- kept id: %s' % seed.get('id')]
-    for key, label in (('run', 'run'), ('rule', '规则'), ('kind', '类型'),
-                       ('signal', '信号'), ('utc', '时间')):
+    lines = []
+    for key, label in (('id', 'kept id'), ('run', 'run'), ('rule', '规则'), ('kind', '类型'),
+                       ('signal', '信号'), ('utc', '时间'), ('part', '分片'), ('line_no', '行号'),
+                       ('note', '规则说明')):
         value = seed.get(key)
-        if value:
-            lines.append('- %s: %s' % (label, value))
-    if seed.get('part'):
-        lines.append('- 分片: %s' % seed.get('part'))
-    if seed.get('line_no') is not None:
-        lines.append('- 行号: %s' % seed.get('line_no'))
-    if seed.get('note'):
-        lines.append('- 规则说明: %s' % seed.get('note'))
+        if value is not None and value != '':
+            lines.append('- %s: %s' % (label, str(value)[:200]))
     return '\n'.join(lines)
 
 

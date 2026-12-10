@@ -142,6 +142,10 @@ def test_arm_sends_seed_and_summary_from_an_empty_working_directory(tmp_path, mo
     assert str(ROOT) not in sent and str(tmp_path) not in sent
 
 
+def test_oversized_seed_metadata_is_trimmed_before_sending():
+    assert "private-tail" not in arm_mod._seed_block({"signal": "s" * 300 + "private-tail"})
+
+
 def test_model_cannot_request_a_shell_or_configured_mcp_tools(monkeypatch):
     monkeypatch.setattr(arm_mod.shutil, "which", lambda _: "claude")
     assert arm_mod._claude_command("opus & other") is None
