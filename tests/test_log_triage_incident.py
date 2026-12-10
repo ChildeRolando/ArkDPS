@@ -359,21 +359,26 @@ def test_rule_accepts_a_kind_list_and_numeric_threshold(tmp_path):
 
 
 def test_keeper_clusters_one_low_fps_episode(tmp_path):
+    """A >=3 s low-FPS run becomes one window seed; an isolated dip is context."""
     database = db.TriageDB(tmp_path / "k.db", raw_seconds=10 ** 9)
-    rule = rules_mod.Rule({
-        "id": "fps-low", "kind": "game_fps",
-        "where": [{"path": "data.fps", "cmp": "lte", "value": 30}],
-        "cluster_seconds": 12,
-    })
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
     rows = [fps(T, 20.0, line=1), fps(T + 1, 21.0, line=2),
             fps(T + 2, 22.0, line=3), fps(T + 20, 23.0, line=4)]
     inserted = database.ingest(rows)
-    sink = keeper.RuleSink(database, [rule], before=0, after=0)
-    assert sink(inserted) == 2
+    sink = keeper.RuleSink(database, rules, before=0, after=0)
+    kept = sink(inserted)
+    kept += sink.flush()
+    assert kept == 4  # 3 s window: seed + 2 context; isolated dip: context
     seeds = database.connection.execute(
-        "SELECT COUNT(*) FROM kept WHERE rule = 'fps-low' AND seed = 1"
+        "SELECT rule, note FROM kept WHERE seed = 1"
+    ).fetchall()
+    assert len(seeds) == 1
+    assert seeds[0][0] == "game-fps-critical"
+    assert "FPS 窗口 3 秒" in (seeds[0][1] or "")
+    context = database.connection.execute(
+        "SELECT COUNT(*) FROM kept WHERE kind = 'game_fps' AND seed = 0"
     ).fetchone()[0]
-    assert seeds == 2
+    assert context == 3
     database.close()
 
 

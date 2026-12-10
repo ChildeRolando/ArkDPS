@@ -267,6 +267,32 @@ def test_rule_attribution_survives_being_inside_another_window(tmp_path, store):
     assert row["rule"] == "gap-rule"
 
 
+def test_keeper_segments_fps_samples_into_windows(tmp_path, store):
+    rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
+    sink = keeper_mod.RuleSink(store, rules, before=0, after=0)
+    records = []
+    for second, value in ((0, 10), (1, 0), (2, 12), (3, 60),
+                          (10, 8), (11, 9)):
+        records.append({"kind": "game_fps", "data": {
+            "status": "ok", "fps": value, "frame_count": value,
+            "duration_ms": 1000,
+            "observed_at_utc": "2026-01-01T00:00:%02d+00:00" % second}})
+    write_lines(tmp_path, 1, records)
+    tailer_mod.Tailer(tmp_path, store, sink=sink).read_new()
+    sink.flush()
+
+    seeds = store.connection.execute(
+        "SELECT note FROM kept WHERE rule = 'game-fps-critical' AND seed = 1"
+    ).fetchall()
+    assert len(seeds) == 1
+    assert "FPS 窗口 3 秒" in seeds[0]["note"]
+    assert "含零帧" in seeds[0]["note"]
+    context = store.connection.execute(
+        "SELECT COUNT(*) FROM kept WHERE kind = 'game_fps' AND seed = 0"
+    ).fetchone()[0]
+    assert context == 4
+
+
 def test_keeper_marks_every_hit_in_one_pass(tmp_path, store):
     rules = rules_mod.load_rules(TOOL_DIR / "rules.json")
     sink = keeper_mod.RuleSink(store, rules, before=1, after=1)
@@ -384,7 +410,12 @@ def test_config_resolves_relative_paths(tmp_path):
 def test_shipped_config_points_at_the_installed_captures():
     config = cli_mod.load_config(str(TOOL_DIR / "triage.config.json"))
     assert config["captures"]
-    assert all(Path(path).as_posix().endswith("collector/runtime/captures")
+    # Both the capture journal and the performance/FPS journal are shipped
+    # log sources. FPS is watched so a player-reported stall can be joined to
+    # the capture timeline; it is still under the installed collector runtime.
+    allowed = ("collector/runtime/captures",
+               "collector/runtime/performance/fps")
+    assert all(Path(path).as_posix().endswith(allowed)
                for path in config["captures"])
     assert config["raw_seconds"] == 1800
     assert config["alert_bytes"] == 6 * 1024 ** 3

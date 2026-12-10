@@ -1442,3 +1442,147 @@ kbd {
   border-top: 1px solid var(--border-soft);
 }
 .capture-foot #capture-count { margin-left: auto; }
+
+/* ------------------------------------------------------- collections */
+.segmented {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--bg-soft);
+}
+.segmented button {
+  min-height: 30px;
+  padding: 4px 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: 600 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+.segmented button:hover { color: var(--fg); }
+.segmented button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.segmented button:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
+.collection-list {
+  display: grid;
+  gap: 3px;
+  max-height: min(62vh, 760px);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.collection-row {
+  display: block;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border-left: 2px solid transparent;
+  color: var(--fg-muted);
+}
+.collection-row:hover { background: rgba(148, 163, 184, 0.06); text-decoration: none; }
+.collection-row[aria-current="true"] {
+  border-left-color: var(--accent);
+  background: rgba(34, 197, 94, 0.07);
+}
+.collection-row:focus-visible { outline-offset: 0; }
+.collection-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.collection-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-weight: 650;
+  font-size: 12.5px;
+}
+.collection-rule {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font: 11px var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collection-meta {
+  display: block;
+  margin-top: 3px;
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+.collection-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+.collection-count { color: var(--fg-dim); font-size: 10.5px; }
+.collection-related, .collection-members {
+  margin-top: var(--pad-4);
+  padding-top: var(--pad-3);
+  border-top: 1px solid var(--border-soft);
+}
+.collection-related h3, .collection-members h3 {
+  margin: 0 0 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.collection-related-list { display: grid; gap: 3px; }
+.collection-related-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.collection-related-row:hover { background: rgba(148, 163, 184, 0.06); text-decoration: none; }
+.collection-related-row .collection-count { margin-left: auto; }
+.collection-seed-list { display: grid; gap: 2px; }
+
+/* Episode → game (小局) sub-level */
+.collection-games {
+  margin-top: var(--pad-4);
+  padding-top: var(--pad-3);
+  border-top: 1px solid var(--border-soft);
+}
+.collection-games h3 {
+  margin: 0 0 10px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.collection-game {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: rgba(148, 163, 184, 0.03);
+}
+.collection-game-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.collection-game-title {
+  color: var(--fg);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.collection-game .collection-tags { margin: 6px 0; }
+.collection-game .collection-seed-list { margin-top: 6px; }

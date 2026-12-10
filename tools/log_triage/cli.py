@@ -480,6 +480,39 @@ def cmd_annotations(args):
     return 0
 
 
+def cmd_group(args):
+    """Rebuild the two independent seed collections and report the counts."""
+    config = load_config(args.config)
+    with open_db(config) as database:
+        print(json.dumps(database.derive_groups(), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_seed_fps(args):
+    """Repair a database whose FPS rule seeded one event group per second."""
+    config = load_config(args.config)
+    with open_db(config) as database:
+        print(json.dumps(database.seed_fps_windows(), indent=2,
+                         ensure_ascii=False))
+    return 0
+
+
+def cmd_episodes(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        print(json.dumps(database.episodes(limit=args.limit),
+                         indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_issues(args):
+    config = load_config(args.config)
+    with open_db(config) as database:
+        print(json.dumps(database.issues(limit=args.limit),
+                         indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_import(args):
     config = load_config(args.config)
     captures = (resolve_captures(config, interactive=False) if args.discover
@@ -494,6 +527,7 @@ def cmd_import(args):
     with open_db(config) as database:
         tailer, sink, rules = build_tailer(config, database, captures=captures)
         total, kept = tailer.read_new(rescan=args.rescan)
+        kept += sink.flush()
         database.expire_raw()
         database.cleanup_kept()
         database.check_alert()
@@ -749,6 +783,22 @@ def build_parser():
 
     annotations = sub.add_parser('annotations', help='标注统计')
     annotations.set_defaults(func=cmd_annotations)
+
+    group = sub.add_parser(
+        'group', help='重建 Episode（卫戍大局）、Game（小局）和 Issue（Agent 机理）关联')
+    group.set_defaults(func=cmd_group)
+
+    seed_fps = sub.add_parser(
+        'seed-fps', help='从 raw FPS 样本重建「连续 ≥3 秒」低帧窗口 seed')
+    seed_fps.set_defaults(func=cmd_seed_fps)
+
+    episodes = sub.add_parser('episodes', help='列出 Episode 集合')
+    episodes.add_argument('--limit', type=int, default=200)
+    episodes.set_defaults(func=cmd_episodes)
+
+    issues = sub.add_parser('issues', help='列出 Issue 集合')
+    issues.add_argument('--limit', type=int, default=200)
+    issues.set_defaults(func=cmd_issues)
 
     search = sub.add_parser('search', help='全文检索')
     search.add_argument('query')

@@ -28,7 +28,7 @@ import time
 import zlib
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 RAW_SECONDS_DEFAULT = 30 * 60
 ALERT_BYTES_DEFAULT = 6 * 1024 ** 3
@@ -43,7 +43,8 @@ CONTEXT_BEFORE_DEFAULT = 200
 CONTEXT_AFTER_DEFAULT = 40
 
 _SIGNAL_FIELDS = ('code', 'error_type', 'reason', 'state', 'kind', 'previous',
-                  'phase', 'status', 'fps', 'frame', 'round', 'age_ms', 'gap_ms')
+                  'phase', 'status', 'fps', 'frame', 'round', 'age_ms', 'gap_ms',
+                  'feed', 'generation')
 
 
 def _metric_int(value):
@@ -73,13 +74,25 @@ def metrics_of(kind, data):
     """
     metrics = {'round': None, 'frame': None, 'fps': None,
                'age_ms': None, 'gap_ms': None, 'backlog': None,
-               'failure_code': None}
+               'failure_code': None, 'feed': None, 'generation': None}
     if not isinstance(data, dict):
         return metrics
+    feed = data.get('feed')
+    if isinstance(feed, str) and feed:
+        metrics['feed'] = feed
+    metrics['generation'] = _metric_int(data.get('generation'))
     sample = data.get('sample')
     context = data.get('autochess_context')
     if isinstance(sample, dict):
         metrics['frame'] = _metric_int(sample.get('frame'))
+        session = sample.get('session')
+        if isinstance(session, str):
+            head, sep, tail = session.rpartition(':')
+            if sep and tail.isdigit():
+                if not metrics['feed']:
+                    metrics['feed'] = head
+                if metrics['generation'] is None:
+                    metrics['generation'] = int(tail)
         if isinstance(sample.get('autochess_context'), dict):
             context = sample['autochess_context']
     if isinstance(context, dict):
@@ -262,6 +275,8 @@ class TriageDB:
                 gap_ms    INTEGER,
                 backlog   INTEGER,
                 failure_code INTEGER,
+                feed      TEXT,
+                generation INTEGER,
                 ingested  REAL    NOT NULL,
                 raw_bytes INTEGER NOT NULL,
                 body      BLOB    NOT NULL,
@@ -288,6 +303,11 @@ class TriageDB:
                 gap_ms    INTEGER,
                 backlog   INTEGER,
                 failure_code INTEGER,
+                feed      TEXT,
+                generation INTEGER,
+                episode_id TEXT,
+                issue_id  TEXT,
+                game_id   TEXT,
                 ingested  REAL    NOT NULL,
                 raw_bytes INTEGER NOT NULL,
                 body      BLOB    NOT NULL,
@@ -310,6 +330,66 @@ class TriageDB:
             CREATE INDEX IF NOT EXISTS kept_kept_at  ON kept (kept_at);
             -- kept_seed / kept_agent are created in _migrate(), after the
             -- columns they reference are guaranteed to exist on old databases.
+
+            CREATE TABLE IF NOT EXISTS episode (
+                id        TEXT PRIMARY KEY,
+                session_key TEXT NOT NULL,
+                run       TEXT,
+                feed      TEXT,
+                label     TEXT,
+                first_log_time REAL,
+                last_log_time  REAL,
+                first_utc TEXT,
+                last_utc  TEXT,
+                generations TEXT,
+                seed_count INTEGER NOT NULL DEFAULT 0,
+                issue_count INTEGER NOT NULL DEFAULT 0,
+                tags      TEXT,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS episode_session ON episode (session_key);
+            CREATE INDEX IF NOT EXISTS episode_feed    ON episode (feed);
+            CREATE INDEX IF NOT EXISTS episode_time    ON episode (last_log_time);
+
+            CREATE TABLE IF NOT EXISTS game (
+                id        TEXT PRIMARY KEY,
+                episode_id TEXT NOT NULL,
+                label     TEXT,
+                serial    INTEGER,
+                first_log_time REAL,
+                last_log_time  REAL,
+                first_utc TEXT,
+                last_utc  TEXT,
+                seed_count INTEGER NOT NULL DEFAULT 0,
+                issue_count INTEGER NOT NULL DEFAULT 0,
+                tags      TEXT,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS game_episode ON game (episode_id);
+            CREATE INDEX IF NOT EXISTS game_serial  ON game (serial);
+            CREATE INDEX IF NOT EXISTS game_time    ON game (last_log_time);
+
+            CREATE TABLE IF NOT EXISTS issue (
+                id        TEXT PRIMARY KEY,
+                key       TEXT NOT NULL UNIQUE,
+                rule      TEXT,
+                label     TEXT,
+                signature TEXT,
+                severity  TEXT,
+                seed_count INTEGER NOT NULL DEFAULT 0,
+                judged_count INTEGER NOT NULL DEFAULT 0,
+                pending_count INTEGER NOT NULL DEFAULT 0,
+                episode_count INTEGER NOT NULL DEFAULT 0,
+                first_log_time REAL,
+                last_log_time  REAL,
+                first_utc TEXT,
+                last_utc  TEXT,
+                tags      TEXT,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS issue_rule     ON issue (rule);
+            CREATE INDEX IF NOT EXISTS issue_severity ON issue (severity);
+            CREATE INDEX IF NOT EXISTS issue_time     ON issue (last_log_time);
 
             CREATE TABLE IF NOT EXISTS state (
                 name  TEXT PRIMARY KEY,
@@ -352,11 +432,13 @@ class TriageDB:
         additive: no column is ever dropped or retyped, so an upgrade cannot
         lose evidence.
         """
+        previous_version = self._get_state('schema_version')
         raw_columns = self._columns('raw')
         for column, decl in (('log_time', 'REAL'), ('round', 'INTEGER'),
                              ('frame', 'INTEGER'), ('fps', 'REAL'),
                              ('age_ms', 'INTEGER'), ('gap_ms', 'INTEGER'),
-                             ('backlog', 'INTEGER'), ('failure_code', 'INTEGER')):
+                             ('backlog', 'INTEGER'), ('failure_code', 'INTEGER'),
+                             ('feed', 'TEXT'), ('generation', 'INTEGER')):
             if column not in raw_columns:
                 self.connection.execute(
                     'ALTER TABLE raw ADD COLUMN %s %s' % (column, decl))
@@ -370,7 +452,10 @@ class TriageDB:
                              ('log_time', 'REAL'), ('round', 'INTEGER'),
                              ('frame', 'INTEGER'), ('fps', 'REAL'),
                              ('age_ms', 'INTEGER'), ('gap_ms', 'INTEGER'),
-                             ('backlog', 'INTEGER'), ('failure_code', 'INTEGER')):
+                             ('backlog', 'INTEGER'), ('failure_code', 'INTEGER'),
+                             ('feed', 'TEXT'), ('generation', 'INTEGER'),
+                             ('episode_id', 'TEXT'), ('issue_id', 'TEXT'),
+                             ('game_id', 'TEXT')):
             if column not in kept_columns:
                 self.connection.execute(
                     'ALTER TABLE kept ADD COLUMN %s %s' % (column, decl))
@@ -380,11 +465,35 @@ class TriageDB:
             CREATE INDEX IF NOT EXISTS raw_log_time ON raw (log_time);
             CREATE INDEX IF NOT EXISTS raw_round    ON raw (round);
             CREATE INDEX IF NOT EXISTS raw_event    ON raw (kind, log_time);
+            CREATE INDEX IF NOT EXISTS raw_feed     ON raw (feed);
+            CREATE INDEX IF NOT EXISTS raw_generation ON raw (generation);
             CREATE INDEX IF NOT EXISTS kept_seed    ON kept (seed);
             CREATE INDEX IF NOT EXISTS kept_agent   ON kept (agent_at, seed);
             CREATE INDEX IF NOT EXISTS kept_log_time ON kept (log_time);
             CREATE INDEX IF NOT EXISTS kept_round   ON kept (round);
             CREATE INDEX IF NOT EXISTS kept_event   ON kept (kind, log_time);
+            CREATE INDEX IF NOT EXISTS kept_feed    ON kept (feed);
+            CREATE INDEX IF NOT EXISTS kept_generation ON kept (generation);
+            CREATE INDEX IF NOT EXISTS kept_episode ON kept (episode_id);
+            CREATE INDEX IF NOT EXISTS kept_issue   ON kept (issue_id);
+            CREATE INDEX IF NOT EXISTS kept_game    ON kept (game_id);
+            CREATE TABLE IF NOT EXISTS game (
+                id        TEXT PRIMARY KEY,
+                episode_id TEXT NOT NULL,
+                label     TEXT,
+                serial    INTEGER,
+                first_log_time REAL,
+                last_log_time  REAL,
+                first_utc TEXT,
+                last_utc  TEXT,
+                seed_count INTEGER NOT NULL DEFAULT 0,
+                issue_count INTEGER NOT NULL DEFAULT 0,
+                tags      TEXT,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS game_episode ON game (episode_id);
+            CREATE INDEX IF NOT EXISTS game_serial  ON game (serial);
+            CREATE INDEX IF NOT EXISTS game_time    ON game (last_log_time);
             """
         )
         # Line numbers are 1-based from the tailer. Databases written by the
@@ -400,6 +509,10 @@ class TriageDB:
                     self.connection.execute(
                         'UPDATE %s SET line_no = line_no - 999999999' % table)
             self._set_state('line_no_base', '1')
+        if previous_version != str(SCHEMA_VERSION):
+            # New link columns/tables need one rebuild before the console can
+            # show the episode and issue collections.
+            self._set_state('groups_dirty', '1')
         self._set_state('schema_version', str(SCHEMA_VERSION))
 
     def _get_state(self, name, default=None):
@@ -451,10 +564,17 @@ class TriageDB:
         said "2 待分析" while the agent was idle — true only if you knew those
         two rules were filtered out.
         """
+        self.ensure_groups()
         with self._locked():
             budget = self.budget()
             annotation = self.annotation_stats()
             encountered, rules = {}, {}
+            episodes_total = self.connection.execute(
+                'SELECT COUNT(*) FROM episode').fetchone()[0]
+            issues_total = self.connection.execute(
+                'SELECT COUNT(*) FROM issue').fetchone()[0]
+            games_total = self.connection.execute(
+                'SELECT COUNT(*) FROM game').fetchone()[0]
             if rule_ids:
                 placeholders = ','.join('?' * len(rule_ids))
                 for row in self.connection.execute(
@@ -489,6 +609,9 @@ class TriageDB:
             'agent_tags': annotation,
             'rules_hit': rules,
             'encountered': encountered,
+            'episodes_total': int(episodes_total),
+            'issues_total': int(issues_total),
+            'games_total': int(games_total),
         }
 
     def status_line(self, *, rule_ids=None, analyse_rules=None):
@@ -560,13 +683,13 @@ class TriageDB:
                         'INSERT OR IGNORE INTO raw '
                         '(sha, run, part, line_no, kind, signal, utc, log_time, '
                         'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
-                        'ingested, raw_bytes, body) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'feed, generation, ingested, raw_bytes, body) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
                          row['signal'], row['utc'], row.get('log_time'),
                          row.get('round'), row.get('frame'), row.get('fps'),
                          row.get('age_ms'), row.get('gap_ms'), row.get('backlog'),
-                         row.get('failure_code'),
+                         row.get('failure_code'), row.get('feed'), row.get('generation'),
                          now, len(raw), compress(raw)))
                     if cursor.rowcount:
                         inserted.append((cursor.lastrowid, row))
@@ -678,7 +801,8 @@ class TriageDB:
     # ---------------------------------------------------------------- keeping
 
     def keep_ids(self, raw_ids, *, rule='manual', note=None,
-                 before=CONTEXT_BEFORE_DEFAULT, after=CONTEXT_AFTER_DEFAULT, labels=None):
+                 before=CONTEXT_BEFORE_DEFAULT, after=CONTEXT_AFTER_DEFAULT,
+                 labels=None, as_seed=True):
         """Copy raw rows and their context into ``kept``.
 
         Windows are merged so a run of nearby hits produces one episode rather
@@ -727,11 +851,11 @@ class TriageDB:
                     row = db.execute(
                         'SELECT sha, run, part, line_no, kind, signal, utc, log_time, '
                         'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
-                        'ingested, raw_bytes, body FROM raw WHERE id = ?',
+                        'feed, generation, ingested, raw_bytes, body FROM raw WHERE id = ?',
                         (raw_id,)).fetchone()
                     if row is None:
                         continue
-                    is_seed = raw_id in seed_ids
+                    is_seed = raw_id in seed_ids and as_seed
                     own_rule, own_note = labels.get(raw_id, (rule, note))
                     # Only a matched record carries a rule name; context rows keep
                     # them NULL so `rule` never overstates what fired.
@@ -739,13 +863,14 @@ class TriageDB:
                         'INSERT OR IGNORE INTO kept '
                         '(sha, run, part, line_no, kind, signal, utc, log_time, '
                         'round, frame, fps, age_ms, gap_ms, backlog, failure_code, '
-                        'ingested, raw_bytes, body, rule, note, seed, resolved, kept_at) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '
+                        'feed, generation, ingested, raw_bytes, body, rule, note, seed, resolved, kept_at) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '
                         '?, ?, ?, ?, ?, 0, ?)',
                         (row['sha'], row['run'], row['part'], row['line_no'], row['kind'],
                          row['signal'], row['utc'], row['log_time'], row['round'],
                          row['frame'], row['fps'], row['age_ms'], row['gap_ms'],
-                         row['backlog'], row['failure_code'],
+                         row['backlog'], row['failure_code'], row['feed'],
+                         row['generation'],
                          row['ingested'], row['raw_bytes'],
                          row['body'], own_rule if is_seed else None,
                          own_note if is_seed else None, 1 if is_seed else 0, now))
@@ -757,6 +882,8 @@ class TriageDB:
                             'UPDATE kept SET seed = 1, rule = ?, note = ? '
                             'WHERE sha = ? AND seed = 0', (own_rule, own_note, row['sha'])).rowcount
                 db.execute('COMMIT')
+                if count:
+                    self._set_state('groups_dirty', '1')
             except Exception:
                 db.execute('ROLLBACK')
                 raise
@@ -824,7 +951,8 @@ class TriageDB:
                 'SELECT COUNT(*) FROM kept WHERE ' + clause, params).fetchone()[0]
             rows = self.connection.execute(
                 'SELECT id, run, rule, kind, signal, utc, kept_at, agent_tag, '
-                'agent_keep, agent_confidence, agent_at, agent_before, agent_after '
+                'agent_keep, agent_confidence, agent_at, agent_before, agent_after, '
+                'feed, generation, episode_id, issue_id, game_id '
                 'FROM kept WHERE ' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
                 params + [int(limit), int(offset)]).fetchall()
             return {'total': int(total), 'items': [dict(row) for row in rows]}
@@ -836,7 +964,8 @@ class TriageDB:
                 'SELECT id, run, part, line_no, kind, signal, utc, rule, note, '
                 'raw_bytes, seed, agent_tag, agent_keep, agent_before, agent_after, '
                 'agent_reason, agent_arm, agent_at, agent_confidence, agent_evidence, '
-                'resolved, kept_at FROM kept WHERE id = ? AND seed = 1',
+                'resolved, kept_at, feed, generation, episode_id, issue_id, game_id '
+                'FROM kept WHERE id = ? AND seed = 1',
                 (int(kept_id),)).fetchone()
             return dict(row) if row is not None else None
 
@@ -902,6 +1031,8 @@ class TriageDB:
                      decision['reason'], decision.get('arm'), now,
                      confidence, evidence, int(seed_id))).rowcount
                 db.execute('COMMIT')
+                if changed:
+                    self._set_state('groups_dirty', '1')
             except Exception:
                 db.execute('ROLLBACK')
                 raise
@@ -924,6 +1055,8 @@ class TriageDB:
                     ('unknown', ('判定失败：' + str(reason))[:500], 'failed', now,
                      int(seed_id))).rowcount
                 db.execute('COMMIT')
+                if changed:
+                    self._set_state('groups_dirty', '1')
             except Exception:
                 db.execute('ROLLBACK')
                 raise
@@ -935,6 +1068,277 @@ class TriageDB:
                 'SELECT agent_tag, COUNT(*) AS n FROM kept WHERE seed = 1 '
                 'GROUP BY agent_tag').fetchall()
             return {row['agent_tag'] or 'unjudged': row['n'] for row in rows}
+
+    # ------------------------------------------------------- seed collections
+
+    def ensure_groups(self, *, force=False):
+        """Rebuild episode/issue links when seeds or verdicts changed.
+
+        The analysis loop only marks the collections dirty; the console's read
+        path pays the derivation cost once, then serves the cached tables until
+        the next seed or verdict. A read-only inspection still rebuilds them:
+        they live in the same database file and are derived, not evidence.
+        """
+        with self._locked():
+            dirty = self._get_state('groups_dirty', '1')
+            version = self._get_state('groups_version')
+            if force or dirty == '1' or version != str(SCHEMA_VERSION):
+                import groups
+                return groups.derive(self.connection, version=SCHEMA_VERSION)
+        return None
+
+    def merge_fps_windows(self, *, min_seconds=3, gap_seconds=2.5):
+        """Collapse consecutive critical-FPS seeds into one window seed.
+
+        The rule fires on every one-second sample at or below 30 FPS, so a
+        ten-second stall produced ten seeds. A window is a run of samples no
+        more than ``gap_seconds`` apart. Runs of at least ``min_seconds`` keep
+        their first sample as the seed and write the window envelope into its
+        note; shorter single-second dips are demoted to context (``seed = 0``)
+        but their original records stay in ``kept``. This is deterministic;
+        the agent is not asked to segment raw FPS samples.
+        """
+        with self._locked():
+            rows = self.connection.execute(
+                "SELECT id, run, log_time, fps FROM kept "
+                "WHERE seed = 1 AND rule = 'game-fps-critical' "
+                "AND fps IS NOT NULL AND log_time IS NOT NULL "
+                "ORDER BY run, log_time, id").fetchall()
+            groups, current = [], []
+            for row in rows:
+                if current and (row['run'] != current[-1]['run']
+                                or row['log_time'] - current[-1]['log_time']
+                                > float(gap_seconds)):
+                    groups.append(current)
+                    current = []
+                current.append(row)
+            if current:
+                groups.append(current)
+
+            representatives, demoted = [], []
+            for group in groups:
+                if len(group) < int(min_seconds):
+                    demoted.extend(row['id'] for row in group)
+                    continue
+                values = [float(row['fps']) for row in group]
+                minimum = min(values)
+                note = ('FPS 窗口 %.0f 秒，最低 %.1f FPS，低于 30 的 %d 秒%s'
+                        % (len(group), minimum,
+                           sum(1 for value in values if value < 30.0),
+                           '，含零帧' if minimum <= 0 else ''))
+                representatives.append((note, group[0]['id']))
+                demoted.extend(row['id'] for row in group[1:])
+
+            if not representatives and not demoted:
+                return {'windows': 0, 'demoted': 0}
+            db = self.connection
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                if demoted:
+                    db.executemany(
+                        'UPDATE kept SET seed = 0, note = ? WHERE id = ?',
+                        [('FPS 单次回落（普通记录，不单独成组）', item)
+                         for item in demoted])
+                if representatives:
+                    db.executemany('UPDATE kept SET note = ? WHERE id = ?',
+                                   representatives)
+                db.execute('COMMIT')
+                if demoted:
+                    self._set_state('groups_dirty', '1')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return {'windows': len(representatives), 'demoted': len(demoted)}
+
+    def seed_fps_windows(self, *, threshold=30.0, min_seconds=3,
+                         gap_seconds=2.5):
+        """Repair: create one seed per sustained FPS window from raw samples.
+
+        The per-second rule is useful while ingesting but creates one seed per
+        second. This rebuilds the window from the retained raw samples for
+        databases written by that rule. New databases use the streaming
+        window sink in ``keeper.RuleSink`` instead.
+        """
+        with self._locked():
+            rows = self.connection.execute(
+                "SELECT id, run, log_time, fps FROM raw "
+                "WHERE kind = 'game_fps' AND fps IS NOT NULL "
+                "AND log_time IS NOT NULL ORDER BY run, log_time, id").fetchall()
+            groups, current = [], []
+            for row in rows:
+                if float(row['fps']) > float(threshold):
+                    if current:
+                        groups.append(current)
+                        current = []
+                    continue
+                if current and (row['run'] != current[-1]['run']
+                                or row['log_time'] - current[-1]['log_time']
+                                > float(gap_seconds)):
+                    groups.append(current)
+                    current = []
+                current.append(row)
+            if current:
+                groups.append(current)
+
+            created = 0
+            for group in groups:
+                if len(group) < int(min_seconds):
+                    continue
+                values = [float(row['fps']) for row in group]
+                minimum = min(values)
+                note = ('FPS 窗口 %.0f 秒，最低 %.1f FPS，低于 30 的 %d 秒%s'
+                        % (len(group), minimum,
+                           sum(1 for value in values if value < 30.0),
+                           '，含零帧' if minimum <= 0 else ''))
+                first, last = group[0], group[-1]
+                span = max(0, last['id'] - first['id'])
+                self.keep_ids([first['id']], rule='game-fps-critical',
+                              before=0, after=span,
+                              labels={first['id']: ('game-fps-critical', note)})
+                # keep_ids leaves an existing seed's note untouched; the
+                # repair must overwrite the per-second note with the window
+                # envelope.
+                self.connection.execute(
+                    'UPDATE kept SET note = ? WHERE id = ?', (note, first['id']))
+                created += 1
+            if created:
+                self._set_state('groups_dirty', '1')
+            return {'windows': created, 'raw_samples': len(rows)}
+
+
+    def derive_groups(self):
+        return self.ensure_groups(force=True)
+
+    def episodes(self, *, limit=200, offset=0):
+        self.ensure_groups()
+        with self._locked():
+            total = self.connection.execute(
+                'SELECT COUNT(*) FROM episode').fetchone()[0]
+            rows = self.connection.execute(
+                'SELECT e.*, (SELECT COUNT(*) FROM game g '
+                'WHERE g.episode_id = e.id) AS game_count FROM episode e '
+                'ORDER BY e.last_log_time DESC, e.id DESC '
+                'LIMIT ? OFFSET ?', (int(limit), int(offset))).fetchall()
+            return {'total': int(total), 'items': [dict(row) for row in rows]}
+
+    def episode_detail(self, episode_id):
+        self.ensure_groups()
+        with self._locked():
+            row = self.connection.execute(
+                'SELECT * FROM episode WHERE id = ?', (str(episode_id),)).fetchone()
+            if row is None:
+                return None
+            seeds = self.connection.execute(
+                'SELECT id, run, rule, kind, signal, utc, kept_at, agent_tag, '
+                'agent_keep, agent_confidence, agent_at, agent_before, agent_after, '
+                'episode_id, issue_id, game_id FROM kept '
+                'WHERE seed = 1 AND episode_id = ? ORDER BY id',
+                (str(episode_id),)).fetchall()
+            issues = self.connection.execute(
+                'SELECT DISTINCT i.* FROM issue i JOIN kept k ON k.issue_id = i.id '
+                'WHERE k.seed = 1 AND k.episode_id = ? ORDER BY i.seed_count DESC, i.id',
+                (str(episode_id),)).fetchall()
+            games = [dict(item) for item in self.connection.execute(
+                'SELECT * FROM game WHERE episode_id = ? '
+                'ORDER BY first_log_time, id', (str(episode_id),)).fetchall()]
+            members = {}
+            for item in seeds:
+                members.setdefault(item['game_id'], []).append(item['id'])
+            for item in games:
+                item['seeds'] = members.get(item['id'], [])
+            return {'episode': dict(row), 'seeds': [dict(item) for item in seeds],
+                    'issues': [dict(item) for item in issues], 'games': games}
+
+    def game_detail(self, game_id):
+        self.ensure_groups()
+        with self._locked():
+            row = self.connection.execute(
+                'SELECT * FROM game WHERE id = ?', (str(game_id),)).fetchone()
+            if row is None:
+                return None
+            seeds = self.connection.execute(
+                'SELECT id, run, rule, kind, signal, utc, kept_at, agent_tag, '
+                'agent_keep, agent_confidence, agent_at, agent_before, agent_after, '
+                'episode_id, issue_id, game_id FROM kept '
+                'WHERE seed = 1 AND game_id = ? ORDER BY id',
+                (str(game_id),)).fetchall()
+            issues = self.connection.execute(
+                'SELECT DISTINCT i.* FROM issue i JOIN kept k ON k.issue_id = i.id '
+                'WHERE k.seed = 1 AND k.game_id = ? ORDER BY i.seed_count DESC, i.id',
+                (str(game_id),)).fetchall()
+            episode = self.connection.execute(
+                'SELECT * FROM episode WHERE id = ?', (row['episode_id'],)).fetchone()
+            return {'game': dict(row), 'seeds': [dict(item) for item in seeds],
+                    'issues': [dict(item) for item in issues],
+                    'episode': dict(episode) if episode is not None else None}
+
+    def issues(self, *, limit=200, offset=0):
+        self.ensure_groups()
+        with self._locked():
+            total = self.connection.execute(
+                'SELECT COUNT(*) FROM issue').fetchone()[0]
+            rows = self.connection.execute(
+                "SELECT * FROM issue ORDER BY CASE severity "
+                "WHEN 'root-cause' THEN 0 WHEN 'signal' THEN 1 "
+                "WHEN 'unknown' THEN 2 WHEN 'noise' THEN 3 ELSE 4 END, "
+                'last_log_time DESC, id LIMIT ? OFFSET ?',
+                (int(limit), int(offset))).fetchall()
+            return {'total': int(total), 'items': [dict(row) for row in rows]}
+
+    def issue_detail(self, issue_id):
+        self.ensure_groups()
+        with self._locked():
+            row = self.connection.execute(
+                'SELECT * FROM issue WHERE id = ?', (str(issue_id),)).fetchone()
+            if row is None:
+                return None
+            seeds = self.connection.execute(
+                'SELECT id, run, rule, kind, signal, utc, kept_at, agent_tag, '
+                'agent_keep, agent_confidence, agent_at, agent_before, agent_after, '
+                'episode_id, issue_id FROM kept WHERE seed = 1 AND issue_id = ? '
+                'ORDER BY id', (str(issue_id),)).fetchall()
+            episodes = self.connection.execute(
+                'SELECT DISTINCT e.* FROM episode e JOIN kept k ON k.episode_id = e.id '
+                'WHERE k.seed = 1 AND k.issue_id = ? ORDER BY e.last_log_time DESC, e.id',
+                (str(issue_id),)).fetchall()
+            return {'issue': dict(row), 'seeds': [dict(item) for item in seeds],
+                    'episodes': [dict(item) for item in episodes]}
+
+    def seed_groups(self, kept_id):
+        """The episode and issue a seed belongs to, for the detail header."""
+        self.ensure_groups()
+        with self._locked():
+            row = self.connection.execute(
+                'SELECT episode_id, issue_id, game_id FROM kept '
+                'WHERE id = ? AND seed = 1', (int(kept_id),)).fetchone()
+            if row is None:
+                return None
+            episode = issue = game = None
+            if row['episode_id']:
+                found = self.connection.execute(
+                    'SELECT * FROM episode WHERE id = ?', (row['episode_id'],)).fetchone()
+                episode = dict(found) if found is not None else None
+            if row['issue_id']:
+                found = self.connection.execute(
+                    'SELECT * FROM issue WHERE id = ?', (row['issue_id'],)).fetchone()
+                issue = dict(found) if found is not None else None
+            if row['game_id']:
+                found = self.connection.execute(
+                    'SELECT * FROM game WHERE id = ?', (row['game_id'],)).fetchone()
+                game = dict(found) if found is not None else None
+            return {'episode': episode, 'issue': issue, 'game': game}
+
+    def group_counts(self):
+        self.ensure_groups()
+        with self._locked():
+            episodes = self.connection.execute(
+                'SELECT COUNT(*) FROM episode').fetchone()[0]
+            issues = self.connection.execute(
+                'SELECT COUNT(*) FROM issue').fetchone()[0]
+            games = self.connection.execute(
+                'SELECT COUNT(*) FROM game').fetchone()[0]
+            return {'episodes': int(episodes), 'issues': int(issues),
+                    'games': int(games)}
 
     # -------------------------------------------------------------- querying
 

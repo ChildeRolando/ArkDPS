@@ -312,6 +312,8 @@ def make_row(line, *, run, part, line_no):
         'gap_ms': metrics['gap_ms'],
         'backlog': metrics['backlog'],
         'failure_code': metrics['failure_code'],
+        'feed': metrics['feed'],
+        'generation': metrics['generation'],
         'raw': body,
         'record': record,
     }

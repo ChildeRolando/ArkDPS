@@ -126,6 +126,48 @@ def test_build_seed_decodes_the_evidence_json(triage):
     assert gui.build_seed(database, 999999) is None
 
 
+def test_episode_and_issue_collections_are_independent(triage):
+    database, seed_ids = triage
+    episodes = gui.build_episodes(database)
+    assert episodes["total"] == 1
+    episode = episodes["items"][0]
+    assert episode["seed_count"] == 2
+    assert isinstance(episode["tags"], dict)
+
+    issues = gui.build_issues(database)
+    assert issues["total"] == 2
+    by_rule = {item["rule"]: item for item in issues["items"]}
+    assert by_rule["battle-object-class-mismatch"]["seed_count"] == 1
+    assert by_rule["gap-without-readable-error"]["seed_count"] == 1
+
+    detail = gui.build_episode(database, episode["id"])
+    assert detail is not None
+    assert {item["id"] for item in detail["seeds"]} == set(seed_ids)
+    assert {item["rule"] for item in detail["issues"]} == {
+        "battle-object-class-mismatch", "gap-without-readable-error"}
+    assert len(detail["games"]) == 1
+    game = detail["games"][0]
+    assert game["label"] == "game 未定位"
+    assert game["seed_count"] == 2
+    assert {seed["id"] for seed in detail["seeds"] if seed["game_id"] == game["id"]} \
+        == set(seed_ids)
+    game_payload = gui.build_game(database, game["id"])
+    assert game_payload is not None
+    assert {item["id"] for item in game_payload["seeds"]} == set(seed_ids)
+    assert game_payload["episode"]["id"] == episode["id"]
+
+    issue_id = by_rule["battle-object-class-mismatch"]["id"]
+    issue_detail = gui.build_issue(database, issue_id)
+    assert issue_detail is not None
+    assert [item["id"] for item in issue_detail["seeds"]] == [seed_ids[0]]
+    assert issue_detail["issue"]["episode_count"] == 1
+
+    seed_payload = gui.build_seed(database, seed_ids[0], before=1, after=1)
+    assert seed_payload["groups"]["episode"]["id"] == episode["id"]
+    assert seed_payload["groups"]["issue"]["id"] == issue_id
+    assert seed_payload["groups"]["game"]["id"] == game["id"]
+
+
 def test_context_can_be_returned_untruncated(triage):
     database, seed_ids = triage
     payload = gui.build_seed(database, seed_ids[0], before=1, after=1, max_chars=0)
@@ -149,6 +191,7 @@ def test_build_status_reports_budget_seeds_and_agent(triage, tmp_path):
     assert status["watching"] is True
     assert status["agent"] is None
     assert status["seeds"] == {"total": 2, "pending": 1, "excluded": 0, "resolved": 0}
+    assert status["groups"] == {"episodes": 1, "games": 1, "issues": 2}
     assert status["budget"]["kept_records"] == 6
     assert status["level"] == "ok"
     assert 0 <= status["percent"] < 100

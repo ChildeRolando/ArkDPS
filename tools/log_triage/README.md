@@ -117,6 +117,47 @@ python tools\log_triage\cli.py incident --since 2026-12-10T12:04:00+00:00 --unti
 
 `kept` 超 10 GB 时按「先删已解决、同组最旧优先」清理；未解决的证据最后才动。
 
+## Episode、Game 与 Issue：独立集合
+
+`seed` 仍是证据原子，不是可被替换的粒度。同一个 seed 同时挂在互不替代的派生集合上：
+
+| 集合 | 划分依据 | 回答的问题 |
+| --- | --- | --- |
+| `episode` | 卫戍大局：`feed` + 启动会话（`wpf-YYYYMMDD-HHMMSS`） | 这一次启动里发生过什么？ |
+| `game` | episode 内的小局：`native_window_guard.battle_serial` 连续窗口 | 这一小局里发生了什么？ |
+| `issue` | Agent 判定出的机理：结构化签名 + `related_ids` | 这些跨局事件是不是同一个问题？ |
+
+`game` 是 `episode` 下的子层级，不是新的 seed 粒度。生命周期样本携带的
+`battle_serial` 在受守卫根、关卡或时钟变化时递增，因此一个连续 serial 窗口就是一小局。
+带 serial 的 seed 直接归入对应小局；FPS、健康、积压等不带 serial 的记录按事件时间落入
+窗口，没有事件时间的 gap 记录按同一分片内相邻生命周期记录的行号定位。没有生命周期覆盖的
+FPS-only episode 仍会得到一个明确的「game 未定位」子层级，不会丢 seed。
+
+episode、game 与 issue 是多对多关系：一个 episode 可以包含多个 game 和多个 issue，一个
+issue 也可以跨多个 episode。例如 `battle_object_class_mismatch` 的 `actual = expected + 1`
+在所有卫戍大局里是**同一个 issue**，但它可以在多个 episode、多个 game 里各出现一次；反过来
+同一小局里也可能同时有换局类字误拒、采集积压和低帧窗口三个 issue。
+
+- `episode` 优先用 `data.feed`；没有 feed 的健康/FPS/积压记录按 generation，其次按事件时间
+  或分片行号落到最近的 feed 窗口。找不到就归到该启动会话的「未定位 feed」episode。
+- `issue` 的键来自结构化字段，不来自 Agent 的自由文本：类不匹配用 `delta / expected_align /
+  state`，积压用 `failure_code / phase`，`capture-health-stale` 与 `-recovered` 合并为一个
+  `capture-health` issue。Agent 在 `related_ids` 里显式关联的 seed 再合并。
+- 未判定的 seed 也进入 episode 和 issue，issue 上分别显示 `judged_count` / `pending_count`；
+  Agent 判完后重建，不会丢弃任何成员。
+- 新增 seed 或 Agent verdict 只把 `groups_dirty` 置 1；网页读状态或集合时重建一次。
+  手工重建：`python tools\\log_triage\\cli.py group`；列表：`episodes` / `issues`，
+  episode 详情里的 `games` 给出小局层。
+- `game-fps-critical` 的秒级命中在留存时按「连续 ≥3 秒、相邻样本不超过 2.5 秒」合并成一个
+  窗口 seed；1–2 秒的单次回落降为普通上下文，不再单独成 seed。窗口 seed 的 note 记录时长、
+  最低 FPS、低于 30 的秒数和是否含零帧。
+- FPS 规则目前在 `analysis.only_rules` 白名单之外：它们的证据会留存并进入 issue，但不逐秒
+  送模型。需要模型判断时先看 issue、episode 或 game，而不是几十个窗口 seed。
+
+FPS 日志也属于采集源：`tools/log_triage/triage.config.json` 现在同时监视
+`collector/runtime/performance/fps`，这样玩家报告的卡顿才能和同一局的事件时间线对上。
+没有 FPS 目录时，性能规则和 incident 时间线都看不到帧率。
+
 ## 实时状态面板
 
 在终端里直接跑 `watch` 时，面板**原地重绘**：光标移回面板顶部逐行覆盖，不追加新的帧，

@@ -34,10 +34,13 @@ const state = {
   incident: null,
   incidentQuery: '',
   incidentBusy: false,
+  collectionKind: 'episode',
+  collectionId: null,
+  collections: null,
   captureItems: [],
   captureRoots: null,
   captureBusy: false,
-  last: { status: 0, recent: 0, seeds: 0, detail: 0 },
+  last: { status: 0, recent: 0, seeds: 0, detail: 0, collections: 0 },
   inflight: new Set(),
   conn: 'connecting',
   lastError: null,
@@ -186,6 +189,15 @@ function parseHash() {
     const params = new URLSearchParams(queryAt >= 0 ? hash.slice(queryAt + 1) : '');
     return { view: 'incident', id: null, q: params.get('q') || '' };
   }
+  if (hash === '#/collections' || hash.startsWith('#/collections?')) {
+    const queryAt = hash.indexOf('?');
+    const params = new URLSearchParams(queryAt >= 0 ? hash.slice(queryAt + 1) : '');
+    return {
+      view: 'collections',
+      kind: params.get('kind') === 'issue' ? 'issue' : 'episode',
+      id: params.get('id') || null,
+    };
+  }
   const seed = /^#\/seeds(?:\/(\d+))?$/.exec(hash);
   if (seed) return { view: 'seeds', id: seed[1] ? Number(seed[1]) : null };
   return { view: 'status', id: null };
@@ -194,19 +206,22 @@ function parseHash() {
 function renderRoute() {
   const route = parseHash();
   state.view = route.view;
-  state.seedId = route.id;
+  state.seedId = route.view === 'seeds' ? route.id : null;
   $('#view-status').hidden = route.view !== 'status';
   $('#view-seeds').hidden = route.view !== 'seeds';
   $('#view-incident').hidden = route.view !== 'incident';
+  $('#view-collections').hidden = route.view !== 'collections';
   $$('.tab').forEach((tab) => {
     if (tab.dataset.view === route.view) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   });
   document.title = route.view === 'incident'
     ? '事件排查 · ArkDPS 日志分诊'
-    : route.view === 'seeds'
-      ? (route.id ? `事件组 #${route.id} · ArkDPS 日志分诊` : '事件组 · ArkDPS 日志分诊')
-      : '运行状态 · ArkDPS 日志分诊';
+    : route.view === 'collections'
+      ? '事件集合 · ArkDPS 日志分诊'
+      : route.view === 'seeds'
+        ? (route.id ? `事件组 #${route.id} · ArkDPS 日志分诊` : '事件组 · ArkDPS 日志分诊')
+        : '运行状态 · ArkDPS 日志分诊';
 
   if (route.view === 'status') {
     loadStatus();
@@ -220,6 +235,10 @@ function renderRoute() {
       renderIncident(state.incident);
     }
     setConn('live', '实时');
+  } else if (route.view === 'collections') {
+    state.collectionKind = route.kind;
+    state.collectionId = route.id;
+    loadCollections(route.kind, route.id);
   } else {
     loadSeeds();
     if (route.id) loadDetail(route.id);
@@ -935,6 +954,212 @@ async function loadSeeds({ append = false, quiet = false } = {}) {
   }
 }
 
+function collectionHref(kind, id) {
+  return `#/collections?kind=${kind}${id ? `&id=${encodeURIComponent(id)}` : ''}`;
+}
+
+function collectionRange(item) {
+  const first = item.first_log_time ? fmtDate(item.first_log_time) : '—';
+  const last = item.last_log_time ? fmtDate(item.last_log_time) : '—';
+  return `${first} → ${last}`;
+}
+
+function collectionTagList(tags) {
+  const host = node('span', 'collection-tags');
+  for (const [key, count] of Object.entries(tags || {})) {
+    if (!count) continue;
+    const tag = key === 'unjudged' ? 'pending' : key;
+    host.append(badge(tag), node('span', 'collection-count', num(count)));
+  }
+  return host;
+}
+
+function renderCollectionList(payload, kind) {
+  const host = $('#collections-list');
+  host.replaceChildren();
+  const items = payload.items || [];
+  if (!items.length) {
+    host.append(node('p', 'empty', kind === 'issue'
+      ? '还没有可归并的 issue。先让 Agent 判定一些 seed。'
+      : '还没有 episode。等监视目录里出现卫戍大局。'));
+    return;
+  }
+  for (const item of items) {
+    const a = Object.assign(document.createElement('a'), {
+      className: 'collection-row',
+      href: collectionHref(kind, item.id),
+    });
+    if (state.collectionId === item.id) a.setAttribute('aria-current', 'true');
+    const top = node('span', 'collection-top');
+    if (kind === 'issue') {
+      top.append(badge(item.severity || 'pending'),
+                 node('span', 'collection-title', item.label || item.rule || '未命名 issue'));
+    } else {
+      top.append(node('span', 'collection-title', item.label || item.session_key),
+                 node('span', 'pill subtle', item.feed ? `feed ${item.feed.slice(0, 8)}` : '未定位 feed'));
+    }
+    a.append(top);
+    if (kind === 'issue' && item.rule) {
+      a.append(node('span', 'collection-rule', item.rule));
+    }
+    const meta = node('span', 'collection-meta');
+    if (kind === 'issue') {
+      meta.textContent = `${num(item.seed_count)} seed · ${num(item.episode_count)} episode`
+        + ` · 待判 ${num(item.pending_count)} · ${collectionRange(item)}`;
+    } else {
+      meta.textContent = `${num(item.seed_count)} seed · ${num(item.game_count)} game`
+        + ` · ${num(item.issue_count)} issue · ${collectionRange(item)}`;
+    }
+    a.append(meta);
+    if (item.tags && typeof item.tags === 'object') {
+      a.append(collectionTagList(item.tags));
+    }
+    host.append(a);
+  }
+}
+
+function renderCollectionDetail(payload, kind) {
+  const host = $('#collections-detail');
+  host.replaceChildren();
+  if (!payload) {
+    host.append(node('p', 'detail-empty', '选择左侧的一项查看成员 seed。'));
+    return;
+  }
+  const item = kind === 'issue' ? payload.issue : payload.episode;
+  if (!item) {
+    host.append(node('p', 'detail-empty', '这一项已不存在。'));
+    return;
+  }
+
+  const head = node('header', 'detail-head');
+  const titleBox = node('div');
+  titleBox.append(node('p', 'eyebrow', kind === 'issue' ? 'Issue · 按 Agent 机理归并' : 'Episode · 卫戍大局'));
+  const title = node('h2', 'detail-title');
+  const fullLabel = item.label || item.rule || item.session_key || '—';
+  title.append(squeeze(fullLabel, 140));
+  if (kind === 'issue') title.append(badge(item.severity || 'pending'));
+  titleBox.append(title);
+  if (fullLabel.length > 140) titleBox.append(node('p', 'detail-note', fullLabel));
+  if (kind === 'issue' && item.signature) {
+    const signature = typeof item.signature === 'string'
+      ? item.signature : JSON.stringify(item.signature);
+    titleBox.append(node('p', 'detail-sub', signature));
+  } else if (kind === 'episode') {
+    titleBox.append(node('p', 'detail-sub', `${item.session_key} · ${item.feed || '未定位 feed'}`));
+  }
+  head.append(titleBox);
+  host.append(head);
+
+  const meta = node('div', 'meta-grid');
+  if (kind === 'issue') {
+    meta.append(
+      metaItem('规则', item.rule || '—'),
+      metaItem('seed 数', num(item.seed_count), true),
+      metaItem('已判 / 待判', `${num(item.judged_count)} / ${num(item.pending_count)}`, true),
+      metaItem('跨 episode', num(item.episode_count), true),
+      metaItem('时间范围', collectionRange(item)),
+    );
+  } else {
+    meta.append(
+      metaItem('会话', item.session_key || '—'),
+      metaItem('feed', item.feed || '未定位'),
+      metaItem('seed 数', num(item.seed_count), true),
+      metaItem('game 数', num((payload.games || []).length), true),
+      metaItem('issue 数', num(item.issue_count), true),
+      metaItem('generation', Array.isArray(item.generations) ? item.generations.slice(-8).join(', ') : '—'),
+      metaItem('时间范围', collectionRange(item)),
+    );
+  }
+  host.append(meta);
+
+  const relatedKey = kind === 'issue' ? 'episodes' : 'issues';
+  const related = payload[relatedKey] || [];
+  if (related.length) {
+    const card = node('section', 'collection-related');
+    card.append(node('h3', null, kind === 'issue' ? '成员 Episode' : '同 Episode 的 Issue'));
+    const list = node('div', 'collection-related-list');
+    for (const other of related) {
+      const targetKind = kind === 'issue' ? 'episode' : 'issue';
+      const a = Object.assign(document.createElement('a'), {
+        className: 'collection-related-row',
+        href: collectionHref(targetKind, other.id),
+      });
+      if (targetKind === 'issue') {
+        a.append(badge(other.severity || 'pending'),
+                 node('span', null, other.label || other.rule || '未命名 issue'));
+      } else {
+        a.append(node('span', null, other.label || other.session_key),
+                 node('span', 'collection-count', `${num(other.seed_count)} seed`));
+      }
+      list.append(a);
+    }
+    card.append(list);
+    host.append(card);
+  }
+
+  if (kind === 'episode' && Array.isArray(payload.games) && payload.games.length) {
+    const byId = new Map((payload.seeds || []).map((seed) => [seed.id, seed]));
+    const games = node('section', 'collection-games');
+    games.append(node('h3', null, `Game · 小局（${num(payload.games.length)}）`));
+    for (const game of payload.games) {
+      const card = node('section', 'collection-game');
+      const top = node('div', 'collection-game-top');
+      top.append(node('span', 'collection-game-title', game.label || 'game 未定位'),
+                 node('span', 'collection-count', `${num(game.seed_count)} seed`),
+                 node('span', 'collection-count', `${num(game.issue_count)} issue`));
+      card.append(top);
+      card.append(node('p', 'collection-meta', collectionRange(game)));
+      if (game.tags && typeof game.tags === 'object') card.append(collectionTagList(game.tags));
+      const seedList = node('div', 'collection-seed-list');
+      for (const seedId of game.seeds || []) {
+        const seed = byId.get(seedId);
+        if (seed) seedList.append(seedRow(seed));
+      }
+      card.append(seedList);
+      games.append(card);
+    }
+    host.append(games);
+    return;
+  }
+
+  const members = node('section', 'collection-members');
+  members.append(node('h3', null, `成员 Seed（${num((payload.seeds || []).length)}）`));
+  const seedList = node('div', 'collection-seed-list');
+  for (const seed of payload.seeds || []) seedList.append(seedRow(seed));
+  members.append(seedList);
+  host.append(members);
+}
+
+async function loadCollections(kind, id, { quiet = false } = {}) {
+  if (state.inflight.has('collections')) return;
+  state.inflight.add('collections');
+  try {
+    const endpoint = kind === 'issue' ? '/api/issues' : '/api/episodes';
+    const list = await api(`${endpoint}?limit=500`);
+    state.collections = list;
+    state.last.collections = Date.now();
+    $('#collections-meta').textContent = `Episode ${num(list.total)} · 更新于 ${fmtClock(Date.now() / 1000)}`;
+    $$('#collection-kind button').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.kind === kind));
+    });
+    renderCollectionList(list, kind);
+    if (id) {
+      const detail = await api(`${endpoint}/${encodeURIComponent(id)}`);
+      if (state.view === 'collections' && state.collectionKind === kind
+          && state.collectionId === id) {
+        renderCollectionDetail(detail, kind);
+      }
+    } else if (!quiet || !$('#collections-detail').children.length) {
+      renderCollectionDetail(null, kind);
+    }
+    setConn('live', '实时');
+  } catch (err) {
+    noteError('读取事件集合', err);
+  } finally {
+    state.inflight.delete('collections');
+  }
+}
+
 function renderDetailEmpty() {
   state.detail = null;
   state.detailSig = '';
@@ -1379,6 +1604,12 @@ function bindInputs() {
     openRecord(button.dataset.record, button.dataset.table || 'raw');
   });
 
+  $('#collection-kind').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-kind]');
+    if (!button) return;
+    location.hash = `#/collections?kind=${button.dataset.kind}`;
+  });
+
   const captureDialog = $('#capture-dialog');
   $('#capture-select').addEventListener('click', openCaptureDialog);
   $('#capture-close').addEventListener('click', () => captureDialog.close());
@@ -1683,6 +1914,10 @@ function tick() {
       const pending = !state.detail || !state.detail.seed.agent_at;
       const interval = pending ? 4000 : 12000;
       if (now - state.last.detail >= interval) loadDetail(state.seedId);
+    }
+  } else if (state.view === 'collections') {
+    if (now - state.last.collections >= 6000) {
+      loadCollections(state.collectionKind, state.collectionId, { quiet: true });
     }
   }
 }

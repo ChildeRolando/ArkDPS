@@ -27,6 +27,7 @@
     <nav class="tabs" aria-label="视图">
       <a class="tab" href="#/status" data-view="status">运行状态</a>
       <a class="tab" href="#/seeds" data-view="seeds">事件组</a>
+      <a class="tab" href="#/collections" data-view="collections">事件集合</a>
       <a class="tab" href="#/incident" data-view="incident">事件排查</a>
     </nav>
 
@@ -137,6 +138,30 @@
         </div>
 
         <div class="card detail-card" id="seed-detail" role="region" aria-label="事件组详情" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------- collections -->
+    <section class="view" id="view-collections" hidden aria-labelledby="collections-title">
+      <div class="view-head">
+        <div>
+          <h1 id="collections-title">事件集合</h1>
+          <p class="lede">Episode 按卫戍大局（feed + 启动会话）分组；Issue 按 Agent 判定的机理分组。两者独立，seed 仍是证据原子。</p>
+        </div>
+        <p class="head-meta" id="collections-meta" role="status" aria-live="polite" aria-atomic="true"></p>
+      </div>
+
+      <div class="split">
+        <div class="card list-card">
+          <div class="segmented" id="collection-kind" role="group" aria-label="集合类型">
+            <button type="button" data-kind="episode" aria-pressed="true">Episode</button>
+            <button type="button" data-kind="issue" aria-pressed="false">Issue</button>
+          </div>
+          <div class="collection-list" id="collections-list" aria-label="事件集合列表"></div>
+        </div>
+        <div class="card detail-card" id="collections-detail" role="region" aria-label="事件集合详情" aria-live="polite">
+          <p class="detail-empty">选择左侧的一项查看成员 seed。</p>
+        </div>
       </div>
     </section>
 

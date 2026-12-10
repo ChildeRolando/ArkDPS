@@ -409,6 +409,11 @@ def build_status(database, config, rules, analyser=None, *, captures=(),
             'excluded': int(snap['seeds_excluded']),
             'resolved': int(snap['kept_resolved']),
         },
+        'groups': {
+            'episodes': int(snap.get('episodes_total', 0)),
+            'games': int(snap.get('games_total', 0)),
+            'issues': int(snap.get('issues_total', 0)),
+        },
         'tags': dict(snap['agent_tags']),
         'rules_hit': dict(snap['rules_hit']),
         'agent': _agent_payload(analyser),
@@ -449,12 +454,74 @@ def build_seed(database, kept_id, *, before=40, after=40, max_chars=4000,
     return {
         'seed': row,
         'evidence': evidence,
+        'groups': database.seed_groups(kept_id),
         'summary': database.seed_summary(kept_id, around=around),
         'context': database.kept_context(kept_id, before=before, after=after,
                                          max_chars=max_chars),
         'params': {'before': int(before), 'after': int(after),
                    'max_chars': int(max_chars)},
     }
+
+
+def _parse_json_fields(item, names):
+    for name in names:
+        value = item.get(name)
+        if isinstance(value, str):
+            try:
+                item[name] = json.loads(value)
+            except (TypeError, ValueError):
+                pass
+    return item
+
+
+def build_episodes(database, *, limit=200, offset=0):
+    payload = database.episodes(limit=limit, offset=offset)
+    for item in payload['items']:
+        _parse_json_fields(item, ('generations', 'tags'))
+    payload['filters'] = {'limit': int(limit), 'offset': int(offset)}
+    return payload
+
+
+def build_episode(database, episode_id):
+    payload = database.episode_detail(episode_id)
+    if payload is None:
+        return None
+    _parse_json_fields(payload['episode'], ('generations', 'tags'))
+    for item in payload['issues']:
+        _parse_json_fields(item, ('tags', 'signature'))
+    for item in payload.get('games', []):
+        _parse_json_fields(item, ('tags',))
+    return payload
+
+
+def build_game(database, game_id):
+    payload = database.game_detail(game_id)
+    if payload is None:
+        return None
+    _parse_json_fields(payload['game'], ('tags',))
+    if payload.get('episode') is not None:
+        _parse_json_fields(payload['episode'], ('generations', 'tags'))
+    for item in payload['issues']:
+        _parse_json_fields(item, ('tags', 'signature'))
+    return payload
+
+
+def build_issues(database, *, limit=200, offset=0):
+    payload = database.issues(limit=limit, offset=offset)
+    for item in payload['items']:
+        _parse_json_fields(item, ('tags', 'signature'))
+    payload['filters'] = {'limit': int(limit), 'offset': int(offset)}
+    return payload
+
+
+def build_issue(database, issue_id):
+    payload = database.issue_detail(issue_id)
+    if payload is None:
+        return None
+    _parse_json_fields(payload['issue'], ('tags', 'signature'))
+    for item in payload['episodes']:
+        _parse_json_fields(item, ('generations', 'tags'))
+    return payload
 
 
 def build_record(database, record_id, *, table='raw'):
@@ -661,6 +728,34 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         query=_str_param(params, 'q') or None,
                         limit=_int_param(params, 'limit', 100, low=1, high=1000),
                         offset=_int_param(params, 'offset', 0, low=0)))
+                if route == '/api/episodes':
+                    return self._json(build_episodes(
+                        self.runtime.database,
+                        limit=_int_param(params, 'limit', 200, low=1, high=1000),
+                        offset=_int_param(params, 'offset', 0, low=0)))
+                match = re.fullmatch(r'/api/episodes/([0-9a-f]+)', route)
+                if match:
+                    payload = build_episode(self.runtime.database, match.group(1))
+                    if payload is None:
+                        return self._json({'ok': False, 'error': '没有这个 episode'}, 404)
+                    return self._json(payload)
+                match = re.fullmatch(r'/api/games/([0-9a-f]+)', route)
+                if match:
+                    payload = build_game(self.runtime.database, match.group(1))
+                    if payload is None:
+                        return self._json({'ok': False, 'error': '没有这个 game'}, 404)
+                    return self._json(payload)
+                if route == '/api/issues':
+                    return self._json(build_issues(
+                        self.runtime.database,
+                        limit=_int_param(params, 'limit', 200, low=1, high=1000),
+                        offset=_int_param(params, 'offset', 0, low=0)))
+                match = re.fullmatch(r'/api/issues/([0-9a-f]+)', route)
+                if match:
+                    payload = build_issue(self.runtime.database, match.group(1))
+                    if payload is None:
+                        return self._json({'ok': False, 'error': '没有这个 issue'}, 404)
+                    return self._json(payload)
                 match = re.fullmatch(r'/api/seeds/(\d+)', route)
                 if match:
                     payload = build_seed(

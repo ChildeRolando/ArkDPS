@@ -1,7 +1,9 @@
 {
   "captures": [
-    "C:/Users/Roland/Desktop/ArkDPS-1.0.0-rc.60-win-x64/collector/runtime/captures",
-    "C:/Users/Roland/Desktop/ArkDPS-rc60-diag-build/ArkDPS-win-x64-stwa7zzq/collector/runtime/captures"
+    "C:\\Users\\Roland\\Desktop\\ArkDPS-1.0.0-rc.60-win-x64\\collector\\runtime\\captures",
+    "C:\\Users\\Roland\\Desktop\\ArkDPS-rc60-diag-build\\ArkDPS-win-x64-stwa7zzq\\collector\\runtime\\captures",
+    "C:\\Users\\Roland\\Desktop\\ArkDPS-1.0.0-rc.60-win-x64\\collector\\runtime\\performance\\fps",
+    "C:\\Users\\Roland\\Desktop\\ArkDPS-rc60-diag-build\\ArkDPS-win-x64-stwa7zzq\\collector\\runtime\\performance\\fps"
   ],
   "discover_roots": null,
   "discover_seconds": 8.0,
@@ -21,6 +23,26 @@
     "timeout_seconds": 600,
     "interval_seconds": 5,
     "batch": 2,
-    "only_rules": []
+    "only_rules": [
+      "battle-object-class-mismatch",
+      "gap-without-readable-error",
+      "lifecycle-entered-gap",
+      "retained-partial-prefix",
+      "capture-error-any",
+      "observer-error",
+      "observer-attach-blocked",
+      "native-hook-request-failed",
+      "native-transport-recovery-rejected",
+      "native-replay-recovery-required",
+      "event-gap",
+      "connection-failed",
+      "worker-stopped-with-errors",
+      "history-error",
+      "capture-retry-unknown-code",
+      "capture-health-stale",
+      "capture-health-recovered",
+      "capture-pressure-high",
+      "capture-pressure-failed"
+    ]
   }
 }
