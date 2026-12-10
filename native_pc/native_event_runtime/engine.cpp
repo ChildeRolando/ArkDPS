@@ -1798,7 +1798,7 @@ bool capture_quiet(Runtime& runtime, std::uint64_t& generation) {
     }
 }
 
-bool drain_captures() noexcept;
+bool drain_captures(bool publish_pending=true) noexcept;
 // ACKed event prefixes can never be served again. Retire their journal
 // certificates on the worker so a finished round or match stops carrying its
 // diagnostic copies into the next one. A missing or failed retirement is
@@ -2232,7 +2232,7 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
     }
     return false;
 }
-bool drain_captures() noexcept {
+bool drain_captures(bool publish_pending) noexcept {
     auto& runtime=state();const bool more=drain_captures_with_batch(true);
     if(queue_recovery_pending(runtime))return false;
     // The collector only runs from js_trigger_gc on an object allocation, so a
@@ -2250,7 +2250,7 @@ bool drain_captures() noexcept {
             &&!runtime.replay_active&&!arkdps::owned_js::binding().active
             &&runtime.active.load(std::memory_order_acquire)==0&&!JS_HasException(runtime.context))
         collect_quiet_heap(runtime);
-    if(runtime.fatal.empty())try{arkdps::publish_pending_sampling_checkpoint(runtime);}
+    if(publish_pending&&runtime.fatal.empty())try{arkdps::publish_pending_sampling_checkpoint(runtime);}
     catch(const std::exception& error){
         if(queue_recovery_pending(runtime))return false;
         runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail(error.what());
@@ -3124,7 +3124,9 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         const auto complete=[&] {return runtime.completed_sample_request==requested&&runtime.published_mode_epoch==mode
             &&(sampling!="terminal"||terminal_point(runtime.completed_sample_token));};
         while (!complete() && std::chrono::steady_clock::now()<deadline) {
-            drain_captures();
+            // This request owns the publication attempt below. The idle
+            // worker still publishes completed frozen cuts between requests.
+            const bool more=drain_captures(false);
             if(!runtime.fatal.empty())throw std::runtime_error(runtime.fatal);
             if(queue_recovery_pending(runtime))return queue_recovery_retry(runtime);
             if(sampling=="terminal"&&terminal_point(runtime.published_token)) {
@@ -3135,12 +3137,17 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             if(complete())break;
             // An open battle is not a terminal observation. Only the actual
             // destroy fence can admit terminal capture, independently of hooks.
-            try {if((sampling!="terminal"||terminal_fence_current(runtime))&&sample_checkpoint(runtime,requested)&&complete())break;}
+            const auto cut=sampling_replay_limit(runtime);
+            const bool can_sample=cut==UINT64_MAX||(runtime.processed_ticket==cut&&runtime.closed_ticket==cut);
+            try {if(can_sample&&(sampling!="terminal"||terminal_fence_current(runtime))
+                    &&sample_checkpoint(runtime,requested)&&complete())break;}
             catch(const std::exception& error) {
                 if(queue_recovery_pending(runtime))return queue_recovery_retry(runtime);
                 runtime.lanes->poison(capture::LaneFault::publication_failure);fail(error.what());throw;
             }
-            Sleep(1);
+            // A staged cut can make the next committed record temporarily
+            // ineligible. Only yield while there is no runnable prefix.
+            if(!more||runtime.processed_ticket>=sampling_replay_limit(runtime))Sleep(1);
         }
         if(!complete())
             return nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},

@@ -16,7 +16,7 @@ from native_pc.native_event_runtime import build as hook_build
 ENGINE_CASE_COUNTS = {'bounded': 58}
 SAMPLING_CASES = frozenset(('normal', '--gap', '--receipt', '--receipt-type',
                             '--publication-budget', '--parse-resource', '--journal-resource',
-                            '--mode-commit', '--retire-ack'))
+                            '--mode-commit', '--retire-ack', '--mark-backlog'))
 REQUIRED_DIAGNOSTIC_CASES = {'provider-diagnostic-identity', 'worker-retention-diagnostics',
                              'worker-dispatch-ownership', 'provider-secondary-recovery',
                              'provider-secondary-structural', 'queue-reset-ledger'}

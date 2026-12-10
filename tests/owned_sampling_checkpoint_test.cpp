@@ -1,5 +1,10 @@
 // Actual engine checkpoint/owned-view/journal over memory owned by this process.
+#include <windows.h>
+static unsigned worker_sleeps=0;
+static void record_worker_sleep(DWORD duration){++worker_sleeps;::Sleep(duration);}
+#define Sleep record_worker_sleep
 #include "../native_pc/native_event_runtime/engine.cpp"
+#undef Sleep
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -48,6 +53,48 @@ int main(int argc,char** argv){
  r.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");r.prefix_projection=JS_GetPropertyStr(c,global,"checkpointProjection");r.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");r.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");r.publication_retire=JS_GetPropertyStr(c,global,"__arkdpsRetirePublishedPrefix");r.initialized=true;
  if(argc==2) {
   const std::string arm=argv[1];
+  if(arm=="--mark-backlog") {
+   constexpr unsigned records=8192;
+   CaptureLanes::Config ready;ready.lane_queue={records,records*sizeof(RecordHeader)};ready.spill={16,65536};
+   r.lanes=std::make_unique<CaptureLanes>(ready);
+   auto& lane=*r.lanes->lanes[0];lane.owner.store(GetCurrentThreadId());lane.birth.store(1);
+   auto hook=std::make_unique<Hook>();
+   hook->capture_plan.snapshot_hp=hook->capture_plan.hp_profile=true;
+   r.hooks.push_back(std::move(hook));
+   for(unsigned ticket=1;ticket<=records;++ticket) {
+    const bool entry=ticket%2==1;
+    RecordHeader h{};h.ticket=ticket;h.invocation=entry?ticket:ticket-1;
+    h.phase=entry?Phase::entry:Phase::leave;h.depth=h.active=1;
+    h.thread_id=GetCurrentThreadId();h.thread_birth=1;h.active_after=entry?1:0;h.closed_after=!entry;
+    h.planned_hp_omission=true;
+    assert(r.lanes->publish(lane,h));
+   }
+   r.lanes->reserved.store(records);
+   Json command={{"operation","mark"},{"sampling","fresh"}}, reply;
+   const auto started=std::chrono::steady_clock::now();
+   unsigned requests=0;
+   do {
+    assert(++requests<=32);
+    reply=Json::parse(arkdps::request_on_worker(command.dump()));
+    if(reply.value("retry",false))command["sample_request"]=reply.at("native_sample_request");
+   }while(reply.value("retry",false));
+   const double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+   const auto backlog_sleeps=worker_sleeps;
+   assert(r.published_ticket==records&&r.processed_ticket==records&&r.closed_ticket==records);
+   assert(r.planned_hp_edges==records&&r.lanes->failure.load()==0&&r.acknowledged_sequence==0);
+   // The next reserved ticket has no acquired record. A frozen prefix must
+   // wait without repeatedly sampling it or publishing past that ticket.
+   r.lanes->reserved.store(records+1);
+   const auto waiting_attempts=r.sampling_attempts;
+   const auto waiting=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"fresh\"}"));
+   const auto frozen_attempts=r.sampling_attempts-waiting_attempts;
+   std::cout<<"MARK_BACKLOG edges="<<records<<" sleeps="<<backlog_sleeps<<" requests="<<requests
+            <<" elapsed_ms="<<elapsed<<" unavailable_sleeps="<<worker_sleeps-backlog_sleeps
+            <<" frozen_attempts="<<frozen_attempts<<std::endl;
+   assert(waiting.at("retry")==true&&r.sampling_cut_pending&&r.processed_ticket==records&&r.closed_ticket==records);
+   assert(backlog_sleeps==0&&worker_sleeps>backlog_sleeps&&frozen_attempts==1);
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT fresh mark drains ready work and waits for missing input\n";return 0;
+  }
   if(arm=="--parse-resource"||arm=="--journal-resource") {
    if(arm=="--parse-resource")JS_SetMemoryLimit(r.runtime,1);
    else {

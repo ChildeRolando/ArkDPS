@@ -38,8 +38,9 @@ def sampling_receipt(tmp_path, names=None):
 
 
 def test_sampling_receipt_must_prove_every_arm_including_retire_ack(tmp_path):
-    assert validate_engine_receipt('sampling', sampling_receipt(tmp_path)) == 9
+    assert validate_engine_receipt('sampling', sampling_receipt(tmp_path)) == 10
     assert '--retire-ack' in _module.SAMPLING_CASES
+    assert '--mark-backlog' in _module.SAMPLING_CASES
 
 
 @pytest.mark.parametrize('damage', ['missing-arm', 'renamed-arm', 'unproven-arm'])
