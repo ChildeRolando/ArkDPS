@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -7,6 +8,11 @@ import pytest
 
 from acceptance.local_runtime import coexistence
 from acceptance.local_runtime.coexistence import positive_sample
+
+
+SCENARIO = Path(__file__).resolve().parents[1] / 'acceptance/local_runtime/scenarios/ark39-sk5.json'
+STAGE_ID = 'wk_armor_5'
+LEVEL_ID = 'Obt/Weekly/level_weekly_armor_5'
 
 
 def test_control_trigger_uses_event_statistics_instead_of_display_counter_rows():
@@ -38,8 +44,9 @@ def write_status(framework, *, battle=0, damage_battle=0, ok=1,
                  message=coexistence.LEAVE_RESULT_PREFIX + 'HOME', mtime_ns=200):
     path = framework / 'BetterBattle.status'
     path.write_text(f'ok={ok}\n{message}\nbattle={battle} playing=0 paused=0 '
-                    f'state=2 phase={"replay" if battle else "idle"} cost=0 frame=500 stage=wk_armor_5\n'
+                    f'state=2 phase={"replay" if battle else "idle"} cost=0 frame=500 stage={LEVEL_ID}\n'
                     f'replay active={battle} frame=500 file=scenario.json\n'
+                    f'stage_input={STAGE_ID} stage_code=SK-5 stage_name=固若金汤\n'
                     f'damage available=0 battle={damage_battle} sequence=0\n', encoding='utf-8')
     os.utime(path, ns=(mtime_ns, mtime_ns))
 
@@ -69,13 +76,14 @@ def test_sandbox_leave_uses_main_snapshot_even_when_damage_has_nonzero_battle_id
     assert status['result'] == coexistence.LEAVE_RESULT_PREFIX + 'HOME'
 
 
-@pytest.mark.parametrize('fault', ['failed', 'wrong_stage', 'inactive', 'wrong_file', 'other_result'])
+@pytest.mark.parametrize('fault', ['failed', 'wrong_stage', 'wrong_stage_input', 'missing_stage_input',
+                                  'duplicate_stage_input', 'inactive', 'wrong_file', 'other_result'])
 def test_second_replay_must_succeed_for_the_requested_scenario(tmp_path, fault):
     framework = tmp_path / 'framework'
     output = tmp_path / 'capture'
     framework.mkdir()
     output.mkdir()
-    (framework / 'scenario.json').write_text(json.dumps({'meta': {'stage_id': 'wk_armor_5'}}))
+    (framework / 'scenario.json').write_bytes(SCENARIO.read_bytes())
     for name in ('battle_operations.json', 'battle_timeline.json'):
         (framework / name).write_text('{}')
     commands = []
@@ -92,9 +100,14 @@ def test_second_replay_must_succeed_for_the_requested_scenario(tmp_path, fault):
             status += ('failed' if bad and fault in ('failed', 'other_result') else
                        '录像回放已装载：scenario.json，2 个操作，seed=20261203，普通关卡') + '\n'
             status += ('battle=1 playing=1 paused=0 state=2 phase=replay cost=0 frame=500 stage=' +
-                       ('wrong_stage' if bad and fault == 'wrong_stage' else 'wk_armor_5') + '\n')
+                       ('Obt/Weekly/level_weekly_armor_4' if bad and fault == 'wrong_stage' else LEVEL_ID) + '\n')
             status += ('replay active=' + ('0' if bad and fault == 'inactive' else '1') +
                        ' frame=500 file=' + ('other.json' if bad and fault == 'wrong_file' else 'scenario.json') + '\n')
+            if not (bad and fault == 'missing_stage_input'):
+                status += ('stage_input=' + ('wk_armor_4' if bad and fault == 'wrong_stage_input' else STAGE_ID)
+                           + ' stage_code=SK-5 stage_name=固若金汤\n')
+            if bad and fault == 'duplicate_stage_input':
+                status += f'stage_input={STAGE_ID} stage_code=SK-5 stage_name=固若金汤\n'
             (framework / 'BetterBattle.status').write_text(status, encoding='utf-8')
             os.utime(framework / 'BetterBattle.status', ns=(stamp + 100, stamp + 100))
         else:
@@ -122,7 +135,7 @@ def test_each_round_waits_for_its_own_leave_before_reset_or_success(tmp_path, ba
     output = tmp_path / 'capture'
     framework.mkdir()
     output.mkdir()
-    (framework / 'scenario.json').write_text(json.dumps({'meta': {'stage_id': 'wk_armor_5'}}))
+    (framework / 'scenario.json').write_bytes(SCENARIO.read_bytes())
     for filename in ('battle_operations.json', 'battle_timeline.json'):
         (framework / filename).write_text('{}')
     commands = []
@@ -214,7 +227,7 @@ def test_second_round_requires_its_own_postcommand_battle(tmp_path, stale_second
     output = tmp_path / 'capture'
     framework.mkdir()
     output.mkdir()
-    (framework / 'scenario.json').write_text(json.dumps({'meta': {'stage_id': 'wk_armor_5'}}))
+    (framework / 'scenario.json').write_bytes(SCENARIO.read_bytes())
     for name in ('battle_operations.json', 'battle_timeline.json'):
         (framework / name).write_text('{}')
     journal = output / 'capture.jsonl'
@@ -262,7 +275,8 @@ def test_second_round_requires_its_own_postcommand_battle(tmp_path, stale_second
         assert result['sandbox_leave_observed'] is True
         assert [item['battle_id'] for item in result['rounds']] == ['battle-1', 'battle-2']
         for hit, leave in zip(result['rounds'], result['sandbox_leaves']):
-            assert hit['start_status']['stage'] == 'wk_armor_5'
+            assert hit['start_status']['stage'] == hit['hit_status']['stage'] == LEVEL_ID
+            assert hit['start_status']['stage_input'] == hit['hit_status']['stage_input'] == STAGE_ID
             assert hit['start_status']['frame'] <= hit['frame'] <= hit['hit_status']['frame']
             assert hit['publication']['offset'] >= hit['boundary']['offset']
             assert (hit['session'], hit['battle_id'], hit['frame']) == (leave['session'], leave['battle_id'], leave['hit_frame'])

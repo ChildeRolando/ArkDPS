@@ -42,7 +42,7 @@ python acceptance/local_runtime/prepare_sdk_route.py --local-service $localServi
 
 共存专用观察预算85秒、根 owner95秒；普通 SDK 路径仍为35/45秒。辅助控制器在出生前武装，只接收原 owner 的 PID/出生并重复核验。它早期预加载生产 DLL，等真实本地业务就绪再通过固定官方加载器启动 Framework，随后才初始化生产采集。实际部署/命中、离开/再开两局以及无重复事件必须另行核验原始事件、逻辑帧和战局范围；正伤害发布仅是控制器触发条件，不是最终 go。
 
-PR #107 的每轮重放先冻结生产日志字节边界和所有已见 session/battle_id，再发出命令。请求消费后须取得新鲜稳定快照，同时满足 `ok=1`、`录像回放已装载：scenario.json，...`、主战局 `battle=1`、场景指定 stage、`phase=replay`、`replay active=1 file=scenario.json`。保留该启动快照，仅消费字节边界后的完整生产发布；发布时间与原始 observed_at 均须晚于命令，session 必须属于当前 PID/原生出生，session 与 battle_id 都不能来自启动前或上一轮。样本帧及事件 watermark 帧须落在本轮启动与命中时的活跃回放快照帧之间，watermark 序号须为正。失败回放、另一关卡和第二轮启动前的其他战局命中均不能借作本轮证据。
+PR #107 的每轮重放先冻结生产日志字节边界和所有已见 session/battle_id，再发出命令。请求消费后须取得新鲜稳定快照，同时满足 `ok=1`、`录像回放已装载：scenario.json，...`、主战局 `battle=1`、`phase=replay`、`replay active=1 file=scenario.json`，并分别校验两个关卡字段：独立行的 `stage_input` 等于场景 `meta.stage_id`，主战局行的 `stage` 等于场景 `meta.start.path`（上游 `StageData.levelId`）。固定 SK-5 分别为 `wk_armor_5` 和 `Obt/Weekly/level_weekly_armor_5`，不可混比；缺失或重复的 `stage_input` 行也不放行。`tests/test_local_coexistence.py` 从固定场景读取输入，以相同双字段格式覆盖两轮成功、错误关卡 ID、错误资源路径及缺失/重复行。保留该启动快照，仅消费字节边界后的完整生产发布；发布时间与原始 observed_at 均须晚于命令，session 必须属于当前 PID/原生出生，session 与 battle_id 都不能来自启动前或上一轮。样本帧及事件 watermark 帧须落在本轮启动与命中时的活跃回放快照帧之间，watermark 序号须为正。失败回放、另一关卡和第二轮启动前的其他战局命中均不能借作本轮证据。
 
 两次 `leave` 均须等到本次请求消费、命令发出后新写入的 `ok=1` / `已离开本地战斗，返回 ...` 与主战局 `battle=0` 同一稳定快照。伤害行的 `battle` 是统计编号，不能作为离场依据；旧快照、失败结果、未消费请求及截断写入均不放行。`coexistence-result.json` 的 rounds 保存启动/命中快照、日志边界与发布位置；sandbox_leaves 绑定同轮 session、battle_id、命中帧及本次离场命令/快照，只有两次确认后才记 `sandbox_leave_observed=true`。这些关联仍是控制证据，不能替代原始部署/命中事件、覆盖和去重验收。
 

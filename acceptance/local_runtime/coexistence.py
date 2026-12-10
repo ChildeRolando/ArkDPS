@@ -117,8 +117,10 @@ def battle_status_after(framework, issued_ns):
             return None
         replay_lines = [line for line in lines[3:] if line.startswith('replay ')]
         replay = dict(token.split('=', 1) for token in replay_lines[0].split()[1:]) if len(replay_lines) == 1 else {}
+        stage_lines = [line for line in lines[3:] if line.startswith('stage_input=')]
+        stage_input = stage_lines[0].split()[0].partition('=')[2] if len(stage_lines) == 1 else ''
         return {'ok': lines[0] == 'ok=1', 'result': lines[1], 'battle': int(fields['battle']),
-                'frame': int(fields['frame']), 'stage': fields.get('stage', ''),
+                'frame': int(fields['frame']), 'stage': fields.get('stage', ''), 'stage_input': stage_input,
                 'phase': fields.get('phase'), 'replay': replay,
                 'mtime_ns': after.st_mtime_ns, 'sha256': hashlib.sha256(raw).hexdigest()}
     except (OSError, UnicodeDecodeError, ValueError):
@@ -134,10 +136,11 @@ def sandbox_leave_after(framework, issued_ns):
     return None
 
 
-def active_replay_after(framework, issued_ns, stage):
+def active_replay_after(framework, issued_ns, stage_id, level_id):
     status = battle_status_after(framework, issued_ns)
     if (status and status['ok'] and status['result'].startswith(REPLAY_RESULT_PREFIX)
-            and status['battle'] == 1 and status['stage'] == stage and status['phase'] == 'replay'
+            and status['battle'] == 1 and status['stage_input'] == stage_id and status['stage'] == level_id
+            and status['phase'] == 'replay'
             and status['replay'].get('active') == '1' and status['replay'].get('file') == 'scenario.json'):
         return status
     return None
@@ -201,15 +204,16 @@ def positive_publication(journal, boundary, issued_ns, first_status, current_sta
 
 def run_sandbox_rounds(framework, output, command, wait_for, positive_publication, result):
     """Both rounds need their own active snapshot and acknowledged sandbox leave."""
-    stage = read_json(framework / 'scenario.json')['meta']['stage_id']
+    meta = read_json(framework / 'scenario.json')['meta']
+    stage_id, level_id = meta['stage_id'], meta['start']['path']
     for round_number in (1, 2):
         boundary = publication_boundary(output / 'capture.jsonl')
         started_ns = command('replay start scenario.json')
-        active = wait_for(lambda: active_replay_after(framework, started_ns, stage),
+        active = wait_for(lambda: active_replay_after(framework, started_ns, stage_id, level_id),
                           f'round {round_number} active battle timeout')
 
         def new_hit():
-            current = active_replay_after(framework, started_ns, stage)
+            current = active_replay_after(framework, started_ns, stage_id, level_id)
             if not current:
                 return None
             item = positive_publication(boundary, started_ns, active, current)
