@@ -33,7 +33,7 @@ function Write-Receipt($Name, $Value) {
     # Use a distinct file for each stage so launch intent survives observer failure.
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 10))
     $path = Join-Path $RunRoot $Name
-    if ($Name -in @('root-created.json', 'host-bootstrap.json', 'host-process-check.json')) {
+    if ($Name -in @('root-created.json', 'host-bootstrap.json', 'host-process-check.json', 'coexistence-cancel.json')) {
         $path = Join-Path $private $Name
     }
     # Publish only after the exclusive writer has flushed and closed. Move in the
@@ -191,15 +191,63 @@ function Wait-RootExit($Process, [int]$TimeoutMs, $Receipt) {
     else { $Receipt.root_only_stop = 'exit_unconfirmed' }
 }
 
+function Get-ObservationOutcome([string]$LoopOutcome, [bool]$RootExited) {
+    # Preserve the actual reason the observation loop broke. The root can
+    # subsequently exit during cleanup; root_only_stop records that separately.
+    if ($LoopOutcome -in @('sdk_measurement_complete_or_refused','sdk_controller_exited')) {
+        return $LoopOutcome
+    }
+    if ($RootExited) { return 'root_exited' }
+    return 'observation_deadline'
+}
+
+function Get-ProcessExitStatus($Receipt) {
+    # Job accounting proves reclamation, never the absence of a crash. Keep
+    # the native exit records and forced-stop flag distinct from helper exits.
+    $reclaimed = $Receipt.root_only_stop -eq 'exit_confirmed' -and
+        $Receipt.Contains('process_start_coverage') -and $Receipt.process_start_coverage -and
+        $Receipt.process_start_coverage.complete -eq $true
+    if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { $reclaimed = $false }
+    $forcedKnown = $Receipt.Contains('forced_root_termination') -and $Receipt.forced_root_termination -is [bool]
+    $forced = $forcedKnown -and $Receipt.forced_root_termination
+    $known = $forcedKnown -and $Receipt.Contains('root') -and $null -ne $Receipt.root -and
+        $Receipt.Contains('processes') -and $Receipt.processes -is [array] -and -not $Receipt.Contains('readback_error')
+    $abnormal = @()
+    $records = @()
+    if ($Receipt.Contains('root') -and $Receipt.root) { $records += $Receipt.root }
+    if ($Receipt.Contains('processes')) { $records += @($Receipt.processes) }
+    for ($i = 0; $i -lt $records.Count; $i++) {
+        if ($null -eq $records[$i]) { $known = $false; continue }
+        $properties = ([pscustomobject]$records[$i]).PSObject.Properties
+        $code = $properties['exit_code_hex']
+        $processId = $properties['pid']
+        if (-not $code -or -not $processId -or $code.Value -cnotmatch '^0x[0-9A-Fa-f]{8}$') { $known = $false; continue }
+        # StopRoot deliberately uses exit=1; that is forced, not lossless.
+        if ($code.Value -ine '0x00000000' -and -not ($i -eq 0 -and $forced -and $code.Value -ieq '0x00000001')) {
+            $abnormal += @{ pid = $processId.Value; exit_code_hex = $code.Value }
+        }
+    }
+    $status = if ($abnormal.Count) { 'abnormal_exit' }
+              elseif (-not $known -or -not $records.Count -or -not $reclaimed) { 'exit_unverified' }
+              elseif ($forced) { 'forced_stop' } else { 'clean_exit' }
+    [ordered]@{ status = $status; reclamation_confirmed = [bool]$reclaimed
+        lossless_exit_verified = ($status -eq 'clean_exit'); abnormal_processes = $abnormal }
+}
+
 function Get-ObservationExitCode($Receipt) {
     if ($Receipt.root_only_stop -eq 'exit_unconfirmed' -or $Receipt.first_error.Count -or
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
     if ($Receipt.Contains('sdk_route_cleanup_error') -or
         ($Receipt.Contains('sdk_route_controller_exit') -and $Receipt.sdk_route_controller_exit -ne 0)) { return 1 }
+    if ($Receipt.Contains('coexistence_cleanup_error') -or
+        ($Receipt.Contains('coexistence_controller_exit') -and $Receipt.coexistence_controller_exit -ne 0)) { return 1 }
     if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { return 1 }
     if ($Receipt.Contains('unregistered_descendants') -and $Receipt.unregistered_descendants.Count) { return 1 }
     if (-not $Receipt.Contains('process_start_coverage') -or -not $Receipt.process_start_coverage -or
         $Receipt.process_start_coverage.complete -ne $true) { return 1 }
+    $shutdown = Get-ProcessExitStatus $Receipt
+    if ($shutdown.status -eq 'abnormal_exit' -or
+        ($Receipt.Contains('coexistence_controller_exit') -and -not $shutdown.lossless_exit_verified)) { return 1 }
     return 0
 }
 
@@ -629,6 +677,9 @@ $receipt = [ordered]@{ run_id = $plan.run_id; outcome = 'setup_failed'; runtime_
         coverage = 'Sampled IPv4/IPv6 TCP peers by live retained handle. UDP/DNS, shared services and between-sample traffic are unknown.'
         ipv4_reads = 0; ipv6_reads = 0; errors = @{}; targets = @()
     } }
+if ($sdkRoute) {
+    $receipt.network.coverage = 'Host TCP peers not sampled in SDK route mode. Other external targets, UDP/DNS and shared-service traffic are unknown.'
+}
 $owned = @{}
 $issues = @{}
 $unregistered = @{}
@@ -638,6 +689,8 @@ $knownModules = @('UnityPlayer.dll', 'GameAssembly.dll', 'ArknightsBase.dll', 'h
 $root = $null
 $process = $null
 $sdkController = $null
+$coexistenceController = $null
+$coexistenceExitConfirmed = $false
 $processStarts = $null
 $clock = [Diagnostics.Stopwatch]::new()
 $launchGate = $null
@@ -705,14 +758,40 @@ try {
         }
     }
     $receipt.product_backup.complete = $true
+    if ($plan.PSObject.Properties['coexistence']) {
+        $expectedObservation = if ($plan.coexistence.PSObject.Properties['require_checkin'] -and
+            $plan.coexistence.require_checkin -eq $true) { 145 } else { 85 }
+        if ($sdkRoute.owner_deadline_seconds -ne ($expectedObservation + 10) -or $sdkRoute.observation_seconds -ne $expectedObservation) {
+            throw 'Invalid bounded coexistence budget.'
+        }
+        $coexistence = $plan.coexistence
+        $entry = Join-Path $RunRoot $coexistence.entry
+        $launchGate.BeginHelper('coexistence')
+        $coexistenceController = Start-Process -FilePath $coexistence.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-B', ('"' + $entry + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
+        ) -RedirectStandardOutput (Join-Path $private 'coexistence.stdout') -RedirectStandardError (Join-Path $private 'coexistence.stderr')
+        $null = $coexistenceController.Handle
+        $launchGate.RecordHelper('coexistence', $coexistenceController.SafeHandle)
+        $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path -LiteralPath (Join-Path $private 'coexistence-armed.json'))) {
+            if ($coexistenceController.HasExited) { throw 'Coexistence controller exited before arming.' }
+            if ([DateTime]::UtcNow -ge $armDeadline) { throw 'Coexistence controller arming timeout.' }
+            Start-Sleep -Milliseconds 25
+        }
+        $armed = Get-Content -LiteralPath (Join-Path $private 'coexistence-armed.json') -Raw | ConvertFrom-Json
+        if ($armed.run_id -cne $plan.run_id) { throw 'Coexistence arming run mismatch.' }
+        $receipt['coexistence_controller_pid'] = $coexistenceController.Id
+    }
     if ($sdkRoute) {
         $controller = Join-Path $RunRoot $sdkRoute.entry
+        $launchGate.BeginHelper('sdk')
         $sdkController = Start-Process -FilePath $sdkRoute.python -WorkingDirectory $RunRoot -WindowStyle Hidden -PassThru -ArgumentList @(
             '-B', ('"' + $controller + '"'), '--run-root', ('"' + $RunRoot + '"'), '--plan-sha256', $PlanSha256
         ) -RedirectStandardOutput (Join-Path $private 'sdk-controller.stdout') -RedirectStandardError (Join-Path $private 'sdk-controller.stderr')
         # PS5.1 drops the exit status of a redirected Start-Process unless its
         # handle is retained before exit. Keep it until the final integer read.
         $null = $sdkController.Handle
+        $launchGate.RecordHelper('sdk', $sdkController.SafeHandle)
         $armedFile = Join-Path $private 'sdk-route-armed.json'
         $armDeadline = [DateTime]::UtcNow.AddSeconds(15)
         while (-not (Test-Path -LiteralPath $armedFile)) {
@@ -726,9 +805,10 @@ try {
     }
     Assert-ClientAbsent
     if ($observeSdk -and $deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
+    $observationSeconds = if ($plan.PSObject.Properties['coexistence']) { $expectedObservation + 10 } else { 45 }
     Write-Receipt 'launch-intent.json' ([ordered]@{ requested_utc = [DateTime]::UtcNow.ToString('o')
         exe = $exe; cwd = $game; arguments = @('-logFile', $log); window_style = 'Normal'
-        observation_seconds = 45; owned_root_exit_wait_seconds = 10 })
+        observation_seconds = $observationSeconds; owned_root_exit_wait_seconds = 10 })
     $receipt.outcome = 'launch_requested'
     $processStarts = [Ark40M1.ProcessStarts]::new()
     $process = $processStarts.Launch($exe, ('-logFile "' + $log + '"'), $game, $false)
@@ -742,7 +822,7 @@ try {
     $created['owner_pid'] = $PID
     Write-Receipt 'root-created.json' $created
     $rootExitSeen = -1
-    while ($clock.ElapsedMilliseconds -lt 45000) {
+    while ($clock.ElapsedMilliseconds -lt ($observationSeconds * 1000)) {
         Receive-ProcessStarts $processStarts $owned $issues $allowedChildren $unregistered
         Find-Children $owned $issues $allowedChildren $unregistered
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
@@ -807,7 +887,7 @@ try {
         if ($rootExitSeen -ge 0 -and $clock.ElapsedMilliseconds -ge ($rootExitSeen + 1500)) { break }
         Start-Sleep -Milliseconds 125
     }
-    if ($root.Exited) { $receipt.outcome = 'root_exited' } else { $receipt.outcome = 'observation_deadline' }
+    $receipt.outcome = Get-ObservationOutcome $receipt.outcome $root.Exited
 } catch {
     $receipt.first_error = @(Get-Failure $_)
 } finally {
@@ -834,6 +914,7 @@ try {
     $receipt.modules = $modules
     $receipt.unresolved_descendants = Convert-PidIssues $issues
     $receipt.unregistered_descendants = Convert-PidIssues $unregistered
+    $receipt['process_shutdown'] = Get-ProcessExitStatus $receipt
     $receipt.network.targets = @($targets.Values)
     try {
         if (Test-Path -LiteralPath $log -PathType Leaf) { $receipt.unity_log_bytes = (Get-Item -LiteralPath $log).Length }
@@ -855,6 +936,27 @@ try {
         }
         if ($receipt.root) { $receipt.sdk_observation['file_audit'] = Read-ExistingFileAudit $receipt.root $game }
     }
+    if ($coexistenceController) {
+        try {
+            try { Write-Receipt 'coexistence-cancel.json' @{ run_id = $plan.run_id; plan_sha256 = $PlanSha256 } }
+            catch { $receipt['coexistence_cleanup_error'] = @(Get-Failure $_) }
+            if (-not $coexistenceController.WaitForExit(15000)) {
+                # This is the retained launch handle, never a PID/name lookup.
+                $coexistenceController.Kill()
+                $coexistenceExitConfirmed = $coexistenceController.WaitForExit(5000)
+                if (-not $coexistenceExitConfirmed) { throw 'Coexistence helper termination unconfirmed.' }
+                $receipt['coexistence_controller_exit'] = $coexistenceController.ExitCode
+                throw 'Coexistence controller cleanup timeout; only this helper was stopped and exit confirmed.'
+            }
+            $coexistenceExitConfirmed = $true
+            $receipt['coexistence_controller_exit'] = $coexistenceController.ExitCode
+            if ($receipt.coexistence_controller_exit -isnot [int]) { throw 'Coexistence controller exit code unavailable.' }
+        } catch { $receipt['coexistence_cleanup_error'] = @(Get-Failure $_) }
+        finally {
+            $receipt['coexistence_exit_confirmed'] = $coexistenceExitConfirmed
+            if ($coexistenceExitConfirmed) { $coexistenceController.Dispose() }
+        }
+    }
     if ($sdkController) {
         try {
             # Publish the host's process verdict before waiting for the controller.
@@ -863,6 +965,7 @@ try {
                 root = $receipt.root; root_only_stop = $receipt.root_only_stop
                 unresolved_descendants = $receipt.unresolved_descendants
                 unregistered_descendants = $receipt.unregistered_descendants
+                process_shutdown = (Get-ProcessExitStatus $receipt)
                 process_start_coverage = $receipt.process_start_coverage; exit_code = (Get-ObservationExitCode $receipt) })
             if (-not $sdkController.WaitForExit(40000)) {
                 $sdkController.Kill()
@@ -888,7 +991,9 @@ try {
             foreach ($member in $owned.Values) { $member.Dispose() }
             if ($process) { $process.Dispose() }
             if ($processStarts) { $processStarts.Dispose() }
-        } finally { if ($launchGate) { $launchGate.Dispose() } }
+        } finally {
+            if ($launchGate -and (-not $coexistenceController -or $coexistenceExitConfirmed)) { $launchGate.Dispose() }
+        }
     }
 }
 exit (Get-ObservationExitCode $receipt)

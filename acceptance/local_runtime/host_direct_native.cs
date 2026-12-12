@@ -280,6 +280,88 @@ namespace Ark40M1
         public void Dispose() { if (ownsHandle) handle.Dispose(); }
     }
 
+    // The exclusive handle serializes owners; the journal survives owner exit.
+    // Never clear it on Dispose: the next owner must prove each helper exited.
+    public sealed class LaunchGate : IDisposable
+    {
+        private const string Header = "M1-HELPERS-1\n";
+        private readonly FileStream stream;
+        private readonly Dictionary<string, string> helpers = new Dictionary<string, string>();
+
+        internal LaunchGate(SafeFileHandle handle)
+        {
+            stream = new FileStream(handle, FileAccess.ReadWrite);
+            try
+            {
+                if (stream.Length > 1024) throw new InvalidOperationException("Invalid M1 helper journal size");
+                var bytes = new byte[(int)stream.Length];
+                if (stream.Read(bytes, 0, bytes.Length) != bytes.Length)
+                    throw new IOException("Incomplete M1 helper journal read");
+                string text = new UTF8Encoding(false, true).GetString(bytes);
+                if (text.Length != 0)
+                {
+                    if (!text.StartsWith(Header, StringComparison.Ordinal) || !text.EndsWith("\n"))
+                        throw new InvalidOperationException("Invalid M1 helper journal; recovery required");
+                    foreach (string line in text.Substring(Header.Length).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string[] fields = line.Split(' ');
+                        int pid;
+                        long born;
+                        if (fields.Length != 3 || !int.TryParse(fields[1], out pid) || pid <= 0 ||
+                            !long.TryParse(fields[2], out born) || born <= 0)
+                            throw new InvalidOperationException("Unconfirmed M1 helper launch; recovery required: " + line);
+                        using (var process = Native.OpenProcess(0x101000, false, pid))
+                        {
+                            if (process.IsInvalid)
+                            {
+                                int error = Marshal.GetLastWin32Error();
+                                if (error == 87) continue; // no such PID
+                                throw new Win32Exception(error, "Cannot confirm prior M1 helper exit");
+                            }
+                            long actual, exited;
+                            Native.Times(process, out actual, out exited);
+                            if (actual == born && !Native.Signaled(process))
+                                throw new InvalidOperationException("Prior M1 helper is still active: " + line);
+                        }
+                    }
+                }
+                Save();
+            }
+            catch { stream.Dispose(); throw; }
+        }
+
+        private void Save()
+        {
+            var text = new StringBuilder(Header);
+            foreach (var helper in helpers) text.Append(helper.Key).Append(' ').Append(helper.Value).Append('\n');
+            byte[] bytes = Encoding.UTF8.GetBytes(text.ToString());
+            stream.Position = 0;
+            stream.Write(bytes, 0, bytes.Length);
+            stream.SetLength(bytes.Length);
+            stream.Flush(true);
+        }
+
+        public void BeginHelper(string name)
+        {
+            if (name != "coexistence" && name != "sdk") throw new ArgumentException("Unknown M1 helper");
+            helpers.Add(name, "pending");
+            Save(); // persist intent before Start-Process; uncertain launches fail closed
+        }
+
+        public void RecordHelper(string name, SafeProcessHandle process)
+        {
+            if (!helpers.ContainsKey(name)) throw new InvalidOperationException("Missing M1 helper intent");
+            long born, exited;
+            Native.Times(process, out born, out exited);
+            uint pid = Native.GetProcessId(process);
+            if (pid == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            helpers[name] = pid.ToString() + " " + born.ToString();
+            Save();
+        }
+
+        public void Dispose() { stream.Dispose(); }
+    }
+
     public static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -348,7 +430,7 @@ namespace Ark40M1
         private static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus io,
             IntPtr buffer, uint size, int kind);
 
-        public static SafeFileHandle AcquireLaunchGate(string runsRoot)
+        public static LaunchGate AcquireLaunchGate(string runsRoot)
         {
             string path = Path.Combine(runsRoot, ".m1-host-direct.lock");
             // OPEN_ALWAYS, no sharing, and inspect the final component without following it.
@@ -367,8 +449,9 @@ namespace Ark40M1
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Read M1 launch gate attributes");
                 if ((info.Attributes & 0x410) != 0) // FILE_ATTRIBUTE_REPARSE_POINT | DIRECTORY
                     throw new InvalidOperationException("M1 launch gate must be a regular file");
+                var gate = new LaunchGate(handle);
                 acquired = true;
-                return handle;
+                return gate;
             }
             finally { if (!acquired) handle.Dispose(); }
         }

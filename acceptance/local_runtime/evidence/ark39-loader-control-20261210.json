@@ -1,0 +1,317 @@
+{
+  "schema": 1,
+  "scope": "Official non-game D3D11 fixture only; ordinary current-user token",
+  "fixture_control_pass": true,
+  "coexistence_go": false,
+  "grants_ARK41_capability": false,
+  "normal_game_terminal": "unverified",
+  "M2": "unverified",
+  "production_ArkPie_events": "unverified",
+  "source": {
+    "source_commit": "a2ae65f37282c9ba2d64b759ce918ecaa82be87d",
+    "git_tree": "838f0fb383243dfa2f3eb64a29b72ba54bfb2ddb",
+    "archive_url": "https://codeload.github.com/Mon4terTeam/ArkFramework/zip/a2ae65f37282c9ba2d64b759ce918ecaa82be87d",
+    "archive_sha256": "2e51dbf8fefb32306a3e912fae78ed2812eb9b986dbe8dfc8a069866141e306b",
+    "zip_crc_verified": true,
+    "git_blobs_verified": 4218,
+    "git_normalization": "Pinned .gitattributes: * text=auto; *.ps1 text eol=crlf. Canonical Git blobs match; actual archive SHA256 separately recorded."
+  },
+  "material": {
+    "schema": 1,
+    "source_commit": "a2ae65f37282c9ba2d64b759ce918ecaa82be87d",
+    "git_tree": "838f0fb383243dfa2f3eb64a29b72ba54bfb2ddb",
+    "source_archive_sha256": "2e51dbf8fefb32306a3e912fae78ed2812eb9b986dbe8dfc8a069866141e306b",
+    "git_blobs_verified": 4218,
+    "release_archive_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+    "release_host_absent": true,
+    "files": {
+      "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+      "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+      "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+      "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+      "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+      "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+      "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+      "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+      "plugins/BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+      "plugins/damage_meter.dll": "56a83d9a66a6cd9453a4016facebd7e1f6e1be06146889b0eddc674043bf9a40",
+      "plugins/web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1",
+      "ArkFrameworkHost.exe": "030a50f53b1b419f4f038e1876aa527e23fa11ed4b8828980646e696708ed442"
+    },
+    "locally_built_runtime_files": [
+      "ArkFrameworkHost.exe"
+    ],
+    "build": {
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "config": "Release",
+      "target": "ArkFrameworkHost",
+      "parallel": 2,
+      "cmake_version": "3.29.5-msvc4",
+      "msvc_tools": "14.41.34120",
+      "cxx_flags": "/DWIN32 /D_WINDOWS /W3 /GR /EHsc /utf-8",
+      "BUILD_TESTING": "OFF",
+      "source_files_sha256": {
+        "CMakeLists.txt": "f9336d04094bfadef57cbbaa2bc373bc7abba496987050a0dd9e2c8d5f692255",
+        "include/ark/battle.h": "92af021b037aa9278e36215fd5528395df8129879a20108a7d53e9f6913d58fa",
+        "include/ark/external_bridge.h": "9386ac50c78fa8fa3c2765bde430167e7f6ce551ead1b32d6fc83b64ff198671",
+        "include/ark/imgui_config.h": "7a71b1eade42c78362bf0a153302ede2bcca589bad79bc545c4bdaa376aab874",
+        "include/ark/plugin.h": "56623161550b1595502029493556fa2b035f624307fa7ea7d4e362c97b0edcec",
+        "tests/host/battle_replay.cpp": "93f31b93d7b7d098797aae082616b3844e024654012d034fad8d777af764371d",
+        "tests/host/battle_replay.h": "4574739a5a20a9509a8115709cc014f5195f96a387cdcad63f064e6c2cd47c43",
+        "tests/host/d3d11_host.cpp": "a802d479edea1dfd378cb6d44cc01d59478894754e548fa7d52136a48c3c0984",
+        "tests/host/self_test.cpp": "9eda43632ce5cbc6c6cf5d8ac5cee0dd7fdc79117d05a9e99f6aecb203347a15",
+        "tests/host/self_test.h": "056983e59a0be5843e44ddf15a6fd9d42af423524f5326e5df46f34e992d157a"
+      },
+      "logs_sha256": {
+        "configure.log": "ac615727a004ddc9d386e88b6374c3efdc6042fc0ec1367e3ff34bd3ff6521ac",
+        "build-default-codepage-failed.log": "6122dea4ca182267b86d2cfa90c2020920ebda16ff88f4c317bf310ba7207e3c",
+        "configure-final.log": "00f770f76a69bdcd6ad8b680bc0e07e9fcd289239f9f0d928fbc01c1848bd433",
+        "build-final.log": "d304f2ab38f6bc54b7564153bebe64fda975ecef8a4d2737385146fd5b08c8aa"
+      }
+    }
+  },
+  "observer_used_sha256": "c02017d79186d3e0440658f90005fbc55a3f9eb3c92c0fef0d2ab0798b788e76",
+  "observer_current_sha256": "f7ceac609232da8d176f4574353ee204cecd51c696eb08633466acfbd5b79c9a",
+  "observer_note": "Actual successful runs used observer-used.ps1. Subsequent recorder-only change adds its SHA and waits to the deadline if a failed loader exits before child discovery; no fixture rerun.",
+  "control_root": "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z",
+  "game_runs_this_turn": 0,
+  "new_UAC_prompts": 0,
+  "release_set": [
+    "1.0.0"
+  ],
+  "release_set_checked_via": "gh api repos/Mon4terTeam/ArkFramework/releases",
+  "preparation_failures": [
+    "Old upstream-source.zip was not reused.",
+    "Initial workspace source path exceeded Git Windows filename length; a shorter owned control root was used.",
+    "Initial MSVC build used codepage 936 and rejected UTF-8 text; final private CMake flags retain MSVC defaults with /utf-8. No upstream source edits."
+  ],
+  "unchanged_game_failure": {
+    "run_id": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc",
+    "pid": 37064,
+    "birth_filetime": 134413918241942277,
+    "stage": "entry_did_not_complete",
+    "phase": 0,
+    "module": "0x0",
+    "thread_exit": "0xDEADC0DE",
+    "ACE_attribution": "unproven"
+  },
+  "inference": "The frozen ordinary loader, dependencies and basic overlay work on the owned fixture. This does not identify why the game process failed, or prove current game/SDK/ArkPie coexistence.",
+  "next_choice": "Seek an upstream-supported ordinary startup sequence and a bounded stage/error diagnostic patch for the fixed game build; do not repeat unchanged game trials, substitute unpublished materials, or alter security mechanisms.",
+  "support_draft": "docs/ark39-framework-support-draft.md",
+  "third_party_message_sent": false,
+  "methods": [
+    {
+      "method": "remote-thread",
+      "actual_attempts": 1,
+      "timeout_seconds": 25,
+      "observer_bound_seconds": 30,
+      "official_report": {
+        "pid": 30624,
+        "creation_time": 134413934826507115,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "self_test_rendered_and_exited",
+        "library_stage": "library_started",
+        "success": true,
+        "error": 0,
+        "thread_exit": 0,
+        "phase": 4,
+        "module": "0x7ffba5e80000",
+        "retained_remote_memory": false,
+        "loader_integrity": 0,
+        "target_integrity": 0
+      },
+      "observation": {
+        "method": "remote-thread",
+        "elevated": false,
+        "error": null,
+        "forced_cleanup": false,
+        "loader": {
+          "pid": 19956,
+          "birth_filetime": 134413934825537818,
+          "image": "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\remote-thread\\ArkFrameworkLoader.exe",
+          "arguments": [
+            "--self-test",
+            "--method",
+            "remote-thread",
+            "--timeout-seconds",
+            "25",
+            "--report",
+            "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\remote-thread\\official-report.json"
+          ],
+          "exit_code": 0
+        },
+        "host": {
+          "pid": 30624,
+          "parent_pid": 19956,
+          "birth_filetime": 134413934826507115,
+          "birth_utc": "2026-12-10T16:24:42.6507115Z",
+          "image": "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\remote-thread\\ArkFrameworkHost.exe",
+          "command_line": "\"D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\remote-thread\\ArkFrameworkHost.exe\" --await-loader --auto-close",
+          "exit_code": 0,
+          "exit_utc": "2026-12-10T16:24:55.6033411Z",
+          "exit_filetime": 134413934956033411
+        },
+        "official_success": true,
+        "official_stage": "self_test_rendered_and_exited",
+        "fixture_exit_confirmed": true
+      },
+      "host_elapsed_seconds": 12.9526296,
+      "published_files_unchanged_after": true,
+      "artifacts": {
+        "attempt.json": {
+          "sha256": "6b642bd359db3fb2b93d7ac31a4f4e8f40030779a9db5f4eb5a940cefa9191de",
+          "bytes": 26
+        },
+        "observation.json": {
+          "sha256": "d0802cf74bba96de36ecc6ae5d7c1cb2e535d991a7b83f61845dd7d01e2f7e6b",
+          "bytes": 1727
+        },
+        "official-report.json": {
+          "sha256": "73d9e91f8bf404f6d583b37afdf17093dd4a50c28f6fd5230b0342d4079f3353",
+          "bytes": 309
+        },
+        "loader.stdout": {
+          "sha256": "73d9e91f8bf404f6d583b37afdf17093dd4a50c28f6fd5230b0342d4079f3353",
+          "bytes": 309
+        },
+        "loader.stderr": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "logs/ArkFramework.log": {
+          "sha256": "fbd27a616c88ad95046fade73d53fcea809d8ca461c11ee8569fe2d08322f620",
+          "bytes": 2666
+        },
+        "battle_operations.json": {
+          "sha256": "ffa885925e058348e6c735369356a6e1017ff002174f67728e03654e29856b73",
+          "bytes": 1244
+        },
+        "battle_timeline.json": {
+          "sha256": "4ae86ceaf1cd06efaa8b03fed8599ba9c20eef3469bc602856a4b90ca5983c92",
+          "bytes": 1523
+        }
+      }
+    },
+    {
+      "method": "window-hook",
+      "actual_attempts": 1,
+      "timeout_seconds": 25,
+      "observer_bound_seconds": 30,
+      "official_report": {
+        "pid": 24748,
+        "creation_time": 134413935189696412,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "self_test_rendered_and_exited",
+        "library_stage": "window_hook_library_started",
+        "success": true,
+        "error": 0,
+        "thread_exit": 0,
+        "phase": 2,
+        "module": "0x7ffb958a0000",
+        "retained_remote_memory": false,
+        "loader_integrity": 8192,
+        "target_integrity": 8192
+      },
+      "observation": {
+        "method": "window-hook",
+        "elevated": false,
+        "error": null,
+        "forced_cleanup": false,
+        "loader": {
+          "pid": 33788,
+          "birth_filetime": 134413935188509471,
+          "image": "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\window-hook\\ArkFrameworkLoader.exe",
+          "arguments": [
+            "--self-test",
+            "--method",
+            "window-hook",
+            "--timeout-seconds",
+            "25",
+            "--report",
+            "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\window-hook\\official-report.json"
+          ],
+          "exit_code": 0
+        },
+        "host": {
+          "pid": 24748,
+          "parent_pid": 33788,
+          "birth_filetime": 134413935189696412,
+          "birth_utc": "2026-12-10T16:25:18.9696412Z",
+          "image": "D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\window-hook\\ArkFrameworkHost.exe",
+          "command_line": "\"D:\\ArkDPS-ARK40\\controls\\ark39-loader-20261210T161348Z\\window-hook\\ArkFrameworkHost.exe\" --await-loader --auto-close",
+          "exit_code": 0,
+          "exit_utc": "2026-12-10T16:25:31.9365762Z",
+          "exit_filetime": 134413935319365762
+        },
+        "official_success": true,
+        "official_stage": "self_test_rendered_and_exited",
+        "fixture_exit_confirmed": true
+      },
+      "host_elapsed_seconds": 12.966935,
+      "published_files_unchanged_after": true,
+      "artifacts": {
+        "attempt.json": {
+          "sha256": "d7b31c462ebfca7197ffd46fc93bb7c6234d3641704dc98d109da6bef40064d2",
+          "bytes": 24
+        },
+        "observation.json": {
+          "sha256": "a6fe79a70e7d6740a80a2332303e57ddd65eade5638058333963bb8183ec129e",
+          "bytes": 1715
+        },
+        "official-report.json": {
+          "sha256": "19f8caaea97c0f94370915a28cac556f43419d8fdb9fefe6352bc545461dfbcd",
+          "bytes": 327
+        },
+        "loader.stdout": {
+          "sha256": "19f8caaea97c0f94370915a28cac556f43419d8fdb9fefe6352bc545461dfbcd",
+          "bytes": 327
+        },
+        "loader.stderr": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "logs/ArkFramework.log": {
+          "sha256": "c570bc6b938f5c0f4c949559d120862e51a98910d0857b8c2798b8b5762a6119",
+          "bytes": 2656
+        },
+        "battle_operations.json": {
+          "sha256": "ffa885925e058348e6c735369356a6e1017ff002174f67728e03654e29856b73",
+          "bytes": 1244
+        },
+        "battle_timeline.json": {
+          "sha256": "4ae86ceaf1cd06efaa8b03fed8599ba9c20eef3469bc602856a4b90ca5983c92",
+          "bytes": 1523
+        }
+      }
+    }
+  ],
+  "game_client_inputs": {
+    "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+    "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+    "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084"
+  },
+  "game_candidate": {
+    "tag": "v1.0.0-rc.58",
+    "head": "b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+    "archive_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+    "production_arkpie_sha256": "404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10"
+  },
+  "validation": {
+    "observer_ast_parse": true,
+    "duplicate_guard_refused": true,
+    "duplicate_guard_exit_code": 1,
+    "reservation_unchanged": true,
+    "final_owned_process_count": 0,
+    "reviewed_head": "d4ea99a1de2cccbc70cdb157715a5f26541db28f",
+    "clean_checkout_before_checks": true,
+    "focused_pytest_passed": 142,
+    "focused_pytest_seconds": 23.94,
+    "focused_pytest_command": "python -m pytest tests/test_local_test_account_profile.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_prepare_sdk_local_policy.py tests/test_sdk_route_receipt_publication.py tests/test_sdk_route_observer.py -q --assert=plain",
+    "focused_pytest_env": {
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"
+    }
+  }
+}
