@@ -14,6 +14,7 @@ NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
 # journal; a bare environment variable remains an independent override.
 ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
 ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
+ATOMIC_HP_CORE_KEY = 'atomic_hp_core'
 ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
 ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
 ATOMIC_DIAGNOSTICS_KEY = 'atomic_diagnostics'
@@ -72,6 +73,12 @@ def atomic_shield_total(root):
     """Enable complete shield proofs only with both development capabilities."""
     import os
     manifest = portable_manifest(Path(root))
+    # A packaged v5 profile must not silently install the v6 capture graph
+    # due to an environment left over from a diagnostic run.
+    if manifest is not None and manifest.get(ATOMIC_HP_CORE_KEY) is True:
+        if manifest.get(ATOMIC_SHIELD_TOTAL_KEY) is True:
+            raise ValueError('atomic HP core and shield total are mutually exclusive')
+        return False
     requested = (manifest is not None and manifest.get(ATOMIC_SHIELD_TOTAL_KEY) is True
                  or os.environ.get('ARKDPS_ATOMIC_SHIELD_TOTAL') == '1')
     if not requested:
@@ -94,6 +101,10 @@ def atomic_diagnostics(root):
     """
     import os
     manifest = portable_manifest(Path(root))
+    if manifest is not None and manifest.get(ATOMIC_HP_CORE_KEY) is True:
+        if manifest.get(ATOMIC_DIAGNOSTICS_KEY) is True:
+            raise ValueError('atomic HP core and diagnostics are mutually exclusive')
+        return False
     requested = (manifest is not None and manifest.get(ATOMIC_DIAGNOSTICS_KEY) is True
                  or os.environ.get('ARKDPS_ATOMIC_DIAGNOSTICS') == '1')
     if not requested:

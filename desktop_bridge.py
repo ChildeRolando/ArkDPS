@@ -145,6 +145,28 @@ def _atomic_ledger_wire_enabled():
         return False
 
 
+def _atomic_hp_contact(observation):
+    """First observed positive counter, independent of ACK and per-hit logs."""
+    if observation.kind != 'sample' or not isinstance(observation.sample, dict):
+        return None
+    sample = observation.sample
+    damage = sample.get('sum_damage')
+    if type(damage) not in (float, int) or not 0 < damage < math.inf:
+        return None
+    evidence = observation.events
+    mark = evidence.get('after') if isinstance(evidence, dict) else None
+    if (not isinstance(mark, dict) or mark.get('partial_damage_version') != 8
+            or mark.get('atomic_hp_settlement_version') != 5
+            or type(mark.get('atomic_source_reference_ready')) is not bool):
+        return None
+    frame, observed = sample.get('frame'), sample.get('observed_at')
+    if (type(frame) is not int or frame < 0 or type(observed) not in (int, float)
+            or not 0 < observed < 253402300800):
+        return None
+    return dict(generation=observation.generation, frame=frame, observed_at_ms=math.ceil(observed * 1000),
+                capability=5, source_reference_ready=mark['atomic_source_reference_ready'])
+
+
 def _atomic_support_batch_marker():
     """One startup note identifies a private collection subset, never money."""
     import hashlib
@@ -2510,6 +2532,7 @@ class CollectionWorker:
                 # the package manifest (or env); the counter caps debug output.
                 atomic_wire = _atomic_ledger_wire_enabled()
                 per_hit_written = 0
+                contact_generation = None
                 batch_marker = _atomic_support_batch_marker()
                 if batch_marker is not None:
                     journal.write('atomic_support_batch', batch_marker)
@@ -2544,6 +2567,7 @@ class CollectionWorker:
 
                 def audit(kind, value):
                     nonlocal sampling_observation, last_lifecycle, pending_performance_dropped, per_hit_written
+                    nonlocal contact_generation
                     if kind == 'history_notice_error':
                         if type(value) is not dict or value.get('code') != 'saved_notice_failed':
                             return
@@ -2559,6 +2583,11 @@ class CollectionWorker:
                         observe_environment(value.get('diagnostics', {}), current_config)
                     if kind == 'lifecycle_observation':
                         sampling_observation = (value.feed, value.sequence, value.kind, value.reason)
+                        if atomic_wire and contact_generation != (value.feed, value.generation):
+                            contact = _atomic_hp_contact(value)
+                            if contact is not None:
+                                contact_generation = (value.feed, value.generation)
+                                journal.write('atomic_hp_contact', contact)
                         if value.kind != last_lifecycle:
                             transition = (last_lifecycle, value.kind)
                             now = time.monotonic()

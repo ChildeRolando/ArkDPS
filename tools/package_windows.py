@@ -781,7 +781,15 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
             'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
             'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
-            'Enable debug mode before battle; keep captures and history for comparison.\n')
+            'Keep captures and history for comparison.\n')
+        if atomic_nominal_result and not atomic_shield_total:
+            readme = (f'ArkDPS {display_version} · Windows x64\n\n'
+                      '本包用于 PC 官服 ArkPie 伤害账本验收。请先正常退出旧版 ArkDPS 和游戏。\n'
+                      '双击 ArkDPS.Desktop.exe，再启动游戏。使用 ArkPie 并开启事件观察，保持调试和性能诊断关闭。\n'
+                      '战斗正常时打到结算并保存战绩。接敌后明显卡顿或统计停更就直接退出。\n'
+                      '保留本目录的采集记录、帧率和战绩。本包不自动更新，无需迁移旧版运行目录。\n'
+                      '本次核对实际扣血、名义伤害和可独立证明的吸盾层，完整护盾总量仍待单独验证。\n'
+                      'Atomic ledger v8 development preview (capability 5)\n')
         if atomic_nominal_result:
             readme += 'Ordinary formula nominal results use the separate development proof; legacy proof rules remain available.\n'
         if atomic_shield_total:
@@ -829,8 +837,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         from native_pc.internal_entry import ATOMIC_HP_MAIN_KEY
         manifest[ATOMIC_HP_MAIN_KEY] = True
     if atomic_nominal_result:
-        from native_pc.internal_entry import ATOMIC_NOMINAL_RESULT_KEY
+        from native_pc.internal_entry import ATOMIC_HP_CORE_KEY, ATOMIC_NOMINAL_RESULT_KEY
         manifest[ATOMIC_NOMINAL_RESULT_KEY] = True
+        if not atomic_shield_total:
+            manifest[ATOMIC_HP_CORE_KEY] = True
     if atomic_shield_total:
         from native_pc.internal_entry import ATOMIC_SHIELD_TOTAL_KEY
         manifest[ATOMIC_SHIELD_TOTAL_KEY] = True

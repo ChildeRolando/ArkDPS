@@ -13,6 +13,10 @@ const traceNestedParent=globalThis.arkdpsTraceNestedParent===true;
 const atomicHpMain=globalThis.arkdpsAtomicHpMain===true;
 const atomicNominalResult=atomicHpMain&&globalThis.arkdpsAtomicNominalResult===true;
 const atomicShieldTotal=atomicNominalResult&&globalThis.arkdpsAtomicShieldTotal===true;
+// The PC worker can prove the source of a v5 hit independently of the v6
+// shield graph. Keep the existing protocol and the old shadow-only modes.
+const atomicHpCore=atomicNominalResult&&!atomicShieldTotal&&globalThis.arkdpsNativeAsyncCapture===true&&
+ probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64';
 // Diagnostic reads and detached witnesses have an independent private-build opt-in.
 const atomicDiagnostics=atomicShieldTotal&&globalThis.arkdpsAtomicDiagnostics===true;
 // Version1 is the paired observer/extra-argument mechanical capability.
@@ -113,7 +117,7 @@ let atomicShieldTraceRootDropped=0,atomicShieldTraceBudgetNoted=false;
 let atomicShieldTraceUnadmitted=null;
 let atomicSourceEndpointSamples=0,atomicSourceEndpointDropped=0;
 let atomicSourceReferenceClasses=null;
-function atomicSourceReferenceEnabled(){return atomicShieldTotal&&probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64';}
+function atomicSourceReferenceEnabled(){return atomicHpCore||atomicShieldTotal&&probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64';}
 function atomicReadSourceReference(modifier){
  const unavailable={status:'unavailable',reason:'source_evidence_unavailable',check:'unconfigured',candidate:null,cached:null,fresh:null,nativePresent:null};
  if(!atomicSourceReferenceEnabled())return null;
@@ -882,7 +886,7 @@ function atomicShieldFailureWitness(frame,call,point,check,comparison=null,facts
   }else{
    const own=bytes=>{const copy=bytes.slice(),aliases=[];
     for(const offset of definition.lanes){let raw=0n;for(let i=7;i>=0;i--)raw=(raw<<8n)|BigInt(copy[offset+i]);
-     const alias=raw===0n?0:trace?atomicShieldTraceAlias(trace,ptr(raw)):null;aliases.push(alias);if(alias===null)witness.status='unavailable';copy.fill(0,offset,offset+8);}
+     const alias=raw===0n?0:trace?atomicShieldTraceAlias(trace,ptr(raw.toString())):null;aliases.push(alias);if(alias===null)witness.status='unavailable';copy.fill(0,offset,offset+8);}
     return{hex:copy.map(byte=>byte.toString(16).padStart(2,'0')).join(''),aliases};};
    witness.comparison={layout,expected:own(expected),actual:own(actual)};
   }
@@ -1871,7 +1875,7 @@ function atomicShieldTotalActionCount(array,call=null,point='entry'){
  return count;
 }
 function atomicShieldArrayFacts(frame,entry,returned){
- const alias=(bytes,offset)=>{let raw=0n;for(let i=7;i>=0;i--)raw=(raw<<8n)|BigInt(bytes[offset+i]);return atomicShieldWitnessAlias(frame,ptr(raw));};
+ const alias=(bytes,offset)=>{let raw=0n;for(let i=7;i>=0;i--)raw=(raw<<8n)|BigInt(bytes[offset+i]);return atomicShieldWitnessAlias(frame,ptr(raw.toString()));};
  if(entry.length!==0x20||returned.length!==0x20)return{status:'unavailable',expected_length:entry.length,actual_length:returned.length};
  return{entry_class_alias:alias(entry,0),return_class_alias:alias(returned,0),entry_sync_alias:alias(entry,8),return_sync_alias:alias(returned,8),
   entry_bounds_alias:alias(entry,0x10),return_bounds_alias:alias(returned,0x10),
@@ -4164,6 +4168,9 @@ function atomicFrameExit(scope,end){
   }
   const hpVerified=ledger.hp_issue===null;
   if(hpVerified)atomicLedgerConservedFrames++;else atomicLedgerUnconservedFrames++;
+  // Preserve the attribution counters and canonical receipt below. Only
+  // the redundant per-hit shadow copy and its retention cost are optional.
+  if(atomicHpCore)continue;
   // Large roots can publish all their diagnostics at a single watermark.
   // Bound this optional payload without reducing the canonical receipt.
   if(shadowNotes>=ATOMIC_MAX_SHADOW_NOTES){hpContextDropped++;continue;}
@@ -7554,6 +7561,7 @@ function eventQuality(frame){
   ...(atomicShieldTotal?{atomic_shield_total_ready:atomicShieldTotalReady,atomic_shield_total_reason:cfg.atomicShieldTotalReason??null,
    atomic_shield_chain_ready:atomicShieldChainReady,atomic_shield_chain_reason:atomicShieldChainReason??atomicShieldTotalMethods?.chainReason??(atomicShieldChainReady?null:'readiness_unavailable'),
    atomic_source_reference_ready:!!atomicSourceReferenceClasses}:{}),
+  ...(atomicHpCore?{atomic_source_reference_ready:!!atomicSourceReferenceClasses}:{}),
   ...(atomicSupportBatchAudit?{atomic_support_batch:atomicSupportBatchAudit}:{}),
   source_character_uid_ready:sourceCharacterClasses!==null,
   boss_damage_ready:true,boss_damage_unknown:bossDamageUnknown,

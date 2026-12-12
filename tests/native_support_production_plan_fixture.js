@@ -4,10 +4,28 @@
 // call reachability, damage expectations or certificates authored by a test.
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),vm=require('node:vm'),assert=require('node:assert/strict');
 const capabilities=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+// Optional comparison profiles use the same native action schedule and
+// projection reader. The default keeps the diagnostic coverage fixture.
+const profile=process.argv[4]??'diagnostic';
+assert(['diagnostic','full','hp'].includes(profile));
+const core=profile==='hp';
 const audit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};globalThis.__supportPlanAudit=audit;
 const compiled=Module.prototype._compile,target=path.resolve(__dirname,'event_probe_shield_total_fixture.js');
 Module.prototype._compile=function(source,filename){
  if(path.resolve(filename)===path.resolve(__dirname,'native_pc_frida_probe_fixture.js')){
+  if(core){
+   // Cold metadata and sampler registration belong to the real DLL. The
+   // owned driver below generates and compiles every attached hook plan.
+   const launch='  vm.runInContext(source, context);';
+   assert.equal(source.split(launch).length,2);
+   source=source.replace(launch,`
+    context.arkdpsNativeAsyncCapture=true;
+    context.__publishCaptureScope=()=>{};
+    context.__publishCapturePublication=()=>{};
+    const before='const atomicHpMain=';
+    assert.equal(source.split(before).length,2);
+    vm.runInContext(source.replace(before,'probeAdapter.prepareCaptureHook=()=>{};probeAdapter.prepareCaptureMetadata=()=>{};'+before),context);`);
+  }
   const marker='return {totalGenericDefinitions,totalClasses,totalArrayClass,totalSpecs,context,';
   assert.equal(source.split(marker).length,2);
   source=source.replace(marker,'return {nativeInstalledHooks:()=>[...hooks.values()],totalGenericDefinitions,totalClasses,totalArrayClass,totalSpecs,context,');
@@ -61,12 +79,25 @@ Module.prototype._compile=function(source,filename){
 let fixture;try{fixture=require('./event_probe_shield_native_chain_fixture');}finally{Module.prototype._compile=compiled;}
 const reports=[];
 for(const[name,options]of [['pure',{planAuditSupplement:true}],['mixed',{}],['negative',{}]]){
- const report=fixture.run(name,{owned:true,...options});
+ const report=fixture.run(name,{owned:true,newFlag:!core,diagnostics:profile==='diagnostic',...(profile==='diagnostic'?options:{})});
  assert(report.replay.complete.every(Boolean)&&report.replay.late_live_reads===0);
- reports.push({name,replay:report.replay,inputs:report.inputs});
+ reports.push({name,replay:report.replay,inputs:report.inputs,...(profile!=='diagnostic'?{mark:report.mark,batch:report.batch,events:report.events}:{})});
+}
+// Adversarial roots must not contaminate positive walk counts or costs.
+const faults={};
+if(core){
+ globalThis.__supportPlanAudit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};
+ for(const [name,options] of Object.entries({
+  stale:{staleSource:true},
+  replaced:{hotfix:{key:'Modifier',field:'__Hotfix0_get_source'}},
+  invalid:{beforeCall({label,args,f}){if(label==='apply')f.write(args[1].readPointer().add(0x10),f.ptr(0));}}
+ })){
+  const result=fixture.run('mixed',{owned:true,newFlag:false,diagnostics:false,...options});
+  faults[name]={mark:result.mark,events:result.events,replay:result.replay};
+ }
 }
 const observed=new Set(audit.observations.map(row=>row.name));
-fs.writeFileSync(process.argv[3],JSON.stringify({inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
+fs.writeFileSync(process.argv[3],JSON.stringify({...(core?{faults}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
  observations:audit.observations,reports,capture_failures:audit.capture_failures,
  missing_walks:audit.inventory.filter(row=>!observed.has(row.name)),
  scope:'Real production builder/finalizer; actual fixture pre-replay owned bytes. No missing bytes or native success facts are invented.'})+'\n');

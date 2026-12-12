@@ -26,7 +26,9 @@ _ORDINARY_PLAN_NAMES=frozenset(('AttackInfo.GetFinalAtk','BObject.OnRecycle','Ba
     'Total.getter.b4c9e0','Total.lua.a4b670','Total.mode_finalize.ce7b70','Total.mode_pre.ce7ae0',
     'Total.reset_action.11799f0','Total.sp.766220','Total.unknown_action_util.12995c0','Unit.OnTakeDamage'))
 
-def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tmp_path):
+@pytest.fixture(scope='module')
+def walker(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('ledger-plans')
     clang=Path('C:/Program Files/AMD/ROCm/6.2/bin/clang++.exe')
     compiler=([str(clang),'--target=x86_64-w64-windows-gnu','--sysroot=C:/msys64/ucrt64',
                '-femulated-tls','-fuse-ld=lld','--rtlib=libgcc','-pthread','-Wl,--stack,16777216']
@@ -42,6 +44,11 @@ def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tm
         str(native/'native_capture.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
     assert build.returncode==0,build.stdout+build.stderr
     caps=tmp_path/'capabilities.json';caps.write_bytes(subprocess.check_output([str(binary)],timeout=10))
+    return node, binary, caps
+
+
+def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tmp_path, walker):
+    node, binary, caps = walker
     plan_file=tmp_path/'actual-plans.json'
     generated=subprocess.run([node,str(ROOT/'tests/native_support_production_plan_fixture.js'),str(caps),str(plan_file)],
                              cwd=ROOT,capture_output=True,text=True,timeout=45)
@@ -201,3 +208,50 @@ def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tm
         refusal=json.loads(rejected.stdout)
         assert refusal['result']=='PRODUCTION_COMPILE_REJECTED'
         assert any(error['name'].startswith('BlockDamage._AssignDynamicVar')for error in refusal['errors'])
+
+
+def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receipts(tmp_path, walker):
+    from test_atomic_shield_total_integration import ordinary, resolve, history_roundtrip
+
+    node, binary, caps = walker
+    fixture = tmp_path / 'hp.json'
+    subprocess.run([node, str(ROOT/'tests/native_support_production_plan_fixture.js'), str(caps), str(fixture), 'hp'],
+                   cwd=ROOT, capture_output=True, timeout=45, check=True)
+    inputs = json.loads(fixture.read_bytes())
+    assert len(inputs['plans']) == 24
+    assert all(p['profile'] != 'support_observer' and not p['name'].startswith(('Total.', 'Chain.'))
+               for p in inputs['plans'])
+    assert not any(f['role'].startswith(('total.raw_', 'total.gates.', 'trace.', 'support.'))
+                   for p in inputs['plans'] for f in p['fields'])
+    result = json.loads(subprocess.check_output([str(binary), str(fixture)], timeout=20))
+    assert result['result'] == 'PASS_COMPILE_AND_AVAILABLE_OWNED_WALKS'
+    assert len(result['walks']) == len(inputs['observations']) == 58
+    roles = {r['role'] for row in result['walks'] for r in row['new_roles'] if r['status'] == 0}
+    assert {'total.source_reference', 'total.source_getter'} <= roles
+
+    assert {r['name'] for r in inputs['reports']} == {'pure', 'mixed', 'negative'}
+    for report in inputs['reports']:
+        assert report['mark']['atomic_source_reference_ready'] is True
+        assert 'atomic_shield_total_ready' not in report['mark']
+        assert not report['batch'].get('hp_context') and report['mark']['atomic_hp_pending_frames'] == 0
+        assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
+        hit, commit, fact, hp, decision = resolve(report)
+        assert commit['version'] == 5 and 'shield_total' not in fact
+        assert hit['source'] == 'char_4082_qiubai' and decision.shield_total_authority is None
+        assert (hp, decision.shield, decision.nominal) == ((0, 40, 40) if report['name'] == 'pure' else (30, 10, 40))
+        assert decision.shield_total_known is (report['name'] == 'pure')
+        observer, capture, _ = ordinary(report)
+        lane = capture.sample()['rows'][hit['source']]['settled_damage']
+        assert lane['hp_evidence']['canonical_hits'] == lane['observed_hits'] == 1
+        assert lane['known_hp_damage'] == hp and lane['known_shield_damage'] == decision.shield
+        assert lane['observed_skill_damage'] == 40 and observer.acknowledged == report['mark']['sequence']
+        history = history_roundtrip(report, tmp_path / report['name'], capability=5)
+        persisted = history['rows'][hit['source']]['settled_damage']
+        for key in ('hp_evidence', 'known_hp_damage', 'known_shield_damage', 'observed_skill_damage'):
+            assert persisted[key] == lane[key]
+
+    assert set(inputs['faults']) == {'stale', 'replaced', 'invalid'}
+    for rejected in inputs['faults'].values():
+        assert rejected['mark']['error'] is None and rejected['mark']['damage_settlement_unlocalized_unknown']
+        assert all(rejected['replay']['complete']) and rejected['replay']['late_live_reads'] == 0
+        assert [row['kind'] for row in rejected['events']] == ['skill_start', 'skill_end']

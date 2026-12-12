@@ -115,8 +115,8 @@ def resolve(report):
     return hit, commit, fact, hp[hit['sequence']], decisions.get(hit['sequence'])
 
 
-def history_roundtrip(report, tmp_path):
-    collector, runtime, observer, records, calls, closed = owned_battle(atomic_hp_version=6)
+def history_roundtrip(report, tmp_path, *, capability=6):
+    collector, runtime, observer, records, calls, closed = owned_battle(atomic_hp_version=capability)
     request = observer._pipe.request
     declared = quality(report)
 
@@ -149,7 +149,7 @@ def history_roundtrip(report, tmp_path):
     collector.lifecycle['battle'] = None
     end = runtime.poll(collector, observer)
     assert end.events['drain']['events'] == raw and records == raw
-    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 6
+    assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == capability
     assert [call for call in calls if call[0] == 'ack'] == [('ack', len(records))]
     archive, = runtime.sessions.pop_archives()
     assert archive['event_status'] == 'finished'

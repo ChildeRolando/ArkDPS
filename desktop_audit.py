@@ -282,6 +282,7 @@ KEY_EVENTS = {
     'history_saved': ('written',),
     'stopped': (),
 }
+KEY_EVENTS['atomic_hp_contact'] = ('generation', 'frame', 'observed_at_ms', 'capability', 'source_reference_ready')
 KEY_EVENTS['atomic_support_batch'] = ('version', 'status', 'universe_sha256', 'selection_sha256',
     'selected_count', 'full_count', 'complete_shield_authority')
 KEY_EVENTS.update({event: NATIVE_HOOK_STARTUP_FIELDS for event in NATIVE_HOOK_STARTUP_EVENTS})

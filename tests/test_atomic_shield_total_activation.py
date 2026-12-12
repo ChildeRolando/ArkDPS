@@ -173,7 +173,7 @@ def test_tiny_standard_dev_package_projects_only_the_requested_total_capability(
         assert manifest['atomic_shield_total'] is True
         expected['expected_atomic_shield_total'] = True
     else:
-        assert 'atomic_shield_total' not in manifest
+        assert 'atomic_shield_total' not in manifest and manifest['atomic_hp_core'] is True
     assert seen == expected and atomic_shield_total(bundle / 'collector') is enabled
     assert f'capability {6 if enabled else 5}' in (bundle / 'README.txt').read_text(encoding='utf-8-sig')
 
@@ -214,3 +214,17 @@ def test_cli_default_does_not_add_a_new_build_keyword(tmp_path, monkeypatch, ena
     assert ('atomic_shield_total' in calls[0]) is enabled
     if enabled:
         assert calls[0]['atomic_shield_total'] is True
+
+
+def test_hp_core_package_does_not_inherit_the_full_native_graph(monkeypatch, tmp_path):
+    monkeypatch.setenv('ARKDPS_ATOMIC_SHIELD_TOTAL', '1')
+    root = installed_manifest(tmp_path, atomic_hp_main=True, atomic_nominal_result=True,
+                              dev_build_label='35', atomic_hp_core=True)
+    assert atomic_shield_total(root) is False
+    from native_pc.internal_entry import atomic_diagnostics
+    monkeypatch.setenv('ARKDPS_ATOMIC_DIAGNOSTICS', '1')
+    assert atomic_diagnostics(root) is False
+    root = installed_manifest(tmp_path / 'conflict', atomic_hp_main=True, atomic_nominal_result=True,
+                              dev_build_label='35', atomic_hp_core=True, atomic_shield_total=True)
+    with pytest.raises(ValueError, match='mutually exclusive'):
+        atomic_shield_total(root)
