@@ -47,6 +47,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的数据完整性检查沿用 `sk5_data_audit`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。其 `source_initial_prefix_verified` 与 `partial_reasons` 原样披露，统计覆盖起点为0不会自动清除生产事件初始前缀的未验证项。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
 
+2026-12-13 在协调器提交 `82c99c4` 实际核对 rc.58 新准备目录的 9,049 个载荷文件，并通过上述入口复核14项请求。完整封存前轮退出0，未提供封存的前轮退出2；累计请求保留六次启动超时、两次开场覆盖失败，整体退出1。历史强停和九种从完整记录派生的负例均退出1，未经改动的派生对照也保持独立标记。专项307项通过、1项因符号链接权限跳过；去掉开场覆盖守卫的私有变异副本使对应回归失败。脱敏结果与代码摘要由[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有，原始服务与采集日志继续留在本机。
+
 ## ARK-39 当前 SK-5 共存配置（2026-12-12）
 
 当前已证明两组的**生产采集与沙箱复位**：`BetterBattle.dll + web_bridge.dll`，以及再加 `damage_meter.dll`。两组均为独立新出生客户端，自动完成本地登录、部署、命中、退场、再开一局、两份独立归档和自有进程回收。但两组根进程均被强制结束，SDK 子进程均异常退出，无损退出验收未满足；整体共存结论为 **no-go**，`coexistence_go=false`、`go_configurations=[]`，暂不授予 ARK-41 执行能力。当前证据由 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json` 持有；12 月 10 日的 no-go 和第 6 轮 BLOCKED 保留为历史。补齐无损退出证据后，仍须由原 Review Loop 独立验收，再由下游核对 Done 与适用配置。

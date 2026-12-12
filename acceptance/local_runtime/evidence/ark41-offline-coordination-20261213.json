@@ -1,0 +1,424 @@
+{
+  "schema": 1,
+  "date": "2026-12-13",
+  "scope": "offline_review_of_retained_records",
+  "implementation_head": "82c99c4e7e1c2b0e2ef0a44993a2e6fc07351753",
+  "baseline": "4c6da7ca7d4d468e90e68b586c3e94a5dce789e5",
+  "handoff_patch_sha256": {
+    "rc58_preparation": "0aadebb8b791f105df334c6c49595298077869757a9e6f9067af07b218a777e1",
+    "sdk_exit_policy": "1972214ef9b4be60f6906b1af58960e51504ef69ffe265990c45410605b8b935"
+  },
+  "tool_sha256": {
+    "ark41_offline.py": "bfcfb35ba8c5f64a6f6716df99f5fb3a927b4efef5b4409373fca64084716434",
+    "sdk_exit_policy.py": "e3bbe4f43aefc2cc4d1df293790ecd698a749ea9d7e2cc6e14742ba105c93bd0",
+    "sk5_data_audit.py": "f76805f179ea1332ff8aad1dcab6a5646964eaaef1bd75032044c0a3f79a9c78",
+    "prepare_ark41.py": "07671ce7db558c35b80994ebf9f3338375d3ca1dd6553baa81c9891f2bc67ffe"
+  },
+  "candidate": {
+    "head": "b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+    "archive_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42"
+  },
+  "preparation": {
+    "counts": {
+      "A/ArkDPS": 691,
+      "A/ArkFramework": 3833,
+      "B/ArkDPS": 691,
+      "B/ArkFramework": 3834
+    },
+    "inventory_sha256": "03c6dc0907e5761e51dbe71b2fcc3a7f3af05764723770c495101a158675101a",
+    "group_A_output_entries": 0,
+    "group_B_output_entries": 0
+  },
+  "complete_predecessor": {
+    "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+    "status": "sdk_shutdown_warning",
+    "exit_code": 0,
+    "data_scope": "pinned_sk5_through_sandbox_leave",
+    "exit_decision": {
+      "data_intact": true,
+      "exit": "late_sdk_only",
+      "fingerprint": "dc183d4f9e4c71af644ed9c339611c78746163a9eaadc8d89f783a832c090f9f",
+      "lossless_exit_verified": false,
+      "next_run_accepted": false,
+      "next_run_id": "5553502f-e81d-4bcd-b67d-f36cdb48466b",
+      "normal_terminal_pass": false,
+      "restart_verified": true,
+      "rounds": [
+        {
+          "damage": 153,
+          "observed_hits": 1
+        },
+        {
+          "damage": 153,
+          "observed_hits": 1
+        }
+      ],
+      "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+      "scope": "minimal_rc58_sk5_previous_only",
+      "sdk_code": "0xC0000005",
+      "state": "sdk_shutdown_warning",
+      "warning_allowed": true
+    },
+    "rounds": [
+      {
+        "archive_readback": true,
+        "coverage_start": 0,
+        "damage": 153,
+        "deploy_frame": 488,
+        "final_counter_verified": true,
+        "final_frame": 790,
+        "first_publication_frame": 776,
+        "hit_frame": 769,
+        "hit_frames": [
+          769
+        ],
+        "lifecycle_complete": true,
+        "observed_hits": 1,
+        "round": 1,
+        "samples": 156,
+        "saved_before_exit_ms": 53357.393,
+        "sequence_first": 1,
+        "sequence_last": 5,
+        "terminal_ack": true
+      },
+      {
+        "archive_readback": true,
+        "coverage_start": 0.0,
+        "damage": 153,
+        "deploy_frame": 488,
+        "final_counter_verified": true,
+        "final_frame": 795,
+        "first_publication_frame": 774,
+        "hit_frame": 769,
+        "hit_frames": [
+          769
+        ],
+        "lifecycle_complete": true,
+        "observed_hits": 1,
+        "round": 2,
+        "samples": 164,
+        "saved_before_exit_ms": 16586.409,
+        "sequence_first": 6,
+        "sequence_last": 10,
+        "terminal_ack": true
+      }
+    ],
+    "guarded_sources": [
+      {
+        "native_session": "32944:134415817850369714:f5b0d494929e6294635e6fd07657ecaac357b6f5572771366f62a2e0cb1feb37",
+        "partial_reasons": [
+          "late_or_nonzero_baseline"
+        ],
+        "round": 1,
+        "source_authenticity_verified": false,
+        "source_initial_prefix_verified": false,
+        "terminal_verified": true
+      },
+      {
+        "native_session": "32944:134415817850369714:cae4839900a4201f1f6dd12d9168b9b3f1184343ef0c1ff614ef22cc1d49a2e6",
+        "partial_reasons": [
+          "late_or_nonzero_baseline"
+        ],
+        "round": 2,
+        "source_authenticity_verified": false,
+        "source_initial_prefix_verified": false,
+        "terminal_verified": true
+      }
+    ]
+  },
+  "same_entry_cases": [
+    {
+      "case": "complete",
+      "exit_code": 0,
+      "status": "offline_pass",
+      "counts": {
+        "fail": 0,
+        "pass": 1,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "sdk_shutdown_warning",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "case": "pending",
+      "exit_code": 2,
+      "status": "offline_pending",
+      "counts": {
+        "fail": 0,
+        "pass": 0,
+        "pending": 1
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "pending",
+          "reason": "pre_restart_seal_required"
+        }
+      ]
+    },
+    {
+      "case": "cohort",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 8,
+        "pass": 1,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "32cad968-0917-49dd-9c3f-7a8a58b212f7",
+          "status": "fail",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "e15fe569-b988-48fa-b3ec-897fce4a9366",
+          "status": "fail",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "e4a35462-ec55-43f0-a39f-bb4a2c9a2801",
+          "status": "fail",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "ae3123c0-c81d-47a0-ae59-7f8ea44ef40d",
+          "status": "fail",
+          "reason": "archive_coverage"
+        },
+        {
+          "run_id": "48cebe41-c78a-44b2-b25c-77dc525594c0",
+          "status": "fail",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "sdk_shutdown_warning",
+          "reason": null
+        },
+        {
+          "run_id": "5553502f-e81d-4bcd-b67d-f36cdb48466b",
+          "status": "fail",
+          "reason": "archive_coverage"
+        },
+        {
+          "run_id": "1cd344a8-d143-41f9-985a-33d555189951",
+          "status": "fail",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "5590c0bb-60f9-4619-9244-519f65b90a0b",
+          "status": "fail",
+          "reason": "startup_timeout"
+        }
+      ]
+    },
+    {
+      "case": "forced-original",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+          "status": "fail",
+          "reason": "unclean_game"
+        }
+      ]
+    },
+    {
+      "case": "forced-stop",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "unclean_game"
+        }
+      ]
+    },
+    {
+      "case": "missing-archive",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "history_count"
+        }
+      ]
+    },
+    {
+      "case": "missing-event",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "drain_boundary"
+        }
+      ]
+    },
+    {
+      "case": "missing-ready",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "missing_ready"
+        }
+      ]
+    },
+    {
+      "case": "missing-root",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "guarded_source_rejected"
+        }
+      ]
+    },
+    {
+      "case": "missing-tail-ack",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "missing_terminal_ack"
+        }
+      ]
+    },
+    {
+      "case": "truncated-journal",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "truncated_journal"
+        }
+      ]
+    },
+    {
+      "case": "unchanged-control",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "negative_control_was_not_rejected"
+        }
+      ]
+    },
+    {
+      "case": "wrong-candidate",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "not_supported_profile"
+        }
+      ]
+    },
+    {
+      "case": "wrong-process",
+      "exit_code": 1,
+      "status": "offline_fail",
+      "counts": {
+        "fail": 1,
+        "pass": 0,
+        "pending": 0
+      },
+      "attempts": [
+        {
+          "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+          "status": "fail",
+          "reason": "root_identity"
+        }
+      ]
+    }
+  ],
+  "regression": {
+    "passed": 307,
+    "skipped": 1,
+    "skip_reason": "Local account cannot create symlinks",
+    "coverage_guard_mutation": {
+      "expected_failures": 1,
+      "passed": 7,
+      "repository_source_modified": false
+    }
+  },
+  "actual_client_executions": 0,
+  "consecutive_three_runs_verified": false,
+  "lossless_exit_verified": false,
+  "normal_terminal_pass": false,
+  "whole_ticket_acceptance": false
+}

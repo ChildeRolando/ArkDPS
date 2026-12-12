@@ -22,6 +22,7 @@
 
 - [官服 PC Frida 生命周期与恢复约束](native-pc-frida-state-machine.md) — 状态转换、资源所有权、请求世代与覆盖验证。
 - [ARK-39 Framework 历史支持草稿（已撤回）](ark39-framework-support-draft.md) — 保留原启动失败与 Host 控制；12月12日已证实采集与沙箱复位，无损退出仍未通过，未发送咨询。
+- [ARK-41 留存记录的离线协调入口](native-pc-player-test-guide.md#ark-41-留存记录的离线协调入口) — rc.58 准备、封存前轮与待定/失败分流、离线派生负例及实际复核证据。
 
 - [单局战斗事件与计算要素挖掘](battle-event-research.md) — 当前采集边界、公开线索、事件矩阵和验证顺序。
 - [实机实验手册：MAA 作业、关卡路线与守门](experiment-playbook.md) — 怎么选图、查路线、写作业、守门和判定。
