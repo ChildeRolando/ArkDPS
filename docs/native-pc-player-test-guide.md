@@ -49,9 +49,9 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。
 
-结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_initial_prefix_verified=true` 是独立通过门禁**，由原校验器核对同一出生、对象根、世代的生产端边界和实际前缀读取；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断。`exit_assessment` 独立保存已验证的 SDK 告警或待定结论；其内部 `data_intact` 仅表示退出检查的数据范围，不授予协调器完整通过。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
+结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_start_verified=true` 是独立通过门禁**，要求上述两种来源证明至少一种成立；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断。`exit_assessment` 独立保存已验证的 SDK 告警或待定结论；其内部 `data_intact` 仅表示退出检查的数据范围，不授予协调器完整通过。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
 
-缺失或无效的 `coexistence-result.json` 不会抹去已有启动失败。协调器先核对计划、宿主与 SDK 的运行 ID，保存三份文件摘要及原始退出结果，再分类启动超时或强停，同时用 `capture_receipt_error` 记录采集回执缺口。只有进入完整场景验收才强制要求该采集回执存在。
+缺失或无效的 `coexistence-result.json` 不会抹去已有启动失败。协调器先核对计划、宿主与 SDK 的运行 ID、出生及摘要绑定，保存三份文件摘要及原始退出结果，再分类启动超时或强停，同时用 `capture_receipt_error` 记录采集回执缺口。只有进入完整场景验收才强制要求该采集回执存在。
 
 2026-12-13 的初版协调器 `82c99c4` 实际核对9,049个载荷文件并复核14项请求；专项307项通过、1项因符号链接权限跳过。初版曾将封存前轮 `6ed3d5c4` 计为通过、无封存时计为待定。独立评审确认其第二局虽有物理帧0，却无经审计的来源起点，故这两个完整验收结论均已被返修撤回；两局各153的对账和 SDK 告警资格继续独立保留。真实留存的 `044b2a55`、`070920b2` 也须保留启动超时、强停和根退出码 `0x00000001`，不能因没有采集回执降为笼统缺证。原初版数据与返修复核由同一[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有，原始服务与采集日志继续留在本机。
 
