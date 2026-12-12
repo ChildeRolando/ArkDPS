@@ -52,15 +52,21 @@ public:
 
     bool try_push(std::uint32_t tag,std::uint64_t ticket,const void* payload,std::size_t size,
                   ProducerCursor* cached=nullptr) noexcept {
-        if(!tag||tag>owner_mask||size>config_.arena_bytes||(size&&!payload))return false;
+        if(size&&!payload)return false;
+        const CaptureQueue::Part part{payload,size};
+        return try_push_parts(tag,ticket,&part,1,size,cached);
+    }
+    bool try_push_parts(std::uint32_t tag,std::uint64_t ticket,const CaptureQueue::Part* parts,
+                        std::size_t count,std::size_t size,ProducerCursor* cached=nullptr) noexcept {
+        if(!tag||tag>owner_mask||size>config_.arena_bytes)return false;
         if(!config_.elastic||!cached){
             // Compatibility for small, eager standalone queues. Production's
             // elastic path below never scans the descriptor table per edge.
             for(unsigned pass=0;pass<2;++pass)for(std::size_t i=0;i<config_.banks;++i)
-                if(push_bank(i,pass?0u:tag,tag,ticket,payload,size)){if(cached)remember(*cached,i);return true;}
+                if(push_bank(i,pass?0u:tag,tag,ticket,parts,count,size)){if(cached)remember(*cached,i);return true;}
             return false;
         }
-        if(cached->bank<config_.banks&&push_bank(cached->bank,tag,tag,ticket,payload,size))return true;
+        if(cached->bank<config_.banks&&push_bank(cached->bank,tag,tag,ticket,parts,count,size))return true;
         // Only bits in the two prepared-free words are candidates. Each bit is
         // attempted at most once, with no retry loop, allocation or page work.
         // A race may remove a hint; owner CAS remains the authority.
@@ -70,9 +76,9 @@ public:
             while(bits){const unsigned bit=lowest_bit(bits);bits&=bits-1;
                 const auto index=word*64+bit;
                 const auto mask=std::uint64_t{1}<<bit;
-                if(index!=cached->bank&&(cached->owned[word]&mask)&&push_bank(index,tag,tag,ticket,payload,size)){
+                if(index!=cached->bank&&(cached->owned[word]&mask)&&push_bank(index,tag,tag,ticket,parts,count,size)){
                     remember(*cached,index);return true;}
-                if((free&mask)&&push_bank(index,0,tag,ticket,payload,size)){remember(*cached,index);return true;}
+                if((free&mask)&&push_bank(index,0,tag,ticket,parts,count,size)){remember(*cached,index);return true;}
             }
         }
         return false;
@@ -195,13 +201,13 @@ private:
         else free_[i/64].fetch_and(~bit,std::memory_order_acq_rel);
     }
     bool push_bank(std::size_t i,std::uint32_t expected,std::uint32_t tag,std::uint64_t ticket,
-                   const void* payload,std::size_t size)noexcept {
+                   const CaptureQueue::Part* parts,std::size_t count,std::size_t size)noexcept {
         if(i>=config_.banks)return false;
         auto& bank=banks_[i];
         const bool claimed_free=expected==0;
         if(!bank.owner.compare_exchange_strong(expected,tag|busy,std::memory_order_acq_rel,std::memory_order_relaxed))return false;
         if(claimed_free)free_bit(i,false);
-        const bool pushed=bank.queue->push(ticket,payload,size);
+        const bool pushed=bank.queue->push_parts(ticket,parts,count,size);
         bank.owner.store(tag,std::memory_order_release);return pushed;
     }
     void prepare(std::size_t i){

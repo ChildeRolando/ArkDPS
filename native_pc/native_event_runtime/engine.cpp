@@ -1258,7 +1258,7 @@ arkdps::capture::RecordHeader decode_replay_record_header(const std::byte* bytes
     if (length<sizeof header) {runtime.lanes->poison(LaneFault::replay_structure);throw std::runtime_error("short native capture header");}
     std::memcpy(&header,bytes,sizeof header);
     const auto required=sizeof header+header.parent_checkpoint_count*sizeof(ParentCheckpoint)+header.segment_count*sizeof(Segment)+header.field_count*sizeof(FieldState)+header.byte_count;
-    if (header.parent_checkpoint_count>invocation_depth || header.lane>=lane_count || !header.depth || header.depth>invocation_depth
+    if (header.descriptor_version || header.parent_checkpoint_count>invocation_depth || header.lane>=lane_count || !header.depth || header.depth>invocation_depth
         || header.hook_id>=runtime.hooks.size() || header.segment_count>max_segments
         || header.field_count>max_fields || header.byte_count>max_bytes || length!=required
         || header.ticket!=expected_ticket || (header.phase!=Phase::entry && header.phase!=Phase::leave))
@@ -2004,6 +2004,21 @@ bool pop_replay_record(const arkdps::capture::CaptureLanes::ReadyRecord& ready,s
     found->consumed.bytes.store(found->consumed.bytes.load(std::memory_order_relaxed)+size,std::memory_order_release);
     RecordHeader timing_header;
     std::memcpy(&timing_header,runtime.consume_buffer.data(),sizeof timing_header);
+    if(timing_header.descriptor_version) {
+        const auto prefix=sizeof timing_header+timing_header.parent_checkpoint_count*sizeof(ParentCheckpoint);
+        auto tail=size>=prefix?size-prefix:0;
+        if(timing_header.descriptor_version!=descriptor::version || timing_header.planned_hp_omission
+            || timing_header.hook_id>=runtime.hooks.size() || !runtime.hooks[timing_header.hook_id]->capture_plan.modifier_profile
+            || timing_header.parent_checkpoint_count>invocation_depth || prefix>size
+            || !descriptor::expand(runtime.consume_buffer.data()+prefix,runtime.consume_buffer.size()-prefix,
+                tail,timing_header.segment_count,timing_header.field_count,timing_header.byte_count)) {
+            runtime.lanes->poison(LaneFault::replay_structure);
+            throw std::runtime_error("invalid packed capture descriptors");
+        }
+        size=prefix+tail;
+        timing_header.descriptor_version=0;
+        std::memcpy(runtime.consume_buffer.data(),&timing_header,sizeof timing_header);
+    }
     if(timing_header.captured_qpc) {
         const auto now=ticks_now();
         found->consumed.last_age=now>=timing_header.captured_qpc ? now-timing_header.captured_qpc : 0;
@@ -2472,7 +2487,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     // Keep overlap already witnessed before falling back from the empty span.
     header.capture_concurrent|=entry_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,
         runtime.active.load(std::memory_order_acquire),lane->suppressed_depth.load(std::memory_order_relaxed));
-    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size());
+    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.modifier_profile);
     callback_timer.capture(lane->snapshot,queued);
     return hook->original;
 }
@@ -2553,7 +2568,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         capture_begin(lane->snapshot,Phase::leave,call.context,max_bytes,max_reads);
         capture_finalize(lane->snapshot);
     }
-    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size());
+    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.modifier_profile);
     callback_timer.capture(lane->snapshot,queued);
     callback_timer.finish();
     --lane->depth;

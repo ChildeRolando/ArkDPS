@@ -74,7 +74,7 @@ struct CompiledPlan {
     std::array<std::uint16_t,3> terminal_guard_fields{};
     std::array<std::uint16_t,14> terminal_retained_fields{};
     bool terminal_destroy=false;
-    bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false;
+    bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false, modifier_profile=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
     std::array<std::uintptr_t,16> hp_non_enemy_classes{};
@@ -369,6 +369,7 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         required_mask|=bit;
     }
     const auto profile=source.value("profile",std::string());
+    result.modifier_profile=profile=="modifier";
     result.diagnostic_observer=profile=="diagnostic_observer";
     result.support_observer=profile=="support_observer";
     if(source.contains("scope_policy")) {

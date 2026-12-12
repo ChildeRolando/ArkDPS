@@ -52,12 +52,14 @@ int main(){
  Context context{};context.invocation_id=77;context.parent_invocation_id=66;context.args_valid=3;context.entry_valid=3;
  context.args[0]=context.entry_refs[0]=0x1234;context.args[1]=context.entry_refs[1]=0x5678;
  auto snapshot=std::make_unique<Snapshot>();Memory memory;
+ lane->calls[1].planned_hp_omission=true; // Prior ordinary HP reused the slot.
  for(const auto phase:{Phase::entry,Phase::leave}){
   RecordHeader header{};header.ticket=88;header.invocation=77;header.parent=66;header.depth=2;header.active=2;
   header.publication_request=99;header.configuration_id=42;header.scope_revision=header.publication_revision=header.cold_revision=7;
   header.publication_captured=header.projection_candidate=true;header.parent_checkpoint_count=1;
   memory.reads=memory.foreign=0;
   capture_scope_point(*observer,phase,context,configs->pin(0),read_owned,&memory,*snapshot,header,lane.get(),true);
+  assert(!lane->calls[1].planned_hp_omission);
   assert(snapshot->error==Error::ok&&snapshot->field_count==3&&memory.reads==3&&!memory.foreign);
   assert(!header.publication_request&&!header.configuration_id&&!header.scope_revision&&!header.publication_revision&&!header.cold_revision);
   assert(header.scope_unavailable&&!header.publication_captured&&!header.projection_candidate&&!header.parent_checkpoint_count);

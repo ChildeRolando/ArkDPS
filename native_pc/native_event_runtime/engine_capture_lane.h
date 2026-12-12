@@ -3,6 +3,7 @@
 #include "capture_planned_span.h"
 #include "capture_spill_pool.h"
 #include "native_capture.h"
+#include "capture_descriptor.h"
 #include <windows.h>
 #include <array>
 #include <atomic>
@@ -78,6 +79,7 @@ struct RecordHeader {
     bool zero_finish_cold=false;
     // Mechanical capture policy only; it grants no shared scope or authority.
     bool support_local_scope=false;
+    std::uint8_t descriptor_version=0;
     std::uintptr_t return_address = 0;
     std::array<std::uint64_t, 16> args{};
     std::uint32_t hook_id = 0, thread_id = 0, lane = 0, depth = 0;
@@ -134,7 +136,9 @@ struct Lane {
     unsigned planned_timing_phase=0;
     Snapshot snapshot{};
     std::array<ParentCheckpoint,invocation_depth> parent_checkpoints{};
-    std::array<std::byte, record_capacity> scratch{};
+    static constexpr auto descriptor_capacity=max_segments*sizeof(descriptor::Range)
+        +max_fields*(sizeof(descriptor::State)+descriptor::attempt_size);
+    std::array<std::byte,descriptor_capacity> scratch{};
     // One producer writes this cache line; only worker reads diagnostic mirrors.
     struct alignas(64) ProducerCounts {
         std::atomic<std::uint64_t> records{0}, bytes{0}, peak_records{0}, peak_bytes{0}, uncertain_records{0};
@@ -326,10 +330,10 @@ public:
         }
         return found;
     }
-    bool publish(Lane& lane, const RecordHeader& header,std::size_t* encoded_bytes=nullptr) noexcept {
+    bool publish(Lane& lane, const RecordHeader& header,std::size_t* encoded_bytes=nullptr,bool compact=false) noexcept {
         if(encoded_bytes)*encoded_bytes=0;
         if (header.lane>=lane_count || lanes[header.lane].get()!=&lane) { poison(LaneFault::invalid_record); return false; }
-        return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_,&terminal_failure,encoded_bytes);
+        return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_,&terminal_failure,encoded_bytes,compact);
     }
     // No live snapshot belongs to an omitted boundary. Never inspect scratch
     // from a previous (possibly nested) capture here. Timestamp samples, full
@@ -367,7 +371,7 @@ public:
     static bool publish_to_lane(Lane& lane, const RecordHeader& input, std::atomic<unsigned>& failure,
                                 CaptureSpillPool* spill=nullptr,QueueFailureSnapshot* diagnostic=nullptr,
                                 std::atomic<unsigned>* diagnostic_state=nullptr,
-                                std::atomic<unsigned>* terminal_failure=nullptr,std::size_t* encoded_bytes=nullptr) noexcept {
+                                std::atomic<unsigned>* terminal_failure=nullptr,std::size_t* encoded_bytes=nullptr,bool compact=false) noexcept {
         if(encoded_bytes)*encoded_bytes=0;
         const auto& snapshot=lane.snapshot;
         bool keep_timestamp=false;
@@ -403,24 +407,28 @@ public:
         header.segment_count=snapshot.segment_count; header.field_count=snapshot.field_count;
         header.byte_count=snapshot.byte_count; header.error=snapshot.error;
         header.checkpoint=snapshot.checkpoint;
-        // A planned boundary without attachments already is the full wire record.
-        // Both destinations copy the header into owned storage before returning.
-        const void* payload=&header;
-        std::size_t offset=sizeof header;
-        if (!header.planned_hp_omission || header.parent_checkpoint_count || snapshot.segment_count
-            || snapshot.field_count || snapshot.byte_count) {
-            payload=lane.scratch.data();
-            std::memcpy(lane.scratch.data(), &header, sizeof header);
-            auto append=[&](const void* source, std::size_t size) {
-                std::memcpy(lane.scratch.data()+offset, source, size); offset+=size;
-            };
-            append(lane.parent_checkpoints.data(),header.parent_checkpoint_count*sizeof(ParentCheckpoint));
-            append(snapshot.segments.data(), snapshot.segment_count*sizeof(Segment));
-            append(snapshot.fields.data(), snapshot.field_count*sizeof(FieldState));
-            append(snapshot.bytes.data(), snapshot.byte_count);
+        // Header, parents and owned bytes are written directly into the
+        // destination ring. Only packed descriptors use the lane workspace.
+        header.descriptor_version=0;
+        const auto packed=compact ? descriptor::encode(snapshot,lane.scratch.data(),lane.scratch.size()) : 0;
+        CaptureQueue::Part parts[5];
+        std::size_t count=0,offset=0;
+        const auto append=[&](const void* data,std::size_t size) noexcept {
+            if(size){parts[count++]={data,size};offset+=size;}
+        };
+        append(&header,sizeof header);
+        append(lane.parent_checkpoints.data(),header.parent_checkpoint_count*sizeof(ParentCheckpoint));
+        if(packed) {
+            header.descriptor_version=descriptor::version;
+            append(lane.scratch.data(),packed);
+        } else {
+            append(snapshot.segments.data(),snapshot.segment_count*sizeof(Segment));
+            append(snapshot.fields.data(),snapshot.field_count*sizeof(FieldState));
         }
-        if (!lane.queue.push(header.ticket,payload,offset)
-            && !(spill && spill->try_push(lane.spill_owner_tag.load(std::memory_order_relaxed),header.ticket,payload,offset,&lane.spill_cursor))) {
+        append(snapshot.bytes.data(),snapshot.byte_count);
+        if (!lane.queue.push_parts(header.ticket,parts,count,offset)
+            && !(spill && spill->try_push_parts(lane.spill_owner_tag.load(std::memory_order_relaxed),
+                header.ticket,parts,count,offset,&lane.spill_cursor))) {
             unsigned empty=0;
             if(diagnostic&&diagnostic_state&&diagnostic_state->compare_exchange_strong(empty,1,std::memory_order_acq_rel)) {
                 diagnostic->ticket=header.ticket;diagnostic->lane=header.lane;diagnostic->attempted_bytes=offset;

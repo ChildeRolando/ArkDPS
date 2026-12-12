@@ -122,7 +122,82 @@ static void owned_header_only_records() {
     std::memcpy(&checkpoint,buffer.data()+sizeof h,sizeof checkpoint);
     assert(size==sizeof h+sizeof checkpoint && checkpoint.invocation==105 && checkpoint.checkpoint==17);
 }
+static void check_descriptor_transport() {
+    CaptureLanes manager({{1,1024},{2,1024}});
+    auto& lane=*manager.lanes[0];
+    lane.birth.store(89);
+    initialize(lane);
+    auto& s=lane.snapshot;
+    s.segment_count=2;
+    s.field_count=3;
+    s.segments[0]={0x11000,29,3,0,72,7,1};
+    s.segments[1]={0x22000,30,5,72,56,0,0};
+    s.fields[0]={29,3,Error::changed_guard,0,0,0,1,0,1,7,Guard::before,true};
+    s.fields[1]={30,5,Error::ok,1,0,0,0,1,2,0,Guard::none,false};
+    s.fields[2]={31,5,Error::field_unreadable,0xffff,0x3344,23,1,2,2,0,Guard::none,false};
+    lane.parent_checkpoints[0]={41,1,0};
+    const auto fields=s.fields[2];
+    const auto allocated=allocations.load();
+    std::size_t encoded=0;
+    for(unsigned i=1;i<=2;++i) {
+        auto h=header(lane,i);h.parent_checkpoint_count=1;
+        assert(manager.publish(lane,h,&encoded,true));
+        assert(encoded<sizeof h+sizeof(ParentCheckpoint)+2*sizeof(Segment)+3*sizeof(FieldState)+128);
+    }
+    assert(allocations.load()==allocated);
+    s.fields[2]={};s.segments[0]={};s.bytes.fill(std::byte{0});
+    for(unsigned i=1;i<=2;++i) {
+        const auto ready=manager.next_ready(i);
+        assert(ready && ready->source==(i==1?CaptureLanes::Source::private_lane:CaptureLanes::Source::spill_bank));
+        Lane* owner=nullptr;std::uint64_t ticket=0;std::size_t size=0;
+        assert(manager.try_pop(*ready,ticket,buffer.data(),buffer.size(),size,owner)==CaptureQueue::PopResult::popped);
+        RecordHeader h;std::memcpy(&h,buffer.data(),sizeof h);
+        assert(h.descriptor_version==descriptor::version && ticket==i && size==encoded);
+        ParentCheckpoint parent;std::memcpy(&parent,buffer.data()+sizeof h,sizeof parent);
+        assert(parent.invocation==41 && parent.checkpoint==1);
+        auto* data=buffer.data()+sizeof h+sizeof parent;
+        size-=sizeof h+sizeof parent;
+        std::array<std::byte,512> bad;
+        std::memcpy(bad.data(),data,size);
+        auto invalid=size;
+        assert(!descriptor::expand(bad.data(),size,invalid,2,3,128)); // insufficient expansion room
+        auto truncated=size-1;
+        assert(!descriptor::expand(bad.data(),bad.size(),truncated,2,3,128));
+        std::memcpy(bad.data(),data,size);
+        bad[size-129]=std::byte{255}; // unknown flags
+        assert(!descriptor::expand(bad.data(),bad.size(),invalid,2,3,128));
+        assert(descriptor::expand(data,512,size,2,3,128));
+        assert(size==2*sizeof(Segment)+3*sizeof(FieldState)+128);
+        Segment segments[2];FieldState states[3];
+        std::memcpy(segments,data,sizeof segments);
+        std::memcpy(states,data+sizeof segments,sizeof states);
+        assert(segments[0].address==0x11000 && segments[0].guard_id==7 && segments[0].checkpoint==1);
+        assert(segments[1].field_id==30 && segments[1].role==5 && segments[1].offset==72 && segments[1].size==56);
+        assert(states[0].guard==Guard::before && states[0].error==Error::changed_guard && states[0].required);
+        assert(states[1].id==30 && !states[1].required && states[1].final_segment==1);
+        assert(states[2].attempted_address==fields.attempted_address && states[2].attempted_size==23
+               && states[2].error==fields.error && states[2].final_segment==0xffff);
+        for(unsigned j=0;j<128;++j)assert(data[sizeof segments+sizeof states+j]==std::byte(j));
+    }
+    // Nonrepresentable checkpoints keep the complete legacy shape.
+    initialize(lane);
+    s.segments[0].checkpoint=16;
+    assert(manager.publish(lane,header(lane,3),&encoded,true));
+    assert(encoded==sizeof(RecordHeader)+sizeof(Segment)+sizeof(FieldState)+128);
+    consume(manager,3);
+    CaptureQueue q({2,9});
+    unsigned char bytes[]={1,2,3,4,5,6,7,8,9};
+    CaptureQueue::Part parts[]={{bytes,2},{bytes+2,5},{nullptr,0},{bytes+7,2}};
+    assert(!q.push_parts(1,parts,4,8) && !q.head_ticket());
+    assert(q.push(1,bytes,5));
+    std::size_t size;std::uint64_t ticket;
+    assert(q.try_pop(ticket,buffer.data(),9,size)==CaptureQueue::PopResult::popped);
+    assert(q.push_parts(2,parts,4,9));
+    assert(q.try_pop(ticket,buffer.data(),9,size)==CaptureQueue::PopResult::popped);
+    assert(size==9 && ticket==2 && !std::memcmp(buffer.data(),bytes,9));
+}
 int main(){
+ check_descriptor_transport();
  owned_header_only_records();
  static_assert(static_cast<unsigned>(LaneFault::queue_full)==4&&static_cast<unsigned>(LaneFault::publication_failure)==9);
  {
