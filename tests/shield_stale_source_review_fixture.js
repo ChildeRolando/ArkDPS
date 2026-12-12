@@ -1,9 +1,10 @@
 'use strict';
 const {run}=require('./event_probe_shield_native_chain_fixture');
 const Q=4294967296n;
-function unknownChild(api){
+function nestedChild(api,valid=false){
  const {f,call,role,target,actor,sp,container,animator,mode,containerValid}=api;
- const child=f.unit('char_1040_blaze2',21),modifier=f.alloc();
+ const child=f.unit('char_1040_blaze2',valid?20:21),modifier=f.alloc();
+ if(valid)f.write(child.add(0x10),f.ptr(0xc003000));
  f.write(child.add(0x148).readPointer(),actor.add(0x148).readPointer().readPointer());
  f.write(child.add(0x538).readPointer().add(0x6c),101);
  for(let i=0;i<0x98;i+=4)f.write(modifier.add(i),0);
@@ -27,9 +28,9 @@ function unknownChild(api){
 function report(name){
  if(name==='valid_control')return run('mixed',{owned:true,inspectStop:true});
  if(name==='source_getter_hotfix')return run('mixed',{owned:true,inspectStop:true,hotfix:{key:'Modifier',field:'__Hotfix0_get_source'}});
- if(name==='known_root_unknown_child')return run('mixed',{owned:true,skill:false,inspectStop:true,afterBuffs:unknownChild});
+ if(name==='known_root_unknown_child')return run('mixed',{owned:true,skill:false,inspectStop:true,afterBuffs:api=>nestedChild(api)});
  if(name==='stale_skill')return run('mixed',{owned:true,staleSource:true,inspectStop:true});
  return run('mixed',{owned:true,staleSource:true,skill:false,inspectStop:true});
 }
-module.exports={report};
+module.exports={report,nestedChild};
 if(require.main===module)process.stdout.write(JSON.stringify(report(process.argv[2]??'stale')));

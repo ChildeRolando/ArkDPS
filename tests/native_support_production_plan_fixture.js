@@ -9,6 +9,9 @@ const capabilities=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 const profile=process.argv[4]??'diagnostic';
 assert(['diagnostic','full','hp'].includes(profile));
 const core=profile==='hp';
+const group=process.argv.find(s=>s.startsWith('--edges='))?.slice('--edges='.length)??'all';
+assert(['all','apply','unit','output'].includes(group));
+const controls=group==='all'||group==='apply';
 const audit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};globalThis.__supportPlanAudit=audit;
 const compiled=Module.prototype._compile,target=path.resolve(__dirname,'event_probe_shield_total_fixture.js');
 Module.prototype._compile=function(source,filename){
@@ -78,15 +81,25 @@ Module.prototype._compile=function(source,filename){
 };
 let fixture;try{fixture=require('./event_probe_shield_native_chain_fixture');}finally{Module.prototype._compile=compiled;}
 const reports=[];
-for(const[name,options]of [['pure',{planAuditSupplement:true}],['mixed',{}],['negative',{}]]){
+if(controls)for(const[name,options]of [['pure',{planAuditSupplement:true}],['mixed',{}],['negative',{}]]){
  const report=fixture.run(name,{owned:true,newFlag:!core,diagnostics:profile==='diagnostic',...(profile==='diagnostic'?options:{})});
  assert(report.replay.complete.every(Boolean)&&report.replay.late_live_reads===0);
  reports.push({name,replay:report.replay,inputs:report.inputs,...(profile!=='diagnostic'?{mark:report.mark,batch:report.batch,events:report.events}:{})});
 }
 // Adversarial roots must not contaminate positive walk counts or costs.
 const faults={};
+const nested={};
 let outputControl;
 if(core){
+ const {nestedChild}=require('./shield_stale_source_review_fixture');
+ if(controls)for(const edge of ['none','apply','unknown_child_apply']){
+  globalThis.__supportPlanAudit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};
+  const {mark,events,replay,batch}=fixture.run('mixed',{owned:true,newFlag:false,diagnostics:false,skill:false,
+   afterBuffs:api=>nestedChild(api,true),
+   afterBody({label,args,f}){if(label===edge)f.write(args[1].add(8),args[1].add(8).readU32()+1);}
+  });
+  nested[edge]={mark,events,replay,batch};
+ }
  function fault(name,options,withOutput=false){
   globalThis.__supportPlanAudit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};
   if(withOutput){
@@ -102,17 +115,22 @@ if(core){
   else faults[name]={mark,events,replay,batch};
   return globalThis.__supportPlanAudit.observations;
  }
- for(const [name,options] of Object.entries({
+ if(controls)for(const [name,options] of Object.entries({
   stale:{staleSource:true},
   replaced:{hotfix:{key:'Modifier',field:'__Hotfix0_get_source'}},
   invalid:{beforeCall({label,args,f}){if(label==='apply')f.write(args[1].readPointer().add(0x10),f.ptr(0));}}
  }))fault(name,options);
  // A single contradictory observation on this same Modifier must survive
  // restoration before the next callback. Check the captured bytes directly.
- fault(null,{},true);
+ if(controls)fault(null,{},true);
+ const actorFields=['character_uid','entity_id','identity'];
  for(const edge of ['unit_entry','unit_leave','output_entry','output_leave','apply_leave']){
+  if(group!=='all'&&!edge.startsWith(group+'_'))continue;
   const withOutput=edge.startsWith('output_');
-  for(const field of ['cached_uid','fresh_uid','both_uids','candidate','unity','getter']){
+  // Unit leave owns the instance reference, without the CID and roster data.
+  const fields=['cached_uid','fresh_uid','both_uids','candidate','unity','getter','unity_change','class_change'];
+  if(edge!=='unit_leave')fields.push(...actorFields);
+  for(const field of fields){
    let restore;
    const changes=[];
    function change({args,f}){
@@ -136,6 +154,14 @@ if(core){
     if(field==='cached_uid'||field==='both_uids')set(mod.add(8),uid+1,4);
     if(field==='fresh_uid'||field==='both_uids')set(actor.add(0x18),uid+1,4);
     if(field==='unity')set(actor.add(0x10),f.ptr(0));
+    if(field==='unity_change')set(actor.add(0x10),f.ptr(0xc009000));
+    if(field==='class_change')set(actor,f.totalClasses.Entity);
+    if(field==='character_uid'||field==='identity')set(actor.add(0x538).readPointer().add(0x6c),101,4);
+    if(field==='entity_id'||field==='identity'){
+     const other=f.text('char_1040_blaze2');
+     f.write(other,actor.add(0x148).readPointer().readPointer());
+     set(actor.add(0x148),other);
+    }
     if(field==='getter')set(f.totalClasses.Modifier.add(0xb8).readPointer().add(0xe8),f.ptr(1));
     restore=()=>{for(const {address,original} of changes)f.write(address,original);restore=null;};
    }
@@ -149,6 +175,7 @@ if(core){
     ['apply_entry','unit_entry','unit_leave',...(withOutput?['output_entry','output_leave']:[]),'apply_leave']);
    assert.equal(new Set(rows.map(r=>r.args[1])).size,1);
    for(const row of rows){
+    if(row.label==='unit'&&row.phase==='leave'&&actorFields.includes(field))continue;
     const bytes=new Map();
     for(const block of row.memory)block.bytes.forEach((b,i)=>bytes.set(BigInt(block.address)+BigInt(i),b));
     for(const {address,size,replacement,original} of changes){
@@ -161,7 +188,7 @@ if(core){
  }
 }
 const observed=new Set(audit.observations.map(row=>row.name));
-fs.writeFileSync(process.argv[3],JSON.stringify({...(core?{faults,outputControl}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
+fs.writeFileSync(process.argv[3],JSON.stringify({...(core?{faults,outputControl,nested}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
  observations:audit.observations,reports,capture_failures:audit.capture_failures,
  missing_walks:audit.inventory.filter(row=>!observed.has(row.name)),
  scope:'Real production builder/finalizer; actual fixture pre-replay owned bytes. No missing bytes or native success facts are invented.'})+'\n');

@@ -216,7 +216,7 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
 
     node, binary, caps = walker
     fixture = tmp_path / 'hp.json'
-    subprocess.run([node, str(ROOT/'tests/native_support_production_plan_fixture.js'), str(caps), str(fixture), 'hp'],
+    subprocess.run([node, str(ROOT/'tests/native_support_production_plan_fixture.js'), str(caps), str(fixture), 'hp', '--edges=apply'],
                    cwd=ROOT, capture_output=True, timeout=45, check=True)
     inputs = json.loads(fixture.read_bytes())
     assert len(inputs['plans']) == 24
@@ -256,10 +256,61 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
     hit, _, _, hp, decision = resolve(output)
     assert hit['source'] == 'char_4082_qiubai' and (hp, decision.shield, decision.nominal) == (30, 10, 40)
 
-    transient = {f'{edge}_{field}' for edge in ('unit_entry', 'unit_leave', 'output_entry', 'output_leave', 'apply_leave')
-                 for field in ('cached_uid', 'fresh_uid', 'both_uids', 'candidate', 'unity', 'getter')}
-    assert set(inputs['faults']) == {'stale', 'replaced', 'invalid'} | transient
-    for name, rejected in inputs['faults'].items():
+    # Even a rejected frame travels in a sibling's commit. Its debit belongs
+    # to the target only. The other character retains the independent hit.
+    for edge, root_hp, child_hp in [('none', 30, 5), ('apply', 0, 5), ('unknown_child_apply', 30, 0)]:
+        report = inputs['nested'][edge]
+        assert report['mark']['error'] is None and report['mark']['atomic_hp_pending_frames'] == 0
+        assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
+        commit, = (e['proof']['atomic_hp_commit'] for e in report['events'] if e['kind'] == 'atomic_hp_commit')
+        target, = commit['targets']
+        assert target['verified'] is (edge == 'none')
+        assert target['total_hp_debit'] == 35 and target['unattributed_hp_debit'] == 35 - root_hp - child_hp
+        assert target['attributed_hp_debit'] == target['event_bound_hp_debit'] == root_hp + child_hp
+        observer, capture, _ = fixed_roster_consumer(report)
+        sample = capture.sample()
+        assert len(commit['frames']) == 2 and observer.acknowledged == report['mark']['sequence']
+        for frame, actor, amount in zip(commit['frames'], ('char_4082_qiubai', 'char_1040_blaze2'), (root_hp, child_hp)):
+            assert frame['hp_loss'] == amount and frame['source'] == (actor if amount else None)
+            assert (frame['source_character_uid'] is None) == (frame['event_sequence'] is None) == (amount == 0)
+        # Attribution alone is insufficient for a same-target HP certificate.
+        # The child has independent legacy HP evidence. The parent has only
+        # nominal and observed shield evidence if the child becomes unknown.
+        root = sample['rows']['char_4082_qiubai']['settled_damage']
+        child = sample['rows']['char_1040_blaze2']['settled_damage']
+        assert root['known_hp_damage'] == (30 if edge == 'none' else 0)
+        assert child['known_hp_damage'] == child_hp
+        assert root['hp_evidence']['unverified_hits'] == int(edge == 'unknown_child_apply')
+        assert child['hp_evidence']['legacy_complete_hits'] == int(edge == 'apply')
+        assert root['hp_evidence']['canonical_hits'] == child['hp_evidence']['canonical_hits'] == int(edge == 'none')
+        assert root['known_shield_damage'] == (10 if root_hp else 0)
+        assert root['observed_damage'] == (40 if root_hp else None)
+        assert child['observed_damage'] == (5 if child_hp else None)
+
+    _assert_source_rejections(inputs['faults'], ('apply_leave',), {'stale', 'replaced', 'invalid'})
+
+
+@pytest.mark.parametrize('group', ['unit', 'output'])
+def test_native_hp_callback_source_changes_cannot_reassign_cash(tmp_path, walker, group):
+    # Keep each owned VM replay group within the same bounded test process.
+    node, _, caps = walker
+    fixture = tmp_path / f'hp-{group}.json'
+    subprocess.run([node, str(ROOT/'tests/native_support_production_plan_fixture.js'), str(caps), str(fixture),
+                    'hp', f'--edges={group}'], cwd=ROOT, capture_output=True, timeout=45, check=True)
+    _assert_source_rejections(json.loads(fixture.read_bytes())['faults'], (f'{group}_entry', f'{group}_leave'))
+
+
+def _assert_source_rejections(faults, edges, initial=()):
+    from test_shield_stale_source_review import fixed_roster_consumer
+
+    expected = set(initial)
+    for edge in edges:
+        fields = ['cached_uid', 'fresh_uid', 'both_uids', 'candidate', 'unity', 'getter', 'unity_change', 'class_change']
+        if edge != 'unit_leave':
+            fields.extend(['character_uid', 'entity_id', 'identity'])
+        expected.update(f'{edge}_{field}' for field in fields)
+    assert set(faults) == expected
+    for name, rejected in faults.items():
         assert rejected['mark']['error'] is None and rejected['mark']['damage_settlement_unlocalized_unknown'], name
         assert all(rejected['replay']['complete']) and rejected['replay']['late_live_reads'] == 0
         assert not rejected['replay']['owned_read_failures'] and not rejected['replay']['projection_failures']

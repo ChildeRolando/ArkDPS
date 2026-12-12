@@ -130,9 +130,9 @@ function atomicReadSourceReference(modifier){
   if(candidate.isNull())return {status:'invalid',reason:'source_null',check:'source_null',candidate,cached,fresh:null,nativePresent:null};
   const klass=candidate.readPointer();
   if(klass.isNull()||!immutableClassLineage(klass).some(item=>item.equals(atomicSourceReferenceClasses.Entity)))return {...unavailable,check:'lineage_unavailable'};
-  const fresh=candidate.add(0x18).readU32(),nativePresent=!candidate.add(0x10).readPointer().isNull();
+  const fresh=candidate.add(0x18).readU32(),nativeObject=candidate.add(0x10).readPointer(),nativePresent=!nativeObject.isNull();
   const reason=cached!==fresh||fresh===0?'source_cached_uid':!nativePresent?'source_unity_invalid':null;
-  return {status:reason?'invalid':'valid',reason,check:reason??'valid',candidate,cached,fresh,nativePresent};
+  return {status:reason?'invalid':'valid',reason,check:reason??'valid',candidate,cached,fresh,nativePresent,nativeObject,klass};
  });return held?.available?held.value:{...unavailable,check:'reference_unavailable'};
 }
 function atomicUseSourceReference(call,modifier){
@@ -153,19 +153,32 @@ function atomicCheckHpSource(owner,reference){
  const opening=owner.atomicSourceReference;
  if(opening?.status!=='valid')return;
  if(reference?.status!=='valid'||reference.fresh!==opening.fresh||
-    reference.cached!==opening.cached||!opening.candidate.equals(reference.candidate))
+    reference.cached!==opening.cached||!opening.candidate.equals(reference.candidate)||
+    !opening.nativeObject.equals(reference.nativeObject)||!opening.klass.equals(reference.klass))
   owner.atomicSourceConflict=true;
 }
 function atomicBindHpSource(call,owner){
  if(!atomicHpCore||!owner)return;
  call.atomicSourceOwner=owner;
  atomicCheckHpSource(owner,call.atomicSourceReference);
+ if(owner.atomicSourceReference?.status==='valid'&&
+    (owner.source!==call.source||owner.sourceCharacterUid!==call.sourceCharacterUid))
+  owner.atomicSourceConflict=true;
  if(owner.atomicSourceConflict||owner.sourceReferenceUnknown)call.source=null;
 }
 function atomicCloseHpSource(call){
  const owner=call.tracksModifier?call:call.atomicSourceOwner;
  if(!owner||owner.atomicSourceReference?.status!=='valid')return;
- try{atomicCheckHpSource(owner,atomicReadSourceReference(call.mod));}
+ try{
+  const closing=atomicReadSourceReference(call.mod);
+  atomicCheckHpSource(owner,closing);
+  // OnTakeDamage owns only the reference on leave. Apply and output
+  // also own the entity ID and roster UID, distinct from the instance UID.
+  if(!owner.atomicSourceConflict&&!call.name.endsWith('.OnTakeDamage')&&
+     (entityId(closing.candidate)!==owner.source||
+      sourceCharacterUid(closing.candidate,owner.source)!==owner.sourceCharacterUid))
+   owner.atomicSourceConflict=true;
+ }
  catch(e){owner.atomicSourceConflict=true;}
 }
 function atomicSourceEndpoint(call,end){
@@ -4078,6 +4091,12 @@ function atomicFrameExit(scope,end){
  if(tx.stack.at(-1)===frame)tx.stack.pop();
  else tx.incompleteCause??='stack_order';
  const ledger=atomicFindTarget(tx,frame.targetId);
+ if(scope.atomicSourceConflict&&ledger){
+  // A sibling can still publish this root. Preserve the observed debit in
+  // the target balance, without naming an actor on the rejected frame.
+  ledger.unattributedHpDebit+=frame.atomicHpDebit;
+  frame.atomicHpDebit=0;frame.source=null;frame.sourceCharacterUid=null;
+ }
  if(ledger&&frame.postFinishTargetCid!==undefined){
   // A zero entry can be followed by a contradictory owned exit even if
   // the root's final HP returns to zero. Preserve that disagreement.
