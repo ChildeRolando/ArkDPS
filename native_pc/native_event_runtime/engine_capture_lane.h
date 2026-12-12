@@ -600,9 +600,11 @@ public:
     bool calls_quiescent() const noexcept {
         // The worker closes enabled before checking pins. An entry that has
         // already set a lane depth can then release its pin; its leave owns
-        // that lane until the last queue publish has completed.
+        // that lane until the last queue publish has completed. A filtered
+        // support call still has a pending leave that owns its lane index.
         return !entry_pins_.load(std::memory_order_seq_cst) && std::all_of(lanes.begin(),lanes.end(),[](const auto& lane) {
-            return lane->depth.load(std::memory_order_acquire)==0;
+            return lane->depth.load(std::memory_order_acquire)==0
+                && lane->suppressed_depth.load(std::memory_order_acquire)==0;
         });
     }
     // Worker only, with callback ingress closed and all admitted writers gone.

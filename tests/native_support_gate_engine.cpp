@@ -84,6 +84,12 @@ int main(int argc,char** argv){
   assert(outer.return_target>=4&&r.active==1&&r.activity_generation==original_activity&&r.lanes->reserved==0);
   const auto lane_index=outer.return_target-4;auto& physical=*r.lanes->lanes[lane_index];
   assert(physical.depth==0&&physical.suppressed_depth==1);
+  // A filtered observer keeps its owner until leave, even if queue recovery
+  // closes ingress while no ordinary invocation or payload is pending.
+  r.lanes->enabled.store(false);
+  assert(!r.lanes->calls_quiescent()&&!r.lanes->reset_quiescent_owners());
+  assert(physical.owner.load()==GetCurrentThreadId());
+  r.lanes->enabled.store(true);
   arkdps_on_enter(ordinary,&child);assert(child.return_target==1&&r.active==2&&physical.depth==1);
   ReturnFrame returned{};arkdps_on_leave(&returned,child.return_target);
   assert(r.active==1&&physical.depth==0&&physical.suppressed_depth==1&&r.lanes->reserved==2);
@@ -97,6 +103,7 @@ int main(int argc,char** argv){
   assert(!sample_checkpoint(r,1,counted,&reads)&&reads.count==0&&!r.sampling_cut_pending);
   const auto child_activity=r.activity_generation.load();arkdps_on_leave(&returned,outer.return_target);
   assert(r.active==0&&physical.suppressed_depth==0&&r.activity_generation==child_activity&&r.lanes->reserved==2);
+  assert(r.lanes->calls_quiescent());
   assert(r.closed_ticket==0&&r.processed_ticket==0&&r.lanes->failure==0);
   const bool held=mode=="suppressed_held";
   if(held){assert(!sample_checkpoint(r,1,counted,&reads)&&reads.count>0&&r.sampling_cut_pending);set_frame(clock,40);}

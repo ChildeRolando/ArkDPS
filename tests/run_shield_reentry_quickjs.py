@@ -8,8 +8,16 @@ import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--output',type=Path,required=True);parser.add_argument('--legacy-source',type=Path)
+parser.add_argument('--stage',type=Path,help='Pinned patched QuickJS stage from the current native build')
 args=parser.parse_args();OUT=args.output.resolve();OUT.mkdir(parents=True,exist_ok=True)
-native=ROOT/'native_pc/native_event_runtime';stage=ROOT/'runtime/atomic-ledger-dev30-offline/native-build-v2/cached-stage'
+native=ROOT/'native_pc/native_event_runtime'
+if args.stage:
+    stage=args.stage.resolve()
+else:
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from native_ledger_quickjs import native_ledger_stage
+    stage=native_ledger_stage(OUT)
 assert sha256((stage/'json.hpp').read_bytes()).hexdigest()=='9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6'
 runtime=(ROOT/'event_probe_runtime.js').read_text(encoding='utf-8')
 def extract(start,end):return runtime[runtime.index(start):runtime.index(end,runtime.index(start))]

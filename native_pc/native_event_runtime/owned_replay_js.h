@@ -585,7 +585,7 @@ inline JSValue group_status(JSContext* c,JSValueConst,int count,JSValueConst* ar
         return owner.js_exception?JS_EXCEPTION:JS_NewUint32(c,0);
     }
     std::size_t length=0;const auto* name=JS_ToCStringLen(c,&length,args[0]);
-    if(!name){conversion_exception();return JS_EXCEPTION;}
+    if(!name){conversion_exception(c,ConversionOperation::role_string);return JS_EXCEPTION;}
     if(!owner.role_index.ensure(*owner.roles)){JS_FreeCString(c,name);error(capture::Error::invalid_plan);return JS_NewUint32(c,0);}
     const auto role_id=owner.role_index.find(*owner.roles,std::string_view(name,length));
     JS_FreeCString(c,name);

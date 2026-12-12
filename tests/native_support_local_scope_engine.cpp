@@ -3,7 +3,8 @@
 #include "native_support_gate_engine.cpp"
 #undef main
 
-int main(){try{
+int main(int argc, char** argv){try{
+ if(argc>1)return original_support_gate_main(argc,argv);
  auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
  CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};r.lanes=std::make_unique<CaptureLanes>(limits);
  arkdps::owned_js::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);});
@@ -38,23 +39,34 @@ int main(){try{
  ReturnFrame returned{};arkdps_on_leave(&returned,child.return_target);arkdps_on_leave(&returned,outer.return_target);
  assert(r.lanes->reserved==4&&r.active==0&&!r.lanes->failure);
  unsigned replayed=0,local_records=0,rejected=0;std::size_t length=0;
+ // A malformed claim permanently poisons its queue. Keep the controls and
+ // negative cases on different lanes so a rejected input cannot enter replay.
+ auto quarantine=std::make_unique<CaptureLanes>(limits);
  while(pop_replay_record(length)){
   RecordHeader h;std::memcpy(&h,r.consume_buffer.data(),sizeof h);
   assert(!h.capture_concurrent&&h.mode_epoch==h.scope_mode_epoch);
+  const auto reject=[&](RecordHeader bad){
+   auto copy=r.consume_buffer;std::memcpy(copy.data(),&bad,sizeof bad);bool failed=false;
+   r.lanes.swap(quarantine);
+   try{decode_replay_record_header(copy.data(),length,h.ticket);}catch(const std::exception&){failed=true;}
+   assert(failed&&r.lanes->failure==static_cast<unsigned>(LaneFault::replay_structure));
+   assert(r.lanes->terminal_failure==static_cast<unsigned>(LaneFault::replay_structure));
+   r.lanes.swap(quarantine);
+   quarantine->failure=0;quarantine->terminal_failure=0;++rejected;
+  };
   if(h.support_local_scope){
    ++local_records;assert(h.hook_id==1&&h.depth==2&&h.parent&&h.scope_unavailable&&!h.configuration_id&&!h.scope_revision&&h.field_count==3);
    assert(!h.publication_request&&!h.publication_revision&&!h.cold_revision&&!h.parent_checkpoint_count);
-   const auto reject=[&](RecordHeader bad){auto copy=r.consume_buffer;std::memcpy(copy.data(),&bad,sizeof bad);bool failed=false;try{decode_replay_record_header(copy.data(),length,h.ticket);}catch(const std::exception&){failed=true;}assert(failed);++rejected;};
    {auto bad=h;bad.support_local_scope=false;reject(bad);} {auto bad=h;bad.hook_id=0;reject(bad);}
    {auto bad=h;bad.scope_unavailable=false;reject(bad);} {auto bad=h;bad.configuration_id=1;reject(bad);}
    {auto bad=h;bad.scope_revision=1;reject(bad);} {auto bad=h;bad.publication_revision=1;reject(bad);}
    {auto bad=h;bad.cold_revision=1;reject(bad);} {auto bad=h;bad.publication_request=1;reject(bad);}
    {auto bad=h;bad.publication_captured=true;reject(bad);} {auto bad=h;bad.projection_candidate=true;reject(bad);}
    {auto bad=h;bad.zero_finish_cold=true;reject(bad);} {auto bad=h;bad.planned_hp_omission=true;reject(bad);}
-  }else {auto bad=h;bad.support_local_scope=true;auto copy=r.consume_buffer;std::memcpy(copy.data(),&bad,sizeof bad);bool failed=false;try{decode_replay_record_header(copy.data(),length,h.ticket);}catch(const std::exception&){failed=true;}assert(failed);++rejected;}
+  }else {auto bad=h;bad.support_local_scope=true;reject(bad);}
   replay_record(r.consume_buffer.data(),length);++replayed;
  }
- assert(replayed==4&&local_records==2&&r.processed_ticket==4&&r.closed_ticket==4&&!r.lanes->failure&&r.fatal.empty());
+ assert(rejected==26&&replayed==4&&local_records==2&&r.processed_ticket==4&&r.closed_ticket==4&&!r.lanes->failure&&r.fatal.empty());
  script(c,"if(localSeen!==2||parentSeen!==2)throw Error('missing actual callbacks');let rejected=0;function wire(flags,slot){const b=new ArrayBuffer(176),v=new DataView(b);v.setUint32(20*8,flags,true);if(slot!==undefined)v.setUint32(slot*8,1,true);return b;}if(__arkdpsPackedCaptureRecord(wire(9)).facts.support_local_scope!==true)throw Error('local bit lost');if(__arkdpsPackedCaptureRecord(wire(1)).facts.support_local_scope!==false)throw Error('legacy bit changed');for(const b of [wire(8),wire(13),wire(17),wire(9,6),wire(9,9),wire(9,10),wire(9,11),wire(9,21)]){let failed=false;try{__arkdpsPackedCaptureRecord(b);}catch(e){failed=true;}if(!failed)throw Error('invalid local packed claims accepted');rejected++;}if(rejected!==8)throw Error('wire rejection count');");
  std::cout<<"PASS_ACTUAL_SUPPORT_LOCAL_SCOPE ingress=4 local=2 native_negative="<<rejected<<" packed_negative=8; native owned QuickJS clocks/body, topology and legacy facts\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 3;}}

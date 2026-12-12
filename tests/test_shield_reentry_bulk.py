@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from native_ledger_quickjs import native_ledger_stage
+
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -87,11 +89,11 @@ def test_bad_length_then_bad_content_in_one_vm_retains_both_first_refusals(repor
     assert witnesses[1]['facts']['requested_role']=='support.reentry_depth'
 
 
-def test_real_quickjs_owned_reentry_reduces_calls_without_changing_any_byte(tmp_path):
-    stage=ROOT/'runtime/atomic-ledger-dev30-offline/native-build-v2/cached-stage'
-    if not shutil.which('g++')or not all((stage/f'object-{i}.o').is_file()for i in range(5)):
-        pytest.skip('requires existing compiler and pinned cached QuickJS objects; no download')
-    run=subprocess.run([sys.executable,str(ROOT/'tests/run_shield_reentry_quickjs.py'),'--output',str(tmp_path)],
+def test_real_quickjs_owned_reentry_reduces_calls_without_changing_any_byte(tmp_path,tmp_path_factory):
+    if not shutil.which('g++'):
+        pytest.skip('requires existing compiler; no download')
+    stage = native_ledger_stage(tmp_path_factory.getbasetemp())
+    run=subprocess.run([sys.executable,str(ROOT/'tests/run_shield_reentry_quickjs.py'),'--output',str(tmp_path),'--stage',str(stage)],
                        cwd=ROOT,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=90)
     assert run.returncode==0,run.stdout+run.stderr
     receipt=json.loads((tmp_path/'receipt.json').read_text(encoding='utf-8'))
