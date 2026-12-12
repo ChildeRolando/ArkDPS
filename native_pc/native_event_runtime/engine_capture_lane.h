@@ -743,4 +743,31 @@ inline bool capture_read(void*, std::uintptr_t address, void* target, std::size_
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), target, bytes, &actual)
         && actual==bytes;
 }
+
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+extern "C" int arkdps_observed_page_copy(void*, const void*, SIZE_T) noexcept;
+
+// x64 Windows uses 4 KiB base pages. Tags live only until this particular
+// capture_scope_point returns. They never hold bytes or authorize an unguarded
+// load. Every field, including each closing guard, is read live in plan order.
+struct ObservedPages {
+    std::uintptr_t tags[64];
+    static bool read(void* state, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
+        constexpr std::size_t page_size = 4096;
+        if (address < 65536 || address > UINTPTR_MAX - bytes || !bytes || bytes > 256 ||
+            (address & (page_size - 1)) + bytes > page_size)
+            return capture_read(nullptr, address, target, bytes);
+        const auto page = address >> 12;
+        auto& tag = static_cast<ObservedPages*>(state)->tags[(page ^ (page >> 6)) & 63];
+        if (tag == page) {
+            if (arkdps_observed_page_copy(target, reinterpret_cast<const void*>(address), bytes)) return true;
+            tag = 0;
+            return false;
+        }
+        if (!capture_read(nullptr, address, target, bytes)) return false;
+        tag = page;
+        return true;
+    }
+};
+#endif
 } // namespace arkdps::capture

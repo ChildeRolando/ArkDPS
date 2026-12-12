@@ -109,6 +109,15 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 const CaptureConfiguration* config,
                                 ReadMemory reader, void* user,
                                 Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+    ObservedPages observed;
+    if (lane && reader == capture_read && !user && !base.hp_profile && base.plan->field_count >= 4 &&
+        !base.support_observer && !base.diagnostic_observer && phase != Phase::checkpoint) {
+        observed = {};
+        reader = ObservedPages::read;
+        user = &observed;
+    }
+#endif
     header.support_local_scope=base.support_local_scope;
     if(base.diagnostic_observer||base.support_observer) {
         // A reused call slot can still carry an earlier empty HP entry.

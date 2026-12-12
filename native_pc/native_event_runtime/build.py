@@ -139,6 +139,17 @@ def native_c_flags(quickjs, minhook_include):
             '-DCONFIG_VERSION="2025-09-13"', '-I', str(quickjs), '-I', str(minhook_include)]
 
 
+def compile_observed_page(source, obj, cpp, compiler='clang'):
+    clang = which(compiler)
+    if not clang:
+        raise ValueError(f'Clang is required for the bounded Windows read helper: {compiler}')
+    flags = ['--target=x86_64-w64-windows-gnu', '-std=c11', '-O2', '-ffreestanding',
+             '-fms-extensions', '-fexceptions', '-fasync-exceptions']
+    run([clang, *flags, '--sysroot=' + str(Path(cpp).resolve().parents[1]),
+         '-c', str(source), '-o', str(obj)], check=True)
+    return dict(kind='callback_local_seh', flags=flags)
+
+
 def compile_thread_birth_tls(source, obj, compiler='clang'):
     clang = which(compiler)
     if not clang:
@@ -168,7 +179,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compile
                         'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h',
                         'capture_queue.h', 'capture_descriptor.h', 'capture_planned_span.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
                         'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                        'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
+                        'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'observed_page.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
         snapshots = {name: (SOURCE / name).read_bytes() for name in source_files}
         for name, contents in snapshots.items():
             (stage / name).write_bytes(contents)
@@ -206,6 +217,9 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compile
         tls_object = stage / 'thread_birth_tls.o'
         tls_backend = compile_thread_birth_tls(stage / 'thread_birth_tls.c', tls_object, tls_compiler)
         objects.append(str(tls_object))
+        read_object = stage / 'observed_page.o'
+        read_backend = compile_observed_page(stage / 'observed_page.c', read_object, cpp, tls_compiler)
+        objects.append(str(read_object))
         cflags = native_c_flags(quickjs, minhook / 'include')
         c_sources = quickjs_c_sources(quickjs)
         c_sources += [minhook / 'src' / name for name in ('buffer.c', 'hook.c', 'trampoline.c', 'hde/hde64.c')]
@@ -215,6 +229,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compile
             objects.append(str(obj))
         binary = stage / output.name
         run([cpp, '-std=c++17', '-O2', '-Wall', '-Wextra', '-shared', '-static', '-DARKDPS_NATIVE_THREAD_BIRTH_TLS=1',
+             '-DARKDPS_OBSERVED_PAGE_READ=1',
              '-I', str(stage), '-isystem', str(public_headers), '-I', str(minhook / 'include'),
              str(stage / 'engine.cpp'), str(stage / 'native_capture.cpp'), str(stage / 'server.cpp'), *objects,
              '-lpsapi', '-ladvapi32', '-lwinpthread', '-lm', '-o', str(binary)], env=env, check=True)
@@ -225,7 +240,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compile
             'nlohmann-json-LICENSE.MIT': artifacts['nlohmann-json-LICENSE.MIT'],
         }
         manifest = dict(protocol=1, provider='arkdps-native-hooks', sha256=sha256(binary.read_bytes()).hexdigest(),
-                        thread_birth_cache=tls_backend,
+                        thread_birth_cache=tls_backend, callback_reader=read_backend,
                         dependencies=[dict(file=name, url=url, sha256=digest) for name, url, digest in ARCHIVES + JSON_FILES],
                         licenses={name: sha256(data).hexdigest() for name, data in licenses.items()},
                         sources={name: sha256(contents).hexdigest() for name, contents in snapshots.items()})
