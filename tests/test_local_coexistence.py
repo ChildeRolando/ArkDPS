@@ -65,7 +65,7 @@ def test_sandbox_leave_rejects_false_or_stale_acknowledgements(tmp_path, case):
     if case == 'unconsumed_request':
         (tmp_path / 'BetterBattle.request').write_text('leave\n')
     if case == 'partial_snapshot':
-        (tmp_path / 'BetterBattle.status').write_text('ok=1\n已离开本地战斗，返回 HOME\nbattle=0')
+        (tmp_path / 'BetterBattle.status').write_text('ok=1\n已离开本地战斗，返回 HOME\nbattle=0', encoding='utf-8')
     assert coexistence.sandbox_leave_after(tmp_path, 100) is None
 
 
