@@ -104,7 +104,10 @@ def desktop_package_runner():
 
 
 def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None, *, product_icon=None):
+    # Preserve the actual source identity before the generic runtime fixture stubs git.
+    head = RUN(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     env = fake_build_environment(tmp_path, monkeypatch)
+    monkeypatch.setattr(package, 'candidate_head', lambda source: head)
     if product_icon is not None:
         (env.root / 'assets/arkdps.ico').write_bytes(product_icon)
     # Execute the shipped reader after extraction, not an empty fixture module.
@@ -1448,8 +1451,13 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
         (donor / 'collector/assets/new/normal.png').write_bytes(b'corrupt local atlas')
     full = output / package.archive_name(release['version'], True)
     layered = output / package.update_archive_name(full.name)
+    candidate_head = RUN(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    assert release['head'] == candidate_head
     with zipfile.ZipFile(full) as archive, zipfile.ZipFile(layered) as delta:
         assert archive.read('ArkDPS/metadata/release.json') == delta.read('ArkDPS/metadata/release.json')
+        for source in (archive, delta):
+            notes = json.loads(source.read('ArkDPS/' + package.release_notes.NOTES_PATH))
+            assert notes['target']['head'] == candidate_head and notes['target']['version'] == release['version']
         for name, digest in release['files'].items():
             assert sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
         assert 'ArkDPS/collector/game-assets-build.json' in delta.namelist()
@@ -1487,6 +1495,7 @@ print(json.dumps(dict(version=library.version, unit=library.resolve_unit(sys.arg
     assert restarted.resolve_unit(OPERATOR) == selected.resolve_unit(OPERATOR)
     assert restarted.resolve_stage(STAGE) == selected.resolve_stage(STAGE)
     (tmp_path / 'receipt.json').write_text(json.dumps(dict(scenario=change,
+        source_head=candidate_head,
         scope='owned-runtime ZIPs and real headless updater/readers; no game or desktop input',
         asset_version=restarted.version, full_sha256=package.digest(full),
         update_sha256=package.digest(layered), reused=reuse, reader_exit=result.returncode,

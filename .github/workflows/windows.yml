@@ -15,8 +15,12 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 35
+    env:
+      ARKDPS_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ARKDPS_CANDIDATE_SHA }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10.10'
@@ -45,7 +49,7 @@ jobs:
       - name: Verify the Windows candidate and its release notes
         run: |
           $manifest = Get-ChildItem runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json | Get-Content -Raw | ConvertFrom-Json
-          python tools/verify_windows_release.py verify-candidate --directory runtime/ci-build --version $manifest.version --head $env:GITHUB_SHA
+          python tools/verify_windows_release.py verify-candidate --directory runtime/ci-build --version $manifest.version --head $env:ARKDPS_CANDIDATE_SHA
       - name: Verify ArkPie native engine recovery boundaries
         id: arkpie_engine_audit
         if: github.event_name == 'workflow_dispatch' && inputs.arkpie_recovery_validation
@@ -59,7 +63,7 @@ jobs:
           if ($packages.Count -ne 1) { throw 'Expected one full portable candidate ZIP.' }
           $failed = @()
           foreach ($suite in 'terminal-handoff', 'shutdown-receipts', 'queue-recovery', 'transport-recovery', 'replay-recovery') {
-            python -B tools/ci_windows_native_validation.py --suite $suite --fixture . --fixture-sha $env:GITHUB_SHA --candidate . --candidate-sha $env:GITHUB_SHA --package $packages[0].FullName --output "runtime/ci-recovery-validation/$suite"
+            python -B tools/ci_windows_native_validation.py --suite $suite --fixture . --fixture-sha $env:ARKDPS_CANDIDATE_SHA --candidate . --candidate-sha $env:ARKDPS_CANDIDATE_SHA --package $packages[0].FullName --output "runtime/ci-recovery-validation/$suite"
             if ($LASTEXITCODE -ne 0) { $failed += $suite }
           }
           if ($failed.Count) { throw "Packaged ArkPie recovery failed: $($failed -join ', ')" }
@@ -91,15 +95,17 @@ jobs:
           $fridaServerLicense = (Get-ChildItem runtime/ci-build/inputs-*/frida-server-COPYING.txt).FullName
           python tools/package_windows.py --output runtime/ci-update-target --version 999.0.0 --test-release-notes --python-zip $pythonZip --frida-wheel $fridaWheel --frida-server $fridaServer --frida-server-license $fridaServerLicense --native-hook-cache runtime/native-hook-cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/verify_windows_release.py verify-candidate --directory runtime/ci-update-target --version 999.0.0 --head $env:GITHUB_SHA --test-release-notes
+          python tools/verify_windows_release.py verify-candidate --directory runtime/ci-update-target --version 999.0.0 --head $env:ARKDPS_CANDIDATE_SHA --test-release-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $target = Get-ChildItem runtime/ci-update-target/ArkDPS-*-win-x64.zip
           $layered = Get-ChildItem runtime/ci-update-target/ArkDPS-*-win-x64-update.zip
           python acceptance/verify_hot_update.py $base.FullName $target.FullName --layered-target $layered.FullName --legacy-source $legacy.FullName --output runtime/update-validation
+      - name: Join update system candidate evidence
+        run: python tools/verify_update_system.py --base-directory runtime/ci-build --target-directory runtime/ci-update-target --hot-update runtime/update-validation/receipt.json --regression runtime/ci-regression --head $env:ARKDPS_CANDIDATE_SHA --output runtime/update-system/receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-wpf-candidate-${{ github.sha }}
+          name: windows-wpf-candidate-${{ env.ARKDPS_CANDIDATE_SHA }}
           path: |
             runtime/ci-build/*.zip
             runtime/ci-build/*.sha256
@@ -112,6 +118,13 @@ jobs:
             runtime/ci-regression/test_zip_update_uses_target_ha*/python-reader.*.txt
             runtime/ci-regression/test_zip_update_uses_target_ha*/installed-target.png
             runtime/ci-regression/test_zip_update_uses_target_ha*/output/*.game-assets.json
+            runtime/ci-regression/test_zip_update_uses_target_ha*/output/*.zip
+            runtime/ci-regression/test_joint_candidate_receipts*/
+            runtime/update-system/
+            runtime/ci-update-target/*.zip
+            runtime/ci-update-target/*.sha256
+            runtime/ci-update-target/*-release-notes.json
+            runtime/ci-update-target/*-release-body.md
             runtime/ci-build/ArkDPS-win-x64-*/metadata/release.json
             runtime/ci-recovery-validation/
             runtime/ci-native-engine-audit/**/*.log
@@ -124,9 +137,13 @@ jobs:
             runtime/wpf-source/
             runtime/package-validation/
             runtime/update-validation/receipt.json
+            runtime/update-validation/*/recovery_replacement/
+            runtime/update-validation/*/recovery_lower_target/
             runtime/update-validation/*/process-*.json
             runtime/update-validation/*/process-*.json.interrupted
             runtime/update-validation/*/process-*.notes.png
+            runtime/update-validation/*/process-*.preview.png
+            runtime/update-validation/*/process-*.offline-notes.png
             runtime/update-validation/*/process-*.recovery-notes.png
             runtime/update-validation/*/package/ArkDPS/collector/runtime/upgrade-history.json
             runtime/update-validation/*/package/ArkDPS/collector/runtime/wpf-update.log
