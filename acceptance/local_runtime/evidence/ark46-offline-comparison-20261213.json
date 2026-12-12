@@ -1,0 +1,946 @@
+{
+  "schema": 1,
+  "issue": "ARK-46",
+  "kind": "offline_startup_and_replay_clock_comparison",
+  "date_utc": "2026-12-12T16:57:49.801169+00:00",
+  "baseline_commit": "9df4f32b93143222224dae22264593ea8e9a1d2d",
+  "status": "offline_work_complete_real_4p_blocked",
+  "game_launches_this_turn": 0,
+  "uac_prompts_this_turn": 0,
+  "timeout_changes_this_turn": false,
+  "system_security_changes_this_turn": false,
+  "startup": {
+    "schema": 1,
+    "kind": "offline_startup_receipt_comparison",
+    "reference_run": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+    "runs": [
+      {
+        "run_id": "e72cfbd2-fb21-45c7-9161-bd56c7429f44",
+        "pid": 35796,
+        "birth_utc": "2026-12-12T15:17:11.4456288Z",
+        "exit_utc": "2026-12-12T15:17:32.7600072Z",
+        "root_lifetime_ms": 21314.3784,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          343.4336
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 211000.253,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": "minimal",
+        "preload_order": "concurrent",
+        "declared_framework_plugins": [
+          "betterbattle.dll",
+          "web_bridge.dll"
+        ],
+        "framework_phase_policy": "with-client",
+        "script_stage": "session.create_script",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": true,
+          "elapsed_ms": 20000
+        },
+        "error_type": "OperationCancelledError",
+        "sdk_runtime_ready": false,
+        "sdk_event_count": 0,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "7987f988391500a2e60c1498745417523962e0f9df8f2e7871f5520bc7251b97",
+          "sdk-route-summary.json": "4d24eeaa630e6a7dd9afc8b7938d96ac8e51a95b415b94158e888f11b8a2ab31",
+          "private/host-bootstrap.json": "8a576075ef6c44d8198a8e67f3400b7468c390f797355eb624ab536bd4bcdd49",
+          "private/host-process-check.json": "b13caf77e3dfd28e05af9eddab476fa93a20a9b422adf6636a195fe5fd6c004e"
+        },
+        "service_receipt_sha256": "5deaa5f49b8817ef6ffc2cacd3b432d285e03cccea566dac65237bf00913e176",
+        "recorded_rounds": 0,
+        "framework_ready_recorded": true,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": true,
+          "framework_files": true,
+          "gadget_files": true,
+          "candidate_archive": true,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [],
+        "added_collector_files": [],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [
+          45352
+        ],
+        "known_residual_already_cleared": []
+      },
+      {
+        "run_id": "16d2418e-aee6-4569-af50-be6ac2fe819e",
+        "pid": 50944,
+        "birth_utc": "2026-12-12T15:09:18.1917350Z",
+        "exit_utc": "2026-12-12T15:09:39.3651777Z",
+        "root_lifetime_ms": 21173.4427,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          315.8431
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 202613.08399999997,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": "minimal",
+        "preload_order": "concurrent",
+        "declared_framework_plugins": [
+          "betterbattle.dll",
+          "web_bridge.dll"
+        ],
+        "framework_phase_policy": "with-client",
+        "script_stage": "session.create_script",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": true,
+          "elapsed_ms": 20000
+        },
+        "error_type": "OperationCancelledError",
+        "sdk_runtime_ready": false,
+        "sdk_event_count": 0,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "c1a50f4c410bbceee812822e058beb98785c0250aa54785f66ae4bfdb79a51b1",
+          "sdk-route-summary.json": "4fe60452250c0d3d6ae115a2bfcf9bd266c3507a771c84cacb665332a881575f",
+          "private/host-bootstrap.json": "ee70f87bb4f5778b82abaab69cec05376812f060cb11cff394d1ff5dc1db73de",
+          "private/host-process-check.json": "c9574efe5f8bd71189ffe9a12529dc0f0aa8884d79b9b0a8fa4146c547aa9ed8"
+        },
+        "service_receipt_sha256": "7a6a4a03815759ab4f775397ef43aca7bb1ebf71180cbb01398b421e68f33ac2",
+        "recorded_rounds": 0,
+        "framework_ready_recorded": true,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": false,
+          "framework_files": true,
+          "gadget_files": true,
+          "candidate_archive": true,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [
+          "collector/acceptance/local_runtime/coexistence.py"
+        ],
+        "added_collector_files": [],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [
+          45352
+        ],
+        "known_residual_already_cleared": []
+      },
+      {
+        "run_id": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+        "pid": 55412,
+        "birth_utc": "2026-12-12T15:19:58.7078441Z",
+        "exit_utc": "2026-12-12T15:21:49.8879008Z",
+        "root_lifetime_ms": 111180.0567,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          349.5196
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 335626.368,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": "minimal",
+        "preload_order": "concurrent",
+        "declared_framework_plugins": [
+          "betterbattle.dll",
+          "web_bridge.dll"
+        ],
+        "framework_phase_policy": "with-client",
+        "script_stage": "watcher_armed_wait",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": false,
+          "elapsed_ms": 171
+        },
+        "error_type": null,
+        "sdk_runtime_ready": true,
+        "sdk_event_count": 168,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "26deb47940124edb23c05f6b78e503c6c0f9df164e0265d1753bde5e91e517b6",
+          "sdk-route-summary.json": "983aca302fdba5353e5a13f78a254ea6bd40992ea95ed3a4d1d187c7b2300bea",
+          "private/host-bootstrap.json": "067fcae56ea1a27c79760ebc59290a9eb6562f23b07571e7f4b28f7ce5914f38",
+          "private/host-process-check.json": "12af35800643866817ca16fd0d5d3b9ad134088404b2deb0238df80c2247c7e0"
+        },
+        "service_receipt_sha256": "4329ac7a0a1f8b52982ff6d4d23d36fb81647df478fb8199dbc4e1e732328e01",
+        "recorded_rounds": 2,
+        "framework_ready_recorded": true,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": true,
+          "framework_files": true,
+          "gadget_files": true,
+          "candidate_archive": true,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [],
+        "added_collector_files": [],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [
+          45352
+        ],
+        "known_residual_already_cleared": []
+      },
+      {
+        "run_id": "d4b04684-24c9-4e41-b715-f3ec8631928a",
+        "pid": 6164,
+        "birth_utc": "2026-12-12T15:17:44.0007511Z",
+        "exit_utc": "2026-12-12T15:19:35.7766921Z",
+        "root_lifetime_ms": 111775.941,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          334.3025
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 232504.549,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": "statistics",
+        "preload_order": "concurrent",
+        "declared_framework_plugins": [
+          "betterbattle.dll",
+          "damage_meter.dll",
+          "web_bridge.dll"
+        ],
+        "framework_phase_policy": "with-client",
+        "script_stage": "watcher_armed_wait",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": false,
+          "elapsed_ms": 172
+        },
+        "error_type": null,
+        "sdk_runtime_ready": true,
+        "sdk_event_count": 168,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "ea09aaaf67e914555754b45fb8d0e34e220c7224a7e63a99258768085480506f",
+          "sdk-route-summary.json": "7e059bb901ab58154e88740b084b3e77e9cfbc257a00e5ae1c6ee94ff52d5592",
+          "private/host-bootstrap.json": "c51ddce50d47f278b9eea739bbe4bedaaa39fd1ff5d9b237888ed3459f4cc636",
+          "private/host-process-check.json": "13b6aa67583e266dbb3d82ca6c283276f4aab479b6be4e422bb3c5ecb9f7c92b"
+        },
+        "service_receipt_sha256": "42d5c70053744e4b91ff4c080d0217feea16074fb4127674dec503884010f324",
+        "recorded_rounds": 2,
+        "framework_ready_recorded": true,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": true,
+          "framework_files": false,
+          "gadget_files": true,
+          "candidate_archive": true,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [],
+        "added_collector_files": [],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [
+          45352
+        ],
+        "known_residual_already_cleared": []
+      },
+      {
+        "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+        "pid": 7648,
+        "birth_utc": "2026-12-12T15:51:32.3194276Z",
+        "exit_utc": "2026-12-12T15:51:53.3768578Z",
+        "root_lifetime_ms": 21057.4302,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          306.8538
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 23928.484999999997,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": null,
+        "preload_order": null,
+        "declared_framework_plugins": [],
+        "framework_phase_policy": null,
+        "script_stage": "session.create_script",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": true,
+          "elapsed_ms": 20016
+        },
+        "error_type": "OperationCancelledError",
+        "sdk_runtime_ready": false,
+        "sdk_event_count": 0,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "c0000a24f277c3780ed1a4f0f9c3da60e88bf69e8951c8b2cb0d4dbd2342bb2a",
+          "sdk-route-summary.json": "1ffc00d8e93a4b60909515104fb1287e56c35948695ddd9a761492859706a0e1",
+          "private/host-bootstrap.json": "5729fbb6f03d5d7ee783d042babab7f8731892852fbb4d0e7993c8ea2be25f29",
+          "private/host-process-check.json": "364d3c551fb700a43c1eee6ba52e2eb476700a056a36bc5dff3da4b7a2d33f07"
+        },
+        "service_receipt_sha256": "84a3f9a3bd7bd75f82424809a6b333b3797d317274d8c41eed11fb48534ce203",
+        "recorded_rounds": 0,
+        "framework_ready_recorded": false,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": false,
+          "framework_files": false,
+          "gadget_files": true,
+          "candidate_archive": false,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [
+          "collector/acceptance/local_runtime/sdk_route_client.py"
+        ],
+        "added_collector_files": [
+          "collector/acceptance/local_runtime/siege_decode_probe.js"
+        ],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [],
+        "known_residual_already_cleared": [
+          45352
+        ]
+      },
+      {
+        "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+        "pid": 46196,
+        "birth_utc": "2026-12-12T15:53:55.8327854Z",
+        "exit_utc": "2026-12-12T15:54:17.0292532Z",
+        "root_lifetime_ms": 21196.4678,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          280.7249
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 40830.5,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": "minimal",
+        "preload_order": "concurrent",
+        "declared_framework_plugins": [
+          "betterbattle.dll",
+          "web_bridge.dll"
+        ],
+        "framework_phase_policy": "with-client",
+        "script_stage": "session.create_script",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": true,
+          "elapsed_ms": 20000
+        },
+        "error_type": "OperationCancelledError",
+        "sdk_runtime_ready": false,
+        "sdk_event_count": 0,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "dce7ab2c2be1369882a9a72e5e7362c3feda6278cd28b1bd185c4540db5fea89",
+          "sdk-route-summary.json": "2399edb635383d02600bf70b1e37cb9698c5eb5158241e0e74d79c4cd2f53e78",
+          "private/host-bootstrap.json": "80f56a450855673503e0f41bd3dd566fa01c4e792eaefd21d144ecb0b6b7df24",
+          "private/host-process-check.json": "474799ab3f642c1f1d108dc1bbb1940b495749ab689f0e35cb608f32cf640e5d"
+        },
+        "service_receipt_sha256": "77131a99de7fdc16d42d73930e0d9b530966fb234b88e66d542209e68e2a0682",
+        "recorded_rounds": 0,
+        "framework_ready_recorded": true,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": false,
+          "framework_files": true,
+          "gadget_files": true,
+          "candidate_archive": true,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [
+          "collector/acceptance/local_runtime/coexistence.py",
+          "collector/acceptance/local_runtime/sdk_route_client.py"
+        ],
+        "added_collector_files": [
+          "collector/acceptance/local_runtime/siege_decode_probe.js"
+        ],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [],
+        "known_residual_already_cleared": [
+          45352
+        ]
+      },
+      {
+        "run_id": "706eca16-49d7-462d-a2ea-3ce206b2abeb",
+        "pid": 47176,
+        "birth_utc": "2026-12-12T15:48:52.2716786Z",
+        "exit_utc": "2026-12-12T15:49:01.2813377Z",
+        "root_lifetime_ms": 9009.6591,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [],
+        "child_exit_after_root_ms": [],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 23904.412,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": null,
+        "preload_order": null,
+        "declared_framework_plugins": [],
+        "framework_phase_policy": null,
+        "script_stage": "session.create_script",
+        "script_start_timing": {
+          "limit_s": 8,
+          "deadline_fired": true,
+          "elapsed_ms": 8016
+        },
+        "error_type": "OperationCancelledError",
+        "sdk_runtime_ready": false,
+        "sdk_event_count": 0,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "2564d795cd5a32fcfa7996d79f0c89f952ffb4ba1ea439bb1bfe78fa807ce2e2",
+          "sdk-route-summary.json": "02b72fc5fcb65988d1a0b304e0b0d61b565b6926e182a3b342c423e67ea7cb94",
+          "private/host-bootstrap.json": "2017a90e7f6c8f7a4e8f4ecba37de1afbab246af70fb06f471e3f7064e2ff98d",
+          "private/host-process-check.json": "dcc42862955936a35cb8956303bcaa04ede3bce6ce689c6d096a160e8ad87abf"
+        },
+        "service_receipt_sha256": "b39baf77b18353d21ceeb0d3238ec624b3804eb1c8577d3897893ca8804bf6a3",
+        "recorded_rounds": 0,
+        "framework_ready_recorded": false,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": false,
+          "framework_files": false,
+          "gadget_files": true,
+          "candidate_archive": false,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [
+          "collector/acceptance/local_runtime/sdk_route_client.py"
+        ],
+        "added_collector_files": [
+          "collector/acceptance/local_runtime/siege_decode_probe.js"
+        ],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [],
+        "known_residual_already_cleared": [
+          45352
+        ]
+      },
+      {
+        "run_id": "6a919055-1803-4545-99d8-8808216cec6c",
+        "pid": 53640,
+        "birth_utc": "2026-12-12T15:57:00.1625016Z",
+        "exit_utc": "2026-12-12T15:57:21.3485498Z",
+        "root_lifetime_ms": 21186.0482,
+        "root_exit_code_hex": "0x00000001",
+        "forced_root_termination": true,
+        "root_exit_confirmed": true,
+        "child_exit_codes": [
+          "0xC0000005"
+        ],
+        "child_exit_after_root_ms": [
+          276.9868
+        ],
+        "process_start_coverage_complete": true,
+        "active_processes": 0,
+        "service_age_at_root_ms": 24018.899,
+        "service_cleanup_confirmed": true,
+        "service_exit_codes": {
+          "database": 0,
+          "service": 1
+        },
+        "service_remaining_listener_counts": {
+          "database": 0,
+          "service": 0
+        },
+        "service_healthy_recorded": true,
+        "protocol_fixture_pass": true,
+        "variant": null,
+        "preload_order": null,
+        "declared_framework_plugins": [],
+        "framework_phase_policy": null,
+        "script_stage": "session.create_script_minimal",
+        "script_start_timing": {
+          "limit_s": 20,
+          "deadline_fired": true,
+          "elapsed_ms": 20000
+        },
+        "error_type": "OperationCancelledError",
+        "sdk_runtime_ready": false,
+        "sdk_event_count": 0,
+        "host_network_read_counts": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0
+        },
+        "host_network_observation_scope": "Zero reads do not prove absence of other targets or resource contention",
+        "normal_exit_inferred_from_zero_active": false,
+        "receipt_sha256": {
+          "plan.json": "21f95cb19e4f82e37594167b41884f347479217f928e44947de680949bbba502",
+          "sdk-route-summary.json": "56b47f7777823cdf99ac14148d3c29cae9385eb645ef25c3ec3aa2b8e3e9b466",
+          "private/host-bootstrap.json": "cb529827a04a5c91658cbc8be4cdfe2076620c65cdc1b92549c970b4bab79d05",
+          "private/host-process-check.json": "8119e8edb5780f0f2e2b3d73265476382ab09e8ec921da8de2396e0162cb15d5"
+        },
+        "service_receipt_sha256": "4cd0a148c06ef311e30d810b89f37961550f065659fbca5a73cfd599b47d7c8b",
+        "recorded_rounds": 0,
+        "framework_ready_recorded": false,
+        "same_as_reference": {
+          "client_files": true,
+          "python_files": true,
+          "collector_code": false,
+          "framework_files": false,
+          "gadget_files": true,
+          "candidate_archive": false,
+          "owner": true,
+          "original_sdk_script": true,
+          "server": true,
+          "route_path_shapes": true,
+          "resources": true
+        },
+        "changed_collector_files": [
+          "collector/acceptance/local_runtime/coexistence.py",
+          "collector/acceptance/local_runtime/sdk_route_client.py",
+          "collector/acceptance/local_runtime/sdk_route_observer.py"
+        ],
+        "added_collector_files": [
+          "collector/acceptance/local_runtime/siege_decode_probe.js"
+        ],
+        "removed_collector_files": [],
+        "known_residual_at_root_birth": [],
+        "known_residual_already_cleared": [
+          45352
+        ]
+      }
+    ],
+    "overlapping_recorded_process_trees": [],
+    "known_residuals": [
+      {
+        "pid": 45352,
+        "owner_run_id": "d8f68b79-ad27-4870-8c2c-f9b86b4544b4",
+        "birth_utc": "2026-12-12T15:02:49.8433379Z",
+        "cleanup_started_utc": "2026-12-12T15:31:03.8231994Z",
+        "cleanup_ended_utc": "2026-12-12T15:31:06.7355930Z",
+        "cleanup_verified": true,
+        "receipt_sha256": {
+          "owner": "74481564faff74f8b67b31027c14f615337da23d67ab1b223493d84691ec7152",
+          "cleanup": "305cd9db80794ac6d55dfed44627d7bed765f0920111ed51c5cdd771db6231a3",
+          "verification": "bc51b58e0ab08ef43d44bc121c8bf5a2f507225357d3de39fd08f04bdb84f465"
+        }
+      }
+    ],
+    "overlap_scope": "Only supplied roots, children and explicitly audited residuals; other processes and resource contention unknown",
+    "cause_of_script_timeouts": "unknown",
+    "game_launched": false,
+    "go_configurations": []
+  },
+  "replay_clock": {
+    "schema": 1,
+    "kind": "offline_fixed_replay_timing",
+    "recording_sha256": "06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd",
+    "bytes": 435318,
+    "frames": 3541,
+    "opcode_counts": {
+      "2": 1035,
+      "6": 1,
+      "300": 1,
+      "302": 43,
+      "306": 99,
+      "310": 290,
+      "320": 2,
+      "328": 113,
+      "332": 12,
+      "348": 1706,
+      "354": 55,
+      "362": 1,
+      "364": 5,
+      "366": 177,
+      "379": 1
+    },
+    "framing_and_timing_sidecar_consistent": true,
+    "tcp_fin_reported": true,
+    "clock_comparison": {
+      "capture_completion_clock": {
+        "delivered_frames": 2390,
+        "final_time_ns": 3102871137000,
+        "ordered_headers_sha256": "7b9d842e04a95d2a06403483252872af72e80f7e2272853e1dabf475286c5351"
+      },
+      "fixed_100ms_clock": {
+        "delivered_frames": 2390,
+        "final_time_ns": 238900000000,
+        "ordered_headers_sha256": "7b9d842e04a95d2a06403483252872af72e80f7e2272853e1dabf475286c5351"
+      },
+      "same_order_and_count": true,
+      "fixed_early_messages": 2386,
+      "fixed_late_messages": 3,
+      "equal_capture_deadline_pairs": 51,
+      "largest_capture_gap": {
+        "from_replay_index": 546,
+        "to_replay_index": 547,
+        "capture_ns": 56796608000,
+        "fixed_ns": 100000000
+      },
+      "first_step": {
+        "replay_index": 8,
+        "capture_ns": 9992080000,
+        "fixed_ns": 800000000
+      },
+      "scope": "Offline header delivery clock only; STEP semantics, requests and client consumption unverified"
+    },
+    "timing": {
+      "replayed_frames": 2390,
+      "filtered_opcodes": [
+        2,
+        6,
+        320,
+        328
+      ],
+      "capture_complete_frame_span_ms": 3102871.137,
+      "pinned_schedule_span_ms": 238900,
+      "max_absolute_schedule_error_ms": 2863971.137,
+      "clock_meaning": "TCP capture completion; not client logic frames"
+    },
+    "step_messages": 43,
+    "round_semantics": "unverified",
+    "prepare_combat_prepare_combat": "not_verified",
+    "client_replay_executed": false,
+    "production_hooks_verified": false,
+    "go_configurations": [],
+    "timings_sha256": "f6aa4901b3c4f41db83488d5b550d9dac2cb7f094becfbd8fc5f133d28d6b31d"
+  },
+  "negative_controls": {
+    "kind": "offline_real_4p_negative_controls",
+    "recording_sha256": "06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd",
+    "positive_capture_clock": {
+      "delivered_frames": 2390,
+      "final_time_ns": 3102871137000,
+      "ordered_headers_sha256": "7b9d842e04a95d2a06403483252872af72e80f7e2272853e1dabf475286c5351"
+    },
+    "positive_fixed_clock": {
+      "delivered_frames": 2390,
+      "final_time_ns": 238900000000,
+      "ordered_headers_sha256": "7b9d842e04a95d2a06403483252872af72e80f7e2272853e1dabf475286c5351"
+    },
+    "structural_negative_rehashing": "Only isolates structural guards; never changes the frozen valid input SHA",
+    "negative_controls": [
+      {
+        "case": "wrong_frozen_sha",
+        "rejected": true,
+        "reason": "recording_sha256_mismatch"
+      },
+      {
+        "case": "truncated_payload_structural_check",
+        "rejected": true,
+        "reason": "truncated_payload"
+      },
+      {
+        "case": "last_whole_frame_removed",
+        "rejected": true,
+        "reason": "timing_frame_count"
+      },
+      {
+        "case": "missing_timing_frame",
+        "rejected": true,
+        "reason": "timing_frame_count"
+      },
+      {
+        "case": "reordered_timing_frames",
+        "rejected": true,
+        "reason": "timing_frame_mismatch"
+      },
+      {
+        "case": "missing_initial_tcp_bytes",
+        "rejected": true,
+        "reason": "timing_tcp_gap"
+      },
+      {
+        "case": "truncated_timing_json",
+        "rejected": true,
+        "reason": "JSONDecodeError"
+      },
+      {
+        "case": "capture_last_delivery_missing",
+        "rejected": true,
+        "reason": "replay_frame_count"
+      },
+      {
+        "case": "capture_reordered_delivery",
+        "rejected": true,
+        "reason": "replay_frame_order"
+      },
+      {
+        "case": "capture_clock_reversed",
+        "rejected": true,
+        "reason": "replay_clock_regression"
+      },
+      {
+        "case": "fixed_last_delivery_missing",
+        "rejected": true,
+        "reason": "replay_frame_count"
+      },
+      {
+        "case": "fixed_reordered_delivery",
+        "rejected": true,
+        "reason": "replay_frame_order"
+      },
+      {
+        "case": "fixed_clock_reversed",
+        "rejected": true,
+        "reason": "replay_clock_regression"
+      }
+    ],
+    "all_rejected": true,
+    "sample_or_account_data_exported": false,
+    "client_replay_executed": false,
+    "go_configurations": []
+  },
+  "mutation_controls": [
+    {
+      "case": "clock_order",
+      "mutant_test_exit_code": 1,
+      "expected_rejection": true,
+      "source_restored": true,
+      "tested_source_sha256": "595a7859131c99f07fdbb10aea170875177e6ee8fa57f962f055bbe9839c3fb4"
+    },
+    {
+      "case": "empty_code_comparison",
+      "mutant_test_exit_code": 1,
+      "expected_rejection": true,
+      "source_restored": true,
+      "tested_source_sha256": "1dde92a4e0d27730c00ec63c60a960f3d099f7b93be2ffae931f2e663b57b07e"
+    }
+  ],
+  "confirmed_findings": [
+    "e72cfbd2 and 42b409cd have identical frozen collector code, native owner, admitted client, Python, Gadget, loopback JAR, routes and resources; same minimal combination records both create_script timeout and success.",
+    "16d2418e differs in post-readiness battle/session and positive-publication validation; those functions are not reached before its create_script timeout. This difference does not establish a startup repair.",
+    "d4b04684 is a statistics-plugin control, not evidence that an extra plugin fixes startup.",
+    "Recorded selected roots and their children do not overlap each other, but identity-verified residual PID45352 is alive at all four mainline root births; it is confirmed cleared before all four ARK46 launches.",
+    "Residual presence coexists with both mainline success and failure, and ARK46 also fails after cleanup; neither a single residual-cause claim nor absence of all other contention is established.",
+    "All eight roots have forced exit 1; seven recorded SDK children exit 0xC0000005 about 277-350 ms later. Occurrence after stop is observed ordering, not proof of cause.",
+    "cleanup_confirmed covers reclamation, not normal shutdown; Java exit is 1 and MySQL 0 in all eight service receipts.",
+    "Both virtual clocks deliver all 2390 retained headers in exactly the same order. Fixed scheduling emits the first STEP at 0.8 seconds versus capture completion at 9.99208 seconds.",
+    "Clock tests never parse STEP semantics, advance client logic frames, invoke production callbacks or grant game compatibility."
+  ],
+  "unknowns": [
+    "Underlying reason for session.create_script blocking",
+    "Unrecorded processes, CPU/load, loader locks, native stacks and exact blocked IPC operation",
+    "Service end times are absent from these receipts; creation age alone does not prove a causal service-readiness difference",
+    "Actual 4p phase transitions, player ownership, logic clock, live request/reply behavior and production callbacks"
+  ],
+  "correction_to_previous_summary": "The previous exit-0 service wording referred to the Python coordinator. Underlying Java service exit 1 is now explicit; reclamation is not normal shutdown.",
+  "scope_against_pr107": {
+    "url": "https://github.com/ChildeRolando/ArkDPS/pull/107",
+    "inspected_head": "02c0a3a06e44b6c58ef11a7df650daa1f304e672",
+    "shared_startup_shutdown_files_modified": false,
+    "note": "Shutdown verdict repair remains owned by PR107. This adds an offline read-only auditor and extends the existing siege clock inspector.",
+    "state_at_final_check": "merged",
+    "merge_commit": "4c6da7ca7d4d468e90e68b586c3e94a5dce789e5"
+  },
+  "next_minimum_real_experiment": {
+    "startup": "Use the identical minimal configuration and unchanged existing deadline; add passive per-operation timestamps/diagnostics around attach/create_script/load/RPC. Capture the blocked native operation on a failed owned session and compare with a successful session.",
+    "replay": "Only after bootstrap is restored: hold the exact 4p bytes, identity rewrite, filter and live replies fixed; compare 100ms scheduling with capture-completion-relative deadlines. First checkpoint is the first STEP at 0.8s vs 9.99208s; do not label STEP as a round. Extend only after that checkpoint to two real combats.",
+    "this_turn_execution": "not_executed"
+  },
+  "go_configurations": [],
+  "configuration_4p": "not_verified",
+  "configuration_2p": "recording_unavailable",
+  "downstream": "ARK47 remains gated by ARK41 Done and exact real player/template go.",
+  "privacy": {
+    "raw_capture_uploaded": false,
+    "recording_uploaded": false,
+    "account_data_uploaded": false,
+    "raw_logs_uploaded": false,
+    "manifest_and_input_paths": "private local files only",
+    "published": "allowlisted summaries, hashes, counts, times and synthetic regressions"
+  },
+  "checks": [
+    {
+      "command": "python -m pytest tests/test_siege_replay_inspection.py tests/test_startup_receipt_audit.py -q --assert=plain",
+      "exit_code": 0,
+      "passed": 35
+    },
+    {
+      "command": "audit_startup_receipts --manifest <private eight-run manifest>",
+      "exit_code": 0,
+      "runs_verified": 8,
+      "known_residuals_verified": 1
+    },
+    {
+      "command": "inspect_siege_replay --recording <private fixed SHA> --timings <private sidecar>",
+      "exit_code": 0
+    },
+    {
+      "command": "negative-controls.py (private original sample)",
+      "exit_code": 0,
+      "negative_cases_rejected": 13
+    },
+    {
+      "command": "guard-removal mutation checks",
+      "expected_test_failures": 2,
+      "sources_restored": true
+    },
+    {
+      "command": "git diff --check",
+      "exit_code": 0
+    }
+  ]
+}
