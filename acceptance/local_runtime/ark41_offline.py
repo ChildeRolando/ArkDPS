@@ -75,6 +75,8 @@ def guarded_sources(directory, controller):
             'round': hit['round'], 'native_session': hit['native_session'],
             'terminal_verified': source.terminal,
             'source_initial_prefix_verified': source.initial_prefix_evidence['verified'],
+            'initial_prefix_evidence': source.initial_prefix_evidence,
+            'first_mark': {key: source.first_mark[key] for key in ('frame', 'game_time', 'sequence')},
             'source_authenticity_verified': manifest['source_authenticity_verified'],
             'partial_reasons': source.partial_reasons,
         })
@@ -86,9 +88,17 @@ def check_saved_run(directory, key, game):
     plan = files.obj('plan.json')
     host = files.obj('private/host-bootstrap.json')
     sdk = files.obj('sdk-route-summary.json')
-    controller = files.obj('coexistence-result.json')
-    exits.require(plan['run_id'] == host['run_id'] == sdk['run_id'] == controller['run_id'] == key,
+    exits.require(plan['run_id'] == host['run_id'] == sdk['run_id'] == key,
                   'wrong_run_identity')
+    controller = None
+    receipt_error = None
+    try:
+        controller = files.obj('coexistence-result.json')
+        exits.require(isinstance(controller, dict), 'invalid_capture_receipt')
+    except FILE_ERRORS:
+        controller = None
+        receipt_error = ('invalid_capture_receipt' if (directory / 'coexistence-result.json').exists()
+                         else 'missing_capture_receipt')
     result = {
         'run_id': key, 'status': 'fail', 'accepted': False,
         'raw_outcome': {
@@ -97,33 +107,65 @@ def check_saved_run(directory, key, game):
             'child_exit_codes': [item['exit_code_hex'] for item in host['processes']],
             'sdk_runtime_ready': sdk['runtime_ready'],
             'sdk_error_type': (sdk.get('first_error') or {}).get('type'),
-            'capture_error_type': (controller.get('error') or {}).get('type'),
+            'capture_error_type': ((controller or {}).get('error') or {}).get('type'),
         },
+        'capture_receipt_error': receipt_error,
         'input_sha256': files.digests,
     }
-    timing = sdk.get('observer_start_timing') or {}
-    if timing.get('deadline_fired') is True:
-        files.verify_unchanged()
-        return result | {'reason': 'startup_timeout'}
     try:
+        if controller is not None:
+            exits.require(controller.get('run_id') == key, 'wrong_run_identity')
+        timing = sdk.get('observer_start_timing') or {}
+        if timing.get('deadline_fired') is True:
+            files.verify_unchanged()
+            return result | {'reason': 'startup_timeout'}
+        exits.require(host['forced_root_termination'] is False, 'unclean_game')
         mode = exits.classify_tree(host, game)
         exits.check_profile(directory, game, plan)
+        exits.require(controller is not None, receipt_error)
         exits.verify_execution(controller, host['root'])
         exits.require((directory / 'coexistence/capture/READY.json').is_file(), 'missing_ready')
         exits.require(files.obj('coexistence/capture/READY.json') == controller['arkpie_ready'],
                       'ready_mismatch')
         proof = data.audit(key, run_dir=directory)
+        result.update(data_audit_intact=True, data_scope=proof['scope'], rounds=proof['rounds'],
+                      input_sha256=dict(files.digests, **proof['digests']))
         guards = guarded_sources(directory, controller)
         files.verify_unchanged()
     except FILE_ERRORS as error:
         reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'missing_or_invalid_evidence'
         return result | {'reason': reason}
     return result | {
-        'reason': None, 'exit': mode, 'data_intact': True,
-        'data_scope': proof['scope'],
-        'rounds': proof['rounds'], 'guarded_sources': guards,
-        'input_sha256': dict(files.digests, **proof['digests']),
+        'reason': None, 'exit': mode,
+        'data_intact': all(row['source_initial_prefix_verified'] is True for row in guards),
+        'source_initial_prefix_complete': all(row['source_initial_prefix_verified'] is True for row in guards),
+        'guarded_sources': guards,
     }
+
+
+def evaluate_exit(spec, runs, services):
+    """Keep SDK exit qualification separate from event inception coverage."""
+    key = spec['run_id']
+    proof = exits.inspect(runs, services, key)
+    result = {'fingerprint': proof['fingerprint']}
+    if proof['exit'] == 'clean':
+        return result | {'status': 'clean', 'accepted': True, 'lossless_exit_verified': True}
+    record = spec.get('record')
+    if record is None:
+        return result | {'status': 'pending', 'accepted': False, 'reason': 'pre_restart_seal_required'}
+    record = Path(record)
+    record_sha = exits.sha(record)
+    if exits.next_attempt(runs, key) is None:
+        stamp = exits.read(record)
+        exits.require(stamp['run_id'] == key and stamp['fingerprint'] == proof['fingerprint']
+                      and exits.utc_ticks(stamp['verified_utc']) >= proof['closed'], 'invalid_seal')
+        return result | {'status': 'pending', 'accepted': False, 'reason': 'awaiting_immediate_restart',
+                         'seal_sha256': record_sha}
+    decision = exits.adjudicate(runs, services, key, record)
+    exits.require(exits.sha(record) == record_sha, 'seal_changed')
+    return result | {'status': decision['state'], 'accepted': True,
+                     'seal_sha256': record_sha, 'exit_decision': decision,
+                     'lossless_exit_verified': decision['lossless_exit_verified']}
 
 
 def evaluate_attempt(spec, runs, services, game):
@@ -140,27 +182,14 @@ def evaluate_attempt(spec, runs, services, game):
         if result['reason'] is not None:
             return result
         if derived:
-            return result | {'reason': 'negative_control_was_not_rejected'}
-        proof = exits.inspect(runs, services, key)
-        result['fingerprint'] = proof['fingerprint']
-        if proof['exit'] == 'clean':
-            return result | {'status': 'clean', 'accepted': True, 'lossless_exit_verified': True}
-        record = spec.get('record')
-        if record is None:
-            return result | {'status': 'pending', 'reason': 'pre_restart_seal_required'}
-        record = Path(record)
-        record_sha = exits.sha(record)
-        if exits.next_attempt(runs, key) is None:
-            stamp = exits.read(record)
-            exits.require(stamp['run_id'] == key and stamp['fingerprint'] == proof['fingerprint']
-                          and exits.utc_ticks(stamp['verified_utc']) >= proof['closed'], 'invalid_seal')
-            return result | {'status': 'pending', 'reason': 'awaiting_immediate_restart',
-                             'seal_sha256': record_sha}
-        decision = exits.adjudicate(runs, services, key, record)
-        exits.require(exits.sha(record) == record_sha, 'seal_changed')
-        return result | {'status': decision['state'], 'accepted': True,
-                         'seal_sha256': record_sha, 'exit_decision': decision,
-                         'lossless_exit_verified': decision['lossless_exit_verified']}
+            return result | {'reason': ('negative_control_was_not_rejected'
+                                       if result['source_initial_prefix_complete']
+                                       else 'source_initial_prefix_unverified')}
+        outcome = evaluate_exit(spec, runs, services)
+        result.update(outcome, exit_assessment=outcome)
+        if not result['source_initial_prefix_complete']:
+            return result | {'status': 'fail', 'accepted': False, 'reason': 'source_initial_prefix_unverified'}
+        return result
     except FILE_ERRORS as error:
         reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'missing_or_invalid_evidence'
         return result | {'status': 'fail', 'accepted': False, 'reason': reason}

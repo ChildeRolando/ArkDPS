@@ -28,7 +28,7 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
   --offline-ark41 <复核请求.json> --inputs <rc58原件目录> --output-dir <新结果目录>
 ```
 
-已有 rc.58 准备目录可用 `--prepared <准备目录>` 复用。入口会重读逐文件清单、生产载荷身份、客户端三文件、精确插件集合和空采集目录。请求格式如下，路径指向本机留存材料。`record` 是该轮在下一次预约前独占写入的封存记录，省略它会保留待定状态。
+已有 rc.58 准备目录可用 `--prepared <准备目录>` 复用。入口会重读逐文件清单、生产载荷身份、客户端三文件、精确插件集合和空采集目录。请求格式如下，路径指向本机留存材料。`record` 是该轮在下一次预约前独占写入的封存记录；来源覆盖已获证但省略封存时，退出判定保留待定状态。来源覆盖未获证则整轮失败。
 
 ```json
 {
@@ -43,11 +43,13 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 退出码0表示所选留存记录全部通过离线检查，1表示存在失败，2表示仍有待定记录。每轮分别保留原始进程退出码、输入摘要和拒绝原因，后来的通过不会覆盖前面的失败。SDK 告警只能授予已封存的前轮，紧邻后轮自身仍独立检查。根进程强停、错误身份、启动超时、缺就绪、断号、缺对象根、截断日志、缺战绩或缺尾部 ACK 均会失败。
 
-负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。未经改动的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例。生产原件与历史失败回执只读。
+负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。
 
-结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的数据完整性检查沿用 `sk5_data_audit`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。其 `source_initial_prefix_verified` 与 `partial_reasons` 原样披露，统计覆盖起点为0不会自动清除生产事件初始前缀的未验证项。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
+结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_initial_prefix_verified=true` 是独立通过门禁**，由原校验器核对同一出生、对象根、世代的生产端边界和实际前缀读取；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断。`exit_assessment` 独立保存已验证的 SDK 告警或待定结论；其内部 `data_intact` 仅表示退出检查的数据范围，不授予协调器完整通过。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
 
-2026-12-13 在协调器提交 `82c99c4` 实际核对 rc.58 新准备目录的 9,049 个载荷文件，并通过上述入口复核14项请求。完整封存前轮退出0，未提供封存的前轮退出2；累计请求保留六次启动超时、两次开场覆盖失败，整体退出1。历史强停和九种从完整记录派生的负例均退出1，未经改动的派生对照也保持独立标记。专项307项通过、1项因符号链接权限跳过；去掉开场覆盖守卫的私有变异副本使对应回归失败。脱敏结果与代码摘要由[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有，原始服务与采集日志继续留在本机。
+缺失或无效的 `coexistence-result.json` 不会抹去已有启动失败。协调器先核对计划、宿主与 SDK 的运行 ID，保存三份文件摘要及原始退出结果，再分类启动超时或强停，同时用 `capture_receipt_error` 记录采集回执缺口。只有进入完整场景验收才强制要求该采集回执存在。
+
+2026-12-13 的初版协调器 `82c99c4` 实际核对9,049个载荷文件并复核14项请求；专项307项通过、1项因符号链接权限跳过。初版曾将封存前轮 `6ed3d5c4` 计为通过、无封存时计为待定。独立评审确认其第二局虽有物理帧0，却无经审计的来源起点，故这两个完整验收结论均已被返修撤回；两局各153的对账和 SDK 告警资格继续独立保留。真实留存的 `044b2a55`、`070920b2` 也须保留启动超时、强停和根退出码 `0x00000001`，不能因没有采集回执降为笼统缺证。原初版数据与返修复核由同一[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有，原始服务与采集日志继续留在本机。
 
 ## ARK-39 当前 SK-5 共存配置（2026-12-12）
 

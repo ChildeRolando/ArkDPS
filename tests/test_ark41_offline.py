@@ -15,7 +15,8 @@ def save(path, value):
     path.write_text(json.dumps(value), encoding='utf-8')
 
 
-def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_path, monkeypatch):
+@pytest.mark.parametrize('receipt', ['present', 'missing', 'invalid'])
+def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_path, monkeypatch, receipt):
     runs, services, prepared = (tmp_path / name for name in ('runs', 'services', 'prepared'))
     for directory in (runs, services, prepared):
         directory.mkdir()
@@ -32,7 +33,10 @@ def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_pat
         'first_error': {'type': 'OperationCancelledError', 'detail': 'PRIVATE TOKEN'},
         'observer_start_timing': {'deadline_fired': True},
     })
-    save(run / 'coexistence-result.json', {'run_id': key, 'error': {'type': 'RuntimeError'}})
+    if receipt == 'present':
+        save(run / 'coexistence-result.json', {'run_id': key, 'error': {'type': 'RuntimeError'}})
+    elif receipt == 'invalid':
+        (run / 'coexistence-result.json').write_text('invalid JSON', encoding='utf-8')
     before = {str(path): path.read_bytes() for path in run.rglob('*') if path.is_file()}
     request = tmp_path / 'requests' / 'request.json'
     save(request, {'schema': 1, 'runs': str(runs), 'services': str(services), 'attempts': [{'run_id': key}]})
@@ -52,6 +56,13 @@ def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_pat
     assert result['counts'] == {'pass': 0, 'pending': 0, 'fail': 1}
     assert result['first_failure'] == {'run_id': key, 'reason': 'startup_timeout'}
     assert result['attempts'][0]['raw_outcome']['child_exit_codes'] == ['0xC0000005']
+    row = result['attempts'][0]
+    assert row['raw_outcome']['root_exit_code'] == '0x00000000'
+    assert row['raw_outcome']['sdk_error_type'] == 'OperationCancelledError'
+    assert set(row['input_sha256']) >= {'plan.json', 'private/host-bootstrap.json', 'sdk-route-summary.json'}
+    if receipt != 'present':
+        assert row['capture_receipt_error'] == ('missing_capture_receipt' if receipt == 'missing'
+                                                else 'invalid_capture_receipt')
     assert result['actual_client_executions'] == 0
     assert not result['consecutive_three_runs_verified']
     assert not result['whole_ticket_acceptance']
@@ -79,7 +90,8 @@ def test_pending_and_success_do_not_replace_first_failure():
 
 def test_full_run_stays_pending_until_its_own_seal_is_verified(tmp_path, monkeypatch):
     key = str(uuid4())
-    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(reason=None, exit='late_sdk_only'))
+    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(
+        reason=None, exit='late_sdk_only', source_initial_prefix_complete=True))
     monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(exit='late_sdk_only', fingerprint='original'))
     pending = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path)
     assert pending['status'] == 'pending' and not pending['accepted']
@@ -97,7 +109,8 @@ def test_full_run_stays_pending_until_its_own_seal_is_verified(tmp_path, monkeyp
 
 def test_changed_seal_and_valid_negative_control_never_pass(tmp_path, monkeypatch):
     key = str(uuid4())
-    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(reason=None, exit='late_sdk_only'))
+    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(
+        reason=None, exit='late_sdk_only', source_initial_prefix_complete=True))
     monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(exit='late_sdk_only', fingerprint='original'))
     monkeypatch.setattr(offline.exits, 'next_attempt', lambda *args: 'next')
     record = tmp_path / 'seal.json'
@@ -125,6 +138,7 @@ def test_existing_source_verifier_and_packaged_identity_are_required(tmp_path, m
     dll = change.get('dll', offline.preparation.RC58_CANDIDATE['members_sha256'][offline.PRODUCTION_DLL])
     source = SimpleNamespace(
         terminal=change.get('terminal', True), partial_reasons=change.get('partial_reasons', []),
+        first_mark={'frame': 0, 'game_time': 0, 'sequence': 0},
         initial_prefix_evidence={'verified': False},
         manifest={'head': offline.data.HEAD, 'source_authenticity_verified': False, 'observed_probe_sources': [
             {'provider': 'arkdps-native-hooks', 'dll_sha256': dll, 'frida_required': False}]})
@@ -173,3 +187,94 @@ def test_rewriting_both_inventory_and_receipt_cannot_change_the_frozen_payload(t
     monkeypatch.setattr(offline.preparation, 'package_identity', lambda *args: None)
     with pytest.raises(ValueError, match='fixed rc58 inventory SHA-256 mismatch'):
         offline.verify_preparation(tmp_path)
+
+
+@pytest.mark.parametrize('wrong_identity', [False, True])
+def test_missing_capture_preserves_forced_stop_and_checks_available_identities(tmp_path, wrong_identity):
+    key = str(uuid4())
+    save(tmp_path / 'plan.json', {'run_id': key})
+    save(tmp_path / 'private/host-bootstrap.json', {
+        'run_id': key, 'forced_root_termination': True,
+        'root': {'exit_code_hex': '0x00000001'}, 'processes': [],
+    })
+    save(tmp_path / 'sdk-route-summary.json', {
+        'run_id': str(uuid4()) if wrong_identity else key, 'runtime_ready': False,
+    })
+    if wrong_identity:
+        with pytest.raises(offline.exits.Refusal, match='wrong_run_identity'):
+            offline.check_saved_run(tmp_path, key, tmp_path)
+        return
+    row = offline.check_saved_run(tmp_path, key, tmp_path)
+    assert row['reason'] == 'unclean_game' and not row['accepted']
+    assert row['capture_receipt_error'] == 'missing_capture_receipt'
+    assert row['raw_outcome']['forced_root_termination'] is True
+    assert row['raw_outcome']['root_exit_code'] == '0x00000001'
+    assert len(row['input_sha256']) == 3
+
+
+@pytest.mark.parametrize('certified_only', [False, True])
+@pytest.mark.parametrize('exit_state', ['sealed', 'unsealed', 'clean'])
+def test_each_round_requires_audited_source_inception_even_at_physical_frame_zero(
+        tmp_path, monkeypatch, certified_only, exit_state):
+    from test_compare_pc_live_probes import (
+        SESSION, SECOND_SESSION, multi_capture, write_records,
+    )
+    key = str(uuid4())
+    run = tmp_path / ('host-direct-normal-' + key)
+    capture = run / 'coexistence/capture'
+    capture.parent.mkdir(parents=True)
+    records = multi_capture(capture)
+    for record in records:
+        if record['kind'] == 'observer_ready':
+            record['data']['probe_source'] = {
+                'provider': 'arkdps-native-hooks', 'frida_required': False,
+                'dll_sha256': offline.preparation.RC58_CANDIDATE['members_sha256'][offline.PRODUCTION_DLL],
+            }
+    write_records(capture, records)
+    summary = json.loads((capture / 'summary.json').read_text())
+    summary['head'] = offline.data.HEAD
+    save(capture / 'summary.json', summary)
+    # The certified first round is the positive control. Adding the second
+    # round retains physical frame 0 but has no source inception certificate.
+    sessions = [SESSION] if certified_only else [SESSION, SECOND_SESSION]
+    save(run / 'plan.json', {'run_id': key})
+    save(run / 'private/host-bootstrap.json', {
+        'run_id': key, 'forced_root_termination': False,
+        'root': {'exit_code_hex': '0x00000000'}, 'processes': [],
+    })
+    save(run / 'sdk-route-summary.json', {'run_id': key, 'runtime_ready': True})
+    save(run / 'coexistence-result.json', {
+        'run_id': key, 'arkpie_ready': {},
+        'rounds': [dict(round=index, native_session=session) for index, session in enumerate(sessions, 1)],
+    })
+    save(capture / 'READY.json', {})
+    monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')
+    monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: None)
+    monkeypatch.setattr(offline.exits, 'verify_execution', lambda *args: None)
+    rounds = [dict(round=index, damage=153, terminal_ack=True) for index in (1, 2)]
+    monkeypatch.setattr(offline.data, 'audit', lambda *args, **kwargs: {
+        'scope': 'controlled_audit', 'rounds': rounds, 'digests': {},
+    })
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(
+        exit='clean' if exit_state == 'clean' else 'late_sdk_only', fingerprint='original'))
+    monkeypatch.setattr(offline.exits, 'next_attempt', lambda *args: 'next')
+    decision = dict(state='sdk_shutdown_warning', lossless_exit_verified=False, data_intact=True)
+    monkeypatch.setattr(offline.exits, 'adjudicate', lambda *args: decision)
+    seal = tmp_path / 'seal.json'
+    save(seal, {})
+    spec = dict(run_id=key)
+    if exit_state == 'sealed':
+        spec['record'] = str(seal)
+    row = offline.evaluate_attempt(spec, tmp_path, tmp_path, tmp_path)
+    assert row['accepted'] is (certified_only and exit_state != 'unsealed')
+    assert row['data_intact'] is certified_only
+    assert row['rounds'] == rounds  # Keep hit reconciliation even on a coverage refusal.
+    if exit_state == 'sealed':
+        assert row['exit_decision'] == decision  # SDK qualification grants no source coverage.
+    else:
+        assert row['exit_assessment']['status'] == ('pending' if exit_state == 'unsealed' else 'clean')
+    assert row['guarded_sources'][-1]['first_mark']['frame'] == 0
+    assert row['guarded_sources'][-1]['source_initial_prefix_verified'] is certified_only
+    if not certified_only:
+        assert row['reason'] == 'source_initial_prefix_unverified'
+        assert offline.aggregate([row])['exit_code'] == 1
