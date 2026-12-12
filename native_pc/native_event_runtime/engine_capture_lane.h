@@ -57,6 +57,7 @@ inline void record_lane_fault(std::atomic<unsigned>& failure,LaneFault fault,
 struct InvocationState {
     void* hook = nullptr;
     bool apply_modifier=false, buff_damage=false, hp_ignored=false;
+    bool buff_writeback=true;
     bool hp_before_valid=false, hp_exact_enemy=false, hp_nested_dirty=false;
     bool planned_hp_omission=false;
     std::uint64_t hp_before=0;

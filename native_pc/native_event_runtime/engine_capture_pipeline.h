@@ -101,6 +101,36 @@ inline bool captured_zero_finish_clock(const Snapshot& snapshot,std::uint16_t cl
     return false;
 }
 
+// The JS owner is per-thread. An Execute inside a nested Buff can still
+// reach an outer window, so mark every active Buff, including same-pointer
+// recursion. Flags live on the existing invocation stack and never cross calls.
+inline bool need_buff_identity(const CompiledPlan& plan,Phase phase,const Context& context,
+                               const RecordHeader& header,Lane& lane,bool request_cold) noexcept {
+    const auto depth=lane.depth.load(std::memory_order_relaxed);
+    if(phase==Phase::entry && plan.block_execute)
+        for(unsigned i=0;i+1<depth;++i)
+            if(lane.calls[i].buff_damage)lane.calls[i].buff_writeback=true;
+    if(!plan.buff_identity_demand || !depth)return true;
+    auto& call=lane.calls[depth-1];
+    if(phase==Phase::entry)call.buff_writeback=true; // reused stack slot
+    if(!call.buff_damage || !call.id || call.id!=header.invocation || depth!=header.depth
+            || header.active!=depth || header.mode_epoch!=header.scope_mode_epoch
+            || request_cold || header.publication_request || (context.args_valid&3u)!=3u)
+        return true;
+    // atomicShieldBuffExit uses the original Modifier only if an Execute
+    // produced a child. Keep both clocks even when no writeback is possible.
+    if(phase==Phase::leave)return call.buff_writeback;
+    if(phase!=Phase::entry)return true;
+    call.buff_writeback=false;
+    // Keep the opening proof whenever damageModifier(tid, args[1]) could
+    // succeed, even for hidden shields, null sources and recursive modifiers.
+    for(unsigned i=0;i+1<depth;++i) {
+        const auto& parent=lane.calls[i];
+        if(parent.apply_modifier && (!(parent.context.args_valid&2u)
+                || parent.context.args[1]==context.args[1]))return true;
+    }
+    return false;
+}
 // All pieces share one budget and guard session. In particular the original
 // callback clock closes only after the scope graph has closed; independently
 // finalized snapshots cannot certify a combined historical observation.
@@ -256,8 +286,10 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
         || (missing_scope && (header.publication_request || consumer_scope)));
     header.projection_candidate=forced || header.publication_request || terminal_leave;
     bool nochange=false;
+    const bool skip_buff_body=lane && (base.buff_identity_demand || base.block_execute)
+        && !need_buff_identity(base,phase,context,header,*lane,request_cold);
     const auto base_stage=[&](unsigned stage) noexcept {
-        if(publication_only&&stage==0)return;
+        if((publication_only||skip_buff_body)&&stage==0)return;
         for (std::uint16_t i=0;i<base.plan->field_count;++i)
             if (base.field_stage[i]==stage && (!base.publication_fields[i]||header.projection_candidate||cold)
                 && !((nochange || (base.snapshot_hp&&!base.hp_dirty)) && base.hp_field_kind[i]==5)

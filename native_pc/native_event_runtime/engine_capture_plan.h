@@ -75,6 +75,7 @@ struct CompiledPlan {
     std::array<std::uint16_t,14> terminal_retained_fields{};
     bool terminal_destroy=false;
     bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false, modifier_profile=false;
+    bool block_execute=false, buff_identity_demand=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
     std::array<std::uintptr_t,16> hp_non_enemy_classes{};
@@ -438,6 +439,46 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
     const bool buff_writeback=source.value("shield_copy_writeback",false);
     if(buff_writeback&&(profile!="buff"||hook_name!="Buff.OnTakeDamage"||result.plan->arg_count!=2||result.plan->arg_mask!=3))
         throw std::runtime_error("shield copy writeback lacks the exact borrowed Buff Modifier");
+    result.block_execute=hook_name=="BlockDamage.Execute";
+    if(source.contains("buff_identity_demand")) {
+        // Only this closed set of optional identity reads may be omitted.
+        // A total-shield, diagnostic, publication or extended plan must not
+        // accidentally inherit the narrower consumer contract.
+        if(source.at("buff_identity_demand")!=1 || !buff_writeback || !consumer_edges
+                || required_mask!=66 || result.plan->field_count!=42 || result.hp_profile)
+            throw std::runtime_error("unsupported Buff identity demand");
+        struct Witness { const char* name; unsigned arg; int via; unsigned offset,bytes; };
+        constexpr Witness witnesses[]={
+            {"buff.class",0,-1,0,8},{"buff.source",0,-1,0x18,8},{"buff.blackboard",0,-1,0xb8,8},
+            {"buff.key_pointer",0,-1,0x208,8},{"buff.uid",0,-1,0x218,4},{"buff.shield",0,-1,0x27c,1},
+            {"buff.key",0,0x208,0,0},{"buff.source_actor",0,0x18,0,8},{"buff.source_actor",0,0x18,0x18,4},
+            {"shield.modifier",1,-1,0,8},{"shield.modifier",1,-1,0x10,8},{"shield.modifier",1,-1,0x30,8},
+            {"shield.modifier",1,-1,0x60,4},{"shield.modifier",1,-1,0x68,4},{"shield.modifier",1,-1,0x70,4},
+            {"shield.source",1,0,0,8},{"shield.source",1,0,0x18,4},
+            {"shield.target",1,0x10,0,8},{"shield.target",1,0x10,0x18,4}};
+        unsigned seen[2]{};
+        for(unsigned i=0;i<result.plan->field_count;++i){
+            const auto& field=result.plan->fields[i];
+            const auto& value=source.at("fields")[i];
+            const auto role=value.at("role").get<std::string>();
+            if(role=="clock_open"||role=="clock_close")continue;
+            const bool entry=field.phase==Phase::entry;
+            if(role!="body" || field.guard_id || field.guard!=Guard::none || field.required ||
+                    field.phase==Phase::checkpoint || field.root!=(entry?Root::arg:Root::entry_ref))
+                throw std::runtime_error("unsafe conditional Buff field");
+            for(unsigned j=0;j<std::size(witnesses);++j){
+                const auto& w=witnesses[j];
+                if(value.at("name")==w.name && field.root_index==w.arg && field.offset==w.offset &&
+                    field.depth==(w.via<0?0:1) && (w.via<0||field.pointer_offsets[0]==static_cast<unsigned>(w.via)) &&
+                    (w.bytes ? field.kind==Kind::bytes&&field.bytes==w.bytes :
+                               field.kind==Kind::utf16&&field.max_units==200&&field.expected_class))
+                    seen[entry?0:1]|=1u<<j;
+            }
+        }
+        constexpr unsigned all=(1u<<std::size(witnesses))-1;
+        if(seen[0]!=all || seen[1]!=all)throw std::runtime_error("incomplete Buff identity demand");
+        result.buff_identity_demand=true;
+    }
     const bool shield_resources=source.value("shield_resource_modes",false);
     if(shield_resources&&(profile!="shield"||hook_name!="BlockDamage.Execute"||result.plan->arg_count!=4
             ||(result.plan->arg_mask!=11&&result.plan->arg_mask!=15)))

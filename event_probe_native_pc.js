@@ -597,6 +597,9 @@ function nativeCapturePlan(name,address,metadata){
   const root=rootOverride??(phase==='entry'?'arg':'entry_ref'),required=!optional;
   add(phase,role,root,index,path,0,8,{required});
   add(phase,role,root,index,path,0x18,4,{required});
+  // Buff writeback consumes only the class and instance UID of these three
+  // actors. The key belongs to the Buff itself, not to an actor or its data.
+  if(shape.identityOnly)return;
   if(shape.born!==false)add(phase,role,root,index,path,0x25,2,{required});
   if(shape.hp!==false)add(phase,role,root,index,path,0x40,8,{required});
   add(phase,role,root,index,[...path,0x148],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required});
@@ -628,18 +631,18 @@ function nativeCapturePlan(name,address,metadata){
   if(source)entity(phase,'source',index,[0],true,null,sourceData,{born:false,hp:false});
   entity(phase,'target',index,[0x10],true,null,false,{born:false});
  };
- const shieldBuff=(phase,root,index=0)=>{
+ const shieldBuff=(phase,root,index=0,identityOnly=false)=>{
   for(const [name,offset,bytes] of [['class',0,8],['source',0x18,8],['blackboard',0xb8,8],['key_pointer',0x208,8],['uid',0x218,4],['shield',0x27c,1]])
    add(phase,'buff.'+name,root,index,[],offset,bytes,{required:false});
   add(phase,'buff.key',root,index,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
-  entity(phase,'buff.source_actor',index,[0x18],true,root,'uid',{born:false,hp:false});
+  entity(phase,'buff.source_actor',index,[0x18],true,root,'uid',{born:false,hp:false,identityOnly});
  };
- const shieldModifier=(phase,index,base=0)=>{
+ const shieldModifier=(phase,index,base=0,identityOnly=false)=>{
   const root=phase==='entry'?'arg':'entry_ref';
   for(const [offset,bytes] of [[0,8],[0x10,8],[0x30,8],[0x60,4],[0x68,4],[0x70,4]])
    add(phase,'shield.modifier',root,index,[],base+offset,bytes,{required:false});
-  entity(phase,'shield.source',index,[base],true,null,false,{born:false,hp:false});
-  entity(phase,'shield.target',index,[base+0x10],true,null,false,{born:false,hp:false});
+  entity(phase,'shield.source',index,[base],true,null,false,{born:false,hp:false,identityOnly});
+  entity(phase,'shield.target',index,[base+0x10],true,null,false,{born:false,hp:false,identityOnly});
  };
  const attr=(phase,index,entryAll=false)=>{
   const root=phase==='entry'?'arg':'entry_ref',path=[0xb0,0x68];
@@ -868,11 +871,11 @@ function nativeCapturePlan(name,address,metadata){
   profile='skill_transition';const actor=normalized==='BattleController.OnCharacterFinished'?1:0;
   for(const phase of ['entry','leave']){clock(phase);entity(phase,'actor',actor);skill(phase,actor,[metadata.skill_offsets.charSkill]);if(normalized==='Character.OnAfterSkill')skill(phase,1);}
  }else if(normalized==='Buff.OnTakeDamage'){
-  // This callback owns only the opaque Buff stack and its opening time.
-  // BlockDamage copies the Buff/blackboard at its own child checkpoint.
+  // Never infer shield ownership from hasShield. Copy the borrowed Modifier
+  // before mutation. A child Execute owns its own Snapshot, not this Modifier.
   profile='buff';clock('entry');clock('leave',!metadata.atomic_shield_copy);
   if(metadata.atomic_shield_copy)for(const phase of ['entry','leave']){
-   shieldBuff(phase,phase==='entry'?'arg':'entry_ref');shieldModifier(phase,1);
+   shieldBuff(phase,phase==='entry'?'arg':'entry_ref',0,!total);shieldModifier(phase,1,0,!total);
   }
  }else if(normalized==='BlockDamage._AssignDynamicVar'||normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy){
   profile='shield';
@@ -1137,6 +1140,7 @@ function nativeCapturePlan(name,address,metadata){
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
   metadata:{classes:metadata.classes,skill_offsets:metadata.skill_offsets,attack_type_offset:metadata.attack_type_offset},
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
+  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy&&!total?{buff_identity_demand:1}:{}),
   ...(normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy?{shield_resource_modes:true}:{}),
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
   ...(profile!=='diagnostic_observer'&&profile!=='support_observer'&&metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
