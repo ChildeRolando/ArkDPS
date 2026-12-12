@@ -34,7 +34,7 @@ from pathlib import Path
 
 from fps import CONTEXT_SECONDS, utc_timestamp
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 FPS_MARGIN_SECONDS = CONTEXT_SECONDS
 FPS_MAX_WINDOW_SECONDS = 10
@@ -45,6 +45,16 @@ FPS_CONTEXT_KINDS = frozenset(('native_performance_timing', 'native_capture_pres
 # for the newest eligible anchors after expiry (at most 32 MiB uncompressed).
 FPS_ANCHOR_BRIDGE = 256
 FPS_BODY_LIMIT = 128 * 1024
+HEALTH_PHASES = ('stale', 'still_stale', 'recovered')
+
+
+def _health_bucket(second, phase):
+    # One slow but successful read can emit stale and recovered together.
+    # Separate the phases by more than the entire datetime epoch range so
+    # upgrading a v3 slot cannot collide with a different original second.
+    if phase in HEALTH_PHASES:
+        return second + (HEALTH_PHASES.index(phase) + 1) * (1 << 40)
+    return second
 
 
 def _game_identity(data):
@@ -62,6 +72,8 @@ def _capture_anchor(row):
         return None
     locator = {}
     when = utc_timestamp(row.get('utc'))
+    if row['kind'] == 'capture_health' and data.get('phase') in HEALTH_PHASES:
+        locator['health_phase'] = data['phase']
     # performance_timing.pid is the collector. Only the native capture
     # payload identifies the game process after a desktop reconnect.
     if row['kind'] in ('native_performance_timing', 'native_capture_pressure'):
@@ -358,7 +370,40 @@ class TriageDB:
         db.execute('CREATE INDEX IF NOT EXISTS fps_link_record ON fps_links(kept_id)')
         if version < 3 and old_columns:
             self._index_existing_captures()
+        if version == 3:
+            self._split_health_phases()
         self._set_state('schema_version', str(SCHEMA_VERSION))
+
+    def _split_health_phases(self):
+        """Restore v3 same-second transitions when their source still survives."""
+        db = self.connection
+        for row in db.execute("""SELECT a.rowid,a.sha,coalesce(a.spare_body,r.body) AS body
+                FROM fps_anchors a LEFT JOIN raw r ON a.part=r.part AND a.line_no=r.line_no
+                WHERE a.kind='capture_health'"""):
+            locator = self._health_locator(row)
+            if locator:
+                db.execute('UPDATE fps_anchors SET locator=? WHERE rowid=?',
+                           (json.dumps(locator), row['rowid']))
+        for row in db.execute("""SELECT l.rowid,l.sha,l.bucket,k.body FROM fps_links l
+                LEFT JOIN kept k ON k.id=l.kept_id WHERE l.kind='capture_health'"""):
+            locator = self._health_locator(row)
+            if locator:
+                db.execute('UPDATE fps_links SET bucket=?,locator=? WHERE rowid=?',
+                           (_health_bucket(row['bucket'], locator['health_phase']),
+                            json.dumps(locator), row['rowid']))
+        db.execute("UPDATE fps_windows SET dirty=1 WHERE seed_id IN "
+                   "(SELECT seed_id FROM fps_links WHERE kind='capture_health')")
+        self.refresh_fps_context()
+
+    @staticmethod
+    def _health_locator(row):
+        if row['body'] is None:
+            return None
+        raw = decompress(row['body'])
+        if line_sha(raw) != row['sha']:
+            return None
+        phase = json.loads(raw)['data'].get('phase')
+        return {'health_phase': phase} if phase in HEALTH_PHASES else None
 
     def _index_existing_captures(self):
         """Upgrade the hot window without rescanning files, replaying rules or moving offsets."""
@@ -868,10 +913,13 @@ class TriageDB:
             'SELECT kind,bucket FROM fps_links WHERE seed_id=?', (window['seed_id'],))}
         saved = 0
         for anchor in anchors:
-            slot = anchor['kind'], anchor['slot']
+            location = json.loads(anchor['locator'])
+            bucket = anchor['slot']
+            if anchor['kind'] == 'capture_health':
+                bucket = _health_bucket(bucket, location.get('health_phase'))
+            slot = anchor['kind'], bucket
             if slot in occupied:
                 continue
-            location = json.loads(anchor['locator'])
             if any(key in location and location[key] != value for key, value in identity.items()):
                 continue
             occupied.add(slot)

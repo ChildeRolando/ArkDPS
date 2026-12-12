@@ -792,7 +792,8 @@ function contextRecord(record) {
     if (record.sha256) source.append(node('div', null, `SHA-256 ${record.sha256}`));
     if (record.locator) {
       const fields = [['round', '回合'], ['phase', '阶段'], ['generation', '代次'], ['frame', '帧'],
-                      ['paused', '暂停'], ['pid', '游戏 PID'], ['observed_at', '观测时刻']];
+                      ['paused', '暂停'], ['health_phase', '采集状态'], ['pid', '游戏 PID'],
+                      ['observed_at', '观测时刻']];
       const values = fields.filter(([key]) => record.locator[key] != null)
         .map(([key, label]) => `${label} ${record.locator[key]}`);
       if (values.length) source.append(node('div', null, values.join(' · ')));

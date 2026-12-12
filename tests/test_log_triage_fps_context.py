@@ -180,3 +180,43 @@ def test_watch_recovers_header_after_old_sessions_expired(tmp_path):
                window_start_utc=utc(100), window_end_utc=utc(101))
         assert tail.read_new()[0] == 2
         assert store.related_capture(store.seeds()['items'][0]['id'])['status'] == 'matched'
+
+
+def test_one_worker_read_can_report_stale_and_recovered_at_the_exact_same_time(tmp_path):
+    path = tmp_path / 'pair.db'
+    cap = 'pkg/cap'
+    with db.TriageDB(path) as store:
+        store.remember_part_session(cap, 's', 'capture')
+        store.remember_part_session('pkg/fps', 's', 'fps')
+        hit = seed(store, 'pkg/fps')
+        write(store, cap, 506, 'capture_health', utc=utc(100), phase='stale', age_ms=2047)
+        store.refresh_fps_context()
+        write(store, cap, 507, 'capture_health', utc=utc(100), phase='recovered', gap_ms=2047)
+        store.refresh_fps_context()
+        store.expire_raw(now=10**10)
+    with db.TriageDB(path) as store:
+        rows = store.related_capture(hit)['records']
+        assert [r['line_no'] for r in rows] == [506, 507]
+        assert [json.loads(r['text'])['data']['phase'] for r in rows] == ['stale', 'recovered']
+        assert all(r['verified'] for r in rows)
+
+
+def test_v3_migration_recovers_other_phase_from_existing_hot_records(tmp_path):
+    path = tmp_path / 'v3.db'
+    cap = 'pkg/cap'
+    with db.TriageDB(path) as store:
+        store.remember_part_session(cap, 's', 'capture')
+        store.remember_part_session('pkg/fps', 's', 'fps')
+        hit = seed(store, 'pkg/fps')
+        write(store, cap, 1, 'capture_health', utc=utc(100), phase='recovered')
+        store.refresh_fps_context()
+        write(store, cap, 2, 'capture_health', utc=utc(100), phase='stale')
+        store.connection.execute("UPDATE fps_links SET locator='{}', bucket=CAST(at AS INTEGER)")
+        store.connection.execute("UPDATE fps_anchors SET locator='{}'")
+        store.connection.execute("UPDATE fps_windows SET dirty=0")
+        store._set_state('schema_version', '3')
+    for _ in range(2):
+        with db.TriageDB(path) as store:
+            rows = store.related_capture(hit)['records']
+            assert [r['line_no'] for r in rows] == [1, 2]
+            assert store.refresh_fps_context() == 0
