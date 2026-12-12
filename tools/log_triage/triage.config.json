@@ -1,0 +1,23 @@
+{
+  "captures": [],
+  "discover_roots": null,
+  "discover_seconds": 8.0,
+  "database": null,
+  "poll_seconds": 10.0,
+  "raw_seconds": 1800,
+  "alert_bytes": 6442450944,
+  "limit_bytes": 10737418240,
+  "context_before": 200,
+  "context_after": 40,
+  "rules": "rules.json",
+  "analysis": {
+    "enabled": false,
+    "arm": "claude",
+    "model": "opus",
+    "timeout_seconds": 300,
+    "interval_seconds": 5,
+    "batch": 2,
+    "only_rules": [],
+    "mode": "summary_only"
+  }
+}

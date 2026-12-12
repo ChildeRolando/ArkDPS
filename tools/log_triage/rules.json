@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "note": "规则命中只表示「这条值得保留」，不表示「这一定是 BUG」。每条规则都能追加，不需要改代码。",
+  "rules": [
+    {
+      "id": "low-fps",
+      "note": "游戏低帧率、掉帧或卡顿。需要核对实战、载入、退场及同期采集压力。",
+      "severity": "signal",
+      "kind": "game_fps",
+      "detector": "low-fps",
+      "where": [{"path": "data.status", "cmp": "eq", "value": "ok"}]
+    },
+    {
+      "id": "battle-object-class-mismatch",
+      "note": "断连根因：战斗对象类不匹配，整帧被丢弃。2026-12-08 实机抓包确认。",
+      "severity": "root-cause",
+      "kind": "lifecycle_observation",
+      "where": [
+        {"path": "data.kind", "cmp": "eq", "value": "gap"},
+        {"path": "data.read_error.type", "cmp": "eq", "value": "SnapshotGap"},
+        {"path": "data.read_error.message", "cmp": "contains", "value": "battle_object_class_mismatch"}
+      ]
+    },
+    {
+      "id": "gap-without-readable-error",
+      "note": "gap 但没有可读错误，说明失败路径没带上下文，本身值得留证据。",
+      "severity": "signal",
+      "kind": "lifecycle_observation",
+      "where": [
+        {"path": "data.kind", "cmp": "eq", "value": "gap"},
+        {"path": "data.read_error", "cmp": "absent"}
+      ]
+    },
+    {
+      "id": "lifecycle-entered-gap",
+      "note": "生命周期状态机进入 gap。",
+      "severity": "signal",
+      "kind": "lifecycle_state",
+      "where": [{"path": "data.state", "cmp": "eq", "value": "gap"}]
+    },
+    {
+      "id": "retained-partial-prefix",
+      "note": "保留前缀范围被拒：sequence/scope/clock 不一致。用户实机报过但当前抓包里 0 次。",
+      "severity": "root-cause",
+      "kind": "capture_error",
+      "where": [
+        {"path": "data.stream_gap_failure.reason", "cmp": "contains", "value": "partial"}
+      ]
+    },
+    {
+      "id": "capture-error-any",
+      "note": "任何 capture_error 都留。这类记录实测极少（当前抓包 0 条），留下成本可忽略。",
+      "severity": "root-cause",
+      "kind": "capture_error",
+      "where": []
+    },
+    {
+      "id": "observer-error",
+      "note": "观察器错误 / 清理错误。",
+      "severity": "root-cause",
+      "kind": "observer_error",
+      "where": []
+    },
+    {
+      "id": "observer-attach-blocked",
+      "note": "观察器被阻断，无法附加到游戏进程。",
+      "severity": "root-cause",
+      "kind": "observer_attach_blocked",
+      "where": []
+    },
+    {
+      "id": "native-hook-request-failed",
+      "note": "原生钩子请求失败，按 code 区分。",
+      "severity": "root-cause",
+      "kind": "native_hook_request_failed",
+      "where": [{"path": "data.code", "cmp": "exists"}]
+    },
+    {
+      "id": "native-transport-recovery-rejected",
+      "note": "传输恢复被拒绝，对应断连。",
+      "severity": "root-cause",
+      "kind": "native_hook_transport_recovery",
+      "where": [{"path": "data.outcome", "cmp": "in", "value": ["rejected", "retry"]}]
+    },
+    {
+      "id": "native-replay-recovery-required",
+      "note": "需要重新回放恢复，说明事件流已断。",
+      "severity": "root-cause",
+      "kind": "native_replay_recovery_required",
+      "where": []
+    },
+    {
+      "id": "event-gap",
+      "note": "事件覆盖缺口。",
+      "severity": "root-cause",
+      "kind": "event_gap",
+      "where": []
+    },
+    {
+      "id": "connection-failed",
+      "note": "连接失败。",
+      "severity": "signal",
+      "kind": "connection_failed",
+      "where": []
+    },
+    {
+      "id": "worker-stopped-with-errors",
+      "note": "worker 停止时存在清理错误。",
+      "severity": "signal",
+      "kind": "worker_stopped",
+      "where": [{"path": "data.cleanup_ok", "cmp": "eq", "value": false}]
+    },
+    {
+      "id": "history-error",
+      "note": "历史写入失败。",
+      "severity": "signal",
+      "kind": "history_error",
+      "where": []
+    },
+    {
+      "id": "capture-retry-unknown-code",
+      "note": "重试原因不在已知良性列表里（native_clock_busy / observer_retry / event_barrier_busy 属于设计内重试，不保留）。",
+      "severity": "signal",
+      "kind": "capture_retry",
+      "where": [
+        {"path": "data.code", "cmp": "exists"},
+        {"path": "data.code", "cmp": "in",
+         "value": ["host_gap_source_preserved", "unclassified"]}
+      ]
+    }
+  ]
+}
