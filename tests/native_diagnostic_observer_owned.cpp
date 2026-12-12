@@ -1,6 +1,7 @@
 #include "engine_capture_pipeline.h"
 #include <cassert>
 #include <iostream>
+#include <limits>
 using namespace arkdps::capture;
 using J=nlohmann::json;
 struct Memory { unsigned reads=0,foreign=0;std::uint64_t clock=3,body=9;bool unreadable=false,change=false; };
@@ -72,13 +73,29 @@ int main(){
  capture_scope_point(*observer,Phase::entry,context,nullptr,read_owned,&memory,*snapshot,header,lane.get());
  assert(snapshot->error==Error::ok&&snapshot->fields[0].error==Error::changed_guard&&!snapshot->fields[0].required);
  memory.change=false;
+ // A single optional field whose extent overflows the address space is
+ // unavailable. Only its two clock witnesses reach the memory reader.
+ auto bounded_source=specification;
+ auto& body=bounded_source["fields"][1];body["root"]="arg";body["root_index"]=0;body.erase("absolute_address");
+ auto bounded=std::make_unique<CompiledPlan>(compile_plan(bounded_source,1));configs->intern(*bounded);
+ auto invalid_extent=context;invalid_extent.args[0]=(std::numeric_limits<std::uintptr_t>::max)()-3;
+ memory.reads=0;
+ capture_scope_point(*bounded,Phase::entry,invalid_extent,configs->pin(0),read_owned,&memory,*snapshot,header,lane.get());
+ assert(snapshot->error==Error::ok&&snapshot->fields[1].error==Error::bounds&&!snapshot->fields[1].required);
+ assert(snapshot->field_count==3&&memory.reads==2&&!memory.foreign&&!header.scope_revision);
  auto low_source=specification;low_source["max_reads"]=1;reject(low_source);
  auto low=std::make_unique<CompiledPlan>(compile_plan(specification,1));configs->intern(*low);
- // Fault injection only: setup correctly rejects an insufficient static budget.
- // Exhaust an otherwise valid invocation budget to exercise optional failure isolation.
- low->plan->max_reads=1;
- capture_scope_point(*low,Phase::entry,context,configs->pin(0),read_owned,&memory,*snapshot,header,lane.get());
- assert(snapshot->error==Error::ok&&snapshot->fields[1].error==Error::bounds&&!snapshot->fields[1].required);
+ // A whole-record budget failure is distinct from a local bounds error.
+ // Inject it after compilation to exercise the producer's recovery path.
+ low->plan->max_reads=1;memory.reads=0;header.ticket=1;
+ auto& exhausted=lane->snapshot;
+ capture_scope_point(*low,Phase::entry,context,configs->pin(0),read_owned,&memory,exhausted,header,lane.get());
+ assert(exhausted.error==Error::budget_exhausted&&exhausted.field_count==3&&memory.reads==1&&!memory.foreign);
+ assert(exhausted.fields[1].error==Error::budget_exhausted&&!exhausted.fields[1].required);
+ std::atomic<unsigned> budget_fault{0},terminal_fault{0};
+ assert(!CaptureLanes::publish_to_lane(*lane,header,budget_fault,nullptr,nullptr,nullptr,&terminal_fault));
+ assert(budget_fault==static_cast<unsigned>(LaneFault::capture_budget)&&recoverable_queue_fault(budget_fault));
+ assert(!terminal_fault&&!lane->queue.head_ticket());
  // Business scope errors retain their original required capture semantics.
  auto money_source=specification;money_source["profile"]="owned";
  auto money=std::make_unique<CompiledPlan>(compile_plan(money_source,1));configs->intern(*money);
