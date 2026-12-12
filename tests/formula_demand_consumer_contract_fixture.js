@@ -1,7 +1,7 @@
 'use strict';
 // Consumer-edge demand contract: actual source compiler, no copied reducer or game reads.
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const text=fs.readFileSync('event_probe_native_pc.js','utf8'),context=vm.createContext({});
+const text=fs.readFileSync('event_probe_native_pc.js','utf8'),context=vm.createContext({nativeSourceReferenceMetadata:null});
 vm.runInContext(text.slice(text.indexOf('function nativeCapturePlan(')),context);
 const meta={clock:{toString:()=> '0x1000'},string_class:'0x2000',immutable_class_parents:true,attack_type_offset:0x18,classes:{},skill_offsets:{},factory_addresses:['0x7000','0x8000']};
 const cold={version:1,max_bytes:1024,max_reads:32,projections:[{kind:'object',gate:'exact',expected_class:'0x3000',bytes:8}],fields:['cold.root_open','cold.body','cold.root_close'].map((role,i)=>({field_id:i+1,role,phase:'checkpoint',root:'absolute',absolute_address:'0x4000',root_index:0,pointer_offsets:[],offset:0,bytes:0,kind:'projection_tree',projection_root:0,guard_id:i===1?0:1,guard_side:i===0?'before':i===2?'after':'none',required:i!==1}))};

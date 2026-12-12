@@ -319,9 +319,31 @@ def test_default_capability_five_producer_report_is_exact_to_frozen_candidate(tm
     head='6d8b5bd640ad6709ff7e7c64562d588e99c35715'
     for name in ('event_probe_runtime.js','event_probe_native_pc.js','event_probe_autochess.js','event_probe_store.js','event_probe_android2791.js'):
         (tmp_path/name).write_bytes(subprocess.check_output(['git','show',head+':'+name],cwd=ROOT))
-    script="const r=require('./tests/event_probe_shield_total_trace_fixture').run('pure',{owned:"+str(owned).lower()+",newFlag:false});process.stdout.write(JSON.stringify({mark:r.mark,batch:r.batch,replay:r.replay}));"
-    def run(env):
-        return json.loads(subprocess.run(['node','-e',script],cwd=ROOT,env=env,check=True,capture_output=True,encoding='utf-8').stdout)
-    current=run(os.environ.copy());baseline=run({**os.environ,'ARKDPS_PROBE_FIXTURE_ROOT':str(tmp_path)})
+    # dev.29 ran on a host accepting bigint pointers. The current strict
+    # Frida host must still reject its old probe. Replay the original host
+    # from the same frozen commit with the identical modern input schedule.
+    for name in ('event_probe_shield_total_trace_fixture.js','event_probe_shield_total_fixture.js',
+                 'native_pc_owned_field_fixture.js','native_pc_autochess_context_fixture.js',
+                 'fixtures/atomic/shield-total-trace-native-metadata.json'):
+        dst=tmp_path/'tests'/name
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        dst.write_bytes((ROOT/'tests'/name).read_bytes())
+    host='tests/native_pc_frida_probe_fixture.js'
+    (tmp_path/host).write_bytes(subprocess.check_output(['git','show',head+':'+host],cwd=ROOT))
+    script="const r=require(process.argv[1]).run('pure',{owned:"+str(owned).lower()+",newFlag:false});process.stdout.write(JSON.stringify({mark:r.mark,batch:r.batch,replay:r.replay}));"
+    def run(host_root,probe_root):
+        fixture=host_root/'tests/event_probe_shield_total_trace_fixture.js'
+        env={**os.environ,'ARKDPS_PROBE_FIXTURE_ROOT':str(probe_root)}
+        return json.loads(subprocess.run(['node','-e',script,str(fixture)],cwd=ROOT,env=env,check=True,
+                                         capture_output=True,encoding='utf-8',timeout=30).stdout)
+    rejected=run(ROOT,tmp_path)
+    assert rejected['mark']['retry'] is True and rejected['batch']['events']==[]
+    assert rejected['mark']['autochess_binding_diagnostic']==dict(
+        status='unavailable',step='root_identity',reason='Error: expected a pointer')
+    current=run(ROOT,ROOT)
+    baseline=run(tmp_path,tmp_path)
+    assert baseline['mark']['error'] is None and not baseline['batch']['retry']
+    assert [e['kind'] for e in baseline['batch']['events']]==[
+        'skill_start','damage_settlement','atomic_hp_commit','skill_end']
     assert current==baseline and current['mark']['atomic_hp_settlement_version']==5
     assert all('shield_total_trace'not in row for row in current['batch']['hp_context'])

@@ -6,7 +6,7 @@ const fs=require('node:fs'),vm=require('node:vm');
 const runtime=fs.readFileSync('event_probe_runtime.js','utf8');
 const bridge=fs.readFileSync('native_pc/native_event_runtime/bridge.js','utf8');
 const proxy=bridge.slice(bridge.indexOf('const __deferredArgument='),bridge.indexOf('const Memory='));
-const gap=bridge.slice(bridge.indexOf('function __arkdpsReplayGap('),bridge.indexOf('function __arkdpsNativeStructuralStatus('));
+const gap=bridge.slice(bridge.indexOf('function __arkdpsMarkReplayStructural('),bridge.indexOf('function __arkdpsNativeStructuralStatus('));
 const trace=runtime.slice(runtime.indexOf('const ATOMIC_SHIELD_TRACE_HOTFIX='),runtime.indexOf('function atomicShieldTraceLeave('));
 if(!proxy||!gap||!trace)throw Error('Missing production argument/trace source');
 
@@ -20,7 +20,8 @@ function run(available,mask,unsafe=false){
   toString(){return '0x'+this.value.toString(16);}
   toInt32(){return Number(BigInt.asIntN(32,this.value));}
  }
- const gaps=[],__arkdpsReplay={structural:gaps,role:null,checkpoint:0,fieldId:0};
+ const gaps=[],faults=[],__arkdpsReplay={structural:gaps,structuralFailed:false,role:null,checkpoint:0,fieldId:0};
+ function __nativeMarkReplayStructural(...args){faults.push(args);}
  const atomicShieldTotal=true,atomicDiagnostics=true,atomicShieldTraceSourceAvailable=${JSON.stringify(available)};
  const state={edges:[],aliases:new Map(),invocations:new Map(),cost:0,directInvocation:0,
   truncated:false,unavailable:false,positive:false,nodeClasses:null,modeMask:0,closeMask:0};
@@ -43,7 +44,8 @@ function run(available,mask,unsafe=false){
  const args=__arkdpsArguments(bytes,${mask});
  const call={threadId:1,atomicFrameId:7};
  atomicShieldTraceEnter(call,args,'block');
- globalThis.result={gaps:[...gaps],returned:true,unavailable:state.unavailable,
+ globalThis.result={gaps:[...gaps],structural_failed:__arkdpsReplay.structuralFailed,
+  native_faults:faults,returned:true,unavailable:state.unavailable,
   stored_args:call.shieldTraceArgs?.map(p=>p===null?null:p.toString())??null,
   edges:state.edges};
  `,c);

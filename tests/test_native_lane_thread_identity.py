@@ -84,12 +84,14 @@ def test_loaded_static_tls_after_low_slots_exhausted(tmp_path):
     tls = tmp_path / 'thread-birth.o'
     backend = compile_thread_birth_tls(headers / 'thread_birth_tls.c', tls)
     objdump = Path(cpp).with_name('objdump.exe')
-    symbols = subprocess.check_output([str(objdump), '-h', '-t', '-r', str(tls)], text=True)
+    # objdump echoes the argument in its system code page. Only the ASCII object
+    # name belongs in the symbol report, even when pytest uses a Unicode directory.
+    symbols = subprocess.check_output([str(objdump), '-h', '-t', '-r', tls.name], cwd=tmp_path, text=True)
     assert '_tls_index' in symbols and 'arkdps_thread_birth_cache' in symbols
     nm = Path(cpp).with_name('nm.exe')
-    undefined = subprocess.check_output([str(nm), '-u', str(tls)], text=True)
+    undefined = subprocess.check_output([str(nm), '-u', tls.name], cwd=tmp_path, text=True)
     assert '.tls$' in symbols and undefined.split() == ['U', '_tls_index']
-    (tmp_path / 'thread-birth-symbols.txt').write_text(symbols)
+    (tmp_path / 'thread-birth-symbols.txt').write_text(symbols, encoding='utf-8')
     runs = []
     for name in ('baseline', 'static'):
         binary = tmp_path / (name + '.dll')
