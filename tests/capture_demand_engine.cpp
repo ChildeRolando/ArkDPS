@@ -29,6 +29,20 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  const unsigned count=options.at("count").get<unsigned>(),rate=options.value("rate",0u),pause_at=options.value("pause_at_ms",1000u),pause_ms=options.value("pause_ms",0u),pub_every=options.value("pub_every",100u);
  const bool profile=options.value("profile",false);std::vector<std::array<DemandTiming,2>> timings(r.hooks.size());std::uint32_t random=0x9e3779b9;std::uint64_t drain_ticks=0,drain_calls=0,drain_busy_ticks=0,drain_idle_ticks=0;
  if(!count||count>1000000||rate>30000||pause_ms>1000||!pub_every)throw std::runtime_error("damage workload bounds");
+ const auto burst=options.value("burst_rate",0u),burst_ms=options.value("burst_ms",0u);
+ const auto burst_at=std::uint64_t(rate)*pause_at/1000,burst_count=std::uint64_t(burst)*burst_ms/1000;
+ if(burst || burst_ms) {
+    if(!rate || burst<rate || burst>30000 || !burst_count || burst_at+burst_count>=count)
+        throw std::runtime_error("invalid burst window");
+ }
+ const auto offset_ns=[&](std::uint64_t cycle) {
+    if(!burst || cycle<burst_at)return cycle*1000000000/rate;
+    const auto extra=cycle-burst_at;
+    return burst_at*1000000000/rate+(std::min)(extra,burst_count)*1000000000/burst+
+        (extra>burst_count?(extra-burst_count)*1000000000/rate:0);
+ };
+ std::uint64_t burst_start_bytes=0,burst_end_bytes=0;
+ double burst_start_ms=0,burst_end_ms=0;
  // Optional end-to-end producer mode. A single final publication keeps
  // the request deterministic while the worker drains concurrently.
  const bool callbacks=options.value("callbacks",false);
@@ -41,7 +55,13 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  const auto first=r.lanes->reserved.load();const auto started=std::chrono::steady_clock::now();
  auto produce=[&]{auto* lane=r.lanes->current();used.store(lane);try{if(!lane)throw std::runtime_error("damage lane missing");
  for(unsigned cycle=0;cycle<count&&!abort.load()&&!r.lanes->failure.load();++cycle){
-  if(rate)std::this_thread::sleep_until(started+std::chrono::nanoseconds(std::uint64_t(cycle)*1000000000/rate));
+  if(rate)std::this_thread::sleep_until(started+std::chrono::nanoseconds(offset_ns(cycle)));
+  if(burst && (cycle==burst_at || cycle==burst_at+burst_count)) {
+     const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+     const auto bytes=lane->submitted.bytes.load();
+     if(cycle==burst_at){burst_start_ms=ms;burst_start_bytes=bytes;}
+     else {burst_end_ms=ms;burst_end_bytes=bytes;}
+  }
   const auto route_count=options.value("route_count",5u);if(!route_count||route_count>demand_routes.size())throw std::runtime_error("damage route count");
   const auto& route=demand_routes.at(options.value("route",-1)<0?cycle%route_count:options.at("route").get<unsigned>());
   for(unsigned index=0;index<route.size();++index){const auto& step=route[index];auto& hook=*r.hooks.at(step.hook);
@@ -110,6 +130,11 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
     // mistake the unused counters for a measurement of zero traffic.
     for(auto key:{"capture_reads","capture_read_bytes","abi_reads","packed_bytes"})report.erase(key);
     report["actual_callbacks"]=true;
+    if(burst) {
+        if(burst_end_ms<=burst_start_ms || burst_end_bytes<=burst_start_bytes)throw std::runtime_error("burst not measured");
+        report["burst_ms"]=burst_end_ms-burst_start_ms;
+        report["burst_bytes"]=burst_end_bytes-burst_start_bytes;
+    }
     if(r.active.load() || !lane || lane->depth.load() || r.lanes->publication_claim.load()
             || r.lanes->pending_publication.load() || r.lanes->reserved.load()-first!=edges)
         {
