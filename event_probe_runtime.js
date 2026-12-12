@@ -146,6 +146,28 @@ function atomicUseSourceReference(call,modifier){
  else{call.source=null;call.sourceCharacterUid=undefined;}
  return true;
 }
+// An Apply may see the original source again on return after a transient
+// contradiction. Compare only snapshots owned by this exact Modifier& call.
+// Never dereference an escaped callback argument from the parent.
+function atomicCheckHpSource(owner,reference){
+ const opening=owner.atomicSourceReference;
+ if(opening?.status!=='valid')return;
+ if(reference?.status!=='valid'||reference.fresh!==opening.fresh||
+    reference.cached!==opening.cached||!opening.candidate.equals(reference.candidate))
+  owner.atomicSourceConflict=true;
+}
+function atomicBindHpSource(call,owner){
+ if(!atomicHpCore||!owner)return;
+ call.atomicSourceOwner=owner;
+ atomicCheckHpSource(owner,call.atomicSourceReference);
+ if(owner.atomicSourceConflict||owner.sourceReferenceUnknown)call.source=null;
+}
+function atomicCloseHpSource(call){
+ const owner=call.tracksModifier?call:call.atomicSourceOwner;
+ if(!owner||owner.atomicSourceReference?.status!=='valid')return;
+ try{atomicCheckHpSource(owner,atomicReadSourceReference(call.mod));}
+ catch(e){owner.atomicSourceConflict=true;}
+}
 function atomicSourceEndpoint(call,end){
  if(!atomicDiagnostics||!atomicSourceReferenceEnabled()||!call.sourceReferenceUnknown)return;
  if(atomicSourceEndpointSamples>=32){atomicSourceEndpointDropped++;return;}
@@ -2948,6 +2970,12 @@ function finalizeUnverifiedSettlement(scope,when){
 function finalizeModifierSettlement(scope,when){
  if(scope.settlementFinalizationAttempted)return;
  scope.settlementFinalizationAttempted=true;
+ if(scope.atomicSourceConflict){
+  // Neither a deferred output nor a zero placeholder can certify an actor.
+  scope.settlementOutsideDomain=settlementScopeQualification(scope,when)==='outside';
+  if(!scope.settlementOutsideDomain)markDamageSettlementUnknown(when??scope.when,'modifier source changed during settlement');
+  return;
+ }
  if(scope.outputSettlement){
   if(when&&sameMitigationTime(when,scope.when)&&!scope.mitigationModifierReused)
    flushOutputSettlement(scope,when);
@@ -6973,6 +7001,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      try{this.amount=fp(this.mod.add(0x30));}catch(e){this.amount=null;}
      try{this.real=fp(this.mod.add(0x48));}catch(e){this.real=null;}
      this.modifierScope=damageModifier(this.tid,this.mod);
+     atomicBindHpSource(this,this.modifierScope);
      if(this.modifierScope)observeSettlementDomain(this.modifierScope,this.settlementDomainEntry);
      traceModifierPhase(this,'enter');
      if(this.name==='Entity.OnAfterOutputDamage'&&enemyDamageReady){
@@ -6992,10 +7021,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      // Keep target/HP even if the source identity read fails; never discard
      // the whole target-side evidence for that reason.
      this.receiver=args[0];this.mod=args[1];
+     const sourceOwner=atomicHpCore?damageModifier(this.tid,this.mod):null;
      try{
       this.target=this.receiver&&!this.receiver.isNull()?this.receiver:this.mod.add(0x10).readPointer();
       this.hpBefore=targetHp(this.target);
-     }catch(e){this.ignore=true;return;}
+     }catch(e){atomicBindHpSource(this,sourceOwner);this.ignore=true;return;}
      try{
       if(!atomicUseSourceReference(this,this.mod)){
       const source=this.mod.readPointer();
@@ -7003,10 +7033,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       this.sourceCharacterUid=sourceCharacterUid(source,this.source);
       }
      }catch(e){this.source=null;}
+     atomicBindHpSource(this,sourceOwner);
      try{this.amount=fp(this.mod.add(0x30));}catch(e){this.amount=null;}
      if(traceHpContext)try{this.real=fp(this.mod.add(0x48));}catch(e){this.real=null;}
      if(this.name==='Unit.OnTakeDamage'&&this.source){
-      const scope=damageModifier(this.tid,this.mod);
+      const scope=atomicHpCore?sourceOwner:damageModifier(this.tid,this.mod);
       this.modifierScope=scope;
       if(scope)observeSettlementDomain(scope,readSettlementDomain(this.target,this.mod,this.when));
       if(scope&&scope.source===this.source&&sameMitigationTime(scope.when,this.when)){
@@ -7143,11 +7174,16 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      }
      return;
     }
+    if(atomicHpCore&&(this.tracksModifier||this.atomicSourceOwner)){
+     atomicCloseHpSource(this);
+     if(this.atomicSourceOwner?.atomicSourceConflict)return;
+    }
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
     const end=endStamp=time();
     if(this.name==='Entity.ApplyModifier')atomicSourceEndpoint(this,end);
     if(this.totalEntered)atomicShieldTotalRoleExit(this,result);
     if(atomicHpMain&&this.name==='Entity.ApplyModifier'&&this.tracksModifier)this.atomicHpReturn=end;
+    if(this.atomicSourceConflict)return;
     if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);atomicShieldTotalExecuteExit(this,end,result);return;}
     if(this.shieldCopyAssign){atomicShieldCopyAssignExit(this,end);return;}
     if(this.skillStart||this.skillEnd){

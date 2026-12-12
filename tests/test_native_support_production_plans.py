@@ -212,6 +212,7 @@ def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tm
 
 def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receipts(tmp_path, walker):
     from test_atomic_shield_total_integration import ordinary, resolve, history_roundtrip
+    from test_shield_stale_source_review import fixed_roster_consumer
 
     node, binary, caps = walker
     fixture = tmp_path / 'hp.json'
@@ -250,8 +251,23 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
         for key in ('hp_evidence', 'known_hp_damage', 'known_shield_damage', 'observed_skill_damage'):
             assert persisted[key] == lane[key]
 
-    assert set(inputs['faults']) == {'stale', 'replaced', 'invalid'}
-    for rejected in inputs['faults'].values():
-        assert rejected['mark']['error'] is None and rejected['mark']['damage_settlement_unlocalized_unknown']
+    output = inputs['outputControl']
+    assert all(output['replay']['complete']) and output['replay']['late_live_reads'] == 0
+    hit, _, _, hp, decision = resolve(output)
+    assert hit['source'] == 'char_4082_qiubai' and (hp, decision.shield, decision.nominal) == (30, 10, 40)
+
+    transient = {f'{edge}_{field}' for edge in ('unit_entry', 'unit_leave', 'output_entry', 'output_leave', 'apply_leave')
+                 for field in ('cached_uid', 'fresh_uid', 'both_uids', 'candidate', 'unity', 'getter')}
+    assert set(inputs['faults']) == {'stale', 'replaced', 'invalid'} | transient
+    for name, rejected in inputs['faults'].items():
+        assert rejected['mark']['error'] is None and rejected['mark']['damage_settlement_unlocalized_unknown'], name
         assert all(rejected['replay']['complete']) and rejected['replay']['late_live_reads'] == 0
-        assert [row['kind'] for row in rejected['events']] == ['skill_start', 'skill_end']
+        assert not rejected['replay']['owned_read_failures'] and not rejected['replay']['projection_failures']
+        assert [row['kind'] for row in rejected['events']] == ['skill_start', 'skill_end'], name
+        observer, capture, _ = fixed_roster_consumer(rejected)
+        sample = capture.sample()
+        assert not capture.adapter.statistics.settled and observer.acknowledged == rejected['mark']['sequence'], name
+        for row in sample['rows'].values():
+            lane = row.get('settled_damage') or {}
+            for key in ('known_hp_damage', 'known_shield_damage', 'observed_damage', 'observed_skill_damage'):
+                assert lane.get(key) in (None, 0), (name, key)

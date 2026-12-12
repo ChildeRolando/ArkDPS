@@ -85,19 +85,83 @@ for(const[name,options]of [['pure',{planAuditSupplement:true}],['mixed',{}],['ne
 }
 // Adversarial roots must not contaminate positive walk counts or costs.
 const faults={};
+let outputControl;
 if(core){
- globalThis.__supportPlanAudit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};
+ function fault(name,options,withOutput=false){
+  globalThis.__supportPlanAudit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};
+  if(withOutput){
+   let output;
+   const {afterCall}=options;
+   options={...options,beforeApply({actor,f,call,original}){
+    const hook=f.callback('OnAfterOutputDamage',f.entity);
+    output=()=>call(Number(BigInt(hook.totalFixtureAddress.toString())-0x1000n),'output',[actor,original]);
+   },afterCall(call){afterCall?.(call);if(call.label==='hp')output();}};
+  }
+  const {mark,events,replay,batch}=fixture.run('mixed',{owned:true,newFlag:false,diagnostics:false,...options});
+  if(name===null)outputControl={mark,events,replay,batch};
+  else faults[name]={mark,events,replay,batch};
+  return globalThis.__supportPlanAudit.observations;
+ }
  for(const [name,options] of Object.entries({
   stale:{staleSource:true},
   replaced:{hotfix:{key:'Modifier',field:'__Hotfix0_get_source'}},
   invalid:{beforeCall({label,args,f}){if(label==='apply')f.write(args[1].readPointer().add(0x10),f.ptr(0));}}
- })){
-  const result=fixture.run('mixed',{owned:true,newFlag:false,diagnostics:false,...options});
-  faults[name]={mark:result.mark,events:result.events,replay:result.replay};
+ }))fault(name,options);
+ // A single contradictory observation on this same Modifier must survive
+ // restoration before the next callback. Check the captured bytes directly.
+ fault(null,{},true);
+ for(const edge of ['unit_entry','unit_leave','output_entry','output_leave','apply_leave']){
+  const withOutput=edge.startsWith('output_');
+  for(const field of ['cached_uid','fresh_uid','both_uids','candidate','unity','getter']){
+   let restore;
+   const changes=[];
+   function change({args,f}){
+    assert.equal(changes.length,0);
+    const mod=args[1],actor=mod.readPointer(),uid=actor.add(0x18).readU32();
+    assert.equal(uid,mod.add(8).readU32());
+    function set(address,replacement,size=8){
+     const original=size===4?address.readU32():address.readPointer();
+     assert.notEqual(String(original),String(replacement));
+     changes.push({address,original,replacement,size});
+     f.write(address,replacement);
+    }
+    if(field==='candidate'){
+     // The replacement is independently readable and keeps the cached UID.
+     const other=f.unit('char_1040_blaze2',uid);
+     f.write(other.add(0x10),f.ptr(0xc003000));
+     f.write(other.add(0x148).readPointer(),actor.add(0x148).readPointer().readPointer());
+     f.write(other.add(0x538).readPointer().add(0x6c),101);
+     set(mod,other);
+    }
+    if(field==='cached_uid'||field==='both_uids')set(mod.add(8),uid+1,4);
+    if(field==='fresh_uid'||field==='both_uids')set(actor.add(0x18),uid+1,4);
+    if(field==='unity')set(actor.add(0x10),f.ptr(0));
+    if(field==='getter')set(f.totalClasses.Modifier.add(0xb8).readPointer().add(0xe8),f.ptr(1));
+    restore=()=>{for(const {address,original} of changes)f.write(address,original);restore=null;};
+   }
+   const rows=fault(edge+'_'+field,{
+    beforeCall(call){restore?.();if(edge===call.label+'_entry')change(call);},
+    afterBody(call){restore?.();if(edge===call.label+'_leave')change(call);},
+    afterCall(){restore?.();}
+   },withOutput).filter(row=>['apply','unit','output'].includes(row.label));
+   assert(changes.length>0);
+   assert.deepEqual(rows.map(r=>r.label+'_'+r.phase),
+    ['apply_entry','unit_entry','unit_leave',...(withOutput?['output_entry','output_leave']:[]),'apply_leave']);
+   assert.equal(new Set(rows.map(r=>r.args[1])).size,1);
+   for(const row of rows){
+    const bytes=new Map();
+    for(const block of row.memory)block.bytes.forEach((b,i)=>bytes.set(BigInt(block.address)+BigInt(i),b));
+    for(const {address,size,replacement,original} of changes){
+     let actual=0n;
+     for(let i=size-1;i>=0;i--)actual=(actual<<8n)|BigInt(bytes.get(BigInt(String(address))+BigInt(i)));
+     assert.equal(actual,BigInt(String(edge===row.label+'_'+row.phase?replacement:original)),[edge,field,row.label,row.phase].join('/'));
+    }
+   }
+  }
  }
 }
 const observed=new Set(audit.observations.map(row=>row.name));
-fs.writeFileSync(process.argv[3],JSON.stringify({...(core?{faults}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
+fs.writeFileSync(process.argv[3],JSON.stringify({...(core?{faults,outputControl}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
  observations:audit.observations,reports,capture_failures:audit.capture_failures,
  missing_walks:audit.inventory.filter(row=>!observed.has(row.name)),
  scope:'Real production builder/finalizer; actual fixture pre-replay owned bytes. No missing bytes or native success facts are invented.'})+'\n');
