@@ -29,6 +29,8 @@ class OwnedSnapshotProcess:
     def __init__(self, pid):
         self.pid = pid
         self.process_instance = pid, 1000 + pid
+        self._identity = self._stage_id = self._last_clock = None
+        self._serial = 0
         self.report = None
 
     def process_alive(self):
@@ -46,7 +48,18 @@ class OwnedSnapshotProcess:
         self.report['sample']['actor_rows'][0]['healing'] = healing
 
     def sample(self, *, extra_reader, idle_reader=None):
-        return deepcopy(self.report)
+        # Match the independent sampler. Advancing the producer alone must
+        # never establish a sampled identity or confirm a newer event clock.
+        report = deepcopy(self.report)
+        if report['status'] == 'sample_available':
+            current = report['sample']
+            self._identity = self.battle_identity
+            self._stage_id = current['stage_id']
+            self._serial = current['battle_serial']
+            self._last_clock = current['frame'], int(current['game_time'] * (1 << 32))
+        else:
+            self._identity = self._last_clock = None
+        return report
 
     def close(self):
         self.report = None
