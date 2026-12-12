@@ -82,26 +82,29 @@ def test_hash_mismatch_is_explicit(monkeypatch, tmp_path):
     assert samples is None
 
 
-@pytest.mark.parametrize(('exe', 'metadata', 'expected_build'), [
-    (b'official exe', b'official metadata', build_gate.BUILD_ID),
-    (b'updated official exe', b'updated official metadata', build_gate.PC_2801_BUILD_ID),
-    (b'Bilibili exe', b'Bilibili metadata', 'win-x64:fixture-bilibili'),
-    (b'official exe', b'Bilibili metadata', None),
-    (b'updated official exe', b'official metadata', None),
+@pytest.mark.parametrize(('exe', 'dll', 'metadata', 'expected_build'), [
+    (b'official exe', b'official dll', b'legacy metadata', build_gate.BUILD_ID),
+    (b'Bilibili exe', b'Bilibili dll', b'legacy metadata', build_gate.BILIBILI_BUILD_ID),
+    (b'updated official exe', b'updated official dll', b'updated metadata', build_gate.PC_2801_BUILD_ID),
+    (b'updated Bilibili exe', b'updated Bilibili dll', b'updated metadata', build_gate.BILIBILI_2801_BUILD_ID),
+    (b'official exe', b'Bilibili dll', b'legacy metadata', None),
+    (b'updated official exe', b'updated official dll', b'legacy metadata', None),
+    (b'updated official exe', b'updated Bilibili dll', b'updated metadata', None),
+    (b'updated Bilibili exe', b'updated official dll', b'updated metadata', None),
 ])
-def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, metadata, expected_build):
+def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, dll, metadata, expected_build):
     exe_path = 'Arknights.exe'
     dll_path = 'GameAssembly.dll'
     metadata_path = 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat'
-    dll = b'shared GameAssembly'
-    def hashes(exe_bytes, metadata_bytes):
-        files = {exe_path: exe_bytes, dll_path: dll, metadata_path: metadata_bytes}
+    def hashes(exe_bytes, dll_bytes, metadata_bytes):
+        files = {exe_path: exe_bytes, dll_path: dll_bytes, metadata_path: metadata_bytes}
         return {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
 
     monkeypatch.setattr(build_gate, 'KNOWN_BUILDS', {
-        build_gate.BUILD_ID: hashes(b'official exe', b'official metadata'),
-        build_gate.PC_2801_BUILD_ID: hashes(b'updated official exe', b'updated official metadata'),
-        'win-x64:fixture-bilibili': hashes(b'Bilibili exe', b'Bilibili metadata'),
+        build_gate.BUILD_ID: hashes(b'official exe', b'official dll', b'legacy metadata'),
+        build_gate.BILIBILI_BUILD_ID: hashes(b'Bilibili exe', b'Bilibili dll', b'legacy metadata'),
+        build_gate.PC_2801_BUILD_ID: hashes(b'updated official exe', b'updated official dll', b'updated metadata'),
+        build_gate.BILIBILI_2801_BUILD_ID: hashes(b'updated Bilibili exe', b'updated Bilibili dll', b'updated metadata'),
     })
     for name, content in {exe_path: exe, dll_path: dll, metadata_path: metadata}.items():
         path = tmp_path / name
@@ -124,7 +127,8 @@ def test_verify_build_matches_only_complete_tuples(monkeypatch, tmp_path, exe, m
         assert samples is None
         assert not reads
     else:
-        expected_rva = (build_gate.PC_2801_CODE_RVA if expected_build == build_gate.PC_2801_BUILD_ID
+        expected_rva = (build_gate.PC_2801_CODE_RVA if expected_build in (
+                            build_gate.PC_2801_BUILD_ID, build_gate.BILIBILI_2801_BUILD_ID)
                         else build_gate.CODE_RVA)
         assert samples == [('pe_header', 0, b'header'), ('known_code', expected_rva, code)]
         assert reads == [(exe_path, build_gate.CODE_RVA), (dll_path, expected_rva)]

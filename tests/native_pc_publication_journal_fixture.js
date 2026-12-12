@@ -3,13 +3,33 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const root=process.env.ARKDPS_PROBE_FIXTURE_ROOT||path.join(__dirname,'..');
 const source=fs.readFileSync(path.join(root,'native_pc/native_event_runtime/publication.js'),'utf8');
 const storeSource=fs.readFileSync(path.join(root,'event_probe_store.js'),'utf8');
-const context=vm.createContext({});
+const context=vm.createContext({__nativePublicationResourceFailure:error=>error?.message==='fixture publication out of memory'});
 vm.runInContext(storeSource+'\n'+source+'\nglobalThis.Journal=ArkdpsPublicationJournal;globalThis.Store=ArkdpsEventStore;',context);
 let store;
 class Journal extends context.Journal {constructor(options={}){const own=new context.Store();super({...options,store:own.view()});this.ownerStore=own;store=own;}}
 let checks=0;
 function check(condition){assert.ok(condition);checks++;}
 function plain(value){return JSON.parse(JSON.stringify(value));}
+function journalState(j){return {
+ marks:j.marks,latest:j.latest,metadataBytes:j.metadataBytes,publishedThrough:j.publishedThrough,
+ rawClosed:j.rawClosed,samplingSerial:j.samplingSerial,serial:j.serial,
+ failure:j.failure,failureDiagnostic:j.failureDiagnostic,
+ marksValue:JSON.stringify(j.marks),storeState:JSON.stringify(j.ownerStore.view().state())};}
+function unchanged(j,before){
+ const after=journalState(j);for(const key of Object.keys(before))assert.equal(after[key],before[key],key+' changed before publication commit');
+ checks++;
+}
+function projectionRetry(j,input,mutate){
+ const candidate=projection(2,0,3,1),closed=record(2);mutate(candidate);
+ const before=journalState(j),result=j.publish(closed,candidate);
+ check(result.retry===true&&result.error===null&&result.stopped===false
+  &&result.mark_retry_reason==='native_publication_projection_unavailable'&&!result.native_publication_failure);
+ unchanged(j,before);
+ check(j.failure===null&&j.failureDiagnostic===null&&j.select(input.native_publication.token)===before.latest);
+ check(j.ack(2,()=>assert.fail('unserved projection must not ACK')).error!=null&&j.acknowledged===0);
+ const recovered=j.publish(closed,projection(2,0,3,1));
+ check(!recovered.retry&&recovered.native_publication.token==='2:2'&&j.publishedThrough===2&&j.serial===2);
+}
 function record(ticket){return {version:1,edge:'leave',ticket:String(ticket),activity_begin:String(ticket*2),
  activity_end:String(ticket*2+1),closed_after:true,active_after:0};}
 function projection(sequence,ack=0,epoch=sequence+1,after=ack){
@@ -34,6 +54,14 @@ function read(j,p,after,through,operation='read',served=()=>{}){
  assert.throws(()=>{p.events[1].amount=900;});p.mark.native_autochess_context.memberships[0].uid=999;assert.throws(()=>{p.hp_context[0].context.hp=0;});
  const served=[],first=read(j,m,0,2,'read',n=>served.push(n));
  check(first.events[1].amount===2&&first.hp_context[0].hp===10);
+ const command={operation:'read',publication_token:m.native_publication.token,after:0,through:2};
+ const wire=j.read(command,n=>j.ownerStore.served(n),true);
+ assert.deepEqual(plain(wire),plain(first));
+ assert.equal(wire.events[0],p.events[0]);
+ assert.equal(wire.hp_context[0],p.hp_context[0].context);
+ assert.throws(()=>{wire.hp_context[0].hp=0;});
+ const host=plain(wire);host.events[0].amount=900;host.hp_context[0].hp=0;
+ check(read(j,m,0,2).events[0].amount===1&&read(j,m,0,2).hp_context[0].hp===10);
  check(j.mark().native_autochess_context.memberships[0].uid===7);
  first.events[0].amount=1000;
  check(read(j,m,0,2).events[0].amount===1);
@@ -112,9 +140,44 @@ for(const mutate of [
  const j=new Journal({maxEvents:1});
  check(j.publish(record(1),projection(2)).native_publication_failure&&j.events.length===0);
  const small=new Journal({maxBytes:100});
- check(small.publish(record(1),projection(1)).native_publication_failure&&small.events.length===0);
+ const smallInput=projection(1),smallState=journalState(small),smallResult=small.publish(record(1),smallInput);
+ check(smallResult.retry&&smallResult.mark_retry_reason==='native_publication_projection_unavailable'&&small.events.length===0);
+ unchanged(small,smallState);small.maxBytes=4096;
+ check(small.publish(record(1),smallInput).native_publication.closed_ticket==='1');
  const fenceBudget=new Journal({maxBytes:650});
- check(fenceBudget.publish(record(1),projection(0)).native_publication_failure&&fenceBudget.bytes===0);
+ const fenceInput=projection(0),fenceState=journalState(fenceBudget),fenceResult=fenceBudget.publish(record(1),fenceInput);
+ check(fenceResult.retry&&fenceResult.mark_retry_reason==='native_publication_projection_unavailable'&&fenceBudget.bytes===0);
+ unchanged(fenceBudget,fenceState);fenceBudget.maxBytes=4096;
+ check(fenceBudget.publish(record(1),fenceInput).native_publication.closed_ticket==='1');
+}
+for(const mutate of [
+ p=>p.read_fields.payload='x'.repeat(4096),
+ p=>p.mark.native_autochess_context.memberships[0].optional=NaN,
+ p=>{const cyclic={};cyclic.self=cyclic;p.read_fields.optional=cyclic;}
+]){
+ const j=new Journal({maxBytes:4096}),first=j.publish(record(1),projection(1));
+ projectionRetry(j,first,mutate);
+}
+for(const stage of ['copy','marks_slice','marks_push']){
+ const j=new Journal({maxMarks:1}),first=j.publish(record(1),projection(1));
+ const candidate=projection(2,0,3,1),closed=record(2),before=journalState(j);
+ const originalCopy=j.copy,originalSlice=j.marks.slice;
+ const oom=()=>{throw Error('fixture publication out of memory');};
+ if(stage==='copy')j.copy=oom;
+ else if(stage==='marks_slice')j.marks.slice=oom;
+ else j.marks.slice=function(...args){const staged=originalSlice.apply(this,args);staged.push=oom;return staged;};
+ let result;
+ try{result=j.publish(closed,candidate);}
+ finally{j.copy=originalCopy;delete j.marks.slice;}
+ check(result.retry===true&&result.mark_retry_reason==='native_publication_resource_unavailable'
+  &&result.error===null&&!result.native_publication_failure);
+ unchanged(j,before);
+ check(j.select(first.native_publication.token)===before.latest&&j.failure===null&&j.failureDiagnostic===null);
+ check(j.ack(2,()=>assert.fail('staging failure must not ACK')).error!=null&&j.acknowledged===0);
+ const recovered=j.publish(closed,candidate);
+ check(recovered.native_publication.token==='2:2'&&j.marks.length===1&&j.publishedThrough===2
+  &&j.rawClosed===2n&&j.serial===2&&j.failure===null);
+ check(j.select(first.native_publication.token)===null);
 }
 {
  const j=new Journal(),m=j.publish(record(1),projection(2));
@@ -176,5 +239,41 @@ function atomicProjection(j,values,notes=[]){
   bounded_read_version:1,after:0,through:1},n=>j.ownerStore.served(n));
  check(page.native_publication_failure&&j.readThrough===0);
  check(j.ack(1,()=>{throw Error('unprocessable page must not ACK');}).error!=null);
+}
+// An ACKed prefix can never be served again, so its certificates retire.
+{
+ const j=new Journal(),first=j.publish(record(1),projection(1));
+ check(read(j,first,0,1).events.length===1);
+ j.ack(1,n=>j.ownerStore.ack(n));
+ const before=j.metadataBytes,retired=j.retireAcknowledged(1);
+ check(retired.retired===0&&j.marks.length===1&&j.metadataBytes===before,
+  'the newest certificate must survive retirement');
+ const second=j.publish(record(2),projection(2,1,3,1));
+ check(!second.retry&&j.marks.length===2);
+ const released=j.retireAcknowledged(2);
+ check(released.retired===1&&j.marks.length===1&&j.metadataBytes===j.marks[0].bytes,
+  'an ACKed certificate must retire its retained bytes');
+ check(j.select(first.native_publication.token)===null&&j.select(second.native_publication.token)===j.latest,
+  'retirement keeps the current certificate readable');
+ check(j.retireAcknowledged(2).retired===0,'retirement must be idempotent');
+ check(j.retireAcknowledged(0).retired===0,'an empty acknowledged prefix retires nothing');
+ check(j.failure===null&&j.latest!==null);
+}
+// Retirement never manufactures a failure or rewrites journal state.
+{
+ const j=new Journal(),m=j.publish(record(1),projection(0));
+ const before=journalState(j);
+ assert.throws(()=>j.retireAcknowledged('1'));
+ assert.throws(()=>j.retireAcknowledged(-1));
+ unchanged(j,before);
+ check(j.failure===null&&j.failureDiagnostic===null&&j.select(m.native_publication.token)===before.latest);
+}
+// A failed journal rejects retirement without touching its retained prefix.
+{
+ const j=new Journal(),p=projection(0);p.mark.error='shared producer queue overflow';
+ check(j.publish(record(1),p).native_publication_failure===true);
+ const before=journalState(j);
+ check(j.retireAcknowledged(1).retired===0);
+ unchanged(j,before);
 }
 process.stdout.write(JSON.stringify({checks,live_reads:0,live_calls:0})+'\n');

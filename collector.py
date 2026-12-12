@@ -60,6 +60,10 @@ class NativeClockBusy(SampleUnavailable):
 class SnapshotGap(SampleUnavailable):
     """A verified observation is missing, with snapshot coverage interrupted."""
 
+    def __init__(self, message, diagnostic=None):
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
 
 class BattleChanged(SampleUnavailable):
     pass

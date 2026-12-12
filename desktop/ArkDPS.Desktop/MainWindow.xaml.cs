@@ -162,8 +162,10 @@ public partial class MainWindow : Window
     {
         try
         {
-            bridge=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory);
+            bridge=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory,
+                GameAssetPortraits.Pin(App.Root));
             await bridge.ConnectAsync();
+            GameAssetPortraits.Bind(bridge.Hello.Get("game_assets"));
             var reply=await bridge.RequestAsync("snapshot");ApplyState(reply.Get("state"));
             if (App.VerifyInternalCapture)
             {
@@ -183,9 +185,15 @@ public partial class MainWindow : Window
                 if (App.UpdateVerification?.Scenario == "failure")
                     throw new IOException("Offline fixture rejected candidate startup.");
                 await PortableUpdateHost.ReportReadyAsync(activation);
+                if (activation.Kind == PortableLaunchKind.Activate && App.UpdateHost is { } host)
+                    App.UpdateLaunch = activation with
+                    {
+                        Notes = host.ReadCommittedNotes(AppContext.BaseDirectory) ?? activation.Notes,
+                    };
                 IsEnabled = true;
             }
             poll.Start();
+            await InitializeUpgradeHistoryAsync();
             if (App.UpdateVerification is { } fixture)
             {
                 await VerifyPortableUpdateAsync(fixture);
@@ -1401,11 +1409,13 @@ public partial class MainWindow : Window
             catch(Exception ex){RecordUiError(ex);}
         }
         stop.ThrowIfCancellationRequested();
-        var replacement=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory);
+        var replacement=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory,
+            GameAssetPortraits.Pin(App.Root));
         bridge=replacement;
         var timeout=TimeSpan.FromSeconds(5);
         await replacement.ConnectAsync(cancellationToken:stop);
         stop.ThrowIfCancellationRequested();
+        GameAssetPortraits.Bind(replacement.Hello.Get("game_assets"));
         var reply=await replacement.RequestAsync("snapshot",timeoutOverride:timeout);
         stop.ThrowIfCancellationRequested();
         var state=reply.Get("state");
@@ -1747,6 +1757,7 @@ public partial class MainWindow : Window
         recoveryCancellation.Cancel();
         UpdateEventCaptureControl();
         updateDownloadCancellation?.Cancel();
+         CancelNotesRequest();
         poll.Stop();save.Stop();SideAttachmentTimer.Stop();
         // Exit must never depend on a healthy worker or on a dialog. Every step is
         // bounded and failures are logged; the window closes even if cleanup stalls.

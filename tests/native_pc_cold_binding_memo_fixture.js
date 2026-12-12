@@ -6,10 +6,13 @@ const start=adapter.indexOf(' captureBindingRead(read,options={}){'),end=adapter
 assert(start>=0&&end>start,'captureBindingRead method boundary');
 vm.runInContext('globalThis.bindingAdapter={'+adapter.slice(start,end+4)+'};',c);
 vm.runInContext(`
-nativeCaptureColdBindings=new WeakMap();nativeCaptureColdRebuilding=false;nativeAutoCache={scope:'old'};nativeGeneration=10;
-let current={version:1,edge:'leave',facts:{cold_revision:1}},calls=0,discarded=0,phase=5,round=8;
+nativeCaptureColdBindings=new WeakMap();nativeCaptureColdRebuilding=false;nativeCaptureColdScope=null;
+nativeAutoCache={scope:'old'};nativeAutoStage=null;nativeAutoScope=null;nativeAutoEffective=null;nativeLastBinding=null;nativeGeneration=10;
+ let current={version:1,edge:'leave',facts:{cold_revision:1}},calls=0,discarded=0,phase=5,round=8,recoveryUnsafe=new WeakSet();
 __arkdpsReplayActive=()=>true;__arkdpsReplayRecord=()=>current;__arkdpsReplayGap=reason=>{throw Error(reason);};__arkdpsReplayPoint=(role,body)=>{if(role!=='cold.body')throw Error('wrong role');return body();};
-discardAutoChessBody=()=>discarded++;
+ __arkdpsReplayRecordFailed=()=>false;
+ __arkdpsReplayDisallowQueueRecovery=()=>recoveryUnsafe.add(current);
+ discardAutoChessBody=()=>{if(recoveryUnsafe.has(current))throw Error('local candidate marked graph dirty');discarded++;};
 nativeBindingPoint=()=>{calls++;nativeGeneration++;if(capturedNativeScopePoint({frame:0,game_time:0})!==null)throw Error('recursive old scope reuse');return {native_frame:0,native_fixed_time:'0',native_generation:nativeGeneration,native_autochess_context:{status:'available',phase,round,scope_key:'fresh-'+round,frame:0,game_time:0},lifecycle_baseline:{actual_cold:true},live_character_collection_empty:true,live_character_data_uids:[]};};
 const first=prepareCapturedColdBinding(current),again=prepareCapturedColdBinding(current);
 globalThis.first=first;globalThis.same=first===again;globalThis.firstCalls=calls;globalThis.firstGeneration=nativeGeneration;

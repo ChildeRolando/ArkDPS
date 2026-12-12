@@ -622,7 +622,7 @@ def panel_statistics(config: PanelConfig, result: Mapping, *, history: bool = Fa
             scoped['skill_split_reason'] = unavailable_reason
         # These values describe the operator, independent of whom they hit.
         identity = {key: row[key] for key in (
-            'name', 'present', 'sources', 'presence_seconds', 'presence_complete',
+            'cid', 'unique_id', 'player_uid', 'name', 'present', 'sources', 'presence_seconds', 'presence_complete',
             'skill_active_seconds', 'skill_coverage_complete', 'skill_window_count',
             'observed_presence_seconds', 'observed_skill_active_seconds',
             'observed_skill_coverage', 'skill_timed_presence_seconds', 'skill_seen',

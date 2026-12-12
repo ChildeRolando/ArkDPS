@@ -99,7 +99,8 @@ def test_invalid_tail_never_becomes_debug_evidence(tail,key,value):
 
 
 def probe(reply,enabled=True,sink_error=False):
-    events=[];owner=NativeHookEventProbe.__new__(NativeHookEventProbe)
+    events=[];owner=NativeHookEventProbe(SimpleNamespace())
+    owner.hook_disable_confirmed=False
     owner.binding=SimpleNamespace(reset=lambda:events.append('reset'))
     owner._confirmed_owned_process_exit=lambda:False
     owner._started=True;owner.status=ObserverStatus.READY;owner.cleanup_errors={}

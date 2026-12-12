@@ -2,6 +2,8 @@
 // Publishing a closed prefix never acknowledges it or reads live game memory.
 'use strict';
 const __arkdpsConsumeSamplingPublication=typeof __arkdpsConsumeSamplingCheckpoint==='function'?__arkdpsConsumeSamplingCheckpoint:null;
+class ArkdpsPublicationCapacityError extends Error {}
+class ArkdpsPublicationProjectionError extends Error {}
 // These finite branch numbers describe rejection, never error text or payloads.
 const __arkdpsPublicationFailureCodes=Object.freeze({
  'sampling publication lacks native authority':1,'publication lacks a captured closed leave':2,
@@ -51,9 +53,10 @@ class ArkdpsPublicationJournal {
   this.store=store;this.publishedThrough=state.acknowledged;
  }
  get acknowledged(){return this.store?.state().acknowledged??0;}
+ get retainedFloor(){return this.store?.state().retainedFloor??this.acknowledged;}
  get readThrough(){return this.store?.state().readThrough??0;}
- get events(){return this.store?this.store.snapshot(this.acknowledged,Math.max(this.acknowledged,this.publishedThrough)).events:[];}
- get contexts(){return this.store?this.store.snapshot(this.acknowledged,Math.max(this.acknowledged,this.publishedThrough)).hp_context:[];}
+ get events(){return this.store?this.store.snapshot(this.retainedFloor,Math.max(this.retainedFloor,this.publishedThrough)).events:[];}
+ get contexts(){return this.store?this.store.snapshot(this.retainedFloor,Math.max(this.retainedFloor,this.publishedThrough)).hp_context:[];}
  get bytes(){return this.metadataBytes+(this.store?.state().retainedBytes??0);}
  integer(value){return Number.isSafeInteger(value)&&value>=0;}
  raw(value){
@@ -61,8 +64,13 @@ class ArkdpsPublicationJournal {
   const n=BigInt(value);if(n>0xffffffffffffffffn)throw new Error('raw capture ticket overflow');return n;
  }
  own(value){
-  const owned=ownProbeValue(value);
-  if(owned.bytes>this.maxBytes)throw Error('publication value exceeds byte budget');
+  let owned;
+  try{owned=ownProbeValue(value);}catch(error){
+   // Projection construction precedes journal commit. Invalid optional data
+   // cannot invalidate the retained canonical event prefix.
+   throw new ArkdpsPublicationProjectionError('publication projection unavailable');
+  }
+  if(owned.bytes>this.maxBytes)throw new ArkdpsPublicationProjectionError('publication value exceeds byte budget');
   return owned;
  }
  retry(reason){return {retry:true,error:null,stopped:false,events:[],hp_context:[],
@@ -107,7 +115,14 @@ class ArkdpsPublicationJournal {
  publish(record,projection,receiptOnly=false){
   if(this.failure)return this.failed();
   try{return this.publishChecked(record,projection,receiptOnly);}
-  catch(error){return this.fail(error.message||error);}
+  catch(error){
+   if(error instanceof ArkdpsPublicationCapacityError&&typeof __nativeQueueRetentionExhausted==='function'
+      &&__nativeQueueRetentionExhausted())return this.retry('native_queue_recovery_required');
+   if(error instanceof ArkdpsPublicationProjectionError)return this.retry('native_publication_projection_unavailable');
+   if(typeof __nativePublicationResourceFailure==='function'&&__nativePublicationResourceFailure(error)===true)
+    return this.retry('native_publication_resource_unavailable');
+   return this.fail(error?.message||error);
+  }
  }
  publishChecked(record,p,receiptOnly=false){
   const sampling=record?.kind==='sampling_checkpoint';
@@ -152,7 +167,7 @@ class ArkdpsPublicationJournal {
    if(item.eventSequence<=this.publishedThrough)continue;
 
   }
-  const terminal_verified=this.terminalVerified(m,p.terminal_read,p.acknowledged);
+  const terminal_verified=this.terminalVerified(m,p.terminal_read,this.retainedFloor);
   const token=ticket.toString()+':'+(this.serial+1);
   const fence={version:1,token,closed_ticket:ticket.toString(),activity_begin:begin.toString(),
    activity_end:end.toString(),sequence:m.sequence,epoch:m.epoch,terminal_verified,
@@ -168,18 +183,47 @@ class ArkdpsPublicationJournal {
   while(this.bytes+cost-evicted>this.maxBytes&&retire<this.marks.length)
    evicted+=this.marks[retire++].bytes;
   if(this.store.state().eventCount>this.maxEvents||this.bytes+cost-evicted>this.maxBytes)
-   throw new Error('native publication retention budget exceeded');
+    throw new ArkdpsPublicationCapacityError('native publication retention budget exceeded');
   const published={token,mark:mark.value,fields:fields.value,terminal:terminal?.value??null,
    bytes:mark.bytes+fields.bytes+(terminal?.bytes??0)};
-  this.metadataBytes+=cost;
-  this.marks.push(published);
-  for(let i=0;i<retire;i++){const old=this.marks.shift();this.metadataBytes-=old.bytes;}
+  const marks=this.marks.slice(retire);marks.push(published);
+  const metadataBytes=this.metadataBytes+cost-evicted;
+  const result=receiptOnly?{retry:false,error:null,native_publication:fence,
+   native_capture_scope_mode_epoch:m.native_capture_scope_mode_epoch}:this.copy(published.mark);
+  // All cloning, array growth and reply allocation precede these ref swaps.
+  this.marks=marks;this.metadataBytes=metadataBytes;
   this.latest=published;this.rawClosed=ticket;if(sampling)this.samplingSerial=sample;this.publishedThrough=m.sequence;this.serial++;
   // The native worker only needs this bounded certificate. It never serves
   // this return value to a host: mark/read still use owned journal snapshots.
-  if(receiptOnly)return {retry:false,error:null,native_publication:fence,
-   native_capture_scope_mode_epoch:m.native_capture_scope_mode_epoch};
-  return this.copy(published.mark);
+  return result;
+ }
+ resetRetained(floor){
+  if(this.failure||!this.integer(floor)||floor!==this.retainedFloor||floor<this.publishedThrough)
+   throw Error('invalid publication retention reset');
+  this.marks.length=0;
+  this.metadataBytes=0;
+  this.publishedThrough=floor;
+  this.latest=null;
+ }
+ // A served prefix is never re-read: read() requires after >= retainedFloor,
+ // which only advances, and through <= mark.sequence. A mark whose sequence
+ // the ACKed prefix has passed can therefore never answer another read, and
+ // its read_fields copy (memberships, quality, diagnostics) is dead weight
+ // carried across rounds and matches. Retire only those, keeping the newest
+ // certificate for select()/mark(), and validate before committing.
+ retireAcknowledged(acknowledged){
+  if(this.failure)return {retired:0,metadata_bytes:this.metadataBytes};
+  if(!this.integer(acknowledged))throw Error('invalid publication retirement');
+  let keep=this.marks.length?this.marks.length-1:0;
+  for(let index=0;index<this.marks.length;++index)
+   if(this.marks[index].mark.sequence>=acknowledged){keep=index;break;}
+  if(!keep)return {retired:0,metadata_bytes:this.metadataBytes};
+  let released=0;
+  for(let index=0;index<keep;++index)released+=this.marks[index].bytes;
+  const marks=this.marks.slice(keep);
+  // Every allocating step precedes both reference swaps.
+  this.marks=marks;this.metadataBytes=this.metadataBytes-released;
+  return {retired:keep,metadata_bytes:this.metadataBytes};
  }
  copy(value){return JSON.parse(JSON.stringify(value));}
  select(token){
@@ -187,11 +231,11 @@ class ArkdpsPublicationJournal {
   return this.marks.find(mark=>mark.token===token)??null;
  }
  mark(){return this.failure?this.failed():this.latest?this.copy(this.latest.mark):this.retry('native_publication_not_ready');}
- read(command,served){
+ read(command,served,forWire=false){
   if(this.failure)return this.failed();
   const pub=this.select(command.publication_token),after=command.after,through=command.through;
   if(!pub)return this.retry('native_publication_token_expired');
-  if(!this.integer(after)||!this.integer(through)||after<this.acknowledged||after>through||through>pub.mark.sequence)
+  if(!this.integer(after)||!this.integer(through)||after<this.retainedFloor||after>through||through>pub.mark.sequence)
    return this.retry('native_publication_range_unavailable');
   // Only an explicit empty baseline may establish a new initial cursor.
   // Other reads must extend or replay the contiguous prefix actually served.
@@ -209,6 +253,8 @@ class ArkdpsPublicationJournal {
    return this.fail('native publication retained prefix is incomplete');
   const base=terminal?pub.terminal:pub.fields;
   const result=this.copy(base);
+  // The worker immediately serializes its reply. Store entries are already
+  // deeply frozen, and callers of the in-VM API still receive mutable copies.
   Object.assign(result,{error:null,retry:false,stopped:false,active:0,active_hooks:[],after,through,
    events:[],hp_context:[],native_publication:this.copy(pub.mark.native_publication)});
   if(terminal)Object.assign(result,{terminal_only:true,terminal_read_version:1});
@@ -229,8 +275,10 @@ class ArkdpsPublicationJournal {
     return this.fail('native publication record exceeds page byte budget');
    result.through=after+count;
   }
-  result.events=entries.slice(0,count).map(entry=>this.copy(entry));
-  result.hp_context=retained.hp_context.slice(0,contexts).map(entry=>this.copy(entry.context));
+  const page=count===entries.length?entries:entries.slice(0,count);
+  const notes=contexts===retained.hp_context.length?retained.hp_context:retained.hp_context.slice(0,contexts);
+  result.events=forWire?page:page.map(entry=>this.copy(entry));
+  result.hp_context=notes.map(entry=>forWire?entry.context:this.copy(entry.context));
   // Construct the entire owned reply before advancing the producer's served
   // watermark. A publication alone can never authorize ACK.
   if(typeof served!=='function')throw new Error('missing publication served callback');
@@ -252,7 +300,10 @@ class ArkdpsPublicationJournal {
 }
 const __arkdpsPublicationJournal=new ArkdpsPublicationJournal();
 function __arkdpsPublishClosedRecord(record,projection,receiptOnly=false){return __arkdpsPublicationJournal.publish(record,projection,receiptOnly);}
-function __arkdpsPublicationRequest(command){
+// The worker calls this after an ACK so retired certificates die with the
+// prefix they described instead of riding along for the rest of the session.
+function __arkdpsRetirePublishedPrefix(acknowledged){return __arkdpsPublicationJournal.retireAcknowledged(acknowledged);}
+function __arkdpsPublicationRequest(command,forWire=false){
  switch(command.operation){
   case 'mark':{
    if(command.sampling==='receipt'){
@@ -261,7 +312,7 @@ function __arkdpsPublicationRequest(command){
    }
    return __arkdpsPublicationJournal.mark();
   }
-  case 'read':case 'terminal_read':return __arkdpsPublicationJournal.read(command,__arkdpsPublicationServed);
+  case 'read':case 'terminal_read':return __arkdpsPublicationJournal.read(command,__arkdpsPublicationServed,forWire);
   case 'ack':return __arkdpsPublicationJournal.ack(command.sequence,sequence=>rpc.exports.ackEvents(sequence));
   default:throw new Error('unknown native publication request');
  }

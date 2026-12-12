@@ -37,11 +37,13 @@ def test_atomic_ledger_flag_writes_manifest_key(tmp_path, monkeypatch):
         return {'verified': True}
     monkeypatch.setattr(package, 'verify_native_hooks_release', verify)
     output = tmp_path / 'output'
-    bundle = package.build(output, python_zip=env.python_zip, frida_wheel=wheel,
+    bundle = package.build(output, version='1.0.0', dev_label='7', python_zip=env.python_zip, frida_wheel=wheel,
         frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll,
         atomic_ledger_wire=True)
     release = json.loads((bundle / 'metadata/release.json').read_text())
     assert release['atomic_ledger_wire'] is True
+    assert package.release_notes.NOTES_PATH not in release['files']
+    assert 'update_protocol' not in release
     # The acceptance probe verifies the same declaration the probe will read.
     assert seen.get('expected_atomic') is True
     readme = (bundle / 'README.txt').read_text(encoding='utf-8-sig')
@@ -64,9 +66,12 @@ def test_atomic_ledger_flag_absent_by_default(tmp_path, monkeypatch):
         seen.update(kwargs)
         return {'verified': True}
     monkeypatch.setattr(package, 'verify_native_hooks_release', verify)
-    bundle = package.build(tmp_path / 'output', python_zip=env.python_zip, frida_wheel=wheel,
+    notes = base.install_fixture_notes(monkeypatch)
+    bundle = package.build(tmp_path / 'output', version=notes.TEST_VERSION, test_release_notes=True,
+                           python_zip=env.python_zip, frida_wheel=wheel,
         frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll)
     release = json.loads((bundle / 'metadata/release.json').read_text())
     assert 'atomic_ledger_wire' not in release
+    assert notes.NOTES_PATH in release['files']
     assert seen.get('expected_atomic') is False
     assert '原子结算账本' not in (bundle / 'README.txt').read_text(encoding='utf-8-sig')

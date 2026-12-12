@@ -11,6 +11,8 @@ import stage_names
 
 
 OUTCOMES = {'victory': '胜利', 'defeat': '失败', 'abandoned': '退出', 'unknown': '结果未知'}
+CAPTURE_SEGMENTS = {'event_capture_paused': '事件暂停', 'event_capture_resumed': '事件恢复',
+                    'native_event_queue_reset': '队列恢复'}
 
 
 def record_labels(record):
@@ -21,13 +23,13 @@ def record_display(record):
     """Metadata for the history browser and the share header."""
     data = record.display_metadata()
     metadata = data['metadata']
-    stage = stage_names.resolve(metadata['stage_id'])
+    stage = stage_names.resolve(metadata['stage_id'], metadata.get('stage_name'))
     unverified = record.unverified_autochess_scope
     practice = {True: '演习', False: '正式', None: '演习状态未知'}[None if unverified else metadata['practice']]
     outcome = OUTCOMES['unknown' if unverified else metadata['outcome']]
     segment = metadata.get('capture_segment')
-    capture_segment = (isinstance(segment, dict) and segment.get('complete') is False
-                       and segment.get('reason') in ('event_capture_paused', 'event_capture_resumed'))
+    segment_reason = segment.get('reason') if isinstance(segment, dict) and segment.get('complete') is False else None
+    capture_segment = isinstance(segment_reason, str) and segment_reason in CAPTURE_SEGMENTS
     if capture_segment:
         outcome = '采样片段'
     duration = f'{data["duration"]:.1f} 秒'
@@ -54,16 +56,17 @@ def record_display(record):
     if unverified:
         display.update(scope_warning=AUTOCHESS_SNAPSHOT_LABEL, labels=(*display['labels'], AUTOCHESS_SNAPSHOT_LABEL))
     if capture_segment:
-        display.update(capture_segment_label=('采样片段 · 事件暂停' if segment['reason'] == 'event_capture_paused'
-                                              else '采样片段 · 事件恢复'),
-                       capture_warning='手动暂停事件采集；逐次统计仅覆盖本片段',
-                       labels=(*display['labels'], '手动暂停事件采集；逐次统计仅覆盖本片段'))
+        warning = ('事件队列曾重置，逐次统计仅覆盖本片段' if segment_reason == 'native_event_queue_reset'
+                   else '手动暂停事件采集；逐次统计仅覆盖本片段')
+        display.update(capture_segment_label=f'采样片段 · {CAPTURE_SEGMENTS[segment_reason]}',
+                       capture_warning=warning, labels=(*display['labels'], warning))
     return display
 
 
 def record_stage(record):
     """Readable stage label plus the untouched native stage_id."""
-    return stage_names.resolve(record.metadata['stage_id'])
+    metadata = record.metadata
+    return stage_names.resolve(metadata['stage_id'], metadata.get('stage_name'))
 
 
 def record_statistics(record, *, for_panel=False):
@@ -86,9 +89,9 @@ def json_bytes(record):
     # Validate a fresh copy; never replace raw values with compact display values
     # or compatibility rows.
     data = BattleRecord.from_dict(record.to_dict()).to_dict()
-    # The raw stage_id stays authoritative; the display block only adds the
-    # resolved name and any warning needed to interpret the data.
-    data['display'] = {'stage': stage_names.display_fields(data['metadata']['stage_id'])}
+    metadata = data['metadata']
+    data['display'] = {'stage': stage_names.display_fields(metadata['stage_id'], metadata.get('stage_name')),
+                       **record.display_units()}
     if record.unverified_autochess_scope:
         data['display']['scope_warning'] = AUTOCHESS_SNAPSHOT_NOTE
     capture = record_display(record)

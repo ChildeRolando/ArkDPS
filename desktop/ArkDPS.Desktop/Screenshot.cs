@@ -133,7 +133,17 @@ internal static class Screenshot
             row.ColumnDefinitions.Add(new() { Width = new GridLength(babel ? 90 : 66) });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(280) });
-            var portrait=new Image{Source=item.Portrait,Width=40,Height=40,Margin=new Thickness(10,8,10,16)};
+            var portrait = new Grid { Width=40, Height=40, Margin=new Thickness(10,8,10,16),
+                Background=Theme.Resource("ConsoleCard") };
+            if (item.Portrait is { } bitmap)
+                portrait.Children.Add(new Image { Source=bitmap, Opacity=item.PortraitOpacity });
+            else
+            {
+                var initial = Inspector.Text(item.Initial, 16, true, "ConsoleInk");
+                initial.HorizontalAlignment = HorizontalAlignment.Center;
+                initial.VerticalAlignment = VerticalAlignment.Center;
+                portrait.Children.Add(initial);
+            }
             if (babel)
             {
                 var identity = new StackPanel { Orientation = Orientation.Horizontal };

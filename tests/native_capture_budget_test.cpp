@@ -49,6 +49,72 @@ static void consume(CaptureLanes& lanes,std::uint64_t expected){const auto ready
  RecordHeader h;std::memcpy(&h,output.data(),sizeof h);assert(h.ticket==expected&&size==sizeof h+sizeof(Segment)+sizeof(FieldState)+h.byte_count);
  const auto start=size-h.byte_count;for(unsigned i=0;i<h.byte_count;++i)assert(output[start+i]==std::byte(i));
  owner->consumed.records.fetch_add(1,std::memory_order_release);owner->consumed.bytes.fetch_add(size,std::memory_order_release);}
+static void planned_storage_and_timing() {
+ CaptureLanes::Config c;c.lane_queue={4,4096};c.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(c);auto* lane=lanes.current();assert(lane);
+ // The standalone publisher exposes only its ordinary queue to its reader.
+ {
+  auto standalone=std::make_unique<Lane>();
+  auto edge=header(*standalone,1);
+  edge.planned_hp_omission=true;edge.active=edge.depth=1;edge.thread_id=7;edge.thread_birth=11;
+  assert(simple_planned_hp_edge(edge));
+  std::atomic<unsigned> failure{0};
+  assert(CaptureLanes::publish_to_lane(*standalone,edge,failure));
+  std::uint64_t ticket=0;std::size_t size=0;
+  assert(standalone->queue.try_pop(ticket,output.data(),output.size(),size)==CaptureQueue::PopResult::popped);
+  assert(ticket==1 && size==sizeof(RecordHeader) && !standalone->planned_spans.peek());
+ }
+ {
+  CaptureLanes damaged(c);
+  auto* owner=damaged.current();
+  auto edge=header(*owner,1);
+  edge.planned_hp_omission=true;edge.active=edge.depth=1;
+  edge.thread_id=owner->owner.load()==7?8:7;
+  assert(damaged.publish(*owner,edge));
+  auto ready=damaged.next_ready(1);
+  assert(ready && !damaged.take_planned_hp_span(*ready,1));
+  assert(damaged.terminal_failure==static_cast<unsigned>(LaneFault::invalid_record));
+ }
+ const auto descriptor=PlannedHpSpanQueue::descriptor_bytes();
+ std::uint64_t encoded=0;
+ for(unsigned i=1;i<=130;++i) {
+  auto h=header(*lane,i);h.planned_hp_omission=true;h.active=h.depth=1;h.thread_id=lane->owner.load();
+  h.activity_begin=(i-1)/2*2+1;h.activity=i;h.closed_after=i%2==0;
+  if(h.closed_after)h.invocation=i-1;
+  h.captured_qpc=100+i;
+  std::size_t storage=123;
+  forbid_allocation=true;assert(lanes.publish(*lane,h,&storage));forbid_allocation=false;
+  const auto expected=i%64==1 ? sizeof h : i%64==2 ? descriptor : 0;
+  assert(storage==expected);encoded+=storage;
+ }
+ auto status=lane_metric_snapshot(*lane,false,0);
+ assert(status.submitted==130 && status.submitted_bytes==encoded && status.resident_bytes==encoded);
+ assert(status.planned_span_edges==127 && status.planned_span_records==3 && status.planned_timing_samples==3);
+ for(unsigned i=1;i<=130;) {
+  auto ready=lanes.next_ready(i);assert(ready);
+  if(i%64==1) {
+   std::size_t size=0;std::uint64_t ticket=0;Lane* owner=nullptr;
+   assert(lanes.try_pop(*ready,ticket,output.data(),output.size(),size,owner)==CaptureQueue::PopResult::popped);
+   RecordHeader h;std::memcpy(&h,output.data(),sizeof h);
+   assert(owner==lane && size==sizeof h && ticket==i && h.captured_qpc==100+i);
+   ++owner->consumed.records;owner->consumed.bytes+=size;++i;
+  } else {
+   assert(ready->source==CaptureLanes::Source::planned_hp_span);
+   auto span=lanes.take_planned_hp_span(*ready,UINT64_MAX);
+   assert(span && span->first_ticket==i && span->last_ticket==(std::min)(130u,i+62));
+   i=static_cast<unsigned>(span->last_ticket)+1;
+  }
+ }
+ assert(!lanes.next_ready(131));
+ status=lane_metric_snapshot(*lane,false,0);
+ assert(status.consistent && status.resident_records==0 && status.resident_bytes==descriptor);
+ assert(status.submitted_bytes-status.consumed_bytes==descriptor);
+ lanes.discard_quiescent();
+ assert(lane_metric_snapshot(*lane,false,0).resident_bytes==0);
+ assert(lanes.reset_quiescent_owners());
+ status=lane_metric_snapshot(*lane,false,0);
+ assert(!status.submitted_bytes && !status.consumed_bytes && !status.planned_span_edges && !status.planned_timing_samples);
+}
 static void geometry(){
  static_assert(CaptureQueue::metadata_record_size()==sizeof(std::uint64_t)+2*sizeof(std::size_t));
  for(auto value:{511u,2049u}){bool rejected=false;try{CaptureLanes::budget_config(value);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);}
@@ -71,12 +137,48 @@ static void bounds(){
   assert(byte_bound?f.spill.byte_rejections==4:f.spill.slot_rejections==4);
   assert(byte_bound?f.spill.slot_rejections==0:f.spill.byte_rejections==0);
   lanes.poison(LaneFault::publication_failure);assert(lanes.failure==4&&lanes.queue_failure_snapshot().ticket==6);
+  assert(lanes.terminal_failure==static_cast<unsigned>(LaneFault::publication_failure));
   for(unsigned i=1;i<=5;++i)consume(lanes,i);
  }
  CaptureLanes::Config c;c.lane_queue={1,4096};c.spill={1,4096,4,true,1,1,0};CaptureLanes lanes(c);auto* lane=lanes.current();initialize(*lane);
  forbid_allocation=true;assert(lanes.publish(*lane,header(*lane,1))&&lanes.publish(*lane,header(*lane,2))&&!lanes.publish(*lane,header(*lane,3)));forbid_allocation=false;
  auto f=lanes.queue_failure_snapshot();assert(f.available&&f.spill.unprepared_banks==3&&f.spill.prepared_banks==1&&f.spill.owned_banks==1&&lanes.failure==4);
  lanes.maintain_spill();assert(lanes.memory_status().prepared_banks==2&&lanes.failure==4&&lanes.queue_failure_snapshot().ticket==3);
+}
+static void discard_quiescent_queue(){
+ CaptureLanes::Config config;config.lane_queue={1,4096};config.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(config);auto* lane=lanes.current();assert(lane);initialize(*lane);
+ assert(lanes.publish(*lane,header(*lane,1)));assert(lanes.publish(*lane,header(*lane,2)));
+ assert(!lanes.publish(*lane,header(*lane,3))&&recoverable_queue_fault(lanes.failure));
+ assert(!lanes.terminal_failure);lanes.reserved.store(3);
+ lanes.enabled=true;
+ std::atomic<unsigned> phase{0};
+ std::thread admitted([&]{
+  {
+   CaptureLanes::EntryPin pin(lanes);assert(pin);
+   phase=1;
+   while(phase!=2)std::this_thread::yield();
+   lane->depth=1;
+  }
+  phase=3;
+  while(phase!=4)std::this_thread::yield();
+  lane->depth=0;
+ });
+ while(phase!=1)std::this_thread::yield();
+ lanes.enabled.store(false,std::memory_order_seq_cst);
+ CaptureLanes::EntryPin late(lanes);assert(!late&&!lanes.calls_quiescent());
+ phase=2;
+ while(phase!=3)std::this_thread::yield();
+ assert(!lanes.calls_quiescent()); // The captured leave still owns the lane.
+ phase=4;admitted.join();assert(lanes.calls_quiescent());
+ const auto before=lanes.memory_status();
+ forbid_allocation=true;lanes.discard_quiescent();forbid_allocation=false;
+ const auto after=lanes.memory_status();
+ assert(!lanes.next_ready(1)&&!lanes.next_ready(2)&&lanes.reserved==3&&!lanes.queue_failure_snapshot().available);
+ assert(before.prepared_banks==after.prepared_banks&&after.free_banks==1);
+ assert(lanes.failure==4);lanes.failure=0;
+ assert(lanes.publish(*lane,header(*lane,4)));assert(lanes.publish(*lane,header(*lane,5)));
+ consume(lanes,4);consume(lanes,5);
 }
 static void partial_bank_revisit(){
  CaptureSpillPool pool({2,64,2,true,2,2,0});CaptureSpillPool::ProducerCursor cursor;std::uint64_t value=9,ticket=0;std::size_t size=0;
@@ -92,7 +194,17 @@ static void preparation_backoff(){
  forbid_allocation=true;for(unsigned i=0;i<500;++i)pool.maintain();forbid_allocation=false;
  std::cout<<"backoff failures="<<pool.prepare_failures()<<" prepared="<<pool.prepared_banks()<<std::endl;
  assert(pool.prepare_failures()==1&&pool.prepared_banks()==1);
- std::this_thread::sleep_for(std::chrono::milliseconds(1010));pool.maintain();assert(pool.prepare_failures()==1&&pool.prepared_banks()==2);
+ // A sleep is not a clock deadline. Poll the worker under a bounded steady
+ // deadline instead of sampling the retry boundary after one near-1s sleep.
+ const auto retry_started=std::chrono::steady_clock::now();
+ const auto retry_deadline=retry_started+std::chrono::seconds(3);
+ while(pool.prepared_banks()!=2&&std::chrono::steady_clock::now()<retry_deadline){
+  pool.maintain();
+  if(pool.prepared_banks()!=2)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+ }
+ const auto retry_elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-retry_started).count();
+ std::cout<<"backoff recovered elapsed_ms="<<retry_elapsed<<" failures="<<pool.prepare_failures()<<" prepared="<<pool.prepared_banks()<<std::endl;
+ assert(pool.prepare_failures()==1&&pool.prepared_banks()==2);
 }
 #ifdef _WIN32
 static std::atomic<unsigned> guarded{0};static std::uintptr_t guard_address=0;
@@ -134,9 +246,60 @@ static void growth_and_trim(){
  initialize(*lane,128);for(unsigned i=2401;i<2501;++i){forbid_allocation=true;assert(lanes.publish(*lane,header(*lane,i)));forbid_allocation=false;}for(unsigned i=2401;i<2501;++i)consume(lanes,i);assert(lanes.failure==0);
  std::cout<<"{\"kind\":\"growth_trim\",\"peak_banks\":"<<peak<<",\"trimmed\":"<<after.trimmed<<",\"final_prepared\":"<<after.prepared_storage_bytes<<"}\n";
 }
-int main(){geometry();bounds();partial_bank_revisit();preparation_backoff();
+static void capture_budget_scope(){
+ CaptureLanes::Config config;config.lane_queue={1,4096};config.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(config);auto* lane=lanes.current();initialize(*lane);
+ lane->snapshot.error=Error::budget_exhausted;
+ lane->snapshot.fields[0].error=Error::budget_exhausted;
+ forbid_allocation=true;assert(!lanes.publish(*lane,header(*lane,1)));forbid_allocation=false;
+ assert(lanes.failure==static_cast<unsigned>(LaneFault::capture_budget)&&!lanes.terminal_failure&&recoverable_queue_fault(lanes.failure));
+ assert(!lane->queue.head_ticket());
+ lanes.failure=0;lane->snapshot.field_count=1;lane->snapshot.fields[0].error=Error::bounds;
+ forbid_allocation=true;assert(!lanes.publish(*lane,header(*lane,2)));forbid_allocation=false;
+ assert(lanes.failure==static_cast<unsigned>(LaneFault::invalid_record)&&lanes.terminal_failure==static_cast<unsigned>(LaneFault::invalid_record));
+}
+static void owner_reset_and_admitted_identity(){
+ CaptureLanes::Config config;config.lane_queue={1,4096};config.spill={1,4096,4,true,1,1,0};
+ CaptureLanes lanes(config);auto* lane=lanes.current();assert(lane);const auto owner=lane->owner.load();const auto birth=lane->birth.load();
+ assert(!lanes.find_admitted_current());lane->depth=1;assert(lanes.find_admitted_current()==lane);
+ auto& orphan=*lanes.lanes[1];orphan.owner=owner;orphan.birth=birth+1;orphan.depth=1;
+ assert(!lanes.find_admitted_current());orphan.depth=0;assert(lanes.find_admitted_current()==lane);
+ orphan.owner=0;orphan.birth=0;
+ assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lane->depth=0;
+ lanes.enabled=true;assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lanes.enabled=false;
+ initialize(*lane);assert(lanes.publish(*lane,header(*lane,1)));
+ assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lanes.discard_quiescent();
+ const auto tag=lane->spill_owner_tag.load(),generation=lane->generation.load();
+ lane->worker_thread_handle=OpenThread(SYNCHRONIZE|THREAD_QUERY_LIMITED_INFORMATION,FALSE,owner);assert(lane->worker_thread_handle);
+ lane->worker_handle_tid=owner;lane->worker_handle_birth=birth;lane->spill_cursor.bank=0;lane->spill_cursor.owned[0]=1;
+ lanes.poison(LaneFault::threads_full);assert(!lanes.terminal_failure&&recoverable_queue_fault(lanes.failure));
+ forbid_allocation=true;assert(lanes.reset_quiescent_owners());forbid_allocation=false;
+ assert(lane->owner==0&&lane->birth==0&&lane->generation==generation+1&&lane->spill_owner_tag==tag+lane_count);
+ assert(!lane->worker_thread_handle&&!lane->worker_handle_tid&&!lane->worker_handle_birth);
+ assert(lane->spill_cursor.bank==CaptureSpillPool::no_bank&&!lane->spill_cursor.owned[0]&&!lane->spill_cursor.owned[1]);
+ lanes.failure=0;assert(lanes.current()==lane&&lane->birth==birth);
+ // Exhausted owner namespaces cannot alias a prior producer hint. Validate
+ // every lane before mutation so a late exhausted tag retires none of them.
+ lanes.lanes.back()->spill_owner_tag=CaptureSpillPool::owner_mask;
+ const auto intact=lane->spill_owner_tag.load();assert(!lanes.reset_quiescent_owners());
+ assert(lanes.failure==static_cast<unsigned>(LaneFault::owner_tag_exhausted)&&lanes.terminal_failure==static_cast<unsigned>(LaneFault::owner_tag_exhausted));
+ assert(lane->owner==owner&&lane->birth==birth&&lane->spill_owner_tag==intact);
+ assert(!recoverable_queue_fault(static_cast<unsigned>(LaneFault::owner_tag_exhausted)));
+ assert(recoverable_queue_fault(static_cast<unsigned>(LaneFault::depth_full))&&recoverable_queue_fault(static_cast<unsigned>(LaneFault::entry_unavailable)));
+ CaptureLanes overlapping(config);
+ for(auto& occupied:overlapping.lanes){occupied->owner=MAXDWORD;occupied->birth=1;}
+ overlapping.poison(LaneFault::queue_full);
+ assert(!overlapping.current()&&overlapping.failure==static_cast<unsigned>(LaneFault::queue_full));
+ assert(overlapping.owner_capacity_pending&&!overlapping.terminal_failure);
+ overlapping.enabled=true;assert(!overlapping.reset_quiescent_owners()&&overlapping.owner_capacity_pending);
+ overlapping.enabled=false;overlapping.discard_quiescent();
+ assert(overlapping.owner_capacity_pending);forbid_allocation=true;assert(overlapping.reset_quiescent_owners());forbid_allocation=false;
+ assert(!overlapping.owner_capacity_pending&&overlapping.failure==static_cast<unsigned>(LaneFault::queue_full));
+ assert(overlapping.current());
+}
+int main(){geometry();planned_storage_and_timing();bounds();capture_budget_scope();owner_reset_and_admitted_identity();discard_quiescent_queue();partial_bank_revisit();preparation_backoff();
 #ifdef _WIN32
  writer_excludes_trim();
 #endif
- growth_and_trim();std::cout<<"PASS capture budget: geometry512/1024/2048/slot+byte/unprepared-fatal4/owned-revisit/backoff/busy-exclusion/grow-trim\n";return 0;
+ growth_and_trim();std::cout<<"PASS capture budget: geometry512/1024/2048/slot+byte/unprepared-recoverable4/owned-revisit/backoff/busy-exclusion/grow-trim\n";return 0;
 }

@@ -16,7 +16,7 @@ namespace arkdps::capture {
 // Exactly one non-reentrant producer and one consumer per lane. The owner must
 // keep this object alive until both have stopped. Thread identity, ingress ticket
 // allocation, overflow poisoning and invocation nesting belong to the caller.
-// No reset/resize is provided: a new stream must own a new, quiescent lane.
+// Reset is allowed only under the owner's quiescent ingress gate.
 class CaptureQueue final {
 public:
     struct Config { std::size_t metadata_slots; std::size_t arena_bytes; };
@@ -37,6 +37,12 @@ public:
     CaptureQueue& operator=(const CaptureQueue&) = delete;
     CaptureQueue(CaptureQueue&&) = delete;
     CaptureQueue& operator=(CaptureQueue&&) = delete;
+
+    void discard_quiescent() noexcept {
+        consumer_ = producer_;
+        released_bytes_.store(consumer_.bytes, std::memory_order_relaxed);
+        released_records_.store(consumer_.records, std::memory_order_relaxed);
+    }
 
     // Producer only. Payload is copied before publication; it may be changed or
     // destroyed immediately after return. False never changes queue contents.

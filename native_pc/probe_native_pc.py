@@ -44,10 +44,23 @@ PC_2801_FILES = {
         'b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084',
 }
 PC_2801_BUILD_ID = 'win-x64:' + PC_2801_FILES['GameAssembly.dll']
-# Keep each three-file set intact. The Bilibili build uses the existing probe
-# layouts for the compatibility test and still needs live capture validation.
-KNOWN_BUILDS = {BUILD_ID: KNOWN_FILES, BILIBILI_BUILD_ID: BILIBILI_FILES,
-                PC_2801_BUILD_ID: PC_2801_FILES}
+BILIBILI_2801_FILES = {
+    'Arknights.exe':
+        'e2970493b9cb0d67e5592111b9a918ab6f3898674236a18105cb4c519869b3ed',
+    'GameAssembly.dll':
+        '9c35f5722c486f91267b756f5200861e3b51b2617eff8e05b09795d3b8b45ade',
+    'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat':
+        'b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084',
+}
+BILIBILI_2801_BUILD_ID = 'win-x64:' + BILIBILI_2801_FILES['GameAssembly.dll']
+PC_2801_BUILD_IDS = (PC_2801_BUILD_ID, BILIBILI_2801_BUILD_ID)
+# Compare each complete file set before selecting its runtime layout.
+KNOWN_BUILDS = {
+    BUILD_ID: KNOWN_FILES,
+    BILIBILI_BUILD_ID: BILIBILI_FILES,
+    PC_2801_BUILD_ID: PC_2801_FILES,
+    BILIBILI_2801_BUILD_ID: BILIBILI_2801_FILES,
+}
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 READ_ACCESS = 0x0400 | 0x0010  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
 STILL_ACTIVE = 259
@@ -125,7 +138,7 @@ def verify_build(root, *, known_files=None):
     if not build['known_build']:
         return build, None
     exe_machine, _, _ = read_pe(root / 'Arknights.exe')
-    code_rva = PC_2801_CODE_RVA if source_build == PC_2801_BUILD_ID else CODE_RVA
+    code_rva = PC_2801_CODE_RVA if source_build in PC_2801_BUILD_IDS else CODE_RVA
     machine, header, code = read_pe(root / 'GameAssembly.dll', code_rva=code_rva)
     build['amd64'] = exe_machine == machine == 0x8664
     if not build['amd64'] or code is None or len(code) != CODE_SIZE:

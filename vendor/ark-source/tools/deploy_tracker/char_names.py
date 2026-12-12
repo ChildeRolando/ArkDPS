@@ -109,6 +109,15 @@ def _find_bin(project_root):
 
 def load_char_names(project_root):
     """加载 {charId: 中文名}; 优先缓存, 失效则从 bin 重建, 兜底 characters.json。"""
+    # ArkDPS supplies its startup snapshot when embedding the tracker.
+    try:
+        from game_assets import current
+    except ModuleNotFoundError as exc:
+        if exc.name != 'game_assets':
+            raise
+    else:
+        return current().unit_names()
+
     if bundle_root() is not None:
         names = load_catalog('char_names')
         if names is None:

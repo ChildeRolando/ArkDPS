@@ -60,12 +60,32 @@ def write_journal(tmp_path, journal):
 
 
 def test_native_host_replays_production_ammo_batches_and_terminal(native_host, tmp_path, probe_journal):
+    batches = [row['data']['events'] for row in probe_journal[1:]]
+    assert [batch['sequence'] for batch in batches] == [0, 7, 9, 15, 15]
+    hits = [event for batch in batches for event in batch['drain']['events']
+            if event['kind'] == 'damage_settlement']
+    assert [(hit['sequence'], hit['frame']) for hit in hits] == [(7, 320), (9, 2592)]
+    # Each wire-v2 settlement carries the nominal modifier and the HP result
+    # in one record. The second activation has no outgoing hit.
+    path = ROOT / 'tests/fixtures/event_probe_business/owned-ammo-pipeline-inputs.json'
+    inputs = json.loads(path.read_text(encoding='utf-8'))['hits']
+    for hit, name in zip(hits, ('first_live', 'outside_after_true_finish')):
+        original = inputs[name]
+        for field in ('source', 'target_uid', 'amount', 'settlement_complete'):
+            assert hit[field] == original['settlement'][field]
+        assert hit['proof']['settlement_wire_version'] == 2
+        assert hit['nominal_amount'] == original['damage']['amount']
+        assert hit['proof']['native_modifier_observation']['amount'] == hit['nominal_amount']
+        assert hit['real_delta'] == original['damage']['real_delta']
+
     result = replay_probe_batches(write_journal(tmp_path, probe_journal), native_host)
     assert result['batches'] == 5
-    assert result['events'] == 19
+    assert result['events'] == 15
+    assert result['events_by_kind'] == {'skill_start': 6, 'skill_end': 7, 'damage_settlement': 2}
+    assert result['replayed_records'] == 0
     assert result['first_sequence'] == 1
     assert result['unverified_through'] == 0
-    assert result['last_sequence'] == 19
+    assert result['last_sequence'] == 15
     assert result['terminal_verified'] is True
 
 
@@ -95,12 +115,15 @@ def test_replay_rejects_disagreeing_recorded_quality(native_host, tmp_path, prob
 
 
 def test_replay_reports_unverified_prefix_and_no_terminal_for_retained_tail(native_host, tmp_path, probe_journal):
-    # Start after watermarked sequence 9 and stop before the source's end.
+    # Keep the first true skill finish, the outside hit and the second
+    # activation. The first activation's hit and the terminal fence are absent.
     journal = [probe_journal[0], *probe_journal[3:-1]]
     result = replay_probe_batches(write_journal(tmp_path, journal), native_host)
     assert result['batches'] == 2
-    assert result['events'] == 10
-    assert result['first_sequence'] == 10
-    assert result['last_sequence'] == 19
-    assert result['unverified_through'] == 9
+    assert result['events'] == 8
+    assert result['events_by_kind'] == {'skill_start': 3, 'skill_end': 4, 'damage_settlement': 1}
+    assert result['replayed_records'] == 0
+    assert result['first_sequence'] == 8
+    assert result['last_sequence'] == 15
+    assert result['unverified_through'] == 7
     assert result['terminal_verified'] is False

@@ -117,8 +117,8 @@ int main() {
     // One over the domain visit bound makes the optional cold body UNKNOWN;
     // no truncated membership/zero baseline is exposed as a successful field.
     plan.projections[35].max_visits = 255;
-    assert(capture(plan, Phase::checkpoint, context, Arena::read, &arena, snapshot) == Error::ok);
-    assert(state(2).error == Error::bounds);
+    assert(capture(plan, Phase::checkpoint, context, Arena::read, &arena, snapshot) == Error::budget_exhausted);
+    assert(state(2).error == Error::budget_exhausted);
     plan.projections[35].max_visits = 256;
     assert(capture(plan, Phase::checkpoint, context, Arena::read, &arena, snapshot) == Error::ok);
     assert(state(2).error == Error::ok);

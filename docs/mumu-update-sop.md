@@ -1,10 +1,10 @@
-# MuMu 客户端更新适配流程
+# 明日方舟客户端更新适配流程
 
-例行验证在专用 MuMu 实例和测试账号执行。每次更新由官方 APK 入口发现。固定关卡由 MAA 执行，ArkDPS 的采集记录决定验收结果。
+MuMu 和 PC 的例行更新以构建指纹、采集布局证据和离线回归为验收依据。已验证的构建继续使用现有配置。新构建通过下面的检查后即可交付。实机对局用于按需验证运行期行为。
 
-## 1. 检测官方构建
+## 1. 识别实际构建
 
-从仓库根目录运行 `python tools/check_mumu_update.py`。工具查询鹰角官服 Android 下载入口，读取 APK 中的 ARM64 `libil2cpp.so` 和 `global-metadata.dat`，以两个 SHA-256 匹配 [ArkDPS 的构建配置](../vendor/ark-source/tools/enemy_health/android_runtime_build.py)。
+MuMu 从仓库根目录运行 `python tools/check_mumu_update.py`。工具查询鹰角官服 Android 下载入口，读取 APK 中的 ARM64 `libil2cpp.so` 和 `global-metadata.dat`，以两个 SHA-256 匹配 [Android 构建配置](../vendor/ark-source/tools/enemy_health/android_runtime_build.py)。
 
 | 退出码 | 结果 | 后续步骤 |
 | --- | --- | --- |
@@ -12,15 +12,62 @@
 | 1 | `layout_review_needed` | 以两个指纹去重，启动构建对比。 |
 | 2 | `download_error` | 记录下载或校验错误，稍后重试。 |
 
-定时执行时，先用 `--release-only` 查看下载地址、APK 长度和服务端返回的标识。发现变化后再计算指纹。版本号来自客户端显示信息，负责说明测试覆盖；采集准入以构建指纹为准。脚本目前覆盖官服 Android，渠道服需为各自的分发包取证。
+定时执行时，先用 `--release-only` 查看下载地址、APK 长度和服务端返回的标识，发生变化后再计算指纹。这个入口覆盖官服 Android，渠道服按各自的分发包取证。
+
+PC 按渠道记录启动器更新后的安装文件。用 [PC 构建校验](../native_pc/probe_native_pc.py) 的 `verify_build` 核对 `Arknights.exe`、`GameAssembly.dll` 和 `global-metadata.dat` 的 SHA-256，可在游戏关闭时进行。三项都必须匹配同一构建。显示版本号用于记录测试覆盖，采集准入以文件指纹为准。
 
 ## 2. 核对布局变化
 
-在隔离候选提交中更新构建配置。保留下载来源、两个文件的 SHA-256、运行库 Build ID 和每项偏移的验证依据。先对比战局入口、固定时钟、累计伤疗、编队归属、敌情及观察者使用的字段和方法签名。用 [字段生成入口](../vendor/ark-source/tools/enemy_health/update_from_unpack.py) 对比可用的布局产物。遇到磁盘产物无法确认的字段，在测试实例上用现有只读通道核对。
+在隔离候选提交中更新构建配置，保留来源、文件摘要、可取得的运行库 Build ID 和每项布局的验证依据。逐项核对战局入口、固定时钟、累计伤疗、编队归属、敌情及观察者使用的字段和方法签名。MuMu 使用 [Android 布局生成入口](../vendor/ark-source/tools/enemy_health/update_from_unpack.py) 对比布局产物。PC 核对 [累计快照布局](../native_pc/pc_runtime_layout.py) 以及 ArkPie 和 Frida 的事件探针。磁盘产物无法确认的项目记录为待核对。
 
 只有通过校验的功能才启用。累计快照校验通过后，观察者失败可以退回累计伤害和治疗。未知布局或身份校验失败时停止实时读取，历史战绩可继续使用。构建登记、条件回归和诊断应在同一候选中更新。
 
-## 3. 用固定作业验证实战
+### 生成展示素材候选
+
+素材更新与布局核对独立取证。由维护流程调用 `game_assets_update.update_game_assets(target, sources, candidate_dir, *, expected=None, previous_root=None, revisions=None)`，并根据回执决定后续步骤。命令行使用同一接口。
+
+```powershell
+python tools/update_game_assets.py .\asset-request.json .\runtime\asset-candidate
+```
+
+请求中的 `target.version` 为目标游戏更新身份，可附带渠道和构建身份。以下示例锁定一份既有角色表，适合验证角色提取和回退。
+
+```json
+{
+  "target": {"version": "locked-source-check", "channel": "CN"},
+  "previous_root": ".",
+  "sources": [{
+    "name": "cn-characters",
+    "kind": "characters",
+    "provider": "Kengxxiao/ArknightsGameData",
+    "revision": "6f63c14e27b847ef74b53b00fe51fc322b3cd7ff",
+    "path": "zh_CN/gamedata/excel/character_table.json",
+    "sha256": "eb6fff6fb3ce605bd60db2206a644625a3d145b4c46fa126f218cd51df4f1f1d",
+    "rights": "Hypergryph / 上海鹰角网络科技有限公司"
+  }]
+}
+```
+
+- `sources` 为逐文件锁定清单。名称在同一请求中唯一，`priority` 默认为 `0`，数值较高的有效来源优先。同优先级的不同值需要审核或回退。下载使用既有上游的完整提交与源路径。提供 `local_path` 可离线复用同一摘要的文件或使用另有锁定来源的本地表。CLI 的输入文件路径及 `previous_root` 相对于请求文件。
+- `characters` 按原生 ID 从角色表提取干员、召唤物、装置及表中实际存在的 NPC。`enemies` 读取图鉴的 `enemyData` 并提取展示字段。`units` 接受指定 `category` 的已锁定原生 ID 到名称或展示字段对象的映射，可用于地图 NPC 等补充表。`portrait` 每项锁定一个 PNG，同时填写 `category` 和 `id`。关卡输入使用 `stages`、`roguelike` 和 `zones`。已知难度变体与展示字段相同的同关卡条目可作为别名。同优先级、同原生关卡、类型、短码和区域一致的记录中，缺名称可由唯一的非空名称补全，保留各输入来源；不同非空名称仍为冲突。先识别难度变体，再补全普通关卡，不将变体专用名称填入普通关卡。
+- `expected` 可提供 `operator`、`summon`、`enemy`、`device`、`npc`、`stage` 的预期 ID 列表。单位匹配需要目标资料证实名称和头像，关卡匹配需要证实名称和适用的别名。省略类别表示预期未知，回执给出 `null`。沿用旧映射可以继续展示，对应字段的目标覆盖仍待证实。关卡只有目录短码时保留该行及有效别名，读取时显示短码，同时报告缺名称，名称覆盖仍为部分或未证实。
+- `revisions` 包含修订 `version` 和 `edits`。每项填写 `category`、`id`、`basis` 和 `reviewed_by`，可修订 `name`、指定单位 `portrait` 的来源名称，或填写关卡 `alias_of` 的原生关卡 ID。已审核修订优先并随快照延续；再次提交审核项可修订已保存的值。审核别名可指向旧快照中只有目录短码的关卡，包括同批审核中恢复的目标；可读短码不代表名称覆盖已证实。
+
+候选目录须为新路径。可交付状态为 `updated`、`unchanged` 或 `degraded`。清单 SHA-256 即素材版本。回执包括按类差异和覆盖、来源、旧快照身份及逐项回退。候选目录内的 `update-report.json` 使用相对清单路径，供维护和构建审阅。校验失败时回执返回 `failed`，CLI 退出码为 1，回退到可用旧库或最小空库。上游省略旧 ID 时保留旧行及来源，包括缺名称、缺头像的合法空行；已有缺项继续标为原有问题。关卡冲突和拒绝别名修订的回退在全部映射处理后计算：旧原生关卡或旧别名目标提供名称或目录短码时，分别记录 `previous_stage` 或 `previous_alias`，否则记录 `short_code`；拒绝别名后实际使用本轮已验证的原生关卡时记录 `verified_stage`。本轮验证或审核后生效的别名记录 `verified_alias`，仅沿用旧别名时记录 `previous_alias`。预期别名指向缺名目标时，单独报告该别名的 `missing_name`、来源和 `short_code` 回退；即使旧快照未保存该告警，也按旧别名的实际缺项判断为原有问题。候选校验通过 T01 读取器比较原生关卡的完整展示结果，包含短码、名称、实际标签和已知标志；名称相同、摘要自洽但短码错误的候选也必须隔离。先审阅回执，再选用候选。
+
+上游尝试重映射已审核别名时，预期别名的缺名告警仍按最终采用的映射和目标来源生成，并按旧快照判断新旧缺项。被拒绝修订的告警与最终映射的缺项分别记录；只有原因和实际回退等价的回执才合并。
+
+`tools/build_portraits.py`、`tools/build_enemy_portraits.py`、`tools/build_trap_names.py` 和 `tools/build_stage_names.py` 均使用同一请求文件和候选目录参数。旧的单表或单图集输出参数已由完整候选入口替代。
+
+## 3. 运行离线回归并构建
+
+同一候选需覆盖新版和保留支持的旧版布局，验证错误指纹与混搭文件会被拒绝。运行受影响的快照、事件、归档和回放回归，用受控用例核对变动的字段和边界。保存构建摘要、布局证据与测试结果。已知构建且配置无需变更时，保留检测回执即可。
+
+用通过检查的采集提交构建完整包和增量包，验证文件哈希、嵌入式 Python 启动及包内清单，分发沿用 [Windows 发布流程](windows-release.md)。保留上一个完整包用于回退。
+
+## 附录　按需实机核对
+
+遇到静态产物无法确认的运行期行为、新增采集机制，或收到与离线证据冲突的用户报告时，针对缺口安排实机核对。台前手打和 MAA 固定关卡均为按需诊断。PC 的现有入口见 [官服 PC 实机手册](native-pc-player-test-guide.md)。
 
 一次性准备独立 MuMu 实例、测试账号和固定编队。保存一份能完成指定普通关的本地 MAA Copilot 作业及其 SHA-256。无人值守优先选择能从大厅自动导航的免理智关卡。演习需要预先选择相应入口，MAA 的自动导航使用普通作战入口。测试实例预先登录并准备好 Frida 17.26.1 端点。可先用 [MAA 连接预检](../acceptance/maa_preflight.py) 核对 ADB Lite 和 ADB 服务保留选项。
 
@@ -38,10 +85,6 @@ python acceptance/run_mumu_update_acceptance.py --isolated-test-instance `
 
 [MuMu 对账工具](../acceptance/verify_mumu_update.py) 要求时钟推进、事件序列连续、队伍有正伤害、同一局胜利并保存战绩。它按事件顺序重放原生的 Float32 分类累计，核对逐干员、逐类型快照。验收只覆盖实测战局和已观测的事件窗口。护盾、召唤、卫戍及其他机制仍按受影响的功能增加专项作业。
 
-出现维护、登录失效、界面识别失败、关卡变化或对账失败时，保留证据并报出停在哪一步。测试账号需要一次性配置，候选数据变更需要审阅。日常发现更新、重复打同一关、取证和对账可由同一个执行流程完成。
+出现维护、登录失效、界面识别失败、关卡变化或对账失败时，保留证据并报出停在哪一步。固定作业可自动执行对局、取证和对账。
 
 当前验收入口从已更新、已登录的测试实例开始。部署无人值守时，由专用实例的运维流程安装对应的官服 APK、启动游戏并处理登录。定时触发和测试实例配置均在执行环境中完成。
-
-## 4. 构建与交付
-
-用已验收的采集提交构建完整包和增量包，验证文件哈希、嵌入式 Python 启动及包内清单。分发沿用 [Windows 发布流程](windows-release.md)。保留上一个完整包，供应用内回退。官方 APK 的变化本身不会触发发布。

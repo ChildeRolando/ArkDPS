@@ -26,10 +26,10 @@ from native_pc.internal_entry import HOST_NAME, HOST_PATH
 # The vendored upstream also owns a regular package named tools.
 sys.path.insert(0, str(ROOT / 'tools'))
 from frida_gadget_asset import stage_gadget, gadget_metadata
+import release_notes
 from windows_manifest import verify_executable_manifest
-DEFAULT_VERSION = '1.0.0-rc.55'
+DEFAULT_VERSION = '1.0.0-rc.60'
 UPDATE_PROTOCOL = 1
-RELEASE_VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?')
 PACKAGE_DIRECTORIES = {'collector', 'python', 'metadata', 'licenses'}
 ExecutableName = 'ArkDPS.Desktop.exe'
 PACKAGE_ROOT = {ExecutableName, 'README.txt', *PACKAGE_DIRECTORIES}
@@ -59,7 +59,7 @@ BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', 'bat
            'deployment_lifecycle.py', 'terminal_counters.py',
            'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_observer.py', 'event_probe.py', 'event_stream.py',
            'frida_provision.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
-           'character_catalog.py', 'enemy_telemetry.py', 'layout_store.py', 'metrics.py', 'panel_model.py',
+           'character_catalog.py', 'enemy_telemetry.py', 'game_assets.py', 'layout_store.py', 'metrics.py', 'panel_model.py',
            'roster.py', 'snapshot_adapter.py', 'source_classification.py',
            'stage_names.py', 'stats_core.py', 'native_pc_collector.py',
            'event_probe_store.js', 'event_probe_android2791.js', 'event_probe_native_pc.js', 'event_probe_autochess.js', 'event_probe_runtime.js',
@@ -73,6 +73,11 @@ def digest(path):
 def check(path, expected):
     if digest(path) != expected:
         raise ValueError('Package input SHA-256 mismatch: ' + str(path))
+
+
+def write_checksum(path, sha256):
+    path.with_name(path.name + '.sha256').write_text(
+        f'{sha256}  {path.name}\n', encoding='ascii')
 
 
 def pinned_input(path, *, destination, url, sha256):
@@ -527,10 +532,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
           atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
           atomic_diagnostics=False, atomic_support_batch=None,
-          dev_label=None):
-    if not RELEASE_VERSION.fullmatch(version) or any(
-            int(part) > 2147483647 for part in re.findall(r'[0-9]+', version)):
-        raise ValueError('Use a version such as 1.0.0 or 1.0.0-rc.1')
+          dev_label=None, test_release_notes=False):
+    release_notes.version_key(version)
     if dev_label is not None and (not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label)):
         raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
     if dev_label is not None and '-rc.' in version:
@@ -576,6 +579,11 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     with_host = internal_backend or with_native_events
     released_hooks = with_events and not with_host
     native_payload = with_native_hooks or released_hooks
+    if test_release_notes != (version == release_notes.TEST_VERSION) or (test_release_notes and (not released_hooks or dev_label is not None)):
+        raise ValueError('Use --test-release-notes only for the standard 999.0.0 acceptance bundle')
+    notes = (release_notes.committed_notes(ROOT, version, head, test=test_release_notes)
+             if released_hooks and dev_label is None else None)
+    notes_bytes = release_notes.json_bytes(notes) if notes is not None else None
     output.mkdir(parents=True, exist_ok=True)
     inputs = Path(tempfile.mkdtemp(prefix='inputs-', dir=output))
     python_zip = pinned_input(python_zip, destination=inputs / 'python.zip',
@@ -781,6 +789,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                    'Additional native trace capture and first-failure witnesses are enabled for investigation.\n'
                    'This package is not a production performance or release acceptance build.\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
+    if notes_bytes is not None:
+        (bundle / release_notes.NOTES_PATH).write_bytes(notes_bytes)
     root_names = {entry.name for entry in bundle.iterdir()}
     if root_names != PACKAGE_ROOT:
         raise RuntimeError('Portable package root differs from the update protocol layout: '
@@ -913,12 +923,22 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         build_update_archive(staged_update, bundle, manifest)
         update_sha256 = digest(staged_update)
         staged_update.replace(update_archive)
-        (output / (update_archive.name + '.sha256')).write_text(
-            update_sha256 + '  ' + update_archive.name + '\n', encoding='ascii')
+        write_checksum(update_archive, update_sha256)
         result['update_archive'] = str(update_archive)
         result['update_sha256'] = update_sha256
     staged_archive.replace(archive)
-    (output/(archive.name+'.sha256')).write_text(sha256+'  '+archive.name+'\n',encoding='ascii')
+    write_checksum(archive, sha256)
+    if notes_bytes is not None:
+        standalone = output / release_notes.notes_asset_name(version)
+        release_body = output / release_notes.body_file_name(version)
+        for path, payload in [(standalone, notes_bytes), (release_body, release_notes.release_body(notes))]:
+            staged = inputs / path.name
+            staged.write_bytes(payload)
+            staged.replace(path)
+        notes_sha256 = manifest['files'][release_notes.NOTES_PATH]
+        write_checksum(standalone, notes_sha256)
+        result.update(release_notes=str(standalone), release_notes_sha256=notes_sha256,
+                      release_body=str(release_body))
     print(json.dumps(result,ensure_ascii=False))
     return bundle
 
@@ -955,6 +975,8 @@ def main():
     variants.add_argument('--with-native-hooks', action='store_true', help='build the isolated official-PC no-Frida startup-test candidate')
     parser.add_argument('--native-hook-dll', type=Path, help='existing native-hooks DLL with its build manifest and redistribution licenses')
     parser.add_argument('--native-hook-cache', type=Path, help='reuse pinned native hook build dependencies')
+    parser.add_argument('--test-release-notes', action='store_true',
+                        help='use the isolated changelog and public catalog for the 999.0.0 CI bundle')
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
     parser.add_argument('--atomic-ledger-wire', action='store_true',
                         help='test build: run and journal the shadow atomic settlement ledger by default')
@@ -979,7 +1001,7 @@ def main():
           internal_backend=args.internal_events, with_native_events=args.with_native_events,
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
-          native_hook_cache=args.native_hook_cache,
+          native_hook_cache=args.native_hook_cache, test_release_notes=args.test_release_notes,
           atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
           **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
           **({'atomic_shield_total': True} if args.atomic_shield_total else {}),

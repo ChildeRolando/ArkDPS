@@ -1,7 +1,25 @@
+from copy import deepcopy
+
 import pytest
 
-from event_stream import BarrierBusy, EventStream, StreamGap, baseline_barrier
+from event_stream import BarrierBusy, EventStream, StreamGap, baseline_barrier, copy_event_record
 from stats_core import Statistics
+
+
+def test_receipt_copy_detaches_a_shared_history_without_splitting_its_proofs():
+    proof = {'amounts': [75]}
+    record = {'proof': proof}
+    world, player = {1: record}, {1: record}
+    memo = {}
+    copy_event_record(world, memo)
+    copy_event_record(player, memo)
+    staged_world, staged_player, staged_proof = deepcopy((world, player, proof), memo)
+
+    assert staged_world is not world and staged_player is not player
+    assert staged_world[1] is staged_player[1] and staged_world[1] is not record
+    assert staged_player[1]['proof'] is staged_proof and staged_proof is not proof
+    staged_proof['amounts'].append(2)
+    assert proof['amounts'] == [75]
 
 
 def stream():
@@ -22,6 +40,18 @@ def test_same_frame_after_barrier_and_replay_do_not_change_snapshot():
     receiver.accept(**event)
     assert stats.result()['rows']['host']['damage'] == 1000
     assert stats.result()['rows']['host']['observed_damage'] == 20
+
+
+def test_nested_receipt_is_detached_without_changing_shared_proofs():
+    _, receiver = stream()
+    proof = {'values': [21, None]}
+    raw = {'proof': proof, 'references': [proof]}
+    receiver.accept(session='battle', sequence=11, frame=900, game_time=30,
+                    source='a', kind='damage', amount=20, replay_record=raw)
+    stored = receiver.received[11]
+    proof['values'].append(99)
+    assert stored['proof']['values'] == [21, None]
+    assert stored['references'][0] is stored['proof']
 
 
 def test_barrier_retries_when_the_native_battle_changes_without_a_clock_change():
