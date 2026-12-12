@@ -2,6 +2,159 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
+## ARK-39 当前 SK-5 共存配置（2026-12-12）
+
+当前已证明两组的**生产采集与沙箱复位**：`BetterBattle.dll + web_bridge.dll`，以及再加 `damage_meter.dll`。两组均为独立新出生客户端，自动完成本地登录、部署、命中、退场、再开一局、两份独立归档和自有进程回收。但两组根进程均被强制结束，SDK 子进程均异常退出，无损退出验收未满足；整体共存结论为 **no-go**，`coexistence_go=false`、`go_configurations=[]`，暂不授予 ARK-41 执行能力。当前证据由 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json` 持有；12 月 10 日的 no-go 和第 6 轮 BLOCKED 保留为历史。补齐无损退出证据后，仍须由原 Review Loop 独立验收，再由下游核对 Done 与适用配置。
+
+| 自动组合 | 新根 PID / FILETIME 出生 | 两局首次伤害发布帧 | 各局最终 ArkPie / BetterBattle 伤害 |
+| --- | --- | --- | --- |
+| minimal，`42b409cd-ada6-40cc-bd7d-54bfd5796a7d` | 55412 / 134415623987078441 | 772、770 | 153 / 153；153 / 153 |
+| statistics，`d4b04684-24c9-4e41-b715-f3ec8631928a` | 6164 / 134415622640007511 | 772、775 | 153 / 153；306 / 306 |
+
+每局回放在第 487 逻辑帧部署 `char_1045_svash2` 到 `[2, 5]`；生产事件实际记录 `character_born` 于488帧、首个 `damage_settlement` 于769帧、金额153。表中的772等是首次统计发布帧，与原始事件帧分别保留。statistics 第二局还有804帧的第二个153事件；两组完整 drain 分别记录唯一序号1..10和1..11，历史写入各两次且无诊断错误。固定请求种子20261203，每组 Framework 日志均有两次同 PID 的 applied=20261203 确认，正常速度。`mode_type=0`，关卡 ID `wk_armor_5` 与资源路径 `Obt/Weekly/level_weekly_armor_5` 分别校验。旧的 `mode_type=1` 虽获插件受理，却在真实客户端加载普通关卡时失败。场景 canonical LF SHA-256 为 `785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7`。当前三文件整套指纹继续命中 `native_pc/probe_native_pc.py` 的 `PC_2801_FILES`，没有更换旧客户端或修改构建准入。
+
+固定生产采集为 rc.58，提交 `b0b2e7a4e6e31944a82a6e5226d8537334e03b84`，归档 SHA `8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42`；Framework 仍为 1.0.0、源 pin `a2ae65f37282c9ba2d64b759ce918ecaa82be87d`、归档 SHA `34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838`。确切插件、客户端、计划、采集日志、回执与归档摘要均在新证据索引；没有使用 Framework Collector 代替生产 ArkPie。
+
+实测启动顺序为 `framework_phase=with-client`、`framework_method=remote-thread`、`preload_order=concurrent`，并要求 `require_checkin=true`。Framework 与 SDK 从本轮 owner 出生回执开始，Framework 必须给出同 PID/出生、非 watch 的 phase4 `framework_ready`；SDK 业务就绪仍须与 ArkPie 预加载回执匹配。真实服务必须在根出生以后依序完成 login、syncData、syncStatus、checkIn，且 BetterBattle 处于空闲，才允许启动回放。
+
+这次交接的固定共存预算为观察145秒、owner155秒、生产采集110秒、SDK 并发脚本启动 RPC20秒。两个成功 RPC 实际用时171/172毫秒，均未触发计时器；加大预算本身不授予通过。普通 SDK 路径继续使用原25/35秒观察、45秒owner和默认RPC8秒，原85/95秒的历史诊断组合也保留。本轮接入已实测的固定配置，不重放旧失败、不继续扩大超时或恢复过期管理员会话。
+
+rc.58 的 `native_session` 标识进程/出生，`session`、`battle_id` 和统计 adapter session 标识战局；不得把战局字符串当成进程键。每局继续冻结日志边界、核验命令新鲜度、独立范围和帧/事件水位。退场后插件可能保留 `battle=1` 的上一局快照：此时必须同时有本次 `返回 home` 回执、结束状态、停止播放、清空关卡输入/回放、匹配上一战局计数和新的本地 syncStatus；单独的 `ended` 或伤害计数均不放行。第二局必须具有新的 battle ID。
+
+冷客户端若明确报告同出生的 ArkPie bootstrap ready 与 `field_table_missing`，协调器仅可在冻结的 SK-5 上进入一个无部署的空场景，等生产 READY 后退场。该预热不计入测量轮次；已有 READY 直接使用，错出生、繁忙场景、未知缺件、场景摘要变化或不完整回执都拒绝。`tests/test_cold_scene.py`、`test_client_session_contract.py`、`test_local_scene_sync.py` 和原共存/宿主测试固化这些条件。
+
+最小重建沿用下方本地服务与 SDK 准备流程，但先用匹配的 manifest 和满配合成账号：
+
+```powershell
+# 在本机准备好已核验的 Java、MySQL/服务归档、manifest 与 dispatch 构建。
+# $serviceRoot 为新轮目录；账号路径由本次服务输出，不写入公开材料。
+python -B -m acceptance.local_runtime.serve --java $java --inputs $inputs `
+  --resource-manifest $frozenWindowsManifest --run-root $serviceRoot `
+  --protocol-fixture --test-account-profile --hold-seconds 600 --stop-file $stopFile
+```
+
+另一个终端在本次服务就绪后，先把场景写为本轮独立的 UTF-8/LF 副本，避免把 Windows 检出的 CRLF 字节当作固定 LF 摘要：
+
+```powershell
+$scenarioCopy = Join-Path $serviceRoot 'ark39-sk5.json'
+$text = [IO.File]::ReadAllText('acceptance/local_runtime/scenarios/ark39-sk5.json').Replace("`r`n", "`n")
+[IO.File]::WriteAllText($scenarioCopy, $text, [Text.UTF8Encoding]::new($false))
+if ((Get-FileHash -LiteralPath $scenarioCopy).Hash -ine '785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7') { throw 'Scenario changed' }
+```
+
+将以下对象写为 UTF-8 `$coexistenceSpec`，其中 scenario 填入 `$scenarioCopy` 的实际路径：
+
+```json
+{
+  "variant": "minimal",
+  "require_checkin": true,
+  "preload_order": "concurrent",
+  "framework_phase": "with-client",
+  "framework_method": "remote-thread",
+  "candidate_archive": "<ArkDPS-1.0.0-rc.58-win-x64.zip>",
+  "framework_archive": "<ArkFramework.zip>",
+  "scenario": "<本轮 canonical LF 的 ark39-sk5.json 路径>"
+}
+```
+
+```powershell
+python -B -m acceptance.local_runtime.prepare_sdk_route --local-service $localService `
+  --synthetic-account $account --dispatch-build $dispatchBuild --ttl-seconds 900 `
+  --observation-seconds 35 --coexistence $coexistenceSpec
+# 依次执行新输出的 preflight_command 与 execute_command，后者使用正常 UAC。
+# 完成后请求本次 stopFile，确认 service-receipt 的 cleanup_confirmed。
+# statistics 组合只将 variant 改成 statistics，并重建服务、账号和计划。
+```
+
+manifest-only 路径接受当前客户端缓存清单 SHA `7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23`，公布资源版本 `26-12-04-09-50-50-85827892`；未知摘要或与 JSON versionId 不一致都拒绝。它不能与资源 overlay 参数混用，也没有放宽旧版 overlay 的独立校验。该配置依赖已有本机缓存，普通宿主网络存在，不能扩称完全离线。
+
+实际本地服务目标由各轮服务回执、冻结路由及访问日志交叉核对：minimal 为 `http://127.0.0.1:29001`，statistics 为 `http://127.0.0.1:40228`。各自的 gs 为该 origin，u8 为 `/u8`，Windows 版本为 `/config/prod/official/Windows/version`，资源为 `/assetbundle/official`。两组各在根进程存活窗口内记录了 HTTP 200 的 POST `/account/login` ×2、`/account/syncData` ×2、`/account/syncStatus` ×3、`/user/checkIn` ×1；按本轮 SDK 消费证据关联到相应客户端。公布路由不证明每项资源都被请求。脱敏证据仅保存固定路径和计数，不导出查询参数、请求正文或账号。
+
+两份原宿主回执的 `network.ipv4_reads=0`、`ipv6_reads=0`、`targets=[]`，因为 SDK 路径没有执行宿主 TCP 采样。原 `coverage` 文案描述采样方法，不能作为已采样的证明。**本轮宿主 TCP 对端未采样，其余外联目标未知**；UDP/DNS、共享服务与采样间流量也未覆盖。上述回环服务事实不能推出无其他外联或断网能力。新回执明确标记此观察范围，原始日志保持不变。
+
+本轮交付只读已有实机记录，没有再启动游戏、申请 UAC 或操纵桌面。完整账号、私有服务日志、产品备份和原始抓包仍留本机，只提交脱敏事实和摘要。交接包的双击入口仅做过预检；通过证据来自已记录的批次执行器，不能伪称从整理后的入口重跑过实机。
+
+边界与稳定性：只计 `assisted=false` 的上述两组；人工辅助的 `1ff7824c` 保留为诊断对照，不计自动采集与复位证明。最后四次尝试仍包含 SDK 启动取消/根退出和 Framework 就绪前早退，不能保证一次冷启动成功。早期 `d8f68b79` 遗留 SDK 子进程的失败回执不改写，独立清理记录确认 PID45352、子进程及对应监听已消失。两组的采集线程正常停止、两份历史齐备、控制器均退出0、Job 通知/累计/已确认数均为2、活跃数为0；这些分别证明数据保留、辅助进程完成与进程回收，不证明无损退出。
+
+| 组合 | 根进程结束方式 / 退出码 | SDK 子进程 / 退出码 | 退出结论 |
+| --- | --- | --- | --- |
+| minimal | owner 保留启动句柄调用 StopRoot，`forced_root_termination=true` / `0x00000001` | PlatformProcess.exe，PID12484 / `0xC0000005` | 回收已确认，无损退出未验证 |
+| statistics | owner 保留启动句柄调用 StopRoot，`forced_root_termination=true` / `0x00000001` | PlatformProcess.exe，PID20652 / `0xC0000005` | 回收已确认，无损退出未验证 |
+
+owner 未向这两个 SDK 子进程请求终止；访问冲突发生在强制结束根进程之后，原因及插件归属尚不明确。原 `host-process-check.json` 的退出码0和原 `runtime_ready=true` 保留为历史值。修复后的 `Get-ObservationExitCode` 重放两份原记录均返回1：任何已知异常进程退出不能继承控制器的0；共存运行还必须有根和全部已观察子进程的完整零退出码、非强制结束及完整进程回收，才允许成功。新的 `process_shutdown` 同时报告 `status`、`reclamation_confirmed`、`lossless_exit_verified` 与异常 PID/退出码。普通 SDK 的有界强制收尾仍单独记录为 `forced_stop`，不授予无损退出；已知子进程崩溃同样失败。
+
+当前首个未满足边界是无损退出。下一最小实验应先定位固定客户端支持的正常退出入口与时序，在自有非游戏 Host 核验退出观测，再为两个插件组合各安排一次有明确退出路径差异的新计划观察。保留本次失败，不重复相同强制终止组合或延长超时。本次返修只重放原记录，没有新增实机退出证明。
+
+BetterBattle 的 FinishGame 改写仍然存在：两次沙箱离场/复位通过，`normal_terminal=unverified`，没有验证正式结算、完全断网、卫戍或 Frida 后端。两组第二局归档的 `initial_boundary` 均为空，`initial_boundary_diagnostics.last_rejection=events_precede_initial_boundary`；首采样可能在帧3/4，不能从当前伤害一致推定每局具备严格零帧前缀。证据保存了各局初始边界与最终计数/ACK状态，ARK-41 必须继续按原门禁核验，不能把本次采集与复位事实当成整体共存或完整场景覆盖通过。ArkPie 与 BetterBattle 数值相同只是本次可见采样的交叉核对，两者部分共享游戏伤害来源，不能充当独立金额正确性证明。第二局退场异步执行，statistics 的306是两次攻击的累计值，连续快照不能相加。严格完整闭环、更多轮次和冷启动可靠性继续由下游分别验证。
+
+## ARK-39 历史本地账号与 no-go 记录（2026-12-10）
+
+本节保留原调查语境，当前正向能力以同页上方2026-12-12节和新证据索引为准。
+
+当前游戏能力结论为 **no-go**。同构建的本地 SDK 正向对照成立，生产 ArkPie、SDK 和 BetterBattle 的完整组合尚未取得真实部署/命中。证据索引为 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261210.json`。下列账号配置成功不授予战斗共存能力，附加 `damage_meter` 的对照仍以基础组合通过为前置。监督于16:12Z明确要求完成普通 fixture 控制后，将负面调查、账号配置和守卫一并交原 Review Loop 判断交付范围；该交审不把 no-go 改成正向能力，也不由作者手工 Done。
+
+本轮新增的 `serve.py --test-account-profile` 必须与 `--protocol-fixture` 一起使用。它在真实首次 `/account/login` 把 `data/defaultSyncData.json` 写入账号后、服务释放给游戏前应用配置；每次重建新数据库和合成账号均执行相同过程。只接受本轮回环服务、唯一合成号码及匹配 UID/secret。先私有备份，再以旧文档 SHA 和 UID/号码为条件事务更新，通过 MySQL UTF-8 标准输入发送大 SQL，账号全文不进入进程参数。
+
+固定表实际生成 438 个可获得非 TOKEN/TRAP 干员、904 个合法模组槽、228 个真实 guide 相关故事标记、3484 个解锁关卡与 346 类常用材料/经验物品。玩家等级 120，最大 AP135，信赖点 25570；精英/等级按各角色阶段上限分布为 0/30×17、1/55×17、2/70×62、2/80×201、2/90×141。技能、专精和模组取各自真实表上限，INITIAL 模组为 1；阿米娅异格从 `buildinPatchMap[base][template]` 取合法 #2 皮肤，并保留原 tmpl schema。已有 instId、编队引用和相关 building/charGroup/dexNav 结构保持一致。资源使用有限测试量，龙门币一千万、合成玉十万、常用材料/经验各9999。
+
+主线进度按固定上游 Admin 的规则仅取 `main_` 前缀、排除 `#` 的已清关普通主线；实际为 `main_17-17`。`stageType=MAIN` 还包含 `tr_28`，不能据此选最大值。真实固定表验证了全角色生成、幂等及拒绝 `tr_28`；对应教程与变体负例、异格皮肤层级、缺失模组、非法数值和大 UTF-8 SQL 参数边界由 `tests/test_local_test_account_profile.py` 固化。
+
+每轮 `private/` 保留 `profile-before.private.json`、生成目标 `profile-after.private.json`、实际数据库 `profile-db.private.json`、实际 HTTP `profile-sync.private.json`、同步后的数据库 `profile-db-after-sync.private.json` 及 `profile-restore.private.sql`。公开 `test-account-profile.json` 仅含计数、表摘要和校验结果。恢复时先安全停止自有客户端写入，核实同一 DB 实例和唯一 UID/号码，再通过该实例原有 mysql defaults-file 与标准输入执行私有 restore SQL。它不适用于其他账号或另一个新数据库；备份及恢复文件不上传。数据库和 HTTP 按真实表独立校验并比对配置投影，动态时间戳/协议昵称不参与幂等判定。
+
+真实正向对照 `862ed33c-c435-414b-8bc8-80141dfdecf2` 的新根 PID2472（出生 UTC15:53:02.0921856）消费了已配置账号的 LoginResponse/SyncDataResponse，随后 PlayerReady → HomeRequested，最终 `runtime_ready=true`。宿主与 SDK 退出判定均为0，Job 通知/累计/已确认进程均为2，活跃数0；服务和数据库确认清理。根由有界 owner 正常权限强制收尾，随后 PlatformProcess 子进程 PID2568 以 `0xC0000005` 退出，未向该子进程请求终止。不能把这个结果叫作无损停止或正常终局。
+
+固定当前候选为 rc.58（归档 SHA `8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42`），生产 ArkPie DLL SHA `404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10`；Framework 1.0.0 归档 SHA `34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838`。最小插件仅 `web_bridge.dll` + `BetterBattle.dll`；第二组再加 `damage_meter.dll`。候选、依赖、插件和场景全部复制到新轮目录并进入冻结计划摘要；生产采集使用该候选包的 Python/collector/ArkPie，保持原构建、覆盖及 ACK 守卫。
+
+复现先按下一节重建固定本地服务，在 serve 命令追加 `--test-account-profile`。将以下 JSON 的归档路径替换为已核验的本地副本，写入自己的 `$coexistenceSpec`：
+
+```json
+{
+  "variant": "minimal",
+  "candidate_archive": "<ArkDPS-1.0.0-rc.58-win-x64.zip>",
+  "framework_archive": "<ArkFramework.zip>",
+  "scenario": "acceptance/local_runtime/scenarios/ark39-sk5.json",
+  "preload_order": "native-first",
+  "framework_phase": "after-business",
+  "framework_method": "remote-thread"
+}
+```
+
+```powershell
+python acceptance/local_runtime/prepare_sdk_route.py --local-service $localService `
+  --synthetic-account $account --dispatch-build $dispatchBuild --ttl-seconds 1800 `
+  --observation-seconds 35 --coexistence $coexistenceSpec
+# 使用新输出的 run_root / plan_sha256 做 PreflightOnly，再经仍有效的既有管理员桥提交。
+# 不复用旧 TTL 或身份；执行入口发现任何既有游戏即拒绝，不附加或关闭它。
+```
+
+共存专用观察预算85秒、根 owner95秒；普通 SDK 路径仍为35/45秒。辅助控制器在出生前武装，只接收原 owner 的 PID/出生并重复核验。它早期预加载生产 DLL，等真实本地业务就绪再通过固定官方加载器启动 Framework，随后才初始化生产采集。实际部署/命中、离开/再开两局以及无重复事件必须另行核验原始事件、逻辑帧和战局范围；正伤害发布仅是控制器触发条件，不是最终 go。
+
+PR #107 的每轮重放先冻结生产日志字节边界和所有已见 session/battle_id，再发出命令。请求消费后须取得新鲜稳定快照，同时满足 `ok=1`、`录像回放已装载：scenario.json，...`、主战局 `battle=1`、`phase=replay`、`replay active=1 file=scenario.json`，并分别校验两个关卡字段：独立行的 `stage_input` 等于场景 `meta.stage_id`，主战局行的 `stage` 等于场景 `meta.start.path`（上游 `StageData.levelId`）。固定 SK-5 分别为 `wk_armor_5` 和 `Obt/Weekly/level_weekly_armor_5`，不可混比；缺失或重复的 `stage_input` 行也不放行。`tests/test_local_coexistence.py` 从固定场景读取输入，以相同双字段格式覆盖两轮成功、错误关卡 ID、错误资源路径及缺失/重复行。保留该启动快照，仅消费字节边界后的完整生产发布；发布时间与原始 observed_at 均须晚于命令，session 必须属于当前 PID/原生出生，session 与 battle_id 都不能来自启动前或上一轮。样本帧及事件 watermark 帧须落在本轮启动与命中时的活跃回放快照帧之间，watermark 序号须为正。失败回放、另一关卡和第二轮启动前的其他战局命中均不能借作本轮证据。
+
+两次 `leave` 均须等到本次请求消费、命令发出后新写入的 `ok=1` / `已离开本地战斗，返回 ...` 与主战局 `battle=0` 同一稳定快照。伤害行的 `battle` 是统计编号，不能作为离场依据；旧快照、失败结果、未消费请求及截断写入均不放行。`coexistence-result.json` 的 rounds 保存启动/命中快照、日志边界与发布位置；sandbox_leaves 绑定同轮 session、battle_id、命中帧及本次离场命令/快照，只有两次确认后才记 `sandbox_leave_observed=true`。这些关联仍是控制证据，不能替代原始部署/命中事件、覆盖和去重验收。
+
+宿主收尾先发布含当前 run_id / plan_sha256 的私有 `coexistence-cancel.json`；即使还未写出 `root-created.json`，等待中的辅助控制器也会产出取消失败回执并关闭运行时。宿主等15秒后仍未退出时，仅用保留的本轮启动句柄终止该辅助进程，再等5秒确认；强制收尾仍记失败。取消发布失败也继续回收，未确认退出则不主动释放辅助进程句柄或启动锁。
+
+Windows 会在宿主退出时释放文件锁，因此仅保留句柄不足以保护下一轮。现有启动锁 `runs/.m1-host-direct.lock` 现在同时持久保存 SDK/共存辅助进程登记：Start-Process 前 Flush(true) 写入 pending，取得原启动句柄后记录 PID/原生出生。下一轮在独占锁内逐个查询；同一出生仍活跃或无法查询时拒绝启动。已退出、PID 不存在或 PID 已复用且出生不同才可清空登记并继续。Dispose 和宿主退出均不主动抹除登记；pending、截断或不合法日志保持拒绝，不能以删除锁文件重试。此类不确定启动需先按原轮次私有回执和真实进程身份确认自有辅助进程退出，保留原日志，再在独占、已确认空闲的环境修复登记；不得按进程名杀进程或自动清除未知记录。后续运行须重新冻结更新后的 owner/native 文件。
+
+`tests/test_local_coexistence.py` 和 `tests/test_sdk_host_verdict.py` 覆盖上述边界，含两轮真实日志读者的合成正负例、普通自有 Python 辅助进程无根取消，以及真实 Windows 锁/辅助进程在宿主实际退出后的拒绝与恢复。后者只注入终止未确认分支，不声称实机发生同样故障。离线/非游戏检查不改写既有实机 no-go，不授予部署、命中或真实沙箱复位能力。
+
+真实失败分别保留：SDK 就绪后官方 window-hook 等待超时；remote-thread 返回 `entry_did_not_complete`、线程值 `0xDEADC0DE`、阶段0/模块0。较早顺序曾让 Framework 达到 `framework_ready`，日志确认基础插件启动，但随后 SDK DLL 加载失败。SDK-first 则未确认 ArkPie 映射；native-first 的后续轮次确认 Gadget 映射后仍在认证端点就绪处超时。延后生产采集初始化也未解除这一边界。结果不能归因为已证实的 ACE 拒绝，更不能通过改 ACE、手工映射或通用执行器规避。收尾改为一旦自有根退出便立即产出失败回执，宿主不能用 SDK 局部成功掩盖共存控制器失败。
+
+后续 `852c5d29-cc07-4ecf-87bc-aeff83ad4fbc`（PID37064，出生 UTC15:57:04.1942277）已越过上述 SDK 端点，在生产 ArkPie 早期预加载后实际消费本地登录/同步并请求首页。此时尚未初始化生产采集，官方 remote-thread 仍返回阶段0/模块0及 `0xDEADC0DE`，故 Framework 启动是该轮首个确定失败点。宿主和 SDK 最终退出判定均为1；不能从业务阶段已就绪改写最终 `runtime_ready=false`。再试 window-hook 的 `c711eea5` 在 SDK 端点处先超时，未执行 Framework，不能算该顺序下新的 window-hook 结论。各轮原始失败与未执行项分别保留。
+
+当前解除条件是固定构建下正常 SDK、生产 ArkPie 与框架启动的可支持组合；如必须更换固定框架材料，需要明确产品取舍。下一次实验只围绕首个启动边界，不能从更换游戏版本或改写成功回调取得 go。尚无部署/命中、统计插件对照或沙箱复位证据；BetterBattle 对 FinishGame 的改写明确保留，正常终局和 M2 全断网均为 unverified。
+
+### 普通官方 Host 控制（16:24–16:25Z）
+
+新下载的同 pin 官方源码 ZIP 通过 CRC 校验，并按固定 `.gitattributes` 规范化后与 Git tree `838f0fb3` 的4218个 blob 逐一相符；归档原字节 SHA 为 `2e51dbf8fefb32306a3e912fae78ed2812eb9b986dbe8dfc8a069866141e306b`。旧的无效源码 ZIP 未使用。工作区过长路径和 MSVC 936 代码页两个准备问题分别通过较短自有目录和私有构建参数 `/utf-8` 排除，没有改官方源码。使用 CMake3.29.5/MSVC19.41，Release/x64、并发2，仅构建 `ArkFrameworkHost` 及它声明的依赖。
+
+两个新 control 目录各复制11个原发布 Loader、根 DLL 和插件 DLL，只额外加入同 pin 的 Host（SHA `030a50f53b1b419f4f038e1876aa527e23fa11ed4b8828980646e696708ed442`）；构建产生的 ArkImGui/damage_meter 未覆盖发布字节。普通权限的官方 `--self-test --timeout-seconds 25` 对 remote-thread、window-hook 各实际执行一次，均返回 `self_test_rendered_and_exited`。remote-thread 的 Host PID30624 出生16:24:42.6507115Z，phase4；window-hook 的 Host PID24748 出生16:25:18.9696412Z，phase2。两轮 Host 均约13秒自退、退出码0，Loader退出码0，无强制清理，所有固定文件摘要在执行后仍相符，最后无本轮进程残留。
+
+完整官方回执、PID/出生/映像/退出和构建摘要在 `acceptance/local_runtime/evidence/ark39-loader-control-20261210.json`。这只证明该机器上固定加载器/依赖可作用于自有 D3D11 Host。日志中 BetterBattle 因 Host 没有 IL2CPP 而等待导出，是非游戏环境的正常限制；合成 Damage Meter 输出不能替代生产 ArkPie 或真实部署/命中。原852c5d29的 phase0/module0/0xDEADC0DE不改写，不据此确认 ACE 原因；本轮没有启动、附加或结束任何游戏，没有新UAC。
+
+下一步选择为向上游索取当前构建支持的普通启动流程及有界阶段/错误诊断，而不是重复不变组合或假设存在新 release。[上游支持草稿](ark39-framework-support-draft.md)仅供审阅，未实际发消息或创建 Issue。普通 fixture PASS 和 no-go 报告被接受均不能授予 ARK-41 实际能力；下游仍须检查适用版本的真实正向 go。
+
 ## ARK-46 离线跨轮与回放时钟对照（2026-12-13）
 
 本轮只读已有材料，没有启动游戏、弹 UAC、增加超时或修改系统配置。离线可完成项已完成；**4p 仍未验证，`go_configurations=[]`**。启动超时根因及真实回放仍受阻。证据见 `acceptance/local_runtime/evidence/ark46-offline-comparison-20261213.json`；下节四次实际失败与更早离线结果均保留。

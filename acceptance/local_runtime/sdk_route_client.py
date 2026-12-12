@@ -289,7 +289,22 @@ def run(run_root, expected):
         if pid != api.pid or not api.alive():
             raise RuntimeError('foreign_loader_birth_rejected')
         return WindowsDllLoader(pid, **kwargs)
-    runtime = NativePcFridaRuntime(api.game_root, runtime_dir=private / 'runtime', api=api,
+    class ObservedSdkRuntime(NativePcFridaRuntime):
+        def _connect(self, frida, record):
+            try:
+                return super()._connect(frida, record)
+            except Exception as error:
+                cause = error.__cause__
+                # Exception text can contain connection material. Retain its
+                # type and digest, never credentials or arbitrary error text.
+                receipt['endpoint_failure'] = {
+                    'code': getattr(error, 'code', None),
+                    'cause_type': type(cause).__name__ if cause else None,
+                    'cause_sha256': hashlib.sha256(str(cause).encode('utf-8')).hexdigest() if cause else None,
+                }
+                raise
+
+    runtime = ObservedSdkRuntime(api.game_root, runtime_dir=private / 'runtime', api=api,
         loader_factory=loader, build_check=build_check)
     try:
         runtime.start()
@@ -303,8 +318,32 @@ def run(run_root, expected):
         write_new(private / 'sdk-route-armed.json', {'run_id': plan['run_id'], 'armed_filetime': runtime._armed})
         receipt['stage'] = 'await_native_launch_record'
         root = wait_native_record(root_path, time.monotonic() + 12)
+        if plan.get('coexistence') and plan['coexistence'].get('preload_order', 'native-first') == 'native-first':
+            preload = wait_native_record(private / 'coexistence-preloaded.json', time.monotonic() + 12)
+            if (preload['run_id'] != plan['run_id'] or preload['root']['pid'] != root['pid']
+                    or preload['root']['birth_filetime'] != root['birth_filetime']):
+                raise ValueError('coexistence_preload_identity_mismatch')
         api.bind(root, runtime._armed)
         receipt['root'] = {'pid': api.pid, 'created': str(api.birth)}
+        if plan.get('coexistence') and plan['coexistence'].get('preload_order') == 'sdk-first':
+            receipt['stage'] = 'ordinary_sdk_preload_before_ArkPie'
+            runtime.wait_ready(12)
+            write_new(private / 'coexistence-sdk-preloaded.json', {
+                'run_id': plan['run_id'], 'root': receipt['root']})
+            preload = wait_native_record(private / 'coexistence-preloaded.json', time.monotonic() + 12)
+            if (preload['run_id'] != plan['run_id'] or preload['root']['pid'] != api.pid
+                    or preload['root']['birth_filetime'] != api.birth):
+                raise ValueError('coexistence_preload_identity_mismatch')
+        if plan.get('coexistence') and plan['coexistence']['framework_phase'] == 'after-preloads':
+            receipt['stage'] = 'ordinary_sdk_preload_before_framework'
+            runtime.wait_ready(12)
+            if not (private / 'coexistence-sdk-preloaded.json').exists():
+                write_new(private / 'coexistence-sdk-preloaded.json', {
+                    'run_id': plan['run_id'], 'root': receipt['root']})
+            loaded = wait_native_record(private / 'coexistence-framework-loaded.json', time.monotonic() + 12)
+            if (loaded['run_id'] != plan['run_id'] or loaded['root']['pid'] != api.pid
+                    or loaded['root']['birth_filetime'] != api.birth):
+                raise ValueError('coexistence_framework_identity_mismatch')
         binding.update(script_sha256=route['script_sha256'], pid=api.pid, created=str(api.birth), image_path=str(api.game_root / 'Arknights.exe'),
                        run_id=plan['run_id'])
         if 'synthetic_identity_file' in binding:
@@ -319,19 +358,45 @@ def run(run_root, expected):
         binding['private_journal_path']=str(journal_path)
         receipt['stage'] = 'ordinary_loader_authenticate_create_script_load_armed'
         session = RuntimeSdkRouteSession(runtime, binding)
-        observer = session.start()
+        order = (plan.get('coexistence') or {}).get('preload_order')
+        concurrent = order in ('concurrent', 'session-first')
+        observer = session.start(concurrent=concurrent or
+                                 (plan.get('coexistence') or {}).get('framework_phase') == 'after-arkpie')
+        if order == 'session-first':
+            if not observer.armed:
+                raise ValueError('expected_armed_sdk_session')
+            write_new(private / 'sdk-session-started.json', {'run_id': plan['run_id'], 'root': root})
         receipt['stage'] = 'await_target_modules_ready'
         observer.wait_ready(deadline)
+        if concurrent:
+            # Both observers may start from the host receipt. The business
+            # marker still requires a matching production observer lease.
+            preload = wait_native_record(private / 'coexistence-preloaded.json', min(deadline, time.monotonic() + 12))
+            if (preload['run_id'] != plan['run_id'] or preload['root']['pid'] != api.pid
+                    or preload['root']['birth_filetime'] != api.birth):
+                raise ValueError('coexistence_preload_identity_mismatch')
         receipt['stage'] = 'observe_covered_sdk_and_version_returns'
         while api.alive() and time.monotonic() < deadline:
             observed = observer.receipt()
             receipt['observation']=observed
             if observed['failed'] is not None or observer.fatal.is_set():
                 break
+            if plan.get('coexistence') or plan.get('replay_control') == 'local-sk5':
+                business = local_ready_evidence(receipt, normal_game_startup=binding.get('normal_game_startup'))
+                live_flags = [value for key, value in business.items()
+                              if key not in ('owned_root_released', 'owned_process_tree_verified',
+                                             'runtime_ready', 'scope')]
+                marker = private / 'coexistence-business-ready.json'
+                if all(live_flags) and not marker.exists():
+                    write_new(marker, {'run_id': plan['run_id'], 'root': receipt['root'],
+                                       'business': business})
+                if (run_root / 'coexistence-result.json').exists():
+                    break
             time.sleep(.1)
         receipt['observation'] = observer.receipt() if api.alive() else observed_root_exit(receipt.get('observation'))
         receipt['script_error'] = observer.script_error
     except BaseException as error:
+        receipt['startup_runtime'] = runtime.describe()
         receipt['first_error'] = {'type': type(error).__name__, 'detail': str(error),
             'api': getattr(error, 'operation', None), 'code': getattr(error, 'code', None),
             'win32_error': (error.code if isinstance(error, ApiFailure) else getattr(error, 'winerror', None)),
@@ -347,6 +412,7 @@ def run(run_root, expected):
         if session is not None:
             receipt['sdk_session_stage'] = getattr(session, 'start_phase', 'not_started')
             receipt['sdk_script_stage'] = getattr(session.observer, 'start_phase', None)
+            receipt['observer_start_timing'] = getattr(session.observer, 'start_timing', None)
         # Ask only the parent holding the original launch handle to stop its root.
         # A blocked native ReadFile can keep an onLeave alive; process exit precedes unload.
         if root is not None:

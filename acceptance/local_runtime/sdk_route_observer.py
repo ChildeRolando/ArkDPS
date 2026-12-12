@@ -105,19 +105,26 @@ def public_receipt(value):
 
 
 @contextmanager
-def bounded_rpc(frida, runtime=None):
+def bounded_rpc(frida, runtime=None, timing=None):
     # Frida uses only the innermost token. With a runtime, time out the same
     # registered token that runtime.cancel() owns rather than shadowing it.
     scope = frida.Cancellable() if runtime is None else runtime._rpc(frida)
     with scope:
         cancel = frida.Cancellable.get_current()
-        timer = Timer(8, cancel.cancel)
+        started = time.monotonic()
+        def expire():
+            if timing is not None:
+                timing['deadline_fired'] = True
+            cancel.cancel()
+        timer = Timer(8 if timing is None else timing['limit_s'], expire)
         timer.start()
         try:
             yield
         finally:
             timer.cancel()
             timer.join()
+            if timing is not None:
+                timing['elapsed_ms'] = round(1000 * (time.monotonic() - started))
 
 
 class SdkRouteScript:
@@ -140,7 +147,7 @@ class SdkRouteScript:
             self.fatal.set()
         self.messages.put(message)
 
-    def start(self):
+    def start(self, *, concurrent=False):
         if self.script is not None:
             raise RuntimeError('observer_already_started')
         if policy_digest(self.binding['policy']) != self.binding['policy_sha256']:
@@ -151,7 +158,8 @@ class SdkRouteScript:
         source = 'const observerPlan = ' + canonical(self.binding).decode('utf-8') + ';\n'
         source += raw_script.decode('utf-8')
         self.start_phase = 'session.create_script'
-        with bounded_rpc(self.frida, self.runtime):
+        self.start_timing = {'limit_s': 20 if concurrent else 8, 'deadline_fired': False}
+        with bounded_rpc(self.frida, self.runtime, self.start_timing):
             self.script = self.session.create_script(source, name='ark50-sdk-route')
             self.script.on('message', self._message)
             self.start_phase = 'script.load'
@@ -242,7 +250,7 @@ class RuntimeSdkRouteSession:
         if self.observer is not None:
             self.observer.fatal.set()
 
-    def start(self):
+    def start(self, *, concurrent=False):
         import frida
         self.start_phase = 'runtime.wait_ready'
         record = self.runtime.wait_ready(12, self.cancelled.is_set)
@@ -259,7 +267,7 @@ class RuntimeSdkRouteSession:
                 self.session = device.attach(record['pid'], realm='native')
             self.observer = SdkRouteScript(self.session, self.binding, runtime=self.runtime, frida=frida)
             self.start_phase = 'sdk_script.start'
-            self.observer.start()
+            self.observer.start(concurrent=concurrent)
             self.start_phase = 'watcher_armed'
             return self.observer
         except BaseException:

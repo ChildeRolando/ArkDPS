@@ -105,7 +105,8 @@ def local_service_policy(service, account_path, request=None):
     return target
 
 
-def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None, observation_seconds=25):
+def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None, observation_seconds=25,
+           coexistence=None):
     if observation_seconds not in (25,35):
         raise ValueError('Observation must remain within the fixed 45-second owner budget')
     if not 120 <= ttl_seconds <= 3600:
@@ -136,7 +137,8 @@ def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None
     copied = [run_root / name for name in ('host_direct_observation.ps1', 'host_direct_native.cs', 'invoke_host_direct.ps1')]
     # Local stdlib modules and the existing runtime's imports; no UI is started.
     sources = list(ROOT.glob('*.py')) + list((ROOT / 'native_pc').rglob('*.py'))
-    sources += [HERE / name for name in ('sdk_route_client.py', 'sdk_route_observer.py', 'sdk_route_probe.js')]
+    sources += [HERE / name for name in ('sdk_route_client.py', 'sdk_route_observer.py', 'sdk_route_probe.js',
+                                        'coexistence.py')]
     for source in sources:
         relative = source.relative_to(ROOT)
         target = collector / relative
@@ -176,6 +178,23 @@ def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None
         'python_files': {str(path): sha256(path) for path in python_paths},
         'observation_seconds': observation_seconds, 'owner_deadline_seconds': 45, 'root_exit_wait_seconds': 10,
         'runtime_ready': False}
+    if coexistence is not None:
+        from acceptance.local_runtime.coexistence import freeze_inputs
+        plan['coexistence'], material = freeze_inputs(run_root, coexistence)
+        plan['sdk_route']['observation_seconds'] = plan['coexistence']['observation_seconds']
+        plan['sdk_route']['owner_deadline_seconds'] = plan['coexistence']['observation_seconds'] + 10
+        if plan['coexistence']['require_checkin']:
+            folder = synthetic_account.parent
+            log, config = folder / 'first-hop-access.log', folder / 'server/config.json'
+            assert_plain(log)
+            assert_plain(config)
+            service = json.loads(config.read_text(encoding='utf-8'))['server']['url']
+            if (not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', service)
+                    or service + '/' != policy['extra_config']['router_url']):
+                raise ValueError('mismatched_local_service')
+            plan['coexistence']['service_access_log'] = str(log.resolve(strict=True))
+        plan['sdk_route']['bundle_files'].update({
+            str(path.relative_to(run_root)): sha256(path) for path in material})
     # This is this preparer's new, unconsumed plan; the old external plan is not reused.
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     digest = sha256(plan_path)
@@ -198,9 +217,12 @@ if __name__ == '__main__':
     parser.add_argument('--synthetic-account',type=Path,help='Owned loopback service account only (000 prefix); copied privately and hash-pinned.')
     parser.add_argument('--ttl-seconds', type=int, default=900)
     parser.add_argument('--observation-seconds',type=int,choices=(25,35),default=25)
+    parser.add_argument('--coexistence', type=Path,
+                        help='ARK-39 pinned candidate/framework/scenario inputs for one bounded coexistence run')
     args = parser.parse_args()
     if args.local_service:
         if args.synthetic_account is None:
             parser.error('--local-service requires --synthetic-account from this service run')
         args.policy = local_service_policy(args.local_service, args.synthetic_account)
-    freeze(args.policy, args.ttl_seconds,args.synthetic_account,args.dispatch_build,args.observation_seconds)
+    coexistence = json.loads(args.coexistence.read_text(encoding='utf-8')) if args.coexistence else None
+    freeze(args.policy, args.ttl_seconds,args.synthetic_account,args.dispatch_build,args.observation_seconds,coexistence)

@@ -30,6 +30,10 @@ MYSQL_ZIP_SHA = '28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4
 SERVER_ZIP_SHA = '5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c'
 WINDOWS_ASSETS = '26-11-27-15-08-30-14016618'
 WINDOWS_ASSETS_MANIFEST_SHA = '050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0'
+WINDOWS_MANIFEST_VERSIONS = {
+    WINDOWS_ASSETS_MANIFEST_SHA: WINDOWS_ASSETS,
+    '7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23': '26-12-04-09-50-50-85827892',
+}
 WINDOWS_OVERLAY_INDEX_SHA = 'c16aa186ce6a96e5e09c298d617fc569522044f0965b4de3981f1cc7585fdc24'
 WINDOWS_OVERLAY = PurePosixPath('Arknights_Data/PersistentData/Bundles')
 WINDOWS_BOOTSTRAP = '/api/remote_config/1/prod/default/Windows/network_config'
@@ -49,8 +53,26 @@ def require_hash(path, expected):
         raise ValueError(f'Checksum mismatch for {path.name}')
 
 
+def select_manifest(manifest):
+    """Only manifest-only runs may use the newer, already installed PC resource set."""
+    if manifest is None:
+        return WINDOWS_ASSETS, WINDOWS_ASSETS_MANIFEST_SHA
+    data = manifest.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    version = WINDOWS_MANIFEST_VERSIONS.get(digest)
+    if version is None or json.loads(data).get('versionId') != version:
+        raise ValueError('Unknown or inconsistent Windows resource manifest')
+    return version, digest
+
+
 def write_json(path, contents):
     path.write_text(json.dumps(contents, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def database_query(command, query):
+    return subprocess.run(command, input=query, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding='utf-8', timeout=15,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 def stage_windows_overlay(client, index, destination):
@@ -237,11 +259,14 @@ def request(port, path, data=None, *, raw=False, status=200, headers=None):
 
 
 def listener_addresses(pid):
-    rows = subprocess.run(['netstat', '-ano'], capture_output=True, text=True,
+    # A hidden console can emit a localized OEM header even under Python UTF-8
+    # mode. Match only the ASCII TCP columns, and strictly decode the address.
+    rows = subprocess.run(['netstat', '-ano'], capture_output=True,
                           timeout=10, check=True).stdout.splitlines()
-    return sorted({fields[1] for row in rows for fields in [row.split()]
-                   if len(fields) == 5 and fields[0] == 'TCP' and fields[4] == str(pid)
-                   and fields[2] in {'0.0.0.0:0', '[::]:0'}})
+    owner = str(pid).encode('ascii')
+    return sorted({fields[1].decode('ascii') for row in rows for fields in [row.split()]
+                   if len(fields) == 5 and fields[0] == b'TCP' and fields[4] == owner
+                   and fields[2] in {b'0.0.0.0:0', b'[::]:0'}})
 
 
 def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply, version):
@@ -276,7 +301,13 @@ def verify_fixture(request_client, port, work, service_receipt, bootstrap_reply,
 
 
 def run(java, inputs, resource_manifest, run_root, *, resource_client=None, resource_index=None,
-        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False, stop_file=None):
+        http_port=0, hold_seconds=0, first_hop_fixture=False, protocol_fixture=False, stop_file=None,
+        test_account_profile=False):
+    if test_account_profile and not protocol_fixture:
+        raise ValueError('test_account_profile_requires_owned_protocol_fixture')
+    if resource_manifest is not None and (resource_client is not None or resource_index is not None):
+        raise ValueError('Manifest-only and staged resource runs are mutually exclusive')
+    assets_version, manifest_sha = select_manifest(resource_manifest)
     db_port, port = new_ports(http_port)
     mysql_zip, server_zip = inputs / 'mysql-8.0.46-winx64.zip', inputs / 'localarknights.zip'
     require_hash(mysql_zip, MYSQL_ZIP_SHA)
@@ -294,19 +325,22 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
             (p.parts[0] == 'data' and not re.search(r'\.bak(?:_|$)|\.before\d+\.json$', p.name)))
     require_hash(server / JAR, JAR_SHA)
     local_jar = loopback_jar(server_zip, server / JAR, java.with_name('javac.exe'), work)
-    asset_dir = server / 'assets' / WINDOWS_ASSETS / 'direct'
+    asset_dir = server / 'assets' / assets_version / 'direct'
     overlay = None
     if resource_client is not None:
         overlay = stage_windows_overlay(resource_client, resource_index, asset_dir)
     elif resource_manifest:
-        require_hash(resource_manifest, WINDOWS_ASSETS_MANIFEST_SHA)
         asset_dir.mkdir(parents=True)
         shutil.copyfile(resource_manifest, asset_dir / 'hot_update_list.json')
+        require_hash(asset_dir / 'hot_update_list.json', manifest_sha)
 
     url = f'http://127.0.0.1:{port}'
     db_user, db_password, root_password = 'ark40', secrets.token_hex(18), secrets.token_hex(18)
     config_path = server / 'config.json'
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
+    if config['version']['Windows'] != {'clientVersion': '2.8.01', 'resVersion': WINDOWS_ASSETS}:
+        raise ValueError('Unexpected pinned server Windows version')
+    config['version']['Windows']['resVersion'] = assets_version
     set_endpoints(config, url, port)
     config['database'].update(host='127.0.0.1', port=db_port, dbname='ark40',
                               user=db_user, password=db_password)
@@ -338,11 +372,10 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                                '--mysqlx=OFF', '--skip-log-bin', f'--init-file={bootstrap}'],
                        work / 'database.log', work)
             db_cli = [str(bin_path / 'mysql.exe'), f'--defaults-file={account_file}', 'ark40',
-                      '--batch', '--skip-column-names']
+                      '--batch', '--skip-column-names', '--default-character-set=utf8mb4']
 
             def db_query(query):
-                return subprocess.run([*db_cli, '-e', query], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+                return database_query(db_cli, query)
 
             wait_for(db, lambda: db_query('SELECT 1').returncode == 0, 'MySQL')
             receipt['database'] = identity(db)
@@ -421,16 +454,16 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
             version = request(port, '/config/prod/official/Windows/version')
             receipt['advertised_windows_client'] = version['clientVersion']
             receipt['advertised_windows_resources'] = version['resVersion']
-            if version['clientVersion'] != '2.8.01' or version['resVersion'] != WINDOWS_ASSETS:
+            if version['clientVersion'] != '2.8.01' or version['resVersion'] != assets_version:
                 raise RuntimeError('Unexpected version returned by the local service')
             if first_hop_fixture:
                 verify_fixture(run_fixture, port, work, receipt, bootstrap_reply, version)
                 receipt['first_hop_fixture_correlated'] = True
-            asset_path = f'/assetbundle/official/Windows/assets/{WINDOWS_ASSETS}'
+            asset_path = f'/assetbundle/official/Windows/assets/{assets_version}'
             if resource_manifest or overlay:
                 data = request(port, asset_path + '/hot_update_list.json', raw=True)
                 receipt['served_resource_manifest_sha256'] = hashlib.sha256(data).hexdigest()
-                if receipt['served_resource_manifest_sha256'] != WINDOWS_ASSETS_MANIFEST_SHA:
+                if receipt['served_resource_manifest_sha256'] != manifest_sha:
                     raise RuntimeError('Resource manifest response did not match the staged file')
             if overlay:
                 probe = overlay['probe']
@@ -448,6 +481,10 @@ def run(java, inputs, resource_manifest, run_root, *, resource_client=None, reso
                     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
                 from acceptance.local_runtime.protocol_fixture import verify_protocol
                 receipt['protocol_fixture'] = verify_protocol(request, port, work, config, registered, logged_in, db_query)
+            if test_account_profile:
+                from acceptance.local_runtime.test_account_profile import apply_owned_profile
+                receipt['test_account_profile'] = apply_owned_profile(
+                    server, work, port, config, phone, logged_in['data']['token'], db_query, request)
             if hold_seconds:
                 print(f'Local service and account verified at {url}. Holding for {hold_seconds} seconds.', flush=True)
                 # The ready probe here belongs to the server. It does not assert any client state.
@@ -491,6 +528,8 @@ if __name__ == '__main__':
     cli.add_argument('--stop-file', type=Path, help='Fresh stop marker below --run-root; releases only this owned service hold')
     cli.add_argument('--first-hop-fixture', action='store_true', help='Correlate an owned fixture with server access logs')
     cli.add_argument('--protocol-fixture', action='store_true', help='Verify full synthetic local authentication and Windows protocol shapes; private run data stays in private/')
+    cli.add_argument('--test-account-profile', action='store_true',
+                     help='Provision and verify the owned synthetic account after its real first login')
     args = cli.parse_args()
     if not 0 <= args.http_port <= 65535 or not 0 <= args.hold_seconds <= 600:
         cli.error('--http-port must be 0–65535 and --hold-seconds must be 0–600')
@@ -503,4 +542,5 @@ if __name__ == '__main__':
     run(args.java.resolve(strict=True), args.inputs.resolve(strict=True), args.resource_manifest,
         args.run_root.resolve(), resource_client=args.resource_client, resource_index=args.resource_index,
         http_port=args.http_port, hold_seconds=args.hold_seconds,
-        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture, stop_file=args.stop_file)
+        first_hop_fixture=args.first_hop_fixture, protocol_fixture=args.protocol_fixture, stop_file=args.stop_file,
+        test_account_profile=args.test_account_profile)
