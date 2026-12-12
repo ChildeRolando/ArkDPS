@@ -6,6 +6,7 @@ namespace arkdps {
 void initialize(const std::string& source, std::uint32_t event_queue_memory_mib = 1024);
 std::string request(const std::string& json);
 std::string readiness();
+std::string capture_recovery_state();
 // Bounded first-failure numbers only; remains readable after capture is fatal.
 std::string queue_failure_diagnostic();
 std::string publication_failure_diagnostic();

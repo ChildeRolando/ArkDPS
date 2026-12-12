@@ -26,15 +26,19 @@ python -m ziglang cc -target aarch64-linux-musl -static -O2 -o memsrv memsrv.c
 
 ## GUI 干员头像
 
+联合候选验收沿用下述来源与权利声明，不引入新素材来源。`tools/verify_update_system.py` 将包内素材清单的来源锁、素材版本、逐文件摘要和构建回执与同一候选提交关联；维护矩阵的自有图像及合成布局另标 scope，不作为游戏资料授权、最新覆盖或实机验证的证据。完整/增量包保留原许可文件，公开发行继续由维护者审阅。
+
 `assets/portraits/normal.png` 和 `muted.png` 包含 468 个干员的基础头像。应用名称目录补充了卫戍干员「暴躁铁皮」，构建图集时也使用该目录。
 来源为 [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/avatar)，
 固定提交 `62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac`。该仓库声明静态资源版权属于
 Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流；游戏素材不重新声明为本项目自有素材。
 本项目未使用其程序代码。保留原权利归属，不代表游戏厂商认可本工具。
 
-构建脚本 `tools/build_portraits.py` 只下载基础头像，缩为 48×48，分别打包原色与灰度图集；
-`assets/portraits/manifest.json` 记录每张原始 PNG 的 SHA-256、源提交、图集坐标及图集摘要。
-重建需要 Pillow，当前 WPF 产品离线读取同一头像图集；未知干员使用姓名占位。
+既有 `assets/portraits/manifest.json` 记录原始 PNG 的 SHA-256、源提交、图集坐标及图集摘要。
+重建由 [素材更新入口](docs/mumu-update-sop.md#生成展示素材候选)统一处理。工具用 Pillow 将锁定的基础头像缩为 48×48，
+生成原色与灰度图集。WPF 离线读取素材快照的图集。
+替换部分头像时，保留条目所用的旧图集仍沿用其来源；过滤后的索引另以内容摘要命名，
+原索引的路径及输入摘要保留在来源记录中，新头像单独绑定本轮锁定输入。派生索引不改变素材版权或许可。
 
 ## GUI 敌人图鉴
 
@@ -42,19 +46,38 @@ Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流；�
 `62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac` 的 1855 个敌人图鉴头像，来源为
 [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/enemy)；
 `assets/enemy_portraits/manifest.json` 记录每个 `enemy_*` 原始 PNG 的 SHA-256、图集坐标与摘要。
-构建脚本 `tools/build_enemy_portraits.py` 只下载图鉴 PNG，缩为 48×48 并打包原色/灰度图集。
-`vendor/ark-source/game_data/catalogs/enemy_names.json` 与 `enemy_handbook.json` 由同一提交的
-`gamedata/excel/enemy_handbook_table.json` 生成，提供名称、图鉴编号和描述；运行时只读本地目录。
+`vendor/ark-source/game_data/catalogs/enemy_names.json` 与 `enemy_handbook.json` 来自同一份
+`gamedata/excel/enemy_handbook_table.json`。素材更新入口只提取名称、图鉴编号和描述。
+统计使用的 `enemyLevel` 仍由既有敌人图鉴数据提供。
 素材版权归 Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流，不重新声明为本项目自有素材。
 
-敌情中的 `trap_*` 装置名称来自 [Kengxxiao/ArknightsGameData 的国服角色表](https://github.com/Kengxxiao/ArknightsGameData/blob/6f63c14e27b847ef74b53b00fe51fc322b3cd7ff/zh_CN/gamedata/excel/character_table.json)。`tools/build_trap_names.py` 核对源表的 SHA-256，生成 `trap_names.json`。
-装置头像来自同一素材库固定提交的 [avatar 目录](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/avatar)。运行 `python tools/build_enemy_portraits.py --kind trap` 生成 `assets/trap_portraits/` 的原色和灰度图集。图集清单按原生 ID 记录源图摘要。缺少对应头像时使用名称徽标。
+干员、召唤物和装置名称可从 [Kengxxiao/ArknightsGameData 的国服角色表](https://github.com/Kengxxiao/ArknightsGameData/blob/6f63c14e27b847ef74b53b00fe51fc322b3cd7ff/zh_CN/gamedata/excel/character_table.json)按原生 ID 提取。
+装置头像来自素材库固定提交的 [avatar 目录](https://github.com/yuanyan3060/ArknightsGameResource/tree/62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac/avatar)。候选清单将图集节点追溯到独立锁定的源图摘要，缺少对应头像时使用名称徽标。
+上述固定角色表未提供地图 NPC。维护者可提交有版本、摘要和权利归属的 NPC 展示表及头像，或沿用素材回退规则。
 
 ARK-6 生命周期接入补入同一固定提交 `5734c30bf54780056ff758505380322c0cf519fe` 的 `tools/stage_global_state/memory.py`，保留其有界精确只读实现；包入口精简为该子集的说明，不导入未随附的 Timeline 应用。`tools/enemy_health/battle_lifecycle.py` 的读取结果增加已读取的原生 `state` 字段，供产品区分初始化、运行和结束，并增加经过对象类型及字符串槽稳定性校验的可选 `LevelData.levelId` 元信息；其余单例与场景读守卫保留。未验证的胜负、演习和退出原因不推断。新增产品观察代次、队列交接及视图契约位于仓库根目录 `battle_lifecycle.py`，没有复制上游完整应用。
 
 ## 关卡名称目录（ARK-26）
 
-`vendor/ark-source/game_data/catalogs/stage_names.json` 由 `tools/build_stage_names.py` 在构建期生成，运行时只读取该紧凑目录，不访问游戏文件。数据来自 [Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData) 固定提交 `6f63c14e27b847ef74b53b00fe51fc322b3cd7ff` 的 `zh_CN/gamedata/excel/stage_table.json`、`roguelike_topic_table.json` 与 `zone_table.json`；生成工具核验三份文件的 SHA-256 与大小，目录内记录来源提交及逐文件摘要。上游数据同样来自游戏客户端解包，版权归 Hypergryph / 上海鹰角网络科技有限公司，仅用于学习与交流；本项目未使用其程序代码，也不代表游戏厂商认可。目录的 `bundle_data_version` 与本仓库 `vendor/ark-source/game_data/manifest.json` 的 `data_version` 对齐；数据包升级而未重建目录时，应用显式提示版本不匹配并退回可读短码，不静默显示内部路径。
+既有 `vendor/ark-source/game_data/catalogs/stage_names.json` 数据来自 [Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)
+固定提交 `6f63c14e27b847ef74b53b00fe51fc322b3cd7ff` 的 `zh_CN/gamedata/excel/stage_table.json`、`roguelike_topic_table.json` 与 `zone_table.json`。
+更新入口在解析前逐文件核验锁定的 SHA-256，并在候选中保留来源版本、输入摘要和权利归属。上游数据来自游戏客户端解包，
+版权归 Hypergryph / 上海鹰角网络科技有限公司，仅用于学习与交流。本项目未使用其程序代码，也不代表游戏厂商认可。
+运行时通过 `assets/game-assets.json` 核对关卡目录、单位名称和图集版本。
+
+完整包始终携带一份经素材模块校验的目标快照、图集及本来源声明；可选维护候选保留其锁定来源、输入摘要、权利归属和已审核修订依据。包内 `collector/game-assets-build.json` 记录实际采用的素材版本、覆盖与旧快照/最小空库回退；发行清单覆盖所选素材和许可文件的摘要。素材候选不会覆盖首领分类等统计来源，旧/部分素材的构建成功也不表示素材已最新。增量只有在安装文件逐项匹配目标摘要时复用图集，否则回退完整包；不会把旧头像的来源声明当作新素材的授权或覆盖证明。
+
+本轮来源确认旧人工修订时，两份依据均保留在该字段的来源引用中。当前格式快照内有实际展示值的字段必须有有效来源引用，即使该字段未列入预期覆盖清单；当轮格式来源须通过与更新输入相同的提供者、路径、版本、摘要和权利声明校验，且状态明确为已验证。缺少可用状态不会将当轮来源转为旧来源；既有聚合来源及已审核修订按其原格式保留溯源，不能替代当轮来源锁，缺字段的候选按坏候选回退。
+
+沿用旧聚合来源时，原始路径的输入 SHA-256 随快照保留在 `inputs` 中；仅当同路径文件仍在快照且摘要已验证时，才可使用文件表补足。摘要缺失、无效或与同路径成员冲突均拒绝候选，不以新的序列化目录摘要冒充原始输入摘要。
+
+当前格式的修订展示值由更新接口写入目录并绑定审核来源，不能在打包时以额外 `unit_overrides` 替换名称并沿用旧值的来源或合成依据。旧格式已审核修订保留兼容；经接口转换后与新资料一同交付。构建维护回执也从已验证的预期 ID 补足缺项，未收录关卡继续按可读短码显示，不将缺项解释为来源授权或覆盖证明。
+
+关卡冲突告警须保留锁定来源、问题及与最终映射一致的实际回退。五类单位的名称、头像及分类冲突也按类别/ID 与覆盖表对账，并校验字段来源和实际旧名称/原生 ID、旧头像/占位回退，目标清单外的冲突同样保留维护告警。覆盖表漏报告警、告警来源无效或虚报回退的候选不随包交付；旧快照或最小空库回退写入构建回执，不把保留的旧素材标为本轮来源已核实。
+
+单位冲突证据按类别、ID、字段和冲突代码记录，未产生最终值的冲突也保留；同一 ID 的另一字段告警不能代替缺项。分类冲突中未采用且不可用的头像引用，仅可与同字段来源失败及实际回退回执一起保留，用于说明被拒提案；不作为已采用素材的来源或授权证明。所选名称、头像及已核实的新关卡仍各自绑定有效来源，局部降级不会丢弃其余已核实资料。
+
+本轮核实由素材更新接口按最终字段记录，并绑定目标身份、展示值摘要和所选来源；旧来源可追溯不等于旧别名在本轮得到确认。当前格式须携带逐类别覆盖，即使预期 ID 全部未知也保留冲突集合；缺失或退回旧格式的覆盖声明不能隐藏冲突告警。打包拒绝核实状态、绑定证据或覆盖结构不符的候选，实际回退记录不进入用户提示。
 
 
 ## 孤星界面字体
@@ -73,7 +96,9 @@ ARK-6 生命周期接入补入同一固定提交 `5734c30bf54780056ff75850538032
 `native_pc/native_event_runtime/build.py` 使用 [QuickJS 2025-09-13](https://bellard.org/quickjs/)（MIT）、
 [MinHook 1.3.4](https://github.com/TsudaKageyu/minhook/releases/tag/v1.3.4)（BSD 许可，含 HDE 声明）和
 [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3)（MIT）。构建期下载源档，固定 SHA-256 核验；
-原许可文本与来源摘要随 `ArkDPS.NativeEvents.dll`、构建清单及六份运行时源码一同进入标准便携包。加载前核对各文件与发布清单的摘要。
+原许可文本与来源摘要随 `ArkDPS.NativeEvents.dll`、构建清单、运行时源码与补丁一同进入标准便携包。加载前核对各文件与发布清单的摘要。
+
+QuickJS 带有本地[资源恢复补丁](native_pc/native_event_runtime/quickjs-2025-09-13-autoinit-retry.json)：内建属性构造失败时保留可重试状态，未发布的部分值在失败时释放；每个上下文预分配内存与栈耗尽异常，原生端按对象身份识别，避免错误构造再次耗尽内存后失去原始故障类别。补丁同时约束 C 源码与头文件的固定版本、原始摘要及唯一替换片段，摘要随构建清单记录；上游许可原文保留不变。[故障范围与验证记录](docs/arkpie-recovery-protocol-plan.md#ark-37-全失败路径作用域复核2026-12-03)。
 
 ## 已封存的 ARK-14 旧 Tk 候选运行时
 

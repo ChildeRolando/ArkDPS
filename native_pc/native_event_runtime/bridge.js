@@ -26,6 +26,12 @@ let __arkdpsReplay=null,__arkdpsNativeProvider=null,__arkdpsSealedNativeProvider
 // edges never inspect ancestry, parents, publication or terminal metadata.
 // None of these getters consult the native view or a later capture lease.
 const __arkdpsEmptyParents=Object.freeze([]),__arkdpsParentCache=Symbol();
+// Explicit bridge integrity failures are recorded before Error allocation.
+// A real VM resource error while building that Error must not erase the fault.
+function __arkdpsBridgeStructuralFailure(message){
+ if(typeof __nativeMarkReplayStructural==='function')__nativeMarkReplayStructural(1,31,0,-1);
+ throw new Error(message);
+}
 function __arkdpsPackedNumber(view,slot){const offset=slot*8;return view.getUint32(offset,true)+view.getUint32(offset+4,true)*4294967296;}
 function __arkdpsPackedParents(view){
  const cached=view[__arkdpsParentCache];if(cached!==undefined)return cached;
@@ -33,7 +39,7 @@ function __arkdpsPackedParents(view){
  const values=[];
  for(let i=0;i<count;i++){
   const at=176+i*16,invocation=view.getBigUint64(at,true),checkpoint=view.getUint32(at+8,true);
-  if(invocation===0n||checkpoint!==i+1||view.getUint32(at+12,true)!==0)throw Error('invalid packed parent checkpoint');
+  if(invocation===0n||checkpoint!==i+1||view.getUint32(at+12,true)!==0)__arkdpsBridgeStructuralFailure('invalid packed parent checkpoint');
   values.push(Object.freeze({invocation_id:invocation.toString(),checkpoint}));
  }
  return view[__arkdpsParentCache]=Object.freeze(values);
@@ -54,10 +60,10 @@ class __ArkDpsCaptureFacts {
 class __ArkDpsCaptureRecord {
  #view;#facts;#ticket;
  constructor(bytes){
-  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<176)throw Error('invalid packed capture header');
+  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<176)__arkdpsBridgeStructuralFailure('invalid packed capture header');
   this.#view=new DataView(bytes);
   const count=this.number(21);
-  if(count>256||bytes.byteLength!==176+count*16||this.number(18)>1||this.number(20)>7)throw Error('invalid packed capture geometry');
+  if(count>256||bytes.byteLength!==176+count*16||this.number(18)>1||this.number(20)>7)__arkdpsBridgeStructuralFailure('invalid packed capture geometry');
   this.#ticket=this.text(0);Object.freeze(this);
  }
  number(slot){return __arkdpsPackedNumber(this.#view,slot);}
@@ -82,7 +88,7 @@ function __arkdpsReplayMaterializationCount(){return __arkdpsMaterializations;}
 class __ArkDpsLazyCaptureRecord {
  #view;#ticket;#edge;#checkpoint;#mode;#thread;#hook;#closed;#facts;#public;#modeRecord;
  constructor(bytes,view){
-  if(!(bytes instanceof ArrayBuffer)||!(view instanceof DataView)||view.buffer!==bytes||view.byteOffset!==0||view.byteLength!==176||bytes.byteLength!==176||__arkdpsPackedNumber(view,21)!==0||__arkdpsPackedNumber(view,18)>1||__arkdpsPackedNumber(view,20)>3)throw Error('invalid batch capture header');
+  if(!(bytes instanceof ArrayBuffer)||!(view instanceof DataView)||view.buffer!==bytes||view.byteOffset!==0||view.byteLength!==176||bytes.byteLength!==176||__arkdpsPackedNumber(view,21)!==0||__arkdpsPackedNumber(view,18)>1||__arkdpsPackedNumber(view,20)>3)__arkdpsBridgeStructuralFailure('invalid batch capture header');
   this.#view=view;this.#ticket=view.getBigUint64(0,true).toString();this.#edge=__arkdpsPackedNumber(view,18)===0?'entry':'leave';this.#checkpoint=__arkdpsPackedNumber(view,13);this.#mode=__arkdpsPackedNumber(view,7);this.#thread=__arkdpsPackedNumber(view,17);this.#hook=__arkdpsPackedNumber(view,12);this.#closed=__arkdpsPackedNumber(view,19)!==0;Object.freeze(this);
  }
  get version(){return 1;}get native_view(){return true;}get ticket(){return this.#ticket;}get edge(){return this.#edge;}get checkpoint(){return this.#checkpoint;}get thread_id(){return this.#thread;}get hook_id(){return this.#hook;}get closed_after(){return this.#closed;}
@@ -99,7 +105,7 @@ function __arkdpsReplayDispatch(header,callback,receiver,payload,argumentMask,pr
  const record=batchView===undefined?__arkdpsPackedCaptureRecord(header):new __ArkDpsLazyCaptureRecord(header,batchView);
  if(controlled!==null){controlled.record=record;__arkdpsBatchAuthority.begin(record,controlled);}else __arkdpsReplayBegin(record);
  const replay=__arkdpsReplay;
- let projection,summary,healthy=false;
+ let projection,summary,healthy=false,callbackFailed=false,callbackError;
  try{
   if(typeof __nativeReplayHealthy!=='function')__arkdpsReplayGap('native replay health helper unavailable');
   if(controlled!==null&&!__arkdpsBatchAuthority.healthyIdentity())__arkdpsReplayGap('native replay health helper changed');
@@ -109,10 +115,14 @@ function __arkdpsReplayDispatch(header,callback,receiver,payload,argumentMask,pr
    const previousRole=replay.role,previousField=replay.fieldId,previousCheckpoint=replay.checkpoint;
    replay.role='body';replay.fieldId=null;replay.checkpoint=record.checkpoint??0;
    try{
-    const enemy=record.edge==='entry'?ptr(payload):payload;
+     const entry=record.edge==='entry';
+     const enemy=entry?ptr(payload):payload;
     const io=__arkdpsPreparedHpObservation(contract,enemy,prepared);
-    if(record.edge==='entry'){receiver={threadId:record.thread_id};callback.call(receiver,enemy,io);}
-    else callback.call(receiver,io);
+     if(entry)receiver={threadId:record.thread_id};
+     try{
+      if(entry)callback.call(receiver,enemy,io);
+      else callback.call(receiver,io);
+     }catch(error){callbackFailed=true;callbackError=error;}
    }finally{replay.role=previousRole;replay.fieldId=previousField;replay.checkpoint=previousCheckpoint;}
   }else{
   if(record.edge==='entry'){
@@ -120,18 +130,40 @@ function __arkdpsReplayDispatch(header,callback,receiver,payload,argumentMask,pr
    receiver={threadId:record.thread_id,returnAddress:ptr(returnAddress),nativeCaptureInvocation:record.invocation_id,nativeCaptureModeEpoch:record.number(7)};
   }
   if(typeof callback==='function'){
-   if(record.edge==='entry')callback.call(receiver,__arkdpsArguments(payload,argumentMask));
-   else callback.call(receiver,ptr(payload));
+    const argument=record.edge==='entry'?__arkdpsArguments(payload,argumentMask):ptr(payload);
+    try{callback.call(receiver,argument);}
+    catch(error){callbackFailed=true;callbackError=error;}
   }
   }
   if(controlled!==null&&!__arkdpsBatchAuthority.healthyIdentity())__arkdpsReplayGap('native replay health helper changed');
   healthy=controlled!==null?true:__nativeReplayHealthy();
   if(typeof healthy!=='boolean')__arkdpsReplayGap('invalid native replay health');
-  if(healthy&&__arkdpsReplay.structural.length===0&&record.edge==='leave'&&record.closed_after&&typeof prefix==='function')
-   projection=prefix(record);
+  if(!replay.recordFailure&&replay.native===__arkdpsSealedNativeProvider&&typeof __arkdpsNativeVmFailure==='function'&&
+     __arkdpsNativeVmFailure()===true){
+   replay.recordFailure=true;
+   if(callbackFailed)replay.recordError=callbackError;
+  }
+  if(!callbackFailed&&!replay.recordFailure&&healthy&&!replay.structuralFailed&&replay.structural.length===0&&record.edge==='leave'&&record.closed_after&&typeof prefix==='function'){
+   try{projection=prefix(record);}
+   catch(error){if(!replay.recordFailure||replay.recordError!==error)throw error;}
+  }
  }finally{summary=controlled!==null?__arkdpsBatchAuthority.end(true):__arkdpsReplayEnd(true);}
- const result=[batchView===undefined?record:null,projection,healthy&&summary,receiver];
- if(!result[2])result.push(replay.diagnostic||__arkdpsReplayDiagnostic(replay));
+ const failed=callbackFailed||replay.recordFailure;
+ const originalError=replay.recordFailure?replay.recordError:callbackError;
+ if(failed&&summary&&replay.queueRecoveryUnsafe===true){
+  __arkdpsMarkReplayStructural(replay,2,0);
+  throw originalError;
+ }
+ if(failed&&healthy&&summary&&typeof __nativeCertifyReplayFailure==='function'&&__nativeCertifyReplayFailure(originalError)!==true){
+  __arkdpsMarkReplayStructural(replay,3,5);
+  throw Error('native callback failure certification rejected');
+ }
+ const result=[batchView===undefined?record:null,projection,!failed&&healthy&&summary,receiver];
+ if(failed&&healthy&&summary){
+  // Keep the original value inside the VM. It can itself throw on string conversion.
+  result.push(null,1,originalError);
+ }else if(!result[2])result.push(replay.diagnostic||__arkdpsReplayDiagnostic(replay));
+ if(!summary)result[7]=true;
  return result;
 }
 // Only the exact record issued under the native owned lease can be branded.
@@ -150,7 +182,15 @@ function __arkdpsSamplingDispatch(record,prefix){
  if(record?.kind!=='sampling_checkpoint'||record.edge!=='checkpoint'||typeof prefix!=='function')throw Error('invalid sampling checkpoint');
  __arkdpsSamplingAuthority.admit(record);__arkdpsReplayBegin(record);let projection,complete;
  const replay=__arkdpsReplay;
- try{if(!__nativeReplayHealthy())__arkdpsReplayGap('sampling owned view unavailable');projection=prefix(record);}
+ try{
+  const healthy=__nativeReplayHealthy();
+  if(healthy===true){
+   try{projection=prefix(record);}
+   catch(error){if(!replay.recordFailure||replay.recordError!==error)throw error;}
+   if(__arkdpsReplayRecordFailed())projection=undefined;
+  }
+  else if(healthy!==false)__arkdpsReplayGap('invalid native sampling health');
+ }
  finally{complete=__arkdpsReplayEnd(true);}
  const result=[projection,complete];
  // Same bounded owned-view evidence as callback replay; retain it before End
@@ -189,7 +229,7 @@ const __arkdpsBatchAuthority=(()=>{
     const controlled=trusted&&item[0]===header&&typeof item[1]==='function'&&typeof item[3]==='bigint'&&item[4]===1&&item[5]===undefined&&item[6]===undefined&&item[7]!==null&&typeof item[7]==='object';
     if(controlled){state.item=item;state.view=view;pending.set(token,state);}
     try{answer=dispatch(item[0],item[1],item[2],item[3],item[4],item[5],item[6],item[7],item[8],view,controlled?token:undefined);++count;}
-    finally{if(controlled){pending.delete(token);active.delete(state);state.item=null;state.view=null;state.record=null;}}
+    finally{if(controlled){state.item=null;state.view=null;state.record=null;pending.delete(token);active.delete(state);}}
    }
   }
  });
@@ -197,52 +237,59 @@ const __arkdpsBatchAuthority=(()=>{
 function __arkdpsReplayBatch(advance,controller,header,dispatch){return __arkdpsBatchAuthority.run(advance,controller,header,dispatch);}
 function __arkdpsStructuralCaptureStatus(status){return ['missing_plan_field','invalid_plan','missing_field','bounds','ambiguous_read','invalid_phase'].includes(status);}
 const __arkdpsProviderDescriptor=Object.getOwnPropertyDescriptor,__arkdpsProviderKeys=Reflect.ownKeys,__arkdpsProviderExtensible=Object.isExtensible,__arkdpsProviderPrototype=Object.getPrototypeOf,__arkdpsProviderHasOwn=Object.hasOwn;
+const __arkdpsNativeVmFailure=globalThis.__nativeReplayVmFailure;
+const __arkdpsNativeVmCallFailure=globalThis.__nativeReplayVmCallFailure;
+const __arkdpsNativeGraphCandidateRejected=globalThis.__nativeGraphCandidateRejected;
+const __arkdpsNativeConfirmGraphCommit=globalThis.__nativeConfirmGraphCommit;
 function __arkdpsSealedProvider(){
  if(__arkdpsSealedNativeProvider!==null)return __arkdpsSealedNativeProvider;
  const installed=__arkdpsProviderDescriptor(globalThis,'__nativeOwnedProvider');
  if(installed===undefined)return null;
- if(!__arkdpsProviderHasOwn(installed,'value')||installed.writable!==false||installed.configurable!==false||installed.value===null||typeof installed.value!=='object')throw Error('native owned provider bundle is mutable');
+ if(!__arkdpsProviderHasOwn(installed,'value')||installed.writable!==false||installed.configurable!==false||installed.value===null||typeof installed.value!=='object')__arkdpsBridgeStructuralFailure('native owned provider bundle is mutable');
  const bundle=installed.value,keys=__arkdpsProviderKeys(bundle);
- if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)throw Error('native owned provider bundle has mutable structure');
+ if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)__arkdpsBridgeStructuralFailure('native owned provider bundle has mutable structure');
  const required=['__nativeOwnedLease','__nativeOwnedRead','__nativeOwnedScalar','__nativeOwnedStatus','__nativeOwnedPoint'];
  const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure'];
  for(const key of keys){
-  if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))throw Error('unexpected native owned provider member');
+  if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))__arkdpsBridgeStructuralFailure('unexpected native owned provider member');
   const descriptor=__arkdpsProviderDescriptor(bundle,key);
-  if(!descriptor||!__arkdpsProviderHasOwn(descriptor,'value')||descriptor.writable!==false||descriptor.configurable!==false)throw Error('native owned provider member is mutable');
+  if(!descriptor||!__arkdpsProviderHasOwn(descriptor,'value')||descriptor.writable!==false||descriptor.configurable!==false)__arkdpsBridgeStructuralFailure('native owned provider member is mutable');
  }
  const version=__arkdpsProviderDescriptor(bundle,'version'),numeric=__arkdpsProviderDescriptor(bundle,'__nativeOwnedNumericAddress');
- if(version?.value!==1||numeric?.value!==true)throw Error('invalid native owned provider bundle version');
- const typed=__arkdpsProviderDescriptor(bundle,'__nativeOwnedGraphTypedPackets');if(typed!==undefined&&(typed.value!==1||typeof __arkdpsProviderDescriptor(bundle,'__nativeOwnedGraphCheck')?.value!=='function'||typeof __arkdpsProviderDescriptor(bundle,'__nativeOwnedGraphFailure')?.value!=='function'))throw Error('invalid native graph typed capability');
- const typedHp=__arkdpsProviderDescriptor(bundle,'__nativeOwnedHpTypedPackets');if(typedHp!==undefined&&(typedHp.value!==1||typeof __arkdpsProviderDescriptor(bundle,'__nativeOwnedHpObservation')?.value!=='function'))throw Error('invalid native HP IO capability');
- for(const key of required)if(typeof __arkdpsProviderDescriptor(bundle,key)?.value!=='function')throw Error('native owned provider member unavailable');
- for(const key of optional){const descriptor=__arkdpsProviderDescriptor(bundle,key);if(descriptor!==undefined&&typeof descriptor.value!=='function')throw Error('invalid optional native owned provider');}
- for(const pair of [['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure'],['__nativeOwnedGraphCheck','__nativeOwnedGraphFailure']])if(__arkdpsProviderHasOwn(bundle,pair[0])!==__arkdpsProviderHasOwn(bundle,pair[1]))throw Error('incomplete native owned provider pair');
+ if(version?.value!==1||numeric?.value!==true)__arkdpsBridgeStructuralFailure('invalid native owned provider bundle version');
+ const typed=__arkdpsProviderDescriptor(bundle,'__nativeOwnedGraphTypedPackets');if(typed!==undefined&&(typed.value!==1||typeof __arkdpsProviderDescriptor(bundle,'__nativeOwnedGraphCheck')?.value!=='function'||typeof __arkdpsProviderDescriptor(bundle,'__nativeOwnedGraphFailure')?.value!=='function'))__arkdpsBridgeStructuralFailure('invalid native graph typed capability');
+ const typedHp=__arkdpsProviderDescriptor(bundle,'__nativeOwnedHpTypedPackets');if(typedHp!==undefined&&(typedHp.value!==1||typeof __arkdpsProviderDescriptor(bundle,'__nativeOwnedHpObservation')?.value!=='function'))__arkdpsBridgeStructuralFailure('invalid native HP IO capability');
+ for(const key of required)if(typeof __arkdpsProviderDescriptor(bundle,key)?.value!=='function')__arkdpsBridgeStructuralFailure('native owned provider member unavailable');
+ for(const key of optional){const descriptor=__arkdpsProviderDescriptor(bundle,key);if(descriptor!==undefined&&typeof descriptor.value!=='function')__arkdpsBridgeStructuralFailure('invalid optional native owned provider');}
+ for(const pair of [['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure'],['__nativeOwnedGraphCheck','__nativeOwnedGraphFailure']])if(__arkdpsProviderHasOwn(bundle,pair[0])!==__arkdpsProviderHasOwn(bundle,pair[1]))__arkdpsBridgeStructuralFailure('incomplete native owned provider pair');
  return __arkdpsSealedNativeProvider=bundle;
 }
 function __arkdpsReplayBegin(record,controlled=null){
- if(__arkdpsReplay!==null)throw new Error('replay already active');
+ if(__arkdpsReplay!==null)__arkdpsBridgeStructuralFailure('replay already active');
  if(record?.version!==1||typeof record.edge!=='string')
-  throw new Error('invalid capture record');
- if(controlled!==null&&!__arkdpsBatchAuthority.valid(controlled,record))throw Error('invalid controlled replay owner');
- const checkpoint=record.checkpoint??0;
- if(!Number.isSafeInteger(checkpoint)||checkpoint<0)throw new Error('invalid record checkpoint');
+  __arkdpsBridgeStructuralFailure('invalid capture record');
+ if(controlled!==null&&!__arkdpsBatchAuthority.valid(controlled,record))__arkdpsBridgeStructuralFailure('invalid controlled replay owner');
+  const checkpoint=record.checkpoint??0;
+ if(!Number.isSafeInteger(checkpoint)||checkpoint<0)__arkdpsBridgeStructuralFailure('invalid record checkpoint');
  if(record.native_view===true){
   let native=__arkdpsSealedProvider();
   if(native===null){
   const lease=globalThis.__nativeOwnedLease,read=globalThis.__nativeOwnedRead,scalar=globalThis.__nativeOwnedScalar,
    status=globalThis.__nativeOwnedStatus,point=globalThis.__nativeOwnedPoint,numeric=globalThis.__nativeOwnedNumericAddress===true,hpObservation=globalThis.__nativeOwnedHpObservation,hpFailure=globalThis.__nativeOwnedConsumeHpFailure,graphCheck=globalThis.__nativeOwnedGraphCheck,graphFailure=globalThis.__nativeOwnedGraphFailure,graphBatch=globalThis.__nativeOwnedGraphReadBatch,graphTyped=globalThis.__nativeOwnedGraphTypedPackets,hpTyped=globalThis.__nativeOwnedHpTypedPackets;
-  if(graphTyped!==undefined&&(graphTyped!==1||typeof graphCheck!=='function'||typeof graphFailure!=='function'))throw Error('invalid native graph typed capability');
-  if(hpTyped!==undefined&&(hpTyped!==1||typeof hpObservation!=='function'))throw Error('invalid native HP IO capability');
+  if(graphTyped!==undefined&&(graphTyped!==1||typeof graphCheck!=='function'||typeof graphFailure!=='function'))__arkdpsBridgeStructuralFailure('invalid native graph typed capability');
+  if(hpTyped!==undefined&&(hpTyped!==1||typeof hpObservation!=='function'))__arkdpsBridgeStructuralFailure('invalid native HP IO capability');
   if(typeof lease!=='function'||typeof read!=='function'||typeof scalar!=='function'||typeof status!=='function'||typeof point!=='function')
-   throw new Error('native owned provider unavailable');
-  if((hpObservation!==undefined||hpFailure!==undefined)&&(typeof hpObservation!=='function'||typeof hpFailure!=='function'))throw new Error('native HP observation provider unavailable');
+   __arkdpsBridgeStructuralFailure('native owned provider unavailable');
+  if((hpObservation!==undefined||hpFailure!==undefined)&&(typeof hpObservation!=='function'||typeof hpFailure!=='function'))__arkdpsBridgeStructuralFailure('native HP observation provider unavailable');
   native=__arkdpsNativeProvider;
   if(!native||native.__nativeOwnedLease!==lease||native.__nativeOwnedRead!==read||native.__nativeOwnedScalar!==scalar||native.__nativeOwnedStatus!==status||native.__nativeOwnedPoint!==point||native.__nativeOwnedNumericAddress!==numeric||native.__nativeOwnedHpObservation!==hpObservation||native.__nativeOwnedConsumeHpFailure!==hpFailure||native.__nativeOwnedGraphCheck!==graphCheck||native.__nativeOwnedGraphFailure!==graphFailure||native.__nativeOwnedGraphReadBatch!==graphBatch||native.__nativeOwnedGraphTypedPackets!==graphTyped||native.__nativeOwnedHpTypedPackets!==hpTyped)
    native=__arkdpsNativeProvider=Object.freeze({__nativeOwnedLease:lease,__nativeOwnedRead:read,__nativeOwnedScalar:scalar,__nativeOwnedStatus:status,__nativeOwnedPoint:point,__nativeOwnedNumericAddress:numeric,__nativeOwnedHpObservation:hpObservation,__nativeOwnedConsumeHpFailure:hpFailure,__nativeOwnedGraphCheck:graphCheck,__nativeOwnedGraphFailure:graphFailure,__nativeOwnedGraphReadBatch:graphBatch,__nativeOwnedGraphTypedPackets:graphTyped,__nativeOwnedHpTypedPackets:hpTyped});
   }
-  if(typeof record.ticket!=='string'||!/^\d+$/.test(record.ticket)||(controlled===null&&native.__nativeOwnedLease(record.ticket)!==true))throw new Error('native owned lease unavailable');
-  __arkdpsReplay={hp_io_active:true,record,native,role:record.edge,checkpoint,fieldId:0,structural:[],unreadable:0};if(controlled!==null)__arkdpsControlledFrames.set(__arkdpsReplay,controlled);return;
+  const ticket=record.ticket;
+  if(typeof ticket!=='string'||!/^\d+$/.test(ticket)||(controlled===null&&native.__nativeOwnedLease(ticket)!==true))__arkdpsBridgeStructuralFailure('native owned lease unavailable');
+  const replay={hp_io_active:true,record,native,ticket,role:record.edge,checkpoint,fieldId:0,structuralFailed:false,structural:[],recordFailure:false,recordError:undefined,unavailableReadError:undefined,unreadable:0};
+  if(controlled!==null)__arkdpsControlledFrames.set(replay,controlled);
+  __arkdpsReplay=replay;return;
  }
  if(record.native_view!==undefined&&record.native_view!==false)throw new Error('invalid owned provider selection');
  if(!Array.isArray(record.segments))throw new Error('invalid capture segments');
@@ -274,7 +321,7 @@ function __arkdpsReplayBegin(record,controlled=null){
  for(const segment of segments){const owned=point(segment.role,segment.checkpoint);owned.segments.push(segment);owned.ids.add(segment.field_id);const size=BigInt(segment.bytes.byteLength);if(size>owned.maxSpan)owned.maxSpan=size;}
  for(const field of fields){const owned=point(field.role,field.checkpoint);if(owned.states.has(field.field_id))throw new Error('duplicate captured field state');owned.states.set(field.field_id,field);owned.ids.add(field.field_id);}
  for(const value of points.values())value.segments.sort((a,b)=>a.address<b.address?-1:a.address>b.address?1:0);
- __arkdpsReplay={hp_io_active:true,record,segments,fields,points,role:record.edge,checkpoint,fieldId:0,structural:fields.filter(f=>__arkdpsStructuralCaptureStatus(f.status)).map(f=>'invalid captured field '+f.role+':'+f.field_id+':'+f.status),unreadable:0};
+ __arkdpsReplay={hp_io_active:true,record,segments,fields,points,role:record.edge,checkpoint,fieldId:0,structuralFailed:false,structural:fields.filter(f=>__arkdpsStructuralCaptureStatus(f.status)).map(f=>'invalid captured field '+f.role+':'+f.field_id+':'+f.status),recordFailure:false,recordError:undefined,unreadable:0};
 }
 function __arkdpsReplayRole(role,checkpoint=0,fieldId=0){
  if(__arkdpsReplay===null||typeof role!=='string'||!Number.isSafeInteger(checkpoint)||checkpoint<0||!Number.isInteger(fieldId)||fieldId<0||fieldId>65535)
@@ -325,12 +372,12 @@ function __arkdpsReplayWitness(role,body){
  let fieldId;
  if(replay.native){
   const packed=__arkdpsNativePoint(role,checkpoint);
-  if((packed>>>24)!==1)__arkdpsReplayGap('missing or ambiguous witness '+role,{role,checkpoint,field_id:-1});
+  if((packed>>>24)!==1)__arkdpsReplayGap('missing or ambiguous witness '+role,{role,checkpoint,field_id:-1},4);
   const status=(packed>>>16)&255;if(status)__arkdpsNativeReadFailure(status);
   fieldId=packed&65535;
  }else{
   const ids=replay.points.get(role+'\0'+checkpoint)?.ids??new Set();
-  if(ids.size!==1)__arkdpsReplayGap('missing or ambiguous witness '+role,{role,checkpoint,field_id:-1});
+  if(ids.size!==1)__arkdpsReplayGap('missing or ambiguous witness '+role,{role,checkpoint,field_id:-1},4);
   fieldId=[...ids][0];
  }
  replay.role=role;replay.fieldId=fieldId;replay.checkpoint=checkpoint;
@@ -341,7 +388,7 @@ function __arkdpsReplayOptional(role,read){
  const replay=__arkdpsReplay,checkpoint=replay.record.checkpoint??0;
  if(replay.native){
   const packed=__arkdpsNativePoint(role,checkpoint),status=(packed>>>16)&255;
-  if((packed>>>24)!==1)__arkdpsReplayGap('missing or ambiguous optional capture field '+role,{role,checkpoint,field_id:-1});
+  if((packed>>>24)!==1)__arkdpsReplayGap('missing or ambiguous optional capture field '+role,{role,checkpoint,field_id:-1},5);
   if(status){if(__arkdpsNativeStructuralStatus(status))__arkdpsReplayGap('invalid optional native capture field '+role,{role,checkpoint,field_id:-1});replay.unreadable++;return {available:false,value:null};}
   return {available:true,value:__arkdpsReplayWitness(role,read)};
  }
@@ -358,15 +405,34 @@ function __arkdpsReplayEnd(compact=false){
  const owner=__arkdpsReplay;try{
  if(__arkdpsReplay.native&&!__arkdpsBatchAuthority.valid(__arkdpsControlledFrames.get(__arkdpsReplay),__arkdpsReplay.record)){
   const replay=__arkdpsReplay;
-  try{if(replay.native.__nativeOwnedLease(replay.record.ticket)!==true)replay.structural.push('native owned lease ended');
-   const status=replay.native.__nativeOwnedStatus();if(!Number.isInteger(status)||status<0||status>10||__arkdpsNativeStructuralStatus(status))replay.structural.push('native owned structural status '+status);
-  }catch(error){replay.structural.push('native owned provider failed at end');}
+  try{
+   if(replay.native.__nativeOwnedLease(replay.ticket)!==true){
+    __arkdpsMarkReplayStructural(replay,3,2);replay.structural.push('native owned lease ended');
+   }
+   const status=replay.native.__nativeOwnedStatus();
+   if(!Number.isInteger(status)||status<0||status>10||__arkdpsNativeStructuralStatus(status)){
+    __arkdpsMarkReplayStructural(replay,3,3);replay.structural.push('native owned structural status '+status);
+   }
+  }catch(error){__arkdpsMarkReplayStructural(replay,3,4);replay.structural.push('native owned provider failed at end');}
  }
- const replay=__arkdpsReplay,complete=replay.structural.length===0;
+ const replay=__arkdpsReplay,complete=!replay.structuralFailed&&replay.structural.length===0;
 
  if(compact===true)return complete;
  return Object.freeze({complete,structural_gaps:Object.freeze([...replay.structural]),unreadable_reads:replay.unreadable});
  }finally{if(owner.hp_io_active!==false)owner.hp_io_active=false;__arkdpsReplay=null;}
+}
+// Only the native recovery owner can retire a bridge frame that escaped End.
+// The owner has already closed ingress and retired the exact native lease.
+const __arkdpsNativeResourceAbortAllowed=globalThis.__nativeReplayResourceAbortAllowed;
+function __arkdpsAbortReplayResourceFailure(){
+ const owner=__arkdpsReplay;
+ if(typeof __arkdpsNativeResourceAbortAllowed!=='function'||__arkdpsNativeResourceAbortAllowed(owner===null?null:owner.ticket)!==true)return false;
+ if(owner!==null){
+  if(!owner.native||owner.structuralFailed||owner.queueRecoveryUnsafe===true)return false;
+  owner.hp_io_active=false;
+  __arkdpsReplay=null;
+ }
+ return true;
 }
 // Failure-only, bounded labels. Raw reasons never cross the native transport.
 function __arkdpsReplayDiagnostic(replay){
@@ -378,8 +444,44 @@ function __arkdpsReplayDiagnostic(replay){
   checkpoint:replay.gapCheckpoint??replay.checkpoint,field_id:(Object.hasOwn(replay,'gapField')?replay.gapField:replay.fieldId)??-1,
   metadata_read_size:size&&Number(size[1])<=1048576?Number(size[1]):0,frames:replay.gapFrames||[]};
 }
-function __arkdpsReplayGap(reason,point){
- const error=new Error(reason),replay=__arkdpsReplay;
+function __arkdpsReplayDisallowQueueRecovery(){
+ if(__arkdpsReplay!==null){
+  if(typeof __nativeReplayDisallowQueueRecovery==='function')__nativeReplayDisallowQueueRecovery();
+  __arkdpsReplay.queueRecoveryUnsafe=true;
+ }
+}
+function __arkdpsRejectReplayGraphCandidate(error,kind){
+ const replay=__arkdpsReplay;
+ if(replay.native===__arkdpsSealedNativeProvider&&!replay.structuralFailed&&replay.queueRecoveryUnsafe===true&&
+    typeof __arkdpsNativeGraphCandidateRejected==='function'&&__arkdpsNativeGraphCandidateRejected()===true){
+  replay.queueRecoveryUnsafe=false;
+  if(!replay.recordFailure){replay.recordFailure=true;replay.recordError=error;}
+  return;
+ }
+ __arkdpsMarkReplayStructural(replay,2,kind);
+}
+function __arkdpsConfirmReplayGraph(kind,modeEpoch,revision){
+ if(typeof __arkdpsNativeConfirmGraphCommit!=='function')return;
+ const replay=__arkdpsReplay;
+ if(replay.native!==__arkdpsSealedNativeProvider||replay.structuralFailed||replay.queueRecoveryUnsafe!==true||
+    __arkdpsNativeConfirmGraphCommit(kind,modeEpoch,revision)!==true)
+  __arkdpsReplayGap('native capture graph commit could not be confirmed',undefined,kind,2);
+ replay.queueRecoveryUnsafe=false;
+}
+function __arkdpsMarkReplayStructural(replay,site,code,point){
+ // Structural invalidity survives a failing diagnostic allocation.
+ if(replay!==null)replay.structuralFailed=true;
+ if(typeof __nativeMarkReplayStructural==='function'){
+  const checkpoint=point?.checkpoint??replay?.checkpoint;
+  const field=point?.field_id??replay?.fieldId;
+  __nativeMarkReplayStructural(site,code,Number.isInteger(checkpoint)&&checkpoint>=0&&checkpoint<=65535?checkpoint:0,
+   Number.isInteger(field)&&field>=-1&&field<=65535?field:-1);
+ }
+}
+function __arkdpsReplayGap(reason,point,code=0,site=1){
+ const replay=__arkdpsReplay;
+ __arkdpsMarkReplayStructural(replay,site,code,point);
+ const error=new Error(reason);
  if(replay!==null){
   if(replay.structural.length===0){
    replay.gapRole=point?.role??replay.role;replay.gapCheckpoint=point?.checkpoint??replay.checkpoint;replay.gapField=point?.field_id??replay.fieldId;
@@ -394,10 +496,45 @@ function __arkdpsReplayGap(reason,point){
  }
  throw error;
 }
-function __arkdpsNativeStructuralStatus(status){return [1,2,3,9,10].includes(status);}
+function __arkdpsNativeStructuralStatus(status){return status===1||status===2||status===3||status===9||status===10;}
 function __arkdpsNativeReadFailure(status){
- if(!Number.isInteger(status)||status<1||status>10||__arkdpsNativeStructuralStatus(status))__arkdpsReplayGap('native owned structural failure '+status);
- __arkdpsReplay.unreadable++;throw new Error('native owned unreadable '+status);
+ if(!Number.isInteger(status)||status<1||status>10||__arkdpsNativeStructuralStatus(status))__arkdpsReplayGap('native owned structural failure '+status,undefined,10,3);
+ __arkdpsReplay.unreadable++;
+ let failure;
+ try{failure=new Error('native owned unreadable '+status);}catch(error){failure=error;}
+ __arkdpsReplay.unavailableReadError=failure;
+ throw failure;
+}
+function __arkdpsClaimEventRecordFailure(error,invalidAmount=false){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||replay.structuralFailed||replay.queueRecoveryUnsafe===true)return false;
+ if(replay.recordFailure&&replay.recordError===error)return true;
+ // A caught conversion can make later operations throw a different error.
+ // Native proof is sticky only for this current owned record; do not let that
+ // secondary error poison the producer and prevent its already-required reset.
+ if(typeof __arkdpsNativeVmFailure==='function'&&__arkdpsNativeVmFailure()===true){
+  if(!replay.recordFailure){replay.recordFailure=true;replay.recordError=error;}
+  return true;
+ }
+ if(!invalidAmount&&(error===undefined||replay.unavailableReadError!==error))return false;
+ // The caller cannot finish this record. Recover its queue without publishing the partial reduction.
+ if(!replay.recordFailure){replay.recordFailure=true;replay.recordError=error;}
+ return true;
+}
+function __arkdpsReplayRecordFailed(){
+ const replay=__arkdpsReplay;
+ return replay!==null&&replay.native===__arkdpsSealedNativeProvider&&
+  (replay.recordFailure||(typeof __arkdpsNativeVmFailure==='function'&&__arkdpsNativeVmFailure()===true));
+}
+function __arkdpsNativeProviderFailure(error){
+ const replay=__arkdpsReplay;
+ if(replay?.native&&replay.native===__arkdpsSealedNativeProvider&&typeof __arkdpsNativeVmCallFailure==='function'&&
+    __arkdpsNativeVmCallFailure()===true){
+  // A business catch can absorb the exception, but cannot publish its partially reduced prefix.
+  if(!replay.recordFailure){replay.recordFailure=true;replay.recordError=error;}
+  throw error;
+ }
+ __arkdpsReplayGap('native owned provider failed',undefined,1,3);
 }
 function __arkdpsNativeCall(name,a,b,c,d,e){
  // Preserve the native ABI's exact argc without allocating a rest array for
@@ -415,7 +552,7 @@ function __arkdpsNativeCall(name,a,b,c,d,e){
    case '__nativeOwnedScalar':return native.__nativeOwnedScalar(a,b,c,d,e);
    case '__nativeOwnedGraphReadBatch':return native.__nativeOwnedGraphReadBatch(a,b,c,d);
   }
- }catch(error){__arkdpsReplayGap('native owned provider failed '+name);}
+ }catch(error){__arkdpsNativeProviderFailure(error);}
  __arkdpsReplayGap('invalid native owned operation '+name);
 }
 function __arkdpsNativePoint(role,checkpoint){
@@ -518,7 +655,7 @@ function __arkdpsCreateHpObservation(contract,receiver,prepared){
  let typed=false;
  if(nativeTyped){
   if(replay!==__arkdpsReplay)__arkdpsReplayGap('HP IO lease changed during acquisition');
-  let issued;try{issued=native.__nativeOwnedHpObservation(__arkdpsNativeAddress(hook),__arkdpsNativeAddress(root),packet,2,geometry.signature);}catch(error){__arkdpsReplayGap('native HP typed recognition failed');}
+  let issued;try{issued=native.__nativeOwnedHpObservation(__arkdpsNativeAddress(hook),__arkdpsNativeAddress(root),packet,2,geometry.signature);}catch(error){__arkdpsNativeProviderFailure(error);}
   if(issued===undefined)__arkdpsNativeReadFailure(__arkdpsNativeCall('__nativeOwnedStatus'));
   if(issued!==null){if(issued!==packet||replay!==__arkdpsReplay)__arkdpsReplayGap('unissued native HP packet');typed=true;}
  }
@@ -708,7 +845,7 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
  if(!Array.isArray(packet)||packet[0]!==1||packet[1]!==geometry.fields.length||packet[2]!==(replay.record.checkpoint??0)||packet[3]!==geometry.mode||packet.length!==geometry.packetLength)__arkdpsReplayGap('invalid primitive graph packet');
  if(native.__nativeOwnedGraphTypedPackets===1){
   if(packet.__arkdpsGraphLayout!==geometry.layout)__arkdpsReplayGap('primitive graph typed layout mismatch');
-  let issued;try{issued=native.__nativeOwnedGraphCheck(kind,geometry.revision,geometry.mode,2,packet);}catch(error){__arkdpsReplayGap('native graph typed recognition failed');}
+  let issued;try{issued=native.__nativeOwnedGraphCheck(kind,geometry.revision,geometry.mode,2,packet);}catch(error){__arkdpsNativeProviderFailure(error);}
   if(issued!==packet)__arkdpsReplayGap('unissued primitive graph packet');
  }else{
   let at=4;
@@ -758,7 +895,7 @@ function __arkdpsOwnedRead(address,size){
   return bytes;
  }
  const point=replay.points.get(replay.role+'\0'+replay.checkpoint);
- if(!point)__arkdpsReplayGap('missing captured point '+replay.role);
+ if(!point)__arkdpsReplayGap('missing captured point '+replay.role,undefined,7);
  // Most reads are scalars inside short object blocks. Binary search the
  // same-point interval index, then inspect only possible covering segments.
  const end=address+BigInt(size),segments=point.segments;let low=0,high=segments.length;
@@ -782,7 +919,7 @@ function __arkdpsOwnedRead(address,size){
     address>=__integer(f.attempted_address)&&address+BigInt(size)<=__integer(f.attempted_address)+BigInt(f.attempted_size)));
   if(failed.length===1){if(__arkdpsStructuralCaptureStatus(failed[0].status))__arkdpsReplayGap('invalid captured plan field '+replay.role);replay.unreadable++;throw new Error('captured field unreadable '+replay.role);}
  }
- if(matches.length===0)__arkdpsReplayGap('missing captured read '+replay.role);
+ if(matches.length===0)__arkdpsReplayGap('missing captured read '+replay.role,undefined,8);
  if(matches.some(s=>s.status!=='ok')){replay.unreadable++;throw new Error('captured field unreadable '+replay.role);}
  const segment=matches[0],start=Number(address-segment.address),result=segment.bytes.slice(start,start+size);
  if(matches.length>1){
@@ -842,7 +979,7 @@ function ptr(value){return value instanceof NativePointer?value:new NativePointe
 const __deferredArgument=Symbol(),__argumentViews=new WeakMap(),__argumentMasks=new WeakMap();
 function __materializeArgument(array,key){
  const index=Number(key);
- if((__argumentMasks.get(array)&(1<<index))===0)__arkdpsReplayGap('uncaptured native argument '+index);
+ if((__argumentMasks.get(array)&(1<<index))===0)__arkdpsReplayGap('uncaptured native argument '+index,undefined,18);
  const pointer=new NativePointer(__argumentViews.get(array).getBigUint64(Number(key)*8,true));
  array[key]=pointer;
  return pointer;

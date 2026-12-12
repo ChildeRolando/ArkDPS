@@ -16,6 +16,9 @@ from urllib.request import urlopen
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[1]
 DEFAULT_OUTPUT = ROOT / 'runtime/native-pc/native-event-runtime/ArkDPS.NativeEvents.dll'
+QUICKJS_DIRECTORY = 'quickjs-2025-09-13'
+QUICKJS_PATCH = f'{QUICKJS_DIRECTORY}-autoinit-retry.json'
+MINHOOK_DIRECTORY = 'minhook-1.3.4'
 ARCHIVES = (
     ('quickjs-2025-09-13.tar.xz', 'https://bellard.org/quickjs/quickjs-2025-09-13.tar.xz',
      '6f1f322aea3bb3a90858db85c9fe717013fde4df7dfcafe2f57e78f5bb4b4a0c'),
@@ -98,6 +101,44 @@ def require_windows_x64(binary):
     raise ValueError('compiler did not produce a Windows x64 DLL')
 
 
+def quickjs_c_sources(source):
+    return [source / f'{name}.c' for name in ('quickjs', 'dtoa', 'libregexp', 'libunicode', 'cutils')]
+
+
+def apply_quickjs_patch(quickjs, patch_bytes):
+    patch = json.loads(patch_bytes)
+    if (quickjs / 'VERSION').read_text(encoding='ascii').strip() != patch['version']:
+        raise ValueError('QuickJS patch version mismatch')
+    hashes = patch['source_sha256']
+    if set(hashes) != {'quickjs.c', 'quickjs.h'}:
+        raise ValueError('unexpected QuickJS patch targets')
+    pristine = {name: (quickjs / name).read_bytes() for name in hashes}
+    if any(sha256(text).hexdigest() != hashes[name] for name, text in pristine.items()):
+        raise ValueError('QuickJS patch requires the pristine pinned sources')
+    patched = pristine.copy()
+    for hunk in patch['hunks']:
+        target = hunk['target']
+        if target not in patched:
+            raise ValueError(f'unexpected QuickJS patch target: {target}')
+        text = patched[target]
+        before = ('\n'.join(hunk['before']) + '\n').encode('ascii')
+        after = ('\n'.join(hunk['after']) + '\n').encode('ascii')
+        if text.count(before) != 1:
+            raise ValueError(f"QuickJS patch anchor is not unique: {hunk['name']}")
+        patched[target] = text.replace(before, after, 1)
+    if any(text == pristine[name] for name, text in patched.items()):
+        raise ValueError('QuickJS patch must update every target')
+    # Only now write the private build stage. A failed write abandons the
+    # stage before a compiler can use either file.
+    for name, text in patched.items():
+        (quickjs / name).write_bytes(text)
+
+
+def native_c_flags(quickjs, minhook_include):
+    return ['-O2', '-fwrapv', '-D_GNU_SOURCE', '-D__USE_MINGW_ANSI_STDIO',
+            '-DCONFIG_VERSION="2025-09-13"', '-I', str(quickjs), '-I', str(minhook_include)]
+
+
 def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None, offline=False):
     cpp = which(compiler)
     if cpp is None:
@@ -117,14 +158,15 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
                         'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h',
                         'capture_queue.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
                         'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                        'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py')
+                        'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
         snapshots = {name: (SOURCE / name).read_bytes() for name in source_files}
         for name, contents in snapshots.items():
             (stage / name).write_bytes(contents)
         for artifact in ARCHIVES:
             extract_archive(artifacts[artifact[0]], stage)
-        quickjs = stage / 'quickjs-2025-09-13'
-        minhook = stage / 'minhook-1.3.4'
+        quickjs = stage / QUICKJS_DIRECTORY
+        minhook = stage / MINHOOK_DIRECTORY
+        apply_quickjs_patch(quickjs, snapshots[QUICKJS_PATCH])
         # Windows is case-insensitive: QuickJS's VERSION shadows C++ <version>
         # if its source root is exposed as an angle-bracket include directory.
         public_headers = stage / 'quickjs-headers'
@@ -151,9 +193,8 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, cache=None,
             'static constexpr const char* arkdps_cold_plan_source = R"ARKDPS_COLD('
             + cold + ')ARKDPS_COLD";\n', encoding='utf-8')
         objects = []
-        cflags = ['-O2', '-fwrapv', '-D_GNU_SOURCE', '-D__USE_MINGW_ANSI_STDIO',
-                  '-DCONFIG_VERSION="2025-09-13"', '-I', str(quickjs), '-I', str(minhook / 'include')]
-        c_sources = [quickjs / (name + '.c') for name in ('quickjs', 'dtoa', 'libregexp', 'libunicode', 'cutils')]
+        cflags = native_c_flags(quickjs, minhook / 'include')
+        c_sources = quickjs_c_sources(quickjs)
         c_sources += [minhook / 'src' / name for name in ('buffer.c', 'hook.c', 'trampoline.c', 'hde/hde64.c')]
         for index, source in enumerate(c_sources + [stage / 'hooks.S']):
             obj = stage / f'object-{index}.o'

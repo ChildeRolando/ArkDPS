@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using ArkDPS.Desktop;
@@ -30,12 +31,41 @@ internal static class Program
         passed++;
     }
 
+    private static void BindPortraitFixture()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "assets", "game-assets.json")))
+            root = root.Parent;
+        App.Root = root?.FullName ?? throw new InvalidOperationException("game asset snapshot not found");
+        Check("desktop opens the portrait fixture's bundled snapshot",
+            GameAssetPortraits.Pin(App.Root).Split(';').Contains("assets/game-assets.json"));
+        using var fixture = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "game-assets-hello.json")));
+        GameAssetPortraits.Bind(fixture.RootElement);
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--game-assets-package-case")
+        {
+            GameAssetPackageTests.Run(args[1]);
+            return;
+        }
+        if (args is ["--upgrade-history-ack", var directory, var signal, var index])
+        {
+            UpgradeHistoryTests.AcknowledgeChild(directory, signal, int.Parse(index));
+            return;
+        }
+        if (args is ["--upgrade-history", var regression])
+        {
+            UpgradeHistoryTests.RunRegression(regression);
+            return;
+        }
         // Host real product resource dictionaries without launching its Application.
         System.Reflection.Assembly.SetEntryAssembly(null);
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;
+        BindPortraitFixture();
         Check("queue unknown is not reported effective", MainWindow.QueueMemoryStatusText(1024,double.NaN,true).Contains("尚未确认实际生效值"));
         Check("queue changed preference waits for game", MainWindow.QueueMemoryStatusText(2048,1024,true).Contains("待下次游戏启动生效"));
         Check("queue matching effective is current", !MainWindow.QueueMemoryStatusText(512,512,true).Contains("待下次"));
@@ -63,6 +93,12 @@ internal static class Program
         timings.Enabled=false;
         timingReads=0;
         Check("disabled timer stops reading clock again",timings.Begin()==0 && timingReads==0);
+        if (args is ["--release-notes"])
+        {
+            ReleaseNotesTests.Run();
+            UpgradeHistoryTests.Run();
+            return;
+        }
         if (args is ["--event-capture-pause"])
         {
             EventCapturePauseTests.Run();
@@ -174,6 +210,8 @@ internal static class Program
         RefreshBudgetTests.Run();
         DesktopLogTests.Run();
         BridgeStartupTests.Run();
+        ReleaseNotesTests.Run();
+        UpgradeHistoryTests.Run();
         using var recovery = JsonDocument.Parse("""
             [{"game_time":11,"remaining_hp":900,"remaining_hp_complete":true},
              {"game_time":17,"remaining_hp":500,"remaining_hp_complete":true,"break_before":true},

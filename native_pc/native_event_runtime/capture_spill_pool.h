@@ -36,6 +36,20 @@ public:
     CaptureSpillPool(const CaptureSpillPool&)=delete;
     CaptureSpillPool& operator=(const CaptureSpillPool&)=delete;
 
+    // Ingress is closed and no admitted producer owns a bank. Keep the same
+    // prepared storage and expose the released banks to the next generation.
+    void discard_quiescent() noexcept {
+        const auto now=clock_ms();
+        for (std::size_t index=0;index<config_.banks;++index) {
+            auto& bank=banks_[index];
+            if (!bank.queue) continue;
+            bank.queue->discard_quiescent();
+            bank.empty_since=now;
+            bank.owner.store(0,std::memory_order_relaxed);
+            free_bit(index,true);
+        }
+    }
+
     bool try_push(std::uint32_t tag,std::uint64_t ticket,const void* payload,std::size_t size,
                   ProducerCursor* cached=nullptr) noexcept {
         if(!tag||tag>owner_mask||size>config_.arena_bytes||(size&&!payload))return false;

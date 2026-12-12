@@ -5,7 +5,6 @@ from metrics import timed
 from copy import deepcopy
 from collections import OrderedDict
 from dataclasses import dataclass
-from functools import cache
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,7 +18,7 @@ from threading import RLock
 from autochess_context import (MAX_MEMBERSHIPS, PHASE_NAMES, NATIVE_AUTOCHESS_CHARACTER_COUNTERS,
                                native_autochess_scope_id, valid_player_uid)
 from event_probe import settlement_failure_samples
-from character_catalog import load_character_names
+from game_assets import row_unit
 from source_classification import classify_unmapped_source, DIAGNOSTIC_LABELS
 from stats_core import DAMAGE_TYPE_KEYS
 
@@ -432,7 +431,6 @@ def _validate_multiplayer(payload, battle_id, duration, *, prefix_terminal_time_
 AUTOCHESS_SNAPSHOT_LABEL = '卫戍快照 · 玩家归属未知'
 AUTOCHESS_SNAPSHOT_NOTE = '按角色键记录客户端累计伤害和治疗。玩家归属、回合及整场结果未知。'
 _CHARACTER_KEY = re.compile(r'[A-Za-z0-9_#.-]{1,110}')
-_history_character_names = cache(load_character_names)
 _STATISTICS_READ_DEFAULTS = (
     ('overkill_damage', None), ('overkill_coverage_complete', False),
     ('overkill_coverage_start', None), ('overkill_coverage_end', None),
@@ -524,7 +522,6 @@ def _legacy_autochess_rows(sample):
     raw = sample.get('rows')
     if not isinstance(raw, list) or not raw:
         return {}
-    names = _history_character_names()
     rows, seen = {}, set()
 
     def amount(value):
@@ -543,7 +540,7 @@ def _legacy_autochess_rows(sample):
         if damage is None and healing is None:
             continue
         by_type = {key: value for key in DAMAGE_TYPE_KEYS if (value := amount(item.get(key))) is not None}
-        rows[cid] = dict(name=names.get(cid, cid), damage=damage, healing=healing, damage_by_type=by_type,
+        rows[cid] = dict(cid=cid, name=cid, damage=damage, healing=healing, damage_by_type=by_type,
                          sources=[cid], counter_snapshot_complete=damage is not None and healing is not None)
     return rows
 
@@ -872,7 +869,28 @@ class BattleRecord:
 
     @property
     def operator_names(self):
-        return tuple(row.get('name', '') for row in self._data['statistics']['rows'].values())
+        units = self.display_units()
+        return tuple(dict.fromkeys(
+            item['name'] for group in units.values() for item in group.values()))
+
+    def display_units(self):
+        """Current display fields for ordinary and player-scoped archive rows."""
+        def fields(rows):
+            result = {}
+            for owner, row in rows.items():
+                unit = row_unit(owner, row)
+                result[owner] = dict(cid=unit.native_id, name=unit.name, portrait_id=unit.portrait_id)
+            return result
+
+        ordinary = self._interpreted_statistics()[1]['rows']
+        result = dict(units=fields(ordinary))
+        multiplayer = self._data['last_sample'].get('multiplayer')
+        if multiplayer and not self.unverified_autochess_scope:
+            player_units = {}
+            for player in multiplayer.get('players') or ():
+                player_units.update(fields((player.get('statistics') or {}).get('rows') or {}))
+            result['multiplayer_units'] = player_units
+        return result
 
     def to_dict(self):
         return deepcopy(self._raw_data)

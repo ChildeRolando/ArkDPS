@@ -61,7 +61,7 @@ def main():
         return
     if args.fixture=='sampling':
         cases=[]
-        for case in ['', '--gap', '--receipt', '--receipt-type', '--publication-budget']:
+        for case in ['', '--gap', '--receipt', '--receipt-type', '--publication-budget', '--parse-resource', '--journal-resource', '--mode-commit']:
             run=subprocess.run([str(binary), *([case] if case else [])],cwd=ROOT,capture_output=True,text=True,timeout=15)
             (output/('sampling'+case+'.log')).write_text(run.stdout+run.stderr)
             assert run.returncode==0 and 'PASS_NATIVE_SAMPLING_CHECKPOINT' in run.stdout,(case,run.returncode,run.stdout,run.stderr)
@@ -88,7 +88,19 @@ def main():
         print('PASS_NATIVE_HP_OPAQUE_IO',output/'receipt.json');return
     assert args.fixture=='bounded', 'production HP fixture requires --build-only and its explicit workload runner'
     cases = []
-    for case in ['normal', 'fault', 'early', 'pending', 'string', 'nan', 'lease', 'health', 'nativefault', 'mode', 'phase', 'root', 'cp', 'hook', 'status', 'planned', 'false-health', 'no-cap', 'bool-cap', 'mutable-cap']:
+    for case in ['normal', 'fault', 'callback-recovery', 'allocation-recovery', 'capture-budget-recovery', 'graph-commit-proof', 'bare-exception', 'owned-copy-recovery',
+                 'provider-diagnostic-identity','worker-retention-diagnostics','worker-dispatch-ownership',
+                 'provider-secondary-recovery','provider-secondary-structural','queue-reset-ledger',
+                 'callback-envelope-allocation', 'owned-copy-envelope-allocation', 'owned-copy-legacy-poison',
+                 'callback-diagnostic-allocation', 'callback-exception-allocation',
+                 'resource-entry', 'resource-arguments', 'resource-end', 'resource-batch-end', 'resource-stack',
+                 'resource-cleanup-stack', 'resource-reset-oom', 'resource-abort-oom',
+                 'resource-null', 'resource-forged', 'resource-lease', 'resource-nonce', 'resource-roles',
+                 'resource-config', 'resource-dirty', 'resource-structural',
+                 'resource-soft-dirty', 'resource-soft-graph', 'resource-soft-null',
+                 'resource-batch-soft-null', 'resource-batch-start-null',
+                 'early', 'pending', 'string', 'nan', 'lease', 'health', 'nativefault', 'mode', 'phase',
+                 'root', 'cp', 'hook', 'status', 'planned', 'false-health', 'no-cap', 'bool-cap', 'mutable-cap']:
         run = subprocess.run([str(binary), case], cwd=ROOT, capture_output=True, text=True, timeout=10)
         (output/(case+'.log')).write_text(run.stdout + run.stderr)
         assert run.returncode == 0 and 'PASS_OWNED_BATCH' in run.stdout, (case, run.returncode, run.stdout, run.stderr)

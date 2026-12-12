@@ -290,7 +290,7 @@ def test_async_summary_is_strict_bounded_and_identity_bound():
 
 @pytest.mark.parametrize('change', [
     lambda x: x.update(version=True), lambda x: x.update(active=float('nan')),
-    lambda x: x.update(reserved_ticket=2**64), lambda x: x.update(failure_code=10),
+    lambda x: x.update(reserved_ticket=2**64), lambda x: x.update(failure_code=15),
     lambda x: x.update(captured_prefix_lag_records=0),
     lambda x: x.update(lane_metrics=x['lane_metrics']*17),
     lambda x: x.update(lane_metrics=x['lane_metrics']*2),
@@ -299,6 +299,13 @@ def test_invalid_async_top_is_unavailable_without_zero_fill(change):
     raw = raw_async(); change(raw)
     result = clean(raw)
     assert result['available'] is False and 'reserved_ticket' not in result
+
+
+@pytest.mark.parametrize('code', [10, 11, 12, 13, 14])
+def test_current_native_fault_codes_survive_pressure_logging(code):
+    raw = raw_async(); raw['failure_code'] = code
+    result = clean(raw)
+    assert result['available'] is True and result['failure_code'] == code
 
 
 @pytest.mark.parametrize('change', [
@@ -357,7 +364,7 @@ def test_only_one_second_reports_and_stats_face_has_no_async_but_validates_token
     for _ in range(3):
         result = p.mark()
         assert 'native_async_capture' not in result and 'native_timing' not in result
-    assert seen == [True]*3 and len(records) == 2
+    assert seen == [False]*3 and len(records) == 2
     assert records[0][1]['async_capture']['available']
     p._performance_enabled = lambda: False
     monkeypatch.setattr(module.time, 'perf_counter', lambda: pytest.fail('disabled diagnostics read clock'))
@@ -387,8 +394,9 @@ def test_terminal_raw_diagnostics_never_enter_terminal_bind_or_saved_raw(monkeyp
     p.binding = SimpleNamespace(bind_terminal_mark=lambda raw: dict(raw))
     assert p.read_terminal_mark() == dict(ok=True) and p.last_terminal_response == dict(ok=True)
     def acquire(observer, request, after, **kwargs):
-        for op in ('mark', 'terminal_read', 'mark'):
-            assert request(op) == dict(ok=True)
+        assert request('mark') == dict(ok=True)
+        assert request('terminal_read', after=after, through=after + 1) == dict(ok=True)
+        assert request('mark') == dict(ok=True)
         return 'complete'
     monkeypatch.setattr(module, 'acquire_native_terminal_tail', acquire)
     assert p.read_terminal_tail(0) == 'complete'

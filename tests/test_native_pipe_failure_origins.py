@@ -153,3 +153,68 @@ def test_runtime_context_is_forbidden_on_success_envelope():
         pipe.request('mark')
     assert pipe._poisoned
     assert caught.value.native_pipe_failure['reason'] == 'envelope_mismatch'
+
+
+@pytest.mark.parametrize('operation', ['queue_reset', 'capture_status', 'configure_mode'])
+def test_remote_failure_preserves_real_recovery_and_control_operation(operation):
+    reply = json.dumps(dict(id=1, error='private error',
+        runtime_failure=dict(RUNTIME_FAILURE, terminal_failure_code=6))).encode() + b'\n'
+    pipe = pipe_with_reply(reply)
+    probe = module.NativeHookEventProbe(collector())
+    probe._pipe, probe.status = pipe, ObserverStatus.READY
+    audits = []
+    probe.set_request_timing_audit(lambda *row: audits.append(row), enabled=lambda: False)
+    with pytest.raises(RuntimeError):
+        probe._raw_request(operation, **(dict(generation=1) if operation == 'queue_reset' else {}))
+    failure, = [data for kind, data in audits if kind == 'native_hook_request_failed']
+    assert failure['op'] == operation
+    assert failure['native_pipe_failure']['stage'] == 'server'
+    assert pipe._poisoned and probe.status is ObserverStatus.FAILED
+    assert 'private' not in json.dumps(audits)
+
+
+def test_queue_reset_server_fatal_is_not_retried_as_a_transport_break():
+    from test_native_transport_recovery import configured_probe
+    failure = dict(RUNTIME_FAILURE, terminal_failure_code=6)
+    reply = json.dumps(dict(id=1, error='private fatal error', runtime_failure=failure)).encode() + b'\n'
+    pipe = pipe_with_reply(reply)
+    probe = configured_probe(pipe)
+    probe.queue_recovery_generation = 1
+    probe.hook_disable_confirmed = False
+    probe._committed_sequence = probe._acknowledged_sequence = 7
+    lifetime = probe._cursor_lifetime
+    probe.pipe_factory = lambda *_args, **_kwargs: pytest.fail('fatal source attempted transport resume')
+    with pytest.raises(RuntimeError) as caught:
+        probe.recover_event_queue()
+    assert caught.value.runtime_failure['terminal_failure_code'] == 6
+    assert pipe._poisoned and probe.status is ObserverStatus.FAILED and pipe._id == 1
+    assert probe.has_owned_transport_failure() and not probe.hook_disable_confirmed
+    assert probe._native_queue_generation == probe.queue_recovery_generation == 1
+    assert probe._cursor_lifetime is lifetime and probe._acknowledged_sequence == 7
+    counts = probe._diagnostic_recovery
+    assert (counts['queue_attempts'], counts['queue_successes'], counts['queue_failures']) == (1, 0, 1)
+    assert counts['transport_attempts'] == 0 and counts['transport_successes'] == 0
+    with pytest.raises(RuntimeError):
+        probe._raw_request('mark')
+    assert pipe._id == 1
+
+
+def test_typed_nonterminal_queue_rejection_keeps_the_pipe_for_a_real_retry():
+    from test_native_transport_recovery import configured_probe
+    reply = json.dumps(dict(id=1, result=dict(queue_epoch=1,
+        native_request_error=dict(code='request_rejected', diagnostic='private request detail')))).encode() + b'\n'
+    pipe = pipe_with_reply(reply)
+    probe = configured_probe(pipe)
+    probe.queue_recovery_generation = 1
+    probe._committed_sequence = probe._acknowledged_sequence = 7
+    with pytest.raises(module.NativeRequestRejected):
+        probe.recover_event_queue()
+    assert not pipe._poisoned and probe.status is ObserverStatus.READY and pipe._id == 1
+    assert not probe.has_owned_transport_failure() and probe._acknowledged_sequence == 7
+    pipe._buffer.extend(json.dumps(dict(id=2, result=dict(queue_epoch=2,
+        native_queue_reset=dict(version=1, generation=2, sequence=10)))).encode() + b'\n')
+    assert probe.recover_event_queue() == dict(version=1, generation=2, sequence=10)
+    assert not pipe._poisoned and probe.status is ObserverStatus.READY and pipe._id == 2
+    counts = probe._diagnostic_recovery
+    assert (counts['queue_attempts'], counts['queue_successes'], counts['queue_failures'], counts['queue_retries']) == (2, 1, 0, 1)
+    assert counts['transport_attempts'] == 0 and probe._acknowledged_sequence == 7

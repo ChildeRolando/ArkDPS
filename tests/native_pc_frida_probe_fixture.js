@@ -99,6 +99,15 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
     writeU64(value) { write(this, BigInt(value)); }
   }
   function ptr(value) { return value instanceof Pointer ? value : new Pointer(value); }
+  // Frida 17 rejects a bigint with 'expected a pointer'; QuickJS accepts it.
+  // The probe sees only this strict host so a bigint reaching ptr() inside
+  // the production source fails here instead of stalling every in-battle
+  // mark on the Frida backend. Fixture-owned synthetic memory keeps the
+  // permissive local ptr above; only probe code is under contract.
+  function strictPtr(value) {
+    if (typeof value === 'bigint') throw Error('expected a pointer');
+    return ptr(value);
+  }
   function alloc() { const value = ptr(next); next += 0x2000; return value; }
   function write(pointer, value) { memory.set(pointer.toString(), value); }
   function text(value) { const pointer = alloc(); write(pointer, value); return pointer; }
@@ -324,7 +333,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
       hookTrace.push({operation: 'attach', address: address.toString()});
       hooks.set(address.toString(), callback);
       return {detach: () => {hookTrace.push({operation: 'detach', address: address.toString()}); hooks.delete(address.toString());}};
-    }}, ptr, recv: (kind,callback) => requests.set(kind,callback), send: value => messages.push(value), rpc: {},
+    }}, ptr: strictPtr, recv: (kind,callback) => requests.set(kind,callback), send: value => messages.push(value), rpc: {},
   };
   Object.assign(context,globals);
   vm.createContext(context);

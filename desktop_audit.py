@@ -11,10 +11,11 @@ from uuid import uuid4
 
 from log_context import LogContext
 from collection_failures import can_contain_feature_failure
-from event_probe import sanitize_stream_gap_failure
+from event_probe import native_queue_reset_receipt, sanitize_stream_gap_failure
 from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
                      sanitize_native_runtime_failure,
-                     sanitize_native_publication_failure, NATIVE_CAPTURE_RETRY_REASONS)
+                     sanitize_native_publication_failure, sanitize_native_source_diagnostics,
+                     NATIVE_CAPTURE_RETRY_REASONS)
 
 
 ENEMY_STATE_DELTA = 'desktop_enemy_state_delta_v1'
@@ -259,8 +260,11 @@ KEY_EVENTS = {
     'observer_retry': ('generation', 'previous_status', 'status'),
     'observer_recovery_deferred': ('generation', 'observer_status', 'code', 'can_restart_in_process'),
     'observer_snapshot_fallback': ('code', 'event_status', 'pid', 'process_created_filetime'),
-    'event_capture_segment': ('reason', 'revision', 'previous_feed', 'feed'),
+    'event_capture_segment': ('reason', 'revision', 'previous_feed', 'feed', 'queue_reset'),
     'event_capture_control': ('supported', 'requested_paused', 'paused', 'state', 'revision'),
+    'native_hook_transport_recovery': ('op', 'outcome', 'native_pipe_failure'),
+    'native_replay_recovery_required': ('generation', 'runtime_failure'),
+    'native_source_diagnostics': None,  # Source-bound finite counters, including normal-mode VM samples.
     'native_hook_request_failed': ('op', 'error_type', 'win32_error', 'code', 'response_bytes',
                                    'response_limit', 'requested_event_count', 'replay_hook_id', 'replay_edge',
                                    'replay_ticket', 'replay_role_id', 'replay_checkpoint', 'replay_field_id',
@@ -447,6 +451,10 @@ def _event_fields(data, fields):
         if name not in data:
             continue
         value = data[name]
+        if name == 'queue_reset':
+            if native_queue_reset_receipt(value):
+                result[name] = dict(value)
+            continue
         if name == 'runtime_failure':
             clean = sanitize_native_runtime_failure(value)
             if clean is not None:
@@ -506,6 +514,7 @@ class DesktopCaptureJournal:
         self.debug_enabled = debug_mode if callable(debug_mode) else lambda: debug_mode
         self._detailed = None
         self._last_key_events = {}
+        self._native_diagnostic_checkpoint = None
         self.writer = DesktopAuditWriter(self._emit)
 
     def __enter__(self):
@@ -573,6 +582,13 @@ class DesktopCaptureJournal:
     def _emit(self, record):
         payload = self._encode(record)
         if self.stream is None:
+            if self._native_diagnostic_checkpoint is not None and record['kind'] != 'native_source_diagnostics':
+                try:
+                    checkpoint = self._encode(dict(kind='native_source_diagnostics_checkpoint',
+                                                   data=self._native_diagnostic_checkpoint))
+                    payload = checkpoint + payload
+                except Exception:
+                    pass  # Optional rotation evidence cannot break a gameplay record.
             payload = self._encode(self.header('desktop_capture', debug_mode=self._detailed)) + payload
         if len(payload) > self.total_bytes:
             raise OSError('单条采集记录超出目录容量上限')
@@ -624,6 +640,11 @@ class DesktopCaptureJournal:
                 data = sanitize_native_hook_startup(data, event=kind)
                 if data is None:
                     return
+            elif kind == 'native_source_diagnostics':
+                data = sanitize_native_source_diagnostics(data)
+                if data is None:
+                    return
+                self._native_diagnostic_checkpoint = data
             elif kind in ('performance_timing', 'native_performance_timing', 'native_capture_pressure'):
                 data = _performance_fields(kind, data)
                 if data is None:
@@ -638,6 +659,25 @@ class DesktopCaptureJournal:
                 data = dict(code='saved_notice_failed')
             if kind == 'native_hook_request_failed':
                 data = sanitize_sampling_failure(data)
+            if kind == 'native_replay_recovery_required':
+                if (type(data) is not dict or type(data.get('generation')) is not int
+                        or not 1 <= data['generation'] <= 2**53 - 1):
+                    return
+                data = _event_fields(data, KEY_EVENTS[kind])
+            if kind == 'native_hook_transport_recovery':
+                if (not isinstance(data, dict) or data.get('outcome') not in
+                        ('attempting', 'recovered', 'retry', 'rejected')):
+                    return
+                op = data.get('op')
+                data = dict(outcome=data['outcome'], op=op if op in (
+                    'mark', 'read', 'ack', 'terminal_read', 'stop', 'capture_control',
+                    'capture_status', 'configure_mode', 'queue_reset') else 'other',
+                    native_pipe_failure=data.get('native_pipe_failure'))
+                data = _event_fields(data, KEY_EVENTS[kind])
+            if kind == 'event_capture_segment' and isinstance(data, dict) and 'queue_reset' in data:
+                data = dict(data)
+                if not native_queue_reset_receipt(data['queue_reset']):
+                    data.pop('queue_reset')
             if kind in ('capture_retry', 'capture_error') and isinstance(data, dict):
                 data = dict(data)
                 window = sanitize_window_failure(data.pop('window_failure', None))
@@ -682,7 +722,8 @@ class DesktopCaptureJournal:
                     if self._last_key_events.get(kind) == data:
                         return
                     self._last_key_events[kind] = data.copy()
-                if not native_startup and kind != 'capture_health':
+                if (not native_startup and kind != 'capture_health'
+                        and not (kind == 'native_source_diagnostics' and 'utc' in data)):
                     data['utc'] = datetime.now(timezone.utc).isoformat()
             if self.size >= self.segment_bytes:
                 self._close_segment()

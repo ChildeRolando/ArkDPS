@@ -23,6 +23,7 @@ extern "C" const char* WINAPI MH_StatusToString(MH_STATUS){return "owned test st
 static void script(JSContext* c,const std::string& s){auto v=JS_Eval(c,s.data(),s.size(),"light-hp-owned.js",JS_EVAL_TYPE_GLOBAL);if(JS_IsException(v))throw std::runtime_error(exception(c));JS_FreeValue(c,v);}
 int main(){
  auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
+ assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  CaptureLanes::Config limits;limits.lane_queue={32,65536};limits.spill={32,65536};r.lanes=std::make_unique<CaptureLanes>(limits);
  Memory memory;memory.initialize();auto parent=std::make_unique<Hook>();parent->capture_plan=plan(memory);parent->capture_plan.snapshot_hp=true;
  auto& policy=parent->capture_plan;

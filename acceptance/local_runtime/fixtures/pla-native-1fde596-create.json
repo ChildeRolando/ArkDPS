@@ -1,0 +1,19 @@
+{
+  "operation": "create",
+  "begin": {
+    "utc": "2026-12-04T00:54:38.810849+00:00",
+    "monotonic": 156920.453
+  },
+  "exit": 1,
+  "error": null,
+  "end": {
+    "utc": "2026-12-04T00:54:39.107725+00:00",
+    "monotonic": 156920.75
+  },
+  "stdout_b64": "",
+  "stdout": "",
+  "stdout_encoding": "utf-8-sig",
+  "stderr_b64": "Q29tbWl0OiBUYXNrQXJndW1lbnRzIDB4MDAzMDAxMDAgUHJvcGVydHkgdmFsdWUgd2lsbCBiZSBpZ25vcmVkLg0KIChyZWplY3RlZCkNCkNvbW1pdDogU3ViZGlyZWN0b3J5Rm9ybWF0UGF0dGVybiAweDAwMzAwMTAwIFByb3BlcnR5IHZhbHVlIHdpbGwgYmUgaWdub3JlZC4NCiAocmVqZWN0ZWQpDQpDb21taXQ6IFRyYWNlRGF0YUNvbGxlY3RvclsxXS9Mb2dBcHBlbmQgMHgwMDMwMDEwMCBQcm9wZXJ0eSB2YWx1ZSB3aWxsIGJlIGlnbm9yZWQuDQogKGFsbG93ZWQgaWdub3JlZCBwcm9wZXJ0eSkNCmNyZWF0ZTogSFJFU1VMVD0weDgwMTMxNTAxIENvbW1pdCByZXBvcnRlZCB1bmV4cGVjdGVkIFBMQSB2YWxpZGF0aW9uIHJlc3VsdHMNCg==",
+  "stderr": "Commit: TaskArguments 0x00300100 Property value will be ignored.\r\n (rejected)\r\nCommit: SubdirectoryFormatPattern 0x00300100 Property value will be ignored.\r\n (rejected)\r\nCommit: TraceDataCollector[1]/LogAppend 0x00300100 Property value will be ignored.\r\n (allowed ignored property)\r\ncreate: HRESULT=0x80131501 Commit reported unexpected PLA validation results\r\n",
+  "stderr_encoding": "utf-8-sig"
+}

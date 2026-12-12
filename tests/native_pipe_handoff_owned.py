@@ -300,6 +300,7 @@ def run_delayed_cancel():
     pipe = native.NativePipe.__new__(native.NativePipe)
     kernel = pipe.kernel = DelayedKernel()
     pipe.handle, pipe._pending = 1, None
+    pipe._lock = native.Lock()
     pipe._poisoned = False
     buffer = ctypes.create_string_buffer(64)
 
@@ -311,16 +312,18 @@ def run_delayed_cancel():
         else:
             raise AssertionError('an incomplete read should time out')
         returned = kernel.now_ms
-        overlap, event = pipe._pending[1:]
-        assert event == 2 and kernel.closed == []
+        pending = pipe._pending
+        _, overlap, event, transferred = pending
+        assert returned == TERMINAL_MS and event == 2 and transferred.value == 0 and kernel.closed == []
         try:
             pipe.close()
         except RuntimeError:
-            assert pipe._pending == (buffer, overlap, event) and pipe.handle == 1
+            assert pipe._pending is pending and pipe.handle == 1
         else:
             raise AssertionError('cannot finish closing before completion')
         first_close_return = kernel.now_ms
-        assert kernel.closed == [] and kernel.cancellations == [(1, overlap), (1, overlap)]
+        assert first_close_return == returned and kernel.waits == [TERMINAL_MS, 0]
+        assert kernel.closed == [] and kernel.cancellations == [(1, overlap)]
         kernel.completed = True
         pipe.close()
     assert pipe._pending is None and pipe.handle is None and kernel.closed == [2, 1]

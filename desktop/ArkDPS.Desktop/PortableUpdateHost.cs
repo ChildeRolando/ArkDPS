@@ -12,7 +12,8 @@ namespace ArkDPS.Desktop;
 internal enum PortableLaunchKind { Selected, Probe, Activate, Recover }
 
 internal sealed record PortableLaunch(
-    PortableLaunchKind Kind, string[] Arguments, string? ReadyPipe = null, string? Message = null);
+    PortableLaunchKind Kind, string[] Arguments, string? ReadyPipe = null, string? Message = null,
+    UpdateNotesBinding? Notes = null);
 
 /// <summary>Selects a complete bundle without replacing a running executable or moving user state.</summary>
 internal sealed class PortableUpdateHost(string root)
@@ -23,18 +24,23 @@ internal sealed class PortableUpdateHost(string root)
     private const string ControlFolder = ".arkdps-update";
     private const byte Ready = 1;
     private const byte Proceed = 2;
+    // Discovery pages contain at most 2,000 release records. The binding carries only their display metadata.
+    private const int MaximumHandoffNotesBytes = 512 * 1024;
     private static readonly TimeSpan HandoffTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan OldProcessTimeout = TimeSpan.FromSeconds(35);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan ChildExitTimeout = TimeSpan.FromSeconds(25);
     internal string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     internal string StateDirectory => Path.Combine(Root, "collector", "runtime");
+    internal bool RecoveringSelection { get; private set; }
     private string ControlDirectory => Path.Combine(Root, ControlFolder);
     private string SelectionFile => Path.Combine(ControlDirectory, "selection.json");
 
-    private sealed record Selection(ReleaseUpdate? Current, ReleaseUpdate? Previous, string? FailedDigest);
+    private sealed record Selection(ReleaseUpdate? Current, ReleaseUpdate? Previous, string? FailedDigest,
+        UpdateNotesBinding? Notes = null, string? InstallationId = null);
     private sealed record Handoff(
-        ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments);
+        ReleaseUpdate Target, int ParentId, long ParentStart, string ReadyPipe, string[] Arguments,
+        UpdateNotesBinding? Notes = null, int NotesBytes = 0);
 
     internal static PortableUpdateHost? Find(string directory)
     {
@@ -50,6 +56,7 @@ internal sealed class PortableUpdateHost(string root)
 
     internal bool Redirect(string[] arguments)
     {
+        bool recovering = false;
         if (Directory.Exists(ControlDirectory))
         {
             using var gate = TryLock();
@@ -62,16 +69,22 @@ internal sealed class PortableUpdateHost(string root)
                 {
                     string directory = UpdatePackage.BundleDirectory(Root, version);
                     UpdatePackage.VerifyStagedLaunch(version, directory);
-                    using var process = Start(directory, ChildOption, new PortableLaunch(PortableLaunchKind.Selected, arguments));
+                    using var process = Start(directory, ChildOption, new PortableLaunch(
+                        recovering ? PortableLaunchKind.Recover : PortableLaunchKind.Selected, arguments));
                     return true;
                 }
-                catch (Exception error) when (IsUpdateError(error)) { Log(error); }
+                catch (Exception error) when (IsUpdateError(error))
+                {
+                    Log(error);
+                    recovering = RecoveringSelection = true;
+                }
             }
         }
         if (!string.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), Root,
                            StringComparison.OrdinalIgnoreCase))
         {
-            using var process = Start(Root, ChildOption, new PortableLaunch(PortableLaunchKind.Selected, arguments));
+            using var process = Start(Root, ChildOption, new PortableLaunch(
+                recovering ? PortableLaunchKind.Recover : PortableLaunchKind.Selected, arguments));
             return true;
         }
         return false;
@@ -111,18 +124,21 @@ internal sealed class PortableUpdateHost(string root)
         return null;
     }
 
-    internal async Task StartHandoffAsync(StagedUpdate update, string[] arguments)
+    internal async Task StartHandoffAsync(StagedUpdate update, string[] arguments, UpdateNotesBinding binding)
     {
+        byte[] notes = JsonSerializer.SerializeToUtf8Bytes(binding);
+        if (notes.Length > MaximumHandoffNotesBytes)
+            throw new InvalidDataException("更新说明交接记录超过大小限制。");
         using var server = NewPipe(out var pipe);
         using var current = Process.GetCurrentProcess();
-        var handoff = new Handoff(update.Release, current.Id, StartedAt(current), pipe, arguments);
+        var handoff = new Handoff(update.Release, current.Id, StartedAt(current), pipe, arguments, NotesBytes: notes.Length);
         string source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         using var helper = Start(source, ApplyOption, handoff);
         using var deadline = new CancellationTokenSource(HandoffTimeout);
         try
         {
             await AcceptAsync(server, deadline.Token);
-            await SendAsync(server, Proceed, deadline.Token);
+            await SendHandoffPayloadAsync(server, notes, deadline.Token);
         }
         catch (Exception error) when (error is IOException or OperationCanceledException)
         {
@@ -139,12 +155,13 @@ internal sealed class PortableUpdateHost(string root)
         _ = parent.Handle;
         if (parent.HasExited || StartedAt(parent) != request.ParentStart) return;
 
+        UpdateNotesBinding? notes;
         using (var deadline = new CancellationTokenSource(HandoffTimeout))
         using (var client = new NamedPipeClientStream(".", request.ReadyPipe, PipeDirection.InOut, PipeOptions.Asynchronous))
         {
             await client.ConnectAsync(deadline.Token);
             await SendAsync(client, Ready, deadline.Token);
-            await ExpectAsync(client, Proceed, deadline.Token);
+            notes = await ReceiveHandoffPayloadAsync(client, request.NotesBytes, request.Notes, deadline.Token);
         }
 
         string source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
@@ -157,7 +174,7 @@ internal sealed class PortableUpdateHost(string root)
             await WaitForExitAsync(parent, OldProcessTimeout);
             if (parent.ExitCode != 0) throw new IOException("旧版采集器未确认正常退出。");
             string bundle = UpdatePackage.BundleDirectory(Root, request.Target);
-            UpdatePackage.VerifyStaged(request.Target, bundle);
+            VerifyHandoffTarget(request.Target, bundle, notes);
             scratch = Path.Combine(ControlDirectory, "probe-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
             await StartCheckedAsync(bundle, PortableLaunchKind.Probe,
@@ -168,7 +185,7 @@ internal sealed class PortableUpdateHost(string root)
             await StartCheckedAsync(bundle, PortableLaunchKind.Activate, request.Arguments, child =>
             {
                 UpdateFixture.InterruptIfRequested(request.Arguments, child.Id);
-                WriteSelection(new Selection(request.Target, prior.Current, null));
+                WriteSelection(new Selection(request.Target, prior.Current, null, notes, Guid.NewGuid().ToString("N")));
                 selectionChanged = true;
             }, waitForExit: false);
             WriteUpdateEvent($"event=activated target={request.Target.Version}");
@@ -197,6 +214,61 @@ internal sealed class PortableUpdateHost(string root)
         }
     }
 
+    internal static void VerifyHandoffTarget(ReleaseUpdate target, string bundle, UpdateNotesBinding? notes) =>
+        UpdatePackage.VerifyStaged(target, bundle,
+            sourceFingerprint: notes == null ? null : notes.CandidateFingerprint ?? string.Empty);
+
+    internal UpdateNotesBinding? ReadCommittedNotes(string runningBundle)
+    {
+        try { return SelectionForSource(ReadSelection(), Path.TrimEndingDirectorySeparator(runningBundle)).Notes; }
+        catch (Exception error) when (IsUpdateError(error))
+        {
+            Log(error);
+            return null;
+        }
+    }
+
+    internal (ReleaseUpdate? Target, UpdateNotesBinding? Notes, ReleaseVersion? Previous, string? InstallationId) ReadUpgradeContext(
+        string runningBundle, bool recoverSource = true)
+    {
+        runningBundle = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runningBundle));
+        var recorded = ReadSelection();
+        var selection = SelectionForSource(recorded, runningBundle);
+        // Older launchers label a fallback child Selected. The committed selection still identifies recovery.
+        if (recorded.Current != null && selection.Current != recorded.Current) RecoveringSelection = true;
+        if (selection.Current is not { } current) return (null, null, null, null);
+        UpdatePackage.VerifyStagedLaunch(current, runningBundle);
+        var notes = selection.Notes;
+        if (notes != null)
+        {
+            try { UpdatePackage.VerifyStagedSource(runningBundle, notes.CandidateFingerprint); }
+            catch (Exception error) when (IsUpdateError(error)) { Log(error); notes = null; }
+        }
+        string? installationId = Guid.TryParseExact(selection.InstallationId, "N", out _) ? selection.InstallationId : null;
+        if (!recoverSource) return (current, notes, null, installationId);
+        ReleaseVersion? previous = null;
+        try
+        {
+            if (selection.Previous is { } prior)
+            {
+                UpdatePackage.VerifyStagedLaunch(prior, UpdatePackage.BundleDirectory(Root, prior));
+                previous = prior.Version;
+            }
+            else if (!string.Equals(Root, Path.TrimEndingDirectorySeparator(runningBundle), StringComparison.OrdinalIgnoreCase))
+            {
+                // rc.48's first transaction has Previous=null. Recover only a verifiable root package.
+                using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Root, "metadata", "release.json")));
+                if (ReleaseVersion.TryParse(manifest.RootElement.Text("version"), out var version))
+                {
+                    UpdatePackage.VerifyInstalledPayload(Root, version);
+                    previous = version;
+                }
+            }
+        }
+        catch (Exception error) when (IsUpdateError(error)) { Log(error); }
+        return (current, notes, previous, installationId);
+    }
+
     private Selection SelectionForSource(Selection selection, string runningBundle)
     {
         bool IsRunning(ReleaseUpdate? release)
@@ -210,7 +282,8 @@ internal sealed class PortableUpdateHost(string root)
             catch (Exception error) when (IsUpdateError(error)) { return false; }
         }
         if (IsRunning(selection.Current)) return selection;
-        if (IsRunning(selection.Previous)) return selection with { Current = selection.Previous, Previous = null };
+        if (IsRunning(selection.Previous)) return selection with
+            { Current = selection.Previous, Previous = null, Notes = null, InstallationId = null };
         return new(null, null, selection.FailedDigest);
     }
 
@@ -336,7 +409,11 @@ internal sealed class PortableUpdateHost(string root)
                     !string.Equals(version, retained, StringComparison.OrdinalIgnoreCase))
                 {
                     TryDeleteDirectory(version);
-                    if (!Directory.Exists(version)) File.Delete(version + ".receipt");
+                    if (!Directory.Exists(version))
+                    {
+                        File.Delete(version + ".receipt");
+                        File.Delete(version + ".source");
+                    }
                 }
             }
         }
@@ -380,6 +457,30 @@ internal sealed class PortableUpdateHost(string root)
     {
         await pipe.WaitForConnectionAsync(token);
         await ExpectAsync(pipe, Ready, token);
+    }
+
+    internal static async Task SendHandoffPayloadAsync(Stream pipe, byte[] notes, CancellationToken token)
+    {
+        // Keep the release history off the Windows command line.
+        await pipe.WriteAsync(notes, token);
+        await SendAsync(pipe, Proceed, token);
+    }
+
+    internal static async Task<UpdateNotesBinding?> ReceiveHandoffPayloadAsync(Stream pipe, int notesBytes,
+        UpdateNotesBinding? inlineNotes, CancellationToken token)
+    {
+        if (notesBytes is < 0 or > MaximumHandoffNotesBytes)
+            throw new InvalidDataException("更新说明交接记录大小无效。");
+        var notes = inlineNotes;
+        if (notesBytes != 0)
+        {
+            byte[] content = new byte[notesBytes];
+            await pipe.ReadExactlyAsync(content, token);
+            notes = JsonSerializer.Deserialize<UpdateNotesBinding>(content)
+                ?? throw new InvalidDataException("更新说明交接记录无效。");
+        }
+        await ExpectAsync(pipe, Proceed, token);
+        return notes;
     }
 
     private static async Task ExpectAsync(Stream pipe, byte expected, CancellationToken token)

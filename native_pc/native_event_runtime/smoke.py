@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Barrier, Event, Thread
 import time
 
 
@@ -211,6 +211,8 @@ def child(binary):
     libraries = []
     background = []
     background_results = Queue()
+    capacity_release = None
+    capacity_done = Queue()
     result_type = ctypes.c_uint64 * 4
     result_buffer = result_type()
     # Fixed self-owned HP layout for engine/provider integration, never an
@@ -255,12 +257,15 @@ def child(binary):
 
     def code_digest():
         return {name: sha256(ctypes.string_at(ctypes.cast(getattr(libraries[0], 'ArkDpsTest' + name), ctypes.c_void_p).value, 32)).hexdigest()
-                for name in ('Integer', 'Float', 'Sret', 'Nested', 'Slow')}
+                for name in ('Integer', 'Float', 'Sret', 'Nested', 'Slow', 'Recursive')
+                if hasattr(libraries[0], 'ArkDpsTest' + name)}
 
     for line in sys.stdin:
         command = json.loads(line)
         operation = command['operation']
         if operation == 'exit':
+            if capacity_release is not None:
+                capacity_release.set()
             return
         if operation == 'load':
             libraries.append(ctypes.WinDLL(command.get('binary', str(binary))))
@@ -343,6 +348,66 @@ def child(binary):
             for thread in background:
                 thread.start()
             print(json.dumps(dict(started=len(background))), flush=True)
+        elif operation == 'call-recursive':
+            depth = command.get('depth', 0)
+            if type(depth) is not int or not 0 <= depth <= 512:
+                raise ValueError('owned recursion depth exceeds its bound')
+            function = libraries[0].ArkDpsTestRecursive
+            function.argtypes, function.restype = [ctypes.c_uint64], ctypes.c_uint64
+            print(json.dumps(dict(depth=depth, result=function(depth))), flush=True)
+        elif operation == 'call-slow':
+            milliseconds = command.get('milliseconds', 1)
+            if type(milliseconds) is not int or not 1 <= milliseconds <= 1000:
+                raise ValueError('invalid owned slow-call duration')
+            function = libraries[0].ArkDpsTestSlow
+            function.argtypes, function.restype = [ctypes.c_uint64], ctypes.c_uint64
+            fresh_thread = command.get('fresh_thread', False)
+            if type(fresh_thread) is not bool:
+                raise ValueError('owned slow-call thread selector must be a bool')
+            if fresh_thread:
+                result = Queue()
+                caller = Thread(target=lambda: result.put(function(milliseconds)))
+                caller.start()
+                caller.join(timeout=5)
+                if caller.is_alive():
+                    raise RuntimeError('owned fresh slow caller did not return')
+                value = result.get_nowait()
+            else:
+                value = function(milliseconds)
+            print(json.dumps(dict(result=value)), flush=True)
+        elif operation == 'start-capacity-threads':
+            if capacity_release is not None or any(thread.is_alive() for thread in background):
+                raise ValueError('owned capacity threads are already running')
+            count = command.get('count', 17)
+            if type(count) is not int or not 1 <= count <= 32:
+                raise ValueError('owned thread count exceeds its bound')
+            function = libraries[0].ArkDpsTestSlow
+            function.argtypes, function.restype = [ctypes.c_uint64], ctypes.c_uint64
+            barrier, capacity_release = Barrier(count), Event()
+
+            def invoke_capacity():
+                barrier.wait(timeout=10)
+                capacity_done.put(function(750))
+                # Keep every owner alive through reset. Successful recovery
+                # cannot then be attributed to terminated-thread reclamation.
+                capacity_release.wait(timeout=15)
+
+            background = [Thread(target=invoke_capacity) for _ in range(count)]
+            for thread in background:
+                thread.start()
+            print(json.dumps(dict(started=count)), flush=True)
+        elif operation == 'capacity-thread-status':
+            print(json.dumps(dict(completed=capacity_done.qsize(), live=sum(thread.is_alive() for thread in background))), flush=True)
+        elif operation == 'release-capacity-threads':
+            if capacity_release is None:
+                raise ValueError('owned capacity threads were not started')
+            capacity_release.set()
+            for thread in background:
+                thread.join(timeout=10)
+            if any(thread.is_alive() for thread in background):
+                raise RuntimeError('owned capacity threads did not leave')
+            print(json.dumps(dict(results=[capacity_done.get_nowait() for _ in background])), flush=True)
+            background, capacity_release = [], None
         elif operation == 'join-threads':
             for thread in background:
                 thread.join(timeout=10)

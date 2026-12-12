@@ -41,6 +41,7 @@ DLL 在操作提交和交付水位更新时都须确认管道仍持有当前所�
 | --- | --- | --- |
 | 请求拒绝或窗口忙，`result.native_request_error` 或 `result.retry` | 在已协商恢复合同的连接上返回可关联的有限错误码或重试原因。有效连接和队列世代继续服务。 | 仅按该操作的授权规则处理拒绝或重试。交付、入账和 ACK 水位原地保留。 |
 | 队列容量耗尽，`native_queue_recovery_required` | 公开故障世代和可证明的容量原因，核验 `queue_reset` 的 `generation`，返回绑定原来源、旧世代、新世代和丢弃下界的 `native_queue_reset` 回执。 | 保存已入账前缀，验证回执后换代并对账覆盖。容量以外的失败沿原处置路径。 |
+| 回放上下文异常，`native_queue_recovery_required` 且故障码为 11 | 回调准备阶段的真实 VM 分配失败，或桥接完成清理并证明无结构错误、无跨边界状态修改的回调异常，关闭队列准入并要求换代。保留首因和回放子步骤。回放结构、原生访问及图发布损坏优先保持致命。 | 沿已认证的队列换代核对丢弃范围。已入账前缀与真实 ACK 保留，当前缺口归档后从独立新边界续采。重置失败保留原首因并进入致命路径。 |
 | 传输故障，断管、残帧、超时或信封失配 | 撤销旧连接的操作权限，保留健康来源及其队列。接管须重新认证。 | 撤销旧管道的消费权限，按操作处置未知结果。重连预算耗尽记为传输不可用，保留最后可信前缀。观察器的 `FAILED` 只证明观察侧失败。 |
 | 原生采集致命，匹配来源的原生故障证据 | 锁存首因、停止准入并禁用相关钩子，独立报告排空事实。现有 `error` 可附经筛选的 `runtime_failure`。 | 只凭经认证、可关联且证明致命的证据认定。普通顶层 `error` 沿所在协议的错误路径处理。首因补证和快照准入见 ARK-33。 |
 | 显式停用，`stop` 意图及停止回执 | 仅接受已认证的停止意图，执行一次，保存已确认的短期回执。 | 分别记录停用意图、实际禁用与排空。成功排空须核验 `native_quiet: true`、`active: 0`。回执丢失按原意图补证。 |
@@ -362,3 +363,105 @@ ARK-32 用此合同验证 I/O 交接，ARK-34 用既有回执和候选验证跨�
 既有所有权见 [桌面运行时](desktop-runtime.md#进程与所有权)、[原生采集 worker](native-capture-worker.md)。恢复源码入口为 [Python 观察器](../native_pc/native_hook_source.py)、[管道服务端](../native_pc/native_event_runtime/server.cpp)、[原生引擎](../native_pc/native_event_runtime/engine.cpp) 与 [采集会话](../collection_session.py)。恢复提交内的隔离脚本为 `tests/native_transport_recovery_owned.py` 及 `tests/native_queue_recovery_owned.py`，宿主回归入口为 `tests/test_native_queue_recovery_lifecycle.py`。
 
 输入材料为 Neon《目标架构与重构蓝图》与《双端协议与状态机细化规格》。两份材料的 SHA-256 记录在原规划提交 `6ecfd0c`。
+
+## ARK-37 全失败路径作用域复核（2026-12-03）
+
+本表审阅以 `839b4a1` 为基线的本轮修复树，覆盖 Python 观察器与启动管理器、会话退役、服务端请求及外层异常、JS 发布和回放、原生队列及回调入口。最终提交、DLL 摘要和原生隔离结果以对应 Windows CI 回执为准。**宿主 `FAILED`、原生关闭准入、物理停钩、回调排空是不同事实**，不能从其中一项推定其余各项。
+
+| 层与触发条件 | 最小故障范围及恢复动作 | 真正终止边界与验证入口 |
+| --- | --- | --- |
+| Python：未知构建、错误进程出生身份、未完成 VM 初始化或初始握手/能力失配 | 未完成来源准入，禁止发布 `READY`。可恢复的已选源首控制请求先走同源管道恢复；其余准入失败执行有证据的清理。 | `INCOMPATIBLE` 或启动阶段 `FAILED` 表示观察器未准入，不等于钩子已排空。[启动与清理回归](../tests/test_native_pc_native_hooks.py)、[启动重连回归](../tests/test_native_transport_recovery.py)。 |
+| Python：初始化回复尚未验证即丢失，或恢复能力未选择/旧配对 | 没有可认证的恢复合同，不凭存活 PID 创建新事件源。选择意图已发且回执未知时，只可用原 token 认证 `resume`，逐项核验版本、epoch、floor 和 ACK 范围。 | 验证通过后才确立 endpoint；拒绝/失配保留 stop-only 清理权限，不伪造 `READY`。[lost-selection 正负例](../tests/test_native_transport_recovery.py)。旧一次性协议仍按原生命周期结束。 |
+| Python：已配对管道超时、断开、超限帧、解码/关联失败，包含终局 `0.5s` | 毒化具体管道，保留来源、旧游标、未确认尾部及 I/O 资源，按预算认证同源新管。预算耗尽仅返回 `ObserverReadRetry`。 | 不转来源 `FAILED`，不因终局截止停钩；旧 I/O 以实际完成而非 `CancelIoEx` 返回释放。[传输回归](../tests/test_native_transport_recovery.py)、[旧 I/O 夹具](../tests/native_pipe_cancel_race_owned.cpp)。 |
+| Python：完整 `NativeRequestRejected`、发布 token 失效、单次采样被拒 | 拒绝本次操作或废止本次 sample request，保持健康管道。超大读在同凭证连续范围内缩页。 | ACK 完整拒绝仅使该逻辑游标不可继续确认；禁止跳读、跳 ACK，不能据此停健康来源。[拒绝与分页回归](../tests/test_native_transport_recovery.py)。 |
+| Python：epoch、reset receipt、页界、发布证书或绑定证据失配 | 拒绝当前覆盖窗口/帧，缺口保持未知，重读或重新取得合法证据。 | 不给失配批次 ACK，不把绑定失败写为原生停钩证据。[队列换代回归](../tests/test_native_queue_recovery_lifecycle.py)、[传输回归](../tests/test_native_transport_recovery.py)。 |
+| Python：可选诊断开关、observer 日志 sink、已消费配置文件删除失败 | 诊断普通异常只取消该次诊断；配置文件记录本地 cleanup error 并在释放时重试。只包诊断调用，不包 collector、入账和 ACK。 | 不撤销成功 `READY`，不退役健康来源；资源/取消信号仍沿既有规则可见。`archive_ready` 批次证据写入仍是严格门禁。[会话](../tests/test_collection_session.py)、[诊断/配置清理](../tests/test_native_pc_native_hooks.py)、[历史批次](../tests/test_battle_history.py)。 |
+| 启动管理器：查询 API `5/299` 或存活/出生信息暂不可核验 | `WAITING_PROCESS/process_query_pending`，保留原 lease、prepared 及凭据；`wait_ready` 继续原总预算。 | 仅从保存的原 `READY`，在同 PID/birth/路径重新验证且原观察者仍健康后恢复；死亡、出生变化、已失败/已关闭来源不复活。未 adopt wrapper 可释放；未领取准备的 TTL 真过期仍释放并禁止同出生实例重注入。[管理器正负例](../tests/test_native_pc_native_hook_runtime.py)。 |
+| Python：运行期未被上述窄作用域处理的原异常 | `_raw_request` 保留首次请求、管道与 cursor lifetime 关联后标宿主 `FAILED`；资源/生命周期异常继续抛出。 | 只有匹配且可归属的失败证据允许独立快照降级；累计快照仍须独立准入。`FAILED` 不宣称原生已停止。[首因](../tests/test_native_pipe_failure_origins.py)、[快照与所有权](../tests/test_native_pc_observer_session.py)。 |
+| server：已认证、已选择恢复的 `SafeError` | 有关联 ID 时返回 `result.native_request_error`；无可用 ID 时只退役连接。 | 不触发来源停止。初始化/旧未选协议按原准入边界处理；未认证连接没有事件或 ACK 权限。[真实管道拒绝/续接](../tests/native_transport_recovery_owned.py)。 |
+| server：请求内 `std::exception` | 初始化失败、显式 stop 或独立健康查询确认 producer failed 才走终止分支；其余已选健康来源为关联拒绝或连接重建。健康查询本身失败不证明 producer failed。 | `resume` 认证或健康查询未知时不能授予游标；未知结果不增加 wire delivery。[真实管道](../tests/native_transport_recovery_owned.py)、[故障与停用回执](../tests/native_shutdown_receipts_owned.py)。 |
+| server：请求未知异常、读帧/分配异常逃出 `serve`、编码/写回复失败 | 已选择恢复、未 stop 且 producer 无致命证据时退役本连接并重建；完整写完才推进 `wire_delivered`。 | 合法 select 意图在构造回复前启用原 token 的认证续接资格；Python 仍须验证 resume 回执才使用。部分写、迟到或丢回复不授予额外 ACK。[选择丢回复](../tests/test_native_transport_recovery.py)、[真实传输/取消](../tests/native_transport_recovery_owned.py)。 |
+| server：监听器故障或空闲/暂停 | 健康已选来源重建监听器并有界退避；15 秒正常空闲不能终止来源。 | 未准入来源超时、原 producer 已致命，或显式停止回执保留窗口到期，才结束对应服务器生命周期。[传输长暂停](../tests/native_transport_recovery_owned.py)。 |
+| JS 发布：optional projection 无法克隆、非有限/循环数据、单份 metadata 超预算 | 返回 `native_publication_projection_unavailable`；保留 canonical store 和最后合法 mark。可重新构造普通投影。 | journal `failure` 保持空，marks/latest、serial/rawClosed、发布及读/ACK 水位均不前移。[发布 journal](../tests/native_pc_publication_journal_fixture.js)、[发布诊断](../tests/native_publication_failure_diagnostic_fixture.js)。 |
+| JS 发布：copy、marks 数组扩容或 receipt 分配失败 | 全部克隆、数组及回复准备完毕后才交换引用提交；失败保留完整旧状态，同 leave record 可以重试。 | 不允许先淘汰旧 mark 再因分配失败留下半提交。Node 注入覆盖 copy/slice/push；真实 VM 内存限制另由采样引擎夹具验证。[journal](../tests/native_pc_publication_journal_fixture.js)、[采样引擎](../tests/owned_sampling_checkpoint_test.cpp)。 |
+| JS 发布：非 canonical 事件、序号/票据回退、错误终局 fence 或真实存储前缀损坏 | 保持完整性硬失败；canonical+最小证书总容量失败，在具备原生容量恢复合同的配对上进入 queue recovery，旧无合同夹具保留 hard failure。 | 不把伪造来源/票据/终局证据降为普通投影重试。正常 publish 从不等同 read 或 ACK。[journal 硬负例](../tests/native_pc_publication_journal_fixture.js)、[发布容量](../tests/native_publication_failure_diagnostic_fixture.js)。 |
+| JS/native 回放：普通记录处理异常、provider 转换/分配异常及被业务 catch 吞掉的 VM 失败 | 只有当前原生 lease/ticket、完整性和无不安全副作用证据共同成立，才签发记录失败并进入 `replay_exception=11`。关闭队列写入，等在途写者退出后换代。 | 记录 VM 失败独立于 `invalid_plan`，不可被后续成功读覆盖；无 pending VM 异常、失配 lease/provider、错误 mode/root/checkpoint 等仍是结构失败。[桥接](../tests/native_pc_replay_dispatch_fixture.js)、[真实引擎](../tests/owned_bounded_replay_test.cpp)、[真实 DLL](../tests/native_replay_recovery_owned.py)。 |
+| 回放诊断：失败已获原生证明，随后异常文字/异常对象构造出现 C++ `bad_alloc` | 在分配之前保存 `replay_failure_proven` 的 POD 事实；进入/准备新记录、采样绑定或成功 reset 前清除，不能从旧错误借用证明。跨 JS 的 native exception pointer 保留原始异常类型。 | 只有已有证明、无 `replay_unsafe`、无 terminal fault 且存在 reset 合同时仍归 `11`；无证明的 `bad_alloc` 不自动降级。格式化失败不能推翻已证明的记录作用域。[真实原生分配注入](../tests/owned_bounded_replay_test.cpp)的 `callback-diagnostic-allocation` / `callback-exception-allocation`，同时保留 `bare-exception` 和结构性负例。 |
+| QuickJS 2025-09-13：内建属性首次惰性构造遇到 OOM | 未补丁版本的 `JS_AutoInitProperty` 在检查异常前已经释放 realm 并把属性改为 `undefined`。自有进程中已实际复现：第一次采样 OOM 正确返回重试，随后 `WeakSet.prototype.delete` 已非函数，下一次 sampling authority 消费反而变为 hard `9`。 | [本地补丁](../native_pc/native_event_runtime/quickjs-2025-09-13-autoinit-retry.json)仅为 `JS_AUTOINIT_ID_PROP` 保留失败 descriptor/realm；未发布对象失败即释放，三种 list initializer 均检查 pending exception，防止提交部分构造的 C 函数。MODULE_NS 等其他 lazy 类型不变。未补丁负例与补丁后的真实 VM 同实例恢复对照均已验证，入口为[采样引擎](../tests/owned_sampling_checkpoint_test.cpp)的 `--journal-resource`。不以产品预热绕过此故障。 |
+| 图/模式发布：草稿构造失败、尚未发布的候选被拒、旧图退役时分配失败 | 候选先准备后提交，失败保留旧图/epoch；原生只接受精确同 ticket/configuration 的提交或拒绝证明。退役待办保留重试。模式提交后核验预分配的整数 receipt，不再进行字符串转换。 | 原生图已提交但 JS 未确认、提交证明失配、越权 live read 等不具备安全重试证明，仍终止。mode receipt 结构/epoch 真失配仍硬失败。[模式事务](../tests/native_pc_capture_mode_fixture.js)、[图提交证明](../tests/owned_bounded_replay_test.cpp)、[采样模式提交](../tests/owned_sampling_checkpoint_test.cpp)。 |
+| engine：采样请求/回复准备、journal 调用或 receipt 解码的可证明资源不足 | 在无不安全回调、无 terminal fault 且阶段可证明尚未越过原生提交的情况下重试当前采样事务；不重建来源。所有 token 字符串等分配在提交前完成，最后只交换已准备的值。 | 裸 `JS_EXCEPTION` 没有相应 VM/lease 证据，或采样证书真失配，不能借用资源重试路径。所有早退都结束 `replay_active` 和 sampling record 所有权。[真实 VM 资源与 receipt 负例](../tests/owned_sampling_checkpoint_test.cpp)。 |
+| native：`threads_full=2`、`depth_full=3`、`queue_full=4`、`retention_full=10`、`capture_budget=12`、`entry_unavailable=13` | 仅队列范围恢复；`12` 区分合法读数/字节/投影预算耗尽与结构性 bounds。已准入 leave 使用原在途线程的 lane，不以额外 OS 查询失败误判身份。 | reset 须等待写者安静；线程槽容量另清退安静 owner、推进 generation/tag，不能复用仍有旧 spill 数据的槽。[预算/owner](../tests/native_capture_budget_test.cpp)、[真实连续换代及活线程/深度容量](../tests/native_queue_recovery_owned.py)。 |
+| native：`thread_identity=1`、`invalid_stack=5`、`replay_structure=6`、`invalid_record=7`、`live_replay_access=8`、`publication_failure=9`、`owner_tag_exhausted=14` | 不可证明安全续用的来源完整性故障，锁存 terminal failure、关闭准入并按原停用路径处理。 | 首个可恢复原因不能遮盖后来 terminal fault；未知异常也不能获得队列重置权限。`14` 防止 owner tag 回绕别名。[预算终局优先级](../tests/native_capture_budget_test.cpp)、[回放负例](../tests/owned_bounded_replay_test.cpp)、[真实 live-read 终局](../tests/native_replay_recovery_owned.py)。 |
+| 队列恢复操作：写者尚在途、重置已执行但回复丢失、旧 reducer 无法关闭 | 写者未安静时继续 retry；匹配前一代的重复请求仅返回既有 reset receipt。丢弃 floor 与真实 ACK 独立。 | reset 自身返回无效 floor、旧 reducer 或 lane owner 无法安全关闭时不虚构成功换代，保留完整性硬失败。错代/错 floor 不能授权读或 ACK。[reset 丢回复](../tests/test_native_transport_recovery.py)、[真实连续 reset](../tests/native_queue_recovery_owned.py)。 |
+| 显式 stop、真实退出及清理失败 | stop 先尝试原管恢复，再使用限于停止的原 token 补取真实回执；真实旧进程退出可独立终结钩子寿命。失败保留句柄、loader 和清理所有权。 | 仅匹配来源且 `native_quiet:true`、整数 `active:0`、无错误的回执证明排空；或持有原实例的句柄证明已退出。止于 `stop_attempted`、取消请求成功或代码字节恢复均不够。[宿主停止](../tests/test_native_pc_native_hooks.py)、[真实停用](../tests/native_shutdown_receipts_owned.py)。 |
+
+本轮已执行的宿主、Node 发布及相关所有权组合回归为 **551 passed**；其中 Node 的分配错误是受控模拟，不作为真实 QuickJS OOM 或游戏行为证据。表中的原生 C++、真实 DLL/管道新场景须由同一候选提交的共享 Windows CI 留存结果；单列测试入口不代表本轮已经运行通过。
+
+QuickJS 本地补丁只接受固定源档的原始 `quickjs.c` 摘要 `f1c17b0c9bda1e7e7a3436f3b426085962d361294c5ada2a21b719ac39287170`，C 源码与头文件各自核对原始摘要，每个替换片段均须唯一匹配。DLL 构建和引擎 CI 复用同一应用函数；补丁文件纳入运行时源码及构建清单摘要，不能把未补丁缓存对象与已补丁候选混用。该根因已在本轮自有进程首次 OOM 对照中确证，仍不等于已经证明用户旧实机回合的唯一原因。
+
+本地未补丁负例位于 `runtime/ark37-native-failure-audit/final-sampling-8-pass/sampling--journal-resource.log`，受控诊断副本为 `runtime/ark37-native-failure-audit/sampling-resource-debug/run4.log`：首调用返回异常且 pending 存在，异常值为 VM OOM 的 `null`；第二调用在 authority `consume` 报 `not a function`，journal serial、rawClosed、samplingSerial、发布、读及 ACK 水位均仍为零。这些是同一自有运行时的失败链记录，不能单独作为实机归因。
+
+补丁后本地验证已通过 31 项真实引擎回放、8 项采样发布。三类惰性属性各扫描 `0..4096` 字节余量，共 12,291 个预算点，779 次真实 OOM 均在恢复内存后从同一属性重试成功，包含函数自身的 name/length 和对象子属性完整性；同一夹具换回未补丁对象文件，在首次 OOM 后即失败。回执分别保留于 `runtime/ark37-native-failure-audit/patched-bounded-31/`、`patched-sampling-8/` 和 `runtime/ark37-quickjs-ci-gate-check/quickjs-lazy/`。共享 Windows 门禁还会从同一提交重编并保存这些专项结果，以及精确候选 ZIP 内 DLL 的五套恢复验证。
+
+本轮能证明上述过度升级路径存在，并能用固定输入和故障注入验证其作用域。用户实机第八回合中断的旧回执尚不足以唯一确定具体首因；不能把修复了 VM 转换、发布分配或图事务路径等同于已经证明该回合由其中某一条触发。实机候选仍须在游戏和 ArkDPS 都不重启的条件下验证恢复后继续收事件，同时保留真实缺口、原 ACK 及首因诊断。
+
+
+## ccc69be 第八回合复验与回放外壳资源边界（2026-12-03）
+
+用户再次报告第八回合中断。新候选的真实日志确认 `ccc69be`，原生进程出生身份持续相同。北京时间 09:58:12.507908，`BObject.OnRecycle` 的进入记录 `ticket=250619` 在 JS 分发期间失败，回执为 `stage=6/cause=3/replay_step=4`，没有 `first_fault`、`vm_failure` 或原始 `native_failure_code`，稍后查询追加的 `terminal_failure_code=6` 来自通用异常升级，不能反推此前已有具体结构损坏。完整管道回复为 289 字节；此前只有 14 条待归约记录，压力 `failure_code=0`。最后成功样本包含事件 `8199..8202`，紧随 ACK 成功；ACK 数值本身未直接写入该 timing 日志。固定行前缀及来源核验见本地 `runtime/ark37-round8-ccc69be/report.md`。原始正在增长的文件未改动。
+
+冻结的 ccc69be 引擎与真实 QuickJS 可以分别用分发入口内存不足和栈耗尽复现完全相同的诊断指纹，且业务回调均未进入。它们证明回放外壳资源失败仍被过度升级，不能唯一确定现场属于哪种资源异常。待修的空隙包括 packed record/Begin、入口参数以及成功 End 后的结果构造；只包住业务 callback 无法覆盖这些位置。
+
+固定版本 VM 为每个上下文准备两枚不可扩展的真实 Error 对象，message/stack 为只读属性。真正 OOM 或栈溢出由原生实现抛出这些对象；普通 Error 文案、裸 null 或其他上下文的对象不授予资源恢复权限。错误对象及必需消息本身构造失败时保留已有的资源身份；可选 backtrace 的失败不改变先前普通 Error 的类别。注册失败不部分提交，标记随上下文 GC 标记并在释放时回收。
+
+原生回放核对当前 ticket、nonce、plan、role、mode、配置和完整性后，才把确切 VM 资源异常归入队列恢复。未完成图提交、unsafe、结构首因、错误 lease 和 terminal fault 仍优先。JS 原生结构守卫在分配 Error 前记录有限首因，Begin 的候选状态全部准备完成后才发布，受控批次清理先撤销 state 引用再执行可能分配的容器操作。
+
+资源恢复先关闭队列写入并等待安静，原生视图与接收者退休后，只有重置调用局部 armed 的原生权限，才允许清理对应失败 ticket/nonce 的桥接上下文。清理或 reducer 重置再次遇到确切资源异常时，保留旧世代、关闭写入及原真实 ACK，后续同代重试；合法 floor 回执后才提交原生换代。错误 ticket、nonce、结构或 unsafe 状态不获得清理权限。
+
+`vm_exception_kind` 仅保留 `1`（原生 OOM 对象）或 `2`（原生栈溢出对象）。配套 `vm_memory_bytes` 是原生识别该对象时的 QuickJS malloc_size；异常传播的 finally 可能已释放临时对象，它不是失败瞬间峰值，也不代表栈用量。它们作诊断记录，宿主不据此自行授予 ACK 或重置资格。真实引擎正负例由 `owned_bounded_replay_test.cpp` 执行；精确包内 DLL 另验证 `dispatch-entry-vm`，要求真实构造失败、业务回调未进入、同钩恢复与真实 ACK 延续。最终结果以同一候选的共享 Windows 回执及后续实机复验为准。
+
+
+### 组合故障优先级的负例
+
+复核新增恢复分支时，真实引擎负例另证实旧容量故障可能遮盖后来的未完成图提交或未认证 JS 异常：`queue_full=4` 先被锁存，通用 catch 据此提前返回，原先的 unsafe/commit 证据可能在 reset 中被清掉。真实 `js_mark_replay_structural` 原本已独立锁存 terminal，不属于该遗漏；存在缺口的是尚未锁存 terminal 的 unsafe、未确认提交，以及 single/batch 外壳的未认证异常。
+
+队列恢复资格现在同时要求完整性状态干净；已经观察到的 native header/topology 破坏、无证书且无确切资源身份的 single/batch 异常，须先锁存终局，旧容量标记不能覆盖。正常 native strong rejection 或已确认图提交仍在同一 worker 调用内清除 unsafe/commit，因此不受影响。对照记录在 `runtime/ark37-round8-ccc69be/combined-before-50/resource-soft-dirty.log`，补齐后的 52 项引擎结果在 `priority-final-52/receipt.json`，包含 pending batch 与 batch 起始的 null+旧容量负例。该组合缺口由本轮对照证实，不能据此归因用户旧实机回合。
+
+## ARK-37 跨回合缓存、VM 诊断与收口
+
+`db1aa28` 的完整大局补充了同进程恢复的实机正证据：第15回合两次回放失败后队列世代1→2→3，同一PID及出生时间内继续读到95和338条新事件，随后ACK成功。已分配事件序号缺口为45和404，尚未生成事件的raw损失量未知。现场只有 `vm_failure`，不能唯一确定资源种类；原始日志前段已经轮转。60个归档片段另有49个终局水位未知，不能把未彻底掉线视为整局统计完整。固定日志、归档摘要和复现保存在 `runtime/ark37-rounds-db1aa28/`。
+
+此次修复沿既有所有权收口两类可选业务缓存。护盾缓存的寿命必须包含结算作用域，不能只用可重复的frame与对象地址；旧公式批次的owner引用必须随已确认的作用域/时钟退休，不能永久保留已消失线程。删除owner引用不修改在途receiver持有的批次对象。同一作用域、同帧的合法累加和延迟消费仍须成立；跨线程或新旧作用域不得借用旧证据。它们不拥有canonical事件、交付或ACK，清理不允许停源、制造新事件或伪造确认，也不能依赖完整玩家归属才能执行。
+
+正常期VM诊断在单消费者worker中低频采样并缓存，最多每10秒一次；禁止在游戏钩子里遍历VM或为诊断强制GC。曲线区分VM malloc/存活对象分项、native队列准备存储和累计吞吐；同时记录配置、角色、receiver与业务缓存保留量、采样成本及实际采样时的队列世代。后续mark携带旧快照时保留其原sample身份和世代，不能把旧值冒充当前世代新测量。
+
+provider转换失败在业务catch可能消费异常之前锁存有限原生身份和转换操作，取出pending异常后原样放回；未知保留为未知，错误文案不授予资源资格。诊断只提供首因，不改变原恢复授权。诊断函数、sink或序列化失败须局限在诊断作用域，不替换原异常、不推进消费/ACK或令健康来源FAILED。
+
+日志在非调试运行也保留低频曲线、来源实例及恢复累计结果。管道恢复、队列换代、普通窗口等待分别计数；未完成重置的排空重试不能计作一次新故障。新分段保留最近已验证的有限诊断与累计摘要，使前段轮转后仍能判断来源是否换代、是否发生过恢复。
+
+### 完成判据
+
+恢复重构的技术验收以同一个明确提交及精确ZIP内DLL为单位，至少满足以下各项：
+
+1. 共享Windows的兼容/错误作用域、超大回复与分页、长暂停、终局0.5秒与旧I/O、连续队列换代、停用回执、同源断管续接及完整性硬负例全部通过。新增缓存的实际业务回调正负例、VM首因及诊断失败隔离必须实际执行，不能用跳过代替。
+2. 实机建立新候选基线后，游戏与ArkDPS均保持运行，受控断管后重新取得真实新事件；来源、真实ACK与覆盖可以对账。队列必须丢弃时如实标记缺口，不把免重启恢复等同于无损恢复。
+3. 完整大局及下一局首样本持续采集，正常负载的VM/缓存存活量经过可比较回合进入平台，未出现未经解释的持续增长、重复恢复风暴或整源误失败。实时、回放、战绩的伤害与覆盖标记一致；正常结束不再留下未经说明的终局水位缺口。
+4. 已知残留修复有反例与修复后证据；若现场再次失败，首因、作用域和恢复结果可判定。历史旧日志不能唯一归因时明确保留限制，不能仅以这次未掉线宣称所有历史首因均已确证。
+
+上述项目通过并经用户实机验收后，可以收口本轮“健康事件源同进程恢复”重构。单次大局未掉线只覆盖其中一部分。源码合并、正式发布是后续交付步骤；worker退出后的跨应用接管、游戏进程退出或真正不可续用的钩子完整性损坏，不属于健康来源续接承诺。
+
+2026-12-04 收口复核：精确 `368a14b` 候选的共享Windows回归通过；昨日18:16验收已确认卫戍R15结束后同源继续服务下一大局R1/R2及ACK，并有自然内存回收；今日两次真实断管均在原游戏/worker/源与队列世代内恢复，新事件及ACK成功，本场1–2178连续并正常终局、归档与实际保存一致。本轮健康事件源同进程恢复的技术验收据此收口，不重复要求卫戍跨局测试。原卫戍归档中的部分窗口、归属和终局证明未知及未做全大局逐事件重算，按已记录的证据限制保留；它们不得被追改成完整，也不在缺少恢复故障因果证据时自动变成此恢复票的新硬门槛。验收及范围纠正证据位于 `runtime/ark37-controlled-live-acceptance-20261204/acceptance-report.md`，代码审阅、合并和发布另行完成。
+
+### 第十三回合复验：弱映射持有链与恢复失败首因
+
+2026-12-03 的 `b1d368c` 实机复验失败。同一 `36552:134407566264505393` 实例的保留日志确认队列世代 1→9，共八次恢复成功；第九次 `Entity.ApplyModifier` 进入记录 `3278536` 的原生 bytes_copy 转换明确遇到 OOM，识别时 malloc 为 536,870,771 字节，距 512 MiB 上限仅 141 字节。随后 queue_reset 收到完整的 446 字节服务端终局错误，源进入快照回退。没有管道重连记录；terminal6 不能单独证明物理钩子损坏。八次已知丢弃区间合计 988 个已分配事件序号，不包含尚未生成事件的原生记录损失。
+
+固定证据在 `runtime/ark37-round13-b1d368c/`，包含字节前缀 SHA-256 清单、132 份唯一正常期 VM 样本和历史快照。公式、护盾及图配置计数已能回落，但 VM 对象和 shape 仍增长。故障前最后周期样本是缓存测量，不能替代 provider 识别时内存；九次回放错误只有五次明确保存 OOM 身份，其余资源类型保持未知。
+
+自有进程中的固定 QuickJS 对照确证了另一条持有链：`nativeInactiveRecords` 的值反向引用其弱键 record。该版本 QuickJS 会强标记 WeakMap 的值；只把容器换成弱映射，不能释放被其值重新持有的键。真实生产 Begin/End、冷绑定与非战斗排除入口每轮创建 1,000 条已结束记录，每轮强制 GC；旧实现第 1→16 轮 malloc 从 1,722,566 增至 23,770,935 字节，7,257→112,259 个对象，证明增长不是单纯等待 GC。去掉无用的反向 record 引用后，同工作量保持 266,750 字节、259 个对象的平台。当前记录仍由私有映射和独立 mode/lease 对象校验；同值复制、跨记录或过期对象不能取得非战斗排除权限。此修复不依靠提高 VM 上限或周期性强制 GC。
+
+正式[QuickJS 生命周期回归](../tests/build_native_inactive_retention.py)使用相同固定补丁对象文件，每组先预热 3,000 条，再执行 100 轮、每轮 1,000 条并 GC。冷非战斗路径 malloc 503,646→503,648、对象 521→521；温路径 502,612→502,614、521→521；prepared HP 503,367→503,367、530→530；采样发布 1,027,962→1,032,058、1,807→1,807。隔离副本恢复旧反向引用，首个测量轮即因 GC 后持续增长非零退出。门禁要求四组真实计数、完整工作量和增长负对照，源码、测试及二进制摘要均绑定；数据读取与原生证明发行由自有替身提供，不冒充游戏取证或 native 证书验收。原生租约、结构及 ACK 的硬负例由真实引擎及精确 DLL 套件另行执行。
+
+同一条原生回放内，已证明的转换失败可能先被业务 catch 吞下，后续处理再产生另一个错误。旧 `reportEventRecordFailure` 只认可相同错误对象，继发错误因而写入持久 fatal，使本应执行的队列 reset 被 reducer 拒绝。现在仅在当前原生 lease/ticket/role 所有权匹配且完整性状态干净、实际转换失败标志仍有效时，将继发错误留在该记录的既有恢复范围，原始错误不被替换。未证明、跨记录、失活、错误 owner、待确认图提交和结构故障不能借用此权限。此组合已经在旧桥接副本及真实引擎中做失败/成功对照，不代表旧现场 reset 首因已被唯一确定。
+
+队列恢复诊断另保留 `runtime_failure.reset_failure={version:1,stage,reason,exception_kind}`：stage 1 为桥接资源清理，2 为 reducer 重置；reason 1 为 JS 异常，2 为无效回执；exception_kind 0/1/2 分别为未知、原生 OOM、原生栈溢出。它只补充第一次恢复错误，不替换原回放首因，不授予重试、读或 ACK 权限。没有原回放首因的容量恢复错误使用 stage 11、record=null，不能伪装成旧回放阶段。旧现场没有这份恢复内部诊断，因此不能把后续可复现的组合错误倒推为该现场唯一的 reset 首因。

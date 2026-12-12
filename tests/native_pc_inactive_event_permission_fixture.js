@@ -35,7 +35,14 @@ for(const test of cases){
  __arkdpsReplayBegin(r);const when={frame:test.zero?0:10,game_time:test.zero?0:5};let value,error=null;
  try{value=capturedNativeScopePoint(when);}catch(e){error=e;}
  const allowed=omitNativeInactiveEvent(when);
- if(allowed){savedWhen=when;savedRecord=r;when.frame++;if(omitNativeInactiveEvent(when))throw Error('changed frame authorized');when.frame--;when.game_time++;if(omitNativeInactiveEvent(when))throw Error('changed time authorized');when.game_time--;}
+ if(allowed){
+  savedWhen=when;savedRecord=r;
+  const point=nativeInactiveRecords.get(r),copy={...when};
+  if(!point||rememberNativeInactiveSample(copy,r,{...point})!==false||omitNativeInactiveEvent(copy))throw Error('copied private warm point authorized');
+  if(rememberNativeInactiveSample(copy,r,{token:__arkdpsReplayModeRecord(),state:0,frame:when.frame,game_time:when.game_time})!==false)throw Error('forged warm point authorized');
+  when.frame++;if(omitNativeInactiveEvent(when))throw Error('changed frame authorized');when.frame--;
+  when.game_time++;if(omitNativeInactiveEvent(when))throw Error('changed time authorized');when.game_time--;
+ }
  if(omitNativeInactiveEvent({...when,status:'inactive'}))throw Error('ordinary object forged inactive permission');
  const summary=__arkdpsReplayEnd();__arkdpsReplayModeRecord=modeHelper;
  if(allowed!==!!test.allow)throw Error('warm permission '+test.name+' '+allowed+' '+error);
@@ -70,9 +77,9 @@ for(const test of [{name:'none',state:0,allow:true},{name:'initializing',state:1
  if(test.clock){const s=r.segments.find(s=>s.role==='clock_close');new DataView(s.bytes).setBigInt64(4,1n,true);}
  if(test.mode!==undefined)r.facts.mode_epoch=test.mode;
  c.inactiveRecord=r;replaying=true;
- try{vm.runInContext('__arkdpsReplayBegin(inactiveRecord);globalThis.inactiveWhen={frame:0,game_time:0};try{globalThis.inactiveBinding=prepareCapturedColdBinding(inactiveRecord);capturedNativeScopePoint(inactiveWhen);globalThis.permission=probeAdapter.omitInactiveEvent(inactiveWhen);globalThis.spoofPermission=probeAdapter.omitInactiveEvent({...inactiveWhen,status:"inactive"});}finally{globalThis.inactiveSummary=__arkdpsReplayEnd();}',c);}
+ try{vm.runInContext('__arkdpsReplayBegin(inactiveRecord);globalThis.inactiveWhen={frame:0,game_time:0};try{globalThis.inactiveBinding=prepareCapturedColdBinding(inactiveRecord);capturedNativeScopePoint(inactiveWhen);globalThis.permission=probeAdapter.omitInactiveEvent(inactiveWhen);globalThis.spoofPermission=probeAdapter.omitInactiveEvent({...inactiveWhen,status:"inactive"});globalThis.copiedPointPermission=rememberNativeInactiveSample({...inactiveWhen},inactiveRecord,{...nativeInactiveRecords.get(inactiveRecord)});}finally{globalThis.inactiveSummary=__arkdpsReplayEnd();}',c);}
  finally{replaying=false;}
- assert.equal(c.permission,!!test.allow,test.name);assert.equal(c.spoofPermission,false,test.name);
+ assert.equal(c.permission,!!test.allow,test.name);assert.equal(c.spoofPermission,false,test.name);assert.equal(c.copiedPointPermission,false,test.name);
  if(test.allow){savedRecord=r;savedWhen=c.inactiveWhen;}
  if(test.name==='combat_zero')assert(c.inactiveBinding,'state2 zero must still run actual cold binding');
  inactiveCases.push({case:test.name,allowed:c.permission,complete:c.inactiveSummary.complete});

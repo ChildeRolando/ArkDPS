@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -11,7 +10,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace ArkDPS.Desktop;
 
@@ -118,43 +116,8 @@ public sealed class RowItem : INotifyPropertyChanged
         + Environment.NewLine + ShareInfo.Label + " " + Share
         + (ShareInfo.Details.Length>0 ? Environment.NewLine + ShareInfo.Details : "")
         + Environment.NewLine + "过量伤害 " + Detail.Ui("overkill_damage") + CoverageSuffix;
-    public ImageSource? Portrait => Portraits.Get(Entry.Text("portrait_id") is { Length: > 0 } portraitId ? portraitId : Id, Entry.Bool("portrait_muted"));
+    public ImageSource? Portrait => GameAssetPortraits.Get(Entry.Text("portrait_id"), Entry.Bool("portrait_muted"));
     public double PortraitOpacity => Entry.Bool("portrait_muted") ? .65 : 1;
-}
-
-internal static class Portraits
-{
-    private static JsonElement manifest;
-    private static BitmapImage? normal, muted;
-    private static readonly Dictionary<string,ImageSource> cache = new();
-    private static bool loaded;
-    public static ImageSource? Get(string id, bool gray)
-    {
-        if (!loaded)
-        {
-            loaded=true;
-            try
-            {
-                var path=Path.Combine(App.Root,"assets","portraits");
-                using var doc=JsonDocument.Parse(File.ReadAllText(Path.Combine(path,"manifest.json")));
-                manifest=doc.RootElement.Clone(); normal=Load(Path.Combine(path,"normal.png")); muted=Load(Path.Combine(path,"muted.png"));
-            }
-            catch (Exception ex) when (ex is IOException or JsonException or NotSupportedException) { return null; }
-        }
-        var metadata=manifest.Get("portraits").Get(id);
-        if (metadata.ValueKind != JsonValueKind.Object || normal==null || muted==null) return null;
-        string key=id+gray;
-        if (!cache.TryGetValue(key,out var image))
-        {
-            int index=(int)metadata.Number("index"), cell=(int)manifest.Number("cell_size"), cols=(int)manifest.Number("columns");
-            image=new CroppedBitmap(gray ? muted : normal,new Int32Rect(index%cols*cell,index/cols*cell,cell,cell)); image.Freeze(); cache[key]=image;
-        }
-        return image;
-    }
-    private static BitmapImage Load(string path)
-    {
-        var image=new BitmapImage(); image.BeginInit(); image.CacheOption=BitmapCacheOption.OnLoad; image.UriSource=new Uri(path); image.EndInit(); image.Freeze(); return image;
-    }
 }
 
 public sealed class ContributionBar : FrameworkElement

@@ -32,7 +32,10 @@ def test_successful_mark_pins_bounded_reads_and_explicit_baseline(monkeypatch):
     source.read_baseline(2)
     source.read_through(2)
     assert calls[0][1]['native_publication_version'] == 1
-    assert calls[1][1] == dict(timeout=None, after=2, through=2, baseline=True, publication_token='11:1')
+    operation, baseline = calls[1]
+    assert operation == 'read'
+    assert 0 < baseline.pop('timeout') <= source.request_timeout
+    assert baseline == dict(after=2, through=2, baseline=True, publication_token='11:1')
     assert calls[2][1]['publication_token'] == '11:1'
     assert source._committed_sequence == source._acknowledged_sequence == 0
 

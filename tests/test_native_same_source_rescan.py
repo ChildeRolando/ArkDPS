@@ -13,6 +13,7 @@ from connection import ConnectionConfig
 from event_capture import LiveEventCapture
 from event_observer import NativePcFridaObserver, ObserverStatus
 from event_probe import StreamGap
+from native_pc.native_hook_runtime import _RuntimeNativeHookProbe
 from native_pc.native_hook_source import NativeHookEventProbe
 from test_postcommit_feature_recovery import owned_session
 
@@ -35,6 +36,17 @@ def test_same_source_eligibility_is_read_only_and_uses_real_transport_proof(tmp_
     assert session.runtime._pending_event_ack is pending
     assert session.runtime.feed._sampling_transaction is transaction
     assert source.commits == [] and pipe.handle == 1 and not pipe._poisoned
+
+
+def test_same_source_accepts_the_production_runtime_observer_and_its_recoverable_pipe(tmp_path):
+    worker, _, session, probe, pipe, config, options = configured_worker(tmp_path)
+    observer = _RuntimeNativeHookProbe.__new__(_RuntimeNativeHookProbe)
+    observer.__dict__.update(probe.__dict__)
+    session.observer = observer
+    assert worker._can_retry_owned_input(config, True, options)
+    observer._transport_endpoint = ('owner', 'token', observer.collector.diagnostics.version_actual)
+    pipe._poisoned = True
+    assert worker._can_retry_owned_input(config, True, options)
 
 
 @pytest.mark.parametrize('fault', ['config', 'backend', 'feed', 'platform', 'budget', 'disabled',

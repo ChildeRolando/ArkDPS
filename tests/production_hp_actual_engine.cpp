@@ -83,6 +83,7 @@ int main(int argc,char** argv){
  if(argc<2||argc>4)return 2;
  for(int i=2;i<argc;++i){if(std::string(argv[i])=="--legacy-boundary")legacy_boundary=true;else if(std::string(argv[i])=="--legacy-hp-io")legacy_hp_io=true;else return 2;}
  auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;JS_SetMemoryLimit(r.runtime,512*1024*1024);
+ assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  CaptureLanes::Config capacity;capacity.lane_queue={2048,2*1024*1024};capacity.spill={32768,32*1024*1024};r.lanes=std::make_unique<CaptureLanes>(capacity);
  arkdps::owned_js::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},true,!legacy_hp_io);auto g=JS_GetGlobalObject(c);
  for(auto pair:std::array<std::pair<const char*,JSCFunction*>,4>{{{"print",print},{"__monotonicMs",timer},{"__ownedPut",put},{"__sealReadonlyPlans",seal_plans}}})function(c,g,pair.first,pair.second,1);

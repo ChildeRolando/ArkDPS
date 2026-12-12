@@ -61,10 +61,11 @@ struct Runtime {
     std::atomic<arkdps::capture::CaptureLanes*> ingress{nullptr};
     arkdps::capture::CaptureConfigurations configurations;
     std::uint64_t processed_ticket = 0, closed_ticket = 0, delivered_sequence = 0, published_sequence = 0;
+    std::uint64_t acknowledged_sequence = 0, queue_epoch = 1, sequence_floor = 0;
     bool replay_active = false;
     arkdps::capture::TerminalFence terminal_fence;
     arkdps::capture::CallbackTimingRegistry callback_timings;
-    JSValue prefix_projection = JS_UNDEFINED;
+    JSValue prefix_projection = JS_UNDEFINED, queue_reset = JS_UNDEFINED;
     JSValue publication_publish = JS_UNDEFINED, publication_request = JS_UNDEFINED;
     JSValue mode_state = JS_UNDEFINED, mode_install = JS_UNDEFINED, graph_retire = JS_UNDEFINED;
     std::atomic<std::uint64_t> capture_mode_epoch{0};
@@ -86,14 +87,47 @@ struct Runtime {
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
     nlohmann::json publication_failure = nullptr; // Worker-owned immutable first failure numbers.
     nlohmann::json runtime_failure = nullptr; // Worker-owned, bounded first drain failure only.
+    struct ResetFailure {unsigned stage=0,reason=0,exception_kind=0;} reset_failure;
+    nlohmann::json pending_retirement = nullptr;
     unsigned drain_stage = 0;
     bool drain_record_valid = false;
     std::uint64_t drain_ticket=0;
     unsigned drain_hook=0,drain_edge=0;
+    unsigned replay_step=0;
+    // First fault sites are replay validation (1), graph mutation (2), and
+    // provider/lease handling (3). Capture numbers before any JS allocation.
+    struct ReplayFault {
+        unsigned site=0,reason=0,checkpoint=0,owned_status=0;
+        int field=-1;
+        bool vm_failure=false;
+    } replay_fault;
+    bool replay_unsafe=false,certified_replay_failure=false,replay_vm_failure=false,replay_failure_proven=false;
+    unsigned vm_exception_kind=0,resource_abort_kind=0;
+    std::uint64_t vm_memory_bytes=0;
+    std::uint64_t resource_abort_ticket=0,resource_abort_nonce=0;
+    bool resource_abort_armed=false;
+    bool graph_candidate_rejected=false;
+    struct GraphCommit {
+        std::uint64_t configuration=0,epoch=0,revision=0,ticket=0;
+        unsigned kind=0;
+    } graph_commit;
+    std::uint64_t certified_replay_ticket=0;
+    JSValue certified_replay_error=JS_UNDEFINED;
 
     std::uint64_t published_ticket = 0;
     arkdps::capture::RecordHeader replay_header;
     JSValue replay_dispatch = JS_UNDEFINED, replay_batch = JS_UNDEFINED, batch_advance = JS_UNDEFINED;
+    JSValue resource_abort=JS_UNDEFINED;
+    JSValue retention_diagnostics=JS_UNDEFINED;
+    struct RetentionDiagnostics {
+        bool sampled=false,memory_available=false,js_available=false,pending_retirement=false;
+        std::uint64_t sample_id=0,queue_epoch=0,sampled_at_qpc=0,qpc_frequency=0,duration_us=0;
+        std::uint64_t configuration_count=0,role_count=0,receiver_count=0,replay_depth=0;
+        JSMemoryUsage memory{};
+        std::array<std::uint64_t,14> js_counts{};
+        std::uint16_t js_present=0;
+    } retention;
+    std::chrono::steady_clock::time_point next_retention_sample{};
     std::size_t deferred_record_size=0;
     std::uint64_t batch_calls=0,batch_issued=0,batch_finalized=0,batch_barriers=0,single_replayed=0;
     unsigned maximum_batch_edges=0;
@@ -127,6 +161,46 @@ struct Runtime {
 // Intentionally process-lifetime: disabled hooks can still be returning through
 // their trampolines. A transport disconnect must never free those instructions.
 Runtime& state() { static auto* value = new Runtime; return *value; }
+// Only a clean bridge receipt or an allocation failure before callback entry
+// grants this scope. Structural errors never use the reducer reset path.
+struct JavaScriptException : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+struct ReplayException : JavaScriptException {
+    using JavaScriptException::JavaScriptException;
+};
+[[noreturn]] void throw_vm_replay_exception(JSContext* context);
+void latch_vm_resource(JSContext* context,unsigned kind) noexcept;
+bool replay_integrity_clean(const Runtime& runtime) noexcept {
+    return runtime.lanes&&!runtime.replay_unsafe&&!runtime.replay_fault.site&&!runtime.graph_commit.kind
+        &&runtime.lanes->terminal_failure.load(std::memory_order_acquire)==0;
+}
+bool queue_recovery_pending(const Runtime& runtime) noexcept {
+    return runtime.initialized && runtime.fatal.empty() && !JS_IsUndefined(runtime.queue_reset)
+        && replay_integrity_clean(runtime)
+        && arkdps::capture::recoverable_queue_fault(runtime.lanes->failure.load(std::memory_order_acquire));
+}
+void append_reset_failure(nlohmann::json& diagnostic,const Runtime& runtime) noexcept {
+    if(!runtime.reset_failure.reason)return;
+    try {
+        if(!diagnostic.is_object())diagnostic={{"version",1},{"stage",11},{"cause",4},
+            {"json_exception_id",0},{"record",nullptr},{"script_lines",nlohmann::json::array()}};
+        const auto& reset=runtime.reset_failure;
+        diagnostic["reset_failure"]={{"version",1},{"stage",reset.stage},{"reason",reset.reason},
+            {"exception_kind",reset.exception_kind}};
+    } catch(...) {} // Secondary reset evidence cannot overwrite the original failure.
+}
+void remember_reset_failure(Runtime& runtime,unsigned stage,unsigned reason,unsigned kind=0) noexcept {
+    if(!runtime.reset_failure.reason)runtime.reset_failure={stage,reason,kind};
+}
+std::string queue_recovery_retry(const Runtime& runtime) {
+    auto reply=nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},
+        {"mark_retry_reason","native_queue_recovery_required"},{"native_queue_generation",runtime.queue_epoch},
+        {"native_queue_failure_code",runtime.lanes->failure.load(std::memory_order_acquire)}};
+    auto diagnostic=runtime.runtime_failure;append_reset_failure(diagnostic,runtime);
+    if(diagnostic.is_object())reply["runtime_failure"]=std::move(diagnostic);
+    return reply.dump();
+}
 std::uint64_t sampling_replay_limit(Runtime& runtime) noexcept {
     if(runtime.sampling_cut_pending) {
         const auto& cut=runtime.sampling_cut_header;
@@ -153,9 +227,10 @@ nlohmann::json runtime_replay_gap(std::string_view text,unsigned native_code=0) 
         constexpr std::string_view failed="native capture failed: code=";
         if(text.substr(0,failed.size())!=failed)return nullptr;
         text.remove_prefix(failed.size());
-        if(text.size()<4||text[0]<'1'||text[0]>'9'||
-            static_cast<unsigned>(text[0]-'0')!=native_code||text.substr(1,2)!="; ")return nullptr;
-        text.remove_prefix(3);
+        if(native_code<1||native_code>14)return nullptr;
+        const auto code=std::to_string(native_code);
+        if(text.substr(0,code.size())!=code||text.substr(code.size(),2)!="; ")return nullptr;
+        text.remove_prefix(code.size()+2);
         if(text.substr(0,prefix.size())!=prefix)return nullptr;
         text.remove_prefix(prefix.size());
     }
@@ -209,6 +284,7 @@ void remember_runtime_failure(Runtime& runtime,const std::exception* error) noex
             const char* raw=error->what();std::size_t size=0;
             if(raw)while(size<4096&&raw[size])++size;
             text.assign(raw?raw:"",size);
+            if(dynamic_cast<const JavaScriptException*>(error))cause=3;
             if(dynamic_cast<const std::bad_alloc*>(error))exception_kind=1;
             else if(text=="unprintable JavaScript exception"){cause=3;exception_kind=2;}
             if(const auto* json=dynamic_cast<const nlohmann::json::exception*>(error)) {
@@ -239,12 +315,33 @@ void remember_runtime_failure(Runtime& runtime,const std::exception* error) noex
         if(runtime.drain_record_valid) {
             record={{"ticket",std::to_string(runtime.drain_ticket)},{"hook_id",runtime.drain_hook},
                 {"edge",runtime.drain_edge}};
+            if(runtime.drain_hook<runtime.hooks.size()&&!runtime.hooks[runtime.drain_hook]->timing_name.empty())
+                record["hook"]=runtime.hooks[runtime.drain_hook]->timing_name;
         }
         runtime.runtime_failure={{"version",1},{"stage",runtime.drain_stage},{"cause",cause},
             {"json_exception_id",id},{"record",std::move(record)},{"script_lines",std::move(lines)}};
         if(exception_kind)runtime.runtime_failure["exception_kind"]=exception_kind;
+        if(runtime.replay_step)runtime.runtime_failure["replay_step"]=runtime.replay_step;
+        const auto& fault=runtime.replay_fault;
+        if(fault.site)runtime.runtime_failure["first_fault"]={{"site",fault.site},{"reason",fault.reason},
+            {"checkpoint",fault.checkpoint},{"field_id",fault.field},{"owned_status",fault.owned_status},
+            {"vm_failure",fault.vm_failure}};
+        if(runtime.replay_vm_failure||arkdps::owned_js::binding().vm_failure)runtime.runtime_failure["vm_failure"]=true;
+        const auto& owner=arkdps::owned_js::binding();const auto& provider=owner.provider_failure;
+        if(provider.operation&&provider.lease_nonce==owner.lease_nonce&&provider.ticket==runtime.replay_header.ticket
+                &&(!runtime.drain_record_valid||provider.ticket==runtime.drain_ticket)) {
+            runtime.runtime_failure["provider_failure"]={{"version",1},{"exception_kind",provider.exception_kind},
+                {"ticket",std::to_string(provider.ticket)},{"lease_nonce",std::to_string(provider.lease_nonce)},
+                {"operation",provider.operation}};
+            if(provider.exception_kind&&provider.memory_available)
+                runtime.runtime_failure["provider_failure"]["malloc_size"]=provider.malloc_size;
+        }
+        if(runtime.vm_exception_kind>=1&&runtime.vm_exception_kind<=2)runtime.runtime_failure["vm_exception_kind"]=runtime.vm_exception_kind;
+        if(runtime.vm_exception_kind>=1&&runtime.vm_exception_kind<=2)runtime.runtime_failure["vm_memory_bytes"]=runtime.vm_memory_bytes;
         const auto native_code=runtime.lanes?runtime.lanes->failure.load(std::memory_order_acquire):0;
-        if(native_code>=1&&native_code<=9)runtime.runtime_failure["native_failure_code"]=native_code;
+        if(native_code>=1&&native_code<=14)runtime.runtime_failure["native_failure_code"]=native_code;
+        const auto terminal=runtime.lanes?runtime.lanes->terminal_failure.load(std::memory_order_acquire):0;
+        if(terminal)runtime.runtime_failure["terminal_failure_code"]=terminal;
         auto gap=runtime_replay_gap(text,native_code);
         if(gap.is_object()&&runtime.drain_record_valid&&
            gap.at("ticket")==std::to_string(runtime.drain_ticket)&&
@@ -333,8 +430,10 @@ public:
         if(queued)enqueued_=sizeof(arkdps::capture::RecordHeader)+parents*sizeof(arkdps::capture::ParentCheckpoint)
             +snapshot.segment_count*sizeof(arkdps::capture::Segment)+snapshot.field_count*sizeof(arkdps::capture::FieldState)+snapshot.byte_count;
     }
-    ~CallbackTimer(){
+    ~CallbackTimer(){finish();}
+    void finish() noexcept {
         if(!start_ || !bound_)return;
+        bound_=false;
         const auto end=ticks_now();
         state().callback_timings.cell(index_,hook_,leave_).record(generation_,end>=start_?end-start_:0,
             reads_+extra_reads_,bytes_+extra_bytes_,enqueued_,dropped_);
@@ -467,21 +566,75 @@ nlohmann::json timing_snapshot() {
 std::string string(JSContext* context, JSValueConst value) {
     const char* text = JS_ToCString(context, value);
     if (!text) throw std::runtime_error("JavaScript string conversion failed");
-    const std::string result(text);
-    JS_FreeCString(context, text);
-    return result;
+    try {
+        const std::string result(text);
+        JS_FreeCString(context, text);
+        return result;
+    } catch (...) {JS_FreeCString(context,text);throw;}
+}
+std::string exception_value(JSContext* context,JSValueConst value) {
+    // Error data properties are inert. Never coerce an arbitrary thrown object
+    // or invoke its stack getter while deciding whether recovery is safe.
+    std::string result;
+    if(JS_IsError(context,value)) {
+        for(const char* property:{"message","stack"}) {
+            const auto atom=JS_NewAtom(context,property);
+            if(atom==JS_ATOM_NULL)break;
+            JSPropertyDescriptor descriptor{};
+            const int found=JS_GetOwnProperty(context,&descriptor,value,atom);
+            JS_FreeAtom(context,atom);
+            if(found==1) {
+                if(!(descriptor.flags&JS_PROP_GETSET)&&JS_IsString(descriptor.value)) {
+                    try {
+                        auto text=string(context,descriptor.value);
+                        if(!text.empty())result+=(result.empty()?"Error: ":"\n")+text;
+                    } catch (...) {}
+                }
+                JS_FreeValue(context,descriptor.value);
+                JS_FreeValue(context,descriptor.getter);JS_FreeValue(context,descriptor.setter);
+            }
+        }
+    } else if(!JS_IsObject(value)&&!JS_IsException(value)) {
+        try {result=string(context,value);} catch (...) {}
+    }
+    if(JS_HasException(context))JS_FreeValue(context,JS_GetException(context));
+    return result.empty()?"unprintable JavaScript exception":result;
 }
 std::string exception(JSContext* context) {
-    const auto value = JS_GetException(context);
-    std::string result;
+    const auto value=JS_GetException(context);
     try {
-        result = string(context, value);
-        const auto stack = JS_GetPropertyStr(context, value, "stack");
-        if (!JS_IsUndefined(stack)) result += "\n" + string(context, stack);
-        JS_FreeValue(context, stack);
-    } catch (...) { result = "unprintable JavaScript exception"; }
-    JS_FreeValue(context, value);
-    return result;
+        auto result=exception_value(context,value);
+        JS_FreeValue(context,value);return result;
+    } catch (...) { JS_FreeValue(context,value);throw; }
+}
+void latch_vm_resource(JSContext* context,unsigned kind) noexcept {
+    auto& runtime=state();
+    if(!runtime.vm_exception_kind) {
+        JSMemoryUsage usage{};JS_ComputeMemoryUsage(JS_GetRuntime(context),&usage);
+        runtime.vm_exception_kind=kind;
+        runtime.vm_memory_bytes=usage.malloc_size>=0?static_cast<std::uint64_t>(usage.malloc_size):0;
+    }
+    if(!runtime.resource_abort_kind) {
+        const auto& owner=arkdps::owned_js::binding();
+        runtime.resource_abort_ticket=owner.active?owner.ticket:runtime.drain_ticket;
+        runtime.resource_abort_nonce=owner.lease_nonce;
+    }
+    runtime.resource_abort_kind=kind;runtime.replay_failure_proven=true;runtime.replay_vm_failure=true;
+}
+[[noreturn]] void throw_vm_replay_exception(JSContext* context) {
+    const auto value=JS_GetException(context);
+    const auto kind=JS_ArkDpsResourceErrorKind(context,value);
+    auto& runtime=state();
+    const bool clean=replay_integrity_clean(runtime);
+    if(kind>=1&&kind<=2&&clean) {
+        latch_vm_resource(context,static_cast<unsigned>(kind));
+    }
+    std::string message;
+    try{message=exception_value(context,value);}catch(...){JS_FreeValue(context,value);throw;}
+    JS_FreeValue(context,value);
+    if(kind>=1&&kind<=2&&clean)throw ReplayException(message);
+    runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
+    throw JavaScriptException(message);
 }
 void disable_hooks() noexcept {
     for (const auto& hook : state().hooks) {
@@ -492,6 +645,9 @@ void disable_hooks() noexcept {
 void fail(const std::string& message) noexcept {
     auto& runtime = state();
     try { if (runtime.fatal.empty()) runtime.fatal = message; } catch (...) {}
+    if(runtime.context)JS_FreeValue(runtime.context,runtime.certified_replay_error);
+    runtime.certified_replay_error=JS_UNDEFINED;runtime.certified_replay_failure=false;
+    runtime.certified_replay_ticket=0;
     // Do not suspend threads from inside a callback. Queue disables; the next
     // pipe operation applies them after releasing the JS lock.
     for (const auto& hook : runtime.hooks) MH_QueueDisableHook(hook->address);
@@ -669,29 +825,79 @@ JSValue js_capture_capabilities(JSContext* c, JSValueConst, int, JSValueConst*) 
     const auto text=arkdps::capture::capture_capabilities(true).dump();
     return JS_ParseJSON(c,text.data(),text.size(),"native-capture-capabilities.json");
 }
-JSValue js_publish_scope(JSContext* c, JSValueConst, int count, JSValueConst* args) {
+bool publication_resource_error(JSContext* context,JSValueConst value);
+JSValue publish_graph_js(JSContext* c,int count,JSValueConst* args,bool publication) {
     return guarded(c,[&] {
-        if (count!=1) throw std::runtime_error("capture scope publication requires one graph");
-        auto encoded=JS_JSONStringify(c,args[0],JS_UNDEFINED,JS_UNDEFINED);
-        if (JS_IsException(encoded)) throw std::runtime_error(exception(c));
-        std::string text;
-        try { text=string(c,encoded); } catch (...) { JS_FreeValue(c,encoded); throw; }
-        JS_FreeValue(c,encoded);
-        state().configurations.publish(nlohmann::json::parse(text),false);
-        return JS_UNDEFINED;
+        auto& runtime=state();runtime.graph_candidate_rejected=false;
+        if(runtime.replay_active&&runtime.graph_commit.kind) {
+            runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
+            throw std::runtime_error("previous capture graph commit is unconfirmed");
+        }
+        bool have_epoch=false;std::uint64_t epoch=0;
+        const arkdps::capture::CaptureConfiguration* previous=nullptr;
+        try {
+            if(count!=1)throw std::runtime_error("capture graph publication requires one graph");
+            auto encoded=JS_JSONStringify(c,args[0],JS_UNDEFINED,JS_UNDEFINED);
+            if(JS_IsException(encoded)) {
+                const auto value=JS_GetException(c);
+                if(publication_resource_error(c,value)) {
+                    runtime.graph_candidate_rejected=true;runtime.replay_vm_failure=true;
+                }
+                if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+                return JS_Throw(c,value);
+            }
+            std::string text;
+            try{text=string(c,encoded);}catch(...){JS_FreeValue(c,encoded);throw;}
+            JS_FreeValue(c,encoded);
+            const auto graph=nlohmann::json::parse(text);
+            epoch=arkdps::capture::plan_uint(graph.at("mode_epoch"),arkdps::capture::capture_mode_slots-1);
+            previous=runtime.configurations.pin(epoch);have_epoch=true;
+            runtime.configurations.publish(graph,publication);
+            if(runtime.replay_active) {
+                const auto* committed=runtime.configurations.pin(epoch);
+                const auto* component=publication?committed->publication.get():committed->scope.get();
+                runtime.graph_commit={committed->id,epoch,component->revision,runtime.replay_header.ticket,publication?2u:1u};
+            }
+            return JS_UNDEFINED;
+        } catch(const std::bad_alloc&) {
+            if(!have_epoch||runtime.configurations.pin(epoch)==previous) {
+                runtime.graph_candidate_rejected=true;runtime.replay_vm_failure=true;
+            }
+            throw;
+        }
     });
 }
-JSValue js_publish_publication(JSContext* c, JSValueConst, int count, JSValueConst* args) {
-    return guarded(c,[&] {
-        if (count!=1) throw std::runtime_error("capture publication requires one graph");
-        auto encoded=JS_JSONStringify(c,args[0],JS_UNDEFINED,JS_UNDEFINED);
-        if (JS_IsException(encoded)) throw std::runtime_error(exception(c));
-        std::string text;
-        try { text=string(c,encoded); } catch (...) { JS_FreeValue(c,encoded); throw; }
-        JS_FreeValue(c,encoded);
-        state().configurations.publish(nlohmann::json::parse(text),true);
-        return JS_UNDEFINED;
-    });
+JSValue js_publish_scope(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    return publish_graph_js(c,count,args,false);
+}
+JSValue js_publish_publication(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    return publish_graph_js(c,count,args,true);
+}
+JSValue js_graph_candidate_rejected(JSContext*,JSValueConst,int,JSValueConst*) {
+    auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+    if(!runtime.graph_candidate_rejected||!runtime.replay_active||!runtime.replay_unsafe||!owner.active
+            ||owner.ticket!=runtime.replay_header.ticket
+            ||runtime.lanes->terminal_failure.load(std::memory_order_acquire))return JS_FALSE;
+    runtime.graph_candidate_rejected=false;runtime.replay_unsafe=false;return JS_TRUE;
+}
+JSValue js_confirm_graph_commit(JSContext*,JSValueConst,int count,JSValueConst* args) {
+    auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+    if(count!=3||!JS_IsNumber(args[0])||!JS_IsNumber(args[1])||!JS_IsNumber(args[2]))return JS_FALSE;
+    double kind=0,epoch=0,revision=0;
+    JS_ToFloat64(runtime.context,&kind,args[0]);JS_ToFloat64(runtime.context,&epoch,args[1]);JS_ToFloat64(runtime.context,&revision,args[2]);
+    if((kind!=1&&kind!=2)||!std::isfinite(epoch)||epoch<0||epoch>=arkdps::capture::capture_mode_slots||epoch!=std::floor(epoch)
+            ||!std::isfinite(revision)||revision<1||revision>9007199254740991.0||revision!=std::floor(revision))return JS_FALSE;
+    const auto* config=runtime.configurations.pin(static_cast<std::uint64_t>(epoch));
+    const auto* graph=config?(kind==1?config->scope.get():config->publication.get()):nullptr;
+    if(!graph||graph->revision!=static_cast<std::uint64_t>(revision)
+            ||runtime.lanes->terminal_failure.load(std::memory_order_acquire))return JS_FALSE;
+    if(!runtime.replay_active)return JS_TRUE;
+    const auto& pending=runtime.graph_commit;
+    if(!runtime.replay_unsafe||!owner.active||owner.ticket!=runtime.replay_header.ticket
+            ||pending.ticket!=owner.ticket||pending.configuration!=config->id
+            ||pending.kind!=static_cast<unsigned>(kind)||pending.epoch!=static_cast<std::uint64_t>(epoch)
+            ||pending.revision!=static_cast<std::uint64_t>(revision))return JS_FALSE;
+    runtime.graph_commit={};runtime.graph_candidate_rejected=false;runtime.replay_unsafe=false;return JS_TRUE;
 }
 JSValue js_attach(JSContext* c, JSValueConst, int count, JSValueConst* args) {
     return guarded(c, [&] {
@@ -780,10 +986,85 @@ JSValue js_active(JSContext* c, JSValueConst, int, JSValueConst*) {
     auto& runtime=state();
     return JS_NewUint32(c, runtime.replay_active ? runtime.replay_header.active : runtime.active.load());
 }
+JSValue js_mark_replay_structural(JSContext*,JSValueConst,int count,JSValueConst* args) {
+    auto& runtime=state();
+    if(runtime.replay_active) {
+        if(!runtime.replay_fault.site&&count==4
+                &&JS_VALUE_GET_TAG(args[0])==JS_TAG_INT&&JS_VALUE_GET_TAG(args[1])==JS_TAG_INT
+                &&JS_VALUE_GET_TAG(args[2])==JS_TAG_INT&&JS_VALUE_GET_TAG(args[3])==JS_TAG_INT) {
+            const int site=JS_VALUE_GET_INT(args[0]),reason=JS_VALUE_GET_INT(args[1]);
+            const int checkpoint=JS_VALUE_GET_INT(args[2]),field=JS_VALUE_GET_INT(args[3]);
+            if(site>=1&&site<=3&&reason>=0&&reason<=31&&checkpoint>=0&&checkpoint<=65535&&field>=-1&&field<=65535) {
+                const auto& owner=arkdps::owned_js::binding();
+                runtime.replay_fault={static_cast<unsigned>(site),static_cast<unsigned>(reason),
+                    static_cast<unsigned>(checkpoint),static_cast<unsigned>(owner.error),field,owner.vm_failure};
+            }
+        }
+        runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
+    }
+    return JS_UNDEFINED;
+}
+JSValue js_replay_vm_failure(JSContext*,JSValueConst,int,JSValueConst*) {
+    auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+    const bool failed=runtime.replay_active&&owner.active&&owner.vm_failure
+        &&owner.ticket==runtime.replay_header.ticket&&owner.roles==&runtime.configurations.roles
+        &&!arkdps::capture::OwnedReplayView::structural(owner.error)&&replay_integrity_clean(runtime);
+    if(failed)runtime.replay_vm_failure=true;
+    return JS_NewBool(runtime.context,failed);
+}
+JSValue js_replay_vm_call_failure(JSContext*,JSValueConst,int,JSValueConst*) {
+    auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+    const auto failure=runtime.lanes->failure.load(std::memory_order_acquire);
+    return JS_NewBool(runtime.context,runtime.replay_active&&owner.active&&owner.vm_failure&&owner.js_exception
+        &&owner.ticket==runtime.replay_header.ticket
+        &&runtime.lanes->terminal_failure.load(std::memory_order_acquire)==0
+        &&(!failure||arkdps::capture::recoverable_queue_fault(failure)));
+}
+JSValue js_replay_disallow_recovery(JSContext*,JSValueConst,int,JSValueConst*) {
+    if(state().replay_active)state().replay_unsafe=true;
+    return JS_UNDEFINED;
+}
+JSValue js_replay_resource_abort_allowed(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    const auto& runtime=state();
+    const auto& owner=arkdps::owned_js::binding();
+    const bool allowed=count==1&&runtime.resource_abort_armed&&runtime.resource_abort_kind>=1&&runtime.resource_abort_kind<=2
+        &&queue_recovery_pending(runtime)&&runtime.lanes->calls_quiescent()
+        &&!runtime.replay_active&&!owner.active&&runtime.resource_abort_nonce==owner.lease_nonce;
+    if(!allowed)return JS_FALSE;
+    if(JS_IsNull(args[0]))return JS_TRUE;
+    if(!JS_IsString(args[0]))return JS_FALSE;
+    std::size_t length=0;const auto* text=JS_ToCStringLen(c,&length,args[0]);
+    if(!text)return JS_EXCEPTION;
+    char digits[32];auto* cursor=digits+sizeof digits;auto ticket=runtime.resource_abort_ticket;
+    do{*--cursor=static_cast<char>('0'+ticket%10);ticket/=10;}while(ticket);
+    const bool exact=length==static_cast<std::size_t>(digits+sizeof digits-cursor)&&std::memcmp(text,cursor,length)==0;
+    JS_FreeCString(c,text);return JS_NewBool(c,exact);
+}
+JSValue js_certify_replay_failure(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+    const auto failure=runtime.lanes->failure.load(std::memory_order_acquire);
+    if(count!=1||!runtime.replay_active||runtime.replay_unsafe||!owner.active
+            ||owner.ticket!=runtime.replay_header.ticket
+            ||arkdps::capture::OwnedReplayView::structural(owner.error)
+            ||(failure&&!arkdps::capture::recoverable_queue_fault(failure))
+            ||runtime.lanes->terminal_failure.load(std::memory_order_acquire))return JS_FALSE;
+    JS_FreeValue(c,runtime.certified_replay_error);
+    runtime.certified_replay_error=JS_DupValue(c,args[0]);
+    runtime.certified_replay_ticket=owner.ticket;runtime.certified_replay_failure=true;
+    runtime.replay_vm_failure=runtime.replay_vm_failure||owner.vm_failure;
+    return JS_TRUE;
+}
 JSValue js_replay_healthy(JSContext* c, JSValueConst, int, JSValueConst*) {
     auto& runtime=state();++runtime.replay_health_calls;
     return JS_NewBool(c,runtime.replay_active && arkdps::owned_js::binding().active
         && runtime.lanes->failure.load(std::memory_order_acquire)==0);
+}
+JSValue js_queue_retention_exhausted(JSContext* c,JSValueConst,int,JSValueConst*) {
+    auto& runtime=state();
+    if(!runtime.initialized||!runtime.replay_active||!runtime.fatal.empty()||JS_IsUndefined(runtime.queue_reset))
+        return JS_FALSE;
+    runtime.lanes->poison(arkdps::capture::LaneFault::retention_full);
+    return JS_NewBool(c,queue_recovery_pending(runtime));
 }
 JSValue js_sampling_checkpoint(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     auto& r=state();const auto& owner=arkdps::owned_js::binding();
@@ -825,6 +1106,38 @@ void install_mode_state(const nlohmann::json& mode) {
     // this epoch. No game thread waits for the worker or changes an old epoch.
     runtime.capture_mode_epoch.store(epoch,std::memory_order_release);
 }
+JSValue own_data_property(JSContext* context,JSValueConst object,JSAtom key) {
+    JSPropertyDescriptor descriptor{};
+    if(JS_GetOwnProperty(context,&descriptor,object,key)!=1)return JS_UNDEFINED;
+    const bool data=(descriptor.flags&JS_PROP_GETSET)==0;
+    auto value=data?descriptor.value:JS_UNDEFINED;
+    if(!data)JS_FreeValue(context,descriptor.value);
+    JS_FreeValue(context,descriptor.getter);JS_FreeValue(context,descriptor.setter);
+    return value;
+}
+bool publication_resource_error(JSContext* context,JSValueConst value) {
+    const auto kind=JS_ArkDpsResourceErrorKind(context,value);
+    return kind==1||kind==2;
+}
+JSValue js_publication_resource_failure(JSContext* context,JSValueConst,int count,JSValueConst* args) {
+    if(count!=1||!publication_resource_error(context,args[0]))return JS_FALSE;
+    return JS_TRUE;
+}
+bool retry_publication_exception(Runtime& runtime,const char* reason="sampling_publication_resource_unavailable") {
+    auto* context=runtime.context;
+    if(!JS_HasException(context))throw std::runtime_error("publication exception lacks VM evidence");
+    const auto value=JS_GetException(context);
+    if(publication_resource_error(context,value)&&runtime.fatal.empty()
+            &&runtime.lanes->terminal_failure.load(std::memory_order_acquire)==0) {
+        JS_FreeValue(context,value);
+        if(JS_HasException(context))JS_FreeValue(context,JS_GetException(context));
+        if(reason)runtime.sampling_retry_reason=reason;
+        return true;
+    }
+    std::string message;
+    try{message=exception_value(context,value);}catch(...){JS_FreeValue(context,value);throw;}
+    JS_FreeValue(context,value);throw JavaScriptException(message);
+}
 void configure_mode(const nlohmann::json& command) {
     if (!command.contains("autochess_enabled")) return;
     auto& runtime=state(); auto* c=runtime.context;
@@ -834,47 +1147,118 @@ void configure_mode(const nlohmann::json& command) {
     if (!JS_IsFunction(c,runtime.mode_install) || runtime.desired_mode<0)
         throw std::runtime_error("native immutable capture mode control unavailable");
     const auto current=runtime.capture_mode_epoch.load(std::memory_order_acquire);
-    if (current+1>=arkdps::capture::capture_mode_slots)
+    if (current>=arkdps::capture::capture_mode_slots-1)
         throw std::runtime_error("native capture mode epoch budget exceeded");
-    if (current>=9007199254740991ULL) throw std::runtime_error("native capture mode epoch exhausted");
+    const auto target=current+1;
+    std::array<JSAtom,3> keys{{JS_NewAtom(c,"version"),JS_NewAtom(c,"mode_epoch"),JS_NewAtom(c,"desired_mode_bit")}};
     auto barrier=JS_NewObject(c);
-    JS_SetPropertyStr(c,barrier,"version",JS_NewInt32(c,1));
-    JS_SetPropertyStr(c,barrier,"mode_epoch",JS_NewInt64(c,current+1));
+    bool prepared=!JS_IsException(barrier);
+    if(prepared)prepared=JS_SetPropertyStr(c,barrier,"version",JS_NewInt32(c,1))>=0
+        &&JS_SetPropertyStr(c,barrier,"mode_epoch",JS_NewInt64(c,target))>=0;
+    for(const auto key:keys)prepared=prepared&&key!=JS_ATOM_NULL;
+    if(!prepared) {
+        for(const auto key:keys)JS_FreeAtom(c,key);
+        JS_FreeValue(c,barrier);throw JavaScriptException(exception(c));
+    }
     std::array<JSValue,2> arguments{{JS_NewBool(c,desired!=0),barrier}};
     auto answer=JS_Call(c,runtime.mode_install,JS_UNDEFINED,arguments.size(),arguments.data());
-    for (auto argument : arguments) JS_FreeValue(c,argument);
-    if (JS_IsException(answer)) throw std::runtime_error(exception(c));
-    nlohmann::json state;
-    try { state=json_value(c,answer); } catch (...) { JS_FreeValue(c,answer); throw; }
-    JS_FreeValue(c,answer);
-    if (arkdps::capture::plan_uint(state.at("mode_epoch"),9007199254740991ULL)!=current+1
-        || state.at("desired_mode")!=(desired ? "all" : "local"))
+    JS_FreeValue(c,barrier);
+    if(JS_IsException(answer)) {
+        runtime.configurations.discard_unpublished_epoch(target);
+        for(const auto key:keys)JS_FreeAtom(c,key);
+        throw JavaScriptException(exception(c));
+    }
+    // Keys and reply storage were allocated before JS committed its history.
+    // Read only inert own values, then commit the producer epoch without JSON
+    // encoding/parsing or allocation after the JS transaction has succeeded.
+    const auto version=own_data_property(c,answer,keys[0]);
+    const auto epoch=own_data_property(c,answer,keys[1]);
+    const auto mode=own_data_property(c,answer,keys[2]);
+    const bool valid=JS_VALUE_GET_TAG(version)==JS_TAG_INT&&JS_VALUE_GET_INT(version)==1
+        &&JS_VALUE_GET_TAG(epoch)==JS_TAG_INT&&static_cast<std::uint64_t>(JS_VALUE_GET_INT(epoch))==target
+        &&JS_VALUE_GET_TAG(mode)==JS_TAG_INT&&JS_VALUE_GET_INT(mode)==desired;
+    JS_FreeValue(c,version);JS_FreeValue(c,epoch);JS_FreeValue(c,mode);JS_FreeValue(c,answer);
+    for(const auto key:keys)JS_FreeAtom(c,key);
+    if(!valid) {
+        if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+        runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
+        fail("native capture mode installation mismatch");
         throw std::runtime_error("native capture mode installation mismatch");
-    install_mode_state(state);
+    }
+    runtime.desired_mode=desired;
+    runtime.capture_mode_epoch.store(target,std::memory_order_release);
 }
 
 struct PreparedReplay {
     const std::byte* bytes;arkdps::capture::RecordHeader header;Hook* hook;
     std::size_t segment_start,field_start;const std::byte* payload;
     std::array<JSValue,9> arguments;bool direct=false;
+    std::uint64_t lease_nonce=0;
 };
+bool exact_replay_resource_boundary(const PreparedReplay& item,bool require_packet) noexcept {
+    using namespace arkdps::capture;
+    const auto& runtime=state();const auto& owner=arkdps::owned_js::binding();const auto& h=item.header;
+    const auto* config=runtime.configurations.find(h.configuration_id);
+    const auto failure=runtime.lanes->failure.load(std::memory_order_acquire);
+    if(!runtime.replay_active||!owner.active||!item.lease_nonce||owner.lease_nonce!=item.lease_nonce
+            ||owner.ticket!=h.ticket||owner.roles!=&runtime.configurations.roles
+            ||owner.hp_plan!=&item.hook->capture_plan||owner.hp_phase!=h.phase||owner.hp_root!=h.args[0]
+            ||owner.hp_checkpoint!=h.checkpoint||owner.hp_mode!=h.mode_epoch
+            ||owner.configuration!=config||(h.configuration_id&&!config)
+            ||((h.scope_revision||h.publication_revision)&&!config)||(config&&config->mode_epoch!=h.mode_epoch)
+            ||owner.scope_revision!=h.scope_revision||owner.publication_revision!=h.publication_revision
+            ||owner.graph_mode!=h.mode_epoch||owner.graph_checkpoint!=h.checkpoint||owner.concurrent!=h.capture_concurrent
+            ||static_cast<unsigned>(owner.error)>10||OwnedReplayView::structural(owner.error)
+            ||runtime.replay_header.ticket!=h.ticket||runtime.replay_header.hook_id!=h.hook_id
+            ||runtime.replay_header.phase!=h.phase||runtime.replay_header.mode_epoch!=h.mode_epoch
+            ||runtime.replay_header.checkpoint!=h.checkpoint||runtime.replay_header.configuration_id!=h.configuration_id
+            ||runtime.replay_unsafe||runtime.replay_fault.site||runtime.graph_commit.kind
+            ||runtime.lanes->terminal_failure.load(std::memory_order_acquire)
+            ||(failure&&!recoverable_queue_fault(failure)))return false;
+    if(h.scope_revision&&(!config->scope||config->scope->revision!=h.scope_revision))return false;
+    if(h.publication_revision&&(!config->publication||config->publication->revision!=h.publication_revision))return false;
+    return !require_packet||!item.direct||(owner.hp_issued&&owner.hp_packet_context==runtime.context
+        &&owner.hp_packet_plan==&item.hook->capture_plan&&owner.hp_packet_nonce==item.lease_nonce
+        &&owner.hp_packet_ticket==h.ticket&&owner.hp_packet_phase==h.phase&&owner.hp_packet_root==h.args[0]
+        &&owner.hp_packet_checkpoint==h.checkpoint&&owner.hp_packet_mode==h.mode_epoch
+        &&owner.hp_packet_configuration==config&&owner.hp_packet_configuration_id==h.configuration_id
+        &&owner.hp_packet_scope==h.scope_revision&&owner.hp_packet_publication==h.publication_revision);
+}
+bool pending_replay_resource(JSContext* c,const PreparedReplay& item,bool require_packet) {
+    const bool pending=JS_HasException(c);
+    auto value=JS_GetException(c);
+    const auto kind=JS_ArkDpsResourceErrorKind(c,value);
+    const bool exact=kind>=1&&kind<=2&&exact_replay_resource_boundary(item,require_packet);
+    if(exact)latch_vm_resource(c,static_cast<unsigned>(kind));
+    if(pending)JS_Throw(c,value);else JS_FreeValue(c,value);
+    return exact;
+}
 arkdps::capture::RecordHeader decode_replay_record_header(const std::byte* bytes,std::size_t length,std::uint64_t expected_ticket) {
     using namespace arkdps::capture;auto& runtime=state();
     RecordHeader header;
-    if (length<sizeof header) throw std::runtime_error("short native capture header");
+    if (length<sizeof header) {runtime.lanes->poison(LaneFault::replay_structure);throw std::runtime_error("short native capture header");}
     std::memcpy(&header,bytes,sizeof header);
     const auto required=sizeof header+header.parent_checkpoint_count*sizeof(ParentCheckpoint)+header.segment_count*sizeof(Segment)+header.field_count*sizeof(FieldState)+header.byte_count;
     if (header.parent_checkpoint_count>invocation_depth || header.lane>=lane_count || !header.depth || header.depth>invocation_depth
         || header.hook_id>=runtime.hooks.size() || header.segment_count>max_segments
         || header.field_count>max_fields || header.byte_count>max_bytes || length!=required
         || header.ticket!=expected_ticket || (header.phase!=Phase::entry && header.phase!=Phase::leave))
-        throw std::runtime_error("invalid native capture record");
-    if (structural_error(header.error)) throw std::runtime_error("native capture batch has a structural failure");
+        {runtime.lanes->poison(LaneFault::replay_structure);throw std::runtime_error("invalid native capture record");}
+    if (structural_error(header.error)) {runtime.lanes->poison(LaneFault::replay_structure);throw std::runtime_error("native capture batch has a structural failure");}
     return header;
+}
+void clear_replay_failure(Runtime& runtime) {
+    arkdps::owned_js::binding().provider_failure={};
+    JS_FreeValue(runtime.context,runtime.certified_replay_error);
+    runtime.certified_replay_error=JS_UNDEFINED;runtime.certified_replay_failure=false;
+    runtime.certified_replay_ticket=0;runtime.replay_unsafe=false;runtime.replay_vm_failure=false;
+    runtime.replay_fault={};runtime.graph_candidate_rejected=false;runtime.graph_commit={};runtime.replay_failure_proven=false;
+    runtime.vm_exception_kind=0;runtime.vm_memory_bytes=0;
 }
 PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,JSValueConst batch_header=JS_UNDEFINED) {
     using namespace arkdps::capture;
     auto& runtime=state(); auto* c=runtime.context;
+    clear_replay_failure(runtime);
     const auto header=decode_replay_record_header(bytes,length,runtime.processed_ticket+1);
     runtime.drain_ticket=header.ticket;runtime.drain_hook=header.hook_id;
     runtime.drain_edge=static_cast<unsigned>(header.phase);runtime.drain_record_valid=true;
@@ -883,13 +1267,30 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
     auto& call=runtime.receivers[header.lane][header.depth-1];
     if (header.phase==Phase::entry) {
         if (header.depth!=depth+1 || call.id || header.parent!=(depth ? runtime.receivers[header.lane][depth-1].id : 0))
-            throw std::runtime_error("native capture parent/entry topology mismatch");
+            {runtime.lanes->poison(LaneFault::replay_structure);throw std::runtime_error("native capture parent/entry topology mismatch");}
         call.id=header.invocation; call.hook=hook; ++depth;
     } else if (header.depth!=depth || call.id!=header.invocation || call.hook!=hook
                || header.parent!=(depth>1 ? runtime.receivers[header.lane][depth-2].id : 0))
-        throw std::runtime_error("native capture leave topology mismatch");
-    if(header.phase==Phase::leave && call.planned_hp_omission && JS_IsUndefined(call.receiver))
+        {runtime.lanes->poison(LaneFault::replay_structure);throw std::runtime_error("native capture leave topology mismatch");}
+    const auto segment_start=sizeof header+header.parent_checkpoint_count*sizeof(ParentCheckpoint);
+    const auto field_start=segment_start+header.segment_count*sizeof(Segment);
+    const auto payload=bytes+field_start+header.field_count*sizeof(FieldState);
+    const auto view_error=arkdps::owned_js::begin(bytes+segment_start,header.segment_count,
+        bytes+field_start,header.field_count,payload,header.byte_count,
+        runtime.configurations.roles,header.ticket,header.error,header.capture_concurrent);
+    arkdps::owned_js::bind_hp_observation(&hook->capture_plan,header.phase,header.args[0],header.checkpoint,header.mode_epoch);
+    arkdps::owned_js::bind_graphs(runtime.configurations.find(header.configuration_id),header.scope_revision,header.publication_revision,header.mode_epoch,header.checkpoint);
+    if (view_error!=Error::ok)throw std::runtime_error("native owned view rejected structural capture");
+    runtime.replay_header=header;runtime.replay_active=true;
+    const auto nonce=arkdps::owned_js::binding().lease_nonce;
+    const PreparedReplay resource_item{bytes,header,hook,segment_start,field_start,payload,{},false,nonce};
+    if(header.phase==Phase::leave && call.planned_hp_omission && JS_IsUndefined(call.receiver)) {
         call.receiver=JS_NewObject(c); // Only an actual publication needs JS.
+        if(JS_IsException(call.receiver)) {
+            if(pending_replay_resource(c,resource_item,false))throw_vm_replay_exception(c);
+            throw JavaScriptException(exception(c));
+        }
+    }
     // Copy a small worker-owned header once. The JS record decodes only the
     // properties a real callback reads; it never consults a later native lease.
     constexpr unsigned header_words=22;
@@ -918,17 +1319,10 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
         if(!target||capacity!=176||parent_bytes)throw std::runtime_error("invalid bounded batch header storage");
         std::memcpy(target,packed.data(),176);packed_bytes=JS_DupValue(c,batch_header);
     }
-    if (JS_IsException(packed_bytes)) throw std::runtime_error(exception(c));
-    const auto segment_start=sizeof header+header.parent_checkpoint_count*sizeof(ParentCheckpoint);
-    const auto field_start=segment_start+header.segment_count*sizeof(Segment);
-    const auto payload=bytes+field_start+header.field_count*sizeof(FieldState);
-    const auto view_error=arkdps::owned_js::begin(bytes+segment_start,header.segment_count,
-        bytes+field_start,header.field_count,payload,header.byte_count,
-        runtime.configurations.roles,header.ticket,header.error,header.capture_concurrent);
-    arkdps::owned_js::bind_hp_observation(&hook->capture_plan,header.phase,header.args[0],header.checkpoint,header.mode_epoch);
-    arkdps::owned_js::bind_graphs(runtime.configurations.find(header.configuration_id),header.scope_revision,header.publication_revision,header.mode_epoch,header.checkpoint);
-    if (view_error!=Error::ok) {JS_FreeValue(c,packed_bytes);throw std::runtime_error("native owned view rejected structural capture");}
-    runtime.replay_header=header; runtime.replay_active=true;
+    if (JS_IsException(packed_bytes)) {
+        if(pending_replay_resource(c,resource_item,false))throw_vm_replay_exception(c);
+        throw JavaScriptException(exception(c));
+    }
     // Only the ordinary, non-nested HP path can bypass generic arguments.
     // Publication/cold/parent/concurrent edges retain the complete old wrapper.
     const bool direct=direct_hp_reason(hook->capture_plan,header,
@@ -944,7 +1338,7 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
         JS_NewUint32(c,header.arg_mask),header.projection_candidate && header.closed_after ? runtime.prefix_projection : JS_UNDEFINED,
         raw_return_address,prepared,direct ? hook->direct_contract : JS_UNDEFINED}};
     if(!JS_IsUndefined(batch_header)&&!direct)throw std::runtime_error("complex record crossed bounded batch barrier");
-    return PreparedReplay{bytes,header,hook,segment_start,field_start,payload,dispatch_args,direct};
+    return PreparedReplay{bytes,header,hook,segment_start,field_start,payload,dispatch_args,direct,nonce};
 }
 bool replay_arguments_valid(const PreparedReplay& item) {
     const auto& args=item.arguments;
@@ -1003,6 +1397,12 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
     auto& runtime=state();auto* c=runtime.context;const auto& header=item.header;auto* hook=item.hook;
     auto& depth=runtime.replay_depth[header.lane];auto& call=runtime.receivers[header.lane][header.depth-1];
     const auto* bytes=item.bytes;const auto segment_start=item.segment_start,field_start=item.field_start;const auto* payload=item.payload;
+    runtime.replay_vm_failure=runtime.replay_vm_failure||arkdps::owned_js::binding().vm_failure;
+    if(!JS_IsException(answer)&&JS_IsArray(c,answer)==1) {
+        auto structural=JS_GetPropertyUint32(c,answer,7);
+        if(JS_IsBool(structural)&&JS_ToBool(c,structural))runtime.lanes->poison(LaneFault::replay_structure);
+        JS_FreeValue(c,structural);
+    }
     if(controlled){
         ++runtime.controlled_finish_checks;
         const auto& owner=arkdps::owned_js::binding();
@@ -1025,6 +1425,13 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
             && runtime.replay_header.phase==header.phase;
         if(!valid)runtime.lanes->poison(LaneFault::replay_structure);
     }
+    if(!replay_integrity_clean(runtime))runtime.lanes->poison(LaneFault::replay_structure);
+    if(JS_IsException(answer)&&!(runtime.certified_replay_failure&&runtime.certified_replay_ticket==header.ticket)) {
+        if(pending_replay_resource(c,item,true)){JS_FreeValue(c,answer);throw_vm_replay_exception(c);}
+        // An older capacity fault does not certify an otherwise unknown JS
+        // exception or a failed native ownership check.
+        runtime.lanes->poison(LaneFault::replay_structure);
+    }
     runtime.replay_active=false;
     if (const auto failure=runtime.lanes->failure.load(std::memory_order_acquire)) {
         std::string failure_message="native capture failed: code="+std::to_string(failure);
@@ -1041,8 +1448,44 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
         JS_FreeValue(c,answer);
         throw std::runtime_error(failure_message);
     }
-    if (JS_IsException(answer)) throw std::runtime_error(exception(c));
+    if(runtime.certified_replay_failure&&runtime.certified_replay_ticket==header.ticket) {
+        const auto& owner=arkdps::owned_js::binding();
+        if(!owner.active||owner.ticket!=header.ticket||OwnedReplayView::structural(owner.error)||runtime.replay_unsafe) {
+            JS_FreeValue(c,answer);runtime.lanes->poison(LaneFault::replay_structure);
+            throw std::runtime_error("certified callback failure lost its owned replay boundary");
+        }
+        runtime.replay_step=3;runtime.replay_failure_proven=true;
+        const auto original=runtime.certified_replay_error;
+        runtime.certified_replay_error=JS_UNDEFINED;runtime.certified_replay_failure=false;
+        if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+        JS_FreeValue(c,answer);
+        std::string message;
+        try {message=exception_value(c,original);}catch(...){JS_FreeValue(c,original);throw;}
+        JS_FreeValue(c,original);throw ReplayException(message);
+    }
+    if (JS_IsException(answer)) throw JavaScriptException(exception(c));
     if (JS_IsArray(c,answer)!=1) {JS_FreeValue(c,answer);throw std::runtime_error("invalid native replay dispatch result");}
+    auto recovery=JS_GetPropertyUint32(c,answer,5);
+    auto complete_flag=JS_GetPropertyUint32(c,answer,2);
+    const bool callback_failed=JS_VALUE_GET_TAG(recovery)==JS_TAG_INT&&JS_VALUE_GET_INT(recovery)==1
+        &&JS_IsBool(complete_flag)&&JS_ToBool(c,complete_flag)==0;
+    JS_FreeValue(c,complete_flag);
+    JS_FreeValue(c,recovery);
+    if(callback_failed) {
+        const auto& owner=arkdps::owned_js::binding();
+        if(!owner.active||owner.ticket!=header.ticket||OwnedReplayView::structural(owner.error)) {
+            JS_FreeValue(c,answer);
+            runtime.lanes->poison(LaneFault::replay_structure);
+            throw std::runtime_error("callback failure lost its owned replay boundary");
+        }
+        runtime.replay_step=3;runtime.replay_failure_proven=true;
+        auto original=JS_GetPropertyUint32(c,answer,6);
+        std::string message;
+        try {message=exception_value(c,original);}
+        catch (...) {JS_FreeValue(c,original);JS_FreeValue(c,answer);throw;}
+        JS_FreeValue(c,original);JS_FreeValue(c,answer);
+        throw ReplayException(message);
+    }
     auto record=JS_GetPropertyUint32(c,answer,0);
     auto projection=JS_GetPropertyUint32(c,answer,1);
     auto complete=JS_GetPropertyUint32(c,answer,2);
@@ -1065,6 +1508,15 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
         JS_FreeValue(c,call.receiver); call={}; --depth;
     }
     runtime.processed_ticket=header.ticket;
+    const auto release_publication_claim=[&]() noexcept {
+        if (!header.publication_request) return;
+        // A failed or stale projection leaves the request pending for a future
+        // candidate. The processed record no longer owns its producer claim.
+        if (runtime.published_ticket!=header.ticket)
+            require_cold_publication(runtime.cold_publication_request,header.publication_request);
+        auto claimed=header.publication_request;
+        runtime.lanes->publication_claim.compare_exchange_strong(claimed,0,std::memory_order_acq_rel);
+    };
     if (header.closed_after) {
         runtime.closed_ticket=header.ticket;
         if (!JS_IsUndefined(projection) && !JS_IsNull(projection)) {
@@ -1074,114 +1526,242 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
             runtime.replay_active=true;
             auto published=JS_Call(c,runtime.publication_publish,JS_UNDEFINED,arguments.size(),arguments.data());
             runtime.replay_active=false;
-            if (JS_IsException(published) || runtime.lanes->failure.load(std::memory_order_acquire)) {
-                JS_FreeValue(c,published); JS_FreeValue(c,record); JS_FreeValue(c,projection);
-                throw std::runtime_error("native publication failed its owned boundary");
-            }
-            auto encoded=JS_JSONStringify(c,published,JS_UNDEFINED,JS_UNDEFINED);
-            JS_FreeValue(c,published);
-            if (JS_IsException(encoded)) { JS_FreeValue(c,record); JS_FreeValue(c,projection); throw std::runtime_error(exception(c)); }
-            std::string text;
-            try { text=string(c,encoded); } catch (...) { JS_FreeValue(c,encoded); JS_FreeValue(c,record); JS_FreeValue(c,projection); throw; }
-            JS_FreeValue(c,encoded);
-            const auto parsed=nlohmann::json::parse(text);
-            if (!parsed.is_object() || parsed.value("native_publication_failure",false)
-                || !parsed.value("error",nlohmann::json()).is_null()) {
-                remember_publication_failure(runtime,parsed,1);
-                runtime.lanes->poison(LaneFault::publication_failure);
-                throw std::runtime_error("native capture failed: code="+std::to_string(runtime.lanes->failure.load()));
-            }
-
-            if (parsed.is_object() && !parsed.value("retry",false) && parsed.value("error",nlohmann::json()).is_null()) {
-                const auto& fence=parsed.at("native_publication");
-                if (arkdps::capture::plan_uint(fence.at("version"),1)!=1
-                    || fence.at("closed_ticket")!=std::to_string(header.ticket)
-                    || !fence.at("token").is_string() || fence.at("token").get<std::string>().empty())
-                    throw std::runtime_error("published mark does not bind native closed record");
-                runtime.terminal_fence.clear();
-                if (fence.value("terminal_verified",false) && hook->capture_plan.terminal_destroy
-                    && header.phase==Phase::leave && header.closed_after && header.active_after==0) {
-                    bool complete=true;
-                    for (const auto id : hook->capture_plan.terminal_guard_fields) {
-                        bool found=terminal_field_witnesses(runtime.terminal_fence,bytes+segment_start,header.segment_count,
-                            bytes+field_start,header.field_count,payload,header.byte_count,id);
-                        if(found&&id==hook->capture_plan.terminal_guard_fields[0]) {
-                            FieldState field;found=terminal_field_state(bytes+field_start,header.field_count,id,field);
-                            if(found&&field.final_segment<header.segment_count) {
-                                Segment singleton;std::memcpy(&singleton,bytes+segment_start+field.final_segment*sizeof singleton,sizeof singleton);
-                                found=runtime.terminal_fence.certify_singleton(payload+singleton.offset,singleton.size);
-                            }else found=false;
-                        }
-                        complete=complete&&found;
-                    }
-                    if(complete&&!runtime.terminal_fence.singleton_null) {
-                        bool retained=true;
-                        for(unsigned i=0;i<hook->capture_plan.terminal_retained_fields.size();++i) {
-                            const auto slice=i==0?TerminalFieldSlice::controller:i==8?TerminalFieldSlice::logger:TerminalFieldSlice::all;
-                            retained=terminal_field_witnesses(runtime.terminal_fence,bytes+segment_start,header.segment_count,
-                                bytes+field_start,header.field_count,payload,header.byte_count,
-                                hook->capture_plan.terminal_retained_fields[i],slice)&&retained;
-                        }
-                        runtime.terminal_fence.retained_complete=retained;complete=retained;
-                    }
-                    runtime.terminal_fence.ticket=header.ticket;runtime.terminal_fence.activity=header.activity;
-                    runtime.terminal_fence.verified=complete;
+            JS_FreeValue(c,record);JS_FreeValue(c,projection);
+            record=JS_UNDEFINED;projection=JS_UNDEFINED;
+            const auto commit_publication=[&] {
+                if(JS_IsException(published)&&retry_publication_exception(runtime))return;
+                if (JS_IsException(published) || runtime.lanes->failure.load(std::memory_order_acquire)) {
+                    JS_FreeValue(c,published);
+                    throw std::runtime_error("native publication failed its owned boundary");
                 }
-                runtime.publication_ready=true;
-                runtime.published_ticket=header.ticket;
-                if (arkdps::capture::plan_uint(parsed.at("native_capture_scope_mode_epoch"),9007199254740991ULL)!=header.scope_mode_epoch)
-                    throw std::runtime_error("published configuration epoch does not bind captured scope point");
-                runtime.published_mode_epoch=header.scope_mode_epoch;
-                runtime.published_sequence=arkdps::capture::plan_uint(fence.at("sequence"),9007199254740991ULL);
-                runtime.published_token=fence.at("token").get<std::string>();
-                const bool frozen_request=runtime.sampling_cut_pending
-                    &&runtime.sampling_cut_header.publication_request==header.publication_request;
-                if(!frozen_request&&header.publication_request && header.publication_request==runtime.sample_request
-                        && runtime.published_mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire)) {
-                    runtime.completed_sample_request=header.publication_request;
-                    runtime.completed_sample_token=fence.at("token").get<std::string>();
+                auto encoded=JS_JSONStringify(c,published,JS_UNDEFINED,JS_UNDEFINED);
+                JS_FreeValue(c,published);
+                if (JS_IsException(encoded)&&retry_publication_exception(runtime))return;
+                std::size_t length=0;
+                const char* text=JS_ToCStringLen(c,&length,encoded);
+                JS_FreeValue(c,encoded);
+                if(!text&&retry_publication_exception(runtime))return;
+                nlohmann::json parsed;
+                try {parsed=nlohmann::json::parse(text,text+length);}catch(...){JS_FreeCString(c,text);throw;}
+                JS_FreeCString(c,text);
+                if (!parsed.is_object() || parsed.value("native_publication_failure",false)
+                    || !parsed.value("error",nlohmann::json()).is_null()) {
+                    runtime.lanes->poison(LaneFault::publication_failure);
+                    remember_publication_failure(runtime,parsed,1);
+                    throw std::runtime_error("native capture failed: code="+std::to_string(runtime.lanes->failure.load()));
                 }
 
-                if(!frozen_request)clear_cold_publication(runtime.cold_publication_request,header.publication_request,header.ticket,
-                    runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire),header.scope_mode_epoch,
-                    runtime.capture_mode_epoch.load(std::memory_order_acquire),header.closed_after && header.active_after==0);
-                auto pending=header.publication_request;
-                if (!frozen_request&&pending && header.ticket>=runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire))
-                    runtime.lanes->pending_publication.compare_exchange_strong(pending,0,std::memory_order_acq_rel);
+                if (!parsed.value("retry",false)) {
+                    const auto& fence=parsed.at("native_publication");
+                    if (arkdps::capture::plan_uint(fence.at("version"),1)!=1
+                        || fence.at("closed_ticket")!=std::to_string(header.ticket))
+                        throw std::runtime_error("published mark does not bind native closed record");
+                    auto token=fence.at("token").get<std::string>();
+                    if(token.empty())throw std::runtime_error("published mark has an empty token");
+                    if (arkdps::capture::plan_uint(parsed.at("native_capture_scope_mode_epoch"),9007199254740991ULL)!=header.scope_mode_epoch)
+                        throw std::runtime_error("published configuration epoch does not bind captured scope point");
+                    const auto sequence=arkdps::capture::plan_uint(fence.at("sequence"),9007199254740991ULL);
+                    const bool terminal_verified=fence.value("terminal_verified",false);
+                    const bool frozen_request=runtime.sampling_cut_pending
+                        &&runtime.sampling_cut_header.publication_request==header.publication_request;
+                    const bool completes_request=!frozen_request&&header.publication_request&&header.publication_request==runtime.sample_request
+                        &&header.scope_mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire);
+                    auto sample_token=completes_request?token:std::string{};
+                    // The receipt, its eventual completion token and the owning
+                    // mode are all validated before publishing either watermark.
+                    runtime.terminal_fence.clear();
+                    if (terminal_verified && hook->capture_plan.terminal_destroy
+                        && header.phase==Phase::leave && header.closed_after && header.active_after==0) {
+                        bool complete=true;
+                        for (const auto id : hook->capture_plan.terminal_guard_fields) {
+                            bool found=terminal_field_witnesses(runtime.terminal_fence,bytes+segment_start,header.segment_count,
+                                bytes+field_start,header.field_count,payload,header.byte_count,id);
+                            if(found&&id==hook->capture_plan.terminal_guard_fields[0]) {
+                                FieldState field;found=terminal_field_state(bytes+field_start,header.field_count,id,field);
+                                if(found&&field.final_segment<header.segment_count) {
+                                    Segment singleton;std::memcpy(&singleton,bytes+segment_start+field.final_segment*sizeof singleton,sizeof singleton);
+                                    found=runtime.terminal_fence.certify_singleton(payload+singleton.offset,singleton.size);
+                                }else found=false;
+                            }
+                            complete=complete&&found;
+                        }
+                        if(complete&&!runtime.terminal_fence.singleton_null) {
+                            bool retained=true;
+                            for(unsigned i=0;i<hook->capture_plan.terminal_retained_fields.size();++i) {
+                                const auto slice=i==0?TerminalFieldSlice::controller:i==8?TerminalFieldSlice::logger:TerminalFieldSlice::all;
+                                retained=terminal_field_witnesses(runtime.terminal_fence,bytes+segment_start,header.segment_count,
+                                    bytes+field_start,header.field_count,payload,header.byte_count,
+                                    hook->capture_plan.terminal_retained_fields[i],slice)&&retained;
+                            }
+                            runtime.terminal_fence.retained_complete=retained;complete=retained;
+                        }
+                        runtime.terminal_fence.ticket=header.ticket;runtime.terminal_fence.activity=header.activity;
+                        runtime.terminal_fence.verified=complete;
+                    }
+                    runtime.publication_ready=true;
+                    runtime.published_ticket=header.ticket;
+                    runtime.published_mode_epoch=header.scope_mode_epoch;
+                    runtime.published_sequence=sequence;
+                    runtime.published_token.swap(token);
+                    if(completes_request) {
+                        runtime.completed_sample_request=header.publication_request;
+                        runtime.completed_sample_token.swap(sample_token);
+                    }
+
+                    if(!frozen_request)clear_cold_publication(runtime.cold_publication_request,header.publication_request,header.ticket,
+                        runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire),header.scope_mode_epoch,
+                        runtime.capture_mode_epoch.load(std::memory_order_acquire),header.closed_after && header.active_after==0);
+                    auto pending=header.publication_request;
+                    if (!frozen_request&&pending && header.ticket>=runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire))
+                        runtime.lanes->pending_publication.compare_exchange_strong(pending,0,std::memory_order_acq_rel);
+                }
+            };
+            try {commit_publication();} catch(const std::bad_alloc&) {
+                if(runtime.lanes->terminal_failure.load(std::memory_order_acquire))throw;
+                // Only the closed raw record was consumed. A later publication
+                // can certify the retained event prefix without replaying it.
             }
         }
     }
-    if (header.publication_request) {
-        // A stable but stale expected graph can fail only in JS, after native
-        // guards succeeded. The next bounded candidate must capture actual
-        // cold facts; never mutate old expected roots or retry every callback.
-        if (runtime.published_ticket!=header.ticket)
-            require_cold_publication(runtime.cold_publication_request,header.publication_request);
-        auto claimed=header.publication_request;
-        runtime.lanes->publication_claim.compare_exchange_strong(claimed,0,std::memory_order_acq_rel);
-    }
+    release_publication_claim();
     JS_FreeValue(c,record); JS_FreeValue(c,projection);
 }
 void replay_record(const std::byte* bytes,std::size_t length) {
     auto& runtime=state();auto* c=runtime.context;
+    runtime.replay_step=1;
     arkdps::owned_js::Lease view_lease;auto item=prepare_replay_record(bytes,length);
     auto& args=item.arguments;JSValue answer=JS_EXCEPTION;
-    if(replay_arguments_valid(item))
-        answer=JS_Call(c,runtime.replay_dispatch,JS_UNDEFINED,args.size(),args.data());
+    runtime.replay_step=2;
+    if(!replay_arguments_valid(item)) {
+        runtime.replay_vm_failure=arkdps::owned_js::binding().vm_failure;
+        const bool resource=pending_replay_resource(c,item,false);
+        release_replay_arguments(item);
+        if(resource)throw_vm_replay_exception(c);
+        runtime.replay_active=false;throw JavaScriptException(exception(c));
+    }
+    runtime.replay_step=4;
+    answer=JS_Call(c,runtime.replay_dispatch,JS_UNDEFINED,args.size(),args.data());
     release_replay_arguments(item);finish_replay_record(item,answer);
+    runtime.replay_step=0;
 }
 
 // Called only on the single consumer worker, after native captures are drained.
+struct ScopedJsValue final {
+    JSContext* context;JSValue value;
+    ScopedJsValue(JSContext* c,JSValue owned):context(c),value(owned){}
+    ScopedJsValue(const ScopedJsValue&)=delete;
+    ScopedJsValue& operator=(const ScopedJsValue&)=delete;
+    ~ScopedJsValue(){JS_FreeValue(context,value);}
+};
 std::string dispatch_request(Runtime& runtime, const std::string& json) {
     if (!runtime.context) throw std::runtime_error("native runtime has no JavaScript context");
     JS_UpdateStackTop(runtime.runtime);
-    auto argument = JS_NewStringLen(runtime.context, json.data(), json.size());
-    auto value = JS_Call(runtime.context, runtime.dispatch, JS_UNDEFINED, 1, &argument);
-    JS_FreeValue(runtime.context, argument);
-    if (JS_IsException(value)) throw std::runtime_error(exception(runtime.context));
-    auto result = string(runtime.context, value);
-    JS_FreeValue(runtime.context, value);
-    return result;
+    ScopedJsValue argument(runtime.context,JS_NewStringLen(runtime.context,json.data(),json.size()));
+    if(JS_IsException(argument.value))throw std::runtime_error(exception(runtime.context));
+    ScopedJsValue value(runtime.context,JS_Call(runtime.context,runtime.dispatch,JS_UNDEFINED,1,&argument.value));
+    if(JS_IsException(value.value))throw std::runtime_error(exception(runtime.context));
+    return string(runtime.context,value.value);
+}
+
+constexpr const char* retention_count_names[]{"event_count","context_count","event_bytes","journal_marks",
+    "journal_metadata_bytes","formula_threads","formula_candidates","shield_frames","shield_targets",
+    "shield_unknown_frames","shield_unknown_targets","scope_graphs","publication_graphs","mode_entries"};
+constexpr std::uint64_t diagnostic_max_integer=9007199254740991ULL;
+void capture_retention_diagnostics(Runtime& runtime,JSValueConst global) noexcept {
+    auto* c=runtime.context;
+    if(JS_HasException(c)||!JS_IsUndefined(runtime.retention_diagnostics))return;
+    const auto atom=JS_NewAtom(c,"__arkdpsRetentionDiagnostics");
+    if(atom!=JS_ATOM_NULL) {
+        const auto value=own_data_property(c,global,atom);JS_FreeAtom(c,atom);
+        if(JS_IsFunction(c,value))runtime.retention_diagnostics=value;else JS_FreeValue(c,value);
+    }
+    // Optional discovery owns only exceptions created after the entry check.
+    if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+}
+// 0 absent, 1 finite own data property, -1 invalid. Accessors are never invoked.
+int retention_count(JSContext* c,JSValueConst object,const char* name,std::uint64_t& result) noexcept {
+    const auto atom=JS_NewAtom(c,name);if(atom==JS_ATOM_NULL)return -1;
+    const auto value=own_data_property(c,object,atom);JS_FreeAtom(c,atom);
+    double numeric=0;const bool absent=JS_IsUndefined(value);
+    const bool valid=JS_IsNumber(value)&&JS_ToFloat64(c,&numeric,value)==0&&std::isfinite(numeric)
+        &&numeric>=0&&numeric<=diagnostic_max_integer&&std::floor(numeric)==numeric;
+    JS_FreeValue(c,value);
+    if(JS_HasException(c))return -1;
+    if(valid)result=static_cast<std::uint64_t>(numeric);
+    return absent?0:valid?1:-1;
+}
+void sample_retention_on_worker(Runtime& runtime) noexcept {
+    auto* c=runtime.context;
+    if(!runtime.initialized||!runtime.runtime||!c||runtime.replay_active
+            ||arkdps::owned_js::binding().active||JS_HasException(c))return;
+    const auto now=std::chrono::steady_clock::now();
+    if(now<runtime.next_retention_sample||runtime.retention.sample_id==diagnostic_max_integer)return;
+    runtime.next_retention_sample=now+std::chrono::seconds(10);
+    Runtime::RetentionDiagnostics next;
+    next.sampled=true;next.sample_id=runtime.retention.sample_id+1;next.queue_epoch=runtime.queue_epoch;
+    LARGE_INTEGER frequency{},started{},finished{};
+    if(!QueryPerformanceFrequency(&frequency)||frequency.QuadPart<=0||!QueryPerformanceCounter(&started)
+            ||started.QuadPart<0||static_cast<std::uint64_t>(started.QuadPart)>diagnostic_max_integer
+            ||static_cast<std::uint64_t>(frequency.QuadPart)>diagnostic_max_integer)return;
+    next.sampled_at_qpc=static_cast<std::uint64_t>(started.QuadPart);next.qpc_frequency=static_cast<std::uint64_t>(frequency.QuadPart);
+    JS_ComputeMemoryUsage(runtime.runtime,&next.memory);
+    next.memory_available=true;
+    for(const auto number:{next.memory.malloc_size,next.memory.memory_used_size,next.memory.malloc_limit,
+            next.memory.obj_count,next.memory.atom_count,next.memory.shape_count,next.memory.array_count,
+            next.memory.binary_object_count,next.memory.binary_object_size})
+        if(number<0||static_cast<std::uint64_t>(number)>diagnostic_max_integer)next.memory_available=false;
+    next.configuration_count=runtime.configurations.retained_count();next.role_count=runtime.configurations.roles.size();
+    next.pending_retirement=!runtime.pending_retirement.is_null();
+    for(std::size_t lane=0;lane<runtime.receivers.size();++lane) {
+        next.replay_depth+=runtime.replay_depth[lane];
+        for(const auto& call:runtime.receivers[lane])if(!JS_IsUndefined(call.receiver))++next.receiver_count;
+    }
+    // The captured helper only reads counters. A diagnostic exception belongs
+    // to this call; an already-pending business exception was excluded above.
+    if(JS_IsFunction(c,runtime.retention_diagnostics)) {
+        JS_UpdateStackTop(runtime.runtime);
+        const auto value=JS_Call(c,runtime.retention_diagnostics,JS_UNDEFINED,0,nullptr);
+        std::uint64_t version=0;
+        bool valid=!JS_IsException(value)&&JS_IsObject(value)&&retention_count(c,value,"version",version)==1&&version==1;
+        if(valid)for(unsigned i=0;i<std::size(retention_count_names);++i) {
+            const auto found=retention_count(c,value,retention_count_names[i],next.js_counts[i]);
+            if(found<0){valid=false;break;}
+            if(found>0)next.js_present|=static_cast<std::uint16_t>(1u<<i);
+        }
+        JS_FreeValue(c,value);
+        if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+        next.js_available=valid;if(!valid)next.js_present=0;
+    }
+    if(QueryPerformanceCounter(&finished)&&finished.QuadPart>=started.QuadPart) {
+        const auto duration=static_cast<long double>(finished.QuadPart-started.QuadPart)*1000000/frequency.QuadPart;
+        next.duration_us=static_cast<std::uint64_t>((std::min)(duration,static_cast<long double>(diagnostic_max_integer)));
+    }
+    runtime.retention=next;
+}
+void append_retention_diagnostics(nlohmann::json& state,const Runtime& runtime) noexcept {
+    try {
+        const auto& value=runtime.retention;
+        nlohmann::json memory{{"version",1},{"available",value.sampled&&value.memory_available}};
+        if(value.sampled&&value.memory_available) {
+            memory.update({{"sample_id",value.sample_id},{"queue_epoch",value.queue_epoch},{"sampled_at_qpc",value.sampled_at_qpc},
+                {"qpc_frequency",value.qpc_frequency},{"duration_us",value.duration_us},
+                {"malloc_size",value.memory.malloc_size},{"memory_used_size",value.memory.memory_used_size},
+                {"malloc_limit",value.memory.malloc_limit},{"object_count",value.memory.obj_count},
+                {"atom_count",value.memory.atom_count},{"shape_count",value.memory.shape_count},
+                {"array_count",value.memory.array_count},{"binary_object_count",value.memory.binary_object_count},
+                {"binary_object_size",value.memory.binary_object_size}});
+        }
+        nlohmann::json retained{{"version",1},{"js_available",value.sampled&&value.js_available}};
+        if(value.sampled) {
+            retained.update({{"sample_id",value.sample_id},{"queue_epoch",value.queue_epoch},
+                {"configuration_count",value.configuration_count},{"role_count",value.role_count},
+                {"receiver_count",value.receiver_count},{"replay_depth",value.replay_depth},
+                {"pending_retirement",value.pending_retirement}});
+            if(value.js_available)for(unsigned i=0;i<std::size(retention_count_names);++i)
+                if(value.js_present&(1u<<i))retained[retention_count_names[i]]=value.js_counts[i];
+        }
+        state["vm_memory"]=std::move(memory);state["retained_state"]=std::move(retained);
+    } catch(...) {} // Observability cannot change producer health or ACK state.
 }
 
 void queue_capture_hooks(Runtime& runtime, bool paused) {
@@ -1352,6 +1932,7 @@ bool direct_record(const arkdps::capture::RecordHeader& header){return direct_re
 
 JSValue js_batch_advance(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     return guarded(c,[&]{
+      try {
         auto& batch=replay_batch_state();auto& runtime=state();
         const auto reject=[&]{if(runtime.lanes)runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);throw std::runtime_error("invalid bounded replay controller");};
         if(count!=2||!batch.active||!JS_IsObject(args[0])||JS_VALUE_GET_PTR(args[0])!=JS_VALUE_GET_PTR(batch.controller))reject();
@@ -1370,18 +1951,35 @@ JSValue js_batch_advance(JSContext* c,JSValueConst,int count,JSValueConst* args)
         if(size<sizeof header)throw std::runtime_error("short bounded replay record");
         std::memcpy(&header,runtime.consume_buffer.data(),sizeof header);
         if(!direct_record(header)){runtime.deferred_record_size=size;++runtime.batch_barriers;return JS_NULL;}
+        runtime.replay_step=1;
         batch.pending=std::make_unique<PreparedReplay>(prepare_replay_record(runtime.consume_buffer.data(),size,batch.header));
+        runtime.replay_step=2;
         if(!replay_arguments_valid(*batch.pending)){
+            runtime.replay_vm_failure=arkdps::owned_js::binding().vm_failure;
+            if(pending_replay_resource(c,*batch.pending,false))throw_vm_replay_exception(c);
             runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
-            bool pending_exception=false;for(const auto value:batch.pending->arguments)pending_exception=pending_exception||JS_IsException(value);
-            return pending_exception?JS_EXCEPTION:JS_ThrowInternalError(c,"invalid prepared bounded replay item");
+            throw std::runtime_error("invalid prepared bounded replay item without a VM exception");
         }
         ++batch.issued;++runtime.batch_issued;runtime.maximum_batch_edges=(std::max)(runtime.maximum_batch_edges,batch.issued);
         auto packet=JS_NewArray(c);
-        if(JS_IsException(packet))return packet;
+        if(JS_IsException(packet)) {
+            if(pending_replay_resource(c,*batch.pending,true))throw_vm_replay_exception(c);
+            throw JavaScriptException(exception(c));
+        }
         for(unsigned i=0;i<batch.pending->arguments.size();++i)
-            if(JS_DefinePropertyValueUint32(c,packet,i,JS_DupValue(c,batch.pending->arguments[i]),JS_PROP_C_W_E)<0){JS_FreeValue(c,packet);return JS_EXCEPTION;}
+            if(JS_DefinePropertyValueUint32(c,packet,i,JS_DupValue(c,batch.pending->arguments[i]),JS_PROP_C_W_E)<0){
+                JS_FreeValue(c,packet);
+                if(pending_replay_resource(c,*batch.pending,true))throw_vm_replay_exception(c);
+                throw JavaScriptException(exception(c));
+            }
+        runtime.replay_step=4;
         return packet;
+      } catch(const ReplayException&) {
+        replay_batch_state().native_failure=std::current_exception();throw;
+      } catch(const std::bad_alloc&) {
+        if(state().replay_failure_proven)replay_batch_state().native_failure=std::current_exception();
+        throw;
+      }
     });
 }
 // A version gate for bootstrap/source compatibility, never a substitute for
@@ -1400,12 +1998,15 @@ void install_controlled_advance(JSContext* c,JSValueConst global) {
 unsigned replay_bounded_batch(std::size_t first_size,std::chrono::steady_clock::time_point deadline,unsigned remaining) {
     auto& runtime=state();auto* c=runtime.context;auto& batch=replay_batch_state();
     if(batch.active)throw std::runtime_error("nested bounded replay batch");
+    decode_replay_record_header(runtime.consume_buffer.data(),first_size,runtime.processed_ticket+1);
     ++runtime.batch_calls;batch.active=true;batch.issued=0;batch.finalized=0;batch.limit=(std::min)(32u,remaining);batch.first_size=first_size;batch.deadline=deadline;batch.native_failure=nullptr;
+    runtime.replay_step=1;
     batch.controller=JS_NewObject(c);
     const bool allocation_failed=JS_IsException(batch.controller)||JS_PreventExtensions(c,batch.controller)<0;
     std::array<std::uint8_t,176> zero{};batch.header=allocation_failed?JS_UNDEFINED:JS_NewArrayBufferCopy(c,zero.data(),zero.size());
     std::array<JSValue,4> args{{runtime.batch_advance,batch.controller,batch.header,runtime.replay_dispatch}};
-    auto result=allocation_failed||JS_IsException(batch.header)?JS_EXCEPTION:JS_Call(c,runtime.replay_batch,JS_UNDEFINED,args.size(),args.data());
+    const bool prepare_failed=allocation_failed||JS_IsException(batch.header);
+    auto result=prepare_failed?JS_EXCEPTION:JS_Call(c,runtime.replay_batch,JS_UNDEFINED,args.size(),args.data());
     batch.active=false;
     const bool incomplete=batch.pending||batch.first_size||!batch.issued||batch.issued!=batch.finalized;
     std::uint32_t returned=0;bool valid_count=false;
@@ -1413,20 +2014,40 @@ unsigned replay_bounded_batch(std::size_t first_size,std::chrono::steady_clock::
         double numeric=0;if(JS_ToFloat64(c,&numeric,result)==0&&std::isfinite(numeric)&&numeric>=1&&numeric<=32&&std::floor(numeric)==numeric){returned=static_cast<std::uint32_t>(numeric);valid_count=returned==batch.issued&&returned==batch.finalized;}
     }
     if(!JS_IsException(result)&&(incomplete||!valid_count))runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
-    if(batch.pending){release_replay_arguments(*batch.pending);batch.pending.reset();arkdps::owned_js::end();runtime.replay_active=false;}
+    if(batch.pending){
+        auto pending=std::move(batch.pending);release_replay_arguments(*pending);
+        // A certified callback can exhaust the VM while making its JS reply.
+        // Finish the already-owned failed edge before retiring its native lease.
+        if(JS_IsException(result)&&runtime.certified_replay_failure&&runtime.certified_replay_ticket==pending->header.ticket) {
+            try { finish_replay_record(*pending,JS_EXCEPTION,true); }
+            catch (...) { batch.native_failure=std::current_exception(); }
+        } else if(JS_IsException(result)&&!batch.native_failure&&pending_replay_resource(c,*pending,true)) {
+            try {throw_vm_replay_exception(c);}catch(...){batch.native_failure=std::current_exception();}
+        } else if(JS_IsException(result)&&!batch.native_failure) {
+            runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
+        }
+        arkdps::owned_js::end();runtime.replay_active=false;
+    }
     arkdps::owned_js::end();
     JS_FreeValue(c,batch.controller);JS_FreeValue(c,batch.header);batch.controller=JS_UNDEFINED;batch.header=JS_UNDEFINED;
     const auto native_failure=std::move(batch.native_failure);
     if(JS_IsException(result)){
-        const auto message=exception(c); // Always consume the VM exception.
         // Advance crosses a JS call only for dispatch. Preserve the original
         // native proof failure instead of wrapping its bounded audit as an
         // InternalError string that the transport cannot classify.
-        if(native_failure)std::rethrow_exception(native_failure);
-        throw std::runtime_error(message);
+        if(native_failure){
+            JS_FreeValue(c,JS_GetException(c));
+            std::rethrow_exception(native_failure);
+        }
+        if((prepare_failed||batch.first_size==first_size)&&!batch.issued
+                &&!runtime.replay_active&&!arkdps::owned_js::binding().active)
+            throw_vm_replay_exception(c);
+        runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
+        throw JavaScriptException(exception(c));
     }
     JS_FreeValue(c,result);
     if(incomplete||!valid_count)throw std::runtime_error("incomplete bounded replay result");
+    runtime.replay_step=0;
     return batch.issued;
 }
 bool consume_planned_hp_boundary(const std::byte* bytes,std::size_t size) {
@@ -1459,6 +2080,10 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
     if (!runtime.initialized || !runtime.fatal.empty()) return false;
+    if (queue_recovery_pending(runtime)) {
+        runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+        return false;
+    }
     runtime.drain_stage=1;runtime.drain_record_valid=false;
     try {
         if (runtime.lanes->failure.load(std::memory_order_acquire))
@@ -1470,7 +2095,7 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         const auto poll_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
         for (unsigned budget=0;budget<512;++budget) {
             if(runtime.processed_ticket>=sampling_replay_limit(runtime))break;
-            runtime.drain_stage=3;runtime.drain_record_valid=false;
+            runtime.drain_stage=3;runtime.drain_record_valid=false;runtime.replay_step=0;
             std::size_t size=runtime.deferred_record_size;
             if(size)runtime.deferred_record_size=0;
             else if(!pop_replay_record(size))break;
@@ -1492,23 +2117,61 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (!runtime.replay_active && !runtime.sampling_cut_pending && runtime.active.load(std::memory_order_acquire)==0
             && runtime.processed_ticket==runtime.lanes->reserved.load(std::memory_order_acquire)) {
-            const auto bounds=runtime.configurations.collect_quiescent(runtime.capture_mode_epoch.load(std::memory_order_acquire));
-            if (!bounds.is_null()) {
-                runtime.drain_stage=10;
-                if (!JS_IsFunction(runtime.context,runtime.graph_retire)) throw std::runtime_error("capture graph retirement unavailable");
-                const auto text=bounds.dump();
+            runtime.drain_stage=10;
+            if(runtime.pending_retirement.is_null())
+                runtime.pending_retirement=runtime.configurations.collect_quiescent(runtime.capture_mode_epoch.load(std::memory_order_acquire));
+            if(!runtime.pending_retirement.is_null()) {
+                if(!JS_IsFunction(runtime.context,runtime.graph_retire))throw std::runtime_error("capture graph retirement unavailable");
+                const auto text=runtime.pending_retirement.dump();
                 auto argument=JS_ParseJSON(runtime.context,text.data(),text.size(),"capture-retirement.json");
+                if(JS_IsException(argument)&&retry_publication_exception(runtime,nullptr))return false;
                 runtime.replay_active=true;
                 auto result=JS_Call(runtime.context,runtime.graph_retire,JS_UNDEFINED,1,&argument);
-                runtime.replay_active=false;
-                JS_FreeValue(runtime.context,argument);
-                const bool failed=JS_IsException(result);JS_FreeValue(runtime.context,result);
-                if (failed || runtime.lanes->failure.load(std::memory_order_acquire))
+                runtime.replay_active=false;JS_FreeValue(runtime.context,argument);
+                if(JS_IsException(result)&&retry_publication_exception(runtime,nullptr))return false;
+                JS_FreeValue(runtime.context,result);
+                if(runtime.lanes->failure.load(std::memory_order_acquire)) {
+                    if(queue_recovery_pending(runtime))return false;
                     throw std::runtime_error("capture graph retirement violated its owned boundary");
+                }
+                runtime.pending_retirement=nullptr;
             }
         }
         return false;
+    } catch (const ReplayException& error) {
+        remember_runtime_failure(runtime,&error);
+        runtime.replay_active=false;
+        runtime.publication_ready=false;runtime.published_ticket=0;
+        // No watermark commits this raw record. Close ingress and require an
+        // authenticated epoch handoff before any later record can be replayed.
+        const auto existing=runtime.lanes->failure.load(std::memory_order_acquire);
+        if((existing==0||recoverable_queue_fault(existing))
+                &&replay_integrity_clean(runtime)
+                &&!JS_IsUndefined(runtime.queue_reset)) {
+            runtime.lanes->poison(LaneFault::replay_exception);
+            runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+        } else {
+            runtime.lanes->poison(LaneFault::replay_structure);
+            runtime.lanes->enabled.store(false,std::memory_order_release);
+            fail(error.what());
+        }
+    } catch (const std::bad_alloc& error) {
+        runtime.replay_active=false;
+        if(runtime.drain_stage==10&&runtime.lanes->terminal_failure.load(std::memory_order_acquire)==0)return false;
+        remember_runtime_failure(runtime,&error);
+        if(runtime.replay_failure_proven&&replay_integrity_clean(runtime)
+                &&!JS_IsUndefined(runtime.queue_reset)) {
+            runtime.publication_ready=false;runtime.published_ticket=0;
+            runtime.lanes->poison(LaneFault::replay_exception);
+            runtime.lanes->enabled.store(false,std::memory_order_seq_cst);return false;
+        }
+        runtime.lanes->poison(LaneFault::replay_structure);
+        runtime.lanes->enabled.store(false,std::memory_order_release);fail(error.what());
     } catch (const std::exception& error) {
+        if (queue_recovery_pending(runtime)) {
+            runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+            return false;
+        }
         remember_runtime_failure(runtime,&error);
         runtime.publication_ready=false; runtime.published_ticket=0;
         runtime.lanes->poison(LaneFault::replay_structure);
@@ -1525,8 +2188,10 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
 }
 bool drain_captures() noexcept {
     auto& runtime=state();const bool more=drain_captures_with_batch(true);
+    if(queue_recovery_pending(runtime))return false;
     if(runtime.fatal.empty())try{arkdps::publish_pending_sampling_checkpoint(runtime);}
     catch(const std::exception& error){
+        if(queue_recovery_pending(runtime))return false;
         runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail(error.what());
     }catch(...){
         runtime.lanes->poison(arkdps::capture::LaneFault::publication_failure);fail("sampling checkpoint failed");
@@ -1543,10 +2208,12 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     const auto pinned_mode=pin_mode_entry(runtime.active,runtime.activity_generation,runtime.capture_mode_epoch);
     const auto scope_mode=runtime.capture_mode_epoch.load(std::memory_order_acquire);
     frame->return_target=2;
-    CallbackTimer callback_timer(false);
     auto& lanes=*runtime.lanes;
-    if (runtime.capture_paused.load(std::memory_order_acquire) || !lanes.enabled.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return hook->original;
-    auto* lane=lanes.current();
+    if (runtime.capture_paused.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return hook->original;
+    CaptureLanes::EntryPin admitted(lanes);
+    if (!admitted) return hook->original;
+    CallbackTimer callback_timer(false);
+    auto* lane=lanes.current(true);
     if (!lane) return hook->original;
     callback_timer.bind(*lane,hook->timing_id);
     if (lane->depth>=invocation_depth) { lanes.poison(LaneFault::depth_full); return hook->original; }
@@ -1555,7 +2222,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     call.apply_modifier=hook->capture_plan.apply_modifier; call.buff_damage=hook->capture_plan.buff_damage;
     call.configuration=runtime.configurations.pin(pinned_mode);
     callback_timer.stack_read();
-    if (!capture_read(nullptr,frame->stack,&call.return_address,sizeof call.return_address)) { lanes.poison(LaneFault::invalid_stack); return hook->original; }
+    if (!capture_read(nullptr,frame->stack,&call.return_address,sizeof call.return_address)) { lanes.poison(LaneFault::entry_unavailable); return hook->original; }
     const auto activity_begin=runtime.activity_generation.load(std::memory_order_acquire);
     call.id=lanes.reserved.fetch_add(1,std::memory_order_acq_rel)+1;
     call.parent=lane->depth ? lane->calls[lane->depth-1].id : 0;
@@ -1569,7 +2236,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
         else {
             callback_timer.stack_read();
             if (!capture_read(nullptr,frame->stack+40+(index-4)*8,&context.args[index],8)) {
-                lanes.poison(LaneFault::invalid_stack); return hook->original;
+                lanes.poison(LaneFault::entry_unavailable); return hook->original;
             }
         }
         context.args_valid|=1u<<index;
@@ -1612,7 +2279,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         runtime.active.fetch_sub(1,std::memory_order_acq_rel);
         return nullptr;
     }
-    auto* lane=lanes.current();
+    auto* lane=lanes.find_admitted_current();
     if (!lane || !lane->depth) {
         lanes.poison(LaneFault::invalid_stack);
         runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
@@ -1652,6 +2319,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     header.capture_concurrent=leave_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,header.active_after);
     const bool queued=lanes.publish(*lane,header);
     callback_timer.capture(lane->snapshot,header.parent_checkpoint_count,queued);
+    callback_timer.finish();
     --lane->depth;
     return nullptr;
 }
@@ -1690,6 +2358,7 @@ void initialize_on_worker(const std::string& source) {
     runtime.context = JS_NewContext(runtime.runtime);
     if (!runtime.context) throw std::runtime_error("could not create JavaScript context");
     auto* c = runtime.context;
+    if(JS_ArkDpsPrepareResourceErrors(c)<0)throw std::runtime_error("could not prepare native resource error identities");
     auto global = JS_GetGlobalObject(c);
     function(c,global,"__read",js_read,2);function(c,global,"__write",js_write,2);function(c,global,"__alloc",js_allocate,1);
     function(c,global,"__cstring",js_cstring,1);function(c,global,"__utf16",js_utf16,2);
@@ -1698,16 +2367,32 @@ void initialize_on_worker(const std::string& source) {
     function(c,global,"__nativeCaptureCapabilities",js_capture_capabilities,0);
     function(c,global,"__publishCaptureScope",js_publish_scope,1);
     function(c,global,"__publishCapturePublication",js_publish_publication,1);
+    function(c,global,"__nativeGraphCandidateRejected",js_graph_candidate_rejected,0);
+    function(c,global,"__nativeConfirmGraphCommit",js_confirm_graph_commit,3);
     function(c,global,"__nativeReplayHealthy",js_replay_healthy,0);
+    function(c,global,"__nativeMarkReplayStructural",js_mark_replay_structural,4);
+    function(c,global,"__nativeReplayVmFailure",js_replay_vm_failure,0);
+    function(c,global,"__nativeReplayVmCallFailure",js_replay_vm_call_failure,0);
+    function(c,global,"__nativeReplayDisallowQueueRecovery",js_replay_disallow_recovery,0);
+    function(c,global,"__nativeReplayResourceAbortAllowed",js_replay_resource_abort_allowed,1);
+    function(c,global,"__nativeCertifyReplayFailure",js_certify_replay_failure,1);
+    function(c,global,"__nativePublicationResourceFailure",js_publication_resource_failure,1);
+    function(c,global,"__nativeQueueRetentionExhausted",js_queue_retention_exhausted,0);
     function(c,global,"__nativeSamplingCheckpoint",js_sampling_checkpoint,1);
     install_controlled_advance(c,global);
     runtime.batch_advance=JS_GetPropertyStr(c,global,"__nativeBoundedReplayAdvance");
     function(c,global,"__send",js_send,1);function(c,global,"__nativeActive",js_active,0);function(c,global,"__pid",js_pid,0);
     try {
         arkdps::owned_js::install(c,[]() noexcept {
-            state().lanes->poison(arkdps::capture::LaneFault::replay_structure);
+            auto& runtime=state();const auto& owner=arkdps::owned_js::binding();
+            if(runtime.replay_active&&!runtime.replay_fault.site)
+                runtime.replay_fault={3,6,owner.graph_checkpoint<=65535?owner.graph_checkpoint:0,
+                    static_cast<unsigned>(owner.error),-1,owner.vm_failure};
+            runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
         });
         evaluate(c, arkdps_bridge_source, "native-bridge.js");
+        runtime.resource_abort=JS_GetPropertyStr(c,global,"__arkdpsAbortReplayResourceFailure");
+        if(!JS_IsFunction(c,runtime.resource_abort))throw std::runtime_error("native replay resource abort unavailable");
         evaluate(c, arkdps_publication_source, "native-publication.js");
         evaluate(c, arkdps_cold_plan_source, "native-cold-plan.js");
         evaluate(c, "globalThis.arkdpsNativeAsyncCapture=true;", "native-async.js");
@@ -1719,6 +2404,9 @@ void initialize_on_worker(const std::string& source) {
         runtime.dispatch = JS_GetPropertyStr(c, global, "__arkdpsRequest");
         evaluate(c, source, "event-probe.js");
         runtime.prefix_projection=JS_GetPropertyStr(c,global,"__arkdpsOnClosedRecord");
+        auto queue_reset=JS_GetPropertyStr(c,global,"__arkdpsResetCaptureQueue");
+        if(JS_IsFunction(c,queue_reset))runtime.queue_reset=queue_reset;
+        else JS_FreeValue(c,queue_reset);
         runtime.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");
         auto sampling=JS_GetPropertyStr(c,global,"__arkdpsSamplingCapturePlan");
         if(!JS_IsUndefined(sampling) && !JS_IsNull(sampling)) {
@@ -1734,6 +2422,7 @@ void initialize_on_worker(const std::string& source) {
         runtime.mode_state=JS_GetPropertyStr(c,global,"__arkdpsCaptureModeState");
         runtime.mode_install=JS_GetPropertyStr(c,global,"__arkdpsInstallCaptureMode");
         runtime.graph_retire=JS_GetPropertyStr(c,global,"__arkdpsRetireCaptureGraphs");
+        capture_retention_diagnostics(runtime,global);
         if (JS_IsFunction(c,runtime.mode_state)) {
             auto mode=JS_Call(c,runtime.mode_state,JS_UNDEFINED,0,nullptr);
             if (JS_IsException(mode)) throw std::runtime_error(exception(c));
@@ -1839,19 +2528,33 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
     for(const auto* name:{"scope_revision","publication_revision","cold_revision"})if(record["facts"][name]==0)record["facts"].erase(name);
     stage=2; // Bind the exact owned snapshot, without live fallback.
     auto* c=r.context;arkdps::owned_js::Lease lease;
+    clear_replay_failure(r);
     if(arkdps::owned_js::begin(snapshot.segments.data(),snapshot.segment_count,snapshot.fields.data(),snapshot.field_count,
             snapshot.bytes.data(),snapshot.byte_count,r.configurations.roles,raw,snapshot.error)!=Error::ok)
         throw std::runtime_error("sampling owned view rejected structural capture");
     arkdps::owned_js::bind_graphs(config,header.scope_revision,header.publication_revision,mode,0);
-    r.replay_header=header;r.replay_active=true;
+    r.replay_header=header;
     const auto wire=record.dump();auto item=JS_ParseJSON(c,wire.data(),wire.size(),"sampling-checkpoint.json");
+    if(JS_IsException(item)&&retry_publication_exception(r))return false;
     r.sampling_record=JS_DupValue(c,item);
     std::array<JSValue,2> args{{item,r.prefix_projection}};
     stage=3; // Shared projection and owned replay completion.
+    r.replay_active=true;
     auto result=JS_Call(c,r.sampling_dispatch,JS_UNDEFINED,args.size(),args.data());
     r.replay_active=false;
-    if(JS_IsException(result)){JS_FreeValue(c,item);JS_FreeValue(c,r.sampling_record);r.sampling_record=JS_UNDEFINED;throw std::runtime_error(exception(c));}
+    if(!replay_integrity_clean(r))r.lanes->poison(LaneFault::replay_structure);
+    if(JS_IsException(result)) {
+        JS_FreeValue(c,item);JS_FreeValue(c,r.sampling_record);r.sampling_record=JS_UNDEFINED;
+        if(!r.replay_unsafe&&retry_publication_exception(r))return false;
+        throw JavaScriptException(exception(c));
+    }
     auto projection=JS_GetPropertyUint32(c,result,0),complete=JS_GetPropertyUint32(c,result,1);
+    if(arkdps::owned_js::binding().vm_failure&&!r.replay_unsafe
+            &&r.lanes->terminal_failure.load(std::memory_order_acquire)==0) {
+        JS_FreeValue(c,complete);JS_FreeValue(c,result);JS_FreeValue(c,item);JS_FreeValue(c,projection);
+        JS_FreeValue(c,r.sampling_record);r.sampling_record=JS_UNDEFINED;
+        r.sampling_retry_reason="sampling_owned_vm_unavailable";return false;
+    }
     const bool healthy=JS_IsBool(complete)&&JS_ToBool(c,complete)==1;
     std::string gap;
     if(!healthy) {
@@ -1863,6 +2566,7 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
     JS_FreeValue(c,complete);JS_FreeValue(c,result);
     if(!healthy || r.lanes->failure.load(std::memory_order_acquire)) {
         JS_FreeValue(c,r.sampling_record);r.sampling_record=JS_UNDEFINED;JS_FreeValue(c,item);JS_FreeValue(c,projection);
+        if(queue_recovery_pending(r)) {r.sampling_retry_reason="native_queue_recovery_required";return false;}
         throw std::runtime_error(gap.empty()?"sampling checkpoint violated owned boundary":gap);
     }
     if(JS_IsUndefined(projection)||JS_IsNull(projection)) {
@@ -1882,26 +2586,36 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
     r.replay_active=true;auto published=JS_Call(c,r.publication_publish,JS_UNDEFINED,publish_args.size(),publish_args.data());r.replay_active=false;
     JS_FreeValue(c,r.sampling_record);r.sampling_record=JS_UNDEFINED;
     JS_FreeValue(c,item);JS_FreeValue(c,projection);
-    if(JS_IsException(published))throw std::runtime_error(exception(c));
+    if(JS_IsException(published)&&retry_publication_exception(r))return false;
     stage=5; // Receipt encoding and parsing, never the original exception text.
     auto encoded=JS_JSONStringify(c,published,JS_UNDEFINED,JS_UNDEFINED);JS_FreeValue(c,published);
-    if(JS_IsException(encoded))throw std::runtime_error(exception(c));
-    const auto text=string(c,encoded);JS_FreeValue(c,encoded);const auto receipt=nlohmann::json::parse(text);
+    if(JS_IsException(encoded)&&retry_publication_exception(r))return false;
+    std::size_t length=0;const char* text=JS_ToCStringLen(c,&length,encoded);
+    JS_FreeValue(c,encoded);
+    if(!text&&retry_publication_exception(r))return false;
+    nlohmann::json receipt;
+    try{receipt=nlohmann::json::parse(text,text+length);}catch(...){JS_FreeCString(c,text);throw;}
+    JS_FreeCString(c,text);
     if(receipt.value("native_publication_failure",false)||!receipt.value("error",nlohmann::json()).is_null()) {
         remember_publication_failure(r,receipt,2,stage);
         throw std::runtime_error("sampling publication failed");
     }
-    if(receipt.value("retry",false)){r.sampling_retry_reason="sampling_journal_not_ready";return false;}
+    if(receipt.value("retry",false)){r.sampling_retry_reason=receipt.value("mark_retry_reason",std::string("sampling_journal_not_ready"));return false;}
     stage=6; // Exact publication certificate.
     const auto& fence=receipt.at("native_publication");
     if(fence.at("closed_ticket")!=std::to_string(raw)||fence.at("sampling_serial")!=std::to_string(serial)
             ||fence.at("sample_request")!=std::to_string(request)
             ||plan_uint(receipt.at("native_capture_scope_mode_epoch"),9007199254740991ULL)!=mode)
         throw std::runtime_error("sampling publication certificate mismatch");
-    stage=7; // Commit only the independently verified publication.
+    // Prepare every potentially allocating value before the native commit.
+    const auto sequence=plan_uint(fence.at("sequence"),9007199254740991ULL);
+    auto completed_token=fence.at("token").get<std::string>();
+    auto published_token=completed_token;
+    if(completed_token.empty())throw std::runtime_error("empty sampling publication token");
+    stage=7; // Commit only the independently verified publication, without allocation.
     r.publication_ready=true;r.published_ticket=raw;r.published_mode_epoch=mode;
-    r.published_sequence=plan_uint(fence.at("sequence"),9007199254740991ULL);
-    r.completed_sample_request=request;r.completed_sample_token=fence.at("token").get<std::string>();r.published_token=r.completed_sample_token;
+    r.published_sequence=sequence;
+    r.completed_sample_request=request;r.completed_sample_token.swap(completed_token);r.published_token.swap(published_token);
     auto pending=request;r.lanes->pending_publication.compare_exchange_strong(pending,0,std::memory_order_acq_rel);
     auto required=r.cold_publication_request.load(std::memory_order_acquire);
     if(cold_publication_required(request,required))r.cold_publication_request.compare_exchange_strong(required,0,std::memory_order_acq_rel);
@@ -1912,12 +2626,24 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
 
 bool sample_checkpoint(Runtime& r,std::uint64_t request,arkdps::capture::ReadMemory reader=arkdps::capture::capture_read,void* read_user=nullptr) {
     unsigned stage=1;
+    struct EndSampling {
+        Runtime& runtime;
+        ~EndSampling(){runtime.replay_active=false;JS_FreeValue(runtime.context,runtime.sampling_record);runtime.sampling_record=JS_UNDEFINED;}
+    } end_sampling{r};
     const auto diagnostic=[&](unsigned json_id) {
         return "native_sampling_failure:v1,s="+std::to_string(stage)
             +",c="+std::to_string(r.lanes->failure.load(std::memory_order_acquire))+",j="+std::to_string(json_id);
     };
     try{return sample_checkpoint_impl(r,request,reader,read_user,stage);}
-    catch(const nlohmann::json::exception& error) {
+    catch(const std::bad_alloc&) {
+        // Staging and receipt decoding have no authority-changing callbacks.
+        // An exception through JS dispatch cannot establish the same proof.
+        if((stage<=2||stage==5||stage==6)&&!r.replay_unsafe&&r.fatal.empty()
+                &&r.lanes->terminal_failure.load(std::memory_order_acquire)==0) {
+            r.sampling_retry_reason="sampling_publication_resource_unavailable";return false;
+        }
+        remember_publication_failure(r,nullptr,4,stage);throw;
+    } catch(const nlohmann::json::exception& error) {
         remember_publication_failure(r,nullptr,4,stage);
         throw std::runtime_error(diagnostic(error.id>=100&&error.id<=599?error.id:0));
     } catch(const std::exception& error) {
@@ -1984,6 +2710,114 @@ bool terminal_fence_current(Runtime& runtime) noexcept {
     return !runtime.active.load(std::memory_order_acquire)&&runtime.lanes->reserved.load(std::memory_order_acquire)==reserved
         &&runtime.activity_generation.load(std::memory_order_acquire)==activity;
 }
+// The reset receipt describes discarded data and is deliberately separate
+// from acknowledged_sequence, the last actual ACK applied by the producer.
+nlohmann::json queue_reset_receipt(const Runtime& runtime) {
+    return {{"version",1},{"generation",runtime.queue_epoch},{"sequence",runtime.sequence_floor}};
+}
+std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command) {
+    using namespace arkdps::capture;
+    if (!runtime.initialized || !runtime.fatal.empty() || runtime.stopping.load()
+            || JS_IsUndefined(runtime.queue_reset) || command.size()!=2)
+        throw std::runtime_error("native queue recovery is unavailable");
+    const auto previous=plan_uint(command.at("generation"),9007199254740991ULL);
+    if (previous && previous==runtime.queue_epoch-1)
+        return nlohmann::json{{"native_queue_reset",queue_reset_receipt(runtime)}}.dump();
+    if (previous!=runtime.queue_epoch || previous==9007199254740991ULL || !queue_recovery_pending(runtime))
+        throw std::runtime_error("native queue recovery generation changed");
+
+    // Only queue writers delay recovery. Calls that bypass capture after the
+    // gate closes can keep running in the game without starving the queue.
+    runtime.lanes->enabled.store(false,std::memory_order_seq_cst);
+    if (!runtime.lanes->calls_quiescent())
+        return queue_recovery_retry(runtime);
+    if (!queue_recovery_pending(runtime))
+        throw std::runtime_error("native queue recovery lost its source");
+    const bool release_owners=runtime.lanes->owner_capacity_pending.load(std::memory_order_acquire);
+
+    auto* c=runtime.context;
+    JS_UpdateStackTop(runtime.runtime);
+    for (std::size_t lane=0;lane<runtime.receivers.size();++lane) {
+        auto& depth=runtime.replay_depth[lane];
+        while (depth) {
+            auto& invocation=runtime.receivers[lane][--depth];
+            JS_FreeValue(c,invocation.receiver);
+            invocation={};
+        }
+    }
+    JS_FreeValue(c,runtime.sampling_record);runtime.sampling_record=JS_UNDEFINED;
+    arkdps::owned_js::end();runtime.replay_active=false;
+    if(!queue_recovery_pending(runtime))throw std::runtime_error("native queue recovery lost its owned boundary");
+    clear_replay_failure(runtime);
+    if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+    JS_RunGC(runtime.runtime);
+    const auto reset_resource_exception=[&](JSValue answer,unsigned stage) {
+        if(!JS_IsException(answer))return false;
+        auto error=JS_GetException(c);const auto kind=JS_ArkDpsResourceErrorKind(c,error);JS_FreeValue(c,error);
+        remember_reset_failure(runtime,stage,1,kind==1||kind==2?static_cast<unsigned>(kind):0);
+        if(kind!=1&&kind!=2)return false;
+        latch_vm_resource(c,static_cast<unsigned>(kind));return true;
+    };
+    if(runtime.resource_abort_kind) {
+        JSValue aborted;
+        {
+            struct AbortArm {Runtime& runtime;~AbortArm(){runtime.resource_abort_armed=false;}} arm{runtime};
+            runtime.resource_abort_armed=true;
+            aborted=JS_Call(c,runtime.resource_abort,JS_UNDEFINED,0,nullptr);
+        }
+        if(reset_resource_exception(aborted,1))return queue_recovery_retry(runtime);
+        const bool valid_abort=JS_IsBool(aborted)&&JS_ToBool(c,aborted)==1;JS_FreeValue(c,aborted);
+        if(!valid_abort) {
+            remember_reset_failure(runtime,1,2);
+            runtime.lanes->poison(LaneFault::replay_structure);fail("native resource recovery could not retire the bridge context");
+            throw std::runtime_error(runtime.fatal);
+        }
+    }
+    auto reply=JS_Call(c,runtime.queue_reset,JS_UNDEFINED,0,nullptr);
+    if(reset_resource_exception(reply,2))return queue_recovery_retry(runtime);
+    double value=0;
+    const bool valid=JS_IsNumber(reply) && JS_ToFloat64(c,&value,reply)==0
+        && std::isfinite(value) && value==std::floor(value) && value<=9007199254740991.0
+        && value>=static_cast<double>((std::max)({runtime.acknowledged_sequence,runtime.delivered_sequence,
+                                                 runtime.published_sequence,runtime.sequence_floor}));
+    JS_FreeValue(c,reply);
+    if (!valid) {
+        remember_reset_failure(runtime,2,2);
+        if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
+        runtime.lanes->poison(LaneFault::replay_structure);
+        fail("native queue recovery could not close the obsolete reducer");
+        throw std::runtime_error(runtime.fatal);
+    }
+
+    runtime.lanes->discard_quiescent();
+    if(release_owners&&!runtime.lanes->reset_quiescent_owners()) {
+        fail("native queue recovery could not retire lane owners");
+        throw std::runtime_error(runtime.fatal);
+    }
+    runtime.processed_ticket=runtime.closed_ticket=runtime.published_ticket=runtime.lanes->reserved.load(std::memory_order_acquire);
+    runtime.sequence_floor=static_cast<std::uint64_t>(value);
+    runtime.published_sequence=runtime.sequence_floor;
+    ++runtime.queue_epoch;
+    runtime.publication_ready=false;
+    runtime.published_token.clear();
+    runtime.deferred_record_size=0;
+    runtime.terminal_fence.clear();
+    runtime.sampling_cut_pending=false;
+    runtime.sample_kind.clear();
+    runtime.sample_opening_token.clear();
+    runtime.completed_sample_request=0;
+    runtime.completed_sample_token.clear();
+    runtime.cold_publication_request.store(0,std::memory_order_relaxed);
+    JS_FreeValue(c,runtime.sampling_record);
+    runtime.sampling_record=JS_UNDEFINED;
+    runtime.runtime_failure=nullptr;
+    runtime.reset_failure={};
+    runtime.resource_abort_kind=0;runtime.resource_abort_ticket=0;runtime.resource_abort_nonce=0;
+    runtime.replay_step=0;
+    runtime.lanes->failure.store(0,std::memory_order_relaxed);
+    runtime.lanes->enabled.store(true,std::memory_order_seq_cst);
+    return nlohmann::json{{"native_queue_reset",queue_reset_receipt(runtime)}}.dump();
+}
 std::string request_on_worker(const std::string& json,std::uint64_t legacy_minimum=0) {
     auto& runtime=state();
     if (json.size()>8*max_read) throw std::runtime_error("request too large");
@@ -1992,6 +2826,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         return true;
     });
     const auto operation=command.value("operation",std::string());
+    if (operation=="queue_reset") return reset_queue_on_worker(runtime,command);
+    if (operation!="stop" && queue_recovery_pending(runtime)) return queue_recovery_retry(runtime);
     if (operation=="capture_control") return capture_control(runtime,command);
     const bool stopping=operation=="stop";
     TimingSpan timing(timing_request,true);
@@ -2021,15 +2857,18 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             const auto active=runtime.active.load(std::memory_order_acquire);
             const auto reserved=runtime.lanes->reserved.load(std::memory_order_acquire);
             const auto now=std::chrono::steady_clock::now();
-            if (generation!=previous || active || runtime.processed_ticket!=reserved) quiet_since=now;
+            const bool drain_closed=runtime.processed_ticket==reserved || queue_recovery_pending(runtime);
+            if (generation!=previous || active || !drain_closed) quiet_since=now;
             previous=generation;
             if (!runtime.fatal.empty()) throw std::runtime_error("hooks disabled; capture drain failed: "+runtime.fatal);
-            if (!active && runtime.processed_ticket==reserved && now-quiet_since>=std::chrono::milliseconds(25)) break;
+            if (!active && runtime.lanes->calls_quiescent() && drain_closed
+                    && now-quiet_since>=std::chrono::milliseconds(25)) break;
             if (now>=deadline) throw std::runtime_error("hooks disabled; native calls/capture prefix did not drain");
             Sleep(1); // Worker/host only; game original functions never wait here.
         }
     } else {
         drain_captures();
+        if (queue_recovery_pending(runtime)) return queue_recovery_retry(runtime);
         if (!runtime.initialized || !runtime.fatal.empty()) throw std::runtime_error(runtime.fatal.empty() ? "native runtime not ready" : runtime.fatal);
     }
     if(runtime.sampling_plan&&operation!="configure_mode"&&command.contains("autochess_enabled"))
@@ -2043,7 +2882,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     }
     auto async_state=[&] {
         const auto reserved=runtime.lanes->reserved.load(std::memory_order_acquire);
-        nlohmann::json state{{"version",1},{"reserved_ticket",reserved},
+        nlohmann::json state{{"version",1},{"queue_epoch",runtime.queue_epoch},{"reserved_ticket",reserved},
             {"processed_ticket",runtime.processed_ticket},{"closed_ticket",runtime.closed_ticket},
             {"replay_lease_calls",arkdps::owned_js::binding().lease_calls},{"replay_status_calls",arkdps::owned_js::binding().status_calls},
             {"replay_health_calls",runtime.replay_health_calls},{"controlled_finish_checks",runtime.controlled_finish_checks},
@@ -2075,6 +2914,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 &&runtime.closed_ticket==runtime.sampling_cut_header.ticket}};
         state["event_queue_memory"]=queue_memory_json(*runtime.lanes);
         state["queue_failure"]=queue_failure_json(*runtime.lanes);
+        append_retention_diagnostics(state,runtime);
         state["batch_fallback_reasons"]={{"unsupported_plan",runtime.replay_fallbacks[1]},{"methods_unavailable",runtime.replay_fallbacks[2]},
             {"argument_contract",runtime.replay_fallbacks[3]},{"missing_root",runtime.replay_fallbacks[4]},{"parent_or_nested",runtime.replay_fallbacks[5]},
             {"concurrent",runtime.replay_fallbacks[6]},{"cold_or_publication",runtime.replay_fallbacks[7]}};
@@ -2130,6 +2970,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     if (operation=="ack") {
         const auto sequence=arkdps::capture::plan_uint(command.at("sequence"),UINT64_MAX);
         if (sequence>runtime.delivered_sequence) throw std::runtime_error("native ACK exceeds delivered event prefix");
+        if (runtime.queue_epoch>1 && sequence<=runtime.sequence_floor)
+            throw std::runtime_error("native ACK is below the current queue epoch");
     }
     const bool publication_operation=operation=="mark" || operation=="read" || operation=="terminal_read" || operation=="ack";
     if (operation=="mark" && !command.contains("sampling")) {
@@ -2222,6 +3064,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         while (!complete() && std::chrono::steady_clock::now()<deadline) {
             drain_captures();
             if(!runtime.fatal.empty())throw std::runtime_error(runtime.fatal);
+            if(queue_recovery_pending(runtime))return queue_recovery_retry(runtime);
             if(sampling=="terminal"&&terminal_point(runtime.published_token)) {
                 runtime.completed_sample_request=requested;runtime.completed_sample_token=runtime.published_token;
                 auto pending=requested;runtime.lanes->pending_publication.compare_exchange_strong(pending,0,std::memory_order_acq_rel);
@@ -2232,6 +3075,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             // destroy fence can admit terminal capture, independently of hooks.
             try {if((sampling!="terminal"||terminal_fence_current(runtime))&&sample_checkpoint(runtime,requested)&&complete())break;}
             catch(const std::exception& error) {
+                if(queue_recovery_pending(runtime))return queue_recovery_retry(runtime);
                 runtime.lanes->poison(capture::LaneFault::publication_failure);fail(error.what());throw;
             }
             Sleep(1);
@@ -2292,6 +3136,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         }
         if (contiguous) runtime.delivered_sequence=(std::max)(runtime.delivered_sequence,through);
     }
+    if (operation=="ack" && response.value("error",nlohmann::json()).is_null() && response.contains("acknowledged"))
+        runtime.acknowledged_sequence=arkdps::capture::plan_uint(response.at("acknowledged"),9007199254740991ULL);
     if (stopping) { response["native_quiet"]=true; response["active"]=0; }
     if (diagnostic) {
         response["native_timing_control"]={{"version",1},{"enabled",timing_state.enabled.load()},
@@ -2307,11 +3153,23 @@ void initialize(const std::string& source, std::uint32_t event_queue_memory_mib)
         state().lanes=std::make_unique<capture::CaptureLanes>(lane_config);
         state().ingress.store(state().lanes.get(),std::memory_order_release);
         initialize_on_worker(source);
-    },drain_captures);
+    },[] {sample_retention_on_worker(state());return drain_captures();});
     runtime.worker.wait_initialized();
 }
 std::string readiness() {
     return state().worker.submit([] { return readiness_on_worker(); });
+}
+std::string capture_recovery_state() {
+    return state().worker.submit([] {
+        const auto& runtime=state();
+        const bool pending=queue_recovery_pending(runtime);
+        const bool healthy=runtime.initialized && runtime.fatal.empty() && !runtime.stopping.load()
+            && !runtime.lanes->terminal_failure.load(std::memory_order_acquire)
+            && (!runtime.lanes->failure.load(std::memory_order_acquire) || pending);
+        return nlohmann::json{{"healthy",healthy},{"acknowledged",runtime.acknowledged_sequence},
+            {"delivered",runtime.delivered_sequence},{"queue_epoch",runtime.queue_epoch},
+            {"sequence_floor",runtime.sequence_floor},{"queue_recovery_pending",pending}}.dump();
+    });
 }
 std::string queue_failure_diagnostic() {
     return state().worker.submit([] {
@@ -2328,7 +3186,13 @@ std::string publication_failure_diagnostic() {
     });
 }
 std::string runtime_failure_diagnostic() {
-    return state().worker.submit([] {return state().runtime_failure.dump();});
+    return state().worker.submit([] {
+        auto& runtime=state();auto diagnostic=runtime.runtime_failure;append_reset_failure(diagnostic,runtime);
+        const auto terminal=runtime.lanes?runtime.lanes->terminal_failure.load(std::memory_order_acquire):0;
+        // Preserve the original cause while exposing a later terminal fault.
+        if(diagnostic.is_object()&&terminal)diagnostic["terminal_failure_code"]=terminal;
+        return diagnostic.dump();
+    });
 }
 std::string request(const std::string& json) {
     if (json.size()>8*max_read) throw std::runtime_error("request too large");
@@ -2352,7 +3216,15 @@ std::string request(const std::string& json) {
         lanes->publication_attempts.store(0,std::memory_order_release);
         lanes->pending_publication.store(revision,std::memory_order_release);
     }
-    return state().worker.submit([json,legacy_minimum] { return request_on_worker(json,legacy_minimum); });
+    const auto operation=command.value("operation",std::string());
+    return state().worker.submit([json,legacy_minimum,operation] {
+        try { return request_on_worker(json,legacy_minimum); }
+        catch (...) {
+            if (operation!="stop" && operation!="queue_reset" && queue_recovery_pending(state()))
+                return queue_recovery_retry(state());
+            throw;
+        }
+    });
 }
 std::uint64_t timing_begin() noexcept {
     return timing_state.enabled.load(std::memory_order_relaxed) ? ticks_now() : 0;
@@ -2396,4 +3268,10 @@ extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsT
 extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestSlow(std::uint64_t milliseconds) {
     Sleep(static_cast<DWORD>(milliseconds > 1000 ? 1000 : milliseconds));
     return milliseconds + 123;
+}
+extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestRecursive(std::uint64_t depth) {
+    if(depth>512)return 0;
+    if(!depth)return 1;
+    std::uint64_t (*volatile next)(std::uint64_t)=ArkDpsTestRecursive;
+    return next(depth-1)+depth;
 }

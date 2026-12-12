@@ -10,6 +10,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using ArkDPS.Desktop;
 
 internal static class MultiplayerViewTests
@@ -383,6 +384,41 @@ internal static class MultiplayerViewTests
         }
     }
 
+    private static (int Visible, int Colored) PortraitPixels(BitmapSource portrait)
+    {
+        var bitmap = new FormatConvertedBitmap(portrait, PixelFormats.Bgra32, null, 0);
+        int stride = bitmap.PixelWidth * 4;
+        var pixels = new byte[stride * bitmap.PixelHeight];
+        bitmap.CopyPixels(pixels, stride, 0);
+        int visible = 0, colored = 0;
+        for (int index = 0; index < pixels.Length; index += 4)
+        {
+            if (pixels[index + 3] == 0) continue;
+            visible++;
+            if (pixels[index] != pixels[index + 1] || pixels[index + 1] != pixels[index + 2])
+                colored++;
+        }
+        return (visible, colored);
+    }
+
+    private static void CheckPortraits()
+    {
+        var normal = GameAssetPortraits.Get("char_618_acrbot", false) as CroppedBitmap;
+        var muted = GameAssetPortraits.Get("char_618_acrbot", true) as CroppedBitmap;
+        Check("AutoChess strategy operator loads its own normal and muted portraits",
+            normal is { PixelWidth: 48, PixelHeight: 48 } &&
+            muted is { PixelWidth: 48, PixelHeight: 48 });
+        var normalPixels = PortraitPixels(normal!);
+        var mutedPixels = PortraitPixels(muted!);
+        Check("normal and muted crops are visible and the muted crop has fewer colored pixels",
+            normalPixels.Visible > 0 && mutedPixels.Visible > 0 && mutedPixels.Colored < normalPixels.Colored);
+        var missing = new RowItem
+        {
+            Entry = JsonSerializer.SerializeToElement(new { name = "缺图干员", portrait_id = "char_missing_fixture" }),
+        };
+        Check("missing portrait retains the row's initial", missing.Portrait is null && missing.Initial == "缺");
+    }
+
     internal static void Run()
     {
         if (Application.Current is null)
@@ -391,9 +427,7 @@ internal static class MultiplayerViewTests
             app.InitializeComponent(); // Resource dictionary only. No Run, Show, target access or input.
         }
         Theme.Apply("lone-trail");
-        Check("AutoChess strategy operator loads its own normal and muted portraits",
-            Portraits.Get("char_618_acrbot", false) is System.Windows.Media.Imaging.CroppedBitmap { PixelWidth: 48, PixelHeight: 48 } &&
-            Portraits.Get("char_618_acrbot", true) is System.Windows.Media.Imaging.CroppedBitmap { PixelWidth: 48, PixelHeight: 48 });
+        CheckPortraits();
         StableActorControls();
         SideDetailsToggle();
         SideRankingNameAndSummary();

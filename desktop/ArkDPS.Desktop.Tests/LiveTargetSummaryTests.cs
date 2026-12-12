@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -46,12 +45,6 @@ internal static class LiveTargetSummaryTests
 
     internal static void Run()
     {
-        // Set only the asset lookup root. App is never constructed or started.
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "assets", "enemy_portraits", "manifest.json")))
-            root = root.Parent;
-        App.Root = root?.FullName ?? throw new InvalidOperationException("enemy portrait assets not found");
-
         var summary = new LiveTargetSummary();
         var rows = Rows("""
             [

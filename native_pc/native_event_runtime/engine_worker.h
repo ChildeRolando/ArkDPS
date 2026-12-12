@@ -17,7 +17,6 @@ public:
     void start(std::function<void()> initialize, std::function<bool()> poll) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (started_) throw std::runtime_error("native worker already started");
-        started_ = true;
         worker_ = std::thread([this, initialize = std::move(initialize), poll = std::move(poll)] {
             try { initialize(); } catch (...) { startup_error_ = std::current_exception(); }
             {
@@ -36,6 +35,9 @@ public:
                 if (job.valid()) job();
             }
         });
+        // Thread allocation/creation can fail before any worker exists.
+        // Keep that object available for a later start attempt.
+        started_ = true;
     }
 
     void wait_initialized() {

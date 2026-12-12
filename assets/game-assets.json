@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "sources": {
+    "bundled_catalogs": {
+      "provider": "ArkDPS carried-forward game display catalogs",
+      "revision": "91e3820b47ba1571c47f007ae3af7ab6a3fb4d43",
+      "paths": [
+        "vendor/ark-source/game_data/catalogs/char_names.json",
+        "vendor/ark-source/game_data/catalogs/enemy_names.json",
+        "vendor/ark-source/game_data/catalogs/trap_names.json",
+        "vendor/ark-source/game_data/catalogs/stage_names.json"
+      ],
+      "rights": "Hypergryph; see THIRD_PARTY.md for individual upstream inputs"
+    },
+    "bundled_atlases": {
+      "provider": "yuanyan3060/ArknightsGameResource",
+      "revision": "62fe51e6cd7faa5c1698e05f8cf63ed61cf6a7ac",
+      "paths": [
+        "assets/portraits/manifest.json",
+        "assets/enemy_portraits/manifest.json",
+        "assets/trap_portraits/manifest.json"
+      ],
+      "rights": "Hypergryph; see THIRD_PARTY.md"
+    }
+  },
+  "unit_catalogs": {
+    "operator": "vendor/ark-source/game_data/catalogs/char_names.json",
+    "enemy": "vendor/ark-source/game_data/catalogs/enemy_names.json",
+    "device": "vendor/ark-source/game_data/catalogs/trap_names.json"
+  },
+  "unit_overrides": {
+    "operator": {
+      "char_618_acrbot": {
+        "name": "暴躁铁皮",
+        "basis": "Preserved fallback from character_catalog.py at the source revision"
+      }
+    }
+  },
+  "stage_catalog": "vendor/ark-source/game_data/catalogs/stage_names.json",
+  "atlases": [
+    {
+      "manifest": "assets/portraits/manifest.json",
+      "normal": "assets/portraits/normal.png",
+      "muted": "assets/portraits/muted.png"
+    },
+    {
+      "manifest": "assets/enemy_portraits/manifest.json",
+      "normal": "assets/enemy_portraits/normal.png",
+      "muted": "assets/enemy_portraits/muted.png"
+    },
+    {
+      "manifest": "assets/trap_portraits/manifest.json",
+      "normal": "assets/trap_portraits/normal.png",
+      "muted": "assets/trap_portraits/muted.png"
+    }
+  ],
+  "files": {
+    "assets/enemy_portraits/manifest.json": "571c00c2cf4fe9b017835789b9812f0ac3b0df32533b5249ff2155beecc3a42e",
+    "assets/enemy_portraits/muted.png": "d34055a681de9971f722da840f6ec6998eb879e55d4b9d7e24a49e261a4834dd",
+    "assets/enemy_portraits/normal.png": "945e8206909d0c1c439c64a03eec9d6d83016d63cfff91b5e1071fc6b33422ce",
+    "assets/portraits/manifest.json": "3b2d653168dcabc139ac45e535eeb4abee131858eace5560b0451e139d9c23b3",
+    "assets/portraits/muted.png": "35bd59da3969234d3853dea244060f4b411e798a39a860022e10af4f8bdb184d",
+    "assets/portraits/normal.png": "7834e15be18c98a606a00ec90d61f5dd2e12a3849dbac2c4ec9ce5bfe27b7677",
+    "assets/trap_portraits/manifest.json": "9a5f6ca227622110cc9b364a04b67758f632724900f8cca4086091bdaefe4455",
+    "assets/trap_portraits/muted.png": "d597a3320ed0f354360cddf3614abfa7a44f3c2a6c05284918a91ab840128679",
+    "assets/trap_portraits/normal.png": "564bce6395c1452791dc229c9d657e1f8e2b860ab1a007b7f98fa22138a7a219",
+    "vendor/ark-source/game_data/catalogs/char_names.json": "e5fd5bb8d8148bb11f2b38e18c04a5736598dfb07648670d69c64e7d67fb4a8e",
+    "vendor/ark-source/game_data/catalogs/enemy_names.json": "28c83f77930c64476fcf719650a0ef70ce8b2535873f7f08898b4710dd92dd28",
+    "vendor/ark-source/game_data/catalogs/stage_names.json": "fd678982db094fed8570c9e5ccf53ea3574551986966872d52de3f4b79a89f22",
+    "vendor/ark-source/game_data/catalogs/trap_names.json": "eadff89b8eabb071a847fbce709359232e6fe453b9f179fd8be9dd4323e8b155"
+  },
+  "coverage": {
+    "status": "unverified",
+    "expected": null
+  }
+}

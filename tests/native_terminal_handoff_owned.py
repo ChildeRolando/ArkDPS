@@ -13,6 +13,8 @@ from threading import Event
 import time
 from types import SimpleNamespace
 
+from native_owned_transport import HISTORICAL_RECOVERY, select_owned_recovery, verify_fixture_pair
+
 
 IO_INCOMPLETE = 996
 IO_PENDING = 997
@@ -57,13 +59,28 @@ class CancellationTrace:
                 handle, overlap, row = self.pending[event]
                 self.query(handle, overlap, row)
                 if 'completion_observed_ms' in row:
-                    del self.pending[event]
+                    self.pending.pop(event, None)
             ctypes.set_last_error(error)
             return result
+
+        def get_result(handle, overlap, transferred, wait):
+            ok = self.get_result(handle, overlap, transferred, wait)
+            error = ctypes.get_last_error()
+            status = 0 if ok else error
+            event = getattr(getattr(overlap, '_obj', None), 'hEvent', None)
+            if status != IO_INCOMPLETE:
+                pending = self.pending.pop(event, None)
+                if pending is not None:
+                    _, _, row = pending
+                    row.update(completion_observed_ms=self.elapsed(), completion_status=status,
+                               completed_bytes=transferred._obj.value)
+            ctypes.set_last_error(error)
+            return ok
 
         kernel.ReadFile = read_file
         kernel.CancelIoEx = cancel_io
         kernel.WaitForSingleObject = wait_for_event
+        kernel.GetOverlappedResult = get_result
 
     def elapsed(self):
         return round((time.perf_counter() - self.started) * 1000, 3)
@@ -151,6 +168,8 @@ def check_stale_host_dispatch(probe, runtime, old, old_range):
 
 
 def run(binary, baseline):
+    revision = verify_fixture_pair(baseline, __file__)
+    historical = revision == HISTORICAL_RECOVERY
     sys.path[:0] = [str(baseline), str(baseline / 'tests')]
     from battle_lifecycle import BattleRuntime
     from event_capture import acknowledge_event_batch
@@ -163,18 +182,20 @@ def run(binary, baseline):
     class RecoveryPipe(NativePipe):
         def request(self, operation, **arguments):
             result = super().request(operation, **arguments)
-            if operation == 'resume':
+            if operation == 'select_transport_resume':
+                self.selection = result
+            elif operation == 'resume':
                 self.resume = result
             return result
 
     with TemporaryDirectory(prefix='arkdps-native-terminal-') as temporary:
         fixture = Fixture(Path(temporary), binary)
         old = replacement = trace = None
-        receipt = dict(dll_sha256=sha256(binary.read_bytes()).hexdigest(), process=fixture.identity)
+        receipt = dict(baseline=revision, dll_sha256=sha256(binary.read_bytes()).hexdigest(), process=fixture.identity)
         try:
             fixture.configure(source=fixture_script(binary, fixture_source, export_offsets))
             original_code = fixture.command('load')['code']
-            old = NativePipe(fixture.pipe_name, fixture.identity['pid'])
+            old = RecoveryPipe(fixture.pipe_name, fixture.identity['pid'])
             hello = old.request('initialize', token=fixture.token)
             assert hello['transport_resume_version'] == hello['queue_epoch'] == 1, hello
             source_build = 'owned-terminal-handoff'
@@ -185,6 +206,11 @@ def run(binary, baseline):
             probe = NativeHookEventProbe(collector, pipe_factory=RecoveryPipe)
             probe._pipe = old
             probe._owned_process_instance = process.process_instance
+            if historical:
+                receipt['transport_selection'] = select_owned_recovery(old, hello, historical=True)
+            else:
+                assert probe._select_transport_resume(hello) == 1
+                receipt['transport_selection'] = old.selection
             probe._transport_endpoint = (fixture.pipe_name, fixture.token, source_build)
             probe._native_queue_generation = hello['queue_epoch']
             probe.status = ObserverStatus.READY
@@ -227,6 +253,8 @@ def run(binary, baseline):
                 fixture.command('start-threads', function='Slow', milliseconds=1)
                 receipt.update(terminal_return_ms=terminal.result(timeout=4), terminal_outcome='unknown')
             assert trace.rows, 'terminal request returned without an observed CancelIoEx'
+            if not historical:
+                assert receipt['terminal_return_ms'] <= 750, receipt
             assert old._poisoned and old.handle is not None
             assert probe.last_terminal_response is probe.last_terminal_batch is None
 
@@ -234,10 +262,14 @@ def run(binary, baseline):
             assert probe._restore_transport(old), 'the product probe did not restore the owned transport'
             replacement = probe._pipe
             assert replacement is not old and old.handle is None
+            assert all('completion_observed_ms' in row for row in trace.rows), trace.rows
             assert probe._cursor_lifetime is lifetime and probe.has_live_owned_transport()
             assert not probe._restore_transport(old), 'the retired pipe reclaimed transport ownership'
             resume = replacement.resume
             assert resume['transport_resume_version'] == resume['queue_epoch'] == 1, resume
+            if not historical:
+                selection_version = resume.get('transport_resume_select_version')
+                assert type(selection_version) is int and selection_version == 1, resume
             assert resume['acknowledged'] == resume['delivered'] == 2, resume
             receipt['resume'] = resume
             check_rejection(replacement, 'ack', 'request_rejected', sequence=3)

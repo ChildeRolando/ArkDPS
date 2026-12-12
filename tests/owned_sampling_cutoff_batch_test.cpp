@@ -30,6 +30,7 @@ int main(int argc,char** argv){
  const bool changed_health=test_mode=="false-health";
  const bool malformed=test_mode=="early"||test_mode=="pending"||test_mode=="string"||test_mode=="nan";
  auto& runtime=state();runtime.runtime=JS_NewRuntime();runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
+ assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
  owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);});
  auto global=JS_GetGlobalObject(c);function(c,global,"__nativeReplayHealthy",js_replay_healthy,0);function(c,global,"__pid",js_pid,0);function(c,global,"__nativeActive",js_active,0);if(test_mode=="no-cap"||test_mode=="bool-cap"||test_mode=="mutable-cap"){

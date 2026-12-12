@@ -5,12 +5,10 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
-using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace ArkDPS.Desktop;
 
@@ -167,68 +165,7 @@ public sealed class EnemyItem : INotifyPropertyChanged
                 ? "观测离场帧 " + Int(row.Get("departure_observed_frame")) : null,
         }.Where(x => !string.IsNullOrEmpty(x)));
         return new Display(badge,name,eid,status,health,phaseHp??"",attrs,detail,
-            ratioKnown ? hpRatio*100 : 0,ratioKnown,EnemyPortraits.Get(eid,departed));
-    }
-}
-
-internal static class EnemyPortraits
-{
-    private static readonly Lazy<Atlas?> enemies = new(() => LoadAtlas("enemy_portraits"));
-    private static readonly Lazy<Atlas?> traps = new(() => LoadAtlas("trap_portraits"));
-
-    public static ImageSource? Get(string id, bool gray)
-    {
-        if (string.IsNullOrEmpty(id)) return null;
-        return (id.StartsWith("trap_", StringComparison.Ordinal) ? traps : enemies).Value?.Get(id, gray);
-    }
-
-    private static Atlas? LoadAtlas(string folder)
-    {
-        try
-        {
-            var path = Path.Combine(App.Root, "assets", folder);
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(path, "manifest.json")));
-            return new Atlas(doc.RootElement.Clone(), Load(Path.Combine(path, "normal.png")),
-                Load(Path.Combine(path, "muted.png")));
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or NotSupportedException)
-        {
-            return null;
-        }
-    }
-
-    private sealed class Atlas(JsonElement manifest, BitmapImage normal, BitmapImage muted)
-    {
-        private readonly Dictionary<(string Id, bool Gray), ImageSource> cache = new();
-
-        internal ImageSource? Get(string id, bool gray)
-        {
-            var metadata = manifest.Get("portraits").Get(id);
-            if (metadata.ValueKind != JsonValueKind.Object) return null;
-            var key = (id, gray);
-            if (!cache.TryGetValue(key, out var image))
-            {
-                int index = (int)metadata.Number("index");
-                int cell = (int)manifest.Number("cell_size");
-                int cols = (int)manifest.Number("columns");
-                image = new CroppedBitmap(gray ? muted : normal,
-                    new Int32Rect(index % cols * cell, index / cols * cell, cell, cell));
-                image.Freeze();
-                cache[key] = image;
-            }
-            return image;
-        }
-    }
-
-    private static BitmapImage Load(string path)
-    {
-        var image = new BitmapImage();
-        image.BeginInit();
-        image.CacheOption = BitmapCacheOption.OnLoad;
-        image.UriSource = new Uri(path);
-        image.EndInit();
-        image.Freeze();
-        return image;
+            ratioKnown ? hpRatio*100 : 0,ratioKnown,GameAssetPortraits.Get(eid,departed));
     }
 }
 
