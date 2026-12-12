@@ -6,6 +6,7 @@ from pathlib import Path
 
 from acceptance import prepare_ark41 as preparation
 from acceptance.compare_pc_live_probes import read_capture
+from event_probe import verified_native_battle_start
 from . import sdk_exit_policy as exits
 from . import sk5_data_audit as data
 
@@ -54,6 +55,30 @@ def verify_preparation(root):
     return receipt, {'receipt_sha256': exits.sha(receipt_path), 'inventory_sha256': exits.sha(inventory_path)}
 
 
+def producer_start_evidence(directory, source, hit):
+    """Bind the retained producer prefix to the first already guarded mark."""
+    raw = (directory / 'coexistence/capture/capture.jsonl').read_bytes()
+    digest = data.digest(raw)
+    exits.require(digest == source.manifest['journal_sha256'], 'journal_changed')
+    for line in raw.splitlines():
+        row = data.decode(line)
+        if row['kind'] != 'lifecycle_observation':
+            continue
+        entry = row['data']
+        sample, events = entry.get('sample'), entry.get('events') or {}
+        if not isinstance(sample, dict) or sample.get('native_session') != hit['native_session']:
+            continue
+        drain, mark = events.get('drain'), events.get('after')
+        if drain is None:
+            continue
+        exits.require(entry['generation'] == hit['round'] and mark == source.first_mark
+                      and drain['native_session'] == hit['native_session'], 'different_start_mark')
+        origin = verified_native_battle_start(sample, drain, mark)
+        return {'verified': origin is not None, 'boundary': origin[0] if origin else None,
+                'prefix_event_count': len(origin[1]) if origin else None, 'journal_sha256': digest}
+    raise data.Refused('missing_first_guarded_record')
+
+
 def guarded_sources(directory, controller):
     """Reuse the production journal verifier without promoting its partial coverage."""
     reports = []
@@ -71,11 +96,14 @@ def guarded_sources(directory, controller):
             item.get('provider') == 'arkdps-native-hooks' and item.get('frida_required') is False
             and item.get('dll_sha256') == preparation.RC58_CANDIDATE['members_sha256'][PRODUCTION_DLL]
             for item in submitted), 'wrong_production_payload')
+        producer = producer_start_evidence(directory, source, hit)
         reports.append({
             'round': hit['round'], 'native_session': hit['native_session'],
             'terminal_verified': source.terminal,
             'source_initial_prefix_verified': source.initial_prefix_evidence['verified'],
             'initial_prefix_evidence': source.initial_prefix_evidence,
+            'producer_start_evidence': producer,
+            'source_start_verified': producer['verified'] or source.initial_prefix_evidence['verified'] is True,
             'first_mark': {key: source.first_mark[key] for key in ('frame', 'game_time', 'sequence')},
             'source_authenticity_verified': manifest['source_authenticity_verified'],
             'partial_reasons': source.partial_reasons,
@@ -95,6 +123,12 @@ def check_saved_run(directory, key, game):
     try:
         controller = files.obj('coexistence-result.json')
         exits.require(isinstance(controller, dict), 'invalid_capture_receipt')
+        error = controller.get('error')
+        exits.require((error is None or isinstance(error, dict)
+                       and (error.get('type') is None or isinstance(error['type'], str)))
+                      and isinstance(controller.get('run_id'), str)
+                      and isinstance(controller.get('root'), dict)
+                      and isinstance(controller.get('plan_sha256'), str), 'invalid_capture_receipt')
     except FILE_ERRORS:
         controller = None
         receipt_error = ('invalid_capture_receipt' if (directory / 'coexistence-result.json').exists()
@@ -113,8 +147,14 @@ def check_saved_run(directory, key, game):
         'input_sha256': files.digests,
     }
     try:
+        exits.require(exits.birth_matches(sdk['root'], host['root']), 'wrong_execution')
+        exits.require(sdk.get('plan_sha256') == files.digests['plan.json']
+                      and str(host.get('sdk_route_summary_sha256')).lower()
+                      == files.digests['sdk-route-summary.json'], 'evidence_binding')
         if controller is not None:
             exits.require(controller.get('run_id') == key, 'wrong_run_identity')
+            exits.require(exits.birth_matches(controller['root'], host['root']), 'wrong_execution')
+            exits.require(controller['plan_sha256'] == files.digests['plan.json'], 'evidence_binding')
         timing = sdk.get('observer_start_timing') or {}
         if timing.get('deadline_fired') is True:
             files.verify_unchanged()
@@ -131,14 +171,17 @@ def check_saved_run(directory, key, game):
         result.update(data_audit_intact=True, data_scope=proof['scope'], rounds=proof['rounds'],
                       input_sha256=dict(files.digests, **proof['digests']))
         guards = guarded_sources(directory, controller)
+        for name in ('capture.jsonl', 'summary.json'):
+            relative = 'coexistence/capture/' + name
+            exits.require(exits.sha(directory / relative) == proof['digests'][relative], 'capture_digest_changed')
         files.verify_unchanged()
     except FILE_ERRORS as error:
         reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'missing_or_invalid_evidence'
         return result | {'reason': reason}
     return result | {
         'reason': None, 'exit': mode,
-        'data_intact': all(row['source_initial_prefix_verified'] is True for row in guards),
-        'source_initial_prefix_complete': all(row['source_initial_prefix_verified'] is True for row in guards),
+        'data_intact': all(row['source_start_verified'] is True for row in guards),
+        'source_initial_prefix_complete': all(row['source_start_verified'] is True for row in guards),
         'guarded_sources': guards,
     }
 

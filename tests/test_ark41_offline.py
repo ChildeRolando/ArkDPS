@@ -1,5 +1,6 @@
 """The offline coordinator must retain failures and cannot launch a payload."""
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -15,28 +16,46 @@ def save(path, value):
     path.write_text(json.dumps(value), encoding='utf-8')
 
 
-@pytest.mark.parametrize('receipt', ['present', 'missing', 'invalid'])
+def bound_receipts(run, key, *, forced=False, deadline=False, runtime_ready=False):
+    identity = dict(pid=41, birth_filetime=1234567)
+    save(run / 'plan.json', {'run_id': key})
+    plan_sha = offline.exits.sha(run / 'plan.json')
+    save(run / 'sdk-route-summary.json', {
+        'run_id': key, 'root': identity, 'plan_sha256': plan_sha,
+        'runtime_ready': runtime_ready,
+        'first_error': {'type': 'OperationCancelledError', 'detail': 'PRIVATE TOKEN'} if deadline else None,
+        'observer_start_timing': {'deadline_fired': deadline},
+    })
+    save(run / 'private/host-bootstrap.json', {
+        'run_id': key, 'forced_root_termination': forced,
+        'sdk_route_summary_sha256': offline.exits.sha(run / 'sdk-route-summary.json'),
+        'root': {**identity, 'exit_code_hex': '0x00000001' if forced else '0x00000000'},
+        'processes': [{'exit_code_hex': '0xC0000005'}],
+    })
+    return dict(run_id=key, root=identity, plan_sha256=plan_sha)
+
+
+@pytest.mark.parametrize('receipt', ['present', 'missing', 'invalid', 'invalid_error', 'invalid_error_type',
+                                     'invalid_root', 'invalid_plan', 'invalid_run_id'])
 def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_path, monkeypatch, receipt):
     runs, services, prepared = (tmp_path / name for name in ('runs', 'services', 'prepared'))
     for directory in (runs, services, prepared):
         directory.mkdir()
     key = str(uuid4())
     run = runs / ('host-direct-normal-' + key)
-    save(run / 'plan.json', {'run_id': key})
-    save(run / 'private/host-bootstrap.json', {
-        'run_id': key, 'forced_root_termination': False,
-        'root': {'exit_code_hex': '0x00000000'},
-        'processes': [{'exit_code_hex': '0xC0000005'}],
-    })
-    save(run / 'sdk-route-summary.json', {
-        'run_id': key, 'runtime_ready': False,
-        'first_error': {'type': 'OperationCancelledError', 'detail': 'PRIVATE TOKEN'},
-        'observer_start_timing': {'deadline_fired': True},
-    })
-    if receipt == 'present':
-        save(run / 'coexistence-result.json', {'run_id': key, 'error': {'type': 'RuntimeError'}})
-    elif receipt == 'invalid':
+    controller = bound_receipts(run, key, forced=True, deadline=True)
+    controller['error'] = {'type': 'RuntimeError'}
+    if receipt == 'invalid':
         (run / 'coexistence-result.json').write_text('invalid JSON', encoding='utf-8')
+    elif receipt != 'missing':
+        controller.update({
+            'invalid_error': {'error': 'PRIVATE TOKEN'},
+            'invalid_error_type': {'error': {'type': ['PRIVATE TOKEN']}},
+            'invalid_root': {'root': []},
+            'invalid_plan': {'plan_sha256': []},
+            'invalid_run_id': {'run_id': []},
+        }.get(receipt, {}))
+        save(run / 'coexistence-result.json', controller)
     before = {str(path): path.read_bytes() for path in run.rglob('*') if path.is_file()}
     request = tmp_path / 'requests' / 'request.json'
     save(request, {'schema': 1, 'runs': str(runs), 'services': str(services), 'attempts': [{'run_id': key}]})
@@ -57,12 +76,14 @@ def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_pat
     assert result['first_failure'] == {'run_id': key, 'reason': 'startup_timeout'}
     assert result['attempts'][0]['raw_outcome']['child_exit_codes'] == ['0xC0000005']
     row = result['attempts'][0]
-    assert row['raw_outcome']['root_exit_code'] == '0x00000000'
+    assert row['raw_outcome']['root_exit_code'] == '0x00000001'
+    assert row['raw_outcome']['forced_root_termination'] is True
     assert row['raw_outcome']['sdk_error_type'] == 'OperationCancelledError'
     assert set(row['input_sha256']) >= {'plan.json', 'private/host-bootstrap.json', 'sdk-route-summary.json'}
     if receipt != 'present':
         assert row['capture_receipt_error'] == ('missing_capture_receipt' if receipt == 'missing'
                                                 else 'invalid_capture_receipt')
+        assert row['raw_outcome']['capture_error_type'] is None
     assert result['actual_client_executions'] == 0
     assert not result['consecutive_three_runs_verified']
     assert not result['whole_ticket_acceptance']
@@ -192,15 +213,11 @@ def test_rewriting_both_inventory_and_receipt_cannot_change_the_frozen_payload(t
 @pytest.mark.parametrize('wrong_identity', [False, True])
 def test_missing_capture_preserves_forced_stop_and_checks_available_identities(tmp_path, wrong_identity):
     key = str(uuid4())
-    save(tmp_path / 'plan.json', {'run_id': key})
-    save(tmp_path / 'private/host-bootstrap.json', {
-        'run_id': key, 'forced_root_termination': True,
-        'root': {'exit_code_hex': '0x00000001'}, 'processes': [],
-    })
-    save(tmp_path / 'sdk-route-summary.json', {
-        'run_id': str(uuid4()) if wrong_identity else key, 'runtime_ready': False,
-    })
+    bound_receipts(tmp_path, key, forced=True)
     if wrong_identity:
+        sdk = offline.exits.read(tmp_path / 'sdk-route-summary.json')
+        sdk['run_id'] = str(uuid4())
+        save(tmp_path / 'sdk-route-summary.json', sdk)
         with pytest.raises(offline.exits.Refusal, match='wrong_run_identity'):
             offline.check_saved_run(tmp_path, key, tmp_path)
         return
@@ -237,14 +254,9 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
     # The certified first round is the positive control. Adding the second
     # round retains physical frame 0 but has no source inception certificate.
     sessions = [SESSION] if certified_only else [SESSION, SECOND_SESSION]
-    save(run / 'plan.json', {'run_id': key})
-    save(run / 'private/host-bootstrap.json', {
-        'run_id': key, 'forced_root_termination': False,
-        'root': {'exit_code_hex': '0x00000000'}, 'processes': [],
-    })
-    save(run / 'sdk-route-summary.json', {'run_id': key, 'runtime_ready': True})
+    binding = bound_receipts(run, key, runtime_ready=True)
     save(run / 'coexistence-result.json', {
-        'run_id': key, 'arkpie_ready': {},
+        **binding, 'arkpie_ready': {},
         'rounds': [dict(round=index, native_session=session) for index, session in enumerate(sessions, 1)],
     })
     save(capture / 'READY.json', {})
@@ -253,7 +265,9 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
     monkeypatch.setattr(offline.exits, 'verify_execution', lambda *args: None)
     rounds = [dict(round=index, damage=153, terminal_ack=True) for index in (1, 2)]
     monkeypatch.setattr(offline.data, 'audit', lambda *args, **kwargs: {
-        'scope': 'controlled_audit', 'rounds': rounds, 'digests': {},
+        'scope': 'controlled_audit', 'rounds': rounds, 'digests': {
+            'coexistence/capture/' + name: offline.exits.sha(capture / name)
+            for name in ('capture.jsonl', 'summary.json')},
     })
     monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(
         exit='clean' if exit_state == 'clean' else 'late_sdk_only', fingerprint='original'))
@@ -278,3 +292,122 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
     if not certified_only:
         assert row['reason'] == 'source_initial_prefix_unverified'
         assert offline.aggregate([row])['exit_code'] == 1
+
+
+@pytest.mark.parametrize('deadline', [False, True])
+@pytest.mark.parametrize('receipt, broken, reason', [
+    (receipt, broken, reason) for broken, reason in [
+    ('none', None), ('sdk_birth', 'wrong_execution'), ('sdk_pid', 'wrong_execution'),
+    ('sdk_plan', 'evidence_binding'), ('host_sdk', 'evidence_binding'),
+    ('capture_birth', 'wrong_execution'), ('capture_plan', 'evidence_binding'),
+    ('capture_run', 'wrong_run_identity'),
+    ] for receipt in ('missing', 'present')
+    if receipt == 'present' or not broken.startswith('capture_')])
+def test_startup_classification_requires_bound_process_and_evidence(
+        tmp_path, deadline, receipt, broken, reason):
+    key = str(uuid4())
+    run = tmp_path / ('host-direct-normal-' + key)
+    controller = bound_receipts(run, key, forced=True, deadline=deadline)
+    sdk = offline.exits.read(run / 'sdk-route-summary.json')
+    host = offline.exits.read(run / 'private/host-bootstrap.json')
+    if broken in ('sdk_birth', 'sdk_pid'):
+        sdk['root']['birth_filetime' if broken == 'sdk_birth' else 'pid'] += 1
+    elif broken == 'sdk_plan':
+        sdk['plan_sha256'] = '0' * 64
+    save(run / 'sdk-route-summary.json', sdk)
+    host['sdk_route_summary_sha256'] = offline.exits.sha(run / 'sdk-route-summary.json')
+    if broken == 'host_sdk':
+        host['sdk_route_summary_sha256'] = '0' * 64
+    save(run / 'private/host-bootstrap.json', host)
+    if broken == 'capture_birth':
+        controller['root']['birth_filetime'] += 1
+    elif broken == 'capture_plan':
+        controller['plan_sha256'] = '0' * 64
+    elif broken == 'capture_run':
+        controller['run_id'] = str(uuid4())
+    if receipt == 'present':
+        save(run / 'coexistence-result.json', controller)
+    row = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path)
+    assert row['reason'] == (reason or ('startup_timeout' if deadline else 'unclean_game'))
+    assert not row['accepted']
+    assert row['raw_outcome']['forced_root_termination'] is True
+    assert row['raw_outcome']['root_exit_code'] == '0x00000001'
+    assert len(row['input_sha256']) == (4 if receipt == 'present' else 3)
+
+
+@pytest.mark.parametrize('broken', ['none', 'session', 'generation', 'mark', 'digest', 'producer'])
+def test_retained_producer_origin_is_bound_to_first_guarded_mark(tmp_path, monkeypatch, broken):
+    from test_native_battle_start_prefix import acquired
+
+    sample, drain, mark, _, _, _ = acquired()
+    # rc.58's first physical read may be late even with a proven empty prefix.
+    mark['sequence'] = 0
+    drain.update(native_battle_start_events=[], native_battle_start_read_through=0)
+    original = deepcopy((sample, drain, mark))
+    records, sources, hits = [], {}, []
+    for index in (1, 2):
+        current_sample, current_drain, current_mark = deepcopy(original)
+        session = sample['native_session'] if index == 1 else 'second'
+        for part in (current_sample, current_drain, current_mark):
+            part['native_session'] = session
+        if index == 2:
+            for part in (current_sample, current_mark):
+                part.update(frame=0, game_time=0)
+            current_mark['sequence'] = 5
+            for name in list(current_drain):
+                if name.startswith('native_battle_start_'):
+                    del current_drain[name]
+            current_mark.pop('initial_boundary')
+        entry = dict(generation=index, sample=current_sample,
+                     events=dict(after=current_mark, drain=current_drain))
+        sources[session] = SimpleNamespace(
+            first_mark=deepcopy(current_mark), terminal=True, partial_reasons=['late_or_nonzero_baseline'],
+            initial_prefix_evidence={'verified': False, 'reason': 'no_audited_prefix_for_first_accepted_mark'})
+        hits.append(dict(round=index, native_session=session))
+        records.append(dict(kind='lifecycle_observation', data=entry))
+    first = records[0]['data']
+    if broken == 'session':
+        first['events']['drain']['native_session'] = 'different'
+    elif broken == 'generation':
+        first['generation'] = 2
+    elif broken == 'mark':
+        first['events']['after']['sequence'] = 1
+    elif broken == 'producer':
+        first['events']['drain']['native_battle_start_events_complete'] = False
+    capture = tmp_path / 'coexistence/capture'
+    capture.mkdir(parents=True)
+    journal = capture / 'capture.jsonl'
+    journal.write_text('\n'.join(map(json.dumps, records)) + '\n', encoding='utf-8')
+    for source in sources.values():
+        source.manifest = dict(
+            head=offline.data.HEAD, journal_sha256='0' * 64 if broken == 'digest' else offline.exits.sha(journal),
+            source_authenticity_verified=False, observed_probe_sources=[dict(
+                provider='arkdps-native-hooks', frida_required=False,
+                dll_sha256=offline.preparation.RC58_CANDIDATE['members_sha256'][offline.PRODUCTION_DLL])])
+    monkeypatch.setattr(offline, 'read_capture', lambda *args, native_session: sources[native_session])
+    if broken != 'none':
+        with pytest.raises(offline.FILE_ERRORS):
+            offline.guarded_sources(tmp_path, dict(rounds=hits))
+        return
+    guards = offline.guarded_sources(tmp_path, dict(rounds=hits))
+    first, second = guards
+    assert first['source_start_verified'] is True
+    assert first['source_initial_prefix_verified'] is False  # Keep the original audit diagnostic.
+    assert first['initial_prefix_evidence']['reason'] == 'no_audited_prefix_for_first_accepted_mark'
+    proof = first['producer_start_evidence']
+    assert proof['verified'] is True
+    assert proof['boundary']['frame'] == proof['boundary']['sequence'] == 0
+    assert proof['prefix_event_count'] == 0
+    assert proof['journal_sha256'] == offline.exits.sha(journal)
+    assert second['first_mark']['frame'] == 0 and second['first_mark']['sequence'] == 5
+    assert second['producer_start_evidence']['verified'] is False
+    assert second['source_start_verified'] is False
+    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(
+        reason=None, source_initial_prefix_complete=all(row['source_start_verified'] for row in guards),
+        guarded_sources=guards, rounds=[dict(damage=153)] * 2))
+    monkeypatch.setattr(offline, 'evaluate_exit', lambda *args: dict(
+        status='sdk_shutdown_warning', accepted=True))
+    row = offline.evaluate_attempt({'run_id': str(uuid4())}, tmp_path, tmp_path, tmp_path)
+    assert row['reason'] == 'source_initial_prefix_unverified' and not row['accepted']
+    assert row['rounds'] == [dict(damage=153)] * 2
+    assert row['exit_assessment']['status'] == 'sdk_shutdown_warning'

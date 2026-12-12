@@ -43,6 +43,10 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 退出码0表示所选留存记录全部通过离线检查，1表示存在失败，2表示仍有待定记录。每轮分别保留原始进程退出码、输入摘要和拒绝原因，后来的通过不会覆盖前面的失败。SDK 告警只能授予已封存的前轮，紧邻后轮自身仍独立检查。根进程强停、错误身份、启动超时、缺就绪、断号、缺对象根、截断日志、缺战绩或缺尾部 ACK 均会失败。
 
+逐局 `source_start_verified` 同时检查已审计的来源前缀和 rc.58 留存的生产端开场证明。后者由现有 `verified_native_battle_start` 核验，必须来自同一日志摘要、原生会话、场景世代及首个受守卫 mark；`producer_start_evidence` 保存零起点、前缀事件数与日志摘要。原来的 `source_initial_prefix_verified`、`initial_prefix_evidence` 和物理 `first_mark` 保持原审计含义。`6ed3d5c4` 首局帧4／序号0有生产端零起点及完整空前缀，第二局帧0／序号5仍无来源起点，整轮返回1，同时保留两局各153和前轮 SDK 告警。
+
+分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
+
 负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。
 
 结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_initial_prefix_verified=true` 是独立通过门禁**，由原校验器核对同一出生、对象根、世代的生产端边界和实际前缀读取；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断。`exit_assessment` 独立保存已验证的 SDK 告警或待定结论；其内部 `data_intact` 仅表示退出检查的数据范围，不授予协调器完整通过。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
