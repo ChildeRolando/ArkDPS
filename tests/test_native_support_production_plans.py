@@ -212,7 +212,6 @@ def test_all_actual_support_contracts_and_both_native_walks_keep_their_bounds(tm
 
 def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receipts(tmp_path, walker):
     from test_atomic_shield_total_integration import ordinary, resolve, history_roundtrip
-    from test_shield_stale_source_review import fixed_roster_consumer
 
     node, binary, caps = walker
     fixture = tmp_path / 'hp.json'
@@ -251,18 +250,57 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
         for key in ('hp_evidence', 'known_hp_damage', 'known_shield_damage', 'observed_skill_damage'):
             assert persisted[key] == lane[key]
 
+    _assert_source_controls(inputs, 5)
+
+
+def test_native_full_shield_source_identity_and_nested_receipts(tmp_path, walker):
+    from test_atomic_shield_total_integration import resolve
+
+    node, _, caps = walker
+    fixture = tmp_path / 'full-sources.json'
+    subprocess.run([node, str(ROOT/'tests/native_support_production_plan_fixture.js'), str(caps), str(fixture),
+                    'full-sources', '--edges=apply'], cwd=ROOT, capture_output=True, timeout=45, check=True)
+    inputs = json.loads(fixture.read_bytes())
+    assert len(inputs['plans']) == 99 and len(inputs['observations']) == 798
+    assert sum(p['profile'] == 'support_observer' for p in inputs['plans']) == 56
+    assert [r['name'] for r in inputs['reports']] == ['pure', 'mixed', 'negative']
+    for report in inputs['reports']:
+        _assert_owned_replay(report, 6)
+        hit, commit, _, hp, decision = resolve(report)
+        assert commit['version'] == 6 and hit['source'] == 'char_4082_qiubai'
+        assert (hp, decision.shield, decision.nominal) == ((0, 40, 40) if report['name'] == 'pure' else (30, 10, 40))
+        assert decision.shield_total_known and decision.shield_total_authority == 'modifier_extra_data'
+    _assert_source_controls(inputs, 6)
+
+
+def _assert_owned_replay(report, version):
+    mark, replay = report['mark'], report['replay']
+    assert mark['atomic_hp_settlement_version'] == version and mark['atomic_source_reference_ready']
+    assert mark['error'] is None and mark['atomic_hp_pending_frames'] == 0
+    if version == 6:
+        assert mark['atomic_shield_total_ready'] and mark['atomic_shield_chain_ready']
+    assert replay['complete'] and all(replay['complete']) and replay['late_live_reads'] == 0
+    assert not replay['owned_read_failures'] and not replay['projection_failures']
+
+
+def _assert_source_controls(inputs, version):
+    from test_atomic_shield_total_integration import resolve
+    from test_shield_stale_source_review import fixed_roster_consumer
+
     output = inputs['outputControl']
-    assert all(output['replay']['complete']) and output['replay']['late_live_reads'] == 0
-    hit, _, _, hp, decision = resolve(output)
+    _assert_owned_replay(output, version)
+    hit, receipt, _, hp, decision = resolve(output)
+    assert receipt['version'] == version
+    assert decision.shield_total_authority == ('modifier_extra_data' if version == 6 else None)
     assert hit['source'] == 'char_4082_qiubai' and (hp, decision.shield, decision.nominal) == (30, 10, 40)
 
     # Even a rejected frame travels in a sibling's commit. Its debit belongs
     # to the target only. The other character retains the independent hit.
     for edge, root_hp, child_hp in [('none', 30, 5), ('apply', 0, 5), ('unknown_child_apply', 30, 0)]:
         report = inputs['nested'][edge]
-        assert report['mark']['error'] is None and report['mark']['atomic_hp_pending_frames'] == 0
-        assert all(report['replay']['complete']) and report['replay']['late_live_reads'] == 0
+        _assert_owned_replay(report, version)
         commit, = (e['proof']['atomic_hp_commit'] for e in report['events'] if e['kind'] == 'atomic_hp_commit')
+        assert commit['version'] == version
         target, = commit['targets']
         assert target['verified'] is (edge == 'none')
         assert target['total_hp_debit'] == 35 and target['unattributed_hp_debit'] == 35 - root_hp - child_hp
@@ -273,6 +311,9 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
         for frame, actor, amount in zip(commit['frames'], ('char_4082_qiubai', 'char_1040_blaze2'), (root_hp, child_hp)):
             assert frame['hp_loss'] == amount and frame['source'] == (actor if amount else None)
             assert (frame['source_character_uid'] is None) == (frame['event_sequence'] is None) == (amount == 0)
+            if version == 6 and not amount:
+                assert all(fact['frame_id'] != frame['frame_id'] for fact in commit['components'])
+                _assert_rejected_shadow(report, 35 - root_hp - child_hp, frame['frame_id'])
         # Attribution alone is insufficient for a same-target HP certificate.
         # The child has independent legacy HP evidence. The parent has only
         # nominal and observed shield evidence if the child becomes unknown.
@@ -287,20 +328,37 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
         assert root['observed_damage'] == (40 if root_hp else None)
         assert child['observed_damage'] == (5 if child_hp else None)
 
-    _assert_source_rejections(inputs['faults'], ('apply_leave',), {'stale', 'replaced', 'invalid'})
+    _assert_source_rejections(inputs['faults'], version, ('apply_leave',), {'stale', 'replaced', 'invalid'})
 
 
-@pytest.mark.parametrize('group', ['unit', 'output'])
-def test_native_hp_callback_source_changes_cannot_reassign_cash(tmp_path, walker, group):
-    # Keep each owned VM replay group within the same bounded test process.
+@pytest.mark.parametrize('profile,group', [
+    ('hp', 'unit'), ('hp', 'output'),
+    ('full-sources', 'unit_entry'), ('full-sources', 'unit_leave'),
+    ('full-sources', 'output_entry'), ('full-sources', 'output_leave'),
+])
+def test_native_hp_callback_source_changes_cannot_reassign_cash(tmp_path, walker, profile, group):
+    # V6 executes the whole support chain, so run entry and leave separately.
     node, _, caps = walker
-    fixture = tmp_path / f'hp-{group}.json'
+    fixture = tmp_path / f'{profile}-{group}.json'
     subprocess.run([node, str(ROOT/'tests/native_support_production_plan_fixture.js'), str(caps), str(fixture),
-                    'hp', f'--edges={group}'], cwd=ROOT, capture_output=True, timeout=45, check=True)
-    _assert_source_rejections(json.loads(fixture.read_bytes())['faults'], (f'{group}_entry', f'{group}_leave'))
+                    profile, f'--edges={group}'], cwd=ROOT, capture_output=True, timeout=45, check=True)
+    edges = (f'{group}_entry', f'{group}_leave') if profile == 'hp' else (group,)
+    _assert_source_rejections(json.loads(fixture.read_bytes())['faults'], 5 if profile == 'hp' else 6, edges)
 
 
-def _assert_source_rejections(faults, edges, initial=()):
+def _assert_rejected_shadow(report, unattributed_hp, frame_id=None):
+    # A rejected frame may retain a diagnostic trace, never a successful
+    # HP or shield certificate. A sibling's independent facts are separate.
+    note, = (row for row in report['batch']['hp_context']
+             if row['kind'] == 'atomic_settlement_shadow' and (frame_id is None or row['frame_id'] == frame_id))
+    assert note['source'] is note['source_character_uid'] is note['event_sequence'] is None
+    assert note['hp_verified'] is note['frame_attribution_verified'] is note['shield_verified'] is False
+    assert note['ledger']['unattributed_hp_debit'] == unattributed_hp
+    total = note['shield_total_capture']
+    assert total['status'] == 'unverified' and total['amount'] is None
+
+
+def _assert_source_rejections(faults, version, edges, initial=()):
     from test_shield_stale_source_review import fixed_roster_consumer
 
     expected = set(initial)
@@ -311,10 +369,11 @@ def _assert_source_rejections(faults, edges, initial=()):
         expected.update(f'{edge}_{field}' for field in fields)
     assert set(faults) == expected
     for name, rejected in faults.items():
-        assert rejected['mark']['error'] is None and rejected['mark']['damage_settlement_unlocalized_unknown'], name
-        assert all(rejected['replay']['complete']) and rejected['replay']['late_live_reads'] == 0
-        assert not rejected['replay']['owned_read_failures'] and not rejected['replay']['projection_failures']
+        _assert_owned_replay(rejected, version)
+        assert rejected['mark']['damage_settlement_unlocalized_unknown'], name
         assert [row['kind'] for row in rejected['events']] == ['skill_start', 'skill_end'], name
+        if version == 6:
+            _assert_rejected_shadow(rejected, 30)
         observer, capture, _ = fixed_roster_consumer(rejected)
         sample = capture.sample()
         assert not capture.adapter.statistics.settled and observer.acknowledged == rejected['mark']['sequence'], name

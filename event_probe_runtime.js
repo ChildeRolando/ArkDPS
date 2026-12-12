@@ -158,7 +158,7 @@ function atomicCheckHpSource(owner,reference){
   owner.atomicSourceConflict=true;
 }
 function atomicBindHpSource(call,owner){
- if(!atomicHpCore||!owner)return;
+ if(!owner||!atomicSourceReferenceEnabled())return;
  call.atomicSourceOwner=owner;
  atomicCheckHpSource(owner,call.atomicSourceReference);
  if(owner.atomicSourceReference?.status==='valid'&&
@@ -2777,8 +2777,25 @@ function ambiguousNonEnemyDomain(scope){
  return scope&&(scope.settlementDomainPotential||scope.mitigationModifierReused||
   scope.nestedModifierConflict||scope.nestedCrossThreadActivity);
 }
+function retiredFriendlyToken(scope,entry,current){
+ // Only the controlled PC path holds a verified source across the callbacks.
+ // A UID reset can exclude a dying friendly target, never certify enemy HP.
+ if(!entry?.id?.startsWith('token_')||entry.kind!=='unrelated'||current.kind!=='unrelated'||
+    !entry.uid||current.uid!==0||!sameSettlementDomain(entry,current,true)||
+    !settlementDamageOperation(entry)||scope.atomicSourceReference?.status!=='valid'||
+    scope.atomicSourceConflict||scope.settlementDomainUncertain||ambiguousNonEnemyDomain(scope)||
+    scope.targetHpWriterOverlap||scope.targetHitAmbiguous||scope.hpWriterCrossThread||
+    scope.hpWriterCount!==1||scope.maxHpWriterCount||scope.targetHit?.uid!==entry.uid||
+    !(scope.hpBefore>0)||scope.targetHit.hpBefore!==scope.hpBefore)return false;
+ try{
+  return !!settlementCharacterClass&&enemyEntryConfig.assignable(settlementCharacterClass,current.klass)&&
+   targetHp(current.target)===0;
+ }catch(e){return false;}
+}
 function observeNestedNonEnemyDomain(scope,current){
  const entry=scope.settlementDomainEntry;
+ if(entry?.id?.startsWith('token_')&&scope.atomicSourceReference?.status==='valid'&&
+    (!current?.target||entry.target.equals(current.target)))scope.tokenNestedTarget=true;
  if(!entry?.nonEnemyCharacter||current?.target&&!current.target.equals(entry.target))return;
  // A nested callback on the same object is another held target observation.
  // Its Modifier/operation is independent, but a potential or missing target
@@ -2817,8 +2834,9 @@ function observeSettlementDomain(scope,point){
  if(point.kind==='unknown'){
   scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
  }
- else if(entry&&!sameSettlementDomain(entry,point)&&!sameNonEnemyCharacterDomain(entry,point)){
-  scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
+ else if(entry&&(scope.tokenRetired||!sameSettlementDomain(entry,point))&&!sameNonEnemyCharacterDomain(entry,point)){
+  if(!scope.tokenNestedTarget&&retiredFriendlyToken(scope,entry,point))scope.tokenRetired=true;
+  else{scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);}
  }
  if(scope.tracksModifier&&scope.source&&own(scope.source)&&
     (settlementDamageOperation(entry)||settlementDamageOperation(point))&&
@@ -2876,6 +2894,7 @@ function settlementScopeQualification(scope,when,target=scope.target){
  if(scope.settlementDomainUncertain||parent?.settlementDomainUncertain)return 'unknown';
  if(scope.settlementDomainPotential||parent?.settlementDomainPotential)return 'potential';
  const entry=scope.settlementDomainEntry;
+ if(scope.tokenRetired)return 'outside';
  if(sameNonEnemyCharacterDomain(entry,current))
   return !ambiguousNonEnemyDomain(scope)&&!ambiguousNonEnemyDomain(parent)?'outside':'unknown';
  if(!sameSettlementDomain(entry,current))return 'unknown';
@@ -7040,7 +7059,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      // Keep target/HP even if the source identity read fails; never discard
      // the whole target-side evidence for that reason.
      this.receiver=args[0];this.mod=args[1];
-     const sourceOwner=atomicHpCore?damageModifier(this.tid,this.mod):null;
+     const sourceOwner=atomicSourceReferenceEnabled()?damageModifier(this.tid,this.mod):null;
      try{
       this.target=this.receiver&&!this.receiver.isNull()?this.receiver:this.mod.add(0x10).readPointer();
       this.hpBefore=targetHp(this.target);
@@ -7056,7 +7075,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      try{this.amount=fp(this.mod.add(0x30));}catch(e){this.amount=null;}
      if(traceHpContext)try{this.real=fp(this.mod.add(0x48));}catch(e){this.real=null;}
      if(this.name==='Unit.OnTakeDamage'&&this.source){
-      const scope=atomicHpCore?sourceOwner:damageModifier(this.tid,this.mod);
+      const scope=atomicSourceReferenceEnabled()?sourceOwner:damageModifier(this.tid,this.mod);
       this.modifierScope=scope;
       if(scope)observeSettlementDomain(scope,readSettlementDomain(this.target,this.mod,this.when));
       if(scope&&scope.source===this.source&&sameMitigationTime(scope.when,this.when)){
@@ -7193,16 +7212,17 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      }
      return;
     }
-    if(atomicHpCore&&(this.tracksModifier||this.atomicSourceOwner)){
+    if((this.tracksModifier||this.atomicSourceOwner)&&atomicSourceReferenceEnabled()){
      atomicCloseHpSource(this);
-     if(this.atomicSourceOwner?.atomicSourceConflict)return;
     }
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
     const end=endStamp=time();
     if(this.name==='Entity.ApplyModifier')atomicSourceEndpoint(this,end);
     if(this.totalEntered)atomicShieldTotalRoleExit(this,result);
     if(atomicHpMain&&this.name==='Entity.ApplyModifier'&&this.tracksModifier)this.atomicHpReturn=end;
-    if(this.atomicSourceConflict)return;
+    // Unwind the shield role even when this callback contradicted the owner.
+    // No target/output fallback may attribute a hit to either identity.
+    if(this.atomicSourceConflict||this.atomicSourceOwner?.atomicSourceConflict)return;
     if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);atomicShieldTotalExecuteExit(this,end,result);return;}
     if(this.shieldCopyAssign){atomicShieldCopyAssignExit(this,end);return;}
     if(this.skillStart||this.skillEnd){

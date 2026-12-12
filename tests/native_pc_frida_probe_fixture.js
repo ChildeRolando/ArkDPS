@@ -21,7 +21,7 @@ function loadProbeSource(sourcePath,researchHp=false) {
   return store + '\n' + autochess + '\n' + adapter + '\n' + runtime;
 }
 
-function fixture({platform = 'native_pc', sourcePath = process.argv[2],
+function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false,
   researchHpReference = true, settlement = false, enemyHpState = false, traceHpContext = false, traceNestedParent = false, skillCastState = false, characterLifecycle = false, failLifecycleBornHook = false,
   loggerOffset = platform === 'native_pc' ? 0xe0 : 0xd8, stateMethod = true, roundResetMethod = false, nullClassIndex = null,
   unreadableClassIndex = null, extraNullRow = false, lazySkillFields = false,
@@ -147,6 +147,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
   const blockDamage = klass('BlockDamage', '', shieldExecute?{
     _useDynamicVar:0x18,_allowNegativeDynamicVar:0x19,_useFixedValue:0x1a}: {}, {_AssignDynamicVar: 4,...(shieldExecute?{Execute:3}:{})});
   const modifierClass = klass('Modifier', 'Torappu.Battle', {
+    ...(nativeSourceCallbacks ? {__Hotfix0_get_source: 0xe8} : {}),
     m_source: 0x10, m_target: 0x20, m_originalSource: 0x30, m_value: 0x40, realDelta: 0x58,
     '<targetType>k__BackingField': 0x70, '<damageType>k__BackingField': 0x78, '<cancelReason>k__BackingField': 0x80,
   });
@@ -355,7 +356,20 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2],
   Object.assign(context,globals);
   vm.createContext(context);
   const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true);
-  vm.runInContext(source, context);
+  if (nativeSourceCallbacks) {
+    // This host delivers the callbacks directly from owned memory. The DLL's
+    // cold plan and hook registration are covered by the production-plan suite.
+    const statics = alloc();
+    write(modifierClass.add(0xb8), statics);
+    write(statics.add(0xe8), ptr(0));
+    const split = source.indexOf('// Shared ArkDPS event runtime');
+    assert(split > 0);
+    vm.runInContext(source.slice(0, split), context);
+    vm.runInContext('probeAdapter.prepareCaptureHook=()=>{};probeAdapter.prepareCaptureMetadata=()=>{};', context);
+    vm.runInContext(source.slice(split), context);
+  } else {
+    vm.runInContext(source, context);
+  }
   function callback(name, owner) {
     const code = callbacks.get(name + '@' + owner);
     const callback = hooks.get(code.toString()); assert(callback, 'Production callback installed for ' + name); return callback;

@@ -7,21 +7,30 @@ const capabilities=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 // Optional comparison profiles use the same native action schedule and
 // projection reader. The default keeps the diagnostic coverage fixture.
 const profile=process.argv[4]??'diagnostic';
-assert(['diagnostic','full','hp'].includes(profile));
+assert(['diagnostic','full','hp','full-sources'].includes(profile));
 const core=profile==='hp';
+const fullSources=profile==='full-sources';
+const checkSources=core||fullSources;
 const group=process.argv.find(s=>s.startsWith('--edges='))?.slice('--edges='.length)??'all';
-assert(['all','apply','unit','output'].includes(group));
+assert(['all','apply','unit','output','unit_entry','unit_leave','output_entry','output_leave'].includes(group));
 const controls=group==='all'||group==='apply';
 const audit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};globalThis.__supportPlanAudit=audit;
 const compiled=Module.prototype._compile,target=path.resolve(__dirname,'event_probe_shield_total_fixture.js');
 Module.prototype._compile=function(source,filename){
  if(path.resolve(filename)===path.resolve(__dirname,'native_pc_frida_probe_fixture.js')){
-  if(core){
+  if(checkSources){
    // Cold metadata and sampler registration belong to the real DLL. The
    // owned driver below generates and compiles every attached hook plan.
    const launch='  vm.runInContext(source, context);';
    assert.equal(source.split(launch).length,2);
-   source=source.replace(launch,`
+   // Register the actual owned replay API before the v6 readiness check.
+   // Loading it later would exercise only 43 plans without the support graph.
+   const bridge=fullSources?`
+    const replayBridge=fs.readFileSync('native_pc/native_event_runtime/bridge.js','utf8');
+    vm.runInContext(replayBridge.slice(replayBridge.indexOf('function __integer('),replayBridge.indexOf('class NativeInteger')),context);
+    vm.runInContext(fs.readFileSync('native_pc/native_event_runtime/cold_plan.js','utf8'),context);
+   `:'';
+   source=source.replace(launch,bridge+`
     context.arkdpsNativeAsyncCapture=true;
     context.__publishCaptureScope=()=>{};
     context.__publishCapturePublication=()=>{};
@@ -53,6 +62,12 @@ Module.prototype._compile=function(source,filename){
  }
  if(path.resolve(filename)===target){
   const once=(before,after)=>{assert.equal(source.split(before).length,2,before);source=source.replace(before,after);};
+  if(fullSources){
+   assert.equal(capabilities.support_observer_version,1);
+   once('{projection_leaf_byte_array_version:leafCapability};',
+    `{projection_leaf_byte_array_version:leafCapability,support_observer_version:${capabilities.support_observer_version}};`);
+   once('ownedFields(f,metadata);','ownedFields(f,metadata,{reuseBridge:true});');
+  }
   once(' const entries=new WeakMap(),buffs=[],complete=[],plans=new Map(),physical=[];let serial=800000;',`
  c.fixtureSupportPlanCaps=${JSON.stringify(capabilities)};
  vm.runInContext('nativeCaptureMetadata.skill_wait=skillCastStateMethods?.wait??null;nativeCaptureMetadata.cold_metadata_ready=true;nativeCaptureMetadata.cold_plan=__arkdpsBuildColdCapturePlan(nativeCaptureMetadata);',c);
@@ -90,11 +105,11 @@ if(controls)for(const[name,options]of [['pure',{planAuditSupplement:true}],['mix
 const faults={};
 const nested={};
 let outputControl;
-if(core){
+if(checkSources){
  const {nestedChild}=require('./shield_stale_source_review_fixture');
  if(controls)for(const edge of ['none','apply','unknown_child_apply']){
   globalThis.__supportPlanAudit={plans:new Map(),observations:[],inventory:[],capture_failures:[]};
-  const {mark,events,replay,batch}=fixture.run('mixed',{owned:true,newFlag:false,diagnostics:false,skill:false,
+  const {mark,events,replay,batch}=fixture.run('mixed',{owned:true,newFlag:fullSources,diagnostics:false,skill:false,
    afterBuffs:api=>nestedChild(api,true),
    afterBody({label,args,f}){if(label===edge)f.write(args[1].add(8),args[1].add(8).readU32()+1);}
   });
@@ -110,7 +125,7 @@ if(core){
     output=()=>call(Number(BigInt(hook.totalFixtureAddress.toString())-0x1000n),'output',[actor,original]);
    },afterCall(call){afterCall?.(call);if(call.label==='hp')output();}};
   }
-  const {mark,events,replay,batch}=fixture.run('mixed',{owned:true,newFlag:false,diagnostics:false,...options});
+  const {mark,events,replay,batch}=fixture.run('mixed',{owned:true,newFlag:fullSources,diagnostics:false,...options});
   if(name===null)outputControl={mark,events,replay,batch};
   else faults[name]={mark,events,replay,batch};
   return globalThis.__supportPlanAudit.observations;
@@ -125,7 +140,7 @@ if(core){
  if(controls)fault(null,{},true);
  const actorFields=['character_uid','entity_id','identity'];
  for(const edge of ['unit_entry','unit_leave','output_entry','output_leave','apply_leave']){
-  if(group!=='all'&&!edge.startsWith(group+'_'))continue;
+  if(group!=='all'&&edge!==group&&!edge.startsWith(group+'_'))continue;
   const withOutput=edge.startsWith('output_');
   // Unit leave owns the instance reference, without the CID and roster data.
   const fields=['cached_uid','fresh_uid','both_uids','candidate','unity','getter','unity_change','class_change'];
@@ -188,7 +203,7 @@ if(core){
  }
 }
 const observed=new Set(audit.observations.map(row=>row.name));
-fs.writeFileSync(process.argv[3],JSON.stringify({...(core?{faults,outputControl,nested}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
+fs.writeFileSync(process.argv[3],JSON.stringify({...(checkSources?{faults,outputControl,nested}:{}),inventory:audit.inventory,installed_names:Object.fromEntries([...audit.plans].map(([name,contract])=>[name,contract.name])),plans:[...audit.plans.values()],
  observations:audit.observations,reports,capture_failures:audit.capture_failures,
  missing_walks:audit.inventory.filter(row=>!observed.has(row.name)),
  scope:'Real production builder/finalizer; actual fixture pre-replay owned bytes. No missing bytes or native success facts are invented.'})+'\n');
