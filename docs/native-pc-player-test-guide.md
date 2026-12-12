@@ -47,6 +47,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
 
+两端进程身份均须包含正整数 PID 和正数 FILETIME；出生支持整数、十进制数字字符串及控制器的 `created` 字段，空值、缺字段、零、负数、布尔值和浮点数均无效。即使宿主与 SDK 同时缺失或同为零，也返回 `wrong_execution` 并保留原始退出结果与输入摘要。可选采集回执的 `root={}`、缺 PID／出生或无效出生记为 `invalid_capture_receipt`，已绑定的启动超时或强停分类继续保留；完整且有效、但身份不同的回执仍返回 `wrong_execution`。
+
 负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。
 
 结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_start_verified=true` 是独立通过门禁**，要求上述两种来源证明至少一种成立；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断。`exit_assessment` 独立保存已验证的 SDK 告警或待定结论；其内部 `data_intact` 仅表示退出检查的数据范围，不授予协调器完整通过。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
