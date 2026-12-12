@@ -395,13 +395,18 @@ def test_selected_real_pc_disk_metadata_confirms_runtime_lifecycle_and_cast_sign
         'Torappu.Battle.Character', 'Torappu.Battle.Entity.FinishReason']
     assert [p['type'] for p in method('Character', 'OnAfterSkill')['parameters']] == [
         'Torappu.Battle.BasicSkill', 'Torappu.Battle.Ability.FinishReason']
-    metadata = Path('D:/games/Hypergryph Launcher/games/Arknights/Arknights_Data/il2cpp_data/Metadata/global-metadata.dat')
+    # Immutable November fixture; it is not the build now at an installed path.
+
+
+def test_verified_v080_disk_metadata_uses_its_own_post_integrity_fingerprint():
+    from native_pc.inspect_lifecycle_metadata import inspect
+    frozen = json.loads((ROOT / 'tests/fixtures/event_probe_business/20261204-pc-v080-lifecycle-metadata-v29.json').read_text(encoding='utf-8'))
+    digest = 'b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084'
+    assert frozen['metadata_sha256'] == digest
+    assert frozen['types']['Torappu.Battle.Entity.FinishReason']['enum_literals']['HP_ZERO'] == 2
+    metadata = Path('D:/ArkDPS-ARK40/CN-2.8.01/game/Arknights_Data/il2cpp_data/Metadata/global-metadata.dat')
     if metadata.exists():
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('inspect_lifecycle_metadata', ROOT / 'tools/inspect_lifecycle_metadata.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        assert module.inspect(metadata) == frozen
+        assert inspect(metadata, expected_sha256=digest) == frozen
 
 @pytest.mark.parametrize('instance', [None, 10])
 def test_multiplayer_body_hit_before_late_born_cannot_certify_shorter_denominator(instance):

@@ -1,0 +1,1624 @@
+{
+  "schema": 1,
+  "scope": "M1 fixed CN PC2.8.01 local-ready; warm existing resource cache; no rendered lobby/battle/terminal/M2 claim",
+  "runtime_ready": true,
+  "observed_source_base": "90eeb1bca2a413d8fb2aec407b5f08975c81e625",
+  "client_inputs": {
+    "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+    "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+    "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+    "UnityPlayer.dll": "864f3c8169a1097c68d93ff4911fce5bc39ce2673dbbc4f7238bdb0de5dcde13",
+    "ArknightsBase.dll": "e653a4c3847d6e999549267ececaa9cdae10d0c7c74245ca7f029b8c2fa3b0f1",
+    "hgsdk.dll": "0a761f71682b48cfbed1ff322a2cc5d64e6fd5b11f0f214cb9edce474f44745b",
+    "U8SDK.dll": "b2cca3f7338d43290dbd0edbaa93b2ac73f44b1ddd43ca515a61255f0d3a7bc9",
+    "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+    "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+    "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e",
+    "Arknights_Data/boot.config": "05fed2bd3653e7ddd1d72edda708164232753c522ac89c68e7b580dbea07d378",
+    "UnityPlayer.pdb": "1357f0d93f233abcd0d682b2f7c4949d86ee4268edcb45165de399a8964b3fb1",
+    "U8Data/config/config.gryph": "77faa1a6c00fefef9ca4f5dcf3417a623aae37dc60b020f4ee06d3d7ef3ab8b9",
+    "U8Data/config/config.bin": "92a34c25700d2a4bff0705c1d0953f1c7fb30766810d2b4e6d669a72678939a8",
+    "U8Data/config/u8ExtraConfig.bin": "af3e081f66ac94dcabff4e49c059ee6d20396d84685f0c5a3ba1d6cda310c45e",
+    "sdkdata/sdk_hgsdk_config.gryph": "dce545a372ad63f5ccd263bf4bbe0aea63237a66a32a1d05f523bde260e75c0f",
+    "sdkdata/sdk_hgsdk_config.bin": "68f095422e5287864af54f26d1416256e4841fa31c5f98c77d603077e65c531a"
+  },
+  "frozen_controller_sha256": "3e690403ac2c403d27fab762ebf9451b5f3e74909deebaaf1990d27303104380",
+  "code_files": {
+    "acceptance/local_runtime/prepare_sdk_route.py": "bd3046f878ee5bf6054a503eb810518ee6b5fc39d3afd96d8dc41c4ed258e8c9",
+    "acceptance/local_runtime/sdk_route_client.py": "3e690403ac2c403d27fab762ebf9451b5f3e74909deebaaf1990d27303104380",
+    "acceptance/local_runtime/sdk_route_probe.js": "d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869"
+  },
+  "runs": [
+    {
+      "label": "a",
+      "run_id": "80bc310e-459b-4fc7-a949-32e833fde34f",
+      "plan_sha256": "0e653e099b80793df606719629b17970a89bd719f56c3d2eff4e309e0f849cb1",
+      "policy_sha256": "7509771df02f2c2d68cece0e2716e751b48ff62c1f69979764e0ffb747bce6e3",
+      "script_sha256": "d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869",
+      "sdk_summary_sha256": "e935c624177248b36c0c9c63dfe5455666388f70442e6286bcb96cc10581ace7",
+      "host_receipt_sha256": "912588286b9f61dea237b619a6e4a0d248e9cce32387fb8df537ffccc51b6cd2",
+      "root": {
+        "pid": 52020,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413646199974914,
+        "birth_utc": "2026-12-10T08:23:39.9974914Z",
+        "exit_filetime": 134413646554571824,
+        "exit_utc": "2026-12-10T08:24:15.4571824Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "runtime_ready": false,
+      "measurement_complete": true,
+      "first_error": null,
+      "cleanup_errors": [],
+      "root_only_stop": "exit_confirmed",
+      "local_ready": null,
+      "events": [
+        {
+          "sequence": 480,
+          "kind": "configuration"
+        },
+        {
+          "sequence": 481,
+          "kind": "configuration_converted"
+        },
+        {
+          "sequence": 486,
+          "kind": "version_url"
+        },
+        {
+          "sequence": 487,
+          "kind": "converted"
+        },
+        {
+          "sequence": 492,
+          "kind": "converted"
+        },
+        {
+          "sequence": 494,
+          "kind": "network_response"
+        },
+        {
+          "sequence": 497,
+          "kind": "converted"
+        },
+        {
+          "sequence": 599,
+          "kind": "managed_sdk_login_result",
+          "accepted": true
+        },
+        {
+          "sequence": 606,
+          "kind": "u8_auth_response",
+          "accepted": true
+        },
+        {
+          "sequence": 610,
+          "kind": "u8_auth_completed",
+          "accepted": true
+        },
+        {
+          "sequence": 613,
+          "kind": "game_response_consumed",
+          "boundary": "game_login_response",
+          "accepted": true
+        },
+        {
+          "sequence": 619,
+          "kind": "u8_auth_response",
+          "accepted": true
+        },
+        {
+          "sequence": 622,
+          "kind": "u8_auth_completed",
+          "accepted": true
+        },
+        {
+          "sequence": 625,
+          "kind": "game_response_consumed",
+          "boundary": "game_sync_response",
+          "accepted": true
+        },
+        {
+          "sequence": 627,
+          "kind": "game_response_consumed",
+          "boundary": "game_login_response",
+          "accepted": true
+        },
+        {
+          "sequence": 629,
+          "kind": "game_response_consumed",
+          "boundary": "game_sync_response",
+          "accepted": true
+        },
+        {
+          "sequence": 634,
+          "kind": "game_local_player_ready",
+          "login_accepted": true,
+          "sync_accepted": true
+        },
+        {
+          "sequence": 636,
+          "kind": "game_home_requested",
+          "login_accepted": true,
+          "sync_accepted": true
+        }
+      ]
+    },
+    {
+      "label": "b",
+      "run_id": "fa75faa3-0076-4389-878f-b3919f0b10c8",
+      "plan_sha256": "76b839387a9bc45b2443c8c0537bb34596ba5014dd911b0921bff73e52a89b44",
+      "policy_sha256": "a12f940a06636cef3166f68f8084c80cda86ec07112834ed1f5e4db304502ebf",
+      "script_sha256": "d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869",
+      "sdk_summary_sha256": "4947b06bbd85bc128f8a31f893e3a965017204164b899f2a7a6577f1733d4666",
+      "host_receipt_sha256": "4adcbf7d968617dcd26b047f76a8f47e579219d93a2b76024ffd8cfdc5b14d0b",
+      "root": {
+        "pid": 47840,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413650126506796,
+        "birth_utc": "2026-12-10T08:30:12.6506796Z",
+        "exit_filetime": 134413650580375871,
+        "exit_utc": "2026-12-10T08:30:58.0375871Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "runtime_ready": false,
+      "measurement_complete": false,
+      "first_error": {
+        "type": "InvalidOperationError",
+        "detail": "script has been destroyed",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "cleanup_errors": [],
+      "root_only_stop": "exit_confirmed",
+      "local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "events": []
+    },
+    {
+      "label": "c",
+      "run_id": "c1f89089-27e8-4fca-ab79-53cc9da9bfc1",
+      "plan_sha256": "8b9be9db2e4c7375fd0b8ab082f8baeea5f438d1523d2983610f3f5fc722213f",
+      "policy_sha256": "a12f940a06636cef3166f68f8084c80cda86ec07112834ed1f5e4db304502ebf",
+      "script_sha256": "d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869",
+      "sdk_summary_sha256": "c4d8d2eee7b180855b0986edbf90ec068a2438a25492f9593e40fbae9004d846",
+      "host_receipt_sha256": "cc3935d71933a4861f0452fd853afc9e89c06e5af41f83ac28eecff0ed493ec3",
+      "root": {
+        "pid": 4052,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413651111990061,
+        "birth_utc": "2026-12-10T08:31:51.1990061Z",
+        "exit_filetime": 134413651466707778,
+        "exit_utc": "2026-12-10T08:32:26.6707778Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "runtime_ready": true,
+      "measurement_complete": true,
+      "first_error": null,
+      "cleanup_errors": [],
+      "root_only_stop": "exit_confirmed",
+      "local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "no_controller_failure": true,
+        "runtime_ready": true,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "events": [
+        {
+          "sequence": 477,
+          "kind": "configuration"
+        },
+        {
+          "sequence": 478,
+          "kind": "configuration_converted"
+        },
+        {
+          "sequence": 483,
+          "kind": "version_url"
+        },
+        {
+          "sequence": 484,
+          "kind": "converted"
+        },
+        {
+          "sequence": 489,
+          "kind": "converted"
+        },
+        {
+          "sequence": 491,
+          "kind": "network_response"
+        },
+        {
+          "sequence": 494,
+          "kind": "converted"
+        },
+        {
+          "sequence": 596,
+          "kind": "managed_sdk_login_result",
+          "accepted": true
+        },
+        {
+          "sequence": 603,
+          "kind": "u8_auth_response",
+          "accepted": true
+        },
+        {
+          "sequence": 607,
+          "kind": "u8_auth_completed",
+          "accepted": true
+        },
+        {
+          "sequence": 610,
+          "kind": "game_response_consumed",
+          "boundary": "game_login_response",
+          "accepted": true
+        },
+        {
+          "sequence": 618,
+          "kind": "u8_auth_response",
+          "accepted": true
+        },
+        {
+          "sequence": 621,
+          "kind": "game_response_consumed",
+          "boundary": "game_sync_response",
+          "accepted": true
+        },
+        {
+          "sequence": 623,
+          "kind": "u8_auth_completed",
+          "accepted": true
+        },
+        {
+          "sequence": 626,
+          "kind": "game_response_consumed",
+          "boundary": "game_login_response",
+          "accepted": true
+        },
+        {
+          "sequence": 628,
+          "kind": "game_response_consumed",
+          "boundary": "game_sync_response",
+          "accepted": true
+        },
+        {
+          "sequence": 633,
+          "kind": "game_local_player_ready",
+          "login_accepted": true,
+          "sync_accepted": true
+        },
+        {
+          "sequence": 635,
+          "kind": "game_home_requested",
+          "login_accepted": true,
+          "sync_accepted": true
+        }
+      ]
+    }
+  ],
+  "service_cleanup_confirmed": true,
+  "not_granted": [
+    "ARK39 BetterBattle/ArkPie coexistence",
+    "M2 network isolation",
+    "cold resource download coverage",
+    "rendered lobby stability",
+    "normal terminal result"
+  ],
+  "receipt_semantics": "Frozen/preflight/host/service receipts retain their own false default; only final owned SDK controller business evidence grants local-ready. Round a predates the projection code and is kept unchanged. Round b failure is preserved.",
+  "review_repair": {
+    "source_base": "67afa56a1f6272efa97a12985bd7dacabfb96ad2",
+    "findings_addressed": [
+      "R1",
+      "R2",
+      "R3"
+    ],
+    "runtime_ready": true,
+    "code_files": {
+      "acceptance/local_runtime/host_direct_observation.ps1": {
+        "worktree_sha256": "abea6a35c55653d3c738a16e93a67142b4fc8a21f7a4fd362442f91d50812683",
+        "lf_sha256": "6c00f424f9ba9312ea6cb11e9905a9ea313081c331c5dfff821ede1220d9d6d9"
+      },
+      "acceptance/local_runtime/sdk_route_client.py": {
+        "worktree_sha256": "7e762e0902a8ac85dc0091253f2e644dee136669445bf2a0dc1e740b6452ab1b",
+        "lf_sha256": "03df1bb465acee0ad10d64c731292edc9c5b930ed462d614c9f7135cadd49bd7"
+      },
+      "acceptance/local_runtime/sdk_route_inputs.py": {
+        "worktree_sha256": "d2ade461e1ff4d7b524b6cf96f55647c9ddd041d4b4f4fe0a571de8c183e196d",
+        "lf_sha256": "fa9d4472093bcd7907b1a7fac1335e4e8d7a49400111d4c0c813651a1c6b2ac8"
+      },
+      "acceptance/local_runtime/prepare_sdk_route.py": {
+        "worktree_sha256": "723004f4efc12a0c9a7ff3afd59d2315da9d8379f3ad6e674764f8b7a0f339d2",
+        "lf_sha256": "bd3046f878ee5bf6054a503eb810518ee6b5fc39d3afd96d8dc41c4ed258e8c9"
+      },
+      "acceptance/local_runtime/sdk_route_probe.js": {
+        "worktree_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+        "lf_sha256": "d5a6882b6ef6d1f46796ddb02acc9804144f0e53971c78ca195401201744f869"
+      },
+      "native_pc/inspect_sdk_pe.py": {
+        "worktree_sha256": "09186298b3bb8ed7c4d359d2468be72202397397bddc1107f22e9cfe9a1fa5e9",
+        "lf_sha256": "1b89b23e23c23b33ea228e2e3c1294b9a55d5a15f69951703ed2a1970d9a6a6d"
+      },
+      "native_pc/inspect_sdk_routing_native.py": {
+        "worktree_sha256": "023b07ed1c5ef7a2a2792cef9bbe2082d20323a774d0ee9f27e3037a79348437",
+        "lf_sha256": "3f1e6c290e880277c2b769a994b3f810a207b261f9c6bc6faef541f991a00f66"
+      },
+      "native_pc/inspect_lifecycle_metadata.py": {
+        "worktree_sha256": "f55d471f017d71e9f5f62d03ba27d800a527be0024cf632d553d45696d3c1993",
+        "lf_sha256": "816c13faf5ced7daa1a68c87d08b8875b645776a41fc6f15a5774b1f294dc09f"
+      }
+    },
+    "runs": [
+      {
+        "label": "repair-failed",
+        "run_id": "9e81dbd5-6917-49f5-a150-5e2f1efbf5f0",
+        "plan_sha256": "88196ef7aa6fa2cb8aab1df2e8cae6a255845386e212278e4758c334d245b910",
+        "policy_sha256": "c23c7c5b1a18ec7e2a14eee06824fd32e317db91cfa701ec5599b732ae60982a",
+        "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+        "sdk_summary_sha256": "a54f8c3466c2c510d1258520103f399b68a3da6d9904bdbc6836c68e824e9d1c",
+        "host_receipt_sha256": "de584d16529a8fad812917710573e6e80c5d5782ab2eed308e8ed2017a1dfc17",
+        "host_process_check_sha256": "d86c6de4efcc9ea480de62ab3ed32fada4bdd693c08d91a74d72d7651ca57ae3",
+        "root": {
+          "pid": 53128,
+          "parent_pid": 0,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413690406142105,
+          "birth_utc": "2026-12-10T09:37:20.6142105Z",
+          "exit_filetime": 134413690496154018,
+          "exit_utc": "2026-12-10T09:37:29.6154018Z",
+          "exit_code_hex": "0x00000001"
+        },
+        "runtime_ready": false,
+        "local_ready": {
+          "normal_owned_game_workflow": true,
+          "measurement_complete": false,
+          "local_network_consumed": false,
+          "synthetic_sdk_consumed": false,
+          "u8_completed": false,
+          "game_login_consumed": false,
+          "game_sync_consumed": false,
+          "player_ready": false,
+          "home_requested": false,
+          "business_order": false,
+          "owned_root_released": true,
+          "owned_process_tree_verified": true,
+          "no_controller_failure": false,
+          "runtime_ready": false,
+          "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+        },
+        "first_error": {
+          "type": "OperationCancelledError",
+          "detail": "operation was cancelled",
+          "api": null,
+          "code": null,
+          "win32_error": null,
+          "ntstatus": null
+        },
+        "cleanup_errors": [],
+        "host_controller_exit": 1,
+        "host_exit_code": 1,
+        "unresolved_descendants": {},
+        "events": []
+      },
+      {
+        "label": "repair-ready",
+        "run_id": "648cc1bb-46ea-4f85-a6dd-bc949a430b20",
+        "plan_sha256": "aa3c09ea050c2e25a837af73722f520f47e157bf089ffbc3a0c09673d2cc1b20",
+        "policy_sha256": "c23c7c5b1a18ec7e2a14eee06824fd32e317db91cfa701ec5599b732ae60982a",
+        "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+        "sdk_summary_sha256": "7a27a0a6488800fd9d94a2437e322a687d05151ecd43294cfd906f8e90381987",
+        "host_receipt_sha256": "ad5228402e91c99cee5596f213bf54d207a136f7d95b0d0e48c1c62eea50e05c",
+        "host_process_check_sha256": "171e2612c4880a7cb636c16bc836e017e5f500405ba88cea9c1f79163b8e95e4",
+        "root": {
+          "pid": 30168,
+          "parent_pid": 0,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413691448842735,
+          "birth_utc": "2026-12-10T09:39:04.8842735Z",
+          "exit_filetime": 134413691802746460,
+          "exit_utc": "2026-12-10T09:39:40.2746460Z",
+          "exit_code_hex": "0x00000001"
+        },
+        "runtime_ready": true,
+        "local_ready": {
+          "normal_owned_game_workflow": true,
+          "measurement_complete": true,
+          "local_network_consumed": true,
+          "synthetic_sdk_consumed": true,
+          "u8_completed": true,
+          "game_login_consumed": true,
+          "game_sync_consumed": true,
+          "player_ready": true,
+          "home_requested": true,
+          "business_order": true,
+          "owned_root_released": true,
+          "owned_process_tree_verified": true,
+          "no_controller_failure": true,
+          "runtime_ready": true,
+          "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+        },
+        "first_error": null,
+        "cleanup_errors": [],
+        "host_controller_exit": 0,
+        "host_exit_code": 0,
+        "unresolved_descendants": {},
+        "events": [
+          {
+            "sequence": 491,
+            "kind": "configuration"
+          },
+          {
+            "sequence": 492,
+            "kind": "configuration_converted"
+          },
+          {
+            "sequence": 497,
+            "kind": "version_url"
+          },
+          {
+            "sequence": 498,
+            "kind": "converted"
+          },
+          {
+            "sequence": 503,
+            "kind": "converted"
+          },
+          {
+            "sequence": 505,
+            "kind": "network_response"
+          },
+          {
+            "sequence": 508,
+            "kind": "converted"
+          },
+          {
+            "sequence": 610,
+            "kind": "managed_sdk_login_result",
+            "accepted": true
+          },
+          {
+            "sequence": 617,
+            "kind": "u8_auth_response",
+            "accepted": true
+          },
+          {
+            "sequence": 621,
+            "kind": "u8_auth_completed",
+            "accepted": true
+          },
+          {
+            "sequence": 624,
+            "kind": "game_response_consumed",
+            "boundary": "game_login_response",
+            "accepted": true
+          },
+          {
+            "sequence": 630,
+            "kind": "u8_auth_response",
+            "accepted": true
+          },
+          {
+            "sequence": 633,
+            "kind": "u8_auth_completed",
+            "accepted": true
+          },
+          {
+            "sequence": 636,
+            "kind": "game_response_consumed",
+            "boundary": "game_sync_response",
+            "accepted": true
+          },
+          {
+            "sequence": 638,
+            "kind": "game_response_consumed",
+            "boundary": "game_login_response",
+            "accepted": true
+          },
+          {
+            "sequence": 640,
+            "kind": "game_response_consumed",
+            "boundary": "game_sync_response",
+            "accepted": true
+          },
+          {
+            "sequence": 645,
+            "kind": "game_local_player_ready",
+            "login_accepted": true,
+            "sync_accepted": true
+          },
+          {
+            "sequence": 647,
+            "kind": "game_home_requested",
+            "login_accepted": true,
+            "sync_accepted": true
+          }
+        ]
+      }
+    ],
+    "native_fixture_passed": 8,
+    "native_script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+    "windows_regression": {
+      "passed": 8550,
+      "skipped": 30,
+      "exit_code": 0
+    },
+    "focused_regression": {
+      "passed": 83,
+      "exit_code": 0
+    },
+    "guard_mutation_detected": true,
+    "client_input_count": 17,
+    "client_input_readback_unchanged": true,
+    "service_cleanup_confirmed": true,
+    "freeze_recovery": "An old dispatch build was rejected before launch because its source bytes differed. Rebuilt from this checkout; fresh native matrix and frozen run used that build.",
+    "scope": "M1 warm-cache player ready and home requested. No rendered lobby, battle, terminal, full offline or ARK39 coexistence claim."
+  },
+  "child_registration_repair": {
+    "source_base": "96cb6c5b4c6dfbc907acfb0cec274412c73ff218",
+    "finding": "R3",
+    "behavior": "Retain native ownership handles for observation; admit descendants only by frozen copy path and SHA; latch unregistered descendants separately; both host and SDK reject.",
+    "code_files": {
+      "acceptance/local_runtime/host_direct_observation.ps1": {
+        "worktree_sha256": "e02224db2ed2ff4235f7b530b8566bebc6bdd81da07e6c2506a08252f196f48f",
+        "lf_sha256": "eef36fbe464ef66700aa7f35e95ce93a8f69b7404ec58e3e2e7db2d68138f98d"
+      },
+      "acceptance/local_runtime/prepare_host_direct.ps1": {
+        "worktree_sha256": "4f8a756cc8e66c7b1d1cb73618e65f314fd5ffd1b5034b03c2a80abe1b7a4284",
+        "lf_sha256": "c373aae6c2da3f153351c500a27fc9825e0b4a6d601d8ff6071b296c0eba0524"
+      },
+      "acceptance/local_runtime/sdk_route_client.py": {
+        "worktree_sha256": "4355f1ffd58438259e05085f572998f28403689de0d1e61fbed9566638a1ccd3",
+        "lf_sha256": "f1418a9ed7b8d7a5b62811cd0ec35536b8fdf2c1cb24b48c3d7794adb4f42dd5"
+      }
+    },
+    "native_cases": {
+      "missing": {
+        "unregistered": {
+          "15164": "image_not_registered"
+        },
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710273470596,
+            "pid": 51024
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {
+            "15164": "image_not_registered"
+          },
+          "exit_code": 1
+        },
+        "host_exit": 1,
+        "root_birth": "134413710273470596",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 51024,
+        "child_pid": 15164
+      },
+      "valid": {
+        "unregistered": {},
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710281689320,
+            "pid": 44092
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {},
+          "exit_code": 0
+        },
+        "host_exit": 0,
+        "root_birth": "134413710281689320",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 44092,
+        "child_pid": 32728
+      },
+      "wrong_hash": {
+        "unregistered": {
+          "50340": [
+            {
+              "type": "RuntimeException",
+              "hresult": "0x80131501",
+              "native_code": null,
+              "message": "Frozen input hash mismatch: F:\\Code\\python\\python.exe"
+            }
+          ]
+        },
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710290040115,
+            "pid": 51652
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {
+            "50340": [
+              {
+                "type": "RuntimeException",
+                "hresult": "0x80131501",
+                "native_code": null,
+                "message": "Frozen input hash mismatch: F:\\Code\\python\\python.exe"
+              }
+            ]
+          },
+          "exit_code": 1
+        },
+        "host_exit": 1,
+        "root_birth": "134413710290040115",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 51652,
+        "child_pid": 50340
+      },
+      "wrong_path": {
+        "unregistered": {
+          "31556": "image_not_registered"
+        },
+        "child_alive": true,
+        "process_check": {
+          "run_id": "owned-run",
+          "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root": {
+            "birth_filetime": 134413710298416856,
+            "pid": 54700
+          },
+          "root_only_stop": "exit_confirmed",
+          "unresolved_descendants": {},
+          "unregistered_descendants": {
+            "31556": "image_not_registered"
+          },
+          "exit_code": 1
+        },
+        "host_exit": 1,
+        "root_birth": "134413710298416856",
+        "owned_count": 2,
+        "child_stop_refused": true,
+        "root_pid": 54700,
+        "child_pid": 31556
+      }
+    },
+    "baseline": {
+      "head": "96cb6c5b4c6dfbc907acfb0cec274412c73ff218",
+      "failed": 3,
+      "passed": 1,
+      "exit_code": 1,
+      "harness_note": "An unused throwing Get-AllowedChildImages symbol was appended for AST extraction only; baseline native discovery, host verdict and SDK checks were unmodified."
+    },
+    "mutations": {
+      "host": {
+        "mutation_detected": true,
+        "test_exit_code": 1,
+        "summary": "3 failed, 1 passed, 14 deselected in 3.94s"
+      },
+      "sdk": {
+        "mutation_detected": true,
+        "test_exit_code": 1,
+        "summary": "2 failed, 64 deselected in 0.64s"
+      }
+    },
+    "focused_regression": {
+      "passed": 167,
+      "exit_code": 0,
+      "command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; python -m pytest tests/test_sdk_host_verdict.py tests/test_sdk_route_observer.py tests/test_sdk_route_receipt_publication.py tests/test_prepare_sdk_local_policy.py tests/test_sdk_synthetic_identity.py tests/test_sdk_import_compatibility.py tests/test_local_runtime_client_payload.py tests/test_local_runtime_first_hop.py tests/test_local_runtime_protocol.py tests/test_local_runtime_service_resources.py tests/test_no_legacy_tk.py -q --assert=plain --tb=short"
+    },
+    "frozen_plan": {
+      "run_id": "dd8b0f45-a15e-47d9-be94-12407f0749d2",
+      "plan_sha256": "ddb79bb3b48b77f74fd0d8de8f4c076b2f4d7c4e1b98761d990530fc6788b6cd",
+      "allowed_child_images": {
+        "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+        "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+        "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e"
+      },
+      "verified_inputs": 17,
+      "client_input_readback_unchanged": true,
+      "preflight_exit": 1,
+      "existing_client_refused_before_attempt": true
+    },
+    "new_game_executed": false,
+    "existing_process": {
+      "pid": 44108,
+      "cim_created_local": "2026-12-10T18:03:32.742187+08:00",
+      "parent_pid": 7224,
+      "native_identity": "not acquired; not owned"
+    },
+    "historical_business_evidence": {
+      "run_id": "648cc1bb-46ea-4f85-a6dd-bc949a430b20",
+      "sdk_summary_sha256": "7a27a0a6488800fd9d94a2437e322a687d05151ecd43294cfd906f8e90381987",
+      "host_receipt_sha256": "ad5228402e91c99cee5596f213bf54d207a136f7d95b0d0e48c1c62eea50e05c",
+      "recorded_runtime_ready": true,
+      "observed_descendants": [
+        {
+          "pid": 52652,
+          "parent_pid": 30168,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413691571950474,
+          "birth_utc": "2026-12-10T09:39:17.1950474Z",
+          "exit_filetime": 0,
+          "exit_utc": null,
+          "exit_code_hex": null
+        }
+      ],
+      "descendant_paths_in_new_registration": true,
+      "accepted_by_hardened_controller": false,
+      "scope": "Reuse independent review verification of local consumption and PlayerReady/HomeRequested; original receipts unchanged. No new game ready grant in this repair."
+    },
+    "service": {
+      "run": "run-7aelb3n8",
+      "receipt_sha256": "a9fc1af947282869d4f4b41001a241388f51eba7617a43a1de19715da4c05b17",
+      "service_healthy": true,
+      "protocol_pass": true,
+      "cleanup_confirmed": true,
+      "owned_process_exit_codes": {
+        "database": 0,
+        "service": 1
+      },
+      "owned_listeners_after_exit": {
+        "database": [],
+        "service": []
+      }
+    },
+    "scope": "R3 registration guard repair; fixtures do not grant runtime_ready. M1 warm cache business evidence is historical; no M2/terminal/ARK39 claim."
+  },
+  "process_start_coverage_repair": {
+    "review_head_sha": "1b9cf853510f0ef4d94be5de2312d541cc3b02c5",
+    "finding": "R4",
+    "scope": "Per-round host process-start coverage repair; native ownership and frozen admission remain separate. Fixtures grant no runtime_ready.",
+    "captured_utc": "2026-12-10T10:43:00.928508+00:00",
+    "code_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "acceptance/local_runtime/host_direct_observation.ps1": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "acceptance/local_runtime/sdk_route_client.py": "236b08c38bd9f927d03939d98597b6bab12c4ed5efd09002788b0a3383619557",
+      "tests/test_sdk_host_verdict.py": "578c7797f309d1efb8b5390506d9b42a3bcadc36f2a729d8da9e59a378247019",
+      "tests/test_sdk_route_observer.py": "0be56f362793faaa4b17f234def98ac853590c5eb3bdbe833a23a402b4b27075"
+    },
+    "normalized_lf_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "6163d21c1e73623eb173dae4f50adcac4962c7ef30af6dc5628b0030f38e229c",
+      "acceptance/local_runtime/host_direct_observation.ps1": "d15c10f58c69c1292f575214b2ae491c1bb949c1a6ce4080cba8e0d666eb43de",
+      "acceptance/local_runtime/sdk_route_client.py": "9d2d279c385e8418f37bb41141171f6e09d1ae08f0182e0a74e5a738460eace8",
+      "tests/test_sdk_host_verdict.py": "708a4de31acdfc1b05a4fd16713d5b1fe1a25c14497948e4b64105965bf0d7e1",
+      "tests/test_sdk_route_observer.py": "1fda0be07de0c9933d2a38d25447bda66842b301b5484f8127ba92cc534e1938"
+    },
+    "baseline_negative": {
+      "head_sha": "1b9cf853510f0ef4d94be5de2312d541cc3b02c5",
+      "host_exit": 0,
+      "sdk_accepted": true,
+      "child": {
+        "pid": 50696,
+        "exit": 0,
+        "elapsed_ms": 14.999999984866008,
+        "birth_filetime": "134413726492044073",
+        "exit_filetime": "134413726492172679",
+        "lifetime_ms": 12.8606
+      }
+    },
+    "fixtures": {
+      "short_unregistered": {
+        "result_sha256": "902e7246a6ed9c868b787ba0e046c109b72ff736b35eebf1d4495a9bc04ecd4c",
+        "root_pid": 57336,
+        "root_birth_filetime": "134413729065088139",
+        "child": {
+          "pid": 56364,
+          "exit": 0,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729066882038",
+          "exit_filetime": "134413729067032311",
+          "lifetime_ms": 15.0273
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729065018698",
+          "root_pid": 57336,
+          "root_birth_filetime": "134413729065088139",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": false
+        },
+        "unresolved_descendants": {
+          "56364": "process_start_identity_unavailable: The parameter is incorrect"
+        },
+        "unregistered_descendants": {}
+      },
+      "short_registered": {
+        "result_sha256": "768cd779c011f88d31c79d188158e752062e761f0df1bc40e8ee62c1e2ef704a",
+        "root_pid": 31320,
+        "root_birth_filetime": "134413729074581643",
+        "child": {
+          "pid": 5096,
+          "exit": 0,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729076630988",
+          "exit_filetime": "134413729076784288",
+          "lifetime_ms": 15.33
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729074519744",
+          "root_pid": 31320,
+          "root_birth_filetime": "134413729074581643",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": false
+        },
+        "unresolved_descendants": {
+          "5096": "process_start_identity_unavailable: The parameter is incorrect"
+        },
+        "unregistered_descendants": {}
+      },
+      "registered": {
+        "result_sha256": "ffe975624c40ba593220238a9dfcec3f8d10f92c92683aec54d51e77bc69eb9d",
+        "root_pid": 32240,
+        "root_birth_filetime": "134413729084420123",
+        "child": {
+          "pid": 2432,
+          "exit": 0,
+          "elapsed_ms": 280.99999998812564,
+          "birth_filetime": "134413729086205389",
+          "exit_filetime": "134413729088965031",
+          "lifetime_ms": 275.9642
+        },
+        "host_exit": 0,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729084356336",
+          "root_pid": 32240,
+          "root_birth_filetime": "134413729084420123",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": true
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {}
+      },
+      "unregistered": {
+        "result_sha256": "5279a3df8b9467c29d33f3ec33b691c1b2f4df7bd72378b8b51239e5b7efe2b9",
+        "root_pid": 47772,
+        "root_birth_filetime": "134413729096803932",
+        "child": {
+          "pid": 45568,
+          "exit": 0,
+          "elapsed_ms": 280.99999998812564,
+          "birth_filetime": "134413729098788199",
+          "exit_filetime": "134413729101438944",
+          "lifetime_ms": 265.0745
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729096747232",
+          "root_pid": 47772,
+          "root_birth_filetime": "134413729096803932",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": true
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {
+          "45568": "image_not_registered"
+        }
+      },
+      "missing_event": {
+        "result_sha256": "1c5665b236f4858888d68ebee1f698d85538059371916846a1622dbe2740f30d",
+        "root_pid": 39536,
+        "root_birth_filetime": "134413729109004259",
+        "child": {
+          "pid": 45564,
+          "exit": 0,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729111038682",
+          "exit_filetime": "134413729111201249",
+          "lifetime_ms": 16.2567
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729108930274",
+          "root_pid": 39536,
+          "root_birth_filetime": "134413729109004259",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 0,
+          "complete": false
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {}
+      },
+      "active_child": {
+        "result_sha256": "85750b8858bd742c16313a6831f13f069f218f84e1a2232e3ea8fc08aa73cd0f",
+        "root_pid": 46232,
+        "root_birth_filetime": "134413729119611425",
+        "child": {
+          "pid": 51500,
+          "exit": null,
+          "elapsed_ms": 16.00000000325963,
+          "birth_filetime": "134413729121721021",
+          "exit_filetime": "0",
+          "lifetime_ms": null
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 1,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729119553370",
+          "root_pid": 46232,
+          "root_birth_filetime": "134413729119611425",
+          "total_processes": 3,
+          "observed_starts": 3,
+          "active_processes": 2,
+          "complete": false
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {}
+      },
+      "grandchild": {
+        "result_sha256": "75eceb5c5a23abfc219e287bc4b0fb3d7d3fcce8330155434c72f63d7da0e411",
+        "root_pid": 57116,
+        "root_birth_filetime": "134413729150225841",
+        "child": {
+          "pid": 54324,
+          "exit": 0,
+          "elapsed_ms": 156.00000001722947,
+          "birth_filetime": "134413729152363208",
+          "exit_filetime": "134413729153848325",
+          "lifetime_ms": 148.5117
+        },
+        "host_exit": 1,
+        "initial_children": 0,
+        "final_snapshot_children": 0,
+        "process_start_coverage": {
+          "source": "job_completion_port_and_accounting",
+          "armed_filetime": "134413729150159367",
+          "root_pid": 57116,
+          "root_birth_filetime": "134413729150225841",
+          "total_processes": 4,
+          "observed_starts": 4,
+          "active_processes": 0,
+          "complete": true
+        },
+        "unresolved_descendants": {},
+        "unregistered_descendants": {
+          "54324": "image_not_registered",
+          "56520": "image_not_registered"
+        }
+      }
+    },
+    "checks": [
+      {
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_host_verdict.py",
+          "tests/test_sdk_route_observer.py",
+          "tests/test_sdk_route_receipt_publication.py",
+          "tests/test_prepare_sdk_local_policy.py",
+          "tests/test_sdk_synthetic_identity.py",
+          "tests/test_sdk_import_compatibility.py",
+          "tests/test_local_runtime_client_payload.py",
+          "tests/test_local_runtime_first_hop.py",
+          "tests/test_local_runtime_protocol.py",
+          "tests/test_local_runtime_service_resources.py",
+          "tests/test_no_legacy_tk.py",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "runtime/r4-final-source"
+        ],
+        "exit_code": 0,
+        "stdout": "........................................................................ [ 39%]\n........................................................................ [ 78%]\n........................................                                 [100%]\n184 passed in 42.11s\n"
+      },
+      {
+        "command": "Windows PowerShell 5.1 host_direct_observation.ps1 -Mode SelfTest (windows_powershell_env)",
+        "exit_code": 0,
+        "result_sha256": "f8762d6518e8056f7c912857adc71d455cd2ffca5002982d1769e9f90521eea2"
+      },
+      {
+        "command": "Windows PowerShell 5.1 AST parse and Add-Type host_direct_native.cs",
+        "exit_code": 0
+      },
+      {
+        "command": "git diff --check",
+        "exit_code": 0
+      }
+    ],
+    "mutations": [
+      {
+        "mutation": "host_accounting",
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_host_verdict.py::test_process_start_accounting_covers_between_snapshot_children[missing_event]",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "D:\\AgentWorkspaces\\Multica\\desktop-api.multica.ai\\arkdps-978bc1f63163\\ark-50-396ad448bbc5\\workdir\\ArkDPS\\runtime\\r4-checks\\host_accounting"
+        ],
+        "exit_code": 1,
+        "caught": true
+      },
+      {
+        "mutation": "sdk_coverage",
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_route_observer.py::test_local_ready_requires_same_round_host_process_verdict[incomplete_coverage]",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "D:\\AgentWorkspaces\\Multica\\desktop-api.multica.ai\\arkdps-978bc1f63163\\ark-50-396ad448bbc5\\workdir\\ArkDPS\\runtime\\r4-checks\\sdk_coverage"
+        ],
+        "exit_code": 1,
+        "caught": true
+      }
+    ],
+    "frozen_plan": {
+      "run_id": "df7660ab-b631-4ca2-9ca6-70eae9ecebdd",
+      "plan_sha256": "bffbf5d8aefeffddcb28873ff2e3545d203e8b3cc9dbe0d5e22f012bbb0c4644",
+      "observer_sha256": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "native_sha256": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "allowed_child_images": {
+        "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+        "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+        "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e"
+      },
+      "client_input_checks": {
+        "Arknights.exe": true,
+        "GameAssembly.dll": true,
+        "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": true,
+        "UnityPlayer.dll": true,
+        "ArknightsBase.dll": true,
+        "hgsdk.dll": true,
+        "U8SDK.dll": true,
+        "PlatformProcess.exe": true,
+        "QtWebEngineProcess.exe": true,
+        "CefView/CefViewWing.exe": true,
+        "Arknights_Data/boot.config": true,
+        "UnityPlayer.pdb": true,
+        "U8Data/config/config.gryph": true,
+        "U8Data/config/config.bin": true,
+        "U8Data/config/u8ExtraConfig.bin": true,
+        "sdkdata/sdk_hgsdk_config.gryph": true,
+        "sdkdata/sdk_hgsdk_config.bin": true
+      },
+      "preflight_exit": 1,
+      "reason": "An Arknights client is already present.",
+      "existing_client_pid": 44108,
+      "attempt_created": false
+    },
+    "change_control": {
+      "owner": "acceptance/local_runtime host and SDK receipt gate",
+      "invariant": "No process-tree readiness from snapshots alone; start coverage, native identity and frozen registration must all verify.",
+      "traceability": "Creation notifications plus independent cumulative job accounting, tied to same retained root birth and plan.",
+      "recovery": "No child termination authority. No kill-on-close or global changes. Active descendants cause failure.",
+      "abstractions": "ProcessStarts extends the existing host native observer only; no product or shared-provider abstraction."
+    },
+    "limitations": [
+      "Existing foreign client prevented any new game launch. No new game runtime_ready receipt.",
+      "CreateProcess suspended/job-before-resume launch is validated with owned Windows fixtures, not a fresh game process in this repair.",
+      "Historical 648cc1bb business consumption remains unmodified; old host records cannot grant new readiness.",
+      "No M2 isolation, normal terminal result, rendered lobby, cold resource or ARK39 coexistence claim."
+    ]
+  },
+  "job_start_revalidation_attempt": {
+    "observed_source_sha": "63dcac490f22953f24dbf805c1a8a44e85772680",
+    "captured_utc": "2026-12-10T11:35:08.590002+00:00",
+    "scope": "R5 counter regression and fresh M1 execution attempt; no new client runtime_ready",
+    "code_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "acceptance/local_runtime/host_direct_observation.ps1": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "acceptance/local_runtime/sdk_route_client.py": "236b08c38bd9f927d03939d98597b6bab12c4ed5efd09002788b0a3383619557",
+      "acceptance/local_runtime/sdk_route_probe.js": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961"
+    },
+    "run_id": "dacd9f9f-6422-4cb6-b4e2-b0eb71dea83e",
+    "plan_sha256": "1cfd944ebdb62e653f24e6a80e9be213e5e01528d55fc8eb33f41d3c0706a299",
+    "policy_sha256": "5cacb47b79aec00ffa4a14ea1c1f7257e49410b5646098e6a4547055f0efb0fb",
+    "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+    "host_observer_sha256": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+    "host_native_sha256": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+    "frozen_input_count": 17,
+    "allowed_child_images": {
+      "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+      "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+      "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e"
+    },
+    "runtime_ready": false,
+    "preflight_exit_code": 1,
+    "preflight_reason": "An Arknights client is already present. This run will not attach, launch or stop it.",
+    "attempt_created": false,
+    "sdk_summary_created": false,
+    "foreign_client": {
+      "pid": 30992,
+      "parent_pid": 8904,
+      "birth_utc": "2026-12-10T11:30:23.3777685Z",
+      "native_name": "Arknights.exe",
+      "checks": [
+        "Get-Process PID and StartTime",
+        "Ark40M1.Native.Snapshot"
+      ]
+    },
+    "service_receipt": {
+      "localarknights_commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+      "upstream_jar_sha256": "8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47",
+      "loopback_jar_sha256": "58a327739a286ede0ccb123e9015315bb403eae2937175be436976e338bf7217",
+      "database_target": "127.0.0.1:63145",
+      "service_target": "http://127.0.0.1:63143",
+      "database": {
+        "pid": 9448,
+        "created_utc": "2026-12-10T11:32:14.385221+00:00",
+        "listeners": [
+          "127.0.0.1:63145"
+        ]
+      },
+      "service": {
+        "pid": 29540,
+        "created_utc": "2026-12-10T11:32:15.630735+00:00",
+        "listeners": [
+          "127.0.0.1:63143"
+        ]
+      },
+      "mysql_version": "8.0.46",
+      "service_healthy": true,
+      "local_account_verified": true,
+      "advertised_windows_client": "2.8.01",
+      "advertised_windows_resources": "26-11-27-15-08-30-14016618",
+      "served_resource_manifest_sha256": "050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0",
+      "missing_asset_status": 404,
+      "hold_stop_requested": true,
+      "owned_process_exit_codes": {
+        "database": 0,
+        "service": 1
+      },
+      "owned_listeners_after_exit": {
+        "database": [],
+        "service": []
+      },
+      "cleanup_confirmed": true
+    },
+    "service_protocol_pass": true,
+    "service_owner_exit_code": 0,
+    "dependencies": {
+      "java": {
+        "exit_code": 0,
+        "version": "openjdk version \"17.0.1\" 2021-10-19\nOpenJDK Runtime Environment Temurin-17.0.1+12 (build 17.0.1+12)\nOpenJDK 64-Bit Server VM Temurin-17.0.1+12 (build 17.0.1+12, mixed mode, sharing)"
+      },
+      "javac": {
+        "exit_code": 0,
+        "version": "javac 17.0.1"
+      },
+      "mysql-8.0.46-winx64.zip": {
+        "sha256": "28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4d",
+        "verified": true
+      },
+      "localarknights.zip": {
+        "sha256": "5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c",
+        "verified": true
+      },
+      "hot_update_list.json": {
+        "sha256": "050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0",
+        "verified": true
+      }
+    },
+    "r5_tests": {
+      "command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; python -m pytest tests/test_sdk_host_verdict.py -q --assert=plain --tb=short --basetemp runtime/job-resume-20261210/host-tests",
+      "exit_code": 0,
+      "passed": 27,
+      "seconds": 21.55,
+      "controlled_counter_results": [
+        {
+          "host_exit": 1,
+          "verified_count": 3,
+          "coverage": {
+            "source": "job_completion_port_and_accounting",
+            "armed_filetime": "122",
+            "root_pid": 5160,
+            "root_birth_filetime": "123",
+            "total_processes": 3,
+            "observed_starts": 2,
+            "active_processes": 0,
+            "complete": false
+          }
+        },
+        {
+          "host_exit": 0,
+          "verified_count": 3,
+          "coverage": {
+            "source": "job_completion_port_and_accounting",
+            "armed_filetime": "122",
+            "root_pid": 5160,
+            "root_birth_filetime": "123",
+            "total_processes": 3,
+            "observed_starts": 3,
+            "active_processes": 0,
+            "complete": true
+          }
+        }
+      ],
+      "mutation": {
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "tests/test_sdk_host_verdict.py::test_start_notification_count_is_independent_of_verified_process_count[2]",
+          "-q",
+          "--assert=plain",
+          "--tb=short",
+          "--basetemp",
+          "runtime\\job-resume-20261210\\r5-mutant\\test"
+        ],
+        "exit_code": 1,
+        "caught": true
+      }
+    },
+    "restoration": "Existing client user exits PID30992 normally. Recheck no existing game, start a new owned service and synthetic identity, freeze a new current-candidate SDK plan and TTL, then use existing verified bridge for same-round host/SDK M1 validation.",
+    "audit": "Formal round5 BLOCKED remains unchanged. No reviewer identity, queue state or result file was modified."
+  },
+  "job_start_m1_revalidation": {
+    "observed_source_sha": "bd5cf50721c11783f7aa27ab57e6e13753f67980",
+    "run_id": "94f02d1b-cf53-4172-a481-845df9be0357",
+    "scope": "M1 warm existing resources: same-round Windows Job start, local SDK/U8/game consumption and PlayerReady to HomeRequested. No rendered lobby, battle, normal terminal or M2 claim.",
+    "runtime_ready": true,
+    "plan_sha256": "c11312f480170abd883930c4cb6dbb85686caddaf173311fd9535c5825be4715",
+    "policy_sha256": "39e5d889f5dd126fc5de642b1610a9558ad3329c065cd7f5f190477442a4b748",
+    "script_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+    "code_sha256": {
+      "acceptance/local_runtime/host_direct_native.cs": "0b6de27e30c8bb1544dd043b13d246312a9fb81f7854e45918dcbf32663db001",
+      "acceptance/local_runtime/host_direct_observation.ps1": "3f30a5b27b2dc363f1c16587a8ba8ff4d3eeee10ca70f5ed84be893fcee8d56b",
+      "acceptance/local_runtime/sdk_route_client.py": "236b08c38bd9f927d03939d98597b6bab12c4ed5efd09002788b0a3383619557",
+      "acceptance/local_runtime/sdk_route_observer.py": "bbb0d9b09f8c483ff11601bc7ed6053e6628d568bdc5cd0e786d80348b569d07",
+      "acceptance/local_runtime/sdk_route_probe.js": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+      "acceptance/local_runtime/prepare_sdk_route.py": "723004f4efc12a0c9a7ff3afd59d2315da9d8379f3ad6e674764f8b7a0f339d2",
+      "acceptance/local_runtime/serve.py": "59ec1f8cdec48fdfa2c456ae3c9e47fe8c532100e4a7e48477c1d48bb3f77645"
+    },
+    "host_receipt_sha256": "8ccaa90920c87b8f845d485ab085d52a3ff78d205d867758da588ed023758d64",
+    "host_process_check_sha256": "93c57c77f3e5384f3ccae027ac1f37f81b41ebb15945a94e92edb7de2bc94dd1",
+    "sdk_summary_sha256": "25847d3ad6def3c49b2b936ee16a87290165e1c0a7483439bfcb81da33e4ada3",
+    "root_created_sha256": "f7688ff0197ef77e50dfc1112c2938d7da4d63274326661a974b2380ef2a366e",
+    "service_receipt_sha256": "7d0fb29d7e795dee1241ff78f6a37e34f20448e29864b2edd0edf443a6277678",
+    "session_response_sha256": "1c44f0f9ba3360b2089ffa9b7e6bfea1c89298e63de4220ee740ffe5f1c9803c",
+    "root": {
+      "pid": 26800,
+      "parent_pid": 0,
+      "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+      "image_source": "native_handle",
+      "in_copy": true,
+      "birth_filetime": 134413790861438326,
+      "birth_utc": "2026-12-10T12:24:46.1438326Z",
+      "exit_filetime": 134413791214105012,
+      "exit_utc": "2026-12-10T12:25:21.4105012Z",
+      "exit_code_hex": "0x00000001"
+    },
+    "created_owner_pid": 12996,
+    "processes": [
+      {
+        "pid": 30576,
+        "parent_pid": 26800,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413790992643233,
+        "birth_utc": "2026-12-10T12:24:59.2643233Z",
+        "exit_filetime": 134413791217282933,
+        "exit_utc": "2026-12-10T12:25:21.7282933Z",
+        "exit_code_hex": "0xC0000005"
+      }
+    ],
+    "process_start_coverage": {
+      "source": "job_completion_port_and_accounting",
+      "armed_filetime": "134413790861258617",
+      "root_pid": 26800,
+      "root_birth_filetime": "134413790861438326",
+      "total_processes": 2,
+      "observed_starts": 2,
+      "active_processes": 0,
+      "complete": true
+    },
+    "unresolved_descendants": {},
+    "unregistered_descendants": {},
+    "forced_root_termination": true,
+    "product_backup": {
+      "registry_exported": true,
+      "locallow_files": 41,
+      "complete": true,
+      "registry_present": true,
+      "locallow_present": true
+    },
+    "host_session_exit_code": 0,
+    "host_process_exit_code": 0,
+    "production_host_exit_code": 0,
+    "sdk_controller_exit_code": 0,
+    "local_ready": {
+      "normal_owned_game_workflow": true,
+      "measurement_complete": true,
+      "local_network_consumed": true,
+      "synthetic_sdk_consumed": true,
+      "u8_completed": true,
+      "game_login_consumed": true,
+      "game_sync_consumed": true,
+      "player_ready": true,
+      "home_requested": true,
+      "business_order": true,
+      "owned_root_released": true,
+      "owned_process_tree_verified": true,
+      "no_controller_failure": true,
+      "runtime_ready": true,
+      "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+    },
+    "measurement_complete": true,
+    "service_access_increment": {
+      "offset": 2159,
+      "raw_log_sha256": "1f463a4e3f4beae8807a1a7325f8cef7f6d4e7f24575f8345c22093a7e874f48",
+      "lines": [
+        "[10/Dec/2026:20:25:06 +0800] 127.0.0.1 GET /api/game/get_latest 200 377",
+        "[10/Dec/2026:20:25:06 +0800] 127.0.0.1 GET /api/remote_config/1/prod/default/Windows/network_config 200 583",
+        "[10/Dec/2026:20:25:06 +0800] 127.0.0.1 GET /api/remote_config/1/prod/default/Windows/remote_config 200 236",
+        "[10/Dec/2026:20:25:06 +0800] 127.0.0.1 GET /app/v1/config 200 1516",
+        "[10/Dec/2026:20:25:06 +0800] 127.0.0.1 GET /general/v1/server_time 200 84",
+        "[10/Dec/2026:20:25:06 +0800] 127.0.0.1 GET /config/prod/official/Windows/version 200 79",
+        "[10/Dec/2026:20:25:11 +0800] 127.0.0.1 GET /api/gate/meta/Windows 200 69",
+        "[10/Dec/2026:20:25:11 +0800] 127.0.0.1 POST /user/auth/v1/token_by_phone_password 200 86",
+        "[10/Dec/2026:20:25:11 +0800] 127.0.0.1 GET /user/info/v1/basic 200 197",
+        "[10/Dec/2026:20:25:11 +0800] 127.0.0.1 POST /user/oauth2/v2/grant 200 113",
+        "[10/Dec/2026:20:25:12 +0800] 127.0.0.1 POST /u8/user/v1/getToken 200 160",
+        "[10/Dec/2026:20:25:12 +0800] 127.0.0.1 POST /u8/pay/getAllProductList 200 149591",
+        "[10/Dec/2026:20:25:12 +0800] 127.0.0.1 POST /account/login 200 300",
+        "[10/Dec/2026:20:25:12 +0800] 127.0.0.1 POST /account/syncData 200 646124",
+        "[10/Dec/2026:20:25:13 +0800] 127.0.0.1 POST /u8/user/v1/getToken 200 160",
+        "[10/Dec/2026:20:25:13 +0800] 127.0.0.1 POST /u8/pay/getAllProductList 200 149591",
+        "[10/Dec/2026:20:25:13 +0800] 127.0.0.1 POST /account/login 200 300",
+        "[10/Dec/2026:20:25:13 +0800] 127.0.0.1 POST /account/syncData 200 646124",
+        "[10/Dec/2026:20:25:15 +0800] 127.0.0.1 GET /u8/user/info/v2/agreement_version 200 398",
+        "[10/Dec/2026:20:25:15 +0800] 127.0.0.1 POST /user/online/v1/loginout 200 45"
+      ],
+      "scope": "Post-policy preparation access within this owned root birth/exit window; server timestamps have one-second precision."
+    },
+    "local_service": {
+      "runtime_ready": false,
+      "client_ready": false,
+      "localarknights_commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+      "upstream_jar_sha256": "8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47",
+      "loopback_jar_sha256": "58a327739a286ede0ccb123e9015315bb403eae2937175be436976e338bf7217",
+      "database_target": "127.0.0.1:19064",
+      "service_target": "http://127.0.0.1:19063",
+      "database": {
+        "pid": 6072,
+        "created_utc": "2026-12-10T12:24:27.211221+00:00",
+        "listeners": [
+          "127.0.0.1:19064"
+        ]
+      },
+      "service": {
+        "pid": 7072,
+        "created_utc": "2026-12-10T12:24:27.984896+00:00",
+        "listeners": [
+          "127.0.0.1:19063"
+        ]
+      },
+      "mysql_version": "8.0.46",
+      "database_snapshot_sha256": "6bd410f92f52664681e6a5d0bcbe8b061449d04af99795eca5e0faebf0785f8f",
+      "service_healthy": true,
+      "local_account_verified": true,
+      "advertised_core_targets": {
+        "gs": "http://127.0.0.1:19063",
+        "u8": "http://127.0.0.1:19063/u8",
+        "hv": "http://127.0.0.1:19063/config/prod/official/{0}/version",
+        "hu": "http://127.0.0.1:19063/assetbundle/official"
+      },
+      "server_bootstrap_url": "http://127.0.0.1:19063/api/remote_config/1/prod/default/Windows/network_config",
+      "advertised_windows_client": "2.8.01",
+      "advertised_windows_resources": "26-11-27-15-08-30-14016618",
+      "served_resource_manifest_sha256": "050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0",
+      "missing_asset_status": 404,
+      "hold_stop_requested": true,
+      "owned_process_exit_codes": {
+        "database": 0,
+        "service": 1
+      },
+      "owned_listeners_after_exit": {
+        "database": [],
+        "service": []
+      },
+      "cleanup_confirmed": true,
+      "protocol_fixture_pass": true
+    },
+    "client_input_set": "client_inputs",
+    "client_inputs_revalidated": {
+      "Arknights.exe": true,
+      "GameAssembly.dll": true,
+      "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": true,
+      "UnityPlayer.dll": true,
+      "ArknightsBase.dll": true,
+      "hgsdk.dll": true,
+      "U8SDK.dll": true,
+      "PlatformProcess.exe": true,
+      "QtWebEngineProcess.exe": true,
+      "CefView/CefViewWing.exe": true,
+      "Arknights_Data/boot.config": true,
+      "UnityPlayer.pdb": true,
+      "U8Data/config/config.gryph": true,
+      "U8Data/config/config.bin": true,
+      "U8Data/config/u8ExtraConfig.bin": true,
+      "sdkdata/sdk_hgsdk_config.gryph": true,
+      "sdkdata/sdk_hgsdk_config.bin": true
+    },
+    "events": [
+      {
+        "sequence": 473,
+        "kind": "configuration"
+      },
+      {
+        "sequence": 474,
+        "kind": "configuration_converted"
+      },
+      {
+        "sequence": 479,
+        "kind": "version_url"
+      },
+      {
+        "sequence": 480,
+        "kind": "converted"
+      },
+      {
+        "sequence": 485,
+        "kind": "converted"
+      },
+      {
+        "sequence": 487,
+        "kind": "network_response"
+      },
+      {
+        "sequence": 490,
+        "kind": "converted"
+      },
+      {
+        "sequence": 594,
+        "kind": "managed_sdk_login_result",
+        "accepted": true
+      },
+      {
+        "sequence": 605,
+        "kind": "u8_auth_completed",
+        "accepted": true
+      },
+      {
+        "sequence": 608,
+        "kind": "game_response_consumed",
+        "boundary": "game_login_response",
+        "accepted": true
+      },
+      {
+        "sequence": 617,
+        "kind": "u8_auth_completed",
+        "accepted": true
+      },
+      {
+        "sequence": 620,
+        "kind": "game_response_consumed",
+        "boundary": "game_sync_response",
+        "accepted": true
+      },
+      {
+        "sequence": 622,
+        "kind": "game_response_consumed",
+        "boundary": "game_login_response",
+        "accepted": true
+      },
+      {
+        "sequence": 624,
+        "kind": "game_response_consumed",
+        "boundary": "game_sync_response",
+        "accepted": true
+      },
+      {
+        "sequence": 629,
+        "kind": "game_local_player_ready",
+        "login_accepted": true,
+        "sync_accepted": true
+      },
+      {
+        "sequence": 631,
+        "kind": "game_home_requested",
+        "login_accepted": true,
+        "sync_accepted": true
+      }
+    ],
+    "checks": [
+      {
+        "command": "Existing verified admin bridge executes a fresh prepare_sdk_route plan from bd5cf50; same-round host, SDK and service validation",
+        "status": "PASS",
+        "exit_code": 0
+      },
+      {
+        "command": "Current host_process_verified and local_ready_evidence recompute final same-round SDK receipt; embedded host check equals physical host-process-check.json",
+        "status": "PASS",
+        "exit_code": 0
+      },
+      {
+        "command": "Frozen Get-ObservationExitCode projects final host-bootstrap; integer 0; same-SID bridge reports actual host exit 0",
+        "status": "PASS",
+        "exit_code": 0
+      },
+      {
+        "command": "Recompute all 17 client file hashes after root and child exit",
+        "status": "PASS",
+        "exit_code": 0
+      }
+    ],
+    "limits": [
+      "Root intentionally stopped after the 35-second observation, exit 1. This is not a normal game terminal flow.",
+      "PlatformProcess PID30576 exited 0xC0000005 at 12:25:21.7282933Z, after root exit 12:25:21.4105012Z. No child termination was requested; cause remains unverified. Do not claim healthy normal SDK shutdown.",
+      "M1 host networking and warm resources only; no rendered lobby, cold asset download, battle, ARK39 coexistence or M2 isolation.",
+      "Historical round5 BLOCKED and the prior dacd9f9f preflight rejection remain unchanged."
+    ]
+  }
+}

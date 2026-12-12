@@ -69,6 +69,44 @@ internal sealed record UpdateFixture(string Archive, ReleaseVersion Version, str
     internal void WriteFailure(Exception error) =>
         Write(Receipt, new { outcome = "fixture_error", error = error.ToString(), pid = Environment.ProcessId });
 
+    internal void WriteNotesWindow(string suffix, UpdateNotesWindow window)
+    {
+        if (!window.IsVisible || !window.HasRendered || window.PresentedSnapshot is not { } snapshot ||
+            !window.NotesReader.IsVisible || window.NotesReader.Document == null)
+            throw new InvalidOperationException("Release notes window did not render its snapshot.");
+        string text = new System.Windows.Documents.TextRange(window.NotesReader.Document.ContentStart,
+            window.NotesReader.Document.ContentEnd).Text;
+        var blocks = VerifyNotesParagraphs(window.NotesReader.Document, snapshot);
+        Screenshot.Window(window, Path.ChangeExtension(Receipt, suffix + ".png"));
+        Write(Path.ChangeExtension(Receipt, suffix + ".json"), new
+        {
+            snapshot, title = window.RangeTitle.Text, status = window.NotesStatus.Text,
+            rendered_text = text, rendered_blocks = blocks,
+            content_rendered = window.HasRendered, reader_visible = window.NotesReader.IsVisible,
+        });
+    }
+
+    internal static string[] VerifyNotesParagraphs(System.Windows.Documents.FlowDocument document,
+        ReleaseNotesSnapshot snapshot)
+    {
+        string text = new System.Windows.Documents.TextRange(document.ContentStart, document.ContentEnd).Text;
+        static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var blocks = document.Blocks.Select(block =>
+            new System.Windows.Documents.TextRange(block.ContentStart, block.ContentEnd).Text).ToArray();
+        var expected = snapshot.Gaps.ToList();
+        foreach (var note in snapshot.Versions)
+        {
+            string heading = $"v{note.Version}" + (note.Withdrawn ? "（已撤回）" : "");
+            if (note.Published is { } published) heading += $"  ·  {published:yyyy-MM-dd}";
+            expected.Add(heading);
+            expected.Add(note.Body ?? "正文暂不可用");
+        }
+        if (!blocks.Select(Normalize).SequenceEqual(expected.Select(Normalize)) ||
+            Normalize(text) != Normalize(string.Concat(blocks.Select(block => block + "\n"))))
+            throw new InvalidOperationException("Release notes paragraphs differ from their version groups.");
+        return blocks;
+    }
+
     private static void Write<T>(string receipt, T result)
     {
         string temporary = receipt + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -199,7 +237,10 @@ public partial class MainWindow
         using var http = new HttpClient(handler);
         var updates = new ReleaseUpdates(http, allowTestRelease: true);
         installedUpdateVersion = installed;
-        availableUpdate = (await updates.Check(installed)).Latest([]);
+        var discovery = await updates.Check(installed);
+        activeUpdateService = updates;
+        publicUpdateReleases = discovery.PublicReleases;
+        availableUpdate = discovery.Latest([]);
         if (availableUpdate is not { CanDownload: true } target || target.Version != fixture.Version)
             throw new InvalidOperationException("Offline update fixture did not resolve the requested release.");
         try
@@ -215,6 +256,16 @@ public partial class MainWindow
         }
         if (stagedUpdate == null || !bridge.CanSend)
             throw new InvalidOperationException("Offline update staging failed or interrupted the current worker.");
+        // Use the same routed click and rendering path as the discovery notification.
+        UpdateDownload.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline &&
+            (updateNotesWindow is not { HasRendered: true, PresentedSnapshot: not null } || notesRequest != null))
+            await Task.Delay(50);
+        if (updateNotesWindow is not { IsVisible: true } preview || notesRequest != null)
+            throw new InvalidOperationException("Discovery entry did not open completed update notes.");
+        fixture.WriteNotesWindow(".preview", preview);
+        preview.Close();
         await ApplyStagedUpdateAsync(confirm: false);
     }
 
@@ -260,6 +311,7 @@ public partial class MainWindow
             if (note.Body != null && !NormalizeLines(rendered).Contains(NormalizeLines(note.Body), StringComparison.Ordinal))
                 throw new InvalidOperationException("Offline window omitted saved release body.");
         Screenshot.Window(window, Path.ChangeExtension(fixture.Receipt, ".notes.png"));
+        fixture.WriteNotesWindow(".offline-notes", window);
         if (outcome == "updated")
         {
             // Leave the reader unclosed; owner teardown must preserve it for the next same-version run.

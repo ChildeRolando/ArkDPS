@@ -2,13 +2,97 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
+## ARK-46 卫戍固定协议输入边界（2026-12-10）
+
+在下文列明的当前可获取输入和搜索范围内，**2p/4p 录制均缺失，所以当前 2p no-go / 4p no-go，客户端兼容性未知**。真实客户端执行次数为 0；交战/跨回合仍为 `not_executed`，玩家归属、逻辑时钟及生产回调仍为 `not_verified`，录制摘要/模板/初态保持缺失，`go_configurations=[]`。
+
+本票以有界能力探测的负面研究报告交原 ReviewLoop 判断交付是否满足原票；正向录制不作为该报告送审的新增前置。原始诊断和未覆盖项保持不变，不预先宣告独立验收通过。ARK-50 的 M1 本地就绪不授予卫戍能力；即使研究报告后续验收 Done，ARK-47 仍须独立消费适用构建的真实正向 go。当前 go 配置空集阻止 2p/4p 执行，既有下游门槛和唤醒规则保持不变。
+
+本次检出基线为 `cfaaf475538642d740b5a3443644c234486a8ae6`（ARK-50 PR #90 合并）。D 盘专用副本的 EXE、GameAssembly、元数据重新计算 SHA-256，全部匹配 `host_direct_inputs.json`。服务端继续固定 `7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62`；源码 ZIP SHA-256 为 `5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c`，原始 JAR SHA-256 为 `8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47`。
+
+固定源码的 `AutoChessBattleServer.Replay.load` 从服务工作目录的 `replay/`、再从 `work/replay/` 读 `act3autochess_battle_replay_2p.bin` 或 `act3autochess_battle_replay_4p.bin`，缺件还会尝试 `act3autochess_battle_replay.bin`。这些文件在完整固定 Git 树、已核 SHA 的 ZIP、内嵌 JAR，以及已知 D 盘副本/项目任务工作区/监督 scratch 输入目录中均不存在。查找只证明这三个约定名称在上述范围内缺席，不证明其他位置或未知名称的录制不存在。上游的[固定版本说明](https://github.com/loongling/LocalArknights/blob/7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62/Update.md)也将战斗服标为依赖回放，不提供自由编队能力。
+
+另从上游 [v0.5.3.0-Beta Release](https://github.com/loongling/LocalArknights/releases/tag/v0.5.3.0-Beta) 下载公开 ZIP（49,797,323 字节），完成 CRC 与 SHA-256 检查，也未找到这三个约定录制文件。它仅用于查找替代输入，没有用旧 Release 替换固定运行配置；摘要保存在证据索引的 `alternate_source`。
+
+最小复现直接使用原始 JAR 的类：在全新空工作目录调用 `Replay.pick(2, syntheticUid)` 和 `Replay.pick(4, syntheticUid)`，两次都返回 `null`；调用 `buildAllState` 后按其实际字段顺序读取，兜底为 **1 名玩家、0 枚棋子**。编译与执行均退出 0，仅证明缺件诊断成立。该离线诊断没有启动 Spring 服务、监听端口或游戏，没有加载 ArkDPS 生产采集。可复跑 Python 驱动、Java 源码、原始 stdout/stderr 和摘要通过 ARK-46 评论附件交付；索引见 `acceptance/local_runtime/evidence/ark46-fixed-replay-20261210.json`。
+
+源码已明确的限制如下，均非本轮真实客户端验证结论：
+
+- 录制是连续的 `[op:int32 BE][payload_len:int32 BE][payload]` 固定消息。回放把过滤后消息按 **每条 100 ms** 调度，没有复现原始网络间隔或证明客户端逻辑帧。
+- 跳过 op 2、6、320、328；327→328 和 319→320 由当前请求应答；378 只记录请求，379 依赖录制。不能从结算消息反推真实交战或正常终局。
+- op300 仅在语法自检通过且房间人数与模板一致时替换身份/名片。棋子、初始局面及模式/关卡/Boss 仍由模板冻结；其他消息不因此自动完成身份替换。
+- 上游人数不匹配时只警告并继续用样本；语法自检或改写失败可回退原始 op300。这些回退不符合本票 go 门槛，后续测试协调层必须拒绝，不能把 4p 当 2p 或原身份当合成身份。
+- ARK-50 的 `serve.loopback_jar` 明确停用两个卫戍监听器。本轮未改服务启动方式；取得录制后，须在现有协调层补自有回环端口及精确端点配置，再运行卫戍验证。
+
+下一最小正向能力实验需要至少一份获准使用、与固定 CN PC 2.8.01 协议相符的真实 2p 或 4p 服务端录制，覆盖两个交战阶段及中间准备阶段，并附来源/摘要、人数、mode/stage/Boss、模板棋子和初始状态、消息顺序/时序及对应请求。这是后续正向 go 实验的输入条件，本次负面研究报告可先交独立评审。另一人数配置继续独立判定；不合成缺少的帧，也不静默改客户端版本。输入到位后先验证完整帧边界、op300 自检/人数/身份映射，再通过自有本地服务、新出生客户端与生产后端验证实际 battle、角色/玩家归属、回合、逻辑时钟和所需回调，沿用现有覆盖与 ACK 门槛。只有实际通过的确切模板能授予 ARK-47 执行能力。
+
+## ARK-50 当前 M1 本地接入（2026-12-10）
+
+同一固定 CN PC 2.8.01 构建已在自有新进程实际消费 LocalArknights 版本/Windows 引导、SDK 合成身份、U8 及游戏 LoginResponse/SyncDataResponse，并进入 PlayerReady → HomeRequested。当前证据为 acceptance/local_runtime/evidence/ark50-m1-local-ready-20261210.json；原始公开 SDK 回执及脱敏服务访问增量随 ARK-50 评论附件交付，完整配置/账号/SQL/产品备份保留各轮 private。下文旧的 runtime_ready=false 均保留为各次历史结果，不能覆盖本节当前结论。
+
+新 Job 启动路径已在当前生产代码 bd5cf50 的新轮次 94f02d1b-cf53-4172-a481-845df9be0357 完成实测，待正式独立复评。自有根 PID26800 出生 2026-12-10T12:24:46.1438326Z，12:25:21.4105012Z 确认退出；同一轮的本地服务消费增量 20 条，SDK/U8、游戏登录/同步和 PlayerReady→HomeRequested 的严格顺序均成立，最终 SDK runtime_ready=true。物理 host-process-check 与 SDK 嵌入回执相同；Job 武装早于根出生，累计进程数=通知数=已确认根与子进程数=2，活跃数=0，complete=true，两类子进程拒绝表均为空。同 SID 管理员桥实际记录宿主退出码0，SDK控制器及冻结生产宿主判定也均为整数0。17项文件在收尾后重新计算仍等于原准入输入。新服务、身份、计划和 TTL 均独立创建，未复用 dacd9f9f；Java/MySQL 已退出且监听为空。原 round5 BLOCKED 与之前的预检失败保留，新证据索引为 job_start_m1_revalidation。
+
+该轮根在35秒观察结束后按原句柄强制收尾，游戏退出码1；PlatformProcess 子进程 PID30576 随后在12:25:21.7282933Z以0xC0000005退出，未对其请求终止。该异常原因尚未确认，完整退出记录保留；不能把 Job 排空或 M1 就绪改称正常 SDK 停机或正常终局。宿主/服务回执的 runtime_ready=false 默认仍不拥有业务授予权，真实就绪由同轮 SDK 控制器结合完整宿主覆盖授予。新提交只补本轮证据和手册，不修改实测生产代码或放宽守卫。
+
+最近经独立评审核实的业务消费轮次为 648cc1bb-46ea-4f85-a6dd-bc949a430b20：root30168 出生于 2026-12-10T09:39:04.8842735Z，09:39:40.274646Z 确认退出；同轮 24020 本地服务请求、SDK/U8、游戏登录与同步、PlayerReady/HomeRequested 均已核对。该轮 SDK 的 runtime_ready=true，宿主读回控制器整数退出码 0，当时的 Get-ObservationExitCode 对原始宿主回执得到 0，unresolved_descendants 为空。该计划 SHA 为 aa3c09ea050c2e25a837af73722f520f47e157bf089ffbc3a0c09673d2cc1b20；精确计划、脚本与两端回执 SHA 以仓库证据索引的 review_repair 为准。该历史回执没有后续新增的子进程事件覆盖字段，不能给新版控制器重新授予就绪。
+
+历史 c1f89089 取得相同业务消费，但其 PowerShell 5.1 宿主曾丢失控制器退出码，读成 null；独立评审据此拒绝整票通过。原回执及其 runtime_ready=true 原值保留，不能作为已修复宿主的验收证据。本轮 9e81dbd5 在 create_script 阶段有界取消，也保留为失败：宿主控制器退出码和生产宿主判定均为 1，SDK 为 false。随后新冻结轮次 648cc1bb 才通过，未提高 RPC 或 owner 时限。
+
+三项评审返修分别由测试固化：磁盘分析器现归 native_pc.inspect_*，原 tools/inspect_*.py 保留命令入口，避免占用 Android vendor 的 tools 包；控制器启动后立即保留进程句柄，读回整数退出码后才释放；最终无法确认身份的子进程使宿主与 SDK 同时失败，清理仍只针对原归属句柄。完整 Windows Python 回归为 8550 passed / 30 skipped，补充后的专项回归 83 passed，子进程守卫变异被业务负例捕获。当前检出使用 CRLF，实际共享脚本 SHA 为 0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961，已配合同一新建助手复跑 8 项真实原生夹具；源码 LF 指纹另存索引，未把换行不同的字节直接宣称同哈希。17 项客户端输入读回不变，Java/MySQL 已退出且监听为空。
+
+后续复评 R3 又发现：确认子进程的父链、出生和原生映像仍不等于已登记。准备器现将 PlatformProcess.exe、QtWebEngineProcess.exe、CefView/CefViewWing.exe 的副本相对路径和原冻结 SHA 写入 plan.allowed_child_images；宿主要求登记项属于同一份 files，并在取得子进程原生句柄后核对完整路径及文件 SHA。身份无法确认写入 unresolved_descendants，身份已确认但未登记、路径或摘要不匹配写入独立的 unregistered_descendants。该失败不随再次采样或退出消失，宿主和 SDK 均拒绝；子进程句柄仍只供观察与释放，不能调用 StopRoot。
+
+本次 R3 修复在 Windows PowerShell 5.1 的真实自有父子进程上验证：未登记、错误摘要、同名不同路径三种负例返回 1，正确登记返回 0；判定时子进程仍活着，宿主拒绝终止子进程。相同负例在 96cb6c5 上实际失败（3 failed / 1 passed），宿主与 SDK 的拒绝守卫分别变异也被捕获；相关回归 167 passed。新冻结计划 dd8b0f45 已登记上述三项并绑定 17 项输入，但预检发现既有非本轮客户端 PID44108，按原单实例守卫在 attempt 之前拒绝。因此本次未启动、附加或停止游戏，未生成新的实机 runtime_ready；648cc1bb 的业务消费证据沿用独立评审的核实结论，原始回执保持不变。旧 host-process-check 缺少登记检查字段，不能直接交给新版控制器重授就绪。详见同一证据索引的 child_registration_repair。
+
+复评 R4 的短生命周期负例已在 1b9cf85 上重新复现：自有子进程存活 12.8606 ms，开始和结束快照均无该子进程，旧宿主仍返回 0。修复由 host_direct_native.cs 的每轮 ProcessStarts 和宿主现有回执链负责：先创建匿名 Job 并关联 completion port，再以当前令牌创建挂起的精确根进程，绑定 Job 后才 ResumeThread。根进程执行前即具备通知与累计计数；未绑定成功的根不会继续执行。每条通知按同一原生句柄验证 Job 归属、父链、出生、映像及原冻结登记。已退出而不能恢复原生身份的短进程保留明确失败，不从空快照推断完整。
+
+Windows 不保证 Job 通知送达，因此结束前还核对独立的累计 TotalProcesses、通知数与已确认进程数，并在有界 2 秒内要求 ActiveProcesses 为 0；通知丢失、PID 复用、无法归属、仍有子进程存活或计数读取失败都拒绝就绪。此 Job 不启用 kill-on-close、资源或 UI 限制，也不开放 breakaway；关闭观察句柄不终止子进程，清理权限仍限原启动根。正常 SDK 如留下活跃子进程，本轮将失败并保留证据，不通过扩大清理权限解决。[Job 通知及累计记账合同](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+R4 在 Windows PowerShell 5.1 的七项真实父子夹具覆盖短命未登记、短命已登记但身份已不可恢复、正确登记、未登记、丢弃真实通知、残留活跃子进程和孙进程；仅正确登记且全部退出的轮次通过。宿主累计计数守卫和 SDK 覆盖守卫的变异均被负例捕获。相关回归 184 passed，原 SelfTest 通过。物理文件及原生夹具回执摘要见同一证据索引 process_start_coverage_repair。该轮检测到非本轮客户端 PID44108，未启动、附加或停止游戏，没有新的实机 runtime_ready；新增启动方式的真实游戏兼容性由独立评审据此限制判断，旧业务消费原始证据不改写。
+
+11:26Z 监督续作已重新核对当前 63dcac4、管理员 35420 与桥 29968 的出生和到期，使用既有 JDK17/javac、固定 MySQL/服务 ZIP 和资源 manifest 重建服务及合成身份。新冻结 dacd9f9f 的 17 项输入与当前宿主代码绑定，但预检时又出现非本轮游戏 PID30992，出生 11:30:23.3777685Z；Get-Process 与原生快照均确认它仍在。预检返回 1，attempt.json 和 SDK 实机回执均未创建，未附加或停止该游戏。新服务协议验证通过，随后 Java/MySQL 均退出，监听为空；service 退出码 1 来自既有正常收尾的 TerminateProcess，数据库退出码 0，cleanup_confirmed=true。此次没有新的 M1 就绪，原 round5 BLOCKED 保留。恢复条件是使用者正常退出该客户端，再重建新服务、身份及冻结包，不能复用已停止的服务或旧 TTL。具体摘要、哈希和错误证据登记于 job_start_revalidation_attempt。
+
+R5 已增加独立的受控计数正反例：已核验进程数和 Job 累计数固定为 3，仅将通知数从 3 改为 2，生产 Complete-ProcessStarts 必须报告覆盖不完整、宿主返回 1。该受控测试不冒充原生进程或实机能力；既有七项真实原生夹具保留。删除通知数比较的变异在该新负例中实际产生误绿并被断言捕获。宿主专项 27 passed，生产代码没有为此变更。
+
+范围是 M1 已有资源缓存上的本地玩家就绪与请求进入首页，未证明首页渲染稳定、战斗、BetterBattle/ArkPie 共存、正常终局或 M2 全断网。后者由相应下游验收。本轮没有下载缺失战斗资源；本地版本/资源配置已消费，固定清单 200+SHA 和缺资源 404 由服务协议检查保留。普通宿主网络、协议/客服/pkg.file_path 中仍存在的外部元数据不能扩称全链离线。SDK 请求/版本边界仍对未登记目标拒绝。
+
+保留中间失败 fa75faa3：loader 成功，但未采得配置/登录消费；45 秒 owner 期限结束后 RPC 报 script has been destroyed，runtime_ready=false。该轮不能当游戏自然早退或 ACE 拒绝，也不提高时限掩盖。之后 c1f89089 通过同一脚本与同一新服务身份重新冻结成功。80bc310e 也取得 PlayerReady/HomeRequested，但旧控制器尚未实现能力投影，其原始 false 回执不重写。重建仍须逐轮检查真实结果，不能从历史成功推定新轮次成功。
+
+### 重建与收尾
+
+使用上文固定服务归档及原准入副本，不按目录名接纳新构建。先从仓库根目录在服务终端运行下面命令；等待输出 Local service and account verified。每次命令会创建全新数据库、000 前缀合成账号、私有基线 SQL、配置和派生 JAR，只监听回环。归档哈希固定在 serve.py；本次迁移后重新获取的两份原始归档逐一匹配，未沿用旧数据库或账号。
+
+```powershell
+python -B acceptance/local_runtime/serve.py --java $java --inputs $inputs --run-root $serviceRoot `
+  --resource-manifest $frozenWindowsManifest --http-port 24019 --hold-seconds 600 `
+  --stop-file (Join-Path $serviceRoot 'owned-stop.json') --protocol-fixture
+```
+
+在第二个终端把 $account 指向该次输出 run-*/private/test-account.private.json，然后执行：
+
+```powershell
+python acceptance/local_runtime/build_sdk_dispatch.py --msvc-env $vcvars64 --output $dispatchBuild
+python acceptance/local_runtime/prepare_sdk_route.py --local-service http://127.0.0.1:24019 `
+  --synthetic-account $account --dispatch-build $dispatchBuild --ttl-seconds 1800 --observation-seconds 35
+```
+
+--local-service 只接受显式回环 origin；先核实 Windows 版本/平铺引导及 gs/as/u8/hv/hu 的真实端口，再验证本轮合成密码和 OAuth code 关联，生成新的 private 策略。固定版本原始六项查询完整登记，本地仅适配 platform=Windows；app config 查询保留；basic/agreement 的 token 从当前合成身份重新取得并精确保留。没有通用转发、未知 URL 兜底或 TLS 忽略；ExtraConfig 只匹配已观察的完整摘要并替换 routerUrl。SDK 认证实际目标由 Qt 请求边界分别精确绑定，不能由 routerUrl 推定覆盖。
+
+运行新包输出的 preflight_command，确认同 SID、17 项输入通过且无既有游戏。仅通过已授权的正常管理员通道执行新包；本次使用已验证出生/到期的临时宿主及工作区队列，未来必须重新验证会话，不能复用 PID、过期 TTL、attempt 或旧冻结包。正常 invoke_host_direct.ps1 路径与一次性门禁仍可重建，无需依赖某个暂存 PID。35 秒控制器观察窗、45 秒 owner 上限、普通 loader、PID/出生、模块/入口与过期守卫均未放宽。
+
+文件/模块监听先武装；每个 SDK 入口在自身已核实的 hook 安装后首次调用，允许 InitLibrary 正常嵌套加载未来模块。完整目标就绪与各入口覆盖分别记账；不是要求未来依赖未加载前所有 SDK 均不得初始化。配置返回/URL 构造在实际返回和请求发生前适配，配置对象与正常登录工作流只通过已核实类型/签名的普通接口进入，不写成功标志或伪造回调。
+
+最终 sdk-route-summary.json 的 local_ready 同时要求完整测量覆盖、本地网络真实消费、合成 SDK code、U8 完成、最新游戏登录/同步成功、PlayerReady/HomeRequested 严格顺序、根退出和无控制器清理错误。宿主在根退出后排空进程创建通知并核对累计计数，原子发布 private/host-process-check.json；SDK 只接受相同 run_id、计划 SHA、根 PID/出生、退出已确认、unresolved_descendants 与 unregistered_descendants 都明确为空及整数 exit_code=0 的记录。process_start_coverage 还须明确 complete=true、武装早于根出生、绑定同一根、累计进程数等于通知数且活跃数为 0，才授予 owned_process_tree_verified。缺失、超时、错身份或失败记录都保持未就绪。宿主随后等待控制器并核对其整数退出码；业务回执与宿主判定须同轮一致。普通准备/服务/host 回执不拥有业务能力，保留其 false 默认；观察覆盖完成也不等于业务就绪。夹具/replay 不授予真实运行能力。
+
+等待该轮根按原始句柄确认退出，才允许下一轮。结束时在本轮 $serviceRoot 创建 owned-stop.json 并收集 service-receipt.json，必须确认 Java/MySQL 已退出且监听均为空。本次两组服务均已收尾；根停止不证明共享 SDK/机器状态全部回收，tree_and_machine_cleanup 仍为 unverified。进程退出即卸载适配，17 项文件读回不变；已知产品 HKCU/LocalLow 的原备份保留私有，禁止在用户进程运行时自动覆盖共享状态。
+
 ## ARK-40 本地服务与客户端启动预检
 
 ### M1 本机直启观察
 
 M1 使用现有 `D:\ArkDPS-ARK40\CN-2.8.01\game` 副本、当前 Windows 用户与同 SID 的正常 UAC。每轮另建回执目录，核对固定签名构建与工作目录，先私有备份已知的产品 HKCU 和 LocalLow 状态，发现既有客户端即停止。保留独立 Unity 日志，按启动句柄记根进程，按同一原生句柄核对子进程出生、映像和父链。退出时只处理本轮的根句柄，已观察子进程和共享机器状态各自记账。
 
-在 64 位 Windows PowerShell 中从仓库根目录执行。先确认专用副本已按下文冻结并核对，且上一轮已退出。准备命令在 `D:\ArkDPS-ARK40\CN-2.8.01\runs` 下创建新 GUID 目录，复制观察器并生成绑定当前 SID、代码和 12 项冻结文件的计划。
+在 64 位 Windows PowerShell 中从仓库根目录执行。先确认专用副本已按下文冻结并核对，且上一轮已退出。准备命令在 `D:\ArkDPS-ARK40\CN-2.8.01\runs` 下创建新 GUID 目录，复制观察器并生成绑定当前 SID、代码和 17 项冻结文件的计划，其中五项为经完整性检验核实的发行配置。
 
 ```powershell
 $round = & .\acceptance\local_runtime\prepare_host_direct.ps1 | ConvertFrom-Json
@@ -41,9 +125,32 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 - 批准的 `D:\ArkDPS-ARK40\CN-2.8.01\game` 的旧冻结集合曾通过 16,011 文件、30,454,800,578 字节的 SHA-256 读回。该集合误排除了发行件 `UnityPlayer.pdb`。修正规则后，同版冻结集合应为 16,012 文件、30,478,381,250 字节，热更新为 `26-11-27-15-08-30-14016618`，内置资源为 `26-11-22-02-54-32-24526330`。旧裁剪清单、读回与实际缺件失败回执保留。
 - 上一阶段在执行器桌面创建了自有隐藏窗口，前台输入桌面保持原状。独立客户端的清单声明 `requireAdministrator`，挂起创建返回 740。客户端连接、断网冷启动和正常 FinishGame 仍待验收。回执见 ARK-40 附件。
 
+### 本地合成账号完整协议回归
+
+`serve.py --protocol-fixture` 复用现有便携 MySQL/Java 生命周期，只连接本轮随机回环端口。每次新建数据库和随机合成账号，核对注册/密码登录/错密拒绝，再请求 OAuth grant → U8 getToken → account/login → 携 secret 头的 syncData。返回 token/code/secret 必须关联同一数据库 UID，登录内外层字段一致；注册的 uid=0 是占位值，不与后续真实 UID 混用。夹具仅在本轮合成用户的 status.nickName 放入唯一标记，通过 syncData 返回及数据库读回对账，拒绝用匿名默认 JSON 或 HTTP200 代替用户关联。
+
+```powershell
+python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-inputs `
+  --run-root runtime/ark50-protocol --resource-manifest $frozenWindowsManifest --protocol-fixture
+```
+
+该模式将服务器配置、原始日志、数据库、凭据及完整请求/响应都保存在新 run 的 private/；只分享外层 service-receipt.json。退出后记录两个自有进程的退出码和剩余监听，并要求全部确认回收。此命令不读取或修改用户客户端、不执行游戏/SDK/UAC，也不跟随返回的外部 URL。重建只用同一固定源码 ZIP、MySQL ZIP、JDK17 和清单，不需复制客户端或重复下载资源。
+
+2026-12-05 的真实 Java/MySQL 回归通过 23 项协议断言：完整合成认证和用户/delta 结构成功，既有清单 HTTP200 的 SHA-256 仍为 050137…62b8b0，缺资源 HTTP404、错密码 status=1 保留。MySQL/Java 本轮退出码为 0/1，保留句柄结束后监听均为空；Java 的终止退出码不冒充自然正常结束。专项 validator/资源回归 16 项通过；去掉 grant UID 关联条件会使对应负向回归失败，随后恢复。首轮 checker 错误假定 sign 为字符串的失败回执保留，修正依据为固定配置缺席该键及真实响应 sign:null，而非跳过检查。
+
+| 实际接口 | 本轮核实的格式与限制 |
+| --- | --- |
+| GET /api/game/get_latest?platform=Windows | version/request_version=80.0.0，pkg.packs 为字符串 "[]"，patch=null；file_path 仍引用固定配置中的官方 CDN 77.0 路径，未请求。 |
+| GET /api/game/get_latest_game_info?platform=Windows | version=80.0.0、client_version=2.8.01，update_info.package.packs 为数组 []，update_type=0；不能与前者互换。 |
+| /api/remote_config/1/prod/default/Windows/network_config | 扁平 V080，与国服根包装中的五个网络地址一致。 |
+| / | sign + content 字符串包装。固定 network 配置未定义 sign 时实测为 JSON null；这不是客户端接受空签名的证据。 |
+| /config/prod/official/network_config | global_net（YoStar）包装，本轮 funcVer=V074；不能按 official 名称当成国服路由。 |
+
+国服 gs/as 为本轮根路径，u8 为 /u8，hv 为 /config/prod/official/{0}/version，hu 为 /assetbundle/official。它们不证明 SDK 自己的认证根地址或实际分支。/app/v1/config 的协议/客服链接和 get_latest 的 file_path 仍有外部目标，本轮仅检查返回元数据并脱敏记录主机/路径，未触达；这不是完整离线、M2 断网或真实客户端消费通过。SDK 实际配置值和替换仍由原游戏观察/适配路线验证，runtime_ready=false。
+
 ### 启动前工作包
 
-`acceptance/local_runtime/plan_client.py` 只读核对源客户端、已有测试副本和候选目标卷。`--include-files` 输出计划负载与副本缺件的逐文件清单。容量按文件逻辑字节计，在负载之外为运行和回滚保留 20 GiB。发行包随附文件（含 `UnityPlayer.pdb`）计入容量、缺件检查和冻结集合，复制后逐文件读回 SHA-256。持久账号状态、下载缓存及运行日志排除在负载之外。安装元数据单独列出，只有确认来自同版干净发行输入才可复制。测试副本保持独立文件，避免指向现有安装的符号链接、联接和硬链接。
+`acceptance/local_runtime/plan_client.py` 只读核对源客户端、已有测试副本和候选目标卷。`--include-files` 输出计划负载与副本缺件的逐文件清单。`stage_client.py freeze` 从同一负载生成 SHA-256 清单，`stage_client.py copy` 先重新核对清单的路径集合和固定指纹，再复制并读回 SHA-256。已有文件逐项核验，遇到额外文件、同名异内容或链接就停止，保留现场。容量在负载之外仍为运行和回滚保留 20 GiB。发行包随附文件（含 `UnityPlayer.pdb`）计入负载，持久账号状态、SDK 私有状态及下载缓存排除。
 
 ```powershell
 python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $approvedRoot --include-files
@@ -53,11 +160,28 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 
 固定服务端首跳为 `http://127.0.0.1:31040/api/remote_config/1/prod/default/Windows/network_config`。真实 HTTP 响应已核对 `V080` 及 `gs`、`u8`、`hv`、`hu` 四项回环地址。`--hold-seconds` 给后续启动留出前台取证窗口。该窗口从服务检查成功后起算，最长 600 秒，结束时清理本轮自有服务。
 
+#### 启动器兼容准备
+
+默认负载用于直接启动，三项安装元数据只列入源盘点。要准备供启动器识别的副本，给计划、冻结和复制命令都传入 `--launcher-install-evidence`。使用经核实的同版回执，如 `launcher-install-metadata-repair-20261204.json`，其中记录源路径、启动器实际解析时间、安装版本和入口、入口 MD5 一致结论、源/副本三文件 SHA-256，以及三项安装元数据的大小和已读回 SHA-256。程序重新核对当前源构建和三项元数据字节；配置缺失、空文件、证据过期或冻结清单少项均失败。回执应来自真实解析和读回。安装版本 `80.0.0` 与构建标签 `2.8.01` 是不同字段。
+
+重建副本时使用已核实的同版源、证据和专用输出。`$gameCopy` 指向实际游戏根目录，`$freeze` 位于独立回执目录且尚未创建。先实施只读计划，再按需执行冻结和复制。
+
+```powershell
+python -B acceptance/local_runtime/plan_client.py --source $gameRoot --target $gameCopy `
+  --launcher-install-evidence $launcherEvidence --include-files
+python -B acceptance/local_runtime/stage_client.py freeze --source $gameRoot --manifest $freeze `
+  --launcher-install-evidence $launcherEvidence
+python -B acceptance/local_runtime/stage_client.py copy --source $gameRoot --manifest $freeze `
+  --target $gameCopy --launcher-install-evidence $launcherEvidence
+```
+
+为已有副本运行只读计划时加 `--existing $gameCopy`。`launcher_precheck_passed` 检查负载缺项、大小、构建和三项元数据的实际 SHA-256。识别及更新结果以启动器实际读回为准。新版改动需重新冻结，旧活动轮次和旧哈希只作历史证据。原外部 `ark40-resource-stage.py` 及其 `held_metadata` 回执保留追溯，新的冻结和复制用仓库入口。
+
 ### ARK-40 冷启动观察工作包
 
 `bootstrap_observation` 用于确认当前签名客户端的冷启动行为与首跳，先于 ARK-50 的真实首跳接入。观察窗口内停用本地服务、使用空白测试状态、不登录、不加载 adapter 或采集插件。即使观察成功，`runtime_ready=false`，ARK-39 仍等待真实本地就绪回执。
 
-#### 冻结输入与三项元数据
+#### 直接启动的历史冻结输入与三项元数据
 
 | 文件 | 静态判定 | 本轮决定 |
 | --- | --- | --- |
@@ -65,7 +189,11 @@ python -B acceptance/local_runtime/serve.py --java $java --inputs runtime/ark40-
 | `verify_files` | 1,478,064 字节，不透明二进制。同一启动器二进制引用该名称，所扫客户端/SDK 无字面引用。 | 按启动器校验清单候选排除在直接启动输入之外。用打开文件事件复核。 |
 | `config.ini` | 176 字节、非 UTF-8，未匹配常见 INI 节。字面引用也仅见于启动器 `Games.exe`。内容和客户端必要性未定。 | 保持缺席。若观测到读取失败影响启动，只接受固定同版干净发行件或可溯源的正式生成器。 |
 
-以上是类型和归属推断。扫描覆盖指定 EXE/DLL 的 ASCII 与 UTF-16LE 字面名称，动态生成路径和间接读取仍待取证。两份已固定服务端 ZIP 和冻结资源索引都没有三项元数据。官方 PC 指引提供启动器下载路径，未提供可从现有清单还原这三项的格式或固定 2.8.01 净包。当前可重复核对的必需输入是准入三文件、基础与热更新清单及其随附负载。禁止用原安装的未知 `config.ini`、账号数据库、启动器缓存、SDK 私有目录或猜测的空文件补齐。计划回执输出文件形态及已知名称命中数项。[官方 PC 安装指引](https://ak.hypergryph.com/news/0717)
+上表是直接启动准备阶段的静态推断，来自 ASCII 和 UTF-16LE 字面名称扫描。两份固定服务端 ZIP 和冻结资源索引均未提供三项元数据。2026-12-04 启动器实际对副本根执行 `ReadGameConfig`，报告配置缺失且入口文件有效，随后才尝试子目录 `Arknights`。同日修复在核对同版三文件 SHA-256、官方解析入口及入口 MD5 后仅新增三项安装元数据，共 3,788,192 字节，三项 SHA-256 均读回一致。这个已核实的集合可以用于上述启动器兼容模式。未知 `config.ini` 继续保留原位。账号数据库、SDK 私有状态、启动器缓存和猜写的空配置均无资格加入负载。[官方 PC 安装指引](https://ak.hypergryph.com/news/0717)
+
+修复回执冻结时尚未取得识别结果。随后同日 16:08–16:10 的启动器日志已从副本 `game` 根解析 `80.0.0` 和 `Arknights.exe`，用户现场也看到「开始游戏」。该阶段仍出现版本提示。16:11 的完整性检验随后在 14,412 项中发现五项配置缺失，下载并复制成功。`games.log` 第 51656、51702、51725、51766 行记录了扫描、下载清单、完整性检验成功及复制成功。用户确认此后正常进入登录界面，版本提示消失。校验后的三个准入 SHA-256 仍逐一匹配原构建，三项启动器元数据也与补齐时一致。[ARK-50](https://multica.ai/arkdps/issues/ARK-50)
+
+五项原厂发行配置共 2,432 字节。`distribution_config_inputs.json` 采用 `integrity-five-required-configs-20261204.json` 的精确路径、长度和 SHA-256，供计划、冻结复制及新轮次主机预检共用。相邻账号或会话文件继续排除。旧版缺项冻结包只用于历史研究。进入登录界面后的真实请求 URL、响应、SDK 初始化和本地服务消费仍待取证。
 
 以下命令从仓库根执行。`$freeze` 指向 ARK-40 资源读回附件中的 `ark40-source-sha256.json`，`$inputs` 指向两份固定服务端 ZIP 所在目录。`$work` 是当前执行者专用的、已存在的回执目录。
 
@@ -218,6 +346,158 @@ python -B acceptance/local_runtime/sandbox_fixture_host.py prepare-unmapped --ba
 在 `SetXml` 和 `Commit` 两阶段，只有当前冻结配置下的 `LogAppend`、`TaskArguments` 与 `SubdirectoryFormatPattern` 可按精确 XPath 接受 `PLA_S_PROPERTY_IGNORED`。所有其他验证项均中止；启动前仍需独立读回已保存的 DCS。[MS-PLA 验证规则](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-pla/f8a66399-fa9d-4535-8528-fd57adfabf6c)
 
 探针通过后，第二个精确名称才可启动目标 25 秒的同配置采集，并接纳普通令牌的一次无映射、禁网、4 GiB WSB 启动。25 秒是配置时长。调度、ETW 停止、读回、删除与 WSB 自己的归属清理分别记录。到期、错误和取消都关闭提交窗口。只有核实本轮归属后才允许停止、删除和读回；归属、操作结果或清理不确定时保留原证据并中止。活动采集、一次 Sandbox 启动以及该新时窗的受保护事件读回分别按工作包范围交监督者审批。本计划只完成离线核验，`bootstrap_observation=not_executed`、`runtime_ready=false`。[Microsoft PLA Duration](https://learn.microsoft.com/en-us/windows/win32/api/pla/nf-pla-idatacollectorset-get_duration) · [Microsoft PLA Service 与 Session 命名空间](https://learn.microsoft.com/en-us/windows/win32/api/pla/nf-pla-idatacollectorset-commit)
+
+### ARK-50 同一启动轮次的 SDK 观察
+
+使用上面的 M1 本机直启入口，增加 `-ObserveSdk` 生成新轮次。冻结计划绑定同一 SID、源代码 SHA-256 和 17 项客户端输入。正常 UAC 的启动授权窗口为 2 分钟，游戏观察窗口为 45 秒，根进程退出确认最多再等 10 秒。观测器保留正常启动得到的根句柄并校验专用副本映像。它按原生 PID 和出生时间记录指定 SDK 文件的使用样本。由同轮 `-logFile` 提取已知配置调用标记、可见的版本 URL 和 SDK 结果字段名。URL 查询串、未知路径、结果值及产品备份留在本轮私有目录。
+
+```powershell
+$round = & .\acceptance\local_runtime\prepare_host_direct.ps1 -ObserveSdk | ConvertFrom-Json
+& (Join-Path $round.run_root 'invoke_host_direct.ps1') -PlanSha256 $round.plan_sha256 -PreflightOnly
+```
+
+通过预检后，用 `$round.execute_command` 显示的正常 UAC 命令执行本轮。每轮使用 `runs\host-direct-normal-<GUID>\private` 的受限 ACL 保存 Unity 日志、备份及 `host-bootstrap.json`。以 `root-only` 的退出回执判定根进程，未确认的子进程退出保留为未知。执行器无法得到提升句柄时，本轮 `runas-error-*.json` 保留原生错误，换有正常交互 UAC 的同 SID 环境执行未消费轮次。文件使用样本无法确认已读取的字节或未采到的短时读取。日志里未出现的 HTTP 路径和响应保留为未知。
+
+直启执行器通过 `runs\.m1-host-direct.lock` 的独占文件句柄原子占用同一台 M1 测试台。拿到句柄后才再次检查游戏进程、预留轮次和备份状态。占用持续到根进程退出处理和回执写入结束。Win32 32 表示已有执行器持有门闩，此轮保留 `launch-refused-*.json` 并仍可重试。门闩文件可能长期存在，其存在与当前所有权无关。占用进程异常退出后，下一轮仍须通过游戏进程检查。
+
+实机轮次 `29be526a` 在 45 秒内取得 65 次文件使用样本。该查询约每 500 毫秒抽查三个名称，零命中仍可能存在读取或短时打开。SDK 观察模式另外尝试读取现有 Security 审计日志，按根映像、PID 和原生出生至退出时窗筛选 `4656`、`4663` 和 `4658`。`4663` 的 `ReadData` 表示使用了经审计的访问权，不能得出每次读取的字节数或精确的调用栈。`file_audit` 区分查询失败、没有匹配记录和已观察到事件。私有回执可能包含副本内的相对文件名，分享时只提取必要摘要。当前用户模式下短读取夹具会保留定向查询的访问错误，事件解析回归不能作为本机事件源可用的证据。[Windows 文件系统审计](https://learn.microsoft.com/windows/security/threat-protection/auditing/audit-file-system) · [事件 4663](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663)
+
+`FileAuditSelfTest` 用自有进程完成 500 毫秒以内的一次文件打开、读取和关闭。退出码 0 要求现有原生事件源也观察到对应序列，缺原生证据时返回 2 并保存原因。使用包含门闩的新候选生成轮次。早期冻结包不具备这道原子占用。
+
+### ARK-50 自有 Frida 夹具
+
+`acceptance/local_runtime/frida_fixture.py` 使用准备包自带的 x64 Python 3.12.10、Frida 17.26.1 及固定 SHA-256 的 Gadget。夹具自行加载 Gadget。控制器通过原生启动句柄核对映像、PID、出生 FILETIME 和夹具构建 SHA-256，认证回环会话后才加载脚本。脚本限于该夹具的四个专用导出。
+
+```powershell
+& "$package/python/python.exe" -I -B acceptance/local_runtime/frida_fixture.py `
+    --package $package --compiler $mingwGxx --run-root runtime/ark50-frida-check
+```
+
+READY 之后，夹具创建随机标记文件并做 32 轮真实打开、读取和关闭。原生 QPC 独立计时，控制器核对每轮标记、句柄、读取长度和关闭结果，再核对真实 WinHTTP 请求、服务端访问记录及返回长度。回执分别记录 1 毫秒以内的轮数及整套事件是否齐全。Gadget 认证令牌随夹具退出删除。[Frida Gadget](https://frida.re/docs/gadget/)
+
+这组回执的被测对象是自有夹具。真实客户端的 SDK 初始化、请求和响应消费仍待取证。在旧 2.8.01 样本中，源安装与专用副本的基础和热更清单版本相同。安装清单、`config.ini` 和两项 SDK 状态文件的存在差异只作为待验证线索。两个时段的 Unity 日志属于不同进程，用户口述的版本提示也缺服务响应正文。`runtime_ready=false`。
+
+专用副本升级后，先确认实际文件版本、布局和构建指纹，再重新冻结准入清单。保留既有未知构建拒绝行为，旧版本哈希和运行回执只用于复核旧构建。
+
+固定国服 2.8.01 旧实机日志经过 `U8Config._ValidateGameConfig`、`CreateGetLatestGameRequest` 和 `BuildGameUpdateV2ApiUrl`。版本 29 元数据中，`SDKInterfaceWIN.HGU8SDKLoadExtraConfig` 是接受 `Int32 index`、返回 `Void` 的 P/Invoke。托管 `LoadExtraConfig` 和 `PublicLoadExtraConfig` 返回 `String`。这为观察提供类型线索，配置来源与时序仍以实机样本为准。仅以属性权限打开专用副本中白名单内的文件，Win32 文件使用查询若失败则保留 NTSTATUS。原安装的 SDK 状态文件保存原位。旧首跳夹具仍用于路由回归，整票的 `runtime_ready` 由真实客户端对 LocalArknights 的请求、响应消费、SDK／资源链及 BetterBattle 就绪共同授予。[Windows 文件信息类](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
+
+#### SDK 配置与路由的磁盘数据流
+
+ARK-50 的磁盘分析使用元数据 v29 与 AMD64 PE，不加载 SDK、不打开进程，也不读取五项配置的内容。元数据 SHA-256 为 `b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084`，GameAssembly 为 `814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81`。下列地址都是对应模块的 RVA；报告中的 VA 使用 PE 首选基址 `0x180000000`，不是运行时地址。
+
+`inspect_lifecycle_metadata.py --profile sdk-routing` 保留原来的声明输出。新增 `inspect_sdk_routing_native.py` 校验代码模块名、方法数、每个方法指针的可执行区间，再用 image 内方法 token 的低 24 位减一查表，不能用全局方法定义索引充当槽位。泛型方法经 method spec、generic method table 和 code registration 映射。原生字段表补出字段偏移及 static 标志；值类型的偏移含 16 字节对象头，内联值负载须减去它。工具按 AMD64 chained unwind 合并拆开的函数片段，再核实调用指令边界，避免把初始化尾段误报为无名调用者。格式依据为 [Il2CppDumper 的注册结构](https://github.com/Perfare/Il2CppDumper/blob/master/Il2CppDumper/Il2Cpp/Il2CppClass.cs)、[方法 token 查表](https://github.com/Perfare/Il2CppDumper/blob/master/Il2CppDumper/Il2Cpp/Il2Cpp.cs) 和 [Microsoft x64 unwind](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)。工具只接受唯一通过校验的映射，失败时停止。
+
+从仓库根运行；`$evidence` 是已存在的独立输出目录，每个输出文件须尚不存在：
+
+```powershell
+$game = 'D:/ArkDPS-ARK40/CN-2.8.01/game'
+$metadata = Join-Path $game 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat'
+$objdump = 'C:/Program Files/AMD/ROCm/6.2/bin/llvm-objdump.exe'
+python -B tools/inspect_sdk_routing_native.py $metadata (Join-Path $game 'GameAssembly.dll') `
+  --metadata-sha256 b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084 `
+  --native-sha256 814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81 `
+  --objdump $objdump --output (Join-Path $evidence 'sdk-routing-native.json')
+python -B tools/inspect_sdk_pe.py (Join-Path $game 'U8SDK.dll') `
+  --sha256 b2cca3f7338d43290dbd0edbaa93b2ac73f44b1ddd43ca515a61255f0d3a7bc9 `
+  --objdump $objdump --function-rva 0x64260 --function-rva 0x558b0 `
+  --function-rva 0x67e00 --function-rva 0x688c0 --function-rva 0x34710 `
+  --function-rva 0x4f600 --function-rva 0x4eab0 --function-rva 0x4f8d0 `
+  --output (Join-Path $evidence 'u8-native-dataflow.json')
+python -B tools/inspect_sdk_pe.py (Join-Path $game 'hgsdk.dll') `
+  --sha256 0a761f71682b48cfbed1ff322a2cc5d64e6fd5b11f0f214cb9edce474f44745b `
+  --objdump $objdump --function-rva 0x66e60 `
+  --output (Join-Path $evidence 'hg-native-dataflow.json')
+```
+
+报告包括输入及工具 SHA-256、类型字段、方法定义索引、参数、flags/static/PInvoke、模块注册、方法 RVA、指令及其引用。静态托管字符串默认只输出长度和摘要；SDK 路径只输出五项已知配置名称。报告维持 `runtime_ready=false`。
+
+| GameAssembly 方法 | 定义索引 | RVA | 已核实的普通代码路径 |
+| --- | ---: | --- | --- |
+| `U8SDKInterface.PublicLoadExtraConfig` | 321490 | `0x58a8dd0` | 按实例虚表分派；此原生体与其他托管方法共享，不能无条件全局 hook 它 |
+| `SDKInterfaceWIN.LoadExtraConfig` | 321740 | `0x5e12810` | 注册 action，取得整数索引，调用 SDK，再返回闭包中的字符串 |
+| `SDKInterfaceWIN.HGU8SDKLoadExtraConfig` | 321738 | `0x5e11d20` | static PInvoke：`Int32 index → Void`，调用处也有内联 PInvoke |
+| `SDKInterfaceWIN.DataActionCallback` | 321712 | `0x5e112b0` | static：`(Int32 index, String paramValue) → Void`；按索引取出并删除 action，再调用它 |
+| `U8Config.ConfirmExtraConfig` | 232252 | `0x6b11e80` | 将 40 字节 `InitExtConfig` 负载存入 `m_extraConfig` |
+| `NetworkOptions._FindActiveRouter` | 231898 | `0x6b0b930` | 根据 serverType、enable 及缓存选择路由 |
+| `NetworkOptions.BuildGameUpdateV2ApiUrl` | 231901 | `0x6b0adf0` | 从有效路由取 `gameUpdateV2ApiUrl`，构造完整版本查询 URL |
+| `SDKInterfaceWIN.HGU8SDKV2Init` | 321721 | `0x5e123c0` | static PInvoke：`String env → Void` |
+
+配置的正常路径为：`U8ExternalTools.InitSystemsWithExtConfig`（`0x2cc9d30`，包含 chained fragment `0x2cc9e1a`）在 `0x2cc9e3f` 调用 `PublicLoadExtraConfig`，在 `0x2cc9e51` 调用 `_HandleInitExtConfigs`（`0x2ccc320`），在 `0x2cc9e92` 调用 `ConfirmExtraConfig`。`_HandleInitExtConfigs` 的非空分支使用 `JsonConvert.DeserializeObject`；空串或解析异常返回 `InitExtConfig.EMPTY`。方法存在 XLua hotfix 分支，静态普通分支不能证明当次运行采用了它。
+
+若解析结果的 `networkOptions` 非空，非空 `routerUrl` 在 `0x2cc9f70` 交给 `Networker.OverrideNetworkRouterUrl`（`0x6ae9420`），写入 `Networker+0x50`；其余网络字段经 `ToNetworkConfig`（`0x6b0b780`）后，在 `0x2cca0c1` 交给 `OverrideNetworkOptions`（`0x6ae9260`）按服务器类型保存。这里没有发现向 `RouteConfig.gameUpdateV2ApiUrl` 赋值。版本 URL 的正常构造路径直接读取当前 RouteConfig 的 `+0x28`，因此仅替换 `networkOptions.routerUrl` 不足以证明版本首跳已转换。
+
+路由缓存只有在 `m_cachedActiveRouter` 非空、`m_cachedServerType == serverType` 且缓存条目 `enable` 为真时复用；否则扫描 routers 中第一个类型匹配且启用的条目，保存条目或 null 及当前类型。没有可用版本基址时，构造函数记录错误并返回空串。非空时调用 `CreateGetLatestGameRequest`（232154，`0x6b07e00`）和 `GetLatestGameRequest.MakeRequestUrl`（`0x6b08730`），追加的静态查询键为 `appcode/channel/version/platform/sub_channel/source`。尚未取得这些字段的实际值、HTTP 方法、响应结构或网络消费证据。
+
+SDK 的回传也已连到原生代码：Windows 包装在 `0x5e128e4` 调用 AddAction，以返回的整数调用 SDK 的 `HGU8SDKLoadExtraConfig`，随后直接读闭包的 `defaultValue` 返回，没有等待异步结果的代码。U8SDK 的同名导出为 `0x3d110`，传 index 到 `0x64260`；后者在 `0x646c7` 调用 `0x558b0`，该函数在 `0x55aaf` 调用 singleton `+0x8` 的回调。`HGU8SDKInitDatacallback`（`0x35220`）将两个回调保存到 `+0x8/+0x10`。托管回调按 index 找回委托，闭包方法 321771 将字符串写入闭包 `+0x10` 的 `defaultValue`。这是静态同步回传路径；实际 action 值、JSON 结构和异常分支仍须同一新 PID 实测。
+
+SDK 文件来源有以下磁盘引用：U8SDK `0x4f600` 拼出 `/U8Data/config/u8ExtraConfig.bin`，调用 `0x4eab0` 后把字符串写入配置 singleton `+0x470`；`0x64260` 后续读取同一偏移。`HGU8SDKInitLibrary` 在 `0x3e076` 调用 PreInit 实现 `0x67e00`，之后在 `0x3e07b` 经 `0x34710` 调用上述额外配置加载。PreInit 在 `0x67e63` 调用 `0x59a50`，其中有 `config.bin/config.gryph` 路径引用；V2Init 的内部实现也会调用它。hgsdk `0x69900` 引用另外两项 SDK 配置名称。它们证明源码路径及缓存关系；实际文件 API 的成功/失败、解码方式及读取先后尚未由运行事件核实，不能用这些引用宣称实际读过文件。
+
+`V2PublicInit<T>` 的泛型实现为 `0x48b5950`。调用者 `U8ExternalTools.<InitSDKWhenRemoteConfigReady>d__50.MoveNext`（`0x2cc2e70`）在 `0x2cc35e1` 取得 NetworkOptions.configuration，根据内联 `Configuration.devsdk`（负载 `+0x60`）选择静态字符串：false 为 `prod`，true 为 `stable`；在 `0x2cc364f` 传给 V2PublicInit。该泛型保存 env 并通过 InvokeNextFrame 调度闭包，`<V2PublicInit>b__2`（321597，`0x49703a0`）再将 env 分派到实例 V2Init，Windows 实现为 `0x5e135c0`。没有证据把 env 当成 URL 覆盖参数。
+
+后续最小测量入口选择唯一的 `SDKInterfaceWIN.LoadExtraConfig` 返回边界及 `BuildGameUpdateV2ApiUrl` 返回边界，分别取得配置结构与原始完整目标；同时记录 InitSystems/ConfirmExtraConfig、SDK 原生 InitLibrary/PreInit/LoadExtraConfig 的调用序号。不能只 hook 可能被内联跳过的 PInvoke stub。`HotUpdateViewController.<_OnStartCoroutine>d__41.MoveNext` 在 `0x1f288e5` 调用 InitSystems，先于其 `StartWorkflow`；登录启动协程也有调用，不能假定只有一次初始化。
+
+#### 窄 SDK 观察器与冻结执行
+
+`acceptance/local_runtime/sdk_route_probe.js` 已实现两个唯一字符串返回边界的观察。配置只公开字段结构、类型、长度和 SHA-256；仅提取已证实的 networkOptions 七个 URL 字段（routerUrl/gameServerUrl/sdkServerUrl/u8ServerUrl/hotUpdateUrl/configUrl/versionUrl），完整地址/模板留在 private_network_targets，字段缺席单列 present=false。其它账号、支付和令牌字段不采原值。版本 URL 的完整原值留在私有回执，公开目标去除查询参数/凭据或只留长度摘要。公开回执递归剥离所有 private_ 字段。只有冻结 policy 精确登记的原始完整 URL 可以替换成数字回环 HTTP URL。未知目标、空/非法配置、异常字符串长度、过期配置、已证覆盖缺失及目标未齐时的版本转换都失败；覆盖的返回边界不会保留原始外部目标。这个保证限于登记的返回边界，未声称隔离 SDK 的所有其它联网途径。
+
+`sdk_route_inputs.py` 从固定 PE 生成模块/入口指纹，拒绝未知模块哈希和共享入口。String 的长度、字符及新建/保留通过登记的 C API，hgsdk 三项导出只记调用序号，不解码参数。源码还登记 U8SDK 的 PreInit 实现体 `0x67e00`，因为 InitLibrary 会直接调用它、跳过命名 PreInit 包装。实际游戏的 String/GC 调用、SDK 时序及返回值仍须实测；原生夹具的等价 API 不证明游戏 GC 行为。
+
+`sdk_route_client.py` 在正常 UAC owner 启动客户端之前布防 NativePcFridaRuntime，收到私有 root-created 记录后复核原生 PID、出生、父进程和映像。它只向运行时暴露这一出生，不扫描/附着已有游戏。会话复用现有 token 认证、普通 Windows DLL loader 和保留/释放生命周期，使用 `create_script → handler → load`，不启动战斗观察器。加载超时不会丢掉仍活跃的脚本所有权。
+
+父 owner 保留原启动句柄和原子启动锁，先完成同 SID/17 项输入及已知 HKCU/LocalLow 备份。控制器发出与 run/PID/出生绑定的停止请求后，父 owner 仅结束自己的 root、确认退出，随后释放脚本和认证会话。从收到原生 root 记录起，加载、全模块等待及后续观察共用 25 秒总期限，owner 原限 45 秒，root 退出等待 10 秒，控制器清理等待最多 40 秒。阻塞的 ReadFile 可能持有 onLeave，因此进程退出必须先于会话释放。保留私有备份，不自动覆盖恢复用户此后产生的状态；未登记 SDK 子进程不附着、不终止，也不声明整棵进程树已清理。
+
+文件事件来自本进程 CreateFileW/ReadFile/CloseHandle，关联允许 SDK 目录下的句柄、返回结果、读取字节和 QPC。相邻未知文件名在公开回执中散列，完整路径只留私有。未跟踪 NtCreateFile、映射读取及异步完成；零命中不能证明 SDK 没读文件。READY 只代表脚本已布防。完整测量要求各已观测调用在自己的验证挂钩之后、配置/版本返回与入口关联、完整目标集就绪且无已证缺口；未观测入口单列未知，不推断漏采。初始目标模块存在或原生状态见证已提前调用时，按受影响入口报告覆盖缺失。DLL loader/静态初始化在模块通知前的活动仍未证明。
+
+以下命令仅运行自有原生夹具，不启动游戏。复用已有夹具的实际 I/O、WinHTTP 消费者和匹配的 Python/Frida：
+
+```powershell
+$package = 'D:/ArkDPS-ARK40/CN-2.8.01/ark41-prepare-rc56-332e67a/A/ArkDPS'
+& "$package/python/python.exe" -B acceptance/local_runtime/sdk_route_fixture.py --package $package --compiler 'C:/msys64/ucrt64/bin/g++.exe' --run-root '<独立夹具输出>'
+```
+
+9a707ad 的历史源码在真实 Frida 会话的 14 个全新自有进程通过：登记目标转换及本地响应消费；空字符串/空对象、非法 JSON、畸形长度、错误目标、错误模块/构建/出生、过期配置、初始化已发生、模块已预载，以及本地不可用。入口事件来自原生调用，文件 nonce/句柄/实读量与原生 QPC 独立对账；没有用 JSON 回放或手工 send 冒充入口。版本函数先返回原始 HTTPS 目标，消费者只在同一脚本替换后才读到本地 33 字节响应。各场景使用同一脚本；空 routes 的候选 policy 另经真实原生拒绝场景验证。SDK 脚本不授予 runtime_ready。2676171 的旧短事件成果保留。
+
+`prepare_sdk_route.py` 只生成新轮次代码/配置包，核对 17 项游戏输入，冻结脚本、入口、SDK、policy、Gadget、代码依赖及准备包 Python/Frida 的哈希。它不复制游戏资源、不运行客户端。源码只接受已登记构建，不能用目录名或新读出的未知哈希放行。policy 默认空 routes，用于捕获并拒绝尚未登记的版本目标；没有将自有候选 URL 冒充实际客户端值。配置期限 120–3600 秒，默认 900 秒。
+
+```powershell
+# 仅在已安排的后续执行窗口按需重建，不自动发起 UAC。
+python -B acceptance/local_runtime/prepare_sdk_route.py --ttl-seconds 900
+# 输出给出 plan SHA、entry SHA、预检和正常 UAC 命令。
+```
+
+本轮原冻结包为 `host-direct-normal-c634f8bc-31b0-444d-8d4a-2b16b9ed901d`，plan SHA 为 `d368bbf959993b3b96b0ea57d4993d0ca2636a9586fee642b4e16152ad92d7dd`，脚本 SHA 为 `0489881b23f47fc22d3d807aeff12a199d9c853f94f69bcc409bb31e5a7e2a03`，空 routes policy SHA 为 `62c6040adce04a6083fac8206dffcb069545c15b4d3811e503930bf9cbe8e7f5`。其对应原生矩阵 13/13 通过，78 项包内文件与 35 项既有 Python 文件冻结，包内控制器从准备版 Python 成功导入。这个未消费的包保持原样；源码后续收尾的晚加载、内部 PreInit、完整测量和命令修复没有回写它，当前源码矩阵另留脚本哈希。
+
+执行器 11:11:36Z 的正常 RunAs 在返回句柄前报 `0xc0000142`。监督者在正常会话再次预检通过，于 11:14:47Z 进入 Windows UAC，11:17:01Z 返回“操作已被用户取消”。不推断取消来自点击还是超时。这不是自动审批审查拒绝。attempt、private 和 SDK summary 均未创建，游戏/SDK/Gadget 没有启动，包未消费。停止自动重试；待用户方便处理系统弹窗后由监督者安排一次。若届时已过期，按同候选和同版输入重建计划，不能原地放宽期限或哈希。
+
+2026-12-05 续作取代上述 UAC 等待状态：监督者的 3221db83 新轮已经正常通过 UAC、17 项输入与产品状态备份，普通 Gadget loader 完成验证（0.169 秒）。约 9.2 秒退出来自控制器的 sdk_route_ready_timeout → stop-request，而不是游戏自然早退或 ACE/API 拒绝。GameAssembly 首次宿主采样约 8.75 秒，仅说明旧 8 秒握手不足以代表模块加载完成，不推定未采样 SDK 的读取行为。
+
+当前实现分开两项协议：watcher_armed 只在文件钩子与模块监听安装后确认；全模块 READY 仍要求所有登记模块的路径、哈希、入口均验证并安装成功。8 秒只保护脚本安装/armed 握手，不等待三 DLL 到齐。控制器按消息类型处理 progress/armed/ready/failed/JS error；模块等待使用原 25 秒总期限，不从 READY 重新计时。回执记录 module_seen（含未匹配）、安装阶段、installed/pending，区分等待加载、校验失败、JS 异常与模块总期限；不将 armed 或空 events 追认为完整覆盖。
+
+2e2bfc5 的三模块历史矩阵 7 项和回执保留：它已证明延迟加载可越过旧 8 秒握手、缺失/大小写/指纹/JS 异常的行为；当时 nested_init_load 仍因全局 READY 拒绝 SDK 初始化。3476 实机后来证实当前 U8 入口已先挂钩，后续 hgsdk 只是未来依赖，因此这个拒绝不能用来证明漏采。当前按入口模型如下，取代该旧顺序假设。
+
+```powershell
+& "$package/python/python.exe" -B acceptance/local_runtime/sdk_route_modules_fixture.py --package $package --compiler 'C:/msys64/ucrt64/bin/g++.exe' --run-root '<独立多 DLL 夹具输出>'
+```
+
+2e2bfc5 的历史 SDK 返回矩阵增加 network_fields_privacy，15 项通过：同一原生配置返回确实留存四个白名单 URL/模板，三个缺席字段保持缺席，公开回执没有原始查询秘密、凭据或非白名单字段值。该轮两个矩阵共享脚本 SHA `6ebdca86b7819eaf9d51863144da63a225e4ad0192ccce4abd12558622c0f08b`，不由 fixture 授予真实 runtime_ready。
+
+准备器仅给 Windows PowerShell 子进程指定标准 WindowsPS 模块路径，避免继承宿主路径导致 Get-FileHash 无法加载。回归用自有临时冲突 Utility 模块实际重现子进程失败，再以同一命令和局部 env 验证 SHA 成功；父环境、全局 PSModulePath、执行策略和 profile 均不改。新轮次必须重新冻结，不复用 9a707ad 原包或 3221 消费回执。本次编码执行器不触发 UAC/游戏，由监督者正常会话进行有新增测量目的的实际采集。
+
+#### 按入口记录覆盖与未来依赖
+
+3476e0bf 实机同一 root33496 的事件为 U8SDK installed(153) → hgsdk pending(154) → HGU8SDKInitLibrary call(155) → 全局 late_ready(156)。这证明旧门禁把后续依赖未加载当成当前入口漏采；并非普通 loader 或 U8 hook 被拒绝。当前脚本分别记录 watcher_armed、模块身份/入口指纹验证安装、完整目标集 READY、每个入口的 installed_sequence / first_call_sequence / call_count / coverage。Interceptor.attach 返回或真实 onEnter 回调本身提供挂钩活动证明；已验证 hook 的首次观测调用可以早于未来依赖的 READY。
+
+初始目标模块（真实游戏包含 GameAssembly/U8SDK/hgsdk）已存在时，先核对模块和入口指纹，再按受影响入口记 initial_module_present 缺口。仅自有夹具使用已验证的原生初始化计数见证；若安装时计数非零，记 initial_entry_state_nonzero，不能把挂钩后的正常计数变化倒算成漏采。没有调用的入口保留 await_first_call/未知，不凭未来依赖、SDK 名称或空日志推断。模块通知前 loader/静态初始化仍不在已证范围。
+
+嵌套调用可以继续加载并安装依赖，但依赖自己的首次观测调用必须晚于其挂钩证明。完整 READY 仍要求全部登记模块/入口验证并安装；版本边界在目标未齐时以 target_set_not_ready 清空返回，未知目标、过期、错出生/模块/构建等拒绝不变。配置/版本返回带模块和入口名，测量统计按入口对账，不要求所有未来依赖在最早 SDK 初始化前已经存在。25 秒加载/观察总预算、45 秒 owner、单实例和私有备份不变。
+
+当前同脚本原生矩阵为三模块 9 项及 SDK 返回 15 项，SHA `6243b9705b47773a767a0dc4ac60acce5a73097bfd13f4c575f703b3c2f424b1`。nested_init_load 的实际顺序为 A installed(53) → A first call(55) → B seen(58) → B installed(63) → 全目标 READY(65) → B first call(66)，随后原生消费者消费本地响应。恢复旧全局门禁会在这个实际原生场景失败，恢复源码后通过。预初始化 DLL 的原生计数在 Gadget 加载前已为1，真实缺口仍拒绝；两个 QPC 读数可处于同一计数 tick，程序顺序和独立计数仍保留，不虚构更细时间。目标未齐的真实版本调用也被拒绝。原生夹具退出后才释放脚本，失败路径同样按本轮句柄收尾。
+
+若已有明确授权且仍存活的临时管理员宿主，项目可用受限 Observe 入口提交新冻结 SDK 计划；这复用已确认继承令牌，不调用 invoke_host_direct.ps1 的 RunAs、不创建新管理员上下文。先确认该通道的 PID/出生/期限；只传 run_root/plan_sha256，不传任意命令，不公开 session config/token。response.ok/ExitCode 为 null 时须核对真实 stdout/stderr、host-bootstrap 和 SDK 回执；它不是客户端验收结论。宿主超时/死亡就停止新实机尝试，保留已拥有 root 的收尾证据。 普通调用者若在 WriteAllText 写 requests 临时文件时被拒绝，属于投递路径写范围失败，不等于 UAC/SDK 失败；请求目录为空且 attempt 不存在时该计划未消费。应恢复该已授权队列在当前任务的写范围，或由维护者通过同一 Observe 入口投递未消费计划，不绕过文件系统限制、不重弹 UAC。
+
+生命周期测试同时保留 2026-11-25 的 `e58fb8…` 历史快照，并为校验后 V080 新增 `b441c2…` 的独立磁盘快照。当前已核实的 D 副本按新 SHA 严格比较；不再将变化的原安装路径与旧快照强行判等，原构建准入表不变。
+
+真实 LocalArknights 响应消费、合成身份认证、必要资源和 BetterBattle 就绪仍未验证，`runtime_ready=false`。保留五项发行配置修复和 8522f31 的静态映射成果；PR 保持草稿，完整交付后才登记既有 ReviewLoop，不新增验收票或评审层。
 
 ## ArkDPS 本机 Frida 探针
 
@@ -472,3 +752,73 @@ CE-5 固定波次 `42`、游戏重启后 1-7 从零开始和侧栏跟随均已�
 3. 从游戏内主动放弃，回到关卡页。告诉我侧栏的表现，演习标记和归档我直接查日志。
 
 已有战绩时，可以在历史里选中它并点「完整排行 PNG」保存。HUD 可按上面的双向切换步骤复查。
+
+### 原生出生回执的发布边界（ARK-50）
+
+2e0678c0 实机在 private/root-created.json 的独占写句柄关闭前看见最终文件名，CRT 将共享冲突折叠为 errno 13，导致观察器提前收尾；记录稍后可读，不能归为提权不足。owner 的 Write-Receipt 现在在同目录唯一临时文件写入、Flush(true)、关闭后再原子 Move，拒绝覆盖既有阶段回执并清理失败暂存。读取侧用 CreateFileW 保留实际 GetLastError，仅对缺失、未完成 JSON 与 ERROR_SHARING_VIOLATION(32) 在原期限内重试；AccessDenied(5) 和其他错误立即透传，持续共享锁超时保留原生错误作为 cause。
+
+定向回归：`python -m pytest tests/test_sdk_route_receipt_publication.py tests/test_sdk_route_observer.py -q`。真实 Windows FileShare.None 句柄验证释放后读取成功及持续锁有界超时；另验证 5/33 不重试、生产 PS 函数发布后句柄已关闭、重复发布不覆盖及暂存清理。共享脚本未变化，既有 9 项多 DLL 和 15 项原生返回证据沿用。新的真实轮次必须重新冻结；以上发布修复不授予 runtime_ready。
+
+新鲜 feb159b8 实机已越过出生回执，三个模块验证安装且完整 READY；SDK.DataActionCallback 高频调用耗尽 2048 项事件预算，配置/版本尚未出现，不能计为接入成功。现对无返回值的时间观察入口保留前 8 次调用事件、精确 call_count/calls_summarized、末次 QPC 与已核实 index；配置/版本返回事件不采样，完整事件预算仍有界且溢出失败。真实原生 callback_burst 产生 10000 次调用，校核 8 条样本/9992 次汇总/末次 index=9999，随后同脚本配置、版本转换和本地响应消费仍可观测。选择 --case 只执行本轮相关回归；已有历史证据不改写。
+
+645a4988 轮普通 loader 成功，但在脚本创建前返回 Frida TransportError(timeout was reached)，根进程 12228 已退出；没有取得 SDK 配置/URL，不能将其解释为 ACE 拒绝。SDK controller 另留 sdk_session_stage/sdk_script_stage，区分 runtime readiness、认证端点、device.attach_native、create_script、load 和 armed 等阶段，不修改这些 API 的时限或安全条件。
+
+175b1887 实机取得 LoadExtraConfig(207 字符) 和唯一版本返回，未知目标按空策略拒绝；routerUrl 实际为空串，其他六个 SDK 网络字段缺席，不能从它们推断认证地址。版本目标为 launcher.hypergryph.com/api/game/get_latest，原始查询字段为 appcode/channel/version/platform/sub_channel/source。新增候选映射只精确匹配该完整原始字符串，显式适配到本轮回环同路径的 platform=Windows；其余查询字段保留在私有冻结 original 供对账，不作为本地服务器的查询参数。仅这一来源/路径/六字段次序允许该查询适配，不开放通用 query 或外部回退。原生 windows_query 场景在共享脚本转换后实际发出 platform=Windows 并消费回环响应，未知目标仍拒绝。
+
+当前 ARK-50 的完成范围为真实本地接入与可重建 local-ready；BetterBattle/ArkPie 共存验证由下游 ARK-39 承担，不作为本票的循环前置。
+
+566d36a0 实机版本映射已发生，测量覆盖完整，但当时未采得实际响应消费，不能仅凭 converted/READY 授予本地就绪。为下一有目的测量新增只读边界：GameUpdateSDK.Callback.onLatestGame(实例 String pData，RVA 0x1f2a080)，HGGameUpdateInterface.GetLatestGame(0x6ac9380)，Init(实例 String config、callback→Int32，0x6ac94e0，仅记返回码)，GameUpdateUtils.CheckGameInfoAction(static HGLatestGameInfo、context、options→Boolean，0x1f2b0d0)。后者只读 v29 已核实类字段 code+0x10、version+0x18、action+0x20、updateType+0x24、state+0x30；不读 updateInfo 或账号状态，不改 SDK 决策。回调公开仅结构/摘要及版本、code/action/state/updateType 白名单。新增字段/方法纳入现有磁盘报告 related_types；共享原生夹具实际调用等价边界校核。协议模式服务额外保存私有访问日志（时间、主机路径、状态和长度；不记查询/凭据），以便关联真实游戏轮次，不由访问 HTTP200 单独断言消费。
+
+6402b033 的真实客户端版本消费闭环：同一 root 的版本转换后，私有服务访问增量出现 GET /api/game/get_latest 200、377 字节；随后 CheckGameInfoAction 的 code/action/state/updateType 均为0、version=80.0.0、accepted=true。此轮走 WebApi 分支，SDK onLatestGame/GetLatestGame/Init 未调用，保持未知而非伪造该分支成功。SDK认证/引导/资源尚未全本地化，runtime_ready=false。
+
+候选 ExtraConfig 适配只接受已采得完整配置 SHA256，以及 networkOptions.routerUrl 原值为空串；在该唯一字符串返回边界改为本轮回环根，其他字段保持解析值不变，正常 OverrideNetworkRouterUrl(0x6ae9420，实例 String 参数)另记输入证明消费。配置摘要不符、非空原路由或非回环补丁拒绝，不改盘上发行配置；回滚为结束自有进程后新建无补丁计划。实际原生 router_override/router_hash_mismatch 夹具验证同脚本正常覆盖与错误摘要拒绝，不授予 SDK认证完成。
+
+bounded_rpc 的8秒 Timer 现在直接取消 runtime._rpc 当前登记的 innermost Cancellable；无 runtime 才自建 token，避免嵌套 A/B 遮蔽计时或关闭取消。sdk_rpc_cancellation_fixture.py 使用准备版 Frida17.26.1 的真实 get_device_by_id 阻塞 RPC，缩短测试计时器但断言生产请求8秒，验证无runtime计时、runtime计时、runtime关闭三项都取消实际RPC并清理登记；不附着进程、不加载 SDK。此修复不解释 Frida 内部间歇超时原因。服务 --stop-file 只接受 run-root 下新鲜标记，用于提前结束本轮有界 hold，再按既有生命周期确认 Java/MySQL 和监听回收。
+
+c76acfb4 的新测量实际取得 Windows 引导目标：BuildNetworkConfigUrl(0x6b0af30) 返回 game-config.hypergryph.com/api/remote_config/1/prod/default/Windows/network_config；BuildRemoteConfigUrl(0x6b0b100) 返回同目录 remote_config。两者磁盘映射 alias_count=1。未登记时仍捕获私有原值后拒绝；不能用 routerUrl 覆盖输入就推定这两个 URL 已转换。新增候选只按这两个完整原目标映射本轮回环同路径，使用 Windows 平铺 V080 与该 remote_config 路由，不混用 CN根包装或 YoStar global_net。
+
+NetworkConfig.SetResponse 的已核实原型为实例 String json→Boolean，方法索引232179/RVA0x6b0a290；窄观察器记录返回是否成功、结构/摘要，以及 gs/as/u8/hv/hu 的公开脱敏目标和私有原值。原生返回夹具实际调用此入口，验证同脚本类型读取/返回与秘密剥离。配置缓存与SDK认证仍以实机调用/响应为准，不以字段声明授予本地能力。
+
+31f45b97 实机已将三个精确原目标转换到同一回环服务。私有访问增量出现 get_latest(200/377B)、Windows network_config(200/583B)、remote_config(200/236B)、Windows资源版本(200/79B)；同一 root16364 的 NetworkConfig.SetResponse(String) 返回 true，gs/as/u8/hv/hu 解析为本地目标，之后 HgSdkInit 首次调用已覆盖。SDK合成身份登录和完整local-ready仍未取得。
+
+为观察 SDK 自己的 HTTP 地址，新增 Qt5Core/Qt5Network 的固定 SHA 模块与导出前缀准入，保持原17输入及三文件构建守卫。Qt5Network 的 QNetworkAccessManager.createRequest 是已核实的 this/operation/request/io 四参数入口；只读 URL 经 QNetworkRequest.url→QUrl.toEncoded→QByteArray.constData/size 的正常 API，不猜 SDK秘密指针或对象内部布局。PE x64 体明确 instance this=RCX、值返回 out=RDX；QString.fromUtf8 为 static out=RCX/data=RDX/length=R8。适配复制请求后用正常 setUrl，只替换精确登记的 HTTP 目标；未知 HTTP 使用 Qt 正常空请求并失败，原调用者请求不变；不读请求体/账号/支付字段，不忽略 TLS。原生自有 API stand-in 只验证同脚本调用形状与实际回环HTTP、指纹/长度/秘密剥离，不能充当实际 Qt/SDK 覆盖或认证证据。真实 Qt模块中任何API失败须保留具体API键和私有错误，再按原 owner 收尾。
+
+9fd5bac5 实机五模块路径/哈希/入口均验证安装。SDK QtCreateRequest 实际捕获 GET as.hypergryph.com/app/v1/config（appCode 16字符、platform 1字符），未知策略已正常空请求拒绝，未出现 Qt API 错误。固定 LocalArknights appV1Config 源码的 @RequestParam("appCode") 为必填；因此该 SDK 路由只允许保留已观测的 appCode/platform 完整查询，原始与本地参数必须一致，不开放通用 query。原生 qt_app_query 使用同脚本转换后实际带参数请求回环并消费响应，遗漏/更改参数由策略拒绝。c7fd0991 在 session.create_script 被正确8秒取消、根22500退出，没有SDK新证据；不能归因新JS执行逻辑或当SDK配置不兼容。
+
+be2d164d 实机 SDK 消费闭环：同一 root5612 的 HgAppConfig、HgServerTime 的 NetworkError 均为0，随后 QHgSdkImpl::initReady(true) 实际调用。三处签名由 SDK Qt moc 核实，RVA分别为0x737a0/0x73ca0/0xafb60；不解码 AppConfig/ServerTime 不透明对象。SDK.Message 为托管 static(String methodName,String paramValue)，仅记方法标识、结构/摘要和数字状态，既有轮次零调用不证明 SDK 未初始化。版本、Windows引导和SDK初始化已分别取得真实消费证据，合成身份认证和local-ready仍未完成。
+
+历史低层合成身份试验为显式 opt-in：正常 HGU8SDKLogin(void) 由 SDK 自身 UIFrame 队列分派；只观察自有 LoginWidget 出现，不填控件、不调用按钮槽、不改登录标志。密码业务请求沿同一 SDK 的 NetWorkImpl::post(action302,cookies,headers,body,empty callback)。固定 hgsdk 的构造体0x854f0写入vtable0xe9888，其RTTI为 NetWorkImpl；此类无moc方法，旧扫描器的非零方法筛选未列出它。SDK正常AppConfig回调0x738f2调用 EventRequest get-by-id 包装0x85310，后者调用实际实现0x86220；不是未被调用的显式URL重载0x855f0。只从该真实调用取得对象，通过正常 QObject.inherits("NetWorkImpl") 验证类型、保留实际线程，使用同类post实现0x85c10。QObject销毁会使来源失效并取消尚未执行的工作。此前选择薄包装器/错误类型的实机均被守卫拒绝，不能归为权限问题或认证成功。
+
+SDK调度桥 sdk_dispatch.cpp 只执行上述动作，没有进程发现、注入器、网络客户端、UI输入或账号存储。它由 MSVC x64 /MT 编译，std::function<void()> 的64字节布局与已核实 QtUIFrame@8ccaaf65 的 workAsynPluginThread_UIFrame(0x2200)复制/销毁调用吻合；SDK函数、Qt依赖、普通辅助DLL及入口前缀均固定哈希。桥将正常业务调用投到原SDK线程，保留Qt请求拦截；错误线程、到期或对象销毁不执行请求。QMapDataBase的引用计数释放遵循固定SDK体：0/-1分支和原子减引用后仅对零计数调用0x15a80；该函数接受data而非QMap容器地址。原生夹具保留一次SDK式共享引用，验证桥释放后仍可读、最后引用回收及无错误释放。自有stand-in证明调用/队列/拒绝/生命周期，不加载真实SDK，也不替代真实SDK认证验收。NativeFunction保持普通Interceptor模式，不激活Stalker；主动直接调用的夹具没有取得嵌套请求事件，因此采用SDK普通队列恢复实际事件覆盖。
+
+当前真实客户端计划固定 normal_game_startup=true：在SDK真实初始化、正常更新ReadyToLoginNode和本地网络配置均成立时，仅请求正常进入登录流程；这一步不授予认证。由游戏自己的Start协程调用PublicLogin，适配只给正常SDK业务入口提供合成身份；待真实成功回调和近期账号关联后才请求StartMainLoginProcess。独立SDK探测不再同时驱动真实客户端，避免两个PublicLogin/注销流程争用。合成认证和本地数据消费仍分别验证，首次SDK读取/模块/时间/构建守卫保持。
+
+构建桥：python acceptance/local_runtime/build_sdk_dispatch.py --msvc-env <既有vcvars64.bat> --output <工作区构建目录>。服务启动就绪后，prepare_sdk_route.py --policy <私有精确路由> --synthetic-account <本轮服务private/test-account.private.json> --dispatch-build <构建目录> --ttl-seconds 1800 生成全新包。身份仅接受000前缀的11位合成号码与受限随机密码，私有输入单独复制并哈希固定，序列化相对路径统一为POSIX格式；不接收正式账号或令牌。桥源/DLL/脚本和配置哈希随包冻结，未来构建变化仍拒绝，原17输入不放宽。结束自有进程即可卸载进程内适配，产品状态原备份保留，不自动覆盖共享状态。
+
+5288155b 的 root18800 提前退出与最终host回执发布失败分别保留：controller确认根退出；WindowsPS5 stderr为 NonStringKeyInDictionary，不能据此说管理员宿主死亡。unresolved_descendants 的PID键现在在回执边界转成字符串，真实PS5样例先复现旧失败再验证生产函数发布成功。根退出时保留最后SDK快照；关键配置/目标/SDK阶段及仅观察不吞掉的原生异常另同步写本轮private/sdk-events.jsonl，防止退出时RPC不可读而丢失全部事件。私有字段仍递归剥离，部分日志明确标注不完整；这些诊断不授予runtime_ready。
+
+1a4b49fc 实机 SDK 实际发出本地密码 POST，并把返回 token 用于后续 user/info/v1/basic。b2be1bb6 新轮实际继续消费 basic 并发出 OAuth grant，三者本地访问增量分别为86/197/113字节；这些证明 SDK 业务在推进，尚无 U8 getToken 或游戏 account/login/syncData。basic 查询适配只接受已观测的32位小写十六进制合成 token，原目标和本地 token 必须完全一致；其他参数或删改拒绝。含该值的策略/绑定留在 private-inputs，公开目标去查询且递归剥离 private_。
+
+历史独立SDK诊断使用 il2cpp_runtime_invoke，不猜 IL2CPP隐藏参数：固定 Hypergryph.OneChannel.dll 的 U8SDKInterface.get_Instance(token100663601/static/零参数) 与 PublicLogin(token100663627/instance/零参数)，验证返回对象为 SDKInterfaceWIN 且可赋给基类，并保留返回 Promise。唯一静态调用点32461097来自 LoginViewController._SDKLoginImpl，PublicLogin 本体调 InvokeNextFrame→自身闭包；不写登录标志、不伪造完成回调。候选只在已初始化的自有进程 SDK Tick 退出时一次调用；Dispatcher 的退出不作为 Unity Tick。dc993843 的较早 Dispatcher 试验虽返回 Promise，但窗口/认证入口未调用，不能据此宣布托管登录成功或判断 SDK 拒绝。新增唯一闭包/下一帧分派/初始化完成入口只记调用时序；共享 Tick别名仅证明该本体调用，不解码其参数或追认任何业务分支。
+
+766c4735 实机在 SDK Tick 触发托管 PublicLogin 后，下一帧唯一 LoginContinuation 和 LoginWithPlugin 各调用一次，get_isNativePlugin 的18327次结果末值为true；没有执行 SDKInterfaceWIN.Login/HGU8SDKLogin，也没有 Qt登录窗口或认证请求。此结果定位到 native-plugin 交接，不能把零请求解释为密码/服务拒绝。该轮之后的历史候选在已观察到 LoginWithPlugin 返回后的后续 SDK Tick 一次请求正常 HGU8SDKLogin；保留托管 Promise/插件上下文，仍由SDK真实业务响应授予登录结果，不写字段或回调。该参数零/返回Void来自固定 SDKInterfaceWIN.Login 的PInvoke包装。诊断 Boolean 属性与高频时序一样只留前8个样本、精确调用/返回数与末值；真实10000次属性调用回归确保它不耗尽配置/URL事件预算。5529147f 的旧诊断结果溢出保留为失败，不由新汇总追认为成功。
+
+零售 native-plugin 入口的后续静态映射：HGSDKPluginV2Native.Login=17942800，HGSDKV2.CheckIfInitedAndUpdate=17951584(Boolean)，HGSDKV2LoginDialog.OnRender=17949344，_LoginImpl=17950400；均是唯一体。_LoginImpl 为实例 Void(Int32 type,String phoneNum)，token100664745，flags129。它把 type/phoneNum 序列化并调用当前正常 Options 中的业务委托；正常 _Login 在无缓存用户时选择 type=1。候选仅在真实 NativePlugin.Login、真实初始化检查返回true与该正常 OnRender 返回后，以 runtime_invoke 调用 _LoginImpl(1,本轮合成phoneNum)，验证当前对象精确类型、方法token/参数数/静态性，不读取缓存手机号，不调用按钮槽/写控件，不修改登录/初始化状态。原生夹具独立核对值参数地址、受限合成String参数、Void返回、正常队列和错误实例拒绝；以上候选仍等待实机业务消费，不能由夹具授予runtime_ready。
+
+b37e1832 真实正常插件登录已取得 NativePluginReady=true、OnRender实例与 _LoginImpl 调用返回；本地密码/basic/OAuth仍实际发生，LoginImpl.onUserBasicInfo/onUserGranInfo 两个 NetworkError均为0。两者签名来自 Qt moc 与分派表，RVA0x46880/0x47d50；LoginStepResult 的两个枚举仅记录原始数值，未猜测其成功含义。没有 U8/游戏账号消费，保持未完成。新增 SDKInterfaceWIN.LoadSDKMeta 的唯一对象返回边界（98642320）：先验证 U8.SDK.SDKMeta 精确类型，再按固定v29 token+0x28/extension+0x38读取字符串长度/摘要与extension结构，绝不输出实际 token/appKey/账号值；只在摘要变化时记录，精确调用总数仍保留。原生夹具实际返回同构对象并校核隐私，不以对象字段存在代替真实认证完成。
+
+3cc5099a 实机闭合了正常 SDK Promise 的实际成功回传边界：PublicLogin 唯一成功闭包98658688接到 JSON，字段为 code/isSuc/type，code 摘要与本轮本地 OAuth 合成身份一致；正常静态 GetRecentLoginUserFromSDK(token100664714/flags150/零参数) 返回值也与合成号码一致。SDKMeta.token/extension仍为空，V2路径的空SDKMeta不能单独作为认证失败证据。该历史轮未记录isSuc原始Boolean，所以新增候选只在 isSuc=true、code与精确登记basic令牌关联、近期账号匹配、本地gs/as/u8配置已被正常SetResponse接受后，才允许游戏正常主登录入口。秘密仅留私有，公开只有类型/长度/摘要与关联Boolean。
+
+游戏后续候选使用已由固定元数据/原生体核对的 LoginViewController.StartMainLoginProcess(LoginListener)=32450272/token100810491。原生体先保存listener并显式判空，再进入正常_InvokeU8Auth(String.Empty)；因此只从已捕获并保留的该自有场景Start实例、同一Unity线程以runtime_invoke传null listener，不构造委托或写认证状态。PublicAuth本体调用InvokeNextFrame，后续网络仍走游戏自己的业务路径。POSTImplementation=46967856接收四引用POSTRequest值类型，原生体读取未装箱偏移0/8/16/24；仅观察URL与body结构/摘要，复制值参数并精确映射登记目标，未知目标清空URL并失败，原body/headers不改。原生共享脚本夹具覆盖真实成功调用、SDK isSuc=false拒绝、未知U8目标拒绝和错误SDK实例拒绝；它不授予游戏消费或runtime_ready。
+
+c76e213f 的真实正常 PublicAuth(token100663629/instance/String captcha) 已在本地访问日志留下同一新进程时间窗的 POST /u8/user/v1/getToken 和商品清单请求；该轮未采到托管响应消费，不能仅由200授予成功。新增 _AuthUrl 唯一String返回边界98607952继续精确路由守卫；U8AuthResponse.LoadFromJSON=98685888在正常解析返回后按已证实值类型未装箱布局 result+0/uid+8/channelUid+16/token+24 记录结果和摘要。只有result0、token与本轮合成身份关联后才请求正常更新完成节点交接。HotUpdateViewController.Start捕获并验证自有场景实例；ReadyToLoginNode.Work真实调用后，通过普通runtime_invoke调用其公开OnPanelFinishClick(token100811028/instance/零参数)，由原有工作流SendEvent决定转场，不写就绪/按钮/登录字段、不模拟鼠标键盘、不构造成功回调。正常SDKAuth、解析拒绝、游戏认证目标拒绝与错误SDK结果由同脚本真实原生夹具覆盖，仍待实机消费及游戏就绪证据。
+
+解析方法可能被正常AOT内联；未命中LoadFromJSON不能否定已读取响应。因此另固定 PublicAuth 唯一成功继续边界98659600（U8LoginResult值参数，原生体复制0x38字节）和后续商品清单完成闭包98660640，仅观察真实调用；其同构字段结果/摘要须通过本轮身份关联，并等真实完成闭包后才交接工作流。共享夹具同时实测成功继续、result非零拒绝和未登记目标拒绝，不以解析器零命中或HTTP200改写SDK完成状态。
+
+3db012aa 的真实 PublicAuth 成功继续与商品清单完成回调均已观察，result=0、UID/channelUid/token摘要与本轮本地身份关联；随后正常转场、LoginViewController.Start和主登录入口均实际发生，本地访问增量包括 account/login 与 account/syncData。同期未登记SDK loginout被守卫拒绝并结束该轮，因此尚不授予就绪。固定上游 user.java 对该实际目标 /user/online/v1/loginout 返回 status0/typeA，本地实际合同校验通过后方精确登记，其他目标继续拒绝。新增LoginResponse/SyncDataResponse精确类型及result、UID/secret摘要/时间戳消费观察，和PlayerReady/HomeRequested时序；新原生normal_game_startup夹具证明登录工作流先正常进入、SDK登录只有一次且由游戏调用、成功与拒绝分开。
+
+9b319bad 真实客户端 LoginResponse.result0及UID/secret关联已消费；7e5ca10c 在45秒owner总期限内把控制器观察窗固定为35秒（8秒RPC/构建/过期/覆盖门禁不变），实际取得两次 SyncDataResponse.result0及ts的正常回调消费。完整就绪仍未授予：该轮随后捕获并拒绝未登记的 SDK agreement_version?token 目标。此请求只有一个32位小写十六进制token参数；新增适配仅精确保留同路径/同token，删改/附加字段均拒绝，同脚本原生HTTP夹具验证实际请求与隐私剥离。固定LocalArknights u8.java的响应结构status/data.authorized/isLatestUserAgreement由本地合成账号服务提供，既有上游本地协议链接不是客户端许可替代或全离线承诺。主登录现在等待游戏自己的唯一SDK完成继续32485744返回，已正常发生_InvokeU8Auth时不再代发主登录；不改任何SDK/游戏完成标志。
+
+2026-12-10 08:03Z 离线阶段历史（已由本页开头的新实机结果推进）：保留0819686之后全部10项未提交实现；7e5ca10c已消费SDK/U8/LoginResponse/SyncDataResponse，但在agreement_version目标拒绝后结束，没有PlayerReady/HomeRequested。5dbad85e仅有准备文件，不能算执行，所有12月5旧TTL/管理员宿主和桥均已失效。当前不启动游戏或UAC、不认领旧PID，runtime_ready仍false。未来实机需由监督安排全新管理员会话，先启动本轮固定本地服务/合成身份，再依据新凭据重新冻结精确路由并做17输入预检；不得续写旧计划或只替换其TTL。离线预检只证明输入，不证明本地服务存活或大厅可用。
+
+新增同进程回归实际执行一次成功登录/同步，再返回拒绝的LoginResponse；每个新LoginResponse都会清除上一轮同步诊断，防止后续PlayerReady/HomeRequested携带旧的sync_accepted。旧实现已由该原生回归复现失败，修复后通过。agreement查询的缺失/改值/附加参数分别由Python策略检查和同脚本实际原生请求覆盖；测试进程中仅对畸形策略用局部patch越过Python语义检查，以独立验证JS拒绝，仍保持配置摘要和真实Frida/READY/调用生命周期，生产入口没有旁路。移除JS精确查询守卫的变异会被原生负例捕获。夹具及其受控失败不授予真实就绪。
