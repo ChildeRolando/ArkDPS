@@ -1,7 +1,13 @@
 // Actual engine checkpoint/owned-view/journal over memory owned by this process.
 #include <windows.h>
+#include <functional>
 static unsigned worker_sleeps=0;
-static void record_worker_sleep(DWORD duration){++worker_sleeps;::Sleep(duration);}
+static std::function<void()> on_next_poll;
+static void record_worker_sleep(DWORD duration){
+ ++worker_sleeps;
+ if(on_next_poll){auto action=std::move(on_next_poll);on_next_poll=nullptr;action();return;}
+ ::Sleep(duration);
+}
 #define Sleep record_worker_sleep
 #include "../native_pc/native_event_runtime/engine.cpp"
 #undef Sleep
@@ -114,6 +120,54 @@ int main(int argc,char** argv){
  r.sampling_dispatch=JS_GetPropertyStr(c,global,"__arkdpsSamplingDispatch");r.prefix_projection=JS_GetPropertyStr(c,global,"checkpointProjection");r.publication_publish=JS_GetPropertyStr(c,global,"__arkdpsPublishClosedRecord");r.publication_request=JS_GetPropertyStr(c,global,"__arkdpsPublicationRequest");r.publication_retire=JS_GetPropertyStr(c,global,"__arkdpsRetirePublishedPrefix");r.initialized=true;
  if(argc==2) {
   const std::string arm=argv[1];
+  if(arm=="--idle-projection") {
+   // Exercise a real owned snapshot on every attempt. Decline the whole
+   // projection while the scene has no usable clock, including cold retries.
+   script(c,"function idleProjection(record){const point=checkpointProjection(record);return point.mark.frame===30?null:point;}");
+   JS_FreeValue(c,r.prefix_projection);r.prefix_projection=JS_GetPropertyStr(c,global,"idleProjection");
+   const Json fresh={{"operation","mark"},{"sampling","fresh"}};
+   const auto start=std::chrono::steady_clock::now();
+   const auto retry=Json::parse(arkdps::request_on_worker(fresh.dump()));
+   const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+   assert(elapsed>=100&&retry.at("retry")==true&&retry.at("mark_retry_reason")=="native_fresh_publication_not_ready");
+   assert(r.sampling_retry_reason=="sampling_projection_not_ready"&&r.cold_publication_request.load()==r.sample_request);
+   assert(!r.publication_ready&&r.completed_sample_request==0&&r.delivered_sequence==0&&r.acknowledged_sequence==0);
+   const auto idle_attempts=r.sampling_attempts;
+   assert(idle_attempts>=2&&idle_attempts<=5&&r.sampling_serial==idle_attempts);
+   // Same request, no callbacks: a new clock still has to be observed within
+   // the current deadline even if the first cold attempt declined again.
+   Json continuation=fresh;continuation["sample_request"]=retry.at("native_sample_request");
+   on_next_poll=[&]{assert(r.sampling_attempts==idle_attempts+1);set_frame(clock,31);};
+   const auto resumed=Json::parse(arkdps::request_on_worker(continuation.dump()));
+   assert(!resumed.value("retry",false)&&resumed.at("frame")==31&&r.sampling_attempts==idle_attempts+2);
+   assert(r.published_ticket==0&&r.cold_publication_request.load()==0);
+
+   // A burst arriving immediately after a refused cold projection must be
+   // drained and sampled on the very next poll, without a backoff sleep.
+   auto& lane=*r.lanes->lanes[0];assert(r.lanes->current()==&lane);
+   auto hook=std::make_unique<Hook>();hook->capture_plan.snapshot_hp=hook->capture_plan.hp_profile=true;
+   r.hooks.push_back(std::move(hook));
+   set_frame(clock,30);const auto earlier=r.sampling_attempts;const auto sleeps=worker_sleeps;
+   on_next_poll=[&]{
+    assert(r.sampling_attempts==earlier+1&&r.cold_publication_request.load()==r.sample_request);
+    on_next_poll=[&]{
+     assert(r.sampling_attempts==earlier+2);
+     for(unsigned ticket=1;ticket<=2;++ticket) {
+      RecordHeader h{};h.ticket=ticket;h.invocation=1;h.phase=ticket==1?Phase::entry:Phase::leave;
+      h.depth=h.active=1;h.thread_id=GetCurrentThreadId();h.thread_birth=lane.birth.load();
+      h.closed_after=ticket==2;h.activity_begin=1;h.activity=ticket;h.scope_unavailable=true;h.planned_hp_omission=true;
+      assert(r.lanes->publish(lane,h));
+     }
+     r.lanes->reserved.store(2);r.activity_generation.store(2);set_frame(clock,32);
+    };
+   };
+   const auto active=Json::parse(arkdps::request_on_worker(fresh.dump()));
+   assert(!active.value("retry",false)&&active.at("frame")==32&&worker_sleeps==sleeps+2);
+   assert(r.sampling_attempts==earlier+3&&r.processed_ticket==2&&r.closed_ticket==2&&r.published_ticket==2);
+   assert(r.acknowledged_sequence==0&&r.delivered_sequence==0&&!r.lanes->failure.load()&&r.fatal.empty());
+   std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT cold idle attempts="<<idle_attempts<<" elapsed_ms="<<elapsed
+            <<" no-hook refresh and immediate active replay\n";return 0;
+  }
   if(arm=="--mark-backlog") {
    constexpr unsigned records=8192;
    CaptureLanes::Config ready;ready.lane_queue={records,records*sizeof(RecordHeader)};ready.spill={16,65536};

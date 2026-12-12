@@ -29,6 +29,13 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  const unsigned count=options.at("count").get<unsigned>(),rate=options.value("rate",0u),pause_at=options.value("pause_at_ms",1000u),pause_ms=options.value("pause_ms",0u),pub_every=options.value("pub_every",100u);
  const bool profile=options.value("profile",false);std::vector<std::array<DemandTiming,2>> timings(r.hooks.size());std::uint32_t random=0x9e3779b9;std::uint64_t drain_ticks=0,drain_calls=0,drain_busy_ticks=0,drain_idle_ticks=0;
  if(!count||count>1000000||rate>30000||pause_ms>1000||!pub_every)throw std::runtime_error("damage workload bounds");
+ // Optional end-to-end producer mode. A single final publication keeps
+ // the request deterministic while the worker drains concurrently.
+ const bool callbacks=options.value("callbacks",false);
+ if(callbacks) {
+    if(profile || pub_every<count)throw std::runtime_error("actual callbacks require one final publication and no synthetic profiling");
+    r.lanes->enabled.store(true);
+ }
  std::atomic<bool> done{false},release{false},abort{false};std::atomic<Lane*> used{nullptr};std::string producer_error;
  std::uint64_t reads=0,read_bytes=0,abi_reads=0,packed_bytes=0,cycles=0,edges=0,peak_lag=0;double produce_ms=0,catchup=-1;
  const auto first=r.lanes->reserved.load();const auto started=std::chrono::steady_clock::now();
@@ -40,6 +47,31 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
   for(unsigned index=0;index<route.size();++index){const auto& step=route[index];auto& hook=*r.hooks.at(step.hook);
    bool sampled=false;if(profile){random^=random<<13;random^=random>>17;random^=random<<5;sampled=(random&127u)==0;}const auto callback_begin=sampled?ticks_now():0;
    for(const auto& w:step.writes){if(!region(w.at,w.size)||!w.size||w.size>8)throw std::runtime_error("damage write outside owned range");std::memcpy(reinterpret_cast<void*>(w.at),&w.value,w.size);}
+   if(callbacks) {
+    if(step.leave) {
+        if(!lane->depth || lane->calls[lane->depth-1].hook!=&hook)throw std::runtime_error("actual callback topology");
+        if(cycle+1==count && index+1==route.size()) {
+            if(lane->depth!=1)throw std::runtime_error("final callback is not a root");
+            const auto request=r.lanes->reserved.load()+1;
+            r.lanes->minimum_publication_ticket.store(request);
+            r.lanes->pending_publication.store(request);
+        }
+        ReturnFrame frame{};frame.rax=step.result;
+        arkdps_on_leave(&frame,1);
+    } else {
+        std::array<std::uint64_t,17> stack{};
+        stack[0]=0x1234;
+        std::copy(step.args.begin()+4,step.args.end(),stack.begin()+5);
+        EntryFrame frame{};
+        frame.stack=reinterpret_cast<std::uintptr_t>(stack.data());
+        frame.rcx=step.args[0];frame.rdx=step.args[1];frame.r8=step.args[2];frame.r9=step.args[3];
+        arkdps_on_enter(&hook,&frame);
+        if(frame.return_target!=1)throw std::runtime_error("actual entry not admitted");
+    }
+    if(r.lanes->failure.load())throw std::runtime_error("actual callback failure");
+    ++edges;
+    continue;
+   }
    InvocationState* call=nullptr;
    if(!step.leave){const auto mode=pin_mode_entry(r.active,r.activity_generation,r.capture_mode_epoch);if(lane->depth>=invocation_depth)throw std::runtime_error("damage nesting budget");call=&lane->calls[lane->depth];*call={};call->hook=&hook;call->mode_epoch=mode;call->configuration=r.configurations.pin(mode);call->apply_modifier=hook.capture_plan.apply_modifier;call->buff_damage=hook.capture_plan.buff_damage;call->id=r.lanes->reserved.fetch_add(1)+1;call->parent=lane->depth?lane->calls[lane->depth-1].id:0;call->context.args=step.args;call->context.args_valid=hook.capture_plan.plan->arg_mask;call->context.entry_refs=step.args;call->context.entry_valid=call->context.args_valid;call->context.globals=hook.capture_plan.globals;call->context.globals_valid=hook.capture_plan.globals_valid;
     const std::uintptr_t own_return=0x1234;if(!capture_read(nullptr,reinterpret_cast<std::uintptr_t>(&own_return),&call->return_address,8))throw std::runtime_error("owned ABI return read");++abi_reads;
@@ -73,6 +105,15 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  }}catch(...){abort.store(true);release.store(true);producer.join();throw;}
  abort.store(true);while(!done.load())std::this_thread::yield();const auto* lane=used.load();const auto peak_bytes=lane?lane->submitted.peak_bytes.load():0,peak_records=lane?lane->submitted.peak_records.load():0;release.store(true);producer.join();
  J report{{"cycles",cycles},{"edges",edges},{"first_ticket",first},{"raw",r.lanes->reserved.load()},{"processed",r.processed_ticket},{"closed",r.closed_ticket},{"published",r.published_ticket},{"sequence",r.published_sequence},{"failure",r.lanes->failure.load()},{"fatal",r.fatal},{"producer_error",producer_error},{"capture_reads",reads},{"capture_read_bytes",read_bytes},{"abi_reads",abi_reads},{"packed_bytes",packed_bytes},{"planned_hp_edges",r.planned_hp_edges},{"produce_ms",produce_ms},{"elapsed_ms",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()},{"peak_lag_edges",peak_lag},{"peak_records",peak_records},{"peak_bytes",peak_bytes},{"pause_observed",paused_once},{"catchup_ms",catchup},{"samples",samples}};
+ if(callbacks) {
+    // The callback path has no synthetic per-field counters. Do not
+    // mistake the unused counters for a measurement of zero traffic.
+    for(auto key:{"capture_reads","capture_read_bytes","abi_reads","packed_bytes"})report.erase(key);
+    report["actual_callbacks"]=true;
+    if(r.active.load() || !lane || lane->depth.load() || r.lanes->publication_claim.load()
+            || r.lanes->pending_publication.load() || r.lanes->reserved.load()-first!=edges)
+        throw std::runtime_error("actual callbacks did not close");
+ }
  if(profile){LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);J rows=J::array();for(unsigned hook=0;hook<timings.size();++hook)for(unsigned edge=0;edge<2;++edge){const auto& t=timings[hook][edge];if(t.samples)rows.push_back({{"hook",r.hooks[hook]->timing_name},{"hook_id",hook},{"edge",edge?"leave":"enter"},{"samples",t.samples},{"callback_ticks",t.callback},{"capture_ticks",t.capture},{"rpm_ticks",t.rpm},{"queue_ticks",t.enqueuing},{"sampled_native_reads",t.read_calls}});}report["profile"]={{"qpc_frequency",frequency.QuadPart},{"sample_rate","xorshift 1/128 per boundary"},{"producer",rows},{"consumer_drain_ticks",drain_ticks},{"consumer_drain_busy_ticks",drain_busy_ticks},{"consumer_empty_poll_ticks",drain_idle_ticks},{"consumer_drain_calls",drain_calls}};}
  return JS_NewString(c,report.dump().c_str());
 });}

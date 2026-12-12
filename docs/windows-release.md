@@ -246,7 +246,7 @@ rc.48 只免除安装前新夹具窗口；新版仍须输出实际离线窗口�
 
 `windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
 
-非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。VM在单消费者worker最多每10秒采样一次，不强制GC。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
+非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。开放采集前可以获取一次完整堆基准。采集期间每 10 秒至多更新一次分配器用量和业务留存计数，遇到积压会推迟。此时 `vm_memory.available=false`、`allocator_only=true` 表示只测得分配器用量和限额，对象数等未测项省略。内存保护使用独立采样。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
 
 记录的 `utc` 是宿主发布诊断的时间，VM的实际采样时刻仍为 `sampled_at_qpc/qpc_frequency`。最近原生/管道失败摘要各自保留首次观测的epoch和UTC；重复发布不刷新原故障归属，换代后的checkpoint也不能把旧首因冒充新世代故障。
 

@@ -53,8 +53,18 @@ inline bool claim_publication(const CompiledPlan& plan,std::uint64_t request,uns
 // A physical root with no other active callback cannot begin inside a damage
 // settlement. Keep its transport boundaries so later nested callbacks and
 // concurrent activity remain visible; do not infer a C++ business scope.
+inline bool snapshot_hp_root(const CompiledPlan& plan,unsigned depth) noexcept {
+    return plan.snapshot_hp && plan.hp_profile && !plan.hp_dirty && depth==1;
+}
 inline bool omit_hp_telemetry(const CompiledPlan& plan,unsigned active,unsigned depth) noexcept {
-    return plan.snapshot_hp && plan.hp_profile && !plan.hp_dirty && active==1 && depth==1;
+    return active==1 && snapshot_hp_root(plan,depth);
+}
+
+inline void reset_hp_entry(InvocationState& invocation,bool omitted) noexcept {
+    // Stack slots are reused by unrelated calls, including after an empty edge.
+    invocation.planned_hp_omission=omitted;
+    invocation.hp_ignored=false;invocation.hp_before_valid=false;
+    invocation.hp_exact_enemy=false;invocation.hp_nested_dirty=false;
 }
 
 // A failed candidate can be replayed after its host mark deadline. Keep the
@@ -101,6 +111,9 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
     header.support_local_scope=base.support_local_scope;
     if(base.diagnostic_observer||base.support_observer) {
+        // A reused call slot can still carry an earlier empty HP entry.
+        // The fast leave path reads this flag before dispatching observers.
+        if (lane && lane->depth && phase==Phase::entry) reset_hp_entry(lane->calls[lane->depth-1],false);
         // Neither observer adopts cold, parent or publication evidence.
         // Support observers capture their own optional warm-scope bracket;
         // diagnostic observers retain only their own callback fields.
@@ -147,14 +160,8 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     capture_begin(snapshot,phase,context,max_bytes,max_reads);
     InvocationState* invocation=lane && lane->depth ? &lane->calls[lane->depth-1] : nullptr;
     if(invocation && phase==Phase::entry)
-        invocation->planned_hp_omission=omit_hp_telemetry(base,header.active,header.depth);
+        reset_hp_entry(*invocation,omit_hp_telemetry(base,header.active,header.depth));
     header.planned_hp_omission=invocation && invocation->planned_hp_omission;
-    if(invocation && phase==Phase::entry) {
-        // A lane stack slot is reused by unrelated hooks. HP filtering belongs
-        // to this invocation, never the next callback that occupies the slot.
-        invocation->hp_ignored=false;invocation->hp_before_valid=false;
-        invocation->hp_exact_enemy=false;invocation->hp_nested_dirty=false;
-    }
     if(header.planned_hp_omission && !header.publication_request) {
         capture_finalize(snapshot);return;
     }

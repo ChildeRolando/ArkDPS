@@ -377,15 +377,29 @@ def sanitize_native_vm_memory(data):
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
             or type(data.get('available')) is not bool):
         return None
-    if not data['available']:
+    # Legacy readers treat available=False as no heap survey. New readers
+    # can also keep an explicitly measured, bounded allocator observation.
+    allocator_only = data.get('allocator_only', False)
+    if type(allocator_only) is not bool or (allocator_only and data['available']):
+        return None
+    if not data['available'] and not allocator_only:
         return dict(version=1, available=False)
     fields = ('sample_id', 'queue_epoch', 'sampled_at_qpc', 'qpc_frequency', 'duration_us',
-        'malloc_size', 'memory_used_size', 'malloc_limit', 'object_count', 'atom_count',
+        'malloc_size', 'malloc_limit')
+    heap = ('memory_used_size', 'object_count', 'atom_count',
         'shape_count', 'array_count', 'binary_object_count', 'binary_object_size')
+    if allocator_only:
+        if any(key in data for key in heap):
+            return None
+    else:
+        fields += heap
     if (any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53 - 1 for key in fields)
             or any(data[key] == 0 for key in ('sample_id', 'queue_epoch', 'qpc_frequency'))):
         return None
-    return dict(version=1, available=True, **{key: data[key] for key in fields})
+    result = dict(version=1, available=data['available'], **{key: data[key] for key in fields})
+    if allocator_only:
+        result['allocator_only'] = True
+    return result
 
 
 def sanitize_native_retained_state(data):

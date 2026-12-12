@@ -45,6 +45,30 @@ def test_invalid_vm_measurement_is_unavailable_not_an_invented_zero(changes):
     assert 'vm_memory' not in clean and clean['recovery']['queue_successes'] == 0
 
 
+def allocator_sample(**changes):
+    return dict(dict(version=1, available=False, allocator_only=True, sample_id=7, queue_epoch=1,
+        sampled_at_qpc=123456, qpc_frequency=10000000, duration_us=3,
+        malloc_size=900, malloc_limit=536870912), **changes)
+
+
+def test_allocator_sample_survives_resanitization_without_inventing_a_heap_survey():
+    supplied = diagnostic(queue_epoch=2, vm_memory=allocator_sample(secret='PRIVATE'),
+                          retained_state=retained(js_available=True, event_count=13))
+    clean = sanitize_native_source_diagnostics(supplied)
+    assert clean['vm_memory'] == allocator_sample()
+    assert clean['vm_memory']['sample_id'] == clean['retained_state']['sample_id']
+    assert clean['retained_state']['event_count'] == 13
+    assert sanitize_native_source_diagnostics(clean) == clean
+    assert 'vm_memory' not in sanitize_native_source_diagnostics(diagnostic(vm_memory=allocator_sample(queue_epoch=2)))
+    assert sanitize_native_vm_memory(dict(version=1, available=False)) == dict(version=1, available=False)
+
+
+@pytest.mark.parametrize('changes', [dict(available=True), dict(allocator_only=1), dict(sample_id=0),
+    dict(malloc_size=True), dict(malloc_limit=2**53), dict(object_count=0), dict(memory_used_size=900)])
+def test_allocator_sample_rejects_ambiguous_or_invalid_measurements(changes):
+    assert sanitize_native_vm_memory(allocator_sample(**changes)) is None
+
+
 def test_cached_measurement_keeps_its_sample_epoch_and_never_takes_payloads():
     supplied = diagnostic(queue_epoch=3, vm_memory=vm_memory(private='PRIVATE_PAYLOAD'),
         retained_state=retained(private='PRIVATE_UID', event_count=999), token='PRIVATE_TOKEN')
@@ -237,11 +261,12 @@ def test_diagnostic_oom_does_not_fail_or_advance_the_source(monkeypatch, fault):
 
 
 @pytest.mark.parametrize('debug', [False, True])
-def test_rotation_replays_only_latest_source_bound_evidence_with_debug_off_or_on(tmp_path, debug):
+@pytest.mark.parametrize('measurement', [vm_memory, allocator_sample])
+def test_rotation_replays_only_latest_source_bound_evidence_with_debug_off_or_on(tmp_path, debug, measurement):
     header = lambda *_args, **_kwargs: dict(kind='log_header', data={})
     with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
             segment_bytes=1, total_bytes=8192, header=header, debug_mode=debug) as journal:
-        data = diagnostic(queue_epoch=3)
+        data = diagnostic(queue_epoch=3, vm_memory=measurement())
         data['recovery'].update(queue_attempts=2, queue_successes=2)
         journal.write('native_source_diagnostics', dict(data, private='PRIVATE'))
         journal.write('capture_retry', dict(error_type='CaptureRetry'))

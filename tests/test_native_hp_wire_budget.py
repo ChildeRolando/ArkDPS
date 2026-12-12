@@ -51,6 +51,7 @@ def test_actual_hp_warm_plan_wire_budget(tmp_path):
         assert (entry['fields'], entry['segments']) == (6, 9)
     assert plain['leave']['read_count']==3 and plain['leave']['read_bytes']==72
     assert receipt['negative_checks'] == ['uid_change_disables_nochange', 'clock_changed_guard', 'scope_changed_guard']
+    assert plain['leave']['fields']==3
     assert plain['leave']['scope_revision']==0
     assert heal['first_max_hp']==200 and heal['leave']['scope_revision']==1
     assert nested['fresh_max_hp']==240 and nested['leave']['publication_revision']==1
