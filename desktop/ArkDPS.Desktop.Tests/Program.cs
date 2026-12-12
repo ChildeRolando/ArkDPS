@@ -47,6 +47,11 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--game-assets-package-case")
+        {
+            GameAssetPackageTests.Run(args[1]);
+            return;
+        }
         if (args is ["--upgrade-history-ack", var directory, var signal, var index])
         {
             UpgradeHistoryTests.AcknowledgeChild(directory, signal, int.Parse(index));

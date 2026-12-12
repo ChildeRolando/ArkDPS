@@ -6,6 +6,29 @@ import pytest
 from acceptance.local_runtime import serve
 
 
+def test_manifest_only_does_not_change_default_resources(tmp_path, monkeypatch):
+    path = tmp_path / 'hot_update_list.json'
+    path.write_text('{"versionId":"fixture-2"}', encoding='utf-8')
+    with pytest.raises(ValueError, match='Unknown or inconsistent'):
+        serve.select_manifest(path)
+    digest = serve.sha256(path)
+    monkeypatch.setitem(serve.WINDOWS_MANIFEST_VERSIONS, digest, 'fixture-1')
+    with pytest.raises(ValueError, match='Unknown or inconsistent'):
+        serve.select_manifest(path)
+    monkeypatch.setitem(serve.WINDOWS_MANIFEST_VERSIONS, digest, 'fixture-2')
+    assert serve.select_manifest(path) == ('fixture-2', digest)
+    assert serve.select_manifest(None) == (serve.WINDOWS_ASSETS, serve.WINDOWS_ASSETS_MANIFEST_SHA)
+    path.write_bytes(path.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='Unknown or inconsistent'):
+        serve.select_manifest(path)
+
+
+def test_manifest_only_cannot_mix_with_index(tmp_path):
+    with pytest.raises(ValueError, match='mutually exclusive'):
+        serve.run(None, None, tmp_path / 'manifest', tmp_path / 'out', resource_index=tmp_path / 'index')
+    assert not (tmp_path / 'out').exists()
+
+
 @pytest.fixture
 def overlay(tmp_path, monkeypatch):
     client = tmp_path / 'game'

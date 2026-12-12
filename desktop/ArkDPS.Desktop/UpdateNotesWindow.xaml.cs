@@ -15,6 +15,8 @@ internal partial class UpdateNotesWindow : Window
     internal event Action<string>? NoticePresented;
     private IReadOnlyList<UpgradeNotice> notices = [];
     private bool rendered;
+    internal bool HasRendered => rendered;
+    internal ReleaseNotesSnapshot? PresentedSnapshot { get; private set; }
     internal bool HasPresentedNotice => rendered && NoticeGroups.SelectedIndex >= 0 && NoticeGroups.SelectedIndex < notices.Count;
 
     internal UpdateNotesWindow()
@@ -55,6 +57,7 @@ internal partial class UpdateNotesWindow : Window
 
     internal void Present(string title, ReleaseNotesSnapshot? snapshot, string status, bool canRetry)
     {
+        PresentedSnapshot = snapshot;
         RangeTitle.Text = title;
         NotesStatus.Text = status;
         NotesStatus.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

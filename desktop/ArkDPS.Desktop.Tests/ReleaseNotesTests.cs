@@ -35,7 +35,7 @@ internal static class ReleaseNotesTests
     {
         Task.Run(RunAsync).GetAwaiter().GetResult();
         var target = new ReleaseUpdate(Target, PackageId, 1, new string('a', 64));
-        var result = ReleaseNotes.Parse(Notes("Verified package body."), target, default);
+        var result = ReleaseNotes.Parse(Notes("Verified package body.\n\nv2.0.0-rc.10\nA heading inside body.\n"), target, default);
         var window = new UpdateNotesWindow();
         try
         {
@@ -48,6 +48,18 @@ internal static class ReleaseNotesTests
                 displayed.Contains("Verified package body.") && !displayed.Contains("Exclude A.") &&
                 ((Button)window.FindName("RetryNotes")).Visibility == Visibility.Visible,
                 "WPF reading surface keeps repeated entries, withdraw label, target body and retry");
+            UpdateFixture.VerifyNotesParagraphs(reader.Document, window.PresentedSnapshot!);
+            var bodies = reader.Document.Blocks.OfType<Paragraph>().Skip(window.PresentedSnapshot!.Gaps.Count).Take(4).ToArray();
+            string firstBody = new TextRange(bodies[1].ContentStart, bodies[1].ContentEnd).Text;
+            string secondBody = new TextRange(bodies[3].ContentStart, bodies[3].ContentEnd).Text;
+            bodies[1].Inlines.Clear();
+            bodies[1].Inlines.Add(new Run(secondBody));
+            bodies[3].Inlines.Clear();
+            bodies[3].Inlines.Add(new Run(firstBody));
+            bool rejected = false;
+            try { UpdateFixture.VerifyNotesParagraphs(reader.Document, window.PresentedSnapshot!); }
+            catch (InvalidOperationException) { rejected = true; }
+            Require(rejected, "fixture rejects bodies presented under the wrong version headings");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS_RELEASE_NOTES (controlled API, cancellation, staged package, identity and headless WPF)");

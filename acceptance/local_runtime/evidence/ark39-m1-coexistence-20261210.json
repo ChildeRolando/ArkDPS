@@ -1,0 +1,2352 @@
+{
+  "schema": 1,
+  "scope": "M1 fixed CN PC2.8.01; current user, owned copy, warm cache, ordinary host network",
+  "outcome": "no-go",
+  "issue_complete": false,
+  "coexistence_go": false,
+  "candidate": {
+    "tag": "v1.0.0-rc.58",
+    "head": "b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+    "archive_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+    "production_arkpie_sha256": "404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10"
+  },
+  "framework": {
+    "tag": "1.0.0",
+    "commit": "a2ae65f37282c9ba2d64b759ce918ecaa82be87d",
+    "archive_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+    "base_plugins": [
+      "web_bridge.dll",
+      "BetterBattle.dll"
+    ],
+    "statistics_addition": "damage_meter.dll",
+    "statistics_tested": false
+  },
+  "account_profile": {
+    "profile": "cn-2.8.01-max-test-account-v1",
+    "applied": true,
+    "uid_sha256": "fa95b43be4cf8bb030d85e663324ecc5247c2af6272672bfd4bbc1020b40582b",
+    "first_login_initialized": true,
+    "idempotent": true,
+    "database_verified": true,
+    "sync_verified": true,
+    "guide_flags": 228,
+    "progress": 30000,
+    "player_level": 120,
+    "main_stage_progress": "main_17-17",
+    "characters": 438,
+    "favor_point": 25570,
+    "elite_level_counts": {
+      "2/80": 201,
+      "0/30": 17,
+      "1/55": 17,
+      "2/70": 62,
+      "2/90": 141
+    },
+    "modules": 904,
+    "unlocked_stages": 3484,
+    "inventory_items": 346,
+    "resources": {
+      "gold": 10000000,
+      "diamondShard": 100000,
+      "socialPoint": 100000,
+      "gachaTicket": 1000,
+      "tenGachaTicket": 100,
+      "recruitLicense": 1000,
+      "instantFinishTicket": 1000
+    },
+    "before_sha256": "d8e1c65519dbc2d450760b0d8489b9b9120c51e848d3e8eee8538de26d876b55",
+    "after_sha256": "982056a0bfbadf319792de82fca2358085559cdba8ff7fa6cb28985f21c487c1",
+    "database_sha256": "f1172a7d520d54a2506b492a22c484c6ef58496f862b991c2f9547eb7de878a7",
+    "database_after_sync_sha256": "2a79ef70978721d5c980af47a0449c5da61091e842bd414a7fee33bc423b2263",
+    "table_sha256": {
+      "character_table": "eb6fff6fb3ce605bd60db2206a644625a3d145b4c46fa126f218cd51df4f1f1d",
+      "char_patch_table": "f1c48737f63fa1ad1c189a3dd865920b54f062700280984aaf73f737791dc14a",
+      "charword_table": "b665dc2f1b768e3fa8322ac75a898b9264ddfcf38517b8ba77735ef1b888f40b",
+      "favor_table": "7c67710e5ecfb2abc6f2fcbf871de544e5c45717b427e4d8dd8232c91db76ea3",
+      "gamedata_const": "f665c62e5da9804792a65cb54c03532e8af66fcc4e1b4059f91fc21b338f3534",
+      "item_table": "e984beb8e175d047699ab114aa4283d5f67984a80c2df6dd64b3b9e42af1aff3",
+      "skin_table": "6391ccc6aed33595ddd419ea154ee156f857dc0f8fbd7f68df36528f615f8920",
+      "stage_table": "499319a48326de0f915c9f4b5e750a9bf946ad73b2bb56797ba8718af468ce84",
+      "story_table": "be4d06e869defc88b35ec79929907aafdc10bdfb1134a8c37090aa2135b42e90",
+      "uniequip_table": "ea9c66d111aa80662c7f89585f76fd2e4799bbe7c3a6ea8c0af78c0fd9311869"
+    }
+  },
+  "account_private_locator": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\ark39-coexistence-f74274d6a33f\\run-1g28_z8f\\private",
+  "account_snapshots": {
+    "profile-before.private.json": "d8e1c65519dbc2d450760b0d8489b9b9120c51e848d3e8eee8538de26d876b55",
+    "profile-after.private.json": "982056a0bfbadf319792de82fca2358085559cdba8ff7fa6cb28985f21c487c1",
+    "profile-db.private.json": "f1172a7d520d54a2506b492a22c484c6ef58496f862b991c2f9547eb7de878a7",
+    "profile-sync.private.json": "0ba5bad2d99050edd12ab02deedb91c9d05b80bebdda303673d18c3705b279ef",
+    "profile-db-after-sync.private.json": "2a79ef70978721d5c980af47a0449c5da61091e842bd414a7fee33bc423b2263",
+    "profile-restore.private.sql": "9c4a7263959d305f77364fb2a581515be4f1cdd25dfd499d493580114c838be9"
+  },
+  "profile_validation": {
+    "fixed_real_tables": true,
+    "db_and_http_projection_equal": true,
+    "idempotent": true,
+    "main_stage_progress": "main_17-17",
+    "real_MAIN_tutorial_tr_28_rejected": true
+  },
+  "source_files_sha256": {
+    "acceptance\\local_runtime\\coexistence.py": "f8f5bb172e49f069ab36c7f5ff0fb1df3ba850bfb0a6b75d6ed3a872501543be",
+    "acceptance\\local_runtime\\test_account_profile.py": "fc8db240fe754b73f83d655e831b6f1a15cb31228c99977c773ff8eba2ef1357",
+    "acceptance\\local_runtime\\serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+    "acceptance\\local_runtime\\prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+    "acceptance\\local_runtime\\sdk_route_client.py": "9972cbab67dfcc3377057c3b9bf43ee236a0702233ec29228844fbec1c48cbe8",
+    "acceptance\\local_runtime\\host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0"
+  },
+  "positive_sdk_control_run": "862ed33c-c435-414b-8bc8-80141dfdecf2",
+  "canonical_framework_failure_run": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc",
+  "normal_terminal": "unverified",
+  "M2_isolation": "unverified",
+  "deploy_and_hit": "unverified",
+  "sandbox_reset": "unverified",
+  "duplicate_events": "unverified",
+  "normal_stop": "unverified",
+  "first_confirmed_blocker": "Official ArkFrameworkLoader cannot start frozen Framework after actual local business readiness: entry_did_not_complete, phase0,module0,thread0xDEADC0DE. Alternative window-hook and ordering failures retained.",
+  "next_experiment": "Use a supported normal startup combination for this exact client/framework/candidate. No change to build admission or ACE. If upstream cannot support the fixed framework, obtain explicit product choice before replacing pinned material.",
+  "runs": [
+    {
+      "run_id": "a1a54315-5934-4e00-a033-44266c7f293c",
+      "plan_sha256": "ba5c2c547b81f80cffb5c7c87aede600d3966afd881ff5ef1edc78b744c5630a",
+      "root": {
+        "pid": 40420,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413882299390724,
+        "birth_utc": "2026-12-10T14:57:09.9390724Z",
+        "exit_filetime": 134413883125792653,
+        "exit_utc": "2026-12-10T14:58:32.5792653Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 28224,
+          "parent_pid": 40420,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413882455863215,
+          "birth_utc": "2026-12-10T14:57:25.5863215Z",
+          "exit_filetime": 134413883129540151,
+          "exit_utc": "2026-12-10T14:58:32.9540151Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": true,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": true,
+        "no_controller_failure": true,
+        "runtime_ready": true,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 0,
+      "sdk_controller_exit": 0,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413882299317426",
+        "root_pid": 40420,
+        "root_birth_filetime": "134413882299390724",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "TimeoutError",
+        "message": "production ArkPie ready timeout"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-a1a54315-5934-4e00-a033-44266c7f293c\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "fc4e1f2b4169ad34d64a027a3bf96090e255440356f6fd4654de6df0b3ed3628",
+        "host_direct_observation.ps1": "2e86b34907c2b264e25d4c4ec4d355283ca24f1171f0c53d4474f682fb8841e9",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "bad1d6171babce0c9a2bc4cbf2eca8ec9a31df81239cbb5f378ced5580ceecce",
+        "serve.py": "59ec1f8cdec48fdfa2c456ae3c9e47fe8c532100e4a7e48477c1d48bb3f77645"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "a1a54315-5934-4e00-a033-44266c7f293c-sdk-route-summary.json",
+          "sha256": "61b39727915ebc0117029f3ff1e806052352860a8e68f2798c8e472bdd2ee6f8",
+          "bytes": 250099
+        },
+        "coexistence-result.json": {
+          "file": "a1a54315-5934-4e00-a033-44266c7f293c-coexistence-result.json",
+          "sha256": "c7106a7fbd846a207db7c36699a5366ecdbacff95aaa1b26d0ef78c089c519ab",
+          "bytes": 852
+        },
+        "private/host-process-check.json": {
+          "file": "a1a54315-5934-4e00-a033-44266c7f293c-private--host-process-check.json",
+          "sha256": "3089af53bd8326fc96aeca7c60b87ee25e4266f78f8fb650924c5834870df2c2",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "a1a54315-5934-4e00-a033-44266c7f293c-private--coexistence.stdout",
+          "sha256": "c89f09a04a2e4471f69d94f846c147690f9f298d7eeb3426093d9cbe1a94ad46",
+          "bytes": 203
+        },
+        "private/coexistence.stderr": {
+          "file": "a1a54315-5934-4e00-a033-44266c7f293c-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "384831df-477b-4f1d-b7d3-e8eef9a2e0a0",
+      "plan_sha256": "a66663533525b8b2b7bd00d373ac428e323cad22249825a94e7adff9bedfbf75",
+      "root": {
+        "pid": 38956,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413884769408642,
+        "birth_utc": "2026-12-10T15:01:16.9408642Z",
+        "exit_filetime": 134413885051916349,
+        "exit_utc": "2026-12-10T15:01:45.1916349Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 39256,
+          "parent_pid": 38956,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413884888619669,
+          "birth_utc": "2026-12-10T15:01:28.8619669Z",
+          "exit_filetime": 134413885055696694,
+          "exit_utc": "2026-12-10T15:01:45.5696694Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413884769342988",
+        "root_pid": 38956,
+        "root_birth_filetime": "134413884769408642",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeFailure",
+        "message": "Observer DLL mapping was not confirmed (thread status 0xffffffff; not a Win32 error)"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-384831df-477b-4f1d-b7d3-e8eef9a2e0a0\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "c87f79413557d6bb26556eb234556358a973430f7e364ff6800d3710644de307",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "bad1d6171babce0c9a2bc4cbf2eca8ec9a31df81239cbb5f378ced5580ceecce",
+        "serve.py": "59ec1f8cdec48fdfa2c456ae3c9e47fe8c532100e4a7e48477c1d48bb3f77645"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "384831df-477b-4f1d-b7d3-e8eef9a2e0a0-sdk-route-summary.json",
+          "sha256": "7ecf91373a00dcbc44e18c6c62d319cd9b9caecde573d57dc60db50fa241b1b3",
+          "bytes": 255652
+        },
+        "coexistence-result.json": {
+          "file": "384831df-477b-4f1d-b7d3-e8eef9a2e0a0-coexistence-result.json",
+          "sha256": "6d1ed1a1d2f628afa6366015e053b352a8e766eec38f18dd31f313bc360305b3",
+          "bytes": 907
+        },
+        "private/host-process-check.json": {
+          "file": "384831df-477b-4f1d-b7d3-e8eef9a2e0a0-private--host-process-check.json",
+          "sha256": "436e720c8181d999d56de7ecc64ae6874e0d4863ef223760072e306ccd8b3c21",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "384831df-477b-4f1d-b7d3-e8eef9a2e0a0-private--coexistence.stdout",
+          "sha256": "891165cf4d1f7503faeb48dc7ad436b8814c0cfe9134744e71fb4ae1b4403758",
+          "bytes": 203
+        },
+        "private/coexistence.stderr": {
+          "file": "384831df-477b-4f1d-b7d3-e8eef9a2e0a0-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "eda36cc3-5c75-48a3-9062-49a614c66851",
+      "plan_sha256": "925df7b2f64eb96c0d1dff14b29614186d111071468724e094cd194fab5ee4ca",
+      "root": {
+        "pid": 34364,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413898374233262,
+        "birth_utc": "2026-12-10T15:23:57.4233262Z",
+        "exit_filetime": 134413898751236158,
+        "exit_utc": "2026-12-10T15:24:35.1236158Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 14100,
+          "parent_pid": 34364,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413898489900400,
+          "birth_utc": "2026-12-10T15:24:08.9900400Z",
+          "exit_filetime": 134413898754893599,
+          "exit_utc": "2026-12-10T15:24:35.4893599Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413898374172463",
+        "root_pid": 34364,
+        "root_birth_filetime": "134413898374233262",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "normal_framework_loader_failed: 1"
+      },
+      "framework_loader": {
+        "pid": 34364,
+        "creation_time": 134413898374233262,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "window_hook_timeout",
+        "library_stage": "not_started",
+        "success": false,
+        "error": 258,
+        "thread_exit": 0,
+        "phase": 0,
+        "module": "0x0",
+        "retained_remote_memory": false,
+        "loader_integrity": 12288,
+        "target_integrity": 12288
+      },
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-eda36cc3-5c75-48a3-9062-49a614c66851\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "44118027da0cf5ce53d7546b395332fd82fe5721c6612736449c34ef55aa3a98",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "bad1d6171babce0c9a2bc4cbf2eca8ec9a31df81239cbb5f378ced5580ceecce",
+        "serve.py": "3951f1524ecb2bf0c847aa80531f312128afe726643ae938d6d0c721dd85adb4",
+        "test_account_profile.py": "032c22a37fe0e7222d036fc00c58d9853d19cb11246e77b1f1957e1550edea04"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-sdk-route-summary.json",
+          "sha256": "61fa6f347f7799528f342aac291c7d34e812afd97cc4b11fa6c98602b0dd7305",
+          "bytes": 258238
+        },
+        "coexistence-result.json": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-coexistence-result.json",
+          "sha256": "8246abe1f02878e8a895114eeb9ac53fde369a76112fcf6c5ce6bca8b61c8b0c",
+          "bytes": 1266
+        },
+        "private/host-process-check.json": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-private--host-process-check.json",
+          "sha256": "52f538f42d03ce1a42f126614bc4d14dd4eb1789369d1eab581b5946b9c28217",
+          "bytes": 1518
+        },
+        "coexistence/capture/framework-loader.json": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-coexistence--capture--framework-loader.json",
+          "sha256": "1abb3a66072ab58f94e4333446b79c963446fcc81cc95eea41f17e745a80dc7c",
+          "bytes": 295
+        },
+        "coexistence/capture/framework-loader.stdout": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-coexistence--capture--framework-loader.stdout",
+          "sha256": "1abb3a66072ab58f94e4333446b79c963446fcc81cc95eea41f17e745a80dc7c",
+          "bytes": 295
+        },
+        "coexistence/capture/framework-loader.stderr": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-coexistence--capture--framework-loader.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stdout": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-private--coexistence.stdout",
+          "sha256": "df3fdc7d5ae5f07957b3804c07717a3750dc5d40b9115d2012cab868b78194d1",
+          "bytes": 328
+        },
+        "private/coexistence.stderr": {
+          "file": "eda36cc3-5c75-48a3-9062-49a614c66851-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "01353546-1cde-4344-9fb7-07b70957422c",
+      "plan_sha256": "8a542a60ed1b5c198abb7d516bebfa8b6cb38ef044270a8727d65163345810ce",
+      "root": {
+        "pid": 29212,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413899570207143,
+        "birth_utc": "2026-12-10T15:25:57.0207143Z",
+        "exit_filetime": 134413899839819111,
+        "exit_utc": "2026-12-10T15:26:23.9819111Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 39472,
+          "parent_pid": 29212,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413899682650234,
+          "birth_utc": "2026-12-10T15:26:08.2650234Z",
+          "exit_filetime": 134413899843034062,
+          "exit_utc": "2026-12-10T15:26:24.3034062Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413899570146626",
+        "root_pid": 29212,
+        "root_birth_filetime": "134413899570207143",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "normal_framework_loader_failed: 1"
+      },
+      "framework_loader": {
+        "pid": 29212,
+        "creation_time": 134413899570207143,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "entry_did_not_complete",
+        "library_stage": "not_started",
+        "success": false,
+        "error": 0,
+        "thread_exit": 3735929054,
+        "phase": 0,
+        "module": "0x0",
+        "retained_remote_memory": false,
+        "loader_integrity": 0,
+        "target_integrity": 0
+      },
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-01353546-1cde-4344-9fb7-07b70957422c\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "56d2b0b51c33c13f5314b5ee596805cb235f93bc1004ef701cf3d82009f14187",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "bad1d6171babce0c9a2bc4cbf2eca8ec9a31df81239cbb5f378ced5580ceecce",
+        "serve.py": "3951f1524ecb2bf0c847aa80531f312128afe726643ae938d6d0c721dd85adb4",
+        "test_account_profile.py": "032c22a37fe0e7222d036fc00c58d9853d19cb11246e77b1f1957e1550edea04"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-sdk-route-summary.json",
+          "sha256": "ce61411522d4b9c0af0166ea42936e415d53fc19d95019d60c9d8aa20c0f5ecf",
+          "bytes": 254946
+        },
+        "coexistence-result.json": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-coexistence-result.json",
+          "sha256": "301d635e01fc8fc34ec1d1ca6d1b63093238fcb0227c40c45290b18e9ae3412f",
+          "bytes": 1276
+        },
+        "private/host-process-check.json": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-private--host-process-check.json",
+          "sha256": "86d3c0b434ee9479f81fa6224b28c82d2e6b6d989a7be828d83d6f7480c61de6",
+          "bytes": 1518
+        },
+        "coexistence/capture/framework-loader.json": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-coexistence--capture--framework-loader.json",
+          "sha256": "a028a3819a7fbb8ba1714ceb489257bd227d90b69228be756f44ccb2ed905da7",
+          "bytes": 297
+        },
+        "coexistence/capture/framework-loader.stdout": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-coexistence--capture--framework-loader.stdout",
+          "sha256": "a028a3819a7fbb8ba1714ceb489257bd227d90b69228be756f44ccb2ed905da7",
+          "bytes": 297
+        },
+        "coexistence/capture/framework-loader.stderr": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-coexistence--capture--framework-loader.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stdout": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-private--coexistence.stdout",
+          "sha256": "b80ff113d4543fb5c3c0c7439cd5984e3ca1162497a0fa140124de374b5d249c",
+          "bytes": 203
+        },
+        "private/coexistence.stderr": {
+          "file": "01353546-1cde-4344-9fb7-07b70957422c-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "552488a7-0471-4e62-a21c-c2fab37d98c0",
+      "plan_sha256": "ff6acfd6f872473896ba70706535932ac3112092b51d4f5ce77bdcbe199cf91e",
+      "root": {
+        "pid": 24748,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413901191632839,
+        "birth_utc": "2026-12-10T15:28:39.1632839Z",
+        "exit_filetime": 134413901207578221,
+        "exit_utc": "2026-12-10T15:28:40.7578221Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "RuntimeFailure",
+        "detail": "Observer DLL mapping was not confirmed (thread status 0xffffffff; not a Win32 error)",
+        "api": null,
+        "code": "loader_failed",
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413901191579530",
+        "root_pid": 24748,
+        "root_birth_filetime": "134413901191632839",
+        "total_processes": 1,
+        "observed_starts": 1,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "Packaged capture: SampleUnavailable: PC 客户端暂不可读取（owned_process_exited）。"
+      },
+      "framework_loader": {
+        "pid": 24748,
+        "creation_time": 134413901191632839,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "framework_ready",
+        "library_stage": "library_started",
+        "success": true,
+        "error": 0,
+        "thread_exit": 0,
+        "phase": 4,
+        "module": "0x7ffb96cf0000",
+        "retained_remote_memory": false,
+        "loader_integrity": 0,
+        "target_integrity": 0
+      },
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-552488a7-0471-4e62-a21c-c2fab37d98c0\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "154180a40399580e486ddb973e2a1222e8739408a9b5ae37315cda08eb00903c",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "23163bd83f4a91f562b5887ccf8b57ce82f1fca9639184e3ff310d8b210d35d0",
+        "serve.py": "3951f1524ecb2bf0c847aa80531f312128afe726643ae938d6d0c721dd85adb4",
+        "test_account_profile.py": "58d02005ab8cd51012e4150a52548ea8ee2a29f7777e5fe8f1b3d59bf5e041fd"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-sdk-route-summary.json",
+          "sha256": "9ccf40e0cadbec0daeef07e9b5d8ec5628185fc608a108c16eea13a3135f9d37",
+          "bytes": 4439
+        },
+        "coexistence-result.json": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-coexistence-result.json",
+          "sha256": "949b4537f7fb6aef9328a23ee0125ba2602c084d61a7c3c465c4fb66bead8f73",
+          "bytes": 1585
+        },
+        "private/host-process-check.json": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-private--host-process-check.json",
+          "sha256": "374180221312667d27b25cf9792d863e8b8d41b2aa28b8262751fb08b2d91424",
+          "bytes": 1518
+        },
+        "coexistence/capture/framework-loader.json": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-coexistence--capture--framework-loader.json",
+          "sha256": "1e750a79b4bc5eb714f0876d1cf32ba401344ae3b034dc259f0b6a5dae527afa",
+          "bytes": 295
+        },
+        "coexistence/capture/framework-loader.stdout": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-coexistence--capture--framework-loader.stdout",
+          "sha256": "1e750a79b4bc5eb714f0876d1cf32ba401344ae3b034dc259f0b6a5dae527afa",
+          "bytes": 295
+        },
+        "coexistence/capture/framework-loader.stderr": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-coexistence--capture--framework-loader.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stdout": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-private--coexistence.stdout",
+          "sha256": "63063d8d18e1a544356103a5404c696f1250dc69a7475634c16a902c9a9db069",
+          "bytes": 203
+        },
+        "private/coexistence.stderr": {
+          "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "cache\\betterbattle-24748-1.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "cache\\web_bridge-24748-2.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      },
+      "framework_log_excerpt": {
+        "file": "552488a7-0471-4e62-a21c-c2fab37d98c0-framework-startup-excerpt.txt",
+        "original_sha256": "9f45112c7954543fb212b905fea5b5f8d909b0b4058aa9561974ed83e9201764"
+      }
+    },
+    {
+      "run_id": "35c69e65-e12a-4839-a36a-25b5b3cd1e51",
+      "plan_sha256": "fc2d77e1f30e5390e17f02c8db46c21d5742157168d8e7da46e474f9e76d90a7",
+      "root": {
+        "pid": 30396,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413902820611992,
+        "birth_utc": "2026-12-10T15:31:22.0611992Z",
+        "exit_filetime": 134413902954672771,
+        "exit_utc": "2026-12-10T15:31:35.4672771Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 28388,
+          "parent_pid": 30396,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413902920505976,
+          "birth_utc": "2026-12-10T15:31:32.0505976Z",
+          "exit_filetime": 134413902956713430,
+          "exit_utc": "2026-12-10T15:31:35.6713430Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "normal_host_native_launch_record timeout winerror=2",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413902820546389",
+        "root_pid": 30396,
+        "root_birth_filetime": "134413902820611992",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "normal_framework_loader_failed: 1"
+      },
+      "framework_loader": {
+        "pid": 30396,
+        "creation_time": 134413902820611992,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "entry_did_not_complete",
+        "library_stage": "not_started",
+        "success": false,
+        "error": 0,
+        "thread_exit": 3735929054,
+        "phase": 0,
+        "module": "0x0",
+        "retained_remote_memory": false,
+        "loader_integrity": 0,
+        "target_integrity": 0
+      },
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-35c69e65-e12a-4839-a36a-25b5b3cd1e51\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "26ffa32c0dcbb93fb7f827e2230314d20d9fecf3337939e44243155a2765a489",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "40c68b20c8bf3e6f756df42056435253c4201c1b1f0c936838e5589c30b83b38",
+        "serve.py": "3951f1524ecb2bf0c847aa80531f312128afe726643ae938d6d0c721dd85adb4",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-sdk-route-summary.json",
+          "sha256": "544ecac88007afbe51ab9d45058e474eed27c430a9e0a7b6acab343282760fc4",
+          "bytes": 4398
+        },
+        "coexistence-result.json": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-coexistence-result.json",
+          "sha256": "5034316b882818ae5753b38ed48ad951187166a0b159f906165c486ed2c71932",
+          "bytes": 1285
+        },
+        "private/host-process-check.json": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-private--host-process-check.json",
+          "sha256": "6232f6ee6447a858c9d27d11e9434e9daaa244ef6cc4fa964a1da3f4f5c9a689",
+          "bytes": 1518
+        },
+        "coexistence/capture/framework-loader.json": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-coexistence--capture--framework-loader.json",
+          "sha256": "0c8b8bac3e68bbd5215ad71e7fd706a7fad22b9b6049baff611cebb95c386213",
+          "bytes": 297
+        },
+        "coexistence/capture/framework-loader.stdout": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-coexistence--capture--framework-loader.stdout",
+          "sha256": "0c8b8bac3e68bbd5215ad71e7fd706a7fad22b9b6049baff611cebb95c386213",
+          "bytes": 297
+        },
+        "coexistence/capture/framework-loader.stderr": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-coexistence--capture--framework-loader.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stdout": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-private--coexistence.stdout",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stderr": {
+          "file": "35c69e65-e12a-4839-a36a-25b5b3cd1e51-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "447cca23-edcc-4d44-a58f-8f0456f0f4f8",
+      "plan_sha256": "f704bfc88c82339c2bcd4270e4afa79255dfc01bedcf3720196b1898439403c4",
+      "root": {
+        "pid": 29260,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413903971090313,
+        "birth_utc": "2026-12-10T15:33:17.1090313Z",
+        "exit_filetime": 134413904326505346,
+        "exit_utc": "2026-12-10T15:33:52.6505346Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 13664,
+          "parent_pid": 29260,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413904084316444,
+          "birth_utc": "2026-12-10T15:33:28.4316444Z",
+          "exit_filetime": 134413904329500781,
+          "exit_utc": "2026-12-10T15:33:52.9500781Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": true,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": true,
+        "no_controller_failure": true,
+        "runtime_ready": true,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 0,
+      "sdk_controller_exit": 0,
+      "coexistence_controller_exit": null,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413903971039730",
+        "root_pid": 29260,
+        "root_birth_filetime": "134413903971090313",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": null,
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": null,
+      "source_files_sha256": {
+        "coexistence.py": "26ffa32c0dcbb93fb7f827e2230314d20d9fecf3337939e44243155a2765a489",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "40c68b20c8bf3e6f756df42056435253c4201c1b1f0c936838e5589c30b83b38",
+        "serve.py": "3951f1524ecb2bf0c847aa80531f312128afe726643ae938d6d0c721dd85adb4",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "447cca23-edcc-4d44-a58f-8f0456f0f4f8-sdk-route-summary.json",
+          "sha256": "70af156190afacae15506d84836667ae8c7ec6c7930cd77f652b1d0ee6b15186",
+          "bytes": 257077
+        },
+        "private/host-process-check.json": {
+          "file": "447cca23-edcc-4d44-a58f-8f0456f0f4f8-private--host-process-check.json",
+          "sha256": "a22abbba34907553b744b1947d795dfb5d626bf40a576552598acdb57de700d3",
+          "bytes": 1518
+        }
+      }
+    },
+    {
+      "run_id": "d16fed42-b7a7-46aa-a809-b24426f2cbd5",
+      "plan_sha256": "259a92e8d69a62c89e950ffd6e81625a7c484adf9be4cd160c1aaad0703ed3b7",
+      "root": {
+        "pid": 26144,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413905255411972,
+        "birth_utc": "2026-12-10T15:35:25.5411972Z",
+        "exit_filetime": 134413905383795398,
+        "exit_utc": "2026-12-10T15:35:38.3795398Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 10384,
+          "parent_pid": 26144,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413905355053348,
+          "birth_utc": "2026-12-10T15:35:35.5053348Z",
+          "exit_filetime": 134413905385834457,
+          "exit_utc": "2026-12-10T15:35:38.5834457Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "等待 PC 事件组件就绪超时；请先启动 ArkDPS，再重新启动 PC 游戏",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413905255357138",
+        "root_pid": 26144,
+        "root_birth_filetime": "134413905255411972",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "Packaged capture: ResearchFailure: owned_process_exited"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "window-hook",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-d16fed42-b7a7-46aa-a809-b24426f2cbd5\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "5138bfee62728a6d2e6afc4b653ed14b207f6006c2c94a69bccb7ddf654d0da8",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "570e2a06904a50bdb11bc3f2496d36218544d864743625f14849f532dbfb94c7",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "d16fed42-b7a7-46aa-a809-b24426f2cbd5-sdk-route-summary.json",
+          "sha256": "12ba9caca164b984986ab9d3ecf0ee1a49652a95ac74b374b0c35d5774737e7e",
+          "bytes": 4545
+        },
+        "coexistence-result.json": {
+          "file": "d16fed42-b7a7-46aa-a809-b24426f2cbd5-coexistence-result.json",
+          "sha256": "7eac7e019e0d08b286dd812deef6b5ce8f971a415a48d61170989313fc32deb4",
+          "bytes": 893
+        },
+        "private/host-process-check.json": {
+          "file": "d16fed42-b7a7-46aa-a809-b24426f2cbd5-private--host-process-check.json",
+          "sha256": "c2db0a67c93b1f74605fb0270700d67d9fa94fda7e982fe4ee210df65e8e2401",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "d16fed42-b7a7-46aa-a809-b24426f2cbd5-private--coexistence.stdout",
+          "sha256": "0cf200feb8c25f49e5d250376c773033f3dcd31939a9108fb065731fa29398f5",
+          "bytes": 203
+        },
+        "private/coexistence.stderr": {
+          "file": "d16fed42-b7a7-46aa-a809-b24426f2cbd5-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "23df7740-f04c-4909-9532-3dcdbd932cdf",
+      "plan_sha256": "a56102b6e1c6d3f01f0cae6982d268e11c61031b5b5d1925907cfaccafbdbef5",
+      "root": {
+        "pid": 40860,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413907831821381,
+        "birth_utc": "2026-12-10T15:39:43.1821381Z",
+        "exit_filetime": 134413907958894525,
+        "exit_utc": "2026-12-10T15:39:55.8894525Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 35588,
+          "parent_pid": 40860,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413907930726748,
+          "birth_utc": "2026-12-10T15:39:53.0726748Z",
+          "exit_filetime": 134413907961128531,
+          "exit_utc": "2026-12-10T15:39:56.1128531Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "等待 PC 事件组件就绪超时；请先启动 ArkDPS，再重新启动 PC 游戏",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413907831767271",
+        "root_pid": 40860,
+        "root_birth_filetime": "134413907831821381",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "Packaged capture: ResearchFailure: owned_process_exited"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "sdk-session",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-23df7740-f04c-4909-9532-3dcdbd932cdf\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "c17e761ea7fb5d7d4e2ff7508b547cfb3b0e8eb3c858bc09b3533d24314a7dc8",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "96b276445a8dd68ef26612ff08d231e65c958d9ece62a241475b6dd5129ba944",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "23df7740-f04c-4909-9532-3dcdbd932cdf-sdk-route-summary.json",
+          "sha256": "196753b735a5591f9128a5d3164343ef7412c33308625f72ccf54e5413a30149",
+          "bytes": 4547
+        },
+        "coexistence-result.json": {
+          "file": "23df7740-f04c-4909-9532-3dcdbd932cdf-coexistence-result.json",
+          "sha256": "32a64b3880f58eabb618c8dc2f6671639a985cc1f31b028fedd46cded99b4aff",
+          "bytes": 891
+        },
+        "private/host-process-check.json": {
+          "file": "23df7740-f04c-4909-9532-3dcdbd932cdf-private--host-process-check.json",
+          "sha256": "5a858881f1553cfeb5b77ff2ba153efc28fbec4af3a780629fe027142b9f4168",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "23df7740-f04c-4909-9532-3dcdbd932cdf-private--coexistence.stdout",
+          "sha256": "aa56747b2ba44ac67c877d8f31a2bb87544e2ee9ee5d2520ff9ad61f1cc501ab",
+          "bytes": 235
+        },
+        "private/coexistence.stderr": {
+          "file": "23df7740-f04c-4909-9532-3dcdbd932cdf-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "dad0c138-42b0-449e-bf12-3e9cf5b1ef7e",
+      "plan_sha256": "875c8b2552f5353edd05ed6f3a4d78a9b6f4a0e4d1b0f057b7e7cbc3040cf1b3",
+      "root": {
+        "pid": 37768,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413908939175525,
+        "birth_utc": "2026-12-10T15:41:33.9175525Z",
+        "exit_filetime": 134413909068783945,
+        "exit_utc": "2026-12-10T15:41:46.8783945Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 38184,
+          "parent_pid": 37768,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413909036572315,
+          "birth_utc": "2026-12-10T15:41:43.6572315Z",
+          "exit_filetime": 134413909070656624,
+          "exit_utc": "2026-12-10T15:41:47.0656624Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "normal_host_native_launch_record timeout winerror=2",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413908939122349",
+        "root_pid": 37768,
+        "root_birth_filetime": "134413908939175525",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "ArkPie startup: {'status': 'process_failed', 'code': 'loader_failed', 'error': 'Observer DLL mapping was not confirmed (thread status 0xffffffff; not a Win32 error)', 'lease': {'pid': 37768, 'created': 134413908939175525, 'source_build': 'win-x64:814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81'}, 'armed_filetime': 134413908916097143, 'watch_generation': 1, 'ready_generation': 0, 'active_observers': 0, 'expected_resident': False, 'cancelled': False, 'thread_alive': True, 'provider': 'arkdps-native-hooks', 'frida_required': False, 'material_ready': True, 'material_generation': 1, 'material_preflight_seconds': 0.11881870000070194, 'recovery': 'next_process', 'preparation': {'prepared': False, 'claimed': False, 'closed': False, 'process_instance': (37768, 134413908939175525), 'prepared_at': None, 'prepared_wall_time': None, 'expires_at': None, 'valid_seconds': 120.0, 'source_build': 'win-x64:814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81', 'source_sha256': 'b37900680d8f25bee9a4f93980a162eda5635d1c9e4f7dc6286f392c643ad326', 'dll_sha256': '404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10', 'hook_disable_confirmed': True, 'cleanup_errors': {}, 'loader': {'stage': 'complete', 'operation': 'GetModuleFileNameExW', 'check': 'loaded_component', 'pid': 37768, 'created_filetime': 134413908939175525, 'submitted': True, 'thread_exit_code': 4294967295, 'verification_complete': True, 'preparation_retries': 0, 'verification_retries': 0, 'last_error': None, 'verification_alive': True, 'process_exit_code': 259, 'module_query_attempted': True, 'module_query_succeeded': True, 'module_found': False, 'module_base': None, 'module_base_low32': None, 'return_matches': None, 'path_utf16_units': 184, 'path_utf16_bytes': 368, 'path_buffer_bytes': 370, 'loader_module_basename': 'KERNEL32.DLL', 'loader_export_rva': 260032, 'timing_seconds': {'load_started': 0.0047501999979431275, 'submitted': 0.046208599997044075, 'thread_completed': 0.1369881999999052, 'verification_started': 0.1369961999989755, 'verification_completed': 0.15751349999845843, 'closed': None}, 'handle_closed': False}}, 'pending_loader': False}"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "sdk-session",
+        "preload_order": "sdk-first",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-dad0c138-42b0-449e-bf12-3e9cf5b1ef7e\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "e09b74ccc4e261e6304aa4ad6e4896b04e2d93dcc436b7ac3fdd595da7adc1fc",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "8d51c2e669cde3e341b2a419ca0ce259a67f8279f1bda9c31a47f01c4c124e34",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "dad0c138-42b0-449e-bf12-3e9cf5b1ef7e-sdk-route-summary.json",
+          "sha256": "3a0e38af04fdac11fdbc12d39b79709560b8210c01531561e78701b98d7463a4",
+          "bytes": 4397
+        },
+        "coexistence-result.json": {
+          "file": "dad0c138-42b0-449e-bf12-3e9cf5b1ef7e-coexistence-result.json",
+          "sha256": "91a25adab34bc9f2c6fd1a8d8175aec76c941e5debaa810a99e3bc028083731a",
+          "bytes": 2873
+        },
+        "private/host-process-check.json": {
+          "file": "dad0c138-42b0-449e-bf12-3e9cf5b1ef7e-private--host-process-check.json",
+          "sha256": "70e74984173a7a2e42ded9174db93a04d4f1d41e1157475ce84d2414ca04e02f",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "dad0c138-42b0-449e-bf12-3e9cf5b1ef7e-private--coexistence.stdout",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stderr": {
+          "file": "dad0c138-42b0-449e-bf12-3e9cf5b1ef7e-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "488f188b-099d-48c2-9ddd-cc89869f4a11",
+      "plan_sha256": "933ae37215b62671c129ac9bb67232ed4d5006acf6b07d2fdf91f138a86b9724",
+      "root": {
+        "pid": 7072,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413911472809931,
+        "birth_utc": "2026-12-10T15:45:47.2809931Z",
+        "exit_filetime": 134413911600822301,
+        "exit_utc": "2026-12-10T15:46:00.0822301Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 26280,
+          "parent_pid": 7072,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413911572905815,
+          "birth_utc": "2026-12-10T15:45:57.2905815Z",
+          "exit_filetime": 134413911603141827,
+          "exit_utc": "2026-12-10T15:46:00.3141827Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "等待 PC 事件组件就绪超时；请先启动 ArkDPS，再重新启动 PC 游戏",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413911472756718",
+        "root_pid": 7072,
+        "root_birth_filetime": "134413911472809931",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "Packaged capture: ResearchFailure: owned_process_exited"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "sdk-session",
+        "preload_order": "native-first",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-488f188b-099d-48c2-9ddd-cc89869f4a11\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "e09b74ccc4e261e6304aa4ad6e4896b04e2d93dcc436b7ac3fdd595da7adc1fc",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "e0655e013bc5f57304a1309f6ee08f27b24691f94b1a7e4778b3ff642a7a74b3",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "488f188b-099d-48c2-9ddd-cc89869f4a11-sdk-route-summary.json",
+          "sha256": "7bafa8fe146f30a8cce1c2cb77bbfa02c41e9ba8e6999b3845697cd91556f4b5",
+          "bytes": 7103
+        },
+        "coexistence-result.json": {
+          "file": "488f188b-099d-48c2-9ddd-cc89869f4a11-coexistence-result.json",
+          "sha256": "e6d0678a71f125c48b5d31b9f48e45ae069796e3b2b482cb4b6fb3351b8dc6ca",
+          "bytes": 892
+        },
+        "private/host-process-check.json": {
+          "file": "488f188b-099d-48c2-9ddd-cc89869f4a11-private--host-process-check.json",
+          "sha256": "f469ec8799c6276243e993c9017be540642682f01eaeb99178a982149684e5d2",
+          "bytes": 1516
+        },
+        "private/coexistence.stdout": {
+          "file": "488f188b-099d-48c2-9ddd-cc89869f4a11-private--coexistence.stdout",
+          "sha256": "901b63ee8b4f076fcbc23bd07c74bf7a96b93ec296ed15dcd68993137498578c",
+          "bytes": 235
+        },
+        "private/coexistence.stderr": {
+          "file": "488f188b-099d-48c2-9ddd-cc89869f4a11-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "720891e7-0a7b-433d-ba3c-55693ae34f2d",
+      "plan_sha256": "34b9a8bfed1decf26f41cda8ce4b88def9cc87870a920639f1ef2170fef28e62",
+      "root": {
+        "pid": 22200,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413912778253624,
+        "birth_utc": "2026-12-10T15:47:57.8253624Z",
+        "exit_filetime": 134413912903035794,
+        "exit_utc": "2026-12-10T15:48:10.3035794Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 26276,
+          "parent_pid": 22200,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413912874377920,
+          "birth_utc": "2026-12-10T15:48:07.4377920Z",
+          "exit_filetime": 134413912905081152,
+          "exit_utc": "2026-12-10T15:48:10.5081152Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "等待 PC 事件组件就绪超时；请先启动 ArkDPS，再重新启动 PC 游戏",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": null,
+      "coexistence_cleanup_error": [
+        {
+          "type": "RuntimeException",
+          "hresult": "0x80131501",
+          "native_code": null,
+          "message": "Coexistence controller cleanup timeout."
+        }
+      ],
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413912778200438",
+        "root_pid": 22200,
+        "root_birth_filetime": "134413912778253624",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "TimeoutError",
+        "message": "local business ready timeout"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "remote-thread",
+        "preload_order": "native-first",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-720891e7-0a7b-433d-ba3c-55693ae34f2d\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "44c523936566a6fe34509546634e3f40f4fa917be0433420b08bbe10f9771e3d"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "ede4d5f8676b26fca749b20319a84d7ac063f29b3aa8b03953ed4f625d6b679f",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "e0655e013bc5f57304a1309f6ee08f27b24691f94b1a7e4778b3ff642a7a74b3",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "0741f736a96a2d76dd5128ec06bb76e3245ec834ec0c1e94e2057ea8660d47db"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "720891e7-0a7b-433d-ba3c-55693ae34f2d-sdk-route-summary.json",
+          "sha256": "7e30e7aee1c0e0782e258e83a12dd136930cdfd88a80db53aa0d53e55057faca",
+          "bytes": 5948
+        },
+        "coexistence-result.json": {
+          "file": "720891e7-0a7b-433d-ba3c-55693ae34f2d-coexistence-result.json",
+          "sha256": "4256d01fa59f4e232beb578eaa780927d111358dcbbd42a54f543cae0250ea98",
+          "bytes": 782
+        },
+        "private/host-process-check.json": {
+          "file": "720891e7-0a7b-433d-ba3c-55693ae34f2d-private--host-process-check.json",
+          "sha256": "8b4296f6177f5b4f54f6fcb5a8ea4f3c838fcbc3d0b06b6f69e3103c3d9dad0a",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "720891e7-0a7b-433d-ba3c-55693ae34f2d-private--coexistence.stdout",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stderr": {
+          "file": "720891e7-0a7b-433d-ba3c-55693ae34f2d-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "7477e553-09b6-4d7b-b6dd-39585dd2629d",
+      "plan_sha256": "1dabb2b33b7097f5dbeca362ce776c80851ee1ab1aae97aa8e2730707cad3092",
+      "root": {
+        "pid": 37368,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413915183047080,
+        "birth_utc": "2026-12-10T15:51:58.3047080Z",
+        "exit_filetime": 134413915308290265,
+        "exit_utc": "2026-12-10T15:52:10.8290265Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 40888,
+          "parent_pid": 37368,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413915280467768,
+          "birth_utc": "2026-12-10T15:52:08.0467768Z",
+          "exit_filetime": 134413915310459697,
+          "exit_utc": "2026-12-10T15:52:11.0459697Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "等待 PC 事件组件就绪超时；请先启动 ArkDPS，再重新启动 PC 游戏",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413915182991864",
+        "root_pid": 37368,
+        "root_birth_filetime": "134413915183047080",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "owned_root_exited_before_local business ready timeout"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "remote-thread",
+        "preload_order": "native-first",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-7477e553-09b6-4d7b-b6dd-39585dd2629d\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "186da9a2b0b90dc1c91816ccd297d38c9a0ce0771297a26af34f1ac872034d01"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "3b61e90f54984d9478cb0001757ebebffbecb041794c4cfc4156251fac85ab2f",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "bd149dc5552258f06c0e62fd6ae1e7512bed0fc1320d20b1f08f639da6f247a6",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "62253d80d94e21dae465f19a3276c30077ecd4727a02e821032ee40f4413b86a"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "7477e553-09b6-4d7b-b6dd-39585dd2629d-sdk-route-summary.json",
+          "sha256": "fd8aa682eb605f89ceed242cc4652fbd7b1f44865fde38ed13e843d60a3666ab",
+          "bytes": 7111
+        },
+        "coexistence-result.json": {
+          "file": "7477e553-09b6-4d7b-b6dd-39585dd2629d-coexistence-result.json",
+          "sha256": "5becf158ad9598b9d569eb80f429334f948b7ec9189ef5244802aeed72580628",
+          "bytes": 807
+        },
+        "private/host-process-check.json": {
+          "file": "7477e553-09b6-4d7b-b6dd-39585dd2629d-private--host-process-check.json",
+          "sha256": "705b174470da83b13cc691a531daf2793d11dca04a02a1922b7cad7fe51f7916",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "7477e553-09b6-4d7b-b6dd-39585dd2629d-private--coexistence.stdout",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stderr": {
+          "file": "7477e553-09b6-4d7b-b6dd-39585dd2629d-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "862ed33c-c435-414b-8bc8-80141dfdecf2",
+      "plan_sha256": "411b68764e3b31395c79f158bc510aaf4163adcdafe37ee96c362a13384889ff",
+      "root": {
+        "pid": 2472,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413915820921856,
+        "birth_utc": "2026-12-10T15:53:02.0921856Z",
+        "exit_filetime": 134413916172549539,
+        "exit_utc": "2026-12-10T15:53:37.2549539Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 2568,
+          "parent_pid": 2472,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413915928322298,
+          "birth_utc": "2026-12-10T15:53:12.8322298Z",
+          "exit_filetime": 134413916175306436,
+          "exit_utc": "2026-12-10T15:53:37.5306436Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": true,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": true,
+        "no_controller_failure": true,
+        "runtime_ready": true,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 0,
+      "sdk_controller_exit": 0,
+      "coexistence_controller_exit": null,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413915820871250",
+        "root_pid": 2472,
+        "root_birth_filetime": "134413915820921856",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": null,
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": null,
+      "source_files_sha256": {
+        "coexistence.py": "3b61e90f54984d9478cb0001757ebebffbecb041794c4cfc4156251fac85ab2f",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "bd149dc5552258f06c0e62fd6ae1e7512bed0fc1320d20b1f08f639da6f247a6",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "fc8db240fe754b73f83d655e831b6f1a15cb31228c99977c773ff8eba2ef1357"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "862ed33c-c435-414b-8bc8-80141dfdecf2-sdk-route-summary.json",
+          "sha256": "b917eda7e14439ae6161bb2b13786d75b53b28a78316bf49e96e245a9181f2d4",
+          "bytes": 257054
+        },
+        "private/host-process-check.json": {
+          "file": "862ed33c-c435-414b-8bc8-80141dfdecf2-private--host-process-check.json",
+          "sha256": "570fff2e789ade4e48bb6269b59eae4f851fa1d673fdf139b5b0d3c28e9c95fc",
+          "bytes": 1516
+        }
+      }
+    },
+    {
+      "run_id": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc",
+      "plan_sha256": "dcf23c0d663b12a7b41a49fb1208194c737181cde918ff975cf952333733bb4b",
+      "root": {
+        "pid": 37064,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413918241942277,
+        "birth_utc": "2026-12-10T15:57:04.1942277Z",
+        "exit_filetime": 134413918504472328,
+        "exit_utc": "2026-12-10T15:57:30.4472328Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 3868,
+          "parent_pid": 37064,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413918351673866,
+          "birth_utc": "2026-12-10T15:57:15.1673866Z",
+          "exit_filetime": 134413918507361324,
+          "exit_utc": "2026-12-10T15:57:30.7361324Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": null,
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": true,
+        "local_network_consumed": true,
+        "synthetic_sdk_consumed": true,
+        "u8_completed": true,
+        "game_login_consumed": true,
+        "game_sync_consumed": true,
+        "player_ready": true,
+        "home_requested": true,
+        "business_order": true,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": null,
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413918241886545",
+        "root_pid": 37064,
+        "root_birth_filetime": "134413918241942277",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "normal_framework_loader_failed: 1"
+      },
+      "framework_loader": {
+        "pid": 37064,
+        "creation_time": 134413918241942277,
+        "watch": false,
+        "watch_armed_time": 0,
+        "stage": "entry_did_not_complete",
+        "library_stage": "not_started",
+        "success": false,
+        "error": 0,
+        "thread_exit": 3735929054,
+        "phase": 0,
+        "module": "0x0",
+        "retained_remote_memory": false,
+        "loader_integrity": 0,
+        "target_integrity": 0
+      },
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "remote-thread",
+        "preload_order": "native-first",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-852c5d29-cc07-4ecf-87bc-aeff83ad4fbc\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "186da9a2b0b90dc1c91816ccd297d38c9a0ce0771297a26af34f1ac872034d01"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "3b61e90f54984d9478cb0001757ebebffbecb041794c4cfc4156251fac85ab2f",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "9972cbab67dfcc3377057c3b9bf43ee236a0702233ec29228844fbec1c48cbe8",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "fc8db240fe754b73f83d655e831b6f1a15cb31228c99977c773ff8eba2ef1357"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-sdk-route-summary.json",
+          "sha256": "6bba234075a47a5e3d14b396bcdb85d2c5c9ab7f0a3cc60fa8b0236e0d6d3b2e",
+          "bytes": 253075
+        },
+        "coexistence-result.json": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-coexistence-result.json",
+          "sha256": "48df28142f286229692f296a5f7965d8cfcd56e901e5bcf6c9f3e8db448444f2",
+          "bytes": 1209
+        },
+        "private/host-process-check.json": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-private--host-process-check.json",
+          "sha256": "72ac0238e63844c4f38225bc7354683e9bca5b1cde03770b6bbca0aeb918022b",
+          "bytes": 1518
+        },
+        "coexistence/capture/framework-loader.json": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-coexistence--capture--framework-loader.json",
+          "sha256": "263a1d62b1870c144e3714173fe41ed9b9d5873d1d1d28cb678de1ef5edc7a3e",
+          "bytes": 297
+        },
+        "coexistence/capture/framework-loader.stdout": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-coexistence--capture--framework-loader.stdout",
+          "sha256": "263a1d62b1870c144e3714173fe41ed9b9d5873d1d1d28cb678de1ef5edc7a3e",
+          "bytes": 297
+        },
+        "coexistence/capture/framework-loader.stderr": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-coexistence--capture--framework-loader.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stdout": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-private--coexistence.stdout",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stderr": {
+          "file": "852c5d29-cc07-4ecf-87bc-aeff83ad4fbc-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    },
+    {
+      "run_id": "c711eea5-5fab-455a-818c-889976bc48d3",
+      "plan_sha256": "bb3544c2866707c802d150782e8382863f1b2a79c3a67e30a1580bce6dbcc6f9",
+      "root": {
+        "pid": 29352,
+        "parent_pid": 0,
+        "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\Arknights.exe",
+        "image_source": "native_handle",
+        "in_copy": true,
+        "birth_filetime": 134413919659207239,
+        "birth_utc": "2026-12-10T15:59:25.9207239Z",
+        "exit_filetime": 134413919784406361,
+        "exit_utc": "2026-12-10T15:59:38.4406361Z",
+        "exit_code_hex": "0x00000001"
+      },
+      "processes": [
+        {
+          "pid": 25688,
+          "parent_pid": 29352,
+          "image": "D:\\ArkDPS-ARK40\\CN-2.8.01\\game\\PlatformProcess.exe",
+          "image_source": "native_handle",
+          "in_copy": true,
+          "birth_filetime": 134413919751764073,
+          "birth_utc": "2026-12-10T15:59:35.1764073Z",
+          "exit_filetime": 134413919786480594,
+          "exit_utc": "2026-12-10T15:59:38.6480594Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ],
+      "sdk_runtime_ready": false,
+      "sdk_first_error": {
+        "type": "TimeoutError",
+        "detail": "等待 PC 事件组件就绪超时；请先启动 ArkDPS，再重新启动 PC 游戏",
+        "api": null,
+        "code": null,
+        "win32_error": null,
+        "ntstatus": null
+      },
+      "sdk_local_ready": {
+        "normal_owned_game_workflow": true,
+        "measurement_complete": false,
+        "local_network_consumed": false,
+        "synthetic_sdk_consumed": false,
+        "u8_completed": false,
+        "game_login_consumed": false,
+        "game_sync_consumed": false,
+        "player_ready": false,
+        "home_requested": false,
+        "business_order": false,
+        "owned_root_released": true,
+        "owned_process_tree_verified": false,
+        "no_controller_failure": false,
+        "runtime_ready": false,
+        "scope": "M1 local player ready and home requested; no rendered lobby, battle, M2 isolation or terminal result claim."
+      },
+      "endpoint_failure": {
+        "code": "endpoint_cleanup_pending",
+        "cause_type": "OperationCancelledError",
+        "cause_sha256": "881c58cca09306bfb5744ae717cbcaa945fcbfd0cf26bffafc124b07f9749d8c"
+      },
+      "host_process_exit_code": 1,
+      "sdk_controller_exit": 1,
+      "coexistence_controller_exit": 1,
+      "coexistence_cleanup_error": null,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134413919659154928",
+        "root_pid": 29352,
+        "root_birth_filetime": "134413919659207239",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "service_cleanup_confirmed": true,
+      "coexistence_error": {
+        "type": "RuntimeError",
+        "message": "owned_root_exited_before_local business ready timeout"
+      },
+      "framework_loader": null,
+      "rounds": [],
+      "frozen_coexistence": {
+        "variant": "minimal",
+        "observation_seconds": 85,
+        "framework_phase": "after-business",
+        "framework_method": "window-hook",
+        "preload_order": "native-first",
+        "python": "D:\\ArkDPS-ARK40\\CN-2.8.01\\runs\\host-direct-normal-c711eea5-5fab-455a-818c-889976bc48d3\\coexistence\\candidate\\ArkDPS\\python\\python.exe",
+        "entry": "collector/acceptance/local_runtime/coexistence.py",
+        "candidate_sha256": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+        "framework_sha256": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+        "scenario_sha256": "186da9a2b0b90dc1c91816ccd297d38c9a0ce0771297a26af34f1ac872034d01"
+      },
+      "source_files_sha256": {
+        "coexistence.py": "3b61e90f54984d9478cb0001757ebebffbecb041794c4cfc4156251fac85ab2f",
+        "host_direct_observation.ps1": "cac86b15506a7b23d9084b89864982a6365b891187d4688859a823863e63b3f0",
+        "prepare_sdk_route.py": "e40229b597cfe633fcc4dc22d542e1f7d346e433f5b9b58e238c7379429d104b",
+        "sdk_route_client.py": "9972cbab67dfcc3377057c3b9bf43ee236a0702233ec29228844fbec1c48cbe8",
+        "serve.py": "d00e3c3fb4f40d4cdac5bb96d737e330e5f692755ff13a275c1a039048d2426f",
+        "test_account_profile.py": "fc8db240fe754b73f83d655e831b6f1a15cb31228c99977c773ff8eba2ef1357"
+      },
+      "artifacts": {
+        "sdk-route-summary.json": {
+          "file": "c711eea5-5fab-455a-818c-889976bc48d3-sdk-route-summary.json",
+          "sha256": "4a6320de5fde205980dd2c20552bb098a73dd9799ee75c9b52b00f19c9629d8a",
+          "bytes": 7309
+        },
+        "coexistence-result.json": {
+          "file": "c711eea5-5fab-455a-818c-889976bc48d3-coexistence-result.json",
+          "sha256": "9698ae872580431b5a9b4bc72e1025ab1c160e886c9881238fff11be3705b155",
+          "bytes": 807
+        },
+        "private/host-process-check.json": {
+          "file": "c711eea5-5fab-455a-818c-889976bc48d3-private--host-process-check.json",
+          "sha256": "9638b42962b742f296529b4e8e9986ffa51a837db416e35dddab6ead407d6a0d",
+          "bytes": 1518
+        },
+        "private/coexistence.stdout": {
+          "file": "c711eea5-5fab-455a-818c-889976bc48d3-private--coexistence.stdout",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "private/coexistence.stderr": {
+          "file": "c711eea5-5fab-455a-818c-889976bc48d3-private--coexistence.stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      },
+      "framework_files_sha256": {
+        "api-ms-win-crt-private-l1-1-0.dll": "65e8380924c6b54147185cfd84deb0795c617b8c316d3767daa616f9fd88d6c0",
+        "ArkBootstrap.dll": "1cb0c2958cf8eb8a0e8983bd507b808b03e4cd4b4404b240215498269d6ccc4c",
+        "ArkFramework.dll": "6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1",
+        "ArkFrameworkLoader.exe": "74837c45cd530602b610be497ae4899514ec933264e0c4286a47aee047371102",
+        "ArkImGui.dll": "454519f03546c18d7ec3df80cd97209ba8979534060cc2e931c310603ef867ea",
+        "libgcc_s_seh-1.dll": "cf98e49a72ed714f7432df702a595966483090e47a84f2963cdb37a9d425c8ca",
+        "libstdc++-6.dll": "55409605490b84ee82fe0c6fea5131bc3d5bfddced287b2fd8110d791baf36f3",
+        "libwinpthread-1.dll": "f2248e71fdc86211a15dbbf6e36173c65e10176f2bb45f4845184652eca60b3b",
+        "plugins\\BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "plugins\\web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      }
+    }
+  ],
+  "client_inputs": {
+    "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+    "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+    "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+    "UnityPlayer.dll": "864f3c8169a1097c68d93ff4911fce5bc39ce2673dbbc4f7238bdb0de5dcde13",
+    "ArknightsBase.dll": "e653a4c3847d6e999549267ececaa9cdae10d0c7c74245ca7f029b8c2fa3b0f1",
+    "hgsdk.dll": "0a761f71682b48cfbed1ff322a2cc5d64e6fd5b11f0f214cb9edce474f44745b",
+    "U8SDK.dll": "b2cca3f7338d43290dbd0edbaa93b2ac73f44b1ddd43ca515a61255f0d3a7bc9",
+    "PlatformProcess.exe": "53eec9975a6ccc7a239069b06e978c43d89f7f6ad2a1872549d9c6bbf9ecbc73",
+    "QtWebEngineProcess.exe": "fa6dcf8606f2650ebbcdfa7d6ff4cfc63ca847b1d192bbadcb687a814e86bb7f",
+    "CefView/CefViewWing.exe": "b987b6f1c6b21ab2e0fc98c3f89107ff22aed5b767e47acfa45669af2bd57a0e",
+    "Arknights_Data/boot.config": "05fed2bd3653e7ddd1d72edda708164232753c522ac89c68e7b580dbea07d378",
+    "UnityPlayer.pdb": "1357f0d93f233abcd0d682b2f7c4949d86ee4268edcb45165de399a8964b3fb1",
+    "U8Data/config/config.gryph": "77faa1a6c00fefef9ca4f5dcf3417a623aae37dc60b020f4ee06d3d7ef3ab8b9",
+    "U8Data/config/config.bin": "92a34c25700d2a4bff0705c1d0953f1c7fb30766810d2b4e6d669a72678939a8",
+    "U8Data/config/u8ExtraConfig.bin": "af3e081f66ac94dcabff4e49c059ee6d20396d84685f0c5a3ba1d6cda310c45e",
+    "sdkdata/sdk_hgsdk_config.gryph": "dce545a372ad63f5ccd263bf4bbe0aea63237a66a32a1d05f523bde260e75c0f",
+    "sdkdata/sdk_hgsdk_config.bin": "68f095422e5287864af54f26d1416256e4841fa31c5f98c77d603077e65c531a"
+  },
+  "scenario_sha256": "186da9a2b0b90dc1c91816ccd297d38c9a0ce0771297a26af34f1ac872034d01",
+  "verification": {
+    "reviewed_code_head": "3041f894763dd8e08263743c825a2ed322906a4e",
+    "clean_checkout_before_checks": true,
+    "pytest_command": "python -m pytest tests/test_local_test_account_profile.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_prepare_sdk_local_policy.py tests/test_sdk_route_receipt_publication.py tests/test_sdk_route_observer.py -q --assert=plain",
+    "pytest_env": {
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"
+    },
+    "pytest_passed": 142,
+    "pytest_seconds": 25.0,
+    "host_coexistence_guard_mutation": {
+      "expected_failure_caught": true,
+      "failed": 1,
+      "passed": 1
+    },
+    "scenario_parser": {
+      "source_commit": "a2ae65f37282c9ba2d64b759ce918ecaa82be87d",
+      "exe_sha256": "6fc1829d1b72da3c034199306b538171301e2aef76d13f3c79fc6c350db7f4c5",
+      "exit_code": 0,
+      "stage": "wk_armor_5",
+      "seed": 20261203,
+      "frames": [
+        487,
+        2243
+      ]
+    },
+    "latest_published_prerelease_observed": "v1.0.0-rc.58",
+    "final_17_client_input_hashes_unchanged": true,
+    "final_existing_game_count": 0,
+    "final_owned_service_process_count": 0,
+    "ci": "not_dispatched; business acceptance blocked"
+  }
+}

@@ -27,6 +27,8 @@ from native_pc.internal_entry import HOST_NAME, HOST_PATH
 sys.path.insert(0, str(ROOT / 'tools'))
 from frida_gadget_asset import stage_gadget, gadget_metadata
 import release_notes
+from game_assets import MANIFESTS, read_snapshot
+from game_assets_update import stage_game_assets
 from windows_manifest import verify_executable_manifest
 DEFAULT_VERSION = '1.0.0-rc.60'
 UPDATE_PROTOCOL = 1
@@ -532,7 +534,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
           atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
           atomic_diagnostics=False, atomic_support_batch=None,
-          dev_label=None, test_release_notes=False):
+          dev_label=None, test_release_notes=False, game_assets_candidate=None):
     release_notes.version_key(version)
     if dev_label is not None and (not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label)):
         raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
@@ -645,7 +647,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     stage_dotnet_runtime(dotnet_root, bundle / DOTNET_BUNDLE_PATH, dotnet_version)
     for name in BACKEND:
         shutil.copy2(ROOT / name, collector / name)
-    for name in ('assets', 'vendor', 'native_pc'):
+    for name in ('vendor', 'native_pc'):
         # The separately built ArkFramework DLL belongs to its host, outside the Python worker.
         ignored = ('__pycache__', '*.pyc')
         if name == 'native_pc':
@@ -670,6 +672,12 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         # BACKEND copy that could silently omit the one batch registry.
         from native_pc.internal_entry import ATOMIC_SUPPORT_CATALOG
         check(collector / 'native_pc/atomic_support_catalog.json', digest(ATOMIC_SUPPORT_CATALOG))
+    asset_receipt = stage_game_assets(collector, previous_root=ROOT, candidate_root=game_assets_candidate)
+    icon = ROOT / 'assets/arkdps.ico'
+    if icon.is_file():
+        shutil.copy2(icon, collector / 'assets/arkdps.ico')
+    asset_report = collector / 'game-assets-build.json'
+    asset_report.write_text(json.dumps(asset_receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if with_host:
         host_path = bundle / HOST_PATH
         host_path.parent.mkdir()
@@ -795,6 +803,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if root_names != PACKAGE_ROOT:
         raise RuntimeError('Portable package root differs from the update protocol layout: '
                            + ', '.join(sorted(root_names ^ PACKAGE_ROOT)))
+    # Later product/runtime copies must not invalidate the selected asset snapshot.
+    if read_snapshot(collector, MANIFESTS[0]).version != asset_receipt['version']:
+        raise ValueError('packaged asset snapshot differs from selected version')
     manifest = dict(format=2, version=version, protocol=1, target_framework='net10.0-windows',
         dotnet_sdk=dotnet_sdk, dotnet_runtime_version=dotnet_version,
         dotnet_runtime=json.loads(runtime_config.read_text('utf-8')), head=head,
@@ -802,6 +813,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         python_source=PYTHON_URL, python_archive_sha256=PYTHON_SHA256,
         frida=FRIDA_VERSION if with_events else None, frida_wheel_sha256=FRIDA_SHA256 if with_events else None,
         native_pc_gadget=gadget_metadata() if with_events else None,
+        game_assets=dict(version=asset_receipt['version'], report='collector/game-assets-build.json'),
         files={str(p.relative_to(bundle)).replace('\\','/'):digest(p) for p in sorted(bundle.rglob('*')) if p.is_file()})
     if with_events:
         if not with_native_events:
@@ -916,7 +928,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                         raw_evidence_directory=inputs.name)
         (output / (archive.name + '.acceptance.json')).write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    result = dict(bundle=str(bundle), archive=str(archive), sha256=sha256)
+    result = dict(bundle=str(bundle), archive=str(archive), sha256=sha256,
+                  game_assets_version=asset_receipt['version'], game_assets_report=str(asset_report),
+                  game_assets_status=asset_receipt['status'], game_assets_selection=asset_receipt['selection'])
     if 'update_shared_paths' in manifest:
         update_archive = output / update_archive_name(archive.name)
         staged_update = inputs / update_archive.name
@@ -939,6 +953,11 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         write_checksum(standalone, notes_sha256)
         result.update(release_notes=str(standalone), release_notes_sha256=notes_sha256,
                       release_body=str(release_body))
+    asset_evidence = output / (archive.name + '.game-assets.json')
+    asset_evidence.write_text(json.dumps(dict(head=head, version=version, game_assets=asset_receipt,
+        archive=archive.name, sha256=sha256, update_sha256=result.get('update_sha256')),
+        ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    result['game_assets_evidence'] = str(asset_evidence)
     print(json.dumps(result,ensure_ascii=False))
     return bundle
 
@@ -977,6 +996,8 @@ def main():
     parser.add_argument('--native-hook-cache', type=Path, help='reuse pinned native hook build dependencies')
     parser.add_argument('--test-release-notes', action='store_true',
                         help='use the isolated changelog and public catalog for the 999.0.0 CI bundle')
+    parser.add_argument('--game-assets-candidate', type=Path,
+                        help='isolated snapshot from the public asset updater; invalid input falls back with a build receipt')
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
     parser.add_argument('--atomic-ledger-wire', action='store_true',
                         help='test build: run and journal the shadow atomic settlement ledger by default')
@@ -1002,6 +1023,7 @@ def main():
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
           native_hook_cache=args.native_hook_cache, test_release_notes=args.test_release_notes,
+          game_assets_candidate=args.game_assets_candidate,
           atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
           **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
           **({'atomic_shield_total': True} if args.atomic_shield_total else {}),

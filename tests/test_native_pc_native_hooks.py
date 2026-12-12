@@ -574,10 +574,12 @@ def test_process_birth_change_is_rejected_before_load(setup_probe):
     assert loaders[0].closed and not loaders[0].loaded
 
 
-def test_read_cursor_and_ack_are_idempotent_not_reconstructed(setup_probe):
+def test_read_cursor_and_ack_are_idempotent_not_reconstructed(setup_probe, monkeypatch):
     make, _, pipes = setup_probe
     probe = make()
     probe.start()
+    # This cursor test asserts an exact budget; a CI clock tick must not consume it.
+    monkeypatch.setattr(module.time, 'monotonic', lambda: 100.0)
     probe.read_baseline(2)
     assert pipes[0].calls[-1][1] == dict(timeout=5.0, after=2, through=2, baseline=True)
     assert probe.commit_events(2) is True

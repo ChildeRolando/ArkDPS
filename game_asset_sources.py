@@ -34,8 +34,8 @@ def unit_category(native_id):
     return PREFIXES.get(native_id.partition('_')[0])
 
 
-def read_source(lock):
-    """Return pinned bytes from a local copy or a known immutable upstream URL."""
+def validate_source_lock(lock):
+    """Validate shared provenance fields without reading or downloading input bytes."""
     for field in ('provider', 'revision', 'path', 'sha256', 'rights'):
         if not label(lock.get(field)):
             raise ValueError(f'missing source lock field: {field}')
@@ -45,6 +45,12 @@ def read_source(lock):
     if (not path.parts or path.is_absolute() or '..' in path.parts
             or path.as_posix() != lock['path'] or '\\' in lock['path'] or ':' in lock['path']):
         raise ValueError('invalid source path')
+
+
+def read_source(lock):
+    """Return pinned bytes from a local copy or a known immutable upstream URL."""
+    validate_source_lock(lock)
+    path = PurePosixPath(lock['path'])
     if lock.get('local_path') is not None:
         with Path(lock['local_path']).open('rb') as source:
             raw = source.read(_MAX_SOURCE_BYTES + 1)
