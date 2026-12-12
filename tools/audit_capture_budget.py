@@ -54,9 +54,11 @@ def _process(data):
     return _uint(data['pid'], 1), _uint(data['process_created_filetime'], 1)
 
 
-def _lane_id(row):
-    birth = row['thread_birth']
-    _require(row['available'] is True and isinstance(birth, str)
+def _lane_id(row, invalid='invalid_lane_row'):
+    # Sanitization intentionally strips identity and counters from rejected rows.
+    _require(type(row) is dict and row.get('available') is True, invalid)
+    birth = row.get('thread_birth')
+    _require(isinstance(birth, str)
              and birth.isascii() and birth.isdecimal() and not birth.startswith('0'), 'invalid_lane')
     return _uint(row['lane']), _uint(row['lane_generation']), _uint(row['thread_id'], 1), _uint(int(birth), 1)
 
@@ -80,7 +82,7 @@ def _snapshot(pressure):
         lanes[key] = tuple(_uint(lane[k]) for k in LANE_FIELDS), {}
     _require(lanes, 'no_active_lane')
     for cell in timer['samples']:
-        key = _lane_id(cell)
+        key = _lane_id(cell, 'invalid_sample_row')
         _require(key in lanes and _uint(cell['sample_drops']) == 0, 'sample_loss_or_wrong_lane')
         cells = lanes[key][1]
         tag = _uint(cell['hook_id']), cell['edge']
@@ -248,6 +250,27 @@ def _auxiliary(pressure, phases, start, end):
     return dict(phase_peaks_ms=maxima, reported_allocator_peak_bytes=max(memory, default=None))
 
 
+def _queue_gap(value):
+    after, through = _uint(value['after']), _uint(value['through'])
+    _require(after < through < 2**53, 'invalid_queue_gap')
+    return dict(after=after, through=through, missing_sequences=through-after)
+
+
+def _queue_reset(data):
+    old, new = data['previous_feed'], data['feed']
+    receipt = data['queue_reset']
+    _require(all(isinstance(f, str) and f for f in (old, new)) and old != new
+             and _uint(receipt['version']) == 1, 'invalid_queue_reset')
+    generation, sequence = _uint(receipt['generation'], 2), _uint(receipt['sequence'])
+    _require(max(generation, sequence) < 2**53, 'invalid_queue_reset')
+    result = dict(previous_feed=old, feed=new, generation=generation, sequence=sequence)
+    if 'queue_gap' in data:
+        gap = _queue_gap(data['queue_gap'])
+        _require(gap['through'] == sequence, 'queue_gap_mismatch')
+        result['queue_gap'] = gap
+    return result
+
+
 class _Run:
     def __init__(self):
         self.battles = defaultdict(list)
@@ -256,6 +279,9 @@ class _Run:
         self.saved = Counter()
         self.terminal = {}
         self.pressure = defaultdict(list)
+        self.recoveries = {}
+        self.resets = []
+        self.archive_gaps = defaultdict(dict)
         self.fps = defaultdict(dict)
         self.errors = []
         self.phases = []
@@ -319,6 +345,21 @@ class _Run:
                 version=drain.get('partial_damage_version'), capability=drain.get('atomic_hp_settlement_version')))
         elif kind == 'archive_ready':
             self.archives[data['battle_id']].append(data.get('event_status'))
+            segment = (data.get('metadata') or {}).get('capture_segment') or {}
+            for field in ('opening_queue_gap', 'queue_gap'):
+                if field in segment:
+                    self.archive_gaps[data['battle_id']][field] = _queue_gap(segment[field])
+        elif kind == 'event_capture_segment' and data.get('reason') == 'native_event_queue_reset':
+            self.resets.append(_queue_reset(data))
+        elif kind in ('native_source_diagnostics', 'native_source_diagnostics_checkpoint'):
+            # Rotation repeats the last source checkpoint. A recovery reply belongs
+            # to the failed epoch, even when every periodic failure_code is zero.
+            if 'queue_recovery_code' in data:
+                process, t = _process(data), _utc(data['utc'])
+                epoch, code = _uint(data['queue_epoch'], 1), _uint(data['queue_recovery_code'], 1)
+                _require(epoch < 2**53 and code <= 255, 'invalid_queue_recovery')
+                self.recoveries[process, t, epoch, code] = dict(
+                    process=process, utc=data['utc'], queue_epoch=epoch, queue_recovery_code=code)
         elif kind == 'history_saved' and data.get('written') is True:
             self.saved[data['battle_id']] += 1
         elif kind == 'capture_health':
@@ -384,14 +425,25 @@ class _Run:
         rows = [(t, kind, d) for t, kind, d in self.pressure[process] if start <= t <= end]
         timings = [(t, d) for t, kind, d in rows if kind == 'native_performance_timing']
         pressure = [d['async_capture'] for _, _, d in rows]
+        codes = sorted({code for pid, t, _, code in self.recoveries if pid == process and start <= t <= end})
+        gaps = self.archive_gaps[battle]
+        if codes:
+            issues.append('queue_recovery')
+        if gaps:
+            issues.append('queue_reset')
         try:
             _require(first['errors'] == last['errors'], 'invalid_capture_rows')
             _require('discontinuous_lifecycle' not in issues, 'discontinuous_lifecycle')
             _require('mixed_or_unverified_profile' not in issues, 'mixed_or_unverified_profile')
+            _require(not codes, 'queue_recovery')
             _require(all(p.get('available') is True and _uint(p['failure_code']) == 0
                          and not p.get('queue_failure') for p in pressure), 'queue_failure')
             _require(len({p['queue_epoch'] for p in pressure}) <= 1, 'queue_reset')
             budget = measure(timings, start, end)
+            # A reset may fall entirely between two sample windows. Retain
+            # measured work and stronger failures, never certify a partial span.
+            if gaps and budget['status'] == 'within_budget':
+                budget.update(status='insufficient_evidence', reason='queue_reset')
         except (KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
             budget = dict(status='insufficient_evidence', reason=str(exc))
         if budget['status'] != 'within_budget':
@@ -403,7 +455,7 @@ class _Run:
                     health=dict(stale=stale, recovered=len(recoveries), max_reported_gap_ms=max(recoveries, default=None),
                                 max_observation_interval_s=gap,
                                 reported_excess_ms=sum(max(0, age - 2000) for age in recoveries)),
-                    queue=dict(snapshots=len(pressure),
+                    queue=dict(snapshots=len(pressure), recovery_codes=codes, **gaps,
                                max_pending=max((p['captured_prefix_lag_records'] for p in pressure
                                                 if 'captured_prefix_lag_records' in p), default=None),
                                max_unpublished=max((p['processed_ticket'] - p['published_ticket'] for p in pressure
@@ -434,8 +486,11 @@ def audit(runtime, supplements=(), run_id=None):
         warnings.append('no detailed combat samples, enable debug logging for native PC capture')
     if skipped:
         warnings.append('headerless parts excluded')
+    if logs.recoveries or logs.resets:
+        warnings.append('native queue recovery or reset observed, including outside combat sample windows')
     return dict(schema=1, run_id=run, build=head, measurement='sampled_capture_only',
                 requires_independent_review=True,
+                queue_recoveries=list(logs.recoveries.values()), queue_resets=logs.resets,
                 limits=dict(mean_ms_s=MEAN_LIMIT, peak_ms_s=BURST_LIMIT, peak_span_s=BURST_SECONDS),
                 warnings=warnings, invalid_rows=logs.invalid, skipped=skipped, segments=segments, sha256=hashes)
 

@@ -195,6 +195,59 @@ def test_wrong_run_or_build_or_conflicting_duplicate_cannot_join(tmp_path):
         audit.audit(tmp_path, run_id='desk')
 
 
+@pytest.mark.parametrize('field,reason', [('lane_metrics', 'invalid_lane_row'),
+                                          ('samples', 'invalid_sample_row')])
+def test_sanitized_placeholder_is_a_missing_row_not_a_missing_birth(tmp_path, field, reason):
+    records = list(combat((8, 5)))
+    capture = records[7][1]['async_capture']
+    rows = capture[field] if field == 'lane_metrics' else capture['callback_timing'][field]
+    rows.append(dict(available=False, reason=reason))
+    journal(tmp_path, records)
+    segment, = audit.audit(tmp_path)['segments']
+    assert segment['budget'] == dict(status='insufficient_evidence', reason=reason)
+
+
+def test_recovery_reply_blocks_budget_even_when_periodic_counters_are_clean(tmp_path):
+    data = dict(**INSTANCE, utc=utc(3), queue_epoch=1, queue_recovery_code=4)
+    records = list(combat()) + [('native_source_diagnostics', data),
+                                ('native_source_diagnostics_checkpoint', data),
+                                ('native_source_diagnostics', dict(data, process_created_filetime=457,
+                                                                   queue_recovery_code=10))]
+    journal(tmp_path, records)
+    report = audit.audit(tmp_path)
+    assert len(report['queue_recoveries']) == 2
+    assert report['warnings']
+    segment, = report['segments']
+    assert segment['queue']['recovery_codes'] == [4]
+    assert segment['budget'] == dict(status='insufficient_evidence', reason='queue_recovery')
+
+
+@pytest.mark.parametrize('key', ['opening_queue_gap', 'queue_gap'])
+def test_reset_between_combat_samples_retains_gap_without_misattributing_cause(tmp_path, key):
+    gap = dict(after=130973, through=147362)
+    before, after = ('feed', 'next') if key == 'queue_gap' else ('prior', 'feed')
+    boundary = dict(reason='native_event_queue_reset', previous_feed=before, feed=after,
+                    queue_reset=dict(version=1, generation=3, sequence=147362), queue_gap=gap)
+    report_time = 30 if key == 'queue_gap' else -30
+    recovery = dict(**INSTANCE, utc=utc(report_time), queue_epoch=2, queue_recovery_code=10)
+    reset = [('native_source_diagnostics_checkpoint', recovery), ('event_capture_segment', boundary)]
+    records = list(combat()) + reset if key == 'queue_gap' else reset + list(combat())
+    records.append(('archive_ready', dict(battle_id='feed:1', event_status='gap',
+                                          metadata=dict(capture_segment={key: gap}))))
+    journal(tmp_path, records)
+    report = audit.audit(tmp_path)
+    recovery, = report['queue_recoveries']
+    assert recovery['queue_recovery_code'] == 10 and recovery['queue_epoch'] == 2
+    receipt, = report['queue_resets']
+    assert receipt['previous_feed'] == before and receipt['feed'] == after
+    assert receipt['queue_gap'] == dict(gap, missing_sequences=16389)
+    segment, = report['segments']
+    assert segment['queue']['recovery_codes'] == []
+    assert segment['queue'][key] == receipt['queue_gap']
+    assert 'queue_reset' in segment['review']
+    assert segment['budget']['status'] == 'insufficient_evidence'
+
+
 def test_incomplete_recording_cannot_pass_on_quiet_segments(tmp_path):
     records = list(combat())
     records.pop(4)

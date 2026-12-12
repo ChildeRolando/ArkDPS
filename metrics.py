@@ -144,7 +144,8 @@ _ASYNC_HOOK_LABELS = frozenset((
     'Character.SwitchToSkillState', 'Character.OnSkillCastSucceed', 'Character.OnToggleSkillStart',
     'Character.OnSkillRetriggered', 'Character.OnSkillFinish', 'Character.SwitchOutFromSkillState',
     'Character.OnAfterSkill', 'BattleController.OnCharacterFinished', 'Buff.OnTakeDamage',
-    'BlockDamage._AssignDynamicVar', 'BattleFormula.CalculateDamage', 'BattleFormula.CalculateDamageNoEvent',
+    'BlockDamage.Execute', 'BlockDamage._AssignDynamicVar',
+    'BattleFormula.CalculateDamage', 'BattleFormula.CalculateDamageNoEvent',
     'BattleFormula.CalculateDamageInternal', 'AttackInfo.GetFinalAtk',
     'Modifier.NewDamageModifierAfterCalculate', 'BattleController.set_state',
     'BattleController.Destroy', 'BattleController.ClearRunTimeData'))

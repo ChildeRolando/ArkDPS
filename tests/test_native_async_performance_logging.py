@@ -361,6 +361,20 @@ def test_invalid_callback_sample_is_unavailable(change):
     assert clean(raw)['callback_timing']['samples'] == [dict(available=False, reason='invalid_sample_row')]
 
 
+def test_shield_execute_keeps_both_timing_edges_through_journal_sanitization():
+    raw = raw_async()
+    samples = raw['callback_timing']['samples']
+    samples.extend(dict(samples[0], hook_id=12, hook='BlockDamage.Execute', edge=edge)
+                   for edge in ('entry', 'leave'))
+    samples.append(dict(samples[0], hook_id=13, hook='BlockDamage.Execute.extra'))
+    # Timing passes through both the observer and the desktop logger.
+    sanitized = clean(clean(raw))['callback_timing']['samples']
+    for index, edge in enumerate(('entry', 'leave'), 1):
+        assert sanitized[index] == dict(samples[index], available=True, thread_id=200,
+                                        thread_birth='133700000000000001')
+    assert sanitized[-1] == dict(available=False, reason='invalid_sample_row')
+
+
 def test_unknown_residency_and_unsampled_age_remain_null():
     raw = raw_async(); lane = raw['lane_metrics'][0]
     lane.update(captured_records=17, counter_snapshot_consistent=False, resident_records_approx=None,
