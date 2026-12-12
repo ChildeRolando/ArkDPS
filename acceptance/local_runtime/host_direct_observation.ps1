@@ -201,6 +201,39 @@ function Get-ObservationOutcome([string]$LoopOutcome, [bool]$RootExited) {
     return 'observation_deadline'
 }
 
+function Get-ProcessExitStatus($Receipt) {
+    # Job accounting proves reclamation, never the absence of a crash. Keep
+    # the native exit records and forced-stop flag distinct from helper exits.
+    $reclaimed = $Receipt.root_only_stop -eq 'exit_confirmed' -and
+        $Receipt.Contains('process_start_coverage') -and $Receipt.process_start_coverage -and
+        $Receipt.process_start_coverage.complete -eq $true
+    if ($Receipt.Contains('unresolved_descendants') -and $Receipt.unresolved_descendants.Count) { $reclaimed = $false }
+    $forcedKnown = $Receipt.Contains('forced_root_termination') -and $Receipt.forced_root_termination -is [bool]
+    $forced = $forcedKnown -and $Receipt.forced_root_termination
+    $known = $forcedKnown -and $Receipt.Contains('root') -and $null -ne $Receipt.root -and
+        $Receipt.Contains('processes') -and $Receipt.processes -is [array] -and -not $Receipt.Contains('readback_error')
+    $abnormal = @()
+    $records = @()
+    if ($Receipt.Contains('root') -and $Receipt.root) { $records += $Receipt.root }
+    if ($Receipt.Contains('processes')) { $records += @($Receipt.processes) }
+    for ($i = 0; $i -lt $records.Count; $i++) {
+        if ($null -eq $records[$i]) { $known = $false; continue }
+        $properties = ([pscustomobject]$records[$i]).PSObject.Properties
+        $code = $properties['exit_code_hex']
+        $processId = $properties['pid']
+        if (-not $code -or -not $processId -or $code.Value -cnotmatch '^0x[0-9A-Fa-f]{8}$') { $known = $false; continue }
+        # StopRoot deliberately uses exit=1; that is forced, not lossless.
+        if ($code.Value -ine '0x00000000' -and -not ($i -eq 0 -and $forced -and $code.Value -ieq '0x00000001')) {
+            $abnormal += @{ pid = $processId.Value; exit_code_hex = $code.Value }
+        }
+    }
+    $status = if ($abnormal.Count) { 'abnormal_exit' }
+              elseif (-not $known -or -not $records.Count -or -not $reclaimed) { 'exit_unverified' }
+              elseif ($forced) { 'forced_stop' } else { 'clean_exit' }
+    [ordered]@{ status = $status; reclamation_confirmed = [bool]$reclaimed
+        lossless_exit_verified = ($status -eq 'clean_exit'); abnormal_processes = $abnormal }
+}
+
 function Get-ObservationExitCode($Receipt) {
     if ($Receipt.root_only_stop -eq 'exit_unconfirmed' -or $Receipt.first_error.Count -or
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
@@ -212,6 +245,9 @@ function Get-ObservationExitCode($Receipt) {
     if ($Receipt.Contains('unregistered_descendants') -and $Receipt.unregistered_descendants.Count) { return 1 }
     if (-not $Receipt.Contains('process_start_coverage') -or -not $Receipt.process_start_coverage -or
         $Receipt.process_start_coverage.complete -ne $true) { return 1 }
+    $shutdown = Get-ProcessExitStatus $Receipt
+    if ($shutdown.status -eq 'abnormal_exit' -or
+        ($Receipt.Contains('coexistence_controller_exit') -and -not $shutdown.lossless_exit_verified)) { return 1 }
     return 0
 }
 
@@ -641,6 +677,9 @@ $receipt = [ordered]@{ run_id = $plan.run_id; outcome = 'setup_failed'; runtime_
         coverage = 'Sampled IPv4/IPv6 TCP peers by live retained handle. UDP/DNS, shared services and between-sample traffic are unknown.'
         ipv4_reads = 0; ipv6_reads = 0; errors = @{}; targets = @()
     } }
+if ($sdkRoute) {
+    $receipt.network.coverage = 'Host TCP peers not sampled in SDK route mode. Other external targets, UDP/DNS and shared-service traffic are unknown.'
+}
 $owned = @{}
 $issues = @{}
 $unregistered = @{}
@@ -875,6 +914,7 @@ try {
     $receipt.modules = $modules
     $receipt.unresolved_descendants = Convert-PidIssues $issues
     $receipt.unregistered_descendants = Convert-PidIssues $unregistered
+    $receipt['process_shutdown'] = Get-ProcessExitStatus $receipt
     $receipt.network.targets = @($targets.Values)
     try {
         if (Test-Path -LiteralPath $log -PathType Leaf) { $receipt.unity_log_bytes = (Get-Item -LiteralPath $log).Length }
@@ -925,6 +965,7 @@ try {
                 root = $receipt.root; root_only_stop = $receipt.root_only_stop
                 unresolved_descendants = $receipt.unresolved_descendants
                 unregistered_descendants = $receipt.unregistered_descendants
+                process_shutdown = (Get-ProcessExitStatus $receipt)
                 process_start_coverage = $receipt.process_start_coverage; exit_code = (Get-ObservationExitCode $receipt) })
             if (-not $sdkController.WaitForExit(40000)) {
                 $sdkController.Kill()

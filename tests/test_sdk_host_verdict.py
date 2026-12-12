@@ -24,7 +24,7 @@ Set-StrictMode -Version Latest
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw 'owner parse error' }
-foreach ($name in @('Get-ObservationExitCode','Convert-PidIssues','Write-Receipt','Get-Failure','Assert-FileHash','Assert-PlainPath','Get-AllowedChildImages','Find-Children','Receive-ProcessStarts','Complete-ProcessStarts')) {
+foreach ($name in @('Get-ProcessExitStatus','Get-ObservationExitCode','Convert-PidIssues','Write-Receipt','Get-Failure','Assert-FileHash','Assert-PlainPath','Get-AllowedChildImages','Find-Children','Receive-ProcessStarts','Complete-ProcessStarts')) {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -82,10 +82,96 @@ def test_coexistence_failure_cannot_inherit_sdk_success(tmp_path, exit_code):
     result = owner_script(tmp_path, '''
 $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=0
     coexistence_controller_exit=''' + str(exit_code) + '''
+    root=@{pid=1; exit_code_hex='0x00000000'}; processes=@(); forced_root_termination=$false
     process_start_coverage=@{complete=$true}}
 @{host_exit=(Get-ObservationExitCode $receipt)} | ConvertTo-Json -Compress
 ''')
     assert result['host_exit'] == int(exit_code != 0)
+
+
+@pytest.mark.parametrize('coexistence', [False, True])
+def test_sdk_access_violation_cannot_inherit_zero_controller_exits(tmp_path, coexistence):
+    result = owner_script(tmp_path, '''
+$receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); sdk_route_controller_exit=0
+    forced_root_termination=$true; root=@{pid=55412; exit_code_hex='0x00000001'}
+    processes=@(@{pid=12484; exit_code_hex='0xC0000005'})
+    process_start_coverage=@{complete=$true}}
+''' + ("$receipt['coexistence_controller_exit']=0\n" if coexistence else '') + '''
+@{host_exit=(Get-ObservationExitCode $receipt)} | ConvertTo-Json -Compress
+''')
+    assert result['host_exit'] == 1
+
+
+@pytest.mark.parametrize('fault', [None, 'sdk_crash', 'grandchild_crash', 'root_crash', 'forced',
+                                 'missing_code', 'missing_forced', 'missing_children', 'null_children',
+                                 'missing_root', 'empty_root', 'readback_error', 'unresolved', 'active'])
+def test_reclaimed_processes_do_not_prove_lossless_coexistence_exit(tmp_path, fault):
+    receipt = {'root_only_stop': 'exit_confirmed', 'first_error': [],
+               'sdk_route_controller_exit': 0, 'coexistence_controller_exit': 0,
+               'forced_root_termination': False,
+               'root': {'pid': 1, 'exit_code_hex': '0x00000000'},
+               'processes': [{'pid': 2, 'exit_code_hex': '0x00000000'}],
+               'process_start_coverage': {'complete': True}}
+    if fault == 'sdk_crash': receipt['processes'][0]['exit_code_hex'] = '0xC0000005'
+    if fault == 'grandchild_crash': receipt['processes'].append({'pid': 3, 'exit_code_hex': '0xC0000005'})
+    if fault == 'root_crash': receipt['root']['exit_code_hex'] = '0xC0000005'
+    if fault == 'forced':
+        receipt['forced_root_termination'] = True
+        receipt['root']['exit_code_hex'] = '0x00000001'
+    if fault == 'missing_code': del receipt['processes'][0]['exit_code_hex']
+    if fault == 'missing_forced': del receipt['forced_root_termination']
+    if fault == 'missing_children': del receipt['processes']
+    if fault == 'null_children': receipt['processes'] = None
+    if fault == 'missing_root': del receipt['root']
+    if fault == 'empty_root': receipt['root'] = {}
+    if fault == 'readback_error': receipt['readback_error'] = ['failed to read process exits']
+    if fault == 'unresolved': receipt['unresolved_descendants'] = {'3': 'process_start_parent_unresolved'}
+    if fault == 'active': receipt['process_start_coverage']['complete'] = False
+    (tmp_path / 'exit-input.json').write_text(json.dumps(receipt), encoding='utf-8')
+    result = owner_script(tmp_path, '''
+$inputReceipt=Get-Content (Join-Path $RunRoot 'exit-input.json') -Raw | ConvertFrom-Json
+$receipt=[ordered]@{}
+foreach ($p in $inputReceipt.PSObject.Properties) {$receipt[$p.Name]=$p.Value}
+if ($receipt.Contains('unresolved_descendants')) {
+    # Restore the original owner's map type after ConvertFrom-Json.
+    $issues=@{}
+    foreach ($p in $receipt.unresolved_descendants.PSObject.Properties) {$issues[$p.Name]=$p.Value}
+    $receipt.unresolved_descendants=$issues
+}
+@{host_exit=(Get-ObservationExitCode $receipt); shutdown=(Get-ProcessExitStatus $receipt)} |
+    ConvertTo-Json -Depth 8 -Compress
+''')
+    assert result['host_exit'] == int(fault is not None), result
+    assert result['shutdown']['lossless_exit_verified'] is (fault is None), result
+    assert result['shutdown']['reclamation_confirmed'] is (fault not in ('active', 'unresolved')), result
+    if fault in ('sdk_crash', 'grandchild_crash', 'root_crash'):
+        assert result['shutdown']['status'] == 'abnormal_exit', result
+
+
+def test_original_ark39_exit_records_fail_even_with_successful_helpers(tmp_path):
+    evidence = json.loads((SOURCE.parent / 'evidence/ark39-m1-coexistence-20261212.json').read_text(encoding='utf-8'))
+    for run in evidence['runs']:
+        # Public projection of the two original native-handle receipts, not a
+        # new game run. Keep the original host exit=0 alongside the new verdict.
+        process_exit = run['process_exit']
+        receipt = {'root_only_stop': 'exit_confirmed', 'first_error': [],
+                   'sdk_route_controller_exit': 0, 'coexistence_controller_exit': 0,
+                   'forced_root_termination': process_exit['forced_root_termination'],
+                   'root': process_exit['root'], 'processes': process_exit['children'],
+                   'process_start_coverage': {'complete': True}}
+        (tmp_path / 'exit-input.json').write_text(json.dumps(receipt), encoding='utf-8')
+        result = owner_script(tmp_path, '''
+$inputReceipt=Get-Content (Join-Path $RunRoot 'exit-input.json') -Raw | ConvertFrom-Json
+$receipt=[ordered]@{}
+foreach ($p in $inputReceipt.PSObject.Properties) {$receipt[$p.Name]=$p.Value}
+@{host_exit=(Get-ObservationExitCode $receipt); shutdown=(Get-ProcessExitStatus $receipt)} |
+    ConvertTo-Json -Depth 8 -Compress
+''')
+        assert process_exit['original_host_exit_code'] == 0
+        assert result['host_exit'] == process_exit['replayed_host_exit_code'] == 1, result
+        assert result['shutdown'] == process_exit['assessment'], result
+    assert evidence['coexistence_go'] is False
+    assert evidence['go_configurations'] == []
 
 
 @pytest.mark.parametrize('timeout,confirmed,publish_failure', [

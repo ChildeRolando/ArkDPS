@@ -4,7 +4,7 @@
 
 ## ARK-39 当前 SK-5 共存配置（2026-12-12）
 
-当前有两个**真实客户端沙箱 go 配置**：`BetterBattle.dll + web_bridge.dll`，以及再加 `damage_meter.dll`。两组均为独立新出生客户端，自动完成本地登录、部署、命中、退场、再开一局、两份独立归档和自有进程回收。当前证据由 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json` 持有；12 月 10 日的 no-go 和第 6 轮 BLOCKED 保留为历史，不能抹去原失败，也不再作为当前唯一结论。本票仍须由原 Review Loop 独立验收，ARK-41 仅在本票 Done 后消费匹配指纹的这两个配置。
+当前已证明两组的**生产采集与沙箱复位**：`BetterBattle.dll + web_bridge.dll`，以及再加 `damage_meter.dll`。两组均为独立新出生客户端，自动完成本地登录、部署、命中、退场、再开一局、两份独立归档和自有进程回收。但两组根进程均被强制结束，SDK 子进程均异常退出，无损退出验收未满足；整体共存结论为 **no-go**，`coexistence_go=false`、`go_configurations=[]`，暂不授予 ARK-41 执行能力。当前证据由 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json` 持有；12 月 10 日的 no-go 和第 6 轮 BLOCKED 保留为历史。补齐无损退出证据后，仍须由原 Review Loop 独立验收，再由下游核对 Done 与适用配置。
 
 | 自动组合 | 新根 PID / FILETIME 出生 | 两局首次伤害发布帧 | 各局最终 ArkPie / BetterBattle 伤害 |
 | --- | --- | --- | --- |
@@ -68,11 +68,24 @@ python -B -m acceptance.local_runtime.prepare_sdk_route --local-service $localSe
 
 manifest-only 路径接受当前客户端缓存清单 SHA `7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23`，公布资源版本 `26-12-04-09-50-50-85827892`；未知摘要或与 JSON versionId 不一致都拒绝。它不能与资源 overlay 参数混用，也没有放宽旧版 overlay 的独立校验。该配置依赖已有本机缓存，普通宿主网络存在，不能扩称完全离线。
 
+实际本地服务目标由各轮服务回执、冻结路由及访问日志交叉核对：minimal 为 `http://127.0.0.1:29001`，statistics 为 `http://127.0.0.1:40228`。各自的 gs 为该 origin，u8 为 `/u8`，Windows 版本为 `/config/prod/official/Windows/version`，资源为 `/assetbundle/official`。两组各在根进程存活窗口内记录了 HTTP 200 的 POST `/account/login` ×2、`/account/syncData` ×2、`/account/syncStatus` ×3、`/user/checkIn` ×1；按本轮 SDK 消费证据关联到相应客户端。公布路由不证明每项资源都被请求。脱敏证据仅保存固定路径和计数，不导出查询参数、请求正文或账号。
+
+两份原宿主回执的 `network.ipv4_reads=0`、`ipv6_reads=0`、`targets=[]`，因为 SDK 路径没有执行宿主 TCP 采样。原 `coverage` 文案描述采样方法，不能作为已采样的证明。**本轮宿主 TCP 对端未采样，其余外联目标未知**；UDP/DNS、共享服务与采样间流量也未覆盖。上述回环服务事实不能推出无其他外联或断网能力。新回执明确标记此观察范围，原始日志保持不变。
+
 本轮交付只读已有实机记录，没有再启动游戏、申请 UAC 或操纵桌面。完整账号、私有服务日志、产品备份和原始抓包仍留本机，只提交脱敏事实和摘要。交接包的双击入口仅做过预检；通过证据来自已记录的批次执行器，不能伪称从整理后的入口重跑过实机。
 
-边界与稳定性：只计 `assisted=false` 的上述两组；人工辅助的 `1ff7824c` 保留为诊断对照，不计自动通过。最后四次尝试仍包含 SDK 启动取消/根退出和 Framework 就绪前早退，证明共存可行但不能保证一次冷启动成功。早期 `d8f68b79` 遗留 SDK 子进程的失败回执不改写，独立清理记录确认 PID45352、子进程及对应监听已消失。成功两组的采集线程正常停止、两份历史齐备、控制器均退出0、Job 通知/累计/已确认数均为2、活跃数为0；这是本次观测窗口的数据和回收证据，不能推广为所有关卡无丢失或游戏自然停机。
+边界与稳定性：只计 `assisted=false` 的上述两组；人工辅助的 `1ff7824c` 保留为诊断对照，不计自动采集与复位证明。最后四次尝试仍包含 SDK 启动取消/根退出和 Framework 就绪前早退，不能保证一次冷启动成功。早期 `d8f68b79` 遗留 SDK 子进程的失败回执不改写，独立清理记录确认 PID45352、子进程及对应监听已消失。两组的采集线程正常停止、两份历史齐备、控制器均退出0、Job 通知/累计/已确认数均为2、活跃数为0；这些分别证明数据保留、辅助进程完成与进程回收，不证明无损退出。
 
-BetterBattle 的 FinishGame 改写仍然存在：两次沙箱离场/复位通过，`normal_terminal=unverified`，没有验证正式结算、完全断网、卫戍或 Frida 后端。两组第二局归档的 `initial_boundary` 均为空，`initial_boundary_diagnostics.last_rejection=events_precede_initial_boundary`；首采样可能在帧3/4，不能从当前伤害一致推定每局具备严格零帧前缀。证据保存了各局初始边界与最终计数/ACK状态，ARK-41 必须继续按原门禁核验，不能把本次共存 go 当成完整场景覆盖通过。ArkPie 与 BetterBattle 数值相同只是本次可见采样的交叉核对，两者部分共享游戏伤害来源，不能充当独立金额正确性证明。第二局退场异步执行，statistics 的306是两次攻击的累计值，连续快照不能相加。严格完整闭环、更多轮次和冷启动可靠性继续由下游分别验证。
+| 组合 | 根进程结束方式 / 退出码 | SDK 子进程 / 退出码 | 退出结论 |
+| --- | --- | --- | --- |
+| minimal | owner 保留启动句柄调用 StopRoot，`forced_root_termination=true` / `0x00000001` | PlatformProcess.exe，PID12484 / `0xC0000005` | 回收已确认，无损退出未验证 |
+| statistics | owner 保留启动句柄调用 StopRoot，`forced_root_termination=true` / `0x00000001` | PlatformProcess.exe，PID20652 / `0xC0000005` | 回收已确认，无损退出未验证 |
+
+owner 未向这两个 SDK 子进程请求终止；访问冲突发生在强制结束根进程之后，原因及插件归属尚不明确。原 `host-process-check.json` 的退出码0和原 `runtime_ready=true` 保留为历史值。修复后的 `Get-ObservationExitCode` 重放两份原记录均返回1：任何已知异常进程退出不能继承控制器的0；共存运行还必须有根和全部已观察子进程的完整零退出码、非强制结束及完整进程回收，才允许成功。新的 `process_shutdown` 同时报告 `status`、`reclamation_confirmed`、`lossless_exit_verified` 与异常 PID/退出码。普通 SDK 的有界强制收尾仍单独记录为 `forced_stop`，不授予无损退出；已知子进程崩溃同样失败。
+
+当前首个未满足边界是无损退出。下一最小实验应先定位固定客户端支持的正常退出入口与时序，在自有非游戏 Host 核验退出观测，再为两个插件组合各安排一次有明确退出路径差异的新计划观察。保留本次失败，不重复相同强制终止组合或延长超时。本次返修只重放原记录，没有新增实机退出证明。
+
+BetterBattle 的 FinishGame 改写仍然存在：两次沙箱离场/复位通过，`normal_terminal=unverified`，没有验证正式结算、完全断网、卫戍或 Frida 后端。两组第二局归档的 `initial_boundary` 均为空，`initial_boundary_diagnostics.last_rejection=events_precede_initial_boundary`；首采样可能在帧3/4，不能从当前伤害一致推定每局具备严格零帧前缀。证据保存了各局初始边界与最终计数/ACK状态，ARK-41 必须继续按原门禁核验，不能把本次采集与复位事实当成整体共存或完整场景覆盖通过。ArkPie 与 BetterBattle 数值相同只是本次可见采样的交叉核对，两者部分共享游戏伤害来源，不能充当独立金额正确性证明。第二局退场异步执行，statistics 的306是两次攻击的累计值，连续快照不能相加。严格完整闭环、更多轮次和冷启动可靠性继续由下游分别验证。
 
 ## ARK-39 历史本地账号与 no-go 记录（2026-12-10）
 

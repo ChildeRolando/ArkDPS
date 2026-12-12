@@ -21,7 +21,7 @@
 - [HP 叶子事实组研究合同](native-hp-leaf-facts-contract.md) — 已移出产品装配的研究原型、原断言与未完成边界。
 
 - [官服 PC Frida 生命周期与恢复约束](native-pc-frida-state-machine.md) — 状态转换、资源所有权、请求世代与覆盖验证。
-- [ARK-39 Framework 历史支持草稿（已撤回）](ark39-framework-support-draft.md) — 保留原 no-go 与 Host 控制；12月12日同 pin 的实机共存证据已补齐，未发送咨询。
+- [ARK-39 Framework 历史支持草稿（已撤回）](ark39-framework-support-draft.md) — 保留原启动失败与 Host 控制；12月12日已证实采集与沙箱复位，无损退出仍未通过，未发送咨询。
 
 - [单局战斗事件与计算要素挖掘](battle-event-research.md) — 当前采集边界、公开线索、事件矩阵和验证顺序。
 - [实机实验手册：MAA 作业、关卡路线与守门](experiment-playbook.md) — 怎么选图、查路线、写作业、守门和判定。
@@ -35,7 +35,7 @@
 
 - [官服 PC 采集预研](native-pc-research.md) — CE-5 演习的日志与只读访问结果、复现命令和剩余验证项。
 - [官服 PC 只读适配可行性报告](native-pc-feasibility.md) — 与 MuMu 的能力差距、实机证据与验收条件。
-- [官服 PC 实机验收手册](native-pc-player-test-guide.md) — 当前 ARK-39 双配置 SK-5 沙箱 go、固定输入/启动与复核边界，以及其他玩家实验。
+- [官服 PC 实机验收手册](native-pc-player-test-guide.md) — ARK-39 双配置 SK-5 采集与复位实证、退出异常 no-go、实际回环目标及观察边界，以及其他玩家实验。
 - [同类 DPS 工具架构调研](dps-tool-prior-art.md) — Details!/Skada/ACT/Deucalion/ArcDPS 的可借鉴设计与 ArkDPS 差距。
 
 ## 发布

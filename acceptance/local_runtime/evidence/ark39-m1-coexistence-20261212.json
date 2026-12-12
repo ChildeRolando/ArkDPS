@@ -191,6 +191,92 @@
         "requested": 20261203,
         "applied_confirmations": 2,
         "framework_log_sha256": "11bd57e863ad6e5e42747ee367c092fbdfcac981e10f70e14d7d549f24505ed3"
+      },
+      "process_exit": {
+        "forced_root_termination": true,
+        "root_termination_method": "owner StopRoot via retained launch handle",
+        "child_termination_requested": false,
+        "root": {
+          "pid": 55412,
+          "parent_pid": 0,
+          "birth_filetime": 134415623987078441,
+          "exit_filetime": 134415625098879008,
+          "exit_code_hex": "0x00000001",
+          "image_name": "Arknights.exe"
+        },
+        "children": [
+          {
+            "pid": 12484,
+            "parent_pid": 55412,
+            "birth_filetime": 134415624100907145,
+            "exit_filetime": 134415625102374204,
+            "exit_code_hex": "0xC0000005",
+            "image_name": "PlatformProcess.exe"
+          }
+        ],
+        "original_host_exit_code": 0,
+        "replayed_host_exit_code": 1,
+        "assessment": {
+          "status": "abnormal_exit",
+          "reclamation_confirmed": true,
+          "lossless_exit_verified": false,
+          "abnormal_processes": [
+            {
+              "exit_code_hex": "0xC0000005",
+              "pid": 12484
+            }
+          ]
+        },
+        "cause": "SDK access violation observed after forced root stop; cause and plugin attribution unknown"
+      },
+      "network_observation": {
+        "local_service_origin": "http://127.0.0.1:29001",
+        "advertised_core_targets": {
+          "gs": "http://127.0.0.1:29001",
+          "u8": "http://127.0.0.1:29001/u8",
+          "hv": "http://127.0.0.1:29001/config/prod/official/{0}/version",
+          "hu": "http://127.0.0.1:29001/assetbundle/official"
+        },
+        "local_service_pid": 51548,
+        "local_service_birth_utc": "2026-12-12T15:14:23.081476+00:00",
+        "requests_within_root_lifetime": [
+          {
+            "method": "POST",
+            "path": "/account/login",
+            "http_status": 200,
+            "count": 2
+          },
+          {
+            "method": "POST",
+            "path": "/account/syncData",
+            "http_status": 200,
+            "count": 2
+          },
+          {
+            "method": "POST",
+            "path": "/account/syncStatus",
+            "http_status": 200,
+            "count": 3
+          },
+          {
+            "method": "POST",
+            "path": "/user/checkIn",
+            "http_status": 200,
+            "count": 1
+          }
+        ],
+        "request_scope": "Service access log during this root lifetime; correlated with existing same-run SDK consumption. Advertised routes do not prove every resource was fetched.",
+        "host_tcp_sampling": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0,
+          "targets": [],
+          "status": "not_sampled_sdk_route_branch"
+        },
+        "other_external_targets": "unknown; no host TCP peer samples; UDP/DNS, shared services and between-sample traffic unobserved",
+        "source_sha256": {
+          "service-receipt.json": "4329ac7a0a1f8b52982ff6d4d23d36fb81647df478fb8199dbc4e1e732328e01",
+          "private/first-hop-access.log": "b6c8024dc7310c40d9fd5b7aceeafeafc617871bb6fb087485f44cb39a857bcb"
+        }
       }
     },
     {
@@ -385,51 +471,104 @@
         "requested": 20261203,
         "applied_confirmations": 2,
         "framework_log_sha256": "2be0325877773cdec6582536ac4723a79e34c078318b4711fd871c543c1d515b"
+      },
+      "process_exit": {
+        "forced_root_termination": true,
+        "root_termination_method": "owner StopRoot via retained launch handle",
+        "child_termination_requested": false,
+        "root": {
+          "pid": 6164,
+          "parent_pid": 0,
+          "birth_filetime": 134415622640007511,
+          "exit_filetime": 134415623757766921,
+          "exit_code_hex": "0x00000001",
+          "image_name": "Arknights.exe"
+        },
+        "children": [
+          {
+            "pid": 20652,
+            "parent_pid": 6164,
+            "birth_filetime": 134415622756966710,
+            "exit_filetime": 134415623761109946,
+            "exit_code_hex": "0xC0000005",
+            "image_name": "PlatformProcess.exe"
+          }
+        ],
+        "original_host_exit_code": 0,
+        "replayed_host_exit_code": 1,
+        "assessment": {
+          "status": "abnormal_exit",
+          "reclamation_confirmed": true,
+          "lossless_exit_verified": false,
+          "abnormal_processes": [
+            {
+              "exit_code_hex": "0xC0000005",
+              "pid": 20652
+            }
+          ]
+        },
+        "cause": "SDK access violation observed after forced root stop; cause and plugin attribution unknown"
+      },
+      "network_observation": {
+        "local_service_origin": "http://127.0.0.1:40228",
+        "advertised_core_targets": {
+          "gs": "http://127.0.0.1:40228",
+          "u8": "http://127.0.0.1:40228/u8",
+          "hv": "http://127.0.0.1:40228/config/prod/official/{0}/version",
+          "hu": "http://127.0.0.1:40228/assetbundle/official"
+        },
+        "local_service_pid": 47100,
+        "local_service_birth_utc": "2026-12-12T15:13:51.496202+00:00",
+        "requests_within_root_lifetime": [
+          {
+            "method": "POST",
+            "path": "/account/login",
+            "http_status": 200,
+            "count": 2
+          },
+          {
+            "method": "POST",
+            "path": "/account/syncData",
+            "http_status": 200,
+            "count": 2
+          },
+          {
+            "method": "POST",
+            "path": "/account/syncStatus",
+            "http_status": 200,
+            "count": 3
+          },
+          {
+            "method": "POST",
+            "path": "/user/checkIn",
+            "http_status": 200,
+            "count": 1
+          }
+        ],
+        "request_scope": "Service access log during this root lifetime; correlated with existing same-run SDK consumption. Advertised routes do not prove every resource was fetched.",
+        "host_tcp_sampling": {
+          "ipv4_reads": 0,
+          "ipv6_reads": 0,
+          "targets": [],
+          "status": "not_sampled_sdk_route_branch"
+        },
+        "other_external_targets": "unknown; no host TCP peer samples; UDP/DNS, shared services and between-sample traffic unobserved",
+        "source_sha256": {
+          "service-receipt.json": "42d5c70053744e4b91ff4c080d0217feea16074fb4127674dec503884010f324",
+          "private/first-hop-access.log": "6f097c705f7790778805eb18ca2b9a0b0e26992de480df7d28de99935ce89c8b"
+        }
       }
     }
   ],
   "automatic_runs": 2,
   "sandbox_rounds": 4,
-  "coexistence_go": true,
+  "coexistence_go": false,
   "normal_terminal": "unverified",
   "m2_offline": "unverified",
   "independent_acceptance": "pending",
   "private_raw_material": "retained locally; not exported",
   "capability_scope": "CN PC 2.8.01 cached-resource SK-5 sandbox; rc.58 ArkPie only",
-  "consumption_gate": "ARK-39 Done and exact frozen input/startup configuration",
-  "go_configurations": [
-    {
-      "variant": "minimal",
-      "plugins": [
-        "BetterBattle.dll",
-        "web_bridge.dll"
-      ],
-      "evidence_run": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
-      "startup": {
-        "framework_phase": "with-client",
-        "framework_method": "remote-thread",
-        "preload_order": "concurrent",
-        "require_checkin": true,
-        "observation_seconds": 145
-      }
-    },
-    {
-      "variant": "statistics",
-      "plugins": [
-        "BetterBattle.dll",
-        "damage_meter.dll",
-        "web_bridge.dll"
-      ],
-      "evidence_run": "d4b04684-24c9-4e41-b715-f3ec8631928a",
-      "startup": {
-        "framework_phase": "with-client",
-        "framework_method": "remote-thread",
-        "preload_order": "concurrent",
-        "require_checkin": true,
-        "observation_seconds": 145
-      }
-    }
-  ],
+  "consumption_gate": "No downstream execution grant: both configurations still lack lossless root/SDK exit evidence; ARK-39 independent acceptance and exact inputs remain required",
   "excluded_assisted_run": {
     "run": "1ff7824c-a864-45b1-a941-f62d386544f4",
     "reason": "manual second-round commands; original controller timeout retained"
@@ -499,6 +638,52 @@
     "No M2 full-offline, Frida backend or autochess claim",
     "No universal lossless-coverage or one-shot cold-start reliability claim",
     "Cross-check shares some game damage sources; not an independent amount oracle",
-    "Polished double-click runner was preflight-only; successes used recorded batch owner"
-  ]
+    "Polished double-click runner was preflight-only; successes used recorded batch owner",
+    "Both root stops were forced (exit 0x00000001); both PlatformProcess.exe children crashed (0xC0000005); lossless exit not verified",
+    "Host IPv4/IPv6 TCP peers were not sampled in SDK route mode; other external targets remain unknown",
+    "Historical runtime_ready/helper exit values are retained, not retroactively replaced by offline replay outcomes"
+  ],
+  "sandbox_capture_verified": true,
+  "lossless_exit_verified": false,
+  "observed_configurations": [
+    {
+      "variant": "minimal",
+      "plugins": [
+        "BetterBattle.dll",
+        "web_bridge.dll"
+      ],
+      "evidence_run": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+      "startup": {
+        "framework_phase": "with-client",
+        "framework_method": "remote-thread",
+        "preload_order": "concurrent",
+        "require_checkin": true,
+        "observation_seconds": 145
+      }
+    },
+    {
+      "variant": "statistics",
+      "plugins": [
+        "BetterBattle.dll",
+        "damage_meter.dll",
+        "web_bridge.dll"
+      ],
+      "evidence_run": "d4b04684-24c9-4e41-b715-f3ec8631928a",
+      "startup": {
+        "framework_phase": "with-client",
+        "framework_method": "remote-thread",
+        "preload_order": "concurrent",
+        "require_checkin": true,
+        "observation_seconds": 145
+      }
+    }
+  ],
+  "go_configurations": [],
+  "exit_reassessment": {
+    "kind": "offline replay of retained 2026-12-12 receipts; no new client launch",
+    "review_head": "894e128b725c0f3362a54c0a82547494adc987ad",
+    "owner_canonical_sha256": "afcfccb2f4893410447dfe2cb8a8476f8aedc35426fd0911ee8fea9a8bd0092f",
+    "first_unmet_boundary": "Both roots were forcibly stopped; both SDK children exited 0xC0000005. Controller exit=0 and Job active=0 only prove helper success and reclamation.",
+    "next_experiment": "Identify the fixed client supported exit entry and timing, validate exit accounting on an owned non-game Host, then observe client-requested exit once per plugin configuration with fresh plans. Preserve this failure; do not repeat unchanged forced-stop runs or increase timeouts."
+  }
 }
