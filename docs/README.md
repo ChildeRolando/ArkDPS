@@ -22,7 +22,7 @@
 - [dev.31 性能失败记录](atomic-ledger-dev31-acceptance.md) — 关闭诊断后仍严重掉帧并出现 101.54 秒成功样本断档，停止试打；保留离线范围与旧包恢复证据。
 - [dev.29→30 测量增量与分组消融](atomic-ledger-measurement-ablation.md) — 全量测量清单、原生与消费者成本归因、必要测量重写及离线验证边界。
 - [dev.32 全 56 点采集失败](atomic-ledger-dev32-acceptance.md) — TW-8 卡顿与短停更，已按首正伤害更正 FPS 口径，停止重测全组。
-- [dev.35 PC 伤害账本集中验收](atomic-ledger-dev35-acceptance.md) — 合入 rc.60 和 main，单场验证接敌性能、持续交付和 HP／名义结算，独立保留完整总盾研究。
+- [dev.35 PC 伤害账本验收结果](atomic-ledger-dev35-acceptance.md) — TW-8 接敌后平均 59.94 FPS，3436 条事件连续，1276/1278 笔采用新 HP。列出 8 次刷新迟滞、逐干员对账和完整盾缺证范围。
 - [dev.33 / dev.34 观测点二分](atomic-ledger-dev33-34-acceptance.md) — A 出现队列失败，B 暂停。历史定位包不再安排试打。
 - [dev.23 集中验收](atomic-ledger-dev23-acceptance.md) — 独立名义、公式、盾层及终态完成离线链路后的场景、通过标准与留存位置。
 - [dev.24 集中补验](atomic-ledger-dev24-acceptance.md) — 仅补真实盾复制链、跨普通局零点及独立终局累计证书。
