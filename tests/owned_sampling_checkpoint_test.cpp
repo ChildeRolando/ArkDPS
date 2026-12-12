@@ -165,6 +165,57 @@ int main(int argc,char** argv){
    assert(!active.value("retry",false)&&active.at("frame")==32&&worker_sleeps==sleeps+2);
    assert(r.sampling_attempts==earlier+3&&r.processed_ticket==2&&r.closed_ticket==2&&r.published_ticket==2);
    assert(r.acknowledged_sequence==0&&r.delivered_sequence==0&&!r.lanes->failure.load()&&r.fatal.empty());
+   // The worker has captured a quiet, independent point. A delayed HP pair
+   // can reach this cut while the physical close still trails it. An open
+   // replay stack must block the receipt, even when all tickets are present.
+   const auto held_point=[&](Json mark,unsigned head) {
+    const auto before=r.sampling_attempts;
+    const auto polls=worker_sleeps;
+    const auto previous=r.published_ticket;
+    const auto cut=previous+2;
+    set_frame(clock,head);
+    r.lanes->reserved.store(cut);
+    on_next_poll=[&]{
+     assert(r.sampling_cut_pending&&r.sampling_cut_header.ticket==cut);
+     assert(r.processed_ticket==previous&&r.sampling_attempts==before+1);
+     set_frame(clock,head+1); // must never replace the already owned point
+     for(unsigned i=0;i<2;++i) {
+      RecordHeader h{};h.ticket=previous+1+i;h.invocation=previous+1;
+      h.phase=i?Phase::leave:Phase::entry;h.depth=1;h.active=i?2:1;h.active_after=i;
+      h.thread_id=GetCurrentThreadId();h.thread_birth=lane.birth.load();
+      h.activity_begin=h.invocation;h.activity=h.ticket;h.scope_unavailable=true;
+      h.planned_hp_omission=true;h.capture_concurrent=bool(i);
+      assert(r.lanes->publish(lane,h));
+     }
+     r.replay_depth[1]=1;
+     on_next_poll=[&]{
+      assert(r.processed_ticket==cut&&r.closed_ticket<cut&&r.sampling_cut_pending);
+      assert(r.published_ticket==previous&&r.sampling_attempts==before+1);
+      r.replay_depth[1]=0;
+     };
+    };
+    const auto point=Json::parse(arkdps::request_on_worker(mark.dump()));
+    if(point.value("retry",false))throw std::runtime_error("ready held cut timed out on active worker");
+    assert(point.at("frame")==head&&worker_sleeps==polls+2&&r.sampling_attempts==before+2);
+    assert(r.published_ticket==cut&&r.closed_ticket==2&&!r.sampling_cut_pending);
+    assert(r.acknowledged_sequence==0&&r.delivered_sequence==0);
+    return point.at("native_publication").at("token").get<std::string>();
+   };
+   const auto opening=held_point(fresh,33);
+   const auto confirmation=held_point(Json{{"operation","mark"},{"sampling","confirm"},{"publication_token",opening}},35);
+   assert(opening!=confirmation);
+   // Closing a normal point cannot satisfy a terminal fence or manufacture
+   // a raw close. A silent declined projection still needs bounded retries.
+   const auto attempts=r.sampling_attempts;
+   set_frame(clock,30);
+   const auto trailing=Json::parse(arkdps::request_on_worker(fresh.dump()));
+   assert(trailing.at("retry")==true&&r.sampling_attempts-attempts<=5);
+   assert(r.closed_ticket==2&&r.published_ticket==6&&r.processed_ticket==6);
+   const auto post_idle=r.sampling_attempts;
+   const auto terminal=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"terminal\"}"));
+   assert(terminal.at("retry")==true&&r.sampling_attempts==post_idle&&r.published_ticket==6);
+   std::cout<<"ACTIVE_HELD_POINT fresh=33 confirm=35 processed=6 closed=2 idle_attempts="
+            <<post_idle-attempts<<" terminal=blocked\n";
    std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT cold idle attempts="<<idle_attempts<<" elapsed_ms="<<elapsed
             <<" no-hook refresh and immediate active replay\n";return 0;
   }

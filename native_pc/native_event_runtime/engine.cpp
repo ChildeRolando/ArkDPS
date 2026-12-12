@@ -3319,11 +3319,16 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             // An open battle is not a terminal observation. Only the actual
             // destroy fence can admit terminal capture, independently of hooks.
             const auto cut=sampling_replay_limit(runtime);
-            const bool can_sample=cut==UINT64_MAX||(runtime.processed_ticket==cut&&runtime.closed_ticket==cut);
+            // A held cut already owns its native quiet bracket. Use the
+            // idle worker's exact readiness proof here, including the full
+            // replay-stack check and the stricter terminal close requirement.
+            const bool can_sample=cut==UINT64_MAX||sampling_replay_prefix_ready(runtime,cut,true);
             try {
                 if(can_sample&&(sampling!="terminal"||terminal_fence_current(runtime))) {
+                    // Backoff only follows a fresh, independently bracketed
+                    // projection refusal. A trailing raw close can persist
+                    // indefinitely after a filtered observer has returned.
                     const bool idle_cold=sampling=="fresh"&&!more&&cut==UINT64_MAX
-                        &&runtime.processed_ticket==runtime.closed_ticket
                         &&runtime.processed_ticket==runtime.lanes->reserved.load(std::memory_order_acquire)
                         &&runtime.active.load(std::memory_order_acquire)==0
                         &&capture::cold_publication_required(requested,runtime.cold_publication_request.load(std::memory_order_acquire));
