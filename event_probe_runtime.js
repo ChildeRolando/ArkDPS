@@ -5441,6 +5441,18 @@ function sameAutoChessRoundStartBinding(point,fields){
                             {native_autochess_scope:fields.native_autochess_context});
 }
 function autoChessRoundStartEnvelope(fields,records,acknowledged,through){
+ // PREPARE can run a whole clock of its own before the next combat reset.
+ // Offer only a closing fence for the preceding, still unacknowledged tail.
+ // This is never a combat zero or permission to discard a baseline.
+ const prepare=autoChessUnclaimedZero?.prepare,context=fields?.native_autochess_context;
+ if(prepare&&acknowledged<prepare.sequence&&through===prepare.sequence&&
+    fields.native_generation===prepare.native_generation&&fields.native_process_pid===prepare.native_process_pid&&
+    fields.native_stage_id===prepare.native_stage_id&&
+    Object.keys(prepare.native_identity).every(key=>prepare.native_identity[key]===fields.native_identity?.[key])&&
+    context?.status==='available'&&context.verified_same_frame===true&&context.phase===3&&
+    context.round===prepare.round&&context.scope_key===prepare.scope_key&&
+    context.collection_mode===prepare.collection_mode&&context.match_key===prepare.match_key)
+  return {autochess_prepare_reset:prepare};
  const point=autoChessRoundStart;
  if(!sameAutoChessRoundStartBinding(point,fields))return {};
  // An already released origin prefix cannot be rebuilt after a host rebind.
@@ -7725,6 +7737,16 @@ function installAutoChessRoundResetHook(){
      if(!sameAutoChessResetOwner(entry,closing)||otherCallbacks()||sequence!==entry.sequence||
         epoch!==entry.epoch||captureClockFrame()!==0||captureClockFixed().toString()!=='0')return;
      autoChessUnclaimedZero={...closing,sequence,epoch,previous_clock:entry.previous_clock};
+     if(probeAdapter.moduleName==='GameAssembly.dll'&&context?.status==='available'&&
+        context.verified_same_frame===true&&context.phase===3&&context.match_key&&
+        binding.native_frame===0&&binding.native_fixed_time==='0'&&binding.native_stage_id===entry.stage&&
+        Object.keys(entry.identity).every(key=>binding.native_identity?.[key]===entry.identity[key])){
+      const {native_process_pid,native_generation,native_stage_id,native_identity}=binding;
+      const {phase,round,scope_key,collection_mode,match_key}=context;
+      autoChessUnclaimedZero.prepare={version:1,source_method:label,previous_clock:entry.previous_clock,
+       frame:0,game_time:0,native_fixed_time:'0',sequence,epoch,active:0,native_process_pid,native_generation,
+       native_stage_id,native_identity:{...native_identity},phase,round,scope_key,collection_mode,match_key};
+     }
      if(!binding||context?.status!=='available'||context.verified_same_frame!==true||
         ![4,5,6].includes(context.phase)||binding.native_frame!==0||binding.native_fixed_time!=='0'||
         binding.native_stage_id!==entry.stage||Object.keys(entry.identity).some(key=>

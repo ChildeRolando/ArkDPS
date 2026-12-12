@@ -1216,6 +1216,16 @@ def _round_start_time(value):
         return False
 
 
+def _valid_previous_clock(clock):
+    return (isinstance(clock, dict) and set(clock) == {'frame', 'game_time', 'native_fixed_time'}
+            and type(clock['frame']) is int and 0 <= clock['frame'] <= 0xffffffff
+            and _round_start_time(clock['game_time'])
+            and isinstance(clock['native_fixed_time'], str)
+            and re.fullmatch(r'[0-9]{1,19}', clock['native_fixed_time']) is not None
+            and int(clock['native_fixed_time']) <= 0x7fffffffffffffff
+            and int(clock['native_fixed_time']) / (1 << 32) == clock['game_time'])
+
+
 def _valid_round_start_point(point):
     if not isinstance(point, dict) or type(point.get('version')) is not int:
         return False
@@ -1226,16 +1236,8 @@ def _valid_round_start_point(point):
         keys = _ROUND_START_POINT_V3_KEYS if point['version'] == 3 else _ROUND_START_POINT_V2_KEYS
         if point.keys() not in (keys, keys | {'lifecycle_baseline'}):
             return False
-        if point['version'] == 3:
-            clock = point['previous_clock']
-            if (not isinstance(clock, dict) or set(clock) != {'frame', 'game_time', 'native_fixed_time'}
-                    or type(clock['frame']) is not int or not 0 <= clock['frame'] <= 0xffffffff
-                    or not _round_start_time(clock['game_time'])
-                    or not isinstance(clock['native_fixed_time'], str)
-                    or re.fullmatch(r'[0-9]{1,19}', clock['native_fixed_time']) is None
-                    or int(clock['native_fixed_time']) > 0x7fffffffffffffff
-                    or int(clock['native_fixed_time']) / (1 << 32) != clock['game_time']):
-                return False
+        if point['version'] == 3 and not _valid_previous_clock(point['previous_clock']):
+            return False
         live = point['live_character_data_uids']
         if live is not None and (not isinstance(live, list) or len(live) > 128
                 or any(type(uid) is not int or not 0 < uid <= 0xffffffff for uid in live)
@@ -1879,14 +1881,50 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, a
                 retained_after=after if split else None)
 
 
+def _prepare_reset_point(previous, accepted_mark, sample, evidence):
+    """Only close an old PC tail. PREPARE is not an origin for the next fight."""
+    before, mark = evidence['before'], evidence['after']
+    point = mark['autochess_prepare_reset']
+    keys = {*_ROUND_START_BINDING, 'version', 'source_method', 'frame', 'game_time',
+            'native_fixed_time', 'sequence', 'epoch', 'active', 'previous_clock',
+            'phase', 'round', 'match_key', 'scope_key', 'collection_mode'}
+    old = _autochess_scope_accounts(previous['autochess_context'])
+    current = _autochess_scope_accounts(sample['autochess_context'], phases=(3,))
+    if (set(evidence) != {'before', 'after', 'sequence'}
+            or sample['battle_metadata']['platform'] != 'native_pc'
+            or old[1:] != current[1:] or current[0]['round'] != old[0]['round'] + 1
+            or not isinstance(point, dict) or set(point) != keys
+            or type(point['version']) is not int or point['version'] != 1
+            or point['source_method'] != 'BattleController.ClearRunTimeData'
+            or type(point['frame']) is not int or point['frame'] != 0
+            or not _round_start_time(point['game_time']) or point['game_time'] != 0
+            or point['native_fixed_time'] != '0' or not _valid_previous_clock(point['previous_clock'])
+            or type(point['active']) is not int or point['active'] != 0
+            or not _round_start_integer(point['epoch']) or not _round_start_integer(point['sequence'])
+            or point['epoch'] <= accepted_mark['epoch'] or point['sequence'] != evidence['sequence']
+            or not NativePcBinding._same(before.get('autochess_prepare_reset'), point)
+            or any(not NativePcBinding._same(point[k], current[0][k]) for k in ('scope_key','phase','round'))
+            or point['match_key'] != current[1] or point['collection_mode'] != current[4]
+            or any(fence['sequence'] != point['sequence'] or fence['epoch'] < point['epoch']
+                   or any(not NativePcBinding._same(point[k], fence[k]) for k in _ROUND_START_BINDING)
+                   for fence in (before, mark))):
+        raise ValueError('invalid PREPARE closing fence')
+    return point
+
+
 def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evidence, *, after, previous_cursor=None):
     """Validate the old-clock closing side of a retained producer zero fence."""
     try:
-        drained, mark = origin_evidence['drain'], origin_evidence['after']
-        point = drained['autochess_round_start']
-        if (point.get('version') != 3 or not _valid_round_start_point(point)
-                or not _round_start_integer(after) or not after < point['sequence'] <= origin_evidence['sequence']
-                or verified_autochess_round_start(sample, drained, mark) is None
+        mark = origin_evidence['after']
+        if 'autochess_prepare_reset' in mark:
+            point = _prepare_reset_point(previous, accepted_mark, sample, origin_evidence)
+        else:
+            drained = origin_evidence['drain']
+            point = drained['autochess_round_start']
+            if (point.get('version') != 3 or not _valid_round_start_point(point)
+                    or verified_autochess_round_start(sample, drained, mark) is None):
+                raise ValueError('invalid reset origin')
+        if (not _round_start_integer(after) or not after < point['sequence'] <= origin_evidence['sequence']
                 or previous['state'] != 2 or sample['state'] != 2):
             raise ValueError('invalid reset origin')
         origin = accepted_mark if previous_cursor is None else previous_cursor['origin_mark']
@@ -2144,6 +2182,9 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                         or different_binding(evidence['after'], batch)):
                     raise ValueError('successor tail unavailable or changed page')
                 if resetting:
+                    if ('autochess_prepare_reset' in reference and not NativePcBinding._same(
+                            batch.get('autochess_prepare_reset'), reset_point)):
+                        raise ValueError('PREPARE closing fence changed between pages')
                     contract.validate_binding(sample, batch)
                 else:
                     contract.validate_batch(sample, page['through'], batch,

@@ -1446,6 +1446,33 @@ class BattleFeed:
             and old_scene.phase in (4, 5, 6) and new_scene.round > old_scene.round
             and previous.get('native_session') == sample.get('session')
             and tuple(previous.get('battle_identity', ())) == tuple(sample.get('battle_identity', ())))
+        # PREPARE can reset once, then reset again on combat entry. Consume
+        # the old prefix at the first reset, while its actual closing clock
+        # and the original reducer are still available. No preparation sample
+        # becomes a combat origin or a substitute for the old terminal mark.
+        if (preparing and new_scene is not None and new_scene.phase == 3
+                and _autochess_successor_ends_round(old_scene, new_scene)
+                and self._pending_scope is None and not scope_unavailable
+                and self.generation == published_generation and not published_capture.closed
+                and observer is not None and observer is published_observer
+                and events and not events.get('error')
+                and 'autochess_prepare_reset' in (events.get('after') or {})):
+            stream = published_capture.adapter.event_stream
+            if stream is not None and events['sequence'] > stream.sequence:
+                from event_probe import verified_scope_reset_tail_origin
+                cursor = _successor_tail_cursor(published_capture, stream)
+                origin = {k: events[k] for k in ('before', 'after', 'sequence')}
+                verified_scope_reset_tail_origin(previous, published_event_mark, sample, origin,
+                                                 after=stream.sequence, previous_cursor=cursor)
+                owner = dict(previous_sample=previous, accepted_mark=published_event_mark, reset_origin=origin)
+                if cursor is not None:
+                    owner['previous_cursor'] = cursor
+                held = dict(sample, native_session=sample['session'], session=f'{self.id}:{published_generation}')
+                bounded = read_partial_scope_prefix(observer, stream.sequence, events, held,
+                    cursor_lifetime=self._acquiring_cursor[1], successor_tail=owner)
+                observation = self._emit('preparing', held, roster, reason='retained_prepare_tail',
+                                         events=bounded, observer=observer)
+                return replace(observation, generation=published_generation)
         if awaiting_round_start and observer is published_observer and events and not events.get('error'):
             origin_read = self._drain(observer, events, sample, capture=None)
             if origin_read and not origin_read.get('error'):
