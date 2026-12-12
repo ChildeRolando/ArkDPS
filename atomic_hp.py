@@ -364,7 +364,7 @@ def _commit(record, pending, resolutions, components, version, finishes, target_
 
 
 def atomic_settlement_resolutions(events, version, commit_version=None, *, accepted_sequence=None,
-                                  baseline_sequence=0, receipts=None):
+                                  baseline_sequence=0, receipts=None, retained_after=None):
     """Return HP overrides and trusted component decisions from one preflight.
 
     A complete bounded prefix is validated first. No raw record is changed and
@@ -385,6 +385,18 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         return {}, {}
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
     _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6), 'unsupported commit capability')
+    if retained_after is not None:
+        # A proved two-scope prefix contains old receipts below the new
+        # baseline. Check them under their own cursor, never the head's, and
+        # discard their decisions. No pending root or interval may span it.
+        _require(accepted_sequence is None and _integer(retained_after, zero=True)
+                 and _integer(baseline_sequence) and retained_after < baseline_sequence < retained_after + len(events),
+                 'invalid retained scope split')
+        split = baseline_sequence - retained_after
+        _require(all(isinstance(event, dict) and _integer(event.get('sequence')) and event['sequence'] == number
+                     for number, event in enumerate(events, retained_after + 1)), 'invalid retained scope sequence')
+        atomic_settlement_resolutions(events[:split], version, commit_version, baseline_sequence=retained_after)
+        events = events[split:]
     fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
     if commit_version in (2, 3, 4, 5, 6):
         _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')

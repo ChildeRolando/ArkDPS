@@ -702,6 +702,22 @@ _STREAM_GAP_REASONS = {
     'pending scope release lacks an event-only sample': 'pending_release_sample',
     'pending scope event has a different sequence/scope/capture clock': 'pending_event_identity',
     'incomplete pending scope event prefix': 'pending_prefix_incomplete',
+    'atomic HP hit has no validated canonical root receipt': 'atomic_hp_missing_commit',
+    'invalid resolved atomic HP component': 'atomic_hp_component',
+    'atomic HP capability changed within a capture': 'atomic_hp_capability',
+    'atomic HP requires a complete declared bounded window': 'atomic_hp_window',
+    'invalid bounded atomic HP publication range': 'atomic_page_range',
+    'bounded atomic HP publication page changed its source or range': 'atomic_page_binding',
+    'bounded atomic HP publication page changed its watermark or quality': 'atomic_page_quality',
+    'bounded atomic HP publication page is not contiguous': 'atomic_page_sequence',
+    'bounded atomic HP publication exceeds the prefix byte budget': 'atomic_page_bytes',
+    'bounded atomic HP publication exceeds the page limit': 'atomic_page_limit',
+    'invalid AutoChess round-start drain capability': 'round_start_capability',
+    'terminal tail changed its atomic HP capability': 'atomic_terminal_capability',
+    'terminal tail atomic HP declaration belongs to an unverified process birth': 'atomic_terminal_process',
+    'terminal tail atomic HP declaration has no matching final fence': 'atomic_terminal_fence',
+    'fresh terminal counter tail changed its independently bound endpoint': 'atomic_terminal_endpoint',
+    'event batch clock is out of order': 'bounded_batch_clock',
     'invalid bounded event batch': 'bounded_batch_shape',
     'invalid bounded event record': 'bounded_record_shape',
     'event record does not match the bounded watermark': 'bounded_record_watermark',
@@ -747,6 +763,8 @@ _STREAM_GAP_FRAMES = {
         'pending_scope_anchor', 'pending_scope_successor', '_verified_autochess_event_window',
         'verified_autochess_event_window', 'bind_native_autochess_pair', 'check_cursor_lifetime',
         'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin',
+        'read_atomic_publication_pages', 'event_processing_payload', 'verified_autochess_round_start',
+        'fresh_terminal_counter_tail', '_terminal_atomic_hp_declaration', 'terminal_tail_ingest_mark',
         '_retained_partial_scope_owner', '_retained_scope_split', '_retained_event_identity')),
     'event_capture': frozenset(('read_pending_scope_prefix', 'acknowledge_event_batch',
         'read_event_batch', 'ingest', 'baseline', '_read_long_round_start_prefix', 'read_partial_scope_prefix')),
@@ -1263,6 +1281,19 @@ def atomic_hp_settlement_capability(source):
     return None
 
 
+def _retained_capability_matches(*sources):
+    if not atomic_hp_declared(*sources):
+        return True
+    capability = atomic_hp_settlement_capability(sources[0])
+    return capability is not None and all(
+        atomic_hp_settlement_capability(source) == capability for source in sources[1:])
+
+
+def _retained_match(reference, left, right):
+    # Strict scalar types are part of the v8 receipt. Retain legacy comparisons.
+    return NativePcBinding._same(left, right) if atomic_hp_declared(reference) else left == right
+
+
 def _round_start_quality(quality, current_mark):
     capability = atomic_hp_settlement_capability(quality)
     versions = {'quality_contract_version': 1, 'source_attribution_version': 1,
@@ -1732,6 +1763,8 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, a
             or platform == 'android' and isinstance(contract, MuMuAutoChessProbeContract)):
         raise StreamGap('retained partial prefix requires its platform AutoChess replay contract')
     reference = evidence['after']
+    if not _retained_capability_matches(reference, evidence['before'], evidence['drain']):
+        raise StreamGap('retained partial prefix page changed source or scope')
     binding = (*_ROUND_START_BINDING, 'native_session', 'native_process_created_filetime',
                'source_build', 'damage_settlement_scope')
     optional_binding = ()
@@ -1756,7 +1789,8 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, a
             raise StreamGap('retained partial prefix page is unavailable')
         contract.validate_binding(sample, batch)
         _, page_identity = _pending_scope_identity(sample, batch, read=True, require_match=False)
-        if (page_identity != identity or any((key in batch) != (key in reference)
+        if (page_identity != identity or not _retained_capability_matches(reference, batch)
+                or any((key in batch) != (key in reference)
                 or not NativePcBinding._same(batch.get(key), reference.get(key)) for key in binding)):
             raise StreamGap('retained partial prefix page changed source or scope')
         if any(key in batch and key in reference and not NativePcBinding._same(batch[key], reference[key])
@@ -1833,7 +1867,7 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, a
             old_frame, old_when = record['frame'], record['game_time']
         else:
             frame, when = record['frame'], record['game_time']
-    if evidence['drain'].get('events') != records:
+    if not _retained_match(reference, evidence['drain'].get('events'), records):
         raise StreamGap('retained partial drain differs from its raw pages')
     head = records[split]
     # The new stream skips every retained tail record as an ordered receipt and
@@ -1841,7 +1875,8 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, a
     # (``records[split - 1]``, whose sequence is ``after + split``).
     baseline = after + split
     return dict(after=baseline, frame=head['frame'], game_time=head['game_time'],
-                events=deepcopy(records), old_through=None if not split else after + split)
+                events=deepcopy(records), old_through=baseline if split else None,
+                retained_after=after if split else None)
 
 
 def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evidence, *, after, previous_cursor=None):
@@ -2049,6 +2084,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         keys = ('native_session', 'source_build', 'native_generation', 'native_process_pid',
                 'native_process_created_filetime', 'native_identity', 'native_stage_id', 'damage_settlement_scope')
         def different_binding(reference, payload):
+            if not _retained_capability_matches(reference, payload):
+                return True
             optional = () if isinstance(contract, NativePcProbeContract) else (
                 'native_session', 'source_build', 'native_generation', 'native_process_created_filetime')
             return any((key in reference) != (key in payload)
@@ -2119,8 +2156,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         records = read_pages(tx['pages'], through)
         window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
         if ('window_pages' not in tx and through != window_through
-                or not closed_reset and evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
-                                                                  probe_contract=contract.describe())):
+                or not closed_reset and not _retained_match(reference, evidence['drain'],
+                    dict(tx['pages'][-1]['batch'], events=records, probe_contract=contract.describe()))):
             raise ValueError('successor tail incomplete window')
         from autochess_context import native_autochess_event_identity
         old = previous['autochess_context']
@@ -2169,7 +2206,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         if closed_reset and not NativePcBinding._same(
                 records[old_through - after:], evidence['drain']['autochess_round_start_events']):
             raise ValueError('reset replay differs from independently read suffix')
-        if not closed_reset and not _partition and (through != old_through or records != window_records[:through - after]):
+        if not closed_reset and not _partition and (
+                through != old_through or not _retained_match(reference, records, window_records[:through - after])):
             raise ValueError('successor tail must consume exactly the proved old prefix')
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,

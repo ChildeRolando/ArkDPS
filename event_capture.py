@@ -613,7 +613,8 @@ class LiveEventCapture:
                     accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
                     baseline_sequence=(partial['after'] if partial is not None else
                                        prior_stream.baseline_sequence if prior_stream is not None else 0),
-                    receipts=prior_stream.received if prior_stream is not None else None)
+                    receipts=prior_stream.received if prior_stream is not None else None,
+                    retained_after=partial['retained_after'] if partial is not None else None)
             except ValueError as exc:
                 raise StreamGap(str(exc)) from exc
             if self.baseline_sequence is None:

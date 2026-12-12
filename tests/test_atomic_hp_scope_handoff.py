@@ -12,10 +12,13 @@ from test_pc_serial_clock_reset_end import CollectorClockBattle
 from test_atomic_hp_protocol import prefix
 
 
-@pytest.fixture(params=[1,2,3,4])
+@pytest.fixture(params=[1,2,3,4,5,6])
 def case(monkeypatch,request):
+    return atomic_scope_case(monkeypatch, request.param)
+
+
+def atomic_scope_case(monkeypatch, capability, *, phase=4):
     import test_autochess_scope_end
-    capability=request.param
     class Source(CollectorClockBattle):
         def __init__(self):
             super().__init__();reset_probe_cursor(self.observer)
@@ -30,9 +33,9 @@ def case(monkeypatch,request):
                 control=deepcopy(prefix()[-1]);control.update(sequence=e['sequence']+1,frame=e['frame'],game_time=e['game_time'])
                 control['native_autochess_scope']=deepcopy(e['native_autochess_scope'])
                 body=control['proof']['atomic_hp_commit'];body['root_frame_id']=root
-                if capability in (2, 3, 4):
+                if capability >= 2:
                     body.update(version=capability, intervals=[])
-                if capability == 4:
+                if capability >= 4:
                     body.update(components=[], component_omitted=0)
                 body['targets']=[dict(target_instance=e['target_instance'],target_uid=e['target_uid'],verified=True,
                     hp_before=1000,hp_after=1000-hp,total_hp_debit=hp,total_hp_heal=0,total_maxhp_rebase=0,
@@ -50,7 +53,7 @@ def case(monkeypatch,request):
                 assert e['proof']['atomic_hp_pending']['root_frame_id']==root
             super().advance(when,expanded,**kwargs)
     monkeypatch.setattr(test_autochess_scope_end,'CrossingPcBattle',Source)
-    value=OwnedScopeEnd('native_pc',phase=4,mode='all');source=value.fixture
+    value=OwnedScopeEnd('native_pc',phase=phase,mode='all');source=value.fixture
     source.observer.read_round_start_range=lambda after,through:dict(source.batch(through),events=deepcopy([
         e for e in source.queue if after<e['sequence']<=through]))
     return value

@@ -1286,7 +1286,8 @@ class MultiplayerBattleStatistics:
             hp_resolutions, components = atomic_settlement_resolutions(drained.get('events', ()), version, capability,
                 accepted_sequence=self._sequence if self._baseline is not None else None,
                 baseline_sequence=partial['after'] if partial is not None else self._baseline or 0,
-                receipts=self._received)
+                receipts=self._received,
+                retained_after=partial['retained_after'] if partial is not None else None)
         except (ValueError, TypeError) as exc:
             self.gap(str(exc))
             return
