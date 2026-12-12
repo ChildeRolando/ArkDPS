@@ -6,7 +6,7 @@
     "stage_code": "SK-5",
     "seed": 20261203,
     "game_mode": {
-      "mode_type": 1,
+      "mode_type": 0,
       "is_deterministic": true,
       "allow_manual_tick": false,
       "player_side": 0

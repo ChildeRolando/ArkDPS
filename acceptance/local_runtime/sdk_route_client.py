@@ -358,16 +358,30 @@ def run(run_root, expected):
         binding['private_journal_path']=str(journal_path)
         receipt['stage'] = 'ordinary_loader_authenticate_create_script_load_armed'
         session = RuntimeSdkRouteSession(runtime, binding)
-        observer = session.start()
+        order = (plan.get('coexistence') or {}).get('preload_order')
+        concurrent = order in ('concurrent', 'session-first')
+        observer = session.start(concurrent=concurrent or
+                                 (plan.get('coexistence') or {}).get('framework_phase') == 'after-arkpie')
+        if order == 'session-first':
+            if not observer.armed:
+                raise ValueError('expected_armed_sdk_session')
+            write_new(private / 'sdk-session-started.json', {'run_id': plan['run_id'], 'root': root})
         receipt['stage'] = 'await_target_modules_ready'
         observer.wait_ready(deadline)
+        if concurrent:
+            # Both observers may start from the host receipt. The business
+            # marker still requires a matching production observer lease.
+            preload = wait_native_record(private / 'coexistence-preloaded.json', min(deadline, time.monotonic() + 12))
+            if (preload['run_id'] != plan['run_id'] or preload['root']['pid'] != api.pid
+                    or preload['root']['birth_filetime'] != api.birth):
+                raise ValueError('coexistence_preload_identity_mismatch')
         receipt['stage'] = 'observe_covered_sdk_and_version_returns'
         while api.alive() and time.monotonic() < deadline:
             observed = observer.receipt()
             receipt['observation']=observed
             if observed['failed'] is not None or observer.fatal.is_set():
                 break
-            if plan.get('coexistence'):
+            if plan.get('coexistence') or plan.get('replay_control') == 'local-sk5':
                 business = local_ready_evidence(receipt, normal_game_startup=binding.get('normal_game_startup'))
                 live_flags = [value for key, value in business.items()
                               if key not in ('owned_root_released', 'owned_process_tree_verified',
@@ -398,6 +412,7 @@ def run(run_root, expected):
         if session is not None:
             receipt['sdk_session_stage'] = getattr(session, 'start_phase', 'not_started')
             receipt['sdk_script_stage'] = getattr(session.observer, 'start_phase', None)
+            receipt['observer_start_timing'] = getattr(session.observer, 'start_timing', None)
         # Ask only the parent holding the original launch handle to stop its root.
         # A blocked native ReadFile can keep an onLeave alive; process exit precedes unload.
         if root is not None:

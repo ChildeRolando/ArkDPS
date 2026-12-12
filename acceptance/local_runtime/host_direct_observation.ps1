@@ -191,6 +191,16 @@ function Wait-RootExit($Process, [int]$TimeoutMs, $Receipt) {
     else { $Receipt.root_only_stop = 'exit_unconfirmed' }
 }
 
+function Get-ObservationOutcome([string]$LoopOutcome, [bool]$RootExited) {
+    # Preserve the actual reason the observation loop broke. The root can
+    # subsequently exit during cleanup; root_only_stop records that separately.
+    if ($LoopOutcome -in @('sdk_measurement_complete_or_refused','sdk_controller_exited')) {
+        return $LoopOutcome
+    }
+    if ($RootExited) { return 'root_exited' }
+    return 'observation_deadline'
+}
+
 function Get-ObservationExitCode($Receipt) {
     if ($Receipt.root_only_stop -eq 'exit_unconfirmed' -or $Receipt.first_error.Count -or
         $Receipt.Contains('cleanup_error') -or $Receipt.Contains('readback_error')) { return 1 }
@@ -710,7 +720,9 @@ try {
     }
     $receipt.product_backup.complete = $true
     if ($plan.PSObject.Properties['coexistence']) {
-        if ($sdkRoute.owner_deadline_seconds -ne 95 -or $sdkRoute.observation_seconds -ne 85) {
+        $expectedObservation = if ($plan.coexistence.PSObject.Properties['require_checkin'] -and
+            $plan.coexistence.require_checkin -eq $true) { 145 } else { 85 }
+        if ($sdkRoute.owner_deadline_seconds -ne ($expectedObservation + 10) -or $sdkRoute.observation_seconds -ne $expectedObservation) {
             throw 'Invalid bounded coexistence budget.'
         }
         $coexistence = $plan.coexistence
@@ -754,7 +766,7 @@ try {
     }
     Assert-ClientAbsent
     if ($observeSdk -and $deadline -le [DateTimeOffset]::UtcNow) { throw 'SDK observation launch authorization expired.' }
-    $observationSeconds = if ($plan.PSObject.Properties['coexistence']) { 95 } else { 45 }
+    $observationSeconds = if ($plan.PSObject.Properties['coexistence']) { $expectedObservation + 10 } else { 45 }
     Write-Receipt 'launch-intent.json' ([ordered]@{ requested_utc = [DateTime]::UtcNow.ToString('o')
         exe = $exe; cwd = $game; arguments = @('-logFile', $log); window_style = 'Normal'
         observation_seconds = $observationSeconds; owned_root_exit_wait_seconds = 10 })
@@ -836,7 +848,7 @@ try {
         if ($rootExitSeen -ge 0 -and $clock.ElapsedMilliseconds -ge ($rootExitSeen + 1500)) { break }
         Start-Sleep -Milliseconds 125
     }
-    if ($root.Exited) { $receipt.outcome = 'root_exited' } else { $receipt.outcome = 'observation_deadline' }
+    $receipt.outcome = Get-ObservationOutcome $receipt.outcome $root.Exited
 } catch {
     $receipt.first_error = @(Get-Failure $_)
 } finally {

@@ -182,7 +182,17 @@ def freeze(policy_path, ttl_seconds, synthetic_account=None, dispatch_build=None
         from acceptance.local_runtime.coexistence import freeze_inputs
         plan['coexistence'], material = freeze_inputs(run_root, coexistence)
         plan['sdk_route']['observation_seconds'] = plan['coexistence']['observation_seconds']
-        plan['sdk_route']['owner_deadline_seconds'] = 95
+        plan['sdk_route']['owner_deadline_seconds'] = plan['coexistence']['observation_seconds'] + 10
+        if plan['coexistence']['require_checkin']:
+            folder = synthetic_account.parent
+            log, config = folder / 'first-hop-access.log', folder / 'server/config.json'
+            assert_plain(log)
+            assert_plain(config)
+            service = json.loads(config.read_text(encoding='utf-8'))['server']['url']
+            if (not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', service)
+                    or service + '/' != policy['extra_config']['router_url']):
+                raise ValueError('mismatched_local_service')
+            plan['coexistence']['service_access_log'] = str(log.resolve(strict=True))
         plan['sdk_route']['bundle_files'].update({
             str(path.relative_to(run_root)): sha256(path) for path in material})
     # This is this preparer's new, unconsumed plan; the old external plan is not reused.
