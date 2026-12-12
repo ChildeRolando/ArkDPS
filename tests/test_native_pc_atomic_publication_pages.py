@@ -152,3 +152,39 @@ def test_native_ordinary_legacy_read_uses_one_original_request(monkeypatch):
     monkeypatch.setattr(observer, '_request',
                         lambda operation, **kwargs: request if (operation, kwargs) == ('read', call) else pytest.fail(kwargs))
     assert observer.read_through(1100) is request
+
+
+@pytest.mark.parametrize("operation", ["read", "terminal_read"])
+@pytest.mark.parametrize("drift", [False, True])
+def test_atomic_wire_rejection_returns_short_page_to_the_v8_validator(monkeypatch, operation, drift):
+    """Oversized v8 replies must never enter the legacy split-and-join path."""
+    from event_probe import read_atomic_publication_pages
+    from native_pc.native_hook_source import NativeRequestRejected
+
+    _, collector = cached()
+    observer = NativeHookEventProbe(collector)
+    published = publication(6)
+    calls = []
+
+    def request(kind, *, timeout, after, through, **options):
+        calls.append((kind, after, through))
+        assert options["publication_token"] == published["token"]
+        assert options["bounded_read_version"] == 1
+        if operation == "terminal_read":
+            assert options["terminal_through"] == 6
+        if through - after > 3:
+            raise NativeRequestRejected("response_too_large")
+        return dict(V8, sequence=6, epoch=12, native_publication=deepcopy(published),
+                    after=after, through=through, bounded_read_version=1, hp_context=[],
+                    enemy_damage_ready=not (drift and after == 3),
+                    events=[dict(sequence=n) for n in range(after + 1, through + 1)])
+
+    monkeypatch.setattr(observer, "_raw_request", request)
+    if drift:
+        with pytest.raises(StreamGap, match="watermark or quality"):
+            read_atomic_publication_pages(observer._read_wire_range, operation, 0, 6, published)
+    else:
+        result = read_atomic_publication_pages(observer._read_wire_range, operation, 0, 6, published)
+        assert result["events"] == [dict(sequence=n) for n in range(1, 7)]
+    assert calls == [(operation, 0, 6), (operation, 0, 3), (operation, 3, 6)]
+    assert observer._committed_sequence == observer._acknowledged_sequence == 0

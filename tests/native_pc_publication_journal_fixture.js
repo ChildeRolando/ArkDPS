@@ -225,6 +225,11 @@ function atomicProjection(j,values,notes=[]){
  const first=j.read(request,serve);
  check(first.through===1&&first.terminal_boundary.sequence===2&&first.events.length===1);
  check(first.hp_context.length===1&&first.hp_context[0].note==='a'&&j.readThrough===1);
+ const wire=j.read(request,serve,true);
+ check(wire.through===1&&wire.events.length===1&&wire.hp_context.length===1&&j.readThrough===1);
+ check(wire.events[0]===j.ownerStore.events[0]&&wire.hp_context[0]===j.ownerStore.contexts[0].context);
+ check(Object.isFrozen(wire.events[0])&&Object.isFrozen(wire.hp_context[0]));
+ check(first.events[0]!==wire.events[0]&&first.hp_context[0]!==wire.hp_context[0]);
  check(Buffer.byteLength(JSON.stringify(first))<=6*1024*1024);
  check(j.ack(2,()=>{throw Error('cannot ACK before closing page');}).error!=null);
  const last=j.read({...request,after:1},serve);

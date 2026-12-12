@@ -3942,7 +3942,12 @@ function atomicEmitHpCommit(tx,scope,end){
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
   version:atomicShieldTotal?6:atomicNominalResult?5:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
- if(!Number.isSafeInteger(receipt?.sequence)){fatal??='atomic HP root receipt was not retained';return;}
+ if(!Number.isSafeInteger(receipt?.sequence)){
+  // A native retention failure already blocks publication until the worker
+  // discards this entire queue generation. Other omissions remain fatal.
+  if(!queueRecoveryPending)fatal??='atomic HP root receipt was not retained';
+  return;
+ }
  atomicHpPendingFrames-=pending.length;
  return receipt.sequence;
 }
@@ -7676,6 +7681,10 @@ function __arkdpsResetCaptureQueue(){
  // the authoritative store floor even when the local sequence assignment did
  // not finish. Discarding that interval is distinct from acknowledging it.
  sequence=floor;
+ // The native worker has retired all invocation owners. The discard above
+ // removes their uncommitted hits without ACK. No ordinary scope change or
+ // pause may clear this count while pending hits are still retained.
+ atomicHpPendingFrames=0;
  resetCaptureContexts('native_queue_reset');
  active=0;captureCallbacks=0;activeHooks.clear();
  queueRecoveryPending=false;

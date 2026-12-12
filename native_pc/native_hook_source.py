@@ -1902,6 +1902,11 @@ class NativeHookEventProbe:
                 if publication_token is None or through - after <= 1:
                     raise StreamGap('ArkPie 单条事件或发布元数据超过回复上限') from exc
             middle = after + (through - after) // 2
+            if arguments.get('bounded_read_version') == 1:
+                # v8 already permits a shorter page. Return it to its owner
+                # so every page retains the terminal fence and is checked
+                # against the entire capability and quality envelope.
+                return read(kind, after, middle)
             left = read('read', after, middle)
             if any(left.get(key) for key in ('retry', 'error', 'stopped')):
                 return left
