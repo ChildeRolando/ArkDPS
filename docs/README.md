@@ -10,6 +10,7 @@
 
 ## 实验与实证
 
+- [采集性能与伤害账本联合重构章程](ledger-performance-integration.md) — 分阶段执行清单、账本与性能对照、双包验收、同局归因和公开放行边界。
 - [rc.47 维护者验收记录](release-evidence/rc47.md) — 完整保留原发布准备、采集实现、验证结果与未完成事项。
 - [rc.42 维护者验收记录](release-evidence/rc42.md) — 完整保留原重构说明、性能证据与发行验收记录。
 - [rc.14 维护者验收记录](release-evidence/rc14.md) — 完整保留原 PC 实机数据、启动迁移与已知问题记录。
