@@ -11,6 +11,7 @@ cleanup is deliberately not exposed: it runs on its own in the watcher.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import threading
@@ -60,6 +61,7 @@ TOOLS = [
     {
         'name': 'search',
         'description': ('Full-text search over kept evidence (default) or the recent raw window. '
+                        'Use low-fps or 卡顿 for retained game FPS triggers. '
                         'Matches the short signal projection: record kind, error code, reason, '
                         'read_error message and class mismatch values.'),
         'inputSchema': {
@@ -74,14 +76,17 @@ TOOLS = [
     },
     {
         'name': 'episode',
-        'description': ('Return the records around one row, with the original bytes. Each record '
+        'description': ('Return the records around one row. Use the same table as search '
+                        '(default kept). IDs are table-specific. Each record '
                         'carries its SHA-256 and a verified flag, so you can prove nothing was '
-                        'altered. Use this to decide whether a hit is worth keeping or expanding.'),
+                        'altered. A kept low-FPS seed also includes related_capture with '
+                        'same-session timed evidence or its absence reason. Related records '
+                        'with raw_retained=false contain only the original hash and locator.'),
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'id': {'type': 'integer'},
-                'table': {'type': 'string', 'enum': ['raw', 'kept'], 'default': 'raw'},
+                'table': {'type': 'string', 'enum': ['raw', 'kept'], 'default': 'kept'},
                 'before': {'type': 'integer', 'default': 200},
                 'after': {'type': 'integer', 'default': 40},
                 'max_text_bytes': {'type': 'integer', 'default': 4000,
@@ -92,7 +97,8 @@ TOOLS = [
     },
     {
         'name': 'timeline',
-        'description': 'Ordered rows from kept or raw between two unix timestamps.',
+        'description': ('Rows ordered and filtered by storage time (kept_at or ingested, '
+                        'Unix seconds). For game event time inspect utc and FPS windows.'),
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -172,14 +178,22 @@ class ToolHandler:
                     str(args['query']), limit=int(args.get('limit', 50)),
                     table=args.get('table', 'kept')))
             if name == 'episode':
+                seed = int(args['id'])
+                table = args.get('table', 'kept')
                 result = database.episode(
-                    int(args['id']), before=int(args.get('before', 200)),
-                    after=int(args.get('after', 40)), table=args.get('table', 'raw'))
+                    seed, before=int(args.get('before', 200)),
+                    after=int(args.get('after', 40)), table=table)
                 if result is None:
                     return _error_text('没有 id=%s' % args['id'])
                 cap = int(args.get('max_text_bytes', 4000))
+                records = list(result['records'])
+                if table == 'kept':
+                    related = database.related_capture(seed, max_chars=max(0, cap))
+                    if related is not None:
+                        result['related_capture'] = related
+                        records.extend(related['records'])
                 if cap > 0:
-                    for record in result['records']:
+                    for record in records:
                         text = record.get('text') or ''
                         if len(text.encode('utf-8')) > cap:
                             record['text'] = text.encode('utf-8')[:cap].decode('utf-8', 'ignore')
@@ -259,9 +273,12 @@ def configure_stdio():
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    config_path = argv[0] if argv and not argv[0].startswith('-') else None
-    config = load_config(config_path)
+    parser = argparse.ArgumentParser(description='ArkDPS 日志分诊 MCP 服务')
+    paths = parser.add_mutually_exclusive_group()
+    paths.add_argument('config_path', nargs='?', help='配置文件路径')
+    paths.add_argument('--config', help='配置文件路径')
+    args = parser.parse_args(argv)
+    config = load_config(args.config or args.config_path)
     handler = ToolHandler(config)
     configure_stdio()
     while True:

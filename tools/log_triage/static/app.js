@@ -235,8 +235,8 @@ function renderKpis(s) {
   host.replaceChildren(
     kpi('已扫描', num(c.lines_scanned), '行', null),
     kpi('已入库', num(c.records_ingested), '条记录', null),
-    kpi('命中错误', num(c.errors_found), `留存 ${num(b.kept_records)} 条`, c.errors_found ? 'accent' : null),
-    kpi('永久留存', num(b.kept_records), fmtBytes(b.kept_bytes), null),
+    kpi('规则命中', num(c.errors_found), `留存 ${num(b.kept_records)} 条`, c.errors_found ? 'accent' : null),
+    kpi('长期留存', num(b.kept_records), fmtBytes(b.kept_bytes), null),
     kpi('待分析', num(s.seeds.pending),
         s.seeds.excluded ? `另有 ${num(s.seeds.excluded)} 组未启用` : `共 ${num(s.seeds.total)} 组`,
         s.seeds.pending ? 'warn' : null, '#/seeds', 'pending'),
@@ -246,7 +246,7 @@ function renderKpis(s) {
 
 function agentState(s) {
   const a = s.agent;
-  if (!a) return { key: 'down', title: '未启用分析器', sub: '只读模式或 analysis.enabled=false；规则仍会留存证据' };
+  if (!a) return { key: 'down', title: '未启用分析器', sub: s.watching ? '本地规则正在留存证据' : '当前仅查看已有记录' };
   if (!a.available) return { key: 'down', title: '分析器未启用', sub: a.error || '手臂关闭' };
   if (a.busy) return { key: 'busy', title: `正在分析事件组 #${a.busy.seed}`, sub: `${a.arm} · ${a.model} · 已用 ${fmtDuration(a.busy.elapsed_seconds)}` };
   if (a.running) return { key: 'idle', title: '空闲', sub: '等待新的待分析事件组' };
@@ -326,7 +326,7 @@ function renderAgent(s) {
     if (a.error) body.append(node('p', 'notice', a.error));
   } else {
     body.append(node('p', 'pending-note',
-      '启动一次带分析的监视（默认行为）即可让模型判定事件组。只读模式下不会调用外部进程。'));
+      '默认离线运行。需要模型分析时，请先确认允许发送的字段，再单独启用。'));
   }
 }
 
@@ -421,7 +421,7 @@ function renderTags(s) {
 
 function captureState(entry) {
   if (!entry.exists) return { key: 'missing', label: '目录不存在' };
-  if (entry.fresh) return { key: 'fresh', label: '正在写入' };
+  if (entry.fresh) return { key: 'fresh', label: '近期写入' };
   return { key: 'stale', label: entry.age_seconds == null ? '无分片' : ageText(entry.age_seconds) };
 }
 
@@ -430,11 +430,12 @@ function renderCaptures(s) {
   const pill = $('#captures-pill');
   if (!s.captures.length) {
     pill.textContent = '未监视';
-    host.replaceChildren(node('p', 'empty', '只读模式或没有可监视的采集目录。'));
+    host.replaceChildren(node('p', 'empty', '没有可监视的采集目录。'));
     return;
   }
-  const fresh = s.captures.filter((entry) => entry.fresh).length;
-  pill.textContent = `${fresh} / ${s.captures.length} 活跃`;
+  const streams = s.captures.flatMap(entry => Object.entries(entry.streams || { captures: entry }));
+  const fresh = streams.filter(([, entry]) => entry.fresh).length;
+  pill.textContent = s.watching ? `${fresh} / ${streams.length} 路活跃` : '未监视';
   pill.dataset.tone = fresh ? 'accent' : 'warn';
 
   const table = node('table', 'table');
@@ -443,11 +444,11 @@ function renderCaptures(s) {
   for (const label of ['目录', '分片', '大小', '最近写入', '状态']) headRow.append(node('th', null, label));
   thead.append(headRow);
   const tbody = document.createElement('tbody');
-  for (const entry of s.captures) {
+  for (const [name, entry] of streams) {
     const st = captureState(entry);
     const tr = document.createElement('tr');
     const pathCell = node('td');
-    const pathText = node('span', 'cap-path', entry.path);
+    const pathText = node('span', 'cap-path', `${name === 'fps' ? 'FPS' : '采集'} · ${entry.path}`);
     pathText.title = entry.path;
     pathCell.append(pathText);
     const parts = node('td', 'num', num(entry.parts));
@@ -487,7 +488,7 @@ function renderRecent(payload) {
 }
 
 function renderStatusMeta(s) {
-  const bits = [s.watching ? '监视中' : '只读模式', `更新于 ${fmtClock(s.generated_at)}`];
+  const bits = [s.watching ? '监视中' : '未监视', `更新于 ${fmtClock(s.generated_at)}`];
   if (s.uptime_seconds != null) bits.push(`控制台 ${fmtDuration(s.uptime_seconds)}`);
   bits.push(`数据库 ${fmtBytes(s.database.size_bytes)}`);
   $('#status-meta').textContent = bits.join(' · ');
@@ -584,7 +585,9 @@ function seedRow(seed) {
   });
   if (state.seedId === seed.id) a.setAttribute('aria-current', 'true');
   const top = node('span', 'row-top');
-  top.append(badge(tag), node('span', 'row-id', `#${seed.id}`), node('span', 'row-time', relTime(seed.kept_at)));
+  const observed = Date.parse(seed.utc);
+  const when = Number.isFinite(observed) ? fmtDate(observed / 1000).slice(5) : relTime(seed.kept_at);
+  top.append(badge(tag), node('span', 'row-id', `#${seed.id}`), node('span', 'row-time', when));
   a.append(top, node('span', 'row-rule', seed.rule || '（手动留存）'));
   if (seed.signal) a.append(node('span', 'row-snippet', squeeze(seed.signal, 180)));
   return a;
@@ -677,9 +680,8 @@ function renderVerdict(d) {
   head.append(node('h3', null, 'Agent 判定'), badge(tag));
 
   if (seed.agent_at == null) {
-    head.append(node('span', 'pill subtle', '排队中'));
     section.append(head, node('p', 'pending-note',
-      '尚未判定。分析器会按轮询间隔自动取走这一组；长期停留请检查 analysis 配置或 Agent 状态。'));
+      '尚无模型判定。可直接核对下方的本地日志和来源。'));
     return section;
   }
   if (seed.agent_arm === 'failed') {
@@ -772,18 +774,59 @@ function contextRecord(record) {
   rec.className = `rec${record.is_seed ? ' is-seed' : ''}`;
   rec.open = Boolean(record.is_seed);
   const summary = document.createElement('summary');
-  const idLabel = record.line_no != null && record.line_no !== record.id
-    ? `#${record.id} · 行 ${record.line_no}` : `#${record.id}`;
+  const idLabel = [record.id == null ? null : `#${record.id}`,
+                   record.line_no == null ? null : `行 ${record.line_no + 1}`].filter(Boolean).join(' · ');
+  const locatorOnly = record.raw_retained === false;
+  const integrity = locatorOnly ? '仅留存定位' : (record.verified ? 'SHA ✓' : 'SHA ✗');
   summary.append(
     node('span', 'rec-head-id', idLabel),
     node('span', 'rec-head-kind', record.kind || '—'),
-    Object.assign(node('span', `rec-head-meta${record.verified ? '' : ' rec-bad'}`), {
-      textContent: `${record.utc || '无时间'} · ${record.verified ? 'SHA ✓' : 'SHA ✗'}`,
+    Object.assign(node('span', `rec-head-meta${record.verified || locatorOnly ? '' : ' rec-bad'}`), {
+      textContent: `${record.utc || '无时间'} · ${integrity}`,
     }),
   );
-  const body = node('pre', 'rec-body', record.text);
-  rec.append(summary, body);
+  rec.append(summary);
+  if (record.part) {
+    const source = node('div', 'rec-provenance');
+    source.append(node('div', null, record.part));
+    if (record.sha256) source.append(node('div', null, `SHA-256 ${record.sha256}`));
+    if (record.locator) {
+      const fields = [['round', '回合'], ['phase', '阶段'], ['generation', '代次'], ['frame', '帧'],
+                      ['paused', '暂停'], ['pid', '游戏 PID'], ['observed_at', '观测时刻']];
+      const values = fields.filter(([key]) => record.locator[key] != null)
+        .map(([key, label]) => `${label} ${record.locator[key]}`);
+      if (values.length) source.append(node('div', null, values.join(' · ')));
+    }
+    rec.append(source);
+  }
+  if (!locatorOnly) rec.append(node('pre', 'rec-body', record.text));
   return rec;
+}
+
+function renderRelatedCapture(related, host) {
+  if (!related) return;
+  const section = node('section', 'related-capture');
+  section.append(node('h4', null, '同一会话的采集证据'));
+  if (related.window_start_utc && related.window_end_utc && related.status !== 'missing_event_time') {
+    section.append(node('p', 'list-meta',
+      `帧率秒窗（UTC）${related.window_start_utc} 至 ${related.window_end_utc}`));
+  }
+  if (related.records.length) {
+    section.append(node('p', 'list-meta',
+      `帧率窗口前后各 ${related.margin_seconds} 秒，抽样留存 ${related.records.length} 条。同期记录可能跨回合，请核对阶段和进程。`));
+    const samples = document.createElement('details');
+    samples.append(node('summary', null, '查看采集原文和战局定位'));
+    for (const record of related.records) samples.append(contextRecord(record));
+    section.append(samples);
+  } else {
+    const reason = {
+      missing_session: 'FPS 分片缺少桌面会话标识，无法匹配采集日志。',
+      missing_event_time: 'FPS 样本缺少可与采集日志对齐的秒窗起止时间。',
+      no_capture_evidence: '这个帧率窗口附近没有同一会话的采集性能记录。',
+    };
+    section.append(node('p', 'list-meta', reason[related.status] || '尚无关联采集记录。'));
+  }
+  host.append(section);
 }
 
 function renderContextTab(d, host) {
@@ -795,7 +838,7 @@ function renderContextTab(d, host) {
 
   if (context.source === 'kept') {
     host.append(node('p', 'notice',
-      '原始分片已过期，以下是 kept 中留存的副本：窗口按留存 id 选取，记录仍带原始分片和行号。'));
+      '该命中的原始记录已过期。下列记录按分片和行号排列，未留存的位置可能存在间隔。'));
   }
 
   const toolbar = node('div', 'ctx-toolbar');
@@ -823,13 +866,13 @@ function renderContextTab(d, host) {
     type: 'button', className: 'btn', textContent: '全部收起',
   });
   reload.addEventListener('click', () => {
-    state.ctx.before = Math.max(0, Math.min(500, Number(before.value) || 40));
-    state.ctx.after = Math.max(0, Math.min(500, Number(after.value) || 40));
+    state.ctx.before = Math.max(0, Math.min(500, Number(before.value || 40)));
+    state.ctx.after = Math.max(0, Math.min(500, Number(after.value || 40)));
     state.ctx.maxChars = Number(maxChars.value) || 0;
     loadDetail(state.seedId, { force: true });
   });
-  expand.addEventListener('click', () => $$('details.rec', host).forEach((item) => { item.open = true; }));
-  collapse.addEventListener('click', () => $$('details.rec', host).forEach((item) => { item.open = false; }));
+  expand.addEventListener('click', () => $$('details', host).forEach((item) => { item.open = true; }));
+  collapse.addEventListener('click', () => $$('details', host).forEach((item) => { item.open = false; }));
 
   const source = node('span', `ctx-source`, context.source === 'raw' ? '来源 raw · 原始行窗口' : '来源 kept · 留存副本');
   source.dataset.source = context.source;
@@ -843,6 +886,7 @@ function renderContextTab(d, host) {
                  node('span', 'spacer'), source);
   host.append(toolbar);
 
+  renderRelatedCapture(context.related_capture, host);
   for (const record of context.records) host.append(contextRecord(record));
 }
 
@@ -879,8 +923,11 @@ function renderTabPanel(d, host) {
 
 function detailSignature(d) {
   const s = d.seed;
+  const linked = d.context && d.context.related_capture;
   return [s.id, s.agent_at, s.agent_tag, s.agent_arm, s.resolved, s.agent_keep,
           s.agent_before, s.agent_after, s.agent_confidence,
+          d.context && d.context.source, d.context && d.context.records.map(record => record.sha256).join(','),
+          linked && linked.status, linked && linked.records.map(record => record.sha256).join(','),
           state.ctx.before, state.ctx.after, state.ctx.maxChars].join('|');
 }
 
@@ -920,7 +967,7 @@ function renderDetail(d, { force = false } = {}) {
   const partName = seed.part ? String(seed.part).split('/').pop() : '';
   meta.append(
     metaItem('运行 ID', seed.run || '—'),
-    metaItem('分片 / 行号', seed.part == null ? '—' : `${partName} · 行 ${seed.line_no}`, false, seed.part),
+    metaItem('分片 / 行号', seed.part == null ? '—' : `${partName} · 行 ${seed.line_no + 1}`, false, seed.part),
     metaItem('日志时间（UTC）', seed.utc || '—'),
     metaItem('留存时间', fmtDate(seed.kept_at)),
     metaItem('原始大小', fmtBytes(seed.raw_bytes)),

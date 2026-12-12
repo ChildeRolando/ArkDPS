@@ -7,6 +7,7 @@ static serving, and the one write action (mark resolved).
 import http.client
 import importlib.util
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -180,6 +181,46 @@ def test_capture_health_marks_a_quiet_directory_stale(tmp_path):
     assert missing["parts"] == 0
 
 
+def test_capture_health_includes_recent_fps_with_no_combat_journal(tmp_path):
+    captures = tmp_path / "captures"
+    fps = tmp_path / "performance" / "fps"
+    fps.mkdir(parents=True)
+    (fps / (RUN + "-part-000001.jsonl")).write_bytes(b"{}\n")
+    for selection in (captures, fps):
+        entry, = gui.capture_health([selection])
+        assert entry["exists"] and entry["fresh"]
+        assert (entry["parts"], entry["bytes"]) == (1, 3)
+        assert not entry["streams"]["captures"]["exists"]
+        assert entry["streams"]["fps"]["fresh"]
+    captures.mkdir()
+    import os
+    old = captures / (RUN + "-part-000001.jsonl")
+    old.write_bytes(b"{}\n")
+    os.utime(old, (time.time() - 900,) * 2)
+    entry, = gui.capture_health([captures])
+    assert entry["fresh"] and entry["parts"] == 2
+    assert entry["streams"]["captures"]["exists"]
+    assert not entry["streams"]["captures"]["fresh"]
+    assert entry["streams"]["fps"]["fresh"]
+
+
+@pytest.mark.parametrize("watch", [True, False])
+def test_gui_keeps_the_configured_root_if_only_fps_exists(tmp_path, monkeypatch, watch):
+    captures = tmp_path / "captures"
+    (tmp_path / "performance" / "fps").mkdir(parents=True)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps(dict(captures=[str(captures)], database="t.db")), encoding="utf-8")
+
+    def check_runtime(host, port, runtime):
+        assert runtime.captures == [str(captures)]
+        assert runtime.watching is watch
+        raise SystemExit("before starting HTTP")
+
+    monkeypatch.setattr(gui, "bind", check_runtime)
+    with pytest.raises(SystemExit, match="before starting HTTP"):
+        gui.main(["--config", str(config)] + ([] if watch else ["--no-watch"]))
+
+
 # -------------------------------------------------------------------- server
 
 @pytest.fixture()
@@ -243,6 +284,21 @@ def test_console_rejects_static_path_traversal(console):
     assert status == 404
 
 
+def test_open_fps_journal_growth_counts_as_activity_even_with_a_frozen_mtime(tmp_path):
+    import os
+    captures = tmp_path / 'captures'
+    fps = tmp_path / 'performance' / 'fps'
+    fps.mkdir(parents=True)
+    part = fps / (RUN + '-part-000001.jsonl')
+    activity = {}
+    for size, now, fresh in [(1, 1000, False), (2, 1001, True), (2, 1002, True), (2, 1300, False)]:
+        part.write_bytes(b'{}\n' * size)
+        os.utime(part, (100, 100))
+        info, = gui.capture_health([captures], now=now, activity=activity)
+        assert info['streams']['fps']['fresh'] == fresh
+        assert not info['streams']['captures']['fresh']
+
+
 def test_console_status_and_seed_endpoints(console):
     _database, seed_ids, host, port = console
     status = get_json(host, port, "/api/status")
@@ -275,6 +331,53 @@ def test_console_status_and_seed_endpoints(console):
     assert rules["rules"][0]["severity"]
 
 
+@pytest.mark.parametrize("config_options", [[], ["--config"]])
+def test_http_and_mcp_expose_same_session_frame_rate_evidence(console, tmp_path, config_options):
+    from test_log_triage_low_fps import CAPTURE_RUN, DESKTOP_RUN, FPS_RUN, timestamp, window, write
+
+    database, _, host, port = console
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    fps = tmp_path / "performance" / "fps"
+    fps.mkdir(parents=True)
+    write(captures / (CAPTURE_RUN + "-part-000001.jsonl"), [
+        ("log_header", dict(source="desktop_capture", desktop_run_id=DESKTOP_RUN)),
+        ("native_performance_timing", dict(utc=timestamp(2), detail="定时采样")),
+    ])
+    write(fps / (FPS_RUN + "-part-000001.jsonl"), [
+        ("log_header", dict(source="game_fps", desktop_run_id=DESKTOP_RUN)),
+        ("game_fps", window(1, 23)), ("game_fps", window(100, 15)),
+    ])
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(dict(captures=[str(captures)], database=str(database.path),
+                                           rules=str(TOOL_DIR / "rules.json"))), encoding="utf-8")
+    cli = gui._cli
+    tailer, _, _ = cli.build_tailer(cli.load_config(config_path), database)
+    assert tailer.read_new()[0] == 5
+    seeds = get_json(host, port, "/api/seeds?rule=low-fps")["items"]
+    empty, hit = sorted(seeds, key=lambda item: item["id"], reverse=True)
+    detail = get_json(host, port, f"/api/seeds/{hit['id']}")["context"]["related_capture"]
+    assert (detail["status"], detail["desktop_run_id"]) == ("matched", DESKTOP_RUN)
+    record, = detail["records"]
+    assert record["verified"] and record["kind"] == "native_performance_timing"
+    gap = get_json(host, port, f"/api/seeds/{empty['id']}")["context"]["related_capture"]
+    assert gap["status"] == "no_capture_evidence" and gap["records"] == []
+
+    message = dict(jsonrpc="2.0", id=1, method="tools/call",
+                   params=dict(name="episode", arguments=dict(
+                       id=hit["id"], before=0, after=0, max_text_bytes=16)))
+    response = subprocess.run([sys.executable, "-B", str(TOOL_DIR / "mcp_server.py"),
+                               *config_options, str(config_path)],
+                              input=json.dumps(message).encode() + b"\n", capture_output=True,
+                              check=True, timeout=15)
+    episode = json.loads(json.loads(response.stdout)["result"]["content"][0]["text"])
+    seed, = episode["records"]
+    linked, = episode["related_capture"]["records"]
+    assert seed["verified"] and seed["kind"] == "game_fps" and seed["truncated"]
+    assert linked["verified"] and linked["sha256"] == record["sha256"]
+    assert linked["truncated"] and len(linked["text"].encode()) <= 16
+
+
 def test_console_marks_a_seed_resolved(console):
     database, seed_ids, host, port = console
     status, _kind, data = request(
@@ -288,6 +391,15 @@ def test_console_marks_a_seed_resolved(console):
 
     detail = get_json(host, port, "/api/seeds/%d" % seed_ids[0])
     assert detail["seed"]["resolved"] == 1
+
+
+def test_console_requires_explicit_boolean_resolution(console):
+    _database, seed_ids, host, port = console
+    path = "/api/seeds/%d" % seed_ids[0]
+    for body, code in ((None, 415), ({}, 400), ({"resolved": "false"}, 400)):
+        status, _, _ = request(host, port, path + "/resolved", method="POST", body=body)
+        assert status == code
+    assert get_json(host, port, path)["seed"]["resolved"] == 0
 
 
 def test_console_clamps_query_parameters(console):

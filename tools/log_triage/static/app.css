@@ -954,6 +954,20 @@ h1 {
 .ctx-source { font-size: 11px; }
 .ctx-source[data-source="kept"] { color: var(--warn); }
 
+.related-capture {
+  margin: 12px 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.related-capture h4 { font-size: 13px; }
+.related-capture .list-meta { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.rec-provenance {
+  padding: 6px 10px;
+  font: 11px var(--font-mono);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
 .rec {
   margin-bottom: 6px;
   border: 1px solid var(--border-soft);

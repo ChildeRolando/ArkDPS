@@ -27,6 +27,8 @@ import json
 import re
 from pathlib import Path
 
+from fps import RULE_ID as LOW_FPS_RULE
+
 DEFAULT_RULES_PATH = Path(__file__).resolve().parent / 'rules.json'
 
 _MISSING = object()
@@ -66,7 +68,7 @@ def _compare(actual, cmp, expected):
 
 
 class Rule:
-    __slots__ = ('id', 'kind', 'where', 'note', 'severity', 'enabled')
+    __slots__ = ('id', 'kind', 'where', 'note', 'severity', 'enabled', 'detector')
 
     def __init__(self, source):
         self.id = source['id']
@@ -74,6 +76,10 @@ class Rule:
         self.note = source.get('note', '')
         self.severity = source.get('severity', 'signal')
         self.enabled = source.get('enabled', True)
+        self.detector = source.get('detector')
+        if self.detector is not None and (self.detector != LOW_FPS_RULE or self.id != LOW_FPS_RULE
+                                          or self.kind != 'game_fps'):
+            raise ValueError('invalid rule detector: %r' % (self.detector,))
         self.where = []
         for item in source.get('where', []):
             cmp = item.get('cmp', 'eq')
@@ -109,4 +115,4 @@ def load_rules(path=None):
 
 
 def matched_rules(rules, record):
-    return [rule for rule in rules if rule.matches(record)]
+    return [rule for rule in rules if rule.detector is None and rule.matches(record)]

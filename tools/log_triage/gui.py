@@ -37,6 +37,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import cli as _cli
+import discovery
 import rules as _rules
 import tailer as _tailer
 from analyser import analyser_from_config
@@ -52,41 +53,52 @@ FRESH_SECONDS = 120.0
 # These are built from the database only, so they can be unit tested without a
 # socket and reused by any future frontend (or by the MCP server).
 
-def capture_health(roots, *, now=None):
-    """Part count, size and freshness for each watched capture directory.
+def _journal_health(path, now, activity=None):
+    """Report file activity without inferring whether frame samples are valid."""
+    parts = size = 0
+    newest = None
+    try:
+        for item in _tailer.discover(path):
+            try:
+                stat = item.stat()
+            except OSError:
+                continue
+            parts += 1
+            size += stat.st_size
+            if newest is None or stat.st_mtime > newest:
+                newest = stat.st_mtime
+    except OSError:
+        pass
+    # Windows can keep an open writer's mtime fixed until it closes. A
+    # growing journal proves activity even if that clock has not moved.
+    if activity is not None:
+        previous, changed = activity.get(path, (size, None))
+        if size > previous:
+            changed = now
+        elif not size or size < previous:
+            changed = None
+        activity[path] = size, changed
+        if changed is not None and newest is not None:
+            newest = max(newest, changed)
+    age = max(0.0, now - newest) if newest is not None else None
+    return {'path': str(path), 'exists': path.is_dir(), 'parts': parts, 'bytes': size,
+            'newest_epoch': newest, 'age_seconds': age,
+            'fresh': age is not None and age < FRESH_SECONDS}
 
-    Listing the directory is the only way to know this; the tailer's counters
-    are cumulative and say nothing about whether the game is writing right now.
-    """
+
+def capture_health(roots, *, now=None, activity=None):
+    """Keep package totals, but expose quiet streams even if their sibling is live."""
     now = time.time() if now is None else now
     entries = []
     for root in roots:
         path = Path(root)
-        entry = {'path': str(path), 'name': path.name, 'exists': path.is_dir(),
-                 'parts': 0, 'bytes': 0, 'newest_epoch': None,
-                 'age_seconds': None, 'fresh': False}
-        if entry['exists']:
-            newest = None
-            try:
-                for item in path.iterdir():
-                    if (not item.is_file()
-                            or _tailer.CAPTURE_NAME.fullmatch(item.name) is None):
-                        continue
-                    try:
-                        stat = item.stat()
-                    except OSError:
-                        continue
-                    entry['parts'] += 1
-                    entry['bytes'] += stat.st_size
-                    if newest is None or stat.st_mtime > newest:
-                        newest = stat.st_mtime
-            except OSError:
-                pass
-            if newest is not None:
-                entry['newest_epoch'] = newest
-                entry['age_seconds'] = max(0.0, now - newest)
-                entry['fresh'] = entry['age_seconds'] < FRESH_SECONDS
-        entries.append(entry)
+        streams = {name: _journal_health(journal, now, activity) for name, journal in
+                   zip(('captures', 'fps'), discovery.journal_directories(path))}
+        latest = max(streams.values(), key=lambda item: item['newest_epoch'] or 0)
+        entries.append({**latest, 'path': str(path), 'name': path.name, 'streams': streams,
+                        'exists': any(item['exists'] for item in streams.values()),
+                        'parts': sum(item['parts'] for item in streams.values()),
+                        'bytes': sum(item['bytes'] for item in streams.values())})
     return entries
 
 
@@ -113,7 +125,7 @@ def _agent_payload(analyser):
 
 
 def build_status(database, config, rules, analyser=None, *, captures=(),
-                 watching=False, started_at=None):
+                 watching=False, started_at=None, activity=None):
     """Everything the dashboard shows, in one JSON object."""
     rule_ids = [getattr(rule, 'id', rule) for rule in (rules or [])]
     analyse_rules = None
@@ -151,7 +163,7 @@ def build_status(database, config, rules, analyser=None, *, captures=(),
         'tags': dict(snap['agent_tags']),
         'rules_hit': dict(snap['rules_hit']),
         'agent': _agent_payload(analyser),
-        'captures': capture_health(captures) if captures else [],
+        'captures': capture_health(captures, activity=activity) if captures else [],
         'capture_roots': [str(root) for root in captures],
     }
 
@@ -205,12 +217,15 @@ class Runtime:
         self.tailer = tailer
         self.analyser = analyser
         self.watching = tailer is not None
+        self.activity = {}
+        self.activity_lock = threading.Lock()
         self.started_at = time.monotonic()
 
     def status(self):
-        return build_status(self.database, self.config, self.rules,
-                            self.analyser, captures=self.captures,
-                            watching=self.watching, started_at=self.started_at)
+        with self.activity_lock:
+            return build_status(self.database, self.config, self.rules, self.analyser,
+                                captures=self.captures, activity=self.activity,
+                                watching=self.watching, started_at=self.started_at)
 
     def rules_payload(self):
         return {'rules': [rule.describe() for rule in self.rules]}
@@ -316,12 +331,18 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------- actions
 
     def _resolve(self, kept_id):
+        if self.headers.get_content_type() != 'application/json':
+            return self._json({'ok': False, 'error': '请使用 JSON 请求'}, 415)
         try:
             length = int(self.headers.get('Content-Length') or 0)
-            body = json.loads(self.rfile.read(length) or b'{}') if length else {}
+            if not 0 < length <= 1024:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
         except (ValueError, OSError):
             return self._json({'ok': False, 'error': '请求体不是 JSON'}, 400)
-        resolved = bool(body.get('resolved', True))
+        if not isinstance(body, dict) or not isinstance(body.get('resolved'), bool):
+            return self._json({'ok': False, 'error': 'resolved 必须是布尔值'}, 400)
+        resolved = body['resolved']
         changed = self.runtime.database.mark([kept_id], resolved)
         self._json({'ok': True, 'changed': int(changed or 0),
                     'resolved': resolved})
@@ -363,7 +384,8 @@ def bind(host, port, runtime, *, attempts=10):
     last = None
     for candidate in range(port, port + attempts):
         try:
-            return ConsoleServer((host, candidate), ConsoleHandler, runtime), candidate
+            server = ConsoleServer((host, candidate), ConsoleHandler, runtime)
+            return server, server.server_address[1]
         except OSError as exc:
             last = exc
             if getattr(exc, 'errno', None) not in (errno.EADDRINUSE, 10048):
@@ -383,7 +405,7 @@ def build_parser():
                         help='监听端口，默认 %d；占用时自动顺延' % DEFAULT_PORT)
     parser.add_argument('--open', action='store_true', help='启动后打开浏览器')
     parser.add_argument('--no-watch', action='store_true',
-                        help='只读模式：不启动采集监视和分析器，查看已有数据库')
+                        help='不启动采集监视和分析器，仍可查看和标记已有事件')
     parser.add_argument('--verbose', action='store_true', help='打印每条 HTTP 请求')
     return parser
 
@@ -395,16 +417,16 @@ def main(argv=None):
     captures, tailer, analyser = [], None, None
 
     if args.no_watch:
-        # Read-only mode still shows the configured directories' health, but
+        # Viewer mode still shows the configured directories' health, but
         # never runs discovery: an 8 s scan is not worth it for a viewer.
-        captures = [path for path in config['captures'] if Path(path).is_dir()]
-        print('只读模式：不启动采集监视和分析器。', flush=True)
+        captures = [path for path in config['captures'] if discovery.has_journal(path)]
+        print('未监视，仍可查看和标记已有事件。', flush=True)
     else:
         captures = [path for path in
                     _cli.resolve_captures(config, interactive=False)
-                    if Path(path).is_dir()]
+                    if discovery.has_journal(path)]
         if not captures:
-            print('没有可监视的采集目录，控制台以只读方式运行。'
+            print('没有可监视的采集目录，仍可查看和标记已有事件。'
                   '用 `python tools\\log_triage\\cli.py discover` 查看自动发现结果，'
                   '或在 %s 里配置 captures。' % config['_path'], flush=True)
         else:

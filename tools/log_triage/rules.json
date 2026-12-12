@@ -3,6 +3,14 @@
   "note": "规则命中只表示「这条值得保留」，不表示「这一定是 BUG」。每条规则都能追加，不需要改代码。",
   "rules": [
     {
+      "id": "low-fps",
+      "note": "游戏低帧率、掉帧或卡顿。需要核对实战、载入、退场及同期采集压力。",
+      "severity": "signal",
+      "kind": "game_fps",
+      "detector": "low-fps",
+      "where": [{"path": "data.status", "cmp": "eq", "value": "ok"}]
+    },
+    {
       "id": "battle-object-class-mismatch",
       "note": "断连根因：战斗对象类不匹配，整帧被丢弃。2026-12-08 实机抓包确认。",
       "severity": "root-cause",

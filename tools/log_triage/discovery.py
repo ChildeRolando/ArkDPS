@@ -45,10 +45,19 @@ SKIP_NAMES = frozenset((
 ))
 
 
-def is_capture_dir(path):
+def journal_directories(path):
+    """Journal locations for a selected package or copied evidence directory."""
     path = Path(path)
-    return path.is_dir() and path.name == 'captures' and \
-        path.parent.name == 'runtime' and path.parent.parent.name == 'collector'
+    if path.name == 'captures':
+        return path, path.parent / 'performance' / 'fps'
+    if path.name == 'fps' and path.parent.name == 'performance':
+        return path.parents[1] / 'captures', path
+    return (path,)
+
+
+def has_journal(path):
+    """A configured capture root can start receiving FPS before combat begins."""
+    return any(directory.is_dir() for directory in journal_directories(path))
 
 
 def looks_like_build(path):
@@ -71,12 +80,12 @@ def summarise(directory):
     """Describe one capture directory well enough to choose between several."""
     directory = Path(directory)
     parts = []
-    try:
-        for entry in directory.iterdir():
-            if entry.is_file() and entry.name.endswith('.jsonl'):
-                parts.append(entry)
-    except OSError:
-        pass
+    for journal in journal_directories(directory):
+        try:
+            parts.extend(entry for entry in journal.iterdir()
+                         if entry.is_file() and entry.name.endswith('.jsonl'))
+        except OSError:
+            continue
     total = 0
     newest = None
     newest_time = 0.0
@@ -104,7 +113,8 @@ def summarise(directory):
 def _build_of(directory):
     """The build root, i.e. the directory that contains ``collector``."""
     try:
-        return str(Path(directory).parents[2])
+        capture_root, *_ = journal_directories(directory)
+        return str(capture_root.parents[2])
     except IndexError:
         return str(directory)
 
@@ -204,9 +214,11 @@ def find_captures(candidate, *, max_depth=CAPTURE_DEPTH, budget_seconds=10.0,
         # below is package payload (embedded Python, the desktop app).
         if 'collector' in subdirectories:
             target = path / 'collector' / 'runtime' / 'captures'
-            if is_capture_dir(target):
-                found.append(target)
-                subdirectories[:] = []
+            for journal in journal_directories(target):
+                if journal.is_dir():
+                    found.append(journal)
+                    subdirectories[:] = []
+                    break
 
     try:
         completed = _walk(candidate, max_depth, deadline, visit)
@@ -295,18 +307,27 @@ def discover(roots, *, max_depth=None, budget_seconds=8.0, on_error=None,
     return entries, truncated
 
 
-# Portable defaults. Additional scan roots are local configuration.
-DEFAULT_ROOTS = ('~/Desktop',)
+def _windows_desktop():
+    """Resolve the current user's physical desktop, including folder redirection."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    # SHGetFolderPath returns the current known folder for CSIDL_DESKTOPDIRECTORY.
+    # No CSIDL_FLAG_CREATE: discovering log files must not change user settings.
+    path = ctypes.create_unicode_buffer(260)
+    try:
+        status = ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, path)
+    except (AttributeError, OSError):
+        return None
+    return Path(path.value) if status == 0 and path.value else None
 
 
 def default_roots():
-    """Return existing default scan roots."""
-    roots = []
-    for item in DEFAULT_ROOTS:
-        path = Path(item).expanduser()
-        if path.is_dir():
-            roots.append(path)
-    return roots
+    """Keep the default search within the user's active desktop."""
+    desktop = _windows_desktop()
+    if desktop is None or not desktop.is_dir():
+        desktop = Path.home() / 'Desktop'
+    return [desktop] if desktop.is_dir() else []
 
 
 def ago(timestamp):

@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -27,9 +29,64 @@ import threading
 import time
 import zlib
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+from fps import CONTEXT_SECONDS, utc_timestamp
+
+SCHEMA_VERSION = 3
+
+FPS_MARGIN_SECONDS = CONTEXT_SECONDS
+FPS_MAX_WINDOW_SECONDS = 10
+FPS_CONTEXT_KINDS = frozenset(('native_performance_timing', 'native_capture_pressure',
+                               'performance_timing', 'capture_health', 'lifecycle_observation',
+                               'lifecycle_state'))
+# A rotated or very late capture stream can outlive raw. Keep a bounded bridge
+# for the newest eligible anchors after expiry (at most 32 MiB uncompressed).
+FPS_ANCHOR_BRIDGE = 256
+FPS_BODY_LIMIT = 128 * 1024
+
+
+def _game_identity(data):
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key in ('pid', 'process_created_filetime')
+            if type(data.get(key)) is int and 0 < data[key] < 2**64}
+
+
+def _capture_anchor(row):
+    if row['kind'] not in FPS_CONTEXT_KINDS:
+        return None
+    data = row['record'].get('data')
+    if not isinstance(data, dict):
+        return None
+    locator = {}
+    when = utc_timestamp(row.get('utc'))
+    # performance_timing.pid is the collector. Only the native capture
+    # payload identifies the game process after a desktop reconnect.
+    if row['kind'] in ('native_performance_timing', 'native_capture_pressure'):
+        for field in ('async_capture', 'native'):
+            for key, value in _game_identity(data.get(field)).items():
+                if locator.setdefault(key, value) != value:
+                    return None
+    if row['kind'] == 'lifecycle_observation':
+        sample = data.get('sample')
+        if isinstance(sample, dict):
+            stamp = sample.get('observed_at')
+            if type(stamp) in (int, float) and 0 < stamp < 253402300799 and math.isfinite(stamp):
+                when = stamp
+                locator['observed_at'] = stamp
+            context = sample.get('autochess_context')
+            if type(data.get('generation')) is int:
+                locator['generation'] = data['generation']
+            if type(sample.get('paused')) is bool:
+                locator['paused'] = sample['paused']
+            for key, obj in (('frame', sample), ('round', context), ('phase', context)):
+                if isinstance(obj, dict) and type(obj.get(key)) is int:
+                    locator[key] = obj[key]
+    if when is None:
+        return None
+    return when, json.dumps(locator, separators=(',', ':'))
 
 RAW_SECONDS_DEFAULT = 30 * 60
 ALERT_BYTES_DEFAULT = 6 * 1024 ** 3
@@ -244,7 +301,7 @@ class TriageDB:
         if version > SCHEMA_VERSION:
             raise ValueError(f'unsupported triage schema version {version}')
         old_columns = self._columns('kept')
-        if old_columns and version < SCHEMA_VERSION:
+        if old_columns and version < 2:
             # Keep row ids: verdicts, resolved flags and evidence links refer to them.
             db.execute('ALTER TABLE kept RENAME TO kept_v1')
             db.execute(KEPT_TABLE)
@@ -272,7 +329,51 @@ class TriageDB:
         db.execute("""CREATE TABLE IF NOT EXISTS following_context (
             seed_id INTEGER PRIMARY KEY REFERENCES kept(id) ON DELETE CASCADE,
             part TEXT NOT NULL, line_no INTEGER NOT NULL, remaining INTEGER NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS triage_part_session (
+            part TEXT PRIMARY KEY, source TEXT NOT NULL, desktop_run_id TEXT NOT NULL,
+            stream TEXT NOT NULL)""")
+        db.execute('CREATE INDEX IF NOT EXISTS triage_session_parts ON triage_part_session'
+                   '(source, desktop_run_id, stream, part)')
+        db.execute("""CREATE TABLE IF NOT EXISTS fps_windows (
+            seed_id INTEGER PRIMARY KEY REFERENCES kept(id) ON DELETE CASCADE, part TEXT NOT NULL,
+            start_utc TEXT, end_utc TEXT, start REAL, end REAL, dirty INTEGER NOT NULL DEFAULT 1)""")
+        db.execute('CREATE INDEX IF NOT EXISTS fps_window_time ON fps_windows(part,start)')
+        db.execute('CREATE INDEX IF NOT EXISTS fps_window_dirty ON fps_windows(seed_id) WHERE dirty=1')
+        db.execute("""CREATE TABLE IF NOT EXISTS fps_anchors (
+            part TEXT NOT NULL, line_no INTEGER NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL,
+            at REAL NOT NULL, locator TEXT NOT NULL, sha TEXT NOT NULL, raw_bytes INTEGER NOT NULL,
+            ingested REAL NOT NULL, retired INTEGER NOT NULL DEFAULT 0, spare_body BLOB,
+            PRIMARY KEY(part,line_no))""")
+        db.execute('CREATE INDEX IF NOT EXISTS fps_anchor_clock ON fps_anchors(part,at)')
+        db.execute('CREATE INDEX IF NOT EXISTS fps_anchor_age ON fps_anchors(ingested) WHERE retired=0')
+        db.execute('CREATE INDEX IF NOT EXISTS fps_anchor_bridge ON fps_anchors(ingested) WHERE retired=1')
+        db.execute("""CREATE TRIGGER IF NOT EXISTS raw_drop_fps_anchor AFTER DELETE ON raw BEGIN
+            DELETE FROM fps_anchors WHERE part=old.part AND line_no=old.line_no AND retired=0; END""")
+        db.execute("""CREATE TABLE IF NOT EXISTS fps_links (
+            seed_id INTEGER NOT NULL REFERENCES fps_windows(seed_id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, bucket INTEGER NOT NULL, part TEXT NOT NULL, line_no INTEGER NOT NULL,
+            at REAL NOT NULL, locator TEXT NOT NULL, sha TEXT NOT NULL, raw_bytes INTEGER NOT NULL,
+            kept_id INTEGER REFERENCES kept(id) ON DELETE SET NULL,
+            PRIMARY KEY(seed_id,kind,bucket))""")
+        db.execute('CREATE INDEX IF NOT EXISTS fps_link_record ON fps_links(kept_id)')
+        if version < 3 and old_columns:
+            self._index_existing_captures()
         self._set_state('schema_version', str(SCHEMA_VERSION))
+
+    def _index_existing_captures(self):
+        """Upgrade the hot window without rescanning files, replaying rules or moving offsets."""
+        kinds = (*FPS_CONTEXT_KINDS, 'log_header')
+        sql = 'SELECT * FROM raw WHERE kind IN (%s)' % ','.join('?' for _ in kinds)
+        for existing in self.connection.execute(sql, kinds):
+            row = dict(existing)
+            body = decompress(row.pop('body'))
+            if line_sha(body) != row['sha']:
+                continue
+            row['record'] = json.loads(body)
+            if row['kind'] == 'log_header':
+                self.remember_header(row)
+            else:
+                self._index_anchor(row, row['raw_bytes'], row['ingested'])
 
     def _get_state(self, name, default=None):
         row = self.connection.execute(
@@ -378,7 +479,7 @@ class TriageDB:
         else:
             temporary = '%.0f KB' % (budget['raw_bytes'] / 1024.0)
         return (
-            '扫描 %(lines)d 行 | 入库 %(records)d | 命中错误 %(errors)d | '
+            '扫描 %(lines)d 行 | 入库 %(records)d | 规则命中 %(errors)d | '
             '留存 %(kept_records)d 条 | 已分析 %(analysed)d 失败 %(failed)d | '
             '待分析 %(pending)d%(excluded)s | 临时 %(temporary)s / %(raw_min).0f 分钟 | '
             '永久 %(permanent)s（%(pct).1f%% of %(limit_gb).0f GB）'
@@ -407,8 +508,61 @@ class TriageDB:
 
     # ------------------------------------------------------------ ingestion
 
+    def _dirty_fps_windows(self, part, low, high):
+        """Only revisit FPS windows an arriving capture batch overlaps."""
+        self.connection.execute(
+            """UPDATE fps_windows SET dirty=1 WHERE part IN (
+                SELECT f.part FROM triage_part_session c JOIN triage_part_session f
+                ON f.source=c.source AND f.desktop_run_id=c.desktop_run_id
+                WHERE c.part=? AND c.stream='capture' AND f.stream='fps')
+                AND start BETWEEN ? AND ? AND end>=?""",
+            (part, low - FPS_MARGIN_SECONDS - FPS_MAX_WINDOW_SECONDS,
+             high + FPS_MARGIN_SECONDS, low - FPS_MARGIN_SECONDS))
+
+    def remember_header(self, row):
+        data = row['record'].get('data')
+        if row['kind'] != 'log_header' or not isinstance(data, dict):
+            return
+        desktop_run = data.get('desktop_run_id')
+        if isinstance(desktop_run, str) and re.fullmatch('[0-9a-f]{32}', desktop_run):
+            stream = 'fps' if data.get('source') == 'game_fps' else 'capture'
+            self.remember_part_session(row['part'], desktop_run, stream)
+
+    def remember_part_session(self, part, desktop_run_id, stream):
+        """Only a writer's header can pair the two independently named journals."""
+        if not isinstance(desktop_run_id, str) or not desktop_run_id or stream not in ('capture', 'fps'):
+            return
+        with self._locked(), self._transaction():
+            db = self.connection
+            changed = db.execute('INSERT OR IGNORE INTO triage_part_session VALUES(?,?,?,?)',
+                                 (part, part.rpartition('/')[0], desktop_run_id, stream)).rowcount
+            if not changed:
+                return
+            if stream == 'fps':
+                db.execute('UPDATE fps_windows SET dirty=1 WHERE part=?', (part,))
+            else:
+                low, high = db.execute('SELECT min(at),max(at) FROM fps_anchors WHERE part=?',
+                                       (part,)).fetchone()
+                if low is not None:
+                    self._dirty_fps_windows(part, low, high)
+
+    def _index_anchor(self, row, size, first_seen):
+        anchor = _capture_anchor(row)
+        if anchor is None:
+            return None
+        when, locator = anchor
+        added = self.connection.execute(
+            """INSERT INTO fps_anchors(part,line_no,run,kind,at,locator,sha,raw_bytes,ingested)
+            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(part,line_no) DO UPDATE SET
+            retired=0, spare_body=NULL, ingested=excluded.ingested
+            WHERE fps_anchors.retired=1 AND fps_anchors.sha=excluded.sha""",
+            (row['part'], row['line_no'], row['run'], row['kind'], when, locator,
+             row['sha'], size, first_seen)).rowcount
+        return when if added else None
+
     def _insert_raw(self, rows, revisit):
         inserted, visited = [], []
+        changed_clocks = {}
         now = time.time()
         db = self.connection
         for row in rows:
@@ -419,16 +573,26 @@ class TriageDB:
                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (row['sha'], row['run'], row['part'], row['line_no'], row['kind'], row['signal'],
                  row['utc'], row.get('log_time'), now, len(raw), compress(raw)))
+            first_seen = now
             if cursor.rowcount:
                 item = (cursor.lastrowid, row)
                 inserted.append(item)
                 visited.append(item)
             elif revisit:
-                old = db.execute('SELECT id,sha FROM raw WHERE part=? AND line_no=?',
+                old = db.execute('SELECT id,sha,ingested FROM raw WHERE part=? AND line_no=?',
                                  (row['part'], row['line_no'])).fetchone()
                 if old['sha'] != row['sha']:
                     raise ValueError('changed capture bytes at %s line %d' % (row['part'], row['line_no']))
                 visited.append((old['id'], row))
+                first_seen = old['ingested']
+            else:
+                continue
+            when = self._index_anchor(row, len(raw), first_seen)
+            if when is not None:
+                low, high = changed_clocks.get(row['part'], (when, when))
+                changed_clocks[row['part']] = min(low, when), max(high, when)
+        for part, (low, high) in changed_clocks.items():
+            self._dirty_fps_windows(part, low, high)
         return inserted, visited
 
     def ingest(self, rows):
@@ -449,10 +613,32 @@ class TriageDB:
 
     def expire_raw(self, now=None):
         """Drop raw rows older than the window. Kept rows are untouched."""
-        with self._locked():
+        with self._locked(), self._transaction():
             cutoff = (now if now is not None else time.time()) - self.raw_seconds
-            cursor = self.connection.execute(
-                'DELETE FROM raw WHERE ingested < ?', (cutoff,))
+            db = self.connection
+            # A process can exit after ingest commits but before a scan finishes.
+            self.refresh_fps_context()
+            # Allow a late FPS stream to find a bounded tail of already expired
+            # capture records, even across process restart and file rotation.
+            db.execute("""UPDATE fps_anchors SET retired=1, spare_body=(
+                SELECT body FROM raw WHERE part=fps_anchors.part AND line_no=fps_anchors.line_no
+                AND sha=fps_anchors.sha AND raw_bytes<=?) WHERE rowid IN (
+                SELECT rowid FROM fps_anchors WHERE retired=0 AND ingested<?
+                ORDER BY ingested DESC,at DESC LIMIT ?)""", (FPS_BODY_LIMIT, cutoff, FPS_ANCHOR_BRIDGE))
+            cursor = db.execute('DELETE FROM raw WHERE ingested < ?', (cutoff,))
+            db.execute("""DELETE FROM fps_anchors WHERE rowid IN (SELECT rowid FROM fps_anchors
+                WHERE retired=1 ORDER BY ingested DESC,at DESC LIMIT -1 OFFSET ?)""", (FPS_ANCHOR_BRIDGE,))
+            if cursor.rowcount:
+                # A delayed FPS stream can have an expired header but no
+                # first sample yet. Keep it while its paired anchors survive.
+                db.execute("""DELETE FROM triage_part_session WHERE
+                    NOT EXISTS (SELECT 1 FROM raw WHERE raw.part=triage_part_session.part) AND
+                    NOT EXISTS (SELECT 1 FROM kept WHERE kept.part=triage_part_session.part) AND
+                    NOT EXISTS (SELECT 1 FROM fps_anchors WHERE fps_anchors.part=triage_part_session.part)
+                    AND (stream <> 'fps' OR NOT EXISTS (
+                        SELECT 1 FROM triage_part_session p JOIN fps_anchors a ON p.part=a.part
+                        WHERE p.source=triage_part_session.source AND p.stream='capture'
+                        AND p.desktop_run_id=triage_part_session.desktop_run_id))""")
             return cursor.rowcount
 
     def budget(self):
@@ -638,6 +824,134 @@ class TriageDB:
                     db.execute('DELETE FROM following_context WHERE seed_id=?', (point['seed_id'],))
             return count
 
+    def keep_fps_context(self, raw_id):
+        """Register a kept FPS seed. Only actual presentation-window clocks qualify."""
+        with self._locked(), self._transaction():
+            db = self.connection
+            row = db.execute("""SELECT k.id,r.part,r.body FROM raw r JOIN kept k
+                ON k.part=r.part AND k.line_no=r.line_no AND k.sha=r.sha
+                WHERE r.id=? AND r.kind='game_fps' AND k.seed=1""", (raw_id,)).fetchone()
+            if row is None:
+                return
+            data = json.loads(decompress(row['body'])).get('data')
+            if not isinstance(data, dict):
+                return
+            start_utc, end_utc = data.get('window_start_utc'), data.get('window_end_utc')
+            if data.get('source') != 'dxgi_present':
+                start_utc = end_utc = None
+            start, end = utc_timestamp(start_utc), utc_timestamp(end_utc)
+            if start is None or end is None or not 0 <= end - start <= FPS_MAX_WINDOW_SECONDS:
+                start = end = None
+            start_utc = start_utc if isinstance(start_utc, str) else None
+            end_utc = end_utc if isinstance(end_utc, str) else None
+            db.execute("""INSERT OR IGNORE INTO fps_windows(seed_id,part,start_utc,end_utc,start,end)
+                VALUES(?,?,?,?,?,?)""", (row['id'], row['part'], start_utc, end_utc, start, end))
+
+    def _link_capture_window(self, window):
+        db = self.connection
+        seed = db.execute('SELECT body FROM kept WHERE id=?', (window['seed_id'],)).fetchone()
+        identity = _game_identity(json.loads(decompress(seed['body'])).get('data'))
+        center = (window['start'] + window['end']) / 2
+        # Sample timing every five seconds. Keep one-second slots for pressure,
+        # health and game frames. Preserve scarce source positions, including large
+        # sample locators, without copying repeated snapshot/event payloads.
+        anchors = db.execute("""
+            SELECT a.part,a.line_no,a.run,a.sha,a.raw_bytes,a.at,a.kind,a.locator,a.retired,
+                   CAST(a.at / (CASE WHEN a.kind IN ('capture_health','native_capture_pressure',
+                       'lifecycle_observation') THEN 1 ELSE 5 END)
+                      AS INTEGER) AS slot FROM triage_part_session part JOIN fps_anchors a
+            ON a.part=part.part WHERE part.stream='capture' AND part.source=? AND part.desktop_run_id=?
+            AND a.at BETWEEN ? AND ? ORDER BY a.raw_bytes>?,abs(a.at-?),a.part,a.line_no""",
+            (window['source'], window['desktop_run_id'], window['start'] - FPS_MARGIN_SECONDS,
+             window['end'] + FPS_MARGIN_SECONDS, FPS_BODY_LIMIT, center))
+        occupied = {(r['kind'], r['bucket']) for r in db.execute(
+            'SELECT kind,bucket FROM fps_links WHERE seed_id=?', (window['seed_id'],))}
+        saved = 0
+        for anchor in anchors:
+            slot = anchor['kind'], anchor['slot']
+            if slot in occupied:
+                continue
+            location = json.loads(anchor['locator'])
+            if any(key in location and location[key] != value for key, value in identity.items()):
+                continue
+            occupied.add(slot)
+            kept_id = None
+            if anchor['raw_bytes'] <= FPS_BODY_LIMIT:
+                origin = db.execute('SELECT id FROM raw WHERE part=? AND line_no=? AND sha=?',
+                                    (anchor['part'], anchor['line_no'], anchor['sha'])).fetchone()
+                if origin is not None:
+                    saved += self._keep_row(origin['id'])
+                elif anchor['retired']:
+                    reserve = db.execute('SELECT spare_body,ingested FROM fps_anchors WHERE part=? AND line_no=?',
+                                         (anchor['part'], anchor['line_no'])).fetchone()
+                    record = json.loads(decompress(reserve['spare_body']))
+                    saved += db.execute("""INSERT OR IGNORE INTO kept
+                        (sha,run,part,line_no,kind,signal,utc,ingested,raw_bytes,body,kept_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        (anchor['sha'], anchor['run'], anchor['part'], anchor['line_no'], anchor['kind'],
+                         signal_of(anchor['kind'], record.get('data')), parse_utc(record),
+                         reserve['ingested'], anchor['raw_bytes'], reserve['spare_body'], time.time())).rowcount
+                stored = db.execute('SELECT id FROM kept WHERE part=? AND line_no=? AND sha=?',
+                                    (anchor['part'], anchor['line_no'], anchor['sha'])).fetchone()
+                if stored:
+                    kept_id = stored['id']
+            db.execute("""INSERT INTO fps_links
+                (seed_id,kind,bucket,part,line_no,at,locator,sha,raw_bytes,kept_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (window['seed_id'], *slot, anchor['part'], anchor['line_no'], anchor['at'],
+                 anchor['locator'], anchor['sha'], anchor['raw_bytes'], kept_id))
+        return saved
+
+    def refresh_fps_context(self):
+        """Complete new and overlapping, late-arriving windows under the store lock."""
+        saved = 0
+        with self._locked(), self._transaction():
+            db = self.connection
+            while True:
+                windows = db.execute("""SELECT w.*,p.source,p.desktop_run_id FROM fps_windows w
+                    LEFT JOIN triage_part_session p ON p.part=w.part AND p.stream='fps'
+                    WHERE w.dirty=1 LIMIT 128""").fetchall()
+                if not windows:
+                    break
+                for window in windows:
+                    if window['start'] is not None and window['desktop_run_id'] is not None:
+                        saved += self._link_capture_window(window)
+                    db.execute('UPDATE fps_windows SET dirty=0 WHERE seed_id=?', (window['seed_id'],))
+            if saved:
+                self.bump('kept_records', saved)
+        return saved
+
+    def related_capture(self, kept_id, max_chars=4000):
+        """Return source-verifiable capture evidence separately from same-stream context."""
+        with self._locked():
+            db = self.connection
+            window = db.execute("""SELECT w.*,p.desktop_run_id FROM fps_windows w
+                LEFT JOIN triage_part_session p ON p.part=w.part AND p.stream='fps'
+                WHERE w.seed_id=?""", (kept_id,)).fetchone()
+            if window is None:
+                return None
+            records = []
+            for row in db.execute("""SELECT l.*,k.body FROM fps_links l
+                    LEFT JOIN kept k ON k.id=l.kept_id WHERE seed_id=? ORDER BY at,part,line_no""", (kept_id,)):
+                raw = decompress(row['body']) if row['body'] is not None else None
+                contents = raw.decode('utf-8', 'replace') if raw is not None else ''
+                if max_chars and len(contents) > max_chars:
+                    contents = contents[:max_chars] + '…（已截断）'
+                records.append(dict(id=row['kept_id'], part=row['part'], line_no=row['line_no'],
+                                    kind=row['kind'], utc=datetime.fromtimestamp(row['at'], timezone.utc).isoformat(),
+                                    locator=json.loads(row['locator']), raw_bytes=row['raw_bytes'],
+                                    sha256=row['sha'], raw_retained=raw is not None,
+                                    verified=raw is not None and line_sha(raw) == row['sha'], text=contents))
+            if window['start'] is None:
+                status = 'missing_event_time'
+            elif window['desktop_run_id'] is None:
+                status = 'missing_session'
+            else:
+                status = 'matched' if records else 'no_capture_evidence'
+            return dict(status=status, desktop_run_id=window['desktop_run_id'],
+                        window_start_utc=window['start_utc'], window_end_utc=window['end_utc'],
+                        margin_seconds=FPS_MARGIN_SECONDS, records=records)
+
     def mark(self, kept_ids, resolved):
         with self._locked():
             status = 1 if resolved else 0
@@ -819,6 +1133,13 @@ class TriageDB:
                 raise ValueError('unknown table')
             fts = 'kept_fts' if table == 'kept' else 'raw_fts'
             extra = ', t.resolved, t.rule, t.kept_at' if table == 'kept' else ''
+            if query.strip().lower() in ('low-fps', 'low fps'):
+                query = '低帧率'
+            if table == 'kept' and query.strip() in ('低帧率', '掉帧', '卡顿'):
+                return [dict(row) for row in self.connection.execute(
+                    """SELECT id,run,part,line_no,kind,signal,utc,raw_bytes,resolved,rule,kept_at
+                       FROM kept WHERE seed=1 AND rule='low-fps' ORDER BY utc DESC,id DESC LIMIT ?""",
+                    (int(limit),))]
             rows = self.connection.execute(
                 'SELECT t.id, t.run, t.part, t.line_no, t.kind, t.signal, t.utc, '
                 f't.raw_bytes{extra} '
@@ -876,8 +1197,8 @@ class TriageDB:
             # Some neighbours may have expired from raw before the seed. Union
             # both windows and trim by source position rather than insertion id.
             rows_by_position = {}
-            for table in ('kept', 'raw'):
-                for row in self._ordered_window(table, origin or kept, before, after, columns):
+            for table, anchor in (('kept', kept), ('raw', origin or kept)):
+                for row in self._ordered_window(table, anchor, before, after, columns):
                     rows_by_position[(len(row['part']), row['part'], row['line_no'])] = row
             keys = sorted(rows_by_position)
             center = keys.index((len(kept['part']), kept['part'], kept['line_no']))
@@ -892,6 +1213,8 @@ class TriageDB:
                 is_seed = (row['part'], row['line_no']) == (kept['part'], kept['line_no'])
                 records.append({
                     'id': row['id'],
+                    'part': row['part'],
+                    'sha256': row['sha'],
                     'line_no': row['line_no'],
                     'kind': row['kind'],
                     'utc': row['utc'],
@@ -901,7 +1224,8 @@ class TriageDB:
                 })
             return {'seed': int(kept_id), 'run': kept['run'],
                     'part': kept['part'], 'line_no': kept['line_no'],
-                    'source': source, 'records': records}
+                    'source': source, 'records': records,
+                    'related_capture': self.related_capture(kept_id, max_chars)}
 
     def timeline(self, since=None, until=None, *, limit=500, table='kept'):
         with self._locked():

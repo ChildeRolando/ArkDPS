@@ -369,6 +369,34 @@ def test_mcp_search_finds_the_kept_signal(handler, store):
     assert len(hits) == 1 and hits[0]["kind"] == "lifecycle_observation"
 
 
+def test_search_and_episode_share_the_kept_id_space_by_default(
+        handler, store, monkeypatch, capsys):
+    for index, kind in enumerate(("pressure", "game_fps")):
+        raw = json.dumps({"kind": kind}).encode()
+        store.ingest([{"sha": db.line_sha(raw), "run": "r", "part": "p", "line_no": index,
+                       "kind": kind, "signal": kind, "utc": None, "raw": raw, "record": {}}])
+    store.keep_ids([2], rule="low-fps", before=0, after=0)
+    monkeypatch.setattr(cli_mod, "open_db", lambda config: _NonClosing(store))
+    monkeypatch.delenv("ARKDPS_TRIAGE_CONFIG", raising=False)
+    parser = cli_mod.build_parser()
+    assert cli_mod.cmd_search(parser.parse_args(["search", "game_fps"])) == 0
+    assert "[low-fps]" in capsys.readouterr().out
+    hits = json.loads(handler.call("search", {"query": "game_fps"})["content"][0]["text"])
+    assert hits[0]["id"] == 1
+    for options, kind in (({}, "game_fps"), ({"table": "raw"}, "pressure")):
+        args = dict(options, id=hits[0]["id"], before=0, after=0)
+        episode = json.loads(handler.call("episode", args)["content"][0]["text"])
+        assert [item["kind"] for item in episode["records"]] == [kind]
+        argv = ["episode", "1", "--before", "0", "--after", "0"]
+        if options:
+            argv.extend(["--table", "raw"])
+        assert cli_mod.cmd_episode(parser.parse_args(argv)) == 0
+        assert kind in capsys.readouterr().out
+    assert cli_mod.cmd_context(parser.parse_args(["context", "1"])) == 0
+    assert next(line for line in capsys.readouterr().out.splitlines()
+                if line.startswith(">")).split()[1] == "2"
+
+
 # ---------------------------------------------------------------------- config
 
 def test_config_resolves_relative_paths(tmp_path):
@@ -818,19 +846,37 @@ def test_discovery_skips_heavy_unrelated_directories(tmp_path):
     assert found == []
 
 
-def test_default_roots_are_the_configured_working_directories(tmp_path):
+@pytest.mark.parametrize("redirected_exists", [True, False])
+def test_default_roots_use_the_active_desktop_then_the_home_fallback(
+        tmp_path, monkeypatch, redirected_exists):
     discovery = _load("discovery")
-    first = tmp_path / "one"
-    second = tmp_path / "two"
-    first.mkdir()
-    second.mkdir()
-    original = discovery.DEFAULT_ROOTS
-    discovery.DEFAULT_ROOTS = (str(first), str(second), str(tmp_path / "missing"))
-    try:
-        roots = discovery.default_roots()
-    finally:
-        discovery.DEFAULT_ROOTS = original
-    assert roots == [first, second]
+    redirected = tmp_path / "redirected" / "桌面"
+    fallback = tmp_path / "Desktop"
+    fallback.mkdir()
+    if redirected_exists:
+        redirected.mkdir(parents=True)
+    monkeypatch.setattr(discovery, "_windows_desktop", lambda: redirected)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert discovery.default_roots() == [redirected if redirected_exists else fallback]
+
+
+def test_discovery_lists_a_build_once_with_the_independent_fps_journal(tmp_path):
+    discovery = _load("discovery")
+    build = tmp_path / "ArkDPS-test"
+    runtime = build / "collector" / "runtime"
+    fps = runtime / "performance" / "fps"
+    fps.mkdir(parents=True)
+    name = "wpf-20261210-070000-000000-" + "b" * 32 + "-part-000001.jsonl"
+    (fps / name).write_bytes(b"{}\n")
+    entries, _ = discovery.discover([tmp_path])
+    assert [(e["build"], e["path"], e["parts"]) for e in entries] == [
+        (str(build), str(fps), 1)]
+    captures = runtime / "captures"
+    captures.mkdir()
+    (captures / name).write_bytes(b"{}\n")
+    entries, _ = discovery.discover([tmp_path])
+    assert [(e["build"], e["path"], e["parts"], e["bytes"]) for e in entries] == [
+        (str(build), str(captures), 2, 6)]
 
 
 def test_one_dead_root_does_not_hide_a_live_one(tmp_path):
@@ -895,6 +941,15 @@ def test_menu_returns_the_directories_the_user_picked(tmp_path):
                              output=out, configured=[])
     assert len(chosen) == 1
     assert chosen[0] == found[1]["path"]
+
+
+def test_empty_menu_selection_must_not_start_monitoring_discovered_builds(tmp_path, monkeypatch):
+    first = _make_build(tmp_path, "Build-A")
+    _make_build(tmp_path, "Build-B")
+    monkeypatch.setattr(cli_mod.selector.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: "none")
+    config = {"captures": [str(first)], "discover_roots": [str(tmp_path)]}
+    assert cli_mod.resolve_captures(config, interactive=True) == []
 
 
 # ------------------------------------------------------- multi-directory tail

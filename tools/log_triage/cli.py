@@ -114,7 +114,7 @@ def require_captures(config):
         raise SystemExit(
             '未配置采集目录。在 %s 里写 "captures": ["<captures 目录>", ...]，'
             '或改用 discover_roots 让工具自动发现。' % config['_path'])
-    missing = [path for path in config['captures'] if not Path(path).is_dir()]
+    missing = [path for path in config['captures'] if not discovery.has_journal(path)]
     if missing:
         raise SystemExit('采集目录不存在：%s' % '、'.join(missing))
 
@@ -135,12 +135,11 @@ def resolve_captures(config, *, interactive=None):
         roots = discovery.default_roots()
     if not interactive:
         return configured if configured else discovery_roots_only(roots, config)
-    chosen, candidates = selector.choose_for_run(
+    chosen, _ = selector.choose_for_run(
         roots, configured=configured,
         budget_seconds=_discover_seconds(config))
-    if chosen:
-        return chosen
-    return discovery_roots_only(roots, config)
+    # An empty selection is an explicit refusal to monitor any discovered build.
+    return chosen
 
 
 def _discover_seconds(config):
@@ -205,7 +204,7 @@ def render_panel(database, rules, analyser, *, since=None):
         '─' * 72,
         '  已扫描日志   %10d 行' % counters['lines_scanned'],
         '  已入库       %10d 条' % counters['records_ingested'],
-        '  发现错误     %10d 组' % counters['errors_found'],
+        '  规则命中     %10d 组' % counters['errors_found'],
         '  永久留存     %10d 条' % counters['kept_records'],
         '─' * 72,
         '  已分析       %10d 组   失败 %d' % (counters['analysed'],
@@ -343,9 +342,9 @@ def cmd_watch(args):
     config = load_config(args.config)
     captures = resolve_captures(config,
                                 interactive=False if args.no_prompt else None)
-    captures = [path for path in captures if Path(path).is_dir()]
+    captures = [path for path in captures if discovery.has_journal(path)]
     if not captures:
-        raise SystemExit('没有可监视的采集目录。用 --discover-only 看看自动发现了什么，'
+        raise SystemExit('没有选中可监视的采集目录。用 cli.py discover 看看自动发现了什么，'
                          '或在 %s 里配置 captures。' % config['_path'])
     print('监视 %d 个目录：' % len(captures), flush=True)
     for path in captures:
@@ -485,7 +484,7 @@ def cmd_import(args):
     config = load_config(args.config)
     captures = (resolve_captures(config, interactive=False) if args.discover
                 else list(config['captures']))
-    captures = [path for path in captures if Path(path).is_dir()]
+    captures = [path for path in captures if discovery.has_journal(path)]
     if not captures:
         raise SystemExit('没有可导入的采集目录。加 --discover 自动发现，或在 %s 里配置。'
                          % config['_path'])
@@ -511,9 +510,10 @@ def cmd_search(args):
         print('无结果', flush=True)
         return 0
     for row in rows:
-        print('%8d  %-22s %-28s %s' % (
-            row['id'], (row['kind'] or '')[:22],
-            (row['utc'] or '')[:28], (row['signal'] or '')[:120]), flush=True)
+        label = (row.get('rule') or '上下文') if args.table == 'kept' else 'raw'
+        print('%8d  [%s] %-22s %-32s %s' % (
+            row['id'], label, (row['kind'] or '')[:22],
+            (row['utc'] or '')[:40], (row['signal'] or '')[:120]), flush=True)
     return 0
 
 
@@ -547,13 +547,32 @@ def cmd_context(args):
               flush=True)
         return 1
     if result['source'] == 'kept':
-        print('（raw 已过期，以下为 kept 留存副本；ids 是 kept 序列）', flush=True)
+        print('（原始窗口已过期，以下为留存副本）', flush=True)
     for record in result['records']:
         marker = '>' if record['is_seed'] else ' '
         intact = '' if record['verified'] else ' [SHA 不符]'
         print('%s %8d %-24s %s%s' % (
-            marker, record['line_no'], (record['kind'] or '')[:24],
+            marker, record['line_no'] + 1, (record['kind'] or '')[:24],
             record['text'], intact), flush=True)
+        if record['is_seed']:
+            print('  %s:%d SHA-256 %s' % (
+                record['part'], record['line_no'] + 1, record['sha256']), flush=True)
+    related = result.get('related_capture')
+    if related is not None:
+        if related['records']:
+            print('同期留存的采集证据', flush=True)
+            for record in related['records']:
+                if record['raw_retained']:
+                    detail = record['text']
+                    if not record['verified']:
+                        detail += ' [SHA 不符]'
+                else:
+                    detail = json.dumps(record['locator'], ensure_ascii=False) + ' [仅来源索引]'
+                print('%s:%d %s %s SHA-256 %s %s' % (
+                    record['part'], record['line_no'] + 1, record['utc'] or '',
+                    record['kind'], record['sha256'], detail), flush=True)
+        else:
+            print('缺少同期采集证据（%s）。' % related['status'], flush=True)
     return 0
 
 
@@ -654,7 +673,8 @@ def build_parser():
     episode.add_argument('id', type=int)
     episode.add_argument('--before', type=int, default=_db.CONTEXT_BEFORE_DEFAULT)
     episode.add_argument('--after', type=int, default=_db.CONTEXT_AFTER_DEFAULT)
-    episode.add_argument('--table', choices=('kept', 'raw'), default='raw')
+    episode.add_argument('--table', choices=('kept', 'raw'), default='kept',
+                         help='与 search 使用同一数据区，默认 kept')
     episode.set_defaults(func=cmd_episode)
 
     context = sub.add_parser('context', help='按 seed 的分片和行号取原始记录全文窗口')

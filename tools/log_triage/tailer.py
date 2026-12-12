@@ -27,6 +27,8 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from db import line_sha, signal_of
+from discovery import journal_directories
+from fps import LOW_FPS, present_window, utc_timestamp
 
 CAPTURE_NAME = re.compile(
     r'(?P<run>wpf-\d{8}-\d{6}-\d{6}-[0-9a-f]{32})(?:-part-(?P<part>\d{6,}))?\.jsonl',
@@ -68,7 +70,11 @@ class Tailer:
                  on_error=None):
         if isinstance(roots, (str, Path)):
             roots = [roots]
-        self.roots = [Path(root) for root in roots]
+        self.roots = list(dict.fromkeys(Path(root).resolve() for root in roots))
+        self.inputs = {}
+        for root in self.roots:
+            directories = journal_directories(root)
+            self.inputs.update((path, directories[0]) for path in directories)
         self.db = db
         self.source_names = self._source_names()
         self.poll_seconds = poll_seconds
@@ -124,9 +130,11 @@ class Tailer:
         previous_offsets = dict(self.offsets)
         if rescan:
             self.offsets.clear()
-        for root in self.roots:
-            for path in discover(root):
-                key = self._offset_key(root, path)
+        # Scan capture logs first so that a newly triggered FPS window can
+        # keep already-written capture evidence during the same poll.
+        for directory, root in sorted(self.inputs.items(), key=lambda item: item[0] != item[1]):
+            for path in discover(directory):
+                key = self._offset_key(root, path, fps_stream=directory != root)
                 try:
                     got, took = self._read_part(path, key, rescan=rescan)
                 except OSError as exc:
@@ -135,13 +143,15 @@ class Tailer:
                     continue
                 total += got
                 kept += took
+        if self.sink is not None and hasattr(self.sink, 'refresh_fps_context'):
+            kept += self.sink.refresh_fps_context()
         if self.offsets != previous_offsets:
             self._save_offsets()
         return total, kept
 
     def _source_names(self):
         """Persist distinct source names; retain unambiguous v1 build-name keys."""
-        roots = {root: os.path.normcase(str(root.resolve())) for root in self.roots}
+        roots = {root: os.path.normcase(str(root.resolve())) for root in self.inputs.values()}
         builds = {root: root.parents[2].name if len(root.parents) >= 3 else root.name
                   for root in roots}
         with self.db._locked(), self.db._transaction():
@@ -157,8 +167,9 @@ class Tailer:
             self.db._set_state('capture_sources', json.dumps(assigned, sort_keys=True))
             return {root: assigned[path] for root, path in roots.items()}
 
-    def _offset_key(self, root, path):
-        return self.source_names[root] + '/' + path.name
+    def _offset_key(self, root, path, *, fps_stream=False):
+        filename = ('fps-' if fps_stream else '') + path.name
+        return self.source_names[root] + '/' + filename
 
     def _read_part(self, path, key=None, *, rescan=False):
         part_name = path.name
@@ -180,6 +191,8 @@ class Tailer:
 
         match = CAPTURE_NAME.fullmatch(part_name)
         run = match.group('run') if match else part_name
+        if key.rpartition('/')[2].startswith('fps-'):
+            run = 'fps-' + run
         # Two builds produce identically named parts, so the stored identity
         # carries the directory too; otherwise one build's records would collide
         # with the other's on UNIQUE(part, line_no) and half would be dropped.
@@ -188,6 +201,12 @@ class Tailer:
         scanned = total = kept = batch_bytes = 0
         line_no = int(cursor.get('line', 0))
         with path.open('rb') as stream:
+            # After a long idle period expiry may have removed this part's
+            # session. Restore it only when the file grows, including on v2 upgrades.
+            if start and hasattr(self.sink, 'remember_header'):
+                header = make_row(stream.readline(64 * 1024), run=run, part=key, line_no=0)
+                if header is not None:
+                    self.sink.remember_header(header)
             stream.seek(start)
             while True:
                 line = stream.readline(MAX_LINE_BYTES + 1)
@@ -300,15 +319,34 @@ def make_row(line, *, run, part, line_no):
         utc = data['utc']
     elif isinstance(record.get('utc'), str):
         utc = record['utc']
+    log_time = parse_log_time(utc)
+    signal = signal_of(kind, data)
+    if isinstance(data, dict) and kind == 'game_fps':
+        utc = (data.get('window_end_utc') if data.get('source') == 'dxgi_present'
+               else data.get('observed_at_utc'))
+        log_time = utc_timestamp(utc)
+        if log_time is None:
+            utc = None
+        fps = data.get('fps')
+        if present_window(data) is not None:
+            signal = 'game_fps fps=%g' % fps
+            if fps < LOW_FPS:
+                signal += ' 低帧率 掉帧 卡顿'
+    elif log_time is None and kind == 'lifecycle_observation' and isinstance(data, dict):
+        sample = data.get('sample')
+        observed = sample.get('observed_at') if isinstance(sample, dict) else None
+        if type(observed) in (int, float) and 0 < observed < 253402300799:
+            log_time = observed
+            utc = datetime.utcfromtimestamp(observed).isoformat() + "+00:00"
     return {
         'sha': line_sha(body),
         'run': run,
         'part': part,
         'line_no': line_no,
         'kind': kind if isinstance(kind, str) else None,
-        'signal': signal_of(kind, data),
+        'signal': signal,
         'utc': utc,
-        'log_time': parse_log_time(utc),
+        'log_time': log_time,
         'raw': body,
         'record': record,
     }
