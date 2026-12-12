@@ -84,6 +84,10 @@ struct Runtime {
     std::string sampling_cut_kind;
     JSValue sampling_dispatch=JS_UNDEFINED, sampling_record=JS_UNDEFINED;
     std::uint64_t sampling_serial=0, sampling_attempts=0, sample_request=0, completed_sample_request=0, sample_mode_epoch=0;
+    // Worker-only cumulative wall ticks. A retry may return before choosing a
+    // cold plan, in which case it belongs to the non-cold count.
+    struct SamplingWork {std::uint64_t attempts=0,total_qpc=0,max_qpc=0;};
+    SamplingWork sampling_cold_work, sampling_non_cold_work;
     std::string sampling_retry_reason;
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
     // Worker-only diagnostics. A subsequent request can change sample_kind
@@ -2706,6 +2710,23 @@ void initialize_on_worker(const std::string& source) {
 // reserves a hook ticket, runs a game method, or changes a callback stack.
 bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::ReadMemory reader,void* read_user,unsigned& stage) {
     using namespace arkdps::capture;
+    bool cold=false;
+    // Scope the timer to one worker attempt, including a rejected projection.
+    // The request loop's sleeps and capture drain are outside this scope.
+    struct AttemptTimer {
+        Runtime& runtime;
+        const bool& cold;
+        std::uint64_t start;
+        ~AttemptTimer() noexcept {
+            if(!start)return;
+            const auto end=ticks_now();
+            auto& work=cold?runtime.sampling_cold_work:runtime.sampling_non_cold_work;
+            if(end<start||end-start>UINT64_MAX-work.total_qpc)return;
+            ++work.attempts;
+            work.total_qpc+=end-start;
+            work.max_qpc=(std::max)(work.max_qpc,end-start);
+        }
+    } attempt{r,cold,timing_state.enabled.load(std::memory_order_relaxed)?ticks_now():0};
     ++r.sampling_attempts;
     if(!r.sampling_plan){r.sampling_retry_reason="sampling_plan_unavailable";return false;}
     if(!request)return false;
@@ -2717,7 +2738,7 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
         r.sampling_cut_pending=false;
     if(!r.sampling_snapshot)r.sampling_snapshot=std::make_unique<Snapshot>();
     auto& snapshot=*r.sampling_snapshot;
-    RecordHeader header{};std::uint64_t raw=0,activity=0;bool cold=false,terminal_verified=false;
+    RecordHeader header{};std::uint64_t raw=0,activity=0;bool terminal_verified=false;
     const CaptureConfiguration* config=nullptr;
     if(r.sampling_cut_pending) {
         header=r.sampling_cut_header;raw=header.ticket;activity=r.sampling_cut_activity;
@@ -3199,6 +3220,15 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
         state["queue_age_available"]=age;
         state["queue_age_qpc_frequency"]=frequency.QuadPart;
+        // Retry replies can omit native_timing. Keep these measurements in
+        // async_capture on the same one-second snapshot cadence as successes.
+        if(age&&diagnostic_snapshot) {
+            const auto work=[](const Runtime::SamplingWork& w) {
+                return nlohmann::json{{"attempts",w.attempts},{"total_qpc",w.total_qpc},{"max_qpc",w.max_qpc}};
+            };
+            state["sampling"]["attempt_timing"]={{"version",1},{"qpc_frequency",frequency.QuadPart},
+                {"cold",work(runtime.sampling_cold_work)},{"non_cold",work(runtime.sampling_non_cold_work)}};
+        }
         state["lane_metrics"]=nlohmann::json::array();
         state["callback_timing"]={{"enabled",age},{"selection","xorshift_approximately_1_in_128"},
             {"includes_first_touch",false},{"includes_original_function",false},

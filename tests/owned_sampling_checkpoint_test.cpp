@@ -125,7 +125,8 @@ int main(int argc,char** argv){
    // projection while the scene has no usable clock, including cold retries.
    script(c,"function idleProjection(record){const point=checkpointProjection(record);return point.mark.frame===30?null:point;}");
    JS_FreeValue(c,r.prefix_projection);r.prefix_projection=JS_GetPropertyStr(c,global,"idleProjection");
-   const Json fresh={{"operation","mark"},{"sampling","fresh"}};
+   const Json timing={{"version",1},{"enabled",true},{"snapshot",true}};
+   const Json fresh={{"operation","mark"},{"sampling","fresh"},{"native_timing",timing}};
    const auto start=std::chrono::steady_clock::now();
    const auto retry=Json::parse(arkdps::request_on_worker(fresh.dump()));
    const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -134,12 +135,21 @@ int main(int argc,char** argv){
    assert(!r.publication_ready&&r.completed_sample_request==0&&r.delivered_sequence==0&&r.acknowledged_sequence==0);
    const auto idle_attempts=r.sampling_attempts;
    assert(idle_attempts>=2&&idle_attempts<=5&&r.sampling_serial==idle_attempts);
+   const auto& work=retry.at("native_async_capture").at("sampling").at("attempt_timing");
+   assert(work.at("version")==1&&work.at("qpc_frequency").get<std::uint64_t>()>0);
+   assert(work.at("non_cold").at("attempts")==1&&work.at("cold").at("attempts")==idle_attempts-1);
+   for(const auto* kind:{"non_cold","cold"}) {
+    const auto& group=work.at(kind);
+    assert(group.at("max_qpc").get<std::uint64_t>()>0&&group.at("total_qpc")>=group.at("max_qpc"));
+   }
    // Same request, no callbacks: a new clock still has to be observed within
    // the current deadline even if the first cold attempt declined again.
    Json continuation=fresh;continuation["sample_request"]=retry.at("native_sample_request");
    on_next_poll=[&]{assert(r.sampling_attempts==idle_attempts+1);set_frame(clock,31);};
    const auto resumed=Json::parse(arkdps::request_on_worker(continuation.dump()));
    assert(!resumed.value("retry",false)&&resumed.at("frame")==31&&r.sampling_attempts==idle_attempts+2);
+   const auto& continued=resumed.at("native_async_capture").at("sampling").at("attempt_timing");
+   assert(continued.at("cold").at("attempts")==idle_attempts+1&&continued.at("non_cold")==work.at("non_cold"));
    assert(r.published_ticket==0&&r.cold_publication_request.load()==0);
 
    // A burst arriving immediately after a refused cold projection must be
@@ -215,8 +225,11 @@ int main(int argc,char** argv){
    // a raw close. A silent declined projection still needs bounded retries.
    const auto attempts=r.sampling_attempts;
    set_frame(clock,30);
-   const auto trailing=Json::parse(arkdps::request_on_worker(fresh.dump()));
+   auto disabled=fresh;disabled["native_timing"]["enabled"]=false;
+   const auto trailing=Json::parse(arkdps::request_on_worker(disabled.dump()));
    assert(trailing.at("retry")==true&&r.sampling_attempts-attempts<=5);
+   assert(!trailing.at("native_async_capture").at("sampling").contains("attempt_timing"));
+   assert(r.sampling_cold_work.attempts+r.sampling_non_cold_work.attempts==attempts);
    assert(r.closed_ticket==2&&r.published_ticket==6&&r.processed_ticket==6);
    const auto post_idle=r.sampling_attempts;
    const auto terminal=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"terminal\"}"));

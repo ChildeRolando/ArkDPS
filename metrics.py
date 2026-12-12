@@ -583,6 +583,21 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             return unavailable('invalid_schema')
         result['sampling'] = {key: sampling[key] for key in
                               ('version', 'plan_available', 'attempts', 'serial', 'request', 'completed_request', 'retry_reason')}
+        # Retry replies can lack a native_timing summary. Preserve the worker's
+        # optional cumulative attempt cost separately from callback profiling.
+        work = sampling.get('attempt_timing')
+        if (type(work) is dict and data['queue_age_available']
+                and type(work.get('version')) is int and work['version'] == 1
+                and integer(work.get('qpc_frequency'), minimum=1)
+                and work['qpc_frequency'] == data['queue_age_qpc_frequency']):
+            groups = ('cold', 'non_cold')
+            fields = ('attempts', 'total_qpc', 'max_qpc')
+            if (all(type(work.get(k)) is dict and all(integer(work[k].get(f)) for f in fields)
+                    and work[k]['max_qpc'] <= work[k]['total_qpc'] <= work[k]['attempts'] * work[k]['max_qpc']
+                    for k in groups)
+                    and sum(work[k]['attempts'] for k in groups) <= sampling['attempts']):
+                result['sampling']['attempt_timing'] = dict(version=1, qpc_frequency=work['qpc_frequency'],
+                    **{k: {f: work[k][f] for f in fields} for k in groups})
         cutoff_keys = {'kind', 'cutoff_pending', 'cutoff_ticket', 'cutoff_ready'}
         if cutoff_keys & sampling.keys():
             if (not cutoff_keys <= sampling.keys()

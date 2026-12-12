@@ -375,6 +375,51 @@ def test_shield_execute_keeps_both_timing_edges_through_journal_sanitization():
     assert sanitized[-1] == dict(available=False, reason='invalid_sample_row')
 
 
+def pending_sample():
+    raw = raw_async()
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=8, serial='7', request='2',
+                           completed_request='1', retry_reason='sampling_projection_not_ready',
+                           attempt_timing=dict(version=1, qpc_frequency=10_000_000,
+                               cold=dict(attempts=4, total_qpc=60, max_qpc=18),
+                               non_cold=dict(attempts=2, total_qpc=16, max_qpc=8)))
+    return raw
+
+
+def test_retry_records_worker_attempt_cost_even_without_native_timing_reply(tmp_path):
+    from desktop_audit import DesktopCaptureJournal
+    from capture_cli import json_value
+    p = probe(); records = []
+    p.set_performance_diagnostics(lambda *row: records.append(row), enabled=lambda: True)
+    raw = pending_sample()
+    raw['sampling']['attempt_timing']['cold']['private'] = 'drop'
+    response = dict(retry=True, mark_retry_reason='native_fresh_publication_not_ready',
+                    native_sample_request='2', native_async_capture=raw)
+    p._pipe = SimpleNamespace(request=lambda *_a, **_k: deepcopy(response))
+    p._raw_request('mark', sampling='fresh')
+    (kind, data), = records
+    assert kind == 'native_performance_timing' and data['available'] is False
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=lambda *a, **k: dict(kind='log_header', data=dict(debug_mode=True)),
+                               debug_mode=lambda: True) as journal:
+        journal.write(kind, data)
+    lines = next(tmp_path.glob('wpf-*.jsonl')).read_bytes().splitlines()
+    assert json.loads(lines[-1])['data']['async_capture']['sampling'] == pending_sample()['sampling']
+
+
+@pytest.mark.parametrize('change', [
+    lambda t: t.update(version=True), lambda t: t.update(qpc_frequency=1),
+    lambda t: t.pop('cold'), lambda t: t['cold'].update(attempts=7),
+    lambda t: t['cold'].update(max_qpc=0), lambda t: t['cold'].update(total_qpc=0),
+    lambda t: t['non_cold'].update(attempts=True), lambda t: t['non_cold'].update(max_qpc=2**64),
+])
+def test_rejected_sampling_cost_does_not_replace_valid_queue_observations(change):
+    raw = pending_sample()
+    change(raw['sampling']['attempt_timing'])
+    data = clean(clean(raw))
+    assert data['available'] and data['sampling']['attempts'] == 8
+    assert 'attempt_timing' not in data['sampling']
+
+
 def test_unknown_residency_and_unsampled_age_remain_null():
     raw = raw_async(); lane = raw['lane_metrics'][0]
     lane.update(captured_records=17, counter_snapshot_consistent=False, resident_records_approx=None,
