@@ -65,9 +65,19 @@ def integer(value):
     return type(value) is int and value > 0
 
 
+def process_identity(record):
+    """Read a positive PID/FILETIME pair from host or controller JSON."""
+    if not isinstance(record, dict) or not integer(record.get("pid")):
+        return None
+    birth = record.get("birth_filetime", record.get("created"))
+    if isinstance(birth, str) and re.fullmatch(r"[0-9]+", birth):
+        birth = int(birth)
+    return (record["pid"], birth) if integer(birth) else None
+
+
 def birth_matches(record, root):
-    return (integer(record.get("pid")) and record["pid"] == root["pid"] and
-            str(record.get("birth_filetime", record.get("created"))) == str(root["birth_filetime"]))
+    identity = process_identity(record)
+    return identity is not None and identity == process_identity(root)
 
 
 def valid_window(proc, folder, name):

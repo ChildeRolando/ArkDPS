@@ -127,7 +127,7 @@ def check_saved_run(directory, key, game):
         exits.require((error is None or isinstance(error, dict)
                        and (error.get('type') is None or isinstance(error['type'], str)))
                       and isinstance(controller.get('run_id'), str)
-                      and isinstance(controller.get('root'), dict)
+                      and exits.process_identity(controller.get('root')) is not None
                       and isinstance(controller.get('plan_sha256'), str), 'invalid_capture_receipt')
     except FILE_ERRORS:
         controller = None

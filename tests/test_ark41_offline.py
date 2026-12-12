@@ -35,23 +35,35 @@ def bound_receipts(run, key, *, forced=False, deadline=False, runtime_ready=Fals
     return dict(run_id=key, root=identity, plan_sha256=plan_sha)
 
 
-@pytest.mark.parametrize('receipt', ['present', 'missing', 'invalid', 'invalid_error', 'invalid_error_type',
-                                     'invalid_root', 'invalid_plan', 'invalid_run_id'])
-def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_path, monkeypatch, receipt):
+@pytest.mark.parametrize('deadline', [False, True])
+@pytest.mark.parametrize('receipt', ['present', 'present_created', 'present_string_birth',
+                                     'missing', 'invalid', 'invalid_error', 'invalid_error_type',
+                                     'invalid_root', 'empty_root', 'missing_birth', 'zero_birth',
+                                     'invalid_birth', 'invalid_pid', 'missing_pid',
+                                     'invalid_plan', 'invalid_run_id'])
+def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_path, monkeypatch, receipt, deadline):
     runs, services, prepared = (tmp_path / name for name in ('runs', 'services', 'prepared'))
     for directory in (runs, services, prepared):
         directory.mkdir()
     key = str(uuid4())
     run = runs / ('host-direct-normal-' + key)
-    controller = bound_receipts(run, key, forced=True, deadline=True)
+    controller = bound_receipts(run, key, forced=True, deadline=deadline)
     controller['error'] = {'type': 'RuntimeError'}
     if receipt == 'invalid':
         (run / 'coexistence-result.json').write_text('invalid JSON', encoding='utf-8')
     elif receipt != 'missing':
         controller.update({
+            'present_created': {'root': {'pid': 41, 'created': '1234567'}},
+            'present_string_birth': {'root': {'pid': 41, 'birth_filetime': '1234567'}},
             'invalid_error': {'error': 'PRIVATE TOKEN'},
             'invalid_error_type': {'error': {'type': ['PRIVATE TOKEN']}},
             'invalid_root': {'root': []},
+            'empty_root': {'root': {}},
+            'missing_birth': {'root': {'pid': 41}},
+            'zero_birth': {'root': {'pid': 41, 'birth_filetime': 0}},
+            'invalid_birth': {'root': {'pid': 41, 'created': 'invalid'}},
+            'invalid_pid': {'root': {'pid': True, 'birth_filetime': 1234567}},
+            'missing_pid': {'root': {'birth_filetime': 1234567}},
             'invalid_plan': {'plan_sha256': []},
             'invalid_run_id': {'run_id': []},
         }.get(receipt, {}))
@@ -73,17 +85,19 @@ def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_pat
     assert coexistence.main(args) == 1
     result = json.loads((output / 'result.json').read_text(encoding='utf-8'))
     assert result['counts'] == {'pass': 0, 'pending': 0, 'fail': 1}
-    assert result['first_failure'] == {'run_id': key, 'reason': 'startup_timeout'}
+    assert result['first_failure'] == {'run_id': key, 'reason': 'startup_timeout' if deadline else 'unclean_game'}
     assert result['attempts'][0]['raw_outcome']['child_exit_codes'] == ['0xC0000005']
     row = result['attempts'][0]
     assert row['raw_outcome']['root_exit_code'] == '0x00000001'
     assert row['raw_outcome']['forced_root_termination'] is True
-    assert row['raw_outcome']['sdk_error_type'] == 'OperationCancelledError'
+    assert row['raw_outcome']['sdk_error_type'] == ('OperationCancelledError' if deadline else None)
     assert set(row['input_sha256']) >= {'plan.json', 'private/host-bootstrap.json', 'sdk-route-summary.json'}
-    if receipt != 'present':
+    if not receipt.startswith('present'):
         assert row['capture_receipt_error'] == ('missing_capture_receipt' if receipt == 'missing'
                                                 else 'invalid_capture_receipt')
         assert row['raw_outcome']['capture_error_type'] is None
+    else:
+        assert row['capture_receipt_error'] is None
     assert result['actual_client_executions'] == 0
     assert not result['consecutive_three_runs_verified']
     assert not result['whole_ticket_acceptance']
@@ -333,6 +347,65 @@ def test_startup_classification_requires_bound_process_and_evidence(
     assert row['raw_outcome']['forced_root_termination'] is True
     assert row['raw_outcome']['root_exit_code'] == '0x00000001'
     assert len(row['input_sha256']) == (4 if receipt == 'present' else 3)
+
+
+@pytest.mark.parametrize('deadline', [False, True])
+@pytest.mark.parametrize('identity, valid', [
+    ({'pid': 41, 'birth_filetime': 1234567}, True),
+    ({'pid': 41, 'birth_filetime': '1234567'}, True),
+    ({'pid': 41, 'created': '1234567'}, True),
+    ({'pid': 41}, False),
+    ({'pid': 41, 'birth_filetime': None}, False),
+    *[({'pid': 41, 'birth_filetime': value}, False)
+      for value in (0, '0', -1, '-1', True, 1234567.0, '1.234567e6', '', 'invalid')],
+    *[({'pid': value, 'birth_filetime': 1234567}, False) for value in (None, 0, -1, True, '41', 41.0)],
+    ({'birth_filetime': 1234567}, False),
+])
+def test_startup_requires_valid_identity_even_when_both_receipts_agree(tmp_path, deadline, identity, valid):
+    key = str(uuid4())
+    run = tmp_path / ('host-direct-normal-' + key)
+    bound_receipts(run, key, forced=True, deadline=deadline)
+    sdk = offline.exits.read(run / 'sdk-route-summary.json')
+    host = offline.exits.read(run / 'private/host-bootstrap.json')
+    sdk['root'] = deepcopy(identity)
+    host['root'] = {**identity, 'exit_code_hex': '0x00000001'}
+    save(run / 'sdk-route-summary.json', sdk)
+    host['sdk_route_summary_sha256'] = offline.exits.sha(run / 'sdk-route-summary.json')
+    save(run / 'private/host-bootstrap.json', host)
+    row = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path)
+    assert row['reason'] == (('startup_timeout' if deadline else 'unclean_game') if valid else 'wrong_execution')
+    assert not row['accepted']
+    assert row['capture_receipt_error'] == 'missing_capture_receipt'
+    assert row['raw_outcome']['forced_root_termination'] is True
+    assert row['raw_outcome']['root_exit_code'] == '0x00000001'
+    assert row['input_sha256'] == {name: offline.exits.sha(run / name) for name in (
+        'plan.json', 'private/host-bootstrap.json', 'sdk-route-summary.json')}
+
+
+@pytest.mark.parametrize('deadline', [False, True])
+@pytest.mark.parametrize('record_birth', ['birth_filetime', 'created'])
+@pytest.mark.parametrize('sdk_birth, host_birth', [(None, None), (0, 0), ('1234567', 1234567),
+                                                 (1234567, '1234567'), ('1234568', 1234567)])
+def test_startup_birth_representations_are_validated_on_both_sides(
+        tmp_path, deadline, record_birth, sdk_birth, host_birth):
+    key = str(uuid4())
+    run = tmp_path / ('host-direct-normal-' + key)
+    bound_receipts(run, key, forced=True, deadline=deadline)
+    sdk = offline.exits.read(run / 'sdk-route-summary.json')
+    host = offline.exits.read(run / 'private/host-bootstrap.json')
+    sdk['root'] = {'pid': 41}
+    if sdk_birth is not None:
+        sdk['root'][record_birth] = sdk_birth
+    host['root']['birth_filetime'] = host_birth
+    save(run / 'sdk-route-summary.json', sdk)
+    host['sdk_route_summary_sha256'] = offline.exits.sha(run / 'sdk-route-summary.json')
+    save(run / 'private/host-bootstrap.json', host)
+    row = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path)
+    valid_match = sdk_birth in ('1234567', 1234567)
+    assert row['reason'] == (('startup_timeout' if deadline else 'unclean_game')
+                             if valid_match else 'wrong_execution')
+    assert row['raw_outcome']['root_exit_code'] == '0x00000001'
+    assert len(row['input_sha256']) == 3
 
 
 @pytest.mark.parametrize('broken', ['none', 'session', 'generation', 'mark', 'digest', 'producer'])
