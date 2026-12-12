@@ -122,7 +122,7 @@ struct Runtime {
     JSValue retention_diagnostics=JS_UNDEFINED;
     JSValue publication_retire=JS_UNDEFINED;
     struct RetentionDiagnostics {
-        bool sampled=false,memory_available=false,js_available=false,pending_retirement=false;
+        bool sampled=false,memory_available=false,allocator_only=false,js_available=false,pending_retirement=false;
         std::uint64_t sample_id=0,queue_epoch=0,sampled_at_qpc=0,qpc_frequency=0,duration_us=0;
         std::uint64_t configuration_count=0,role_count=0,receiver_count=0,replay_depth=0;
         JSMemoryUsage memory{};
@@ -434,6 +434,7 @@ public:
     void capture(const arkdps::capture::Snapshot& snapshot,bool queued) noexcept {
         reads_=snapshot.read_count;bytes_=snapshot.read_bytes;dropped_=!queued;
     }
+    void empty_span() noexcept { dropped_=false; }
     ~CallbackTimer(){finish();}
     void finish() noexcept {
         if(!start_ || !bound_)return;
@@ -1698,7 +1699,8 @@ int retention_count(JSContext* c,JSValueConst object,const char* name,std::uint6
     if(valid)result=static_cast<std::uint64_t>(numeric);
     return absent?0:valid?1:-1;
 }
-void sample_retention_on_worker(Runtime& runtime) noexcept {
+enum class RetentionSample { counters, startup };
+void sample_retention_on_worker(Runtime& runtime,RetentionSample kind=RetentionSample::counters) noexcept {
     auto* c=runtime.context;
     if(!runtime.initialized||!runtime.runtime||!c||runtime.replay_active
             ||arkdps::owned_js::binding().active||JS_HasException(c))return;
@@ -1712,7 +1714,7 @@ void sample_retention_on_worker(Runtime& runtime) noexcept {
         runtime.next_gc_sample=now+interval;
     }
     if(now<runtime.next_retention_sample||runtime.retention.sample_id==diagnostic_max_integer)return;
-    // Keep the previous detailed observation, with its original sample ID and
+    // Keep the previous observation, with its original sample ID and
     // clock. A pending publication or replay gets the next worker turn first.
     if(runtime.sampling_cut_pending||runtime.deferred_record_size
             ||runtime.active.load(std::memory_order_acquire)!=0
@@ -1727,12 +1729,27 @@ void sample_retention_on_worker(Runtime& runtime) noexcept {
             ||started.QuadPart<0||static_cast<std::uint64_t>(started.QuadPart)>diagnostic_max_integer
             ||static_cast<std::uint64_t>(frequency.QuadPart)>diagnostic_max_integer)return;
     next.sampled_at_qpc=static_cast<std::uint64_t>(started.QuadPart);next.qpc_frequency=static_cast<std::uint64_t>(frequency.QuadPart);
-    JS_ComputeMemoryUsage(runtime.runtime,&next.memory);
-    next.memory_available=true;
-    for(const auto number:{next.memory.malloc_size,next.memory.memory_used_size,next.memory.malloc_limit,
-            next.memory.obj_count,next.memory.atom_count,next.memory.shape_count,next.memory.array_count,
-            next.memory.binary_object_count,next.memory.binary_object_size})
-        if(number<0||static_cast<std::uint64_t>(number)>diagnostic_max_integer)next.memory_available=false;
+    // An empty queue only proves that we are caught up right now. A full
+    // QuickJS heap walk can block replay for tens of milliseconds as the next
+    // burst arrives. Take that baseline only before admitting any callbacks.
+    if(kind==RetentionSample::startup&&!runtime.retention.sampled
+            &&!runtime.lanes->enabled.load(std::memory_order_acquire)) {
+        JS_ComputeMemoryUsage(runtime.runtime,&next.memory);
+        next.memory_available=true;
+        for(const auto number:{next.memory.malloc_size,next.memory.memory_used_size,next.memory.malloc_limit,
+                next.memory.obj_count,next.memory.atom_count,next.memory.shape_count,next.memory.array_count,
+                next.memory.binary_object_count,next.memory.binary_object_size})
+            if(number<0||static_cast<std::uint64_t>(number)>diagnostic_max_integer)next.memory_available=false;
+    } else {
+        // The GC sample has an independent clock and can predate a backlog.
+        // Read the allocator again so this timestamp describes this sample.
+        const auto bytes=JS_ArkDpsMallocSize(runtime.runtime);
+        if(bytes<=diagnostic_max_integer) {
+            next.allocator_only=true;
+            next.memory.malloc_size=bytes;
+            next.memory.malloc_limit=arkdps::gc::memory_limit;
+        }
+    }
     next.configuration_count=runtime.configurations.retained_count();next.role_count=runtime.configurations.roles.size();
     next.pending_retirement=!runtime.pending_retirement.is_null();
     for(std::size_t lane=0;lane<runtime.receivers.size();++lane) {
@@ -1766,11 +1783,12 @@ void append_retention_diagnostics(nlohmann::json& state,const Runtime& runtime) 
     try {
         const auto& value=runtime.retention;
         nlohmann::json memory{{"version",1},{"available",value.sampled&&value.memory_available}};
-        if(value.sampled&&value.memory_available) {
+        if(value.sampled&&(value.memory_available||value.allocator_only)) {
             memory.update({{"sample_id",value.sample_id},{"queue_epoch",value.queue_epoch},{"sampled_at_qpc",value.sampled_at_qpc},
                 {"qpc_frequency",value.qpc_frequency},{"duration_us",value.duration_us},
-                {"malloc_size",value.memory.malloc_size},{"memory_used_size",value.memory.memory_used_size},
-                {"malloc_limit",value.memory.malloc_limit},{"object_count",value.memory.obj_count},
+                {"malloc_size",value.memory.malloc_size},{"malloc_limit",value.memory.malloc_limit}});
+            if(value.allocator_only)memory["allocator_only"]=true;
+            else memory.update({{"memory_used_size",value.memory.memory_used_size},{"object_count",value.memory.obj_count},
                 {"atom_count",value.memory.atom_count},{"shape_count",value.memory.shape_count},
                 {"array_count",value.memory.array_count},{"binary_object_count",value.memory.binary_object_count},
                 {"binary_object_size",value.memory.binary_object_size}});
@@ -2350,8 +2368,16 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     call.hook=hook; call.mode_epoch=pinned_mode;
     call.apply_modifier=hook->capture_plan.apply_modifier; call.buff_damage=hook->capture_plan.buff_damage;
     call.configuration=runtime.configurations.pin(pinned_mode);
-    callback_timer.stack_read();
-    if (!capture_read(nullptr,frame->stack,&call.return_address,sizeof call.return_address)) { lanes.poison(LaneFault::entry_unavailable); return hook->original; }
+    const auto& plan=hook->capture_plan;
+    // A planned HP opening never dispatches a JS receiver, even if a later
+    // leave claims a publication. Keep the ABI read for every other opening.
+    const auto read_return=[&]() noexcept {
+        callback_timer.stack_read();
+        if(capture_read(nullptr,frame->stack,&call.return_address,sizeof call.return_address))return true;
+        lanes.poison(LaneFault::entry_unavailable);return false;
+    };
+    const bool root_hp=snapshot_hp_root(plan,lane->depth+1) && !plan.entry_root_count;
+    if(!root_hp && !read_return())return hook->original;
     const auto activity_begin=runtime.activity_generation.load(std::memory_order_acquire);
     call.id=lanes.reserved.fetch_add(1,std::memory_order_acq_rel)+1;
     call.parent=lane->depth ? lane->calls[lane->depth-1].id : 0;
@@ -2377,22 +2403,37 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
             context.parent_refs[0]=parent.context.args[0]; context.parent_valid|=1u; break;
         }
     }
+    const auto active=runtime.active.load(std::memory_order_acquire);
+    const bool empty=root_hp && active==1;
+    if(empty)call.return_address=0;
+    else if(root_hp && !read_return())return hook->original;
     ++lane->depth; frame->return_target=1;
     RecordHeader header{};
     header.ticket=call.id; header.invocation=call.id; header.parent=call.parent; header.mode_epoch=call.mode_epoch;
-    header.captured_qpc=timing_state.enabled.load(std::memory_order_relaxed) ? ticks_now() : 0;
-    header.activity_begin=activity_begin;
-    header.active=runtime.active.load(std::memory_order_acquire);
-    header.activity=header.activity_begin; header.args=context.args; header.return_address=call.return_address; header.scope_mode_epoch=scope_mode;
+    header.activity_begin=activity_begin; header.active=active;
+    header.scope_mode_epoch=scope_mode;
     header.hook_id=hook->timing_id; header.thread_id=GetCurrentThreadId(); header.thread_birth=lane->birth;
-    for (unsigned i=0;i<lane_count;++i) if (lanes.lanes[i].get()==lane) header.lane=i;
-    header.depth=lane->depth; header.phase=Phase::entry; header.arg_mask=context.args_valid;
-    capture_scope_point(hook->capture_plan,Phase::entry,context,call.configuration,
-                        capture_read,nullptr,lane->snapshot,header,lane,
-                        header.publication_request && cold_publication_required(header.publication_request,runtime.cold_publication_request.load(std::memory_order_acquire)));
-    save_entry_roots(hook->capture_plan,lane->snapshot,context);
+    header.lane=lane->index; header.depth=lane->depth; header.phase=Phase::entry;
+    const bool timed=timing_state.enabled.load(std::memory_order_relaxed);
+    if(empty) {
+        reset_hp_entry(call,true);
+        header.planned_hp_omission=true;
+        header.activity=runtime.activity_generation.load(std::memory_order_acquire);
+        header.capture_concurrent=entry_capture_concurrent(active,header.depth,activity_begin,header.activity,
+            runtime.active.load(std::memory_order_acquire));
+        if(lanes.try_empty_hp_span(*lane,header,timed,callback_timer.enqueue_size())) {
+            callback_timer.empty_span();
+            return hook->original;
+        }
+    }
+    header.captured_qpc=timed ? ticks_now() : 0;
+    header.activity=activity_begin; header.args=context.args; header.return_address=call.return_address;
+    header.arg_mask=context.args_valid;
+    capture_scope_point(plan,Phase::entry,context,call.configuration,capture_read,nullptr,lane->snapshot,header,lane);
+    save_entry_roots(plan,lane->snapshot,context);
     header.activity=runtime.activity_generation.load(std::memory_order_acquire);
-    header.capture_concurrent=entry_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,
+    // Preserve any overlap already observed before falling back from the span.
+    header.capture_concurrent|=entry_capture_concurrent(active,header.depth,activity_begin,header.activity,
         runtime.active.load(std::memory_order_acquire));
     const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size());
     callback_timer.capture(lane->snapshot,queued);
@@ -2423,10 +2464,8 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     header.ticket=lanes.reserved.fetch_add(1,std::memory_order_acq_rel)+1;
     header.invocation=call.id; header.parent=call.parent; header.mode_epoch=call.mode_epoch;
     header.hook_id=hook->timing_id; header.thread_id=GetCurrentThreadId(); header.thread_birth=lane->birth;
-    for (unsigned i=0;i<lane_count;++i) if (lanes.lanes[i].get()==lane) header.lane=i;
+    header.lane=lane->index;
     header.depth=lane->depth; header.phase=Phase::leave;
-    header.args=call.context.args; header.arg_mask=call.context.args_valid;
-    header.return_value=frame->rax; header.return_address=call.return_address;
     header.scope_mode_epoch=runtime.capture_mode_epoch.load(std::memory_order_acquire);
     const auto requested=lanes.pending_publication.load(std::memory_order_acquire);
     std::uint64_t unclaimed=0;
@@ -2436,16 +2475,38 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         lanes.publication_attempts.fetch_add(1,std::memory_order_relaxed);
         header.publication_request=requested;
     }
-    header.captured_qpc=timing_state.enabled.load(std::memory_order_relaxed) ? ticks_now() : 0;
+    const bool empty=call.planned_hp_omission && !header.publication_request;
+    const bool timed=timing_state.enabled.load(std::memory_order_relaxed);
     header.active=runtime.active.load(std::memory_order_acquire);
-    call.context.return_value=frame->rax; call.context.return_valid=true;
-    capture_scope_point(hook->capture_plan,Phase::leave,call.context,call.configuration,
-                        capture_read,nullptr,lane->snapshot,header,lane,
-                        header.publication_request && cold_publication_required(header.publication_request,runtime.cold_publication_request.load(std::memory_order_acquire)));
+    if(empty)header.planned_hp_omission=true;
+    else {
+        header.captured_qpc=timed ? ticks_now() : 0;
+        header.args=call.context.args; header.arg_mask=call.context.args_valid;
+        header.return_value=frame->rax; header.return_address=call.return_address;
+        call.context.return_value=frame->rax; call.context.return_valid=true;
+        capture_scope_point(hook->capture_plan,Phase::leave,call.context,call.configuration,
+                            capture_read,nullptr,lane->snapshot,header,lane,
+                            header.publication_request && cold_publication_required(header.publication_request,runtime.cold_publication_request.load(std::memory_order_acquire)));
+    }
     header.activity=runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel)+1;
     header.active_after=runtime.active.fetch_sub(1,std::memory_order_acq_rel)-1;
     header.closed_after=header.active_after==0 && header.activity==header.activity_begin+1;
     header.capture_concurrent=leave_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,header.active_after);
+    if(empty) {
+        if(lanes.try_empty_hp_span(*lane,header,timed,callback_timer.enqueue_size())) {
+            callback_timer.empty_span();
+            callback_timer.finish();
+            --lane->depth;
+            return nullptr;
+        }
+        // Already closed. Only materialize an empty transport record here;
+        // never read live telemetry after releasing the active callback.
+        header.captured_qpc=timed ? ticks_now() : 0;
+        header.args=call.context.args; header.arg_mask=call.context.args_valid;
+        header.return_value=frame->rax; header.return_address=call.return_address;
+        capture_begin(lane->snapshot,Phase::leave,call.context,max_bytes,max_reads);
+        capture_finalize(lane->snapshot);
+    }
     const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size());
     callback_timer.capture(lane->snapshot,queued);
     callback_timer.finish();
@@ -2569,6 +2630,7 @@ void initialize_on_worker(const std::string& source) {
         // All JS definitions and retained function handles now exist before the
         // first target thread can execute one of the enabled callbacks.
         runtime.initialized = true;
+        sample_retention_on_worker(runtime,RetentionSample::startup);
         runtime.lanes->enabled.store(true,std::memory_order_release);
         if (MH_ApplyQueued() != MH_OK) throw std::runtime_error("could not enable native hooks");
         JS_FreeValue(c, global);
@@ -3195,6 +3257,11 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         }
         const auto mode=runtime.capture_mode_epoch.load(std::memory_order_acquire);
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);
+        // Local to this admitted request. An empty projection can persist
+        // across scene changes. Always try the initial observation and its
+        // first cold retry, then bound only repeated idle cold projections.
+        std::chrono::steady_clock::time_point retry_after{};
+        std::uint64_t retry_activity=0;
         const auto complete=[&] {return runtime.completed_sample_request==requested&&runtime.published_mode_epoch==mode
             &&(sampling!="terminal"||terminal_point(runtime.completed_sample_token));};
         while (!complete() && std::chrono::steady_clock::now()<deadline) {
@@ -3213,8 +3280,27 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             // destroy fence can admit terminal capture, independently of hooks.
             const auto cut=sampling_replay_limit(runtime);
             const bool can_sample=cut==UINT64_MAX||(runtime.processed_ticket==cut&&runtime.closed_ticket==cut);
-            try {if(can_sample&&(sampling!="terminal"||terminal_fence_current(runtime))
-                    &&sample_checkpoint(runtime,requested)&&complete())break;}
+            try {
+                if(can_sample&&(sampling!="terminal"||terminal_fence_current(runtime))) {
+                    const bool idle_cold=sampling=="fresh"&&!more&&cut==UINT64_MAX
+                        &&runtime.processed_ticket==runtime.closed_ticket
+                        &&runtime.processed_ticket==runtime.lanes->reserved.load(std::memory_order_acquire)
+                        &&runtime.active.load(std::memory_order_acquire)==0
+                        &&capture::cold_publication_required(requested,runtime.cold_publication_request.load(std::memory_order_acquire));
+                    const auto activity=idle_cold?runtime.activity_generation.load(std::memory_order_acquire):0;
+                    if(!idle_cold||activity!=retry_activity||std::chrono::steady_clock::now()>=retry_after) {
+                        if(sample_checkpoint(runtime,requested)&&complete())break;
+                        retry_after={};
+                        if(idle_cold&&runtime.sampling_retry_reason=="sampling_projection_not_ready") {
+                            // A new frame can appear without hook traffic. Keep
+                            // probing it within the original deadline. Drain and
+                            // detect renewed activity on every ordinary poll.
+                            retry_activity=activity;
+                            retry_after=std::chrono::steady_clock::now()+std::chrono::milliseconds(25);
+                        }
+                    }
+                }
+            }
             catch(const std::exception& error) {
                 if(queue_recovery_pending(runtime))return queue_recovery_retry(runtime);
                 runtime.lanes->poison(capture::LaneFault::publication_failure);fail(error.what());throw;

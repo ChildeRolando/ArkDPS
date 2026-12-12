@@ -24,8 +24,18 @@ inline bool publication_claimable(std::uint64_t request,unsigned attempts,unsign
 // A physical root with no other active callback cannot begin inside a damage
 // settlement. Keep its transport boundaries so later nested callbacks and
 // concurrent activity remain visible; do not infer a C++ business scope.
+inline bool snapshot_hp_root(const CompiledPlan& plan,unsigned depth) noexcept {
+    return plan.snapshot_hp && plan.hp_profile && !plan.hp_dirty && depth==1;
+}
 inline bool omit_hp_telemetry(const CompiledPlan& plan,unsigned active,unsigned depth) noexcept {
-    return plan.snapshot_hp && plan.hp_profile && !plan.hp_dirty && active==1 && depth==1;
+    return active==1 && snapshot_hp_root(plan,depth);
+}
+
+inline void reset_hp_entry(InvocationState& invocation,bool omitted) noexcept {
+    // Stack slots are reused by unrelated calls, including after an empty edge.
+    invocation.planned_hp_omission=omitted;
+    invocation.hp_ignored=false;invocation.hp_before_valid=false;
+    invocation.hp_exact_enemy=false;invocation.hp_nested_dirty=false;
 }
 
 // A failed candidate can be replayed after its host mark deadline. Keep the
@@ -73,14 +83,8 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     capture_begin(snapshot,phase,context,max_bytes,max_reads);
     InvocationState* invocation=lane && lane->depth ? &lane->calls[lane->depth-1] : nullptr;
     if(invocation && phase==Phase::entry)
-        invocation->planned_hp_omission=omit_hp_telemetry(base,header.active,header.depth);
+        reset_hp_entry(*invocation,omit_hp_telemetry(base,header.active,header.depth));
     header.planned_hp_omission=invocation && invocation->planned_hp_omission;
-    if(invocation && phase==Phase::entry) {
-        // A lane stack slot is reused by unrelated hooks. HP filtering belongs
-        // to this invocation, never the next callback that occupies the slot.
-        invocation->hp_ignored=false;invocation->hp_before_valid=false;
-        invocation->hp_exact_enemy=false;invocation->hp_nested_dirty=false;
-    }
     if(header.planned_hp_omission && !header.publication_request) {
         capture_finalize(snapshot);return;
     }

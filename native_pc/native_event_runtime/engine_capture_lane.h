@@ -108,8 +108,9 @@ constexpr std::size_t record_capacity = invocation_depth*sizeof(ParentCheckpoint
     + max_fields*sizeof(FieldState) + max_bytes;
 struct Lane {
     Lane() : Lane({8192,8*1024*1024},1) {}
-    Lane(CaptureQueue::Config capacity, std::uint32_t tag) : spill_owner_tag(tag), queue(capacity) {}
+    Lane(CaptureQueue::Config capacity, std::uint32_t tag) : index(tag-1), spill_owner_tag(tag), queue(capacity) {}
     ~Lane() { if (worker_thread_handle) CloseHandle(worker_thread_handle); }
+    const std::uint32_t index; // Fixed at construction, independent of spill-owner generations.
     std::atomic<DWORD> owner{0};
     std::atomic<std::uint64_t> birth{0};
     std::atomic<unsigned> depth{0}, generation{0};
@@ -323,6 +324,38 @@ public:
         if (header.lane>=lane_count || lanes[header.lane].get()!=&lane) { poison(LaneFault::invalid_record); return false; }
         return publish_to_lane(lane,header,failure,&spill_,&queue_failure_,&queue_failure_state_,&terminal_failure,encoded_bytes);
     }
+    // No live snapshot belongs to an omitted boundary. Never inspect scratch
+    // from a previous (possibly nested) capture here. Timestamp samples, full
+    // queues and non-simple edges fall through to ordinary publication. Only
+    // advance the sampling phase on success; fallback owns it otherwise.
+    bool try_empty_hp_span(Lane& lane,const RecordHeader& h,bool timed,std::size_t* encoded_bytes) noexcept {
+        if((timed && !lane.planned_timing_phase) || h.lane>=lane_count || lanes[h.lane].get()!=&lane
+                || !simple_planned_hp_edge(h))return false;
+        if(encoded_bytes)*encoded_bytes=0;
+        if(!append_planned_span(lane,h,encoded_bytes))return false;
+        if(timed)lane.planned_timing_phase=(lane.planned_timing_phase+1)%64;
+        return true;
+    }
+private:
+    static bool append_planned_span(Lane& lane,const RecordHeader& input,std::size_t* encoded_bytes) noexcept {
+        const PlannedHpSpan edge{input.ticket,input.ticket,input.thread_birth,input.mode_epoch,
+            input.hook_id,input.lane,input.thread_id,input.phase==Phase::entry};
+        const auto write=lane.planned_spans.push(edge);
+        if(write!=PlannedHpSpanQueue::Write::full) {
+            lane.submitted.planned_span_edges.store(
+                lane.submitted.planned_span_edges.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+            if(write==PlannedHpSpanQueue::Write::created) {
+                if(encoded_bytes)*encoded_bytes=PlannedHpSpanQueue::descriptor_bytes();
+                lane.submitted.planned_span_records.store(
+                    lane.submitted.planned_span_records.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+                update_peak_bytes(lane);
+            }
+            count_record(lane);
+            return true;
+        }
+        return false;
+    }
+public:
     // Three-argument API remains a private-queue-only fixture/legacy entry.
     static bool publish_to_lane(Lane& lane, const RecordHeader& input, std::atomic<unsigned>& failure,
                                 CaptureSpillPool* spill=nullptr,QueueFailureSnapshot* diagnostic=nullptr,
@@ -341,21 +374,7 @@ public:
                 lane.planned_timing_phase=(lane.planned_timing_phase+1)%64;
             }
             if(!keep_timestamp) {
-                const PlannedHpSpan edge{input.ticket,input.ticket,input.thread_birth,input.mode_epoch,
-                    input.hook_id,input.lane,input.thread_id,input.phase==Phase::entry};
-                const auto write=lane.planned_spans.push(edge);
-                if(write!=PlannedHpSpanQueue::Write::full) {
-                    lane.submitted.planned_span_edges.store(
-                        lane.submitted.planned_span_edges.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
-                    if(write==PlannedHpSpanQueue::Write::created) {
-                        if(encoded_bytes)*encoded_bytes=PlannedHpSpanQueue::descriptor_bytes();
-                        lane.submitted.planned_span_records.store(
-                            lane.submitted.planned_span_records.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
-                        update_peak_bytes(lane);
-                    }
-                    count_record(lane);
-                    return true;
-                }
+                if(append_planned_span(lane,input,encoded_bytes))return true;
             }
         }
         lane.planned_spans.seal();

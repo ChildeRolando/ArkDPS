@@ -43,7 +43,11 @@ def test_actual_hp_warm_plan_wire_budget(tmp_path):
     # verified metadata closure; dynamic identity/scope guards stay captured.
     assert receipt['fixture_only'] is True and receipt['publication_guards']==785
     plain,heal,nested=(receipt['branches'][key] for key in ('unchanged','heal','nested_maxhp_dirty_hostclaim'))
-    assert plain['entry']['read_count']==12 and plain['leave']['read_count']==3
+    # The closing UTF-16 length and text share one read. Both must still be
+    # checked, alongside the class, HP identity, birth flag and clock guards.
+    assert plain['entry']['read_count']==11 and plain['leave']['read_count']==3
+    assert plain['entry']['read_bytes']==161 and plain['leave']['read_bytes']==72
+    assert plain['entry']['fields']==6 and plain['leave']['fields']==3
     assert plain['leave']['scope_revision']==0
     assert heal['first_max_hp']==200 and heal['leave']['scope_revision']==1
     assert nested['fresh_max_hp']==240 and nested['leave']['publication_revision']==1

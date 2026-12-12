@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # The audit validates this exact list, so a new arm cannot silently outrun the count.
 SAMPLING_CASES = ('normal', '--gap', '--receipt', '--receipt-type', '--publication-budget',
-                  '--parse-resource', '--journal-resource', '--mode-commit', '--retire-ack', '--mark-backlog')
+                  '--parse-resource', '--journal-resource', '--mode-commit', '--retire-ack', '--mark-backlog',
+                  '--idle-projection')
 
 def main():
     parser = argparse.ArgumentParser()
