@@ -1,0 +1,504 @@
+{
+  "schema": 1,
+  "date": "2026-12-12",
+  "source_baseline": "b447dca8eb6a8bce2872f8d5b49217eda8369bdf",
+  "handoff_patch_sha256": "afbc3dd2d4095a4ef8e60df261994924b56a476dbf4420c032141ed992092548",
+  "proof_script_sha256": "4757041f0046037313415f6f24476bb01b96cfadb6fcfb9183939799e8accc7b",
+  "audit_script_sha256": "e08ea2ef7a7ec822c00b2c1ff7ad554bb5b85c827a681d22f2c67a939a59d483",
+  "original_proof_sha256": "b785b02de0f86ddf6ce8a53cf122f5e5a9c80cdba2010cc6be8096c259093e78",
+  "runs": [
+    {
+      "run": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+      "pid": 55412,
+      "birth": 134415623987078441,
+      "variant": "minimal",
+      "assisted": false,
+      "rounds": [
+        {
+          "id": "35bda0d197004cc3868d70eddca6bd52:1",
+          "samples": 173,
+          "first_frame": 0,
+          "first_damage": 153.0,
+          "hit_frame": 772,
+          "last_frame": 789,
+          "last_sequence": 5,
+          "arkpie_damage": 153.0,
+          "betterbattle_damage": 153.0,
+          "home_sync_s": 1797088869,
+          "archive_reason": "battle_absent",
+          "production_events": {
+            "native_generation": 1,
+            "character_born": {
+              "sequence": 4,
+              "frame": 488,
+              "source": "char_1045_svash2"
+            },
+            "damage_settlements": [
+              {
+                "sequence": 5,
+                "frame": 769,
+                "source": "char_1045_svash2",
+                "target": "enemy_1015_litamr_2",
+                "amount": 153
+              }
+            ]
+          }
+        },
+        {
+          "id": "35bda0d197004cc3868d70eddca6bd52:2",
+          "samples": 182,
+          "first_frame": 4,
+          "first_damage": 153.0,
+          "hit_frame": 770,
+          "last_frame": 788,
+          "last_sequence": 10,
+          "arkpie_damage": 153.0,
+          "betterbattle_damage": 153.0,
+          "home_sync_s": 1797088906,
+          "archive_reason": "battle_absent",
+          "production_events": {
+            "native_generation": 2,
+            "character_born": {
+              "sequence": 9,
+              "frame": 488,
+              "source": "char_1045_svash2"
+            },
+            "damage_settlements": [
+              {
+                "sequence": 10,
+                "frame": 769,
+                "source": "char_1045_svash2",
+                "target": "enemy_1015_litamr_2",
+                "amount": 153
+              }
+            ]
+          }
+        }
+      ],
+      "client": {
+        "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+        "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+        "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084"
+      },
+      "plugins": {
+        "BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      },
+      "framework": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+      "scenario": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+      "candidate": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+      "capture_samples": 355,
+      "checkin_s": 1797088828,
+      "runtime_ready": true,
+      "journal_sha256": "61fd374f7eb91a8c458974e486c2f127b00e67f27bc926cbb921aeee790f4ef3",
+      "plan_sha256": "26deb47940124edb23c05f6b78e503c6c0f9df164e0265d1753bde5e91e517b6",
+      "controller_sha256": "775e954088f280dc766b67f2e73f3299d01d87c3cc78ddceab14767690f14037",
+      "normal_terminal": false,
+      "service_cleanup": true,
+      "production_dll_sha256": "404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10",
+      "production_head": "b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+      "executed_code": {
+        "acceptance/local_runtime/coexistence.py": {
+          "canonical_sha256": "3109ed1f5c5e5637f6cdf483742162be4be8d9bcb626df258df2b4f347180221",
+          "executed_sha256": "7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9"
+        },
+        "acceptance/local_runtime/sdk_route_client.py": {
+          "canonical_sha256": "0d4c784ccbeb9088ab2b9d9f03da4b8198a6f06c7e616a3025f20db5c334e5a3",
+          "executed_sha256": "22fe624f9effa132627d752ae88c7fcd33cf9c23314e7ec574ed6305366b7c6a"
+        },
+        "acceptance/local_runtime/sdk_route_observer.py": {
+          "canonical_sha256": "0a5988a952f3e2d0ee77163f869edd7577dd28bf194d32d0b7b979caa1f08171",
+          "executed_sha256": "0bf59be22e689ac9cb914b8ce67297c95253ebc06c8caec5ccd28d8ade130498"
+        },
+        "acceptance/local_runtime/host_direct_observation.ps1": {
+          "canonical_sha256": "81710a6c5de8940a0a207f2897b15195e7b1b481e63fe9887d50059b8da76a4e",
+          "executed_sha256": "e4b95c2afef1fc2ca525d300c8d7e7019c822bb3e5f511fb303239695fb07fff"
+        }
+      },
+      "startup": {
+        "framework_phase": "with-client",
+        "framework_method": "remote-thread",
+        "preload_order": "concurrent",
+        "require_checkin": true,
+        "observation_seconds": 145
+      },
+      "owner_deadline_seconds": 155,
+      "observer_start_timing": {
+        "limit_s": 20,
+        "deadline_fired": false,
+        "elapsed_ms": 171
+      },
+      "capture_thread_stopped": true,
+      "helper_exit_codes": {
+        "sdk": 0,
+        "coexistence": 0
+      },
+      "process_coverage": {
+        "complete": true,
+        "observed_starts": 2,
+        "total_processes": 2,
+        "active_processes": 0
+      },
+      "evidence_sha256": {
+        "sdk-route-summary.json": "983aca302fdba5353e5a13f78a254ea6bd40992ea95ed3a4d1d187c7b2300bea",
+        "private/host-bootstrap.json": "067fcae56ea1a27c79760ebc59290a9eb6562f23b07571e7f4b28f7ce5914f38",
+        "private/host-process-check.json": "12af35800643866817ca16fd0d5d3b9ad134088404b2deb0238df80c2247c7e0",
+        "coexistence/capture/READY.json": "78dbdbeb67feacf3a5face6abc4a246591f22c1093807da8f28e0c285e962c9c",
+        "coexistence/capture/summary.json": "03391a9331dbfa52668942e45bfdc3802c8e811db9f7f90a3a77fabace22067c"
+      },
+      "archives": [
+        {
+          "sha256": "d6239c104a05c22cb1e5d13643fbe857b5831dd45318d8b1a1690d6410c7315f",
+          "battle_id": "35bda0d197004cc3868d70eddca6bd52:2"
+        },
+        {
+          "sha256": "6f9cc053ab3ba9f3e98ed7dbb059df3f253aa7a4b33d8bace831b02b56588dbb",
+          "battle_id": "35bda0d197004cc3868d70eddca6bd52:1"
+        }
+      ],
+      "archive_coverage": [
+        {
+          "battle_id": "35bda0d197004cc3868d70eddca6bd52:2",
+          "initial_boundary": null,
+          "initial_boundary_rejection": "events_precede_initial_boundary",
+          "event_source_prefix_complete": true,
+          "final_counter_status": "verified_at_final_watermark",
+          "terminal_ack_status": "confirmed"
+        },
+        {
+          "battle_id": "35bda0d197004cc3868d70eddca6bd52:1",
+          "initial_boundary": {
+            "frame": 0,
+            "sequence": 0
+          },
+          "initial_boundary_rejection": null,
+          "event_source_prefix_complete": true,
+          "final_counter_status": "verified_at_final_watermark",
+          "terminal_ack_status": "confirmed"
+        }
+      ],
+      "raw_event_sequences": {
+        "count": 10,
+        "duplicates": 0,
+        "first": 1,
+        "last": 10
+      },
+      "archive_writes": {
+        "count": 2,
+        "diagnostics": []
+      },
+      "seed": {
+        "requested": 20261203,
+        "applied_confirmations": 2,
+        "framework_log_sha256": "11bd57e863ad6e5e42747ee367c092fbdfcac981e10f70e14d7d549f24505ed3"
+      }
+    },
+    {
+      "run": "d4b04684-24c9-4e41-b715-f3ec8631928a",
+      "pid": 6164,
+      "birth": 134415622640007511,
+      "variant": "statistics",
+      "assisted": false,
+      "rounds": [
+        {
+          "id": "8a62d28695ce42359689369acb095fd4:1",
+          "samples": 151,
+          "first_frame": 3,
+          "first_damage": 153.0,
+          "hit_frame": 772,
+          "last_frame": 781,
+          "last_sequence": 5,
+          "arkpie_damage": 153.0,
+          "betterbattle_damage": 153.0,
+          "home_sync_s": 1797088735,
+          "archive_reason": "battle_absent",
+          "production_events": {
+            "native_generation": 1,
+            "character_born": {
+              "sequence": 4,
+              "frame": 488,
+              "source": "char_1045_svash2"
+            },
+            "damage_settlements": [
+              {
+                "sequence": 5,
+                "frame": 769,
+                "source": "char_1045_svash2",
+                "target": "enemy_1015_litamr_2",
+                "amount": 153
+              }
+            ]
+          }
+        },
+        {
+          "id": "8a62d28695ce42359689369acb095fd4:2",
+          "samples": 182,
+          "first_frame": 0,
+          "first_damage": 153.0,
+          "hit_frame": 775,
+          "last_frame": 812,
+          "last_sequence": 11,
+          "arkpie_damage": 306.0,
+          "betterbattle_damage": 306.0,
+          "home_sync_s": 1797088772,
+          "archive_reason": "battle_absent",
+          "production_events": {
+            "native_generation": 2,
+            "character_born": {
+              "sequence": 9,
+              "frame": 488,
+              "source": "char_1045_svash2"
+            },
+            "damage_settlements": [
+              {
+                "sequence": 10,
+                "frame": 769,
+                "source": "char_1045_svash2",
+                "target": "enemy_1015_litamr_2",
+                "amount": 153
+              },
+              {
+                "sequence": 11,
+                "frame": 804,
+                "source": "char_1045_svash2",
+                "target": "enemy_1015_litamr_2",
+                "amount": 153
+              }
+            ]
+          }
+        }
+      ],
+      "client": {
+        "Arknights.exe": "ca0b6659db246e4db4472d960d4573230d4a66b0d96249423b2ebf63847f3e7a",
+        "GameAssembly.dll": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+        "Arknights_Data/il2cpp_data/Metadata/global-metadata.dat": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084"
+      },
+      "plugins": {
+        "BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+        "damage_meter.dll": "56a83d9a66a6cd9453a4016facebd7e1f6e1be06146889b0eddc674043bf9a40",
+        "web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1"
+      },
+      "framework": "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838",
+      "scenario": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+      "candidate": "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42",
+      "capture_samples": 333,
+      "checkin_s": 1797088694,
+      "runtime_ready": true,
+      "journal_sha256": "5920381282b15f2b72bd75f6cafc491ee372c3dc4755b20162511ec3a0929221",
+      "plan_sha256": "ea09aaaf67e914555754b45fb8d0e34e220c7224a7e63a99258768085480506f",
+      "controller_sha256": "08cae5ce7fe317dc352f9dcda2f746352ecd067f59250e34fa6bd61f6ef96cd4",
+      "normal_terminal": false,
+      "service_cleanup": true,
+      "production_dll_sha256": "404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10",
+      "production_head": "b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+      "executed_code": {
+        "acceptance/local_runtime/coexistence.py": {
+          "canonical_sha256": "3109ed1f5c5e5637f6cdf483742162be4be8d9bcb626df258df2b4f347180221",
+          "executed_sha256": "7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9"
+        },
+        "acceptance/local_runtime/sdk_route_client.py": {
+          "canonical_sha256": "0d4c784ccbeb9088ab2b9d9f03da4b8198a6f06c7e616a3025f20db5c334e5a3",
+          "executed_sha256": "22fe624f9effa132627d752ae88c7fcd33cf9c23314e7ec574ed6305366b7c6a"
+        },
+        "acceptance/local_runtime/sdk_route_observer.py": {
+          "canonical_sha256": "0a5988a952f3e2d0ee77163f869edd7577dd28bf194d32d0b7b979caa1f08171",
+          "executed_sha256": "0bf59be22e689ac9cb914b8ce67297c95253ebc06c8caec5ccd28d8ade130498"
+        },
+        "acceptance/local_runtime/host_direct_observation.ps1": {
+          "canonical_sha256": "81710a6c5de8940a0a207f2897b15195e7b1b481e63fe9887d50059b8da76a4e",
+          "executed_sha256": "e4b95c2afef1fc2ca525d300c8d7e7019c822bb3e5f511fb303239695fb07fff"
+        }
+      },
+      "startup": {
+        "framework_phase": "with-client",
+        "framework_method": "remote-thread",
+        "preload_order": "concurrent",
+        "require_checkin": true,
+        "observation_seconds": 145
+      },
+      "owner_deadline_seconds": 155,
+      "observer_start_timing": {
+        "limit_s": 20,
+        "deadline_fired": false,
+        "elapsed_ms": 172
+      },
+      "capture_thread_stopped": true,
+      "helper_exit_codes": {
+        "sdk": 0,
+        "coexistence": 0
+      },
+      "process_coverage": {
+        "complete": true,
+        "observed_starts": 2,
+        "total_processes": 2,
+        "active_processes": 0
+      },
+      "evidence_sha256": {
+        "sdk-route-summary.json": "7e059bb901ab58154e88740b084b3e77e9cfbc257a00e5ae1c6ee94ff52d5592",
+        "private/host-bootstrap.json": "c51ddce50d47f278b9eea739bbe4bedaaa39fd1ff5d9b237888ed3459f4cc636",
+        "private/host-process-check.json": "13b6aa67583e266dbb3d82ca6c283276f4aab479b6be4e422bb3c5ecb9f7c92b",
+        "coexistence/capture/READY.json": "4e65bc819fb39e511eefa17422658c99d9df96f9b4bd07dd916bf1406030681d",
+        "coexistence/capture/summary.json": "3d687c23ad36ae8332e8488e830638d321cbafc9e570342f5cd27d3f434285e4"
+      },
+      "archives": [
+        {
+          "sha256": "5fcd289c50c4f6526c187f9a56772b46ed35dbf35a84d7d0a4becca764b5a7a4",
+          "battle_id": "8a62d28695ce42359689369acb095fd4:2"
+        },
+        {
+          "sha256": "3a427365ca571a4f06f360f050f7135478306fa865d8afeced884bb58dafa84f",
+          "battle_id": "8a62d28695ce42359689369acb095fd4:1"
+        }
+      ],
+      "archive_coverage": [
+        {
+          "battle_id": "8a62d28695ce42359689369acb095fd4:2",
+          "initial_boundary": null,
+          "initial_boundary_rejection": "events_precede_initial_boundary",
+          "event_source_prefix_complete": true,
+          "final_counter_status": "verified_at_final_watermark",
+          "terminal_ack_status": "confirmed"
+        },
+        {
+          "battle_id": "8a62d28695ce42359689369acb095fd4:1",
+          "initial_boundary": {
+            "frame": 0,
+            "sequence": 0
+          },
+          "initial_boundary_rejection": null,
+          "event_source_prefix_complete": true,
+          "final_counter_status": "verified_at_final_watermark",
+          "terminal_ack_status": "confirmed"
+        }
+      ],
+      "raw_event_sequences": {
+        "count": 11,
+        "duplicates": 0,
+        "first": 1,
+        "last": 11
+      },
+      "archive_writes": {
+        "count": 2,
+        "diagnostics": []
+      },
+      "seed": {
+        "requested": 20261203,
+        "applied_confirmations": 2,
+        "framework_log_sha256": "2be0325877773cdec6582536ac4723a79e34c078318b4711fd871c543c1d515b"
+      }
+    }
+  ],
+  "automatic_runs": 2,
+  "sandbox_rounds": 4,
+  "coexistence_go": true,
+  "normal_terminal": "unverified",
+  "m2_offline": "unverified",
+  "independent_acceptance": "pending",
+  "private_raw_material": "retained locally; not exported",
+  "capability_scope": "CN PC 2.8.01 cached-resource SK-5 sandbox; rc.58 ArkPie only",
+  "consumption_gate": "ARK-39 Done and exact frozen input/startup configuration",
+  "go_configurations": [
+    {
+      "variant": "minimal",
+      "plugins": [
+        "BetterBattle.dll",
+        "web_bridge.dll"
+      ],
+      "evidence_run": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+      "startup": {
+        "framework_phase": "with-client",
+        "framework_method": "remote-thread",
+        "preload_order": "concurrent",
+        "require_checkin": true,
+        "observation_seconds": 145
+      }
+    },
+    {
+      "variant": "statistics",
+      "plugins": [
+        "BetterBattle.dll",
+        "damage_meter.dll",
+        "web_bridge.dll"
+      ],
+      "evidence_run": "d4b04684-24c9-4e41-b715-f3ec8631928a",
+      "startup": {
+        "framework_phase": "with-client",
+        "framework_method": "remote-thread",
+        "preload_order": "concurrent",
+        "require_checkin": true,
+        "observation_seconds": 145
+      }
+    }
+  ],
+  "excluded_assisted_run": {
+    "run": "1ff7824c-a864-45b1-a941-f62d386544f4",
+    "reason": "manual second-round commands; original controller timeout retained"
+  },
+  "last_batch": [
+    {
+      "run": "e72cfbd2-fb21-45c7-9161-bd56c7429f44",
+      "variant": "minimal",
+      "sdk_ready": false,
+      "sdk_error": "OperationCancelledError",
+      "framework_stage": "framework_ready",
+      "production_rounds": 0,
+      "capture_error": "owned_root_exited_before_local business ready timeout",
+      "client_exit": "exit_confirmed",
+      "lifetime_ms": 21241
+    },
+    {
+      "run": "d4b04684-24c9-4e41-b715-f3ec8631928a",
+      "variant": "statistics",
+      "sdk_ready": true,
+      "sdk_error": null,
+      "framework_stage": "framework_ready",
+      "production_rounds": 2,
+      "capture_error": "",
+      "client_exit": "exit_confirmed",
+      "lifetime_ms": 111667
+    },
+    {
+      "run": "ce3e3a0b-ff0c-4bb6-b021-8bc9a1a852dc",
+      "variant": "minimal",
+      "sdk_ready": false,
+      "sdk_error": "OSError",
+      "framework_stage": "target_exited_before_ready",
+      "production_rounds": 0,
+      "capture_error": "normal_framework_loader_failed",
+      "client_exit": "exit_confirmed",
+      "lifetime_ms": 929
+    },
+    {
+      "run": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+      "variant": "minimal",
+      "sdk_ready": true,
+      "sdk_error": null,
+      "framework_stage": "framework_ready",
+      "production_rounds": 2,
+      "capture_error": "",
+      "client_exit": "exit_confirmed",
+      "lifetime_ms": 111066
+    }
+  ],
+  "cold_start_reliability": "not guaranteed; last batch contains two failed starts and two successes",
+  "strict_zero_frame_coverage": "unverified: second-round initial boundaries absent in both runs",
+  "historical_cleanup": {
+    "failed_run": "d8f68b79-ad27-4870-8c2c-f9b86b4544b4",
+    "child_pid": 45352,
+    "verified": {
+      "observed": "2026-12-12T23:31:35.6452949+08:00",
+      "process_count": 0,
+      "listener_count": 0,
+      "netstat_match_count": 0
+    },
+    "receipt_sha256": "305cd9db80794ac6d55dfed44627d7bed765f0920111ed51c5cdd771db6231a3",
+    "verification_sha256": "bc51b58e0ab08ef43d44bc121c8bf5a2f507225357d3de39fd08f04bdb84f465"
+  },
+  "limitations": [
+    "Normal FinishGame path rewritten by BetterBattle; no normal terminal proof",
+    "No M2 full-offline, Frida backend or autochess claim",
+    "No universal lossless-coverage or one-shot cold-start reliability claim",
+    "Cross-check shares some game damage sources; not an independent amount oracle",
+    "Polished double-click runner was preflight-only; successes used recorded batch owner"
+  ]
+}

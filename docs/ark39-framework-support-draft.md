@@ -1,6 +1,6 @@
 # ARK-39 Framework support request draft
 
-Unsent draft for upstream support. No upstream issue or message has been created.
+Withdrawn on 2026-12-12. Two automatic SK-5 runs now demonstrate the fixed client's BetterBattle/production ArkPie coexistence; see the current section in [the player test guide](native-pc-player-test-guide.md) and `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json`. No upstream issue or message was sent. The following dated text is retained only as the original 2026-12-10 investigation and control record, not the current capability conclusion.
 
 We need a supported ordinary startup path for a fixed CN PC 2.8.01 client, connected to an owned loopback test service through its normal SDK flow. The product observer is the packaged ArkPie from ArkDPS rc.58; its DLL preloaded successfully before the client consumed local login/sync and requested Home. We have no real battle coexistence go.
 
