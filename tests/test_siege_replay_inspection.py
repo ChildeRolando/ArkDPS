@@ -4,7 +4,9 @@ import struct
 
 import pytest
 
-from acceptance.local_runtime.inspect_siege_replay import decode, inspect
+from acceptance.local_runtime.inspect_siege_replay import (
+    compare_clocks, completion_times, decode, inspect, replay_clock, replay_schedules,
+)
 
 
 def sample():
@@ -89,3 +91,68 @@ def test_extra_initialization_is_rejected():
     data, _ = sample()
     with pytest.raises(ValueError, match='initialization_count'):
         decode(data + struct.pack('!II', 300, 0))
+
+
+def test_virtual_clocks_deliver_identical_messages_at_different_times():
+    data, timing = sample()
+    result = analyze(data, timing)['clock_comparison']
+    assert result['same_order_and_count'] is True
+    assert result['capture_completion_clock']['delivered_frames'] == 3
+    assert result['capture_completion_clock']['final_time_ns'] == 5_000_000
+    assert result['fixed_100ms_clock']['final_time_ns'] == 200_000_000
+    assert result['fixed_late_messages'] == 2
+    assert result['first_step'] == {'replay_index': 1, 'capture_ns': 2_000_000, 'fixed_ns': 100_000_000}
+
+
+@pytest.mark.parametrize('mode', [1, 2])
+@pytest.mark.parametrize('mutation,reason', [
+    ('drop', 'replay_frame_count'), ('duplicate', 'replay_frame_order'),
+    ('swap_at_equal_deadline', 'replay_frame_order'), ('reverse_clock', 'replay_clock_regression'),
+])
+def test_virtual_replay_rejects_incomplete_or_out_of_order_delivery(mode, mutation, reason):
+    data, timing = sample()
+    frames = decode(data)
+    schedules = replay_schedules(frames, completion_times(timing, frames, len(data)))
+    kept, schedule = schedules[0], list(schedules[mode])
+    if mutation == 'drop':
+        schedule.pop()
+    elif mutation == 'duplicate':
+        schedule[2] = (schedule[2][0], schedule[1][1])
+    elif mutation == 'swap_at_equal_deadline':
+        schedule[1], schedule[2] = (0, schedule[2][1]), (0, schedule[1][1])
+    else:
+        schedule[2] = (-1, schedule[2][1])
+    with pytest.raises(ValueError, match=reason):
+        replay_clock(kept, schedule)
+
+
+def test_tcp_segment_capture_order_is_distinct_from_replay_order():
+    data, timing = sample()
+    expected = analyze(data, timing)
+    timing['segments'].reverse()
+    assert analyze(data, timing) == expected
+
+
+def test_truncation_on_frame_boundary_rejected_even_with_new_recording_hash():
+    data, timing = sample()
+    last_offset = decode(data)[-1][0]
+    with pytest.raises(ValueError, match='timing_frame_count'):
+        analyze(data[:last_offset], timing)
+
+
+def test_reordered_timing_frame_rows_are_rejected():
+    data, timing = sample()
+    timing['frames'][2], timing['frames'][3] = timing['frames'][3], timing['frames'][2]
+    with pytest.raises(ValueError, match='timing_frame_mismatch'):
+        analyze(data, timing)
+
+
+def test_capture_ties_preserve_message_order_and_virtual_clock_does_not_regress():
+    frames = [(0, 300, 0), (8, 302, 0), (16, 302, 0)]
+    result = compare_clocks(frames, [100, 100, 100])
+    assert result['same_order_and_count'] is True
+    assert result['capture_completion_clock']['final_time_ns'] == 0
+    assert result['equal_capture_deadline_pairs'] == 2
+    assert result['fixed_100ms_clock']['final_time_ns'] == 200_000_000
+    with pytest.raises(ValueError, match='clock_time_regression'):
+        compare_clocks(frames, [100, 99, 101])

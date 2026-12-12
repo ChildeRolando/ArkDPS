@@ -98,11 +98,65 @@ def completion_times(sidecar, frames, byte_count):
     return result
 
 
+def replay_schedules(frames, times):
+    """Keep the pinned filter/order; change only the clock. No wall-clock sleeps."""
+    require(len(frames) == len(times), 'clock_frame_count')
+    require(all(type(t) is int and t >= 0 for t in times), 'clock_timestamp')
+    require(all(a <= b for a, b in zip(times, times[1:])), 'clock_time_regression')
+    kept = [(frame, stamp) for frame, stamp in zip(frames, times) if frame[1] not in FILTERED]
+    require(bool(kept), 'empty_replay_queue')
+    origin = kept[0][1]
+    return ([frame for frame, _ in kept],
+            [(stamp - origin, frame) for frame, stamp in kept],
+            [(index * 100_000_000, frame) for index, (frame, _) in enumerate(kept)])
+
+
+def replay_clock(frames, schedule):
+    """Drain a complete ordered schedule with a virtual monotonic clock.
+
+    Equal deadlines preserve stream order. TCP capture reordering was handled by
+    completion_times; removing/reordering a replay message is a different error.
+    This consumes headers only, never payloads or client callbacks.
+    """
+    require(bool(frames) and len(schedule) == len(frames), 'replay_frame_count')
+    now = 0
+    digest = hashlib.sha256()
+    for expected, (due, actual) in zip(frames, schedule):
+        require(type(due) is int and due >= now, 'replay_clock_regression')
+        require(actual == expected, 'replay_frame_order')
+        now = due
+        digest.update(struct.pack('!III', *actual))
+    return {'delivered_frames': len(frames), 'final_time_ns': now,
+            'ordered_headers_sha256': digest.hexdigest()}
+
+
+def compare_clocks(frames, times):
+    kept, captured, fixed = replay_schedules(frames, times)
+    capture_run, fixed_run = replay_clock(kept, captured), replay_clock(kept, fixed)
+    gaps = [b[0] - a[0] for a, b in zip(captured, captured[1:])]
+    max_gap_index = max(range(len(gaps)), key=gaps.__getitem__) if gaps else None
+    step = next((i for i, frame in enumerate(kept) if frame[1] == 302), None)
+    return {
+        'capture_completion_clock': capture_run, 'fixed_100ms_clock': fixed_run,
+        'same_order_and_count': capture_run['ordered_headers_sha256'] == fixed_run['ordered_headers_sha256'],
+        'fixed_early_messages': sum(b[0] < a[0] for a, b in zip(captured, fixed)),
+        'fixed_late_messages': sum(b[0] > a[0] for a, b in zip(captured, fixed)),
+        'equal_capture_deadline_pairs': sum(gap == 0 for gap in gaps),
+        'largest_capture_gap': None if max_gap_index is None else {
+            'from_replay_index': max_gap_index, 'to_replay_index': max_gap_index + 1,
+            'capture_ns': gaps[max_gap_index], 'fixed_ns': 100_000_000},
+        'first_step': None if step is None else {'replay_index': step,
+            'capture_ns': captured[step][0], 'fixed_ns': fixed[step][0]},
+        'scope': 'Offline header delivery clock only; STEP semantics, requests and client consumption unverified',
+    }
+
+
 def inspect(data, expected_sha, sidecar):
     digest = hashlib.sha256(data).hexdigest()
     require(digest == expected_sha.lower(), 'recording_sha256_mismatch')
     frames = decode(data)
     times = completion_times(sidecar, frames, len(data))
+    clocks = compare_clocks(frames, times)
     kept = [(frame, stamp) for frame, stamp in zip(frames, times) if frame[1] not in FILTERED]
     require(bool(kept), 'empty_replay_queue')
     captured = [(stamp - kept[0][1]) / 1e6 for _, stamp in kept]
@@ -113,6 +167,7 @@ def inspect(data, expected_sha, sidecar):
         'opcode_counts': dict(sorted(Counter(op for _, op, _ in frames).items())),
         'framing_and_timing_sidecar_consistent': True,
         'tcp_fin_reported': sidecar.get('tcp_fin_seen') is True,
+        'clock_comparison': clocks,
         'timing': {'replayed_frames': len(kept), 'filtered_opcodes': sorted(FILTERED),
                    'capture_complete_frame_span_ms': captured[-1],
                    'pinned_schedule_span_ms': scheduled[-1],
