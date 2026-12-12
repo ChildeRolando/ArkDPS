@@ -2076,7 +2076,7 @@ function atomicShieldTotalBuffEnter(call,args){
   state.buffPending++;call.totalBuffEntered=true;
  }catch(e){atomicShieldTotalCaught(frame,e,'buff','capture_unavailable',call,'entry');}
 }
-function atomicShieldTotalBuffExit(call,end){
+function atomicShieldTotalBuffExit(call){
  const frame=call.totalBuffFrame;if(!frame||!call.totalBuffEntered)return;
  try{
   atomicShieldTotalIdentity(frame,call.totalBuffModifier,time());
@@ -7205,7 +7205,12 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
    let endStamp;
    try{
     if(this.pushed){
-     try{const closing=time(false,false);if(this.atomicShieldBuff)atomicShieldBuffExit(this,closing);atomicShieldTotalBuffExit(this,closing);}
+     try{
+      // A stack-only Buff pop has no leave clock outside a publication.
+      // Only active shield observers own closing witnesses.
+      if(this.atomicShieldBuff)atomicShieldBuffExit(this,time(false,false));
+      if(this.totalBuffEntered)atomicShieldTotalBuffExit(this);
+     }
      finally{
       atomicShieldBuffAbort(this);
       const s=stacks.get(this.tid);s.pop();if(!s.length)stacks.delete(this.tid);
