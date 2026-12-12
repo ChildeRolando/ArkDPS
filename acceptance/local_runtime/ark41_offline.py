@@ -1,0 +1,230 @@
+"""Coordinate file preparation and read-only review of retained SK-5 runs."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+
+from acceptance import prepare_ark41 as preparation
+from acceptance.compare_pc_live_probes import read_capture
+from . import sdk_exit_policy as exits
+from . import sk5_data_audit as data
+
+
+FILE_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
+               ArithmeticError, RecursionError, RuntimeError)
+PRODUCTION_DLL = 'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'
+
+
+def verify_preparation(root):
+    """Recheck reusable staged bytes, including their existing production admission."""
+    receipt_path = root / 'prepare-result.json'
+    receipt = exits.read(receipt_path)
+    inventory_path = root / 'inventory.json'
+    preparation.require_digest(receipt['inventory']['sha256'], preparation.file_sha256(inventory_path),
+                               'prepared inventory')
+    preparation.require_digest(preparation.RC58_INVENTORY_SHA256, receipt['inventory']['sha256'],
+                               'fixed rc58 inventory')
+    inventory = exits.read(inventory_path)
+    exits.require(receipt['status'] == 'prepared_only'
+                  and receipt['inputs']['profile'] == 'rc58'
+                  and all(type(receipt[key]) is type(value) and receipt[key] == value
+                          for key, value in preparation.OFFLINE_STATUS.items()),
+                  'not_rc58_preparation')
+    for label, expected in (('candidate', preparation.RC58_CANDIDATE['sha256']),
+                            ('framework', data.FRAMEWORK), ('scene', data.SCENARIO)):
+        exits.require(receipt['inputs'][label]['sha256'] == expected, 'prepared_input_mismatch')
+    preflight = json.loads(preparation.read_pinned_small_file(
+        Path(receipt['inputs']['directory']) / preparation.PREFLIGHT, preparation.PREFLIGHT_SHA256))
+    preparation.verify_client(Path(receipt['inputs']['client']['root']), preflight)
+    for group, plugins in preparation.GROUP_PLUGINS.items():
+        for component in ('ArkDPS', 'ArkFramework'):
+            folder = root / group / component
+            actual = {}
+            for path in folder.rglob('*'):
+                exits.require(path.resolve(strict=True) == path, 'redirected_prepared_file')
+                if path.is_file():
+                    actual[path.relative_to(folder).as_posix()] = preparation.file_sha256(path)
+            exits.require(actual == inventory[group][component], 'prepared_payload_changed')
+        preparation.package_identity(root / group / 'ArkDPS', inventory[group]['ArkDPS'],
+                                     preparation.RC58_CANDIDATE)
+        exits.require(sorted(p.name for p in (root / group / 'ArkFramework/plugins').iterdir())
+                      == sorted(plugins), 'prepared_plugins_changed')
+        exits.require((root / group / 'output').is_dir()
+                      and not any((root / group / 'output').iterdir()), 'prepared_output_not_empty')
+    return receipt, {'receipt_sha256': exits.sha(receipt_path), 'inventory_sha256': exits.sha(inventory_path)}
+
+
+def guarded_sources(directory, controller):
+    """Reuse the production journal verifier without promoting its partial coverage."""
+    reports = []
+    for hit in controller['rounds']:
+        try:
+            source = read_capture(directory / 'coexistence/capture', 'native-hooks',
+                                  native_session=hit['native_session'])
+        except ValueError:
+            raise data.Refused('guarded_source_rejected') from None
+        exits.require(source.terminal and set(source.partial_reasons) <= {'late_or_nonzero_baseline'},
+                      'guarded_source_incomplete')
+        manifest = source.manifest
+        submitted = manifest['observed_probe_sources']
+        exits.require(manifest['head'] == data.HEAD and submitted and all(
+            item.get('provider') == 'arkdps-native-hooks' and item.get('frida_required') is False
+            and item.get('dll_sha256') == preparation.RC58_CANDIDATE['members_sha256'][PRODUCTION_DLL]
+            for item in submitted), 'wrong_production_payload')
+        reports.append({
+            'round': hit['round'], 'native_session': hit['native_session'],
+            'terminal_verified': source.terminal,
+            'source_initial_prefix_verified': source.initial_prefix_evidence['verified'],
+            'source_authenticity_verified': manifest['source_authenticity_verified'],
+            'partial_reasons': source.partial_reasons,
+        })
+    return reports
+
+
+def check_saved_run(directory, key, game):
+    files = data.Evidence(directory)
+    plan = files.obj('plan.json')
+    host = files.obj('private/host-bootstrap.json')
+    sdk = files.obj('sdk-route-summary.json')
+    controller = files.obj('coexistence-result.json')
+    exits.require(plan['run_id'] == host['run_id'] == sdk['run_id'] == controller['run_id'] == key,
+                  'wrong_run_identity')
+    result = {
+        'run_id': key, 'status': 'fail', 'accepted': False,
+        'raw_outcome': {
+            'forced_root_termination': host['forced_root_termination'],
+            'root_exit_code': host['root']['exit_code_hex'],
+            'child_exit_codes': [item['exit_code_hex'] for item in host['processes']],
+            'sdk_runtime_ready': sdk['runtime_ready'],
+            'sdk_error_type': (sdk.get('first_error') or {}).get('type'),
+            'capture_error_type': (controller.get('error') or {}).get('type'),
+        },
+        'input_sha256': files.digests,
+    }
+    timing = sdk.get('observer_start_timing') or {}
+    if timing.get('deadline_fired') is True:
+        files.verify_unchanged()
+        return result | {'reason': 'startup_timeout'}
+    try:
+        mode = exits.classify_tree(host, game)
+        exits.check_profile(directory, game, plan)
+        exits.verify_execution(controller, host['root'])
+        exits.require((directory / 'coexistence/capture/READY.json').is_file(), 'missing_ready')
+        exits.require(files.obj('coexistence/capture/READY.json') == controller['arkpie_ready'],
+                      'ready_mismatch')
+        proof = data.audit(key, run_dir=directory)
+        guards = guarded_sources(directory, controller)
+        files.verify_unchanged()
+    except FILE_ERRORS as error:
+        reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'missing_or_invalid_evidence'
+        return result | {'reason': reason}
+    return result | {
+        'reason': None, 'exit': mode, 'data_intact': True,
+        'data_scope': proof['scope'],
+        'rounds': proof['rounds'], 'guarded_sources': guards,
+        'input_sha256': dict(files.digests, **proof['digests']),
+    }
+
+
+def evaluate_attempt(spec, runs, services, game):
+    """A successor witnesses only the preceding seal, never its own acceptance."""
+    key = spec['run_id']
+    result = {'run_id': key, 'status': 'fail', 'accepted': False}
+    try:
+        source = exits.attempt_path(runs, key)
+        derived = spec.get('derived_directory')
+        directory = Path(derived).resolve(strict=True) if derived else source
+        exits.require(not derived or directory != source.resolve(), 'derived_source_must_be_a_copy')
+        result['input_scope'] = 'offline_derived_negative' if derived else 'retained_real_client_records'
+        result.update(check_saved_run(directory, key, game))
+        if result['reason'] is not None:
+            return result
+        if derived:
+            return result | {'reason': 'negative_control_was_not_rejected'}
+        proof = exits.inspect(runs, services, key)
+        result['fingerprint'] = proof['fingerprint']
+        if proof['exit'] == 'clean':
+            return result | {'status': 'clean', 'accepted': True, 'lossless_exit_verified': True}
+        record = spec.get('record')
+        if record is None:
+            return result | {'status': 'pending', 'reason': 'pre_restart_seal_required'}
+        record = Path(record)
+        record_sha = exits.sha(record)
+        if exits.next_attempt(runs, key) is None:
+            stamp = exits.read(record)
+            exits.require(stamp['run_id'] == key and stamp['fingerprint'] == proof['fingerprint']
+                          and exits.utc_ticks(stamp['verified_utc']) >= proof['closed'], 'invalid_seal')
+            return result | {'status': 'pending', 'reason': 'awaiting_immediate_restart',
+                             'seal_sha256': record_sha}
+        decision = exits.adjudicate(runs, services, key, record)
+        exits.require(exits.sha(record) == record_sha, 'seal_changed')
+        return result | {'status': decision['state'], 'accepted': True,
+                         'seal_sha256': record_sha, 'exit_decision': decision,
+                         'lossless_exit_verified': decision['lossless_exit_verified']}
+    except FILE_ERRORS as error:
+        reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'missing_or_invalid_evidence'
+        return result | {'status': 'fail', 'accepted': False, 'reason': reason}
+
+
+def aggregate(attempts):
+    counts = Counter('pass' if item['accepted'] else item['status'] for item in attempts)
+    code = 1 if not attempts or counts['fail'] else 2 if counts['pending'] else 0
+    return {
+        'scope': 'offline_review_of_retained_records',
+        'status': {0: 'offline_pass', 1: 'offline_fail', 2: 'offline_pending'}[code],
+        'exit_code': code,
+        'counts': {key: counts[key] for key in ('pass', 'pending', 'fail')},
+        'first_failure': next(({'run_id': row['run_id'], 'reason': row['reason']}
+                               for row in attempts if row['status'] == 'fail'), None),
+        'attempts': attempts,
+        'actual_client_executions': 0,
+        'consecutive_three_runs_verified': False,
+        'normal_terminal_pass': False,
+        'normal_terminal': 'unverified',
+        'whole_ticket_acceptance': False,
+    }
+
+
+def run(request_path, output, *, inputs=None, prepared=None):
+    """Publish an exclusive offline receipt. All source paths remain read-only."""
+    request_path = request_path.resolve(strict=True)
+    request = exits.read(request_path)
+    exits.require(type(request['schema']) is int and request['schema'] == 1
+                  and isinstance(request['attempts'], list)
+                  and 0 < len(request['attempts']) <= 100, 'invalid_offline_request')
+    runs, services = (Path(request[key]).resolve(strict=True) for key in ('runs', 'services'))
+    keys = [row['run_id'] for row in request['attempts']]
+    exits.require(len(keys) == len(set(keys)), 'duplicate_attempt')
+    output = Path(os.path.abspath(output))
+    protected = [runs, services, preparation.LAB_ROOT / 'game']
+    protected.extend(Path(row['derived_directory']).resolve() for row in request['attempts']
+                     if row.get('derived_directory'))
+    protected.extend(Path(path).resolve() for path in (inputs, prepared) if path is not None)
+    exits.require(output.resolve() == output and all(not output.is_relative_to(path) for path in protected),
+                  'output_overlaps_evidence')
+    output.mkdir()
+    try:
+        request_sha = exits.sha(request_path)
+        if prepared is None:
+            prepared = preparation.prepare(inputs, profile='rc58').parent
+        prepared = prepared.resolve(strict=True)
+        receipt, identity = verify_preparation(prepared)
+        game = Path(receipt['inputs']['client']['root']).resolve(strict=True)
+        rows = [evaluate_attempt(spec, runs, services, game) for spec in request['attempts']]
+        exits.require(exits.sha(request_path) == request_sha, 'request_changed')
+        result = aggregate(rows) | {
+            'request_sha256': request_sha,
+            'preparation': {'directory': str(prepared), **identity},
+            'candidate_head': preparation.RC58_CANDIDATE['head'],
+            'candidate_archive_sha256': preparation.RC58_CANDIDATE['sha256'],
+            'tool_sha256': {path.name: exits.sha(path) for path in (
+                Path(__file__), Path(exits.__file__), Path(data.__file__), Path(preparation.__file__))},
+        }
+    except FILE_ERRORS as error:
+        reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'preparation_or_request_failed'
+        result = aggregate([]) | {'status': 'offline_fail', 'exit_code': 1, 'reason': reason}
+        (output / 'failure.txt').write_text(str(error), encoding='utf-8')
+    preparation.write_json(output / 'result.json', result)
+    print(json.dumps({'status': result['status'], 'exit_code': result['exit_code'],
+                      'result': str(output / 'result.json')}, sort_keys=True))
+    return result['exit_code']

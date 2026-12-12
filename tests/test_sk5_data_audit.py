@@ -1,0 +1,206 @@
+"""Offline synthetic tests for the pinned two-round damage audit."""
+import copy
+import json
+import unittest
+
+from acceptance.local_runtime import sk5_data_audit as audit
+
+
+def record(index, doubles=False):
+    """Build one deterministic session with a possible second hit after the first poll."""
+    name = f"case-{index}"
+    native = f"2:{audit.EPOCH + 10_000_000}:{index}"
+    actor = dict(source=audit.ACTOR, source_character_uid="A", source_instance_uid=1)
+    events = [dict(kind="enemy_enter", target="foe", target_instance=str(i), hp_after=3700,
+                   frame=frame) for i, frame in enumerate([123, 424, 455])]
+    events.append(dict(kind="character_born", frame=488, actor_lifecycle={"state": "born"}, **actor))
+    count = 1 + int(doubles)
+    for i in range(count):
+        events.append(dict(kind="damage_settlement", frame=769+35*i, settlement_complete=True,
+                           target="foe", target_uid="0", target_instance="address", hp_before=3700-153*i,
+                           hp_after=3547-153*i, real_delta=-153, amount=153, **actor))
+    timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=1,
+                                     target="foe", target_uid=0)])
+    second = index * 10
+    base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL,
+                replay={"active": "1", "file": "scenario.json", "operations": "1"})
+    damage = dict(started="1", partial="0", overrun="0", battle=str(index), actual="153", events="1")
+    hit = dict(round=index, session=name, battle_id=name, native_session=native, started_ns=second*10**9,
+               frame=770, start_status=dict(base, frame=1, mtime_ns=(second+1)*10**9),
+               hit_status=dict(base, frame=772, mtime_ns=(second+3)*10**9, damage=dict(damage, ended="0")))
+    frame = 772 if count == 1 else 805
+    end = dict(ok=True, phase="ended", result="已离开本地战斗，返回 home", playing="0",
+               replay={"active": "0"}, frame=frame, mtime_ns=(second+5)*10**9, home_sync_s=second+6,
+               damage=dict(damage, actual=str(153*count), events=str(count), ended="1"))
+    leave = dict(round=index, session=name, battle_id=name, hit_frame=770, issued_ns=(second+4)*10**9, status=end)
+    return hit, leave, timeline, events
+
+
+def fixture(mutate=None):
+    """Use memory only. A complete source records both battles and two production readbacks."""
+    root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
+    control = dict(rounds=[], sandbox_leaves=[])
+    archives = {}
+    raw = bytearray()
+    samples = lifecycle = sequence = 0
+    identity = [root["pid"], root["birth_filetime"]]
+
+    def emit(kind, wall, data):
+        if mutate:
+            mutate(kind, data)
+        start = len(raw)
+        raw.extend(json.dumps(dict(kind=kind, wall=wall, data=data)).encode() + b"\n")
+        return start, len(raw)
+
+    emit("metadata", 2, dict(head=audit.HEAD))
+    emit("connected", 3, dict(process_instance=identity))
+    for n in (1, 2):
+        hit, leave, timeline, events = record(n, doubles=(n == 2))
+        native, name = hit["native_session"], hit["battle_id"]
+        hit["boundary"] = dict(sessions=list(archives), battles=list(archives), offset=len(raw))
+        control["rounds"].append(hit)
+        control["sandbox_leaves"].append(leave)
+        second = n * 10
+        for revision, (frame, batch) in enumerate(((1, []), (770, events[:5]),
+                                                    (leave["status"]["frame"], events[5:])), 1):
+            lifecycle += 1
+            samples += 1
+            after = sequence
+            for item in batch:
+                sequence += 1
+                item["sequence"] = sequence
+            dr = dict(native_session=native, native_process_pid=2, native_generation=n,
+                      native_stage_id=audit.LEVEL, retry=False, error=None, damage_unknown=False,
+                      hp_context_dropped=0, damage_settlement_failure_samples=[],
+                      damage_settlement_source_issues=[], damage_settlement_first_issue=None,
+                      damage_settlement_unlocalized_unknown=False, unknown_sources=[], enemy_entry_ready=True,
+                      enemy_entry_unknown=False, character_lifecycle_ready=True, source_character_uid_ready=True,
+                      after=after, events=batch, frame=frame, through=sequence, sequence=sequence)
+            wall = second + (1, 2, 5)[revision-1]
+            emit("lifecycle_observation", wall, dict(sequence=lifecycle, kind="sample", generation=n,
+                                                     events=dict(drain=dr, sequence=sequence)))
+            mark = dict(sequence=sequence, frame=frame, native_process_pid=2, native_generation=n,
+                        native_session=native)
+            total = {1: 0, 2: 153, 3: 153*n}[revision]
+            row = dict(observed_damage=total)
+            stats = dict(session=name, adapter_session=name, snapshot_revision=revision, totals_complete=True,
+                         rows={audit.ACTOR: row})
+            final = dict(frame=frame, session=name, battle_id=name, native_session=native, statistics=stats,
+                         event_watermark=mark, event_status="recording", event_error=None,
+                         observed_at=wall, snapshot_revision=revision, statistics_complete=True)
+            begin, end = emit("published", wall, final)
+            if revision == 2:
+                hit.update(publication=dict(offset=begin, end=end, wall=wall, observed_at=wall), event_watermark=mark)
+        stats = copy.deepcopy(stats)
+        stats.update(ended=True, coverage_start=0, unknown_sources=[], unmapped_tokens=[], missing_fields=[],
+                     mapping_conflicts=[], ambiguous_sources=[])
+        settled = dict(complete=True, observed_damage_complete=True, nominal_hits=n, observed_hits=n,
+                       unverified_hits=0, known_shield_damage=0, observed_damage=total,
+                       known_hp_damage=total, effective_damage=total)
+        stats["rows"][audit.ACTOR].update(damage=total, counter_snapshot_complete=True,
+                                         event_coverage_complete=True, lifecycle_presence_complete=True,
+                                         lifecycle_terminal_complete=True, presence_complete=True,
+                                         settled_damage=settled)
+        metadata = dict(event_source_prefix_complete=True, stage_id=audit.LEVEL,
+                        final_counter_status="verified_at_final_watermark", terminal_ack_status="confirmed",
+                        terminal_pending=False, event_source_final_watermark=mark,
+                        native_counter_watermark=dict(mark))
+        arc = dict(metadata=metadata, statistics=stats, last_sample=dict(native_session=native, frame=frame),
+                   battle_id=name, generation=n, event_status="finished", event_error=None, reason="battle_absent")
+        emit("archive_ready", second+7, arc)
+        archives[name] = copy.deepcopy(arc)
+        emit("history_saved", second+8, dict(battle_id=name, written=True, diagnostics=[]))
+    emit("coverage_closed", 29, stats)
+    emit("stopped", 30, {})
+    summary = dict(last_sample=final, final_statistics=stats, ended_at=30, samples=samples,
+                   retries=0, process_instance=identity)
+    return [bytes(raw), control, root, summary, archives, timeline, 32*10**9]
+
+
+class TestDamageAudit(unittest.TestCase):
+    def test_one_hit_and_valid_queued_second_hit(self):
+        reports = audit.check_stream(*fixture())
+        self.assertEqual([(x["observed_hits"], x["damage"], x["sequence_first"], x["sequence_last"])
+                          for x in reports], [(1, 153, 1, 5), (2, 306, 6, 11)])
+        self.assertEqual(reports[1]["hit_frames"], [769, 804])
+        self.assertTrue(all(r["terminal_ack"] and r["archive_readback"] for r in reports))
+
+    def test_damaged_or_truncated_journal(self):
+        cases = fixture()
+        with self.assertRaisesRegex(audit.Refused, "truncated_journal"):
+            audit.check_stream(cases[0][:-1], *cases[1:])
+        for raw in [b'{"kind":1,"kind":2}', b'{"wall":NaN}']:
+            with self.assertRaises(audit.Refused):
+                audit.decode(raw)
+
+    def test_wrong_order_dropped_or_replayed_hit(self):
+        for reason, modify in [
+            ("duplicate_or_out_of_order_event", lambda e: e.update(sequence=10)),
+            ("damage_not_reconciled", lambda e: e.update(hp_before=3700, hp_after=3547)),
+            ("damage_identity", lambda e: e.update(source_character_uid="foreign")),
+            ("damage_not_reconciled", lambda e: e.update(real_delta=-1)),
+            ("damage_not_reconciled", lambda e: e.update(target_uid="unseen")),
+            ("event_order", lambda e: e.update(frame=750)),
+        ]:
+            def alter(kind, data):
+                if kind == "lifecycle_observation" and data["sequence"] == 6:
+                    modify(data["events"]["drain"]["events"][0])
+            with self.subTest(reason=reason), self.assertRaisesRegex(audit.Refused, reason):
+                audit.check_stream(*fixture(alter))
+
+    def test_history_disk_readback_requires_all_fields(self):
+        args = fixture()
+        args[4]["case-2"]["statistics"]["rows"][audit.ACTOR]["observed_damage"] = 153
+        with self.assertRaisesRegex(audit.Refused, "archive_readback_mismatch"):
+            audit.check_stream(*args)
+        del args[4]["case-2"]
+        with self.assertRaisesRegex(audit.Refused, "history_set"):
+            audit.check_stream(*args)
+
+    def test_final_coverage_must_be_verified(self):
+        for reason, modify in [
+            ("archive_coverage", lambda a: a["statistics"].update(coverage_start=0.13)),
+            ("archive_lifecycle", lambda a: a["statistics"]["rows"][audit.ACTOR].update(
+                lifecycle_terminal_complete=False)),
+            ("archive_watermark", lambda a: a["metadata"]["native_counter_watermark"].update(sequence=0)),
+            ("missing_terminal_ack", lambda a: a["metadata"].update(terminal_pending=True)),
+            ("archive_damage", lambda a: a["statistics"]["rows"][audit.ACTOR]["settled_damage"].update(
+                unverified_hits=1)),
+        ]:
+            def alter(kind, data):
+                if kind == "archive_ready" and data["generation"] == 2:
+                    modify(data)
+            with self.subTest(reason=reason), self.assertRaisesRegex(audit.Refused, reason):
+                audit.check_stream(*fixture(alter))
+
+    def test_controller_counter_disagreement_or_stale_timeline(self):
+        args = fixture()
+        args[1]["sandbox_leaves"][1]["status"]["damage"].update(events="1", actual="153")
+        with self.assertRaisesRegex(audit.Refused, "inconsistent_hit_count"):
+            audit.check_stream(*args)
+        args = fixture()
+        args[5]["damage_hits"][0]["value"] = 306
+        with self.assertRaisesRegex(audit.Refused, "first_timeline"):
+            audit.check_stream(*args)
+
+    def test_reject_post_exit_archive_or_error(self):
+        args = fixture()
+        args[-1] = 27*10**9
+        with self.assertRaisesRegex(audit.Refused, "journal_time"):
+            audit.check_stream(*args)
+
+        def alter(kind, data):
+            if kind == "history_saved":
+                data["written"] = False
+        with self.assertRaisesRegex(audit.Refused, "history_not_saved"):
+            audit.check_stream(*fixture(alter))
+
+    def test_invalid_reference_rejected_before_open(self):
+        with self.assertRaises(audit.Refused):
+            audit.audit("../run")
+        with self.assertRaisesRegex(audit.Refused, "one_root_required"):
+            audit.audit("00000000-0000-0000-0000-000000000000", run_dir=".", run_root=".")
+
+
+if __name__ == "__main__":
+    unittest.main()

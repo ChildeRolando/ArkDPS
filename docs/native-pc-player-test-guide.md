@@ -2,6 +2,51 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
+## 12 月 13 日补充 · 本机测试台的 SDK 退出告警
+
+12 月 12 日的原始验收和无损退出结论保留。下面的独立检查只供本地测试台处理一个已知的关窗异常。它不改宿主回执，不放宽生产端采集、零起点、终局或账号登录检查。
+
+适用范围为已冻结的 CN PC 2.8.01、rc.58、普通 SK-5、BetterBattle 和 web_bridge。要求游戏通过正常关窗返回 0，只有同一进程树中的 PlatformProcess.exe 在这之后返回 0xC0000005。核对进程身份、退出时刻、完整回收、服务监听、两次部署与命中、事件和统计、尾部确认与两份历史落盘。任意强停、过早异常、其他错误或证据不全都维持失败。
+
+在独立测试机上使用现有测试脚本产生的原始运行目录。完成前一轮且服务回收后，先执行第一条命令。第二条命令只在下一次启动并结束后执行。传入同一个前轮 ID 和同一封存文件，服务目录指向各轮 session 所在的父目录。命令本身不启动游戏。
+
+~~~powershell
+python -B -m acceptance.local_runtime.sdk_exit_policy seal --runs $runs --services $services --run-id $first --record $seal
+python -B -m acceptance.local_runtime.sdk_exit_policy adjudicate --runs $runs --services $services --run-id $first --record $seal
+~~~
+
+- 封存成功返回 2，表示尚待验证。已有后继预约时禁止倒补。封存文件独占创建，须与实验记录一起保管。
+- 复核只认紧邻的下一次预约，包括没有完成的失败启动。新进程须匹配客户端、测试配置和账号，完成本地登录、就绪和两次不同的回放。复读前轮证据和摘要一致才返回 0。失败返回 1。启动器本身在预约前失败也应保留，不得自动跳过再试。
+- 当结果为 **sdk_shutdown_warning**，只能将前轮的 SDK 关窗故障记为告警。无损退出和正式终局仍未通过。后轮可证明下一次启动成功，自己的数据须独立验收。原始失败、超时和开场覆盖缺口均保留。
+
+## ARK-41 留存记录的离线协调入口
+
+`acceptance.local_runtime.coexistence` 的 `--offline-ark41` 分支串联 rc.58 文件准备、固定 SK-5 数据审计、生产事件日志校验和限定的 SDK 退出告警检查。该分支读取已保存的运行与服务目录，每次在新目录写出 `result.json`。本地账号、备份和原始日志继续留在私有目录。
+
+```powershell
+python -B -X utf8 -m acceptance.local_runtime.coexistence `
+  --offline-ark41 <复核请求.json> --inputs <rc58原件目录> --output-dir <新结果目录>
+```
+
+已有 rc.58 准备目录可用 `--prepared <准备目录>` 复用。入口会重读逐文件清单、生产载荷身份、客户端三文件、精确插件集合和空采集目录。请求格式如下，路径指向本机留存材料。`record` 是该轮在下一次预约前独占写入的封存记录，省略它会保留待定状态。
+
+```json
+{
+  "schema": 1,
+  "runs": "D:/ArkDPS-ARK40/CN-2.8.01/runs",
+  "services": "D:/ArkDPS-ARK40/controls/direct-20261212/service-probes",
+  "attempts": [
+    {"run_id": "<原运行UUID>", "record": "<原封存文件>"}
+  ]
+}
+```
+
+退出码0表示所选留存记录全部通过离线检查，1表示存在失败，2表示仍有待定记录。每轮分别保留原始进程退出码、输入摘要和拒绝原因，后来的通过不会覆盖前面的失败。SDK 告警只能授予已封存的前轮，紧邻后轮自身仍独立检查。根进程强停、错误身份、启动超时、缺就绪、断号、缺对象根、截断日志、缺战绩或缺尾部 ACK 均会失败。
+
+负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。未经改动的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例。生产原件与历史失败回执只读。
+
+结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的数据完整性检查沿用 `sk5_data_audit`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。其 `source_initial_prefix_verified` 与 `partial_reasons` 原样披露，统计覆盖起点为0不会自动清除生产事件初始前缀的未验证项。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
+
 ## ARK-39 当前 SK-5 共存配置（2026-12-12）
 
 当前已证明两组的**生产采集与沙箱复位**：`BetterBattle.dll + web_bridge.dll`，以及再加 `damage_meter.dll`。两组均为独立新出生客户端，自动完成本地登录、部署、命中、退场、再开一局、两份独立归档和自有进程回收。但两组根进程均被强制结束，SDK 子进程均异常退出，无损退出验收未满足；整体共存结论为 **no-go**，`coexistence_go=false`、`go_configurations=[]`，暂不授予 ARK-41 执行能力。当前证据由 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json` 持有；12 月 10 日的 no-go 和第 6 轮 BLOCKED 保留为历史。补齐无损退出证据后，仍须由原 Review Loop 独立验收，再由下游核对 Done 与适用配置。

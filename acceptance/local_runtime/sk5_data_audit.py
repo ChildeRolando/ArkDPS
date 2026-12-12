@@ -1,0 +1,427 @@
+"""Audit pinned rc.58 SK-5 observations, independently of SDK and restart policy.
+
+This only reads known artifacts under the run root. A successful result describes
+battle data recorded through sandbox exit, never a natural end or runtime approval.
+No controller, application, service or network is contacted.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import sys
+from pathlib import Path
+from uuid import UUID
+
+HEAD = "b0b2e7a4e6e31944a82a6e5226d8537334e03b84"
+SCENARIO = "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7"
+CANDIDATE = "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42"
+FRAMEWORK = "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838"
+ACTOR = "char_1045_svash2"
+LEVEL = "Obt/Weekly/level_weekly_armor_5"
+HISTORY = "coexistence/capture/state/history"
+EPOCH = 116444736000000000
+DAMAGE = 153
+
+
+class Refused(ValueError):
+    """Only fixed error codes leave the audit. Do not expose raw case data."""
+
+
+def require(test, reason):
+    if not test:
+        raise Refused(reason)
+
+
+def number(x):
+    return type(x) in (int, float) and math.isfinite(x)
+
+
+def numeq(value, expected):
+    return number(value) and value == expected
+
+
+def unique(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs), "duplicate_json_key")
+    return data
+
+
+def decode(raw):
+    def reject(_):
+        raise Refused("invalid_number")
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject)
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class Evidence:
+    """Bind fingerprints, file stamps and paths to one immutable on-disk run."""
+    def __init__(self, run_dir):
+        self.dir = run_dir
+        self.digests = {}
+        self.stamps = {}
+
+    def read(self, name):
+        p = self.dir / name
+        require(p.resolve(strict=True) == p and p.is_file(), "unexpected_path")
+        before = p.stat()
+        raw = p.read_bytes()
+        after = p.stat()
+        require(before.st_ino == after.st_ino and before.st_mtime_ns == after.st_mtime_ns
+                and before.st_size == len(raw) == after.st_size, "case_changed_while_reading")
+        self.digests[name] = digest(raw)
+        self.stamps[name] = after.st_mtime_ns
+        return raw
+
+    def obj(self, name):
+        return decode(self.read(name))
+
+    def verify_unchanged(self):
+        for name, expected in self.digests.items():
+            p = self.dir / name
+            require(p.resolve(strict=True) == p and digest(p.read_bytes()) == expected
+                    and p.stat().st_mtime_ns == self.stamps[name], "evidence_changed")
+
+
+def check_snapshot(hit, leave):
+    active, start, end = hit["hit_status"], hit["start_status"], leave["status"]
+    require(hit["battle_id"] == hit["session"] == leave["session"] == leave["battle_id"]
+            and hit["frame"] == leave["hit_frame"], "battle_pair")
+    for s in (start, active):
+        require(s["ok"] is True and s["phase"] == "replay" and s["battle"] == 1
+                and s["stage_input"] == "wk_armor_5" and s["stage"] == LEVEL
+                and s["replay"]["active"] == "1" and s["replay"]["file"] == "scenario.json", "active_replay")
+    require(active["replay"]["operations"] == "1" and active["damage"]["ended"] == "0"
+            and start["frame"] < 487 <= hit["frame"] <= active["frame"] <= end["frame"], "replay_progress")
+    require(end["ok"] is True and end["result"] == "已离开本地战斗，返回 home"
+            and end["phase"] == "ended" and end["playing"] == "0"
+            and end["replay"]["active"] == "0" and end["damage"]["ended"] == "1", "exit_snapshot")
+    for s in (active, end):
+        dm = s["damage"]
+        require(dm["started"] == "1" and dm["partial"] == dm["overrun"] == "0"
+                and int(dm["events"]) >= 1 and float(dm["actual"]) == int(dm["events"]) * DAMAGE
+                and dm["battle"] == active["damage"]["battle"], "betterbattle_counters")
+    require(hit["started_ns"] < start["mtime_ns"] <= active["mtime_ns"] <= leave["issued_ns"]
+            < end["mtime_ns"] and leave["issued_ns"] < end["home_sync_s"] * 10**9, "sample_chronology")
+
+
+def check_events(events, hit, leave, timeline):
+    # The queued leave can race with another normal 153-point hit. Bind both
+    # snapshots to the transactions visible at that time, not to one fixed sum.
+    require([e["kind"] for e in events[:4]] == ["enemy_enter"] * 3 + ["character_born"],
+            "missing_deployment")
+    require(all(a["sequence"] + 1 == b["sequence"] and a["frame"] <= b["frame"]
+                for a, b in zip(events, events[1:])), "event_order")
+    born = events[3]
+    require(born["frame"] == 488 and born["source"] == ACTOR and
+            born["actor_lifecycle"]["state"] == "born", "deployment_identity")
+    losses = []
+    health = {}
+    for item in events:
+        if item is born:
+            continue
+        if item["kind"] == "enemy_enter":
+            # Enemy entry carries its battle UID in target_instance. Settlement
+            # uses target_uid for that ID and target_instance for an address.
+            target = (item["target"], item["target_instance"])
+            require(target not in health and item["hp_after"] == 3700, "enemy_baseline")
+            health[target] = item["hp_after"]
+            continue
+        require(item["kind"] == "damage_settlement" and item["settlement_complete"] is True
+                and born["source"] == item["source"]
+                and born["source_character_uid"] == item["source_character_uid"]
+                and born["source_instance_uid"] == item["source_instance_uid"], "damage_identity")
+        target = (item["target"], item["target_uid"])
+        require(item["hp_before"] == health.get(target) and item["hp_after"] >= 0 and
+                item["amount"] == item["hp_before"] - item["hp_after"] == -item["real_delta"] == DAMAGE,
+                "damage_not_reconciled")
+        health[target] = item["hp_after"]
+        losses.append(item)
+    require(losses and losses[0]["frame"] == 769, "missing_hit")
+    for s in (hit["hit_status"], leave["status"]):
+        count = int(s["damage"]["events"])
+        require(count == sum(item["frame"] <= s["frame"] for item in losses), "inconsistent_hit_count")
+    if timeline is not None:
+        markers = timeline["damage_hits"]
+        require(int(hit["hit_status"]["damage"]["events"]) <= len(markers) <= len(losses), "timeline_hit_count")
+        for marker, item in zip(markers, losses):
+            require(marker["frame"] == item["frame"] and marker["actor"] == ACTOR
+                    and marker["value"] == DAMAGE and marker["actor_uid"] == item["source_instance_uid"]
+                    and str(marker["target_uid"]) == item["target_uid"] and marker["target"] == item["target"],
+                    "first_timeline")
+    return losses
+
+
+def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequence):
+    bid = hit["battle_id"]
+    st = arc["statistics"]
+    require(all(hist[k] == v for k, v in arc.items()), "archive_readback_mismatch")
+    require(arc["battle_id"] == st["session"] == st["adapter_session"] == bid
+            and arc["generation"] == ordinal and arc["event_status"] == "finished"
+            and arc["event_error"] is None and arc["reason"] == "battle_absent", "archive_identity")
+    require(st["ended"] is True and st["totals_complete"] is True and numeq(st["coverage_start"], 0)
+            and set(st["rows"]) == {ACTOR} and st["snapshot_revision"] == final["snapshot_revision"],
+            "archive_coverage")
+    require(all(st[k] == [] for k in ("unknown_sources", "unmapped_tokens", "missing_fields",
+                                     "mapping_conflicts", "ambiguous_sources")), "archive_unattributed")
+    row = st["rows"][ACTOR]
+    settled = row["settled_damage"]
+    require(row["counter_snapshot_complete"] is True and row["event_coverage_complete"] is True
+            and row["lifecycle_presence_complete"] is True and row["lifecycle_terminal_complete"] is True
+            and row["presence_complete"] is True, "archive_lifecycle")
+    require(numeq(settled["nominal_hits"], hit_count) and numeq(settled["known_shield_damage"], 0)
+            and settled["complete"] is True and settled["observed_damage_complete"] is True
+            and numeq(settled["observed_hits"], hit_count) and numeq(settled["unverified_hits"], 0)
+            and row["damage"] == row["observed_damage"] == settled["observed_damage"] ==
+            settled["effective_damage"] == settled["known_hp_damage"] == DAMAGE * hit_count, "archive_damage")
+    meta = arc["metadata"]
+    require(meta["event_source_prefix_complete"] is True and meta["stage_id"] == LEVEL
+            and meta["final_counter_status"] == "verified_at_final_watermark"
+            and meta["terminal_ack_status"] == "confirmed" and meta["terminal_pending"] is False,
+            "missing_terminal_ack")
+    for key in ("event_source_final_watermark", "native_counter_watermark"):
+        marker = meta[key]
+        require(marker["sequence"] == sequence == final["event_watermark"]["sequence"]
+                and marker["frame"] == final["frame"] == arc["last_sample"]["frame"] == leave["status"]["frame"]
+                and marker["native_process_pid"] == root["pid"]
+                and marker["native_session"] == hit["native_session"] == arc["last_sample"]["native_session"]
+                and marker["native_generation"] == ordinal, "archive_watermark")
+
+
+def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
+    """Reconcile complete JSON lines, every drain, and every published revision."""
+    hits, leaves = controller["rounds"], controller["sandbox_leaves"]
+    scopes = [h["battle_id"] for h in hits]
+    nkeys = [h["native_session"] for h in hits]
+    require(len(scopes) == len(set(scopes)) == len(set(nkeys)) == len(leaves) == 2, "two_distinct_rounds")
+    require(set(histories) == set(scopes), "history_set")
+    require(len({h["hit_status"]["damage"]["battle"] for h in hits}) == 2, "betterbattle_scope_reuse")
+    check_time = (root["birth_filetime"] - EPOCH) * 100
+    for index, (hit, leave) in enumerate(zip(hits, leaves), 1):
+        check_snapshot(hit, leave)
+        require(hit["round"] == leave["round"] == index and check_time < hit["started_ns"]
+                and hit["native_session"].startswith(f"{root['pid']}:{root['birth_filetime']}:"),
+                "foreign_round")
+        boundary = hit["boundary"]
+        require(boundary["sessions"] == boundary["battles"] == scopes[:index - 1], "controller_boundary")
+        check_time = max(leave["status"]["mtime_ns"], leave["status"]["home_sync_s"] * 10**9)
+    require(check_time < exit_ns, "exit_before_leave")
+    require(raw.endswith(b"\n"), "truncated_journal")
+    seen = {}
+    offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
+    previous, report = None, []
+    new_generation = True
+    lines = set()
+    events = []
+    archived = None
+    counts = {}
+    first_pub = None
+    active = False
+    for line in raw.splitlines(keepends=True):
+        msg = decode(line)
+        lines.add(offset)
+        start, offset = offset, offset + len(line)
+        kind, x, wall = msg["kind"], msg["data"], msg["wall"]
+        require(number(wall) and wall >= last_wall and wall * 1e9 < exit_ns, "journal_time")
+        last_wall = wall
+        counts[kind] = counts.get(kind, 0) + 1
+        require(kind not in ("failure", "error", "history_save_error", "archive_error"), "journal_error")
+        if kind in ("metadata", "connected", "stopped", "coverage_closed"):
+            require(kind not in seen, "duplicate_journal_marker")
+            seen[kind] = x
+        if kind == "lifecycle_observation":
+            require(x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
+            last_lifecycle = x["sequence"]
+            if x["kind"] == "gap":
+                require(not active, "gap_during_battle")
+            if not x.get("events"):
+                continue
+            n = len(report)
+            require(n < 2 and archived is None and x["generation"] == n + 1, "drain_generation")
+            dr = x["events"]["drain"]
+            require(dr["native_session"] == nkeys[n] and dr["native_process_pid"] == root["pid"]
+                    and dr["native_generation"] == n + 1 and dr["native_stage_id"] == LEVEL,
+                    "drain_binding")
+            require(not dr["retry"] and not dr["error"] and dr["damage_unknown"] is False
+                    and dr["damage_settlement_unlocalized_unknown"] is False and dr["unknown_sources"] == []
+                    and dr["enemy_entry_ready"] is True and dr["enemy_entry_unknown"] is False
+                    and dr["character_lifecycle_ready"] is True and dr["source_character_uid_ready"] is True
+                    and dr.get("native_battle_start_events_complete", True) is True
+                    and dr["hp_context_dropped"] == 0 and not dr["damage_settlement_failure_samples"]
+                    and not dr["damage_settlement_source_issues"] and not dr["damage_settlement_first_issue"],
+                    "event_diagnostic")
+            require(dr["after"] == event_seq, "drain_gap")
+            for item in dr["events"]:
+                event_seq += 1
+                require(type(item["sequence"]) is int and item["sequence"] == event_seq
+                        and item["frame"] <= dr["frame"], "duplicate_or_out_of_order_event")
+                events.append(item)
+            require(dr["sequence"] == dr["through"] == x["events"]["sequence"] == event_seq, "drain_boundary")
+            active = True
+        elif kind == "published":
+            n = len(report)
+            require(active and n < 2 and archived is None, "publication_outside_round")
+            hit, leave = hits[n], leaves[n]
+            st, mark = x["statistics"], x["event_watermark"]
+            require(hit["boundary"]["offset"] <= start and hit["started_ns"] < x["observed_at"] * 1e9
+                    and hit["started_ns"] < wall * 1e9, "stale_publication")
+            require(x["session"] == x["battle_id"] == st["session"] == st["adapter_session"] == scopes[n]
+                    and x["native_session"] == nkeys[n], "publication_identity")
+            require(not x["event_error"] and x["event_status"] in ("recording", "finished")
+                    and mark["frame"] == x["frame"] and mark["sequence"] == event_seq,
+                    "publication_watermark")
+            if new_generation:
+                require(x["frame"] < 487, "missing_pre_deploy_baseline")
+                revision = 0
+                new_generation = False
+            else:
+                require(previous["frame"] <= x["frame"], "frame_reversal")
+            revision += 1
+            require(x["snapshot_revision"] == st["snapshot_revision"] == revision, "missing_revision")
+            actor = st["rows"].get(ACTOR, {})
+            damage = actor.get("observed_damage")
+            count = sum(e["kind"] == "damage_settlement" for e in events)
+            if count:
+                require(x["statistics_complete"] is True and numeq(damage, count * DAMAGE)
+                        and st["totals_complete"] is True and x["frame"] >= 769, "published_damage")
+                if first_pub is None:
+                    first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
+                    require(first_pub == hit["publication"] and hit["frame"] == x["frame"]
+                            and hit["event_watermark"] == mark and wall * 1e9 < leave["issued_ns"],
+                            "first_hit_proof")
+            else:
+                require(damage is None or numeq(damage, 0), "premature_damage")
+            previous = x
+            samples += 1
+        elif kind == "archive_ready":
+            n = len(report)
+            require(n < 2 and archived is None and active and first_pub is not None, "unexpected_archive")
+            hit, leave = hits[n], leaves[n]
+            require(leave["issued_ns"] <= wall * 1e9, "archive_before_leave")
+            losses = check_events(events, hit, leave, timeline if n == 0 else None)
+            check_archive(x, histories[scopes[n]], previous, n + 1, root, hit, leave, len(losses), event_seq)
+            archived = x
+            active = False
+        elif kind == "history_saved":
+            n = len(report)
+            require(archived is not None and x["battle_id"] == scopes[n] and x["written"] is True
+                    and x["diagnostics"] == [], "history_not_saved")
+            if not n:
+                require(wall * 1e9 < hits[1]["started_ns"], "round_overlap")
+            report.append(dict(round=n+1, samples=revision, sequence_first=events[0]["sequence"],
+                               sequence_last=events[-1]["sequence"], deploy_frame=events[3]["frame"],
+                               hit_frame=losses[0]["frame"], hit_frames=[e["frame"] for e in losses],
+                               first_publication_frame=hit["frame"], final_frame=previous["frame"],
+                               observed_hits=len(losses), damage=DAMAGE * len(losses),
+                               final_counter_verified=True, terminal_ack=True, archive_readback=True,
+                               coverage_start=archived["statistics"]["coverage_start"],
+                               lifecycle_complete=True,
+                               saved_before_exit_ms=round((exit_ns-wall*1e9)/1e6, 3)))
+            first_pub, archived, new_generation, events = None, None, True, []
+        if "stopped" in seen:
+            require(offset == len(raw), "trailing_journal_data")
+    require(len(report) == 2 and not active and not archived and
+            all(hit["boundary"]["offset"] in lines for hit in hits), "incomplete_rounds")
+    require("stopped" in seen and last_wall == summary["ended_at"] and summary["samples"] == samples
+            and counts.get("retry", 0) == summary["retries"] and seen["metadata"]["head"] == HEAD
+            and seen["connected"]["process_instance"] == summary["process_instance"], "capture_boundary")
+    require(summary["last_sample"] == previous and summary["final_statistics"] ==
+            seen["coverage_closed"] == histories[scopes[1]]["statistics"], "summary_readback")
+    return report
+
+
+def _audit(key, run_dir=None, run_root=None):
+    require(type(key) is str and str(UUID(key)) == key, "invalid_run_id")
+    require((run_dir is None) != (run_root is None), "one_root_required")
+    d = Path(run_dir) if run_dir is not None else Path(run_root) / ("host-direct-normal-" + key)
+    d = d.absolute()
+    require(d.is_dir() and d.resolve(strict=True) == d, "unknown_run")
+    files = Evidence(d)
+    plan = files.obj("plan.json")
+    host = files.obj("private/host-bootstrap.json")
+    control = files.obj("coexistence-result.json")
+    require(plan["run_id"] == host["run_id"] == control["run_id"] == key
+            and files.digests["plan.json"] == control["plan_sha256"], "plan_identity")
+    co = plan["coexistence"]
+    require("diagnostic" not in co and not (d / "scene-paired").exists()
+            and co["variant"] == control["variant"] and co["variant"] in ("minimal", "statistics")
+            and co["scenario_sha256"] == SCENARIO and co["candidate_sha256"] == CANDIDATE
+            and co["framework_sha256"] == FRAMEWORK, "unsupported_scenario")
+    require(host["coexistence_controller_exit"] == 0 and not control["error"]
+            and not control.get("cleanup_error") and control["capture_thread_stopped"] is True
+            and control["capture_errors"] == [] and control["sandbox_leave_observed"] is True
+            and control["framework_loader"]["success"] is True, "controller_incomplete")
+    root = host["root"]
+    require(root["in_copy"] is True and root["birth_filetime"] > EPOCH and root["exit_filetime"] > root["birth_filetime"]
+            and all(root[k] == control["root"][k] for k in ("pid", "birth_filetime", "in_copy", "image")),
+            "root_identity")
+    exit_ns = (root["exit_filetime"] - EPOCH) * 100
+    cap = "coexistence/capture/"
+    raw = files.read(cap + "capture.jsonl")
+    summary = files.obj(cap + "summary.json")
+    require(summary["head"] == HEAD and summary["stage"] == "SK-5" and summary["platform"] == "native_pc"
+            and summary["pid"] == root["pid"] and summary["process_instance"] == [root["pid"], root["birth_filetime"]]
+            and summary["require_events"] is True and summary["event_observation"] is True
+            and summary["native_pc_event_backend"] == "native" and not summary["error"]
+            and (root["birth_filetime"]-EPOCH)*100 < summary["started_at"]*1e9 < summary["ended_at"]*1e9 < exit_ns,
+            "production_capture")
+    scenario = "coexistence/framework/scenario.json"
+    files.read(scenario)
+    require(files.digests[scenario] == SCENARIO, "changed_scenario")
+    timeline = files.obj(cap + "first-timeline.json")
+    require(timeline["stage_code"] == "SK-5" and timeline["source"] == "replay"
+            and timeline["source_file"] == "scenario.json", "replay_timeline")
+    require(files.obj(cap + "first-operations.json")["tree"]["nodes"][0]["operations"]["487"] ==
+            [["deploy", ACTOR, 0, [2, 5]]], "deployment_plan")
+    archives = {}
+    paths = list((d / HISTORY).glob("*.json"))
+    require(len(paths) == 2, "history_count")
+    for p in paths:
+        arc = files.obj(HISTORY + "/" + p.name)
+        bid = arc["battle_id"]
+        require(p.stem == digest(bid.encode()) and bid not in archives, "history_binding")
+        archives[bid] = arc
+    rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns)
+    # Reopen after close. The stamps and recorded history_saved events must both
+    # precede client shutdown. This does not assert persistence after power loss.
+    evidence = [name for name in files.stamps if name.startswith(cap) or name == "coexistence-result.json"]
+    require(all((root["birth_filetime"]-EPOCH)*100 < files.stamps[k] < exit_ns for k in evidence),
+            "late_or_foreign_capture_file")
+    files.verify_unchanged()
+    return dict(data_intact=True, run_id=key, scope="pinned_sk5_through_sandbox_leave",
+                variant=co["variant"], samples=summary["samples"], rounds=rounds, digests=files.digests,
+                capture_closed_before_exit_ms=round((exit_ns-files.stamps[cap+"summary.json"])/1e6, 3),
+                normal_settlement_verified=False)
+
+
+def audit(run_id: str, *, run_dir: Path | str | None = None, run_root: Path | str | None = None) -> dict:
+    """Return a battle evidence report or raise ValueError with a fixed refusal code."""
+    try:
+        return _audit(run_id, run_dir, run_root)
+    except Refused:
+        raise
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError, ArithmeticError, RecursionError):
+        raise Refused("missing_or_invalid_evidence") from None
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_id")
+    roots = parser.add_mutually_exclusive_group(required=True)
+    roots.add_argument("--run-dir", type=Path)
+    roots.add_argument("--run-root", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        print(json.dumps(audit(args.run_id, run_dir=args.run_dir, run_root=args.run_root), sort_keys=True))
+    except Refused as exc:
+        print(json.dumps(dict(data_intact=False, reason=str(exc))))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

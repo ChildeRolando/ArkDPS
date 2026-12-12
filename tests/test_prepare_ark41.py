@@ -11,6 +11,38 @@ import pytest
 from acceptance import prepare_ark41 as prep
 
 
+def test_rc58_frozen_profile_matches_both_ark39_runs_without_granting_go():
+    preflight = {'framework': {'sha256': '34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838'},
+                 'candidate': {'tag': 'v1.0.0-rc.56'}, 'scene': {'file': 'legacy.json'}}
+    assert prep.select_profile(preflight, 'rc56') is preflight
+    result = prep.select_profile(preflight, 'rc58')
+    assert result['candidate']['tag'] == 'v1.0.0-rc.58'
+    assert result['scene']['file'] == 'ark39-sk5.json'
+    assert result['framework'] == preflight['framework']
+    assert preflight['candidate']['tag'] == 'v1.0.0-rc.56'
+    assert preflight['scene']['file'] == 'legacy.json'
+    assert prep.OFFLINE_STATUS['execution_ready'] is False
+    assert prep.OFFLINE_STATUS['runtime_ready'] is False
+    with pytest.raises(ValueError, match='framework SHA-256 mismatch'):
+        prep.select_profile({'framework': {'sha256': '0' * 64}}, 'rc58')
+    with pytest.raises(ValueError, match='unknown fixed'):
+        prep.select_profile(preflight, 'latest')
+
+
+def test_rc58_refuses_modified_report_and_scene(tmp_path, monkeypatch):
+    source = Path(prep.__file__).parent / 'local_runtime'
+    scenario = (source / 'scenarios' / 'ark39-sk5.json').read_bytes().replace(b'\r\n', b'\n')
+    dest = tmp_path / prep.RC58_SCENE['file']
+    dest.write_bytes(scenario)
+    assert prep.read_pinned_small_file(dest, prep.RC58_SCENE['sha256']) == scenario
+    dest.write_bytes(scenario + b' ')
+    with pytest.raises(ValueError, match='SHA-256 mismatch'):
+        prep.read_pinned_small_file(dest, prep.RC58_SCENE['sha256'])
+    monkeypatch.setattr(prep, 'RC58_EVIDENCE_SHA256', '0' * 64)
+    with pytest.raises(ValueError, match='SHA-256 mismatch'):
+        prep.select_profile({}, 'rc58')
+
+
 def zip_files(path, root, files):
     with ZipFile(path, 'w') as archive:
         for name, data in files.items():

@@ -242,6 +242,8 @@ python -m acceptance.prepare_ark41 --inputs <ARK-39原件目录>
 
 `prepared_only` 仅确认文件准备。执行与运行时状态保持未就绪，正常终局未验证。现场须等 ARK-39 的实机 go 和获准的 ARK-40 LocalArknights 隔离配置。PID、进程出生、场景世代与采集范围由届时的实际运行填报。
 
+准备当前冻结的 rc.58 和普通模式 SK-5 时，显式加 `--profile rc58`。该配置使用 ARK-39 两组记录中的候选、框架及场景摘要，默认配置仍读取原 rc.56 输入。两种配置都只做文件准备。留存实机记录的离线串联使用同一验收协调器，命令与结果口径见[本机离线复核入口](native-pc-player-test-guide.md#ark-41-留存记录的离线协调入口)。
+
 ## 相关文档
 
 - [文档导航](README.md)

@@ -21,6 +21,26 @@ PREFLIGHT = 'ark39-preflight.json'
 PREFLIGHT_SHA256 = '2d340ee93a60cb472662eb0487584a46aaad884a86594b08bd8c091ba8df6ebe'
 REPRO = 'ark39-repro.md'
 REPRO_SHA256 = '3cdedf82fd638942cbe7365538e6054c78dd7e8cb87c9856d5731af8bdf51ddf'
+RC58_EVIDENCE = 'ark39-m1-coexistence-20261212.json'
+RC58_EVIDENCE_SHA256 = 'a9683deb4ef188e9d17cb79411b2fec2cfc65ff698c40be3869ed4c8b281f8ee'
+RC58_CANDIDATE = {
+    'archive': 'ArkDPS-1.0.0-rc.58-win-x64.zip',
+    'tag': 'v1.0.0-rc.58',
+    'head': 'b0b2e7a4e6e31944a82a6e5226d8537334e03b84',
+    'sha256': '8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42',
+    'members_sha256': {
+        'collector/app.py': '608d98d285cd313fbb7a7cd0958230e34e7adf9c245bbae0b3ca787e4a039280',
+        'python/python.exe': '4d6f5f81a4bca11191c4c7c6b43632694d0a4ce74e068619d8fdc161d469859a',
+        'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll':
+            '404a2a6f3789929d3e230aa6fe8d9bc5a893048106853b2fa48c3fa558c01f10',
+        'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.build.json':
+            'c683e5d9a6bb281b4f56c7eb05872b995531ad04169c2b84086f4609fb96f6c3',
+    },
+}
+RC58_SCENE = {'file': 'ark39-sk5.json',
+              'sha256': '785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7'}
+# Deterministic inventory from the pinned archives, exclusions and frozen replay.
+RC58_INVENTORY_SHA256 = '03c6dc0907e5761e51dbe71b2fcc3a7f3af05764723770c495101a158675101a'
 BLOCK_SIZE = 1024 * 1024
 FREE_RESERVE = 20 * 1024**3
 GROUP_PLUGINS = {
@@ -212,7 +232,31 @@ def write_json(path, data):
     pending.rename(path)
 
 
-def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT):
+def select_profile(preflight, profile):
+    if profile == 'rc56':
+        return preflight
+    if profile != 'rc58':
+        raise ValueError('unknown fixed preparation profile')
+    # The historical pin still supplies the unchanged client triplet and
+    # framework. Bind the later candidate and scenario to the reviewed report.
+    path = Path(__file__).parent / 'local_runtime' / 'evidence' / RC58_EVIDENCE
+    raw = path.read_bytes().replace(b'\r\n', b'\n')
+    require_digest(RC58_EVIDENCE_SHA256, hashlib.sha256(raw).hexdigest(), RC58_EVIDENCE)
+    evidence = json.loads(raw)
+    runs = evidence['runs']
+    if len(runs) != 2 or {r['variant'] for r in runs} != {'minimal', 'statistics'}:
+        raise ValueError('ARK-39 comparison inputs missing')
+    for row in runs:
+        for label, expected in (('candidate', RC58_CANDIDATE['sha256']),
+                                ('scenario', RC58_SCENE['sha256']),
+                                ('framework', preflight['framework']['sha256'])):
+            require_digest(expected, row[label], label)
+        if row['production_head'] != RC58_CANDIDATE['head']:
+            raise ValueError('candidate head mismatch')
+    return {**preflight, 'candidate': RC58_CANDIDATE, 'scene': RC58_SCENE}
+
+
+def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT, profile='rc56'):
     lab_root = lab_root.absolute()
     if lab_root.resolve(strict=True) != lab_root:
         raise ValueError('approved lab root must not be redirected')
@@ -225,6 +269,7 @@ def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT):
 
     preflight = json.loads(read_pinned_small_file(inputs / PREFLIGHT, PREFLIGHT_SHA256))
     read_pinned_small_file(inputs / REPRO, REPRO_SHA256)
+    preflight = select_profile(preflight, profile)
     candidate_pin, framework_pin, scene_pin = (preflight[key] for key in ('candidate', 'framework', 'scene'))
     scene_name = scene_pin['file']
     scene_bytes = read_pinned_small_file(inputs / scene_name, scene_pin['sha256'])
@@ -255,6 +300,13 @@ def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT):
                                                     framework_zip, framework_members, preflight,
                                                     scene_bytes, scene, game, build)
                 receipt['inputs']['directory'] = str(inputs.resolve())
+                if profile == 'rc58':
+                    receipt['inputs']['profile'] = profile
+                    receipt['inputs']['preflight']['scope'] = 'client and framework only'
+                    receipt['inputs']['comparison'] = {'file': RC58_EVIDENCE,
+                                                       'sha256_lf': RC58_EVIDENCE_SHA256,
+                                                       'scope': 'input identity only'}
+                    receipt['coexistence_go'] = False
                 verify_archive(candidate_stream, candidate_pin)
                 verify_archive(framework_stream, framework_pin)
                 inventory_path = output / 'inventory.json'
@@ -360,10 +412,12 @@ def prepare_groups(output, candidate_zip, candidate_members, framework_zip, fram
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', required=True, type=Path, help='directory with the fixed ARK-39 originals')
+    parser.add_argument('--profile', choices=('rc56', 'rc58'), default='rc56',
+                        help='fixed inputs for file preparation only, no execution grant')
     parser.add_argument('--output-name', help='fresh ark41-prepare-* directory name; generated if omitted')
     args = parser.parse_args(argv)
     try:
-        receipt = prepare(args.inputs, args.output_name)
+        receipt = prepare(args.inputs, args.output_name, profile=args.profile)
     except (OSError, ValueError, RuntimeError, BadZipFile) as error:
         print(f'ARK-41 preparation failed: {error}', file=sys.stderr)
         return 1

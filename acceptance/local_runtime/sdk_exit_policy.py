@@ -1,0 +1,426 @@
+"""Local SK-5 QA exit policy. Read-only, never changes a host receipt or launches a client.
+
+The successful result of a single capture remains provisional. Only its actual next
+launch can witness a restart. A warning is scoped to the preceding capture alone.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path, PureWindowsPath
+import re
+import sys
+from uuid import UUID
+
+ZERO = "0x00000000"
+ACCESS_VIOLATION = "0xC0000005"
+SDK = "PlatformProcess.exe"
+GAME = "Arknights.exe"
+WEB = "QtWebEngineProcess.exe"
+BUSINESS = ("normal_owned_game_workflow", "measurement_complete", "local_network_consumed",
+            "synthetic_sdk_consumed", "u8_completed", "game_login_consumed", "game_sync_consumed",
+            "player_ready", "home_requested", "business_order")
+CLIENT_SET = "7d69fa453efaa850b1a7c4d9fbce735e672ecac60b1743cf361ffe620427b932"
+OWNER_DIAGNOSTIC = "host_process_check: host_process_ownership_check_failed"
+TICKS = 10_000_000
+EPOCH = 11644473600
+HOST_PIN = "9633b1b611b56fa6621387fe2d9984cee401a62fe032d8994ba901d87fd7b90c"
+MANIFEST = "7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23"
+PLUGIN_HASHES = {
+    "BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
+    "web_bridge.dll": "37c21cfdf58fc6360bbe1baa244c5934813074d502525f74d0fdffb1729518d1",
+}
+
+
+class Refusal(ValueError):
+    """Only diagnostic codes, never raw request data or paths."""
+
+
+def require(value, code):
+    if not value:
+        raise Refusal(code)
+
+
+def sha(path):
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate_key")
+    return result
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique)
+
+
+def integer(value):
+    return type(value) is int and value > 0
+
+
+def birth_matches(record, root):
+    return (integer(record.get("pid")) and record["pid"] == root["pid"] and
+            str(record.get("birth_filetime", record.get("created"))) == str(root["birth_filetime"]))
+
+
+def valid_window(proc, folder, name):
+    require(proc["in_copy"] is True and proc["image_source"] == "native_handle"
+            and PureWindowsPath(proc["image"]) == folder / name and integer(proc["pid"])
+            and integer(proc["birth_filetime"]) and integer(proc["exit_filetime"])
+            and proc["exit_filetime"] > proc["birth_filetime"], "unverified_process")
+
+
+def classify_tree(host, game_folder):
+    """Reconstruct the actual job tree independently of the old aggregate rejection."""
+    root, children = host["root"], host["processes"]
+    folder = PureWindowsPath(game_folder)
+    valid_window(root, folder, GAME)
+    require(root["exit_code_hex"] == ZERO and host["forced_root_termination"] is False
+            and host["window_close"]["requested"] is True and host["window_close"]["status"] == "exited"
+            and host["root_only_stop"] == "exit_confirmed", "unclean_game")
+    require(not host["first_error"] and not any(host.get(name) for name in (
+        "readback_error", "cleanup_error", "process_start_error", "sdk_route_cleanup_error",
+        "coexistence_cleanup_error")) and host["product_backup"]["complete"] is True, "host_error")
+    cov, shut = host["process_start_coverage"], host["process_shutdown"]
+    require(isinstance(children, list) and cov["source"] == "job_completion_port_and_accounting"
+            and cov["complete"] is True and cov["root_pid"] == root["pid"]
+            and str(cov["root_birth_filetime"]) == str(root["birth_filetime"])
+            and 0 < int(cov["armed_filetime"]) < root["birth_filetime"]
+            and type(cov["active_processes"]) is int and cov["active_processes"] == 0
+            and cov["total_processes"] == cov["observed_starts"] == len(children) + 1
+            and host["unresolved_descendants"] == {} and host["unregistered_descendants"] == {}
+            and shut["reclamation_confirmed"] is True, "incomplete_reclamation")
+    sdk = [p for p in children if PureWindowsPath(p["image"]).name == SDK]
+    require(len(sdk) == 1, "unexpected_sdk_count")
+    child = sdk[0]
+    valid_window(child, folder, SDK)
+    require(child["parent_pid"] == root["pid"] and root["birth_filetime"] < child["birth_filetime"]
+            < root["exit_filetime"], "wrong_sdk_parent")
+    ids = {root["pid"], child["pid"]}
+    require(len(ids) == 2, "duplicate_process")
+    for other in children:
+        if other is child:
+            continue
+        valid_window(other, folder, WEB)
+        require(other["pid"] not in ids and other["parent_pid"] == child["pid"] and
+                child["birth_filetime"] < other["birth_filetime"] < other["exit_filetime"]
+                <= child["exit_filetime"] and other["exit_code_hex"] == ZERO, "other_child_failure")
+        ids.add(other["pid"])
+    bad = shut["abnormal_processes"]
+    if child["exit_code_hex"] == ZERO:
+        require(shut["status"] == "clean_exit" and shut["lossless_exit_verified"] is True and bad == [],
+                "contradictory_shutdown")
+        return "clean"
+    require(child["exit_code_hex"] == ACCESS_VIOLATION and child["exit_filetime"] > root["exit_filetime"],
+            "different_or_early_sdk_failure")
+    require(shut["status"] == "abnormal_exit" and shut["lossless_exit_verified"] is False
+            and bad == [{"pid": child["pid"], "exit_code_hex": ACCESS_VIOLATION}], "unexpected_abnormality")
+    return "late_sdk_only"
+
+
+def utc_ticks(value):
+    # PowerShell timestamps are precise to 100 ns. Keep their final digit on Python 3.10.
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)", value)
+    require(match, "invalid_utc")
+    seconds = int(datetime.fromisoformat(match[1]).replace(tzinfo=timezone.utc).timestamp())
+    return (seconds + EPOCH) * TICKS + int((match[2] or "").ljust(7, "0"))
+
+
+def attempt_path(runs, key):
+    require(str(UUID(key)) == key, "invalid_id")
+    directory = runs / ("host-direct-normal-" + key)
+    require(directory.resolve().parent == runs.resolve(), "outside_runs")
+    return directory
+
+
+def read_attempt(directory):
+    row = read(directory / "attempt.json")
+    require(directory.name == "host-direct-normal-" + row["run_id"], "attempt_identity")
+    return utc_ticks(row["reserved_utc"]), row["run_id"]
+
+
+def next_attempt(runs, key):
+    """All reserved client launches count, including those without an exit receipt."""
+    start = read_attempt(attempt_path(runs, key))[0]
+    candidates = []
+    for directory in runs.glob("host-direct-normal-*"):
+        if not directory.is_dir():
+            continue
+        if not (directory / "attempt.json").is_file():
+            require(not (directory / "private/root-created.json").exists() and
+                    not (directory / "private/host-bootstrap.json").exists(), "missing_reservation")
+            continue
+        timestamp, other = read_attempt(directory)
+        if other != key and timestamp >= start:
+            candidates.append((timestamp, other))
+    candidates.sort()
+    require(not candidates or (candidates[0][0] > start and
+            (len(candidates) == 1 or candidates[1][0] > candidates[0][0])), "ambiguous_next_attempt")
+    return candidates[0][1] if candidates else None
+
+
+def check_business(directory, key, root, sdk):
+    ready = read(directory / "private/coexistence-business-ready.json")
+    require(ready["run_id"] == key and birth_matches(ready["root"], root), "business_identity")
+    require(all(ready["business"][k] is True and sdk["local_ready"][k] is True for k in BUSINESS),
+            "incomplete_start")
+    require(sdk["first_error"] is None and not sdk.get("script_error") and
+            sdk["observer_start_timing"]["deadline_fired"] is False and
+            sdk["coverage"]["measurement_complete"] is True and sdk["observation"]["ready"] is True
+            and sdk["observation"]["failed"] is None and sdk["observation"]["run_id"] == key
+            and sdk["observation"]["pid"] == root["pid"], "controller_not_ready")
+
+
+def check_service(directory, services, key, plan_hash, plan):
+    log = Path(plan["coexistence"]["service_access_log"])
+    require(log.is_absolute() and log.name == "first-hop-access.log" and log.parent.name == "private"
+            and log.is_file() and log.resolve().parents[3] == services.resolve(), "unexpected_service")
+    service = log.parent.parent
+    ref = read(service.parent / "frozen-test.json")
+    require(ref["run"] == key and Path(ref["dir"]).resolve() == directory.resolve()
+            and ref["sha"] == plan_hash and ref["service"] == service.parent.name
+            and re.fullmatch("session-[a-f0-9]{32}", ref["service"]), "service_binding")
+    path = service / "service-receipt.json"
+    receipt = read(path)
+    require(receipt["service_healthy"] is True and receipt["local_account_verified"] is True
+            and receipt["test_account_profile"]["database_verified"] is True
+            and receipt["test_account_profile"]["sync_verified"] is True
+            and receipt["protocol_fixture"]["pass"] is True
+            and receipt["advertised_windows_client"] == "2.8.01"
+            and receipt["advertised_windows_resources"] == "26-12-04-09-50-50-85827892"
+            and receipt["served_resource_manifest_sha256"] == MANIFEST, "service_unhealthy")
+    exits = receipt["owned_process_exit_codes"]
+    require(receipt["cleanup_confirmed"] is True and receipt["hold_stop_requested"] is True
+            and receipt["owned_listeners_after_exit"] == {"database": [], "service": []}
+            and set(exits) == {"service", "database"} and all(type(x) is int for x in exits.values())
+            and exits["database"] == 0 and exits["service"] in (0, 1) and not receipt.get("error"),
+            "service_cleanup")
+    return path, receipt
+
+
+def check_profile(directory, game, plan):
+    from . import sk5_data_audit as data
+    cfg = plan["coexistence"]
+    require(plan["variant"] == "normal-window" and plan["observe_sdk"] is True and len(plan["files"]) == 17
+            and hashlib.sha256(json.dumps(plan["files"], sort_keys=True).encode()).hexdigest() == CLIENT_SET
+            and cfg["variant"] == "minimal" and cfg["framework_phase"] == "with-client"
+            and cfg["preload_order"] == "concurrent" and cfg["require_checkin"] is True
+            and "diagnostic" not in cfg and cfg["candidate_sha256"] == data.CANDIDATE
+            and cfg["framework_sha256"] == data.FRAMEWORK and cfg["scenario_sha256"] == data.SCENARIO,
+            "not_supported_profile")
+    require(Path(plan["sdk_route"]["game_root"]).resolve() == game.resolve()
+            and sha(directory / "host_direct_observation.ps1") == plan["observer_sha256"] == HOST_PIN,
+            "unexpected_host")
+    plugins = directory / "coexistence/framework/plugins"
+    require({p.name: sha(p) for p in plugins.glob("*.dll")} == PLUGIN_HASHES, "plugin_mismatch")
+    idle = cfg.get("post_capture_idle_s")
+    controller = sha(directory / "collector/acceptance/local_runtime/coexistence.py")
+    valid_controllers = {
+        None: "7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9",
+        10: "ec49c69f4f206ed180e7795351b5814072bf07c2a0fdbc086c03821f53be6350",
+    }
+    require(valid_controllers.get(idle) == controller and plan["sdk_route"]["script_sha256"] ==
+            "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961", "different_controller")
+    return dict(controller=controller) | {name: cfg[name] for name in ("variant", "candidate_sha256", "framework_sha256", "scenario_sha256",
+                                         "preload_order", "framework_phase", "framework_method")}
+
+
+def check_controller(host, sdk, mode):
+    require(host["coexistence_exit_confirmed"] is True and type(host["coexistence_controller_exit"]) is int
+            and host["coexistence_controller_exit"] == 0 and sdk["root_exit_confirmed_before_release"] is True
+            and sdk["local_ready"]["owned_root_released"] is True, "controller_cleanup")
+    verdict = sdk["host_process_check"]
+    require(all(verdict[k] == host[k] for k in ("root", "root_only_stop", "unresolved_descendants",
+                "unregistered_descendants", "process_shutdown", "process_start_coverage")), "verdict_disagreement")
+    code = 1 if mode == "late_sdk_only" else 0
+    require(type(host["sdk_route_controller_exit"]) is int and type(verdict["exit_code"]) is int
+            and host["sdk_route_controller_exit"] == verdict["exit_code"] == code,
+            "independent_controller_failure")
+    if code:
+        # The pinned host uses this composite error for child exit failures as well.
+        # The caller has independently bound the full PID/start/exit accounting.
+        require(sdk["cleanup_errors"] == [OWNER_DIAGNOSTIC] and sdk["runtime_ready"] is False,
+                "other_cleanup_failure")
+    else:
+        require(sdk["cleanup_errors"] == [] and sdk["runtime_ready"] is True, "sdk_not_ready")
+
+
+def inspect(runs, services, key, *, restart_only=False):
+    """Reject incomplete/failed work before considering the process exit exception."""
+    from . import sk5_data_audit as data
+    d = attempt_path(runs, key)
+    reserved, _ = read_attempt(d)
+    if restart_only:
+        require((d / "private/coexistence-business-ready.json").is_file(), "restart_not_ready")
+    files = {name: d / name for name in (
+        "plan.json", "attempt.json", "coexistence-result.json", "sdk-route-summary.json",
+        "private/host-bootstrap.json", "private/host-process-check.json",
+        "private/coexistence-business-ready.json", "private/root-created.json",
+        "private/sdk-route-stop-request.json")}
+    digests = {name: sha(path) for name, path in files.items()}
+    plan = read(files["plan.json"])
+    profile = check_profile(d, runs.parent / "game", plan)
+    co = read(files["coexistence-result.json"])
+    sdk = read(files["sdk-route-summary.json"])
+    host = read(files["private/host-bootstrap.json"])
+    check = read(files["private/host-process-check.json"])
+    root = host["root"]
+    stop = read(files["private/sdk-route-stop-request.json"])
+    require(host["run_id"] == sdk["run_id"] == co["run_id"] == plan["run_id"] == check["run_id"] == key
+            and co["plan_sha256"] == sdk["plan_sha256"] == check["plan_sha256"] == digests["plan.json"]
+            and digests["sdk-route-summary.json"] == host["sdk_route_summary_sha256"].lower()
+            and digests["private/host-process-check.json"] == sdk["host_process_check_sha256"]
+            and check == sdk["host_process_check"], "evidence_binding")
+    require(reserved <= root["birth_filetime"] and all(birth_matches(item, root) for item in
+            (co["root"], sdk["root"], read(files["private/root-created.json"]), stop))
+            and stop["run_id"] == key, "wrong_execution")
+    mode = classify_tree(host, runs.parent / "game")
+    check_business(d, key, root, sdk)
+    check_controller(host, sdk, mode)
+    require(read(d / "coexistence/capture/READY.json") == co["arkpie_ready"], "ready_mismatch")
+    require(co["error"] is None and co["capture_errors"] == [] and not co.get("cleanup_error")
+            and co["capture_thread_stopped"] is True and co["framework_loader"]["success"] is True
+            and co["framework_loader"]["phase"] == 4 and co["normal_terminal"] == "unverified"
+            and co["sandbox_leave_observed"] is True and not (d / "scene-paired").exists(),
+            "coexistence_incomplete")
+    verify_execution(co, root)
+    path, receipt = check_service(d, services, key, digests["plan.json"], plan)
+    account = receipt["test_account_profile"]
+    require(account["profile"] == "cn-2.8.01-max-test-account-v1"
+            and re.fullmatch("[a-fA-F0-9]{64}", account["uid_sha256"]), "wrong_test_profile")
+    profile["fixture"] = account["uid_sha256"].lower()
+    digests["service"] = sha(path)
+    proof = data.audit(key, run_dir=d) if not restart_only else verify_started(co, root, key)
+    require((restart_only or proof["data_intact"] is True) and proof["run_id"] == key and len(proof["rounds"]) == 2,
+            "data_not_verified")
+    if not restart_only and plan["coexistence"].get("post_capture_idle_s") is not None:
+        idle = co["post_capture_idle"]
+        history = sorted(v for k, v in proof["digests"].items() if k.startswith(data.HISTORY + "/"))
+        require(plan["coexistence"]["post_capture_idle_s"] == 10 and idle["elapsed_ms"] >= 10000
+                and len(history) == 2 and idle["history_sha256"] == history, "post_capture_changed")
+    require(all(sha(path) == digests[k] for k, path in files.items()), "evidence_changed")
+    latest = max([root["exit_filetime"], *(c["exit_filetime"] for c in host["processes"]),
+                  path.stat().st_mtime_ns // 100 + EPOCH * TICKS])
+    require(sha(path) == digests["service"] and all(digests[k] == proof["digests"][k]
+            for k in digests.keys() & proof["digests"].keys()), "evidence_changed")
+    material = {**digests, **proof["digests"]}
+    return dict(run_id=key, reserved=reserved, pid=root["pid"], birth=root["birth_filetime"],
+                closed=latest, restart_only=restart_only, exit=mode, profile=profile, client=plan["files"],
+                service=path.parent.parent.name, rounds=proof["rounds"], evidence=material,
+                fingerprint=hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest())
+
+
+def verify_execution(co, root):
+    from . import sk5_data_audit as data
+    loader, ready = co["framework_loader"], co["arkpie_ready"]
+    require(co["variant"] == "minimal" and loader["pid"] == ready["pid"] == root["pid"]
+            and str(loader["creation_time"]) == str(root["birth_filetime"]) and loader["error"] == 0
+            and ready["status"] == "observer_ready" and ready["event_status"] == "ready"
+            and ready["event_error"] is None and ready["process_instance"] == [root["pid"], root["birth_filetime"]]
+            and ready["stage"] == "SK-5" and ready["head"] == data.HEAD
+            and ready["platform"] == "native_pc" and ready["native_pc_event_backend"] == "native"
+            and ready["event_observation"] is True and ready["require_events"] is True, "wrong_ready_identity")
+    hits, leaves, steps = co["rounds"], co["sandbox_leaves"], co["stages"]
+    require(len(hits) == len(leaves) == 2 and len(steps) == 5 and
+            len({r["native_session"] for r in hits}) == len({r["battle_id"] for r in hits}) ==
+            len({r["hit_status"]["damage"]["battle"] for r in hits}) == 2, "repeated_round")
+    require(steps[0] == dict(loaded="ArkFramework.dll",
+            sha256="6d27f54192aeea534cb08856f73d19d33f9250ec1914eb24f683f05a5a71e7d1")
+            and [s["command"] for s in steps[1:]] == ["replay start scenario.json", "leave"] * 2
+            and [s["issued_ns"] for s in steps[1:]] ==
+            [n for h, l in zip(hits, leaves) for n in (h["started_ns"], l["issued_ns"])]
+            and (root["birth_filetime"] - data.EPOCH) * 100 < ready["started_at"] * 1e9
+            < hits[0]["started_ns"] < leaves[0]["issued_ns"] < leaves[0]["status"]["mtime_ns"]
+            < hits[1]["started_ns"] < leaves[1]["issued_ns"] < leaves[1]["status"]["mtime_ns"]
+            < (root["exit_filetime"] - data.EPOCH) * 100, "command_mismatch")
+
+
+def verify_started(co, root, key):
+    """Prove fresh business and a real replay, without crediting this run's data."""
+    from . import sk5_data_audit as data
+    hits, leaves = co["rounds"], co["sandbox_leaves"]
+    require(len(hits) == len(leaves) == 2, "restart_scenario_incomplete")
+    for i, (hit, leave) in enumerate(zip(hits, leaves), 1):
+        require(hit["round"] == leave["round"] == i and hit["native_session"].startswith(
+            f"{root['pid']}:{root['birth_filetime']}:") and
+            (root["birth_filetime"] - data.EPOCH) * 100 < hit["started_ns"] < leave["issued_ns"]
+            < (root["exit_filetime"] - data.EPOCH) * 100, "restart_not_fresh")
+        data.check_snapshot(hit, leave)
+    return dict(run_id=key, rounds=[1, 2], digests={})
+
+
+def seal(runs, services, key, record):
+    """Take an exclusive pre-restart snapshot. Do not issue retrospective passes."""
+    proof = inspect(runs, services, key)
+    require(next_attempt(runs, key) is None, "successor_already_reserved")
+    now = datetime.now(timezone.utc).isoformat()
+    require(utc_ticks(now) >= proof["closed"], "not_yet_closed")
+    stamp = dict(run_id=key, fingerprint=proof["fingerprint"], verified_utc=now)
+    with record.open("x", encoding="utf-8") as out:
+        json.dump(stamp, out, sort_keys=True)
+    return dict(state="awaiting_immediate_restart", run_id=key, exit=proof["exit"],
+                warning_allowed=False, normal_terminal_pass=False)
+
+
+def evaluate_pair(before, after, stamp, next_key):
+    """Validate both sides, including all failed or missing intermediate attempts."""
+    require(before["restart_only"] is False and after["restart_only"] is True, "wrong_proof_scope")
+    require(before["run_id"] == stamp["run_id"] and before["fingerprint"] == stamp["fingerprint"],
+            "pre_restart_evidence_changed")
+    require(before["run_id"] != next_key and after["run_id"] == next_key, "wrong_successor")
+    require(before["profile"] == after["profile"] and before["client"] == after["client"],
+            "different_configuration")
+    require(before["closed"] <= utc_ticks(stamp["verified_utc"]) < after["reserved"] <= after["birth"]
+            and before["birth"] < after["birth"] and before["service"] != after["service"],
+            "restart_overlap_or_reuse")
+    require(before["exit"] in ("clean", "late_sdk_only") and after["exit"] in ("clean", "late_sdk_only"),
+            "other_exit_error")
+    warn = before["exit"] == "late_sdk_only"
+    return dict(state="sdk_shutdown_warning" if warn else "clean", scope="minimal_rc58_sk5_previous_only",
+                run_id=before["run_id"], next_run_id=next_key, exit=before["exit"],
+                sdk_code=ACCESS_VIOLATION if warn else ZERO, warning_allowed=warn,
+                lossless_exit_verified=not warn, restart_verified=True, data_intact=True,
+                rounds=[dict(damage=x["damage"], observed_hits=x["observed_hits"]) for x in before["rounds"]],
+                next_run_accepted=False, normal_terminal_pass=False, fingerprint=before["fingerprint"])
+
+
+def adjudicate(runs, services, key, record):
+    """Never let a later success replace the first attempted restart."""
+    stamp = read(record)
+    following = next_attempt(runs, key)
+    require(following is not None, "awaiting_immediate_restart")
+    after = inspect(runs, services, following, restart_only=True)
+    before = inspect(runs, services, key)
+    return evaluate_pair(before, after, stamp, next_attempt(runs, key))
+
+
+def main(argv):
+    from .sk5_data_audit import Refused
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("seal", "adjudicate"))
+    parser.add_argument("--runs", type=Path, required=True)
+    parser.add_argument("--services", type=Path, required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--record", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        operation = seal if args.operation == "seal" else adjudicate
+        result = operation(args.runs.resolve(), args.services.resolve(), args.run_id, args.record)
+    except (Refusal, Refused, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
+            RecursionError, ArithmeticError, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, (Refusal, Refused)) else "missing_or_invalid_evidence"
+        print(json.dumps(dict(state="blocked", reason=reason, warning_allowed=False, normal_terminal_pass=False)))
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0 if args.operation == "adjudicate" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
