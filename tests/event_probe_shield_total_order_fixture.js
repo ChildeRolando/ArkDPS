@@ -6,7 +6,8 @@
 // returns on full cancellation before gameMode pre-apply is ever reached.
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),assert=require('node:assert/strict');
 const filename=path.resolve(__dirname,'event_probe_shield_total_fixture.js');
-let source=fs.readFileSync(filename,'utf8');
+// Template literals use LF even when Git checks the fixture out as CRLF.
+let source=fs.readFileSync(filename,'utf8').replace(/\r\n?/g,'\n');
 function once(before,after){assert.equal(source.split(before).length,2,'Unique stock-order edit: '+before);source=source.replace(before,after);}
 once("function run(mode='mixed',options={}){",`function run(mode='mixed',options={}){
  const scheduleFault=options.scheduleFault??null;

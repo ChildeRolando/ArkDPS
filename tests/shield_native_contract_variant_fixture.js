@@ -4,7 +4,8 @@
 // capability, certificates or expected absorbed/HP values.
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),assert=require('node:assert/strict');
 const filename=path.resolve(__dirname,'event_probe_shield_native_chain_fixture.js');
-let source=fs.readFileSync(filename,'utf8');
+// Template literals use LF even when Git checks the fixture out as CRLF.
+let source=fs.readFileSync(filename,'utf8').replace(/\r\n?/g,'\n');
 const once=(before,after)=>{assert.equal(source.split(before).length,2,'Native variant anchor: '+before);source=source.replace(before,after);};
 once(' const call=(rva,label,args,body=()=>{},result=ptr(0))=>{',`
  function variantMutation(label,args,phase,held){
