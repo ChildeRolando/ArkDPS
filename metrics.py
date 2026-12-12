@@ -534,7 +534,7 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     if (any(not integer(data.get(key)) for key in numbers)
             or any(type(data.get(key)) is not bool for key in booleans)
             or not integer(data['failure_code'], 14) or data['queue_age_qpc_frequency'] == 0
-            or not data['published_ticket'] <= data['closed_ticket'] <= data['processed_ticket'] <= data['reserved_ticket']
+            or not max(data['published_ticket'], data['closed_ticket']) <= data['processed_ticket'] <= data['reserved_ticket']
             or data['delivered_event_sequence'] > data['published_event_sequence']
             or data['captured_prefix_lag_records'] != data['reserved_ticket'] - data['processed_ticket']
             or data['publication_lag_records'] != data['processed_ticket'] - data['published_ticket']
@@ -591,11 +591,42 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
                         else sampling['cutoff_ticket'] is not None)
                     or sampling['cutoff_ready'] and not sampling['cutoff_pending']):
                 return unavailable('invalid_schema')
-            if sampling['cutoff_pending'] and (int(sampling['cutoff_ticket']) > data['reserved_ticket']
-                    or sampling['cutoff_ready'] and not (
-                        data['processed_ticket'] == data['closed_ticket'] == int(sampling['cutoff_ticket']))):
-                return unavailable('invalid_schema')
+            if sampling['cutoff_pending']:
+                cut = int(sampling['cutoff_ticket'])
+                if cut > data['reserved_ticket']:
+                    return unavailable('invalid_schema')
+                if sampling['cutoff_ready']:
+                    # The native ready flag attests the held point's independent
+                    # quiet bracket and empty replay stacks, never a terminal close.
+                    ordinary = (sampling['kind'] in ('fresh', 'confirm') and sampling['plan_available']
+                                and sampling['attempts'] > 0 and 'queue_epoch' in result
+                                and int(sampling['request']) > int(sampling['completed_request']))
+                    if data['processed_ticket'] != cut or (data['closed_ticket'] != cut and not ordinary):
+                        return unavailable('invalid_schema')
             result['sampling'].update({key: sampling[key] for key in cutoff_keys})
+        if 'published_checkpoint' in sampling:
+            # A pending request (even a terminal one) can follow a completed
+            # ordinary sample. Only the last committed receipt can vouch for
+            # its publication, not the new request or its cutoff_ready flag.
+            point = sampling['published_checkpoint']
+            valid_point = (
+                type(point) is dict and sampling.get('kind') in ('fresh', 'confirm', 'terminal')
+                and sampling['plan_available'] and point.get('kind') in ('fresh', 'confirm')
+                and all(raw_decimal(point.get(key)) for key in ('ticket', 'serial', 'request'))
+                and int(point['ticket']) == data['published_ticket'] > data['closed_ticket']
+                and 0 < int(point['serial']) <= int(sampling['serial']) <= sampling['attempts']
+                and 0 < int(point['request']) == int(sampling['completed_request']) <= int(sampling['request'])
+                and (point['request'] != sampling['request'] or point['kind'] == sampling['kind'])
+                and integer(point.get('queue_epoch')) and point['queue_epoch'] == result.get('queue_epoch')
+                and integer(point.get('mode_epoch')) and point['mode_epoch'] == data['published_mode_epoch']
+                and data['publication_ready'] == (data['published_mode_epoch'] == data['desired_mode_epoch']))
+            if not valid_point:
+                return unavailable('invalid_schema')
+            result['sampling']['published_checkpoint'] = {key: point[key] for key in
+                ('kind', 'ticket', 'serial', 'request', 'mode_epoch', 'queue_epoch')}
+    if (data['published_ticket'] > data['closed_ticket']
+            and 'published_checkpoint' not in result.get('sampling', {})):
+        return unavailable('invalid_numbers')
     if 'planned_hp_boundary_edges' in data:
         if not integer(data['planned_hp_boundary_edges'], data['processed_ticket']):
             return unavailable('invalid_numbers')

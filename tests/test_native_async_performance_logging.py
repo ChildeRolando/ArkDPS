@@ -506,3 +506,74 @@ def test_sampling_cutoff_summary_distinguishes_waiting_from_ready_without_servin
         broken = deepcopy(raw)
         broken['sampling'].update(change)
         assert clean(broken)['available'] is False
+
+
+def _independent_publication(kind='fresh'):
+    raw = raw_async()
+    raw.update(closed_ticket=14, queue_epoch=2)
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=10, serial='7', request='8',
+        completed_request='8', retry_reason='', kind=kind, cutoff_pending=False, cutoff_ticket=None,
+        cutoff_ready=False, published_checkpoint=dict(kind=kind, ticket='16', request='8',
+            serial='7', mode_epoch=1, queue_epoch=2))
+    return raw
+
+
+@pytest.mark.parametrize('kind', ['fresh', 'confirm'])
+def test_independent_publication_preserves_raw_close_and_survives_later_terminal_wait(kind):
+    raw = _independent_publication(kind)
+    sampling = raw['sampling']
+    sampling['published_checkpoint']['private'] = 'PRIVATE'
+    for current in (kind, 'terminal'):
+        if current == 'terminal':
+            sampling.update(kind='terminal', request='9', serial='9', retry_reason='sampling_terminal_not_current')
+        result = clean(raw)
+        assert result['available'] and clean(result) == result
+        assert result['closed_ticket'] == 14 and result['published_ticket'] == 16
+        assert result['publication_lag_records'] == 2 and result['delivered_event_sequence'] == 8
+        assert result['sampling']['kind'] == current
+        assert result['sampling']['published_checkpoint'] == dict(
+            kind=kind, ticket='16', request='8', serial='7', mode_epoch=1, queue_epoch=2)
+        assert 'PRIVATE' not in repr(result)
+
+
+@pytest.mark.parametrize('change', [
+    lambda x: x.pop('sampling'), lambda x: x['sampling'].pop('published_checkpoint'),
+    lambda x: x['sampling'].update(published_checkpoint=None),
+    lambda x: x['sampling'].update(plan_available=False), lambda x: x['sampling'].update(completed_request='7'),
+    lambda x: x['sampling'].update(kind='terminal'), lambda x: x['sampling'].update(request='6'),
+    lambda x: x.update(publication_ready=False), lambda x: x.update(published_mode_epoch=2),
+    lambda x: x.update(queue_epoch=3), lambda x: x.pop('queue_epoch'),
+    lambda x: x.update(processed_ticket=15, publication_lag_records=0, captured_prefix_lag_records=5),
+    lambda x: x.update(closed_ticket=19),
+])
+def test_unproved_or_mismatched_publication_cannot_relax_raw_close(change):
+    raw = _independent_publication()
+    change(raw)
+    assert clean(raw)['available'] is False
+
+
+@pytest.mark.parametrize('bad', [dict(kind='terminal'), dict(kind='none'), dict(kind='confirm'),
+    dict(ticket='016'), dict(ticket='15'), dict(ticket=16), dict(request='7'), dict(request='0'),
+    dict(serial='0'), dict(serial='8'), dict(serial='7'*30), dict(mode_epoch=True), dict(queue_epoch=1)])
+def test_independent_checkpoint_must_match_publication_not_only_current_request(bad):
+    raw = _independent_publication()
+    raw['sampling']['published_checkpoint'].update(bad)
+    assert clean(raw)['available'] is False
+
+
+@pytest.mark.parametrize('kind', ['fresh', 'confirm'])
+def test_ready_held_point_can_trail_raw_closure_only_for_an_ordinary_pending_sample(kind):
+    raw = raw_async()
+    raw.update(queue_epoch=2, closed_ticket=16)
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=10, serial='7', request='8',
+        completed_request='6', retry_reason='sampling_raw_prefix_open', kind=kind,
+        cutoff_pending=True, cutoff_ticket='18', cutoff_ready=True)
+    result = clean(raw)
+    assert result['available'] and clean(result) == result
+    assert result['sampling']['cutoff_ready'] and result['closed_ticket'] == 16
+    assert result['published_ticket'] == 16 and result['processed_ticket'] == 18
+    for bad in (dict(kind='terminal'), dict(kind='none'), dict(cutoff_ticket='17'),
+                dict(plan_available=False), dict(request='6'), dict(attempts=0)):
+        changed = deepcopy(raw)
+        changed['sampling'].update(bad)
+        assert clean(changed)['available'] is False

@@ -86,6 +86,12 @@ struct Runtime {
     std::uint64_t sampling_serial=0, sampling_attempts=0, sample_request=0, completed_sample_request=0, sample_mode_epoch=0;
     std::string sampling_retry_reason;
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
+    // Worker-only diagnostics. A subsequent request can change sample_kind
+    // and advance sampling_serial while the independently sealed point stands.
+    struct PublishedCheckpoint {
+        std::uint64_t request=0,serial=0;
+        const char* kind=nullptr; // fixed literal, never a borrowed string
+    } published_checkpoint;
     nlohmann::json publication_failure = nullptr; // Worker-owned immutable first failure numbers.
     nlohmann::json runtime_failure = nullptr; // Worker-owned, bounded first drain failure only.
     struct ResetFailure {unsigned stage=0,reason=0,exception_kind=0;} reset_failure;
@@ -1620,6 +1626,7 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
                     }
                     runtime.publication_ready=true;
                     runtime.published_ticket=header.ticket;
+                    runtime.published_checkpoint={};
                     runtime.published_mode_epoch=header.scope_mode_epoch;
                     runtime.published_sequence=sequence;
                     runtime.published_token.swap(token);
@@ -2847,6 +2854,8 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
     if(completed_token.empty())throw std::runtime_error("empty sampling publication token");
     stage=7; // Commit only the independently verified publication, without allocation.
     r.publication_ready=true;r.published_ticket=raw;r.published_mode_epoch=mode;
+    r.published_checkpoint={request,serial,
+        r.sample_kind=="fresh"?"fresh":r.sample_kind=="confirm"?"confirm":nullptr};
     r.published_sequence=sequence;
     r.completed_sample_request=request;r.completed_sample_token.swap(completed_token);r.published_token.swap(published_token);
     auto pending=request;r.lanes->pending_publication.compare_exchange_strong(pending,0,std::memory_order_acq_rel);
@@ -3033,6 +3042,7 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
     ++runtime.queue_epoch;
     runtime.publication_ready=false;
     runtime.published_token.clear();
+    runtime.published_checkpoint={};
     runtime.deferred_record_size=0;
     runtime.terminal_fence.clear();
     runtime.sampling_cut_pending=false;
@@ -3146,6 +3156,17 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 &&runtime.sample_kind==runtime.sampling_cut_kind&&runtime.sampling_cut_header.mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire)
                 &&runtime.sampling_cut_paused==runtime.capture_paused.load(std::memory_order_acquire)
                 &&sampling_replay_prefix_ready(runtime,runtime.sampling_cut_header.ticket,true)}};
+        // Send the independent receipt only for the exception to raw closure.
+        // Neither a callback receipt nor a terminal request can create it.
+        const auto& point=runtime.published_checkpoint;
+        if(runtime.published_ticket>runtime.closed_ticket && runtime.publication_ready
+                && point.kind && point.request==runtime.completed_sample_request
+                && runtime.completed_sample_token==runtime.published_token) {
+            state["sampling"]["published_checkpoint"]={{"kind",point.kind},
+                {"ticket",std::to_string(runtime.published_ticket)},{"request",std::to_string(point.request)},
+                {"serial",std::to_string(point.serial)},{"mode_epoch",runtime.published_mode_epoch},
+                {"queue_epoch",runtime.queue_epoch}};
+        }
         state["event_queue_memory"]=queue_memory_json(*runtime.lanes);
         state["queue_failure"]=queue_failure_json(*runtime.lanes);
         append_retention_diagnostics(state,runtime);

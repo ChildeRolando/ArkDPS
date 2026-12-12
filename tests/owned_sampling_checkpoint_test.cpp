@@ -164,6 +164,7 @@ int main(int argc,char** argv){
    const auto active=Json::parse(arkdps::request_on_worker(fresh.dump()));
    assert(!active.value("retry",false)&&active.at("frame")==32&&worker_sleeps==sleeps+2);
    assert(r.sampling_attempts==earlier+3&&r.processed_ticket==2&&r.closed_ticket==2&&r.published_ticket==2);
+   assert(!active.at("native_async_capture").at("sampling").contains("published_checkpoint"));
    assert(r.acknowledged_sequence==0&&r.delivered_sequence==0&&!r.lanes->failure.load()&&r.fatal.empty());
    // The worker has captured a quiet, independent point. A delayed HP pair
    // can reach this cut while the physical close still trails it. An open
@@ -198,6 +199,12 @@ int main(int argc,char** argv){
     if(point.value("retry",false))throw std::runtime_error("ready held cut timed out on active worker");
     assert(point.at("frame")==head&&worker_sleeps==polls+2&&r.sampling_attempts==before+2);
     assert(r.published_ticket==cut&&r.closed_ticket==2&&!r.sampling_cut_pending);
+    const auto& counters=point.at("native_async_capture");
+    const auto& sample=counters.at("sampling");
+    const auto& proof=sample.at("published_checkpoint");
+    assert(proof.at("kind")==mark.at("sampling")&&proof.at("ticket")==std::to_string(cut));
+    assert(proof.at("serial")==sample.at("serial")&&proof.at("request")==sample.at("completed_request"));
+    assert(proof.at("mode_epoch")==counters.at("published_mode_epoch")&&proof.at("queue_epoch")==counters.at("queue_epoch"));
     assert(r.acknowledged_sequence==0&&r.delivered_sequence==0);
     return point.at("native_publication").at("token").get<std::string>();
    };
@@ -214,6 +221,11 @@ int main(int argc,char** argv){
    const auto post_idle=r.sampling_attempts;
    const auto terminal=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"terminal\"}"));
    assert(terminal.at("retry")==true&&r.sampling_attempts==post_idle&&r.published_ticket==6);
+   const auto& waiting=terminal.at("native_async_capture").at("sampling");
+   const auto& proof=waiting.at("published_checkpoint");
+   assert(waiting.at("kind")=="terminal"&&proof.at("kind")=="confirm"&&proof.at("ticket")=="6");
+   assert(proof.at("request")==waiting.at("completed_request")&&proof.at("request")!=waiting.at("request"));
+   assert(proof==trailing.at("native_async_capture").at("sampling").at("published_checkpoint"));
    std::cout<<"ACTIVE_HELD_POINT fresh=33 confirm=35 processed=6 closed=2 idle_attempts="
             <<post_idle-attempts<<" terminal=blocked\n";
    std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT cold idle attempts="<<idle_attempts<<" elapsed_ms="<<elapsed
