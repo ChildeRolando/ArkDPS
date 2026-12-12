@@ -112,7 +112,17 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
     report["actual_callbacks"]=true;
     if(r.active.load() || !lane || lane->depth.load() || r.lanes->publication_claim.load()
             || r.lanes->pending_publication.load() || r.lanes->reserved.load()-first!=edges)
-        throw std::runtime_error("actual callbacks did not close");
+        {
+            report.erase("samples");
+            report["active"]=r.active.load();
+            report["claim"]=r.lanes->publication_claim.load();
+            report["pending"]=r.lanes->pending_publication.load();
+            throw std::runtime_error("actual callbacks did not close: "+report.dump());
+        }
+    report["captured_bytes"]=lane->submitted.bytes.load();
+    report["consumed_bytes"]=lane->consumed.bytes.load();
+    if(lane->submitted.bytes.load()!=lane->consumed.bytes.load())
+        throw std::runtime_error("owned byte accounting drift");
  }
  if(profile){LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);J rows=J::array();for(unsigned hook=0;hook<timings.size();++hook)for(unsigned edge=0;edge<2;++edge){const auto& t=timings[hook][edge];if(t.samples)rows.push_back({{"hook",r.hooks[hook]->timing_name},{"hook_id",hook},{"edge",edge?"leave":"enter"},{"samples",t.samples},{"callback_ticks",t.callback},{"capture_ticks",t.capture},{"rpm_ticks",t.rpm},{"queue_ticks",t.enqueuing},{"sampled_native_reads",t.read_calls}});}report["profile"]={{"qpc_frequency",frequency.QuadPart},{"sample_rate","xorshift 1/128 per boundary"},{"producer",rows},{"consumer_drain_ticks",drain_ticks},{"consumer_drain_busy_ticks",drain_busy_ticks},{"consumer_empty_poll_ticks",drain_idle_ticks},{"consumer_drain_calls",drain_calls}};}
  return JS_NewString(c,report.dump().c_str());

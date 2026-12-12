@@ -146,6 +146,11 @@ if(process.argv[2]){
   for(const address of addresses){
    const original=context.nativeCapturePlan(name,ptr(address),context.adapterMetadata),contract=context.finalizeNativeCapturePlan(original,context.adapterMetadata,capabilities);
    assert.equal(contract.complete,true);assert.deepEqual([...contract.required_projections],[...original.required_projections]);
+   if(name==='BlockDamage._AssignDynamicVar'){
+    const keys=contract.fields.filter(row=>row.name==='blackboard.entries');
+    assert.equal(keys.length,2);
+    for(const row of keys)assert.equal(row.stop_utf16_literal,context.adapterMetadata.atomic_shield_copy?undefined:'dynamic');
+   }
    plans.push({name,address,contract});
   }
  }

@@ -898,7 +898,10 @@ function nativeCapturePlan(name,address,metadata){
    // number of keys. Independently bracket the held array pointer as well.
    add(phase,'blackboard.array_open',root,1,[],0x10,8,{guard_id:3,guard_side:'before'});
    const count=add(phase,'blackboard.count',root,1,[],0x18,4,{guard_id:2,guard_side:'before'});
-   add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,guard_id:2,guard_side:'member'});
+   add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,
+     // The legacy assignment consumes the first dynamic key. Ledger copies
+     // require the entire key list on both edges, even after that key.
+     ...(!metadata.atomic_shield_copy?{stop_utf16_literal:'dynamic'}:{}),guard_id:2,guard_side:'member'});
    add(phase,'blackboard.close',root,1,[],0x18,4,{guard_id:2,guard_side:'after'});
    add(phase,'blackboard.array_close',root,1,[],0x10,8,{guard_id:3,guard_side:'after'});
   }
