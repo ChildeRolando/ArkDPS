@@ -222,3 +222,104 @@ def test_same_clock_and_distinct_frames_are_allowed(count, fault):
     records = audit.check_stream(*journal(count, fault))
     assert [r['damage'] for r in records] == [153, 306]
     assert [r['sequence_first'] for r in records] == [1, 6]
+
+
+def terminal_journal(count, fault=None, *, tail=False):
+    """Derive destroy evidence without rewriting the independent final read."""
+    case = journal(count)
+    entries = list(map(json.loads, case[0].splitlines()))
+    index = next(i for i, row in enumerate(entries) if row['kind'] == 'lifecycle_observation'
+                 and row['data'].get('kind') == 'end')
+    end = entries[index]['data']
+    physical = next(row['data'] for row in reversed(entries[:index])
+                    if row['kind'] == 'lifecycle_observation')
+    publication = next(row['data'] for row in reversed(entries[:index]) if row['kind'] == 'published')
+    evidence = end['events']
+    if tail:
+        physical['sample']['state'] = publication['state'] = 3
+        anchor = physical['events']['after']
+        final = deepcopy(evidence['after'])
+        final.pop('initial_boundary', None)
+        evidence.update(terminal_tail_version=1, read_after=anchor['sequence'],
+                        before=deepcopy(final), after=deepcopy(final), terminal_boundary=deepcopy(final),
+                        terminal_raw_mark=dict(terminal_read_version=1, sequence=final['sequence'],
+                            epoch=final['epoch'], active=0, active_hooks=[], terminal_boundary=deepcopy(final),
+                            damage_unknown=False, engagement_unknown=False, shield_unknown=False, skill_unknown=False),
+                        probe_contract=audit.NATIVE_PC_CONTRACT.describe(),
+                        terminal_diagnostic=dict(status='verified', reason='guarded_clock_terminal_tail',
+                            terminal_only=True, anchor_sequence=anchor['sequence'], anchor_epoch=anchor['epoch']))
+        evidence['drain'].update(terminal_read_version=1, terminal_only=True,
+                                 damage_settlement_failure_samples_version=1,
+                                 terminal_boundary=deepcopy(final))
+    if fault == 'epoch_regression':
+        for point in (physical['events']['before'], physical['events']['after'], physical['events']['drain']):
+            point['epoch'] = 99
+    if fault in ('scope_conflict', 'root_conflict'):
+        for point in (physical['events']['before'], physical['events']['after'], physical['events']['drain']):
+            if fault == 'scope_conflict':
+                point['damage_settlement_scope'] = 2
+            else:
+                point['native_identity']['level'] = '0x90000'
+    if fault == 'active_drain':
+        evidence['drain']['active'] = 1
+    if fault == 'missing_active':
+        evidence['drain'].pop('active')
+    if fault == 'raw_clock':
+        evidence.setdefault('terminal_raw_mark', dict(active=0, active_hooks=[],
+            terminal_boundary=deepcopy(evidence['terminal_boundary'])))['terminal_boundary']['game_time'] += 1
+    if fault == 'raw_active':
+        evidence['terminal_raw_mark']['active'] = 1
+    if fault == 'raw_outer_clock':
+        evidence['terminal_raw_mark']['game_time'] = 999
+    if fault == 'drain_boundary':
+        evidence['drain']['terminal_boundary']['game_time'] += 1
+    if fault == 'diagnostic_anchor':
+        evidence['terminal_diagnostic']['anchor_epoch'] -= 1
+    if fault == 'read_after':
+        evidence['read_after'] -= 1
+    if fault == 'tail_version':
+        evidence['terminal_tail_version'] = True
+    if fault == 'missing_boundary':
+        evidence.pop('terminal_boundary')
+    if fault == 'missing_raw':
+        evidence.pop('terminal_raw_mark')
+    if fault == 'unpublished_final':
+        publication['state'] = 2
+    if fault == 'finalizing_publication':
+        publication.update(state=2, lifecycle_state='finalizing', event_status='recording')
+    # Earlier byte offsets must be recalculated after changing the envelope.
+    raw = bytearray()
+    for row in entries:
+        begin = len(raw)
+        raw.extend(json.dumps(row).encode() + b'\n')
+        if row['wall'] == 21 and row['kind'] == 'lifecycle_observation':
+            case[1]['rounds'][1]['boundary']['offset'] = begin
+        if row['kind'] == 'published' and row['wall'] in (12, 22):
+            case[1]['rounds'][int(row['wall'] == 22)]['publication'].update(offset=begin, end=len(raw))
+    case[0] = bytes(raw)
+    return case
+
+
+@pytest.mark.parametrize('count', [0, 3])
+@pytest.mark.parametrize('tail', [False, True])
+@pytest.mark.parametrize('fault', ['epoch_regression', 'scope_conflict', 'root_conflict',
+                                   'active_drain', 'missing_active', 'raw_clock'])
+def test_destroy_cannot_ack_or_certify_next_battle_with_conflicting_source(count, tail, fault):
+    with pytest.raises(audit.Refused):
+        audit.check_stream(*terminal_journal(count, fault, tail=tail))
+
+
+@pytest.mark.parametrize('fault', ['raw_active', 'raw_outer_clock', 'drain_boundary', 'diagnostic_anchor',
+                                   'read_after', 'tail_version', 'missing_boundary', 'missing_raw',
+                                   'unpublished_final'])
+def test_terminal_tail_requires_the_canonical_published_source_contract(fault):
+    with pytest.raises(audit.Refused):
+        audit.check_stream(*terminal_journal(3, fault, tail=True))
+
+
+@pytest.mark.parametrize('tail,fault', [(False, None), (True, None), (True, 'finalizing_publication')])
+def test_compatible_destroy_formats_retain_ack_and_next_battle_prefix(tail, fault):
+    rows = audit.check_stream(*terminal_journal(3, fault, tail=tail))
+    assert all(row['terminal_ack'] for row in rows)
+    assert rows[1]['retained_source_prefix']['version'] == 2
+    assert [row['damage'] for row in rows] == [153, 306]

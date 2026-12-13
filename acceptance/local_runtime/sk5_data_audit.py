@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from acceptance.compare_pc_live_probes import _verify_terminal, _verify_terminal_response, _verify_terminal_tail
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
 
@@ -275,7 +276,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
     counts = {}
     first_pub = None
     active = False
-    event_sample = None
+    event_sample = event_mark = None
     observed_terminal, prior_archive, prefix_proof = None, None, None
     for line in raw.splitlines(keepends=True):
         msg = decode(line)
@@ -349,9 +350,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             # Events are bounded by the previous confirmed read. Advance to the
             # current read only after consuming them, including empty batches.
             event_clock = advance_event_clock(event_clock, evidence['after'])
-            event_sample = sample
             boundary = evidence.get("terminal_boundary")
-            if boundary is not None:
+            if boundary is not None or 'terminal_tail_version' in evidence:
                 require(isinstance(boundary, dict) and x["kind"] == "end", "invalid_terminal_position")
                 # A destroy fence is reusable only at the same guarded endpoint
                 # as the final drain, just as for the production terminal tail.
@@ -360,14 +360,23 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                     # Preserve any supplied fence value; never invent silence.
                     binding = dict(boundary)
                     binding.setdefault('active_hooks', dr.get('active_hooks'))
-                    require(dr.get('active_hooks') == []
+                    require(event_mark is not None and dr.get('active_hooks') == []
+                            and type(dr.get('active')) is int and dr['active'] == 0
                             and _native_pc_mark_binding_valid(sample, binding) is True
                             and baseline_barrier(evidence['before'], sample, boundary,
                                                  contract=NATIVE_PC_CONTRACT) == seq
                             and boundary == evidence['after'], 'invalid_terminal_boundary')
+                    if 'terminal_tail_version' in evidence:
+                        require(type(evidence['terminal_tail_version']) is int
+                                and evidence['terminal_tail_version'] == 1, 'invalid_terminal_boundary')
+                        _verify_terminal_tail(x, event_mark, sample, previous, NATIVE_PC_CONTRACT)
+                    else:
+                        _verify_terminal(boundary, event_mark, sample, NATIVE_PC_CONTRACT)
+                        _verify_terminal_response(evidence, event_mark, sample, NATIVE_PC_CONTRACT)
                 except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
                     raise Refused('invalid_terminal_boundary') from error
                 observed_terminal = boundary
+            event_sample, event_mark = sample, evidence['after']
             active = True
         elif kind == "published":
             n = len(report)
@@ -431,6 +440,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                                saved_before_exit_ms=round((exit_ns-wall*1e9)/1e6, 3)))
             prior_archive = observed_terminal, archived["metadata"], nkeys[n]
             observed_terminal = None
+            event_sample = event_mark = None
             first_pub, archived, new_generation, events = None, None, True, []
         if "stopped" in seen:
             require(offset == len(raw), "trailing_journal_data")
