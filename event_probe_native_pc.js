@@ -1519,10 +1519,39 @@ function snapshotPublicationGuards(guards){
   return Object.freeze(copy);
  }));
 }
+// A cold capture always resolves its own binding and all inputs first. Reuse
+// only the installed plan for FUTURE records. Their open/close checks remain
+// mandatory, even when no new native graph needs to be compiled.
+function sameColdPublicationPlan(binding,body,modeEpoch){
+ const installed=nativeCapturePublications.get(nativeCapturePublicationRevision);
+ if(!installed?.graph?.available||installed.mode_epoch!==modeEpoch||
+    installed.string_class!==nativeCaptureMetadata.string_class||
+    !installed.binding.native_autochess_context)return false;
+ const current=body.read.guards,prior=installed.guards;
+ if(prior.length!==current.length)return false;
+ for(let i=0;i<current.length;i++){
+  // autoRead emits scalar tuples. Any other form takes the full compiler.
+  const a=prior[i],b=current[i],kind=a[0];
+  if(a.length!==3||b.length!==3||kind!==b[0]||a[1].toString()!==b[1].toString())return false;
+  if(kind==='p'){if(a[2].toString()!==b[2].toString())return false;}
+  else if(kind==='i'||kind==='n'||kind==='u'||kind==='b'||kind==='text'){
+   if(a[2]!==b[2])return false;
+  }else return false;
+ }
+ // Both bindings are JSON-owned. Only the two clocks are supplied anew by
+ // every warm projection. Keep every other input, including scope/generation,
+ // negative membership evidence and zero-only lifecycle metadata, in the key.
+ const withoutClock=value=>JSON.stringify({...value,native_frame:0,native_fixed_time:'0',
+  native_autochess_context:{...value.native_autochess_context,frame:0,game_time:0}});
+ return withoutClock(installed.binding)===withoutClock(binding);
+}
 function prepareNativeCapturePublication(binding,modeEpoch=nativeCaptureModeEpoch){
  if(typeof __publishCapturePublication!=='function')throw new Error('native publication publisher unavailable');
  const body=nativeAutoBodyCache?.body;
  if(binding.native_autochess_context&&(binding.native_autochess_context.status!=='available'||!body?.allInputsGuarded||!body.read?.guards))return null;
+ if(binding.native_autochess_context&&nativeCaptureColdRebuilding&&modeEpoch===nativeCaptureModeEpoch&&
+    __arkdpsReplayRecord().facts?.mode_epoch===modeEpoch&&
+    sameColdPublicationPlan(binding,body,modeEpoch))return null;
  const revision=nativeCapturePublicationRevision+1;
  if(!Number.isSafeInteger(revision))throw new Error('publication revision exhausted');
  if(nativeCapturePublications.size>=64)throw new Error('capture publication history budget exceeded');
@@ -1530,7 +1559,7 @@ function prepareNativeCapturePublication(binding,modeEpoch=nativeCaptureModeEpoc
  // These are membership/account/text witnesses, not cached mutable HP. Every
  // original input is re-read by the producer before this view can publish.
  const graph=sealNativePublicationGraph(publicationGuardFields(guards,nativeCaptureMetadata.string_class,revision,modeEpoch));
- const value={mode_epoch:modeEpoch,binding:JSON.parse(JSON.stringify(binding)),guards,graph};
+ const value={mode_epoch:modeEpoch,string_class:nativeCaptureMetadata.string_class,binding:JSON.parse(JSON.stringify(binding)),guards,graph};
  const publications=new Map(nativeCapturePublications);publications.set(revision,value);
  return {graph,publications};
 }
