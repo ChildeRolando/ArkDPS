@@ -83,6 +83,44 @@ def test_capture_reordering_uses_prefix_completion_time():
     assert result['timing']['capture_complete_frame_span_ms'] == 18
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('mode,expected_ns', [
+    ('wider_duplicate', 7_000_000),
+    ('same_start_longer', 9_000_000),
+    ('earlier_gap', 12_000_000),
+])
+def test_late_retransmit_does_not_delay_already_complete_bytes(mode, expected_ns, reverse):
+    data, timing = sample()
+    segments, rows = timing['segments'], timing['frames']
+    final = segments[-1]
+    stamp = 107_000_000
+    if mode == 'same_start_longer':
+        # A shorter first segment and its suffix both arrived before a full duplicate.
+        length = final['payload_bytes']
+        segments.append(dict(final, capture_ns=stamp))
+        final['payload_bytes'] = 3
+        segments.append(dict(final, tcp_sequence=final['tcp_sequence'] + 3,
+                             payload_bytes=length - 3, capture_ns=9_000_000))
+        rows[-1]['last_byte_capture_ns'] = stamp
+    else:
+        if mode == 'earlier_gap':
+            segments[-2]['capture_ns'] = 12_000_000
+            rows[-2].update(first_byte_capture_ns=12_000_000, last_byte_capture_ns=12_000_000)
+        # A late copy starting one byte earlier wins in the recorder's offset
+        # reconstruction. That timestamp describes provenance, not availability.
+        segments.append(dict(final, tcp_sequence=final['tcp_sequence'] - 1,
+                             payload_bytes=final['payload_bytes'] + 1, capture_ns=stamp))
+        rows[-1].update(first_byte_capture_ns=stamp, last_byte_capture_ns=stamp)
+    if reverse:
+        segments.reverse()
+    assert completion_times(timing, decode(data), len(data))[-1] == expected_ns
+    assert analyze(data, timing)['timing']['capture_complete_frame_span_ms'] == (
+        expected_ns - 2_000_000) / 1e6
+    rows[-1]['last_byte_capture_ns'] = expected_ns
+    with pytest.raises(ValueError, match='timing_provenance_mismatch'):
+        analyze(data, timing)
+
+
 def test_missing_tcp_bytes_are_rejected():
     data, timing = sample()
     del timing['segments'][2]

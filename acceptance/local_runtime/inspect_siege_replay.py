@@ -7,6 +7,7 @@ The timing sidecar uses the recorder's logical-byte reconstruction provenance.
 import argparse
 from collections import Counter
 import hashlib
+import heapq
 import json
 from pathlib import Path
 import struct
@@ -47,10 +48,10 @@ def decode(data):
 
 
 def completion_times(sidecar, frames, byte_count):
-    """Reconstruct byte provenance from segments, then use a prefix maximum.
+    """Validate the recorder's byte provenance, then measure first availability.
 
-    Logical byte order can differ from capture order. A last-byte timestamp alone
-    is not a complete-frame arrival time when earlier bytes arrived later.
+    A wider retransmission can win the recorder's offset-first reconstruction
+    even though all its bytes were already available from earlier segments.
     """
     require(sidecar.get('schema') == 1, 'timing_schema')
     require(isinstance(sidecar.get('frames'), list)
@@ -81,9 +82,7 @@ def completion_times(sidecar, frames, byte_count):
             timeline.append((through, offset + length, stamp))
             through = offset + length
     require(through == byte_count, 'timing_stream_length')
-    result = []
     index = 0
-    prefix_max = 0
     for (offset, op, size), row in zip(frames, sidecar['frames']):
         require(isinstance(row, dict) and all(type(row.get(k)) is int for k in
                 ('wire_offset', 'opcode', 'payload_bytes', 'first_byte_capture_ns', 'last_byte_capture_ns')),
@@ -94,13 +93,36 @@ def completion_times(sidecar, frames, byte_count):
             index += 1
         first = timeline[index][2]
         while timeline[index][1] < offset + 8 + size:
-            prefix_max = max(prefix_max, timeline[index][2])
             index += 1
         last = timeline[index][2]
-        prefix_max = max(prefix_max, last)
         require((row['first_byte_capture_ns'], row['last_byte_capture_ns']) == (first, last),
                 'timing_provenance_mismatch')
-        result.append(prefix_max)
+    return _first_complete_prefixes(spans, frames)
+
+
+def _first_complete_prefixes(spans, frames):
+    """Replay coverage in capture order. Pending segments wait for earlier holes."""
+    spans.sort(key=lambda span: span[1])
+    pending = []
+    through = 0
+    result = []
+    for segment in spans:
+        offset, stamp, length = segment
+        if offset > through:
+            heapq.heappush(pending, segment)
+            continue
+        if offset + length <= through:
+            continue
+        through = offset + length
+        while pending and pending[0][0] <= through:
+            start, _, size = heapq.heappop(pending)
+            through = max(through, start + size)
+        while len(result) < len(frames):
+            start, _, size = frames[len(result)]
+            if start + 8 + size > through:
+                break
+            result.append(stamp)
+    require(len(result) == len(frames), 'timing_stream_length')
     return result
 
 
