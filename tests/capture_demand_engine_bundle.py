@@ -131,7 +131,9 @@ if(OPTIONS_OBJECT.atomic_pressure){
    if(internal)route.push(en(9,inner));
    if(quota(mix.final)>2)route.push(...attackValue);
    if(internal)route.push(lv(9));
+   if(quota(mix.internal)>2)route.push(en(9,inner),lv(9));
    if(noEvent)route.push(lv(8));
+   if(quota(mix.no_event)>2)route.push(en(8,missNoEvent),lv(8));
    if(missed)route.push(lv(7));
    if(quota(mix.calculate)>2)route.push(en(7,miss),lv(7));
    if(quota(mix.final)>3)route.push(...attackValue);

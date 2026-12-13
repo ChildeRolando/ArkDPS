@@ -13,6 +13,16 @@ static std::vector<std::vector<DemandStep>> demand_routes;
 static std::string demand_input_path;
 template<class T> static auto leaf_count(const T& r,int)->decltype(r.buff_leaf_pairs){return r.buff_leaf_pairs;}
 template<class T> static std::uint64_t leaf_count(const T&,...){return 0;}
+// Keep a single driver for the old runtime and the measured candidate.
+template<class T> static auto work_report(const T& r,int)->decltype(r.replay_work.report()){
+ return r.replay_work.report();
+}
+template<class T> static J work_report(const T&,...){return nullptr;}
+template<class T> static auto add_snapshot_fields(J& row,const T& value,int)->decltype(void(value.snapshots)){
+ row["snapshots"]=value.snapshots;
+ row["snapshot_ticks"]=value.snapshot_ticks;
+}
+template<class T> static void add_snapshot_fields(J&,const T&,...){}
 template<class T> static auto bind_leaf(T& h,JSContext* c,int)->decltype(h.bind_buff_leaf(c)){h.bind_buff_leaf(c);}
 template<class T> static void bind_leaf(T&,JSContext*,...){}
 static JSValue demand_configure(JSContext* c,JSValueConst,int n,JSValueConst* args){return guarded(c,[&]{
@@ -55,6 +65,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  if(callbacks) {
     if(profile || (periodic && (!rate || !r.sampling_plan)))
         throw std::runtime_error("actual callbacks require no profiling and periodic mode needs pacing and sampling");
+    timing_state.enabled.store(options.value("runtime_timing",false));
     r.lanes->enabled.store(true);
  }
  std::atomic<bool> done{false},release{false},abort{false};std::atomic<Lane*> used{nullptr};std::string producer_error;
@@ -201,6 +212,18 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
     for(auto key:{"capture_reads","capture_read_bytes","abi_reads","packed_bytes"})report.erase(key);
     report["actual_callbacks"]=true;
     report["buff_leaf_pairs"]=leaf_count(r,0);
+    if(options.value("runtime_timing",false)&&lane) {
+        report["work"]=work_report(r,0);
+        J rows=J::array();
+        for(unsigned h=0;h<r.hooks.size()&&h<timing_hooks;++h)for(unsigned side=0;side<2;++side) {
+            auto cell=r.callback_timings.cell(lane->index,h,side!=0).snapshot(lane->generation);
+            if(!cell)continue;
+            J row{{"hook",r.hooks[h]->timing_name},{"leave",side!=0},{"draws",cell->samples},{"ticks",cell->ticks}};
+            add_snapshot_fields(row,*cell,0);
+            rows.push_back(std::move(row));
+        }
+        report["draws"]=std::move(rows);
+    }
     if(measure_callbacks){
         LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);
         J rows=J::array();
@@ -245,7 +268,15 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  if(profile){LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);J rows=J::array();for(unsigned hook=0;hook<timings.size();++hook)for(unsigned edge=0;edge<2;++edge){const auto& t=timings[hook][edge];if(t.samples)rows.push_back({{"hook",r.hooks[hook]->timing_name},{"hook_id",hook},{"edge",edge?"leave":"enter"},{"samples",t.samples},{"callback_ticks",t.callback},{"capture_ticks",t.capture},{"rpm_ticks",t.rpm},{"queue_ticks",t.enqueuing},{"sampled_native_reads",t.read_calls}});}report["profile"]={{"qpc_frequency",frequency.QuadPart},{"sample_rate","xorshift 1/128 per boundary"},{"producer",rows},{"consumer_drain_ticks",drain_ticks},{"consumer_drain_busy_ticks",drain_busy_ticks},{"consumer_empty_poll_ticks",drain_idle_ticks},{"consumer_drain_calls",drain_calls}};}
  return JS_NewString(c,report.dump().c_str());
 });}
-int main(int argc,char** argv){if(argc<2||argc>4)return 2;if(argc>=3)demand_input_path=argv[2];auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;JS_SetMemoryLimit(r.runtime,512*1024*1024);assert(JS_ArkDpsPrepareResourceErrors(c)==0);
+int main(int argc,char** argv){if(argc<2||argc>4)return 2;if(argc>=3)demand_input_path=argv[2];auto& r=state();
+ // Compile against the selected source tree, including pre-pool baselines.
+#if __has_include("engine_vm_allocator.h")
+ r.runtime=arkdps::vm::new_runtime();
+#else
+ r.runtime=JS_NewRuntime();
+#endif
+ if(!r.runtime)return 1;
+ r.context=JS_NewContext(r.runtime);auto* c=r.context;JS_SetMemoryLimit(r.runtime,512*1024*1024);assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  CaptureLanes::Config capacity;capacity.lane_queue={8192,8*1024*1024};capacity.spill={32768,32*1024*1024};
  if(argc==4){
     capacity=CaptureLanes::budget_config(static_cast<unsigned>(std::stoul(argv[3])));

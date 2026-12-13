@@ -7,6 +7,7 @@ Example (B is the directory containing mixed-damage.exe and build-receipt.json)
     python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/control --control
     python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/unpaired --disable-buff-leaf --compare R/base
     python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/r14 --r14-mix --pub-every 17 --measure-callbacks
+    python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/peak --dev40-peak --pub-every 30 --deliver --measure-callbacks
 
 The control trades each extra Buff pair for one empty root HP pair. Its input
 intentionally differs. Compare runs with identical workload, timing and pause
@@ -32,6 +33,24 @@ R14_MIX = dict(apply=342, unit=342, buff=9108, hp=4503, dirty=947, final=1072,
 # factory per Apply (estimated 213 and 266) to verify each settlement.
 R15_MIX = dict(apply=269, unit=269, buff=3648, hp=11428, dirty=444, final=649,
                calculate=429, internal=469, no_event=528, factory=269)
+
+
+# dev.40 R15, 10:01:06.758984 to 10:01:14.119535 local. Estimate pairs
+# from both sampled phases: (entry + leave) * 1195165 / (9174 * 2 * 7.360551).
+# For empty HP roots use the producer's span edges plus retained timestamp
+# edges (907610 + 14407) / (2 * 7.360551). One nested HP write, Unit and
+# factory per verified hit bring HP to 63234/s (sample estimate 62762/s)
+# and Unit and factory to 602/s each (estimates 372/s). This omits births,
+# recycle, finish and skill callbacks. It cannot infer nesting, bursts,
+# identity variety or the fraction of Buff pairs eligible for leaf replay.
+DEV40_PEAK = dict(apply=602, unit=602, buff=12664, hp=62632 + 602, dirty=372,
+                  final=1363, calculate=699, internal=832, no_event=814, factory=602)
+
+# The 4,696-event page group ending at 10:01:12.764 contains 2,251
+# settlements in 5.997 seconds. Keep the peak auxiliary traffic but model
+# completed hits separately from sampled ApplyModifier entries. Still one
+# independent commit per hit, unlike the 1,354 live grouped commits.
+DEV40_SETTLED = dict(DEV40_PEAK, apply=375, unit=375, hp=62632 + 375, factory=375)
 
 
 def require(condition, message):
@@ -147,7 +166,8 @@ def verify_round_routes(path, mix):
              'internal', 'final', 'factory', 'factory', 'hp', 'dirty')
     routes = json.loads(path.read_bytes())['routes']
     require(len(routes) == mix['apply'], 'incomplete load cycle')
-    totals = {'entry': Counter(), 'leave': Counter()}
+    # Lower-frequency callbacks can have a zero quota in the opening hit.
+    totals = {edge: Counter(dict.fromkeys(mix, 0)) for edge in ('entry', 'leave')}
     for cycle, route in enumerate(routes, 1):
         for step in route:
             totals[step['edge']][names[step['hook']]] += 1
@@ -168,6 +188,17 @@ def verify_result(data, options, *, disable_buff_leaf=False):
            raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * count,
            publication_ticks=(count - 1) // every + 1, consumed_bytes=report['captured_bytes'])
     require(report['captured_bytes'] > 0, 'no queue traffic')
+    if options.get('runtime_timing'):
+        require(bool(report['draws']), 'no production callback draws')
+        if report['work'] is not None:
+            work = report['work']
+            groups = ('empty_hp', 'hp', 'paired_buff', 'other_buff', 'apply', 'unit', 'other')
+            require(work['version'] == 1 and sum(work[k]['edges'] for k in groups) == edges,
+                    'dispatch counters failed to partition processed records')
+            require(work['paired_buff']['edges'] == report['buff_leaf_pairs'] * 2 and
+                    work['empty_hp']['edges'] == report['planned_hp_edges'], 'replay group disagreement')
+            require(all(0 <= r['snapshot_ticks'] <= r['ticks'] and 0 <= r['snapshots'] <= r['draws']
+                        for r in report['draws']), 'invalid snapshot timing')
     require(('callback_timing' in report) == options['measure_callbacks'], 'timing mode mismatch')
     if options['measure_callbacks']:
         verify_timing(report, counts)
@@ -309,14 +340,19 @@ def main():
     parser.add_argument('--callbacks', action='store_true', help='real enter/leave callbacks (always enabled)')
     parser.add_argument('--disable-buff-leaf', action='store_true', help='remove only the prepared Buff leaf callback')
     parser.add_argument('--measure-callbacks', action='store_true', help='time each actual callback with QPC')
-    parser.add_argument('--count', type=int, help='hits (default 2214 or 1026 for R14)')
-    parser.add_argument('--rate', type=int, help='hits/s (default 738 or 342 for R14), 0 for unpaced final-only')
+    parser.add_argument('--runtime-timing', action='store_true', help='also enable production timing and age sampling')
+    parser.add_argument('--count', type=int, help='hits (default three seconds at the profile rate)')
+    parser.add_argument('--rate', type=int, help='hits/s (default 738 or profile rate), 0 for unpaced final-only')
     parser.add_argument('--buff-pairs', type=int, help='extra Buff pairs per hit (default 13)')
     parser.add_argument('--hp-padding', type=int, help='empty HP pairs per hit (default 6)')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--control', action='store_true', help='replace all extra Buff pairs with empty HP pairs')
     group.add_argument('--r14-mix', action='store_true', help='approximate dev.37 R14-heavy callback rates')
     group.add_argument('--r15-mix', action='store_true', help='approximate dev.37 R15 early callback rates')
+    group.add_argument('--dev40-peak', action='store_true',
+                       help='approximate dev.40 R15 peak at 602 hits/s and 62632 empty HP roots/s')
+    group.add_argument('--dev40-settled', action='store_true',
+                       help='dev.40 R15 at 375 completed hits/s, keeping peak Buff and empty HP rates')
     parser.add_argument('--pub-every', type=int, help='request publication every N hits (default final only)')
     parser.add_argument('--pause-ms', type=int, default=0)
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
@@ -324,7 +360,8 @@ def main():
                         help='production elastic queue and 256 KiB VM stack, or 0 for legacy test capacity')
     parser.add_argument('--pause-at-ms', type=int, default=1000)
     args = parser.parse_args()
-    mix = R14_MIX if args.r14_mix else R15_MIX if args.r15_mix else None
+    mix = (R14_MIX if args.r14_mix else R15_MIX if args.r15_mix else
+           DEV40_PEAK if args.dev40_peak else DEV40_SETTLED if args.dev40_settled else None)
     if mix and (args.buff_pairs is not None or args.hp_padding is not None):
         parser.error('a round profile schedules its own Buff and HP pairs')
     if args.count is None:
@@ -358,6 +395,8 @@ def main():
                    hp_padding=args.hp_padding, pause_ms=args.pause_ms, pause_at_ms=args.pause_at_ms)
     if mix:
         options.update(route=-1, route_count=mix['apply'], round_mix=mix)
+    if args.runtime_timing:
+        options.update(runtime_timing=True)
     run(args, options)
 
 
