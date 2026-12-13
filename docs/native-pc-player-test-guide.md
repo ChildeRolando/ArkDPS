@@ -45,6 +45,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 逐局 `source_start_verified` 同时检查已审计的来源前缀和 rc.58 留存的生产端开场证明。后者由现有 `verified_native_battle_start` 核验，必须来自同一日志摘要、原生会话、场景世代及首个受守卫 mark；`producer_start_evidence` 保存零起点、前缀事件数与日志摘要。原来的 `source_initial_prefix_verified`、`initial_prefix_evidence` 和物理 `first_mark` 保持原审计含义。`6ed3d5c4` 首局帧4／序号0有生产端零起点及完整空前缀，第二局帧0／序号5仍无来源起点，整轮返回1，同时保留两局各153和前轮 SDK 告警。
 
+逐击审计用现有 `baseline_barrier` 核对每局首次物理采样、前后 mark 和原生对象绑定，存在生产端开场前缀时继续交由 `verified_native_battle_start` 校验。该首读是后续事件的时钟下界：帧须为非负整数，时间须为有限非负数；跨批次帧和时间均不可倒退，同帧时间必须相等。空批次不重置下界；新局重建下界，允许时间归零且事件序号继续累计。无效时钟、帧倒退、时间倒退或同帧冲突分别以 `invalid_event_clock`、`event_order`、`event_clock_order` 拒绝，不能授予 `data_audit_intact=true`。这项离线校验不补写缺失的来源起点。
+
 分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
 
 两端进程身份均须包含正整数 PID（Windows DWORD，最大 `4294967295`）和正数 FILETIME（无符号64位，最大 `18446744073709551615`）；出生支持整数、十进制数字字符串及控制器的 `created` 字段，空值、缺字段、零、负数、布尔值、浮点数和超出范围的值均无效。即使宿主与 SDK 同时缺失、同为零或同样越界，也返回 `wrong_execution` 并保留原始退出结果与输入摘要。可选采集回执的 `root={}`、缺 PID／出生或无效出生记为 `invalid_capture_receipt`，已绑定的启动超时或强停分类继续保留；完整且有效、但身份不同的回执仍返回 `wrong_execution`。

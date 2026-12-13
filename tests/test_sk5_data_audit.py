@@ -1,15 +1,44 @@
 """Offline synthetic tests for the pinned two-round damage audit."""
 import copy
 import json
+import hashlib
+import struct
 import unittest
 
+import pytest
+
 from acceptance.local_runtime import sk5_data_audit as audit
+
+
+def first_read(index, sequence):
+    """A synthetic guarded physical read; only battle one has a producer origin."""
+    from test_native_battle_start_prefix import fixture as prefix_fixture
+
+    sample, _, mark, _, _ = prefix_fixture()
+    guard = sample['native_window_guard']
+    guard.update(battle_serial=index, process_instance_before=[2, audit.EPOCH + 10_000_000],
+                 process_instance_after=[2, audit.EPOCH + 10_000_000])
+    roots = [int(value, 16) for value in mark['native_identity'].values()]
+    identity = hashlib.sha256(struct.pack('<6Q', *roots, index)).hexdigest()
+    native = f'2:{audit.EPOCH + 10_000_000}:{identity}'
+    sample.update(native_session=native, battle_identity=[identity], frame=1, game_time=1/32)
+    sample['battle_metadata']['stage_id'] = audit.LEVEL
+    for stamp in (guard['before'], guard['after']):
+        stamp.update(frame=1, native_fixed_time=str(1 << 27), stage_id=audit.LEVEL)
+    mark.update(native_session=native, native_process_pid=2, native_generation=index,
+                native_stage_id=audit.LEVEL, sequence=sequence, frame=1, game_time=1/32,
+                native_frame=1, native_fixed_time=str(1 << 27))
+    mark['initial_boundary'].update(native_process_pid=2, native_generation=index,
+                                    native_stage_id=audit.LEVEL)
+    if index != 1:
+        mark.pop('initial_boundary')
+    return sample, mark
 
 
 def record(index, doubles=False):
     """Build one deterministic session with a possible second hit after the first poll."""
     name = f"case-{index}"
-    native = f"2:{audit.EPOCH + 10_000_000}:{index}"
+    native = first_read(index, 0)[0]['native_session']
     actor = dict(source=audit.ACTOR, source_character_uid="A", source_instance_uid=1)
     events = [dict(kind="enemy_enter", target="foe", target_instance=str(i), hp_after=3700,
                    frame=frame) for i, frame in enumerate([123, 424, 455])]
@@ -69,6 +98,7 @@ def fixture(mutate=None):
             for item in batch:
                 sequence += 1
                 item["sequence"] = sequence
+                item["game_time"] = item["frame"] / 30
             dr = dict(native_session=native, native_process_pid=2, native_generation=n,
                       native_stage_id=audit.LEVEL, retry=False, error=None, damage_unknown=False,
                       hp_context_dropped=0, damage_settlement_failure_samples=[],
@@ -77,8 +107,18 @@ def fixture(mutate=None):
                       enemy_entry_unknown=False, character_lifecycle_ready=True, source_character_uid_ready=True,
                       after=after, events=batch, frame=frame, through=sequence, sequence=sequence)
             wall = second + (1, 2, 5)[revision-1]
-            emit("lifecycle_observation", wall, dict(sequence=lifecycle, kind="sample", generation=n,
-                                                     events=dict(drain=dr, sequence=sequence)))
+            observation = dict(sequence=lifecycle, kind="sample", generation=n,
+                               events=dict(drain=dr, sequence=sequence))
+            if revision == 1:
+                sample, first_mark = first_read(n, sequence)
+                dr.update(copy.deepcopy(first_mark))
+                if n == 1:
+                    dr.update(native_battle_start_events=[], native_battle_start_events_complete=True,
+                              native_battle_start_read_after=0, native_battle_start_read_through=0,
+                              native_battle_start_committed_sequence=0)
+                observation['sample'] = sample
+                observation['events'].update(before=copy.deepcopy(first_mark), after=first_mark)
+            emit("lifecycle_observation", wall, observation)
             mark = dict(sequence=sequence, frame=frame, native_process_pid=2, native_generation=n,
                         native_session=native)
             total = {1: 0, 2: 153, 3: 153*n}[revision]
@@ -200,6 +240,56 @@ class TestDamageAudit(unittest.TestCase):
             audit.audit("../run")
         with self.assertRaisesRegex(audit.Refused, "one_root_required"):
             audit.audit("00000000-0000-0000-0000-000000000000", run_dir=".", run_root=".")
+
+
+@pytest.mark.parametrize('generation,fault', [(generation, fault) for generation in (1, 2) for fault in [
+    'before_first_time', 'before_first_frame', 'first_same_frame_conflict',
+    'within_batch_same_frame_conflict', 'next_batch_same_frame_conflict',
+    'next_batch_time_reversal', 'missing', 'negative', 'bool', 'infinite', 'nan',
+] if generation == 2 or not fault.startswith('next_batch')])
+def test_battle_clock_rejects_invalid_or_regressing_events(generation, fault):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['generation'] != generation:
+            return
+        events = data['events']['drain']['events']
+        if data['sequence'] == (generation - 1) * 3 + 2:
+            if fault == 'before_first_time': events[0]['game_time'] = 0.01
+            elif fault == 'before_first_frame': events[0].update(frame=0, game_time=1/32)
+            elif fault == 'first_same_frame_conflict': events[0].update(frame=1, game_time=1)
+            elif fault == 'within_batch_same_frame_conflict': events[1]['frame'] = events[0]['frame']
+            elif fault == 'missing': del events[0]['game_time']
+            elif fault == 'negative': events[0]['game_time'] = -1
+            elif fault == 'bool': events[0]['game_time'] = True
+            elif fault == 'infinite': events[0]['game_time'] = float('inf')
+            elif fault == 'nan': events[0]['game_time'] = float('nan')
+        if data['sequence'] == (generation - 1) * 3 + 3:
+            if fault.startswith('next_batch'):
+                if events:
+                    event = events[0]
+                else:
+                    # A no-event read cannot reset the last observed event clock.
+                    return
+                event.update(frame=769, game_time=26 if fault.endswith('conflict') else 1)
+
+    with pytest.raises(audit.Refused, match='event_clock|event_order|invalid_number'):
+        audit.check_stream(*fixture(alter))
+
+
+@pytest.mark.parametrize('mode', ['same_frame', 'equal_time', 'new_battle_reset'])
+def test_battle_clock_accepts_equal_points_and_resets_per_battle(mode):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation':
+            return
+        events = data['events']['drain']['events']
+        if not events or data['sequence'] % 3 != 2:
+            return
+        if mode == 'same_frame':
+            events[0].update(frame=1, game_time=1/32)
+        elif mode == 'equal_time':
+            events[0]['game_time'] = 1/32
+    rows = audit.check_stream(*fixture(alter))
+    assert [row['damage'] for row in rows] == [153, 306]
+    assert [row['sequence_first'] for row in rows] == [1, 6]
 
 
 if __name__ == "__main__":

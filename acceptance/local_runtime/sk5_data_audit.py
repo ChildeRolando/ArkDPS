@@ -14,6 +14,9 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from event_probe import NATIVE_PC_CONTRACT, verified_native_battle_start
+from event_stream import baseline_barrier
+
 HEAD = "b0b2e7a4e6e31944a82a6e5226d8537334e03b84"
 SCENARIO = "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7"
 CANDIDATE = "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42"
@@ -192,6 +195,17 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequen
                 and marker["native_generation"] == ordinal, "archive_watermark")
 
 
+def advance_event_clock(previous, point):
+    """Keep the first physical read and all later batches on one battle clock."""
+    frame, when = point.get('frame'), point.get('game_time')
+    require(type(frame) is int and frame >= 0 and number(when) and when >= 0, 'invalid_event_clock')
+    if previous is not None:
+        last_frame, last_time = previous
+        require(frame >= last_frame, 'event_order')
+        require(when >= last_time and (frame != last_frame or when == last_time), 'event_clock_order')
+    return frame, when
+
+
 def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
     """Reconcile complete JSON lines, every drain, and every published revision."""
     hits, leaves = controller["rounds"], controller["sandbox_leaves"]
@@ -254,11 +268,26 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                     and dr["hp_context_dropped"] == 0 and not dr["damage_settlement_failure_samples"]
                     and not dr["damage_settlement_source_issues"] and not dr["damage_settlement_first_issue"],
                     "event_diagnostic")
+            if not active:
+                # Sequence persists across battles; logical time restarts. Reuse
+                # the production guard before trusting this physical lower bound.
+                evidence, sample = x['events'], x['sample']
+                require(x['kind'] == 'sample' and dr['events'] == []
+                        and sample['native_session'] == nkeys[n], 'invalid_first_read')
+                try:
+                    seq = baseline_barrier(evidence['before'], sample, evidence['after'],
+                                           contract=NATIVE_PC_CONTRACT)
+                    verified_native_battle_start(sample, dr, evidence['after'])
+                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
+                    raise Refused('invalid_first_read') from error
+                require(seq == event_seq, 'drain_gap')
+                event_clock = advance_event_clock(None, evidence['after'])
             require(dr["after"] == event_seq, "drain_gap")
             for item in dr["events"]:
                 event_seq += 1
                 require(type(item["sequence"]) is int and item["sequence"] == event_seq
                         and item["frame"] <= dr["frame"], "duplicate_or_out_of_order_event")
+                event_clock = advance_event_clock(event_clock, item)
                 events.append(item)
             require(dr["sequence"] == dr["through"] == x["events"]["sequence"] == event_seq, "drain_boundary")
             active = True
