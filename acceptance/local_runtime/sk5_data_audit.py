@@ -354,11 +354,13 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             # Events are bounded by the previous confirmed read. Advance to the
             # current read only after consuming them, including empty batches.
             event_clock = advance_event_clock(event_clock, evidence['after'])
-            if x['kind'] == 'terminal' and 'terminal_read_version' in evidence['after']:
+            terminal_parts = [evidence[k] for k in ('before', 'after', 'drain')]
+            if x['kind'] == 'terminal' and any('terminal_read_version' in part for part in terminal_parts):
                 # Only a terminal physical read can defer the final ACK. A normal
                 # sample advertising support does not imply that a tail exists.
-                version = evidence['after']['terminal_read_version']
-                require(type(version) is int and version == 1, 'invalid_terminal_version')
+                require(all(type(part.get('terminal_read_version')) is int
+                            and part['terminal_read_version'] == 1 for part in terminal_parts),
+                        'invalid_terminal_version')
                 tail_expected = True
             boundary = evidence.get("terminal_boundary")
             # Version-specific evidence cannot be downgraded to a historical
@@ -458,6 +460,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                         and meta['terminal_read_version'] == 1 and terminal_info is not None,
                         'missing_or_invalid_terminal_tail')
                 try:
+                    require(all(_same(x['last_sample'][key], event_sample[key]) for key in (
+                        'frame', 'game_time', 'native_session', 'rows')), 'invalid_terminal_archive')
                     _verify_terminal_archive(x, terminal_info, counter_mark, observed_terminal, event_sample)
                 except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
                     raise Refused('invalid_terminal_archive') from error

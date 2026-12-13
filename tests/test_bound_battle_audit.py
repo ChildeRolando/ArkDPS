@@ -244,6 +244,7 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
         archive = next(row['data'] for row in entries if row['kind'] == 'archive_ready'
                        and row['data']['generation'] == end['generation'])
         physical['sample']['session'] = archive['battle_id']
+        archive['last_sample'] = deepcopy(physical['sample'])
         publication.update(game_time=physical['sample']['game_time'],
                            native_rows=deepcopy(physical['sample']['rows']))
         archive['metadata']['terminal_read_version'] = 1
@@ -314,6 +315,35 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
         archive['metadata']['terminal_read_version'] = True
     if fault == 'no_archive_version':
         archive['metadata'].pop('terminal_read_version')
+    if fault and fault.startswith('archive_sample:'):
+        _, key, change = fault.split(':')
+        if change == 'missing':
+            archive['last_sample'].pop(key)
+        elif key == 'rows':
+            archive['last_sample'][key] = []
+        elif key == 'native_session':
+            archive['last_sample'][key] += ':foreign'
+        else:
+            archive['last_sample'][key] += 1
+    if fault == 'physical_protocol' or fault and fault.startswith(('physical_version:', 'partial_terminal:')):
+        physical['kind'] = 'terminal'
+        for part in ('before', 'after', 'drain'):
+            physical['events'][part]['terminal_read_version'] = 1
+        if fault.startswith('physical_version:'):
+            _, part, change = fault.split(':')
+            point = physical['events'][part]
+            if change == 'missing':
+                point.pop('terminal_read_version')
+            else:
+                point['terminal_read_version'] = json.loads(change)
+        elif fault.startswith('partial_terminal:'):
+            mask = int(fault.split(':')[1])
+            for index, part in enumerate(('before', 'after', 'drain')):
+                if not mask & (1 << index):
+                    physical['events'][part].pop('terminal_read_version')
+            end['events'] = {}
+            archive['metadata'].pop('terminal_read_version')
+        archive['metadata']['native_counter_watermark'] = deepcopy(physical['events']['after'])
     if fault == 'only_drain_boundary':
         archive['metadata'].pop('terminal_read_version')
         for k in ('terminal_tail_version', 'terminal_diagnostic', 'terminal_raw_mark'):
@@ -354,7 +384,7 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
                 initial.pop(key)
     # Ordinary reads advertise terminal-read capability without being tails.
     for row in entries:
-        if row['kind'] == 'lifecycle_observation' and row['data']['kind'] != 'end':
+        if row['kind'] == 'lifecycle_observation' and row['data']['kind'] == 'sample':
             row['data']['events']['drain']['terminal_read_version'] = 1
     # Earlier byte offsets must be recalculated after changing the envelope.
     raw = bytearray()
@@ -435,3 +465,33 @@ def test_terminal_ack_requires_the_complete_guarded_publication_and_tail(next_pr
     case = terminal_journal(0, fault, tail=True, next_prefix=next_prefix)
     with pytest.raises(audit.Refused, match='terminal'):
         audit.check_stream(*case)
+
+
+@pytest.mark.parametrize('key', ['frame', 'game_time', 'native_session', 'rows'])
+@pytest.mark.parametrize('change', ['conflict', 'missing'])
+def test_archive_last_sample_must_match_independent_physical_read(key, change):
+    # The archive and disk history agree; neither may replace the physical read.
+    case = terminal_journal(0, f'archive_sample:{key}:{change}', tail=True, next_prefix=False)
+    with pytest.raises(audit.Refused, match='invalid_terminal_archive'):
+        audit.check_stream(*case)
+
+
+@pytest.mark.parametrize('part', ['before', 'after', 'drain'])
+@pytest.mark.parametrize('change', ['missing', 'true', 'null', '2', '"1"'])
+def test_terminal_physical_protocol_declarations_must_be_complete_and_consistent(part, change):
+    case = terminal_journal(0, f'physical_version:{part}:{change}', tail=True, next_prefix=False)
+    with pytest.raises(audit.Refused, match='invalid_terminal_version'):
+        audit.check_stream(*case)
+
+
+@pytest.mark.parametrize('mask', range(1, 8))
+def test_any_physical_terminal_version_requires_tail_and_archive(mask):
+    case = terminal_journal(0, f'partial_terminal:{mask}', tail=True, next_prefix=False)
+    with pytest.raises(audit.Refused, match='terminal'):
+        audit.check_stream(*case)
+
+
+def test_complete_physical_terminal_protocol_retains_confirmation():
+    rows = audit.check_stream(*terminal_journal(0, 'physical_protocol', tail=True, next_prefix=False))
+    assert all(row['terminal_ack'] and row['final_counter_verified'] for row in rows)
+    assert [row['damage'] for row in rows] == [153, 306]
