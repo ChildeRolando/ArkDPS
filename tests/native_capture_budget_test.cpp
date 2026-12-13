@@ -115,7 +115,26 @@ static void planned_storage_and_timing() {
  status=lane_metric_snapshot(*lane,false,0);
  assert(!status.submitted_bytes && !status.consumed_bytes && !status.planned_span_edges && !status.planned_timing_samples);
 }
+static void reserve_by_traffic(){
+ const auto config=CaptureLanes::budget_config(1024);
+ CaptureLanes::SpillReserve r;
+ r.sample(0,0,config.spill);assert(!r.keep&&!r.due(499));
+ r.sample(500,7700000,config.spill);assert(r.keep==6);
+ r.sample(501,100000000,config.spill);assert(r.keep==6);
+ r.sample(1000,100000000,config.spill);assert(r.keep==12);
+ r.sample(1500,0,config.spill);assert(!r.keep); // reset counter
+ r.sample(2000,15000000,config.spill);assert(r.keep==12);
+ r.sample(8300,160000000,config.spill);assert(!r.keep); // missing observations
+ r.sample(8800,160000000,config.spill);assert(!r.keep);
+ const auto small=CaptureLanes::budget_config(512);
+ r.sample(9300,UINT64_MAX,small.spill);assert(r.keep==small.spill.banks/4);
+ CaptureSpillPool pool({4,256,8,true,2,2,0});
+ pool.maintain(5);assert(pool.prepared_banks()==3);
+ pool.maintain(5);assert(pool.prepared_banks()==3);
+ pool.maintain();assert(pool.prepared_banks()==2);
+}
 static void geometry(){
+ reserve_by_traffic();
  static_assert(CaptureQueue::metadata_record_size()==sizeof(std::uint64_t)+2*sizeof(std::size_t));
  for(auto value:{511u,2049u}){bool rejected=false;try{CaptureLanes::budget_config(value);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);}
  for(auto mib:{512u,1024u,2048u}){CaptureLanes lanes(CaptureLanes::budget_config(mib));auto s=lanes.memory_status();

@@ -106,13 +106,19 @@ public:
     }
     // Worker only; no queue is prepared or destroyed on a callback. Limit each
     // poll to one allocation and one trim, with a grace period after last use.
-    void maintain()noexcept {
+    void maintain(std::size_t prepared_floor=0)noexcept {
         if(!config_.elastic)return;
         const auto now=clock_ms();
+        const auto keep=(std::max)(config_.warm_banks,(std::min)(prepared_floor,config_.banks));
         // A pop can have found a busy writer and missed its empty-bank reap.
         // Retry four descriptors per poll, independently of call-stack state.
         for(unsigned attempt=0;attempt<4;++attempt){reap_empty(reap_cursor_);reap_cursor_=(reap_cursor_+1)%config_.banks;}
-        if(now>=next_prepare_retry_ms_&&free_banks()<config_.free_low_water&&prepared_banks()<config_.banks){
+        // Never throttle replenishment of the ordinary free reserve. Additional
+        // preparation is worker-only and spread out over successive polls.
+        const bool low=free_banks()<config_.free_low_water;
+        const bool forecast=prepared_banks()<keep && now>=next_prefetch_ms_;
+        if(now>=next_prepare_retry_ms_&&(low||forecast)&&prepared_banks()<config_.banks){
+            next_prefetch_ms_=now+200;
             for(std::size_t i=0;i<config_.banks;++i)
                 if(banks_[i].owner.load(std::memory_order_acquire)==releasing){
                     try{prepare(i);}catch(...){prepare_failures_.fetch_add(1,std::memory_order_relaxed);next_prepare_retry_ms_=clock_ms()+1000;}break;
@@ -120,7 +126,7 @@ public:
         }
         // An unused reserve bank can be old even as the pool keeps running
         // short. Wait for the reserve surplus to persist before releasing it.
-        if(prepared_banks()<=config_.warm_banks||free_banks()<=config_.warm_banks){
+        if(prepared_banks()<=keep||free_banks()<=config_.warm_banks){
             surplus_since_ms_.reset();
             return;
         }
@@ -222,6 +228,7 @@ private:
     std::atomic<std::uint32_t> prepared_{0};
     std::atomic<std::uint64_t> trimmed_{0},prepare_failures_{0};
     std::uint64_t next_prepare_retry_ms_=0;
+    std::uint64_t next_prefetch_ms_=0;
     std::optional<std::uint64_t> surplus_since_ms_;
     std::size_t reap_cursor_=0;
 };

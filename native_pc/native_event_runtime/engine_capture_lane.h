@@ -606,7 +606,40 @@ public:
         return true;
     }
     CaptureSpillPool& spill_pool() noexcept { return spill_; }
-    void maintain_spill()noexcept{spill_.maintain();}
+    // Only the consumer can prepare storage. If it stalls, even a mostly
+    // unused elastic queue can run out of the four ready banks. Estimate a
+    // short interruption from actual bytes, never from diagnostic sampling.
+    // This does not change queue capacity, producer admission or watermarks.
+    struct SpillReserve {
+        std::uint64_t sampled_at=0,bytes=0;
+        std::size_t keep=0;
+        bool initialized=false;
+        bool due(std::uint64_t now)const noexcept{return !initialized||now-sampled_at>=500;}
+        void sample(std::uint64_t now,std::uint64_t total,const CaptureSpillPool::Config& config)noexcept {
+            if(!due(now))return;
+            const auto elapsed=now-sampled_at;
+            keep=0;
+            if(initialized&&total>=bytes&&elapsed<=1500){
+                // Cover the observed 6.22 s reporting gap as a stress case,
+                // with a strict ceiling even on the largest queue setting.
+                const auto limit=(std::min)(std::size_t{12},config.banks/4);
+                const auto demand=static_cast<double>(total-bytes)*6500/elapsed;
+                while(keep<limit && keep*config.arena_bytes<demand)++keep;
+            }
+            bytes=total;sampled_at=now;initialized=true;
+        }
+    };
+    void maintain_spill()noexcept{
+        if(config_.requested_budget_mib&&config_.spill.elastic){
+            const auto now=GetTickCount64();
+            if(reserve_.due(now)){
+                std::uint64_t total=0;
+                for(const auto& lane:lanes)total+=lane->submitted.bytes.load(std::memory_order_relaxed);
+                reserve_.sample(now,total,config_.spill);
+            }
+        }
+        spill_.maintain(reserve_.keep);
+    }
     class EntryPin {
     public:
         explicit EntryPin(CaptureLanes& lanes) noexcept : lanes_(lanes) {
@@ -646,6 +679,7 @@ public:
             lane->consumed.observed_pending_qpc=lane->consumed.observed_pending_ticket=0;
         }
         spill_.discard_quiescent();
+        reserve_={};
         last_ready_.reset();
         queue_failure_state_.store(0,std::memory_order_relaxed);
         pending_publication.store(0,std::memory_order_relaxed);
@@ -733,6 +767,7 @@ private:
     }
     const Config config_;
     CaptureSpillPool spill_;
+    SpillReserve reserve_;
     mutable std::optional<ReadyRecord> last_ready_;
     QueueFailureSnapshot queue_failure_;
     std::atomic<unsigned> queue_failure_state_{0};
