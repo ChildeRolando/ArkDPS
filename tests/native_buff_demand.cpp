@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <tuple>
 using namespace arkdps::capture;
 using J=nlohmann::json;
 static void check(bool ok,const char* message){ if(!ok)throw std::runtime_error(message); }
@@ -29,6 +30,17 @@ struct Heap {
         return true;
     }
 };
+struct ReadTrace {
+    Heap& heap;
+    unsigned fail_at, count=0;
+    std::array<std::pair<std::uintptr_t,std::size_t>,64> calls{};
+    static bool read(void* user,std::uintptr_t a,void* dst,std::size_t n) noexcept {
+        auto& trace=*static_cast<ReadTrace*>(user);
+        if(trace.count>=trace.calls.size())return false;
+        trace.calls[trace.count++]={a,n};
+        return trace.count!=trace.fail_at && Heap::read(&trace.heap,a,dst,n);
+    }
+};
 static J contract(const J& world,const char* name){
     for(const auto& h:world.at("hooks"))if(h.at("name")==name)return h.at("plan");
     throw std::runtime_error("missing contract");
@@ -44,6 +56,15 @@ int main(int argc,char** argv)try{
     auto make=[](const J& src){return compile_plan(src,plan_address(src.at("address")));};
     auto buff=make(json),block=make(block_json);
     CaptureConfigurations registry;registry.intern(buff);registry.intern(block);
+    // Same field IDs and same ordering within each stage, but moving the
+    // clocks to the end exercises ordinary stage dispatch for comparison.
+    CompiledPlan reordered;
+    if(conditional){
+        J other=json;
+        auto& fields=other.at("fields");
+        std::rotate(fields.begin(),fields.begin()+4,fields.end());
+        reordered=make(other);registry.intern(reordered);
+    }
     registry.publish(world.at("scope"),false);registry.publish(world.at("publication"),true);
     const auto* config=registry.pin(world.at("scope").at("mode_epoch").get<std::uint64_t>());
     check(config&&config->scope&&config->publication,"missing graph");
@@ -80,6 +101,32 @@ int main(int argc,char** argv)try{
     result["ordinary"]={{"entry_bytes",entry},{"leave_bytes",leave},{"entry_reads",reads_in},{"leave_reads",reads_out}};
     const unsigned narrow=conditional?2:fields;
     check(snap.field_count==narrow && fields==(conditional?21u:26u),"ordinary widths");
+    if(conditional){
+        const auto trial=[&](const CompiledPlan& plan,Phase phase,bool full,unsigned fail_at) {
+            owner.apply_modifier=full;call.buff_writeback=full;
+            auto header=h;header.phase=phase;
+            ReadTrace trace{heap,fail_at};
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+            heap.pages={};
+#endif
+            capture_scope_point(plan,phase,ctx,config,ReadTrace::read,&trace,snap,header,lane.get());
+            check(snap.finalized && trace.count==snap.read_count && trace.count>=fail_at,"read trace mismatch");
+            check(snap.field_count==(full?fields:narrow),"wrong identity width");
+            const auto packed=descriptor::encode(snap,lane->scratch.data(),lane->scratch.size());
+            check(packed>0,"missing trace descriptors");
+            return std::make_tuple(trace.calls,snap.error,snap.read_bytes,call.buff_writeback,
+                std::vector<std::byte>(lane->scratch.begin(),lane->scratch.begin()+packed),
+                std::vector<std::byte>(snap.bytes.begin(),snap.bytes.begin()+snap.byte_count));
+        };
+        unsigned cases=0;
+        for(auto phase:{Phase::entry,Phase::leave})for(bool full:{false,true})
+            for(unsigned fail=0;fail<=(full?reads_in:reads_out);++fail){
+                const auto reference=trial(reordered,phase,full,fail);
+                check(trial(buff,phase,full,fail)==reference,"Buff read order, error or evidence changed");
+                ++cases;
+            }
+        result["read_equivalence_cases"]=cases;
+    }
     // An intervening Execute must activate even the outer Buff of a nested pair.
     auto execute=[&](unsigned depth){
         lane->depth=depth;

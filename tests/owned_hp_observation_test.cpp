@@ -92,6 +92,19 @@ int main(){
  evaluate("packet["+std::to_string(at(code,"hp.before")+1)+"]===-9223372036854775808n");
  evaluate("(()=>{const s=packet["+std::to_string(at(code,"hp.id")+1)+"];return s.length===9&&[65,0,0x4e2d,0xd800,66,0xdfff,67,0xd83d,0xde00].every((v,i)=>s.charCodeAt(i)===v)})()");
  evaluate("(()=>{'use strict';try{packet[5]=9;return false}catch(e){return packet[5]===0}})()");JS_FreeValue(c,packet);
+ // The direct string provider must retain nulls and isolated surrogates. Its
+ // only input is the current snapshot, even after the source bytes change.
+ const auto text_args="'body',3,-1,"+std::to_string(reinterpret_cast<std::uintptr_t>(memory.string.data()+20))+",9";
+ memory.string[20]=std::byte{0};
+ evaluate("__nativeOwnedProvider.__nativeOwnedUtf16("+text_args+")===packet["+std::to_string(at(code,"hp.id")+1)+"]");
+ assert(!poisoned);
+ memory.initialize();
+ begin(code,config,memory,*snapshot,Phase::entry,true);
+ evaluate("__nativeOwnedProvider.__nativeOwnedUtf16("+text_args+")===undefined");
+ assert(owned::binding().error==Error::changed_guard&&!poisoned);
+ begin(code,config,memory,*snapshot);owned::end();
+ evaluate("__nativeOwnedProvider.__nativeOwnedUtf16("+text_args+")===undefined");
+ assert(poisoned);
  // Prepared adoption reuses the exact native-issued identity without re-reading.
  begin(code,config,memory,*snapshot);packet=owned::prepare_hp_observation(c);assert(JS_IsObject(packet)&&!poisoned);
  JSValue adoptedArgs[]{JS_NewBigUint64(c,0x9000),JS_NewBigUint64(c,memory.root()),JS_DupValue(c,packet)};

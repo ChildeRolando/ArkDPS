@@ -35,4 +35,6 @@ def test_owned_buff_demand(tmp_path):
     # No stack-ABI reads here. Keep the two independent clock observations.
     assert data['ordinary']['leave_reads'] == 2
     assert data['ordinary']['entry_reads'] == 32
+    # Both phases, full and clock-only, once clean and once per failing read.
+    assert data['read_equivalence_cases'] == 2 * ((32 + 1) + (2 + 1))
     assert data['total_bytes'] <= 1800 * data['pairs']

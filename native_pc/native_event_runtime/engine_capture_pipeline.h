@@ -288,6 +288,28 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     bool nochange=false;
     const bool skip_buff_body=lane && (base.buff_identity_demand || base.block_execute)
         && !need_buff_identity(base,phase,context,header,*lane,request_cold);
+    // compile_plan verified both clock pairs and the 38 ordinary Buff identity
+    // fields. Batch the body only when the clocks precede it and no graph can
+    // intervene. capture_append still selects the phase and reads every path
+    // in order. Both clocks share the same guard session and record budget.
+    constexpr std::array<std::uint8_t,42> buff_stages{{1,2,1,2}};
+    if(base.buff_identity_demand && base.plan->field_count==buff_stages.size()
+            && !cold && !header.projection_candidate && !ordinary_scope
+            && !base.parent_checkpoint_fields && !base.zero_finish_clock_field
+            && (phase==Phase::entry || phase==Phase::leave)
+            && !std::memcmp(base.field_stage.data(),buff_stages.data(),buff_stages.size())) {
+        const auto& plan=*base.plan;
+        if(plan.fields[0].phase==Phase::entry && plan.fields[1].phase==Phase::entry
+                && plan.fields[2].phase==Phase::leave && plan.fields[3].phase==Phase::leave) {
+            const std::uint16_t first=phase==Phase::entry?0:2;
+            header.zero_finish_cold=false;
+            capture_append(plan,phase,context,reader,user,snapshot,first,first+1);
+            if(!skip_buff_body)capture_append(plan,phase,context,reader,user,snapshot,4,plan.field_count);
+            capture_append(plan,phase,context,reader,user,snapshot,first+1,first+2);
+            capture_finalize(snapshot);
+            return;
+        }
+    }
     const auto base_stage=[&](unsigned stage) noexcept {
         if((publication_only||skip_buff_body)&&stage==0)return;
         for (std::uint16_t i=0;i<base.plan->field_count;++i)

@@ -407,16 +407,37 @@ inline JSValue buff_identity(JSContext* c,JSValueConst,int count,JSValueConst* a
 // QuickJS's pinned UTF8 decoder accepts surrogate code points and preserves
 // them as individual 16-bit units. Encode each UTF16 unit as CESU8, never
 // normalize or pair/rewrite it; embedded NUL uses the explicit byte length.
-inline JSValue observation_string(JSContext* c,const std::byte* bytes) {
-    std::int32_t count=0;std::memcpy(&count,bytes+8,4);
+inline JSValue owned_utf16(JSContext* c,const std::byte* bytes,std::int32_t count) {
     if(count<0||static_cast<unsigned>(count)>capture::max_string_units){error(capture::Error::invalid_plan);return JS_UNDEFINED;}
     std::array<char,capture::max_string_units*3> encoded{};std::size_t cursor=0;
-    for(int i=0;i<count;++i){std::uint16_t unit;std::memcpy(&unit,bytes+12+i*2,2);
+    for(int i=0;i<count;++i){std::uint16_t unit;std::memcpy(&unit,bytes+i*2,2);
         if(unit<128)encoded[cursor++]=static_cast<char>(unit);
         else if(unit<2048){encoded[cursor++]=static_cast<char>(0xc0|(unit>>6));encoded[cursor++]=static_cast<char>(0x80|(unit&63));}
         else {encoded[cursor++]=static_cast<char>(0xe0|(unit>>12));encoded[cursor++]=static_cast<char>(0x80|((unit>>6)&63));encoded[cursor++]=static_cast<char>(0x80|(unit&63));}
     }
     return allocated(c,JS_NewStringLen(c,encoded.data(),cursor),ConversionOperation::observation_string);
+}
+inline JSValue observation_string(JSContext* c,const std::byte* bytes) {
+    std::int32_t count=0;std::memcpy(&count,bytes+8,4);
+    return owned_utf16(c,bytes+12,count);
+}
+// Decode only the bytes authorized by this point. The caller has already
+// observed the length separately. Do not infer a terminator or reuse a string
+// from a different field, checkpoint or lease.
+inline JSValue utf16(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& owner=binding();owner.js_exception=false;
+    Request point;double units=0;
+    if(!request(c,count,args,point))return unavailable();
+    if(!number(c,args[4],units,0,capture::max_string_units)) {
+        if(!owner.js_exception)error(capture::Error::bounds);
+        return unavailable();
+    }
+    const auto n=static_cast<std::int32_t>(units);
+    const auto value=owner.view.read(point.role_id,point.checkpoint,point.field,point.address,2*n);
+    error(value.error);
+    if(value.error!=capture::Error::ok)return JS_UNDEFINED;
+    if(owner.concurrent){error(capture::Error::changed_guard);return JS_UNDEFINED;}
+    return owned_utf16(c,value.data,n);
 }
 // Raw facts and their individual statuses are collected once by the same
 // reader. Collection does not demand a field or commit its error; source use
@@ -722,6 +743,7 @@ inline void install(JSContext* c,void(*poison)() noexcept,bool sealed=true,bool 
     struct Entry{const char* name;JSCFunction* function;int arguments;};
     const Entry entries[]{
         {"__nativeOwnedBuffIdentity",buff_identity,2},
+        {"__nativeOwnedUtf16",utf16,5},
         {"__nativeOwnedRead",bytes,5},{"__nativeOwnedScalar",scalar,5},{"__nativeOwnedStatus",status,0},
         {"__nativeOwnedPoint",point,2},{"__nativeOwnedGroupStatus",group_status,2},{"__nativeOwnedLease",lease,1},
         {"__nativeOwnedClockPair",clock_pair,2},
