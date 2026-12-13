@@ -1860,5 +1860,472 @@
       "mutation.xml": "4127bcb8fdc25a3c6c9bde5b39352b5d056d6ce8d2474d9de00e02bc050810e8",
       "retained-summary.json": "5bdb67c9aa3b6f2324efea76fb946dd66433e5fa9371a580deb15e73dc67a1f7"
     }
+  },
+  "review_repair_round5": {
+    "scope": "offline_review_of_retained_records",
+    "reviewed_head": "47a6cef31c407094a346efd08e3032b2dba95b8b",
+    "implementation_head": "efa1d7d7f91a28471f9926175d189e56a5724fad",
+    "findings_addressed": {
+      "R4": "Require positive DWORD PID and unsigned 64-bit FILETIME on both sides, including optional capture identity. Preserve decimal birth strings and created alias; reject values beyond the native types.",
+      "R5": "Validate canonical UUID and 64 hexadecimal SHA-256 characters before consuming optional capture fields. Malformed receipts retain bound startup failures; valid mismatches still refuse identity or digest binding."
+    },
+    "focused": {
+      "tests": 233,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "focused_command": "python -B -m pytest tests/test_ark41_offline.py tests/test_sdk_exit_policy.py -q -rs --tb=short -p no:cacheprovider --junitxml=../.agent_context/ark41-repair5/committed-focused.xml",
+    "extended": {
+      "tests": 759,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 7
+    },
+    "extended_command": "python -B -m pytest tests/test_prepare_ark41.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_compare_pc_live_probes.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_native_pc_live_capture.py tests/test_source_prefix_capture.py tests/test_native_hook_portable.py tests/test_native_pc_probe.py tests/test_windows_release.py tests/test_no_legacy_tk.py tests/test_native_battle_start_prefix.py -q -rs --tb=short -p no:cacheprovider --junitxml=../.agent_context/ark41-repair5/regression.xml",
+    "before_fix": {
+      "tests": 188,
+      "failures": 38,
+      "errors": 0,
+      "skipped": 0
+    },
+    "before_fix_note": "Initial expanded 188-case offline suite against exact reviewed production head: 38 expected failures. Final suite also covers 5000-digit decimal births and leading zero representations.",
+    "guard_mutation": {
+      "tests": 62,
+      "failures": 18,
+      "errors": 0,
+      "skipped": 0
+    },
+    "mutation_note": "Invert only PID > DWORD_MAX to <= in process_identity in memory. 18 expected failures, 44 passed, 130 deselected. Repository files unchanged.",
+    "skip_reasons": [
+      "6 optional controlled C++ host cases: host not built",
+      "1 symlink case: local account cannot create symlinks"
+    ],
+    "retained_command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <patrol-0640/cases.json> --prepared <frozen-rc58-preparation> --output-dir <fresh-output>",
+    "retained_exit_code": 1,
+    "retained": [
+      {
+        "run_id": "044b2a55-c6aa-4747-8374-61f99b65ca30",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        },
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30"
+        }
+      },
+      {
+        "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        },
+        "input_sha256": {
+          "plan.json": "c0000a24f277c3780ed1a4f0f9c3da60e88bf69e8951c8b2cb0d4dbd2342bb2a",
+          "private/host-bootstrap.json": "5729fbb6f03d5d7ee783d042babab7f8731892852fbb4d0e7993c8ea2be25f29",
+          "sdk-route-summary.json": "1ffc00d8e93a4b60909515104fb1287e56c35948695ddd9a761492859706a0e1"
+        }
+      },
+      {
+        "run_id": "32cad968-0917-49dd-9c3f-7a8a58b212f7",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        },
+        "input_sha256": {
+          "coexistence-result.json": "ca1495f9e7b5f09ab601bc5f61ccc3dd8df0380fbddb3e10acdb7adc7990b2ad",
+          "plan.json": "61464975b42c6bd66a8646a91cd4c4302ea10a78aa1360119ace21cf419f6859",
+          "private/host-bootstrap.json": "ab141218e26709a1c48500e512b4ca69667e9910c1ecd211414f5d1572c6fe53",
+          "sdk-route-summary.json": "df841308eb05aa8a2162e7b2b6aa0d4a72b56b24b5166b45d231ca096a013149"
+        }
+      },
+      {
+        "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        },
+        "input_sha256": {
+          "coexistence-result.json": "d3174685b5754ce39bfaee9fea973711a054ae2e802c0db424e1fae16a002d00",
+          "plan.json": "dce7ab2c2be1369882a9a72e5e7362c3feda6278cd28b1bd185c4540db5fea89",
+          "private/host-bootstrap.json": "80f56a450855673503e0f41bd3dd566fa01c4e792eaefd21d144ecb0b6b7df24",
+          "sdk-route-summary.json": "2399edb635383d02600bf70b1e37cb9698c5eb5158241e0e74d79c4cd2f53e78"
+        }
+      },
+      {
+        "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+        "reason": "source_initial_prefix_unverified",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": null,
+          "sdk_runtime_ready": false
+        },
+        "input_sha256": {
+          "coexistence-result.json": "72d3bfdd8c0248ddb9620351488acb6ecb1155815c6537a68cf663c3179d633a",
+          "coexistence/capture/READY.json": "8d03346f3b0e807cb0efbd44676d65088fe141d08214fc1b74b5f5a871b487bf",
+          "coexistence/capture/capture.jsonl": "3abb98dc175a82c1c2468086dd1f0d2002f31d30d5f23e48d7772016dccdea3d",
+          "coexistence/capture/first-operations.json": "c07dd54c661ecd570fc0c075996ad2a3675127e16338ec74aae45a5770ecad9a",
+          "coexistence/capture/first-timeline.json": "e98682c1acaa152abb68dfe4b8e53e04bb5cdbc7d9c598632f52ca8d4758528c",
+          "coexistence/capture/state/history/5aa54d46895d7ea0b1b7e78d9754940ff14a6c09cca884e534161a7824a9e840.json": "a76ed419ea1999be7387801cf70c6935cf20f6fe4b1bdaa0767fdcec4f9b635c",
+          "coexistence/capture/state/history/cd7e25ca518382324415af054c220f015c192516007b7e73d976e7898d9ae6dc.json": "506cf70902d628e947b65470ee8d83a8a5fd3528f4cab8665790d6f63650f4a9",
+          "coexistence/capture/summary.json": "0afe70e6083e3633dc8aedbd35af93dc26963b9d0a61d54db17f588e5af91d4e",
+          "coexistence/framework/scenario.json": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+          "plan.json": "18d940599a6f68ce1f98ca06a84ff0417595d513cd8fb2ba85842f8c26f6c750",
+          "private/host-bootstrap.json": "878d23e79aa616c2d52d85f377aebae8cbac5edbcf45c8dbf5832de471433c10",
+          "sdk-route-summary.json": "c2225b3cd6e4020d2df406e86441405b8b58c1e2d31734a2b73219ad91b45350"
+        }
+      }
+    ],
+    "source_start_verified": [
+      true,
+      false
+    ],
+    "hit_totals": [
+      153,
+      153
+    ],
+    "sdk_exit_assessment": "sdk_shutdown_warning",
+    "derived": [
+      {
+        "case": "baseline",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "missing_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "overflow-pid",
+        "reason": "wrong_execution",
+        "capture_receipt_error": "missing_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "4a2316f3f463a1d0558c9670cc31cc322e63b5d2aab4238dcb249a52737a7779",
+          "sdk-route-summary.json": "d502cfd624804b8d7e653512d91c819031f4da7f4cc38f321a84c0b4b4bd6cf1"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "overflow-birth",
+        "reason": "wrong_execution",
+        "capture_receipt_error": "missing_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "bb7b63e1c8bec15defcd360cfa41ea9131bb0c6d7b7c9618b73f4aa7daef265d",
+          "sdk-route-summary.json": "92f5771fcf8f072f81c30c15b6f1cd0ab3c667e6b9e5a65a86d1aa054568ed5f"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "overflow-string-birth",
+        "reason": "wrong_execution",
+        "capture_receipt_error": "missing_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "06c332ce54625b73fcee8fd502949df719e3688d011b9476429e32b8f74b695c",
+          "sdk-route-summary.json": "db799a1035e945a3a9da07e914d360226d603b82be6f566a553c4d48f5b017e6"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "upper-bound",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "missing_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "8e71ae727e81fcef6802f79fac4f432a0c8951dacd52fbd45b42a3eeec9318fa",
+          "sdk-route-summary.json": "5339d2e91c579e4ad5fa01cf05f3da65c9e7c48bba1bf4b3f9563119bec9b8d7"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "empty-run",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "invalid_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "eea060b96035d42129908a268a5ac4b78ed9164eb634a7610c26e07be5836609"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "malformed-run",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "invalid_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "449c887310e8a0de3f7e6aac7db686125db2f9ac18d0c05fe99e5deb5b296ad4"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "noncanonical-run",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "invalid_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "b17fcfaf6349e9c9e331114a9b1651148f65488f7108f763889dff35a267f19d"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "empty-digest",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "invalid_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "34b0d4c9c2ddbdc719f3ea1b2ab86b1ad8c553981683f2c5e9fab6607e0b4bf7"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "short-digest",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "invalid_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "e3a21dd6ed13c8625697b622255b2bd60f5d7f7d94932203f1801d7ed9e09f5e"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "nonhex-digest",
+        "reason": "startup_timeout",
+        "capture_receipt_error": "invalid_capture_receipt",
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "71c51916ee40d94c2e6c578e90917ea7ed87f92231c8cb949b8e6da1a7581f59"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "different-valid-run",
+        "reason": "wrong_run_identity",
+        "capture_receipt_error": null,
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "3c130a731e5af18f179f495248b1b840e6407d1c87fd81b5c204155a69fc0ae8"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "different-valid-digest",
+        "reason": "evidence_binding",
+        "capture_receipt_error": null,
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "7ce38854684f8fdbec98af6c9d1f4468cecb32f69a9f7f23de8055d0eab1150a"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "different-uppercase-digest",
+        "reason": "evidence_binding",
+        "capture_receipt_error": null,
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "62cf062e4faa1f4f40acf8232855d7185be41930fc46b06e6f367c32534b418f"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      },
+      {
+        "case": "valid-capture",
+        "reason": "startup_timeout",
+        "capture_receipt_error": null,
+        "input_sha256": {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30",
+          "coexistence-result.json": "9f9ca107895319d6dccfb7e42f389a82e29c00a50848e57efb3aaadf8eb76715"
+        },
+        "raw_outcome": {
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "child_exit_codes": [],
+          "sdk_runtime_ready": false,
+          "sdk_error_type": "OperationCancelledError",
+          "capture_error_type": null
+        }
+      }
+    ],
+    "derived_verification": "evaluate_attempt and aggregate on private copies of the three original 044b2a55 receipts. Fifteen controls assert reason, first_failure, invalid_capture_receipt, raw root exit and input digests.",
+    "original_files_rehashed_unchanged": 105,
+    "original_file_check_scope": "105 retained JSON/JSONL files and seal/request, rehashed before and after derived verification. The historical CLI output was also revalidated against current tool/request and each consumed evidence digest.",
+    "harness_initial_failure": "The historical CLI returned its expected exit 1 and published the five correct classifications. A subsequent private helper assertion used nonexistent round.final.a instead of round.damage and raised KeyError. Corrected the assertion and verified the same immutable CLI output by tool/request/evidence hashes before finishing the derived controls; initial result/stdout/stderr retained.",
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "lossless_exit_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "change_control": {
+      "boundary": "Existing offline acceptance coordinator and process identity helper; no runtime, production amount, ACK or scenario changes.",
+      "invariant": "Identity must fit Windows native types; malformed optional evidence cannot overwrite a bound real startup failure. A valid mismatch remains a refusal.",
+      "durable_owners": [
+        "tests/test_ark41_offline.py",
+        "docs/native-pc-player-test-guide.md",
+        "acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json"
+      ],
+      "self_review": "Reviewed tests first and checked correctness, readability, existing ownership, input validation and bounded processing. No additional blocking findings. Independent Review Loop remains required."
+    },
+    "evidence_sha256": {
+      "before.xml": "55e05f027bbd37dd786cb6e222cbbf09f4bed218da00bb8d50cc1697d903ecaf",
+      "committed-focused.xml": "5b42736e550218ee25825d6837f49778204ca3456123875147b79adb61f5273a",
+      "regression.xml": "225a67b242e65a5e5d30266cd0cdebee80258e47309dfc1e100e9d620c7c60ea",
+      "mutation.xml": "5eaed154362bde7214ba80d4039241f376134c8977122d2940169f5d3ba85e9f",
+      "retained-summary.json": "4f85507811c9f1ffcd641d8120b9791f68617185d1d389f84a8426febbc58f38",
+      "retained/result.json": "11c45a6f6b8f83d4d1a18e23170edfe0ef1f44481a8386dd0d6ef3ad6b66a6f6"
+    }
   }
 }
