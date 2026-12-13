@@ -184,7 +184,7 @@ inline bool record_reads(const CompiledPlan& base,Phase phase,const Context& con
         scope=config->scope.get();
     }
     const InvocationState* parent=nullptr;
-    if(base.parent_checkpoint_fields)for(unsigned i=0;i<lane.depth;++i) {
+    if(base.needs_parent(phase))for(unsigned i=0;i<lane.depth;++i) {
         const auto& current=lane.calls[i];
         if(!current.apply_modifier || current.id==h.invocation)continue;
         if(parent || !(current.context.args_valid&2u))return false;
@@ -246,7 +246,7 @@ inline bool restore_reads(const CompiledPlan& base,const CaptureConfiguration* c
     context.globals=base.globals;context.globals_valid=base.globals_valid;
     context.invocation_id=h.invocation;context.parent_invocation_id=h.parent;
     if(h.parent_checkpoint_count) {
-        if(!base.parent_checkpoint_fields || size<8)return false;
+        if(!base.needs_parent(h.phase) || size<8)return false;
         std::memcpy(&context.parent_refs[1],data,8);context.parent_valid=2;
         cursor.ptr+=8;cursor.remaining-=8;
     }
@@ -498,7 +498,7 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
             std::memcpy(&invocation->hp_before,before,8);invocation->hp_before_valid=true;
         }
     }
-    if (lane && base.parent_checkpoint_fields) {
+    if (lane && base.needs_parent(phase)) {
         for (unsigned i=0;i<lane->depth;++i) {
             const auto& parent=lane->calls[i];
             if (!parent.apply_modifier || parent.id==header.invocation) continue;

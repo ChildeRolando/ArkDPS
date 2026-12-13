@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
     ('damage_demand_semantics.js', 'damage_demand_owned_semantics'),
     ('damage_demand_owned_trace.js', 'missingParentRejected'),
     ('damage_demand_branches.js', 'strict_damage_demand_branches'),
+    ('damage_demand_unit_parent.js', 'unit_entry_parent_replay'),
 ])
 def test_capture_demand_source_contracts(fixture, marker):
     if not shutil.which('node'):
@@ -44,6 +45,8 @@ def test_owned_modifier_source_contract(tmp_path, source_reference):
         assert read(mod + 8, 4) == read(source + 0x18, 4) == 301
         assert read(source + 0x10) != 0
     plans = {h['name']: h['plan'] for h in world['hooks']}
+    assert {name: plan['parent_checkpoint_edges'] for name, plan in plans.items()
+            if 'parent_checkpoint_edges' in plan} == ({'Unit.OnTakeDamage': 'leave'} if source_reference else {})
     for hook in ('Entity.ApplyModifier', 'Entity.OnAfterOutputDamage', 'Unit.OnTakeDamage'):
         plan = plans[hook]
         for phase in ('entry', 'leave'):

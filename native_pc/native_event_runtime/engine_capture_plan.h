@@ -98,6 +98,10 @@ struct CompiledPlan {
     std::array<std::uint16_t,14> terminal_retained_fields{};
     bool terminal_destroy=false;
     bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false, modifier_profile=false;
+    bool parent_leave_only=false;
+    bool needs_parent(Phase phase) const noexcept {
+        return parent_checkpoint_fields && (!parent_leave_only || phase==Phase::leave);
+    }
     bool block_execute=false, buff_identity_demand=false, raw_profile=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
@@ -566,6 +570,20 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         throw std::runtime_error("shield resource modes lack the exact Execute Snapshot");
     const bool finish_callback=profile=="lifecycle"&&(hook_name=="Enemy.OnFinish"||hook_name=="Entity.OnFinish");
     const bool target_callback=hook_name=="Unit.OnTakeDamage"||hook_name=="Entity.OnTakeDamage";
+    if(source.contains("parent_checkpoint_edges")) {
+        if(source.at("parent_checkpoint_edges")!="leave" || profile!="modifier" || hook_name!="Unit.OnTakeDamage"
+                || required_mask!=70u || !result.parent_checkpoint_fields)
+            throw std::runtime_error("unsupported parent checkpoint edges");
+        unsigned source_edges=0;
+        for(unsigned i=0;i<result.plan->field_count;++i) {
+            const auto& field=result.plan->fields[i];
+            if(field.phase==Phase::checkpoint && (field.required || field.root!=Root::parent_ref || field.root_index!=1))
+                throw std::runtime_error("cannot omit required or unrelated checkpoints");
+            if(result.simple_source(field))source_edges|=field.phase==Phase::entry?1u:2u;
+        }
+        if(source_edges!=3)throw std::runtime_error("missing paired source reference");
+        result.parent_leave_only=true;
+    }
     const bool shield_callback=profile=="shield"&&(hook_name=="BlockDamage._AssignDynamicVar"||hook_name=="BlockDamage.Execute");
     if(consumer_edges && !((profile=="buff"&&hook_name=="Buff.OnTakeDamage")
             ||(profile=="modifier"&&target_callback)||shield_callback||(profile=="formula"&&

@@ -166,7 +166,28 @@ int main(int argc,char** argv)try{
         ++raw_cases;
     };
     for(const char* name:{"Entity.ApplyModifier","Unit.OnTakeDamage"}) {
-        auto plan=make(contract(world,name));registry.intern(plan);
+        auto source=contract(world,name);
+        auto plan=make(source);registry.intern(plan);
+        const bool narrow=std::string(name)=="Unit.OnTakeDamage" && plan.plan->projection_count==2;
+        check(plan.parent_leave_only==narrow,"wrong parent edge contract");
+        auto reject=[&](const J& candidate){
+            try{make(candidate);}catch(const std::exception&){return;}
+            throw std::runtime_error("unsafe parent edge contract");
+        };
+        if(!narrow){
+            source["parent_checkpoint_edges"]="leave";
+            reject(source);
+        }else{
+            auto other=source;
+            other["parent_checkpoint_edges"]="entry";
+            reject(other);
+            other=source;
+            for(auto& field:other["fields"])if(field["phase"]=="checkpoint"){field["required"]=true;break;}
+            reject(other);
+            other=source;
+            other.erase("parent_checkpoint_edges");
+            check(make(other).needs_parent(Phase::entry),"legacy plan lost parent");
+        }
         check(plan.ordinary.ready && plan.ordinary.parents.end,"modifier not lowered");
         auto context=ctx;
         context.args[0]=context.entry_refs[0]=plan_address(world.at("labels").at("target"));
@@ -186,7 +207,8 @@ int main(int argc,char** argv)try{
             restore(plan,header,record&&!publication);
             check(snap.finalized && trace.count==snap.read_count && trace.count<trace.calls.size()
                 && trace.count>=fail_at,"invalid read trace");
-            check(header.parent_checkpoint_count==1 && lane->parent_checkpoints[0].invocation==owner.id,"lost parent");
+            if(plan.parent_leave_only && phase==Phase::entry)check(!header.parent_checkpoint_count,"unexpected entry parent");
+            else check(header.parent_checkpoint_count==1 && lane->parent_checkpoints[0].invocation==owner.id,"lost parent");
             if(mutate_at) {
                 check(trace.changed_address && snap.error==Error::ok,"optional source close did not run");
                 check(std::any_of(snap.fields.begin(),snap.fields.begin()+snap.field_count,[&](const auto& field){
@@ -239,6 +261,27 @@ int main(int argc,char** argv)try{
             }
         }
         if(plan.plan->projection_count==2) {
+            if(narrow) {
+                // An entry never borrows a parent's body, even under re-entry.
+                // The leave still records each open Apply, including aliases.
+                const auto single=trial(Phase::entry,true,false,0,true);
+                plan.parent_leave_only=false;
+                const auto old=trial(Phase::entry,true,false,0,true);
+                plan.parent_leave_only=true;
+                check(std::get<0>(single)<std::get<0>(old),"did not omit the entry checkpoint");
+                result["entry_saved_reads"]=std::get<0>(old)-std::get<0>(single);
+                lane->depth=3;
+                auto& nested=lane->calls[2];
+                nested.apply_modifier=true;nested.id=3;nested.context=owner.context;
+                check(trial(Phase::entry,true,false,0,true)==single,"nested entry changed evidence");
+                auto header=h;header.phase=Phase::leave;header.depth=3;
+                header.args=context.args;header.arg_mask=plan.plan->arg_mask;
+                capture_scope_point(plan,Phase::leave,context,config,Heap::read,&heap,snap,header,lane.get(),false,true);
+                check(header.parent_checkpoint_count==2 && !header.descriptor_version
+                    && lane->parent_checkpoints[0].invocation==1 && lane->parent_checkpoints[1].invocation==3,
+                    "missing nested leave checkpoints");
+                lane->depth=2;nested.apply_modifier=false;
+            }
             plan.plan->projections[1].local_fail_boundary=true;
             plan.prepare_ordinary_layout();
             check(!plan.ordinary.recordable,"dynamic source field accepted");

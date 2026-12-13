@@ -52,5 +52,8 @@ def test_owned_buff_demand(tmp_path):
     source = exercise()
     assert data['source_guard_cases'] == 0
     assert source['source_guard_cases'] == 2 * 2 * 3
+    # This fixture has one parent with complete nonempty identity strings.
+    assert source['entry_saved_reads'] == 37
+    assert 'entry_saved_reads' not in data
     assert source['modifier_equivalence_cases'] > data['modifier_equivalence_cases']
     assert source['ordered_cases'] > data['ordered_cases']

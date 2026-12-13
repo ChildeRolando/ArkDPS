@@ -1171,6 +1171,11 @@ function nativeCapturePlan(name,address,metadata){
   metadata:{classes:metadata.classes,skill_offsets:metadata.skill_offsets,attack_type_offset:metadata.attack_type_offset},
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy&&!total?{buff_identity_demand:1}:{}),
+  // beginTargetSettlement reads the current receiver and modifier. Only
+  // finishTargetSettlement reopens an Apply lease against its parent.
+  ...(normalized==='Unit.OnTakeDamage'&&consumerEdges&&sourceReference&&!total&&
+      globalThis.arkdpsTraceHpContext!==true&&globalThis.arkdpsAtomicDiagnostics!==true?
+      {parent_checkpoint_edges:'leave'}:{}),
   ...(normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy?{shield_resource_modes:true}:{}),
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
   ...(profile!=='diagnostic_observer'&&profile!=='support_observer'&&metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
