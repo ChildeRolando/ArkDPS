@@ -83,5 +83,31 @@ int main() {
     assert(VirtualProtect(region,size,PAGE_NOACCESS,&old));
     assert(!read(left,1)&&!point.previous[bucket(left)]&&read(right,1));
     assert(VirtualFree(region,0,MEM_RELEASE));
+    // Owned entry frame with the return word and arguments in different
+    // positions. Approve neither a second page nor a later entry by accident.
+    auto* words=static_cast<std::uint64_t*>(VirtualAlloc(nullptr,2*size,
+        MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(words);
+    words[0]=reinterpret_cast<std::uintptr_t>(words+511);
+    words[511]=53;words[512]=54;words[516]=55;
+    EntryWords entry(words[0]);
+    std::uint64_t value=0;
+    assert(entry.read(0,value)&&value==53);
+    words[511]=73;
+    assert(entry.read(0,value)&&value==73);
+    assert(entry.read(8,value)&&value==54);
+    assert(entry.read(40,value)&&value==55);
+    assert(VirtualProtect(words+512,size,PAGE_READWRITE|PAGE_GUARD,&old));
+    MEMORY_BASIC_INFORMATION info{};
+    EntryWords next(words[0]);
+    assert(!next.read(40,value));
+    assert(VirtualQuery(words+512,&info,sizeof info) && info.Protect==(PAGE_READWRITE|PAGE_GUARD));
+    assert(VirtualProtect(words+512,size,PAGE_NOACCESS,&old));
+    assert(!entry.read(40,value));
+    words[0]+=4;
+    assert(!EntryWords(words[0]).read(0,value)); // Straddles a page boundary.
+    words[0]=UINTPTR_MAX-7;
+    assert(!EntryWords(words[0]).read(0,value) && !EntryWords(words[0]).read(40,value));
+    assert(VirtualFree(words,0,MEM_RELEASE));
     std::puts("guarded reads preserve live values and fail closed");
 }

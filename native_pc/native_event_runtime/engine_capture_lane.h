@@ -886,4 +886,41 @@ private:
     }
 };
 #endif
+
+// The entry frame itself supplies one observation: reading its stack member
+// already accessed that page. Reuse it only for words on this same entry.
+// Never borrow a page from a caller, an earlier callback or a return.
+class EntryWords {
+public:
+    explicit EntryWords(const std::uint64_t& slot) noexcept : stack_(slot) {
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+        observed_=reinterpret_cast<std::uintptr_t>(&slot)>>12;
+#endif
+    }
+    bool read(std::size_t offset,std::uint64_t& word) noexcept {
+        if(!stack_ || stack_>UINTPTR_MAX-offset)return false;
+        const auto address=stack_+offset;
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+        if(address>=65536 && address<=UINTPTR_MAX-sizeof word &&
+                (address&4095)<=4096-sizeof word) {
+            const auto page=address>>12;
+            if(observed_==page) {
+                if(arkdps_observed_page_copy(&word,reinterpret_cast<const void*>(address),sizeof word))
+                    return true;
+                observed_=0;
+                return false;
+            }
+            if(!capture_read(nullptr,address,&word,sizeof word))return false;
+            observed_=page;
+            return true;
+        }
+#endif
+        return capture_read(nullptr,address,&word,sizeof word);
+    }
+private:
+    std::uint64_t stack_;
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+    std::uintptr_t observed_;
+#endif
+};
 } // namespace arkdps::capture

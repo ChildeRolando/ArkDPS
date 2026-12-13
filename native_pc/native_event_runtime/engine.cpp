@@ -2684,9 +2684,10 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     const auto& plan=hook->capture_plan;
     // A planned HP opening never dispatches a JS receiver, even if a later
     // leave claims a publication. Keep the ABI read for every other opening.
+    EntryWords words(frame->stack);
     const auto read_return=[&]() noexcept {
         callback_timer.stack_read();
-        if(capture_read(nullptr,frame->stack,&call.return_address,sizeof call.return_address))return true;
+        if(words.read(0,call.return_address))return true;
         lanes.poison(LaneFault::entry_unavailable);return false;
     };
     const bool root_hp=snapshot_hp_root(plan,lane->depth+1) && !plan.entry_root_count;
@@ -2706,7 +2707,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
             if (index<4) context.args[index]=gp[index];
             else {
                 callback_timer.stack_read();
-                if (!capture_read(nullptr,frame->stack+40+(index-4)*8,&context.args[index],8)) {
+                if (!words.read(40+(index-4)*8,context.args[index])) {
                     lanes.poison(LaneFault::entry_unavailable); return hook->original;
                 }
             }
