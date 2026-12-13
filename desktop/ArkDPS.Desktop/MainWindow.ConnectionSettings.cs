@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -69,6 +72,69 @@ public partial class MainWindow
         field.Focus();
     }
 
+    private sealed record LauncherChoice(string Folder)
+    {
+        public string Name => Path.GetFileName(Folder).ToLowerInvariant() switch
+        {
+            "hypergryph launcher" => "鹰角启动器",
+            "arknights bilibili" => "B 站启动器",
+            _ => Path.GetFileName(Folder)
+        };
+
+        public override string ToString() => Name + " " + Folder;
+    }
+
+    internal Func<CancellationToken,IReadOnlyList<string>> FindLaunchers { get; init; } = NativeLauncherDiscovery.FindInstalled;
+    private CancellationTokenSource? launcherSearch;
+
+    private void ClearLauncherChoices()
+    {
+        launcherSearch?.Cancel();
+        if(LauncherChoices==null) return;
+        LauncherChoices.ItemsSource=null;
+        LauncherChoices.Visibility=Visibility.Collapsed;
+    }
+
+    private async void DetectLaunchersIfNeeded()
+    {
+        if(route!="settings" || savedConnection==null || submittingConnection || SelectedConnectionPlatform!="native_pc" ||
+           !string.IsNullOrWhiteSpace(NativeGameRoot.Text) || LauncherChoices.Visibility==Visibility.Visible ||
+           launcherSearch is {IsCancellationRequested:false}) return;
+
+        using var search=new CancellationTokenSource();
+        launcherSearch=search;
+        GameDirectoryFeedback.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
+        GameDirectoryFeedback.Text="正在自动检测安装路径…";
+        try
+        {
+            var found=await Task.Run(()=>FindLaunchers(search.Token),search.Token);
+            if(search.IsCancellationRequested || closingRequested || quitting) return;
+            if(found.Count==0)
+                GameDirectoryFeedback.Text="未自动找到启动器，请点「选择文件夹」。";
+            else if(found.Count==1)
+                SetGameFolder(found[0]);
+            else
+            {
+                GameDirectoryFeedback.SetResourceReference(TextBlock.ForegroundProperty,"Ink");
+                GameDirectoryFeedback.Text="检测到多个启动器，请选择一个。";
+                LauncherChoices.ItemsSource=found.Select(folder=>new LauncherChoice(folder)).ToArray();
+                LauncherChoices.Visibility=Visibility.Visible;
+            }
+        }
+        catch(OperationCanceledException) when(search.IsCancellationRequested) { }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {
+            if(!search.IsCancellationRequested)
+                GameDirectoryFeedback.Text="无法自动检测安装路径，请点「选择文件夹」。";
+        }
+        finally { if(launcherSearch==search) launcherSearch=null; }
+    }
+
+    private void ChooseLauncher(object sender,SelectionChangedEventArgs e)
+    {
+        if(LauncherChoices.SelectedItem is LauncherChoice choice) SetGameFolder(choice.Folder);
+    }
+
     private CancellationTokenSource? directorySearch;
     private NativeGameDirectory checkedDirectory;
     private bool fillingGameDirectory;
@@ -76,6 +142,8 @@ public partial class MainWindow
     private void GameDirectoryEdited(object sender,TextChangedEventArgs e)
     {
         if(fillingGameDirectory) return;
+        if(LauncherChoices?.SelectedItem is not LauncherChoice choice || choice.Folder!=NativeGameRoot.Text)
+            ClearLauncherChoices();
         ScheduleDirectoryCheck();
         ConnectionEdited();
     }

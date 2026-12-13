@@ -752,8 +752,10 @@ public partial class MainWindow : Window
     private void ConnectionPlatformChanged(object sender,SelectionChangedEventArgs e)
     {
         ConnectionFormChanged();
+        ClearLauncherChoices();
         ScheduleDirectoryCheck();
         ConnectionEdited();
+        DetectLaunchersIfNeeded();
     }
     private void ConnectionAdbChanged(object sender,TextChangedEventArgs e)
     {
@@ -1286,6 +1288,8 @@ public partial class MainWindow : Window
         EnemyPageScroll.Visibility=page=="enemies" ? Visibility.Visible : Visibility.Collapsed;
         MultiplayerPage.Visibility=page=="multiplayer" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility=page=="settings" ? Visibility.Visible : Visibility.Collapsed;
+        if(page=="settings") DetectLaunchersIfNeeded();
+        else launcherSearch?.Cancel();
         bool live=page=="live";
         SubpageHeader.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         RefreshConnectionReminder();
@@ -1805,6 +1809,19 @@ public partial class MainWindow : Window
             ShowConnectionIssue("请勾选「自动检测模拟器」，或填入端口地址。",Serial);
             return;
         }
+        if(SelectedConnectionPlatform=="native_pc" && string.IsNullOrWhiteSpace(NativeGameRoot.Text))
+        {
+            if(launcherSearch is {IsCancellationRequested:false})
+            {
+                ApplyFeedback.Text="请先确认安装路径，再点「应用设置并重连」。";
+                return;
+            }
+            if(LauncherChoices.Visibility==Visibility.Visible)
+            {
+                ShowConnectionIssue("请选择一个启动器，或点「选择文件夹」。",LauncherChoices);
+                return;
+            }
+        }
         submittingConnection=true;
         ConnectionFields.IsEnabled=ApplyConnectionButton.IsEnabled=UndoConnectionButton.IsEnabled=false;
         ApplyFeedback.Text="正在检查连接设置…";
@@ -1836,6 +1853,7 @@ public partial class MainWindow : Window
             if(applied)
             {
                 savedConnection=CurrentConnection;
+                ClearLauncherChoices();
                 ApplyFeedback.Text="已应用设置。请按下方「当前状态」的提示操作。";
                 RefreshConnectionReminder();
                 ConnectionObserverStatus.BringIntoView();
@@ -1901,6 +1919,7 @@ public partial class MainWindow : Window
     internal async Task Quit(int code=0,bool forUpdate=false)
     {
         if(quitting || closingRequested || (updateShutdownPreparing && !forUpdate))return;closingRequested=true;
+        launcherSearch?.Cancel();
         directorySearch?.Cancel();
         RequestStackCaptureStop();
         StopGameFpsStatus();

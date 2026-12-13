@@ -529,6 +529,28 @@
             <Button Grid.Column="1" Content="选择文件夹" Click="ChooseNativeGameRoot" Margin="8,0,0,0"/>
            </Grid>
            <TextBlock x:Name="GameDirectoryFeedback" TextWrapping="Wrap" FontSize="13" LineHeight="20" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+           <ListBox x:Name="LauncherChoices" Visibility="Collapsed" MaxHeight="156" Margin="0,4,0,0" SelectedValuePath="Folder"
+                    SelectionChanged="ChooseLauncher" AutomationProperties.Name="选择启动器" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+             <DataTemplate>
+              <DockPanel Margin="4,5" ToolTip="{Binding Folder}">
+               <Grid Width="14" Height="14" VerticalAlignment="Top" Margin="0,3,9,0">
+                <Ellipse Stroke="{DynamicResource Ink}"/>
+                <Ellipse x:Name="SelectedDot" Fill="{DynamicResource Ink}" Margin="3" Visibility="Collapsed"/>
+               </Grid>
+               <StackPanel>
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Folder}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+               </StackPanel>
+              </DockPanel>
+              <DataTemplate.Triggers>
+               <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                <Setter TargetName="SelectedDot" Property="Visibility" Value="Visible"/>
+               </DataTrigger>
+              </DataTemplate.Triggers>
+             </DataTemplate>
+            </ListBox.ItemTemplate>
+           </ListBox>
            <ListBox x:Name="GameDirectoryChoices" Visibility="Collapsed" MaxHeight="152" Margin="0,4,0,0"
                     SelectionChanged="ChooseGameInstallation" AutomationProperties.Name="选择游戏目录" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>

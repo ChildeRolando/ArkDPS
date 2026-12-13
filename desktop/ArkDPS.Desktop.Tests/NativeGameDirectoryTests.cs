@@ -71,9 +71,63 @@ internal static class NativeGameDirectoryTests
                 throw new InvalidOperationException("cancelled discovery should not return a candidate");
             }
             catch(OperationCanceledException) { passed++; }
+            CheckLauncherDiscovery(temporary, Check);
             Console.WriteLine($"PASS_NATIVE_GAME_DIRECTORY {passed} assertions (headless)");
         }
         finally { temporary.Delete(recursive: true); }
+    }
+
+    private static void CheckLauncherDiscovery(DirectoryInfo temporary, Action<bool, string> check)
+    {
+        static string Launcher(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "Launcher.exe"), "");
+            return folder;
+        }
+
+        var first = temporary.CreateSubdirectory("first-drive");
+        var second = temporary.CreateSubdirectory("second-drive");
+        string programs = first.CreateSubdirectory("Program Files").FullName;
+        string games = second.CreateSubdirectory("games").FullName;
+        string official = Launcher(Path.Combine(first.FullName, "Hypergryph Launcher"));
+        string bundled = Launcher(Path.Combine(official, "1.6.0"));
+        string bili = Launcher(Path.Combine(games, "ArKnIgHtS bilibili"));
+        string defaultInstall = Launcher(Path.Combine(programs, "Publisher", "Client HYPERGRYPH"));
+        string nested = Launcher(Path.Combine(games, "My Arknights Library", "release", "CN"));
+        string unrelated = Launcher(Path.Combine(games, "Another game"));
+        string deepName = Launcher(Path.Combine(games, "archive", "Hypergryph"));
+        string deepExe = Launcher(Path.Combine(games, "Arknights backup", "one", "two", "three"));
+        string noLauncher = Directory.CreateDirectory(Path.Combine(games, "Hypergryph downloads")).FullName;
+        File.WriteAllText(Path.Combine(noLauncher, "Launcher.exe.bak"), "");
+        File.WriteAllText(Path.Combine(noLauncher, "Arknights.exe"), "");
+
+        var drives = new[] { first.FullName, second.FullName };
+        var fromDrives = NativeLauncherDiscovery.Find(Array.Empty<string>(), drives);
+        check(fromDrives.Contains(official) && !fromDrives.Contains(bundled),
+            "a top-level launcher hides its internal versioned launcher");
+        check(fromDrives.Contains(bili) && !NativeGameDirectory.Check(bili).IsValid,
+            "a second drive's mixed-case launcher is a candidate even before game installation");
+        check(fromDrives.Contains(nested), "launcher lookup reaches two levels under a matching name");
+        check(!fromDrives.Contains(noLauncher) && !fromDrives.Contains(unrelated),
+            "both a matching folder and Launcher.exe are required");
+        check(!fromDrives.Contains(defaultInstall) && !fromDrives.Contains(deepName) && !fromDrives.Contains(deepExe),
+            "both folder-name discovery and launcher lookup are shallow");
+
+        // The default install parent starts its own depth budget even when it is on a scanned drive.
+        var candidates = NativeLauncherDiscovery.Find(
+            new[] { Path.Combine(first.FullName, "missing"), programs, games, games + Path.DirectorySeparatorChar }, drives);
+        check(candidates.Contains(defaultInstall), "missing roots do not prevent checking default install locations");
+        check(candidates.Count(path => path.Equals(bili, StringComparison.OrdinalIgnoreCase)) == 1 &&
+              candidates.Count(path => path.Equals(nested, StringComparison.OrdinalIgnoreCase)) == 1,
+            "overlapping default and drive searches list each installation once");
+        bool cancelled = false;
+        try
+        {
+            NativeLauncherDiscovery.Find(new[] { programs }, drives, new CancellationToken(true));
+        }
+        catch (OperationCanceledException) { cancelled = true; }
+        check(cancelled, "cancelling the launcher search stops discovery");
     }
 
     private static void AddData(string folder)

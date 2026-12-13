@@ -65,7 +65,19 @@ internal static class OnboardingTests
         var root = temp.FullName;
         var oldStateDirectory=App.StateDirectory;
         App.StateDirectory=root;
-        var window = new MainWindow();
+        int scans=0;
+        var window = new MainWindow
+        {
+            FindLaunchers = stop =>
+            {
+                Interlocked.Increment(ref scans);
+                return NativeLauncherDiscovery.Find(Array.Empty<string>(),new[]{root},stop);
+            }
+        };
+        static async Task WaitFor(Func<bool> ready)
+        {
+            for(int i=0;i<100 && !ready();i++) await Task.Delay(25);
+        }
         var type = typeof(MainWindow);
         var output = Environment.GetEnvironmentVariable("ARKDPS_ONBOARDING_EVIDENCE_DIR");
         void Invoke(string name, params object[] args) => type.GetMethod(name, Private)!.Invoke(window, args);
@@ -88,7 +100,7 @@ internal static class OnboardingTests
             new[] { "--offline", "--state-dir", root }, root);
         try
         {
-            string launcher = temp.CreateSubdirectory("鹰角启动器").FullName;
+            string launcher = temp.CreateSubdirectory(@"games\Hypergryph Launcher").FullName;
             string game = Path.Combine(launcher, "games", "Arknights");
             var data = Directory.CreateDirectory(Path.Combine(game, "Arknights_Data", "il2cpp_data", "Metadata"));
             foreach (string file in new[] { Path.Combine(game, "Arknights.exe"), Path.Combine(game, "GameAssembly.dll"),
@@ -141,6 +153,7 @@ internal static class OnboardingTests
                       !File.Exists(Path.Combine(root,"connection.json")), "multiple devices require a deliberate choice");
                 Render("mumu");
                 await window.Navigate("live");
+                Check(scans==0, "MuMu and the live dashboard do not start drive detection");
                 window.ChooseOtherPlatform.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(window.ConnectionPlatform.SelectedIndex==1 && window.SettingsPage.Visibility==Visibility.Visible &&
                       window.PreviousSettingsHint.Visibility==Visibility.Visible && window.ConnectionObserverStatus.Visibility==Visibility.Collapsed &&
@@ -149,18 +162,62 @@ internal static class OnboardingTests
                     .SelectMany(row => row.Children.OfType<Button>()).ToArray();
                 Check(pickers.Length == 1 && pickers[0].Content as string == "选择文件夹",
                       "PC installation offers a single folder picker");
+                await WaitFor(()=>window.GameDirectoryFeedback.Text.Contains("未自动找到"));
+                Check(scans==1 && window.GameDirectoryFeedback.Text.Contains("选择文件夹") &&
+                      window.NativeGameRoot.Text.Length==0, "no launcher offers manual selection");
                 await Apply();
                 Check(window.GameDirectoryFeedback.Text.Contains("选择文件夹") &&
                       !File.Exists(Path.Combine(root,"connection.json")), "missing path points to the visible button");
+                File.WriteAllText(Path.Combine(launcher,"Launcher.exe"),"");
+                window.ConnectionPlatform.SelectedIndex=0;
+                window.ConnectionPlatform.SelectedIndex=1;
+                await WaitFor(()=>window.NativeGameRoot.Text==game);
+                Check(scans==2 && window.NativeGameRoot.Text==game && window.LauncherChoices.Visibility==Visibility.Collapsed &&
+                      !File.Exists(Path.Combine(root,"connection.json")), "one detected launcher fills the draft only");
+                Render("autodetected");
+                var bili = temp.CreateSubdirectory(@"games\Arknights bilibili").FullName;
+                File.WriteAllText(Path.Combine(bili,"Launcher.exe"),"");
+                await window.Navigate("live");
+                await window.Navigate("settings");
+                Check(scans==2 && window.NativeGameRoot.Text==game &&
+                      !window.GameDirectoryFeedback.Text.Contains("正在自动检测"), "never rescan over a configured path");
+                window.NativeGameRoot.Clear();
+                window.ConnectionPlatform.SelectedIndex=0;
+                window.ConnectionPlatform.SelectedIndex=1;
+                await WaitFor(()=>window.LauncherChoices.Visibility==Visibility.Visible);
+                Check(scans==3 && window.LauncherChoices.Items.Count==2 && window.LauncherChoices.SelectedItem==null &&
+                      window.NativeGameRoot.Text.Length==0, "two launchers require an explicit choice");
+                Check(window.LauncherChoices.Items.Cast<object>().Any(item=>item.ToString()!.StartsWith("鹰角启动器")) &&
+                      window.LauncherChoices.Items.Cast<object>().Any(item=>item.ToString()!.StartsWith("B 站启动器")),
+                      "standard folder names get distinct launcher labels");
+                Render("launchers");
+                Render("launchers-small",560,540);
+                await Apply();
+                Check(window.ApplyFeedback.Text.Contains("请选择一个启动器") && !File.Exists(Path.Combine(root,"connection.json")),
+                      "applying without a choice preserves both launcher candidates");
+                window.LauncherChoices.SelectedValue=bili;
+                await Apply();
+                Check(window.GameDirectoryFeedback.Text.Contains("未找到") && window.LauncherChoices.Items.Count==2 &&
+                      !File.Exists(Path.Combine(root,"connection.json")), "launcher without a game is not saved");
+                window.LauncherChoices.SelectedValue=launcher;
+                await WaitFor(()=>window.NativeGameRoot.Text==game);
+                Check(window.NativeGameRoot.Text==game && window.LauncherChoices.SelectedValue as string==launcher &&
+                      window.LauncherChoices.Visibility==Visibility.Visible, "selecting another launcher resolves its game folder");
+                Render("selected-launcher");
+                window.NativeGameRoot.Clear();
+                window.ConnectionPlatform.SelectedIndex=0;
+                window.ConnectionPlatform.SelectedIndex=1;
                 window.NativeGameRoot.Text=temp.CreateSubdirectory("unrelated").FullName;
                 await Apply();
                 Check(window.GameDirectoryFeedback.Text.Contains("未找到") &&
                       window.State.Get("connection_config").Text("platform")=="mumu" &&
                       !File.Exists(Path.Combine(root,"connection.json")), "unrelated folder cannot replace a working profile");
+                Check(window.LauncherChoices.Visibility==Visibility.Collapsed && window.NativeGameRoot.Text.EndsWith("unrelated"),
+                      "manual input supersedes an in-flight launcher search");
                 Render("wrong-folder");
                 Render("wrong-folder-small",560,540);
                 Invoke("SetGameFolder",launcher);
-                for(int i=0;i<50 && window.NativeGameRoot.Text!=game;i++) await Task.Delay(50);
+                await WaitFor(()=>window.NativeGameRoot.Text==game);
                 Check(window.NativeGameRoot.Text==game && window.GameDirectoryChoices.Visibility==Visibility.Collapsed &&
                       window.GameDirectoryFeedback.Text.Contains("已识别") && !File.Exists(Path.Combine(root,"connection.json")),
                       "automatic discovery fills the draft without submitting");
@@ -284,6 +341,7 @@ internal static class OnboardingTests
         }
         finally
         {
+            (type.GetField("launcherSearch",Private)!.GetValue(window) as CancellationTokenSource)?.Cancel();
             (type.GetField("directorySearch",Private)!.GetValue(window) as CancellationTokenSource)?.Cancel();
             type.GetField("quitting", Private)!.SetValue(window,true);
             window.Close();
