@@ -2694,5 +2694,215 @@
       "cli-after_first_time_reversal/result.json": "4ac8a72f9f0904abaedcbd50d0d22a895a373f46bf988d71532f2cd5eda01f6c",
       "cli-same_frame_conflict/result.json": "3b863fd07e01ed8ea8c85b2e3022e84921cdefb97899e6d650d990038657c340"
     }
+  },
+  "review_repair_round8": {
+    "scope": "offline_retained_and_derived_review",
+    "retained_exit_code": 1,
+    "retained": [
+      {
+        "run_id": "044b2a55-c6aa-4747-8374-61f99b65ca30",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "32cad968-0917-49dd-9c3f-7a8a58b212f7",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+        "reason": "source_initial_prefix_unverified",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": null,
+          "sdk_runtime_ready": false
+        }
+      }
+    ],
+    "derived": [
+      {
+        "case": "unchanged",
+        "reason": "source_initial_prefix_unverified",
+        "data_audit_intact": true,
+        "journal_sha256": "3abb98dc175a82c1c2468086dd1f0d2002f31d30d5f23e48d7772016dccdea3d",
+        "cli_exit_code": 1
+      },
+      {
+        "case": "before_previous_time",
+        "reason": "event_clock_order",
+        "data_audit_intact": false,
+        "journal_sha256": "300a62cc767214bf98bce620d8cf10c74b78e6deb9c8ac2bb148e0d857d40b5c",
+        "cli_exit_code": 1
+      },
+      {
+        "case": "same_previous_frame",
+        "reason": "event_clock_order",
+        "data_audit_intact": false,
+        "journal_sha256": "ea3e71479662cf38b294709dcfa3a036e0f8728deac306781e9f580e575d28bd",
+        "cli_exit_code": 1
+      },
+      {
+        "case": "equal_previous_point",
+        "reason": "source_initial_prefix_unverified",
+        "data_audit_intact": true,
+        "journal_sha256": "f0bb3ebff6ea252664c684943bc5298ca35a5d1378068289e7ea778661ac99e1",
+        "cli_exit_code": 1
+      }
+    ],
+    "original_files_rehashed_unchanged": 171,
+    "source_start_verified": [
+      true,
+      false
+    ],
+    "damage": [
+      153,
+      153
+    ],
+    "sdk_exit_assessment": "sdk_shutdown_warning",
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "lossless_exit_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "reviewed_head": "99b1a77e03b9a1762a91f85dbae073cd8bc88f42",
+    "implementation_head": "5b29a26e7c7e1dba8a44086b1614a511e7ea6a27",
+    "findings_addressed": [
+      "R8"
+    ],
+    "rule": "Validate every physical sample and its before/after marks using baseline_barrier and the existing native binding. Require drain clock and sequence to match. Consume new events above the previous confirmed sample watermark, then advance the clock to the current sample, including empty batches. Reset only on a new battle. End drains reuse the last physical sample.",
+    "before_fix": {
+      "passed": 36,
+      "tests": 60,
+      "failures": 24,
+      "errors": 0,
+      "skipped": 0
+    },
+    "focused": {
+      "passed": 456,
+      "tests": 456,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "committed_focused": {
+      "passed": 60,
+      "tests": 60,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "extended": {
+      "passed": 1008,
+      "tests": 1015,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 7
+    },
+    "guard_mutation": {
+      "passed": 0,
+      "tests": 6,
+      "failures": 6,
+      "errors": 0,
+      "skipped": 0
+    },
+    "mutation_note": "Removing only the confirmed sampling watermark advance in memory causes all six new empty-read lower-bound cases to fail. Source bytes were unchanged.",
+    "focused_command": "python -B -m pytest -q --tb=short -p no:cacheprovider tests/test_sk5_data_audit.py tests/test_ark41_offline.py",
+    "committed_focused_command": "python -B -m pytest -q --tb=short -p no:cacheprovider tests/test_sk5_data_audit.py",
+    "extended_command": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_prepare_ark41.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_compare_pc_live_probes.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_native_pc_live_capture.py tests/test_source_prefix_capture.py tests/test_native_hook_portable.py tests/test_native_pc_probe.py tests/test_windows_release.py tests/test_no_legacy_tk.py tests/test_native_battle_start_prefix.py",
+    "retained_command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <patrol-0640/cases.json> --prepared <ark41-prepare-rc58-20261213-01> --output-dir <fresh-output>",
+    "derived_verification": "Four private copies of 6ed3d5c4: unchanged, sequence 1 time earlier than the preceding empty read, sequence 1 at that preceding frame with conflicting time, and sequence 1 equal to that preceding frame and time. Event birth-proof clocks were updated with the event. JSON whitespace kept each journal line and offset the same size; original modification time was preserved. Direct evaluate_attempt and public CLI reject both conflicts with event_clock_order and data_audit_intact=false. Unchanged and equal-point controls retain data_audit_intact=true but fail source_initial_prefix_unverified, preserving second-battle inception uncertainty.",
+    "skip_reasons": [
+      "Six optional controlled C++ hosts not built",
+      "One local account symlink privilege limitation"
+    ],
+    "verification_note": "The extended suite used the final audit implementation. After simplifying only synthetic fixture wall-time selection to explicit tuples, the clean implementation commit passed all 60 audit tests.",
+    "acceptance_criteria": {
+      "candidate_identity": "Existing rc.58 preparation reverified by public CLI; no new runtime execution.",
+      "readiness_and_binding": "Retained native sample/mark/drain binding checked; new real-client readiness not exercised.",
+      "logical_clock": "R8 enforced and demonstrated on synthetic and retained-derived event evidence.",
+      "receipts": "Structured refusal, original outcome, summaries and offline scope preserved. Normal terminal remains false.",
+      "complete_and_negative_scenarios": "Clock negative controls reject. Four startup timeouts and one missing second-battle source prefix remain failures; no complete real-client success granted.",
+      "three_unattended_runs": "Not verified; actual_client_executions=0."
+    },
+    "change_control": {
+      "scope": "Repair confirmed sampling watermarks inside the existing offline SK-5 audit.",
+      "locality": "Only sk5_data_audit and its synthetic tests change behavior; production admission, amounts, ACK and runtime are untouched.",
+      "invariants": "A new event cannot precede the previous confirmed sample in frame/time or disagree in time within the same frame. Empty and nonempty reads advance the lower bound. Native sample/marks/drain must bind before they can advance it. Enforced by tests/test_sk5_data_audit.py.",
+      "traceability": "Existing tests, player guide and this evidence owner hold the regression and outcome; 171 original evidence files retained identical digest and mtime.",
+      "replaceability": "Reuses production baseline_barrier and native binding; no new dependency or provider.",
+      "recoverability": "Tests-first reproduction, a detected one-condition mutation, direct and public CLI derived controls.",
+      "semantic_load": "No new architecture abstraction.",
+      "self_review": "Reviewed behavior tests first and checked correctness, readability, ownership, input validation and bounded processing against clean implementation 5b29a26. No additional blocking finding. Original Review Loop will independently review."
+    },
+    "tool_sha256": {
+      "sk5_data_audit.py": "004e32efbd4d01a5997164cc0b1fd34700b167780fc5d002be4ed67a99673ccd",
+      "test_sk5_data_audit.py": "726668904f9575da208d9a2fbc8b5888968690d16d6f11978efdcfc4ec6504d1",
+      "ark41_offline.py": "6cd5adf393348402df59ce1efcf19cffd5b929308c78c63afd7e7aec6c60159b",
+      "sdk_exit_policy.py": "0049f30e79fec38d5bf7b6e47ae646508065c652ef229f44eaf85f34437d33ed",
+      "prepare_ark41.py": "07671ce7db558c35b80994ebf9f3338375d3ca1dd6553baa81c9891f2bc67ffe"
+    },
+    "evidence_sha256": {
+      "before.xml": "ab863d3217e3b2e2133f08805fa682b4d05316a0cbbfae32be4bf025d08cd4f2",
+      "focused.xml": "604cf2a55fdcd5b384569deaaffbb6d95dedc0ab7b4bfe6c14982eb253f4df4b",
+      "committed-focused.xml": "0bf4693e149e9c7c9ad3c0f4fe56c569316f1b270f4b8754cbd997292b8ae870",
+      "regression.xml": "2542bc4057c809a776c81fb1dc60a986c3a73f6bb56215a29f1b294985c58de2",
+      "mutation.xml": "88bf473148582ca17d6e309c237f2ed33598fe375a21d7cf9ab8323c0ebfcf2f",
+      "mutation-summary.json": "12e65f7917954bbc01c6f78110987955a89d5af626ff0b5f0318bd8666521110",
+      "retained-summary.json": "f079c3e0172b4978d53353e71f48409c1feea7ff96aa6b24d685a60ea53c5bad",
+      "retained/result.json": "bfbde101319e13f87a7fb197be0aec2274f50df6d41af59b897e6ad6cb2a460b",
+      "cli-unchanged/result.json": "b834bcffc0410b20ff651259c2085862953aafb38e2fec5b9a0eb91a2428ebc0",
+      "cli-before_previous_time/result.json": "ce348caf5ed2a99da538ad283dda5dfc060007ee9a1f2d75bd0c12f875846ed5",
+      "cli-same_previous_frame/result.json": "87fd820898448ccef088f22c15eaa0f05c384aec9b2483af117d6859bd00e74e",
+      "cli-equal_previous_point/result.json": "eb81c1eef218d6a7a1fdb5cee12b5eb0458e56edf970a0e1dc568470cbeb50cc"
+    }
   }
 }

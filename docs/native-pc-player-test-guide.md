@@ -45,7 +45,7 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 逐局 `source_start_verified` 同时检查已审计的来源前缀和 rc.58 留存的生产端开场证明。后者由现有 `verified_native_battle_start` 核验，必须来自同一日志摘要、原生会话、场景世代及首个受守卫 mark；`producer_start_evidence` 保存零起点、前缀事件数与日志摘要。原来的 `source_initial_prefix_verified`、`initial_prefix_evidence` 和物理 `first_mark` 保持原审计含义。`6ed3d5c4` 首局帧4／序号0有生产端零起点及完整空前缀，第二局帧0／序号5仍无来源起点，整轮返回1，同时保留两局各153和前轮 SDK 告警。
 
-逐击审计用现有 `baseline_barrier` 核对每局首次物理采样、前后 mark 和原生对象绑定，存在生产端开场前缀时继续交由 `verified_native_battle_start` 校验。该首读是后续事件的时钟下界：帧须为非负整数，时间须为有限非负数；跨批次帧和时间均不可倒退，同帧时间必须相等。空批次不重置下界；新局重建下界，允许时间归零且事件序号继续累计。无效时钟、帧倒退、时间倒退或同帧冲突分别以 `invalid_event_clock`、`event_order`、`event_clock_order` 拒绝，不能授予 `data_audit_intact=true`。这项离线校验不补写缺失的来源起点。
+逐击审计用现有 `baseline_barrier` 核对每次物理采样、前后 mark 和原生对象绑定，并核对 drain 的来源、帧、时间及序号；存在生产端开场前缀时继续交由 `verified_native_battle_start` 校验首读。每局从首读建立时钟下界，先以**上一已确认采样水位**约束新增事件，消费完事件后再推进到当前采样水位，空批次也推进。帧须为非负整数，时间须为有限非负数；帧和时间均不可倒退，同帧时间必须相等。新局重建下界，允许时间归零且事件序号继续累计；无新样本的 end drain 必须绑定该局最后一次物理采样。采样或绑定无效返回 `invalid_first_read`／`invalid_sample_read`；无效事件时钟、帧倒退、时间倒退或同帧冲突分别以 `invalid_event_clock`、`event_order`、`event_clock_order` 拒绝，不能授予 `data_audit_intact=true`。这项离线校验不补写缺失的来源起点。
 
 分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
 
