@@ -3811,6 +3811,45 @@
       "self_review": "Reviewed tests first, then correctness, readability, ownership, malformed input, bounded processing and historical compatibility against clean implementation HEAD. No further blocking findings. Independent Review Loop remains required."
     }
   },
+  "review_lobby_capture_order_repair": {
+    "finding": "R22",
+    "base_head": "53c5c6deaed915b218dfcec2f81706f6fcf9721a",
+    "scope": "offline timing validation, original-record rechecks and explicitly derived controls only",
+    "failure": "Lobby readiness at 35000 ms was accepted after capture started at 33262.3703 ms but before the first replay at 37127.8656 ms.",
+    "repair": "The shared check_timed_receipt requires a finite numeric READY started_at between client birth and the first replay. Lobby readiness must precede capture startup with at most 0.5 ms rounding tolerance. Scale JSON decimal seconds to integral ns without binary float precision loss at epoch magnitude. Keep the existing first-command and SDK-wait checks.",
+    "regression_owner": "tests/test_sk5_controller_identity.py",
+    "checks": {
+      "red": {"tests": 21, "failures": 17, "errors": 0, "skipped": 0},
+      "focused": {"tests": 119, "failures": 0, "errors": 0, "skipped": 0},
+      "regression": {"tests": 944, "failures": 0, "errors": 0, "skipped": 0},
+      "mutation": {"tests": 21, "failures": 8, "errors": 0, "skipped": 0}
+    },
+    "red_scope": "Unmodified base implementation with the new tests: 17 newly covered invalid capture timestamps or ordering contradictions were accepted, including both acceptance entrypoints. Four valid controls passed.",
+    "mutation": "Invert the lobby-before-capture comparison in memory; eight tests fail, thirteen pass and source bytes remain unchanged.",
+    "regression_command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -q --assert=plain -p no:cacheprovider --tb=short tests/test_sk5_controller_identity.py tests/test_ark41_offline.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_bound_battle_audit.py tests/test_local_coexistence.py tests/test_prepare_ark41.py tests/test_no_legacy_tk.py",
+    "derived_real_record_control": {
+      "source_run_prefix": "ee99e718",
+      "retained_package_files_verified": 695,
+      "frozen_timed_configuration_files_verified": 6,
+      "source_files_with_unchanged_hashes_and_mtimes": 719,
+      "normal_order": {"lobby_ms": 27417, "reason": null, "data_intact": true},
+      "R22_before_repair": {"lobby_ms": 35000, "reason": null, "data_intact": true},
+      "R22_after_repair": {"lobby_ms": 35000, "reason": "contradictory_startup_order", "data_intact": false},
+      "scope": "Private derived copy with original capture timestamps and the verified timed six-file configuration; not a new live run or an exit-policy pass."
+    },
+    "retained_cli_recheck": {
+      "entrypoint": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <request> --prepared <frozen-preparation> --output-dir <fresh-output>",
+      "original_three": {"exit_code": 1, "identical_attempt_receipts": 3, "unchanged_source_files": 21, "reasons": ["candidate_requires_clean_exit", "startup_timeout", "startup_timeout"]},
+      "latest_16704486": {"exit_code": 1, "identical_attempt_receipts": 1, "unchanged_source_files": 10, "reason": "unverified_timed_startup"},
+      "in_memory_timing_controls": 4
+    },
+    "durable_knowledge": {"spec_deviation": false, "new_invariant": false, "regression_condition_found": true, "roadmap_state_changed": false},
+    "actual_client_executions": 0,
+    "original_strict_passes": 0,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false
+  },
   "review_timed_receipt_order_repair": {
     "finding": "R21",
     "base_head": "6af5aeed965f201cd843bf1b2a6785e64d0e978e",

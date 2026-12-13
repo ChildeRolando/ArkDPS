@@ -271,6 +271,7 @@ def timed_receipts():
     root = dict(pid=41, birth_filetime=birth, exit_filetime=birth + 1210_000_000)
     first = 119_999_600_000  # 114999.6 ms after birth; rounds to 115000 ms.
     co = {'game_startup': dict(limit_s=120, state='ready', elapsed_ms=115000),
+          'arkpie_ready': dict(started_at=119.9995),
           'stages': [{}, dict(command='replay start scenario.json', issued_ns=first)],
           'rounds': [dict(started_ns=first)]}
     sdk = {'observer_start_timing': dict(limit_s=120, deadline_fired=False, elapsed_ms=24500)}
@@ -307,7 +308,7 @@ def test_timed_lobby_wait_and_observer_must_be_independently_verified(timed_prof
     (-1, 0, 0, False),
     (111730.6044, 27417, 79, False),  # Command at process exit.
     (120000, 120000, 120000, False),  # Valid timer, but command after process exit.
-    (37127.5, 37128, 37128, True),  # Exact half-millisecond boundary.
+    (37127.5001, 37128, 37128, True),  # Capture precedes replay within rounding tolerance.
     (37127.4999, 37128, 79, False),
     (37127.8656, 0, 0, True),
 ])
@@ -317,6 +318,7 @@ def test_timed_startup_is_bound_to_process_and_first_command(
     root['exit_filetime'] = root['birth_filetime'] + 1117306044
     first = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100 + round(first_ms * 1_000_000)
     co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+    co['arkpie_ready']['started_at'] = (first - 100) / 1_000_000_000
     co['game_startup']['elapsed_ms'] = lobby_ms
     sdk['observer_start_timing']['elapsed_ms'] = wait_ms
     if valid:
@@ -345,8 +347,10 @@ def test_timed_receipt_requires_the_actual_first_replay(timed_receipts, change):
 
 def test_timed_receipt_accepts_the_rounded_startup_limit(timed_receipts):
     co, sdk, root = timed_receipts
-    first = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100 + 120_000_000_000
+    birth = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100
+    first = birth + 120_000_100_000
     co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+    co['arkpie_ready']['started_at'] = (birth + 119_999_500_000) / 1_000_000_000
     co['game_startup']['elapsed_ms'] = sdk['observer_start_timing']['elapsed_ms'] = 120000
     policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
 
@@ -355,6 +359,7 @@ def test_timed_receipt_accepts_the_rounded_startup_limit(timed_receipts):
 @pytest.mark.parametrize('case,reason', [
     ('valid', 'after_timing'),
     ('late_lobby', 'contradictory_startup_order'),
+    ('lobby_after_capture', 'contradictory_startup_order'),
     ('absurd_wait', 'unverified_timed_startup'),
 ])
 def test_both_acceptance_paths_reject_timing_contradictions(
@@ -383,6 +388,12 @@ def test_both_acceptance_paths_reject_timing_contradictions(
                first_error=None, host_process_check=check, host_process_check_sha256=check_sha)
     if case == 'late_lobby':
         co['game_startup']['elapsed_ms'] = 120000
+    elif case == 'lobby_after_capture':
+        birth = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100
+        first = birth + 37_127_865_600
+        co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+        co['arkpie_ready']['started_at'] = (birth + 33_262_370_000) / 1_000_000_000
+        co['game_startup']['elapsed_ms'] = 35000
     elif case == 'absurd_wait':
         sdk['observer_start_timing']['elapsed_ms'] = 1000000
     sdk_sha = save('sdk-route-summary.json', sdk)
@@ -410,3 +421,43 @@ def test_both_acceptance_paths_reject_timing_contradictions(
     else:
         with pytest.raises(policy.Refusal, match=reason):
             policy.inspect(runs, tmp_path / 'services', key, prep.NEXT_BATTLE_PROFILE)
+
+
+@pytest.mark.parametrize('capture_ms,lobby_ms,valid', [
+    (33262.370, 27417, True),
+    (33262.370, 35000, False),  # R22: lobby between capture and the first command.
+    (27417, 27417, True),
+    (27416.5, 27417, True),  # Exactly half a millisecond of producer rounding.
+    (27416.499, 27417, False),
+    (27416.501, 27417, True),
+    (0, 0, False),
+    (-1, 0, False),
+    (37127.8656, 27417, False),  # Capture must precede the first replay.
+    (38000, 27417, False),
+])
+def test_timed_lobby_must_precede_capture_start(timed_receipts, capture_ms, lobby_ms, valid):
+    co, sdk, root = timed_receipts
+    # Exercise real-world epoch magnitudes as well as the integral FILETIME clock.
+    root['birth_filetime'] += 1_765_600_000 * policy.TICKS
+    root['exit_filetime'] += 1_765_600_000 * policy.TICKS
+    birth = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100
+    first = birth + 37_127_865_600
+    co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+    co['arkpie_ready']['started_at'] = (birth + round(capture_ms * 1_000_000)) / 1_000_000_000
+    co['game_startup']['elapsed_ms'] = lobby_ms
+    sdk['observer_start_timing']['elapsed_ms'] = 0
+    if valid:
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+    else:
+        with pytest.raises(policy.Refusal, match='contradictory_startup_order'):
+            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+
+
+@pytest.mark.parametrize('ready', [None, [], {}, {'started_at': None}, {'started_at': True},
+                                 {'started_at': '119.9995'}, {'started_at': float('nan')},
+                                 {'started_at': float('inf')}, {'started_at': -float('inf')}])
+def test_timed_capture_start_requires_a_finite_timestamp(timed_receipts, ready):
+    co, sdk, root = timed_receipts
+    co['arkpie_ready'] = ready
+    with pytest.raises(policy.Refusal, match='contradictory_startup_order'):
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)

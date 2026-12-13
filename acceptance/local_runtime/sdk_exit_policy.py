@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path, PureWindowsPath
@@ -301,8 +302,8 @@ def check_timed_receipt(profile, co, sdk, root):
             and wait.get("deadline_fired") is False and type(wait.get("elapsed_ms")) is int
             and 0 <= wait["elapsed_ms"] <= lobby["elapsed_ms"], "unverified_timed_startup")
     # The frozen GameStartup clock measures from client birth and rounds to ms.
-    # The SDK start step has completed by lobby confirmation; neither can follow
-    # the first replay command. Keep FILETIME/ns arithmetic integral.
+    # Lobby confirmation precedes capture startup in the frozen controller;
+    # capture must in turn precede the first replay command.
     birth = (root["birth_filetime"] - EPOCH * TICKS) * 100
     end = (root["exit_filetime"] - EPOCH * TICKS) * 100
     stages, rounds = co.get("stages"), co.get("rounds")
@@ -314,6 +315,16 @@ def check_timed_receipt(profile, co, sdk, root):
             and type(rounds[0].get("started_ns")) is int and start == rounds[0]["started_ns"]
             and birth < start < end
             and lobby["elapsed_ms"] * 1_000_000 <= start - birth + 500_000,
+            "contradictory_startup_order")
+    ready = co.get("arkpie_ready")
+    capture = ready.get("started_at") if isinstance(ready, dict) else None
+    # Compare in the timestamp's seconds domain before converting to integral ns.
+    # This also rejects bool, NaN and infinities, including before rounding.
+    require(type(capture) in (int, float) and birth / 1_000_000_000 < capture < start / 1_000_000_000,
+            "contradictory_startup_order")
+    # Preserve JSON decimal seconds at epoch scale, especially the 0.5 ms boundary.
+    capture_ns = round(Decimal(str(capture)) * 1_000_000_000)
+    require(lobby["elapsed_ms"] * 1_000_000 <= capture_ns - birth + 500_000,
             "contradictory_startup_order")
 
 
