@@ -2494,5 +2494,205 @@
       "retained-summary.json": "dfff720c24d8921bc7157b60757aef50cce89dd499a69c1488c78d1e9a20d0a3",
       "retained-final/result.json": "806fe236b3be2ca50872935289f889134e56b114e9175458eefbe113a8160487"
     }
+  },
+  "review_repair_round7": {
+    "scope": "offline_retained_and_derived_review",
+    "retained_exit_code": 1,
+    "retained": [
+      {
+        "run_id": "044b2a55-c6aa-4747-8374-61f99b65ca30",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "32cad968-0917-49dd-9c3f-7a8a58b212f7",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+        "reason": "source_initial_prefix_unverified",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": null,
+          "sdk_runtime_ready": false
+        }
+      }
+    ],
+    "derived": [
+      {
+        "case": "unchanged",
+        "reason": "source_initial_prefix_unverified",
+        "data_audit_intact": true,
+        "journal_sha256": "3abb98dc175a82c1c2468086dd1f0d2002f31d30d5f23e48d7772016dccdea3d",
+        "cli_exit_code": 1
+      },
+      {
+        "case": "after_first_time_reversal",
+        "reason": "event_clock_order",
+        "data_audit_intact": false,
+        "journal_sha256": "1b2b09f3a7fcb6fd235e4ad811e71bf66fc260c6381e7064e3fea660d0231f4d",
+        "cli_exit_code": 1
+      },
+      {
+        "case": "same_frame_conflict",
+        "reason": "event_clock_order",
+        "data_audit_intact": false,
+        "journal_sha256": "7dd1e237f3e0a97a003606047eed6786fdde51a234a2149a70d7187546ae17ad",
+        "cli_exit_code": 1
+      }
+    ],
+    "source_start_verified": [
+      true,
+      false
+    ],
+    "damage": [
+      153,
+      153
+    ],
+    "original_files_rehashed_unchanged": 171,
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "reviewed_head": "2154ab0a3bb91e8675a27a39f6d46ebd7f9a1c03",
+    "implementation_head": "3975793cbc5aee8941d37216f4fa06968b81113e",
+    "findings_addressed": [
+      "R7"
+    ],
+    "rule": "Validate the first guarded physical sample and retained origin using existing production validators. Use the first sample as the lower bound across later event batches: nonnegative integer frame, finite nonnegative time, neither decreasing, equal times within one frame. Reset only for a new battle, preserving global event sequence.",
+    "before_fix": {
+      "passed": 15,
+      "tests": 31,
+      "failures": 16,
+      "errors": 0,
+      "skipped": 0
+    },
+    "focused": {
+      "passed": 427,
+      "tests": 427,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "committed_focused": {
+      "passed": 31,
+      "tests": 31,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "extended": {
+      "passed": 979,
+      "tests": 986,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 7
+    },
+    "focused_command": "python -B -m pytest -q --tb=short -p no:cacheprovider tests/test_sk5_data_audit.py tests/test_ark41_offline.py",
+    "extended_command": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_prepare_ark41.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_compare_pc_live_probes.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_native_pc_live_capture.py tests/test_source_prefix_capture.py tests/test_native_hook_portable.py tests/test_native_pc_probe.py tests/test_windows_release.py tests/test_no_legacy_tk.py tests/test_native_battle_start_prefix.py",
+    "retained_command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <patrol-0640/cases.json> --prepared <ark41-prepare-rc58-20261213-01> --output-dir <fresh-output>",
+    "derived_verification": "Two equal-length private journal mutations of 6ed3d5c4: sequence 1 time 4.099996089935303 -> 0.099996089935303; sequence 2 frame 424 -> 123. Preserved journal length, offsets and file modification time. Both direct evaluate_attempt and public CLI now reject event_clock_order without granting data_audit_intact. Unchanged copy retains source_initial_prefix_unverified.",
+    "guard_mutations": {
+      "mutation-same-frame": {
+        "passed": 0,
+        "tests": 5,
+        "failures": 5,
+        "errors": 0,
+        "skipped": 0
+      },
+      "mutation-first-read": {
+        "passed": 0,
+        "tests": 4,
+        "failures": 4,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "mutation_note": "Removed same-frame time agreement and first-read clock anchoring separately in memory. Both mutations produced expected test failures; restored functions and verified module bytes unchanged.",
+    "skip_reasons": [
+      "Six optional controlled C++ hosts not built",
+      "One local account symlink privilege limitation"
+    ],
+    "sdk_exit_assessment": "sdk_shutdown_warning",
+    "lossless_exit_verified": false,
+    "tool_sha256": {
+      "ark41_offline.py": "6cd5adf393348402df59ce1efcf19cffd5b929308c78c63afd7e7aec6c60159b",
+      "sdk_exit_policy.py": "0049f30e79fec38d5bf7b6e47ae646508065c652ef229f44eaf85f34437d33ed",
+      "sk5_data_audit.py": "59430b3acedde318685cbe8b21ddd4b423b2732a1f5134fde8a318ae535a2158",
+      "prepare_ark41.py": "07671ce7db558c35b80994ebf9f3338375d3ca1dd6553baa81c9891f2bc67ffe"
+    },
+    "change_control": {
+      "scope": "Repair retained event clocks in the existing SK-5 offline audit only.",
+      "locality": "sk5_data_audit owns the lower bound and cross-batch clock; production admission, amount, ACK and runtime untouched.",
+      "invariants": "The same battle cannot move backwards in frame or time or report conflicting time within a frame. tests/test_sk5_data_audit.py covers the first read, within/across batches, malformed clocks and a new battle reset.",
+      "traceability": "Retained originals stay read-only. This record, the existing player guide and executable regressions are the durable owners.",
+      "replaceability": "Reuses baseline_barrier and verified_native_battle_start; no dependency or provider added.",
+      "recoverability": "Tests-first failures, two detected mutations, two retained-derived CLI controls and original fingerprint checks.",
+      "semantic_load": "No architecture-level abstraction added; one clock helper stays within its existing audit owner.",
+      "self_review": "Reviewed tests, correctness, readability, ownership, input validation and bounded processing. Checked clean implementation HEAD before committed tests. No additional blocking findings. Independent Review Loop required."
+    },
+    "evidence_sha256": {
+      "before.xml": "3218df8fe20075cfb8b76547628fbe841b087f30b5d8363d9a99b39687619b05",
+      "focused.xml": "b664af0b0f06a3616a58decbc0384c604b51b3a72c23b9c8ecd450c44474ba92",
+      "committed-focused.xml": "0b76e53622efafe55af841dfe9bd38e70e3363f5977abeb0ee7f15c17c18fe8f",
+      "regression.xml": "77d5cef6d6d743beadd8b3978417c89262401eed78d399db88edc351c6e3e400",
+      "mutation-same-frame.xml": "d43247de669daf93bfcb2e10e35f6926d3c007198751f3d4b828e3bef4cf5e39",
+      "mutation-first-read.xml": "ed9284cebbbf3a260cfa03069ed9971d44dd060fc93130c36029b6db9ebb4880",
+      "retained-summary.json": "9290e8f2c4ec0e0e89e7efd11f943862b1eaefa9c451784fea05233d4bf1c7b4",
+      "retained/result.json": "a57e3cdf8b9e7ae01f7f94faf511b58487eec5bb30c4f6da7a6f7941fec2cf3f",
+      "cli-unchanged/result.json": "d5d770ec0061d326e4aa68893bc1a02b67d9314d222ee8b81262311029d80b40",
+      "cli-after_first_time_reversal/result.json": "4ac8a72f9f0904abaedcbd50d0d22a895a373f46bf988d71532f2cd5eda01f6c",
+      "cli-same_frame_conflict/result.json": "3b863fd07e01ed8ea8c85b2e3022e84921cdefb97899e6d650d990038657c340"
+    }
   }
 }
