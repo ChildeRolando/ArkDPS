@@ -3524,5 +3524,265 @@
       ],
       "self_review": "Reviewed correctness, bounded source validation, historical compatibility, ownership, readability, security and performance. Reused existing acceptance validators; no runtime dependency or packaged payload changes. Mutation and real-record negative controls exercised. Independent Review Loop required."
     }
+  },
+  "review_terminal_archive_protocol_repair": {
+    "scope": "offline_terminal_archive_and_protocol_repair",
+    "findings": [
+      "R11",
+      "R12"
+    ],
+    "review_head": "e49a5c4f413d502c1538d358d986299bd25e77be",
+    "implementation_head": "36cf04af975b802ab27b39f7c4dd377c02cd10a0",
+    "behavior": [
+      "Bind the independently published terminal frame, game_time and sequence to the last guarded mark.",
+      "Retain v1 tail validation and the independent counter and source watermarks until archive validation; reuse _verify_terminal_archive before granting final counters and ACK.",
+      "Require the outer v1 declaration when terminal raw responses, terminal-only drains or diagnostics carry the new protocol; ordinary sample capability advertisement remains supported.",
+      "Keep legacy fences, finalizing publications and next-battle prefixes compatible only when their existing independent checks pass."
+    ],
+    "commands": {
+      "clean_implementation_regression": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_next_native_battle_start.py tests/test_bound_battle_audit.py tests/test_native_battle_start_prefix.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_prepare_ark41.py tests/test_native_pc_frida_probe.py tests/test_native_transport_recovery.py tests/test_event_capture.py tests/test_snapshot_adapter.py tests/test_compare_pc_live_probes.py tests/test_sdk_exit_policy.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_native_engine_audit_contract.py --junitxml=../.agent_context/ark41-r11-r12/regression.xml",
+      "baseline_and_mutation": "python -B -X utf8 ../.agent_context/ark41-r11-r12/mutation.py",
+      "retained_derivations": "python -B -X utf8 ../.agent_context/ark41-r11-r12/verify-retained.py",
+      "package_and_coordinator": "python -B -X utf8 ../.agent_context/ark41-r11-r12/verify-delivery.py",
+      "diff_check": "git diff --check e49a5c4f413d502c1538d358d986299bd25e77be HEAD"
+    },
+    "test_results": {
+      "clean_implementation_regression": {
+        "tests": 1257,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "baseline_and_mutation": {
+        "checks": [
+          {
+            "mode": "baseline",
+            "pytest_exit_code": 1,
+            "tests": 143,
+            "failures": 15,
+            "errors": 0,
+            "skipped": 0
+          },
+          {
+            "mode": "mutation",
+            "pytest_exit_code": 1,
+            "tests": 6,
+            "failures": 4,
+            "errors": 0,
+            "skipped": 0
+          }
+        ],
+        "source_unchanged": true,
+        "wrapper_exit_code": 0,
+        "source_sha256": "907b09ca1b608970fde606667e6f28545e4ffcc847a11e232723bfe0a5abd422"
+      }
+    },
+    "retained_audit": {
+      "original_data_intact": true,
+      "damages": [
+        153,
+        153
+      ],
+      "original_files_unchanged": 16,
+      "journal_sha256": "3abb98dc175a82c1c2468086dd1f0d2002f31d30d5f23e48d7772016dccdea3d",
+      "cases": [
+        {
+          "generation": 1,
+          "fault": "publication_clock",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_boundary",
+          "coordinator_reason": "invalid_terminal_boundary",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 1,
+          "fault": "archive_source_epoch",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_archive",
+          "coordinator_reason": "invalid_terminal_archive",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 1,
+          "fault": "archive_counter_clock",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_archive",
+          "coordinator_reason": "invalid_terminal_archive",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 1,
+          "fault": "missing_version",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_boundary",
+          "coordinator_reason": "invalid_terminal_boundary",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 1,
+          "fault": "missing_version_conflict",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_boundary",
+          "coordinator_reason": "invalid_terminal_boundary",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 2,
+          "fault": "publication_clock",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_boundary",
+          "coordinator_reason": "invalid_terminal_boundary",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 2,
+          "fault": "archive_source_epoch",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_archive",
+          "coordinator_reason": "invalid_terminal_archive",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 2,
+          "fault": "archive_counter_clock",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_archive",
+          "coordinator_reason": "invalid_terminal_archive",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 2,
+          "fault": "missing_version",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_boundary",
+          "coordinator_reason": "invalid_terminal_boundary",
+          "coordinator_ack_granted": false
+        },
+        {
+          "generation": 2,
+          "fault": "missing_version_conflict",
+          "offline_derived": true,
+          "baseline_data_intact": true,
+          "fixed_reason": "invalid_terminal_boundary",
+          "coordinator_reason": "invalid_terminal_boundary",
+          "coordinator_ack_granted": false
+        }
+      ],
+      "actual_client_executions": 0,
+      "whole_ticket_acceptance": false
+    },
+    "retained_coordinator": {
+      "cli_exit_code": 1,
+      "wrapper_exit_code": 0,
+      "result_sha256": "1745523817d1596471846ee25659bd633580c55813b12a119ef8e0aa12a0a0fc",
+      "request_sha256": "bd428ca8ac7d69b2bc27187d9db7c4e8a7e832c0c03ddd05743058a52442e16f",
+      "counts": {
+        "fail": 5,
+        "pass": 0,
+        "pending": 0
+      },
+      "reasons": [
+        "startup_timeout",
+        "startup_timeout",
+        "startup_timeout",
+        "startup_timeout",
+        "source_initial_prefix_unverified"
+      ],
+      "tool_sha256": {
+        "ark41_offline.py": "6cd5adf393348402df59ce1efcf19cffd5b929308c78c63afd7e7aec6c60159b",
+        "prepare_ark41.py": "57e2e2fceace71ceb68e84f986e43b5c43415c2da648975da9e36476d3397554",
+        "sdk_exit_policy.py": "0049f30e79fec38d5bf7b6e47ae646508065c652ef229f44eaf85f34437d33ed",
+        "sk5_data_audit.py": "907b09ca1b608970fde606667e6f28545e4ffcc847a11e232723bfe0a5abd422"
+      },
+      "actual_client_executions": 0,
+      "whole_ticket_acceptance": false
+    },
+    "frozen_candidate": {
+      "source_head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+      "candidate_sha256": "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d",
+      "key_payloads_verified": 18,
+      "release_manifest_sha256": [
+        "4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a",
+        "4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a"
+      ],
+      "inventory_sha256": "d5af2aaccb5a84469cf7f96e3c72a822a455fbd6b8a3d6066e7a559c1101a408",
+      "both_outputs_empty": true,
+      "packaged_runtime_unchanged": true,
+      "changed_since_build": [
+        "acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json",
+        "acceptance/local_runtime/sk5_data_audit.py",
+        "acceptance/prepare_ark41.py",
+        "docs/experiment-playbook.md",
+        "docs/native-pc-player-test-guide.md",
+        "tests/test_bound_battle_audit.py",
+        "tests/test_prepare_ark41.py"
+      ],
+      "build_repeated": false
+    },
+    "exit_codes": {
+      "clean_implementation_regression": 0,
+      "baseline_expected_rejection": 1,
+      "mutation_expected_failure": 1,
+      "baseline_and_mutation_wrapper": 0,
+      "retained_derivations_wrapper": 0,
+      "package_and_coordinator_wrapper": 0,
+      "coordinator_expected_rejection": 1,
+      "diff_check": 0
+    },
+    "validation_corrections": [
+      "Refined the synthetic archive regression to omit the optional next-battle proof, exposing eight archive false positives without a later prefix guard masking them.",
+      "The first focused run exposed a synthetic sample session inherited from an unrelated fixture; bound it to the independently recorded archive battle ID. No source guard was relaxed.",
+      "The first real positive-control probe showed ordinary sample drains advertise terminal_read_version=1. Restricted that capability-only detection to end drains, retaining terminal-only/raw/diagnostic detection. All synthetic compatibility cases now include ordinary capability advertisement.",
+      "An initial private derived-copy check omitted SDK and controller support files; the final run copied six additional pinned files and verified all sixteen originals unchanged.",
+      "An initial package wrapper used the wrong release manifest filename; final verification reads the existing metadata/release.json owner."
+    ],
+    "evidence_files": {
+      "regression.xml": "92cb166379f64d31448fa9e4c4d1b24af0e13b82588d97df756cc9d03fbf95a5",
+      "baseline-verified.xml": "57ce91d36c56f4d3d287ad3002a04a7757b3e7e8144ef9eea7c38b6b3806d0fd",
+      "mutation-verified.xml": "d150734ee5eb8f06253e18a8e8cc1887e9198923526ccfd3ec9789ff50661717",
+      "mutation.json": "adfffd6a5b21d39f32a22b7296d46903090ef32ec54ef7ece80e86baaeb37d07",
+      "retained-audit.json": "017aa1164d02645541a7291bdc5603b10b8863e911b1e08f9902bdab898b0a88",
+      "package-verification.json": "daa65b8d9f1f86752284b7d0c5f688235abd5a3cd16a1f22c946c8aef268f597",
+      "coordinator-verification.json": "8861932060739319a81b5bda930400e4f6fa2ee9bbf9e4eadf5b8c5d43d22d6b",
+      "coordinator-final/result.json": "1745523817d1596471846ee25659bd633580c55813b12a119ef8e0aa12a0a0fc"
+    },
+    "actual_client_executions": 0,
+    "execution_ready": false,
+    "runtime_ready": false,
+    "coexistence_go": false,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": "Offline R11/R12 controls refused by public audit and coordinator; whole-ticket live acceptance remains pending.",
+      "owners": [
+        "tests/test_bound_battle_audit.py",
+        "docs/native-pc-player-test-guide.md",
+        "acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json"
+      ]
+    },
+    "change_control": {
+      "scope": "Repair publication, archive and version validation inside the existing SK-5 audit.",
+      "locality": "Only the offline audit, its existing tests, player guide and evidence owner change. Packaged runtime and production statistics remain unchanged.",
+      "invariants": "Reuse canonical tail and archive checks. Fifteen new regression controls fail on the old implementation and pass after repair; four valid v1 controls kill a clock-condition inversion.",
+      "traceability": "Keep exact independent counter and event watermarks; sixteen original files retain hashes and mtimes. All derived cases are explicitly offline.",
+      "replaceability": "Existing acceptance validators remain the owner; no provider coupling or duplicate ledger added.",
+      "recoverability": "Focused test failures and fixed refusal codes localize contradictions before ACK is emitted.",
+      "semantic_load": "No architecture-level abstraction added; retain the existing canonical validator result per battle.",
+      "self_review": "Reviewed tests first, then correctness, readability, ownership, malformed input, bounded processing and historical compatibility against clean implementation HEAD. No further blocking findings. Independent Review Loop remains required."
+    }
   }
 }
