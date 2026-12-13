@@ -47,7 +47,7 @@ struct Binding {
     std::uint32_t graph_checkpoint=0;
     std::uint32_t graph_failure=UINT32_MAX;
     const capture::CompiledPlan* hp_plan=nullptr;
-    std::uintptr_t buff_modifier=0;
+    std::uintptr_t modifier_arg=0;
     capture::Phase hp_phase=capture::Phase::checkpoint;
     std::uintptr_t hp_root=0;std::uint32_t hp_checkpoint=0;
     std::uint64_t hp_mode=0;bool hp_issued=false;
@@ -354,10 +354,51 @@ inline JSValue execute_read_batch(JSContext* c,const ReadProgram& plan,unsigned 
 inline void bind_hp_observation(const capture::CompiledPlan* plan,capture::Phase phase,std::uintptr_t root,
                                 std::uint32_t checkpoint,std::uint64_t mode=0,std::uintptr_t modifier=0) noexcept {
     auto& owner=binding();
-    owner.buff_modifier=modifier;
+    owner.modifier_arg=modifier;
     if(owner.hp_plan!=plan||owner.hp_phase!=phase||owner.hp_root!=root||owner.hp_checkpoint!=checkpoint||owner.hp_mode!=mode)invalidate_hp_token();
     release_hp_packet();owner.hp_plan=plan;owner.hp_phase=phase;owner.hp_root=root;
     owner.hp_checkpoint=checkpoint;owner.hp_mode=mode;owner.hp_issued=false;
+}
+// Only gather an unambiguous successful pair from this immutable replay.
+// On any miss the original ordered JS reads still own the first failure.
+inline JSValue source_reference(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& owner=binding();
+    if(count!=2 || !owner.active || owner.concurrent || owner.vm_failure || owner.error!=capture::Error::ok
+            || !owner.hp_plan || !owner.hp_plan->modifier_profile || !owner.modifier_arg
+            || owner.hp_checkpoint || !owner.roles || (owner.hp_phase!=capture::Phase::entry
+            && owner.hp_phase!=capture::Phase::leave))return JS_NULL;
+    std::uintptr_t m=0,klass=0;
+    if(!address(c,args[0],m) || !address(c,args[1],klass) || m!=owner.modifier_arg)
+        return owner.js_exception?JS_EXCEPTION:JS_NULL;
+    const auto role=[&](std::string_view name) {
+        const auto id=owner.role_index.find(*owner.roles,name);
+        if(!id)return std::uint16_t{0};
+        const auto group=owner.view.group_info(id,0);
+        return group.error==capture::Error::ok && group.single_field_error==capture::Error::ok
+                && group.field_count==1 ? id : std::uint16_t{0};
+    };
+    const auto read=[&](std::uint16_t id,std::uintptr_t root,unsigned offset,auto& out) {
+        if(!id || !root || root>UINTPTR_MAX-offset)return false;
+        const auto row=owner.view.read(id,0,std::nullopt,root+offset,sizeof out);
+        if(row.error!=capture::Error::ok || !row.data)return false;
+        std::memcpy(&out,row.data,sizeof out);
+        return true;
+    };
+    const auto gate=role("total.source_getter");
+    std::uintptr_t statics=0,replacement=0;
+    if(!read(gate,klass,0xb8,statics) || !read(gate,statics,0xe8,replacement) || replacement)return JS_NULL;
+    const auto ref=role("total.source_reference");
+    struct Pair {
+        std::uint32_t version,cached;
+        std::uint64_t candidate,klass,native;
+        std::uint32_t fresh,reserved;
+    } p{1,0,0,0,0,0,0};
+    static_assert(sizeof(Pair)==40 && offsetof(Pair,fresh)==32);
+    if(!read(ref,m,0,p.candidate) || !read(ref,m,8,p.cached) || !p.cached
+            || !read(ref,p.candidate,0,p.klass) || !p.klass
+            || !read(ref,p.candidate,0x18,p.fresh) || p.cached!=p.fresh
+            || !read(ref,p.candidate,0x10,p.native) || !p.native)return JS_NULL;
+    return allocated(c,JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(&p),sizeof p),ConversionOperation::bytes_copy);
 }
 // Gather the scalar reads of atomicShieldComponentIdentity from this entry
 // only. A miss leaves the status untouched so the ordinary ordered reads own
@@ -367,9 +408,9 @@ inline JSValue buff_identity(JSContext* c,JSValueConst,int count,JSValueConst* a
     auto& owner=binding();
     if(count!=2||!owner.active||owner.concurrent||owner.vm_failure||owner.error!=capture::Error::ok||
        !owner.hp_plan||!owner.hp_plan->buff_identity_demand||owner.hp_phase!=capture::Phase::entry||
-       !owner.hp_root||!owner.buff_modifier||!owner.roles)return JS_NULL;
+       !owner.hp_root||!owner.modifier_arg||!owner.roles)return JS_NULL;
     std::uintptr_t b=0,m=0;
-    if(!address(c,args[0],b)||!address(c,args[1],m)||b!=owner.hp_root||m!=owner.buff_modifier)
+    if(!address(c,args[0],b)||!address(c,args[1],m)||b!=owner.hp_root||m!=owner.modifier_arg)
         return owner.js_exception?JS_EXCEPTION:JS_NULL;
     const auto body=owner.role_index.find(*owner.roles,"body");
     if(!body)return JS_NULL;
@@ -742,6 +783,7 @@ inline void install(JSContext* c,void(*poison)() noexcept,bool sealed=true,bool 
     if(!failed&&JS_SetPropertyStr(c,global,"__nativeOwnedNumericAddress",JS_TRUE)<0)failed=true;
     struct Entry{const char* name;JSCFunction* function;int arguments;};
     const Entry entries[]{
+        {"__nativeOwnedSourceReference",source_reference,2},
         {"__nativeOwnedBuffIdentity",buff_identity,2},
         {"__nativeOwnedUtf16",utf16,5},
         {"__nativeOwnedRead",bytes,5},{"__nativeOwnedScalar",scalar,5},{"__nativeOwnedStatus",status,0},

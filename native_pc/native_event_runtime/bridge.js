@@ -254,7 +254,7 @@ function __arkdpsSealedProvider(){
  if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)__arkdpsBridgeStructuralFailure('native owned provider bundle has mutable structure');
  const required=['__nativeOwnedLease','__nativeOwnedRead','__nativeOwnedScalar','__nativeOwnedStatus','__nativeOwnedPoint'];
  const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure','__nativeOwnedGroupStatus'];
- optional.push('__nativeOwnedClockPair','__nativeOwnedBuffIdentity','__nativeOwnedUtf16');
+ optional.push('__nativeOwnedClockPair','__nativeOwnedBuffIdentity','__nativeOwnedUtf16','__nativeOwnedSourceReference');
  for(const key of keys){
   if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))__arkdpsBridgeStructuralFailure('unexpected native owned provider member');
   const descriptor=__arkdpsProviderDescriptor(bundle,key);
@@ -899,6 +899,30 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
  }
  const flat=Object.freeze({packet,offsets:geometry.offsets});
  const io=new __ArkDpsGraphPrimitives();__arkdpsGraphProofs.set(io,{format:1,replay,kind,graph,geometry,flat});return io;
+}
+function __arkdpsOwnedSourceReference(modifier,klass){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedSourceReference!=='function'||typeof replay.native.__nativeOwnedGroupStatus!=='function'||
+    (replay.record.checkpoint??0)!==0||(replay.record.edge!=='entry'&&replay.record.edge!=='leave')||replay.role!=='body'||
+    replay.fieldId!==null||replay.checkpoint!==0||replay.unreadable||replay.structuralFailed||replay.recordFailure||
+    !(modifier instanceof NativePointer)||!(klass instanceof NativePointer))return null;
+ let bytes;
+ try{bytes=replay.native.__nativeOwnedSourceReference(__arkdpsNativeAddress(modifier.value),__arkdpsNativeAddress(klass.value));}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(bytes===null)return null;
+ try{
+  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==40)throw Error('invalid source reference bytes');
+  const v=new DataView(bytes),cached=v.getUint32(4,true),fresh=v.getUint32(32,true);
+  const candidate=ptr(v.getBigUint64(8,true)),sourceClass=ptr(v.getBigUint64(16,true)),nativeObject=ptr(v.getBigUint64(24,true));
+  if(v.getUint32(0,true)===1&&v.getUint32(36,true)===0&&cached&&cached===fresh&&
+     !candidate.isNull()&&!sourceClass.isNull()&&!nativeObject.isNull())
+   return {candidate,cached,klass:sourceClass,fresh,nativeObject};
+ }catch(error){
+  // A business catch cannot turn a conversion failure into a valid prefix.
+  __arkdpsReplayGap('invalid source reference bytes',{role:'total.source_reference',checkpoint:0,field_id:-1});
+ }
+ __arkdpsReplayGap('invalid source reference layout');
 }
 function __arkdpsOwnedBuffIdentity(buff,modifier){
  const replay=__arkdpsReplay;

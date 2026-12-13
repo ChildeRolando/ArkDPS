@@ -93,6 +93,67 @@ static void verify_identity(const Json& labels,const CompiledPlan& plan,const Sn
     JS_FreeContext(c);JS_FreeRuntime(rt);
 }
 
+static void verify_source(const CompiledPlan& plan,const Snapshot& snap,Phase phase,
+                          std::uintptr_t target,std::uintptr_t m,std::uintptr_t source) {
+    namespace owned=arkdps::owned_js;
+    const auto& roles=state().configurations.roles;
+    std::uintptr_t klass=0,statics=0;
+    for(unsigned i=0;i<plan.plan->field_count;++i) {
+        const auto& f=plan.plan->fields[i];
+        if(f.phase==phase && roles.at(f.role-1)=="total.source_getter")klass=plan.globals[f.root_index];
+    }
+    assert(klass);
+    auto* rt=JS_NewRuntime();auto* c=JS_NewContext(rt);owned::install(c,nullptr);
+    script(c,"const m="+std::to_string(m)+",k="+std::to_string(klass)+",s="+std::to_string(source)+";"+R"(
+        function verify(valid){
+            const bytes=__nativeOwnedSourceReference(m,k);
+            if(valid){
+                const v=new DataView(bytes);
+                if(v.byteLength!==40||v.getUint32(0,true)!==1||v.getUint32(4,true)!==301||
+                   v.getBigUint64(8,true)!==BigInt(s)||!v.getBigUint64(16,true)||!v.getBigUint64(24,true)||
+                   v.getUint32(32,true)!==301||v.getUint32(36,true)!==0)throw Error("bad reference");
+            }else if(bytes!==null)throw Error("unsafe reference");
+            if(__nativeOwnedSourceReference(m+8,k)!==null||__nativeOwnedSourceReference(m,k+8)!==null||
+               __nativeOwnedStatus()!==0)throw Error("speculation changed status");
+        }
+    )");
+    auto check=[&](const Snapshot& sample,bool valid,bool concurrent=false,unsigned checkpoint=0){
+        assert(owned::begin(sample.segments.data(),sample.segment_count,sample.fields.data(),sample.field_count,
+            sample.bytes.data(),sample.byte_count,roles,1,sample.error,concurrent)==Error::ok);
+        owned::bind_hp_observation(&plan,phase,target,checkpoint,0,m);
+        script(c,valid?"verify(true)":"verify(false)");
+        owned::end();
+        script(c,"if(__nativeOwnedSourceReference(m,k)!==null)throw Error('retired source lease');");
+    };
+    check(snap,true);check(snap,false,true);check(snap,false,false,1);
+    auto changed=std::make_unique<Snapshot>();
+    for(unsigned i=0;i<snap.segment_count;++i) {
+        const auto& seg=snap.segments[i];
+        if(roles.at(seg.role-1)=="total.source_getter"&&seg.address==klass+0xb8&&seg.size==8)
+            std::memcpy(&statics,snap.bytes.data()+seg.offset,8);
+    }
+    assert(statics);
+    auto modify=[&](const char* role,std::uintptr_t address,bool nonzero){
+        *changed=snap;
+        for(unsigned i=0;i<changed->segment_count;++i) {
+            const auto& seg=changed->segments[i];
+            if(roles.at(seg.role-1)==role&&address>=seg.address&&address-seg.address+8<=seg.size) {
+                const std::uint64_t word=nonzero?1:0;
+                std::memcpy(changed->bytes.data()+seg.offset+(address-seg.address),&word,8);
+                check(*changed,false);return;
+            }
+        }
+        assert(false);
+    };
+    modify("total.source_getter",statics+0xe8,true);
+    modify("total.source_reference",m+8,true);
+    modify("total.source_reference",m,false);
+    modify("total.source_reference",source+0x10,false);
+    modify("total.source_reference",source+0x18,true);
+    check(snap,true);
+    JS_FreeContext(c);JS_FreeRuntime(rt);
+}
+
 static void verify_leaf(Hook& hook,const RecordHeader& a,const std::vector<std::byte>& entry,
                         const RecordHeader& b,std::vector<std::byte> leave){
     auto& r=state();
@@ -230,6 +291,8 @@ int main(int argc,char** argv) {
     const auto label=[&](const char* name){return plan_address(world.at("labels").at(name));};
     const auto actor=label("buff"),mod=label("modifier");
     enter(apply,label("target"),mod);
+    if(apply.capture_plan.plan->projection_count==2)
+        verify_source(apply.capture_plan,*decoded,Phase::entry,label("target"),mod,label("source"));
     const auto opening=enter(buff,actor,mod);
     const auto full=opening.field_count;
     const auto bytes_for=[&](const RecordHeader& h){
@@ -254,6 +317,8 @@ int main(int argc,char** argv) {
     leave(execute);
     assert(leave(buff).field_count==full);
     leave(apply);
+    if(apply.capture_plan.plan->projection_count==2)
+        verify_source(apply.capture_plan,*decoded,Phase::leave,label("target"),mod,label("source"));
 
     // A real request arriving inside nested Buff callbacks belongs to the root.
     assert(enter(buff,actor,mod).field_count==narrow);

@@ -37,3 +37,7 @@ def test_owned_buff_transport(tmp_path, tmp_path_factory):
     assert current['ordinary'] <= 1800 < compat['ordinary']
     assert current['publication_fields'] == compat['publication_fields']
     assert current['publication'] < compat['publication']
+    subprocess.run([node, 'tests/capture_demand_world.js', ROOT, tmp_path, '--buff-copy', '--source-reference'],
+                   check=True, timeout=60, cwd=ROOT)
+    source = json.loads(subprocess.check_output(command, timeout=20, cwd=ROOT))
+    assert source['ordered'] == current['ordered'] and source['edges'] == current['edges']

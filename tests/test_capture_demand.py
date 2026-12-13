@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
     ('damage_demand_owned_trace.js', 'missingParentRejected'),
     ('damage_demand_branches.js', 'strict_damage_demand_branches'),
     ('damage_demand_unit_parent.js', 'unit_entry_parent_replay'),
+    ('native_pc_source_reference_packet_fixture.js', 'PASS_SOURCE_REFERENCE_PACKET'),
 ])
 def test_capture_demand_source_contracts(fixture, marker):
     if not shutil.which('node'):

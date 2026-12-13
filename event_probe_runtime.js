@@ -122,6 +122,13 @@ function atomicReadSourceReference(modifier){
  const unavailable={status:'unavailable',reason:'source_evidence_unavailable',check:'unconfigured',candidate:null,cached:null,fresh:null,nativePresent:null};
  if(!atomicSourceReferenceEnabled())return null;
  if(!atomicSourceReferenceClasses)return unavailable;
+ const pair=atomicHpCore&&!traceHpContext&&typeof __arkdpsOwnedSourceReference==='function'
+  ?__arkdpsOwnedSourceReference(modifier,atomicSourceReferenceClasses.Modifier):null;
+ if(pair)return __arkdpsReplayPoint('total.source_reference',()=>{
+  if(!immutableClassLineage(pair.klass).some(item=>item.equals(atomicSourceReferenceClasses.Entity)))return {...unavailable,check:'lineage_unavailable'};
+  return {status:'valid',reason:null,check:'valid',candidate:pair.candidate,cached:pair.cached,fresh:pair.fresh,
+          nativePresent:true,nativeObject:pair.nativeObject,klass:pair.klass};
+ });
  const gate=probeAdapter.captureAuthorityRead?.('total.source_getter',()=>atomicSourceReferenceClasses.Modifier.add(0xb8).readPointer().add(0xe8).readPointer().isNull());
  if(!gate?.available)return {...unavailable,check:'getter_unavailable'};
  if(gate.value!==true)return {...unavailable,check:'getter_replaced'};
