@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-from event_probe import NATIVE_PC_CONTRACT, verified_native_battle_start
+from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
 
 HEAD = "b0b2e7a4e6e31944a82a6e5226d8537334e03b84"
@@ -227,6 +227,8 @@ def bound_prefix(entry, current, cursor, previous, seq):
             and prior_session.split(":")[:2] == current.split(":")[:2], "previous_process_changed")
     expected = {k: v for k, v in witness.items() if k != "acknowledged"}
     expected.update(native_session=prior_session, source_build=dr["source_build"])
+    expected.update({k: terminal[k] for k in (
+        "frame", "game_time", "native_frame", "native_fixed_time", "native_identity")})
     for anchor in (terminal, metadata["event_source_final_watermark"], metadata["native_counter_watermark"]):
         require(all(type(anchor.get(k)) is type(v) and anchor[k] == v for k, v in expected.items()),
                 "wrong_previous_terminal")
@@ -351,6 +353,20 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             boundary = evidence.get("terminal_boundary")
             if boundary is not None:
                 require(isinstance(boundary, dict) and x["kind"] == "end", "invalid_terminal_position")
+                # A destroy fence is reusable only at the same guarded endpoint
+                # as the final drain, just as for the production terminal tail.
+                try:
+                    # Raw destroy fences keep hook quiescence on the drain.
+                    # Preserve any supplied fence value; never invent silence.
+                    binding = dict(boundary)
+                    binding.setdefault('active_hooks', dr.get('active_hooks'))
+                    require(dr.get('active_hooks') == []
+                            and _native_pc_mark_binding_valid(sample, binding) is True
+                            and baseline_barrier(evidence['before'], sample, boundary,
+                                                 contract=NATIVE_PC_CONTRACT) == seq
+                            and boundary == evidence['after'], 'invalid_terminal_boundary')
+                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
+                    raise Refused('invalid_terminal_boundary') from error
                 observed_terminal = boundary
             active = True
         elif kind == "published":

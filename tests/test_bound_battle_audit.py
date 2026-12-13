@@ -31,8 +31,15 @@ def journal(count, fault=None):
         origin.update(native_process_pid=root['pid'], native_generation=2, native_stage_id=audit.LEVEL)
         origin['previous_terminal'].update(native_process_pid=root['pid'], native_generation=1,
                                           native_stage_id=audit.LEVEL)
-    prior = dict(by_time[17]['metadata']['event_source_final_watermark'], epoch=98,
-                 damage_settlement_scope=3, native_stage_id=audit.LEVEL, source_build=mark['source_build'])
+    # Use the same complete, guarded mark for the destroy fence and both ACK
+    # watermarks. Its epoch/scope precede the second battle's producer origin.
+    for entry in entries:
+        if entry['kind'] == 'lifecycle_observation' and entry['data']['generation'] == 1:
+            proof = entry['data']['events']
+            for point in (proof['before'], proof['after'], proof['drain']):
+                point.update(epoch=98, damage_settlement_scope=3)
+                point['initial_boundary'].update(epoch=90, damage_settlement_scope=3)
+    prior = deepcopy(by_time[15]['events']['after'])
     # Preserve the final physical read, then replay its marks on an empty end drain.
     end = deepcopy(by_time[15])
     end.update(kind='end', sample=None)
@@ -87,6 +94,32 @@ def journal(count, fault=None):
         end['events']['terminal_boundary']['epoch'] += 1
     if fault == 'terminal_omitted':
         del end['events']['terminal_boundary']
+    if fault == 'terminal_time_omitted':
+        del end['events']['terminal_boundary']['game_time']
+    if fault == 'terminal_clock':
+        end['events']['terminal_boundary'].update(frame=771, game_time=1024.125)
+    if fault == 'terminal_roots':
+        end['events']['terminal_boundary']['native_identity'] = {
+            key: '0x90000' for key in prior['native_identity']}
+    if fault == 'terminal_guard_roots':
+        for point in (end['events']['before'], end['events']['after'],
+                      end['events']['drain'], end['events']['terminal_boundary']):
+            point['native_identity'] = {key: '0x90000' for key in prior['native_identity']}
+    if fault == 'terminal_native_time':
+        end['events']['terminal_boundary']['native_fixed_time'] = '0'
+    if fault in ('terminal_no_hooks', 'terminal_no_quiet'):
+        for point in (end['events']['before'], end['events']['after'],
+                      end['events']['terminal_boundary']):
+            point.pop('active_hooks')
+        if fault == 'terminal_no_quiet':
+            end['events']['drain'].pop('active_hooks')
+    if fault == 'terminal_conflicting_hooks':
+        end['events']['terminal_boundary']['active_hooks'] = ['OnDestroy']
+    for field in ('event_source_final_watermark', 'native_counter_watermark'):
+        if fault == field + '_time':
+            by_time[17]['metadata'][field]['game_time'] += 1
+        if fault == field + '_roots':
+            by_time[17]['metadata'][field]['native_identity']['level'] = '0x90000'
     if fault == 'prior_source':
         end['events']['terminal_boundary']['source_build'] = 'replaced'
     if fault == 'prior_ack':
@@ -142,6 +175,29 @@ def test_refuse_prefix_without_an_exact_predecessor(fault):
     case = journal(3, fault)
     with pytest.raises(audit.Refused):
         audit.check_stream(*case)
+
+
+@pytest.mark.parametrize('count', [0, 1, 2, 3])
+@pytest.mark.parametrize('fault', ['terminal_time_omitted', 'terminal_clock', 'terminal_roots',
+                                   'terminal_guard_roots', 'terminal_native_time',
+                                   'terminal_no_quiet', 'terminal_conflicting_hooks'])
+def test_destroy_fence_must_match_the_guarded_final_mark(count, fault):
+    with pytest.raises(audit.Refused, match='invalid_terminal_boundary'):
+        audit.check_stream(*journal(count, fault))
+
+
+@pytest.mark.parametrize('count', [0, 1, 2, 3])
+def test_raw_destroy_fence_uses_explicit_drain_hook_quiescence(count):
+    rows = audit.check_stream(*journal(count, 'terminal_no_hooks'))
+    assert rows[1]['retained_source_prefix']['version'] == 2
+    assert [r['damage'] for r in rows] == [153, 306]
+
+
+@pytest.mark.parametrize('field', ['event_source_final_watermark', 'native_counter_watermark'])
+@pytest.mark.parametrize('fault', ['time', 'roots'])
+def test_ack_watermarks_must_match_the_verified_destroy_endpoint(field, fault):
+    with pytest.raises(audit.Refused, match='wrong_previous_terminal'):
+        audit.check_stream(*journal(3, field + '_' + fault))
 
 
 
