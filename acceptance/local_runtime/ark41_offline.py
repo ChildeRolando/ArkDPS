@@ -172,8 +172,8 @@ def check_saved_run(directory, key, game):
         exits.require(files.obj('coexistence/capture/READY.json') == controller['arkpie_ready'],
                       'ready_mismatch')
         proof = data.audit(key, run_dir=directory)
-        result.update(data_audit_intact=True, data_scope=proof['scope'], rounds=proof['rounds'],
-                      input_sha256=dict(files.digests, **proof['digests']))
+        # Retain digests on failure, but publish no provisional per-round ACKs.
+        result['input_sha256'] = dict(files.digests, **proof['digests'])
         guards = guarded_sources(directory, controller)
         for name in ('capture.jsonl', 'summary.json'):
             relative = 'coexistence/capture/' + name
@@ -184,6 +184,7 @@ def check_saved_run(directory, key, game):
         return result | {'reason': reason}
     return result | {
         'reason': None, 'exit': mode,
+        'data_audit_intact': True, 'data_scope': proof['scope'], 'rounds': proof['rounds'],
         'data_intact': all(row['source_start_verified'] is True for row in guards),
         'source_initial_prefix_complete': all(row['source_start_verified'] is True for row in guards),
         'guarded_sources': guards,

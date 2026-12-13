@@ -244,6 +244,9 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
         archive = next(row['data'] for row in entries if row['kind'] == 'archive_ready'
                        and row['data']['generation'] == end['generation'])
         physical['sample']['session'] = archive['battle_id']
+        publication.update(game_time=physical['sample']['game_time'],
+                           native_rows=deepcopy(physical['sample']['rows']))
+        archive['metadata']['terminal_read_version'] = 1
         archive['metadata'].update(native_counter_watermark=deepcopy(anchor),
                                    event_source_final_watermark=deepcopy(final))
         evidence.update(terminal_tail_version=1, read_after=anchor['sequence'],
@@ -293,6 +296,31 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
         publication['state'] = 2
     if fault == 'finalizing_publication':
         publication.update(state=2, lifecycle_state='finalizing', event_status='recording')
+    if fault == 'top_clock':
+        publication['game_time'] += 1
+    if fault == 'top_rows':
+        publication['native_rows'] = [dict(unverified=True)]
+    if fault == 'no_rows':
+        del publication['native_rows']
+    if fault == 'lost_tail':
+        end['events'] = None
+    if fault == 'lost_tail_and_metadata':
+        physical['kind'] = 'terminal'
+        for part in ('before', 'after', 'drain'):
+            physical['events'][part]['terminal_read_version'] = 1
+        end['events'] = {}
+        archive['metadata'].pop('terminal_read_version')
+    if fault == 'invalid_archive_version':
+        archive['metadata']['terminal_read_version'] = True
+    if fault == 'no_archive_version':
+        archive['metadata'].pop('terminal_read_version')
+    if fault == 'only_drain_boundary':
+        archive['metadata'].pop('terminal_read_version')
+        for k in ('terminal_tail_version', 'terminal_diagnostic', 'terminal_raw_mark'):
+            evidence.pop(k)
+        for k in ('terminal_only', 'terminal_binding', 'terminal_read_version'):
+            evidence['drain'].pop(k, None)
+        evidence['drain']['terminal_boundary']['epoch'] += 1
     if fault == 'publication_clock':
         publication['event_watermark']['game_time'] += 1
     if fault == 'publication_clock_missing':
@@ -397,3 +425,13 @@ def test_new_terminal_reads_cannot_fall_back_to_legacy_without_version(fault):
 def test_each_v1_carrier_requires_the_outer_terminal_declaration(carrier):
     with pytest.raises(audit.Refused, match='invalid_terminal_boundary'):
         audit.check_stream(*terminal_journal(3, f'legacy_with:{carrier}'))
+
+
+@pytest.mark.parametrize('next_prefix', [True, False])
+@pytest.mark.parametrize('fault', ['top_clock', 'top_rows', 'no_rows', 'lost_tail',
+                                   'lost_tail_and_metadata', 'invalid_archive_version',
+                                   'no_archive_version', 'only_drain_boundary'])
+def test_terminal_ack_requires_the_complete_guarded_publication_and_tail(next_prefix, fault):
+    case = terminal_journal(0, fault, tail=True, next_prefix=next_prefix)
+    with pytest.raises(audit.Refused, match='terminal'):
+        audit.check_stream(*case)

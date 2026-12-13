@@ -321,6 +321,15 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
         assert row['exit_decision'] == decision  # SDK qualification grants no source coverage.
     else:
         assert row['exit_assessment']['status'] == ('pending' if exit_state == 'unsealed' else 'clean')
+    # A separate failure of the guarded source must not leak preliminary ACKs.
+    with monkeypatch.context() as patch:
+        def refused(*args):
+            raise offline.data.Refused('guarded_source_rejected')
+        patch.setattr(offline, 'guarded_sources', refused)
+        bad = offline.evaluate_attempt(spec, tmp_path, tmp_path, tmp_path)
+        assert bad['reason'] == 'guarded_source_rejected'
+        assert not bad.get('data_audit_intact') and 'rounds' not in bad
+        assert 'coexistence/capture/capture.jsonl' in bad['input_sha256']
     assert row['guarded_sources'][-1]['first_mark']['frame'] == 0
     assert row['guarded_sources'][-1]['source_initial_prefix_verified'] is certified_only
     if not certified_only:
