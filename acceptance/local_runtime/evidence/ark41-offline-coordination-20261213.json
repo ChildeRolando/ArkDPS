@@ -2906,6 +2906,32 @@
     }
   },
   "next_battle_candidate": {
+    "retained_controller_identity": {
+      "scope": "expected_identity_for_read_only_retained_review",
+      "profile": "ark41-next-battle",
+      "candidate_head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+      "candidate_archive_sha256": "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d",
+      "prepared_inventory_sha256": "d5af2aaccb5a84469cf7f96e3c72a822a455fbd6b8a3d6066e7a559c1101a408",
+      "entry": "collector/acceptance/local_runtime/coexistence.py",
+      "variant": "minimal",
+      "records": [
+        {
+          "post_capture_idle_s": null,
+          "template_sha256": "7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9",
+          "expected_sha256": "bbd03606fc4b785ac1cc67fd4333ffb851a034902306f808ab64f5a95101863d"
+        },
+        {
+          "post_capture_idle_s": 10,
+          "template_sha256": "ec49c69f4f206ed180e7795351b5814072bf07c2a0fdbc086c03821f53be6350",
+          "expected_sha256": "0bd6935ff3eb218890fc4bd4f580b8fced17eeacad308fa408cf8fd37e8f8e65"
+        }
+      ],
+      "source_profile": "rc58",
+      "rule": "Exact SHA-256 of each independently pinned historical template with only the archive identity and expected commit bound to the named candidate. Preserve all other bytes including CRLF. Never normalize submitted records.",
+      "actual_client_executions": 0,
+      "execution_ready": false,
+      "whole_ticket_acceptance": false
+    },
     "scope": "offline_candidate_build_and_preparation",
     "integration_base": "55913c773c4cc879591e0c770ed3cbd67fc0ad3f",
     "source_commit": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
@@ -3130,7 +3156,7 @@
       }
     ],
     "historical_scope": "The five original rc.58 attempts remain four startup timeouts and one unverified second-battle inception. All input digest maps equal the previous round. The old round-eight BLOCKED result is unchanged; it is not resubmitted as a new review.",
-    "profile_scope": "rc56 remains the default. rc58 keeps its original full archive and member pins. ark41-next-battle selects the independently named clean-build artifact and frozen framework/scenario. The old offline coordinator remains rc58-only.",
+    "profile_scope": "rc56 remains the default. rc58 keeps its original full archive and member pins. ark41-next-battle selects the independently named clean-build artifact and frozen framework/scenario. The default reader remains rc58-only. The explicit next-battle profile accepts only records matching the pinned candidate and controller. No live approval is implied.",
     "actual_client_executions": 0,
     "execution_ready": false,
     "runtime_ready": false,

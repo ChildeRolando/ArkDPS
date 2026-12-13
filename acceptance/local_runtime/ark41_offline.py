@@ -193,8 +193,11 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
             return result | {'reason': 'startup_timeout'}
         exits.require(host['forced_root_termination'] is False, 'unclean_game')
         mode = exits.classify_tree(host, game)
-        exits.check_profile(directory, game, plan, profile)
+        checked = exits.check_profile(directory, game, plan, profile)
         if profile != 'rc58':
+            files.read(exits.CONTROLLER_ENTRY)
+            exits.require(files.digests[exits.CONTROLLER_ENTRY] == checked['controller'],
+                          'controller_changed')
             result['retained_package_files'] = verify_retained_package(
                 directory, plan['coexistence'], inventory, source)
         exits.require(controller is not None, receipt_error)

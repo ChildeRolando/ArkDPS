@@ -27,6 +27,22 @@ OWNER_DIAGNOSTIC = "host_process_check: host_process_ownership_check_failed"
 TICKS = 10_000_000
 EPOCH = 11644473600
 HOST_PIN = "9633b1b611b56fa6621387fe2d9984cee401a62fe032d8994ba901d87fd7b90c"
+CONTROLLER_ENTRY = "collector/acceptance/local_runtime/coexistence.py"
+# Controller approval is scoped to a candidate, not its shared version label.
+# Other candidates require an independently frozen identity before admission.
+CONTROLLER_PINS = {
+    ("b0b2e7a4e6e31944a82a6e5226d8537334e03b84",
+     "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42"): {
+        None: "7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9",
+        10: "ec49c69f4f206ed180e7795351b5814072bf07c2a0fdbc086c03821f53be6350",
+    },
+    # Offline comparison only. See next_battle_candidate.retained_controller_identity.
+    ("17594bacd12d8f6dc7acd282050dc0f484f42e43",
+     "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d"): {
+        None: "bbd03606fc4b785ac1cc67fd4333ffb851a034902306f808ab64f5a95101863d",
+        10: "0bd6935ff3eb218890fc4bd4f580b8fced17eeacad308fa408cf8fd37e8f8e65",
+    },
+}
 MANIFEST = "7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23"
 PLUGIN_HASHES = {
     "BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
@@ -229,11 +245,12 @@ def check_service(directory, services, key, plan_hash, plan):
 def check_profile(directory, game, plan, build="rc58"):
     from . import sk5_data_audit as data
     cfg = plan["coexistence"]
+    candidate = data.sk5_candidate(build)
     require(plan["variant"] == "normal-window" and plan["observe_sdk"] is True and len(plan["files"]) == 17
             and hashlib.sha256(json.dumps(plan["files"], sort_keys=True).encode()).hexdigest() == CLIENT_SET
             and cfg["variant"] == "minimal" and cfg["framework_phase"] == "with-client"
             and cfg["preload_order"] == "concurrent" and cfg["require_checkin"] is True
-            and "diagnostic" not in cfg and cfg["candidate_sha256"] == data.sk5_candidate(build)["sha256"]
+            and "diagnostic" not in cfg and cfg["candidate_sha256"] == candidate["sha256"]
             and cfg["framework_sha256"] == data.FRAMEWORK and cfg["scenario_sha256"] == data.SCENARIO,
             "not_supported_profile")
     require(Path(plan["sdk_route"]["game_root"]).resolve() == game.resolve()
@@ -242,11 +259,15 @@ def check_profile(directory, game, plan, build="rc58"):
     plugins = directory / "coexistence/framework/plugins"
     require({p.name: sha(p) for p in plugins.glob("*.dll")} == PLUGIN_HASHES, "plugin_mismatch")
     idle = cfg.get("post_capture_idle_s")
-    controller = sha(directory / "collector/acceptance/local_runtime/coexistence.py")
-    valid_controllers = {
-        None: "7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9",
-        10: "ec49c69f4f206ed180e7795351b5814072bf07c2a0fdbc086c03821f53be6350",
-    }
+    require(idle is None or type(idle) is int, "different_controller")
+    require(cfg.get("entry") == CONTROLLER_ENTRY, "different_controller_entry")
+    controller_path = directory / cfg["entry"]
+    require(controller_path.is_file()
+            and controller_path.resolve(strict=True) == directory.resolve(strict=True) / CONTROLLER_ENTRY,
+            "different_controller_entry")
+    controller = sha(controller_path)
+    valid_controllers = CONTROLLER_PINS.get((candidate["head"], candidate["sha256"]))
+    require(valid_controllers is not None, "missing_approved_controller")
     require(valid_controllers.get(idle) == controller and plan["sdk_route"]["script_sha256"] ==
             "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961", "different_controller")
     return dict(controller=controller) | {name: cfg[name] for name in ("variant", "candidate_sha256", "framework_sha256", "scenario_sha256",
@@ -289,6 +310,11 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
     digests = {name: sha(path) for name, path in files.items()}
     plan = read(files["plan.json"])
     profile = check_profile(d, runs.parent / "game", plan, build)
+    if build != "rc58":
+        # Bind the external controller to the new record fingerprint without
+        # changing the fingerprints of already sealed historical records.
+        files[CONTROLLER_ENTRY] = d / CONTROLLER_ENTRY
+        digests[CONTROLLER_ENTRY] = profile["controller"]
     co = read(files["coexistence-result.json"])
     sdk = read(files["sdk-route-summary.json"])
     host = read(files["private/host-bootstrap.json"])

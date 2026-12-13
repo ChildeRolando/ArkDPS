@@ -1,0 +1,186 @@
+"""Retained QA evidence must identify the controller the host actually launched."""
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from acceptance.local_runtime import sdk_exit_policy as policy
+from acceptance.local_runtime import sk5_data_audit as data
+
+
+ENTRY = 'collector/acceptance/local_runtime/coexistence.py'
+LEGACY_CONTROLLERS = {
+    None: '7039197a109c5d3bc418331f59a66d152bdbef415f4a0acfe38643bb19d2e3b9',
+    10: 'ec49c69f4f206ed180e7795351b5814072bf07c2a0fdbc086c03821f53be6350',
+}
+
+
+@pytest.fixture
+def retained_profile(tmp_path, monkeypatch):
+    """Use synthetic bytes; no real client, controller or private receipts are copied."""
+    run, game = tmp_path / 'run', tmp_path / 'game'
+    game.mkdir()
+    files = {f'input-{i}': 'f' * 64 for i in range(17)}
+    monkeypatch.setattr(policy, 'CLIENT_SET', hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
+    pinned = {run / 'host_direct_observation.ps1': policy.HOST_PIN}
+    for name, digest in policy.PLUGIN_HASHES.items():
+        pinned[run / 'coexistence/framework/plugins' / name] = digest
+    for path in [*pinned, run / ENTRY]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('fixture only', encoding='utf-8')
+    real_sha = policy.sha
+    monkeypatch.setattr(policy, 'sha', lambda path: pinned.get(path) or real_sha(path))
+    plan = dict(variant='normal-window', observe_sdk=True, files=files, observer_sha256=policy.HOST_PIN,
+                coexistence=dict(variant='minimal', framework_phase='with-client', preload_order='concurrent',
+                                 require_checkin=True, entry=ENTRY, candidate_sha256=data.CANDIDATE,
+                                 framework_sha256=data.FRAMEWORK, scenario_sha256=data.SCENARIO,
+                                 framework_method='remote-thread'),
+                sdk_route=dict(game_root=str(game), script_sha256=
+                               '0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961'))
+    return run, game, plan, pinned
+
+
+@pytest.mark.parametrize('idle', [None, 10])
+def test_original_frozen_controllers_remain_valid(retained_profile, idle):
+    run, game, plan, pinned = retained_profile
+    if idle is not None:
+        plan['coexistence']['post_capture_idle_s'] = idle
+    pinned[run / ENTRY] = LEGACY_CONTROLLERS[idle]
+    assert policy.check_profile(run, game, plan)['controller'] == LEGACY_CONTROLLERS[idle]
+
+
+@pytest.mark.parametrize('entry', [None, '', 'other.py', '../coexistence.py',
+                                  '/collector/acceptance/local_runtime/coexistence.py',
+                                  r'C:\other\coexistence.py', r'\\server\share\coexistence.py',
+                                  'collector/acceptance/../local_runtime/coexistence.py',
+                                  'collector/acceptance/local_runtime/coexistence.py:stream', 17, []])
+def test_frozen_file_cannot_authorize_a_different_host_entry(retained_profile, entry):
+    run, game, plan, pinned = retained_profile
+    pinned[run / ENTRY] = LEGACY_CONTROLLERS[None]
+    plan['coexistence']['entry'] = entry
+    with pytest.raises(policy.Refusal, match='different_controller_entry'):
+        policy.check_profile(run, game, plan)
+
+
+def test_frozen_file_cannot_authorize_an_absent_host_entry(retained_profile):
+    run, game, plan, pinned = retained_profile
+    pinned[run / ENTRY] = LEGACY_CONTROLLERS[None]
+    del plan['coexistence']['entry']
+    with pytest.raises(policy.Refusal, match='different_controller_entry'):
+        policy.check_profile(run, game, plan)
+
+
+@pytest.mark.parametrize('idle', [None, 10])
+def test_controller_digest_is_specific_to_its_idle_configuration(retained_profile, idle):
+    run, game, plan, pinned = retained_profile
+    if idle is not None:
+        plan['coexistence']['post_capture_idle_s'] = idle
+    pinned[run / ENTRY] = LEGACY_CONTROLLERS[10 if idle is None else None]
+    with pytest.raises(policy.Refusal, match='different_controller'):
+        policy.check_profile(run, game, plan)
+
+
+def test_controller_path_cannot_redirect_to_another_file(retained_profile, monkeypatch):
+    run, game, plan, pinned = retained_profile
+    controller = run / ENTRY
+    pinned[controller] = LEGACY_CONTROLLERS[None]
+    path_type = type(controller)
+    real_resolve = path_type.resolve
+
+    def redirected(path, *args, **kwargs):
+        return run / 'other.py' if path == controller else real_resolve(path, *args, **kwargs)
+
+    # Simulate resolution through a Windows reparse point without requiring UAC.
+    monkeypatch.setattr(path_type, 'resolve', redirected)
+    with pytest.raises(policy.Refusal, match='different_controller_entry'):
+        policy.check_profile(run, game, plan)
+
+
+@pytest.mark.parametrize('idle', [None, 10])
+def test_new_candidate_without_approved_controller_cannot_inherit_legacy_identity(retained_profile, idle, monkeypatch):
+    monkeypatch.setattr(policy, 'CONTROLLER_PINS', {}, raising=False)
+    from acceptance.prepare_ark41 import NEXT_BATTLE_CANDIDATE, NEXT_BATTLE_PROFILE
+    run, game, plan, pinned = retained_profile
+    plan['coexistence']['candidate_sha256'] = NEXT_BATTLE_CANDIDATE['sha256']
+    if idle is not None:
+        plan['coexistence']['post_capture_idle_s'] = idle
+    pinned[run / ENTRY] = LEGACY_CONTROLLERS[idle]
+    with pytest.raises(policy.Refusal, match='missing_approved_controller'):
+        policy.check_profile(run, game, plan, NEXT_BATTLE_PROFILE)
+
+
+def frozen_manifest():
+    index = Path(policy.__file__).parent / 'evidence/ark41-offline-coordination-20261213.json'
+    return json.loads(index.read_text(encoding='utf-8'))['next_battle_candidate']['retained_controller_identity']
+
+
+def test_receipt_identities_match_the_frozen_candidate_and_old_templates():
+    from acceptance import prepare_ark41 as prep
+    catalog = frozen_manifest()
+    assert catalog['entry'] == ENTRY == policy.CONTROLLER_ENTRY
+    assert catalog['profile'] == prep.NEXT_BATTLE_PROFILE
+    assert catalog['candidate_head'] == prep.NEXT_BATTLE_CANDIDATE['head']
+    assert catalog['candidate_archive_sha256'] == prep.NEXT_BATTLE_CANDIDATE['sha256']
+    assert catalog['prepared_inventory_sha256'] == prep.NEXT_BATTLE_INVENTORY_SHA256
+    assert catalog['execution_ready'] is False and catalog['whole_ticket_acceptance'] is False
+    rows = catalog['records']
+    assert len(rows) == 2
+    assert {r['post_capture_idle_s']: r['template_sha256'] for r in rows} == LEGACY_CONTROLLERS
+    expected = {r['post_capture_idle_s']: r['expected_sha256'] for r in rows}
+    assert len(set(expected.values()) | set(LEGACY_CONTROLLERS.values())) == 4
+    assert policy.CONTROLLER_PINS == {
+        (prep.RC58_CANDIDATE['head'], prep.RC58_CANDIDATE['sha256']): LEGACY_CONTROLLERS,
+        (catalog['candidate_head'], catalog['candidate_archive_sha256']): expected,
+    }
+
+
+@pytest.mark.parametrize('build', ['rc58', 'ark41-next-battle'])
+@pytest.mark.parametrize('idle', [None, 10])
+@pytest.mark.parametrize('observed', ['right', 'old_or_new', 'other_idle', 'wrong_entry', 'no_file', 'unknown'])
+def test_controller_commit_archive_configuration_and_entry_must_agree(retained_profile, build, idle, observed):
+    from acceptance import prepare_ark41 as prep
+    run, game, plan, pinned = retained_profile
+    cfg = plan['coexistence']
+    cfg['candidate_sha256'] = prep.sk5_candidate(build)['sha256']
+    if idle is not None:
+        cfg['post_capture_idle_s'] = idle
+    new = {r['post_capture_idle_s']: r['expected_sha256'] for r in frozen_manifest()['records']}
+    own, other = (LEGACY_CONTROLLERS, new) if build == 'rc58' else (new, LEGACY_CONTROLLERS)
+    pinned[run / ENTRY] = own[idle]
+    if observed == 'right':
+        assert policy.check_profile(run, game, plan, build)['controller'] == own[idle]
+        return
+    if observed == 'old_or_new':
+        pinned[run / ENTRY] = other[idle]
+    if observed == 'other_idle':
+        pinned[run / ENTRY] = own[10 if idle is None else None]
+    if observed == 'wrong_entry':
+        cfg['entry'] = 'collector/other.py'
+    if observed == 'no_file':
+        (run / ENTRY).unlink()
+    if observed == 'unknown':
+        pinned[run / ENTRY] = 'f' * 64
+    with pytest.raises(policy.Refusal, match='different_controller'):
+        policy.check_profile(run, game, plan, build)
+
+
+@pytest.mark.parametrize('invalid', [10.0, '10', 0, False, 9, 11, [], {}])
+def test_noncanonical_idle_cannot_select_a_controller(retained_profile, invalid):
+    run, game, plan, pinned = retained_profile
+    plan['coexistence']['post_capture_idle_s'] = invalid
+    pinned[run / ENTRY] = LEGACY_CONTROLLERS[10]
+    with pytest.raises(policy.Refusal, match='different_controller'):
+        policy.check_profile(run, game, plan)
+
+
+@pytest.mark.parametrize('field', ['head', 'sha256'])
+def test_changed_build_under_same_profile_name_is_not_approved(retained_profile, monkeypatch, field):
+    from acceptance import prepare_ark41 as prep
+    run, game, plan, pinned = retained_profile
+    pin = prep.NEXT_BATTLE_CANDIDATE
+    monkeypatch.setitem(pin, field, 'f' * len(pin[field]))
+    plan['coexistence']['candidate_sha256'] = pin['sha256']
+    pinned[run / ENTRY] = frozen_manifest()['records'][0]['expected_sha256']
+    with pytest.raises(policy.Refusal, match='missing_approved_controller'):
+        policy.check_profile(run, game, plan, prep.NEXT_BATTLE_PROFILE)
