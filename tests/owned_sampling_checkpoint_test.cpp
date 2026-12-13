@@ -104,7 +104,7 @@ static void check_interrupted_planned_parent(Runtime& r,JSValueConst global,cons
  assert(r.planned_hp_edges==base+3&&r.delivered_sequence==0&&r.acknowledged_sequence==0);
 }
 int main(int argc,char** argv){
- auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
+ auto& r=state();r.runtime=arkdps::vm::new_runtime();r.context=JS_NewContext(r.runtime);auto* c=r.context;
  assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};r.lanes=std::make_unique<CaptureLanes>(limits);
  arkdps::owned_js::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);});

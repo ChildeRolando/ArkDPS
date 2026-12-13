@@ -15,6 +15,13 @@ int main(){
  assert(!cell.snapshot(2));cell.record(2,3,4,32,0,true);auto second=cell.snapshot(2);
  assert(second&&second->samples==1&&second->ticks==3&&second->drops==1&&!cell.snapshot(1));
  auto& concurrent=registry->cell(1,4,true);std::atomic<bool> finished{false};
+ cell.record(3,9,1,8,16,false,6);
+ cell.record(3,3,0,0,0,false);
+ cell.record(3,1,0,0,0,false,2);
+ auto split=cell.snapshot(3);
+ assert(split && split->samples==3 && split->ticks==13 && split->snapshots==1 && split->snapshot_ticks==6);
+ cell.record(4,9,1,8,16,false,0);
+ assert(cell.snapshot(4)->snapshots==1 && cell.snapshot(4)->snapshot_ticks==0 && !cell.snapshot(3));
  std::thread producer([&]{for(unsigned i=0;i<20000;++i)concurrent.record(9,3,2,8,16,false);finished=true;});
  while(!finished.load())if(const auto sample=concurrent.snapshot(9)){
    assert(sample->ticks==sample->samples*3&&sample->reads==sample->samples*2

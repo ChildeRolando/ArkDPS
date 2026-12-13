@@ -107,7 +107,7 @@ def main():
     assert args.fixture=='bounded', 'production HP fixture requires --build-only and its explicit workload runner'
     cases = []
     for case in ['normal', 'fault', 'callback-recovery', 'allocation-recovery', 'capture-budget-recovery', 'graph-commit-proof', 'bare-exception', 'owned-copy-recovery',
-                 'provider-diagnostic-identity','worker-retention-diagnostics','worker-dispatch-ownership',
+                 'provider-diagnostic-identity','worker-retention-diagnostics','worker-dispatch-ownership','worker-dispatch-pool',
                  'provider-secondary-recovery','provider-secondary-structural','queue-reset-ledger',
                  'callback-envelope-allocation', 'owned-copy-envelope-allocation', 'owned-copy-legacy-poison',
                  'callback-diagnostic-allocation', 'callback-exception-allocation',

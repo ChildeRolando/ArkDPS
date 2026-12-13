@@ -8,18 +8,26 @@ namespace arkdps::capture {
 constexpr unsigned timing_lanes=16, timing_hooks=128;
 struct CallbackTimingValues {
     std::uint64_t generation=0,samples=0,ticks=0,maximum=0,reads=0,read_bytes=0,enqueued_bytes=0,drops=0;
+    std::uint64_t snapshots=0,snapshot_ticks=0;
 };
 struct CallbackTimingCell {
     std::atomic<std::uint64_t> sequence{0},generation{0},samples{0},ticks{0},maximum{0},reads{0},read_bytes{0},enqueued_bytes{0},drops{0};
+    std::atomic<std::uint64_t> snapshots{0},snapshot_ticks{0};
     void record(std::uint64_t birth_generation,std::uint64_t elapsed,std::uint64_t read_count,
-                std::uint64_t bytes,std::uint64_t enqueued,bool dropped) noexcept {
+                std::uint64_t bytes,std::uint64_t enqueued,bool dropped,
+                std::optional<std::uint64_t> snapshot_elapsed=std::nullopt) noexcept {
         sequence.fetch_add(1,std::memory_order_acq_rel);
         if(generation.load(std::memory_order_relaxed)!=birth_generation) {
             samples=0;ticks=0;maximum=0;reads=0;read_bytes=0;enqueued_bytes=0;drops=0;
+            snapshots=0;snapshot_ticks=0;
             generation.store(birth_generation,std::memory_order_relaxed);
         }
         samples.store(samples.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
         ticks.store(ticks.load(std::memory_order_relaxed)+elapsed,std::memory_order_relaxed);
+        if(snapshot_elapsed && *snapshot_elapsed<=elapsed) {
+            snapshots.store(snapshots.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+            snapshot_ticks.store(snapshot_ticks.load(std::memory_order_relaxed)+*snapshot_elapsed,std::memory_order_relaxed);
+        }
         if(elapsed>maximum.load(std::memory_order_relaxed))maximum.store(elapsed,std::memory_order_relaxed);
         reads.store(reads.load(std::memory_order_relaxed)+read_count,std::memory_order_relaxed);
         read_bytes.store(read_bytes.load(std::memory_order_relaxed)+bytes,std::memory_order_relaxed);
@@ -32,7 +40,8 @@ struct CallbackTimingCell {
         if(before&1) return std::nullopt;
         CallbackTimingValues value{generation.load(std::memory_order_relaxed),samples.load(std::memory_order_relaxed),
             ticks.load(std::memory_order_relaxed),maximum.load(std::memory_order_relaxed),reads.load(std::memory_order_relaxed),
-            read_bytes.load(std::memory_order_relaxed),enqueued_bytes.load(std::memory_order_relaxed),drops.load(std::memory_order_relaxed)};
+            read_bytes.load(std::memory_order_relaxed),enqueued_bytes.load(std::memory_order_relaxed),drops.load(std::memory_order_relaxed),
+            snapshots.load(std::memory_order_relaxed),snapshot_ticks.load(std::memory_order_relaxed)};
         std::atomic_thread_fence(std::memory_order_acquire);
         if(before!=sequence.load(std::memory_order_acquire) || value.generation!=live_generation || !value.samples)
             return std::nullopt;

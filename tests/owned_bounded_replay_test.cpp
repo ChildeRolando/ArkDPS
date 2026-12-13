@@ -317,8 +317,16 @@ static JSValue dispatch_allocation_probe(JSContext* c,JSValueConst,int,JSValueCo
  std::array<char,4096> text{};text.fill('x');auto value=JS_NewStringLen(c,text.data(),text.size());
  assert(!JS_IsException(value));fail_next_native_allocation=true;return value;
 }
-static void worker_dispatch_ownership(JSContext* c) {
+static void worker_dispatch_ownership(JSContext* c,bool pooled) {
  auto& runtime=state();runtime.dispatch=JS_NewCFunction(c,dispatch_allocation_probe,"ownedDispatch",1);
+ // The cache is charged to malloc_size. Prime exactly the command's small
+ // string bin before the baseline. The 4096-byte reply is never cacheable.
+ // Also run the original cold allocator case, with no prior dispatch.
+ if(pooled) {
+  auto argument=JS_NewStringLen(c,"{}",2);
+  assert(!JS_IsException(argument));
+  JS_FreeValue(c,argument);
+ }
  JS_RunGC(runtime.runtime);JSMemoryUsage before{};JS_ComputeMemoryUsage(runtime.runtime,&before);
  for(unsigned i=0;i<8;++i) {
   bool failed=false;try{dispatch_request(runtime,"{}");}catch(const std::bad_alloc&){failed=true;}
@@ -409,15 +417,16 @@ int main(int argc,char** argv){
  const bool binding_fault=test_mode=="lease"||test_mode=="health"||test_mode=="nativefault"||test_mode=="mode"||test_mode=="phase"||test_mode=="root"||test_mode=="cp"||test_mode=="hook"||test_mode=="status";
  const bool changed_health=test_mode=="false-health";
  const bool malformed=test_mode=="early"||test_mode=="pending"||test_mode=="string"||test_mode=="nan";
- auto& runtime=state();runtime.runtime=JS_NewRuntime();runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
+ auto& runtime=state();runtime.runtime=test_mode=="worker-dispatch-ownership"?JS_NewRuntime():arkdps::vm::new_runtime();
+ runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
  assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
  owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},!owned_copy);
  if(secondary_structural)vm_failure_scope_guards(c);
- if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership"||test_mode=="queue-reset-ledger") {
+ if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership"||test_mode=="worker-dispatch-pool"||test_mode=="queue-reset-ledger") {
   if(test_mode=="provider-diagnostic-identity")provider_diagnostic_identity(c);
   else if(test_mode=="worker-retention-diagnostics")worker_retention_diagnostics(c);
-  else if(test_mode=="worker-dispatch-ownership")worker_dispatch_ownership(c);
+  else if(test_mode=="worker-dispatch-ownership"||test_mode=="worker-dispatch-pool")worker_dispatch_ownership(c,test_mode=="worker-dispatch-pool");
   else queue_reset_ledger(c);
   std::cout<<"PASS_OWNED_BATCH "<<test_mode<<" finite diagnostics retain ownership and never authorize recovery\n";return 0;
  }

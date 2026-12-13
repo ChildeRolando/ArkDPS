@@ -653,6 +653,17 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
                 or entries + pairs + result.get('planned_hp_boundary_edges', 0) > data['processed_ticket']):
             return unavailable('invalid_numbers')
         result.update(buff_identity_entries=entries, buff_leaf_pairs=pairs)
+    # Auxiliary work counters are optional. Drop an invalid group as a unit.
+    # Never let it hide the queue state or count missing timings as zero.
+    work = data.get('replay_work')
+    groups = ('empty_hp', 'hp', 'paired_buff', 'other_buff', 'apply', 'unit', 'other')
+    if (type(work) is dict and type(work.get('version')) is int and work['version'] == 1
+            and all(type(work.get(k)) is dict and integer(work[k].get('edges'))
+                    and integer(work[k].get('ns')) and (work[k]['edges'] or not work[k]['ns']) for k in groups)
+            and sum(work[k]['edges'] for k in groups) <= data['processed_ticket']
+            and work['paired_buff']['edges'] % 2 == 0):
+        result['replay_work'] = dict(version=1, **{
+            k: dict(edges=work[k]['edges'], ns=work[k]['ns']) for k in groups})
     lanes = data.get('lane_metrics')
     if type(lanes) is not list:
         return unavailable('invalid_lanes')
@@ -737,6 +748,9 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             continue
         seen.add(tag)
         clean = dict(available=True, **{key: row[key] for key in ('lane', 'lane_generation', 'hook_id', 'hook', 'edge') + keys})
+        n, ticks = row.get('sample_snapshot_count'), row.get('sample_snapshot_sum_qpc')
+        if integer(n, row['sample_count']) and integer(ticks, row['sample_sum_qpc']) and (n or not ticks):
+            clean.update(sample_snapshot_count=n, sample_snapshot_sum_qpc=ticks)
         clean.update(thread_id=lane['thread_id'], thread_birth=lane['thread_birth'])
         clean_timing['samples'].append(clean)
     result['callback_timing'] = clean_timing

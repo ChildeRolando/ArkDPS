@@ -284,6 +284,30 @@ def test_healthy_native_counters_are_sparse_and_do_not_enable_callback_timing(mo
     assert all('native_timing' not in arguments for _, arguments in calls)
 
 
+def test_optional_replay_costs_and_sampling_stages_are_atomic():
+    raw = raw_async()
+    groups = ('empty_hp', 'hp', 'paired_buff', 'other_buff', 'apply', 'unit', 'other')
+    raw['replay_work'] = dict(version=1, **{k: dict(edges=2, ns=320) for k in groups})
+    row = raw['callback_timing']['samples'][0]
+    row.update(sample_snapshot_count=4, sample_snapshot_sum_qpc=430)
+    clean = sanitize_native_async_capture(raw, identity=(123, 99))
+    assert clean['replay_work'] == raw['replay_work']
+    assert clean['callback_timing']['samples'][0]['sample_snapshot_sum_qpc'] == 430
+    record = dict(schema=1, source='native_runtime', available=True, native=native(), async_capture=clean)
+    filtered = _performance_fields('native_performance_timing', record)['async_capture']
+    assert filtered['replay_work'] == raw['replay_work']
+    assert filtered['callback_timing']['samples'][0]['sample_snapshot_count'] == 4
+    for key, value in [('edges', 1), ('edges', 10), ('ns', -1), ('ns', True)]:
+        changed = deepcopy(raw)
+        changed['replay_work']['paired_buff'][key] = value
+        assert 'replay_work' not in sanitize_native_async_capture(changed, identity=(123, 99))
+    for n, ticks in [(0, 2), (6, 0), (4, 501), (3, None), (True, 3)]:
+        row.update(sample_snapshot_count=n, sample_snapshot_sum_qpc=ticks)
+        sample = sanitize_native_async_capture(raw, identity=(123, 99))['callback_timing']['samples'][0]
+        assert sample['available'] and sample['sample_sum_qpc'] == 500
+        assert 'sample_snapshot_count' not in sample and 'sample_snapshot_sum_qpc' not in sample
+
+
 def raw_async():
     return dict(version=1, reserved_ticket=20, processed_ticket=18, closed_ticket=18, published_ticket=16,
         desired_mode_epoch=1, published_mode_epoch=1, publication_ready=True, activity_generation=40,

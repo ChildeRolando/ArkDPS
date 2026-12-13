@@ -7,6 +7,7 @@
 #include "engine_terminal_fence.h"
 #include "engine_capture_timing.h"
 #include "engine_gc_policy.h"
+#include "engine_vm_allocator.h"
 #include <windows.h>
 #include <psapi.h>
 #include <MinHook.h>
@@ -64,7 +65,28 @@ struct Hook {
     }
 };
 struct Allocation { std::uintptr_t base; std::size_t size; };
+// Worker only. One unit is one dispatch, including its dequeue, decoding,
+// and any publication it performs. A whole batch is charged to one group.
+struct ReplayWork {
+    enum Group : unsigned { empty_hp, hp, paired_buff, other_buff, apply, unit, other, count };
+    struct Cost { std::uint64_t edges=0, ns=0; };
+    std::array<Cost,count> costs{};
+    void record(Group group,std::uint64_t edges,std::chrono::steady_clock::duration elapsed) noexcept {
+        auto& cost=costs[group];
+        cost.edges+=edges;
+        cost.ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+    }
+    nlohmann::json report() const {
+        constexpr const char* keys[]={"empty_hp","hp","paired_buff","other_buff","apply","unit","other"};
+        static_assert(std::size(keys)==count);
+        nlohmann::json result{{"version",1}};
+        for(unsigned i=0;i<count;++i)
+            result[keys[i]]={{"edges",costs[i].edges},{"ns",costs[i].ns}};
+        return result;
+    }
+};
 struct Runtime {
+    ReplayWork replay_work;
     arkdps::EngineWorker worker;
     std::unique_ptr<arkdps::capture::CaptureLanes> lanes;
     std::atomic<arkdps::capture::CaptureLanes*> ingress{nullptr};
@@ -456,6 +478,13 @@ public:
         hook_=hook;generation_=lane.generation.load(std::memory_order_acquire);bound_=true;
     }
     void stack_read() noexcept {++extra_reads_;extra_bytes_+=8;}
+    // Reuse the queue-age timestamp. Only selected nonempty snapshots take
+    // an extra clock reading. Empty HP spans retain their zero-read path.
+    void snapshot_done(std::uint64_t begin) noexcept {
+        if(!bound_ || begin<start_)return;
+        const auto end=ticks_now();
+        if(end>=begin)snapshot_elapsed_=end-begin;
+    }
     std::size_t* enqueue_size() noexcept {return bound_?&enqueued_:nullptr;}
     void capture(const arkdps::capture::Snapshot& snapshot,bool queued) noexcept {
         reads_=snapshot.read_count;bytes_=snapshot.read_bytes;dropped_=!queued;
@@ -467,12 +496,13 @@ public:
         bound_=false;
         const auto end=ticks_now();
         state().callback_timings.cell(index_,hook_,leave_).record(generation_,end>=start_?end-start_:0,
-            reads_+extra_reads_,bytes_+extra_bytes_,enqueued_,dropped_);
+            reads_+extra_reads_,bytes_+extra_bytes_,enqueued_,dropped_,snapshot_elapsed_);
     }
 private:
     unsigned index_=0,hook_=0;bool leave_=false,bound_=false,dropped_=true;
     std::uint64_t start_=0,generation_=0,reads_=0,bytes_=0,extra_reads_=0,extra_bytes_=0;
     std::size_t enqueued_=0;
+    std::optional<std::uint64_t> snapshot_elapsed_;
 };
 TimingThread* timing_slot() noexcept {
     const auto id = GetCurrentThreadId();
@@ -2402,11 +2432,15 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
         // Producers can borrow only already-prepared banks and never wait here.
         runtime.drain_stage=2;runtime.lanes->maintain_spill();
         // Bounded poll work keeps host jobs responsive under sustained producers.
-        const auto poll_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
+        const bool measure=timing_state.enabled.load(std::memory_order_relaxed);
+        auto step_start=std::chrono::steady_clock::now();
+        const auto poll_deadline=step_start+std::chrono::milliseconds(2);
         for (unsigned budget=0;budget<512;++budget) {
             const auto limit=sampling_replay_limit(runtime);
             if(runtime.processed_ticket>=limit)break;
             runtime.drain_stage=3;runtime.drain_record_valid=false;runtime.replay_step=0;
+            const auto previous=runtime.processed_ticket,paired=runtime.buff_leaf_pairs,empty=runtime.planned_hp_edges;
+            auto group=ReplayWork::empty_hp;
             std::size_t size=runtime.deferred_record_size;
             if(size)runtime.deferred_record_size=0;
             else {
@@ -2428,11 +2462,22 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
                 // openings on the worker, including non-leaf and fallback cases.
                 if(selected.phase==Phase::entry && runtime.hooks[selected.hook_id]->capture_plan.buff_identity_demand)
                     ++runtime.buff_identity_entries;
+                if(measure) {
+                    const auto& hook=*runtime.hooks[selected.hook_id];
+                    const auto& plan=hook.capture_plan;
+                    group=runtime.planned_hp_edges!=empty?ReplayWork::empty_hp:
+                        runtime.buff_leaf_pairs!=paired?ReplayWork::paired_buff:
+                        plan.buff_damage?ReplayWork::other_buff:plan.hp_profile?ReplayWork::hp:
+                        plan.apply_modifier?ReplayWork::apply:hook.timing_name=="Unit.OnTakeDamage"?ReplayWork::unit:ReplayWork::other;
+                }
             }
             runtime.drain_stage=7;
             if (runtime.lanes->failure.load(std::memory_order_acquire))
                 throw std::runtime_error("native capture failed during replay");
-            if (std::chrono::steady_clock::now()>=poll_deadline) break;
+            const auto now=std::chrono::steady_clock::now();
+            if(measure)runtime.replay_work.record(group,runtime.processed_ticket-previous,now-step_start);
+            if(now>=poll_deadline)break;
+            step_start=now;
         }
         runtime.drain_stage=8;runtime.drain_record_valid=false;
         for (unsigned index=0;index<lane_count;++index)
@@ -2636,6 +2681,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     header.arg_mask=context.args_valid;
     capture_scope_point(plan,Phase::entry,context,call.configuration,capture_read,nullptr,lane->snapshot,header,lane);
     save_entry_roots(plan,lane->snapshot,context);
+    callback_timer.snapshot_done(header.captured_qpc);
     header.activity=runtime.activity_generation.load(std::memory_order_acquire);
     // Keep overlap already witnessed before falling back from the empty span.
     header.capture_concurrent|=entry_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,
@@ -2700,6 +2746,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         capture_scope_point(hook->capture_plan,Phase::leave,call.context,call.configuration,
                             capture_read,nullptr,lane->snapshot,header,lane,
                             header.publication_request && cold_publication_required(header.publication_request,runtime.cold_publication_request.load(std::memory_order_acquire)));
+        callback_timer.snapshot_done(header.captured_qpc);
     }
     header.activity=runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel)+1;
     header.active_after=runtime.active.fetch_sub(1,std::memory_order_acq_rel)-1;
@@ -2755,7 +2802,7 @@ void initialize_on_worker(const std::string& source) {
     if (source.empty() || source.size() > 2 * max_read) throw std::runtime_error("invalid probe source size");
     const auto status = MH_Initialize();
     if (status != MH_OK) throw std::runtime_error("could not initialize native hook library");
-    runtime.runtime = JS_NewRuntime();
+    runtime.runtime = arkdps::vm::new_runtime();
     if (!runtime.runtime) throw std::runtime_error("could not create JavaScript runtime");
     JS_SetMemoryLimit(runtime.runtime, arkdps::gc::memory_limit);
     JS_SetMaxStackSize(runtime.runtime, 256 * 1024);
@@ -3331,6 +3378,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             {"publication_lag_records",runtime.processed_ticket-runtime.published_ticket},
             {"published_event_sequence",runtime.published_sequence},{"delivered_event_sequence",runtime.delivered_sequence},
             {"read_prefix_lag_events",runtime.published_sequence>=runtime.delivered_sequence ? runtime.published_sequence-runtime.delivered_sequence : 0}};
+        if(timing_state.enabled.load(std::memory_order_relaxed))
+            state["replay_work"]=runtime.replay_work.report();
         state["sampling"]={{"version",1},{"plan_available",runtime.sampling_plan!=nullptr},
             {"attempts",runtime.sampling_attempts},{"serial",std::to_string(runtime.sampling_serial)},
             {"request",std::to_string(runtime.sample_request)},{"completed_request",std::to_string(runtime.completed_sample_request)},
@@ -3415,6 +3464,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                         {"hook_id",hook},{"hook",runtime.hooks[hook]->timing_name},{"edge",edge?"leave":"entry"},
                         {"sample_count",sample->samples},{"sample_sum_qpc",sample->ticks},{"sample_max_qpc",sample->maximum},
                         {"sample_native_reads",sample->reads},{"sample_native_read_bytes",sample->read_bytes},
+                        {"sample_snapshot_count",sample->snapshots},{"sample_snapshot_sum_qpc",sample->snapshot_ticks},
                         {"sample_enqueued_bytes",sample->enqueued_bytes},{"sample_drops",sample->drops}});
                 }
             state["lane_metrics"].push_back(std::move(row));
