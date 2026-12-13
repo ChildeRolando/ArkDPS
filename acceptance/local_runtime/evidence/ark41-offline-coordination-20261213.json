@@ -2904,5 +2904,266 @@
       "cli-same_previous_frame/result.json": "87fd820898448ccef088f22c15eaa0f05c384aec9b2483af117d6859bd00e74e",
       "cli-equal_previous_point/result.json": "eb81c1eef218d6a7a1fdb5cee12b5eb0458e56edf970a0e1dc568470cbeb50cc"
     }
+  },
+  "next_battle_candidate": {
+    "scope": "offline_candidate_build_and_preparation",
+    "integration_base": "55913c773c4cc879591e0c770ed3cbd67fc0ad3f",
+    "source_commit": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+    "source_tree": "c278a3e257ac43169c3b3a0c15cda2c4b6a93c08",
+    "preparation_commit": "cd063080c48077741424d1429ac4865a50b0cf56",
+    "patches": {
+      "producer": "ecf9cde101adb7a6f16f22881bbb27bd51863ebd3120691a9c7ff48d3734f3e4",
+      "audit": "186907189d966439a288458621a637cc64cfcd376b85b6ab84194f16d0be3261"
+    },
+    "candidate": {
+      "archive": "ArkDPS-ark41-next-battle-17594bacd12d-win-x64.zip",
+      "tag": "v1.0.0-rc.58",
+      "head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+      "sha256": "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d",
+      "members_sha256": {
+        "collector/app.py": "608d98d285cd313fbb7a7cd0958230e34e7adf9c245bbae0b3ca787e4a039280",
+        "python/python.exe": "4d6f5f81a4bca11191c4c7c6b43632694d0a4ce74e068619d8fdc161d469859a",
+        "collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll": "8bb88c9af0ca95e24cfa7da7ca63f8f26c044a8c88167173e4d30c3aba56c0db",
+        "collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.build.json": "cf65376f0455ffc17aa85f8a3a51dded17787d3bbd16ca4000e9eaef31cec690",
+        "collector/event_probe_native_pc.js": "e65955e9f10d52dbd936f2aa77a5c7509ca76769e97fb270e2b7613b410e004e",
+        "collector/event_probe.py": "24563dbed0bbf7d4a1fb000f36d664272dfd776efacd57d33eea633abf725208",
+        "collector/event_capture.py": "0b5dd43d28a3b45db2d6c4e962f5caf790a7215ab16c5d3c3862b9a089a65e1b",
+        "collector/snapshot_adapter.py": "73c72896a6e85dbd1637b81412de158ac646e8c718f77fe3dc8c976b4784c02a",
+        "collector/native_pc/native_hook_source.py": "988c1e35ff2e1b68680a7064711ca5c7e4f31c3047481c9580c0847a9e46c74d"
+      }
+    },
+    "package_size_bytes": 236482038,
+    "release_manifest_sha256": "4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a",
+    "package_files_verified": 694,
+    "native_component": {
+      "provider": "arkdps-native-hooks",
+      "protocol": 1,
+      "scope": "official-pc",
+      "path": "collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll",
+      "build_manifest_path": "collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.build.json",
+      "sha256": "8bb88c9af0ca95e24cfa7da7ca63f8f26c044a8c88167173e4d30c3aba56c0db",
+      "build_manifest_sha256": "cf65376f0455ffc17aa85f8a3a51dded17787d3bbd16ca4000e9eaef31cec690",
+      "default_platform": "native_pc",
+      "default_backend": "native",
+      "supported_source_builds": [
+        "win-x64:cf7956bf88a61986859ef55c026d231713e2d12cf69ffd9a19779ab491cf76ff",
+        "win-x64:6654b76f8eb32993513ed3b5e861be8e028a61c9cf85b7a696167358e9732e94",
+        "win-x64:814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+        "win-x64:9c35f5722c486f91267b756f5200861e3b51b2617eff8e05b09795d3b8b45ade"
+      ],
+      "experimental": false,
+      "performance_verified": false,
+      "autochess_handoff_verified": false
+    },
+    "native_build_sources_verified": 24,
+    "build_command": "python tools/package_windows.py --output ../.agent_context/ark41-next-battle/packages --native-hook-cache ../.agent_context/ark41-next-battle/native-dependencies",
+    "build_exit_code": 0,
+    "build_scope": "Clean source commit. No package payload replaced after building. The independently named ZIP is a byte-identical copy. Later commits only add preparation pins, tests, documentation and evidence; packaged runtime source and native build source hashes were rechecked.",
+    "candidate_check_command": "python tools/verify_windows_release.py verify-candidate --directory ../.agent_context/ark41-next-battle/packages --version 1.0.0-rc.58 --head 17594bacd12d8f6dc7acd282050dc0f484f42e43",
+    "candidate_check_exit_code": 0,
+    "toolchain": {
+      "python": "3.10.10",
+      "dotnet": "10.0.403",
+      "cpp": "g++ (Rev2, Built by MSYS2 project) 14.2.0"
+    },
+    "game_assets": {
+      "status": "degraded",
+      "selection": "bundled",
+      "warning_codes": {
+        "coverage_unverified": 1,
+        "missing_name": 171,
+        "missing_portrait": 433
+      },
+      "scope": "Existing bundled catalog selection and placeholder warnings retained; no asset update or UI acceptance claimed."
+    },
+    "tests": {
+      "baseline": {
+        "passed": 84,
+        "tests": 113,
+        "failures": 29,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression": {
+        "passed": 987,
+        "tests": 987,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "preparation-tests": {
+        "passed": 416,
+        "tests": 416,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "committed-preparation": {
+        "passed": 20,
+        "tests": 20,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "mutation": {
+        "passed": 3,
+        "tests": 5,
+        "failures": 2,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "regression_command": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_next_native_battle_start.py tests/test_bound_battle_audit.py tests/test_native_battle_start_prefix.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_prepare_ark41.py tests/test_native_pc_frida_probe.py tests/test_native_transport_recovery.py tests/test_event_capture.py tests/test_snapshot_adapter.py tests/test_compare_pc_live_probes.py tests/test_sdk_exit_policy.py tests/test_no_legacy_tk.py",
+    "preparation_test_command": "python -B -m pytest -q --tb=short -p no:cacheprovider tests/test_prepare_ark41.py tests/test_ark41_offline.py",
+    "guard_experiments": "Original 55913c7 audit injected only in memory with the joined producer: 29 fail, 84 pass. Removing only the prior host ACK check in memory: two failures, three passes. Source bytes unchanged in both experiments.",
+    "preparation_command": "python -B -X utf8 -m acceptance.prepare_ark41 --inputs ../.agent_context/ark41-next-battle/inputs --profile ark41-next-battle --output-name ark41-prepare-next-battle-17594ba",
+    "preparation": {
+      "profile": "ark41-next-battle",
+      "candidate": {
+        "archive": "ArkDPS-ark41-next-battle-17594bacd12d-win-x64.zip",
+        "head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+        "sha256": "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d",
+        "tag": "v1.0.0-rc.58"
+      },
+      "prepared_files_rehashed": 9057,
+      "plugin_sets": {
+        "A": [
+          "BetterBattle.dll",
+          "web_bridge.dll"
+        ],
+        "B": [
+          "BetterBattle.dll",
+          "damage_meter.dll",
+          "web_bridge.dll"
+        ]
+      },
+      "capture_outputs_empty": true,
+      "original_materials_unchanged": 7,
+      "historical_input_digests_unchanged": true,
+      "negative": [
+        {
+          "profile": "rc58",
+          "exit_code": 1,
+          "reason": "candidate_archive_sha256_mismatch"
+        },
+        {
+          "profile": "ark41-next-battle",
+          "exit_code": 1,
+          "reason": "candidate_archive_sha256_mismatch"
+        }
+      ],
+      "existing_output_exit": 1,
+      "inventory_sha256": "d5af2aaccb5a84469cf7f96e3c72a822a455fbd6b8a3d6066e7a559c1101a408",
+      "receipt_sha256": "be814e71471babffca2341664dec9d33a4ffdff687ec2e7aac5acae57037e59d",
+      "free_bytes": 627578675200,
+      "actual_client_executions": 0,
+      "whole_ticket_acceptance": false
+    },
+    "retained": [
+      {
+        "run_id": "044b2a55-c6aa-4747-8374-61f99b65ca30",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "32cad968-0917-49dd-9c3f-7a8a58b212f7",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+        "reason": "source_initial_prefix_unverified",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": null,
+          "sdk_runtime_ready": false
+        }
+      }
+    ],
+    "historical_scope": "The five original rc.58 attempts remain four startup timeouts and one unverified second-battle inception. All input digest maps equal the previous round. The old round-eight BLOCKED result is unchanged; it is not resubmitted as a new review.",
+    "profile_scope": "rc56 remains the default. rc58 keeps its original full archive and member pins. ark41-next-battle selects the independently named clean-build artifact and frozen framework/scenario. The old offline coordinator remains rc58-only.",
+    "actual_client_executions": 0,
+    "execution_ready": false,
+    "runtime_ready": false,
+    "coexistence_go": false,
+    "consecutive_three_runs_verified": false,
+    "lossless_exit_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "published": false,
+    "change_control": {
+      "scope": "Integrate the two specified patches and freeze their Windows build in the existing preparation owner.",
+      "locality": "Producer boundary, capture prefix and statistics adapter share the existing event contract. Offline audit consumes the certified prefix once and retains per-read clock enforcement. No second reducer or provider added.",
+      "invariants": "v2 requires the exact prior same-process/same-stage adjacent generation terminal and producer/host ACK at the same absolute cursor. Current retained prefix is bounded, ordered and consumed once. Physical cumulative history is unchanged. Tests cover absent/tampered predecessors, cursor replacement, replay, first batch clocks, range mismatch and named package separation.",
+      "traceability": "Source tree, clean commit, package and all file digests are bound here and in the existing preparation pin. Statistics and native-hooks documents own the v2 contract; the experiment playbook owns preparation usage.",
+      "replaceability": "Existing provider and bounded-read/ACK interfaces retained; no new dependency.",
+      "recoverability": "Tests-first consumer reproduction, host ACK mutation, real crossed archives and output conflict are deterministic refusals.",
+      "semantic_load": "No new architecture-level abstraction. v2 is scoped to the existing ordinary-PC producer boundary.",
+      "self_review": "Reviewed behavior tests, all 13 integration paths and the separate preparation profile across correctness, readability, ownership, validation and bounded processing. Verified clean implementation refs before committed checks. No further blocking finding; independent Review Loop remains required."
+    },
+    "evidence_sha256": {
+      "candidate-pin.json": "6786ff85cd91ae1d1af036d38933dabb1968d6b085225c515954387f81c23ddc",
+      "package-files.json": "a7203e77ef9eb1431c6196f3982c63b7d0da5b16643d244f43f522c25ee8a71e",
+      "prepared-verification.json": "69441080099324e6e6b5e50b06e4af91495497d2dba74d378f2590a530610e32",
+      "prepare-result.json": "be814e71471babffca2341664dec9d33a4ffdff687ec2e7aac5acae57037e59d",
+      "inventory.json": "d5af2aaccb5a84469cf7f96e3c72a822a455fbd6b8a3d6066e7a559c1101a408",
+      "baseline.xml": "0f034585cde8ae5cc3df2de761e64e044ea36cfc40ceeccb738c5d5a505bff21",
+      "regression.xml": "d83b5ea2f1fb7f5e411bd1d4e321d91d7999fe433904e5cd99c5844403a7e7e8",
+      "preparation-tests.xml": "f9e7d7a577bfb14111bfd97525e676e086033377616410f754480d3f19edeb0c",
+      "committed-preparation.xml": "9815b7192fbdf212c39c40b32e104740a40d74c2f16345a48b4af6b1bf6f4840",
+      "mutation.xml": "6042cd11f14a7fbdf5675ca902dcd15fab1c74b86d0e54095a79900999f1f5ed",
+      "retained/result.json": "0bb5d8d8cfa3e5ab99cf76bc52f47ecf320b0111653bac6e0e3aab332a0938de",
+      "build.stdout.log": "86000436cd572fdd20583aeb7cfa50b590a004a7efefe0142855a8714cf1ae06",
+      "build.stderr.log": "91e5501ff622fedf6af3a48885ad0c8b24b7d3bf32c181d8f88b9c3c4718c4cc"
+    }
   }
 }
