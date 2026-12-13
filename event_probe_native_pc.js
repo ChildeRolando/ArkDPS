@@ -357,6 +357,8 @@ function prepareNativeCaptureHook(address,callbacks){
  const capabilities=typeof __nativeCaptureCapabilities==='function'?__nativeCaptureCapabilities():null;
  callbacks.arkdpsCaptureContract=sealedCaptureContract({...finalizeNativeCapturePlan(plan,nativeCaptureMetadata,capabilities),mode_epoch:nativeCaptureModeEpoch});
  const directContract=callbacks.arkdpsCaptureContract;
+ if(!directContract.buff_identity_demand||directContract.name!=='Buff.OnTakeDamage')
+  delete callbacks.arkdpsBuffLeaf;
  const direct=plan.profile==='hp'&&plan.name==='Entity.SetHpInternal'&&typeof __arkdpsIsPreparedHpObservation==='function';
  for(const member of ['arkdpsDirectHpEntry','arkdpsDirectHpLeave']){
   const stateCallback=callbacks[member];
@@ -516,6 +518,34 @@ const probeAdapter={
   if(typeof __arkdpsColdMetadataRead==='function')return __arkdpsColdMetadataRead(address,size);
   if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive())__arkdpsReplayGap('immutable metadata not frozen');
   return address.readByteArray(size);
+ },
+ captureClockPair(clock){return typeof __arkdpsOwnedClockPair==='function'?__arkdpsOwnedClockPair(clock):null;},
+ captureBuffIdentity(buff,modifier){
+  if(typeof __arkdpsOwnedBuffIdentity!=='function')return null;
+  const view=__arkdpsOwnedBuffIdentity(buff,modifier);
+  if(!view)return null;
+  return this.decodeBuffIdentity(buff,view);
+ },
+ decodeBuffIdentity(buff,view,leaf=false){
+  const address=at=>leaf?view.getBigUint64(at,true):'0x'+view.getBigUint64(at,true).toString(16);
+  // Only a window with a child can compare the key or publish a layer.
+  // A leaf still requires a successful, non-empty UTF-16 read this entry.
+  let key='';
+  if(!leaf)for(let i=112;i<view.byteLength;i+=2)key+=String.fromCharCode(view.getUint16(i,true));
+  const actor=address(16);
+  const missing=actor===(leaf?0n:'0x0');
+  return {buff:leaf?buff:buff.toString(),buffClass:address(8),buffUid:view.getUint32(80,true),
+   buffKey:key,buffSource:actor,blackboard:address(24),hasShield:view.getUint8(108),
+   source:address(40),sourceClass:address(48),sourceUid:view.getUint32(88,true),
+   target:address(56),targetClass:address(64),targetUid:view.getUint32(92,true),
+   targetType:view.getInt32(96,true),type:view.getInt32(100,true),cancel:view.getInt32(104,true),
+   amount:Number(view.getBigInt64(72,true))/4294967296,
+   buffSourceClass:missing?null:address(32),buffSourceUid:missing?null:view.getUint32(84,true)};
+ },
+ buffLeafMode(mode){
+  return typeof __arkdpsReplayActive==='function'&&!__arkdpsReplayActive()&&__nativeReplayHealthy()===true&&
+   typeof __arkdpsSealedProvider==='function'&&!!__arkdpsSealedProvider()&&mode===nativeCaptureModeEpoch&&
+   nativeCaptureModeHistory.has(mode)&&nativeAutoDesiredMode===nativeCaptureModeHistory.get(mode);
  },
  captureRead(role,read){return typeof __arkdpsReplayWitness==='function'?__arkdpsReplayWitness(role,read):read();},
  moduleName:'GameAssembly.dll',imageSizeType:'size_t',requiredClasses:['LevelData'],allowNullClassRows:true,

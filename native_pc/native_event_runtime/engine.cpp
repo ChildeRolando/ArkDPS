@@ -52,8 +52,16 @@ struct Hook {
     JSValue callbacks = JS_UNDEFINED;
     JSValue direct_entry = JS_UNDEFINED, direct_leave = JS_UNDEFINED;
     JSValue direct_contract = JS_UNDEFINED;
+    JSValue buff_leaf = JS_UNDEFINED;
     bool detached = false;
     arkdps::capture::CompiledPlan capture_plan;
+    void bind_buff_leaf(JSContext* c) {
+        if(!capture_plan.buff_identity_demand)return;
+        auto method=JS_GetPropertyStr(c,callbacks,"arkdpsBuffLeaf");
+        if(JS_IsException(method))throw std::runtime_error("invalid Buff leaf callback");
+        if(JS_IsFunction(c,method))buff_leaf=method;
+        else JS_FreeValue(c,method);
+    }
 };
 struct Allocation { std::uintptr_t base; std::size_t size; };
 struct Runtime {
@@ -149,7 +157,7 @@ struct Runtime {
     std::uint64_t replay_health_calls=0,controlled_finish_checks=0;
     std::array<std::uint64_t,8> replay_fallbacks{};
     JSValue materialization_count=JS_UNDEFINED;
-    std::uint64_t planned_hp_edges=0;
+    std::uint64_t planned_hp_edges=0,buff_identity_entries=0,buff_leaf_pairs=0;
     struct WorkerInvocation { JSValue receiver = JS_UNDEFINED; std::uint64_t id = 0; Hook* hook = nullptr; bool planned_hp_omission=false; };
     std::array<std::array<WorkerInvocation, 256>, 16> receivers{};
     std::array<unsigned, 16> replay_depth{};
@@ -952,6 +960,7 @@ JSValue js_attach(JSContext* c, JSValueConst, int count, JSValueConst* args) {
         runtime.configurations.intern(hook->capture_plan);
 
         hook->callbacks = JS_DupValue(c, args[1]);
+        hook->bind_buff_leaf(c);
         // Setup-only immutable references: no mutable member lookup per raw edge.
         if (hook->capture_plan.hp_normal && hook->capture_plan.hp_observations_ready) {
             auto entry=JS_GetPropertyStr(c,args[1],"arkdpsDirectHpEntry");
@@ -1308,7 +1317,8 @@ PreparedReplay prepare_replay_record(const std::byte* bytes,std::size_t length,J
     const auto view_error=arkdps::owned_js::begin(bytes+segment_start,header.segment_count,
         bytes+field_start,header.field_count,payload,header.byte_count,
         runtime.configurations.roles,header.ticket,header.error,header.capture_concurrent);
-    arkdps::owned_js::bind_hp_observation(&hook->capture_plan,header.phase,header.args[0],header.checkpoint,header.mode_epoch);
+    arkdps::owned_js::bind_hp_observation(&hook->capture_plan,header.phase,header.args[0],header.checkpoint,header.mode_epoch,
+        header.arg_mask==3 ? header.args[1] : 0);
     arkdps::owned_js::bind_graphs(runtime.configurations.find(header.configuration_id),header.scope_revision,header.publication_revision,header.mode_epoch,header.checkpoint);
     if (view_error!=Error::ok)throw std::runtime_error("native owned view rejected structural capture");
     runtime.replay_header=header;runtime.replay_active=true;
@@ -2242,6 +2252,140 @@ void consume_planned_hp_span(const arkdps::capture::CaptureLanes::ReadyRecord& r
     r.planned_hp_edges+=count;
     r.processed_ticket=span->last_ticket;
 }
+// A nested Buff with *adjacent* entry and exit tickets cannot have had an
+// observed child. The worker can prove this only after capture. Never make
+// the producer predict it, hold an entry back or discard a closing witness.
+bool plain_buff_edge(const arkdps::capture::RecordHeader& h) noexcept {
+    using namespace arkdps::capture;
+    return h.error==Error::ok && !h.capture_concurrent && h.thread_id && h.thread_birth
+        && h.depth>=2 && h.depth<=invocation_depth && h.active==h.depth && !h.closed_after
+        && h.parent && !h.parent_checkpoint_count && !h.checkpoint && h.arg_mask==3
+        && h.args[0] && h.args[1] && h.mode_epoch==h.scope_mode_epoch
+        && !h.configuration_id && !h.scope_revision && !h.publication_revision && h.scope_unavailable
+        && !h.cold_revision && !h.publication_request && !h.publication_captured
+        && !h.projection_candidate && !h.zero_finish_cold && !h.planned_hp_omission && !h.support_local_scope;
+}
+bool plain_buff_close(const arkdps::capture::RecordHeader& a,const arkdps::capture::RecordHeader& b) noexcept {
+    using namespace arkdps::capture;
+    return b.phase==Phase::leave && plain_buff_edge(b) && b.field_count==2
+        && b.ticket==a.ticket+1 && b.invocation==a.invocation && b.parent==a.parent
+        && b.lane==a.lane && b.depth==a.depth && b.hook_id==a.hook_id
+        && b.thread_id==a.thread_id && b.thread_birth==a.thread_birth && b.mode_epoch==a.mode_epoch
+        && b.args==a.args && b.return_address==a.return_address && b.active_after==b.depth-1
+        && b.activity_begin==a.activity && b.activity_begin!=UINT64_MAX && b.activity==b.activity_begin+1;
+}
+bool replay_buff_leaf(Hook& hook,const std::byte* first,const arkdps::capture::RecordHeader& a,
+                      const std::byte* last,const arkdps::capture::RecordHeader& b) {
+    using namespace arkdps::capture;
+    namespace owned=arkdps::owned_js;
+    auto& r=state();auto* c=r.context;
+    const auto& plan=hook.capture_plan;
+    auto clock=plan.globals[0];
+    if(!(plan.globals_valid&1) || !clock || r.replay_active || owned::binding().active
+            || a.mode_epoch!=r.capture_mode_epoch.load(std::memory_order_acquire))return false;
+    clear_replay_failure(r);
+    r.drain_ticket=a.ticket;r.drain_hook=a.hook_id;r.drain_edge=static_cast<unsigned>(a.phase);
+    r.drain_record_valid=true;
+    const auto bind=[&](const std::byte* bytes,const RecordHeader& h) {
+        const auto* segments=bytes+sizeof h;
+        const auto* fields=segments+h.segment_count*sizeof(Segment);
+        const auto* payload=fields+h.field_count*sizeof(FieldState);
+        if(owned::begin(segments,h.segment_count,fields,h.field_count,payload,h.byte_count,
+                        r.configurations.roles,h.ticket,h.error,false)!=Error::ok){
+            r.drain_ticket=h.ticket;r.drain_edge=static_cast<unsigned>(h.phase);
+            r.lanes->poison(LaneFault::replay_structure);
+            throw std::runtime_error("invalid Buff leaf snapshot");
+        }
+    };
+    std::uint8_t opening[24],closing[24];
+    {
+        owned::Lease lease;
+        bind(last,b);
+        if(!owned::matching_clocks(clock,0,closing))return false;
+    }
+    owned::Lease lease;
+    bind(first,a);
+    if(!owned::matching_clocks(clock,0,opening)
+            || std::memcmp(opening,closing,sizeof opening))return false;
+    owned::bind_hp_observation(&plan,a.phase,a.args[0],0,a.mode_epoch,a.args[1]);
+    owned::bind_graphs(r.configurations.find(0),0,0,a.mode_epoch,0);
+    // Keep the live access fence in force even for a conversion
+    // failure or a rejected optimization. Only exact VM faults may recover.
+    r.replay_header=a;r.replay_active=true;
+    struct ReplayScope { Runtime& r; ~ReplayScope(){r.replay_active=false;} } active{r};
+    const auto fields=sizeof a+a.segment_count*sizeof(Segment);
+    const PreparedReplay item{first,a,&hook,sizeof a,fields,first+fields+a.field_count*sizeof(FieldState),
+                              {},false,owned::binding().lease_nonce};
+    const auto failed=[&] {
+        r.replay_vm_failure=owned::binding().vm_failure;
+        if(pending_replay_resource(c,item,false))throw_vm_replay_exception(c);
+        r.lanes->poison(LaneFault::replay_structure);
+        throw JavaScriptException(exception(c));
+    };
+    const auto require_clean=[&] {
+        if(!exact_replay_resource_boundary(item,false)||!replay_integrity_clean(r)||owned::binding().vm_failure
+                ||owned::binding().error!=Error::ok||r.certified_replay_failure){
+            r.lanes->poison(LaneFault::replay_structure);
+            throw std::runtime_error("invalid Buff leaf replay");
+        }
+        if(r.lanes->failure.load(std::memory_order_acquire))
+            throw std::runtime_error("native capture failed during Buff leaf replay");
+    };
+    // Pass only copies. No live read or JS receiver survives this call.
+    JSValue args[]={JS_NewBigUint64(c,a.args[0]),JS_NewBigUint64(c,a.args[1]),JS_NewUint32(c,a.thread_id),
+        JS_NewFloat64(c,static_cast<double>(a.mode_epoch)),JS_NewBigUint64(c,clock),
+        JS_NewArrayBufferCopy(c,opening,sizeof opening),JS_UNDEFINED};
+    const auto release=[&]{for(auto value:args)JS_FreeValue(c,value);};
+    for(auto value:args)if(JS_IsException(value)){release();failed();}
+    args[6]=owned::buff_identity(c,JS_UNDEFINED,2,args);
+    if(JS_IsException(args[6])){release();failed();}
+    if(JS_IsNull(args[6]) || r.lanes->failure.load(std::memory_order_acquire)){release();require_clean();return false;}
+    const auto result=JS_Call(c,hook.buff_leaf,JS_UNDEFINED,7,args);
+    release();
+    if(JS_IsException(result))failed();
+    const bool valid=JS_IsBool(result),accepted=valid&&JS_ToBool(c,result);
+    JS_FreeValue(c,result);
+    if(!valid){
+        r.lanes->poison(LaneFault::replay_structure);
+        throw std::runtime_error("invalid Buff leaf result");
+    }
+    require_clean();
+    return accepted;
+}
+// One bounded lookahead, using the same deferred slot as the HP batch.
+// If the pair is ineligible, replay the opening from the local copy and
+// let the normal loop dispatch the next record, including a nested child.
+bool try_buff_leaf(const arkdps::capture::RecordHeader& a,std::size_t size,std::uint64_t limit,
+                   unsigned& budget) {
+    using namespace arkdps::capture;
+    auto& r=state();
+    constexpr std::size_t capacity=4096;
+    if(a.phase!=Phase::entry || a.field_count!=21 || a.hook_id>=r.hooks.size()
+        || !r.hooks[a.hook_id]->capture_plan.buff_identity_demand || !plain_buff_edge(a)
+        || JS_IsUndefined(r.hooks[a.hook_id]->buff_leaf)
+        || a.ticket>=limit || a.invocation!=a.ticket || a.activity!=a.activity_begin || a.active_after
+        || size>capacity || budget>=511 || r.deferred_record_size)return false;
+    decode_replay_record_header(r.consume_buffer.data(),size,r.processed_ticket+1);
+    if(a.depth!=r.replay_depth[a.lane]+1 || r.receivers[a.lane][a.depth-1].id
+        || r.receivers[a.lane][a.depth-2].id!=a.parent)return false;
+    const auto ready=r.lanes->next_ready(a.ticket+1);
+    if(!ready || ready->source==CaptureLanes::Source::planned_hp_span)return false;
+    if(ready->source==CaptureLanes::Source::private_lane && ready->index!=a.lane)return false;
+    std::array<std::byte,capacity> first;
+    std::memcpy(first.data(),r.consume_buffer.data(),size);
+    std::size_t next=0;
+    if(!pop_replay_record(*ready,next))return false;
+    const auto b=decode_replay_record_header(r.consume_buffer.data(),next,a.ticket+1);
+    r.drain_stage=6;
+    if(plain_buff_close(a,b) && replay_buff_leaf(*r.hooks[a.hook_id],first.data(),a,r.consume_buffer.data(),b)){
+        r.processed_ticket=b.ticket;++r.buff_leaf_pairs;++budget;
+    }else{
+        r.deferred_record_size=next;
+        ++r.single_replayed;++r.replay_fallbacks[static_cast<unsigned>(direct_record_reason(a))];
+        replay_record(first.data(),size);
+    }
+    return true;
+}
 bool drain_captures_with_batch(bool allow_batch) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
@@ -2278,7 +2422,12 @@ bool drain_captures_with_batch(bool allow_batch) noexcept {
                 RecordHeader selected;std::memcpy(&selected,runtime.consume_buffer.data(),sizeof selected);
                 if(selected.planned_hp_omission&&(runtime.drain_stage=4,consume_planned_hp_boundary(runtime.consume_buffer.data(),size))){}
                 else if(allow_batch&&direct_record(selected)){runtime.drain_stage=5;budget+=replay_bounded_batch(size,poll_deadline,512-budget)-1;}
+                else if(allow_batch && try_buff_leaf(selected,size,limit,budget)){}
                 else {runtime.drain_stage=6;++runtime.single_replayed;++runtime.replay_fallbacks[static_cast<unsigned>(direct_record_reason(selected))];replay_record(runtime.consume_buffer.data(),size);}
+                // Direct HP batches cannot include a Buff. Count successful
+                // openings on the worker, including non-leaf and fallback cases.
+                if(selected.phase==Phase::entry && runtime.hooks[selected.hook_id]->capture_plan.buff_identity_demand)
+                    ++runtime.buff_identity_entries;
             }
             runtime.drain_stage=7;
             if (runtime.lanes->failure.load(std::memory_order_acquire))
@@ -3166,6 +3315,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             {"replay_lease_calls",arkdps::owned_js::binding().lease_calls},{"replay_status_calls",arkdps::owned_js::binding().status_calls},
             {"replay_health_calls",runtime.replay_health_calls},{"controlled_finish_checks",runtime.controlled_finish_checks},
             {"planned_hp_boundary_edges",runtime.planned_hp_edges},
+            {"buff_identity_entries",runtime.buff_identity_entries},{"buff_leaf_pairs",runtime.buff_leaf_pairs},
             {"thread_birth_cache_slot_available",runtime.lanes->has_thread_birth_cache_slot()},
             {"thread_birth_cache_kind",runtime.lanes->thread_birth_cache_kind()},
             {"batch_calls",runtime.batch_calls},{"batch_issued",runtime.batch_issued},{"batch_finalized",runtime.batch_finalized},

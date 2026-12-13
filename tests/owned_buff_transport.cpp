@@ -1,5 +1,5 @@
 // Production callbacks and queue decoder on the JS fixture's own memory.
-// Reuse the engine and inert hook stubs. The game and JS reducer are absent.
+// Reuse the engine, inert hook stubs and the production JS identity reader.
 #define main unused_support_gate_main
 #include "native_support_gate_engine.cpp"
 #undef main
@@ -21,6 +21,129 @@ template<class T> static void compare(const std::byte*& data,const T* original,u
         std::memcpy(&decoded,data,sizeof decoded);
         assert(key(decoded)==key(original[i]));
     }
+}
+
+static void verify_identity(const Json& labels,const CompiledPlan& plan,const Snapshot& snap) {
+    namespace owned=arkdps::owned_js;
+    const auto b=plan_address(labels.at("buff")),m=plan_address(labels.at("modifier"));
+    auto* rt=JS_NewRuntime();auto* c=JS_NewContext(rt);
+    owned::install(c,nullptr);
+    script(c,"function __pid(){return 1;}\n"+file("native_pc/native_event_runtime/bridge.js"));
+    const auto section=[](const std::string& src,const char* start,const char* stop) {
+        const auto first=src.find(start),last=src.find(stop,first);
+        assert(first!=std::string::npos && last!=std::string::npos);
+        return src.substr(first,last-first);
+    };
+    const auto runtime=file("event_probe_runtime.js");
+    script(c,"const labels="+labels.dump()+",atomicShieldTotal=false,probeAdapter={"+
+        section(file("event_probe_native_pc.js")," captureBuffIdentity("," captureRead(role,read)")+"};\n"+
+        section(runtime,"function str(p)","\n")+'\n'+section(runtime,"function fp(p)","\n")+'\n'+
+        section(runtime,"function atomicShieldComponentIdentity(","function atomicShieldComponentBegin(")+
+        file("tests/owned_buff_identity.js"));
+    auto verify=[&](const Snapshot& sample,const char* name,bool concurrent=false,Phase phase=Phase::entry) {
+        assert(owned::begin(sample.segments.data(),sample.segment_count,sample.fields.data(),sample.field_count,
+            sample.bytes.data(),sample.byte_count,state().configurations.roles,1,sample.error,concurrent)==Error::ok);
+        owned::bind_hp_observation(&plan,phase,b,sample.checkpoint,0,m);
+        script(c,std::string("verifyIdentity('")+name+"',"+(plan.buff_identity_demand?"true":"false")+");");
+        owned::end();
+        script(c,"checkIdentity(__nativeOwnedBuffIdentity(b.value,m.value)===null,'retired lease');");
+    };
+    verify(snap,"normal");
+    verify(snap,"concurrent",true);
+    verify(snap,"leave",false,Phase::leave);
+    auto changed=std::make_unique<Snapshot>(snap);
+    auto replace=[&](std::uintptr_t at,std::uint64_t value) {
+        unsigned count=0;
+        for(unsigned i=0;i<changed->segment_count;++i) {
+            const auto& s=changed->segments[i];
+            if(s.address==at && s.size==8) {
+                std::memcpy(changed->bytes.data()+s.offset,&value,8);++count;
+            }
+        }
+        assert(count);
+    };
+    replace(b+0x18,0);
+    replace(b,UINT64_MAX);
+    replace(m+0x30,(UINT64_C(20)<<32)+1);
+    verify(*changed,"null_source");
+    *changed=snap;
+    bool found=false;
+    for(unsigned i=0;i<changed->field_count;++i) {
+        auto& f=changed->fields[i];
+        if(f.final_segment<changed->segment_count && changed->segments[f.final_segment].address==b+0x218) {
+            f.error=Error::field_unreadable;found=true;
+        }
+    }
+    assert(found);verify(*changed,"unreadable");
+    *changed=snap;
+    unsigned links=0,texts=0;
+    for(unsigned i=0;i<changed->segment_count;++i) {
+        const auto& s=changed->segments[i];
+        if(s.address==b+0x18 && s.size==8 && ++links==1)changed->bytes[s.offset]^=std::byte{1};
+    }
+    assert(links>1);verify(*changed,"conflict");
+    *changed=snap;
+    for(unsigned i=0;i<changed->segment_count;++i) {
+        const auto& s=changed->segments[i];
+        if(s.size!=24)continue; // Twelve UTF-16 code units in capture_buff.
+        const std::uint16_t prefix[]{0x6d4b,0,0xd83d,0xde80,0xdc00};
+        std::memcpy(changed->bytes.data()+s.offset,prefix,sizeof prefix);++texts;
+    }
+    assert(texts==1);verify(*changed,"unicode");
+    JS_FreeContext(c);JS_FreeRuntime(rt);
+}
+
+static void verify_leaf(Hook& hook,const RecordHeader& a,const std::vector<std::byte>& entry,
+                        const RecordHeader& b,std::vector<std::byte> leave){
+    auto& r=state();
+    assert(plain_buff_edge(a)&&plain_buff_close(a,b));
+    for(unsigned i=0;i<16;++i) {
+        auto x=b;
+        switch(i) {
+        case 0:++x.ticket;break;
+        case 1:++x.invocation;break;
+        case 2:++x.parent;break;
+        case 3:++x.hook_id;break;
+        case 4:++x.lane;break;
+        case 5:++x.thread_birth;break;
+        case 6:++x.mode_epoch;++x.scope_mode_epoch;break;
+        case 7:++x.args[1];break;
+        case 8:++x.activity;break;
+        case 9:x.capture_concurrent=true;break;
+        case 10:x.publication_request=1;break;
+        case 11:x.cold_revision=1;break;
+        case 12:x.closed_after=true;break;
+        case 13:x.parent_checkpoint_count=1;break;
+        case 14:x.error=Error::changed_guard;break;
+        case 15:x.field_count=a.field_count;break;
+        }
+        assert(!plain_buff_close(a,x));
+    }
+    auto* rt=JS_NewRuntime();auto* c=JS_NewContext(rt);r.context=c;r.runtime=rt;
+    arkdps::owned_js::install(c,nullptr);
+    auto g=JS_GetGlobalObject(c);function(c,g,"__nativeReplayHealthy",js_replay_healthy,0);
+    script(c,"let calls=0,accept=false;function leaf(b,m,tid,mode,clock,clocks,identity){"
+        "if(!__nativeReplayHealthy()||!__nativeOwnedLease('"+std::to_string(a.ticket)+"')||"
+        "clocks.byteLength!==24||identity.byteLength<=112)throw Error('bad Buff leaf lease');"
+        "++calls;return accept;}");
+    hook.buff_leaf=JS_GetPropertyStr(c,g,"leaf");
+    const auto run=[&] {
+        const auto ticket=r.processed_ticket;
+        const bool result=replay_buff_leaf(hook,entry.data(),a,leave.data(),b);
+        assert(!r.replay_active&&!arkdps::owned_js::binding().active&&r.processed_ticket==ticket);
+        return result;
+    };
+    assert(!run());
+    script(c,"accept=true;");
+    assert(run());
+    ++r.capture_mode_epoch;assert(!run());--r.capture_mode_epoch;
+    // Even two internally stable brackets cannot be fused across a clock change.
+    assert(b.byte_count==24);
+    leave[leave.size()-12]^=std::byte{1};assert(!run());
+    leave[leave.size()-24]^=std::byte{1};assert(!run());
+    script(c,"if(calls!==2)throw Error('unexpected Buff callback');");
+    JS_FreeValue(c,hook.buff_leaf);hook.buff_leaf=JS_UNDEFINED;
+    JS_FreeValue(c,g);JS_FreeContext(c);JS_FreeRuntime(rt);r.context=nullptr;r.runtime=nullptr;
 }
 
 int main(int argc,char** argv) {
@@ -97,9 +220,18 @@ int main(int argc,char** argv) {
     const auto label=[&](const char* name){return plan_address(world.at("labels").at(name));};
     const auto actor=label("buff"),mod=label("modifier");
     enter(apply,label("target"),mod);
-    const auto full=enter(buff,actor,mod).field_count;
+    const auto opening=enter(buff,actor,mod);
+    const auto full=opening.field_count;
+    const auto bytes_for=[&](const RecordHeader& h){
+        const auto size=sizeof h+h.segment_count*sizeof(Segment)+h.field_count*sizeof(FieldState)+h.byte_count;
+        return std::vector<std::byte>(r.consume_buffer.data(),r.consume_buffer.data()+size);
+    };
+    const auto first=bytes_for(opening);
+    verify_identity(world.at("labels"),buff.capture_plan,lane->snapshot);
     const auto entry=wire;
-    const auto narrow=leave(buff).field_count;
+    const auto closing=leave(buff);
+    const auto narrow=closing.field_count;
+    if(compact)verify_leaf(buff,opening,first,closing,bytes_for(closing));
     const auto ordinary=entry+wire;
     assert(full>2 && narrow==(compact?2:full));
     enter(buff,actor,mod);

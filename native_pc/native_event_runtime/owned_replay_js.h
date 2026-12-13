@@ -47,6 +47,7 @@ struct Binding {
     std::uint32_t graph_checkpoint=0;
     std::uint32_t graph_failure=UINT32_MAX;
     const capture::CompiledPlan* hp_plan=nullptr;
+    std::uintptr_t buff_modifier=0;
     capture::Phase hp_phase=capture::Phase::checkpoint;
     std::uintptr_t hp_root=0;std::uint32_t hp_checkpoint=0;
     std::uint64_t hp_mode=0;bool hp_issued=false;
@@ -351,11 +352,57 @@ inline JSValue execute_read_batch(JSContext* c,const ReadProgram& plan,unsigned 
     return allocated(c,JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(output.data()),cursor),ConversionOperation::graph_result);
 }
 inline void bind_hp_observation(const capture::CompiledPlan* plan,capture::Phase phase,std::uintptr_t root,
-                                std::uint32_t checkpoint,std::uint64_t mode=0) noexcept {
+                                std::uint32_t checkpoint,std::uint64_t mode=0,std::uintptr_t modifier=0) noexcept {
     auto& owner=binding();
+    owner.buff_modifier=modifier;
     if(owner.hp_plan!=plan||owner.hp_phase!=phase||owner.hp_root!=root||owner.hp_checkpoint!=checkpoint||owner.hp_mode!=mode)invalidate_hp_token();
     release_hp_packet();owner.hp_plan=plan;owner.hp_phase=phase;owner.hp_root=root;
     owner.hp_checkpoint=checkpoint;owner.hp_mode=mode;owner.hp_issued=false;
+}
+// Gather the scalar reads of atomicShieldComponentIdentity from this entry
+// only. A miss leaves the status untouched so the ordinary ordered reads own
+// the first failure. Never borrow a partial link or choose an aliased field.
+inline JSValue buff_identity(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    static_assert(sizeof(std::uintptr_t)==8);
+    auto& owner=binding();
+    if(count!=2||!owner.active||owner.concurrent||owner.vm_failure||owner.error!=capture::Error::ok||
+       !owner.hp_plan||!owner.hp_plan->buff_identity_demand||owner.hp_phase!=capture::Phase::entry||
+       !owner.hp_root||!owner.buff_modifier||!owner.roles)return JS_NULL;
+    std::uintptr_t b=0,m=0;
+    if(!address(c,args[0],b)||!address(c,args[1],m)||b!=owner.hp_root||m!=owner.buff_modifier)
+        return owner.js_exception?JS_EXCEPTION:JS_NULL;
+    const auto body=owner.role_index.find(*owner.roles,"body");
+    if(!body)return JS_NULL;
+    // Little-endian v1. Keep wide values exact, including the fixed-point
+    // amount. The JS reducer still validates every gameplay property.
+    constexpr unsigned header=112;
+    std::array<std::uint8_t,header+400> packet{};
+    packet[0]=1;
+    const auto read=[&](std::uintptr_t base,unsigned offset,void* out,unsigned bytes) {
+        if(!base||base>UINTPTR_MAX-offset)return false;
+        const auto row=owner.view.read(body,owner.hp_checkpoint,std::nullopt,base+offset,bytes);
+        if(row.error!=capture::Error::ok||!row.data)return false;
+        std::memcpy(out,row.data,bytes);return true;
+    };
+    const auto field=[&](unsigned at,std::uintptr_t base,unsigned offset,unsigned bytes) {
+        return read(base,offset,packet.data()+at,bytes);
+    };
+    std::uintptr_t source=0,target=0,actor=0,key=0;
+    std::int32_t units=0;
+    if(!read(m,0,&source,8)||!read(m,0x10,&target,8)||!source||!target||
+       !read(b,0x18,&actor,8)||!read(b,0x208,&key,8)||!read(key,0x10,&units,4)||
+       units<1||units>200||!field(header,key,0x14,2*units))return JS_NULL;
+    std::memcpy(packet.data()+4,&units,4);
+    std::memcpy(packet.data()+16,&actor,8);
+    std::memcpy(packet.data()+40,&source,8);
+    std::memcpy(packet.data()+56,&target,8);
+    if(!field(8,b,0,8)||!field(24,b,0xb8,8)||
+       (actor&&(!field(32,actor,0,8)||!field(84,actor,0x18,4)))||
+       !field(48,source,0,8)||!field(64,target,0,8)||!field(72,m,0x30,8)||
+       !field(80,b,0x218,4)||!field(88,source,0x18,4)||!field(92,target,0x18,4)||
+       !field(96,m,0x60,4)||!field(100,m,0x68,4)||!field(104,m,0x70,4)||
+       !field(108,b,0x27c,1))return JS_NULL;
+    return allocated(c,JS_NewArrayBufferCopy(c,packet.data(),header+2*units),ConversionOperation::bytes_copy);
 }
 // QuickJS's pinned UTF8 decoder accepts surrogate code points and preserves
 // them as individual 16-bit units. Encode each UTF16 unit as CESU8, never
@@ -598,6 +645,41 @@ inline JSValue group_status(JSContext* c,JSValueConst,int count,JSValueConst* ar
         ?capture::Error::changed_guard:result.single_field_error;
     return JS_NewUint32(c,(count_code<<24)|(static_cast<unsigned>(status)<<16)|result.field_count);
 }
+// This is a speculative read of the current immutable lease. A miss must
+// leave the original two witness reads in charge of ordering and diagnostics.
+inline bool matching_clocks(std::uintptr_t root,std::uint32_t at,std::uint8_t (&pair)[24]) noexcept {
+    auto& owner=binding();
+    if(!owner.active || owner.concurrent || !owner.roles || owner.vm_failure
+            || owner.error!=capture::Error::ok)return false;
+    const auto witness=[&](std::string_view name)->const std::byte* {
+        const auto id=owner.role_index.find(*owner.roles,name);
+        if(!id)return nullptr;
+        const auto point=owner.view.point_info(id,at);
+        if(point.error!=capture::Error::ok || point.field_count!=1
+                || point.single_field_error!=capture::Error::ok)return nullptr;
+        const auto bytes=owner.view.read(id,at,point.single_field_id,root,12);
+        return bytes.error==capture::Error::ok?bytes.data:nullptr;
+    };
+    const auto* first=witness("clock_open");
+    if(!first)return false;
+    const auto* last=witness("clock_close");
+    if(!last || std::memcmp(first,last,12))return false;
+    std::memcpy(pair,first,12);
+    std::memcpy(pair+12,last,12);
+    return true;
+}
+inline JSValue clock_pair(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& owner=binding();
+    if(count!=2 || !owner.active)return JS_NULL;
+    double checkpoint=0;
+    std::uintptr_t root=0;
+    if(!number(c,args[1],checkpoint,0,UINT32_MAX) || !address(c,args[0],root))
+        return owner.js_exception?JS_EXCEPTION:JS_NULL;
+    std::uint8_t pair[24];
+    if(!matching_clocks(root,static_cast<std::uint32_t>(checkpoint),pair))return JS_NULL;
+    return allocated(c,JS_NewArrayBufferCopy(c,pair,sizeof pair),
+                     ConversionOperation::bytes_copy);
+}
 inline JSValue point(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     binding().js_exception=false;double checkpoint=0;
     if(count!=2) {error(capture::Error::invalid_plan);return JS_NewUint32(c,0);}
@@ -639,8 +721,10 @@ inline void install(JSContext* c,void(*poison)() noexcept,bool sealed=true,bool 
     if(!failed&&JS_SetPropertyStr(c,global,"__nativeOwnedNumericAddress",JS_TRUE)<0)failed=true;
     struct Entry{const char* name;JSCFunction* function;int arguments;};
     const Entry entries[]{
+        {"__nativeOwnedBuffIdentity",buff_identity,2},
         {"__nativeOwnedRead",bytes,5},{"__nativeOwnedScalar",scalar,5},{"__nativeOwnedStatus",status,0},
         {"__nativeOwnedPoint",point,2},{"__nativeOwnedGroupStatus",group_status,2},{"__nativeOwnedLease",lease,1},
+        {"__nativeOwnedClockPair",clock_pair,2},
         {"__nativeOwnedHpObservation",hp_observation,2},{"__nativeOwnedConsumeHpFailure",consume_hp_failure,1},
         {"__nativeOwnedGraphReadBatch",graph_read_batch,4},{"__nativeOwnedGraphCheck",graph_check,3},{"__nativeOwnedGraphFailure",graph_failure,0}};
     for(const auto& entry:entries){

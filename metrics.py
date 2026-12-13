@@ -647,6 +647,12 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         if not integer(data['planned_hp_boundary_edges'], data['processed_ticket']):
             return unavailable('invalid_numbers')
         result['planned_hp_boundary_edges'] = data['planned_hp_boundary_edges']
+    if 'buff_identity_entries' in data or 'buff_leaf_pairs' in data:
+        entries, pairs = data.get('buff_identity_entries'), data.get('buff_leaf_pairs')
+        if (not integer(entries, data['processed_ticket']) or not integer(pairs, entries)
+                or entries + pairs + result.get('planned_hp_boundary_edges', 0) > data['processed_ticket']):
+            return unavailable('invalid_numbers')
+        result.update(buff_identity_entries=entries, buff_leaf_pairs=pairs)
     lanes = data.get('lane_metrics')
     if type(lanes) is not list:
         return unavailable('invalid_lanes')

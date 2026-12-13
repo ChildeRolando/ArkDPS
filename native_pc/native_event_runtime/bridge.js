@@ -254,6 +254,7 @@ function __arkdpsSealedProvider(){
  if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)__arkdpsBridgeStructuralFailure('native owned provider bundle has mutable structure');
  const required=['__nativeOwnedLease','__nativeOwnedRead','__nativeOwnedScalar','__nativeOwnedStatus','__nativeOwnedPoint'];
  const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure','__nativeOwnedGroupStatus'];
+ optional.push('__nativeOwnedClockPair','__nativeOwnedBuffIdentity');
  for(const key of keys){
   if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))__arkdpsBridgeStructuralFailure('unexpected native owned provider member');
   const descriptor=__arkdpsProviderDescriptor(bundle,key);
@@ -342,6 +343,15 @@ function __arkdpsReplayModeRecord(){
  // mode view is an immutable identity of THIS Begin, not of that input object.
  return replay.modeRecord??(replay.modeRecord=Object.freeze({edge:record.edge,facts:Object.freeze({mode_epoch:record.facts?.mode_epoch})}));
 }
+// A Begin owns one immutable native view. Give only its ordinary, automatic
+// body reads an opaque identity. No witness, parent or later Begin shares it.
+function __arkdpsOwnedIdentityPoint(entity){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    replay.role!=='body'||replay.checkpoint!==0||replay.fieldId!==null||
+    replay.unreadable||replay.structuralFailed||replay.recordFailure||!(entity instanceof NativePointer))return null;
+ return replay.identityPoint??=Object.freeze({});
+}
 function __arkdpsCapturedAssignable(base,klass){
  if(__arkdpsReplay===null)throw new Error('captured ancestry outside replay');
  if(typeof __arkdpsColdAssignable==='function')return __arkdpsColdAssignable(base,klass);
@@ -369,6 +379,17 @@ function __arkdpsReplayCheckpoint(role,checkpoint,body){
  const replay=__arkdpsReplay,previousRole=replay.role,previousField=replay.fieldId,previousCheckpoint=replay.checkpoint;
  replay.role=role;replay.fieldId=null;replay.checkpoint=checkpoint;
  try{return body();}finally{replay.role=previousRole;replay.fieldId=previousField;replay.checkpoint=previousCheckpoint;}
+}
+function __arkdpsOwnedClockPair(clock){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedClockPair!=='function'||!(clock instanceof NativePointer))return null;
+ let pair;
+ try{pair=replay.native.__nativeOwnedClockPair(__arkdpsNativeAddress(clock.value),replay.record.checkpoint??0);}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(pair===null)return null;
+ if(!(pair instanceof ArrayBuffer)||pair.byteLength!==24)__arkdpsReplayGap('invalid native clock pair');
+ return new DataView(pair);
 }
 function __arkdpsReplayWitness(role,body){
  if(__arkdpsReplay===null)return body();
@@ -878,6 +899,21 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
  }
  const flat=Object.freeze({packet,offsets:geometry.offsets});
  const io=new __ArkDpsGraphPrimitives();__arkdpsGraphProofs.set(io,{format:1,replay,kind,graph,geometry,flat});return io;
+}
+function __arkdpsOwnedBuffIdentity(buff,modifier){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedBuffIdentity!=='function'||replay.role!=='body'||
+    replay.fieldId!==null||replay.checkpoint!==(replay.record.checkpoint??0)||replay.record.edge!=='entry'||
+    !(buff instanceof NativePointer)||!(modifier instanceof NativePointer))return null;
+ let bytes;
+ try{bytes=replay.native.__nativeOwnedBuffIdentity(__arkdpsNativeAddress(buff.value),__arkdpsNativeAddress(modifier.value));}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(bytes===null)return null;
+ if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<114||bytes.byteLength>512)__arkdpsReplayGap('invalid Buff identity bytes');
+ const view=new DataView(bytes);
+ if(view.getUint32(0,true)!==1||112+2*view.getUint32(4,true)!==bytes.byteLength)__arkdpsReplayGap('invalid Buff identity layout');
+ return view;
 }
 function __arkdpsOwnedScalar(address,kind){
  const replay=__arkdpsReplay;

@@ -33,6 +33,7 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
     result['native_async_capture']['lane_metrics'][0]['ordinary_cold_edges'] = 3
     result['native_async_capture']['thread_birth_cache_slot_available'] = False
     result['native_async_capture']['thread_birth_cache_kind'] = 'per_entry_query'
+    result['native_async_capture'].update(buff_identity_entries=7, buff_leaf_pairs=5)
     def request(operation, **arguments):
         calls.append((operation, arguments))
         return result
@@ -64,6 +65,16 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
     assert all(r['data']['async_capture']['lane_metrics'][0]['ordinary_cold_edges'] == 3 for r in rows[1:])
     assert all(r['data']['async_capture']['thread_birth_cache_slot_available'] is False for r in rows[1:])
     assert all(r['data']['async_capture']['thread_birth_cache_kind'] == 'per_entry_query' for r in rows[1:])
+    assert all((r['data']['async_capture']['buff_identity_entries'],
+                r['data']['async_capture']['buff_leaf_pairs']) == (7, 5) for r in rows[1:])
+
+
+@pytest.mark.parametrize('entries,pairs', [(None, 0), (3, None), (True, 0), (4, -1), (3, 4), (10, 9)])
+def test_reject_invalid_buff_replay_counts(entries, pairs):
+    data = untimed_async()
+    data.update(buff_identity_entries=entries, buff_leaf_pairs=pairs)
+    result = sanitize_native_async_capture(data, identity=(123, 99))
+    assert not result['available'] and result['reason'] == 'invalid_numbers'
 
 
 @pytest.mark.parametrize('value', [None, True, -1, 21])

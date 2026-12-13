@@ -2625,7 +2625,26 @@ function attachEventHook(address,callbacks){
 }
 function str(p){if(p.isNull())return null;const n=p.add(0x10).readS32();if(n<0||n>200)throw new Error('bad string');return p.add(0x14).readUtf16String(n);}
 function fp(p){return p.readS64().toNumber()/4294967296;}
-function entityId(p){if(p.isNull())throw new Error('missing source entity');const id=str(p.add(0x148).readPointer());if(!id)throw new Error('missing source identity');return id;}
+// Several independent settlement checks need the same decoded identity.
+// Retain successful primitives only, never a pointer or an attribution verdict.
+const entityReadsByPoint=new WeakMap();
+function entityReadSlot(p){
+ const point=typeof __arkdpsOwnedIdentityPoint==='function'?__arkdpsOwnedIdentityPoint(p):null;
+ if(!point)return null;
+ let entities=entityReadsByPoint.get(point);
+ if(!entities){entities=new Map();entityReadsByPoint.set(point,entities);}
+ let slot=entities.get(p.value);
+ if(!slot&&entities.size<8){slot={};entities.set(p.value,slot);}
+ return slot;
+}
+function readEntityCid(p){
+ const slot=entityReadSlot(p);
+ if(slot?.cid)return slot.cid;
+ const cid=str(p.add(0x148).readPointer());
+ if(slot&&cid)slot.cid=cid;
+ return cid;
+}
+function entityId(p){if(p.isNull())throw new Error('missing source entity');const id=readEntityCid(p);if(!id)throw new Error('missing source identity');return id;}
 const sourceCharacterLineage=new Map();
 function isCharacterSourceClass(klass){
  const base=sourceCharacterClasses.character;
@@ -2649,11 +2668,17 @@ function sourceCharacterUid(source,sourceId){
  try{
   // The verified Character.data field is inherited by Token, including
   // enemy-side tokens. Its data UID belongs to the roster identity domain.
-  if(source.isNull()||!isCharacterSourceClass(source.readPointer()))return;
+  if(source.isNull())return;
+  const slot=entityReadSlot(source);
+  if(slot?.uidSource===sourceId)return slot.uid;
+  if(!isCharacterSourceClass(source.readPointer()))return;
   const data=source.add(characterDataOffset).readPointer();
   if(data.isNull()||!data.readPointer().equals(sourceCharacterClasses.data))return;
   const uid=data.add(0x6c).readU32();
-  if(uid>0)return uid;
+  if(uid>0){
+   if(slot){slot.uid=uid;slot.uidSource=sourceId;}
+   return uid;
+  }
  }catch(e){/* Native identity unavailable; keep the original event. */}
 }
 function resetDamageSettlementScope(){
@@ -3039,6 +3064,12 @@ function validatedClockStamp(view,closingFrame,allowRetry,withEventScope){
  return validatedClockValues(view.getUint32(0,true),view.getBigInt64(4,true),closingFrame,allowRetry,withEventScope);
 }
 function time(allowRetry = false, withEventScope = true) {
+ // Only a byte-identical, independently observed pair can use one VM transfer.
+ const pair=probeAdapter.captureClockPair?.(clock);
+ if(pair){
+  const frame=pair.getUint32(0,true),fixed=pair.getBigInt64(4,true);
+  return validatedClockValues(frame,fixed,pair.getUint32(12,true),allowRetry,withEventScope,pair.getBigInt64(16,true));
+ }
  // The closing frame remains a separate, independently captured witness.
  const bytes=captureRead('clock_open',()=>clock.readByteArray(12));
  if(bytes===null||bytes.byteLength!==12)throw new Error('callback clock unavailable');
@@ -3056,7 +3087,7 @@ function buff(p){return {key:str(p.add(0x208).readPointer()),source:p.add(0x18).
 // Modifier callbacks receive a pointer to m_source; the remaining fields follow
 // the verified class metadata shifted by that header (value, realDelta, ...).
 function targetHp(p){if(!p||p.isNull())return null;const value=fp(p.add(0x40));return Number.isFinite(value)&&value>=0&&value<1e9?value:null;}
-function targetKey(p){if(!p||p.isNull())return null;try{const id=str(p.add(0x148).readPointer());return id||null;}catch(e){return null;}}
+function targetKey(p){if(!p||p.isNull())return null;try{return readEntityCid(p)||null;}catch(e){return null;}}
 function directHealingProof(scope,amount){
  const result={amount,modifier_actual_delta:null,hp_before:null,hp_after:null,
   target:null,target_instance:null,target_uid:null};
@@ -3230,7 +3261,11 @@ function atomicShieldComponentIssue(layer,reason){
  layer.issue??=reason;
  for(const frame of layer.frames)frame.shieldComponentIssue??=reason;
 }
-function atomicShieldComponentIdentity(call){
+function atomicShieldComponentIdentity(call,buffOpening=false){
+ if(buffOpening&&!atomicShieldTotal){
+  const owned=probeAdapter.captureBuffIdentity?.(call.shieldBuffRef,call.shieldModifierRef);
+  if(owned)return atomicShieldCheckIdentity(call,owned,owned.buffSource==='0x0');
+ }
  const b=call.shieldBuffRef,m=call.shieldModifierRef,s=m.readPointer(),t=m.add(0x10).readPointer();
  if(!b||b.isNull()||s.isNull()||t.isNull())throw new Error('shield identity unavailable');
  const value={buff:b.toString(),buffClass:b.readPointer().toString(),buffUid:b.add(0x218).readU32(),
@@ -3241,19 +3276,29 @@ function atomicShieldComponentIdentity(call){
   targetType:m.add(0x60).readS32(),type:m.add(0x68).readS32(),cancel:m.add(0x70).readS32(),amount:fp(m.add(0x30))};
  const bs=b.add(0x18).readPointer();
  value.buffSourceClass=bs.isNull()?null:bs.readPointer().toString();value.buffSourceUid=bs.isNull()?null:bs.add(0x18).readU32();
+ return atomicShieldCheckIdentity(call,value,bs.isNull());
+}
+function atomicShieldCheckIdentity(call,value,nullSource){
+ if(!atomicShieldIdentityValid(call,value,nullSource))throw new Error('shield identity changed');
+ return value;
+}
+function atomicShieldIdentityValid(call,value,nullSource,leafKeyUnits=undefined){
  const scope=call.shieldScope,a=scope?.settlementAnchor;
- if(value.buffClass==='0x0'||!value.buffUid||!value.buffKey||value.buffKey.length>200||
+ const leaf=leafKeyUnits!==undefined,zero=leaf?0n:'0x0';
+ const units=leaf?leafKeyUnits:value.buffKey?.length;
+ const address=p=>leaf?p?.value:p?.toString();
+ if(value.buffClass===zero||!value.buffUid||!units||units>200||
     !(value.hasShield===1||call.shieldCopyContext===true&&value.hasShield===0)||
-    value.blackboard!==call.bb.toString()||!bs.isNull()&&(!value.buffSourceUid||value.buffSourceClass==='0x0')||
-    !value.sourceUid||!value.targetUid||value.sourceClass==='0x0'||value.targetClass==='0x0'||
-    value.source!==scope?.nativeModifierSource?.toString()||value.target!==scope?.target?.toString()||
+    (!leaf&&value.blackboard!==call.bb.toString())||!nullSource&&(!value.buffSourceUid||value.buffSourceClass===zero)||
+    !value.sourceUid||!value.targetUid||value.sourceClass===zero||value.targetClass===zero||
+    value.source!==address(scope?.nativeModifierSource)||value.target!==address(scope?.target)||
     value.targetUid!==scope?.settlementTargetUid||value.targetType!==0||![1,2,3,5].includes(value.type)||
     !(value.cancel===0||value.cancel===3||call.shieldCopyContext===true&&value.cancel===4)||
     !Number.isFinite(value.amount)||value.amount<0||
     a&&(value.sourceUid!==a.sourceUid||value.targetUid!==a.targetUid||value.type!==a.type||
-        value.sourceClass!==a.sourceClass.toString()||value.targetClass!==a.targetClass.toString()))
-  throw new Error('shield identity changed');
- return value;
+        value.sourceClass!==address(a.sourceClass)||value.targetClass!==address(a.targetClass)))
+  return false;
+ return true;
 }
 function atomicShieldComponentBegin(call,buffRef){
  if(!atomicHpMain||!call.settlementShield||call.shieldScope?.atomicFrameId===undefined)return;
@@ -3397,6 +3442,35 @@ function atomicShieldResourceModes(node){
  if(![dynamic,negative,fixed].every(value=>value===0||value===1))throw new Error('invalid shield resource modes');
  return {source:dynamic?'dynamic':fixed?'fixed':null,debit:negative?'incoming':'absorbed',dynamic,negative,fixed};
 }
+// The native worker has compared both clock brackets and proved there was
+// no intervening ticket. In particular Execute, Assign and nested Buffs
+// always take the ordinary path. Refusal must have no observable effects.
+function atomicShieldBuffLeaf(buff,modifier,tid,mode,clockAddress,clocks,identity){
+ if(captureBlocked||stopped||fatal||!active||!captureCallbacks||!atomicHpMain||atomicShieldTotal||
+    atomicShieldCopyMethod===null||!probeAdapter.buffLeafMode(mode)||clock.value!==clockAddress||
+    stacks.get(tid)?.length||atomicShieldBuffScopes.get(tid)?.length)return false;
+ const view=new DataView(clocks),frame=view.getUint32(0,true),fixed=view.getBigInt64(4,true);
+ const game_time=Number(fixed)/4294967296;
+ if(!damageSettlementClock||fixed<0n||frame!==damageSettlementClock.frame||
+    game_time!==damageSettlementClock.game_time||damageSettlementClock.settlementScope!==damageSettlementScope)return false;
+ const scope=activeModifiers.get(tid)?.at(-1);
+ if(!scope||scope.mod?.value!==modifier||scope.settlementDomainEntry?.kind!=='potential'||scope.mitigationModifierReused||
+    activeApplyScopes.get(tid)?.at(-1)!==scope||!sameMitigationTime(scope.when,damageSettlementClock)||
+    !atomicTransactions.get(atomicTxKey(scope.when,tid))?.frames.has(scope.atomicFrameId))return false;
+ const packet=new DataView(identity),units=packet.getUint32(4,true);
+ if(packet.getUint32(0,true)!==1||112+units*2!==packet.byteLength)return false;
+ const before=probeAdapter.decodeBuffIdentity(buff,packet,true);
+ if(before.cancel!==0||!(before.amount>0))return false;
+ // Both blackboard lookups resolve the same unambiguous body field.
+ if(!atomicShieldIdentityValid({shieldScope:scope,shieldCopyContext:true},before,before.buffSource===0n,units))return false;
+ // An empty window leaves no stack, modifier, shield debit or child. The
+ // clock already has this exact value, so neither stamp can retire a formula.
+ epoch++;
+ atomicShieldCopyCount('buff_windows');
+ if(before.buffSourceClass===null)atomicShieldCopyCount('source_unknown');
+ atomicShieldCopyCount('buff_windows_closed');
+ return true;
+}
 function atomicShieldBuffEnter(call,args){
  if(!atomicHpMain||atomicShieldCopyMethod===null)return;
  atomicShieldCopyCount('buff_windows');
@@ -3414,7 +3488,7 @@ function atomicShieldBuffEnter(call,args){
   const tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid)),frame=tx?.frames.get(scope.atomicFrameId);
   if(!frame||activeApplyScopes.get(call.tid)?.at(-1)!==scope)return;
   const before=atomicShieldComponentIdentity({shieldBuffRef:args[0],shieldModifierRef:args[1],
-   bb:args[0].add(0xb8).readPointer(),shieldScope:scope,shieldCopyContext:true});
+   bb:args[0].add(0xb8).readPointer(),shieldScope:scope,shieldCopyContext:true},true);
   if(before.cancel!==0||!(before.amount>0)||!sameMitigationTime(scope.when,call.when))return;
   const stack=atomicShieldBuffScopes.get(call.tid)??[];
   if(stack.length>=32){frame.shieldComponentIssue??='shield_copy_capacity';atomicShieldCopyReject(null,'buff_capacity',call);return;}
@@ -6971,6 +7045,8 @@ function shouldObserveCallback({owner,name,address}){
 for(const m of cfg.methods.filter(shouldObserveCallback)){
  hooks.push(registerProbeHook(ptr(m.address),{
   arkdpsName:m.owner+'.'+m.name,
+  ...(m.owner==='Buff'&&m.name==='OnTakeDamage'&&atomicHpMain&&!atomicShieldTotal&&probeAdapter.buffLeafMode
+   ?{arkdpsBuffLeaf:atomicShieldBuffLeaf}:{}),
   onEnter(args){
    active++;epoch++;this.callbackEpoch=epoch;this.started=true;this.name=m.owner+'.'+m.name;this.tid=this.threadId;
    if(atomicShieldTotal){
