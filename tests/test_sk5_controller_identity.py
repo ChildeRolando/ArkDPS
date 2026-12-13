@@ -275,26 +275,26 @@ def timed_receipts():
           'stages': [{}, dict(command='replay start scenario.json', issued_ns=first)],
           'rounds': [dict(started_ns=first)]}
     sdk = {'observer_start_timing': dict(limit_s=120, deadline_fired=False, elapsed_ms=24500)}
-    return co, sdk, root
+    return co, sdk, root, dict(started_at=co['arkpie_ready']['started_at'])
 
 
 def test_timed_lobby_wait_and_observer_must_be_independently_verified(timed_profile, timed_receipts):
     run, game, plan, _ = timed_profile
     profile = policy.check_profile(run, game, plan, 'ark41-next-battle')
-    co, sdk, root = timed_receipts
-    policy.check_timed_receipt(profile, co, sdk, root)
+    co, sdk, root, summary = timed_receipts
+    policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
     for row, key, bad in [(co, 'state', 'timeout'), (co, 'elapsed_ms', -1), (co, 'limit_s', 20),
                           (sdk, 'elapsed_ms', True), (sdk, 'deadline_fired', True), (sdk, 'limit_s', 20)]:
         obj = next(iter(row.values()))
         old = obj[key]
         obj[key] = bad
         with pytest.raises(policy.Refusal, match='unverified_timed_startup'):
-            policy.check_timed_receipt(profile, co, sdk, root)
+            policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
         obj[key] = old
     for a, b in [(co, {}), ({}, sdk)]:
         with pytest.raises(policy.Refusal, match='unverified_timed_startup'):
-            policy.check_timed_receipt(profile, a, b, root)
-    policy.check_timed_receipt({}, {}, {}, {})
+            policy.check_timed_receipt(profile, a, b, root, lambda: summary)
+    policy.check_timed_receipt({}, {}, {}, {}, {})
 
 
 @pytest.mark.parametrize('first_ms,lobby_ms,wait_ms,valid', [
@@ -314,24 +314,25 @@ def test_timed_lobby_wait_and_observer_must_be_independently_verified(timed_prof
 ])
 def test_timed_startup_is_bound_to_process_and_first_command(
         timed_receipts, first_ms, lobby_ms, wait_ms, valid):
-    co, sdk, root = timed_receipts
+    co, sdk, root, summary = timed_receipts
     root['exit_filetime'] = root['birth_filetime'] + 1117306044
     first = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100 + round(first_ms * 1_000_000)
     co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
     co['arkpie_ready']['started_at'] = (first - 100) / 1_000_000_000
+    summary['started_at'] = co['arkpie_ready']['started_at']
     co['game_startup']['elapsed_ms'] = lobby_ms
     sdk['observer_start_timing']['elapsed_ms'] = wait_ms
     if valid:
-        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
     else:
         with pytest.raises(policy.Refusal):
-            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
 
 
 @pytest.mark.parametrize('change', ['wrong_command', 'different_round', 'boolean_time', 'float_time',
                                   'missing_stages', 'missing_rounds'])
 def test_timed_receipt_requires_the_actual_first_replay(timed_receipts, change):
-    co, sdk, root = timed_receipts
+    co, sdk, root, summary = timed_receipts
     if change == 'wrong_command':
         co['stages'][1]['command'] = 'leave'
     elif change == 'different_round':
@@ -342,17 +343,18 @@ def test_timed_receipt_requires_the_actual_first_replay(timed_receipts, change):
     else:
         co[change.removeprefix('missing_')] = []
     with pytest.raises(policy.Refusal):
-        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
 
 
 def test_timed_receipt_accepts_the_rounded_startup_limit(timed_receipts):
-    co, sdk, root = timed_receipts
+    co, sdk, root, summary = timed_receipts
     birth = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100
     first = birth + 120_000_100_000
     co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
     co['arkpie_ready']['started_at'] = (birth + 119_999_500_000) / 1_000_000_000
+    summary['started_at'] = co['arkpie_ready']['started_at']
     co['game_startup']['elapsed_ms'] = sdk['observer_start_timing']['elapsed_ms'] = 120000
-    policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+    policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
 
 
 @pytest.mark.parametrize('entrypoint', ['saved', 'inspect'])
@@ -361,6 +363,13 @@ def test_timed_receipt_accepts_the_rounded_startup_limit(timed_receipts):
     ('late_lobby', 'contradictory_startup_order'),
     ('lobby_after_capture', 'contradictory_startup_order'),
     ('absurd_wait', 'unverified_timed_startup'),
+    ('ready_summary_conflict', 'contradictory_startup_order'),
+    ('summary_missing', 'contradictory_startup_order'),
+    ('summary_bool', 'contradictory_startup_order'),
+    ('summary_string', 'contradictory_startup_order'),
+    ('summary_nan', 'contradictory_startup_order'),
+    ('summary_infinity', 'contradictory_startup_order'),
+    ('incomplete_without_summary', 'unverified_timed_startup'),
 ])
 def test_both_acceptance_paths_reject_timing_contradictions(
         tmp_path, monkeypatch, timed_receipts, entrypoint, case, reason):
@@ -378,7 +387,7 @@ def test_both_acceptance_paths_reject_timing_contradictions(
         path.write_text(json.dumps(value), encoding='utf-8')
         return policy.sha(path)
 
-    co, sdk, root = timed_receipts
+    co, sdk, root, summary = timed_receipts
     save('attempt.json', dict(run_id=key, reserved_utc='1970-01-01T00:00:04Z'))
     digest = save('plan.json', dict(run_id=key, coexistence=dict(
         candidate_sha256=prep.NEXT_BATTLE_CANDIDATE['sha256'])))
@@ -393,9 +402,28 @@ def test_both_acceptance_paths_reject_timing_contradictions(
         first = birth + 37_127_865_600
         co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
         co['arkpie_ready']['started_at'] = (birth + 33_262_370_000) / 1_000_000_000
+        summary['started_at'] = co['arkpie_ready']['started_at']
         co['game_startup']['elapsed_ms'] = 35000
     elif case == 'absurd_wait':
         sdk['observer_start_timing']['elapsed_ms'] = 1000000
+    summary = dict(started_at=co['arkpie_ready']['started_at'])
+    if case == 'ready_summary_conflict':
+        birth = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100
+        first = birth + 37_127_865_600
+        co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+        co['game_startup']['elapsed_ms'] = 35000
+        co['arkpie_ready']['started_at'] = (birth + 36_000_000_000) / 1_000_000_000
+        summary['started_at'] = (birth + 33_262_370_300) / 1_000_000_000
+    elif case == 'summary_missing':
+        summary = {}
+    elif case.startswith('summary_'):
+        summary['started_at'] = dict(bool=True, string='119.9995', nan=float('nan'),
+                                     infinity=float('inf'))[case.removeprefix('summary_')]
+    if case == 'incomplete_without_summary':
+        co['game_startup'] = {'state': 'interrupted'}
+    else:
+        save('coexistence/capture/summary.json', summary)
+    save('coexistence/capture/READY.json', co['arkpie_ready'])
     sdk_sha = save('sdk-route-summary.json', sdk)
     co.update(run_id=key, root=root, plan_sha256=digest, error=None)
     save('coexistence-result.json', co)
@@ -416,6 +444,8 @@ def test_both_acceptance_paths_reject_timing_contradictions(
     monkeypatch.setattr(policy, 'verify_execution', after_timing)
     if entrypoint == 'saved':
         result = offline.check_saved_run(run, key, tmp_path / 'game', profile=prep.NEXT_BATTLE_PROFILE)
+        if case in ('summary_nan', 'summary_infinity'):
+            reason = 'invalid_number'  # Evidence rejects non-JSON numeric constants at decode.
         assert result['reason'] == reason and result['accepted'] is False
         assert not result.get('data_intact')
     else:
@@ -436,7 +466,7 @@ def test_both_acceptance_paths_reject_timing_contradictions(
     (38000, 27417, False),
 ])
 def test_timed_lobby_must_precede_capture_start(timed_receipts, capture_ms, lobby_ms, valid):
-    co, sdk, root = timed_receipts
+    co, sdk, root, summary = timed_receipts
     # Exercise real-world epoch magnitudes as well as the integral FILETIME clock.
     root['birth_filetime'] += 1_765_600_000 * policy.TICKS
     root['exit_filetime'] += 1_765_600_000 * policy.TICKS
@@ -444,20 +474,49 @@ def test_timed_lobby_must_precede_capture_start(timed_receipts, capture_ms, lobb
     first = birth + 37_127_865_600
     co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
     co['arkpie_ready']['started_at'] = (birth + round(capture_ms * 1_000_000)) / 1_000_000_000
+    summary['started_at'] = co['arkpie_ready']['started_at']
     co['game_startup']['elapsed_ms'] = lobby_ms
     sdk['observer_start_timing']['elapsed_ms'] = 0
     if valid:
-        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
     else:
         with pytest.raises(policy.Refusal, match='contradictory_startup_order'):
-            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
 
 
 @pytest.mark.parametrize('ready', [None, [], {}, {'started_at': None}, {'started_at': True},
                                  {'started_at': '119.9995'}, {'started_at': float('nan')},
                                  {'started_at': float('inf')}, {'started_at': -float('inf')}])
 def test_timed_capture_start_requires_a_finite_timestamp(timed_receipts, ready):
-    co, sdk, root = timed_receipts
+    co, sdk, root, summary = timed_receipts
     co['arkpie_ready'] = ready
     with pytest.raises(policy.Refusal, match='contradictory_startup_order'):
-        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
+
+
+@pytest.mark.parametrize('ready_start,summary_start,valid', [
+    (119.9995, 119.9995, True),
+    (119, 119.0, True),
+    (119.0, 119, True),
+    (119.9995, 119.9994, False),  # Same producer metadata must match without ms tolerance.
+    (119.9994, 119.9995, False),
+    (None, None, False),
+    (True, True, False),
+    (1, True, False),
+    (True, 1, False),
+    ('119.9995', '119.9995', False),
+    (float('nan'), float('nan'), False),
+    (float('inf'), float('inf'), False),
+    (-float('inf'), -float('inf'), False),
+])
+def test_timed_ready_and_production_summary_share_one_numeric_start(
+        timed_receipts, ready_start, summary_start, valid):
+    co, sdk, root, summary = timed_receipts
+    co['game_startup']['elapsed_ms'] = sdk['observer_start_timing']['elapsed_ms'] = 0
+    co['arkpie_ready']['started_at'] = ready_start
+    summary['started_at'] = summary_start
+    if valid:
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)
+    else:
+        with pytest.raises(policy.Refusal, match='contradictory_startup_order'):
+            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root, lambda: summary)

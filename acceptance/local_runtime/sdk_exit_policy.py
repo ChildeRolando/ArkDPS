@@ -290,7 +290,7 @@ def timed_files(directory, plan, candidate, idle):
     return expected
 
 
-def check_timed_receipt(profile, co, sdk, root):
+def check_timed_receipt(profile, co, sdk, root, read_summary):
     if "timed_files" not in profile:
         return
     lobby = co.get("game_startup")
@@ -317,10 +317,16 @@ def check_timed_receipt(profile, co, sdk, root):
             and lobby["elapsed_ms"] * 1_000_000 <= start - birth + 500_000,
             "contradictory_startup_order")
     ready = co.get("arkpie_ready")
-    capture = ready.get("started_at") if isinstance(ready, dict) else None
+    ready_start = ready.get("started_at") if isinstance(ready, dict) else None
+    # Failed startup may never create a summary; retain its original refusal above.
+    summary = read_summary()
+    capture = summary.get("started_at") if isinstance(summary, dict) else None
+    # READY and summary inherit the same production metadata, without rounding.
+    require(type(ready_start) in (int, float) and type(capture) in (int, float)
+            and ready_start == capture, "contradictory_startup_order")
     # Compare in the timestamp's seconds domain before converting to integral ns.
     # This also rejects bool, NaN and infinities, including before rounding.
-    require(type(capture) in (int, float) and birth / 1_000_000_000 < capture < start / 1_000_000_000,
+    require(birth / 1_000_000_000 < capture < start / 1_000_000_000,
             "contradictory_startup_order")
     # Preserve JSON decimal seconds at epoch scale, especially the 0.5 ms boundary.
     capture_ns = round(Decimal(str(capture)) * 1_000_000_000)
@@ -429,7 +435,13 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
             and stop["run_id"] == key, "wrong_execution")
     mode = classify_tree(host, runs.parent / "game")
     require(build == "rc58" or mode == "clean", "candidate_requires_clean_exit")
-    check_timed_receipt(profile, co, sdk, root)
+    if "timed_files" in profile:
+        def read_summary():
+            name = "coexistence/capture/summary.json"
+            files[name] = d / name
+            digests[name] = sha(files[name])
+            return read(files[name])
+        check_timed_receipt(profile, co, sdk, root, read_summary)
     check_business(d, key, root, sdk)
     check_controller(host, sdk, mode)
     require(read(d / "coexistence/capture/READY.json") == co["arkpie_ready"], "ready_mismatch")

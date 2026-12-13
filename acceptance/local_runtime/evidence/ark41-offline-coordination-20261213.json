@@ -3933,5 +3933,91 @@
       "Historical second-battle source origin remains unverified.",
       "Full SK-5 client execution and three consecutive unattended runs still require supervised acceptance."
     ]
+  },
+  "review_capture_start_consistency_repair": {
+    "finding": "R23",
+    "base_head": "a91f44b79ea8dae0b835b887b3cb36aed57f9448",
+    "scope": "offline retained-record validation and derived controls only",
+    "failure": "READY and its controller copy could both move capture startup after lobby readiness while the same production summary retained an earlier startup time.",
+    "repair": "The shared timing check requires independent numeric READY and production summary started_at values to match exactly before using the production time for lobby/capture/replay ordering. Both acceptance paths bind and recheck the summary digest. Read it lazily after startup guards so interrupted startup without a summary keeps its original refusal.",
+    "regression_owner": "tests/test_sk5_controller_identity.py",
+    "checks": {
+      "red": {
+        "tests": 12,
+        "failures": 12
+      },
+      "regression": {
+        "tests": 971,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "mutation": {
+        "tests": 35,
+        "failures": 7,
+        "passed": 28
+      }
+    },
+    "red_scope": "The 12 new entrypoint controls reached the after_timing sentinel on the unmodified implementation instead of rejecting conflicting, absent or invalid summary timestamps.",
+    "mutation": "Invert only READY/summary timestamp equality in memory, retain the original Refusal class identity, and observe seven failures; source bytes remain unchanged.",
+    "regression_command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -q --assert=plain -p no:cacheprovider --tb=short tests/test_sk5_controller_identity.py tests/test_ark41_offline.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_bound_battle_audit.py tests/test_local_coexistence.py tests/test_prepare_ark41.py tests/test_no_legacy_tk.py",
+    "derived_real_record_control": {
+      "scope": "offline_derived_controls_and_retained_records",
+      "normal": {
+        "reason": null,
+        "data_intact": true
+      },
+      "before": {
+        "reason": null,
+        "data_intact": true
+      },
+      "after": {
+        "reason": "contradictory_startup_order",
+        "data_intact": false
+      },
+      "original_attempts": [
+        {
+          "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+          "reason": "candidate_requires_clean_exit"
+        },
+        {
+          "run_id": "928ad8d4-f9d8-4b7d-842e-2604aa0fd2d9",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "e92a98cd-ab97-409c-ab85-9432f46a8cb5",
+          "reason": "startup_timeout"
+        },
+        {
+          "run_id": "16704486-b220-497b-afbd-d19ab1bc0c23",
+          "reason": "unverified_timed_startup"
+        }
+      ],
+      "original_attempt_receipts_identical": true,
+      "source_files_unchanged": 720,
+      "actual_client_executions": 0,
+      "whole_ticket_acceptance": false
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false
+    },
+    "change_control": {
+      "scope": "Repair the existing offline timing validator and its two callers.",
+      "locality": "Existing local acceptance ownership; production runtime, statistics and capture formats unchanged.",
+      "invariants": "Enforce the existing same-run readiness evidence contract with exact producer metadata equality and digest rechecks.",
+      "traceability": "Read the production summary through existing evidence tracking; keep original records and mark derived controls offline.",
+      "replaceability": "No new provider or dependency.",
+      "recoverability": "Focused controls fail before data integrity can be granted; baseline and mutation failures retained.",
+      "semantic_load": "No architecture-level abstraction; a deferred summary read preserves startup failure precedence.",
+      "self_review": "Tests and callers checked for correctness, malformed inputs, numeric boundaries, compatibility, evidence ownership and bounded reads. Independent review remains required."
+    },
+    "actual_client_executions": 0,
+    "original_strict_passes": 0,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false
   }
 }
