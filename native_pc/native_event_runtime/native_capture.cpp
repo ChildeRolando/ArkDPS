@@ -489,6 +489,9 @@ Error validate_plan(const HookCapturePlan& plan) noexcept {
     std::array<std::array<int, max_guards>, 3> before{}, after{};
     for (auto& phase : before) phase.fill(-1);
     for (auto& phase : after) phase.fill(-1);
+    // Sparse member updates still validate the complete assembled graph.
+    // Static IDs are bounded and unique across all phases of a plan.
+    std::array<std::uint64_t, dynamic_field_id_begin/64> ids{};
     std::array<std::size_t, 3> bytes{}, segments{}, reads{}, states{};
     for (std::size_t i = 0; i < plan.field_count; ++i) {
         const auto& field = plan.fields[i];
@@ -500,7 +503,10 @@ Error validate_plan(const HookCapturePlan& plan) noexcept {
             || (field.root == Root::return_value && field.phase != Phase::leave)
             || (field.root == Root::arg && !(plan.arg_mask & (1u << field.root_index)))
             || ((field.guard == Guard::none) != (field.guard_id == 0))) return Error::invalid_plan;
-        for (std::size_t j = 0; j < i; ++j) if (plan.fields[j].id == field.id) return Error::invalid_plan;
+        auto& word=ids[field.id/64];
+        const auto bit=std::uint64_t{1}<<(field.id%64);
+        if (word & bit) return Error::invalid_plan;
+        word |= bit;
         if (field.stop_at_dynamic && field.kind != Kind::utf16_array) return Error::invalid_plan;
         auto n = field.bytes;
         std::size_t count = field.depth + 1, read_count = field.depth + 1, state_count = 1;

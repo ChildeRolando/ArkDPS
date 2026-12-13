@@ -121,7 +121,7 @@ struct Runtime {
     // Worker-owned counts. A producer already admitted before a cut can
     // still arrive afterwards, so count actual records as well as grants.
     std::uint64_t worker_first_requests=0, producer_grants=0, producer_records=0, producer_cold_records=0;
-    std::uint64_t publication_graph_installs=0;
+    std::uint64_t publication_graph_installs=0, publication_graph_updates=0;
     std::string sampling_retry_reason;
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
     // Worker-only diagnostics. A subsequent request can change sample_kind
@@ -926,7 +926,10 @@ JSValue publish_graph_js(JSContext* c,int count,JSValueConst* args,bool publicat
             epoch=arkdps::capture::plan_uint(graph.at("mode_epoch"),arkdps::capture::capture_mode_slots-1);
             previous=runtime.configurations.pin(epoch);have_epoch=true;
             runtime.configurations.publish(graph,publication);
-            if(publication)++runtime.publication_graph_installs;
+            if(publication) {
+                ++runtime.publication_graph_installs;
+                if(graph.contains("reuse_revision"))++runtime.publication_graph_updates;
+            }
             if(runtime.replay_active) {
                 const auto* committed=runtime.configurations.pin(epoch);
                 const auto* component=publication?committed->publication.get():committed->scope.get();
@@ -3450,7 +3453,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 {"cold",work(runtime.sampling_cold_work)},{"non_cold",work(runtime.sampling_non_cold_work)}};
             state["sampling"]["publication_work"]={{"version",1},{"worker_first",runtime.worker_first_requests},
                 {"grants",runtime.producer_grants},{"records",runtime.producer_records},{"cold",runtime.producer_cold_records},
-                {"graph_installs",runtime.publication_graph_installs}};
+                {"graph_installs",runtime.publication_graph_installs},{"graph_updates",runtime.publication_graph_updates}};
         }
         state["lane_metrics"]=nlohmann::json::array();
         state["callback_timing"]={{"enabled",age},{"selection","xorshift_approximately_1_in_128"},

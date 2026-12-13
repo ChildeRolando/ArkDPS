@@ -50,8 +50,21 @@ const shortPlan=JSON.parse(JSON.stringify(samplingPlan));
 shortPlan.cold_plan.projections[shortPlan.cold_plan.fields[0].projection_root].bytes=8;
 __ownedConfigureSampler(JSON.stringify(shortPlan));
 const beforeMissing=journalState();let missing=null;
-try{sample(frame++);}catch(error){missing={rejected:true,native_status:__nativeOwnedStatus(),error:String(error)};}
+// OwnedStatus describes the last individual read, not the first structural
+// failure. A subsequent successful witness can reset it before the caller
+// regains control. Sample the actual status on the failing replay lease.
+const failure=__arkdpsNativeReadFailure;
+let firstFailure=null;
+__arkdpsNativeReadFailure=status=>{
+ if(!firstFailure)firstFailure={reported:status,native_status:__nativeOwnedStatus(),active:__arkdpsReplayActive()};
+ return failure(status);
+};
+try{sample(frame++);}
+catch(error){missing={rejected:true,...firstFailure,error:String(error)};}
+finally{__arkdpsNativeReadFailure=failure;}
 assertion(missing?.rejected&&missing.native_status===9,'a genuinely missing body remains structural');
+assertion(missing.active&&missing.reported===9,'missing body must fail within the replay lease');
+assertion(missing.error.includes('native_sampling_gap:v1,t=0,r=1,p=0,f=20481,'),'missing cold body must poison the checkpoint');
 assertion.equal(JSON.stringify(journalState()),JSON.stringify(beforeMissing),'missing body must not publish/read/ACK');
 for(const row of rows){assertion.equal(row.raw,0);assertion.equal(row.processed,0);assertion.equal(row.closed,0);assertion.equal(row.sequence,0);assertion.equal(row.failure,0);}
 print(JSON.stringify({kind:'production_cold_root_class_gates',cases:cases.map(c=>c[0]),rows,missing,

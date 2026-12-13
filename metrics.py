@@ -605,6 +605,8 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
                 and all(integer(publication.get(k)) for k in counts)
                 and publication['cold'] <= publication['records']):
             result['sampling']['publication_work'] = dict(version=1, **{k: publication[k] for k in counts})
+            if integer(publication.get('graph_updates'), publication['graph_installs']):
+                result['sampling']['publication_work']['graph_updates'] = publication['graph_updates']
         cutoff_keys = {'kind', 'cutoff_pending', 'cutoff_ticket', 'cutoff_ready'}
         if cutoff_keys & sampling.keys():
             if (not cutoff_keys <= sampling.keys()

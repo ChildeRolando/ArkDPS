@@ -16,7 +16,7 @@ inline nlohmann::json capture_capabilities(bool product_ready=false) {
     if(product_ready)for(const auto* name:capture_projection_names)names.push_back(name);
     return {{"version",1},{"raw_collection","all"},{"lowered_projections",std::move(names)},
         {"diagnostic_observer_version",1},{"support_observer_version",1},{"projection_leaf_byte_array_version",1},
-        {"support_local_scope_version",1}};
+        {"support_local_scope_version",1},{"publication_update_version",1}};
 }
 
 struct ObservationValue {std::uint16_t offset=0;std::uint8_t kind=0;};

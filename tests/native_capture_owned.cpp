@@ -491,6 +491,19 @@ int main() {
     assert(capture(p, Phase::entry, c, Arena::read, &arena, owned) == Error::ok);
     assert(owned.field_key_count == 1 && owned.field_key_probes == 1 && probes > 4000);
 
+    p.field_count = 4;
+    p.fields[0].id = 63;
+    p.fields[1].id = 64;
+    p.fields[2].id = 127;
+    p.fields[3].id = dynamic_field_id_begin - 1;
+    p.fields[3].phase = Phase::leave;
+    assert(validate_plan(p) == Error::ok);
+    p.fields[3].id = 63;
+    assert(validate_plan(p) == Error::invalid_plan); // Same ID, different phase.
+    p.fields[3].id = dynamic_field_id_begin;
+    assert(validate_plan(p) == Error::invalid_plan);
+    p.field_count = 1;
+
     // Initialize-time budgets reject a plan, never trim its evidence silently.
     p.fields[0].required = true; p.max_bytes = 1;
     assert(validate_plan(p) == Error::bounds);

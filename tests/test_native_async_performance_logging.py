@@ -425,6 +425,11 @@ def test_worker_publication_tally_is_optional_and_numeric_only():
     expected = dict(version=1, worker_first=21, grants=2, records=3, cold=1, graph_installs=4)
     raw['sampling']['publication_work'] = dict(expected, private='discard')
     assert clean(clean(raw))['sampling']['publication_work'] == expected
+    raw['sampling']['publication_work'] = dict(expected, graph_updates=3)
+    assert clean(clean(raw))['sampling']['publication_work'] == dict(expected, graph_updates=3)
+    for invalid in (True, -1, 4.5, 5):
+        raw['sampling']['publication_work']['graph_updates'] = invalid
+        assert clean(raw)['sampling']['publication_work'] == expected
     for bad in (None, dict(expected, version=True), dict(expected, cold=4), dict(expected, records=-1),
                 dict(expected, grants=False), dict(expected, worker_first=1.5)):
         raw['sampling']['publication_work'] = bad
