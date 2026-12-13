@@ -418,6 +418,11 @@ def _replay_segments(path, run):
                 records=records, samples=samples, last_publication=last_publication)
 
 
+_SNAPSHOT_RECORD_FIELDS = frozenset({
+    'header', 'observation', 'event_capture_segment', 'archive_ready', 'summary',
+})
+
+
 def _replay_snapshots(lines):
     sessions = None
     pending = []
@@ -429,6 +434,8 @@ def _replay_snapshots(lines):
         value = json.loads(line)
         if not isinstance(value, dict) or 'kind' in value:
             raise ValueError('mixed or invalid snapshot journal')
+        if len(_SNAPSHOT_RECORD_FIELDS.intersection(value)) > 1:
+            raise ValueError('conflicting snapshot record fields')
         if finished:
             raise ValueError('records after capture summary')
         if 'header' in value:
@@ -511,7 +518,7 @@ def replay_product(lines):
         raw = json.loads(line)
         if (not isinstance(raw, dict) or not isinstance(raw.get('kind'), str)
                 or 'data' not in raw
-                or {'header', 'observation', 'event_capture_segment', 'archive_ready', 'summary'}.intersection(raw)):
+                or _SNAPSHOT_RECORD_FIELDS.intersection(raw)):
             raise ValueError('mixed or invalid product journal')
         record = reader.restore(raw)
         kind, data = record['kind'], record['data']

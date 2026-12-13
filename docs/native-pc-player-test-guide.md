@@ -25,6 +25,8 @@ python -B -m acceptance.local_runtime.sdk_exit_policy adjudicate --runs $runs --
 
 产品日志与快照日志中的 `archive_ready` 可能在下一局首个采样之后交付上一局的终局归档。`capture_battles.py` 按待交付归档自身的战局、代次与已归约终点，复用生产 `terminal_acknowledged` 转换还原记录的 ACK，再严格核对归档其余字段。只有身份与终点仍匹配当前局时才同步活动状态；旧局的确认成功或待重试均不能改写新局汇总。`recorded_terminal_acks` 固定注明 `source=archive_ready`、`transport_verified_by_replay=false`，仍属于离线记录复核。跨局生产轮询与归档交付顺序由 `tests/test_replay_terminal_outcome.py` 固化，实际结果由本节既有离线协调验收记录持有；它不授予现场或连续三轮通过。
 
+单文件回放入口 `replay_journal` 按输入流识别产品或快照格式。快照每行至多包含一个主记录字段：`header`、`observation`、`event_capture_segment`、`archive_ready`、`summary`；字段值为空也计入互斥检查，同一行的额外汇总不能被先匹配的记录吞掉。`connection`、`retry` 等辅助字段和独立诊断行继续接受。包内回放命令复用该校验；冲突行非零退出并保留失败回执。回归由 `tests/test_replay_single_journal.py` 持有，这项离线校验不补齐实机开场或连续三轮证据。
+
 ```powershell
 python -B -X utf8 -m acceptance.local_runtime.coexistence `
   --offline-ark41 <复核请求.json> --inputs <rc58原件目录> --output-dir <新结果目录>

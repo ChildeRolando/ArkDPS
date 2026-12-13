@@ -1,5 +1,6 @@
 """Single-file dispatch for the package worker, including delayed archives."""
 import json
+from io import StringIO
 
 import pytest
 
@@ -62,3 +63,45 @@ def test_allow_legitimate_product_trailer(tmp_path):
     path = tmp_path / 'capture.jsonl'
     path.write_text(lines(data), encoding='utf-8')
     assert replay(path)['archives'] == 1
+
+
+@pytest.mark.parametrize('field', ['header', 'observation', 'archive_ready'])
+@pytest.mark.parametrize('confirmed', [True, False])
+def test_reject_snapshot_summary_hidden_in_another_record(field, confirmed):
+    from capture_battles import replay_journal
+    rows = journals(confirmed)[1]
+    row = next(row for row in rows if field in row)
+    row['summary'] = dict(rows[-1]['summary'], archives=99)
+    # Keep the valid final summary: the earlier, contradictory claim must fail.
+    with pytest.raises(ValueError):
+        replay_journal(StringIO(lines(rows)))
+
+
+@pytest.mark.parametrize('primary,extra', [
+    (primary, extra)
+    for primary in ('header', 'observation', 'archive_ready', 'summary')
+    for extra in ('header', 'observation', 'event_capture_segment', 'archive_ready', 'summary')
+    if primary != extra
+])
+def test_snapshot_record_fields_are_exclusive_even_when_empty(primary, extra):
+    from capture_battles import replay_journal
+    rows = journals(True)[1]
+    row = next(row for row in rows if primary in row)
+    row[extra] = None
+    with pytest.raises(ValueError, match='conflicting snapshot record fields'):
+        replay_journal(StringIO(lines(rows)))
+
+
+@pytest.mark.parametrize('confirmed', [True, False])
+def test_snapshot_allows_auxiliary_fields_and_diagnostic_lines(confirmed):
+    from capture_battles import replay_journal
+    rows = journals(confirmed)[1]
+    expected = replay_journal(StringIO(lines(rows)))
+    rows[0]['connection'] = 'connected'
+    observation = next(row for row in rows if 'observation' in row)
+    observation['connection'] = 'connected'
+    observation['retry'] = 'recorded mapping diagnostic'
+    rows.insert(1, {'connection': 'connected'})
+    rows.insert(-1, {'retry': 'recorded transport diagnostic'})
+    rows.insert(-1, {'error': 'recorded read diagnostic'})
+    assert replay_journal(StringIO(lines(rows))) == expected
