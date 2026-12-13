@@ -332,19 +332,25 @@ def _replay_archive(sessions, pending, recorded, outcomes):
     if (status not in ('confirmed', 'pending')
             or meta.get('event_source_prefix_complete') is not True
             or meta.get('terminal_pending') is not False
-            or not isinstance(final, dict) or type(final.get('sequence')) is not int
-            or sessions.battle_id != actual['battle_id'] or sessions.generation != actual['generation']
-            or sessions.metadata.get('terminal_ack_status') != 'pending'
-            or not _same_json(sessions.metadata.get('event_source_final_watermark'), final)):
+            or not isinstance(final, dict) or type(final.get('sequence')) is not int):
         return False
-    # The outgoing archive was already detached by pop_archives. Project only
-    # the three fields owned by the same production transition; compare every
-    # other field (including both watermarks) using the usual strict checks.
-    sessions.terminal_acknowledged(status == 'confirmed')
-    projected = dict(actual, metadata=dict(meta, terminal_ack_status=sessions.metadata['terminal_ack_status']),
-                     event_status=sessions.event_status, event_error=sessions.event_error)
+    current = sessions.battle_id == actual['battle_id'] and sessions.generation == actual['generation']
+    if current and (sessions.metadata.get('terminal_ack_status') != 'pending'
+                    or not _same_json(sessions.metadata.get('event_source_final_watermark'), final)):
+        return False
+    # pop_archives detached this reduced battle before transport confirmation.
+    # A successor may already be live. Apply the production ACK transition to
+    # the archive's own state, then strictly compare all remaining fields.
+    owner = BattleSessions(sessions.feed_id)
+    owner.battle_id, owner.generation = actual['battle_id'], actual['generation']
+    owner.metadata = dict(meta)
+    owner.terminal_acknowledged(status == 'confirmed')
+    projected = dict(actual, metadata=owner.metadata,
+                     event_status=owner.event_status, event_error=owner.event_error)
     if not same_archive(projected, recorded):
         return False
+    if current:
+        sessions.terminal_acknowledged(status == 'confirmed')
     outcomes.append(dict(generation=actual['generation'], sequence=final['sequence'],
                          status=status, source='archive_ready', transport_verified_by_replay=False))
     return True

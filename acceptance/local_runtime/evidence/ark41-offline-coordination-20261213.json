@@ -3810,5 +3810,62 @@
       "semantic_load": "No architecture-level abstraction added; retain the existing canonical validator result per battle.",
       "self_review": "Reviewed tests first, then correctness, readability, ownership, malformed input, bounded processing and historical compatibility against clean implementation HEAD. No further blocking findings. Independent Review Loop remains required."
     }
+  },
+  "review_delayed_terminal_archive_repair": {
+    "finding": "R17",
+    "base_head": "aa5b9c3a7976f0be13f8c8ce37365cb310f3549b",
+    "scope": "owned synthetic production ordering and offline replay of retained journals only",
+    "failure": "Both journal replay formats rejected generation 1 archive_ready after generation 2 sample.",
+    "repair": "Apply BattleSessions.terminal_acknowledged to the detached reduced archive, strictly compare all other fields, then update live state only for the same battle, generation and final watermark.",
+    "regression_owner": "tests/test_replay_terminal_outcome.py",
+    "reproduction": "BattleRuntime.poll followed by CollectionSession._drain_archives with the same synthetic owned observer; initial sequence 2 ACK unconfirmed, then next sample before old archive, with retry confirmed or pending.",
+    "checks": {
+      "red": {
+        "tests": 4,
+        "failures": 4,
+        "errors": 0,
+        "skipped": 0
+      },
+      "focused": {
+        "tests": 83,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression": {
+        "tests": 1329,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "mutation": {
+        "tests": 70,
+        "failures": 8,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "regression_command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -q --assert=plain -p no:cacheprovider --tb=short tests/test_replay_terminal_outcome.py tests/test_replay_sk5_package.py tests/test_capture_replay_diagnostics.py tests/test_capture_session_execution.py tests/test_battle_lifecycle.py tests/test_native_pc_terminal_tail.py tests/test_prepare_ark41.py tests/test_ark41_offline.py tests/test_sk5_controller_identity.py tests/test_bound_battle_audit.py tests/test_sk5_data_audit.py tests/test_sdk_exit_policy.py tests/test_next_native_battle_start.py tests/test_native_transport_recovery.py tests/test_native_pc_frida_probe.py tests/test_lifecycle_events.py tests/test_event_capture_pause.py tests/test_event_retry.py tests/test_battle_history.py tests/test_no_legacy_tk.py --junitxml=runtime/r17/regression.xml",
+    "mutation": "In-memory inversion of the live-state update guard: 8 failures and 62 passes in the complete terminal outcome module. Source bytes unchanged.",
+    "packaged_replays": 6,
+    "journals_per_package": 3,
+    "samples": [
+      316,
+      341,
+      320
+    ],
+    "archives_per_journal": 2,
+    "input_files_unchanged": 21,
+    "cross_profile_refused_before_worker": true,
+    "ack_source": "archive_ready",
+    "transport_verified_by_replay": false,
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Historical second-battle source origin remains unverified.",
+      "Full SK-5 client execution and three consecutive unattended runs still require supervised acceptance."
+    ]
   }
 }
