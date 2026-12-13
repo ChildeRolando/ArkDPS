@@ -37,7 +37,7 @@ from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigSto
                         DetectionStatus, detect_instances, native_event_feed_path, resolve_configured,
                         event_queue_memory_mib, event_queue_memory_argument)
 from desktop_audit import (DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
-                            NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup)
+                            NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup, sanitize_native_window)
 from event_capture import CaptureRetry
 from event_observer import ObserverReadRetry, ObserverStatus
 from event_probe import BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT, barrier_failure_context
@@ -2092,8 +2092,9 @@ class _CaptureHealth:
     def _clear_episode(self):
         self.gap_since = self.last_notice = self.reason = None
         self.retries = 0
+        self.native_window = {}
 
-    def observe(self, *, now, started, generation, active, captured=None, code=None):
+    def observe(self, *, now, started, generation, active, captured=None, code=None, native_window=None):
         if not active:
             self.reset()
             return
@@ -2103,6 +2104,9 @@ class _CaptureHealth:
         if code is not None and self.captured is not None:
             self.reason = code
             self.retries += 1
+            if native_window is not None:
+                for key, value in native_window.items():
+                    self.native_window[key] = self.native_window.get(key, 0) + value
         if type(captured) not in (int, float) or not math.isfinite(captured):
             captured = None
         previous = self.captured
@@ -2133,6 +2137,8 @@ class _CaptureHealth:
                       generation=self.generation)
         if phase == 'recovered':
             values['gap_ms'] = round((now - self.gap_since) * 1000)
+        if self.native_window:
+            values['native_window'] = self.native_window.copy()
         try:
             self.emit(values)
         except Exception:
@@ -3016,8 +3022,12 @@ class CollectionWorker:
                                                            observed_reason if current_observation else None)
                                 active = (current_revision == self._request_revision and (lifecycle == 'playing' or
                                           code in ('mapping_unavailable', 'autochess_scope_unverified')))
+                                # An independent bracket can also be rejected
+                                # when the opening failed. Preserve both facts.
+                                window = (sanitize_native_window(getattr(exc.__cause__, 'native_window', None))
+                                          if isinstance(exc.__cause__, NativeClockBusy) else None)
                                 capture_health.observe(now=finished, started=started,
-                                    generation=sessions.generation, active=active, code=code)
+                                    generation=sessions.generation, active=active, code=code, native_window=window)
                                 if lifecycle == 'playing' or isinstance(exc, MappingRetry):
                                     retries += 1
                                     now = time.monotonic()
@@ -3028,6 +3038,7 @@ class CollectionWorker:
                                         audit('capture_retry', {
                                             'error_type': type(exc).__name__,
                                             'code': code, 'window_failure': barrier_failure_context(exc),
+                                            'native_window': window,
                                             'reason': reason[:200], 'count': retries,
                                             'duration_ms': round((now - started) * 1000, 1),
                                             'monotonic': now})

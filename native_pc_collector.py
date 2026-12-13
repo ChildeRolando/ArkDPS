@@ -13,11 +13,12 @@ from collector import NativeClockBusy, ProcessChanged, SampleUnavailable, Snapsh
 from connection import ConnectionDiagnostics, DetectionStatus, VersionStatus
 from enemy_telemetry import EnemyTelemetry, NativeEnemyObservations, _load_enemy_db, native_enemy_view
 from event_probe import native_autochess_context_bound
+from metrics import timed
 from native_pc.probe_native_pc import ApiFailure, BUILD_ID
 from native_pc.probe_native_pc_actions import capture_actions
 from native_pc.probe_native_pc_battle import NativePcBattleProbe, ResearchFailure
 from native_pc.probe_native_pc_enemies import capture_enemies
-from native_pc.probe_native_pc_flow import capture_game_flow, finish_transition
+from native_pc.probe_native_pc_flow import FlowPlan, capture_game_flow, finish_transition
 from native_pc.probe_native_pc_presence import capture_presence
 from native_pc.probe_native_pc_roster import capture_roster
 from native_pc.probe_native_pc_rows import capture_character_rows
@@ -32,6 +33,17 @@ ENEMY_MAX_AGE = 2.5
 STAGE_PLAN_RETRY_INTERVAL = 1.0
 STAGE_PLAN_RECHECK_INTERVAL = 5.0
 ACTION_JOURNAL_SAMPLE_INTERVAL = 1.0
+
+# Use the worker's existing opt-in, once-per-second timing window. The probes
+# themselves stay standalone. Nesting under native_pc_independent accounts
+# for optional work even on attempts rejected by the final clock guard.
+capture_character_rows = timed('native_pc_actor_rows')(capture_character_rows)
+capture_presence = timed('native_pc_presence')(capture_presence)
+capture_enemies = timed('native_pc_enemies')(capture_enemies)
+capture_game_flow = timed('native_pc_game_flow')(capture_game_flow)
+capture_stage_spawns = timed('native_pc_stage_spawns')(capture_stage_spawns)
+capture_actions = timed('native_pc_actions')(capture_actions)
+capture_roster = timed('native_pc_roster')(capture_roster)
 
 
 def _flow(report):
@@ -117,6 +129,7 @@ class NativePcCollector:
         self._next_scoped_presence = float('-inf')
         self._scoped_presence_seq = 0
         self.probe_factory = probe_factory or NativePcBattleProbe
+        self._flow_plan = FlowPlan()
         self.collect_actions = collect_actions
         self.event_identity_only = event_identity_only
         self.process = None
@@ -148,6 +161,7 @@ class NativePcCollector:
             raise SampleUnavailable(self.diagnostics.error)
         try:
             self.process = self.probe_factory(self.game_root)
+            self._flow_plan = FlowPlan()
         except ResearchFailure as exc:
             diag = self.diagnostics
             diag.details = dict(reason=exc.reason, **(exc.diagnostic or {}))
@@ -270,6 +284,7 @@ class NativePcCollector:
     def read_lifecycle_with_event_identity(self, mark):
         return self.read_lifecycle(event_identity_mark=mark if self.allow_event_identity_sampling else None)
 
+    @timed('native_pc_independent')
     def read_lifecycle(self, *, event_identity_mark=None):
         self._rollback_optional()
         self._pending = None
@@ -297,7 +312,10 @@ class NativePcCollector:
             self._reset_stage_plan()
             raise ProcessChanged('PC 游戏进程已变化，正在重新连接。')
         if status == 'sample_retry' and report.get('reason') == 'frame_or_lifecycle_changed':
-            raise NativeClockBusy('PC 战局正在准备或跨帧重试（frame_or_lifecycle_changed）')
+            error = NativeClockBusy('PC 战局正在准备或跨帧重试（frame_or_lifecycle_changed）')
+            if type(report.get('diagnostic')) is dict:
+                error.native_window = report['diagnostic'].get('native_window')
+            raise error
         if status in ('waiting_game_init', 'battle_not_ready', 'sample_retry'):
             raise SampleUnavailable(f'PC 战局正在准备或跨帧重试（{report.get("reason")}）')
         if status != 'sample_available':
@@ -400,7 +418,7 @@ class NativePcCollector:
                         and current >= previous for current, previous in zip(scope[1:], recovery[1:]))):
             # A rejected expensive optional read must not make every retry
             # expensive. One ordinary core/flow attempt precedes its next try.
-            fields.update(capture_game_flow(read, context))
+            fields.update(capture_game_flow(read, context, self._flow_plan))
             return fields
         now = time.monotonic()
         opening = (event_identity_mark or {}).get('native_autochess_context') or {}
@@ -428,14 +446,14 @@ class NativePcCollector:
                          and type(m.get('player_side')) is int}
                 presence['entities'] = [u for u in presence['entities']
                                         if (u['data_uid'], u['id'], u['player_side']) in local]
-            fields.update(capture_game_flow(read, context))
+            fields.update(capture_game_flow(read, context, self._flow_plan))
             return fields
         enemy_due = now >= self._next_enemy
         if enemy_due:
             self._stage_optional(scope)
             self._next_enemy = now + ENEMY_SAMPLE_INTERVAL
             fields.update(capture_enemies(read, context))
-        fields.update(capture_game_flow(read, context))
+        fields.update(capture_game_flow(read, context, self._flow_plan))
         # Give each optional witness its own sampling slot and keep it behind
         # the counters, roster, presence and flow.
         if not enemy_due and now >= self._next_stage_plan:

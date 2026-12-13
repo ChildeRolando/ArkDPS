@@ -696,6 +696,40 @@ def test_extra_reader_runs_inside_the_same_guard_without_exposing_addresses(runt
         assert probe.sample(extra_reader=crossed)['status'] == 'sample_retry'
 
 
+@pytest.mark.parametrize('failure', [
+    'clock', 'binding', 'roots', 'state', 'metadata', 'logger', 'stats', 'counters', 'combined',
+])
+def test_independent_window_reports_all_changed_checks_without_committing(runtime, failure):
+    root, api, p = runtime
+    changes = dict(clock=(p['clock'] + battle.CLOCK_FRAME, '<I', 31),
+                   binding=(p['singleton'], '<Q', 0),
+                   roots=(p['controller'] + battle.BATTLE_LEVEL, '<Q', 0),
+                   state=(p['controller'] + battle.BATTLE_SPEED, '<i', 3),
+                   metadata=(p['key_list'] + 0x18, '<i', 3),
+                   logger=(p['logger'] + battle.LOGGER_CONTROLLER, '<Q', 0),
+                   stats=(p['stats'], '<Q', 0),
+                   counters=(p['stats'] + battle.STATS_TOTAL_HEAL, '<f', 99))
+    expected = tuple(changes) if failure == 'combined' else (failure,)
+
+    def cross(read, _context):
+        read(p['stats'], 8)
+        for name in expected:
+            api.put(*changes[name])
+        return dict(actor_rows_status='not_requested', enemies_status='available',
+                    game_flow_status='unavailable', private='secret')
+
+    with battle.NativePcBattleProbe(root, api) as probe:
+        result = probe.sample(extra_reader=cross)
+        assert result['status'] == 'sample_retry' and result['reason'] == 'frame_or_lifecycle_changed'
+        assert 'sample' not in result and probe._identity is None and probe._last_clock is None
+        info = result['diagnostic']['native_window']
+        assert {k: info[k] for k in changes if k in info} == dict.fromkeys(expected, 1)
+        assert 0 <= info['optional_us'] <= info['window_us']
+        assert 1 == info['optional_reads'] < info['reads'] <= probe.reader.calls
+        assert info['attempts'] == info['with_enemies'] == info['with_game_flow'] == 1
+        assert 'with_actor_rows' not in info and 'secret' not in str(result)
+
+
 def test_failed_reads_and_budgets_are_controlled(runtime):
     root, api, p = runtime
     with battle.NativePcBattleProbe(root, api) as probe:

@@ -1,4 +1,5 @@
 """Bounded worker cadence with owned clocks/queues, never a game or benchmark."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ from connection import ConnectionConfig, ConnectionDiagnostics, DetectionStatus
 from event_capture import CaptureRetry, LiveEventCapture
 from event_probe import (BarrierBusy, CallbackBusyMark, NativePcBinding, NATIVE_PC_CONTRACT,
                          ObserverReadRetry)
+from metrics import TimingWindow
 from native_pc.frida_runtime import _GadgetObserver
 from sample_data import sample
 from test_multiplayer_native_context import hit
@@ -236,6 +238,52 @@ def test_real_dual_acquisition_failures_preserve_opening_cause_before_retry(
     assert recorded == [] and runtime.feed.current_lifecycle is None
     assert runtime.sessions.sequence == 0 and runtime.sessions.adapter is None
     assert commits == [] and probe.reads == 0
+
+
+def test_window_rejection_reaches_worker_without_changing_retry_budget(tmp_path, monkeypatch):
+    collector, probe, _, _, _ = fixture(tmp_path)
+    window = dict(attempts=1, clock=1, metadata=1, window_us=1200, optional_us=900, reads=80, optional_reads=62)
+    probe.sample = lambda **_: dict(status='sample_retry', reason='frame_or_lifecycle_changed',
+                                    diagnostic=dict(native_window=window))
+    with pytest.raises(NativeClockBusy) as error:
+        collector.read_lifecycle()
+    assert error.value.native_window == window
+
+    def changed(session, _worker):
+        session.runtime.sessions.state = 'playing'
+        retry(error.value)
+
+    _, _, waits, _, _ = run_worker(tmp_path, monkeypatch, [changed] * 3, backend='native')
+    assert waits[:3] == pytest.approx([.005, .005, .2])
+    rows = [json.loads(row) for path in tmp_path.rglob('wpf-*.jsonl')
+            for row in path.read_text('utf8').splitlines()]
+    retries = [r['data'] for r in rows if r['kind'] == 'capture_retry']
+    assert len(retries) == 1 and retries[0]['native_window'] == window
+
+
+def test_rejected_independent_window_nested_timing_is_opt_in(tmp_path):
+    collector, probe, _, _, _ = fixture(tmp_path)
+    context = dict(frame=1, game_time=1., battle_controller=0x10000, battle_stats=0x20000)
+
+    def reject_after_optional(extra_reader):
+        extra_reader(lambda _address, size: bytes(size), context)
+        return dict(status='sample_retry', reason='frame_or_lifecycle_changed')
+
+    probe.sample = reject_after_optional
+    rows = []
+    window = TimingWindow(lambda: True, lambda k, value: rows.append(value), source='collector',
+                          clock=iter(range(0, 10**11, 10**9)).__next__)
+    with window.batch(), pytest.raises(NativeClockBusy):
+        collector.read_lifecycle()
+    phases = rows[0]['phases']
+    parent = phases.pop('native_pc_independent')
+    assert set(phases) == {'native_pc_actor_rows', 'native_pc_presence', 'native_pc_roster',
+                           'native_pc_game_flow', 'native_pc_enemies'}
+    assert parent['inclusive_ns'] == parent['exclusive_ns'] + sum(v['inclusive_ns'] for v in phases.values())
+    window.enabled = lambda: False
+    with window.batch(), pytest.raises(NativeClockBusy):
+        collector.read_lifecycle()
+    assert len(rows) == 1
 
 
 def test_three_attempts_then_original_wait_bounds_sustained_busy(tmp_path, monkeypatch):
