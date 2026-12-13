@@ -1008,7 +1008,7 @@
     }
   },
   "review_repair_results_status": "Historical review of 977d2eb: whole-run refusals retained; inception reporting and startup binding are superseded by review_repair_round3. Original failures and seals remain unchanged.",
-  "latest_review_repair": "review_repair_round4",
+  "latest_review_repair": "review_repair_round6",
   "review_repair_round3": {
     "reviewed_head": "977d2ebf215d1b527cb04b4bfa72bcc30d9744c7",
     "implementation_head": "d937af45d58bcb0de4f8ad4323adf2bbfd00f9f7",
@@ -2326,6 +2326,173 @@
       "mutation.xml": "5eaed154362bde7214ba80d4039241f376134c8977122d2940169f5d3ba85e9f",
       "retained-summary.json": "4f85507811c9f1ffcd641d8120b9791f68617185d1d389f84a8426febbc58f38",
       "retained/result.json": "11c45a6f6b8f83d4d1a18e23170edfe0ef1f44481a8386dd0d6ef3ad6b66a6f6"
+    }
+  },
+  "review_repair_round6": {
+    "scope": "offline_retained_and_derived_review",
+    "reviewed_head": "52cdd6f81dab6d9e58f7a068ba78e09dcc9ad6ef",
+    "implementation_head": "acf7a98974e3ad1f18a2ddc0d9ec14cac37ced79",
+    "findings_addressed": [
+      "R6"
+    ],
+    "rule": "Validate every provided birth_filetime/created as a positive 64-bit FILETIME; normalized values must agree.",
+    "tool_sha256": {
+      "ark41_offline.py": "6cd5adf393348402df59ce1efcf19cffd5b929308c78c63afd7e7aec6c60159b",
+      "prepare_ark41.py": "07671ce7db558c35b80994ebf9f3338375d3ca1dd6553baa81c9891f2bc67ffe",
+      "sdk_exit_policy.py": "0049f30e79fec38d5bf7b6e47ae646508065c652ef229f44eaf85f34437d33ed",
+      "sk5_data_audit.py": "f76805f179ea1332ff8aad1dcab6a5646964eaaef1bd75032044c0a3f79a9c78"
+    },
+    "before_fix": {
+      "passed": 116,
+      "tests": 204,
+      "failures": 88,
+      "errors": 0,
+      "skipped": 0
+    },
+    "focused": {
+      "passed": 437,
+      "tests": 437,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "committed_regression": {
+      "passed": 204,
+      "tests": 204,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "extended": {
+      "passed": 956,
+      "tests": 963,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 7
+    },
+    "focused_command": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_ark41_offline.py tests/test_sdk_exit_policy.py",
+    "extended_command": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_prepare_ark41.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_compare_pc_live_probes.py tests/test_local_coexistence.py tests/test_sdk_host_verdict.py tests/test_native_pc_live_capture.py tests/test_source_prefix_capture.py tests/test_native_hook_portable.py tests/test_native_pc_probe.py tests/test_windows_release.py tests/test_no_legacy_tk.py tests/test_native_battle_start_prefix.py",
+    "guard_mutation": {
+      "passed": 8,
+      "tests": 24,
+      "failures": 16,
+      "errors": 0,
+      "skipped": 0
+    },
+    "mutation_note": "At clean implementation HEAD, changed len(set(births)) == 1 to >= 1 in memory only. The 24 conflicting-value controls produced 16 expected failures and 8 passes. Restored the function; module bytes remained unchanged. The 204 new controls then passed from the clean committed source.",
+    "skip_reasons": [
+      "Six optional controlled C++ hosts not built",
+      "One local account symlink privilege limitation"
+    ],
+    "retained_command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <patrol-0640/cases.json> --prepared <ark41-prepare-rc58-20261213-01> --output-dir <fresh-output>",
+    "retained_exit_code": 1,
+    "retained": [
+      {
+        "run_id": "044b2a55-c6aa-4747-8374-61f99b65ca30",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "32cad968-0917-49dd-9c3f-7a8a58b212f7",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+        "reason": "startup_timeout",
+        "raw_outcome": {
+          "capture_error_type": "RuntimeError",
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": true,
+          "root_exit_code": "0x00000001",
+          "sdk_error_type": "OperationCancelledError",
+          "sdk_runtime_ready": false
+        }
+      },
+      {
+        "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+        "reason": "source_initial_prefix_unverified",
+        "raw_outcome": {
+          "capture_error_type": null,
+          "child_exit_codes": [
+            "0xC0000005"
+          ],
+          "forced_root_termination": false,
+          "root_exit_code": "0x00000000",
+          "sdk_error_type": null,
+          "sdk_runtime_ready": false
+        }
+      }
+    ],
+    "source_start_verified": [
+      true,
+      false
+    ],
+    "hit_totals": [
+      153,
+      153
+    ],
+    "sdk_exit_assessment": "sdk_shutdown_warning",
+    "derived_count": 54,
+    "derived_verification": "54 private copies of the original 044b2a55 receipts, covering both birth fields at each of SDK, host and optional capture. Equal numeric and padded string values remain compatible; conflicts, overflow, null, zero and bool refuse at the correct boundary. Verified aggregate first failure, raw forced exit, four input digests and offline scope.",
+    "original_files_rehashed_unchanged": 171,
+    "original_file_check_scope": "Five retained run directories: JSON/JSONL, request and seal",
+    "harness_initial_failures": "Historical CLI classified all five runs correctly. The helper then assumed birth_filetime in the SDK root, which actually uses created. A premature helper rerun also reused the CLI output directory and was refused. Both failures and the first result remain local. Corrected the helper to use process_identity and a new CLI output directory. The first derived case then exposed that reserializing plan.json invalidated its declared digest. The corrected derived set preserves original plan bytes in a fresh directory. No original or candidate code was changed by the helper.",
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "lossless_exit_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "change_control": {
+      "scope": "Repair conflicting dual birth evidence in the existing offline acceptance boundary.",
+      "locality": "sdk_exit_policy.process_identity owns normalization; callers preserve their existing rejection categories.",
+      "invariants": "Every supplied birth field must be positive, decimal, within 64 bits, and equal after normalization. Enforced by test_all_supplied_birth_fields_must_be_valid_and_agree; no enforcement weakened.",
+      "traceability": "Retained originals remain read-only; derived copies and actual client execution count are explicit. Durable owners are the existing test, player guide and this evidence record.",
+      "replaceability": "No new provider coupling or dependency.",
+      "recoverability": "Tests-first reproduction and an agreement-guard mutation both fail deterministically.",
+      "semantic_load": "No new abstractions.",
+      "self_review": "Reviewed the new behavior tests first, then correctness, readability, ownership, input validation and bounded processing. No additional blocking findings. Independent Review Loop required."
+    },
+    "evidence_sha256": {
+      "before.xml": "9d4b2bda218fb6034109a0a01cea0ab4ec894373160b110cbe3996f2e566de11",
+      "focused.xml": "60c1ab6bda07662c636852e987b7f57d541993147fbd6c057f47c438c3e81be6",
+      "committed-focused.xml": "65e4d68c09777626ed7113a49055d8683477c3040bf3819a5549ac50b9137904",
+      "regression.xml": "1dce70ee24b0923f6e91c99cac96cd76873802202fbe2a84bf5dd494e8cd4cca",
+      "mutation.xml": "e7d4241efd101f5022bde4d05c9f5ed3f6ae1dd666729e3f4084d8ba805aa046",
+      "retained-summary.json": "dfff720c24d8921bc7157b60757aef50cce89dd499a69c1488c78d1e9a20d0a3",
+      "retained-final/result.json": "806fe236b3be2ca50872935289f889134e56b114e9175458eefbe113a8160487"
     }
   }
 }
