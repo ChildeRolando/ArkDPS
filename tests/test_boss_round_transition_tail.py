@@ -209,6 +209,42 @@ def test_old_tail_journal_failure_keeps_original_owner_and_ack(boss, monkeypatch
     assert source.commits == [*commits, 2] and sessions.multiplayer.recording_sequence == 2
 
 
+def test_staged_tail_has_private_indexes_and_cannot_change_published_proofs(boss, monkeypatch):
+    from multiplayer_battle import MultiplayerBattleStatistics
+
+    source = boss.fixture
+    sessions = source.runtime.sessions
+    owner = sessions.multiplayer
+    world = sessions.adapter.event_stream.received
+    original = owner._received[1]
+    tail = acquire_handoff(boss, monkeypatch)
+    apply = MultiplayerBattleStatistics.consume
+
+    def stage_then_fail(candidate, *args, **kwargs):
+        apply(candidate, *args, **kwargs)
+        assert list(candidate._received) == [1, 2]
+        assert candidate._received._records[1] is owner._received._records[1]
+        candidate._received[1].clear()
+        for player in candidate._players.values():
+            assert player.stream.received._records[1] is candidate._received._records[1]
+            player.stream.received[1].clear()
+        raise StreamGap('reject staged tail')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(MultiplayerBattleStatistics, 'consume', stage_then_fail)
+        with pytest.raises(StreamGap, match='reject staged tail'):
+            source.runtime._consume(tail)
+    assert list(world) == list(owner._received) == [1]
+    assert owner._received[1] == world[1] == original
+    assert source.commits == [0, 1] and sessions.multiplayer is owner
+    assert source.runtime._consume(tail)
+    assert list(world) == list(owner._received) == [1]
+    assert list(sessions.adapter.event_stream.received) == list(sessions.multiplayer._received) == [1, 2]
+    assert sessions.multiplayer._received[1] == original
+    source.runtime._acknowledge_observation(tail, source.observer, True)
+    assert source.commits == [0, 1, 2]
+
+
 def test_old_tail_pause_projection_failure_leaves_the_previous_view_and_journal(boss, monkeypatch):
     source = boss.fixture
     runtime = source.runtime

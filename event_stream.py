@@ -5,12 +5,14 @@ monotonic sequence shared by all emitted events and watermarks. A watermark is
 valid only after all events through its sequence have been delivered. This
 receiver cannot establish those producer guarantees by itself.
 """
+from collections.abc import Mapping
 from copy import deepcopy
 from math import isfinite
 
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
 from atomic_components import ComponentResolution
+from atomic_hp import atomic_settlement_resolutions
 from event_probe import BarrierBusy, StreamGap, contract_for
 
 
@@ -35,6 +37,51 @@ def _copy_record_value(value, memo):
             key = deepcopy(key, memo)
         result[key] = item if type(item) in _RECORD_SCALARS else _copy_record_value(item, memo)
     return result
+
+
+class EventReceipts(Mapping):
+    """An append-only index of privately owned replay proofs.
+
+    Capture and multiplayer each detach incoming records once. A staged tail
+    owns a separate index, but can share the sealed payloads. Public lookups
+    return independent values. Internal validators borrow the raw dict only
+    for equality checks and must never give those values to a reducer.
+    """
+
+    def __init__(self):
+        self._records = {}
+
+    def __len__(self):
+        return len(self._records)
+
+    def __iter__(self):
+        return iter(self._records)
+
+    def __contains__(self, sequence):
+        return sequence in self._records
+
+    def __getitem__(self, sequence):
+        return copy_event_record(self._records[sequence])
+
+    def __deepcopy__(self, memo):
+        result = EventReceipts()
+        memo[id(self)] = result
+        result._records = self._records.copy()
+        return result
+
+    def _append_owned(self, sequence, payload):
+        """Transfer an already detached payload. Every retained alias is read-only."""
+        if sequence in self._records:
+            raise StreamGap('event receipt already accepted')
+        self._records[sequence] = payload
+
+    def matches(self, sequence, payload):
+        return sequence in self._records and self._records[sequence] == payload
+
+    def resolve_settlements(self, events, version, capability, **bounds):
+        # The HP preflight compares nested literal types, not Python equality.
+        return atomic_settlement_resolutions(events, version, capability,
+                                             receipts=self._records, **bounds)
 
 
 def validate_event_binding(sample, *payloads):
@@ -106,7 +153,7 @@ class EventStream:
         self.sequence = baseline_sequence
         self.frame = baseline_frame
         self.game_time = statistics.now
-        self.received = {}
+        self.received = EventReceipts()
         # The scoped multiplayer receiver already detached each raw record
         # from the transport. Its private receipt stores only read that copy.
         self._retain_owned_replay_records = retain_owned_replay_records
@@ -130,12 +177,12 @@ class EventStream:
         raise StreamGap(message)
 
     def _record_receipt(self, sequence, frame, game_time, payload, replay_record):
+        if replay_record is None or not self._retain_owned_replay_records:
+            payload = copy_event_record(payload)
+        self.received._append_owned(sequence, payload)
         self.sequence = sequence
         self.frame = frame
         self.game_time = game_time
-        if replay_record is not None and not self._retain_owned_replay_records:
-            payload = copy_event_record(replay_record)
-        self.received[sequence] = payload
 
     def _observe_unresolved_source(self, source, source_keys, kind, amount, target_instance, *, damage_type):
         for key in source_keys or (source,):
@@ -176,7 +223,7 @@ class EventStream:
         if session != self.session or not self._nonnegative_int(sequence):
             self._fail('session or sequence is invalid')
         if sequence <= self.sequence:
-            if sequence in self.received and self.received[sequence] == payload:
+            if self.received.matches(sequence, payload):
                 return
             self._fail('event replay conflicts or precedes baseline')
         if sequence != self.sequence + 1:

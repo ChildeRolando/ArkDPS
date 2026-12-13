@@ -54,6 +54,45 @@ def test_nested_receipt_is_detached_without_changing_shared_proofs():
     assert stored['references'][0] is stored['proof']
 
 
+def test_staged_history_reuses_owned_proofs_without_leaking_mutable_records(monkeypatch):
+    import event_stream
+    _, owner = stream()
+    fields = dict(session='battle', sequence=11, frame=900, game_time=30,
+                  source='a', kind='damage', amount=20)
+    record = {'proof': {'layers': [1, 2]}}
+    owner.accept(**fields, replay_record=record)
+    with monkeypatch.context() as guard:
+        guard.setattr(event_stream, 'copy_event_record', lambda *a: pytest.fail('old receipt copied'))
+        staged = deepcopy(owner)
+        assert staged.received is not owner.received
+        assert staged.received._records[11] is owner.received._records[11]
+        staged.accept(**fields, replay_record=record)
+    record['proof']['layers'].clear()
+    for stream_copy in (staged, owner):
+        stream_copy.received[11]['proof']['layers'].append(99)
+        assert stream_copy.received[11]['proof']['layers'] == [1, 2]
+    staged.accept(**dict(fields, sequence=12), replay_record=record)
+    assert list(owner.received) == [11] and list(staged.received) == [11, 12]
+    with pytest.raises(StreamGap, match='conflicts'):
+        staged.accept(**fields, replay_record=record)
+    assert not owner.closed and owner.sequence == 11
+
+
+def test_staged_receipts_preserve_strict_atomic_replay_types():
+    from test_atomic_hp_protocol import prefix
+    from event_stream import EventReceipts
+    receipts = EventReceipts()
+    for event in prefix():
+        receipts._append_owned(event['sequence'], event)
+    staged = deepcopy(receipts)
+    event = staged[1]
+    assert staged.resolve_settlements([event], 8, 1, accepted_sequence=3) == ({}, {})
+    event['proof']['atomic_hp_pending']['version'] = True
+    assert event == receipts[1]
+    with pytest.raises(ValueError, match='accepted raw replay changed'):
+        staged.resolve_settlements([event], 8, 1, accepted_sequence=3)
+
+
 def test_barrier_retries_when_the_native_battle_changes_without_a_clock_change():
     before = dict(sequence=10, epoch=4, active=0, frame=1, game_time=0,
                   damage_settlement_scope=3)

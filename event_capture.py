@@ -609,11 +609,12 @@ class LiveEventCapture:
                 raise StreamGap('retained partial prefix is not this initial captured window')
             try:
                 prior_stream = self.adapter.event_stream
-                hp_resolutions, components = atomic_settlement_resolutions(drained.get('events', ()), version, capability,
+                resolve = (prior_stream.received.resolve_settlements if prior_stream is not None
+                           else atomic_settlement_resolutions)
+                hp_resolutions, components = resolve(drained.get('events', ()), version, capability,
                     accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
                     baseline_sequence=(partial['after'] if partial is not None else
                                        prior_stream.baseline_sequence if prior_stream is not None else 0),
-                    receipts=prior_stream.received if prior_stream is not None else None,
                     retained_after=partial['retained_after'] if partial is not None else None)
             except ValueError as exc:
                 raise StreamGap(str(exc)) from exc
