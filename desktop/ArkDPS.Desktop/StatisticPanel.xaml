@@ -231,7 +231,7 @@
      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
       <Image x:Name="LoneTrailHudChevrons" Source="Assets/LoneTrail/chevrons-silver.png" Width="36" Height="20"
              Opacity=".88" Margin="0,0,3,0" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False"/>
-      <Button x:Name="HudClose" Click="CloseHud" Padding="6,1" MinWidth="32" Visibility="Collapsed" ToolTip="关闭 HUD" AutomationProperties.Name="关闭 HUD" Background="Transparent" BorderBrush="{DynamicResource Line}">
+      <Button x:Name="HudClose" Click="CloseHud" Padding="6,1" MinWidth="32" Visibility="Collapsed" ToolTip="关闭这个小窗，继续统计" AutomationProperties.Name="关闭 HUD" Background="Transparent" BorderBrush="{DynamicResource Line}">
        <Path Data="M 1,1 L 9,9 M 9,1 L 1,9" Width="10" Height="10" Stretch="Fill" StrokeThickness="1.5"
              Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" IsHitTestVisible="False"/>
       </Button>
@@ -287,8 +287,8 @@
      </StackPanel>
     </Border>
     <StackPanel x:Name="Actions" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,4">
-     <Button x:Name="OpenHudButton" Content="HUD" AutomationProperties.Name="打开 HUD" Click="OpenHud"
-             ToolTip="从本面板打开单屏 HUD" Style="{StaticResource Primary}" Margin="0,0,4,0" Padding="6,0"/>
+     <Button x:Name="OpenHudButton" Content="小窗" AutomationProperties.Name="打开置顶小窗（HUD）" Click="OpenHud"
+             ToolTip="把这份排行放到游戏上方。可在排行下方锁定小窗、调整透明度。" Style="{StaticResource Primary}" Margin="0,0,4,0" Padding="6,0"/>
      <Button x:Name="PanelMenuButton" Content="更多 ···" AutomationProperties.Name="更多面板操作"
              Click="OpenPanelMenu" Margin="0" Padding="4,0">
       <Button.ContextMenu>
@@ -303,7 +303,7 @@
 
    <Border x:Name="RateNoticePanel" Grid.Row="2" Visibility="Collapsed" Margin="14,0,14,8" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="10,7">
     <DockPanel><Button x:Name="RateAction" DockPanel.Dock="Right" Click="RateActionClicked" Padding="9,4" VerticalAlignment="Center" Margin="8,0,0,0" Background="{DynamicResource Card}"/>
-     <TextBlock x:Name="RateNotice" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Muted}"/></DockPanel>
+     <TextBlock x:Name="RateNotice" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource Muted}"/></DockPanel>
    </Border>
 
    <DockPanel x:Name="LegendRow" Grid.Row="3" Margin="14,0,14,6" MinHeight="28">

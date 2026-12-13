@@ -46,13 +46,13 @@ internal static class HudStatusNoticeTests
         notice.Update(new HudDataStatus("live", "响应超时 · 保留最后有效记录", false, true));
         Check("transport stale overrides the last live worker code", notice.Visibility == Visibility.Visible &&
             notice.Message.StartsWith("响应超时"));
-        notice.Update(new HudDataStatus("waiting", "上次快照 · 等待进入战斗", true, false));
+        notice.Update(new HudDataStatus("waiting", "上次数据 · 等待进入战斗", true, false));
         Check("healthy lobby still identifies retained rows", notice.Visibility == Visibility.Visible &&
-            notice.Message == "上次快照 · 等待进入战斗");
+            notice.Message == "上次数据 · 等待进入战斗");
         notice.Update(new HudDataStatus("waiting", "", true, false));
-        Check("retained rows have a fallback warning", notice.Message == "上次快照 · 等待当前战局");
+        Check("retained rows have a fallback warning", notice.Message == "上次数据 · 等待进入战斗");
         notice.Update(new HudDataStatus("disconnected", "", false, false));
-        Check("missing worker label does not hide disconnected state", notice.Message.Contains("保留最后有效记录"));
+        Check("missing worker label does not hide disconnected state", notice.Message == "统计暂不可用 · 只显示上次数据");
         notice.Update(new HudDataStatus("live", "PC 版 · 累计统计", false, false));
         notice.Measure(new Size(300, double.PositiveInfinity));
         Check("fresh battle removes warning and its entire layout space", notice.Visibility == Visibility.Collapsed &&

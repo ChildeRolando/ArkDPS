@@ -561,6 +561,28 @@ def test_attach_errors_have_native_diagnostics(tmp_path, status, diagnostic, cod
     assert not collector.diagnostics.connection_ok
 
 
+def test_missing_game_directory_explains_what_to_choose():
+    collector = NativePcCollector(None)
+    with pytest.raises(SampleUnavailable, match=r'连接设置.*选择启动器或游戏文件夹.*应用设置并重连'):
+        collector.connect()
+    assert collector.diagnostics.code == 'native_root_required'
+
+
+@pytest.mark.parametrize('reason,hint', [
+    ('process_not_unique', '游戏目录'),
+    ('module_not_unique', '进入大厅'),
+])
+def test_connection_hint_keeps_technical_reason_in_details(tmp_path, reason, hint):
+    def attach(_):
+        raise ResearchFailure('process_unavailable', reason)
+
+    collector = NativePcCollector(tmp_path, probe_factory=attach)
+    with pytest.raises(SampleUnavailable, match=hint) as error:
+        collector.connect()
+    assert reason not in str(error.value)
+    assert collector.diagnostics.details['reason'] == reason
+
+
 def stage_structure(*, fixed=42, conditional_actions=0, branches=False):
     return dict(schema_version=1, scope='current_stage_waves_spawn_structure',
                 wave_count=1, fragment_occurrences=1, action_occurrences=1,

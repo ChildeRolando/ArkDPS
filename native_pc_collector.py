@@ -144,7 +144,7 @@ class NativePcCollector:
         if self.game_root is None:
             self.diagnostics.status = DetectionStatus.ERROR
             self.diagnostics.code = 'native_root_required'
-            self.diagnostics.error = '请在设置中填写包含 Arknights.exe 的PC 游戏目录。'
+            self.diagnostics.error = '尚未选择 PC 游戏目录。请在「连接设置」中选择启动器或游戏文件夹，再点「应用设置并重连」。'
             raise SampleUnavailable(self.diagnostics.error)
         try:
             self.process = self.probe_factory(self.game_root)
@@ -156,16 +156,16 @@ class NativePcCollector:
             if exc.status == 'unsupported_build':
                 diag.code = 'native_unsupported_build'
                 diag.version_status = VersionStatus.INCOMPATIBLE
-                diag.error = 'PC 客户端版本未通过校验。请确认游戏目录，或等待本版本适配。'
+                diag.error = '游戏版本校验未通过。请确认选中了正在玩的游戏目录，再检查 ArkDPS 是否有更新。'
                 raise UnsupportedVersion(diag.error, diagnostics=diag) from exc
             if diag.details.get('win32_error') == 5 and exc.status == 'process_access_failed':
                 diag.code = 'native_permission_denied'
-                diag.error = 'Windows 拒绝打开游戏只读句柄。请在管理员 PowerShell 中启动 ArkDPS。'
+                diag.error = 'Windows 拒绝了读取游戏的请求。请确认 ArkDPS 正以管理员身份运行，再重新连接。'
             elif exc.reason == 'process_not_unique':
                 diag.status = DetectionStatus.NO_INSTANCE
-                diag.error = '请打开设置目录对应的PC 客户端，并保持一个游戏实例。'
+                diag.error = '无法确定要连接的游戏。请确认游戏目录选对了，并且只打开一个《明日方舟》PC 窗口。'
             else:
-                diag.error = f'PC 客户端暂不可读取（{exc.reason}）。'
+                diag.error = '暂时读不到 PC 游戏数据。请等游戏进入大厅后再重新连接。'
             raise SampleUnavailable(diag.error) from exc
         diag = self.diagnostics
         diag.status = DetectionStatus.READY_UNIQUE

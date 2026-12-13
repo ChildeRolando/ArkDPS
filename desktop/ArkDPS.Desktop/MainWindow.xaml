@@ -152,7 +152,7 @@
       <TextBlock x:Name="MainGameFpsStatus" DockPanel.Dock="Right" Text="FPS —" Margin="8,0,0,0"
                  Foreground="{DynamicResource Muted}" FontFamily="{DynamicResource DataFont}" FontSize="11"
                  TextWrapping="NoWrap" VerticalAlignment="Center" ToolTip="等待游戏帧率采样"/>
-      <TextBlock x:Name="Status" Text="等待连接观察者" Foreground="{DynamicResource Ink}" FontSize="12"
+      <TextBlock x:Name="Status" Text="正在连接游戏" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Ink}" FontSize="12"
                  TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="200" VerticalAlignment="Center"/>
      </DockPanel>
     </Border>
@@ -170,9 +170,9 @@
     </StackPanel>
     <Button x:Name="EnterSideMode" Content="侧边吸附" Click="ToggleSideMode" Style="{StaticResource ChromeButton}"
             Width="Auto" Padding="9,3" Margin="0,0,6,0" ToolTip="切换为侧边模式"/>
-    <Button Click="MinimizeWindow" Style="{StaticResource ChromeButton}" AutomationProperties.Name="最小化"><Path Data="M 0 5 H 10" Stroke="{DynamicResource ChromeInk}" StrokeThickness="1.2"/></Button>
+    <Button Click="MinimizeWindow" Style="{StaticResource ChromeButton}" ToolTip="最小化到任务栏，继续统计" AutomationProperties.Name="最小化"><Path Data="M 0 5 H 10" Stroke="{DynamicResource ChromeInk}" StrokeThickness="1.2"/></Button>
     <Button Click="ToggleMaximizeWindow" Style="{StaticResource ChromeButton}" AutomationProperties.Name="最大化或还原"><Path Data="M 0 0 H 9 V 9 H 0 Z" Stroke="{DynamicResource ChromeInk}" StrokeThickness="1.2"/></Button>
-    <Button Click="QuitClick" Style="{StaticResource ChromeButton}" AutomationProperties.Name="退出 ArkDPS"><Path Data="M 0 0 L 9 9 M 9 0 L 0 9" Stroke="{DynamicResource ChromeInk}" StrokeThickness="1.2"/></Button>
+    <Button Click="QuitClick" Style="{StaticResource ChromeButton}" ToolTip="退出 ArkDPS，停止统计并关闭所有小窗" AutomationProperties.Name="退出 ArkDPS"><Path Data="M 0 0 L 9 9 M 9 0 L 0 9" Stroke="{DynamicResource ChromeInk}" StrokeThickness="1.2"/></Button>
    </StackPanel>
   </Grid>
 
@@ -242,7 +242,9 @@
   <Grid Grid.Row="1" Grid.Column="1" Background="Transparent">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <DockPanel x:Name="SubpageHeader" Visibility="Collapsed" Grid.Row="0" Margin="12,13,12,8">
-    <Button x:Name="SubpageReconnectButton" Content="重连观察者" DockPanel.Dock="Right" Click="Rescan" Padding="11,7" VerticalAlignment="Center"/>
+    <Button x:Name="SubpageReconnectButton" Content="重新连接" DockPanel.Dock="Right" Click="Rescan" ToolTip="使用已应用的设置重新连接游戏" Padding="11,7" VerticalAlignment="Center"/>
+    <Button x:Name="PendingApplyJump" Visibility="Collapsed" Content="去应用改动" Click="ShowApplyActions" DockPanel.Dock="Right"
+            ToolTip="转到应用设置按钮" Padding="11,7" VerticalAlignment="Center"/>
     <Border HorizontalAlignment="Left" Background="{DynamicResource SubpageHeadingSurface}" Padding="{DynamicResource SubpageHeadingPadding}">
      <StackPanel>
       <TextBlock x:Name="PageTitle" Style="{StaticResource PageTitle}" Foreground="{DynamicResource HeroInk}" FontSize="25" Text="实时战况"/>
@@ -290,7 +292,7 @@
                  Background="{DynamicResource Inset}" IsHitTestVisible="False"/>
          <Border x:Name="CurrentMetric" Style="{StaticResource ResearchCurrentMetric}">
           <StackPanel>
-           <TextBlock x:Name="CurrentMetricLabel" Text="当前团队DPS" Style="{StaticResource ResearchMetricLabel}"/>
+           <TextBlock x:Name="CurrentMetricLabel" Text="全队每秒伤害" ToolTip="DPS 表示平均每秒造成的伤害，这里显示最近 5 秒的表现。" Style="{StaticResource ResearchMetricLabel}"/>
            <DockPanel>
             <Path x:Name="CurrentMetricPulse" DockPanel.Dock="Left" Data="M 0 11 H 7 L 10 5 L 14 17 L 19 0 L 23 13 L 26 7 L 29 11 H 36" Stroke="{DynamicResource MetricSignal}" StrokeThickness="2" VerticalAlignment="Center" Margin="0,2,9,0"/>
             <TextBlock x:Name="CurrentMetricUnit" Text="DPS" Foreground="{DynamicResource MetricMuted}" FontSize="15" DockPanel.Dock="Right" VerticalAlignment="Bottom" Margin="4,0,0,5"/>
@@ -310,16 +312,20 @@
          <Border x:Name="WaitingTrend" Visibility="Collapsed" Style="{StaticResource SurfaceCard}"
                  Background="{DynamicResource Inset}" MinHeight="170" Padding="12">
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-           <Path Data="M 0,20 C 24,20 30,20 40,17 S 53,8 65,8 S 78,29 94,29 S 110,12 124,12 S 143,20 171,20"
-                 Stroke="{DynamicResource Muted}" StrokeThickness="1.5" Opacity=".4"
-                 HorizontalAlignment="Center" Margin="0,0,0,8" IsHitTestVisible="False"/>
-           <TextBlock Text="等待《明日方舟》战斗开始" Foreground="{DynamicResource Ink}" FontWeight="SemiBold" TextAlignment="Center"/>
-           <TextBlock x:Name="WaitingTrendStatus" Foreground="{DynamicResource Muted}" TextAlignment="Center" Margin="0,4,0,7"/>
-           <Button x:Name="WaitingTrendSettings" Content="检查连接设置" Click="OpenConnectionSettings" Style="{StaticResource Quiet}"
-                   HorizontalAlignment="Center" Margin="0"/>
+           <TextBlock x:Name="WaitingTrendTitle" FontSize="19" Foreground="{DynamicResource Ink}" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"/>
+           <TextBlock x:Name="WaitingTrendStatus" Foreground="{DynamicResource Ink}" FontSize="14" TextAlignment="Center" TextWrapping="Wrap"
+                      MaxWidth="580" LineHeight="22" Margin="0,6,0,12" AutomationProperties.LiveSetting="Polite"/>
+           <WrapPanel HorizontalAlignment="Center">
+            <Button x:Name="WaitingTrendSettings" Content="打开连接设置" Click="OpenConnectionSettings" Margin="4,2" MinHeight="34"/>
+            <Button x:Name="ChooseOtherPlatform" Content="设置 PC 版" Visibility="Collapsed" Click="SwitchFromWaiting" Margin="4,2" MinHeight="34"/>
+           </WrapPanel>
           </StackPanel>
          </Border>
         </Grid>
+        <DockPanel Grid.Row="2" x:Name="LiveConnectionHelp" Visibility="Collapsed" Margin="6,6,6,3">
+         <Button Content="连接设置" DockPanel.Dock="Right" Click="OpenConnectionSettings" VerticalAlignment="Center" Padding="8,4"/>
+         <TextBlock x:Name="LiveConnectionAction" Foreground="{DynamicResource FrameInk}" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
         <WrapPanel Grid.Row="2" Margin="4,1,4,0" Visibility="Collapsed">
          <TextBlock x:Name="Stage"/><TextBlock x:Name="EventStatus"/><TextBlock x:Name="ErrorText"/>
         </WrapPanel>
@@ -339,11 +345,11 @@
                      SelectedValuePath="Id" DisplayMemberPath="Label"
                      AutomationProperties.Name="要调整的 HUD" ToolTip="选择要调整的 HUD"
                      SelectionChanged="HudFooterSelectionChanged" Visibility="Collapsed"/>
-           <Button x:Name="HudFooterLock" Content="锁定 HUD" Click="ToggleFooterHudLock" Padding="6,1" MinHeight="22" FontSize="11"/>
+           <Button x:Name="HudFooterLock" Content="锁定 HUD" ToolTip="锁定后可以点到小窗下的游戏。要移动小窗，请先解锁。" Click="ToggleFooterHudLock" Padding="6,1" MinHeight="22" FontSize="11"/>
            <TextBlock Text="透明度" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,0,5,0" FontSize="11"/>
            <Slider x:Name="HudFooterOpacity" Minimum="0" Maximum="100" Value="10" Width="55" TickFrequency="1"
                    IsSnapToTickEnabled="True" ValueChanged="FooterHudOpacityChanged" VerticalAlignment="Center"
-                   AutomationProperties.Name="HUD 透明度"/>
+                   ToolTip="100% 透明时小窗会隐藏。调低透明度或再点「小窗」就能找回。" AutomationProperties.Name="HUD 透明度"/>
            <TextBlock Text="{Binding Value, ElementName=HudFooterOpacity, StringFormat={}{0:0}%}"
                       Foreground="{DynamicResource Muted}" Width="31" TextAlignment="Right" VerticalAlignment="Center" FontSize="11"/>
           </StackPanel>
@@ -351,7 +357,7 @@
            <Button.ContextMenu>
             <ContextMenu Placement="Top" Style="{StaticResource ActionMenu}">
              <MenuItem x:Name="AddPanelButton" Header="新建面板" Click="AddPanel"/>
-             <MenuItem x:Name="LiveReconnectButton" Header="重连观察者" Click="Rescan"/>
+             <MenuItem x:Name="LiveReconnectButton" Header="重新连接" Click="Rescan"/>
             </ContextMenu>
            </Button.ContextMenu>
           </Button>
@@ -377,13 +383,14 @@
      <Border x:Name="HistoryListBorder" Grid.Row="1" Style="{StaticResource SurfaceCard}" Margin="28,0,14,18" Padding="14">
       <DockPanel>
        <StackPanel DockPanel.Dock="Top">
+        <TextBlock Text="搜索关卡、干员或日期" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
         <DockPanel Margin="0,0,0,8">
          <Button x:Name="HistoryRefreshButton" Content="刷新" Click="RefreshHistory" DockPanel.Dock="Right" Padding="10,6" Margin="6,0,0,0"/>
          <TextBox x:Name="Search" TextChanged="FilterHistory" AutomationProperties.Name="搜索最近 100 局" ToolTip="搜索关卡、干员或日期"/>
         </DockPanel>
         <WrapPanel Margin="0,0,0,8">
-         <ComboBox x:Name="Outcome" Width="102" SelectionChanged="FilterHistory"><ComboBoxItem Content="全部结果"/><ComboBoxItem Content="胜利"/><ComboBoxItem Content="失败"/><ComboBoxItem Content="退出"/><ComboBoxItem Content="结果未知"/></ComboBox>
-         <ComboBox x:Name="Practice" Width="104" SelectionChanged="FilterHistory"><ComboBoxItem Content="全部模式"/><ComboBoxItem Content="演习"/><ComboBoxItem Content="正式"/><ComboBoxItem Content="演习状态未知"/></ComboBox>
+         <ComboBox x:Name="Outcome" AutomationProperties.Name="按战斗结果筛选" Width="102" SelectionChanged="FilterHistory"><ComboBoxItem Content="全部结果"/><ComboBoxItem Content="胜利"/><ComboBoxItem Content="失败"/><ComboBoxItem Content="退出"/><ComboBoxItem Content="结果未知"/></ComboBox>
+         <ComboBox x:Name="Practice" AutomationProperties.Name="按作战模式筛选" Width="104" SelectionChanged="FilterHistory"><ComboBoxItem Content="全部模式"/><ComboBoxItem Content="演习"/><ComboBoxItem Content="正式"/><ComboBoxItem Content="演习状态未知"/></ComboBox>
         </WrapPanel>
        </StackPanel>
        <ListBox x:Name="HistoryList" SelectionChanged="SelectHistory">
@@ -403,9 +410,14 @@
      </Border>
      <DockPanel x:Name="HistoryDetailHost" Grid.Row="1" Grid.Column="1" Margin="0,0,24,18">
       <StackPanel DockPanel.Dock="Top" Margin="0,0,4,10">
-       <WrapPanel><Button Content="收起 / 展开列表" Click="ToggleHistoryList" Padding="10,6"/><Button x:Name="ExportJson" Content="导出 JSON" Click="SaveJson" IsEnabled="False" Padding="10,6"/><Button x:Name="ExportPng" Content="完整排行 PNG" Click="SavePng" IsEnabled="False" Style="{StaticResource Primary}" Padding="12,6"/></WrapPanel>
-       <TextBlock x:Name="HistorySummary" Text="暂无可读战绩；完成对局归档后自动出现。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"/>
-       <TextBlock x:Name="HistoryNotice" Foreground="{DynamicResource Danger}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/>
+       <WrapPanel><Button Content="收起 / 展开列表" Click="ToggleHistoryList" Padding="10,6"/><Button x:Name="ExportJson" Content="保存数据 (JSON)" Click="SaveJson" IsEnabled="False" Padding="10,6"/><Button x:Name="ExportPng" Content="保存完整排行图 (PNG)" Click="SavePng" IsEnabled="False" Style="{StaticResource Primary}" Padding="12,6"/></WrapPanel>
+       <DockPanel x:Name="HistoryFilterFeedback" Visibility="Collapsed" Margin="0,6,0,0">
+        <Button Content="清除筛选" Click="ClearHistoryFilter" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,4"/>
+        <TextBlock x:Name="HistoryFilterHint" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource Ink}" AutomationProperties.LiveSetting="Polite"/>
+       </DockPanel>
+       <TextBlock x:Name="HistoryExportFeedback" TextWrapping="Wrap" Foreground="{DynamicResource Ink}" AutomationProperties.LiveSetting="Polite"/>
+       <TextBlock x:Name="HistorySummary" Text="还没有战绩。连接游戏并完成一场战斗后，再来这里查看。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"/>
+       <TextBlock x:Name="HistoryNotice" Foreground="{DynamicResource Danger}" FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0"/>
       </StackPanel>
       <ScrollViewer VerticalScrollBarVisibility="Hidden"><StackPanel><local:StatisticPanel x:Name="HistoryPanel" Margin="0,0,0,12"/><local:Inspector x:Name="HistoryInspector"/></StackPanel></ScrollViewer>
      </DockPanel>
@@ -415,10 +427,10 @@
     <Grid x:Name="EnemyPage" Margin="0,0,0,12">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
      <UniformGrid x:Name="EnemyMetrics" Columns="4" Margin="0,0,0,8">
-      <Border Style="{StaticResource MetricCard}" Grid.Column="0" Margin="0,0,8,0"><StackPanel><TextBlock Text="已入场敌人" Foreground="{DynamicResource Muted}" FontSize="12"/><TextBlock x:Name="EnemyEntered" Text="—" Foreground="{DynamicResource Ink}" FontFamily="{DynamicResource DataFont}" FontSize="27" FontWeight="Bold" Margin="0,3,0,1"/><TextBlock Text="含已离场实例" Style="{StaticResource Caption}"/></StackPanel></Border>
+      <Border Style="{StaticResource MetricCard}" Grid.Column="0" Margin="0,0,8,0"><StackPanel><TextBlock Text="已入场敌人" Foreground="{DynamicResource Muted}" FontSize="12"/><TextBlock x:Name="EnemyEntered" Text="—" Foreground="{DynamicResource Ink}" FontFamily="{DynamicResource DataFont}" FontSize="27" FontWeight="Bold" Margin="0,3,0,1"/><TextBlock Text="包括已离场的敌人" Style="{StaticResource Caption}"/></StackPanel></Border>
       <Border Style="{StaticResource MetricCard}" Grid.Column="1" Margin="0,0,8,0"><StackPanel><TextBlock Text="已入场总血量" Foreground="{DynamicResource Muted}" FontSize="12"/><TextBlock x:Name="EnemyTotalHp" Text="—" Foreground="{DynamicResource Accent}" FontFamily="{DynamicResource DataFont}" FontSize="27" FontWeight="Bold" Margin="0,3,0,1"/><TextBlock Text="随入场和重生累计" Style="{StaticResource Caption}"/></StackPanel></Border>
       <Border Style="{StaticResource MetricCard}" Grid.Column="2" Margin="0,0,8,0"><StackPanel><TextBlock x:Name="EnemyOurDamageLabel" Text="我方有效伤害" Foreground="{DynamicResource Muted}" FontSize="12"/><TextBlock x:Name="EnemyOurDamage" Text="—" Foreground="{DynamicResource Good}" FontFamily="{DynamicResource DataFont}" FontSize="27" FontWeight="Bold" Margin="0,3,0,1"/><TextBlock Text="干员与归属召唤物" Style="{StaticResource Caption}"/></StackPanel></Border>
-      <Border Style="{StaticResource MetricCard}" Grid.Column="3" Margin="0"><StackPanel><TextBlock Text="敌方剩余" Foreground="{DynamicResource Muted}" FontSize="12"/><TextBlock x:Name="EnemyRemaining" Text="—" Foreground="{DynamicResource Ink}" FontFamily="{DynamicResource DataFont}" FontSize="27" FontWeight="Bold" Margin="0,3,0,1"/><TextBlock x:Name="EnemyRemainingScope" Text="仅场上存活实例" Style="{StaticResource Caption}"/></StackPanel></Border>
+      <Border Style="{StaticResource MetricCard}" Grid.Column="3" Margin="0"><StackPanel><TextBlock Text="敌方剩余" Foreground="{DynamicResource Muted}" FontSize="12"/><TextBlock x:Name="EnemyRemaining" Text="—" Foreground="{DynamicResource Ink}" FontFamily="{DynamicResource DataFont}" FontSize="27" FontWeight="Bold" Margin="0,3,0,1"/><TextBlock x:Name="EnemyRemainingScope" Text="只算场上存活的敌人" Style="{StaticResource Caption}"/></StackPanel></Border>
      </UniformGrid>
      <Grid Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition Width="1.08*"/><ColumnDefinition x:Name="EnemyChartColumn" Width="*"/></Grid.ColumnDefinitions>
@@ -426,7 +438,7 @@
       <Border x:Name="EnemyRosterHost" Style="{StaticResource SurfaceCard}" Padding="12" Margin="0,0,12,0">
        <DockPanel>
         <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8"><TextBlock Text="已入场敌人" DockPanel.Dock="Left" Style="{StaticResource CardTitle}" FontSize="18"/><TextBlock x:Name="EnemyStatusText" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}" FontSize="11" VerticalAlignment="Bottom"/></DockPanel>
-        <TextBlock x:Name="EnemyStatusHint" DockPanel.Dock="Bottom" Foreground="{DynamicResource Muted}" FontSize="10" TextWrapping="Wrap" Margin="0,8,0,0"/>
+        <TextBlock x:Name="EnemyStatusHint" DockPanel.Dock="Bottom" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,8,0,0"/>
         <Grid>
          <ListBox x:Name="EnemyList" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="已入场敌人">
           <ListBox.ItemTemplate><DataTemplate><Border Padding="8,9" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" ToolTip="{Binding Tooltip}"><StackPanel>
@@ -457,7 +469,7 @@
            <TextBlock Text="{Binding AttrsText}" Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap"/>
           </StackPanel></Border></DataTemplate></ListBox.ItemTemplate>
          </ListBox>
-         <TextBlock x:Name="EnemyEmpty" Text="场上暂无已入场敌人。" Foreground="{DynamicResource Muted}" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="300" Visibility="Collapsed"/>
+         <TextBlock x:Name="EnemyEmpty" Text="暂时没有敌人记录。进入战斗后，选择一名已出现的敌人查看血量。" Foreground="{DynamicResource Muted}" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="300" Visibility="Collapsed"/>
         </Grid>
        </DockPanel>
       </Border>
@@ -479,11 +491,180 @@
     <local:MultiplayerView x:Name="MultiplayerPage" Visibility="Collapsed"/>
     <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="20,0,20,0">
      <Grid MaxWidth="1080">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="SettingsRightColumn" Width="*"/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Grid x:Name="SettingsConnectionColumn" Grid.Row="0" Margin="0,0,12,0">
-       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-      <Border x:Name="ReleaseSettingsCard" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12" Visibility="{Binding Visibility, ElementName=ReleaseSettings}">
+      <Border x:Name="ConnectionCard" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
+       <StackPanel>
+        <Grid x:Name="ConnectionFields">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="SettingsRightColumn" Width="*"/></Grid.ColumnDefinitions>
+         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+         <StackPanel x:Name="ConnectionForm" Margin="0,0,24,0">
+          <TextBlock Text="连接设置" Style="{StaticResource CardTitle}" FontSize="20"/>
+          <TextBlock Text="游戏平台" Foreground="{DynamicResource Ink}" FontSize="14" TextWrapping="Wrap" Margin="0,12,0,6"/>
+          <ComboBox x:Name="ConnectionPlatform" SelectedIndex="0" AutomationProperties.Name="选择游戏平台" SelectionChanged="ConnectionPlatformChanged">
+           <ComboBoxItem Content="MuMu 模拟器" Tag="mumu"/>
+           <ComboBoxItem Content="明日方舟 PC 版" Tag="native_pc"/>
+          </ComboBox>
+          <StackPanel x:Name="MumuConnectionFields" Margin="0,10,0,0">
+           <TextBlock Text="先打开 MuMu 12 和游戏。请在模拟器设置里开启 ADB 调试和 Root 权限。" Foreground="{DynamicResource Ink}" FontSize="13" LineHeight="21" TextWrapping="Wrap"/>
+           <Button x:Name="DetectButton" Content="检测模拟器" Click="Detect" HorizontalAlignment="Left" Margin="0,10,0,6"/>
+           <ListBox x:Name="Instances" Visibility="Collapsed" MaxHeight="132" SelectionChanged="ChooseInstance" AutomationProperties.Name="选择正在运行游戏的模拟器"/>
+           <Expander x:Name="ManualConnection" Header="手动连接（自动检测失败时使用）" Foreground="{DynamicResource Ink}" Margin="0,6,0,0">
+            <StackPanel Margin="0,8,0,0">
+             <CheckBox x:Name="AutoDetect" IsChecked="True" Checked="ConnectionOptionEdited" Unchecked="ConnectionOptionEdited" Content="自动检测模拟器"/>
+             <TextBlock Text="ADB 路径（留空会自动查找）" Style="{StaticResource FieldLabel}" Margin="0,10,0,4"/>
+             <TextBox x:Name="AdbPath" AutomationProperties.Name="ADB 路径" TextChanged="ConnectionInputEdited" ToolTip="自动查找到的路径会填在这里。手动编辑后，应用设置将使用指定路径。"/>
+             <TextBlock Text="端口地址（关闭自动检测后必填）" Style="{StaticResource FieldLabel}" Margin="0,10,0,4"/>
+             <TextBox x:Name="Serial" TextChanged="ConnectionInputEdited" AutomationProperties.Name="端口地址" ToolTip="例如 127.0.0.1:16384。请以 MuMu 中显示的地址为准。"/>
+            </StackPanel>
+           </Expander>
+          </StackPanel>
+          <StackPanel x:Name="NativeConnectionFields" Visibility="Collapsed" Margin="0,12,0,0">
+           <TextBlock Text="安装路径（启动器或游戏目录）" Foreground="{DynamicResource Ink}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,6"/>
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="NativeGameRoot" TextChanged="GameDirectoryEdited" LostKeyboardFocus="GameDirectoryEditFinished"
+                     SizeChanged="GameDirectoryResized" Margin="0"
+                     AutomationProperties.Name="PC 游戏安装路径" AutomationProperties.HelpText="选择启动器或游戏文件夹，也可以粘贴路径。"
+                     ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Button Grid.Column="1" Content="选择文件夹" Click="ChooseNativeGameRoot" Margin="8,0,0,0"/>
+           </Grid>
+           <TextBlock x:Name="GameDirectoryFeedback" TextWrapping="Wrap" FontSize="13" LineHeight="20" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+           <ListBox x:Name="GameDirectoryChoices" Visibility="Collapsed" MaxHeight="152" Margin="0,4,0,0"
+                    SelectionChanged="ChooseGameInstallation" AutomationProperties.Name="选择游戏目录" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+             <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="4,5" ToolTip="{Binding}"/></DataTemplate>
+            </ListBox.ItemTemplate>
+           </ListBox>
+          </StackPanel>
+          <TextBlock x:Name="DetectionNote" Foreground="{DynamicResource Ink}" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+         </StackPanel>
+         <StackPanel x:Name="ConnectionEventForm" Grid.Column="1">
+          <TextBlock Text="统计内容" Style="{StaticResource CardTitle}" FontSize="20"/>
+          <CheckBox x:Name="EventsEnabled" IsChecked="True" Checked="ConnectionOptionEdited" Unchecked="ConnectionOptionEdited"
+                    Content="记录每次伤害和治疗" Margin="0,14,0,7"/>
+          <TextBlock Text="同时记录护盾吸收和技能时间。关闭后仍会统计总伤害和总治疗。" Foreground="{DynamicResource Muted}" FontSize="13" LineHeight="21" TextWrapping="Wrap" Margin="0,0,0,12"/>
+          <StackPanel x:Name="MumuEventNotes">
+           <TextBlock Text="默认自动连接一台模拟器。如果同时开了多台，请点「检测模拟器」，选正在玩游戏的那台，再点「应用设置并重连」。" Foreground="{DynamicResource Ink}" FontSize="13" LineHeight="21" TextWrapping="Wrap"/>
+          </StackPanel>
+          <TextBlock x:Name="PcTotalsNote" Visibility="Collapsed" Text="应用设置后，请打开 PC 版游戏。进入战斗后会自动统计总量。" Foreground="{DynamicResource Ink}" FontSize="13" LineHeight="21" TextWrapping="Wrap"/>
+          <StackPanel x:Name="NativeEventNotes" Visibility="Collapsed">
+           <TextBlock Text="PC 连接方式" Style="{StaticResource FieldLabel}" Margin="0,0,0,5"/>
+           <ComboBox x:Name="NativeEventBackend" SelectedIndex="0" AutomationProperties.Name="PC 连接方式" SelectionChanged="NativeEventBackendChanged" Margin="0,0,0,6"
+                     ToolTip="{StaticResource NativeEventBackendAdvice}" AutomationProperties.HelpText="{StaticResource NativeEventBackendAdvice}">
+            <ComboBoxItem Content="Frida" Tag="frida" ToolTip="{StaticResource NativeEventBackendAdvice}" AutomationProperties.HelpText="{StaticResource NativeEventBackendAdvice}"/>
+            <ComboBoxItem Content="ArkPie" Tag="native" ToolTip="{StaticResource NativeEventBackendAdvice}" AutomationProperties.HelpText="{StaticResource NativeEventBackendAdvice}"/>
+           </ComboBox>
+           <TextBlock x:Name="NativeEventBackendHint" Text="{StaticResource NativeEventBackendAdvice}" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,10"/>
+           <StackPanel x:Name="NativeHookNotes" Visibility="Collapsed">
+            <TextBlock Text="看到「监听已就绪」再启动游戏。&#x0a;进入大厅，等到「已连接」再开始战斗。" Foreground="{DynamicResource Ink}" FontSize="13" TextWrapping="Wrap" LineHeight="21"/>
+            <Expander Header="ArkPie 连接步骤和常见问题" Foreground="{DynamicResource Ink}" Margin="0,8,0,0" AutomationProperties.Name="ArkPie 状态含义">
+             <Grid Margin="0,10,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <TextBlock Grid.Row="0" Text="正在准备" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="0" Grid.Column="1" Text="请先别启动游戏，等到这里提示「监听已就绪」。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="1" Text="监听已就绪" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" Text="保持 ArkDPS 开启，正常启动或重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="2" Text="正在连接游戏" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" Text="等待 ArkPie 组件建立连接。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="3" Text="等待游戏加载" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="3" Grid.Column="1" Text="进入游戏大厅后稍候。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="4" Text="已连接" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="4" Grid.Column="1" Text="现在可以开始战斗，伤害排行会自动更新。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="5" Text="请重启游戏" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="5" Grid.Column="1" Text="保持 ArkDPS 开启，正常重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="6" Text="正在断开旧连接" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="6" Grid.Column="1" Text="请稍等。若一直没有变化，退出旧版 ArkDPS 并重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+             </Grid>
+            </Expander>
+           </StackPanel>
+           <StackPanel x:Name="FridaEventNotes" Visibility="Visible">
+            <TextBlock Text="看到「监听已就绪」再启动游戏。&#x0a;进入大厅，等到「已连接」再开始战斗。" Foreground="{DynamicResource Ink}" FontSize="13" TextWrapping="Wrap" LineHeight="21"/>
+            <Expander Header="Frida 连接步骤和常见问题" Foreground="{DynamicResource Ink}" Margin="0,8,0,0" AutomationProperties.Name="Frida 状态含义">
+             <Grid Margin="0,10,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+               <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <TextBlock Grid.Row="0" Text="正在准备" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="0" Grid.Column="1" Text="请先别启动游戏，等到这里提示「监听已就绪」。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="1" Text="监听已就绪" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" Text="保持 ArkDPS 开启，正常启动或重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="2" Text="正在连接游戏" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" Text="等待 Frida 组件建立连接。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="3" Text="等待游戏加载" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="3" Grid.Column="1" Text="进入游戏大厅后稍候。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="4" Text="已连接" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="4" Grid.Column="1" Text="现在可以开始战斗，伤害排行会自动更新。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="5" Text="请重启游戏" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="5" Grid.Column="1" Text="保持 ArkDPS 开启，正常重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+              <TextBlock Grid.Row="6" Text="连接被其他程序占用" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
+              <TextBlock Grid.Row="6" Grid.Column="1" Text="退出旧版 ArkDPS（含托盘），等待状态刷新。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
+             </Grid>
+            </Expander>
+           </StackPanel>
+           <StackPanel x:Name="NativeEventFeedFields" Visibility="Collapsed" Margin="0,12,0,0">
+            <TextBlock Text="合作事件文件（可选）" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+            <DockPanel>
+             <Button Content="选择文件" DockPanel.Dock="Right" Click="ChooseNativeEventFeed" Margin="8,0,0,0"/>
+             <TextBox x:Name="NativeEventFeed" TextChanged="ConnectionOptionEdited" AutomationProperties.Name="事件数据文件" ToolTip="留空使用 ArkPie 实时采集；填写完整路径则读取合作来源的 JSONL"/>
+            </DockPanel>
+           </StackPanel>
+           <Expander Header="高级设置（内存上限）" Foreground="{DynamicResource Ink}" Margin="0,8,0,0">
+            <StackPanel Margin="0,10,0,0">
+             <TextBlock Text="事件队列内存上限（MiB）" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+             <DockPanel Margin="0,0,0,6">
+              <Button Content="保存上限" DockPanel.Dock="Right" Click="SaveEventQueueMemory" Margin="8,0,0,0" AutomationProperties.Name="保存事件队列内存上限"/>
+              <TextBox x:Name="EventQueueMemory" Text="1024" TextChanged="QueueMemoryEdited" AutomationProperties.Name="事件队列内存上限（MiB）" ToolTip="512–2048 MiB；保存后下次游戏启动生效"/>
+             </DockPanel>
+             <TextBlock Text="通常不用改。可填 512 到 2048。请单独点「保存上限」，下次启动游戏时生效。此项只限制暂存记录使用的内存。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6"/>
+             <TextBlock x:Name="EventQueueMemoryStatus" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+           </Expander>
+          </StackPanel>
+         </StackPanel>
+        </Grid>
+        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,14,0,0">
+         <StackPanel x:Name="SettingsApplyActions">
+          <TextBlock x:Name="ApplyFeedback" Text="更改连接或统计内容后，请点「应用设置并重连」。" Foreground="{DynamicResource Ink}" TextWrapping="Wrap"
+                     FontSize="14" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+          <WrapPanel Margin="0,8,0,0">
+           <Button x:Name="ApplyConnectionButton" Content="应用设置并重连" Click="ApplySettings" Style="{StaticResource Primary}" MinHeight="36" Margin="0,0,10,0"/>
+           <Button x:Name="UndoConnectionButton" Visibility="Collapsed" Content="撤销改动" Click="UndoConnectionChanges" MinHeight="36" Margin="0"/>
+          </WrapPanel>
+         </StackPanel>
+        </Border>
+       </StackPanel>
+      </Border>
+      <Border Grid.Row="1" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
+       <StackPanel>
+        <TextBlock Text="当前状态" Foreground="{DynamicResource Ink}" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8"/>
+        <TextBlock x:Name="PreviousSettingsHint" Foreground="{DynamicResource Ink}" FontSize="14" TextWrapping="Wrap" Margin="0,0,0,6"
+                   Text="下面是原设置的状态。要使用新设置，请先点「应用设置并重连」。" Visibility="Collapsed"/>
+        <TextBlock x:Name="ConnectionStatusSummary" Foreground="{DynamicResource Ink}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="23" AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock x:Name="ConnectionObserverStatus" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Ink}" FontSize="14" TextWrapping="Wrap" LineHeight="22" Margin="0,2,0,0"/>
+        <TextBlock x:Name="ConnectionAppliedBackend" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap" Margin="0,5,0,0"/>
+        <Button Content="查看实时战况" Tag="live" Click="Navigate" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+        <Expander Header="详细诊断" Foreground="{DynamicResource Muted}" Margin="0,10,0,0">
+         <TextBlock x:Name="ConnectionDiagnostics" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap" LineHeight="20" Margin="0,8,0,0"/>
+        </Expander>
+       </StackPanel>
+      </Border>
+      <Border x:Name="ReleaseSettingsCard" Grid.Row="2" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12" Visibility="{Binding Visibility, ElementName=ReleaseSettings}">
        <StackPanel x:Name="ReleaseSettings" Visibility="Collapsed">
         <TextBlock Text="版本与更新" Style="{StaticResource CardTitle}" FontSize="20" Margin="0,0,0,14"/>
         <WrapPanel>
@@ -500,197 +681,36 @@
         <ProgressBar x:Name="UpdateProgressBar" Height="4" Margin="0,6,0,0" Visibility="Collapsed" AutomationProperties.Name="更新下载进度"/>
        </StackPanel>
       </Border>
-      <Border x:Name="ConnectionForm" Grid.Row="1" Style="{StaticResource SurfaceCard}" Padding="20" VerticalAlignment="Stretch" Margin="0,0,0,12">
-       <StackPanel>
-        <TextBlock Text="连接设置" Style="{StaticResource CardTitle}" FontSize="20"/>
-        <TextBlock Text="采集来源" Style="{StaticResource FieldLabel}" Margin="0,12,0,4"/>
-        <ComboBox x:Name="ConnectionPlatform" SelectedIndex="0" AutomationProperties.Name="采集来源" SelectionChanged="ConnectionPlatformChanged">
-         <ComboBoxItem Content="MuMu 模拟器" Tag="mumu"/>
-         <ComboBoxItem Content="明日方舟 PC 版" Tag="native_pc"/>
-        </ComboBox>
-        <StackPanel x:Name="MumuConnectionFields" Margin="0,12,0,0">
-         <CheckBox x:Name="AutoDetect"><TextBlock Text="自动检测 MuMu 实例（多实例时手动选择）" TextWrapping="Wrap"/></CheckBox>
-         <TextBlock Text="ADB 路径 · 留空自动查找" Style="{StaticResource FieldLabel}" Margin="0,10,0,4"/>
-         <TextBox x:Name="AdbPath" AutomationProperties.Name="ADB 路径" TextChanged="ConnectionInputEdited"
-                  ToolTip="自动查找到的路径会填在这里。手动编辑后，应用设置将使用指定路径。"/>
-         <TextBlock Text="端口地址" Style="{StaticResource FieldLabel}" Margin="0,10,0,4"/>
-         <TextBox x:Name="Serial" TextChanged="ConnectionInputEdited" AutomationProperties.Name="端口地址"
-                  ToolTip="唯一可用实例会自动填入。多实例时选择检测结果；手动输入的地址不会被自动替换。"/>
-         <Button x:Name="DetectButton" Content="检测实例" Click="Detect" HorizontalAlignment="Left" Margin="0,12,0,8"/>
-         <ListBox x:Name="Instances" MinHeight="46" MaxHeight="140" SelectionChanged="ChooseInstance"/>
-        </StackPanel>
-        <StackPanel x:Name="NativeConnectionFields" Visibility="Collapsed" Margin="0,12,0,0">
-         <TextBlock Text="PC 游戏目录" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
-         <DockPanel>
-          <Button Content="选择目录" DockPanel.Dock="Right" Click="ChooseNativeGameRoot" Margin="8,0,0,0"/>
-          <TextBox x:Name="NativeGameRoot" AutomationProperties.Name="PC 游戏目录" ToolTip="选择包含 Arknights.exe 的目录"/>
-         </DockPanel>
-        </StackPanel>
-        <TextBlock x:Name="DetectionNote" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
-       </StackPanel>
-      </Border>
-      </Grid>
-      <Border x:Name="ConnectionEventForm" Grid.Row="0" Grid.Column="1" Style="{StaticResource SurfaceCard}" Padding="20" VerticalAlignment="Stretch" Margin="0,0,0,12">
-       <StackPanel>
-        <TextBlock Text="事件观察者与连接诊断" Style="{StaticResource CardTitle}" FontSize="20" TextWrapping="Wrap"/>
-        <CheckBox x:Name="EventsEnabled" Content="启用战斗事件观察者" AutomationProperties.Name="启用战斗事件观察者" Margin="0,14,0,7"/>
-        <TextBlock Text="记录逐次伤害、治疗、实际吸盾与技能起止。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,14"/>
-        <StackPanel x:Name="MumuEventNotes">
-         <TextBlock Text="启动步骤" Foreground="{DynamicResource Ink}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
-         <TextBlock Foreground="{DynamicResource Muted}" FontSize="13" LineHeight="22" TextWrapping="Wrap">
-          <Run Text="1. 启动 MuMu 和游戏，开启模拟器的 ADB 与 Root。"/><LineBreak/>
-          <Run Text="2. 点击「检测实例」。多实例时选择正在游玩的实例。"/><LineBreak/>
-          <Run Text="3. 点击「应用设置并重连」，等待观察者就绪，再开始战斗。"/>
-         </TextBlock>
-        </StackPanel>
-        <StackPanel x:Name="NativeEventNotes" Visibility="Collapsed">
-         <TextBlock Text="PC 事件后端" Style="{StaticResource FieldLabel}" Margin="0,0,0,5"/>
-         <ComboBox x:Name="NativeEventBackend" SelectedIndex="0" AutomationProperties.Name="PC 事件后端" SelectionChanged="NativeEventBackendChanged" Margin="0,0,0,12"
-                   ToolTip="{StaticResource NativeEventBackendAdvice}" AutomationProperties.HelpText="{StaticResource NativeEventBackendAdvice}">
-          <ComboBoxItem Content="Frida" Tag="frida" ToolTip="{StaticResource NativeEventBackendAdvice}" AutomationProperties.HelpText="{StaticResource NativeEventBackendAdvice}"/>
-          <ComboBoxItem Content="ArkPie" Tag="native" ToolTip="{StaticResource NativeEventBackendAdvice}" AutomationProperties.HelpText="{StaticResource NativeEventBackendAdvice}"/>
-         </ComboBox>
-         <TextBlock x:Name="NativeEventBackendHint" Text="{StaticResource NativeEventBackendAdvice}" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
-         <TextBlock Text="事件队列内存上限" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
-         <DockPanel Margin="0,0,0,6">
-          <Button Content="保存上限" DockPanel.Dock="Right" Click="SaveEventQueueMemory" Margin="8,0,0,0" AutomationProperties.Name="保存事件队列内存上限"/>
-          <TextBox x:Name="EventQueueMemory" Text="1024" AutomationProperties.Name="事件队列内存上限（MiB）" ToolTip="512–2048 MiB；保存后下次游戏启动生效"/>
-         </DockPanel>
-         <TextBlock Text="MiB · 512–2048。全进程采集队列预算，包含元数据与事件内容，不代表程序总内存。保存后下次游戏启动生效。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6"/>
-         <TextBlock x:Name="EventQueueMemoryStatus" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
-         <StackPanel x:Name="NativeHookNotes" Visibility="Collapsed">
-          <TextBlock Text="启动步骤" Foreground="{DynamicResource Ink}" FontSize="13" FontWeight="SemiBold" Margin="0,2,0,8"/>
-          <TextBlock Foreground="{DynamicResource Muted}" FontSize="13" LineHeight="22" TextWrapping="Wrap">
-           <Run Text="1. 选择游戏目录，启用战斗事件观察者。"/><LineBreak/>
-           <Run Text="2. 点击「应用设置并重连」，等待「ArkPie · 监听已就绪」。"/><LineBreak/>
-           <Run Text="3. 正常启动或重启游戏，进入大厅等待观察者就绪，再开始战斗。"/>
-          </TextBlock>
-         <Expander Header="状态含义" Foreground="{DynamicResource Ink}" Margin="0,8,0,0" AutomationProperties.Name="ArkPie 状态含义">
-          <Grid Margin="0,10,0,0">
-           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-           </Grid.RowDefinitions>
-           <TextBlock Grid.Row="0" Text="准备监听" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="0" Grid.Column="1" Text="等待程序完成监听准备。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="1" Text="监听已就绪" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="1" Grid.Column="1" Text="保持 ArkDPS 开启，正常启动或重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="2" Text="正在连接游戏" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="2" Grid.Column="1" Text="等待 ArkPie 组件建立连接。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="3" Text="等待游戏初始化" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="3" Grid.Column="1" Text="进入游戏大厅后稍候。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="4" Text="观察者就绪" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="4" Grid.Column="1" Text="等待本轮战斗样本，进入战斗后开始统计。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="5" Text="需要重启" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="5" Grid.Column="1" Text="保持 ArkDPS 开启，正常重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="6" Text="正在释放旧会话" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="6" Grid.Column="1" Text="等待会话释放。持续提示时，退出旧版 ArkDPS 并重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-          </Grid>
-         </Expander>
-         </StackPanel>
-         <StackPanel x:Name="FridaEventNotes" Visibility="Visible">
-
-          <TextBlock Text="启动步骤" Foreground="{DynamicResource Ink}" FontSize="13" FontWeight="SemiBold" Margin="0,2,0,8"/>
-          <TextBlock Foreground="{DynamicResource Muted}" FontSize="13" LineHeight="22" TextWrapping="Wrap">
-           <Run Text="1. 选择游戏目录，启用战斗事件观察者。"/><LineBreak/>
-           <Run Text="2. 点击「应用设置并重连」，等待「Frida · 监听已就绪」。"/><LineBreak/>
-           <Run Text="3. 正常启动或重启游戏，进入大厅等待观察者就绪，再开始战斗。"/>
-          </TextBlock>
-         <Expander Header="状态含义" Foreground="{DynamicResource Ink}" Margin="0,8,0,0" AutomationProperties.Name="Frida 状态含义">
-          <Grid Margin="0,10,0,0">
-           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-           </Grid.RowDefinitions>
-           <TextBlock Grid.Row="0" Text="准备监听" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="0" Grid.Column="1" Text="等待程序完成监听准备。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="1" Text="监听已就绪" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="1" Grid.Column="1" Text="保持 ArkDPS 开启，正常启动或重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="2" Text="正在连接游戏" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="2" Grid.Column="1" Text="等待 Frida 组件建立连接。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="3" Text="等待游戏初始化" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="3" Grid.Column="1" Text="进入游戏大厅后稍候。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="4" Text="观察者就绪" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="4" Grid.Column="1" Text="等待本轮战斗样本，进入战斗后开始统计。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="5" Text="需要重启" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="5" Grid.Column="1" Text="保持 ArkDPS 开启，正常重启游戏。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-           <TextBlock Grid.Row="6" Text="端口被占用" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" FontSize="12" Margin="0,0,14,8"/>
-           <TextBlock Grid.Row="6" Grid.Column="1" Text="退出旧版 ArkDPS（含托盘），等待状态刷新。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,8"/>
-          </Grid>
-         </Expander>
-         </StackPanel>
-         <StackPanel x:Name="NativeEventFeedFields" Visibility="Collapsed" Margin="0,12,0,0">
-          <TextBlock Text="合作事件文件（可选）" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
-          <DockPanel>
-           <Button Content="选择文件" DockPanel.Dock="Right" Click="ChooseNativeEventFeed" Margin="8,0,0,0"/>
-           <TextBox x:Name="NativeEventFeed" AutomationProperties.Name="事件数据文件" ToolTip="留空使用 ArkPie 实时采集；填写完整路径则读取合作来源的 JSONL"/>
-          </DockPanel>
-         </StackPanel>
-        </StackPanel>
-
-       </StackPanel>
-      </Border>
-      <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="4" Padding="16" Margin="0,0,0,20">
-       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="SettingsActionColumn" Width="Auto"/></Grid.ColumnDefinitions>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-         <StackPanel>
-          <TextBlock Text="当前状态" Foreground="{DynamicResource Ink}" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8"/>
-          <TextBlock x:Name="ConnectionStatusSummary" Foreground="{DynamicResource Ink}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="23" AutomationProperties.LiveSetting="Polite"/>
-          <TextBlock x:Name="ConnectionObserverStatus" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap" LineHeight="21" Margin="0,4,0,0"/>
-          <TextBlock x:Name="ConnectionAppliedBackend" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,5,0,0"/>
-          <Expander Header="详细诊断" Foreground="{DynamicResource Muted}" Margin="0,10,0,0">
-           <TextBlock x:Name="ConnectionDiagnostics" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,0" />
-          </Expander>
-         </StackPanel>
-        <StackPanel x:Name="SettingsApplyActions" Grid.Column="1" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="24,0,0,0" MaxWidth="260">
-         <Button Content="应用设置并重连" Click="ApplySettings" Style="{StaticResource Primary}" HorizontalAlignment="Right" MinHeight="36"/>
-         <TextBlock Text="连接与观察者选项在应用后生效。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" TextAlignment="Right" Margin="0,8,0,0"/>
-        </StackPanel>
-       </Grid>
-      </Border>
-      <Border Grid.Row="3" Grid.ColumnSpan="2" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
+      <Border Grid.Row="3" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
        <StackPanel>
         <TextBlock Text="统计与显示" Style="{StaticResource CardTitle}" FontSize="20"/>
         <TextBlock Text="更改后自动保存。" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,5,0,14"/>
         <WrapPanel>
          <TextBlock Text="数值缩写单位" Style="{StaticResource FieldLabel}" Margin="0,0,16,6" VerticalAlignment="Center"/>
          <ComboBox x:Name="NumberUnits" AutomationProperties.Name="数值缩写单位" SelectionChanged="NumberUnitsChanged" MinWidth="150" Margin="0,0,0,6">
-          <ComboBoxItem Content="K / M" Tag="western"/><ComboBoxItem Content="万 / 亿" Tag="chinese"/>
+          <ComboBoxItem Content="K（千） / M（百万）" Tag="western"/><ComboBoxItem Content="万 / 亿" Tag="chinese"/>
          </ComboBox>
         </WrapPanel>
         <CheckBox x:Name="MultiplayerEnabledSetting" Content="统计卫戍队友DPS" IsChecked="False" IsEnabled="False" Click="MultiplayerEnabledChanged" Margin="0,10,0,0" AutomationProperties.Name="统计卫戍队友DPS" ToolTipService.ShowOnDisabled="True" ToolTip="卫戍队友DPS仅支持 PC"/>
         <TextBlock Text="适用于 PC；开关从下一小局生效。" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,5,0,0"/>
         <TextBlock x:Name="MultiplayerSettingStatus" Style="{StaticResource FieldLabel}" Margin="0,4,0,0" Visibility="Collapsed" TextWrapping="Wrap"/>
         <WrapPanel Margin="0,16,0,0">
-         <TextBlock Text="HUD 布局" Style="{StaticResource FieldLabel}" Margin="0,0,16,6" VerticalAlignment="Center"/>
+         <TextBlock Text="置顶小窗（HUD）布局" Style="{StaticResource FieldLabel}" Margin="0,0,16,6" VerticalAlignment="Center"/>
          <ComboBox x:Name="HudLayoutTarget" AutomationProperties.Name="HUD 源面板" DisplayMemberPath="Label" MinWidth="150" MaxWidth="230" Margin="0,0,8,6"/>
          <Button x:Name="EditHudLayoutButton" Content="调整布局" Click="EditHudLayoutClick" Margin="0,0,0,6" IsEnabled="False"/>
         </WrapPanel>
        </StackPanel>
       </Border>
-      <Border Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
+      <Border Grid.Row="4" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
        <StackPanel>
-        <TextBlock Text="诊断工具" Style="{StaticResource CardTitle}" FontSize="20"/>
+        <TextBlock Text="诊断工具（排查问题时使用）" TextWrapping="Wrap" Style="{StaticResource CardTitle}" FontSize="20"/>
         <ToggleButton x:Name="DebugModeSetting" Content="开启调试模式" Click="ChangeDebugMode" AutomationProperties.Name="调试模式" AutomationProperties.HelpText="开启详细采集日志" HorizontalAlignment="Left" Margin="0,14,0,6"/>
         <TextBlock Text="记录详细采集日志，会增加磁盘写入。排查完成后可随时关闭。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
         <ToggleButton x:Name="PerformanceTimingSetting" Content="性能计时（低开销）" Click="ChangePerformanceTiming" AutomationProperties.Name="性能计时" HorizontalAlignment="Left" Margin="0,12,0,6"/>
         <TextBlock Text="按秒记录采集与界面耗时；原生回调抽样计时，无需开启详细调试日志。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
-        <TextBlock Text="线程调用栈采样" Foreground="{DynamicResource Ink}" FontSize="14" FontWeight="SemiBold" Margin="0,20,0,6"/>
-        <TextBlock Text="在侧边面板开始采样。记录 45 秒后自动保存，也可提前结束。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
-        <Button Content="打开采样目录" Click="OpenStackCaptureDirectory" HorizontalAlignment="Left" Margin="0,10,0,4"/>
+        <TextBlock Text="性能诊断" Foreground="{DynamicResource Ink}" FontSize="14" FontWeight="SemiBold" Margin="0,20,0,6"/>
+        <TextBlock Text="在侧边栏点「诊断」，确认后开始记录。最多记录 45 秒，可点「结束诊断」提前保存。文件可能占用数 GB。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
+        <Button Content="打开诊断文件夹" Click="OpenStackCaptureDirectory" HorizontalAlignment="Left" Margin="0,10,0,4"/>
         <TextBlock x:Name="StackCaptureStatus" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
        </StackPanel>
       </Border>
@@ -699,6 +719,8 @@
     </ScrollViewer>
    </Grid>
 
+   <Button x:Name="PendingConnectionReminder" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center"
+           Content="连接设置还没生效，返回设置" Click="OpenConnectionSettings" Margin="0,3,0,8" AutomationProperties.LiveSetting="Polite"/>
    <TextBlock x:Name="Footer" Grid.Row="2" Visibility="Collapsed"/>
   </Grid>
  </Grid>
@@ -715,9 +737,9 @@
       <TextBlock Text="ArkDPS" Foreground="{DynamicResource Ink}" FontFamily="{DynamicResource DisplayFont}"
                  FontWeight="Bold" FontSize="19" VerticalAlignment="Center"/>
      </StackPanel>
-     <Button x:Name="SideStackCaptureButton" Grid.Column="1" Content="栈采样" Click="ToggleStackCapture"
-             MinHeight="30" Padding="7,3" Margin="0,0,4,0" ToolTip="开始线程调用栈采样"
-             AutomationProperties.Name="开始线程调用栈采样"/>
+     <Button x:Name="SideStackCaptureButton" Grid.Column="1" Content="诊断" Click="ToggleStackCapture"
+             MinHeight="30" Padding="7,3" Margin="0,0,4,0" ToolTip="仅在排查卡顿时使用。最多记录 45 秒，文件可能占用数 GB。"
+             AutomationProperties.Name="开始性能诊断" AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
      <Button x:Name="LeaveSideMode" Grid.Column="2" Content="恢复主面板" Click="ToggleSideMode"
              MinHeight="30" Padding="7,3" Margin="0,0,4,0"/>
      <Button Grid.Column="3" Click="MinimizeWindow" MinHeight="30" Width="30" Padding="4" Margin="0"
@@ -743,22 +765,28 @@
    </TabControl>
    <Border x:Name="SideStatusBar" Grid.Row="2" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="0,1,0,0" Padding="10,5">
     <StackPanel>
-     <TextBlock x:Name="SideAttachmentStatus" Visibility="Collapsed" Foreground="{DynamicResource Ink}" FontSize="12"/>
+     <TextBlock x:Name="SideAttachmentStatus" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{DynamicResource Ink}" FontSize="12"/>
      <TextBlock x:Name="SideStackCaptureStatus" Visibility="Collapsed" Foreground="{DynamicResource Muted}" FontSize="11"
                 Margin="0,0,0,3" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+     <DockPanel>
+      <Button x:Name="SideSettingsButton" Content="设置" DockPanel.Dock="Right" Margin="6,0,0,4" Padding="7,4" Click="OpenSideSettings"
+              VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.Name="返回主面板打开连接设置"/>
+      <TextBlock x:Name="SideAction" Foreground="{DynamicResource Ink}" FontSize="13" LineHeight="19" TextWrapping="Wrap"
+                Margin="0,0,0,3" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+     </DockPanel>
      <DockPanel x:Name="SideStatusLine" ToolTip="{Binding ToolTip, ElementName=StatusBadge}">
       <Button x:Name="SideEventCaptureButton" DockPanel.Dock="Right" Content="暂停采集" Click="ToggleEventCapture"
               MinWidth="82" MinHeight="30" Padding="7,3" Margin="6,0,0,0" IsEnabled="False"
-              ToolTip="等待采集端报告事件采集状态" ToolTipService.ShowOnDisabled="True"
+              ToolTip="正在检查能否暂停采集，请稍候。" ToolTipService.ShowOnDisabled="True"
               AutomationProperties.Name="暂停采集" AutomationProperties.LiveSetting="Polite"/>
-      <TextBlock x:Name="SideGameFpsStatus" DockPanel.Dock="Right" Text="FPS —" Width="68" Margin="6,0,0,0"
+      <TextBlock x:Name="SideGameFpsStatus" DockPanel.Dock="Right" Text="FPS —" Width="56" Margin="3,0,0,0"
                  Foreground="{DynamicResource Muted}" FontFamily="{DynamicResource DataFont}" FontSize="11"
                  TextAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                  ToolTip="等待游戏帧率采样"/>
       <Ellipse DockPanel.Dock="Left" Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,6,0"
                Fill="{Binding Fill, ElementName=StatusLight}"/>
-      <TextBlock x:Name="SideDataStatus" Text="{Binding Text, ElementName=Status}" Foreground="{DynamicResource Muted}" FontSize="11"
-                 TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      <TextBlock x:Name="SideDataStatus" Text="{Binding Text, ElementName=Status}" Foreground="{DynamicResource Ink}" FontSize="12"
+                 TextWrapping="Wrap" AutomationProperties.HelpText="{Binding Text, ElementName=SideAction}" VerticalAlignment="Center"/>
      </DockPanel>
     </StackPanel>
    </Border>

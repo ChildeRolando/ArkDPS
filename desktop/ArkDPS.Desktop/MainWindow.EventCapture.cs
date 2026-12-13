@@ -14,8 +14,8 @@ public partial class MainWindow
     private string eventCaptureRequestError = "";
     private double eventCaptureErrorRevision;
     private BridgeClient? eventCaptureErrorSource;
-    private const string PauseCaptureHelp = "遭遇卡顿时可以暂停事件采集，仅保留粗口径统计。";
-    private const string ResumeCaptureHelp = "低压力场景可以恢复事件采集，获取更多细口径统计信息。";
+    private const string PauseCaptureHelp = "游戏卡顿时，可以暂停记录每次攻击和治疗。\n总伤害、总治疗和帧率会继续更新。暂停期间的明细无法补回。";
+    private const string ResumeCaptureHelp = "点「继续采集」，从现在起记录每次攻击和治疗。\n暂停期间的明细无法补回。";
 
     private void SetEventCaptureRequestError(string error)
     {
@@ -51,52 +51,54 @@ public partial class MainWindow
         string action = paused ? "继续采集" : "暂停采集";
         string status;
         string detail;
+        string diagnostic = "";
         bool failed = false;
         bool showActionHelp = false;
 
         if (!connected)
         {
-            status = "事件状态未确认 · 请重新连接";
-            detail = "采集连接不可用，恢复连接后再操作。";
+            status = "连接中断，请重新连接。";
+            detail = "点「恢复主面板」，在「设置」里重新连接后再试。";
         }
         else if (!supported || phase == "unavailable")
         {
             enabled = false;
-            detail = reason.Length > 0 ? reason : "当前连接未提供事件暂停能力。";
-            status = "事件暂停不可用 · " + detail;
+            status = "暂时不能暂停或继续采集。";
+            detail = "请等游戏连接后再试。如果仍不能操作，点「恢复主面板」，到「设置」查看连接状态。";
+            diagnostic = reason;
         }
         else if (pending)
         {
             action = requestingPause ? "正在暂停…" : "正在继续…";
-            status = "等待采集端确认";
-            detail = requestingPause ? "等待暂停事件采集的确认，累计快照与 FPS 继续更新。"
-                : "等待恢复事件采集的确认，累计快照与 FPS 继续更新。";
+            status = requestingPause ? "正在确认暂停，请稍候。" : "正在确认恢复，请稍候。";
+            detail = "累计统计和帧率会继续更新。";
         }
         else if (!confirmed)
         {
             enabled = false;
-            status = "等待事件采集状态";
-            detail = reason.Length > 0 ? reason : "尚未确认采集端实际状态，请等待下一次更新。";
+            status = "正在检查采集状态，请稍候。";
+            detail = "如果长时间没有变化，点「恢复主面板」，在「设置」里重新连接。";
+            diagnostic = reason;
         }
         else if (phase == "error" || eventCaptureRequestError.Length > 0)
         {
             failed = true;
-            string error = eventCaptureRequestError.Length > 0 ? eventCaptureRequestError : reason;
-            detail = error.Length > 0 ? error : "采集端未能完成操作，请重试。";
-            status = "事件操作失败 · " + detail;
+            action = paused ? "重试继续" : "重试暂停";
+            status = paused ? "操作失败，目前已暂停。" : "操作失败，仍在记录。";
+            detail = $"请点「{action}」。如果仍然失败，点「恢复主面板」，在「设置」里重新连接。";
+            diagnostic = eventCaptureRequestError.Length > 0 ? eventCaptureRequestError : reason;
         }
         else
         {
-            status = paused ? "事件已暂停 · 快照与FPS继续" : "逐次事件采集中";
+            status = paused ? "逐次记录已暂停，累计统计和帧率仍在更新。" : "正在记录每次攻击和治疗。";
             detail = paused ? ResumeCaptureHelp : PauseCaptureHelp;
             showActionHelp = true;
         }
 
-        if (failed) action = paused ? "重试继续" : "重试暂停";
         SideEventCaptureButton.Content = action;
         SideEventCaptureButton.IsEnabled = enabled;
         string help = showActionHelp ? detail : status + "\n" + detail;
-        SideEventCaptureButton.ToolTip = help;
+        SideEventCaptureButton.ToolTip = diagnostic.Length == 0 ? help : help + "\n\n诊断信息\n" + diagnostic;
         AutomationProperties.SetName(SideEventCaptureButton, pending
             ? requestingPause ? "正在暂停采集" : "正在继续采集"
             : (failed ? "重试" : "") + (paused ? "继续采集" : "暂停采集"));

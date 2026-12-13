@@ -311,7 +311,7 @@ def empty_text(config, source, complete, view):
             return view['boss_damage_reason'] or '当前首领伤害指标尚无可靠数据'
         return '暂无首领伤害（已知为零）'
     if not source:
-        return '等待可靠战斗数据 · 未知不记零'
+        return '还没有战斗数据。「—」表示暂时不知道数值。'
     if view.get('observed_healing_only'):
         if (config.ranking is Ranking.RECENT or
                 config.ranking is Ranking.DPS and config.rate_basis is RateBasis.RECENT_5S):
@@ -326,9 +326,9 @@ def empty_text(config, source, complete, view):
         # A known cumulative counter cannot certify a missing rate denominator
         # or event stream. Recent/full-cycle rates do not require events.
         if config.rate_basis is RateBasis.ENGAGEMENT and view.get('rate_available') is False:
-            return view.get('rate_reason') or '当前指标尚无可靠数据 · 未知不记零'
+            return view.get('rate_reason') or '暂时无法计算这项数据。「—」表示数值未知。'
         if view.get('footer_rate') is None:
-            return view.get('share_reason') or '当前指标尚无可靠数据 · 未知不记零'
+            return view.get('share_reason') or '暂时无法计算这项数据。「—」表示数值未知。'
         if not complete or view.get('footer_rate_complete') is not True:
             return '已观察输出为零 · 未覆盖部分仍未知'
         return '暂无输出（已知为零）'
@@ -339,7 +339,7 @@ def empty_text(config, source, complete, view):
     if config.ranking is Ranking.RECENT:
         key = 'recent_' + config.category.value
     if any(row.get(key) is None for row in source.values()):
-        return '当前指标尚无可靠数据 · 未知不记零'
+        return '暂时无法计算这项数据。「—」表示数值未知。'
     coverage = 'event_coverage_complete' if config.category.value == 'shield' else 'counter_snapshot_complete'
     if not complete or not all(row.get(coverage, False) for row in source.values()):
         return '已观察输出为零 · 未覆盖部分仍未知'

@@ -58,7 +58,7 @@ internal static class RefreshBudgetTests
                 Check(skin + " delayed reply retains the exact accepted row",
                     panel.Rows.Items.Count == 1 && ((RowItem)panel.Rows.Items[0]).Entry.Number("value") == 111);
                 Check(skin + " delayed reply does not initiate worker recovery",
-                    type.GetField("recoveryTask", Private)!.GetValue(window) is null && window.Status.Text.Contains("等待 worker 响应"));
+                    type.GetField("recoveryTask", Private)!.GetValue(window) is null && window.Status.Text == "统计响应慢 · 数据未更新");
 
                 window.ApplyState(JsonSerializer.SerializeToElement(Snapshot("stale")));
                 Check(skin + " responsive IPC does not certify an old capture as fresh",
@@ -72,8 +72,21 @@ internal static class RefreshBudgetTests
                 Check(skin + " reported transport loss enters a distinct unavailable state",
                     (bool)workerUnavailable.GetValue(window)! && window.Status.Text.Contains("自动重连次数已用完") &&
                     ((RowItem)panel.Rows.Items[0]).Entry.Number("value") == 222);
+                Check(skin + " connection recovery is visible without hovering, with raw errors only in diagnostics",
+                    window.SideAction.Visibility == Visibility.Visible && window.SideAction.Text.Contains("重新连接") &&
+                    window.SideAction.Text == window.ConnectionObserverStatus.Text &&
+                    !window.SideAction.Text.Contains("injected broken stdio") &&
+                    window.ConnectionDiagnostics.Text.Contains("injected broken stdio"));
             }
             workerUnavailable.SetValue(window, false);
+            var rejected = Snapshot("sampling_rejected");
+            rejected["sampling_rejection"] = new JsonObject { ["code"] = "mapping_unavailable", ["reason"] = "injected scope detail" };
+            rejected["status_text"] = "当前样本未通过归属校验";
+            window.ApplyState(JsonSerializer.SerializeToElement(rejected));
+            Check("an unverified sample keeps its diagnostic evidence behind a plain-language explanation",
+                window.ConnectionStatusSummary.Text == "还不能确定是谁的数据" &&
+                window.ConnectionObserverStatus.Text.Contains("未计入排行") &&
+                window.ConnectionDiagnostics.Text.Contains("injected scope detail"));
             var partial = Snapshot();
             partial["enemy"] = new JsonObject
             {

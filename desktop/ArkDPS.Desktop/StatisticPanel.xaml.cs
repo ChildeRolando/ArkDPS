@@ -555,14 +555,26 @@ public partial class StatisticPanel : UserControl
         // still allowing a switch back to the five-second window.
         var rateBasis=config.Text("rate_basis");
         var isEngagement=category!="shield" && rateBasis=="engagement";
-        var reason=value.Text("rate_reason");
         var action=isEngagement && !bossUnavailable ? value.Text("rate_action") : "";
+        var rawReason=value.Text("rate_reason");
+        // Preserve producer diagnostics on demand. A raw exception may include
+        // a process name, endpoint or other text that cannot guide a player.
+        var reason=rawReason.Length==0 || !isEngagement ? rawReason
+            : IsHistory ? "这场战斗缺少详细记录，无法补算接敌数据。可以切换到「近 5 秒」。"
+            : action switch
+            {
+                "retry" => "详细记录不完整。可重新连接，或切换到「近 5 秒」。",
+                "settings" => "接敌数据需要详细记录。请检查连接设置，或切换到「近 5 秒」。",
+                _ when value.Text("rate_hint").Contains("重启游戏") => "详细统计已中断。请在本局结束后重启游戏。缺失的记录无法补回。",
+                _ => "暂时无法计算接敌数据。可以切换到「近 5 秒」。",
+            };
+        RateNotice.ToolTip=reason!=rawReason ? rawReason : null;
         RateNotice.Text=string.Join(" · ",new[]{IsHud && bossUnavailable ? "" : bossReason,
             isEngagement && !bossUnavailable ? reason : ""}
             .Where(text=>text.Length>0).Distinct());
         RateNotice.Visibility=RateNotice.Text.Length>0 ? Visibility.Visible : Visibility.Collapsed;
         RateNoticePanel.Visibility=RateNotice.Visibility;
-        RateAction.Content=value.Text("rate_action_label");
+        RateAction.Content=action=="retry" ? "重新连接" : value.Text("rate_action_label");
         RateAction.Visibility=!actorRanking && !sideRanking && isEngagement && action.Length>0 && value.Text("rate_action_label").Length>0 ? Visibility.Visible : Visibility.Collapsed;
         RateHeading.Text=category switch{"healing"=>"HPS","shield"=>"—",_=>"DPS"};
         RankingLabel.ToolTip=category=="shield"
@@ -571,7 +583,7 @@ public partial class StatisticPanel : UserControl
         RateLabel.Text=category=="healing" ? "HPS 口径" : "DPS 口径";
         RateLabel.ToolTip=category=="shield"
             ? "护盾只统计实际吸收总量。"
-            : "近 5 秒看最近输出，接敌按交战活跃时间，全周期按在场时间。";
+            : (category=="healing" ? "HPS 是每秒治疗量。" : "DPS 是每秒伤害。")+"近 5 秒看最近表现，接敌只算交战时间，全周期按在场时间计算。";
         Rate.ToolTip=isEngagement && reason.Length>0 ? reason
             : rateBasis=="full_cycle" ? "全周期速率 = 累计量 / 在场时间（自本次观察起）"
             : RateLabel.ToolTip;
@@ -679,7 +691,8 @@ public partial class StatisticPanel : UserControl
             }
         for(int i=0;i<items.Count;i++) items[i].SetRank(i+1);
         Empty.Text=bossUnavailable ? bossReason
-            : sideRanking && value.ValueKind!=JsonValueKind.Object ? "等待战斗数据" : value.Text("empty_text");
+            : sideRanking && value.ValueKind!=JsonValueKind.Object ? "等待战斗数据"
+            : reason!=rawReason && value.Text("empty_text")==rawReason ? "接敌数据暂不可用" : value.Text("empty_text");
         Empty.Visibility=items.Count==0 && (!bossUnavailable || IsHud) ? Visibility.Visible : Visibility.Collapsed;
         updating=false;
     }

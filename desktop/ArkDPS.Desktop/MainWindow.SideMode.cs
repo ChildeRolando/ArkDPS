@@ -27,6 +27,14 @@ public partial class MainWindow
         await SavePlacement();
     }
 
+    private async void OpenSideSettings(object sender,RoutedEventArgs e)
+    {
+        if(!initialized || closingRequested || quitting) return;
+        SetSideMode(false);
+        await OpenConnectionForm();
+        await SavePlacement();
+    }
+
     private void SetSideMode(bool enabled)
     {
         if (sideMode == enabled) return;
@@ -80,9 +88,9 @@ public partial class MainWindow
     {
         var firstPanel = PanelHost.Children.OfType<StatisticPanel>().FirstOrDefault();
         SideFriendly.Update(DisplayedBattleId, firstPanel?.View ?? default, PcReadiness);
-        if(SamplingRejected && SideFriendly.RankingPanel.Rows.Items.Count==0)
+        if((SamplingRejected || PcReadiness.Active) && SideFriendly.RankingPanel.Rows.Items.Count==0)
         {
-            SideFriendly.RankingPanel.Empty.Text=State.Text("status_text");
+            SideFriendly.RankingPanel.Empty.Text=Status.Text;
             SideFriendly.RankingPanel.Empty.Visibility=Visibility.Visible;
         }
     }
