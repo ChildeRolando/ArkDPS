@@ -244,6 +244,14 @@ python -m acceptance.prepare_ark41 --inputs <ARK-39原件目录>
 
 准备当前冻结的 rc.58 和普通模式 SK-5 时，显式加 `--profile rc58`。该配置使用 ARK-39 两组记录中的候选、框架及场景摘要，默认配置仍读取原 rc.56 输入。两种配置都只做文件准备。留存实机记录的离线串联使用同一验收协调器，命令与结果口径见[本机离线复核入口](native-pc-player-test-guide.md#ark-41-留存记录的离线协调入口)。
 
+跨局修复的未发布候选使用独立的 `--profile ark41-next-battle`。其源提交固定为 `17594bacd12d8f6dc7acd282050dc0f484f42e43`，组合树为 `c278a3e257ac43169c3b3a0c15cda2c4b6a93c08`。包内版本标签沿用 `1.0.0-rc.58`，不代表旧 rc.58 包或一次新发布；准备器分别固定两个包的提交、ZIP 和关键载荷摘要，不能互换。新输入目录保留固定预检、框架、SK-5 场景和复现说明，另放命名为 `ArkDPS-ark41-next-battle-17594bacd12d-win-x64.zip` 的新候选。它是干净提交构建包的原样副本，未拼入检出目录代码。
+
+```powershell
+python -B -X utf8 -m acceptance.prepare_ark41 --inputs <新候选输入目录> --profile ark41-next-battle
+```
+
+该配置生成新的 A/B 布局和空采集输出，继续记录 `execution_ready=false`、`runtime_ready=false`、`coexistence_go=false`。后续仅增加准备配置与证据的提交不改变包内运行代码身份。此候选尚无真实整轮或无人三连证据；旧 `--offline-ark41` 留存入口仍只接受原 rc.58 准备身份，原始超时与缺证拒绝保持有效。包、DLL、构建清单和逐文件摘要由现有[离线证据索引](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `next_battle_candidate` 记录。
+
 ## 相关文档
 
 - [文档导航](README.md)

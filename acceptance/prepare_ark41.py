@@ -41,6 +41,28 @@ RC58_SCENE = {'file': 'ark39-sk5.json',
               'sha256': '785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7'}
 # Deterministic inventory from the pinned archives, exclusions and frozen replay.
 RC58_INVENTORY_SHA256 = '03c6dc0907e5761e51dbe71b2fcc3a7f3af05764723770c495101a158675101a'
+NEXT_BATTLE_PROFILE = 'ark41-next-battle'
+# An unpublished build from the specified combination, separate from rc.58.
+# The version label is shared; head, archive and payload digests are not.
+NEXT_BATTLE_CANDIDATE = {
+    'archive': 'ArkDPS-ark41-next-battle-17594bacd12d-win-x64.zip',
+    'tag': 'v1.0.0-rc.58',
+    'head': '17594bacd12d8f6dc7acd282050dc0f484f42e43',
+    'sha256': '85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d',
+    'members_sha256': {
+        'collector/app.py': '608d98d285cd313fbb7a7cd0958230e34e7adf9c245bbae0b3ca787e4a039280',
+        'python/python.exe': '4d6f5f81a4bca11191c4c7c6b43632694d0a4ce74e068619d8fdc161d469859a',
+        'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll':
+            '8bb88c9af0ca95e24cfa7da7ca63f8f26c044a8c88167173e4d30c3aba56c0db',
+        'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.build.json':
+            'cf65376f0455ffc17aa85f8a3a51dded17787d3bbd16ca4000e9eaef31cec690',
+        'collector/event_probe_native_pc.js': 'e65955e9f10d52dbd936f2aa77a5c7509ca76769e97fb270e2b7613b410e004e',
+        'collector/event_probe.py': '24563dbed0bbf7d4a1fb000f36d664272dfd776efacd57d33eea633abf725208',
+        'collector/event_capture.py': '0b5dd43d28a3b45db2d6c4e962f5caf790a7215ab16c5d3c3862b9a089a65e1b',
+        'collector/snapshot_adapter.py': '73c72896a6e85dbd1637b81412de158ac646e8c718f77fe3dc8c976b4784c02a',
+        'collector/native_pc/native_hook_source.py': '988c1e35ff2e1b68680a7064711ca5c7e4f31c3047481c9580c0847a9e46c74d',
+    },
+}
 BLOCK_SIZE = 1024 * 1024
 FREE_RESERVE = 20 * 1024**3
 GROUP_PLUGINS = {
@@ -235,7 +257,7 @@ def write_json(path, data):
 def select_profile(preflight, profile):
     if profile == 'rc56':
         return preflight
-    if profile != 'rc58':
+    if profile not in ('rc58', NEXT_BATTLE_PROFILE):
         raise ValueError('unknown fixed preparation profile')
     # The historical pin still supplies the unchanged client triplet and
     # framework. Bind the later candidate and scenario to the reviewed report.
@@ -253,7 +275,8 @@ def select_profile(preflight, profile):
             require_digest(expected, row[label], label)
         if row['production_head'] != RC58_CANDIDATE['head']:
             raise ValueError('candidate head mismatch')
-    return {**preflight, 'candidate': RC58_CANDIDATE, 'scene': RC58_SCENE}
+    candidate = NEXT_BATTLE_CANDIDATE if profile == NEXT_BATTLE_PROFILE else RC58_CANDIDATE
+    return {**preflight, 'candidate': candidate, 'scene': RC58_SCENE}
 
 
 def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT, profile='rc56'):
@@ -300,12 +323,13 @@ def prepare(inputs, output_name=None, *, lab_root=LAB_ROOT, profile='rc56'):
                                                     framework_zip, framework_members, preflight,
                                                     scene_bytes, scene, game, build)
                 receipt['inputs']['directory'] = str(inputs.resolve())
-                if profile == 'rc58':
+                if profile in ('rc58', NEXT_BATTLE_PROFILE):
                     receipt['inputs']['profile'] = profile
                     receipt['inputs']['preflight']['scope'] = 'client and framework only'
                     receipt['inputs']['comparison'] = {'file': RC58_EVIDENCE,
                                                        'sha256_lf': RC58_EVIDENCE_SHA256,
-                                                       'scope': 'input identity only'}
+                                                       'scope': ('framework and scenario identity only' if profile == NEXT_BATTLE_PROFILE
+                                                                 else 'input identity only')}
                     receipt['coexistence_go'] = False
                 verify_archive(candidate_stream, candidate_pin)
                 verify_archive(framework_stream, framework_pin)
@@ -412,7 +436,7 @@ def prepare_groups(output, candidate_zip, candidate_members, framework_zip, fram
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', required=True, type=Path, help='directory with the fixed ARK-39 originals')
-    parser.add_argument('--profile', choices=('rc56', 'rc58'), default='rc56',
+    parser.add_argument('--profile', choices=('rc56', 'rc58', NEXT_BATTLE_PROFILE), default='rc56',
                         help='fixed inputs for file preparation only, no execution grant')
     parser.add_argument('--output-name', help='fresh ark41-prepare-* directory name; generated if omitted')
     args = parser.parse_args(argv)

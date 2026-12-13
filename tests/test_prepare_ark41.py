@@ -43,6 +43,30 @@ def test_rc58_refuses_modified_report_and_scene(tmp_path, monkeypatch):
         prep.select_profile({}, 'rc58')
 
 
+def test_next_battle_profile_keeps_rc58_identity_separate():
+    preflight = {'framework': {'sha256': '34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838'}}
+    historical = prep.select_profile(preflight, 'rc58')
+    candidate = prep.select_profile(preflight, 'ark41-next-battle')
+    assert historical['candidate']['head'] == 'b0b2e7a4e6e31944a82a6e5226d8537334e03b84'
+    assert candidate['candidate']['head'] == '17594bacd12d8f6dc7acd282050dc0f484f42e43'
+    assert historical['candidate']['tag'] == candidate['candidate']['tag']
+    for key in ('archive', 'sha256', 'head'):
+        assert historical['candidate'][key] != candidate['candidate'][key]
+    assert historical['framework'] == candidate['framework'] == preflight['framework']
+    assert historical['scene'] == candidate['scene']
+    assert candidate['candidate']['members_sha256']['collector/event_capture.py']
+    assert 'candidate' not in preflight
+
+
+@pytest.mark.parametrize('profile', ['rc58', 'ark41-next-battle'])
+def test_both_fixed_profiles_still_require_original_framework_and_comparison(profile, monkeypatch):
+    with pytest.raises(ValueError, match='framework SHA-256 mismatch'):
+        prep.select_profile({'framework': {'sha256': '0'*64}}, profile)
+    monkeypatch.setattr(prep, 'RC58_EVIDENCE_SHA256', '0'*64)
+    with pytest.raises(ValueError, match='SHA-256 mismatch'):
+        prep.select_profile({}, profile)
+
+
 def zip_files(path, root, files):
     with ZipFile(path, 'w') as archive:
         for name, data in files.items():
