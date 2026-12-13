@@ -66,13 +66,17 @@ def integer(value):
 
 
 def process_identity(record):
-    """Read a positive PID/FILETIME pair from host or controller JSON."""
-    if not isinstance(record, dict) or not integer(record.get("pid")):
+    """Read a Windows DWORD PID and 64-bit FILETIME from host or controller JSON."""
+    if (not isinstance(record, dict) or not integer(record.get("pid"))
+            or record["pid"] > 0xFFFFFFFF):
         return None
     birth = record.get("birth_filetime", record.get("created"))
     if isinstance(birth, str) and re.fullmatch(r"[0-9]+", birth):
+        birth = birth.lstrip("0") or "0"
+        if len(birth) > 20:
+            return None
         birth = int(birth)
-    return (record["pid"], birth) if integer(birth) else None
+    return (record["pid"], birth) if integer(birth) and birth <= 0xFFFFFFFFFFFFFFFF else None
 
 
 def birth_matches(record, root):

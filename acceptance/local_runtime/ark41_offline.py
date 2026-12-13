@@ -3,6 +3,8 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
+from uuid import UUID
 
 from acceptance import prepare_ark41 as preparation
 from acceptance.compare_pc_live_probes import read_capture
@@ -127,8 +129,10 @@ def check_saved_run(directory, key, game):
         exits.require((error is None or isinstance(error, dict)
                        and (error.get('type') is None or isinstance(error['type'], str)))
                       and isinstance(controller.get('run_id'), str)
+                      and str(UUID(controller['run_id'])) == controller['run_id']
                       and exits.process_identity(controller.get('root')) is not None
-                      and isinstance(controller.get('plan_sha256'), str), 'invalid_capture_receipt')
+                      and isinstance(controller.get('plan_sha256'), str)
+                      and re.fullmatch(r'[0-9a-fA-F]{64}', controller['plan_sha256']), 'invalid_capture_receipt')
     except FILE_ERRORS:
         controller = None
         receipt_error = ('invalid_capture_receipt' if (directory / 'coexistence-result.json').exists()

@@ -40,7 +40,12 @@ def bound_receipts(run, key, *, forced=False, deadline=False, runtime_ready=Fals
                                      'missing', 'invalid', 'invalid_error', 'invalid_error_type',
                                      'invalid_root', 'empty_root', 'missing_birth', 'zero_birth',
                                      'invalid_birth', 'invalid_pid', 'missing_pid',
-                                     'invalid_plan', 'invalid_run_id'])
+                                     'overflow_pid', 'overflow_birth', 'overflow_created',
+                                     'invalid_plan', 'empty_plan', 'short_plan', 'long_plan',
+                                     'nonhex_plan', 'newline_plan',
+                                     'invalid_run_id', 'empty_run_id', 'malformed_run_id',
+                                     'compact_run_id', 'uppercase_run_id', 'braced_run_id',
+                                     'urn_run_id', 'spaced_run_id'])
 def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_path, monkeypatch, receipt, deadline):
     runs, services, prepared = (tmp_path / name for name in ('runs', 'services', 'prepared'))
     for directory in (runs, services, prepared):
@@ -64,8 +69,23 @@ def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_pat
             'invalid_birth': {'root': {'pid': 41, 'created': 'invalid'}},
             'invalid_pid': {'root': {'pid': True, 'birth_filetime': 1234567}},
             'missing_pid': {'root': {'birth_filetime': 1234567}},
+            'overflow_pid': {'root': {'pid': 2**32, 'birth_filetime': 1234567}},
+            'overflow_birth': {'root': {'pid': 41, 'birth_filetime': 2**64}},
+            'overflow_created': {'root': {'pid': 41, 'created': str(2**64)}},
             'invalid_plan': {'plan_sha256': []},
+            'empty_plan': {'plan_sha256': ''},
+            'short_plan': {'plan_sha256': 'a' * 63},
+            'long_plan': {'plan_sha256': 'a' * 65},
+            'nonhex_plan': {'plan_sha256': 'g' * 64},
+            'newline_plan': {'plan_sha256': controller['plan_sha256'] + '\n'},
             'invalid_run_id': {'run_id': []},
+            'empty_run_id': {'run_id': ''},
+            'malformed_run_id': {'run_id': 'not-a-uuid'},
+            'compact_run_id': {'run_id': key.replace('-', '')},
+            'uppercase_run_id': {'run_id': 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'},
+            'braced_run_id': {'run_id': '{' + key + '}'},
+            'urn_run_id': {'run_id': 'urn:uuid:' + key},
+            'spaced_run_id': {'run_id': key + ' '},
         }.get(receipt, {}))
         save(run / 'coexistence-result.json', controller)
     before = {str(path): path.read_bytes() for path in run.rglob('*') if path.is_file()}
@@ -354,6 +374,16 @@ def test_startup_classification_requires_bound_process_and_evidence(
     ({'pid': 41, 'birth_filetime': 1234567}, True),
     ({'pid': 41, 'birth_filetime': '1234567'}, True),
     ({'pid': 41, 'created': '1234567'}, True),
+    ({'pid': 1, 'birth_filetime': 1}, True),
+    ({'pid': 2**32 - 1, 'birth_filetime': 2**64 - 1}, True),
+    ({'pid': 2**32 - 1, 'birth_filetime': str(2**64 - 1)}, True),
+    ({'pid': 2**32 - 1, 'created': str(2**64 - 1)}, True),
+    ({'pid': 2**32, 'birth_filetime': 1234567}, False),
+    ({'pid': 41, 'birth_filetime': 2**64}, False),
+    ({'pid': 41, 'birth_filetime': str(2**64)}, False),
+    ({'pid': 41, 'created': str(2**64)}, False),
+    ({'pid': 41, 'birth_filetime': '9' * 5000}, False),
+    ({'pid': 41, 'created': '0' * 5000 + '1234567'}, True),
     ({'pid': 41}, False),
     ({'pid': 41, 'birth_filetime': None}, False),
     *[({'pid': 41, 'birth_filetime': value}, False)
