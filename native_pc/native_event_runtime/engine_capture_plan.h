@@ -52,7 +52,24 @@ struct SavedEntryRoot {
 struct CompiledPlan {
     struct Range { std::uint16_t begin=0, end=0; };
     struct OrdinaryLayout {
-        std::array<std::array<Range,3>,2> stages{};
+        // One main slice and the two optional source-reference witnesses.
+        // No sorting: every slice retains its original relative position.
+        struct Stage {
+            std::array<Range,3> ranges{};
+            unsigned count=0;
+            bool add(std::uint16_t index) noexcept {
+                if(!count || ranges[count-1].end!=index) {
+                    if(count==ranges.size())return false;
+                    ranges[count++].begin=index;
+                }
+                ranges[count-1].end=index+1;
+                return true;
+            }
+            template<class F> void each(F use) const noexcept {
+                for(unsigned i=0;i<count;++i)use(ranges[i]);
+            }
+        };
+        std::array<std::array<Stage,3>,2> stages{};
         Range parents{};
         bool ready=false,recordable=false;
     } ordinary;
@@ -96,7 +113,24 @@ struct CompiledPlan {
     bool compact_descriptors() const noexcept {
         return modifier_profile || buff_identity_demand;
     }
-    // Lower only contiguous, unconditional slices. The validated per-phase
+    // A source reference is a guarded pair of objects. Restrict the raw
+    // recorder to this small fixed tree, including the nullable source.
+    bool simple_source(const Field& f) const noexcept {
+        if(!modifier_profile || f.kind!=Kind::projection_tree || f.projection_root
+                || plan->projection_count!=2 || f.depth || f.offset || f.root_index!=1
+                || f.phase==Phase::checkpoint || f.required || f.guard_id
+                || f.root!=(f.phase==Phase::entry?Root::arg:Root::entry_ref))return false;
+        const auto fixed=[](const ProjectionNode& n) {
+            return n.kind==ProjectionKind::object && n.gate==TypeGate::none && !n.local_fail_boundary
+                && n.parent_byte_offset<0 && n.max_visits==1 && !n.offset;
+        };
+        const auto& outer=plan->projections[0];
+        const auto& inner=plan->projections[1];
+        return fixed(outer) && fixed(inner) && !outer.depth && !outer.allow_null && outer.bytes==16
+            && outer.child_begin==1 && outer.child_count==1 && inner.depth==1
+            && !inner.pointer_offsets[0] && inner.bytes==32 && inner.allow_null && !inner.child_count;
+    }
+    // Lower only bounded, unconditional slices. The validated per-phase
     // bound covers the whole slice. Every append still shares the record
     // budget, duplicate-key table and guard session with both graphs.
     void prepare_ordinary_layout() noexcept {
@@ -105,8 +139,11 @@ struct CompiledPlan {
         for(std::uint16_t i=0;i<plan->field_count;++i) {
             if(publication_fields[i] || field_stage[i]>2) return;
             const auto phase=plan->fields[i].phase;
-            auto& run=phase==Phase::checkpoint ? ordinary.parents
-                : ordinary.stages[phase==Phase::leave][field_stage[i]];
+            if(phase!=Phase::checkpoint) {
+                if(!ordinary.stages[phase==Phase::leave][field_stage[i]].add(i))return;
+                continue;
+            }
+            auto& run=ordinary.parents;
             if(!run.end)run.begin=i;
             else if(run.end!=i)return;
             run.end=i+1;
@@ -117,7 +154,7 @@ struct CompiledPlan {
         if(plan->field_count>256)return;
         for(unsigned i=0;i<plan->field_count;++i) {
             const auto& f=plan->fields[i];
-            if(f.depth>3 || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16))return;
+            if(f.depth>3 || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16 || simple_source(f)))return;
             if(raw_profile || buff_identity_demand) {
                 if(f.id>=4096 || f.guard_id>=32)return;
                 if(f.phase==Phase::checkpoint) {

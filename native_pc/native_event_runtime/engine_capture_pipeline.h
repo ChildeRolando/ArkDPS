@@ -164,8 +164,7 @@ inline void raw_ranges(const CompiledPlan& base,Phase phase,const CaptureGraph* 
                        bool parent,Append append) noexcept {
     const auto& stages=base.ordinary.stages[phase==Phase::leave];
     const auto part=[&](unsigned stage) {
-        const auto range=stages[stage];
-        if(range.end)append(*base.plan,phase,range.begin,range.end);
+        stages[stage].each([&](auto range) { append(*base.plan,phase,range.begin,range.end); });
     };
     part(1);
     if(scope)append(*scope->code->plan,Phase::checkpoint,0,scope->body_insertion);
@@ -444,8 +443,9 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     const auto base_stage=[&](unsigned stage) noexcept {
         if((publication_only||skip_buff_body)&&stage==0)return;
         if(grouped) {
-            const auto range=base.ordinary.stages[phase==Phase::leave][stage];
-            if(range.end)capture_append(*base.plan,phase,context,reader,user,snapshot,range.begin,range.end);
+            base.ordinary.stages[phase==Phase::leave][stage].each([&](auto range) {
+                capture_append(*base.plan,phase,context,reader,user,snapshot,range.begin,range.end);
+            });
             return;
         }
         for (std::uint16_t i=0;i<base.plan->field_count;++i)

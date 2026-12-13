@@ -28,8 +28,10 @@ def test_owned_buff_demand(tmp_path):
                     '-Wl,--stack,16777216', '-static', '-I', NATIVE, '-I', header.parent,
                     'tests/native_buff_demand.cpp', NATIVE / 'native_capture.cpp', '-o', binary],
                    check=True, timeout=120, cwd=ROOT)
-    data = json.loads(subprocess.check_output(
-        [binary, tmp_path / 'world.json', tmp_path / 'heap.bin', '256'], cwd=ROOT, timeout=20))
+    def exercise():
+        return json.loads(subprocess.check_output(
+            [binary, tmp_path / 'world.json', tmp_path / 'heap.bin', '256'], cwd=ROOT, timeout=20))
+    data = exercise()
     assert data['conditional'] is True
     assert data['compact_descriptors'] is True
     # No stack-ABI reads here. Keep the two independent clock observations.
@@ -45,3 +47,10 @@ def test_owned_buff_demand(tmp_path):
     assert data['ordinary_equivalence_cases'] > 200
     assert data['foreign_nested_reads'] == 2
     assert data['total_bytes'] <= 1800 * data['pairs']
+    subprocess.run([node, 'tests/capture_demand_world.js', ROOT, tmp_path, '--buff-copy', '--source-reference'],
+                   check=True, timeout=60, cwd=ROOT)
+    source = exercise()
+    assert data['source_guard_cases'] == 0
+    assert source['source_guard_cases'] == 2 * 2 * 3
+    assert source['modifier_equivalence_cases'] > data['modifier_equivalence_cases']
+    assert source['ordered_cases'] > data['ordered_cases']

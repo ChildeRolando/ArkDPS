@@ -38,12 +38,17 @@ struct ReadTrace {
     StringChange change=StringChange::none;
     std::uintptr_t changed_address=0;
     std::size_t changed_size=0;
+    unsigned mutate_at=0;
     static bool read(void* user,std::uintptr_t a,void* dst,std::size_t n) noexcept {
         auto& trace=*static_cast<ReadTrace*>(user);
         if(trace.count>=trace.calls.size())return false;
         const auto i=trace.count++;
         trace.calls[i]={a,n};
         if(trace.count==trace.fail_at || !Heap::read(&trace.heap,a,dst,n))return false;
+        if(trace.count==trace.mutate_at) {
+            static_cast<std::byte*>(dst)[0]^=std::byte{1};
+            trace.changed_address=a;trace.changed_size=n;
+        }
         // Class, length, nonempty UTF-16, class again, then length + text.
         // Change only the last successful read, never the owned heap.
         if(trace.change!=StringChange::none && !trace.changed_address && i>=4 && n>4
@@ -119,7 +124,7 @@ int main(int argc,char** argv)try{
     // Compare actual production plans under both clocks with an open Apply
     // parent. Every individual read failure must retain the same evidence,
     // including partial pointer paths and optional fields.
-    unsigned modifier_cases=0,raw_cases=0,string_cases=0;
+    unsigned modifier_cases=0,raw_cases=0,string_cases=0,source_cases=0;
     auto restore=[&](const CompiledPlan& plan,RecordHeader header,bool expected){
         if(!expected){check(!header.descriptor_version,"unexpected ordered trace");return;}
         check(header.descriptor_version==descriptor::raw_reads,"ordered path inactive");
@@ -167,12 +172,13 @@ int main(int argc,char** argv)try{
         context.args[0]=context.entry_refs[0]=plan_address(world.at("labels").at("target"));
         context.globals=plan.globals;context.globals_valid=plan.globals_valid;
         auto trial=[&](Phase phase,bool grouped,bool publication,unsigned fail_at,bool record=false,
-                       StringChange change=StringChange::none){
+                       StringChange change=StringChange::none,unsigned mutate_at=0){
             plan.ordinary.ready=grouped;
             auto header=h;header.phase=phase;header.publication_request=publication;
             header.args=context.args;header.arg_mask=context.args_valid=plan.plan->arg_mask;
             ReadTrace trace{heap,fail_at};
             trace.change=change;
+            trace.mutate_at=mutate_at;
 #ifdef ARKDPS_OBSERVED_PAGE_READ
             heap.pages={};
 #endif
@@ -181,6 +187,13 @@ int main(int argc,char** argv)try{
             check(snap.finalized && trace.count==snap.read_count && trace.count<trace.calls.size()
                 && trace.count>=fail_at,"invalid read trace");
             check(header.parent_checkpoint_count==1 && lane->parent_checkpoints[0].invocation==owner.id,"lost parent");
+            if(mutate_at) {
+                check(trace.changed_address && snap.error==Error::ok,"optional source close did not run");
+                check(std::any_of(snap.fields.begin(),snap.fields.begin()+snap.field_count,[&](const auto& field){
+                    return !field.required && field.error==Error::changed_guard
+                        && field.attempted_address==trace.changed_address && field.attempted_size==trace.changed_size;
+                }),"missing source guard at exact failed range");
+            }
             if(change!=StringChange::none){
                 check(trace.changed_address!=0,"missing nonempty UTF-16 closing probe");
                 const bool required=header.scope_revision!=0;
@@ -198,7 +211,21 @@ int main(int argc,char** argv)try{
         };
         for(auto phase:{Phase::entry,Phase::leave})for(bool pub:{false,true}) {
             if(pub && phase!=Phase::leave)continue;
-            const auto nreads=std::get<0>(trial(phase,false,pub,0));
+            const auto clean=trial(phase,false,pub,0);
+            const auto nreads=std::get<0>(clean);
+            if(!pub && plan.plan->projection_count==2) {
+                const auto& seq=std::get<1>(clean);
+                const auto m=context.args[1];
+                for(unsigned i=0;i+5<nreads;++i) {
+                    if(seq[i].first!=m || seq[i].second!=16 || seq[i+1].first!=m || seq[i+1].second!=8
+                        || seq[i+2].second!=32 || seq[i+3]!=seq[i+1] || seq[i+4]!=seq[i+2] || seq[i+5]!=seq[i])continue;
+                    for(unsigned pos=i+4;pos<=i+6;++pos) {
+                        const auto old=trial(phase,false,false,0,false,StringChange::none,pos);
+                        check(old==trial(phase,true,false,0,true,StringChange::none,pos),"source close mismatch");
+                        ++source_cases;
+                    }
+                }
+            }
             for(unsigned fail=0;fail<=nreads;++fail) {
                 const auto reference=trial(phase,false,pub,fail);
                 check(trial(phase,true,pub,fail)==reference,"modifier trace, status or evidence changed");
@@ -211,7 +238,17 @@ int main(int argc,char** argv)try{
                 ++string_cases;
             }
         }
+        if(plan.plan->projection_count==2) {
+            plan.plan->projections[1].local_fail_boundary=true;
+            plan.prepare_ordinary_layout();
+            check(!plan.ordinary.recordable,"dynamic source field accepted");
+            plan.plan->projections[1].local_fail_boundary=false;
+            plan.plan->projections[1].pointer_offsets[0]=8;
+            plan.prepare_ordinary_layout();
+            check(!plan.ordinary.recordable,"different source link accepted");
+        }
     }
+    result["source_guard_cases"]=source_cases;
     result["modifier_equivalence_cases"]=modifier_cases;
     result["utf16_guard_cases"]=string_cases;
     unsigned ordinary_cases=0;

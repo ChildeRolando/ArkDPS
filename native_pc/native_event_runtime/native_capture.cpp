@@ -211,8 +211,11 @@ bool local_error(Error error) noexcept {
 }
 Error projection(const HookCapturePlan&, const Field&, std::uint16_t, std::uintptr_t,
                  Writer&, std::array<std::uint16_t, max_projection_nodes>&, std::size_t) noexcept;
+Error projection(const HookCapturePlan&, const Field&, std::uint16_t, std::uintptr_t,
+                 Recorder&, std::array<std::uint16_t, max_projection_nodes>&, std::size_t) noexcept;
+template<class Sink>
 Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint16_t index,
-                      std::uintptr_t base, Writer& writer,
+                      std::uintptr_t base, Sink& writer,
                       std::array<std::uint16_t, max_projection_nodes>& visits,
                       std::size_t level) noexcept {
     const auto& node = plan.projections[index];
@@ -223,7 +226,7 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         if (size > max_element_bytes) return Error::bounds;
         auto& witness = witnesses[witness_count];
         witness.address = address; witness.size = static_cast<std::uint16_t>(size);
-        witness.offset = writer.out.byte_count;
+        witness.offset = writer.next_offset();
         const auto error = writer.copy(field, address, size);
         if (error == Error::ok) {
             ++witness_count;
@@ -314,6 +317,8 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         for (std::size_t i = 0; error == Error::ok && i < node.child_count; ++i)
             error = projection(plan, field, static_cast<std::uint16_t>(node.child_begin + i), address,
                                writer, visits, level + 1);
+    } else if constexpr (std::is_same_v<Sink,Recorder>) {
+        return Error::invalid_plan;
     } else if (node.kind == ProjectionKind::array) {
         std::uintptr_t count_address = 0, items_address = 0, items = 0;
         std::uint32_t count = 0;
@@ -365,6 +370,18 @@ Error projection_body(const HookCapturePlan& plan, const Field& field, std::uint
         }
     } else error = Error::invalid_plan;
     return finish(error);
+}
+// Only the prevalidated, two-object source tree reaches the recorder.
+// Share witness coalescing, early failure and independent closes with the
+// field interpreter: a changed first close can suppress a later read.
+Error projection(const HookCapturePlan& plan, const Field& field, std::uint16_t index,
+                 std::uintptr_t base, Recorder& writer,
+                 std::array<std::uint16_t, max_projection_nodes>& visits,
+                 std::size_t level) noexcept {
+    if (index >= plan.projection_count || index >= 2 || level >= 2
+        || plan.projections[index].kind != ProjectionKind::object || plan.projections[index].local_fail_boundary
+        || ++visits[index] != 1) return writer.out.error = Error::invalid_plan;
+    return projection_body(plan, field, index, base, writer, visits, level);
 }
 Error projection(const HookCapturePlan& plan, const Field& field, std::uint16_t index,
                  std::uintptr_t base, Writer& writer,
@@ -542,7 +559,10 @@ void record_simple(const HookCapturePlan& plan,const Context& context,ReadMemory
         if(read_simple(plan,i,context,writer,address)!=Error::ok)continue;
         if(f.kind==Kind::bytes)writer.copy(f,address,f.bytes);
         else if(f.kind==Kind::utf16)capture_string(f,address,writer);
-        else {out.error=Error::invalid_plan;return;}
+        else if(f.kind==Kind::projection_tree) {
+            std::array<std::uint16_t,max_projection_nodes> visits{};
+            projection(plan,f,f.projection_root,address,writer,visits,0);
+        } else {out.error=Error::invalid_plan;return;}
     }
 }
 
