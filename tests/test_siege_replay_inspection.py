@@ -269,3 +269,73 @@ def test_output_cannot_replace_either_input(fixed_pair, source, alias):
     with pytest.raises(ValueError, match='output_aliases_input'):
         run(output)
     assert target.read_bytes() == before
+
+
+def test_wire_delivery_covers_both_clocks_and_excludes_private_fields():
+    data, sidecar = sample()
+    result = analyze(data, sidecar)
+    wire = result['wire_delivery']
+    expected = b''.join(struct.pack('!II', op, len(p)) + p for op, p in
+                        [(300, b'private-account'), (302, b'opaque-step-a'), (302, b'opaque-step-b')])
+    for name, end in [('capture_completion_clock', 5_000_000), ('fixed_100ms_clock', 200_000_000)]:
+        row = wire[name]
+        assert row == dict(verified_frames=3, verified_bytes=len(expected), final_time_ns=end,
+                           ordered_wire_sha256=hashlib.sha256(expected).hexdigest())
+    assert wire['scope'] == 'offline_in_memory' and 'opaque' not in json.dumps(result)
+    assert result['client_replay_executed'] is False and result['go_configurations'] == []
+
+
+def _streams():
+    data, sidecar = sample()
+    frames = decode(data)
+    kept, schedule, _ = replay_schedules(frames, completion_times(sidecar, frames, len(data)))
+    return data, kept, schedule, [(t, data[o:o+8+n]) for t, (o, _, n) in schedule]
+
+
+@pytest.mark.parametrize('change,reason', [
+    ('swap', 'wire_content:2'), ('duplicate', 'wire_content:3'),
+    ('drop', 'wire_missing:3'), ('cut', 'wire_truncated:3'),
+    ('extra', 'wire_extra:4'), ('time', 'wire_time:2'), ('header', 'wire_header:2'),
+])
+def test_receiver_rejects_damage_after_source_check(change, reason):
+    data, _, schedule, stream = _streams()
+    (t1, a), (t2, b), (t3, c) = stream
+    assert len(b) == len(c) and b[:8] == c[:8] and b != c
+    altered = {
+        'swap': [(t1, a), (t2, c), (t3, b)],
+        'duplicate': [(t1, a), (t2, b), (t3, b)],
+        'drop': stream[:-1], 'cut': stream[:-1] + [(t3, c[:-1])],
+        'extra': stream + [(t3, b'x')],
+        'time': [(t1, a), (t2 + 1, b), (t3, c)],
+        'header': [(t1, a), (t2, b[:4] + b'\xff'*4 + b[8:]), (t3, c)]
+    }[change]
+    with pytest.raises(ValueError, match='^' + reason + '$'):
+        inspector.verify_wire(data, schedule, iter(altered))
+
+
+def test_receiver_accepts_every_split_coalescing_and_short_empty_frames():
+    data = b''.join(struct.pack('!II', op, 0) for op in (300, 302, 302))
+    frames = decode(data)
+    _, schedule, _ = replay_schedules(frames, [1, 1, 1])
+    for index in range(len(data)+1):
+        result = inspector.verify_wire(data, schedule, [(0, data[:index]), (0, data[index:])])
+        assert result['verified_bytes'] == 24 and result['verified_frames'] == 3
+    chunks = ((0, data[i:i+1]) for i in range(len(data)))
+    assert inspector.verify_wire(data, schedule, chunks)['verified_frames'] == 3
+
+
+def test_inspect_rejects_swapped_equal_length_payloads_in_second_clock(monkeypatch):
+    data, sidecar = sample()
+    original = inspector.wire_chunks
+    calls = []
+
+    def corrupt(source, schedule):
+        calls.append(True)
+        if len(calls) == 2:
+            a, b, c = [(t, source[o:o+8+n]) for t, (o, _, n) in schedule]
+            return iter([a, (b[0], c[1]), (c[0], b[1])])
+        return original(source, schedule)
+
+    monkeypatch.setattr(inspector, 'wire_chunks', corrupt)
+    with pytest.raises(ValueError, match='^wire_content:2$'):
+        analyze(data, sidecar)

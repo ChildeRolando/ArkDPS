@@ -179,6 +179,67 @@ def compare_clocks(frames, times):
     }
 
 
+def wire_chunks(data, schedule):
+    """Deliver retained wire bytes to an in-memory reader. Never open a socket."""
+    source = memoryview(data)
+    for due, (offset, _, size) in schedule:
+        end = offset + 8 + size
+        # Split the header as well as large opaque payloads at the same deadline.
+        yield due, source[offset:offset + 3]
+        for pos in range(offset + 3, end, 4096):
+            yield due, source[pos:min(pos + 4096, end)]
+
+
+def verify_wire(data, schedule, chunks):
+    """Reassemble without assuming write boundaries. Errors use one-based indices."""
+    source = memoryview(data)
+    pending = bytearray()
+    digest = hashlib.sha256()
+    count = total = now = 0
+    for stamp, chunk in chunks:
+        require(type(stamp) is int and stamp >= now, f'wire_time:{count + 1}')
+        if not chunk:
+            continue
+        now = stamp
+        pending.extend(chunk)
+        pos = 0
+        while pos < len(pending):
+            index = count + 1
+            require(count < len(schedule), f'wire_extra:{index}')
+            if len(pending) - pos < 8:
+                break
+            due, (offset, expected_op, expected_size) = schedule[count]
+            op, size = struct.unpack_from('!II', pending, pos)
+            require((op, size) == (expected_op, expected_size), f'wire_header:{index}')
+            end = pos + 8 + size
+            if end > len(pending):
+                break
+            require(now == due, f'wire_time:{index}')
+            actual = pending[pos:end]
+            require(actual == source[offset:offset + 8 + size], f'wire_content:{index}')
+            digest.update(actual)
+            total += len(actual)
+            count += 1
+            pos = end
+        if pos:
+            del pending[:pos]
+    require(not pending, f'wire_truncated:{count + 1}')
+    require(count == len(schedule) and count > 0, f'wire_missing:{count + 1}')
+    return {'verified_frames': count, 'verified_bytes': total, 'final_time_ns': now,
+            'ordered_wire_sha256': digest.hexdigest()}
+
+
+def check_wire_delivery(data, frames, times):
+    """Exercise both virtual clocks against the original validated recording."""
+    _, captured, fixed = replay_schedules(frames, times)
+    report = {'scope': 'offline_in_memory'}
+    for name, schedule in [('capture_completion_clock', captured), ('fixed_100ms_clock', fixed)]:
+        report[name] = verify_wire(data, schedule, wire_chunks(data, schedule))
+    require(report['capture_completion_clock']['ordered_wire_sha256']
+            == report['fixed_100ms_clock']['ordered_wire_sha256'], 'wire_clocks_disagree')
+    return report
+
+
 def inspect(data, expected_sha, sidecar):
     digest = hashlib.sha256(data).hexdigest()
     require(digest == expected_sha.lower(), 'recording_sha256_mismatch')
@@ -203,6 +264,7 @@ def inspect(data, expected_sha, sidecar):
         'framing_and_timing_sidecar_consistent': True,
         'tcp_fin_reported': sidecar.get('tcp_fin_seen') is True,
         'clock_comparison': clocks,
+        'wire_delivery': check_wire_delivery(data, frames, times),
         'timing': {'replayed_frames': len(kept), 'filtered_opcodes': sorted(FILTERED),
                    'capture_complete_frame_span_ms': captured[-1],
                    'pinned_schedule_span_ms': scheduled[-1],
