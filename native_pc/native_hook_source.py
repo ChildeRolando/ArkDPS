@@ -1799,6 +1799,10 @@ class NativeHookEventProbe:
             verify_page(right, middle, through)
             if not NativePcBinding._same(left['native_publication'], right['native_publication']):
                 raise StreamGap('ArkPie 事件分页改变了发布凭证')
+            # A terminal read may end in a separate terminal-only envelope.
+            # Both halves of an ordinary read must describe one identical origin.
+            if kind == 'read' and not NativePcBinding._same(left.get('initial_boundary'), right.get('initial_boundary')):
+                raise StreamGap('ArkPie 事件分页改变了开场边界')
             for field in ('native_frame', 'native_fixed_time', 'native_generation',
                           'native_process_pid', 'native_identity', 'native_stage_id',
                           'native_autochess_context', 'damage_settlement_scope'):

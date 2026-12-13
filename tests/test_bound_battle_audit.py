@@ -1,0 +1,168 @@
+"""Synthetic dual battle journal. No files from live runs are used or rewritten."""
+from copy import deepcopy
+import json
+import pytest
+
+from acceptance.local_runtime import sk5_data_audit as audit
+from event_capture import read_event_batch
+from event_probe import verified_native_battle_start
+from test_next_native_battle_start import second_run
+from test_sk5_data_audit import fixture
+
+
+def journal(count, fault=None):
+    raw, ctrl, root, summary, archives, timeline, limit = fixture()
+    entries = list(map(json.loads, raw.splitlines()))
+    by_time = {x['wall']: x['data'] for x in entries if x['kind'] != 'published'}
+    sample, mark, _, observer, _ = second_run(count=0)
+    dr = read_event_batch(observer, 5, baseline=True)
+    old = ctrl['rounds'][1]['native_session']
+    session = f"{root['pid']}:{root['birth_filetime']}:" + sample['native_session'].split(':')[-1]
+    frame = (1, 123, 424, 455)[count]
+    sample.update(native_session=session, frame=frame)
+    sample['battle_metadata']['stage_id'] = audit.LEVEL
+    for name in ('before', 'after'):
+        sample['native_window_guard'][name].update(stage_id=audit.LEVEL, frame=frame)
+        sample['native_window_guard']['process_instance_' + name] = [root['pid'], root['birth_filetime']]
+    for item in (dr, mark):
+        item.update(native_process_pid=root['pid'], native_session=session, native_generation=2,
+                    frame=frame, native_frame=frame, sequence=5+count, native_stage_id=audit.LEVEL)
+        origin = item['initial_boundary']
+        origin.update(native_process_pid=root['pid'], native_generation=2, native_stage_id=audit.LEVEL)
+        origin['previous_terminal'].update(native_process_pid=root['pid'], native_generation=1,
+                                          native_stage_id=audit.LEVEL)
+    prior = dict(by_time[17]['metadata']['event_source_final_watermark'], epoch=98,
+                 damage_settlement_scope=3, native_stage_id=audit.LEVEL, source_build=mark['source_build'])
+    # Preserve the final physical read, then replay its marks on an empty end drain.
+    end = deepcopy(by_time[15])
+    end.update(kind='end', sample=None)
+    end['events']['drain'].update(events=[], after=5)
+    end['events']['terminal_boundary'] = deepcopy(prior)
+    index = next(i for i,r in enumerate(entries) if r['wall'] == 15 and r['kind'] == 'published')
+    entries.insert(index+1, dict(kind='lifecycle_observation', wall=15, data=end))
+    for entry in entries[index+1:]:
+        if entry['kind'] == 'lifecycle_observation':
+            entry['data']['sequence'] += 1
+    for field in ('event_source_final_watermark', 'native_counter_watermark'):
+        by_time[17]['metadata'][field] = deepcopy(prior)
+    later = by_time[22]['events']['drain']
+    initial = by_time[21]
+    prefix = later['events'][:count]
+    for i, event in enumerate(prefix, 1):
+        event.update(game_time=1 if i == count else i / count)
+    later.update(after=5+count, events=later['events'][count:])
+    dr.update(after=5+count, through=5+count, native_battle_start_read_through=5+count,
+              native_battle_start_events=prefix)
+    initial.update(sample=sample)
+    initial['events'].update(sequence=5+count, after=mark, before=deepcopy(mark))
+    initial['events']['drain'].update(dr)
+    dr = initial['events']['drain']
+    published = next(row['data'] for row in entries if row['kind']=='published' and row['wall']==21)
+    published.update(frame=frame)
+    published['event_watermark'].update(sequence=5+count, frame=frame)
+    assert verified_native_battle_start(sample, dr, mark)[1] == prefix
+    if fault == 'first_backwards':
+        later['events'][0]['game_time'] = 0.5
+    if fault == 'first_missing':
+        del later['events'][0]['game_time']
+    if fault == 'first_bool':
+        later['events'][0]['game_time'] = True
+    if fault == 'first_invalid':
+        later['events'][0]['game_time'] = -0.5
+    if fault == 'same_frame_wrong_time':
+        later['events'][0].update(frame=frame, game_time=1.5)
+    if fault == 'same_frame_match':
+        later['events'][0].update(frame=frame, game_time=1.0)
+    if fault == 'later_frame_equal_time':
+        later['events'][0]['game_time'] = 1.0
+    if fault == 'later_frame_ok':
+        later['events'][0]['game_time'] = 1.1
+    if fault == 'following_batch':
+        by_time[25]['events']['drain']['events'][0]['game_time'] = 1.1
+    if fault == 'first_before_mark':
+        later['events'][0].update(frame=frame-1, game_time=1.0)
+    if fault == 'history_epoch':
+        by_time[17]['metadata']['event_source_final_watermark']['epoch'] += 1
+    if fault == 'terminal_epoch':
+        end['events']['terminal_boundary']['epoch'] += 1
+    if fault == 'terminal_omitted':
+        del end['events']['terminal_boundary']
+    if fault == 'prior_source':
+        end['events']['terminal_boundary']['source_build'] = 'replaced'
+    if fault == 'prior_ack':
+        by_time[17]['metadata']['terminal_ack_status'] = 'pending'
+    if fault == 'other_session':
+        end['events']['terminal_boundary']['native_session'] = '2:1:wrong'
+    if fault == 'other_birth':
+        sample['native_window_guard']['process_instance_after'][1] += 1
+    if fault == 'replay':
+        later['events'].insert(0, prefix[-1])
+    if fault == 'previous_overlap':
+        dr['native_battle_start_events'][0]['sequence'] = 5
+    if fault == 'missing_ack':
+        dr.pop('native_battle_start_acknowledged_sequence')
+    if fault == 'missing_event':
+        dr['native_battle_start_events'].pop()
+    if fault == 'not_baseline':
+        later.update(native_battle_start_events=[])
+    if fault == 'wrong_sample':
+        initial['events']['before']['sequence'] += 1
+    if fault == 'cursor':
+        dr['after'] += 1
+    entries, ctrl, summary = json.loads(json.dumps([entries, ctrl, summary]).replace(old.split(':')[-1], session.split(':')[-1]))
+    raw = bytearray()
+    for entry in entries:
+        shot = entry['wall']
+        if entry['kind']=='archive_ready':
+            archives[entry['data']['battle_id']] = deepcopy(entry['data'])
+        if shot == 21 and entry['kind']=='lifecycle_observation':
+            ctrl['rounds'][1]['boundary']['offset'] = len(raw)
+        begin = len(raw)
+        raw.extend(json.dumps(entry).encode()+b'\n')
+        if entry['kind']=='published' and shot in (12, 22):
+            ctrl['rounds'][int(shot == 22)]['publication'].update(offset=begin, end=len(raw))
+    return [bytes(raw), ctrl, root, summary, archives, timeline, limit]
+
+
+@pytest.mark.parametrize('count', [0, 1, 2, 3])
+def test_audit_follows_retained_prefix_once(count):
+    rows = audit.check_stream(*journal(count))
+    assert [(r['sequence_first'], r['sequence_last'], r['damage']) for r in rows] == [(1,5,153),(6,11,306)]
+    assert rows[1]['hit_frames'] == [769,804]
+    assert rows[1]['retained_source_prefix'] == dict(version=2, read_after=5,
+        read_through=5+count, first_sample_frame=(1, 123, 424, 455)[count], count=count)
+    assert rows[0]['retained_source_prefix']['version'] == 1
+
+
+@pytest.mark.parametrize('fault', [
+    'history_epoch','terminal_epoch','terminal_omitted','prior_source','prior_ack',
+    'other_session','other_birth','replay','previous_overlap','missing_ack',
+    'missing_event','not_baseline','wrong_sample','cursor'])
+def test_refuse_prefix_without_an_exact_predecessor(fault):
+    case = journal(3, fault)
+    with pytest.raises(audit.Refused):
+        audit.check_stream(*case)
+
+
+
+@pytest.mark.parametrize('count', [0, 1, 2, 3])
+@pytest.mark.parametrize('fault', ['first_backwards', 'first_missing', 'first_bool',
+                                   'first_invalid', 'following_batch'])
+def test_event_clock_across_the_first_read_and_after_it(count, fault):
+    with pytest.raises(audit.Refused, match="event_clock"):
+        audit.check_stream(*journal(count, fault))
+
+
+@pytest.mark.parametrize('count', [0, 1, 2])
+@pytest.mark.parametrize('fault', ['same_frame_wrong_time', 'first_before_mark'])
+def test_event_order_against_the_first_sample(count, fault):
+    with pytest.raises(audit.Refused, match="event_clock|event_order"):
+        audit.check_stream(*journal(count, fault))
+
+
+@pytest.mark.parametrize('count', [0, 1, 2])
+@pytest.mark.parametrize('fault', ['same_frame_match', 'later_frame_equal_time', 'later_frame_ok'])
+def test_same_clock_and_distinct_frames_are_allowed(count, fault):
+    records = audit.check_stream(*journal(count, fault))
+    assert [r['damage'] for r in records] == [153, 306]
+    assert [r['sequence_first'] for r in records] == [1, 6]

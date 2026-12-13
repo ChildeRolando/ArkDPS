@@ -264,7 +264,9 @@ ACE 版本和运行状态为**待资料／待补充**；下面的 Windows 错误
 **不是已完成的实机结果**，也不修改之前两局的原始日志或 `partial` 回执。
 
 - **首帧源端见证**：在真实 `BattleController.set_state` 进入 PLAYING 的返回回调中，全部 Hook 已安装、
-  同一五根/关卡/世代/结算 scope 稳定且实际 frame/time/sequence 均为零、无在途回调时，保存 `initial_boundary`。
+  同一五根/关卡/世代/结算 scope 稳定且实际 frame/time 均为零、无在途回调时，保存 `initial_boundary`。
+  v1 需要进程序号为零。v2 仅接受同进程同关卡相邻普通战斗，上一代销毁、主机提交和双方 ACK 均须证明同一末序号，且新局尚未产生事件。
+  详见[统计核心](statistics-core.md)。既有 rc.58 留存数据缺少此证据，仍沿用原结论。
   非零帧、已有事件、重复 setter 或未知初态都不能生成零起点。历史见证不因正常事件增长被改写。
 - **首次 ACK 前的完整前缀**：专用单局验收会额外读取 `read(0, first_accepted_sequence)` 并写 `source_initial_prefix`，
   记录实际读区间、提交游标、原始队列与 closing mark，不 ACK、不喂给以晚快照建基线的 Stats。

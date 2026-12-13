@@ -82,4 +82,47 @@ for(const change of ['stage','scope','fatal','stop']){
  const mark=f.context.rpc.exports.mark();assert.equal(mark.terminal_boundary,null);
  assert.equal(mark.terminal_boundary_diagnostics.last_rejection,'destroy_clock_changed');tests++;
 }
-console.log(JSON.stringify({owned_boundary_cases:tests,live_game:false}));
+function afterPriorBattle(f,condition){
+ enterPlaying(f);f.clock(30,4294967296n);heal(f);
+ assert.equal(f.context.rpc.exports.readEvents(0,1).events.length,1);
+ if(condition!=='no_terminal'){
+  const destroy=f.callback('OnDestroy',f.controllerClass),end={threadId:1};
+  destroy.onEnter.call(end,[f.controller]);destroy.onLeave.call(end);
+  assert(f.context.rpc.exports.mark().terminal_boundary);
+ }
+ if(condition!=='no_ack')assert.equal(f.context.rpc.exports.ackEvents(1).acknowledged,1);
+ if(condition==='extra_event')heal(f);
+ if(condition!=='direct'){
+  const init=f.callback('set_state',f.controllerClass),opening={threadId:1};
+  init.onEnter.call(opening,[f.controller,f.ptr(1)]);
+  f.write(f.controller.add(0x228),1);init.onLeave.call(opening);
+  if(condition==='manual_pause')f.vm.runInContext("resetCaptureContexts()",f.context);
+  if(condition==='queue_reset')f.vm.runInContext("resetCaptureContexts('native_queue_reset')",f.context);
+ }
+ return enterPlaying(f);
+}
+for(const mode of ['direct','with_init','no_ack','no_terminal','extra_event','manual_pause','queue_reset']){
+ const f=fresh(),mark=afterPriorBattle(f,mode),point=mark.initial_boundary;
+ if(mode==='direct'||mode==='with_init'){
+  assert(point,mode+' must reconcile the prior terminal cursor');
+  assert.equal(point.version,2);assert.equal(point.native_generation,2);
+  assert.equal(point.sequence,1);assert.equal(point.native_frame,0);assert.equal(point.game_time,0);
+  assert.equal(point.previous_terminal.sequence,1);assert.equal(point.previous_terminal.acknowledged,1);
+  assert.equal(point.previous_terminal.native_generation,1);
+  assert(point.previous_terminal.epoch<point.epoch);
+  f.clock(5,715827200n);heal(f);
+  const later=f.context.rpc.exports.mark();
+  assert.equal(later.sequence,2);assert.deepEqual(later.initial_boundary,point);
+  assert.deepEqual(Array.from(f.context.rpc.exports.readEvents(1,2).events,e=>e.sequence),[2]);
+ }else{
+  assert.equal(point,null,mode);
+ }
+ tests++;
+}
+if(process.argv.includes('--next-window')){
+ const f=fresh();afterPriorBattle(f,'with_init');
+ f.clock(4,572661760n);
+ const mark=f.context.rpc.exports.mark();
+ const drain=f.context.rpc.exports.readEvents(1,1);
+ console.log(JSON.stringify({mark,drain}));
+}else console.log(JSON.stringify({owned_boundary_cases:tests,live_game:false}));

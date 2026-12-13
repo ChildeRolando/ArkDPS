@@ -19,7 +19,7 @@ from character_catalog import load_character_names
 from roster import CharacterEntry, RosterSnapshot
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from event_stream import EventStream, StreamGap
-from event_probe import native_autochess_context_bound, native_autochess_event_baseline
+from event_probe import native_autochess_context_bound, native_autochess_event_baseline, native_battle_start_boundary
 from source_classification import classify_unmapped_source
 
 DAMAGE_TYPES = ('physical', 'arts', 'true', 'elemental')
@@ -324,7 +324,7 @@ class BattleStatisticsAdapter:
         self.session_switches += 1
 
     def start_events(self, *, session, frame, sequence, allow_late_baseline=False, retained_zero_origin=False,
-                     retained_partial_prefix=None):
+                     retained_partial_prefix=None, retained_boundary=None):
         """Start at the guarded frame, normally the initial native baseline."""
         reasons = []
         if self.statistics is None:
@@ -338,8 +338,11 @@ class BattleStatisticsAdapter:
         late = self.last_game_time != self.coverage_start
         if type(retained_zero_origin) is not bool:
             reasons.append('retained zero origin must be an explicit boolean')
-        elif retained_zero_origin and (type(sequence) is not int or sequence != 0 or late):
-            reasons.append('retained native zero origin requires the initial uncommitted prefix')
+        elif retained_zero_origin:
+            point = native_battle_start_boundary({'initial_boundary': retained_boundary})
+            if (type(sequence) is not int or late or
+                    (sequence != 0 or retained_boundary is not None) and (not point or point['sequence'] != sequence)):
+                reasons.append('retained native zero origin requires the initial uncommitted prefix')
         if late and not allow_late_baseline:
             reasons.append(f'time {self.last_game_time} != coverage start {self.coverage_start}')
         partial = retained_partial_prefix

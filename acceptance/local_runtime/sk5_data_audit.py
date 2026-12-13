@@ -195,6 +195,44 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequen
                 and marker["native_generation"] == ordinal, "archive_watermark")
 
 
+def bound_prefix(entry, current, cursor, previous, seq):
+    """Recover only the certified range before a later physical baseline."""
+    evidence = entry["events"]
+    dr = evidence["drain"]
+    if not any(k.startswith("native_battle_start_") for k in dr):
+        return [], None
+    require(entry["kind"] == "sample" and dr["events"] == [], "invalid_prefix_position")
+    sample = entry["sample"]
+    try:
+        result = verified_native_battle_start(sample, dr, evidence["after"])
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as err:
+        raise Refused("invalid_first_read") from err
+    require(result is not None, "missing_start_proof")
+    origin, events = result
+    require(sample.get("native_session") == dr["native_session"] == current
+            and type(dr["after"]) is int and type(dr["through"]) is int
+            and dr["after"] == dr["through"] == seq == cursor + len(events)
+            and origin["sequence"] == cursor, "wrong_start_cursor")
+    receipt = dict(version=origin["version"], read_after=cursor, read_through=seq,
+                   first_sample_frame=sample["frame"], count=len(events))
+    if origin["version"] == 1:
+        require(previous is None and cursor == 0, "unexpected_sequence_reset")
+        return events, receipt
+    require(previous is not None, "no_previous_archive")
+    terminal, metadata, prior_session = previous
+    require(isinstance(terminal, dict) and metadata.get("terminal_ack_status") == "confirmed"
+            and metadata.get("terminal_pending") is False, "prior_terminal_unconfirmed")
+    witness = origin["previous_terminal"]
+    require(witness["acknowledged"] == cursor and prior_session != current
+            and prior_session.split(":")[:2] == current.split(":")[:2], "previous_process_changed")
+    expected = {k: v for k, v in witness.items() if k != "acknowledged"}
+    expected.update(native_session=prior_session, source_build=dr["source_build"])
+    for anchor in (terminal, metadata["event_source_final_watermark"], metadata["native_counter_watermark"]):
+        require(all(type(anchor.get(k)) is type(v) and anchor[k] == v for k, v in expected.items()),
+                "wrong_previous_terminal")
+    return events, receipt
+
+
 def advance_event_clock(previous, point):
     """Keep events and confirmed sampling watermarks on one battle clock."""
     frame, when = point.get('frame'), point.get('game_time')
@@ -236,6 +274,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
     first_pub = None
     active = False
     event_sample = None
+    observed_terminal, prior_archive, prefix_proof = None, None, None
     for line in raw.splitlines(keepends=True):
         msg = decode(line)
         lines.add(offset)
@@ -269,6 +308,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                     and dr["hp_context_dropped"] == 0 and not dr["damage_settlement_failure_samples"]
                     and not dr["damage_settlement_source_issues"] and not dr["damage_settlement_first_issue"],
                     "event_diagnostic")
+            require(observed_terminal is None, "events_after_terminal")
             evidence = x['events']
             try:
                 if x['kind'] == 'end':
@@ -285,15 +325,19 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                     dr[k] == evidence['after'][k] for k in ('frame', 'game_time')), 'invalid_sample_read')
                 if not active:
                     require(x['kind'] == 'sample' and dr['events'] == [], 'invalid_first_read')
-                    verified_native_battle_start(sample, dr, evidence['after'])
+                else:
+                    require(not any(k.startswith("native_battle_start_") for k in dr), "unexpected_prefix")
             except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
                 raise Refused('invalid_sample_read' if active else 'invalid_first_read') from error
+            retained = []
             if not active:
-                # Global sequence persists; only a new battle resets the clock.
-                require(seq == event_seq, 'drain_gap')
-                event_clock = advance_event_clock(None, evidence['after'])
-            require(dr["after"] == event_seq, "drain_gap")
-            for item in dr["events"]:
+                # Retained events precede the first physical read. The previous
+                # battle's acknowledged sequence persists, its clock does not.
+                retained, prefix_proof = bound_prefix(x, nkeys[n], event_seq, prior_archive, seq)
+                require(seq == event_seq + len(retained), 'drain_gap')
+                event_clock = None
+            require(dr["after"] == event_seq + len(retained), "drain_gap")
+            for item in retained or dr["events"]:
                 event_seq += 1
                 require(type(item["sequence"]) is int and item["sequence"] == event_seq
                         and item["frame"] <= dr["frame"], "duplicate_or_out_of_order_event")
@@ -304,6 +348,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             # current read only after consuming them, including empty batches.
             event_clock = advance_event_clock(event_clock, evidence['after'])
             event_sample = sample
+            boundary = evidence.get("terminal_boundary")
+            if boundary is not None:
+                require(isinstance(boundary, dict) and x["kind"] == "end", "invalid_terminal_position")
+                observed_terminal = boundary
             active = True
         elif kind == "published":
             n = len(report)
@@ -356,6 +404,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             if not n:
                 require(wall * 1e9 < hits[1]["started_ns"], "round_overlap")
             report.append(dict(round=n+1, samples=revision, sequence_first=events[0]["sequence"],
+                               retained_source_prefix=prefix_proof,
                                sequence_last=events[-1]["sequence"], deploy_frame=events[3]["frame"],
                                hit_frame=losses[0]["frame"], hit_frames=[e["frame"] for e in losses],
                                first_publication_frame=hit["frame"], final_frame=previous["frame"],
@@ -364,6 +413,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                                coverage_start=archived["statistics"]["coverage_start"],
                                lifecycle_complete=True,
                                saved_before_exit_ms=round((exit_ns-wall*1e9)/1e6, 3)))
+            prior_archive = observed_terminal, archived["metadata"], nkeys[n]
+            observed_terminal = None
             first_pub, archived, new_generation, events = None, None, True, []
         if "stopped" in seen:
             require(offset == len(raw), "trailing_journal_data")
