@@ -65,6 +65,17 @@ const methods=f.context.syntheticMitigationPlan;
 const hookIds=[0,1,3,5,6,7,8,9,10,11,12,13];
 const hooks=[f.callback('ApplyModifier',f.entity),f.callback('OnAfterOutputDamage',f.entity),f.callback('OnTakeDamage',f.unitClass),f.callback('OnTakeDamage',f.buffClass),f.callback('_AssignDynamicVar',f.blockDamage),f.hookAt(methods.outer),f.hookAt(methods.noEvent),f.hookAt(methods.internal),f.hookAt(methods.final),...methods.factories.map(p=>f.hookAt(p)),setter];
 const mix=OPTIONS_OBJECT.round_mix;
+// Only an unrelated owned member changes. This is never the attacker's
+// slot (30), a modifier root, or part of the expected damage amounts.
+const memberUpdates=[];
+if(OPTIONS_OBJECT.member_changes){
+ caps.publication_update_version=1;
+ const publish=globalThis.__publishCapturePublication;
+ globalThis.__publishCapturePublication=f.context.__publishCapturePublication=graph=>{
+  publish(graph);
+  memberUpdates.push({revision:graph.revision,retained:graph.chunks.filter(c=>c===null).length});
+ };
+}
 if(mix){hookIds.push(14);hooks.push(dirty);}
 const addresses=hooks.map((_,i)=>hookIds[i]===11||hookIds[i]===12?meta.factory_addresses[hookIds[i]-11]:'0x'+(0x9100+i*16).toString(16));
 for(let i=0;i<hooks.length;i++){if(hookIds[i]!==13){f.context.demandHook=hooks[i];f.context.demandAddress=f.ptr(addresses[i]);f.vm.runInContext('prepareNativeCaptureHook(demandAddress,demandHook)',f.context);}assertion(hooks[i].arkdpsCaptureContract.complete,'mixed actual contract incomplete '+i);}
@@ -142,6 +153,11 @@ if(OPTIONS_OBJECT.atomic_pressure){
    route.push(en(11,factory,[w(demandMod.add(0x88),40n<<32n)]));
    if(quota(mix.factory)>1)route.push(en(12,overload),lv(12));
    route.push(lv(11));
+   if(OPTIONS_OBJECT.member_changes&&(i===0||i===Math.floor(mix.apply/2))){
+    // The existing owned producer applies these writes before a hit.
+    // Only four bytes, exactly twice in the shared one-second recipe.
+    route[0].writes.push(w(f.roleData.at(-1).add(0x6c),i===0?555:194,4));
+   }
    routes.push([...route,...hit]);
   }
  }
@@ -198,6 +214,7 @@ if(OPTIONS_OBJECT.deliver)globalThis.__ownedDemandDeliver=sequence=>{
  delivery.acks++;delivery.through=sequence;
 };
 const before=f.vm.runInContext('sequence',f.context),report=JSON.parse(__ownedDemandRun(OPTIONS));
+if(OPTIONS_OBJECT.member_changes)report.member_updates=memberUpdates;
 const closing=opening?callbackState():null;
 const outcome=f.vm.runInContext('({active,fatal,sequence,events:queue.slice(),mitigation:mitigationDiagnostics(),damage:damageSettlementQuality(),shieldUnknown})',f.context);
 if(OPTIONS_OBJECT.deliver){

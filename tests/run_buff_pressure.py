@@ -354,6 +354,13 @@ def run(args, options):
             verify_round_routes(owned, options['round_mix'])
         data = json.loads(stdout.read_bytes().splitlines()[-1])
         report = receipt['report'] = data['report']
+        if options.get('member_changes'):
+            changes = report['member_updates']
+            require(len(changes) >= 2 and all(a['revision'] < b['revision']
+                                             for a, b in zip(changes, changes[1:])),
+                    'member changes did not exercise multiple installations')
+            if args.require_incremental:
+                require(any(c['retained'] > 0 for c in changes), 'no incremental publication observed')
         receipt['buff_leaf'] = data['outcome']['buff_leaf']
         receipt['callback_state'] = data['outcome']['callback_state']
         receipt['event_sha256'] = verify_result(data, options, disable_buff_leaf=args.disable_buff_leaf)
@@ -402,6 +409,10 @@ def main():
                         help='use the production fresh mark loop at paced deadlines and verify delivery')
     parser.add_argument('--cold-every', type=int, default=0,
                         help='require cold recovery on every Nth worker request in the owned world')
+    parser.add_argument('--member-changes', action='store_true',
+                        help='alternate one unrelated member twice per owned second during worker marks')
+    parser.add_argument('--require-incremental', action='store_true',
+                        help='fail unless the member workload actually reuses a block')
     parser.add_argument('--pause-ms', type=int, default=0)
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
     parser.add_argument('--queue-mib', type=int, default=1024,
@@ -454,6 +465,12 @@ def main():
         if not args.worker_marks or not 1 <= args.cold_every <= args.count:
             parser.error('cold schedule requires --worker-marks and a positive period within the run')
         options.update(cold_every=args.cold_every)
+    if args.require_incremental and not args.member_changes:
+        parser.error('incremental verification needs --member-changes')
+    if args.member_changes:
+        if not args.worker_marks or args.count < 2 * mix['apply'] or args.rate != mix['apply']:
+            parser.error('member changes need two or more full paced seconds with worker marks')
+        options.update(member_changes=True)
     run(args, options)
 
 
