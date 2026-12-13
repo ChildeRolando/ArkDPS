@@ -1,0 +1,365 @@
+"""Replay a v8 capability 5 hit in the self-owned actual callback engine.
+
+Build with capture_demand_engine_build.py. Use a new output directory per run.
+Example (B is the directory containing mixed-damage.exe and build-receipt.json)
+
+    python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/base
+    python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/control --control
+    python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/unpaired --disable-buff-leaf --compare R/base
+    python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/r14 --r14-mix --pub-every 17 --measure-callbacks
+
+The control trades each extra Buff pair for one empty root HP pair. Its input
+intentionally differs. Compare runs with identical workload, timing and pause
+settings. Neither the producer wall time nor the replay time measures game FPS.
+"""
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+from capture_demand_engine_bundle import DISABLE_BUFF_LEAF, ROOT, damage_bundle
+
+# Approximate entries per second from dev.37 R14-heavy. Preserve one Unit
+# witness per Apply (342 instead of 331). Same actors, frame and nominal hit
+# throughout. The observed order, actor variety and damage mix are unknown.
+R14_MIX = dict(apply=342, unit=342, buff=9108, hp=4503, dirty=947, final=1072,
+               calculate=761, internal=673, no_event=673, factory=373)
+
+
+# R15 early has many empty HP callbacks. Retain one Unit and one
+# factory per Apply (estimated 213 and 266) to verify each settlement.
+R15_MIX = dict(apply=269, unit=269, buff=3648, hp=11428, dirty=444, final=649,
+               calculate=429, internal=469, no_event=528, factory=269)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def expect(record, **expected):
+    for key, value in expected.items():
+        actual = record[key]
+        require(type(actual) is type(value) and actual == value,
+                f'{key} expected {value!r}, got {actual!r}')
+
+
+def verify_hit(damage, commit, cycle, sequence):
+    """Bind the debit and nominal evidence to this specific settlement."""
+    expect(damage, kind='damage_settlement', sequence=sequence, source='char_shared',
+           source_instance_uid=301, source_character_uid=104, target='enemy_mixed_demand',
+           target_uid='302', damage_type=1, amount=40, hp_before=50, hp_after=10,
+           real_delta=-40, nominal_amount=40, shield_absorbed=0, settlement_complete=True,
+           mitigation_before=80, mitigation_after=40, cancel_reason=0, killed=False)
+    proof = damage['proof']
+    expect(proof['atomic_hp_pending'], version=1, root_frame_id=cycle, frame_id=cycle)
+    expect(proof['native_modifier_observation'], method='Entity.ApplyModifier', amount=40)
+    expect(proof['target_callback_checkpoint'], method='Unit.OnTakeDamage', returned=True,
+           source=damage['source'], source_character_uid=104, target_uid='302', hp_before=50)
+    expect(commit, kind='atomic_hp_commit', sequence=sequence + 1, amount=0)
+    ledger = commit['proof']['atomic_hp_commit']
+    expect(ledger, version=5, complete=True, root_frame_id=cycle, component_omitted=0)
+    target, = ledger['targets']
+    frame, = ledger['frames']
+    component, = ledger['components']
+    expect(target, target_instance=damage['target_instance'], target_uid='302', verified=True,
+           hp_before=50, hp_after=10, total_hp_debit=40, total_hp_heal=0, total_maxhp_rebase=0,
+           attributed_hp_debit=40, event_bound_hp_debit=40, unattributed_hp_debit=0, unbound_hp_debit=0)
+    expect(frame, frame_id=cycle, parent_frame_id=0, target_index=0, event_sequence=sequence,
+           source=damage['source'], source_character_uid=104, target_uid='302', damage_type=1, hp_loss=40)
+    expect(component, version=2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
+           target_cid=damage['target'], source_instance_uid=301)
+    expect(component['mitigation'], before=80, after=40)
+    expect(component['terminal'], state='alive', finish_sequence=None)
+    nominal = component['nominal']
+    expect(nominal, method='formula_matched_result', amount=40, cancel_reason=0)
+    bits = str(40 << 32)
+    expect(nominal['match'], formula_bits=bits, entry_bits=bits, return_bits=bits,
+           source_instance_uid=301, target_uid='302', damage_type=1)
+
+
+def round_counts(mix, cycles):
+    return {name: cycles * rate // mix['apply'] for name, rate in mix.items()}
+
+
+def callback_counts(options, cycles):
+    if options.get('round_mix'):
+        return round_counts(options['round_mix'], cycles)
+    return dict(apply=cycles, output=cycles, unit=cycles, buff=cycles * options['buff_pairs'],
+                hp=cycles * (1 + options['hp_padding']), final=cycles, calculate=cycles, internal=cycles)
+
+
+def verify_callback_state(data, counts, disable_buff_leaf):
+    outcome = data['outcome']
+    state, leaf = outcome['callback_state'], outcome['buff_leaf']
+    windows = counts['buff']
+    require(not disable_buff_leaf or leaf['available'], 'cannot disable a missing Buff leaf callback')
+    expect(leaf, enabled=leaf['available'] and not disable_buff_leaf)
+    paired = data['report']['buff_leaf_pairs']
+    require(type(paired) is int and 0 <= paired <= windows, 'invalid Buff leaf count')
+    if not leaf['enabled']:
+        require(paired == 0, 'paired callbacks without a Buff leaf')
+    # Born advances epoch once. Only the nested HP writer increments it per
+    # hit. Empty HP roots, non-MaxHP dirty, Internal and GetFinal do not.
+    barriers = ('apply', 'unit', 'output', 'buff', 'calculate', 'no_event', 'factory')
+    delta = counts['apply'] + sum(counts.get(name, 0) for name in barriers)
+    for when, epoch, sequence, opened in (
+            ('before', 1, data['initial_sequence'], 0),
+            ('after', 1 + delta, outcome['sequence'], min(windows, 1_000_000))):
+        snapshot = state[when]
+        expect(snapshot, sequence=sequence, epoch=epoch, active=0, captureCallbacks=0,
+               stacks=0, activeHooks=0, atomicShieldBuffScopes=0,
+               atomic_shield_copy_ready=True, atomic_shield_copy_error=None)
+        expect(snapshot['atomic_shield_copy_diagnostics'], buff_windows=opened,
+               buff_windows_closed=opened, pending_buff_windows=0, execute_windows=0,
+               assign_windows=0, positive_layers=0, linked_layers=0, source_unknown=0,
+               skipped_unowned=0, rejections=0, reasons={}, samples=[])
+
+
+def verify_timing(report, counts):
+    names = {'Entity.ApplyModifier': 'apply', 'Entity.OnAfterOutputDamage': 'output',
+             'Unit.OnTakeDamage': 'unit', 'Buff.OnTakeDamage': 'buff', 'Entity.SetHpInternal': 'hp',
+             'Entity.OnAttributeDirty': 'dirty', 'AttackInfo.GetFinalAtk': 'final',
+             'BattleFormula.CalculateDamage': 'calculate', 'BattleFormula.CalculateDamageInternal': 'internal',
+             'BattleFormula.CalculateDamageNoEvent': 'no_event', 'Modifier.NewDamageModifierAfterCalculate': 'factory'}
+    timing = report['callback_timing']
+    require(timing['qpc_frequency'] > 0 and timing['total_ticks'] > 0, 'empty callback timing')
+    phases = {'entry': Counter(), 'leave': Counter()}
+    ticks = edges = 0
+    for row in timing['rows']:
+        require(type(row['edges']) is int and row['edges'] > 0 and type(row['ticks']) is int
+                and row['ticks'] >= 0, 'invalid timing row')
+        # Both factory overloads have the same production method name.
+        phases[row['phase']][names[row['hook']]] += row['edges']
+        ticks += row['ticks']
+        edges += row['edges']
+    for phase, observed in phases.items():
+        require(observed == Counter(counts), f'callback timing mismatch at {phase}')
+    expect(timing, total_ticks=ticks)
+    expect(report, edges=edges)
+
+
+def verify_round_routes(path, mix):
+    """Check the serialized callback recipe independently of the JS generator."""
+    names = ('apply', 'output', 'unit', 'buff', 'assign', 'calculate', 'no_event',
+             'internal', 'final', 'factory', 'factory', 'hp', 'dirty')
+    routes = json.loads(path.read_bytes())['routes']
+    require(len(routes) == mix['apply'], 'incomplete load cycle')
+    totals = {'entry': Counter(), 'leave': Counter()}
+    for cycle, route in enumerate(routes, 1):
+        for step in route:
+            totals[step['edge']][names[step['hook']]] += 1
+        for edge, counts in totals.items():
+            require(counts == round_counts(mix, cycle), f'unexpected round {edge} counts at hit {cycle}')
+
+
+def verify_result(data, options, *, disable_buff_leaf=False):
+    require(data['options'] == options, 'workload changed during replay')
+    report = data['report']
+    count, every = options['count'], options['pub_every']
+    initial = data['initial_sequence']
+    counts = callback_counts(options, count)
+    edges = 2 * sum(counts.values())
+    last = report['first_ticket'] + edges
+    expect(report, actual_callbacks=True, failure=0, fatal='', producer_error='',
+           cycles=count, edges=edges, planned_hp_edges=2 * (counts['hp'] - count),
+           raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * count,
+           publication_ticks=(count - 1) // every + 1, consumed_bytes=report['captured_bytes'])
+    require(report['captured_bytes'] > 0, 'no queue traffic')
+    require(('callback_timing' in report) == options['measure_callbacks'], 'timing mode mismatch')
+    if options['measure_callbacks']:
+        verify_timing(report, counts)
+    verify_callback_state(data, counts, disable_buff_leaf)
+    if options['pause_ms']:
+        require(report['pause_observed'] and report['catchup_ms'] >= 0, 'pause and recovery not observed')
+    marks = report['publications']
+    skipped = report['publication_skipped_busy']
+    fallback = report['final_sampling_checkpoint']
+    require(0 <= skipped < report['publication_ticks'] and (not fallback or skipped > 0),
+            'unexpected busy count or fallback')
+    require(len(marks) + skipped == report['publication_ticks'] + int(fallback),
+            'missing or duplicated publication')
+    previous = 0
+    observed = 0
+    for mark in marks:
+        cycle = mark['cycle']
+        require(previous < cycle <= count and (cycle == count or cycle % every == 0),
+                'publication outside scheduled root')
+        prefix = 2 * sum(callback_counts(options, cycle).values())
+        expect(mark, ticket=report['first_ticket'] + prefix, sequence=initial + 2 * cycle)
+        require(observed <= mark['requested_ms'] <= mark['observed_ms'] <= report['elapsed_ms'],
+                'overlapping or unordered publications')
+        previous, observed = cycle, mark['observed_ms']
+    require(previous == count and marks[0]['cycle'] == every, 'opening or closing publication missing')
+    if options['deliver']:
+        expect(report['delivery'], through=report['sequence'], acks=len(marks))
+        require(report['delivery']['pages'] >= len(marks), 'delivery pages missing')
+        for index, mark in enumerate(marks):
+            end = marks[index + 1]['requested_ms'] if index + 1 < len(marks) else report['elapsed_ms']
+            require(mark['observed_ms'] <= mark['ack_ms'] <= end, 'out-of-order delivery ACK')
+    outcome = data['outcome']
+    expect(outcome, sequence=report['sequence'], active=0, fatal=None, shieldUnknown=False)
+    if options.get('round_mix'):
+        expect(outcome['mitigation'], formula_scopes=2*count, formula_candidates=2*count,
+               factory_candidates=count, factory_emitted=0, factory_ambiguous=0,
+               apply_missing_candidate=0, apply_ambiguous_candidate=0, unpaired_damage=0)
+    events = outcome['events']
+    require(len(events) == count * 2, 'one settlement and one commit required per hit')
+    for offset in range(0, len(events), 2):
+        cycle = offset // 2 + 1
+        try:
+            verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f'hit {cycle}: {error}') from error
+    return hashlib.sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def compare(receipt, directory):
+    prior = json.loads((directory / 'receipt.json').read_text(encoding='utf-8'))
+    require(prior['status'] == 'PASS', 'comparison run failed')
+    require('callback_state' in prior, 'rerun the baseline with callback state checks')
+    for key in ('options', 'static_tls', 'observed_pages', 'dependency_sha256',
+                'owned_input_sha256', 'event_sha256', 'callback_pairs', 'callback_state'):
+        require(prior[key] == receipt[key], f'comparison mismatch in {key}')
+    toggle = (prior['buff_leaf']['available'] and receipt['buff_leaf']['available']
+              and prior['buff_leaf']['enabled'] != receipt['buff_leaf']['enabled'])
+    if toggle:
+        for key in ('binary_sha256', 'script_without_toggle_sha256'):
+            require(prior[key] == receipt[key], f'Buff toggle changed {key}')
+        enabled = prior if prior['buff_leaf']['enabled'] else receipt
+        require(enabled['report']['buff_leaf_pairs'] > 0, 'comparison did not exercise Buff pairing')
+    return dict(directory=str(directory.resolve()), same_owned_input=True, same_events=True,
+                same_callback_state=True, buff_leaf_toggle=toggle,
+                same_script=prior['script_sha256'] == receipt['script_sha256'])
+
+
+def run(args, options):
+    binary = args.binary.resolve()
+    build_path = binary.parent / 'build-receipt.json'
+    build = json.loads(build_path.read_text(encoding='utf-8'))
+    require(build['returncode'] == 0 and build['binary_sha256'] == sha(binary), 'unverified build')
+    fixture = ROOT / 'tests/capture_demand_engine.cpp'
+    require(any(Path(k).name == fixture.name and v == sha(fixture)
+                for k, v in build['source_sha256'].items()), 'rebuild with current callback driver')
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    script, owned = out / 'mixed.js', out / 'owned-input.json'
+    script.write_text(damage_bundle(args.source_root.resolve(), options,
+                                    disable_buff_leaf=args.disable_buff_leaf), encoding='utf-8')
+    source = script.read_bytes()
+    toggle = DISABLE_BUFF_LEAF.encode()
+    require(source.count(toggle) == int(args.disable_buff_leaf), 'ambiguous Buff toggle')
+    command = [str(binary), str(script), str(owned)]
+    if args.queue_mib:
+        command.append(str(args.queue_mib))
+    receipt = dict(kind='owned_atomic_buff_pressure', status='FAILED', options=options,
+                   command=command, source_root=str(args.source_root.resolve()),
+                   binary_sha256=build['binary_sha256'], build_receipt_sha256=sha(build_path),
+                   static_tls=build['static_tls'], observed_pages=build['observed_pages'],
+                   dependency_sha256=build['dependency_sha256'], script_sha256=sha(script),
+                   script_without_toggle_sha256=hashlib.sha256(source.replace(toggle, b'')).hexdigest(),
+                   callback_pairs=callback_counts(options, options['count']),
+                   tool_sha256={p.name: sha(p) for p in (Path(__file__), fixture,
+                               ROOT / 'tests/capture_demand_engine_bundle.py')})
+    stdout, stderr = out / 'stdout.log', out / 'stderr.log'
+    try:
+        with stdout.open('wb') as output, stderr.open('wb') as errors:
+            result = subprocess.run(command, cwd=ROOT, timeout=110, stdout=output, stderr=errors)
+        receipt['returncode'] = result.returncode
+        if owned.exists():
+            receipt['owned_input_sha256'] = sha(owned)
+        require(result.returncode == 0, stderr.read_text(encoding='utf-8', errors='replace')[-3000:])
+        require(owned.is_file() and owned.stat().st_size > 0, 'missing owned input')
+        if options.get('round_mix'):
+            verify_round_routes(owned, options['round_mix'])
+        data = json.loads(stdout.read_bytes().splitlines()[-1])
+        report = receipt['report'] = data['report']
+        receipt['buff_leaf'] = data['outcome']['buff_leaf']
+        receipt['callback_state'] = data['outcome']['callback_state']
+        receipt['event_sha256'] = verify_result(data, options, disable_buff_leaf=args.disable_buff_leaf)
+        if args.compare:
+            receipt['comparison'] = compare(receipt, args.compare)
+        receipt['status'] = 'PASS'
+    except Exception as error:
+        receipt['error'] = str(error)
+        raise
+    finally:
+        (out / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
+    summary = {key: value for key, value in report.items() if key not in ('samples', 'publications', 'callback_timing')}
+    if args.measure_callbacks:
+        timing = report['callback_timing']
+        summary['callback_ms'] = 1000 * timing['total_ticks'] / timing['qpc_frequency']
+    print(json.dumps(dict(status='PASS', output=str(out), report=summary,
+                          publication_count=len(report['publications']),
+                          comparison=receipt.get('comparison'))))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--source-root', type=Path, default=ROOT)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--compare', type=Path, help='require identical owned input and event digests')
+    parser.add_argument('--callbacks', action='store_true', help='real enter/leave callbacks (always enabled)')
+    parser.add_argument('--disable-buff-leaf', action='store_true', help='remove only the prepared Buff leaf callback')
+    parser.add_argument('--measure-callbacks', action='store_true', help='time each actual callback with QPC')
+    parser.add_argument('--count', type=int, help='hits (default 2214 or 1026 for R14)')
+    parser.add_argument('--rate', type=int, help='hits/s (default 738 or 342 for R14), 0 for unpaced final-only')
+    parser.add_argument('--buff-pairs', type=int, help='extra Buff pairs per hit (default 13)')
+    parser.add_argument('--hp-padding', type=int, help='empty HP pairs per hit (default 6)')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--control', action='store_true', help='replace all extra Buff pairs with empty HP pairs')
+    group.add_argument('--r14-mix', action='store_true', help='approximate dev.37 R14-heavy callback rates')
+    group.add_argument('--r15-mix', action='store_true', help='approximate dev.37 R15 early callback rates')
+    parser.add_argument('--pub-every', type=int, help='request publication every N hits (default final only)')
+    parser.add_argument('--pause-ms', type=int, default=0)
+    parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
+    parser.add_argument('--queue-mib', type=int, default=1024,
+                        help='production elastic queue and 256 KiB VM stack, or 0 for legacy test capacity')
+    parser.add_argument('--pause-at-ms', type=int, default=1000)
+    args = parser.parse_args()
+    mix = R14_MIX if args.r14_mix else R15_MIX if args.r15_mix else None
+    if mix and (args.buff_pairs is not None or args.hp_padding is not None):
+        parser.error('a round profile schedules its own Buff and HP pairs')
+    if args.count is None:
+        args.count = 3 * mix['apply'] if mix else 2214
+    if args.rate is None:
+        args.rate = mix['apply'] if mix else 738
+    if args.buff_pairs is None:
+        args.buff_pairs = 0 if mix else 13
+    if args.hp_padding is None:
+        args.hp_padding = 0 if mix else 6
+    if args.pub_every is None:
+        args.pub_every = args.count
+    if not (1 <= args.pub_every <= args.count <= 1_000_000 and 0 <= args.rate <= 30000):
+        parser.error('need 1 <= pub-every <= count <= 1000000 and 0 <= rate <= 30000')
+    if not args.rate and args.pub_every < args.count:
+        parser.error('periodic publication needs paced input')
+    if not (0 <= args.pause_ms <= 7000 and args.pause_at_ms >= 0):
+        parser.error('pause must start at or after zero and last at most 7000 ms')
+    if args.queue_mib and not 512 <= args.queue_mib <= 2048:
+        parser.error('queue-mib must be 0 or within 512..2048')
+    if not (0 <= args.buff_pairs <= 100 and 0 <= args.hp_padding <= 100):
+        parser.error('Buff and HP padding must each be in 0..100')
+    if args.control:
+        args.hp_padding += args.buff_pairs
+        args.buff_pairs = 0
+        if args.hp_padding > 100:
+            parser.error('control exceeds 100 empty HP pairs')
+    options = dict(count=args.count, rate=args.rate, pub_every=args.pub_every, route=0,
+                   callbacks=True, measure_callbacks=args.measure_callbacks, queue_mib=args.queue_mib,
+                   atomic_pressure=True, buff_pairs=args.buff_pairs, deliver=args.deliver,
+                   hp_padding=args.hp_padding, pause_ms=args.pause_ms, pause_at_ms=args.pause_at_ms)
+    if mix:
+        options.update(route=-1, route_count=mix['apply'], round_mix=mix)
+    run(args, options)
+
+
+if __name__ == '__main__':
+    main()

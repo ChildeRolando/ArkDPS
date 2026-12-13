@@ -11,6 +11,10 @@ static bool demand_timed_read(void* user,std::uintptr_t at,void* out,std::size_t
 }
 static std::vector<std::vector<DemandStep>> demand_routes;
 static std::string demand_input_path;
+template<class T> static auto leaf_count(const T& r,int)->decltype(r.buff_leaf_pairs){return r.buff_leaf_pairs;}
+template<class T> static std::uint64_t leaf_count(const T&,...){return 0;}
+template<class T> static auto bind_leaf(T& h,JSContext* c,int)->decltype(h.bind_buff_leaf(c)){h.bind_buff_leaf(c);}
+template<class T> static void bind_leaf(T&,JSContext*,...){}
 static JSValue demand_configure(JSContext* c,JSValueConst,int n,JSValueConst* args){return guarded(c,[&]{
  if(n!=4||!fixture_configured)throw std::runtime_error("damage setup arity");auto j=J::parse(string(c,args[0]));auto& r=state();
  if(!demand_input_path.empty())std::ofstream(demand_input_path)<<J{{"routes",j.at("routes")},{"ranges",j.at("ranges")}}.dump();
@@ -19,7 +23,7 @@ static JSValue demand_configure(JSContext* c,JSValueConst,int n,JSValueConst* ar
  if(first<65536||last<=first||last-first>64*1024*1024)throw std::runtime_error("damage owned mapping bounds");
  if(VirtualAlloc(reinterpret_cast<void*>(first),last-first,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)!=reinterpret_cast<void*>(first))throw std::runtime_error("damage fixed owned mapping unavailable");
  for(const auto& part:regions)std::memcpy(reinterpret_cast<void*>(part.address),part.data.data(),part.data.size());
- for(unsigned i=0;i<j.at("plans").size();++i){const auto& p=j.at("plans")[i];auto h=std::make_unique<Hook>();h->capture_plan=compile_plan(p,plan_address(p.at("address")));r.configurations.intern(h->capture_plan);h->callbacks=JS_GetPropertyUint32(c,args[1],i);h->timing_name=p.at("name");h->timing_id=static_cast<unsigned>(r.hooks.size());r.hooks.push_back(std::move(h));}
+ for(unsigned i=0;i<j.at("plans").size();++i){const auto& p=j.at("plans")[i];auto h=std::make_unique<Hook>();h->capture_plan=compile_plan(p,plan_address(p.at("address")));r.configurations.intern(h->capture_plan);h->callbacks=JS_GetPropertyUint32(c,args[1],i);bind_leaf(*h,c,0);h->timing_name=p.at("name");h->timing_id=static_cast<unsigned>(r.hooks.size());r.hooks.push_back(std::move(h));}
  for(const auto& route:j.at("routes")){std::vector<DemandStep> steps;for(const auto& v:route){DemandStep s{};s.hook=v.at("hook").get<unsigned>()+1;s.leave=v.at("edge")=="leave";if(v.contains("args"))for(unsigned i=0;i<v.at("args").size();++i)s.args[i]=plan_address(v.at("args")[i]);if(v.contains("return_value"))s.result=plan_address(v.at("return_value"));for(const auto& w:v.value("writes",J::array()))s.writes.push_back({plan_address(w.at("address")),plan_address(w.at("value")),w.at("bytes").get<unsigned>()});steps.push_back(s);}demand_routes.push_back(std::move(steps));}
  auto g=JS_GetGlobalObject(c);r.replay_dispatch=JS_GetPropertyStr(c,g,"__arkdpsReplayDispatch");r.replay_batch=JS_GetPropertyStr(c,g,"__arkdpsReplayBatch");r.materialization_count=JS_GetPropertyStr(c,g,"__arkdpsReplayMaterializationCount");r.publication_publish=JS_GetPropertyStr(c,g,"__arkdpsPublishClosedRecord");JS_FreeValue(c,g);r.prefix_projection=JS_DupValue(c,args[2]);r.graph_retire=JS_DupValue(c,args[3]);r.initialized=true;
  return JS_UNDEFINED;
@@ -28,7 +32,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  if(n!=1)throw std::runtime_error("damage run arity");const auto options=J::parse(string(c,args[0]));auto& r=state();
  const unsigned count=options.at("count").get<unsigned>(),rate=options.value("rate",0u),pause_at=options.value("pause_at_ms",1000u),pause_ms=options.value("pause_ms",0u),pub_every=options.value("pub_every",100u);
  const bool profile=options.value("profile",false);std::vector<std::array<DemandTiming,2>> timings(r.hooks.size());std::uint32_t random=0x9e3779b9;std::uint64_t drain_ticks=0,drain_calls=0,drain_busy_ticks=0,drain_idle_ticks=0;
- if(!count||count>1000000||rate>30000||pause_ms>1000||!pub_every)throw std::runtime_error("damage workload bounds");
+ if(!count||count>1000000||rate>30000||pause_ms>7000||!pub_every)throw std::runtime_error("damage workload bounds");
  const auto burst=options.value("burst_rate",0u),burst_ms=options.value("burst_ms",0u);
  const auto burst_at=std::uint64_t(rate)*pause_at/1000,burst_count=std::uint64_t(burst)*burst_ms/1000;
  if(burst || burst_ms) {
@@ -43,16 +47,52 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  };
  std::uint64_t burst_start_bytes=0,burst_end_bytes=0;
  double burst_start_ms=0,burst_end_ms=0;
- // Optional end-to-end producer mode. A single final publication keeps
- // the request deterministic while the worker drains concurrently.
+ // One final publication by default. With periodic requests the producer
+ // never waits for replay. A busy tick cannot supersede an in-flight mark.
  const bool callbacks=options.value("callbacks",false);
+ const bool measure_callbacks=callbacks&&options.value("measure_callbacks",false);
+ const bool periodic=callbacks && pub_every<count;
  if(callbacks) {
-    if(profile || pub_every<count)throw std::runtime_error("actual callbacks require one final publication and no synthetic profiling");
+    if(profile || (periodic && (!rate || !r.sampling_plan)))
+        throw std::runtime_error("actual callbacks require no profiling and periodic mode needs pacing and sampling");
     r.lanes->enabled.store(true);
  }
  std::atomic<bool> done{false},release{false},abort{false};std::atomic<Lane*> used{nullptr};std::string producer_error;
  std::uint64_t reads=0,read_bytes=0,abi_reads=0,packed_bytes=0,cycles=0,edges=0,peak_lag=0;double produce_ms=0,catchup=-1;
  const auto first=r.lanes->reserved.load();const auto started=std::chrono::steady_clock::now();
+ const auto elapsed_ms=[&]{return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();};
+ // Only the producer posts a request. The worker clears outstanding after
+ // recording the verified ticket and sequence, transferring the slot back.
+ std::atomic<std::uint64_t> outstanding{0};
+ unsigned requested_cycle=0,skipped_busy=0;
+ double requested_ms=0;
+ bool final_busy=false;
+ J publications=J::array();
+ const auto observe_publication=[&]{
+    const auto ticket=outstanding.load();
+    if(!ticket || r.published_ticket<ticket)return;
+    if(r.published_ticket!=ticket || r.published_ticket>r.closed_ticket || r.closed_ticket>r.processed_ticket
+            || r.lanes->pending_publication.load() || r.lanes->publication_claim.load())
+        throw std::runtime_error("publication did not close its exact requested prefix");
+    publications.push_back({{"cycle",requested_cycle},{"ticket",ticket},{"sequence",r.published_sequence},
+                            {"requested_ms",requested_ms},{"observed_ms",elapsed_ms()}});
+    if(options.value("deliver",false)){
+        auto global=JS_GetGlobalObject(c);
+        auto deliver=JS_GetPropertyStr(c,global,"__ownedDemandDeliver");
+        JS_FreeValue(c,global);
+        if(!JS_IsFunction(c,deliver))throw std::runtime_error("missing delivery driver");
+        JSValue argument=JS_NewFloat64(c,static_cast<double>(r.published_sequence));
+        if(r.replay_active)throw std::runtime_error("overlapping delivery");
+        r.replay_active=true;
+        const auto reply=JS_Call(c,deliver,JS_UNDEFINED,1,&argument);
+        r.replay_active=false;
+        JS_FreeValue(c,deliver);JS_FreeValue(c,argument);
+        if(JS_IsException(reply))throw std::runtime_error("owned delivery failed: "+exception(c));
+        JS_FreeValue(c,reply);
+        publications.back()["ack_ms"]=elapsed_ms();
+    }
+    outstanding.store(0);
+ };
  auto produce=[&]{auto* lane=r.lanes->current();used.store(lane);try{if(!lane)throw std::runtime_error("damage lane missing");
  for(unsigned cycle=0;cycle<count&&!abort.load()&&!r.lanes->failure.load();++cycle){
   if(rate)std::this_thread::sleep_until(started+std::chrono::nanoseconds(offset_ns(cycle)));
@@ -70,14 +110,25 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
    if(callbacks) {
     if(step.leave) {
         if(!lane->depth || lane->calls[lane->depth-1].hook!=&hook)throw std::runtime_error("actual callback topology");
-        if(cycle+1==count && index+1==route.size()) {
+        if(index+1==route.size() && (cycle+1==count || (periodic && (cycle+1)%pub_every==0))) {
             if(lane->depth!=1)throw std::runtime_error("final callback is not a root");
-            const auto request=r.lanes->reserved.load()+1;
-            r.lanes->minimum_publication_ticket.store(request);
-            r.lanes->pending_publication.store(request);
+            if(outstanding.load()) {
+                ++skipped_busy;
+                final_busy=cycle+1==count;
+            } else {
+                const auto ticket=r.lanes->reserved.load()+1;
+                requested_cycle=cycle+1;
+                requested_ms=elapsed_ms();
+                outstanding.store(ticket);
+                r.lanes->minimum_publication_ticket.store(ticket);
+                r.lanes->publication_attempts.store(0);
+                r.lanes->pending_publication.store(ticket);
+            }
         }
         ReturnFrame frame{};frame.rax=step.result;
+        const auto start=measure_callbacks?ticks_now():0;
         arkdps_on_leave(&frame,1);
+        if(measure_callbacks){const auto duration=ticks_now()-start;auto& t=timings[step.hook][1];++t.samples;t.callback+=duration;}
     } else {
         std::array<std::uint64_t,17> stack{};
         stack[0]=0x1234;
@@ -85,7 +136,9 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
         EntryFrame frame{};
         frame.stack=reinterpret_cast<std::uintptr_t>(stack.data());
         frame.rcx=step.args[0];frame.rdx=step.args[1];frame.r8=step.args[2];frame.r9=step.args[3];
+        const auto start=measure_callbacks?ticks_now():0;
         arkdps_on_enter(&hook,&frame);
+        if(measure_callbacks){const auto duration=ticks_now()-start;auto& t=timings[step.hook][0];++t.samples;t.callback+=duration;}
         if(frame.return_target!=1)throw std::runtime_error("actual entry not admitted");
     }
     if(r.lanes->failure.load())throw std::runtime_error("actual callback failure");
@@ -119,29 +172,69 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  try{while(!done.load()||r.processed_ticket<r.lanes->reserved.load()){
   const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();if(ms>90000){abort.store(true);break;}
   const bool paused=pause_ms&&ms>=pause_at&&ms<pause_at+pause_ms;if(paused){paused_once=true;std::this_thread::sleep_for(std::chrono::milliseconds(1));}else{const auto begin=profile?ticks_now():0,processed_before=r.processed_ticket;drain_captures();if(profile){const auto elapsed=ticks_now()-begin;drain_ticks+=elapsed;++drain_calls;if(r.processed_ticket>processed_before)drain_busy_ticks+=elapsed;else drain_idle_ticks+=elapsed;}}
+  if(callbacks)observe_publication();
   const auto raw=r.lanes->reserved.load();peak_lag=(std::max)(peak_lag,raw-r.processed_ticket);const auto after_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();if(paused_once&&after_ms>=pause_at+pause_ms&&catchup<0&&raw==r.processed_ticket)catchup=after_ms-pause_at-pause_ms;
   if(ms>=next){samples.push_back({{"ms",ms},{"raw",raw},{"processed",r.processed_ticket},{"closed",r.closed_ticket},{"published",r.published_ticket}});next=ms+50;}
   if(r.lanes->failure.load()||!r.fatal.empty()){abort.store(true);break;}if(!paused&&raw==r.processed_ticket)std::this_thread::yield();
  }}catch(...){abort.store(true);release.store(true);producer.join();throw;}
  abort.store(true);while(!done.load())std::this_thread::yield();const auto* lane=used.load();const auto peak_bytes=lane?lane->submitted.peak_bytes.load():0,peak_records=lane?lane->submitted.peak_records.load():0;release.store(true);producer.join();
+ // A busy last tick has no later root to carry a request. Take a separate
+ // fresh observation after drain. This adds no producer edge or game event.
+ if(final_busy && !outstanding.load() && !r.lanes->failure.load() && r.fatal.empty() && producer_error.empty()) {
+    const auto ticket=r.lanes->reserved.load();
+    if(r.processed_ticket!=ticket || r.closed_ticket!=ticket || r.active.load())
+        throw std::runtime_error("final sample needs a fully drained closed prefix");
+    requested_cycle=count;
+    requested_ms=elapsed_ms();
+    outstanding.store(ticket);
+    r.sample_kind="fresh";
+    r.sample_request=ticket;
+    r.sample_mode_epoch=r.capture_mode_epoch.load();
+    if(!arkdps::sample_checkpoint(r,ticket) || r.completed_sample_request!=ticket || r.completed_sample_token.empty())
+        throw std::runtime_error("final sampling checkpoint failed: "+r.sampling_retry_reason);
+    observe_publication();
+ }
  J report{{"cycles",cycles},{"edges",edges},{"first_ticket",first},{"raw",r.lanes->reserved.load()},{"processed",r.processed_ticket},{"closed",r.closed_ticket},{"published",r.published_ticket},{"sequence",r.published_sequence},{"failure",r.lanes->failure.load()},{"fatal",r.fatal},{"producer_error",producer_error},{"capture_reads",reads},{"capture_read_bytes",read_bytes},{"abi_reads",abi_reads},{"packed_bytes",packed_bytes},{"planned_hp_edges",r.planned_hp_edges},{"produce_ms",produce_ms},{"elapsed_ms",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()},{"peak_lag_edges",peak_lag},{"peak_records",peak_records},{"peak_bytes",peak_bytes},{"pause_observed",paused_once},{"catchup_ms",catchup},{"samples",samples}};
  if(callbacks) {
     // The callback path has no synthetic per-field counters. Do not
     // mistake the unused counters for a measurement of zero traffic.
     for(auto key:{"capture_reads","capture_read_bytes","abi_reads","packed_bytes"})report.erase(key);
     report["actual_callbacks"]=true;
+    report["buff_leaf_pairs"]=leaf_count(r,0);
+    if(measure_callbacks){
+        LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);
+        J rows=J::array();
+        std::uint64_t total=0;
+        for(unsigned id=0;id<timings.size();++id)for(unsigned edge=0;edge<2;++edge){
+            const auto& t=timings[id][edge];if(!t.samples)continue;
+            rows.push_back({{"hook",r.hooks[id]->timing_name},{"phase",edge?"leave":"entry"},
+                            {"edges",t.samples},{"ticks",t.callback}});
+            total+=t.callback;
+        }
+        report["callback_timing"]={{"qpc_frequency",frequency.QuadPart},{"total_ticks",total},{"rows",rows}};
+    }
+    report["publication_ticks"]=(count-1)/pub_every+1;
+    report["publication_skipped_busy"]=skipped_busy;
+    report["final_sampling_checkpoint"]=final_busy;
+    report["publications"]=std::move(publications);
     if(burst) {
         if(burst_end_ms<=burst_start_ms || burst_end_bytes<=burst_start_bytes)throw std::runtime_error("burst not measured");
         report["burst_ms"]=burst_end_ms-burst_start_ms;
         report["burst_bytes"]=burst_end_bytes-burst_start_bytes;
     }
-    if(r.active.load() || !lane || lane->depth.load() || r.lanes->publication_claim.load()
+    if(r.active.load() || !lane || lane->depth.load() || r.lanes->publication_claim.load() || outstanding.load()
+            || report["publications"].size()+skipped_busy-final_busy!=(count-1)/pub_every+1
             || r.lanes->pending_publication.load() || r.lanes->reserved.load()-first!=edges)
         {
             report.erase("samples");
+            report.erase("publications");
+            report.erase("callback_timing");
+            report["queue_failure"]=arkdps::queue_failure_json(*r.lanes);
+            report["publication_failure"]=r.publication_failure;
             report["active"]=r.active.load();
             report["claim"]=r.lanes->publication_claim.load();
             report["pending"]=r.lanes->pending_publication.load();
+            std::cerr<<report.dump()<<'\n';
             throw std::runtime_error("actual callbacks did not close: "+report.dump());
         }
     report["captured_bytes"]=lane->submitted.bytes.load();
@@ -152,8 +245,15 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  if(profile){LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);J rows=J::array();for(unsigned hook=0;hook<timings.size();++hook)for(unsigned edge=0;edge<2;++edge){const auto& t=timings[hook][edge];if(t.samples)rows.push_back({{"hook",r.hooks[hook]->timing_name},{"hook_id",hook},{"edge",edge?"leave":"enter"},{"samples",t.samples},{"callback_ticks",t.callback},{"capture_ticks",t.capture},{"rpm_ticks",t.rpm},{"queue_ticks",t.enqueuing},{"sampled_native_reads",t.read_calls}});}report["profile"]={{"qpc_frequency",frequency.QuadPart},{"sample_rate","xorshift 1/128 per boundary"},{"producer",rows},{"consumer_drain_ticks",drain_ticks},{"consumer_drain_busy_ticks",drain_busy_ticks},{"consumer_empty_poll_ticks",drain_idle_ticks},{"consumer_drain_calls",drain_calls}};}
  return JS_NewString(c,report.dump().c_str());
 });}
-int main(int argc,char** argv){if(argc<2||argc>3)return 2;if(argc==3)demand_input_path=argv[2];auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;JS_SetMemoryLimit(r.runtime,512*1024*1024);assert(JS_ArkDpsPrepareResourceErrors(c)==0);
- CaptureLanes::Config capacity;capacity.lane_queue={8192,8*1024*1024};capacity.spill={32768,32*1024*1024};r.lanes=std::make_unique<CaptureLanes>(capacity);arkdps::owned_js::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},true,true);auto g=JS_GetGlobalObject(c);
+int main(int argc,char** argv){if(argc<2||argc>4)return 2;if(argc>=3)demand_input_path=argv[2];auto& r=state();r.runtime=JS_NewRuntime();r.context=JS_NewContext(r.runtime);auto* c=r.context;JS_SetMemoryLimit(r.runtime,512*1024*1024);assert(JS_ArkDpsPrepareResourceErrors(c)==0);
+ CaptureLanes::Config capacity;capacity.lane_queue={8192,8*1024*1024};capacity.spill={32768,32*1024*1024};
+ if(argc==4){
+    capacity=CaptureLanes::budget_config(static_cast<unsigned>(std::stoul(argv[3])));
+    JS_SetMaxStackSize(r.runtime,256*1024);
+ }
+ r.lanes=std::make_unique<CaptureLanes>(capacity);arkdps::owned_js::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},true,true);auto g=JS_GetGlobalObject(c);
  for(auto pair:std::array<std::pair<const char*,JSCFunction*>,4>{{{"print",print},{"__monotonicMs",timer},{"__ownedPut",put},{"__sealReadonlyPlans",seal_plans}}})function(c,g,pair.first,pair.second,1);
+ function(c,g,"__nativeSamplingCheckpoint",js_sampling_checkpoint,1);
+ function(c,g,"__ownedConfigureSampler",production_sampling_configure,1);
  function(c,g,"__ownedConfigure",actual_configure,1);function(c,g,"__ownedGraphPublish",actual_graph_publish,2);function(c,g,"__ownedDemandConfigure",demand_configure,4);function(c,g,"__ownedDemandRun",demand_run,1);function(c,g,"__nativeReplayHealthy",js_replay_healthy,0);function(c,g,"__nativeActive",js_active,0);function(c,g,"__pid",js_pid,0);install_controlled_advance(c,g);r.batch_advance=JS_GetPropertyStr(c,g,"__nativeBoundedReplayAdvance");JS_FreeValue(c,g);
  std::ifstream stream(argv[1]);std::string source((std::istreambuf_iterator<char>(stream)),{});auto result=JS_Eval(c,source.data(),source.size(),"actual-mixed-damage.js",JS_EVAL_TYPE_GLOBAL);if(JS_IsException(result)){std::cerr<<exception(c)<<'\n';return 1;}JS_FreeValue(c,result);return 0;}

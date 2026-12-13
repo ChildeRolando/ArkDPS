@@ -3,9 +3,36 @@ from pathlib import Path
 import argparse,json
 from production_hp_actual_engine_bundle import engine_bundle,ROOT
 
-def damage_bundle(source_root=ROOT,options=None):
+DISABLE_BUFF_LEAF = 'delete hooks[3].arkdpsBuffLeaf;'
+
+
+def _atomic_pressure_world(text):
+    """Enable v8 capability 5 before the shared world prepares its metadata."""
+    substitutions = (
+        ('fixtureOptions:{roundResetMethod:true',
+         'fixtureOptions:{shieldExecute:true,researchHpReference:false,roundResetMethod:true'),
+        ('globals:{arkdpsNativePcEventLayout:pcLayout}',
+         'globals:{arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,'
+         'arkdpsAtomicNominalResult:true,arkdpsNativePcEventLayout:pcLayout}'),
+        ('found:setupFound,clock,skillF,mitigationMethods,skillCastStateMethods',
+         'found:setupFound,clock,skillF,mitigationMethods,skillCastStateMethods,'
+         'atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,'
+         'atomic_nominal_result:atomicNominalResult'),
+    )
+    for marker, replacement in substitutions:
+        if text.count(marker) != 1:
+            raise ValueError(f'Unexpected pressure fixture setup at {marker}')
+        text = text.replace(marker, replacement)
+    return text
+
+
+def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
     options=options or {'count':5,'pub_every':1}
+    if disable_buff_leaf and not options.get('atomic_pressure'):
+        raise ValueError('Buff leaf comparison requires an atomic pressure workload')
     text=engine_bundle(count=1,source_root=source_root,light=True).split('\n__ownedSetCallbacks(setter,sourcePrefix,')[0]
+    if options.get('atomic_pressure'):
+        text = _atomic_pressure_world(text)
     # The HP helper carries diagnostic counters/timers. Ordinary mixed gates
     # must execute the real callbacks without those measurement wrappers.
     skipped=['if(true){const originalNativeCall=','if(true){const originalArguments=']
@@ -37,6 +64,8 @@ const demandShieldMod=f.modifier(f.ptr(0),demandTarget,40,0,1);f.write(demandShi
 const methods=f.context.syntheticMitigationPlan;
 const hookIds=[0,1,3,5,6,7,8,9,10,11,12,13];
 const hooks=[f.callback('ApplyModifier',f.entity),f.callback('OnAfterOutputDamage',f.entity),f.callback('OnTakeDamage',f.unitClass),f.callback('OnTakeDamage',f.buffClass),f.callback('_AssignDynamicVar',f.blockDamage),f.hookAt(methods.outer),f.hookAt(methods.noEvent),f.hookAt(methods.internal),f.hookAt(methods.final),...methods.factories.map(p=>f.hookAt(p)),setter];
+const mix=OPTIONS_OBJECT.round_mix;
+if(mix){hookIds.push(14);hooks.push(dirty);}
 const addresses=hooks.map((_,i)=>hookIds[i]===11||hookIds[i]===12?meta.factory_addresses[hookIds[i]-11]:'0x'+(0x9100+i*16).toString(16));
 for(let i=0;i<hooks.length;i++){if(hookIds[i]!==13){f.context.demandHook=hooks[i];f.context.demandAddress=f.ptr(addresses[i]);f.vm.runInContext('prepareNativeCaptureHook(demandAddress,demandHook)',f.context);}assertion(hooks[i].arkdpsCaptureContract.complete,'mixed actual contract incomplete '+i);}
 const w=(at,value,bytes=8)=>({address:at.toString(),value:'0x'+__arkdpsUnsigned64(BigInt(value)).toString(16),bytes});
@@ -61,6 +90,60 @@ routes.push([...formula(),en(0,A,[...reset,w(demandMod.add(0x48),-30n<<32n)]),en
  en(5,[demandBuff,demandMod],[w(demandBuff.add(0x18),demandTarget.value),w(demandArray.add(0x28),floatBits(15),4)]),
  en(6,[f.ptr(0),demandBB,demandMod,f.ptr(0),f.ptr(10n<<32n)]),lv(6,0n,[w(demandArray.add(0x28),floatBits(5),4)]),lv(5),
  en(13,[demandTarget]),lv(13,0n,[w(demandTarget.add(0x40),20n<<32n)]),lv(3),en(1,O),lv(1),lv(0)]);
+if(OPTIONS_OBJECT.atomic_pressure){
+ assertion(OPTIONS_OBJECT.callbacks && OPTIONS_OBJECT.route===(mix?-1:0),'pressure requires actual formula callbacks');
+ assertion(meta.atomic_shield_copy && !meta.atomic_shield_total && meta.atomic_nominal_result,'v8 capability 5');
+ assertion.equal(hooks[3].arkdpsCaptureContract.buff_identity_demand,1,'Buff identity on demand');
+ f.write(demandBuff.add(0xb8),demandBB);f.write(demandBuff.add(0x218),345);
+ // Keep every extra Buff pair inside Unit.OnTakeDamage before the HP write.
+ const addBuffPairs=(route,pairs)=>{
+  assertion(Number.isInteger(pairs)&&pairs>=0&&pairs<=100,'owned Buff pair budget');
+  const hp=route.findIndex(step=>step.hook===hookIds.indexOf(13));
+  assertion(hp>0 && route[hp-1].hook===hookIds.indexOf(3),'Unit callback must enclose HP');
+  route.splice(hp,0,...Array.from({length:pairs},()=>[en(5,[demandBuff,demandMod]),lv(5)]).flat());
+ };
+ if(!mix)addBuffPairs(routes[0],OPTIONS_OBJECT.buff_pairs);
+ else{
+  // One owned second of aggregate counts. This is not the observed call order.
+  // The unowned result goes through a factory. The later direct formula is
+  // authoritative for this hit and must still supply the same nominal bits.
+  const amount=f.ptr(40n<<32n);
+  const factoryTail=[f.ptr(1),f.ptr(0),demandSource,demandTarget,f.ptr(0),f.ptr(80n<<32n)];
+  const factory=[demandMod,amount,...factoryTail],overload=[demandMod,amount,amount,...factoryTail];
+  const miss=[demandTarget,demandTarget,f.ptr(0),f.ptr(0),demandAttack];
+  const missNoEvent=[demandTarget,demandTarget,demandAttack];
+  const attackValue=[en(10,final),lv(10,80n<<32n)];
+  routes.length=0;
+  for(let i=0;i<mix.apply;i++){
+   const quota=rate=>Math.floor((i+1)*rate/mix.apply)-Math.floor(i*rate/mix.apply);
+   const hit=[...formula(),...settle(3)];
+   addBuffPairs(hit,quota(mix.buff));
+   const route=[];
+   for(let j=1;j<quota(mix.hp);j++)route.push(en(13,[demandTarget]),lv(13));
+   // Non-MaxHP notifications do not manufacture a health adjustment.
+   for(let j=0;j<quota(mix.dirty);j++)route.push(en(14,[demandTarget,f.ptr(1),f.ptr(0)]),lv(14));
+   // A rejected self-target calculation still crosses the full callback
+   // boundary. Keep its borrowed attack and NoEvent inside that scope.
+   const internal=quota(mix.internal)>1,noEvent=quota(mix.no_event)>1;
+   const missed=quota(mix.calculate)>1;
+   if(missed)route.push(en(7,miss));
+   if(noEvent)route.push(en(8,missNoEvent));
+   if(internal)route.push(en(9,inner));
+   if(quota(mix.final)>2)route.push(...attackValue);
+   if(internal)route.push(lv(9));
+   if(noEvent)route.push(lv(8));
+   if(missed)route.push(lv(7));
+   if(quota(mix.calculate)>2)route.push(en(7,miss),lv(7));
+   if(quota(mix.final)>3)route.push(...attackValue);
+   route.push(en(8,[demandTarget,f.ptr(0),demandAttack]),...attackValue,lv(8,40n<<32n));
+   // The seven-argument wrapper can delegate to its eight-argument overload.
+   route.push(en(11,factory,[w(demandMod.add(0x88),40n<<32n)]));
+   if(quota(mix.factory)>1)route.push(en(12,overload),lv(12));
+   route.push(lv(11));
+   routes.push([...route,...hit]);
+  }
+ }
+}
 const hpPadding=OPTIONS_OBJECT.hp_padding??0;assertion(Number.isInteger(hpPadding)&&hpPadding>=0&&hpPadding<=100,'owned HP padding budget');
 if(hpPadding)for(const route of routes)route.unshift(...Array.from({length:hpPadding},()=>[en(13,[demandTarget]),lv(13)]).flat());
 // Serialize the same owned fixture's explicit cells. Keep scalar Boolean widths.
@@ -73,23 +156,76 @@ for(const [key,value]of f.ownedMemory){const at=BigInt(key);let bytes;
 for(const [at,value]of memory){const [b,off]=demandBlock(at);b[off]=value;}
 const demandRanges=[];for(const [address,bytes]of [...blocks].sort((a,b)=>BigInt(a[0])<BigInt(b[0])?-1:1)){const last=demandRanges.at(-1);if(last&&BigInt(last.address)+BigInt(last.bytes.length)===BigInt(address))last.bytes.push(...bytes);else demandRanges.push({address,bytes:[...bytes]});}
 const setup={plans:hooks.map(h=>h.arkdpsCaptureContract),routes,ranges:demandRanges};
+const buffLeafAvailable=typeof hooks[3].arkdpsBuffLeaf==='function';
+BUFF_LEAF_SWITCH
+const buffLeafEnabled=typeof hooks[3].arkdpsBuffLeaf==='function';
 let demandJournalMs=0,demandJournalCalls=0;if(OPTIONS_OBJECT.profile){const originalJournal=globalThis.__arkdpsPublishClosedRecord;globalThis.__arkdpsPublishClosedRecord=function(...args){const start=__monotonicMs();try{return originalJournal.apply(this,args);}finally{demandJournalMs+=__monotonicMs()-start;demandJournalCalls++;}};}
 __ownedDemandConfigure(JSON.stringify(setup),hooks,sourcePrefix,f.vm.runInContext('__arkdpsRetireCaptureGraphs',f.context));
+if(OPTIONS_OBJECT.callbacks && OPTIONS_OBJECT.pub_every<OPTIONS_OBJECT.count){
+ __ownedConfigureSampler(JSON.stringify(f.vm.runInContext('nativeSamplingCapturePlan(wireMeta,caps)',f.context)));
+}
+// Snapshot outside the measured callback interval. The quality helper copies
+// nested reasons and samples so the closing state cannot mutate the opening.
+const callbackState=()=>f.vm.runInContext('({sequence,epoch,active,captureCallbacks,stacks:stacks.size,activeHooks:activeHooks.size,atomicShieldBuffScopes:atomicShieldBuffScopes.size,...atomicShieldCopyQuality()})',f.context);
+const opening=OPTIONS_OBJECT.atomic_pressure?callbackState():null;
+// A local consumer. Exercise the real bounded journal, wire serialization,
+// served watermark, producer ACK and certificate retirement. Save what was
+// delivered so verification never re-reads an acknowledged queue prefix.
+const received=[],delivery={pages:0,acks:0,through:0};
+if(OPTIONS_OBJECT.deliver)globalThis.__ownedDemandDeliver=sequence=>{
+ const mark=__arkdpsPublicationRequest({operation:'mark'});
+ assertion(!mark.error&&!mark.retry&&mark.sequence===sequence,'unavailable delivery mark');
+ const token=mark.native_publication.token;
+ let after=delivery.through;
+ while(after<sequence){
+  const through=Math.min(sequence,after+512);
+  const command={operation:'read',publication_token:token,after,through,bounded_read_version:1};
+  const page=JSON.parse(JSON.stringify(__arkdpsPublicationRequest(command,true)));
+  assertion(!page.error&&!page.retry&&page.after===after&&page.through>after&&page.through<=through&&
+   page.native_publication.token===token&&page.events.length===page.through-after,'invalid delivery page');
+  for(const event of page.events){
+   assertion.equal(event.sequence,++after,'non-contiguous delivery');
+   received.push(event);
+  }
+  delivery.pages++;
+ }
+ const ack=__arkdpsPublicationRequest({operation:'ack',sequence});
+ assertion(!ack.error&&ack.acknowledged===sequence&&__arkdpsPublicationJournal.acknowledged===sequence,
+  'incomplete delivery ACK');
+ __arkdpsRetirePublishedPrefix(sequence);
+ delivery.acks++;delivery.through=sequence;
+};
 const before=f.vm.runInContext('sequence',f.context),report=JSON.parse(__ownedDemandRun(OPTIONS));
+const closing=opening?callbackState():null;
 const outcome=f.vm.runInContext('({active,fatal,sequence,events:queue.slice(),mitigation:mitigationDiagnostics(),damage:damageSettlementQuality(),shieldUnknown})',f.context);
+if(OPTIONS_OBJECT.deliver){
+ assertion(!outcome.events.length&&received.length===outcome.sequence,'unacknowledged or missing events');
+ outcome.events=received;report.delivery=delivery;
+}
+if(opening){
+ outcome.callback_state={before:opening,after:closing};
+ outcome.buff_leaf={available:buffLeafAvailable,enabled:buffLeafEnabled};
+}
 outcome.events=outcome.events.filter(event=>event.sequence>before);
 print(JSON.stringify({kind:'actual_mixed_damage_formula_buff',producer_reader:'capture_read/ReadProcessMemory(GetCurrentProcess)',options:OPTIONS_OBJECT,report,outcome,source_profile:OPTIONS_OBJECT.profile?{scope_ms:scopeMs,scope_inside_publication_ms:scopeInPubMs,prefix_ms:prefixMs,journal_ms:demandJournalMs,journal_calls:demandJournalCalls}:null,scope_fields:scope.fields.length,publication_fields:publication.chunks.reduce((n,c)=>n+c.fields.length,0),excluded:['Game','detours','assembly ingress','IPC','FPS'],initial_sequence:before}));
 assertion.equal(report.failure,0,'native transport must remain healthy');assertion.equal(report.fatal,'');assertion.equal(report.producer_error,'');assertion.equal(report.cycles,OPTIONS_OBJECT.count);assertion.equal(report.raw,report.processed);assertion.equal(report.raw,report.closed);assertion.equal(report.raw,report.published,'final publication retained');
 assertion.equal(outcome.active,0);assertion.equal(outcome.fatal,null);assertion.equal(outcome.damage.enemy_damage_unknown,false);assertion.equal(outcome.shieldUnknown,false);
-const expected={damage:0,shield:0,factory:0,numeric:0};for(let cycle=0;cycle<OPTIONS_OBJECT.count;cycle++){const route=OPTIONS_OBJECT.route>=0?OPTIONS_OBJECT.route:cycle%(OPTIONS_OBJECT.route_count??5);if(route===2)expected.shield++;else{expected.damage++;if(route===3||route===4)expected.factory++;if(route===5)expected.numeric++;}}
+const expected={damage:0,shield:0,factory:0,numeric:0};for(let cycle=0;cycle<OPTIONS_OBJECT.count;cycle++){const route=mix?0:OPTIONS_OBJECT.route>=0?OPTIONS_OBJECT.route:cycle%(OPTIONS_OBJECT.route_count??5);if(route===2)expected.shield++;else{expected.damage++;if(route===3||route===4)expected.factory++;if(route===5)expected.numeric++;}}
 const damage=outcome.events.filter(e=>e.kind==='damage_settlement'),shield=outcome.events.filter(e=>e.kind==='shield_absorbed');
 assertion.equal(damage.length,expected.damage,'nonzero complete damage settlements');assertion.equal(shield.length,expected.shield,'nonzero numeric shield events');
 for(const event of damage){const numeric=event.shield_absorbed===10;assertion.equal(event.amount,numeric?30:40);assertion.equal(event.hp_before,50);assertion.equal(event.hp_after,numeric?20:10);assertion.equal(event.nominal_amount,40);assertion.equal(event.settlement_complete,true);assertion.equal(event.mitigation_before,80);assertion.equal(event.mitigation_after,40);}
 assertion.equal(damage.filter(event=>event.shield_absorbed===10).length,expected.numeric,'numeric parent absorption certificate');
 for(const event of shield){assertion.equal(event.amount,10);assertion.equal(event.proof.before,15);assertion.equal(event.proof.after,5);assertion.equal(event.proof.incoming,40);}
-assertion.equal(outcome.mitigation.formula_candidates,expected.damage);assertion.equal(outcome.mitigation.emitted,expected.damage);assertion.equal(outcome.mitigation.factory_candidates,expected.factory);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
+const commitCount=OPTIONS_OBJECT.atomic_pressure?expected.damage:0;
+if(OPTIONS_OBJECT.atomic_pressure){
+ assertion.equal(outcome.events.filter(e=>e.kind==='atomic_hp_commit').length,commitCount);
+ assertion.equal(outcome.events.length,damage.length+commitCount);
+}
+const extraFactories=mix?expected.damage:0;
+assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories);assertion.equal(outcome.mitigation.emitted,expected.damage+commitCount);assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
 if(hpPadding)assertion.equal(report.planned_hp_edges,2*hpPadding*OPTIONS_OBJECT.count,'real native planned omissions only');
 '''
+    tail = tail.replace('BUFF_LEAF_SWITCH', DISABLE_BUFF_LEAF if disable_buff_leaf else '')
     return text+tail.replace('OPTIONS_OBJECT',json.dumps(options)).replace('OPTIONS',json.dumps(json.dumps(options)))
 
 if __name__=='__main__':
