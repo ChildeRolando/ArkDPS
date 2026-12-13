@@ -2655,6 +2655,7 @@ class CollectionWorker:
                     last_sampling_rejection = None
                     last_autochess_scene = object()
                     clock_burst = None
+                    opening_retry = None
                     bundled_observer = self.endpoint == DEFAULT_FRIDA_REMOTE and BUNDLED_SERVER_ARCHIVE.is_file()
                     initial_config, initial_events = self.effective
                     audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events})
@@ -2717,6 +2718,7 @@ class CollectionWorker:
                         return ok, detail
 
                     while not self.stop.is_set():
+                        held, opening_retry = opening_retry, None
                         next_live_read = None
                         clock_retry_delay = None
                         try:
@@ -2926,7 +2928,18 @@ class CollectionWorker:
                             started = time.monotonic()
                             sampling_observation = None
                             try:
-                                sample = self.session.read()
+                                # Reuse only the successful opening on the next
+                                # scheduled attempt. The ordinary 200 ms backoff,
+                                # short-burst deadline and attempt cap still apply.
+                                if (held is not None and clock_retry and not self.stop.is_set()
+                                        and current_revision == self._request_revision == held[0][0]
+                                        and all(a is b for a, b in zip(owner[1:], held[0][1:]))
+                                        and sessions.sequence == held[1] and sessions.state == 'playing'
+                                        and time.perf_counter() <= held[2]):
+                                    with feed.retry_guarded_opening(held[3]):
+                                        sample = self.session.read()
+                                else:
+                                    sample = self.session.read()
                                 finished = time.monotonic()
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
@@ -2967,10 +2980,16 @@ class CollectionWorker:
                                             and getattr(self.session.observer, 'status', None) == ObserverStatus.READY))
                                         and sampling_observation is None
                                         and not self.stop.is_set() and current_revision == self._request_revision
-                                        and _native_clock_busy(exc)
-                                        and clock_burst[2] < NATIVE_BUSY_ATTEMPTS
-                                        and time.perf_counter() + NATIVE_BUSY_REST < clock_burst[1] + NATIVE_BUSY_BUDGET):
-                                    clock_retry_delay = NATIVE_BUSY_REST
+                                        and _native_clock_busy(exc)):
+                                    now_perf = time.perf_counter()
+                                    if (clock_burst[2] < NATIVE_BUSY_ATTEMPTS
+                                            and now_perf + NATIVE_BUSY_REST < clock_burst[1] + NATIVE_BUSY_BUDGET):
+                                        clock_retry_delay = NATIVE_BUSY_REST
+                                    if (native_clock_owner is not None and lifecycle == 'playing'
+                                            and isinstance(exc.__cause__, NativeClockBusy)
+                                            and getattr(exc.__cause__, 'retry_opening', None) is not None):
+                                        expiry = now_perf + (clock_retry_delay or COLLECTION_PERIOD) + COLLECTION_MIN_REST
+                                        opening_retry = owner, consume_sequence, expiry, exc.__cause__.retry_opening
                                 observed_feed, observed_sequence, observed_kind, observed_reason = (
                                     sampling_observation or (None, None, None, None))
                                 current_observation = observed_feed == feed.id and observed_sequence == sessions.sequence

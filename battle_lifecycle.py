@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from metrics import timed
 from collections import deque
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 import math
@@ -767,6 +767,7 @@ class BattleFeed:
         self._pending_scope = None
         self._queue_reset_origin = None
         self._sampling_transaction = None
+        self._retry_opening = None
         self._acquiring_cursor = None
         self._emitted_cursor = None
 
@@ -1012,6 +1013,33 @@ class BattleFeed:
         transaction, self._sampling_transaction = self._sampling_transaction, None
         if transaction is not None:
             transaction['observer'].cancel_sampling_confirmation()
+
+    @contextmanager
+    def retry_guarded_opening(self, retry):
+        """Only the owner's next scheduled read may take the opening once."""
+        self._retry_opening = retry
+        try:
+            yield
+        finally:
+            self._retry_opening = None
+
+    def _guarded_opening_owner(self, collector, observer, mark, capture, previous):
+        # A rejected independent clock owns no sample and no closing request.
+        # Never carry it over a change to the published stream or its scope.
+        if (self.terminal or self._pending_scope is not None or self._queue_reset_origin is not None
+                or capture is None or capture.closed or capture.pending or not previous
+                or not self.autochess_identity or mark.get('native_session') != self.native_session
+                or mark.get('native_stage_id') != self.stage or mark.get('native_battle_state') != 2
+                or any(mark.get(k) != previous.get(k) for k in (
+                    'native_generation', 'native_capture_scope_mode_epoch', 'damage_settlement_scope'))
+                or any(mark['native_autochess_context'].get(k) != v for k, v in self.autochess_identity.items())):
+            return None
+        from native_pc.native_hook_source import NativeHookEventProbe
+        if not isinstance(observer, NativeHookEventProbe) or not observer.can_retry_guarded_opening(mark):
+            return None
+        owner = self._sampling_owner(collector, observer)
+        if owner is not None and owner[4] == observer._sample_options:
+            return owner, self.generation, self.sequence, self.identity, capture, observer._committed_sequence
 
     def _read_pair(self, collector, before, observer=None, opening=None, *, capture=None):
         transaction = self._sampling_transaction
@@ -1266,9 +1294,18 @@ class BattleFeed:
         opening = transaction['opening'] if transaction is not None else None
         acquire_opening = (transaction is None and getattr(collector, 'read_guarded_pair', None) is not None
                            and observer is not None)
+        retry, self._retry_opening = self._retry_opening, None
+        continuing = False
+        if (retry is not None and acquire_opening and event_sequence_limit is None
+                and observer is published_observer and self.generation == published_generation
+                and native_identity_sampling_mark(observer, retry[0]) is not None
+                and self._guarded_opening_owner(collector, observer, retry[0],
+                                                published_capture, published_event_mark) == retry[1]):
+            opening = retry[0], None
+            continuing = True
         pressure_audit = getattr(observer, 'opening_capture_pressure_audit', nullcontext) if acquire_opening else nullcontext
         with pressure_audit() as classify_pressure:
-            if acquire_opening:
+            if acquire_opening and not continuing:
                 # The native backend captures the pair in read_lifecycle(). A mark
                 # taken while retrieving its cached result would be too late.
                 try:
@@ -1290,6 +1327,13 @@ class BattleFeed:
                 # transport error from the worker's conservative retry classifier.
                 if opening is not None and opening[1] is not None:
                     raise exc from opening[1]
+                if (acquire_opening and not continuing and identity_mark is not None
+                        and event_sequence_limit is None and observer is published_observer
+                        and self.generation == published_generation):
+                    owner = self._guarded_opening_owner(collector, observer, identity_mark,
+                                                        published_capture, published_event_mark)
+                    if owner is not None:
+                        exc.retry_opening = identity_mark, owner
                 raise
             if classify_pressure is not None:
                 # A null battle can also be the first observation of a departure.
@@ -1328,6 +1372,11 @@ class BattleFeed:
                 from roster import RosterUnavailable
                 from tools.stage_global_state.memory import ReadFailure
                 try:
+                    if continuing:
+                        # Preserve the observed finish but leave the final
+                        # prefix open for its own terminal proof.
+                        collector.discard_guarded_pair(before)
+                        return self._emit('terminal', reason='finished_snapshot_unavailable')
                     sample, roster, events = self._read_pair(
                         collector, before, observer if not self.terminal else None, opening)
                     check_limit(events)
@@ -1363,6 +1412,12 @@ class BattleFeed:
                 self.retired_session = None
                 return observation
             return self.gap('scene_transition')
+        if continuing and (identity != self.identity or stage_changed or before.get('state') != 2
+                           or not _native_pc_autochess(metadata, stage)
+                           or self._guarded_opening_owner(collector, observer, retry[0],
+                                                          published_capture, published_event_mark) != retry[1]):
+            collector.discard_guarded_pair(before)
+            raise CaptureRetry('independent sample crossed the retained opening lifecycle')
         if (opening is not None and isinstance(opening[1], PublicationPending)
                 and getattr(observer, '_sample_request', None) is not None
                 and observer is published_observer and self.identity == identity

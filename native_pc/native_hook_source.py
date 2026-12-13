@@ -2053,13 +2053,23 @@ class NativeHookEventProbe:
             if current != self._sample_options:
                 self._sample_request = None
             self._sample_options = current
+            controls = self._capture_control_revision, self._capture_control_generation
             arguments['sampling'] = 'fresh'
             if self._sample_request is not None:
                 arguments['sample_request'] = self._sample_request
         result = self._request('mark', native_publication_version=1, **arguments, **wire_options)
         if self._sampling_supported:
-            self._sampling_anchor = result, self._cursor_lifetime
+            self._sampling_anchor = result, self._cursor_lifetime, controls
         return result
+
+    def can_retry_guarded_opening(self, opening):
+        anchor = self._sampling_anchor
+        return (self._sampling_scheduler_supported is True and not self.capture_paused
+                and self._confirm_sample_request is None and self._sample_request is None
+                and anchor is not None and anchor[0] is opening and anchor[1] is self._cursor_lifetime
+                and anchor[2] == (self._capture_control_revision, self._capture_control_generation)
+                and self._publication_token is not None
+                and self._publication_token == (opening.get('native_publication') or {}).get('token'))
 
     def confirm_mark(self, opening):
         if not getattr(self, '_sampling_supported', False):
