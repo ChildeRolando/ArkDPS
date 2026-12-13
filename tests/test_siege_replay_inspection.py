@@ -1,9 +1,12 @@
 import hashlib
 import json
+from pathlib import Path
 import struct
+import sys
 
 import pytest
 
+from acceptance.local_runtime import inspect_siege_replay as inspector
 from acceptance.local_runtime.inspect_siege_replay import (
     compare_clocks, completion_times, decode, inspect, replay_clock, replay_schedules,
 )
@@ -156,3 +159,75 @@ def test_capture_ties_preserve_message_order_and_virtual_clock_does_not_regress(
     assert result['fixed_100ms_clock']['final_time_ns'] == 200_000_000
     with pytest.raises(ValueError, match='clock_time_regression'):
         compare_clocks(frames, [100, 99, 101])
+
+
+def test_four_player_timing_pin_matches_both_public_receipts():
+    evidence = Path(inspector.__file__).parent / 'evidence'
+    original = json.loads((evidence / 'ark46-4p-probe-20261212.json').read_text(encoding='utf-8'))
+    comparison = json.loads((evidence / 'ark46-offline-comparison-20261213.json').read_text(
+        encoding='utf-8'))['replay_clock']
+    for receipt in (original, comparison):
+        assert inspector.PINNED_TIMINGS[receipt['recording_sha256']] == receipt['timings_sha256']
+
+
+@pytest.fixture
+def fixed_pair(tmp_path, monkeypatch):
+    data, sidecar = sample()
+    recording, timing = tmp_path / 'sample.bin', tmp_path / 'timing.json'
+    recording.write_bytes(data)
+    timing.write_bytes(json.dumps(sidecar).encode('utf-8'))
+    digest = hashlib.sha256(data).hexdigest()
+    pin = hashlib.sha256(timing.read_bytes()).hexdigest()
+    monkeypatch.setattr(inspector, 'PINNED_TIMINGS', {digest: pin}, raising=False)
+
+    def run(output):
+        monkeypatch.setattr(sys, 'argv', ['inspect', '--recording', str(recording),
+            '--sha256', digest.upper(), '--timings', str(timing), '--output', str(output)])
+        inspector.main()
+
+    return recording, timing, tmp_path / 'summary.json', run
+
+
+def test_exact_timing_pair_preserves_report_and_rejects_unverifiable_mapping(fixed_pair):
+    recording, timing, output, run = fixed_pair
+    run(output)
+    data, raw = recording.read_bytes(), timing.read_bytes()
+    result = json.loads(output.read_bytes())
+    assert result['timings_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert result['timing']['capture_complete_frame_span_ms'] == 5
+    assert result['go_configurations'] == []
+    with pytest.raises(ValueError, match='timing_raw_bytes_required'):
+        analyze(data, json.loads(raw))
+
+
+@pytest.mark.parametrize('change', ['consistent_clock_edit', 'bom', 'metadata'])
+def test_fixed_pair_rejects_swapped_timing_bytes_before_writing(fixed_pair, change):
+    _, timing, output, run = fixed_pair
+    raw = timing.read_bytes()
+    sidecar = json.loads(raw)
+    if change == 'consistent_clock_edit':
+        # All structural checks still match, but 5 ms has become 105 ms.
+        sidecar['segments'][-1]['capture_ns'] += 100_000_000
+        for key in ('first_byte_capture_ns', 'last_byte_capture_ns'):
+            sidecar['frames'][-1][key] += 100_000_000
+    elif change == 'metadata':
+        sidecar['tcp_fin_seen'] = False
+    timing.write_bytes(b'\xef\xbb\xbf' + raw if change == 'bom' else json.dumps(sidecar).encode())
+    with pytest.raises(ValueError, match='timings_sha256_mismatch'):
+        run(output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize('source', ['recording', 'timing'])
+@pytest.mark.parametrize('alias', ['same', 'hardlink'])
+def test_output_cannot_replace_either_input(fixed_pair, source, alias):
+    recording, timing, output, run = fixed_pair
+    target = recording if source == 'recording' else timing
+    before = target.read_bytes()
+    if alias == 'hardlink':
+        output.hardlink_to(target)
+    else:
+        output = target
+    with pytest.raises(ValueError, match='output_aliases_input'):
+        run(output)
+    assert target.read_bytes() == before

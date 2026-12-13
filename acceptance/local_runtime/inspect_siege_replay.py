@@ -14,6 +14,12 @@ import struct
 MAX_BYTES = 64 << 20
 MAX_FRAMES = 100_000
 FILTERED = {2, 6, 320, 328}
+# The ARK-46 four-player sample has a frozen companion. Structural checks alone
+# cannot distinguish a consistently retimed copy from the original sidecar.
+PINNED_TIMINGS = {
+    '06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd':
+        'f6aa4901b3c4f41db83488d5b550d9dac2cb7f094becfbd8fc5f133d28d6b31d',
+}
 
 
 def require(condition, reason):
@@ -154,6 +160,13 @@ def compare_clocks(frames, times):
 def inspect(data, expected_sha, sidecar):
     digest = hashlib.sha256(data).hexdigest()
     require(digest == expected_sha.lower(), 'recording_sha256_mismatch')
+    expected_timing = PINNED_TIMINGS.get(digest)
+    require(expected_timing is None or isinstance(sidecar, bytes), 'timing_raw_bytes_required')
+    if isinstance(sidecar, bytes):
+        require(len(sidecar) <= MAX_BYTES, 'timing_size_limit')
+        if expected_timing is not None:
+            require(hashlib.sha256(sidecar).hexdigest() == expected_timing, 'timings_sha256_mismatch')
+        sidecar = json.loads(sidecar.decode('utf-8-sig'))
     frames = decode(data)
     times = completion_times(sidecar, frames, len(data))
     clocks = compare_clocks(frames, times)
@@ -187,11 +200,13 @@ def main():
     cli.add_argument('--timings', type=Path, required=True)
     cli.add_argument('--output', type=Path, required=True)
     args = cli.parse_args()
+    if args.output.exists():
+        require(not any(args.output.samefile(path) for path in (args.recording, args.timings)),
+                'output_aliases_input')
     require(args.recording.stat().st_size <= MAX_BYTES, 'recording_size_limit')
     require(args.timings.stat().st_size <= MAX_BYTES, 'timing_size_limit')
     timing_bytes = args.timings.read_bytes()
-    result = inspect(args.recording.read_bytes(), args.sha256,
-                     json.loads(timing_bytes.decode('utf-8-sig')))
+    result = inspect(args.recording.read_bytes(), args.sha256, timing_bytes)
     result['timings_sha256'] = hashlib.sha256(timing_bytes).hexdigest()
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
 
