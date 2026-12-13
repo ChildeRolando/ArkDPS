@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 namespace arkdps::capture {
 namespace {
@@ -49,6 +50,7 @@ struct Writer {
     std::uint32_t byte_budget, read_budget, checkpoint;
     std::uintptr_t attempted_address = 0;
     std::uint32_t attempted_size = 0;
+    std::uint32_t next_offset() const noexcept {return out.byte_count;}
     Error raw(std::uintptr_t address, void* target, std::size_t size) noexcept {
         attempted_address = address; attempted_size = static_cast<std::uint32_t>(size);
         if (!size) return Error::ok;
@@ -98,7 +100,44 @@ Error captured_count(const HookCapturePlan& plan, std::size_t index, Writer& wri
         return Error::ok;
 
 }
-Error capture_string(const Field& field, std::uintptr_t address, Writer& writer, bool* matches_dynamic = nullptr) noexcept {
+// Record every attempted read, including failed fields and closing string
+// probes. The worker runs the same field interpreter over those bytes only.
+// A typed trace is never a grant to revisit the original address.
+struct Recorder {
+    Snapshot& out;
+    ReadMemory reader;
+    void* user;
+    std::uintptr_t attempted_address=0;
+    std::uint32_t attempted_size=0;
+    std::uint32_t next_offset() const noexcept {return out.byte_count+10;}
+    Error raw(std::uintptr_t address, void* target, std::size_t size) noexcept {
+        if(!size)return Error::ok;
+        if(out.read_count>=max_reads || size>max_bytes-out.read_bytes ||
+           size+10>max_bytes-out.byte_count || size>=0x8000)return exhaust_budget(out);
+        ++out.read_count;out.read_bytes+=size;
+        auto* record=out.bytes.data()+out.byte_count;
+        const bool good=reader(user,address,record+10,size);
+        const std::uint16_t status=size|(good?0:0x8000);
+        std::memcpy(record,&address,8);std::memcpy(record+8,&status,2);
+        out.byte_count+=10;
+        if(!good)return Error::field_unreadable;
+        out.byte_count+=size;
+        if(target)std::memcpy(target,record+10,size);
+        return Error::ok;
+    }
+    Error copy(const Field&,std::uintptr_t address,std::size_t size) noexcept {
+        if(!address)return Error::missing_root;
+        if(address>UINTPTR_MAX-size)return Error::bounds;
+        return raw(address,nullptr,size);
+    }
+    Error scalar(const Field& f,std::uintptr_t address,void* value,std::size_t size) noexcept {
+        const auto error=copy(f,address,size);
+        if(error==Error::ok)std::memcpy(value,out.bytes.data()+out.byte_count-size,size);
+        return error;
+    }
+};
+template<class Sink>
+Error capture_string(const Field& field, std::uintptr_t address, Sink& writer, bool* matches_dynamic = nullptr) noexcept {
     std::uintptr_t klass = 0, length_address = 0, text = 0;
     std::int32_t length = 0;
     bool has_class = false, has_length = false, has_text = false;
@@ -114,8 +153,13 @@ Error capture_string(const Field& field, std::uintptr_t address, Writer& writer,
         if (has_length) {
             // The length is immediately followed by UTF-16 units. Re-read
             // exactly the observed ranges at close and check both openings.
-            std::array<std::byte, sizeof(length) + max_string_units * 2> repeated;
             const auto closing_bytes = has_text ? bytes : 0;
+            if constexpr(std::is_same_v<Sink,Recorder>) {
+                // Last probe of this field. Preserve it verbatim. Only the
+                // worker needs the comparison as no later read depends on it.
+                return writer.raw(length_address,nullptr,sizeof(length)+closing_bytes);
+            }
+            std::array<std::byte, sizeof(length) + max_string_units * 2> repeated;
             const auto error = writer.raw(length_address, repeated.data(), sizeof(length) + closing_bytes);
             if (error != Error::ok) return error == Error::bounds ? error : Error::changed_guard;
             if (std::memcmp(&length, repeated.data(), sizeof(length))) {
@@ -143,7 +187,7 @@ Error capture_string(const Field& field, std::uintptr_t address, Writer& writer,
     if (!field.expected_class || klass != field.expected_class) return finish(Error::class_mismatch);
     if (length < 0 || length > field.max_units || field.max_units > max_string_units) return finish(Error::invalid_length);
     if (!address_add(address, 20, text)) return finish(Error::bounds);
-    text_offset = writer.out.byte_count; bytes = static_cast<std::size_t>(length) * 2;
+    text_offset = writer.next_offset(); bytes = static_cast<std::size_t>(length) * 2;
     if ((error = writer.copy(field, text, bytes)) != Error::ok) return finish(error);
     has_text = true;
     if ((error = finish(Error::ok)) != Error::ok) return error;
@@ -417,7 +461,8 @@ Error projection_budget(const HookCapturePlan& plan, std::uint16_t index, std::s
     }
     return Error::ok;
 }
-Error field_capture(const HookCapturePlan& plan, std::size_t index, const Context& context, Writer& writer) noexcept {
+template<class Sink>
+Error read_simple(const HookCapturePlan& plan, std::size_t index, const Context& context, Sink& writer, std::uintptr_t& address) noexcept {
     const auto& field = plan.fields[index];
     if (field.root_index >= max_roots || field.depth > max_depth) return Error::invalid_plan;
     const std::array<std::uintptr_t, max_roots>* roots = nullptr;
@@ -436,7 +481,7 @@ Error field_capture(const HookCapturePlan& plan, std::size_t index, const Contex
     default: return Error::invalid_plan;
     }
     if (roots && !(valid & (1u << field.root_index))) return Error::missing_root;
-    auto address = roots ? (*roots)[field.root_index] : direct;
+    address = roots ? (*roots)[field.root_index] : direct;
     for (std::size_t depth = 0; depth < field.depth; ++depth) {
         std::uintptr_t location;
         if (!address || !address_add(address, field.pointer_offsets[depth], location)) return Error::missing_root;
@@ -444,6 +489,13 @@ Error field_capture(const HookCapturePlan& plan, std::size_t index, const Contex
         if (error != Error::ok) return error;
     }
     if (!address || !address_add(address, field.offset, address)) return Error::missing_root;
+    return Error::ok;
+}
+Error field_capture(const HookCapturePlan& plan, std::size_t index, const Context& context, Writer& writer) noexcept {
+    std::uintptr_t address=0;
+    const auto status=read_simple(plan,index,context,writer,address);
+    if(status!=Error::ok)return status;
+    const auto& field=plan.fields[index];
     if (field.kind == Kind::bytes) return writer.copy(field, address, field.bytes);
     if (field.kind == Kind::projection_tree) {
         std::array<std::uint16_t, max_projection_nodes> visits{};
@@ -479,6 +531,19 @@ Error field_capture(const HookCapturePlan& plan, std::size_t index, const Contex
     if (field.kind != Kind::utf16) return Error::invalid_plan;
     return capture_string(field, address, writer);
 }
+}
+
+void record_simple(const HookCapturePlan& plan,const Context& context,ReadMemory reader,void* user,
+                   Snapshot& out,std::uint16_t first,std::uint16_t end) noexcept {
+    Recorder writer{out,reader,user};
+    for(unsigned i=first;i<end;++i) {
+        const auto& f=plan.fields[i];
+        std::uintptr_t address=0;
+        if(read_simple(plan,i,context,writer,address)!=Error::ok)continue;
+        if(f.kind==Kind::bytes)writer.copy(f,address,f.bytes);
+        else if(f.kind==Kind::utf16)capture_string(f,address,writer);
+        else {out.error=Error::invalid_plan;return;}
+    }
 }
 
 Error validate_plan(const HookCapturePlan& plan) noexcept {

@@ -30,15 +30,33 @@ struct Heap {
         return true;
     }
 };
+enum class StringChange { none, length, text };
 struct ReadTrace {
     Heap& heap;
     unsigned fail_at, count=0;
     std::array<std::pair<std::uintptr_t,std::size_t>,1024> calls{};
+    StringChange change=StringChange::none;
+    std::uintptr_t changed_address=0;
+    std::size_t changed_size=0;
     static bool read(void* user,std::uintptr_t a,void* dst,std::size_t n) noexcept {
         auto& trace=*static_cast<ReadTrace*>(user);
         if(trace.count>=trace.calls.size())return false;
-        trace.calls[trace.count++]={a,n};
-        return trace.count!=trace.fail_at && Heap::read(&trace.heap,a,dst,n);
+        const auto i=trace.count++;
+        trace.calls[i]={a,n};
+        if(trace.count==trace.fail_at || !Heap::read(&trace.heap,a,dst,n))return false;
+        // Class, length, nonempty UTF-16, class again, then length + text.
+        // Change only the last successful read, never the owned heap.
+        if(trace.change!=StringChange::none && !trace.changed_address && i>=4 && n>4
+                && trace.calls[i-4]==trace.calls[i-1] && trace.calls[i-1].second==8
+                && trace.calls[i-1].first+16==a
+                && trace.calls[i-3].first==a && trace.calls[i-3].second==4
+                && trace.calls[i-2].first==a+4 && trace.calls[i-2].second==n-4) {
+            const auto offset=trace.change==StringChange::length?0u:4u;
+            static_cast<std::byte*>(dst)[offset]^=std::byte{1};
+            trace.changed_address=a+offset;
+            trace.changed_size=offset?n-4:4;
+        }
+        return true;
     }
 };
 static J contract(const J& world,const char* name){
@@ -101,24 +119,77 @@ int main(int argc,char** argv)try{
     // Compare actual production plans under both clocks with an open Apply
     // parent. Every individual read failure must retain the same evidence,
     // including partial pointer paths and optional fields.
-    unsigned modifier_cases=0;
+    unsigned modifier_cases=0,raw_cases=0,string_cases=0;
+    auto restore=[&](const CompiledPlan& plan,RecordHeader header,bool expected){
+        if(!expected){check(!header.descriptor_version,"unexpected ordered trace");return;}
+        check(header.descriptor_version==descriptor::raw_reads,"ordered path inactive");
+        const auto count=snap.read_count,bytes=snap.read_bytes;
+        std::size_t size=0,got=0;std::uint64_t ticket=0;
+        header.ticket=++h.ticket;
+        check(CaptureLanes::publish_to_lane(*lane,header,failure,nullptr,nullptr,nullptr,nullptr,&size,true),
+              "missing ordered trace");
+        auto& data=lane->scratch;
+        check(lane->queue.try_pop(ticket,data.data(),data.size(),got)==CaptureQueue::PopResult::popped
+              && got==size && ticket==header.ticket,"ordered trace transport");
+        std::memcpy(&header,data.data(),sizeof header);
+        const auto prefix=sizeof header+header.parent_checkpoint_count*sizeof(ParentCheckpoint);
+        auto* body=data.data()+prefix;
+        size-=prefix;
+        const auto decode=[&](RecordHeader& current,std::size_t& length) {
+            return restore_reads(plan,config,current,body,data.size()-prefix,length,snap);
+        };
+        if(!raw_cases || (header.scope_revision && count>90)) {
+            auto broken=header;
+            auto length=size;
+            if(header.scope_revision){
+                ++broken.scope_revision;
+                check(!decode(broken,length),"wrong scope accepted");
+                broken=header;++broken.mode_epoch;
+                check(!decode(broken,length),"wrong configuration epoch accepted");
+            }
+            broken=header;broken.zero_finish_cold=true;
+            check(!decode(broken,length),"cold zero-finish trace accepted");
+            auto& address=body[8*header.parent_checkpoint_count];
+            address^=std::byte{1};broken=header;
+            check(!decode(broken,length),"wrong read address accepted");
+            address^=std::byte{1};broken=header;
+            --broken.byte_count;--length;
+            check(!decode(broken,length),"truncated raw data accepted");
+        }
+        check(decode(header,size),"ordered trace rejected");
+        check(count==snap.read_count && bytes==snap.read_bytes,"trace accounting changed");
+        ++raw_cases;
+    };
     for(const char* name:{"Entity.ApplyModifier","Unit.OnTakeDamage"}) {
         auto plan=make(contract(world,name));registry.intern(plan);
         check(plan.ordinary.ready && plan.ordinary.parents.end,"modifier not lowered");
         auto context=ctx;
         context.args[0]=context.entry_refs[0]=plan_address(world.at("labels").at("target"));
         context.globals=plan.globals;context.globals_valid=plan.globals_valid;
-        auto trial=[&](Phase phase,bool grouped,bool publication,unsigned fail_at){
+        auto trial=[&](Phase phase,bool grouped,bool publication,unsigned fail_at,bool record=false,
+                       StringChange change=StringChange::none){
             plan.ordinary.ready=grouped;
             auto header=h;header.phase=phase;header.publication_request=publication;
+            header.args=context.args;header.arg_mask=context.args_valid=plan.plan->arg_mask;
             ReadTrace trace{heap,fail_at};
+            trace.change=change;
 #ifdef ARKDPS_OBSERVED_PAGE_READ
             heap.pages={};
 #endif
-            capture_scope_point(plan,phase,context,config,ReadTrace::read,&trace,snap,header,lane.get());
+            capture_scope_point(plan,phase,context,config,ReadTrace::read,&trace,snap,header,lane.get(),false,record);
+            restore(plan,header,record&&!publication);
             check(snap.finalized && trace.count==snap.read_count && trace.count<trace.calls.size()
                 && trace.count>=fail_at,"invalid read trace");
             check(header.parent_checkpoint_count==1 && lane->parent_checkpoints[0].invocation==owner.id,"lost parent");
+            if(change!=StringChange::none){
+                check(trace.changed_address!=0,"missing nonempty UTF-16 closing probe");
+                const bool required=header.scope_revision!=0;
+                check(snap.error==(required?Error::changed_guard:Error::ok),"wrong UTF-16 failure scope");
+                check(std::any_of(snap.fields.begin(),snap.fields.begin()+snap.field_count,[&](const auto& field){
+                    return field.error==Error::changed_guard && field.required==required
+                        && field.attempted_address==trace.changed_address && field.attempted_size==trace.changed_size;
+                }),"UTF-16 mismatch lost its exact failed range");
+            }
             const auto packed=descriptor::encode(snap,lane->scratch.data(),lane->scratch.size());
             check(packed>0 && header.publication_captured==publication,"missing evidence");
             return std::make_tuple(trace.count,trace.calls,snap.error,snap.read_bytes,header.scope_revision,
@@ -131,25 +202,74 @@ int main(int argc,char** argv)try{
             for(unsigned fail=0;fail<=nreads;++fail) {
                 const auto reference=trial(phase,false,pub,fail);
                 check(trial(phase,true,pub,fail)==reference,"modifier trace, status or evidence changed");
+                check(trial(phase,true,pub,fail,true)==reference,"ordered modifier trace mismatch");
                 ++modifier_cases;
+            }
+            if(!pub)for(auto change:{StringChange::length,StringChange::text}) {
+                const auto reference=trial(phase,false,false,0,false,change);
+                check(trial(phase,true,false,0,true,change)==reference,"ordered UTF-16 guard mismatch");
+                ++string_cases;
             }
         }
     }
     result["modifier_equivalence_cases"]=modifier_cases;
+    result["utf16_guard_cases"]=string_cases;
+    unsigned ordinary_cases=0;
+    for(const auto& hook:world.at("hooks")) {
+        const auto& source=hook.at("plan");
+        if(source.at("profile")!="formula" && source.at("profile")!="lifecycle")continue;
+        auto plan=make(source);registry.intern(plan);
+        Context input{};
+        input.globals=plan.globals;input.globals_valid=plan.globals_valid;
+        input.args_valid=input.entry_valid=plan.plan->arg_mask;
+        for(unsigned i=0;i<plan.plan->arg_count;++i){
+            const auto address=hook.at("args").at(i).get<std::string>();
+            input.args[i]=input.entry_refs[i]=std::stoull(address,nullptr,0);
+        }
+        const bool supported=source.at("profile")=="lifecycle"?
+            hook.at("name")!="Enemy.OnFinish":plan.plan->field_count>=10;
+        for(auto phase:{Phase::entry,Phase::leave}){
+            auto trial=[&](bool ordered,unsigned fail_at){
+                auto header=h;header.args=input.args;header.arg_mask=input.args_valid;header.phase=phase;
+                ReadTrace trace{heap,fail_at};
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+                heap.pages={};
+#endif
+                capture_scope_point(plan,phase,input,config,ReadTrace::read,&trace,snap,header,lane.get(),false,ordered);
+                restore(plan,header,ordered&&supported);
+                check(snap.finalized && snap.read_count==trace.count && trace.count<trace.calls.size(),"bad trace");
+                const auto size=descriptor::encode(snap,lane->scratch.data(),lane->scratch.size());
+                if(hook.at("name")=="BattleFormula.CalculateDamageInternal")
+                    check(!size && !trace.count && !snap.field_count,"publication-only formula read eagerly");
+                else check(size>0,"missing descriptor");
+                return std::make_tuple(trace.count,trace.calls,snap.error,snap.read_bytes,
+                    std::vector<std::byte>(lane->scratch.begin(),lane->scratch.begin()+size),
+                    std::vector<std::byte>(snap.bytes.begin(),snap.bytes.begin()+snap.byte_count));
+            };
+            auto count=std::get<0>(trial(false,0));
+            for(unsigned i=0;i<=count;++i) {
+                const auto expected=trial(false,i);
+                check(trial(true,i)==expected,"formula or lifecycle ordered reads");
+                ++ordinary_cases;
+            }
+        }
+    }
+    result["ordinary_equivalence_cases"]=ordinary_cases;
     const auto entry=emit(Phase::entry);const unsigned reads_in=snap.read_count,fields=snap.field_count;
     const auto leave=emit(Phase::leave);const unsigned reads_out=snap.read_count;
     result["ordinary"]={{"entry_bytes",entry},{"leave_bytes",leave},{"entry_reads",reads_in},{"leave_reads",reads_out}};
     const unsigned narrow=conditional?2:fields;
     check(snap.field_count==narrow && fields==(conditional?21u:26u),"ordinary widths");
     if(conditional){
-        const auto trial=[&](const CompiledPlan& plan,Phase phase,bool full,unsigned fail_at) {
+        const auto trial=[&](const CompiledPlan& plan,Phase phase,bool full,unsigned fail_at,bool record=false) {
             owner.apply_modifier=full;call.buff_writeback=full;
             auto header=h;header.phase=phase;
             ReadTrace trace{heap,fail_at};
 #ifdef ARKDPS_OBSERVED_PAGE_READ
             heap.pages={};
 #endif
-            capture_scope_point(plan,phase,ctx,config,ReadTrace::read,&trace,snap,header,lane.get());
+            capture_scope_point(plan,phase,ctx,config,ReadTrace::read,&trace,snap,header,lane.get(),false,record);
+            restore(plan,header,record&&phase==Phase::entry&&full);
             check(snap.finalized && trace.count==snap.read_count && trace.count>=fail_at,"read trace mismatch");
             check(snap.field_count==(full?fields:narrow),"wrong identity width");
             const auto packed=descriptor::encode(snap,lane->scratch.data(),lane->scratch.size());
@@ -163,8 +283,16 @@ int main(int argc,char** argv)try{
             for(unsigned fail=0;fail<=(full?reads_in:reads_out);++fail){
                 const auto reference=trial(reordered,phase,full,fail);
                 check(trial(buff,phase,full,fail)==reference,"Buff read order, error or evidence changed");
+                check(trial(buff,phase,full,fail,true)==reference,"ordered Buff trace mismatch");
                 ++cases;
             }
+        heap.change_clock=true;
+        heap.clocks=0;
+        const auto changed=trial(buff,Phase::entry,true,0);
+        heap.clocks=0;
+        check(trial(buff,Phase::entry,true,0,true)==changed,"ordered clock failure lost");
+        heap.change_clock=false;heap.clocks=0;
+        result["ordered_cases"]=raw_cases;
         result["read_equivalence_cases"]=cases;
     }
     // An intervening Execute must activate even the outer Buff of a nested pair.

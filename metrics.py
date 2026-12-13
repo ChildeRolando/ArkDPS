@@ -770,5 +770,36 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             clean.update(sample_snapshot_count=n, sample_snapshot_sum_qpc=ticks)
         clean.update(thread_id=lane['thread_id'], thread_birth=lane['thread_birth'])
         clean_timing['samples'].append(clean)
+    # System calls use a separate xorshift stratum. Never substitute these
+    # clock-instrumented observations for the ordinary callback budget draws.
+    system = timing.get('system_reads')
+    if (timing['enabled'] and data['queue_age_available'] and type(system) is dict
+            and type(system.get('version')) is int and system['version'] == 1
+            and system.get('selection') == 'xorshift_disjoint_1_in_64'
+            and type(system.get('samples')) is list and 0 < len(system['samples']) <= 16*128*2):
+        rows, seen = [], set()
+        for row in system['samples']:
+            if not (type(row) is dict and integer(row.get('lane'), 15)
+                    and integer(row.get('lane_generation'), 0xffffffff)
+                    and integer(row.get('hook_id'), 127) and type(row.get('hook')) is str
+                    and row['hook'] in _ASYNC_HOOK_LABELS and not row['hook'].startswith('hp.')
+                    and row['hook'] not in ('Entity.SetHpInternal', 'Entity.SetHpInternalDirectly', 'Entity.OnAttributeDirty')
+                    and type(row.get('edge')) is str and row['edge'] in ('entry', 'leave')
+                    and integer(row.get('callback_count'), minimum=1)
+                    and integer(row.get('read_count'), minimum=row['callback_count'])
+                    and row['read_count'] <= row['callback_count'] * 65536
+                    and integer(row.get('snapshot_qpc'))
+                    and integer(row.get('read_qpc'), row['snapshot_qpc'])):
+                break
+            lane = by_lane.get(row['lane'])
+            tag = row['lane'], row['hook_id'], row['edge']
+            if not lane or lane['lane_generation'] != row['lane_generation'] or tag in seen:
+                break
+            seen.add(tag)
+            rows.append(dict(thread_id=lane['thread_id'], thread_birth=lane['thread_birth'],
+                **{k: row[k] for k in ('lane', 'lane_generation', 'hook_id', 'hook', 'edge',
+                                      'callback_count', 'read_count', 'read_qpc', 'snapshot_qpc')}))
+        else:
+            clean_timing['system_reads'] = dict(version=1, selection=system['selection'], samples=rows)
     result['callback_timing'] = clean_timing
     return result

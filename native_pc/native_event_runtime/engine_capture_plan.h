@@ -54,7 +54,7 @@ struct CompiledPlan {
     struct OrdinaryLayout {
         std::array<std::array<Range,3>,2> stages{};
         Range parents{};
-        bool ready=false;
+        bool ready=false,recordable=false;
     } ordinary;
     std::unique_ptr<HookCapturePlan> plan=std::make_unique<HookCapturePlan>();
     std::array<std::uintptr_t, max_roots> globals{};
@@ -81,7 +81,7 @@ struct CompiledPlan {
     std::array<std::uint16_t,14> terminal_retained_fields{};
     bool terminal_destroy=false;
     bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false, modifier_profile=false;
-    bool block_execute=false, buff_identity_demand=false;
+    bool block_execute=false, buff_identity_demand=false, raw_profile=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
     std::array<std::uintptr_t,16> hp_non_enemy_classes{};
@@ -112,6 +112,20 @@ struct CompiledPlan {
             run.end=i+1;
         }
         ordinary.ready=true;
+        // Two plans of <=256 simple fields each also bound the combined
+        // encoded sizes, record budget and checkpoint namespace.
+        if(plan->field_count>256)return;
+        for(unsigned i=0;i<plan->field_count;++i) {
+            const auto& f=plan->fields[i];
+            if(f.depth>3 || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16))return;
+            if(raw_profile || buff_identity_demand) {
+                if(f.id>=4096 || f.guard_id>=32)return;
+                if(f.phase==Phase::checkpoint) {
+                    if(f.root!=Root::parent_ref || f.root_index!=1)return;
+                }else if(f.root!=Root::arg && f.root!=Root::entry_ref && f.root!=Root::global_slot)return;
+            }else if(f.phase!=Phase::checkpoint || f.root!=Root::absolute)return;
+        }
+        ordinary.recordable=true;
     }
 };
 inline std::uint64_t plan_uint(const nlohmann::json& value, std::uint64_t maximum) {
@@ -399,6 +413,8 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
     }
     const auto profile=source.value("profile",std::string());
     result.modifier_profile=profile=="modifier";
+    result.raw_profile=result.modifier_profile || profile=="lifecycle"
+        || (profile=="formula" && result.plan->field_count>=10);
     result.diagnostic_observer=profile=="diagnostic_observer";
     result.support_observer=profile=="support_observer";
     if(source.contains("scope_policy")) {

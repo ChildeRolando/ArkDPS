@@ -23,6 +23,14 @@ template<class T> static auto add_snapshot_fields(J& row,const T& value,int)->de
  row["snapshot_ticks"]=value.snapshot_ticks;
 }
 template<class T> static void add_snapshot_fields(J&,const T&,...){}
+template<class T> static auto read_cost(T& timing,unsigned lane,unsigned hook,bool leave,std::uint64_t generation,int)
+    ->decltype(timing.system_cell(lane,hook,leave),J{}){
+ const auto cost=timing.system_cell(lane,hook,leave).snapshot(generation);
+ if(!cost)return nullptr;
+ return J{{"callback_count",cost->callback_count},{"read_count",cost->read_count},
+          {"read_qpc",cost->read_qpc},{"snapshot_qpc",cost->snapshot_qpc}};
+}
+template<class T> static J read_cost(T&,unsigned,unsigned,bool,std::uint64_t,...){return nullptr;}
 template<class T> static auto bind_leaf(T& h,JSContext* c,int)->decltype(h.bind_buff_leaf(c)){h.bind_buff_leaf(c);}
 template<class T> static void bind_leaf(T&,JSContext*,...){}
 static JSValue demand_configure(JSContext* c,JSValueConst,int n,JSValueConst* args){return guarded(c,[&]{
@@ -271,6 +279,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
             if(!cell)continue;
             J row{{"hook",r.hooks[h]->timing_name},{"leave",side!=0},{"draws",cell->samples},{"ticks",cell->ticks}};
             add_snapshot_fields(row,*cell,0);
+            row["system_reads"]=read_cost(r.callback_timings,lane->index,h,side!=0,lane->generation.load(),0);
             rows.push_back(std::move(row));
         }
         report["draws"]=std::move(rows);

@@ -6,7 +6,10 @@
 
 using namespace arkdps::capture;
 
-static void nested_capture(unsigned child_epoch, bool hp=false, bool independent=false) {
+enum class Probe { legacy, unselected, selected, without_profile, cold, forced, publication, startup };
+
+static void nested_capture(unsigned child_epoch, bool hp=false, bool independent=false,
+                           Probe probe=Probe::legacy) {
     constexpr SIZE_T size = 4096;
     auto* page = static_cast<unsigned char*>(VirtualAlloc(nullptr, size,
         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -16,6 +19,15 @@ static void nested_capture(unsigned child_epoch, bool hp=false, bool independent
     lane->birth = 1;
     CompiledPlan plan;
     plan.hp_profile=hp;
+    // The HP case deliberately sets both flags to verify that the explicit
+    // exclusion prevails even if the ordinary whitelist grows in the future.
+    if(probe!=Probe::legacy) {
+        plan.ordinary_scope_edges=0;
+        plan.raw_profile=probe!=Probe::without_profile;
+        plan.force_full_entry=probe==Probe::forced;
+        plan.zero_finish_clock_field=probe==Probe::startup?1:0;
+    }
+    const bool measured=probe!=Probe::legacy && probe!=Probe::unselected;
     const auto phase=independent ? Phase::checkpoint : Phase::entry;
     auto& spec = *plan.plan;
     spec.max_reads = 16;
@@ -48,9 +60,13 @@ static void nested_capture(unsigned child_epoch, bool hp=false, bool independent
         h.arg_mask = call.context.args_valid = 1;
         h.args[0] = call.context.args[0] = reinterpret_cast<std::uintptr_t>(page);
         plan.apply_modifier = call.apply_modifier = depth == 1;
-        h.publication_request=independent?depth:0;
+        h.publication_request=(independent || probe==Probe::publication)?depth:0;
+        SystemReadTiming work{};
         capture_scope_point(plan, phase, call.context, nullptr, capture_read,
-                            nullptr, lane->snapshot, h, independent?nullptr:lane.get());
+                            nullptr, lane->snapshot, h, independent?nullptr:lane.get(),
+                            probe==Probe::cold, false, measured?&work:nullptr);
+        const auto expected=probe==Probe::selected&&!hp&&!independent ? (depth==1?1u:4u) : 0u;
+        assert(work.valid && work.reads==expected);
         assert(snapshot.field_count == 4 && snapshot.read_count == 4 && snapshot.read_bytes == 4);
     };
     enter(1, 0);
@@ -70,8 +86,9 @@ static void nested_capture(unsigned child_epoch, bool hp=false, bool independent
     unsigned unreadable = 0;
     for (unsigned i = 0; i < 4; ++i)
         unreadable += snapshot.fields[i].error == Error::field_unreadable;
+    assert(unreadable==4 && !snapshot.segment_count && info.Protect==(PAGE_READWRITE | PAGE_GUARD));
     const char* label=independent?"checkpoint":hp?"hp":child_epoch?"changed":"same";
-    std::printf("%s-mode unreadable=%u segments=%u guard=%u\n", label,
+    if(probe==Probe::legacy)std::printf("%s-mode unreadable=%u segments=%u guard=%u\n", label,
                 unreadable, unsigned(snapshot.segment_count), unsigned(info.Protect == (PAGE_READWRITE | PAGE_GUARD)));
     assert(VirtualFree(page, 0, MEM_RELEASE));
 }
@@ -82,4 +99,11 @@ int main() {
     nested_capture(1);
     nested_capture(0,true);
     nested_capture(0,false,true);
+    for(auto probe:{Probe::unselected,Probe::selected,Probe::without_profile,Probe::cold,
+                    Probe::forced,Probe::publication,Probe::startup}) {
+        nested_capture(0,false,false,probe);
+        nested_capture(1,false,false,probe);
+        nested_capture(0,true,false,probe);
+        nested_capture(0,false,true,probe);
+    }
 }

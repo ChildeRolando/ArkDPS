@@ -91,17 +91,39 @@ struct RecordHeader {
     Error error = Error::ok;
 };
 static_assert(sizeof(RecordHeader)==312,"capture header changed: update its version and owned consumers");
-inline bool simple_planned_hp_edge(const RecordHeader& h) noexcept {
-    if(!h.planned_hp_omission || h.support_local_scope || !h.ticket || !h.thread_birth || !h.thread_id
-            || h.depth!=1 || h.parent || h.active!=1 || h.active_after || h.capture_concurrent
-            || h.error!=Error::ok || h.byte_count || h.segment_count || h.field_count
-            || h.parent_checkpoint_count || h.checkpoint || h.configuration_id
-            || h.mode_epoch!=h.scope_mode_epoch || h.scope_revision || h.publication_revision
-            || h.cold_revision || h.publication_request || h.publication_captured
-            || h.projection_candidate || h.zero_finish_cold || !h.scope_unavailable)return false;
+// The producer may have no payload at all. Keep only dynamic boundary facts
+// until a timestamp, a publication or a non-simple edge needs a full record.
+struct CallbackBoundary {
+    std::uint64_t ticket, invocation, parent, activity, activity_begin;
+    std::uint64_t thread_birth, mode_epoch, scope_mode_epoch;
+    std::uint32_t hook_id, thread_id, lane, depth, active, active_after;
+    bool closed_after, capture_concurrent;
+    Phase phase;
+
+    void materialize(RecordHeader& h) const noexcept {
+        h.ticket=ticket;h.invocation=invocation;h.parent=parent;
+        h.activity=activity;h.activity_begin=activity_begin;
+        h.thread_birth=thread_birth;h.mode_epoch=mode_epoch;h.scope_mode_epoch=scope_mode_epoch;
+        h.hook_id=hook_id;h.thread_id=thread_id;h.lane=lane;h.depth=depth;
+        h.active=active;h.active_after=active_after;
+        h.closed_after=closed_after;h.capture_concurrent=capture_concurrent;
+        h.phase=phase;
+    }
+};
+template<class Edge>
+inline bool simple_hp_topology(const Edge& h) noexcept {
+    if(!h.ticket || !h.thread_birth || !h.thread_id || h.depth!=1 || h.parent || h.active!=1
+            || h.active_after || h.capture_concurrent || h.mode_epoch!=h.scope_mode_epoch)return false;
     if(h.phase==Phase::entry)return h.invocation==h.ticket && !h.closed_after && h.activity==h.activity_begin;
     return h.phase==Phase::leave && h.ticket>1 && h.invocation==h.ticket-1 && h.closed_after
         && h.activity_begin!=UINT64_MAX && h.activity==h.activity_begin+1;
+}
+inline bool simple_planned_hp_edge(const RecordHeader& h) noexcept {
+    return h.planned_hp_omission && !h.support_local_scope && h.error==Error::ok && !h.byte_count
+        && !h.segment_count && !h.field_count && !h.parent_checkpoint_count && !h.checkpoint
+        && !h.configuration_id && !h.scope_revision && !h.publication_revision && !h.cold_revision
+        && !h.publication_request && !h.publication_captured && !h.projection_candidate
+        && !h.zero_finish_cold && h.scope_unavailable && simple_hp_topology(h);
 }
 inline bool entry_capture_concurrent(unsigned active,unsigned depth,std::uint64_t begin,std::uint64_t end,unsigned active_end,unsigned suppressed=0) noexcept {
     const auto physical_depth=std::uint64_t(depth)+suppressed;
@@ -340,16 +362,18 @@ public:
     // from a previous (possibly nested) capture here. Timestamp samples, full
     // queues and non-simple edges fall through to ordinary publication. Only
     // advance the sampling phase on success; fallback owns it otherwise.
-    bool try_empty_hp_span(Lane& lane,const RecordHeader& h,bool timed,std::size_t* encoded_bytes) noexcept {
+    // Only the payload-free, publication-free branch can supply a bare boundary.
+    bool try_empty_hp_span(Lane& lane,const CallbackBoundary& h,bool timed,std::size_t* encoded_bytes) noexcept {
         if((timed && !lane.planned_timing_phase) || h.lane>=lane_count || lanes[h.lane].get()!=&lane
-                || !simple_planned_hp_edge(h))return false;
+                || !simple_hp_topology(h))return false;
         if(encoded_bytes)*encoded_bytes=0;
         if(!append_planned_span(lane,h,encoded_bytes))return false;
         if(timed)lane.planned_timing_phase=(lane.planned_timing_phase+1)%64;
         return true;
     }
 private:
-    static bool append_planned_span(Lane& lane,const RecordHeader& input,std::size_t* encoded_bytes) noexcept {
+    template<class Edge>
+    static bool append_planned_span(Lane& lane,const Edge& input,std::size_t* encoded_bytes) noexcept {
         const PlannedHpSpan edge{input.ticket,input.ticket,input.thread_birth,input.mode_epoch,
             input.hook_id,input.lane,input.thread_id,input.phase==Phase::entry};
         const auto write=lane.planned_spans.push(edge);
@@ -410,8 +434,9 @@ public:
         header.checkpoint=snapshot.checkpoint;
         // Header, parents and owned bytes are written directly into the
         // destination ring. Only packed descriptors use the lane workspace.
-        header.descriptor_version=0;
-        const auto packed=compact ? descriptor::encode(snapshot,lane.scratch.data(),lane.scratch.size()) : 0;
+        const bool recorded=input.descriptor_version==descriptor::raw_reads;
+        header.descriptor_version=recorded?descriptor::raw_reads:0;
+        const auto packed=compact && !recorded ? descriptor::encode(snapshot,lane.scratch.data(),lane.scratch.size()) : 0;
         CaptureQueue::Part parts[5];
         std::size_t count=0,offset=0;
         const auto append=[&](const void* data,std::size_t size) noexcept {
@@ -794,6 +819,12 @@ inline bool capture_read(void*, std::uintptr_t address, void* target, std::size_
         && actual==bytes;
 }
 
+// Callback-local, never shared with a replay or a publication snapshot.
+struct SystemReadTiming {
+    std::uint64_t reads=0,ticks=0;
+    bool valid=true;
+};
+
 #ifdef ARKDPS_OBSERVED_PAGE_READ
 extern "C" int arkdps_observed_page_copy(void*, const void*, SIZE_T) noexcept;
 
@@ -805,11 +836,39 @@ struct ObservedPages {
     // One collision must not repeatedly evict the clock or a common root.
     // Only page numbers survive within this observation, never their bytes.
     std::uintptr_t previous[64];
+    SystemReadTiming* timing=nullptr;
     static bool read(void* state, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
+        return read_impl<false>(state,address,target,bytes);
+    }
+    static bool measured(void* state, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
+        return read_impl<true>(state,address,target,bytes);
+    }
+private:
+    template<bool Measure>
+    static bool system_read(void* state,std::uintptr_t address,void* target,std::size_t bytes) noexcept {
+        if constexpr(Measure) {
+            auto* timing=static_cast<ObservedPages*>(state)->timing;
+            // Do not count local short circuits as ReadProcessMemory calls.
+            if(timing && bytes && address && address<=UINTPTR_MAX-bytes) {
+                LARGE_INTEGER begin{},end{};
+                const auto started=QueryPerformanceCounter(&begin);
+                const bool ok=capture_read(nullptr,address,target,bytes);
+                if(!QueryPerformanceCounter(&end) || !started || end.QuadPart<begin.QuadPart)timing->valid=false;
+                else {
+                    ++timing->reads;
+                    timing->ticks+=static_cast<std::uint64_t>(end.QuadPart-begin.QuadPart);
+                }
+                return ok;
+            }
+        }
+        return capture_read(nullptr,address,target,bytes);
+    }
+    template<bool Measure>
+    static bool read_impl(void* state, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
         constexpr std::size_t page_size = 4096;
         if (address < 65536 || address > UINTPTR_MAX - bytes || !bytes || bytes > 256 ||
             (address & (page_size - 1)) + bytes > page_size)
-            return capture_read(nullptr, address, target, bytes);
+            return system_read<Measure>(state, address, target, bytes);
         const auto page = address >> 12;
         auto& pages = *static_cast<ObservedPages*>(state);
         const auto index = (page ^ (page >> 6)) & 63;
@@ -820,7 +879,7 @@ struct ObservedPages {
             (tag == page ? tag : prior) = 0;
             return false;
         }
-        if (!capture_read(nullptr, address, target, bytes)) return false;
+        if (!system_read<Measure>(state, address, target, bytes)) return false;
         prior = tag;
         tag = page;
         return true;

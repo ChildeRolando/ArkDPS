@@ -38,5 +38,10 @@ def test_owned_buff_demand(tmp_path):
     # Both phases, full and clock-only, once clean and once per failing read.
     assert data['read_equivalence_cases'] == 2 * ((32 + 1) + (2 + 1))
     assert data['modifier_equivalence_cases'] > 1000
+    # Apply and Unit, entry and leave, changed length and changed text.
+    # Unit entry has only optional string evidence, the other three require scope.
+    assert data['utf16_guard_cases'] == 2 * 2 * 2
+    assert data['ordered_cases'] > 600
+    assert data['ordinary_equivalence_cases'] > 200
     assert data['foreign_nested_reads'] == 2
     assert data['total_bytes'] <= 1800 * data['pairs']

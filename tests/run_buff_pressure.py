@@ -60,6 +60,16 @@ DEV40_SETTLED = dict(DEV40_PEAK, apply=375, unit=375, hp=62632 + 375, factory=37
 DEV41_R13 = dict(apply=381, unit=381, buff=2683, hp=24580 + 381, dirty=356,
                  final=1005, calculate=496, internal=534, no_event=509, factory=381)
 
+# dev.43 G93 whole (62.363s) and G99 peak (5.664s). Buff entries and
+# empty HP use worker progress, so boundary lag can affect the estimated rate.
+# Other rates use entry draws weighted by records/draw. Keep one complete
+# Unit, one factory and two final attack callbacks per complete synthetic hit.
+# The latter raises the field estimates from 481/581 to 538/604.
+DEV43_R14 = dict(apply=269, unit=269, buff=3660, hp=30647 + 269, dirty=138,
+                 final=538, calculate=287, internal=335, no_event=364, factory=269)
+DEV43_R15 = dict(apply=302, unit=302, buff=5338, hp=45687 + 302, dirty=70,
+                 final=604, calculate=418, internal=372, no_event=465, factory=302)
+
 
 def require(condition, message):
     if not condition:
@@ -404,6 +414,8 @@ def main():
     group.add_argument('--dev40-settled', action='store_true',
                        help='dev.40 R15 at 375 completed hits/s, keeping peak Buff and empty HP rates')
     group.add_argument('--dev41-r13', action='store_true', help='dev.41 R13 during the longest update gap')
+    group.add_argument('--dev43-r14', action='store_true', help='dev.43 R14 sustained main engagement')
+    group.add_argument('--dev43-r15', action='store_true', help='dev.43 R15 five-second peak')
     parser.add_argument('--pub-every', type=int, help='request publication every N hits (default final only)')
     parser.add_argument('--worker-marks', action='store_true',
                         help='use the production fresh mark loop at paced deadlines and verify delivery')
@@ -421,7 +433,8 @@ def main():
     args = parser.parse_args()
     mix = (R14_MIX if args.r14_mix else R15_MIX if args.r15_mix else
            DEV40_PEAK if args.dev40_peak else DEV40_SETTLED if args.dev40_settled else
-           DEV41_R13 if args.dev41_r13 else None)
+           DEV41_R13 if args.dev41_r13 else DEV43_R14 if args.dev43_r14 else
+           DEV43_R15 if args.dev43_r15 else None)
     if mix and (args.buff_pairs is not None or args.hp_padding is not None):
         parser.error('a round profile schedules its own Buff and HP pairs')
     if args.count is None:

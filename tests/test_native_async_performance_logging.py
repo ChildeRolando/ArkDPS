@@ -308,6 +308,40 @@ def test_optional_replay_costs_and_sampling_stages_are_atomic():
         assert 'sample_snapshot_count' not in sample and 'sample_snapshot_sum_qpc' not in sample
 
 
+def test_read_timer_is_a_separate_bounded_diagnostic():
+    raw = raw_async()
+    row = dict(lane=0, lane_generation=3, hook_id=0, hook='Buff.OnTakeDamage', edge='entry',
+               callback_count=2, read_count=14, read_qpc=50, snapshot_qpc=120, raw_addresses='secret')
+    probe = dict(version=1, selection='xorshift_disjoint_1_in_64', samples=[row], details='secret')
+    raw['callback_timing']['system_reads'] = probe
+    normal = clean()['callback_timing']['samples']
+    capture = clean(clean(raw))
+    timing = capture['callback_timing']
+    assert timing['samples'] == normal and 'secret' not in str(timing)
+    measured = timing['system_reads']['samples']
+    assert measured == [dict(thread_id=200, thread_birth='133700000000000001',
+                              **{k: v for k, v in row.items() if k != 'raw_addresses'})]
+    record = dict(schema=1, source='native_runtime', available=True, native=native(), async_capture=capture)
+    assert _performance_fields('native_performance_timing', record)['async_capture']['callback_timing'] == timing
+    disabled = untimed_async()
+    disabled['callback_timing']['system_reads'] = probe
+    assert 'system_reads' not in clean(disabled)['callback_timing']
+    for key, val in [('lane_generation', 4), ('lane', 1), ('hook_id', 128), ('hook', 'hp.Entity.SetHpInternal'),
+                     ('hook', 'Entity.SetHpInternalDirectly'), ('hook', 'Entity.OnAttributeDirty'),
+                     ('hook', 'untrusted'), ('edge', []), ('callback_count', True), ('callback_count', 0),
+                     ('read_count', 1), ('read_count', 131073), ('read_qpc', -1), ('read_qpc', 121),
+                     ('snapshot_qpc', None)]:
+        changed = deepcopy(raw)
+        changed['callback_timing']['system_reads']['samples'][0][key] = val
+        filtered = clean(changed)['callback_timing']
+        assert 'system_reads' not in filtered and filtered['samples'] == normal
+    for change in [dict(samples=[]), dict(samples=[row, row]), dict(samples=[row]*4097), dict(version=True),
+                   dict(selection='xorshift_approximately_1_in_128')]:
+        changed = deepcopy(raw)
+        changed['callback_timing']['system_reads'].update(change)
+        assert 'system_reads' not in clean(changed)['callback_timing']
+
+
 def raw_async():
     return dict(version=1, reserved_ticket=20, processed_ticket=18, closed_ticket=18, published_ticket=16,
         desired_mode_epoch=1, published_mode_epoch=1, publication_ready=True, activity_generation=40,

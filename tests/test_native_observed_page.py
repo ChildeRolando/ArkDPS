@@ -29,6 +29,11 @@ def run_owned(tmp_path, fixture, *extra):
     return result.stdout
 
 
+def test_disjoint_sampling_keeps_original_draws(tmp_path):
+    output = run_owned(tmp_path, 'native_async_callback_timing_owned.cpp', '-pthread')
+    assert 'nonblocking consistent snapshots passed' in output
+
+
 def test_live_bytes_and_mapping_changes(tmp_path):
     output = run_owned(tmp_path, 'native_observed_page_owned.cpp')
     assert 'guarded reads preserve live values and fail closed' in output

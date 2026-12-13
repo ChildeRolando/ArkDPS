@@ -148,6 +148,127 @@ inline bool need_buff_identity(const CompiledPlan& plan,Phase phase,const Contex
     }
     return false;
 }
+// The worker replays these ordered reads against the pinned plans. Include
+// both string guards and every failed read, never re-fetch an address.
+inline bool raw_layout(const CompiledPlan& base,const RecordHeader& h) noexcept {
+    return (base.raw_profile || (base.buff_identity_demand && h.phase==Phase::entry))
+        && base.ordinary.ready && base.ordinary.recordable && !base.entry_root_count
+        && !base.zero_finish_clock_field && !base.terminal_destroy
+        && (h.phase==Phase::entry || h.phase==Phase::leave)
+        && h.arg_mask==base.plan->arg_mask && !h.checkpoint && !h.publication_request
+        && !h.cold_revision && !h.zero_finish_cold && !h.projection_candidate && !h.publication_revision
+        && !h.publication_captured && !h.planned_hp_omission && !h.support_local_scope;
+}
+template<class Append>
+inline void raw_ranges(const CompiledPlan& base,Phase phase,const CaptureGraph* scope,
+                       bool parent,Append append) noexcept {
+    const auto& stages=base.ordinary.stages[phase==Phase::leave];
+    const auto part=[&](unsigned stage) {
+        const auto range=stages[stage];
+        if(range.end)append(*base.plan,phase,range.begin,range.end);
+    };
+    part(1);
+    if(scope)append(*scope->code->plan,Phase::checkpoint,0,scope->body_insertion);
+    part(0);
+    if(parent)append(*base.plan,Phase::checkpoint,base.ordinary.parents.begin,base.ordinary.parents.end);
+    if(scope)append(*scope->code->plan,Phase::checkpoint,scope->body_insertion,scope->code->plan->field_count);
+    part(2);
+}
+inline bool record_reads(const CompiledPlan& base,Phase phase,const Context& context,
+                         const CaptureConfiguration* config,bool ordinary_scope,
+                         ReadMemory reader,void* user,Snapshot& out,RecordHeader& h,Lane& lane) noexcept {
+    if(!raw_layout(base,h) || phase!=h.phase || h.parent_checkpoint_count || context.checkpoint)return false;
+    const CaptureGraph* scope=nullptr;
+    if(ordinary_scope) {
+        if(!config || !config->scope || !config->scope->available || config->mode_epoch!=h.mode_epoch
+                || config->scope->mode_epoch!=h.mode_epoch || !config->scope->code->ordinary.recordable)return false;
+        scope=config->scope.get();
+    }
+    const InvocationState* parent=nullptr;
+    if(base.parent_checkpoint_fields)for(unsigned i=0;i<lane.depth;++i) {
+        const auto& current=lane.calls[i];
+        if(!current.apply_modifier || current.id==h.invocation)continue;
+        if(parent || !(current.context.args_valid&2u))return false;
+        parent=&current;
+    }
+    // No fallback after the first read. A deeper stack takes the generic
+    // route before touching any live value. Parent roots are borrowed once.
+    if(parent) {
+        lane.parent_checkpoints[h.parent_checkpoint_count++]={parent->id,1,0};
+        std::memcpy(out.bytes.data(),&parent->context.args[1],8);out.byte_count=8;
+    }
+    if(scope) {
+        h.configuration_id=config->id;h.scope_revision=scope->revision;h.scope_unavailable=false;
+    }
+    raw_ranges(base,phase,scope,parent!=nullptr,[&](const auto& plan,Phase selected,auto first,auto end) {
+        if(&plan==base.plan.get() && selected==Phase::checkpoint) {
+            auto ctx=context;ctx.checkpoint=1;ctx.parent_refs[1]=parent->context.args[1];ctx.parent_valid|=2;
+            record_simple(plan,ctx,reader,user,out,first,end);
+        }else record_simple(plan,context,reader,user,out,first,end);
+    });
+    h.descriptor_version=descriptor::raw_reads;
+    out.session_open=false;out.finalized=true;
+    return true;
+}
+inline bool restore_reads(const CompiledPlan& base,const CaptureConfiguration* config,
+                          RecordHeader& h,std::byte* data,std::size_t capacity,
+                          std::size_t& size,Snapshot& snapshot) noexcept {
+    if(!raw_layout(base,h) || h.descriptor_version!=descriptor::raw_reads
+            || h.error!=Error::ok || h.segment_count || h.field_count || h.byte_count!=size
+            || h.parent_checkpoint_count>1 || size>capacity || size>max_bytes)return false;
+    const CaptureGraph* scope=nullptr;
+    if(base.ordinary_scope_edges&(h.phase==Phase::entry?1u:2u)) {
+        if(!config || !config->scope || config->id!=h.configuration_id || h.scope_unavailable
+             || config->mode_epoch!=h.mode_epoch || config->scope->mode_epoch!=h.mode_epoch
+             || !config->scope->available || config->scope->revision!=h.scope_revision
+             || !config->scope->code->ordinary.recordable)return false;
+        scope=config->scope.get();
+    }else if(!h.scope_unavailable || h.configuration_id || h.scope_revision)return false;
+    struct Cursor {
+        const std::byte* ptr;
+        std::size_t remaining;
+        bool bad=false;
+        bool reject() noexcept {bad=true;return false;}
+        static bool read(void* user,std::uintptr_t address,void* out,std::size_t bytes) noexcept {
+            auto& c=*static_cast<Cursor*>(user);
+            if(c.bad || c.remaining<10)return c.reject();
+            std::uintptr_t actual;std::uint16_t status;
+            std::memcpy(&actual,c.ptr,8);std::memcpy(&status,c.ptr+8,2);
+            c.ptr+=10;c.remaining-=10;
+            if(actual!=address || (status&0x7fffu)!=bytes)return c.reject();
+            if(status&0x8000u)return false;
+            if(bytes>c.remaining)return c.reject();
+            std::memcpy(out,c.ptr,bytes);c.ptr+=bytes;c.remaining-=bytes;
+            return true;
+        }
+    } cursor{data,size};
+    Context context{};
+    context.args=context.entry_refs=h.args;context.args_valid=context.entry_valid=h.arg_mask;
+    context.globals=base.globals;context.globals_valid=base.globals_valid;
+    context.invocation_id=h.invocation;context.parent_invocation_id=h.parent;
+    if(h.parent_checkpoint_count) {
+        if(!base.parent_checkpoint_fields || size<8)return false;
+        std::memcpy(&context.parent_refs[1],data,8);context.parent_valid=2;
+        cursor.ptr+=8;cursor.remaining-=8;
+    }
+    if(capture_begin(snapshot,h.phase,context,max_bytes,max_reads)!=Error::ok)return false;
+    raw_ranges(base,h.phase,scope,h.parent_checkpoint_count!=0,[&](const auto& plan,Phase selected,auto first,auto end) {
+        context.checkpoint=&plan==base.plan.get() && selected==Phase::checkpoint;
+        capture_append(plan,selected,context,Cursor::read,&cursor,snapshot,first,end);
+    });
+    capture_finalize(snapshot);
+    if(cursor.bad || cursor.remaining || snapshot.error==Error::budget_exhausted)return false;
+    const auto segments=snapshot.segment_count*sizeof(Segment),fields=snapshot.field_count*sizeof(FieldState);
+    if(segments+fields+snapshot.byte_count>capacity)return false;
+    h.segment_count=snapshot.segment_count;h.field_count=snapshot.field_count;
+    h.error=snapshot.error;h.byte_count=snapshot.byte_count;
+    std::memcpy(data,snapshot.segments.data(),segments);
+    std::memcpy(data+segments,snapshot.fields.data(),fields);
+    std::memcpy(data+segments+fields,snapshot.bytes.data(),snapshot.byte_count);
+    size=segments+fields+snapshot.byte_count;
+    return true;
+}
+
 // All pieces share one budget and guard session. In particular the original
 // callback clock closes only after the scope graph has closed; independently
 // finalized snapshots cannot certify a combined historical observation.
@@ -155,7 +276,8 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 const Context& context,
                                 const CaptureConfiguration* config,
                                 ReadMemory reader, void* user,
-                                Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
+                                Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false,
+                                bool allow_record=false, [[maybe_unused]] SystemReadTiming* read_timing=nullptr) noexcept {
 #ifdef ARKDPS_OBSERVED_PAGE_READ
     ObservedPages observed;
     // Large independent checkpoints and HP publication fallbacks walk the
@@ -309,6 +431,16 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     const bool skip_buff_body=lane && (base.buff_identity_demand || base.block_execute)
         && !need_buff_identity(base,phase,context,header,*lane,request_cold);
     const bool grouped=base.ordinary.ready && phase!=Phase::checkpoint;
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+    if(read_timing && reader==ObservedPages::read && user==&observed && ordinary
+            && !base.hp_profile && !cold && !request_cold && !header.projection_candidate && !base.zero_finish_clock_field
+            && (base.raw_profile || base.buff_identity_demand)) {
+        observed.timing=read_timing;
+        reader=ObservedPages::measured;
+    }
+#endif
+    if(allow_record && grouped && lane && !skip_buff_body && !cold && !request_cold
+            && record_reads(base,phase,context,config,ordinary_scope,reader,user,snapshot,header,*lane))return;
     const auto base_stage=[&](unsigned stage) noexcept {
         if((publication_only||skip_buff_body)&&stage==0)return;
         if(grouped) {

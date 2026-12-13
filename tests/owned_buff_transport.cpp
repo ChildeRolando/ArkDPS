@@ -182,7 +182,8 @@ int main(int argc,char** argv) {
     r.lanes->enabled=true;
     auto* lane=r.lanes->current();
     assert(lane);
-    std::uint64_t cursor=0,wire=0;
+    std::uint64_t cursor=0,wire=0,ordered=0;
+    const Snapshot* decoded=nullptr;
     auto pop=[&](Hook& h,Phase phase) {
         const auto ready=r.lanes->next_ready(++cursor);
         wire=lane->submitted.bytes.load()-lane->consumed.bytes.load();
@@ -192,7 +193,16 @@ int main(int argc,char** argv) {
         const auto header=decode_replay_record_header(r.consume_buffer.data(),size,cursor);
         assert(header.hook_id==h.timing_id && header.phase==phase && !header.descriptor_version);
         assert(((&h==&buff && compact)||&h==&apply) ? wire<size : wire==size);
-        const auto& snap=lane->snapshot;
+        const auto& source=lane->snapshot;
+        decoded=&source;
+        if(!source.field_count && source.read_count) {
+            assert(r.replay_reads && !source.segment_count && !header.publication_request);
+            assert(wire==sizeof header+header.parent_checkpoint_count*sizeof(ParentCheckpoint)+source.byte_count);
+            decoded=r.replay_reads.get();
+            assert(source.read_count==decoded->read_count && source.read_bytes==decoded->read_bytes);
+            ++ordered;
+        }
+        const auto& snap=*decoded;
         assert(header.error==Error::ok && header.field_count==snap.field_count &&
                header.segment_count==snap.segment_count && header.byte_count==snap.byte_count);
         const std::byte* data=r.consume_buffer.data()+sizeof header;
@@ -227,7 +237,8 @@ int main(int argc,char** argv) {
         return std::vector<std::byte>(r.consume_buffer.data(),r.consume_buffer.data()+size);
     };
     const auto first=bytes_for(opening);
-    verify_identity(world.at("labels"),buff.capture_plan,lane->snapshot);
+    assert((decoded==r.replay_reads.get())==compact);
+    verify_identity(world.at("labels"),buff.capture_plan,*decoded);
     const auto entry=wire;
     const auto closing=leave(buff);
     const auto narrow=closing.field_count;
@@ -255,6 +266,6 @@ int main(int argc,char** argv) {
     assert(root.publication_request==19 && root.publication_captured && root.closed_after);
     assert(root.field_count>full && r.lanes->publication_claim==19 && r.lanes->publication_attempts==1);
     assert(!r.active && !lane->depth && !r.lanes->failure && cursor==r.lanes->reserved);
-    std::cout<<Json{{"compact",compact},{"edges",cursor},{"full",full},{"ordinary",ordinary},
+    std::cout<<Json{{"compact",compact},{"edges",cursor},{"ordered",ordered},{"full",full},{"ordinary",ordinary},
                     {"publication",wire},{"publication_fields",root.field_count}}.dump()<<'\n';
 }

@@ -34,7 +34,7 @@ if(__BUFF_COPY__){meta.atomic_shield_copy=true;f.write(buff.add(0xb8),bb);f.writ
 f.write(dynamic,f.ptr(meta.string_class));f.write(bb.add(0x10),items);f.write(bb.add(0x18),1);f.write(items.add(0x20),dynamic);f.write(items.add(0x28),1n);f.write(items.add(0x30),0n);
 const caps={version:1,raw_collection:'all',lowered_projections:['live_scope_guards','same_point_class_ancestry','open_parent_checkpoint','token_host_and_character_form','full_native_binding','current_buff_and_blackboard_keys',...(__AUDIT_CONSUMER_CAPABILITY__?['consumer_edge_evidence']:[])]};c.auditCaps=caps;
 const names=['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage','Buff.OnTakeDamage','BlockDamage._AssignDynamicVar','BattleFormula.CalculateDamage','BattleFormula.CalculateDamageNoEvent','BattleFormula.CalculateDamageInternal','AttackInfo.GetFinalAtk','Modifier.NewDamageModifierAfterCalculate'];
-if(__BUFF_COPY__)names.push('BlockDamage.Execute');
+if(__BUFF_COPY__)names.push('BlockDamage.Execute','Enemy.Born','BObject.OnRecycle','Enemy.OnFinish');
 const hooks=[];
 for(const name of names)for(const overload of name==='Modifier.NewDamageModifierAfterCalculate'?[0,1]:[-1]){
  const address=overload<0?'0x9000':meta.factory_addresses[overload];c.auditName=name;c.auditAddress=f.ptr(address);

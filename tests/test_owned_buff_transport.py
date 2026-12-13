@@ -32,6 +32,7 @@ def test_owned_buff_transport(tmp_path, tmp_path_factory):
     compat = json.loads(subprocess.check_output([*command, 'compat'], timeout=20, cwd=ROOT))
     assert current['compact'] is True and compat['compact'] is False
     assert current['edges'] == compat['edges'] == 12
+    assert current['ordered'] > compat['ordered'] >= 2
     assert current['full'] == compat['full'] == 21
     assert current['ordinary'] <= 1800 < compat['ordinary']
     assert current['publication_fields'] == compat['publication_fields']

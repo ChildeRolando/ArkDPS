@@ -141,6 +141,8 @@ Error capture_begin(Snapshot&, Phase, const Context&, std::uint32_t byte_budget,
 Error capture_append(const HookCapturePlan&, Phase, const Context&, ReadMemory, void*, Snapshot&,
                      std::uint16_t field_begin = 0, std::uint16_t field_end = 0xffff,
                      bool optional = false) noexcept;
+void record_simple(const HookCapturePlan&,const Context&,ReadMemory,void*,Snapshot&,
+                   std::uint16_t first,std::uint16_t end) noexcept;
 Error capture_finalize(Snapshot&) noexcept;
 // Worker-only immutable read. Missing/invalid/ambiguous evidence is a hard error, never a live read.
 Error read_snapshot(const Snapshot&, std::uint16_t role, std::uint32_t checkpoint,

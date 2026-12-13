@@ -160,6 +160,42 @@ struct Fixture {
         assert(lane->submitted.planned_timing_samples==samples+2 && lane->planned_timing_phase==2);
         quiet();
     }
+    void verify_receiver_reuse(Hook& hp,Hook& ordinary) {
+        timing_state.enabled=false;
+        // A previous ordinary method occupied the same slot, including a stack argument.
+        enter(ordinary);leave();
+        check_body(record(ordinary,Phase::entry));check_body(record(ordinary,Phase::leave));
+        const auto check=[&](const RecordHeader& h) {
+            assert(h.planned_hp_omission && h.arg_mask==1 && !h.return_address);
+            assert(h.args[0]==data.root() && !h.checkpoint && !h.parent);
+            for(unsigned i=1;i<h.args.size();++i)assert(!h.args[i]);
+            assert(h.return_value==(h.phase==Phase::entry?0:result.rax));
+        };
+        // Force the timestamp on the closing edge only. The caller's register
+        // has changed, and a late transport fallback must still own the opening.
+        timing_state.enabled=true;
+        lane->planned_timing_phase=63;
+        enter(hp);entry.rcx=0;leave();entry.rcx=data.root();
+        span_to(cursor+1,hp);
+        const auto close=record(hp,Phase::leave);check(close);
+        assert(simple_planned_hp_edge(close) && lane->planned_timing_phase==1);
+        lane->planned_timing_phase=0;
+        enter(hp);leave();
+        check(record(hp,Phase::entry));span_to(cursor+1,hp);
+        quiet();
+
+        // Multi-argument plans still capture the stack argument on fallback.
+        auto wide_policy=plan(data);wide_policy.snapshot_hp=true;
+        wide_policy.plan->arg_count=5;wide_policy.plan->arg_mask=17;
+        auto& wide=add(std::move(wide_policy));
+        timing_state.enabled=false;
+        enter(wide);++r.capture_mode_epoch;leave();
+        span_to(cursor+1,wide);
+        const auto change=record(wide,Phase::leave);
+        assert(change.planned_hp_omission && change.arg_mask==17 && change.args[4]==stack[5]);
+        assert(change.args[0]==data.root() && change.scope_mode_epoch!=change.mode_epoch);
+        quiet();
+    }
     void verify_fallbacks(Hook& hp,Hook& ordinary) {
         timing_state.enabled=false;
         // A live cut can see only the opening ticket. A nested HP must still capture.
@@ -223,6 +259,8 @@ struct Fixture {
         enter(hp);data.set(data.entity,64,std::int64_t{321});leave();
         span_to(cursor+1,hp);
         const auto pub=record(hp,Phase::leave);
+        for(unsigned i=1;i<pub.args.size();++i)assert(!pub.args[i]);
+        assert(pub.arg_mask==1 && pub.return_value==result.rax && !pub.return_address);
         assert(pub.planned_hp_omission && pub.publication_request==19 && pub.projection_candidate && pub.closed_after);
         assert(pub.args[0]==data.root() && pub.field_count && pub.byte_count);
         const auto segments=r.consume_buffer.data()+sizeof(pub);
@@ -255,6 +293,7 @@ int main() {
     report["ordinary"]=f.measure(ordinary,false,false);
     report["ordinary_timed"]=f.measure(ordinary,true,false);
     f.verify_capacity(hp);
+    f.verify_receiver_reuse(hp,ordinary);
     f.verify_fallbacks(hp,ordinary);
     report["verified_edges"]=f.cursor;
     std::cout<<report.dump()<<'\n';

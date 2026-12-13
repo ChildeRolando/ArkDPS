@@ -29,6 +29,22 @@ int main() {
     assert(!read(address + size, 4));
     p[0] = 42;
     assert(read(address, 1) && point.tags[index] == page && bytes[0] == 42);
+    // Only a sampled fallback into the system reader is counted. An
+    // observed-page hit must see a fresh byte without starting a timer.
+    ObservedPages metered{};
+    SystemReadTiming work{};
+    metered.timing=&work;
+    const auto measured=[&](std::uintptr_t at,std::size_t n) {
+        return ObservedPages::measured(&metered,at,bytes,n);
+    };
+    assert(measured(0,0)&&!measured(0,1)&&!measured(UINTPTR_MAX-1,8)&&!work.reads);
+    assert(measured(address,1)&&work.reads==1&&bytes[0]==42);
+    p[0]=39;
+    assert(measured(address,1)&&bytes[0]==39&&work.reads==1);
+    assert(!measured(address+size-1,2)&&work.reads==2);
+    assert(measured(address,512)&&work.reads==3);
+    assert(!measured(address+size,1)&&work.reads==4&&work.valid);
+    assert(ObservedPages::read(&metered,address,bytes,512)&&work.reads==4);
     ObservedPages independent{};
     assert(!independent.tags[index]);
     for (unsigned n=1; n<=256; ++n) {

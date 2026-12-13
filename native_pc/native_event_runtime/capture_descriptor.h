@@ -6,7 +6,7 @@ namespace arkdps::capture::descriptor {
 // Private, same-process transport only. Never persist this representation.
 // Version 1 removes contiguous offsets, repeated zero failure addresses and
 // native alignment padding. No field, witness, source or read is elided.
-constexpr std::uint8_t version=1;
+constexpr std::uint8_t version=1, raw_reads=2;
 struct Range {
     std::uintptr_t address;
     std::uint16_t id, role, bytes, guard_point;
