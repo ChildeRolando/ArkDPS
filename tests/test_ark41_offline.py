@@ -789,6 +789,8 @@ def test_tool_deadline_and_game_lifetime_are_separate(tmp_path, fired, limit, el
     state = offline.exits.read(sdk)
     state['observer_start_timing'].update(limit_s=limit, elapsed_ms=elapsed, private='PRIVATE TOKEN')
     state['first_error'] = None if not error else dict(type=error)
+    state.update(stage='ordinary_loader_authenticate_create_script_load_armed',
+                 sdk_script_stage='session.create_script')
     save(sdk, state)
     proc = offline.exits.read(host)
     proc['root']['exit_filetime'] = proc['root']['birth_filetime'] + 110_000 * 10000
@@ -801,6 +803,56 @@ def test_tool_deadline_and_game_lifetime_are_separate(tmp_path, fired, limit, el
         'limit_s': limit if type(limit) is int and limit > 0 else None,
         'elapsed_ms': elapsed if type(elapsed) is int and elapsed >= 0 else None,
     }
+    assert 'PRIVATE TOKEN' not in json.dumps(row)
+
+
+@pytest.mark.parametrize('stage,script_stage,error,fired,elapsed,cancelled', [
+    ('ordinary_loader_authenticate_create_script_load_armed', 'session.create_script',
+     'OperationCancelledError', True, 20016, True),
+    ('ordinary_loader_authenticate_create_script_load_armed', 'script.load',
+     'OperationCancelledError', False, 210, True),
+    ('ordinary_loader_authenticate_create_script_load_armed', 'watcher_armed_wait',
+     'OperationCancelledError', False, 79, False),
+    ('await_target_modules_ready', 'watcher_armed_wait',
+     'OperationCancelledError', False, 79, False),
+    ('observe_covered_sdk_and_version_returns', 'watcher_armed_wait',
+     'OperationCancelledError', False, 79, False),
+    (None, None, 'OperationCancelledError', True, 20016, None),
+    (None, 'session.create_script', 'OperationCancelledError', False, 79, None),
+    ('ordinary_loader_authenticate_create_script_load_armed', None,
+     'OperationCancelledError', True, 20016, None),
+    ('unknown', 'session.create_script', 'OperationCancelledError', True, 20016, None),
+    ('ordinary_loader_authenticate_create_script_load_armed', 'unknown',
+     'OperationCancelledError', True, 20016, None),
+    ('observe_covered_sdk_and_version_returns', 'session.create_script',
+     'OperationCancelledError', False, 79, None),
+    (None, None, 'RuntimeError', False, 79, False),
+    (None, None, None, False, 79, False),
+])
+def test_wait_cancellation_is_attributed_to_its_recorded_stage(
+        tmp_path, stage, script_stage, error, fired, elapsed, cancelled):
+    key = str(uuid4())
+    folder = tmp_path / ('host-direct-normal-' + key)
+    bound_receipts(folder, key, forced=True, deadline=fired)
+    sdk, host = folder / 'sdk-route-summary.json', folder / 'private/host-bootstrap.json'
+    state = offline.exits.read(sdk)
+    state['observer_start_timing'].update(limit_s=20, elapsed_ms=elapsed)
+    state['first_error'] = dict(type=error, detail='PRIVATE TOKEN') if error else None
+    state.update({name: value for name, value in (
+        ('stage', stage), ('sdk_script_stage', script_stage)) if value is not None})
+    save(sdk, state)
+    save(host, offline.exits.read(host) | dict(sdk_route_summary_sha256=offline.exits.sha(sdk)))
+    before = {path: path.read_bytes() for path in folder.rglob('*') if path.is_file()}
+
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path)
+
+    assert row['raw_outcome']['observer_wait'] == {
+        'timer_fired': fired, 'operation_cancelled': cancelled, 'limit_s': 20, 'elapsed_ms': elapsed,
+    }
+    assert row['raw_outcome']['sdk_error_type'] == error
+    assert row['reason'] == ('startup_timeout' if fired else 'unclean_game')
+    assert not row['accepted']
+    assert {path: path.read_bytes() for path in before} == before
     assert 'PRIVATE TOKEN' not in json.dumps(row)
 
 

@@ -135,13 +135,25 @@ def verify_retained_package(directory, cfg, inventory, source=None):
     return len(actual)
 
 
-def startup_observation(timing, root, error_type):
+def startup_observation(timing, root, sdk):
     """Describe the tool wait and client lifetime independently. No new time gate."""
+    cancelled = False
+    if (sdk.get('first_error') or {}).get('type') == 'OperationCancelledError':
+        stage, script_stage = sdk.get('stage'), sdk.get('sdk_script_stage')
+        startup = 'ordinary_loader_authenticate_create_script_load_armed'
+        if stage == startup and script_stage in ('session.create_script', 'script.load'):
+            cancelled = True
+        elif script_stage == 'watcher_armed_wait' and stage in (
+                startup, 'await_target_modules_ready', 'observe_covered_sdk_and_version_returns'):
+            cancelled = False
+        else:
+            # Missing or conflicting stages cannot locate the whole-run error.
+            cancelled = None
     limit, elapsed = timing.get('limit_s'), timing.get('elapsed_ms')
     fired = timing.get('deadline_fired')
     wait = {
         'timer_fired': fired if type(fired) is bool else None,
-        'operation_cancelled': error_type == 'OperationCancelledError',
+        'operation_cancelled': cancelled,
         'limit_s': limit if type(limit) is int and limit > 0 else None,
         'elapsed_ms': elapsed if type(elapsed) is int and elapsed >= 0 else None,
     }
@@ -202,7 +214,7 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
         timing = sdk.get('observer_start_timing') or {}
         if isinstance(timing, dict):
             result['raw_outcome'].update(startup_observation(
-                timing, host['root'], result['raw_outcome']['sdk_error_type']))
+                timing, host['root'], sdk))
         if profile != 'rc58':
             result['raw_outcome']['deadline_fired'] = timing.get('deadline_fired') is True
             cfg = plan.get('coexistence')
