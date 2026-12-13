@@ -22,7 +22,9 @@ const __arkdpsPublicationPageEvents=512;
 // Leave space below the 8 MiB pipe limit for worker metadata and IPC framing.
 const __arkdpsPublicationPageBytes=6*1024*1024;
 function __arkdpsPublicationJsonBytes(value){
- const text=JSON.stringify(value);
+ return __arkdpsPublicationTextBytes(JSON.stringify(value));
+}
+function __arkdpsPublicationTextBytes(text){
  if(!/[^\x00-\x7f]/.test(text))return text.length;
  let bytes=0;
  for(const char of text){
@@ -261,19 +263,25 @@ class ArkdpsPublicationJournal {
   let count=entries.length,contexts=retained.hp_context.length;
   if(bounded){
    result.bounded_read_version=1;
-   let bytes=__arkdpsPublicationJsonBytes(result);
-   count=contexts=0;
-   for(const entry of entries){
-    let end=contexts,added=__arkdpsPublicationJsonBytes(entry)+1;
-    while(end<retained.hp_context.length&&retained.hp_context[end].eventSequence<=entry.sequence){
-     added+=__arkdpsPublicationJsonBytes(retained.hp_context[end++].context)+1;
+   const envelope=JSON.stringify(result);
+   // Only skip sizing if the entire page provably fits. Near the limit
+   // retain the exact byte cut, including every context of the final event.
+   if(typeof ArkdpsEventStore==='undefined'||!ArkdpsEventStore.fitsPage?.(
+      this.store,entries,retained.hp_context,__arkdpsPublicationPageBytes-envelope.length*3)){
+    let bytes=__arkdpsPublicationTextBytes(envelope);
+    count=contexts=0;
+    for(const entry of entries){
+     let end=contexts,added=__arkdpsPublicationJsonBytes(entry)+1;
+     while(end<retained.hp_context.length&&retained.hp_context[end].eventSequence<=entry.sequence){
+      added+=__arkdpsPublicationJsonBytes(retained.hp_context[end++].context)+1;
+     }
+     if(bytes+added>__arkdpsPublicationPageBytes)break;
+     bytes+=added;count++;contexts=end;
     }
-    if(bytes+added>__arkdpsPublicationPageBytes)break;
-    bytes+=added;count++;contexts=end;
+    if(bytes>__arkdpsPublicationPageBytes||(!count&&entries.length))
+     return this.fail('native publication record exceeds page byte budget');
+    result.through=after+count;
    }
-   if(bytes>__arkdpsPublicationPageBytes||(!count&&entries.length))
-    return this.fail('native publication record exceeds page byte budget');
-   result.through=after+count;
   }
   const page=count===entries.length?entries:entries.slice(0,count);
   const notes=contexts===retained.hp_context.length?retained.hp_context:retained.hp_context.slice(0,contexts);

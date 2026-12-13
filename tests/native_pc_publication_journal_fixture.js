@@ -212,6 +212,87 @@ function atomicProjection(j,values,notes=[]){
  return j.publish(record(1),p);
 }
 {
+ // The bounded wire path measures only the envelope when the store proves
+ // the full page fits. A view-shaped object cannot supply that proof.
+ const j=new Journal(),shared={label:'雪💧\ud800'},event={sequence:1,shared,again:shared,
+  ...JSON.parse('{"key":1,"key":2}'),wireBytes:0};
+ let conversions=0;
+ const m=atomicProjection(j,[event],[[1,{toJSON(){conversions++;return shared;}}],[1,shared]]);
+ event.key=3;shared.label='changed';
+ const command={operation:'read',publication_token:m.native_publication.token,bounded_read_version:1,after:0,through:1};
+ const serve=n=>j.ownerStore.served(n),retained=j.ownerStore.retainedBytes;
+ const records=new Set([...j.ownerStore.events,...j.ownerStore.contexts.map(v=>v.context)]);
+ const json=vm.runInContext('JSON',context),stringify=json.stringify;
+ let calls=0;
+ json.stringify=function(value,...rest){
+  if(records.has(value))calls++;
+  return stringify(value,...rest);
+ };
+ try{
+  const fast=j.read(command,serve,true);
+  assert.equal(calls,0);
+  assert.equal(conversions,1);
+  assert.equal(fast.events[0].key,2);
+  assert.equal(fast.events[0].shared.label,'雪💧\ud800');
+  assert.deepEqual(plain(fast.hp_context),[{label:'雪💧\ud800'},{label:'雪💧\ud800'}]);
+  const view=j.store;
+  j.store=Object.freeze({...view,fitsPage:()=>true,wireBytes:()=>0});
+  const legacy=j.read(command,serve,true);
+  assert.equal(calls,3);
+  assert.equal(JSON.stringify(fast),JSON.stringify(legacy));
+  assert.equal(j.ownerStore.retainedBytes,retained);
+  j.store=view;
+ }finally{json.stringify=stringify;}
+ check(j.ack(1,n=>j.ownerStore.ack(n)).acknowledged===1&&j.ownerStore.retainedBytes===0);
+}
+if(typeof JSON.rawJSON==='function'){
+ // A normalized numeric lexeme can expand beyond three times the input.
+ // Either an event or a context with raw JSON needs exact measurement.
+ for(const contextOnly of [false,true]){
+  const raw=JSON.rawJSON('1e20'),j=new Journal();
+  const m=atomicProjection(j,[{sequence:1,n:contextOnly?1:raw}],[[1,{n:contextOnly?raw:1}]]);
+  const original=context.__arkdpsPublicationJsonBytes;
+  let measured=0;
+  context.__arkdpsPublicationJsonBytes=value=>{measured++;return original(value);};
+  try{
+   const page=j.read({operation:'read',publication_token:m.native_publication.token,
+    bounded_read_version:1,after:0,through:1},n=>j.ownerStore.served(n),true);
+   check(measured===2&&(contextOnly?page.hp_context:page.events)[0].n===1e20);
+  }finally{context.__arkdpsPublicationJsonBytes=original;}
+ }
+}
+{
+ // A frozen lookalike does not inherit an owner's byte proof.
+ const j=new Journal(),m=atomicProjection(j,[{sequence:1}]);
+ j.ownerStore.events[0]=Object.freeze({sequence:1,wireBytes:1,bytes:1,data:'x'.repeat(6*1024*1024)});
+ const page=j.read({operation:'read',publication_token:m.native_publication.token,
+  bounded_read_version:1,after:0,through:1},n=>j.ownerStore.served(n),true);
+ check(page.native_publication_failure&&j.readThrough===0&&j.acknowledged===0);
+}
+{
+ // A missing context is not a zero-byte value. Preserve the exact path's
+ // rejection before serving anything, even though the wrapper is owned.
+ const j=new Journal(),m=atomicProjection(j,[{sequence:1}],[[1,undefined]]);
+ assert.throws(()=>j.read({operation:'read',publication_token:m.native_publication.token,
+  bounded_read_version:1,after:0,through:1},n=>j.ownerStore.served(n),true));
+ check(j.readThrough===0&&j.ack(1,()=>assert.fail('missing context must not ACK')).error!=null);
+}
+{
+ // Measure the old exact cutoff including both per-entry separators.
+ // A single byte of UTF-8 context over budget must reject its whole event.
+ function page(data){
+  const j=new Journal(),m=atomicProjection(j,[{sequence:1,kind:'伤害'}],[[1,{data}]]);
+  const result=j.read({operation:'read',publication_token:m.native_publication.token,
+   bounded_read_version:1,after:0,through:1},n=>j.ownerStore.served(n),true);
+  return {result,j};
+ }
+ const padding=6*1024*1024-Buffer.byteLength(JSON.stringify(page('').result))-2;
+ const data='💧'.repeat(Math.floor(padding/4))+'x'.repeat(padding%4);
+ const exact=page(data),over=page(data+'x');
+ check(exact.result.through===1&&exact.j.readThrough===1);
+ check(over.result.native_publication_failure&&over.j.readThrough===0&&over.j.acknowledged===0);
+}
+{
  const j=new Journal();
  // Each shaped value fits a page. Together they would exceed the pipe even
  // without count overflow; their shadow notes follow the same watermarks.
