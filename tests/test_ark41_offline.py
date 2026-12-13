@@ -438,6 +438,52 @@ def test_startup_birth_representations_are_validated_on_both_sides(
     assert len(row['input_sha256']) == 3
 
 
+@pytest.mark.parametrize('deadline', [False, True])
+@pytest.mark.parametrize('owner', ['sdk', 'host', 'capture'])
+@pytest.mark.parametrize('extra_field', ['birth_filetime', 'created'])
+@pytest.mark.parametrize('extra_birth, valid', [
+    (1234567, True), ('0001234567', True), ('0' * 5000 + '1234567', True),
+    (1234568, False), ('1234568', False),
+    (None, False), (0, False), ('0', False), (-1, False), ('-1', False),
+    (True, False), (1234567.0, False), ('1.234567e6', False), ('1234567\n', False),
+    (2**64, False), (str(2**64), False), ('9' * 5000, False),
+], ids=['equal', 'padded', 'long-padded', 'different-int', 'different-string',
+        'null', 'zero-int', 'zero-string', 'negative-int', 'negative-string',
+        'bool', 'float', 'exponent', 'newline', 'overflow-int', 'overflow-string', 'huge'])
+def test_all_supplied_birth_fields_must_be_valid_and_agree(
+        tmp_path, deadline, owner, extra_field, extra_birth, valid):
+    key = str(uuid4())
+    run = tmp_path / ('host-direct-normal-' + key)
+    controller = bound_receipts(run, key, forced=True, deadline=deadline)
+    sdk = offline.exits.read(run / 'sdk-route-summary.json')
+    host = offline.exits.read(run / 'private/host-bootstrap.json')
+    receipt = {'sdk': sdk, 'host': host, 'capture': controller}[owner]
+    primary_field = 'created' if extra_field == 'birth_filetime' else 'birth_filetime'
+    receipt['root'] = {**receipt['root'], primary_field: 1234567, extra_field: extra_birth}
+    save(run / 'sdk-route-summary.json', sdk)
+    host['sdk_route_summary_sha256'] = offline.exits.sha(run / 'sdk-route-summary.json')
+    save(run / 'private/host-bootstrap.json', host)
+    save(run / 'coexistence-result.json', controller)
+    before = {path.name: path.read_bytes() for path in run.rglob('*.json')}
+    row = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path)
+    reason = 'startup_timeout' if deadline else 'unclean_game'
+    if not valid and owner != 'capture':
+        reason = 'wrong_execution'
+    assert row['reason'] == reason and not row['accepted']
+    assert row['capture_receipt_error'] == (
+        'invalid_capture_receipt' if not valid and owner == 'capture' else None)
+    assert row['raw_outcome']['forced_root_termination'] is True
+    assert row['raw_outcome']['root_exit_code'] == '0x00000001'
+    assert row['raw_outcome']['sdk_error_type'] == ('OperationCancelledError' if deadline else None)
+    assert row['input_sha256'] == {name: offline.exits.sha(run / name) for name in (
+        'plan.json', 'sdk-route-summary.json', 'private/host-bootstrap.json', 'coexistence-result.json')}
+    result = offline.aggregate([row])
+    assert result['exit_code'] == 1
+    assert result['first_failure'] == {'run_id': key, 'reason': reason}
+    assert result['whole_ticket_acceptance'] is False
+    assert {path.name: path.read_bytes() for path in run.rglob('*.json')} == before
+
+
 @pytest.mark.parametrize('broken', ['none', 'session', 'generation', 'mark', 'digest', 'producer'])
 def test_retained_producer_origin_is_bound_to_first_guarded_mark(tmp_path, monkeypatch, broken):
     from test_native_battle_start_prefix import acquired

@@ -49,6 +49,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 两端进程身份均须包含正整数 PID（Windows DWORD，最大 `4294967295`）和正数 FILETIME（无符号64位，最大 `18446744073709551615`）；出生支持整数、十进制数字字符串及控制器的 `created` 字段，空值、缺字段、零、负数、布尔值、浮点数和超出范围的值均无效。即使宿主与 SDK 同时缺失、同为零或同样越界，也返回 `wrong_execution` 并保留原始退出结果与输入摘要。可选采集回执的 `root={}`、缺 PID／出生或无效出生记为 `invalid_capture_receipt`，已绑定的启动超时或强停分类继续保留；完整且有效、但身份不同的回执仍返回 `wrong_execution`。
 
+同一进程同时提供 `birth_filetime` 和 `created` 时，每个已提供字段均须满足上述 FILETIME 校验，归一化后还须相等。任一字段无效或两值冲突都不能绑定身份；宿主或 SDK 返回 `wrong_execution`，可选采集回执记为 `invalid_capture_receipt` 并保留已核验的原始启动失败。单字段及双字段同值（包括整数与带前导零的十进制字符串）继续兼容。
+
 可选采集回执的运行 ID 须为规范的小写、含连字符 UUID，计划摘要须为64个十六进制字符。空值、错误长度、非十六进制摘要及非规范 UUID 都记为 `invalid_capture_receipt`，按已绑定的三份原件继续分类，不改变累计结果的原始失败。形态合法但与原件不匹配的 UUID 或摘要继续返回 `wrong_run_identity`／`evidence_binding`。
 
 负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。

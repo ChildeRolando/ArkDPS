@@ -70,13 +70,20 @@ def process_identity(record):
     if (not isinstance(record, dict) or not integer(record.get("pid"))
             or record["pid"] > 0xFFFFFFFF):
         return None
-    birth = record.get("birth_filetime", record.get("created"))
-    if isinstance(birth, str) and re.fullmatch(r"[0-9]+", birth):
-        birth = birth.lstrip("0") or "0"
-        if len(birth) > 20:
+    births = []
+    for field in ("birth_filetime", "created"):
+        if field not in record:
+            continue
+        birth = record[field]
+        if isinstance(birth, str) and re.fullmatch(r"[0-9]+", birth):
+            birth = birth.lstrip("0") or "0"
+            if len(birth) > 20:
+                return None
+            birth = int(birth)
+        if not integer(birth) or birth > 0xFFFFFFFFFFFFFFFF:
             return None
-        birth = int(birth)
-    return (record["pid"], birth) if integer(birth) and birth <= 0xFFFFFFFFFFFFFFFF else None
+        births.append(birth)
+    return (record["pid"], births[0]) if len(set(births)) == 1 else None
 
 
 def birth_matches(record, root):
