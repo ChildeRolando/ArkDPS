@@ -1023,6 +1023,30 @@ class BattleFeed:
         finally:
             self._retry_opening = None
 
+    def _ordinary_opening(self, collector, observer, mark, capture, previous):
+        """A fresh ordinary PC mark can rule out a same-frame read, never admit it."""
+        if (not isinstance(mark, dict) or not isinstance(previous, dict)
+                or not isinstance(self.stage, str) or not self.stage
+                or 'AUTOCHESS' in self.stage.upper() or self.autochess_identity
+                or self.terminal or self._pending_scope is not None or self._queue_reset_origin is not None
+                or not self.native_session or getattr(capture, 'baseline_sequence', None) is None
+                or capture.closed or capture.pending or mark.get('native_battle_state') != 2
+                or type(mark.get('native_generation')) is not int
+                or mark.get('native_stage_id') != self.stage or mark.get('native_session') != self.native_session
+                or type(mark.get('frame')) is not int or self.frame is None or mark['frame'] < self.frame
+                or type(mark.get('game_time')) not in (int, float)
+                or self.clock is None or mark['game_time'] < self.clock
+                or any(mark.get(k) != previous.get(k) for k in (
+                    'native_battle_state', 'native_stage_id', 'native_session', 'native_identity', 'source_build',
+                    'native_generation', 'native_capture_scope_mode_epoch', 'damage_settlement_scope'))
+                or callable(getattr(observer, 'reject_unverified_frame', None))):
+            return None
+        from native_pc.native_hook_source import NativeHookEventProbe
+        if (isinstance(observer, NativeHookEventProbe) and observer.collector is collector
+                and observer.can_retry_guarded_opening(mark)):
+            return mark
+        return None
+
     def _guarded_opening_owner(self, collector, observer, mark, capture, previous):
         # A rejected independent clock owns no sample and no closing request.
         # Never carry it over a change to the published stream or its scope.
@@ -1318,9 +1342,21 @@ class BattleFeed:
             read_with_identity = getattr(collector, 'read_lifecycle_with_event_identity', None)
             identity_mark = (native_identity_sampling_mark(observer, opening[0])
                              if opening is not None and callable(read_with_identity) else None)
+            ordinary_mark = None
+            if (identity_mark is None and acquire_opening and callable(read_with_identity)
+                    and event_sequence_limit is None and observer is published_observer
+                    and self.generation == published_generation):
+                ordinary_mark = self._ordinary_opening(collector, observer, opening[0],
+                                                       published_capture, published_event_mark)
+            read_mark = ordinary_mark if ordinary_mark is not None else identity_mark
             try:
                 before = (deepcopy(transaction['before']) if transaction is not None else
-                          read_with_identity(identity_mark) if identity_mark is not None else collector.read_lifecycle())
+                          read_with_identity(read_mark) if read_mark is not None else collector.read_lifecycle())
+            except BarrierBusy as exc:
+                if ordinary_mark is None:
+                    raise
+                observer.cancel_sampling_confirmation()
+                raise CaptureRetry(str(exc)) from exc
             except NativeClockBusy as exc:
                 # Both boundaries failed before any observation was consumed. Keep
                 # the earlier opening failure so a typed native busy cannot hide a

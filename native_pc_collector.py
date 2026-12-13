@@ -12,7 +12,7 @@ import time
 from collector import NativeClockBusy, ProcessChanged, SampleUnavailable, SnapshotGap, UnsupportedVersion
 from connection import ConnectionDiagnostics, DetectionStatus, VersionStatus
 from enemy_telemetry import EnemyTelemetry, NativeEnemyObservations, _load_enemy_db, native_enemy_view
-from event_probe import native_autochess_context_bound
+from event_probe import BarrierBusy, annotate_barrier_busy, native_autochess_context_bound
 from metrics import timed
 from native_pc.probe_native_pc import ApiFailure, BUILD_ID
 from native_pc.probe_native_pc_actions import capture_actions
@@ -48,6 +48,14 @@ capture_roster = timed('native_pc_roster')(capture_roster)
 
 def _flow(report):
     return report.get('game_flow') if report.get('game_flow_status') == 'available' else None
+
+
+@timed('native_pc_ordinary_reject')
+def _ordinary_opening_error(mark, raw):
+    # Calls count fully guarded early rejections. Duration covers only
+    # diagnostic construction, not the work avoided or the rejected window.
+    error = BarrierBusy('ordinary counters already crossed the opening frame')
+    return annotate_barrier_busy(error, 'ordinary_opening', before=mark, sample=raw)
 
 
 def _capture_fields(read, context, *, event_identity_only=False, counters_outside_event_frame=False):
@@ -282,6 +290,18 @@ class NativePcCollector:
             raise SampleUnavailable('PC 采集器尚未连接')
 
     def read_lifecycle_with_event_identity(self, mark):
+        if (self.allow_event_identity_sampling and mark is not None
+                and 'AUTOCHESS' not in str(mark.get('native_stage_id')).upper()):
+            process = self.process
+            roots = getattr(process, '_identity', None)
+            last = getattr(process, '_last_clock', None)
+            if (not roots or len(roots) != 5 or last is None or mark.get('native_stage_id') != process._stage_id
+                    or mark.get('source_build') != self.diagnostics.version_actual
+                    or mark.get('native_identity') != dict(zip(
+                        ('controller', 'native', 'logger', 'stats', 'level'), map(hex, roots)))
+                    or type(mark.get('frame')) is not int or mark['frame'] < last[0]
+                    or type(mark.get('game_time')) not in (int, float) or mark['game_time'] < last[1] / (1 << 32)):
+                mark = None
         return self.read_lifecycle(event_identity_mark=mark if self.allow_event_identity_sampling else None)
 
     @timed('native_pc_independent')
@@ -349,6 +369,13 @@ class NativePcCollector:
                 raise SnapshotGap('PC 原始采样守卫不完整或身份冲突') from error
         else:
             identity_words = (*self.process.battle_identity, raw['battle_serial'])
+        if event_identity_mark is not None and raw.get('opening_frame_crossed') is True:
+            # No fields from a rejected frame can enter the feed. This still
+            # requires the independent probe's closing root, clock and process
+            # checks above. Cancellation consumes no event cursor or deadline.
+            if window_guard is None:
+                raise SnapshotGap('PC 跨帧快照缺少独立采样守卫')
+            raise _ordinary_opening_error(event_identity_mark, raw)
         identity = hashlib.sha256(struct.pack(f'<{len(identity_words)}Q', *identity_words)).hexdigest()
         battle = (identity,)
         stage_id = raw.get('stage_id') if raw.get('stage_status') == 'available' else None
@@ -397,6 +424,16 @@ class NativePcCollector:
             bound = same_tick or advanced
         event_identity = ((self.event_identity_only or bound) and context.get('stage_status') == 'available'
                           and 'AUTOCHESS' in str(context.get('stage_id', '')).upper())
+        flow = None
+        if (advanced and not event_identity and context.get('stage_status') == 'available'
+                and context.get('stage_id') and 'AUTOCHESS' not in context['stage_id'].upper()
+                and event_identity_mark.get('native_battle_state') == 2):
+            # The ordinary contract requires an exact opening frame. A
+            # crossed opening can never certify these counters. Still observe
+            # real departures, including state-2 transitions to battle_finish.
+            flow = capture_game_flow(read, context, self._flow_plan)
+            if (_flow(flow) or {}).get('transiting') is False:
+                return dict(flow, opening_frame_crossed=True)
         if event_identity:
             # The independent PC event envelope owns the account/actor table.
             # Skip the redundant legacy identity walks. Retain actor counters
@@ -418,7 +455,7 @@ class NativePcCollector:
                         and current >= previous for current, previous in zip(scope[1:], recovery[1:]))):
             # A rejected expensive optional read must not make every retry
             # expensive. One ordinary core/flow attempt precedes its next try.
-            fields.update(capture_game_flow(read, context, self._flow_plan))
+            fields.update(flow if flow is not None else capture_game_flow(read, context, self._flow_plan))
             return fields
         now = time.monotonic()
         opening = (event_identity_mark or {}).get('native_autochess_context') or {}
@@ -453,7 +490,7 @@ class NativePcCollector:
             self._stage_optional(scope)
             self._next_enemy = now + ENEMY_SAMPLE_INTERVAL
             fields.update(capture_enemies(read, context))
-        fields.update(capture_game_flow(read, context, self._flow_plan))
+        fields.update(flow if flow is not None else capture_game_flow(read, context, self._flow_plan))
         # Give each optional witness its own sampling slot and keep it behind
         # the counters, roster, presence and flow.
         if not enemy_due and now >= self._next_stage_plan:
