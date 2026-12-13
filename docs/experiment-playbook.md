@@ -250,7 +250,9 @@ python -m acceptance.prepare_ark41 --inputs <ARK-39原件目录>
 python -B -X utf8 -m acceptance.prepare_ark41 --inputs <新候选输入目录> --profile ark41-next-battle
 ```
 
-该配置生成新的 A/B 布局和空采集输出，继续记录 `execution_ready=false`、`runtime_ready=false`、`coexistence_go=false`。后续仅增加准备配置与证据的提交不改变包内运行代码身份。此候选尚无真实整轮或无人三连证据；旧 `--offline-ark41` 留存入口仍只接受原 rc.58 准备身份，原始超时与缺证拒绝保持有效。包、DLL、构建清单和逐文件摘要由现有[离线证据索引](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `next_battle_candidate` 记录。
+该配置生成新的 A/B 布局和空采集输出，继续记录 `execution_ready=false`、`runtime_ready=false`、`coexistence_go=false`。后续仅增加准备配置与证据的提交不改变包内运行代码身份。此候选尚无真实整轮或无人三连证据；默认留存复核仍只接受原 rc.58，原始超时与缺证拒绝保持有效。包、DLL、构建清单和逐文件摘要由现有[离线证据索引](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `next_battle_candidate` 记录。
+
+只读复核新候选时，在复核请求 JSON 顶层显式填写 `"profile": "ark41-next-battle"`，并用 `--prepared` 指向该候选的独立准备目录。复核按固定清单核对每轮留存的包、提交、场景和归档。新候选须正常退出，不能沿用旧 SDK 告警例外。刚好提交三轮且均通过时，`retained_order` 另查预约是否连续、时间是否重叠、配置是否一致及服务会话是否独立。各库内的 UID 可能相同，不能单凭 UID 比较跨库身份。离线复核不启动客户端，无法证明全程无人输入，不能用于整票验收。
 
 ## 相关文档
 

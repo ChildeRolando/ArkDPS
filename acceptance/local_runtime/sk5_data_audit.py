@@ -1,4 +1,4 @@
-"""Audit pinned rc.58 SK-5 observations, independently of SDK and restart policy.
+"""Audit pinned SK-5 observations, independently of SDK and restart policy.
 
 This only reads known artifacts under the run root. A successful result describes
 battle data recorded through sandbox exit, never a natural end or runtime approval.
@@ -14,15 +14,16 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from acceptance.prepare_ark41 import RC58_CANDIDATE, sk5_candidate
 from acceptance.compare_pc_live_probes import (
     _same, _verify_terminal, _verify_terminal_archive, _verify_terminal_response, _verify_terminal_tail,
 )
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
 
-HEAD = "b0b2e7a4e6e31944a82a6e5226d8537334e03b84"
+HEAD = RC58_CANDIDATE["head"]
 SCENARIO = "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7"
-CANDIDATE = "8daa50b657ead1178dd76e693c505ba580f05e09b4d81928df76cf38499f8f42"
+CANDIDATE = RC58_CANDIDATE["sha256"]
 FRAMEWORK = "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838"
 ACTOR = "char_1045_svash2"
 LEVEL = "Obt/Weekly/level_weekly_armor_5"
@@ -249,7 +250,7 @@ def advance_event_clock(previous, point):
     return frame, when
 
 
-def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
+def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58"):
     """Reconcile complete JSON lines, every drain, and every published revision."""
     hits, leaves = controller["rounds"], controller["sandbox_leaves"]
     scopes = [h["battle_id"] for h in hits]
@@ -497,14 +498,15 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
     require(len(report) == 2 and not active and not archived and
             all(hit["boundary"]["offset"] in lines for hit in hits), "incomplete_rounds")
     require("stopped" in seen and last_wall == summary["ended_at"] and summary["samples"] == samples
-            and counts.get("retry", 0) == summary["retries"] and seen["metadata"]["head"] == HEAD
+            and counts.get("retry", 0) == summary["retries"] and seen["metadata"]["head"] == sk5_candidate(profile)["head"]
             and seen["connected"]["process_instance"] == summary["process_instance"], "capture_boundary")
     require(summary["last_sample"] == previous and summary["final_statistics"] ==
             seen["coverage_closed"] == histories[scopes[1]]["statistics"], "summary_readback")
     return report
 
 
-def _audit(key, run_dir=None, run_root=None):
+def _audit(key, run_dir=None, run_root=None, profile="rc58"):
+    pin = sk5_candidate(profile)
     require(type(key) is str and str(UUID(key)) == key, "invalid_run_id")
     require((run_dir is None) != (run_root is None), "one_root_required")
     d = Path(run_dir) if run_dir is not None else Path(run_root) / ("host-direct-normal-" + key)
@@ -519,7 +521,7 @@ def _audit(key, run_dir=None, run_root=None):
     co = plan["coexistence"]
     require("diagnostic" not in co and not (d / "scene-paired").exists()
             and co["variant"] == control["variant"] and co["variant"] in ("minimal", "statistics")
-            and co["scenario_sha256"] == SCENARIO and co["candidate_sha256"] == CANDIDATE
+            and co["scenario_sha256"] == SCENARIO and co["candidate_sha256"] == pin["sha256"]
             and co["framework_sha256"] == FRAMEWORK, "unsupported_scenario")
     require(host["coexistence_controller_exit"] == 0 and not control["error"]
             and not control.get("cleanup_error") and control["capture_thread_stopped"] is True
@@ -533,7 +535,7 @@ def _audit(key, run_dir=None, run_root=None):
     cap = "coexistence/capture/"
     raw = files.read(cap + "capture.jsonl")
     summary = files.obj(cap + "summary.json")
-    require(summary["head"] == HEAD and summary["stage"] == "SK-5" and summary["platform"] == "native_pc"
+    require(summary["head"] == pin["head"] and summary["stage"] == "SK-5" and summary["platform"] == "native_pc"
             and summary["pid"] == root["pid"] and summary["process_instance"] == [root["pid"], root["birth_filetime"]]
             and summary["require_events"] is True and summary["event_observation"] is True
             and summary["native_pc_event_backend"] == "native" and not summary["error"]
@@ -555,7 +557,7 @@ def _audit(key, run_dir=None, run_root=None):
         bid = arc["battle_id"]
         require(p.stem == digest(bid.encode()) and bid not in archives, "history_binding")
         archives[bid] = arc
-    rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns)
+    rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns, profile)
     # Reopen after close. The stamps and recorded history_saved events must both
     # precede client shutdown. This does not assert persistence after power loss.
     evidence = [name for name in files.stamps if name.startswith(cap) or name == "coexistence-result.json"]
@@ -568,10 +570,11 @@ def _audit(key, run_dir=None, run_root=None):
                 normal_settlement_verified=False)
 
 
-def audit(run_id: str, *, run_dir: Path | str | None = None, run_root: Path | str | None = None) -> dict:
+def audit(run_id: str, *, run_dir: Path | str | None = None, run_root: Path | str | None = None,
+          profile: str = "rc58") -> dict:
     """Return a battle evidence report or raise ValueError with a fixed refusal code."""
     try:
-        return _audit(run_id, run_dir, run_root)
+        return _audit(run_id, run_dir, run_root, profile)
     except Refused:
         raise
     except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError, ArithmeticError, RecursionError):

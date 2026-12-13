@@ -18,22 +18,27 @@ FILE_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeEr
 PRODUCTION_DLL = 'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'
 
 
-def verify_preparation(root):
+def verify_preparation(root, profile='rc58'):
     """Recheck reusable staged bytes, including their existing production admission."""
+    pin = preparation.sk5_candidate(profile)
+    inventory_pin = (preparation.RC58_INVENTORY_SHA256 if profile == 'rc58'
+                     else preparation.NEXT_BATTLE_INVENTORY_SHA256)
     receipt_path = root / 'prepare-result.json'
     receipt = exits.read(receipt_path)
     inventory_path = root / 'inventory.json'
     preparation.require_digest(receipt['inventory']['sha256'], preparation.file_sha256(inventory_path),
                                'prepared inventory')
-    preparation.require_digest(preparation.RC58_INVENTORY_SHA256, receipt['inventory']['sha256'],
-                               'fixed rc58 inventory')
+    preparation.require_digest(inventory_pin, receipt['inventory']['sha256'], f'fixed {profile} inventory')
     inventory = exits.read(inventory_path)
     exits.require(receipt['status'] == 'prepared_only'
-                  and receipt['inputs']['profile'] == 'rc58'
+                  and receipt['inputs']['profile'] == profile
                   and all(type(receipt[key]) is type(value) and receipt[key] == value
                           for key, value in preparation.OFFLINE_STATUS.items()),
-                  'not_rc58_preparation')
-    for label, expected in (('candidate', preparation.RC58_CANDIDATE['sha256']),
+                  'not_rc58_preparation' if profile == 'rc58' else 'wrong_preparation_profile')
+    if profile == preparation.NEXT_BATTLE_PROFILE:
+        exits.require(receipt['inputs']['candidate'] == {k: pin[k] for k in ('head', 'tag', 'archive', 'sha256')},
+                      'prepared_input_mismatch')
+    for label, expected in (('candidate', pin['sha256']),
                             ('framework', data.FRAMEWORK), ('scene', data.SCENARIO)):
         exits.require(receipt['inputs'][label]['sha256'] == expected, 'prepared_input_mismatch')
     preflight = json.loads(preparation.read_pinned_small_file(
@@ -48,8 +53,7 @@ def verify_preparation(root):
                 if path.is_file():
                     actual[path.relative_to(folder).as_posix()] = preparation.file_sha256(path)
             exits.require(actual == inventory[group][component], 'prepared_payload_changed')
-        preparation.package_identity(root / group / 'ArkDPS', inventory[group]['ArkDPS'],
-                                     preparation.RC58_CANDIDATE)
+        preparation.package_identity(root / group / 'ArkDPS', inventory[group]['ArkDPS'], pin)
         exits.require(sorted(p.name for p in (root / group / 'ArkFramework/plugins').iterdir())
                       == sorted(plugins), 'prepared_plugins_changed')
         exits.require((root / group / 'output').is_dir()
@@ -81,8 +85,9 @@ def producer_start_evidence(directory, source, hit):
     raise data.Refused('missing_first_guarded_record')
 
 
-def guarded_sources(directory, controller):
+def guarded_sources(directory, controller, profile='rc58'):
     """Reuse the production journal verifier without promoting its partial coverage."""
+    pin = preparation.sk5_candidate(profile)
     reports = []
     for hit in controller['rounds']:
         try:
@@ -94,9 +99,9 @@ def guarded_sources(directory, controller):
                       'guarded_source_incomplete')
         manifest = source.manifest
         submitted = manifest['observed_probe_sources']
-        exits.require(manifest['head'] == data.HEAD and submitted and all(
+        exits.require(manifest['head'] == pin['head'] and submitted and all(
             item.get('provider') == 'arkdps-native-hooks' and item.get('frida_required') is False
-            and item.get('dll_sha256') == preparation.RC58_CANDIDATE['members_sha256'][PRODUCTION_DLL]
+            and item.get('dll_sha256') == pin['members_sha256'][PRODUCTION_DLL]
             for item in submitted), 'wrong_production_payload')
         producer = producer_start_evidence(directory, source, hit)
         reports.append({
@@ -113,7 +118,24 @@ def guarded_sources(directory, controller):
     return reports
 
 
-def check_saved_run(directory, key, game):
+def verify_retained_package(directory, cfg, inventory, source=None):
+    """Match the retained per-run package to the already verified staged inventory."""
+    folder = directory / 'coexistence/candidate/ArkDPS'
+    # An unedited plan in a derived negative control still names the source
+    # run. Only the bytes under the supplied copy are used for the comparison.
+    original = (source if source is not None else directory) / 'coexistence/candidate/ArkDPS'
+    exits.require(folder.resolve(strict=True) == folder and original.resolve(strict=True) == original
+                  and Path(cfg['python']) == original / 'python/python.exe', 'wrong_retained_package')
+    actual = {}
+    for path in folder.rglob('*'):
+        exits.require(path.resolve(strict=True) == path, 'redirected_retained_file')
+        if path.is_file():
+            actual[path.relative_to(folder).as_posix()] = exits.sha(path)
+    exits.require(inventory and actual == inventory, 'retained_payload_changed')
+    return len(actual)
+
+
+def check_saved_run(directory, key, game, profile='rc58', inventory=None, source=None):
     files = data.Evidence(directory)
     plan = files.obj('plan.json')
     host = files.obj('private/host-bootstrap.json')
@@ -160,21 +182,30 @@ def check_saved_run(directory, key, game):
             exits.require(exits.birth_matches(controller['root'], host['root']), 'wrong_execution')
             exits.require(controller['plan_sha256'] == files.digests['plan.json'], 'evidence_binding')
         timing = sdk.get('observer_start_timing') or {}
+        if profile != 'rc58':
+            result['raw_outcome']['deadline_fired'] = timing.get('deadline_fired') is True
+            cfg = plan.get('coexistence')
+            exits.require(isinstance(cfg, dict) and cfg.get('candidate_sha256'), 'missing_record_candidate')
+            exits.require(cfg['candidate_sha256'] == preparation.sk5_candidate(profile)['sha256'],
+                          'wrong_record_candidate')
         if timing.get('deadline_fired') is True:
             files.verify_unchanged()
             return result | {'reason': 'startup_timeout'}
         exits.require(host['forced_root_termination'] is False, 'unclean_game')
         mode = exits.classify_tree(host, game)
-        exits.check_profile(directory, game, plan)
+        exits.check_profile(directory, game, plan, profile)
+        if profile != 'rc58':
+            result['retained_package_files'] = verify_retained_package(
+                directory, plan['coexistence'], inventory, source)
         exits.require(controller is not None, receipt_error)
-        exits.verify_execution(controller, host['root'])
+        exits.verify_execution(controller, host['root'], profile)
         exits.require((directory / 'coexistence/capture/READY.json').is_file(), 'missing_ready')
         exits.require(files.obj('coexistence/capture/READY.json') == controller['arkpie_ready'],
                       'ready_mismatch')
-        proof = data.audit(key, run_dir=directory)
+        proof = data.audit(key, run_dir=directory, profile=profile)
         # Retain digests on failure, but publish no provisional per-round ACKs.
         result['input_sha256'] = dict(files.digests, **proof['digests'])
-        guards = guarded_sources(directory, controller)
+        guards = guarded_sources(directory, controller, profile)
         for name in ('capture.jsonl', 'summary.json'):
             relative = 'coexistence/capture/' + name
             exits.require(exits.sha(directory / relative) == proof['digests'][relative], 'capture_digest_changed')
@@ -191,13 +222,14 @@ def check_saved_run(directory, key, game):
     }
 
 
-def evaluate_exit(spec, runs, services):
+def evaluate_exit(spec, runs, services, profile='rc58'):
     """Keep SDK exit qualification separate from event inception coverage."""
     key = spec['run_id']
-    proof = exits.inspect(runs, services, key)
+    proof = exits.inspect(runs, services, key, profile)
     result = {'fingerprint': proof['fingerprint']}
     if proof['exit'] == 'clean':
         return result | {'status': 'clean', 'accepted': True, 'lossless_exit_verified': True}
+    exits.require(profile == 'rc58', 'candidate_requires_clean_exit')
     record = spec.get('record')
     if record is None:
         return result | {'status': 'pending', 'accepted': False, 'reason': 'pre_restart_seal_required'}
@@ -216,7 +248,7 @@ def evaluate_exit(spec, runs, services):
                      'lossless_exit_verified': decision['lossless_exit_verified']}
 
 
-def evaluate_attempt(spec, runs, services, game):
+def evaluate_attempt(spec, runs, services, game, profile='rc58', inventory=None):
     """A successor witnesses only the preceding seal, never its own acceptance."""
     key = spec['run_id']
     result = {'run_id': key, 'status': 'fail', 'accepted': False}
@@ -226,14 +258,14 @@ def evaluate_attempt(spec, runs, services, game):
         directory = Path(derived).resolve(strict=True) if derived else source
         exits.require(not derived or directory != source.resolve(), 'derived_source_must_be_a_copy')
         result['input_scope'] = 'offline_derived_negative' if derived else 'retained_real_client_records'
-        result.update(check_saved_run(directory, key, game))
+        result.update(check_saved_run(directory, key, game, profile, inventory, source))
         if result['reason'] is not None:
             return result
         if derived:
             return result | {'reason': ('negative_control_was_not_rejected'
                                        if result['source_initial_prefix_complete']
                                        else 'source_initial_prefix_unverified')}
-        outcome = evaluate_exit(spec, runs, services)
+        outcome = evaluate_exit(spec, runs, services, profile)
         result.update(outcome, exit_assessment=outcome)
         if not result['source_initial_prefix_complete']:
             return result | {'status': 'fail', 'accepted': False, 'reason': 'source_initial_prefix_unverified'}
@@ -262,6 +294,36 @@ def aggregate(attempts):
     }
 
 
+def retained_triplet(runs, services, rows, profile):
+    """Check only retained order and identity. These records cannot prove absence of human input."""
+    def setup(item):
+        # UIDs belong to separate databases. Repeated local IDs do not establish account reuse.
+        return {k: v for k, v in item['profile'].items() if k != 'fixture'}
+
+    if len(rows) != 3 or not all(row['accepted'] is True for row in rows):
+        return {'verified': False, 'reason': 'three_accepted_records_required'}
+    try:
+        prior = None
+        services_seen = set()
+        for row in rows:
+            key = row['run_id']
+            proof = exits.inspect(runs, services, key, profile)
+            exits.require(proof['fingerprint'] == row['fingerprint'] and proof['exit'] == 'clean'
+                          and proof['service'] not in services_seen, 'changed_or_reused_execution')
+            if prior is not None:
+                exits.require(exits.next_attempt(runs, prior['run_id']) == key,
+                              'nonconsecutive_reservations')
+                exits.require(prior['closed'] < proof['reserved'] <= proof['birth'],
+                              'overlapping_reservations')
+                exits.require(setup(prior) == setup(proof), 'different_configuration')
+            services_seen.add(proof['service'])
+            prior = proof
+        return {'verified': True, 'reason': None}
+    except FILE_ERRORS as error:
+        reason = str(error) if isinstance(error, exits.Refusal) else 'triplet_evidence_invalid'
+        return {'verified': False, 'reason': reason}
+
+
 def run(request_path, output, *, inputs=None, prepared=None):
     """Publish an exclusive offline receipt. All source paths remain read-only."""
     request_path = request_path.resolve(strict=True)
@@ -282,21 +344,42 @@ def run(request_path, output, *, inputs=None, prepared=None):
     output.mkdir()
     try:
         request_sha = exits.sha(request_path)
+        profile = request.get('profile', 'rc58')
+        pin = preparation.sk5_candidate(profile)
         if prepared is None:
+            exits.require(profile == 'rc58', 'explicit_prepared_candidate_required')
             prepared = preparation.prepare(inputs, profile='rc58').parent
         prepared = prepared.resolve(strict=True)
-        receipt, identity = verify_preparation(prepared)
+        receipt, identity = verify_preparation(prepared, profile)
+        inventory = None
+        if profile == preparation.NEXT_BATTLE_PROFILE:
+            # Bind the data used for the per-run check to the immutable inventory.
+            raw = (prepared / 'inventory.json').read_bytes()
+            exits.require(data.digest(raw) == preparation.NEXT_BATTLE_INVENTORY_SHA256,
+                          'prepared_inventory_changed')
+            inventory = json.loads(raw)['A']['ArkDPS']
+            exits.require(identity['inventory_sha256'] == preparation.NEXT_BATTLE_INVENTORY_SHA256,
+                          'prepared_inventory_changed')
         game = Path(receipt['inputs']['client']['root']).resolve(strict=True)
-        rows = [evaluate_attempt(spec, runs, services, game) for spec in request['attempts']]
+        if profile != 'rc58':
+            exits.require(game == (runs.parent / 'game').resolve(strict=True), 'wrong_receipt_client')
+        rows = [evaluate_attempt(spec, runs, services, game, profile, inventory)
+                for spec in request['attempts']]
         exits.require(exits.sha(request_path) == request_sha, 'request_changed')
         result = aggregate(rows) | {
             'request_sha256': request_sha,
             'preparation': {'directory': str(prepared), **identity},
-            'candidate_head': preparation.RC58_CANDIDATE['head'],
-            'candidate_archive_sha256': preparation.RC58_CANDIDATE['sha256'],
+            'candidate_head': pin['head'],
+            'candidate_archive_sha256': pin['sha256'],
             'tool_sha256': {path.name: exits.sha(path) for path in (
                 Path(__file__), Path(exits.__file__), Path(data.__file__), Path(preparation.__file__))},
         }
+        if profile != 'rc58':
+            result['profile'] = profile
+            check = retained_triplet(runs, services, rows, profile)
+            result['retained_order'] = check
+            if len(rows) == 3 and not check['verified'] and result['exit_code'] == 0:
+                result.update(status='offline_fail', exit_code=1, reason=check['reason'])
     except FILE_ERRORS as error:
         reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'preparation_or_request_failed'
         result = aggregate([]) | {'status': 'offline_fail', 'exit_code': 1, 'reason': reason}

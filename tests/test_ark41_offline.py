@@ -91,7 +91,7 @@ def test_same_entry_retains_raw_startup_failure_without_running_payloads(tmp_pat
     before = {str(path): path.read_bytes() for path in run.rglob('*') if path.is_file()}
     request = tmp_path / 'requests' / 'request.json'
     save(request, {'schema': 1, 'runs': str(runs), 'services': str(services), 'attempts': [{'run_id': key}]})
-    monkeypatch.setattr(offline, 'verify_preparation', lambda root: (
+    monkeypatch.setattr(offline, 'verify_preparation', lambda root, profile='rc58': (
         {'inputs': {'client': {'root': str(tmp_path)}}}, {'receipt_sha256': 'test'}))
 
     def forbidden(*args, **kwargs):
@@ -569,3 +569,202 @@ def test_retained_producer_origin_is_bound_to_first_guarded_mark(tmp_path, monke
     assert row['reason'] == 'source_initial_prefix_unverified' and not row['accepted']
     assert row['rounds'] == [dict(damage=153)] * 2
     assert row['exit_assessment']['status'] == 'sdk_shutdown_warning'
+
+
+NEW_PROFILE = offline.preparation.NEXT_BATTLE_PROFILE
+NEW_BUILD = offline.preparation.NEXT_BATTLE_CANDIDATE
+
+
+@pytest.mark.parametrize('name', ['rc56', '', None, 'unlisted', {}, True])
+def test_only_reviewed_sk5_names_can_select_a_build(name):
+    with pytest.raises(ValueError):
+        offline.preparation.sk5_candidate(name)
+
+
+def test_request_does_not_infer_new_identity_from_the_version_or_directory(tmp_path, monkeypatch):
+    key = str(uuid4())
+    run = tmp_path / 'runs' / ('host-direct-normal-' + key)
+    bound_receipts(run, key, forced=True, deadline=True)
+    request = tmp_path / 'request.json'
+    spec = dict(schema=1, runs=str(run.parent), services=str(run.parent), attempts=[dict(run_id=key)],
+                profile=NEW_PROFILE)
+    save(request, spec)
+
+    def forbidden(*args, **kw):
+        raise AssertionError('A candidate must use its own checked preparation')
+
+    monkeypatch.setattr(offline.preparation, 'prepare', forbidden)
+    assert offline.run(request, tmp_path / 'out', inputs=run.parent) == 1
+    result = json.loads((tmp_path / 'out' / 'result.json').read_text())
+    assert result['reason'] == 'explicit_prepared_candidate_required'
+    assert not result['whole_ticket_acceptance']
+
+
+@pytest.mark.parametrize('wrong', [True, False])
+def test_new_build_retains_timeout_without_certifying_wrong_package(tmp_path, wrong):
+    key = str(uuid4())
+    run = tmp_path / ('host-direct-normal-' + key)
+    bound_receipts(run, key, forced=True, deadline=True)
+    save(run / 'plan.json', dict(run_id=key, coexistence=dict(
+        candidate_sha256=offline.data.CANDIDATE if wrong else NEW_BUILD['sha256'])))
+    sdk = run / 'sdk-route-summary.json'
+    save(sdk, offline.exits.read(sdk) | dict(plan_sha256=offline.exits.sha(run / 'plan.json')))
+    host = run / 'private/host-bootstrap.json'
+    save(host, offline.exits.read(host) | dict(sdk_route_summary_sha256=offline.exits.sha(sdk)))
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path, NEW_PROFILE)
+    assert not row['accepted'] and row['raw_outcome']['deadline_fired'] is True
+    assert row['reason'] == ('wrong_record_candidate' if wrong else 'startup_timeout')
+
+
+@pytest.mark.parametrize('defect', ['extra', 'changed', 'missing', 'wrong_root'])
+def test_retained_package_is_equal_to_the_prepared_package(tmp_path, defect):
+    folder = tmp_path / 'coexistence/candidate/ArkDPS'
+    exe = folder / 'python/python.exe'
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b'fixture only')
+    cfg = dict(python=str(exe))
+    inventory = {'python/python.exe': offline.exits.sha(exe)}
+    offline.verify_retained_package(tmp_path, cfg, inventory)
+    if defect == 'extra':
+        (folder / 'unlisted').write_bytes(b'extra')
+    if defect == 'changed':
+        exe.write_bytes(b'other')
+    if defect == 'missing':
+        exe.unlink()
+    if defect == 'wrong_root':
+        cfg.update(python=str(tmp_path / 'python.exe'))
+    with pytest.raises(offline.exits.Refusal, match='retained_'):
+        offline.verify_retained_package(tmp_path, cfg, inventory)
+
+
+def test_build_is_checked_in_both_ready_and_journal():
+    from test_sdk_exit_policy import execution
+    from test_bound_battle_audit import terminal_journal
+    co, root = execution()
+    with pytest.raises(offline.exits.Refusal, match='wrong_ready_identity'):
+        offline.exits.verify_execution(co, root, NEW_PROFILE)
+    co['arkpie_ready']['head'] = NEW_BUILD['head']
+    offline.exits.verify_execution(co, root, NEW_PROFILE)
+    with pytest.raises(offline.exits.Refusal, match='wrong_ready_identity'):
+        offline.exits.verify_execution(co, root)
+    case = terminal_journal(3, tail=True, next_prefix=True)
+    with pytest.raises(offline.data.Refused, match='capture_boundary'):
+        offline.data.check_stream(*case, profile=NEW_PROFILE)
+    case[0] = case[0].replace(offline.data.HEAD.encode(), NEW_BUILD['head'].encode())
+    rows = offline.data.check_stream(*case, profile=NEW_PROFILE)
+    assert rows[1]['retained_source_prefix']['version'] == 2
+    assert all(row['terminal_ack'] for row in rows)
+    with pytest.raises(offline.data.Refused, match='capture_boundary'):
+        offline.data.check_stream(*case)
+
+
+@pytest.mark.parametrize('correct_head,correct_dll', [(True, False), (False, True), (True, True)])
+def test_retained_source_must_use_new_build_and_member(monkeypatch, tmp_path, correct_head, correct_dll):
+    old = offline.preparation.RC58_CANDIDATE
+    dll = (NEW_BUILD if correct_dll else old)['members_sha256'][offline.PRODUCTION_DLL]
+    source = SimpleNamespace(
+        terminal=True, partial_reasons=[], first_mark=dict(frame=0, game_time=0, sequence=0),
+        initial_prefix_evidence={'verified': False},
+        manifest={'head': (NEW_BUILD if correct_head else old)['head'], 'source_authenticity_verified': False,
+                  'observed_probe_sources': [dict(provider='arkdps-native-hooks', dll_sha256=dll,
+                                                  frida_required=False)]})
+    monkeypatch.setattr(offline, 'read_capture', lambda *args, **kwargs: source)
+    monkeypatch.setattr(offline, 'producer_start_evidence', lambda *args: {'verified': True})
+    control = {'rounds': [dict(native_session='x', round=1)]}
+    if correct_head and correct_dll:
+        assert offline.guarded_sources(tmp_path, control, NEW_PROFILE)[0]['source_start_verified']
+    else:
+        with pytest.raises(offline.exits.Refusal, match='wrong_production_payload'):
+            offline.guarded_sources(tmp_path, control, NEW_PROFILE)
+
+
+def test_no_rc58_exit_warning_for_new_candidate(tmp_path, monkeypatch):
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(exit='late_sdk_only', fingerprint='fake'))
+    with pytest.raises(offline.exits.Refusal, match='candidate_requires_clean_exit'):
+        offline.evaluate_exit(dict(run_id='test'), tmp_path, tmp_path, NEW_PROFILE)
+
+
+@pytest.mark.parametrize('defect', ['none', 'missing', 'skip', 'overlap', 'reuse', 'changed',
+                                    'reorder', 'failure', 'configuration', 'tie'])
+def test_retained_order_checks_all_reservations_and_distinct_executions(tmp_path, monkeypatch, defect):
+    rows, proofs = [], {}
+    for n in (1, 2, 3):
+        key = str(uuid4())
+        directory = tmp_path / ('host-direct-normal-' + key)
+        save(directory / 'attempt.json', dict(run_id=key, reserved_utc=f'2026-01-01T00:00:0{n}Z'))
+        ticks = offline.exits.read_attempt(directory)[0]
+        proofs[key] = dict(run_id=key, reserved=ticks, birth=ticks+1, closed=ticks+2,
+                           service=str(n), profile=dict(fixture='db-local-id', candidate_sha256=NEW_BUILD['sha256']),
+                           fingerprint=str(n), exit='clean')
+        rows.append(dict(run_id=key, fingerprint=str(n), accepted=True, status='clean'))
+    second = proofs[rows[1]['run_id']]
+    if defect in ('skip', 'tie'):
+        extra = str(uuid4())
+        suffix = '1.5' if defect == 'skip' else '2'
+        save(tmp_path / ('host-direct-normal-' + extra) / 'attempt.json',
+             dict(run_id=extra, reserved_utc=f'2026-01-01T00:00:0{suffix}Z'))
+    if defect == 'missing':
+        rows.pop()
+    if defect == 'overlap':
+        second.update(closed=proofs[rows[-1]['run_id']]['birth'])
+    if defect == 'reuse':
+        second.update(service='1')
+    if defect == 'changed':
+        second.update(fingerprint='changed')
+    if defect == 'configuration':
+        second['profile'].update(candidate_sha256='other')
+    if defect == 'reorder':
+        rows.reverse()
+    if defect == 'failure':
+        rows[1].update(accepted=False, status='fail', reason='startup_timeout')
+    monkeypatch.setattr(offline.exits, 'inspect', lambda runs, services, key, profile: proofs[key])
+    result = offline.retained_triplet(tmp_path, tmp_path, rows, NEW_PROFILE)
+    assert result['verified'] is (defect == 'none')
+    assert not offline.aggregate(rows)['consecutive_three_runs_verified']
+    assert not offline.aggregate(rows)['whole_ticket_acceptance']
+
+
+
+def test_unknown_candidate_name_cannot_be_ignored(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    source.mkdir()
+    request = tmp_path / 'request.json'
+    save(request, dict(schema=1, runs=str(source), services=str(source), attempts=[dict(run_id=str(uuid4()))],
+                       profile='not-a-build'))
+
+    def forbidden(*args, **kw):
+        raise AssertionError('Unknown profile reached the historical reader')
+
+    monkeypatch.setattr(offline, 'verify_preparation', forbidden)
+    assert offline.run(request, tmp_path / 'out', prepared=source) == 1
+    result = offline.exits.read(tmp_path / 'out/result.json')
+    assert result['attempts'] == [] and not result['whole_ticket_acceptance']
+
+
+def test_candidate_has_no_sdk_restart_scope(tmp_path):
+    with pytest.raises(offline.exits.Refusal, match='restart_exception_not_applicable'):
+        offline.exits.inspect(tmp_path, tmp_path, str(uuid4()), NEW_PROFILE, restart_only=True)
+
+
+def test_negative_copies_keep_original_path_but_verify_only_their_own_files(tmp_path):
+    source, copied = tmp_path / 'source', tmp_path / 'copy'
+    part = Path('coexistence/candidate/ArkDPS/python/python.exe')
+    for root in (source, copied):
+        (root / part).parent.mkdir(parents=True)
+        (root / part).write_bytes(b'fixture only')
+    cfg = dict(python=str(source / part))
+    inventory = {'python/python.exe': offline.exits.sha(source / part)}
+    assert offline.verify_retained_package(copied, cfg, inventory, source) == 1
+    with pytest.raises(offline.exits.Refusal, match='wrong_retained_package'):
+        offline.verify_retained_package(copied, dict(python=str(copied / part)), inventory, source)
+    (copied / part).write_bytes(b'changed copy')
+    with pytest.raises(offline.exits.Refusal, match='retained_payload_changed'):
+        offline.verify_retained_package(copied, cfg, inventory, source)
+
+
+def test_absent_candidate_still_records_original_timeout(tmp_path):
+    key = str(uuid4())
+    bound_receipts(tmp_path / ('host-direct-normal-' + key), key, forced=True, deadline=True)
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path, NEW_PROFILE)
+    assert row['reason'] == 'missing_record_candidate' and row['raw_outcome']['deadline_fired'] is True
+    assert not row['accepted'] and 'rounds' not in row

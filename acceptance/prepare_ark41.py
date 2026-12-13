@@ -41,6 +41,7 @@ RC58_SCENE = {'file': 'ark39-sk5.json',
               'sha256': '785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7'}
 # Deterministic inventory from the pinned archives, exclusions and frozen replay.
 RC58_INVENTORY_SHA256 = '03c6dc0907e5761e51dbe71b2fcc3a7f3af05764723770c495101a158675101a'
+NEXT_BATTLE_INVENTORY_SHA256 = 'd5af2aaccb5a84469cf7f96e3c72a822a455fbd6b8a3d6066e7a559c1101a408'
 NEXT_BATTLE_PROFILE = 'ark41-next-battle'
 # An unpublished build from the specified combination, separate from rc.58.
 # The version label is shared; head, archive and payload digests are not.
@@ -254,6 +255,15 @@ def write_json(path, data):
     pending.rename(path)
 
 
+def sk5_candidate(profile):
+    """Only named, immutable build choices are eligible for retained SK-5 review."""
+    if profile == 'rc58':
+        return RC58_CANDIDATE
+    if profile == NEXT_BATTLE_PROFILE:
+        return NEXT_BATTLE_CANDIDATE
+    raise ValueError('unknown fixed preparation profile')
+
+
 def select_profile(preflight, profile):
     if profile == 'rc56':
         return preflight
@@ -275,7 +285,7 @@ def select_profile(preflight, profile):
             require_digest(expected, row[label], label)
         if row['production_head'] != RC58_CANDIDATE['head']:
             raise ValueError('candidate head mismatch')
-    candidate = NEXT_BATTLE_CANDIDATE if profile == NEXT_BATTLE_PROFILE else RC58_CANDIDATE
+    candidate = sk5_candidate(profile)
     return {**preflight, 'candidate': candidate, 'scene': RC58_SCENE}
 
 

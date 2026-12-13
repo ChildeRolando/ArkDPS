@@ -226,14 +226,14 @@ def check_service(directory, services, key, plan_hash, plan):
     return path, receipt
 
 
-def check_profile(directory, game, plan):
+def check_profile(directory, game, plan, build="rc58"):
     from . import sk5_data_audit as data
     cfg = plan["coexistence"]
     require(plan["variant"] == "normal-window" and plan["observe_sdk"] is True and len(plan["files"]) == 17
             and hashlib.sha256(json.dumps(plan["files"], sort_keys=True).encode()).hexdigest() == CLIENT_SET
             and cfg["variant"] == "minimal" and cfg["framework_phase"] == "with-client"
             and cfg["preload_order"] == "concurrent" and cfg["require_checkin"] is True
-            and "diagnostic" not in cfg and cfg["candidate_sha256"] == data.CANDIDATE
+            and "diagnostic" not in cfg and cfg["candidate_sha256"] == data.sk5_candidate(build)["sha256"]
             and cfg["framework_sha256"] == data.FRAMEWORK and cfg["scenario_sha256"] == data.SCENARIO,
             "not_supported_profile")
     require(Path(plan["sdk_route"]["game_root"]).resolve() == game.resolve()
@@ -273,9 +273,10 @@ def check_controller(host, sdk, mode):
         require(sdk["cleanup_errors"] == [] and sdk["runtime_ready"] is True, "sdk_not_ready")
 
 
-def inspect(runs, services, key, *, restart_only=False):
+def inspect(runs, services, key, build="rc58", *, restart_only=False):
     """Reject incomplete/failed work before considering the process exit exception."""
     from . import sk5_data_audit as data
+    require(not restart_only or build == "rc58", "restart_exception_not_applicable")
     d = attempt_path(runs, key)
     reserved, _ = read_attempt(d)
     if restart_only:
@@ -287,7 +288,7 @@ def inspect(runs, services, key, *, restart_only=False):
         "private/sdk-route-stop-request.json")}
     digests = {name: sha(path) for name, path in files.items()}
     plan = read(files["plan.json"])
-    profile = check_profile(d, runs.parent / "game", plan)
+    profile = check_profile(d, runs.parent / "game", plan, build)
     co = read(files["coexistence-result.json"])
     sdk = read(files["sdk-route-summary.json"])
     host = read(files["private/host-bootstrap.json"])
@@ -303,6 +304,7 @@ def inspect(runs, services, key, *, restart_only=False):
             (co["root"], sdk["root"], read(files["private/root-created.json"]), stop))
             and stop["run_id"] == key, "wrong_execution")
     mode = classify_tree(host, runs.parent / "game")
+    require(build == "rc58" or mode == "clean", "candidate_requires_clean_exit")
     check_business(d, key, root, sdk)
     check_controller(host, sdk, mode)
     require(read(d / "coexistence/capture/READY.json") == co["arkpie_ready"], "ready_mismatch")
@@ -311,14 +313,14 @@ def inspect(runs, services, key, *, restart_only=False):
             and co["framework_loader"]["phase"] == 4 and co["normal_terminal"] == "unverified"
             and co["sandbox_leave_observed"] is True and not (d / "scene-paired").exists(),
             "coexistence_incomplete")
-    verify_execution(co, root)
+    verify_execution(co, root, build)
     path, receipt = check_service(d, services, key, digests["plan.json"], plan)
     account = receipt["test_account_profile"]
     require(account["profile"] == "cn-2.8.01-max-test-account-v1"
             and re.fullmatch("[a-fA-F0-9]{64}", account["uid_sha256"]), "wrong_test_profile")
     profile["fixture"] = account["uid_sha256"].lower()
     digests["service"] = sha(path)
-    proof = data.audit(key, run_dir=d) if not restart_only else verify_started(co, root, key)
+    proof = data.audit(key, run_dir=d, profile=build) if not restart_only else verify_started(co, root, key)
     require((restart_only or proof["data_intact"] is True) and proof["run_id"] == key and len(proof["rounds"]) == 2,
             "data_not_verified")
     if not restart_only and plan["coexistence"].get("post_capture_idle_s") is not None:
@@ -338,14 +340,14 @@ def inspect(runs, services, key, *, restart_only=False):
                 fingerprint=hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest())
 
 
-def verify_execution(co, root):
+def verify_execution(co, root, build="rc58"):
     from . import sk5_data_audit as data
     loader, ready = co["framework_loader"], co["arkpie_ready"]
     require(co["variant"] == "minimal" and loader["pid"] == ready["pid"] == root["pid"]
             and str(loader["creation_time"]) == str(root["birth_filetime"]) and loader["error"] == 0
             and ready["status"] == "observer_ready" and ready["event_status"] == "ready"
             and ready["event_error"] is None and ready["process_instance"] == [root["pid"], root["birth_filetime"]]
-            and ready["stage"] == "SK-5" and ready["head"] == data.HEAD
+            and ready["stage"] == "SK-5" and ready["head"] == data.sk5_candidate(build)["head"]
             and ready["platform"] == "native_pc" and ready["native_pc_event_backend"] == "native"
             and ready["event_observation"] is True and ready["require_events"] is True, "wrong_ready_identity")
     hits, leaves, steps = co["rounds"], co["sandbox_leaves"], co["stages"]
