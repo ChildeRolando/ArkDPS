@@ -105,3 +105,78 @@ def test_snapshot_allows_auxiliary_fields_and_diagnostic_lines(confirmed):
     rows.insert(-1, {'retry': 'recorded transport diagnostic'})
     rows.insert(-1, {'error': 'recorded read diagnostic'})
     assert replay_journal(StringIO(lines(rows))) == expected
+
+
+def repeated_field(row, field, first):
+    # Build the original JSON text: a dict would erase the duplicate under test.
+    return '{' + ','.join(json.dumps(key) + ':' + json.dumps(value)
+                          for key, value in [(field, first), *row.items()]) + '}\n'
+
+
+@pytest.mark.parametrize('style', [0, 1])
+@pytest.mark.parametrize('bad_first', [True, False])
+def test_single_file_rejects_conflicting_summary_keys(tmp_path, style, bad_first):
+    rows = journals(True)[style]
+    field = 'data' if style == 0 else 'summary'
+    good = rows[-1][field]
+    bad = dict(good, state='invalid') if style == 0 else dict(good, archives=99)
+    row = dict(rows[-1], **{field: good if bad_first else bad})
+    text = lines(rows[:-1]) + repeated_field(row, field, bad if bad_first else good)
+    path = tmp_path / 'capture.jsonl'
+    path.write_text(text, encoding='utf-8')
+    with pytest.raises(ValueError, match='duplicate JSON field'):
+        replay(path)
+
+
+@pytest.mark.parametrize('style', [0, 1])
+@pytest.mark.parametrize('kind', ['header', 'observation', 'archive_ready', 'summary'])
+def test_single_journal_rejects_equal_duplicate_record_fields(style, kind):
+    from capture_battles import replay_journal
+    rows = journals(True)[style]
+    product_kind = dict(header='lifecycle_header', observation='lifecycle_observation',
+                        archive_ready='archive_ready', summary='lifecycle_summary')[kind]
+    index = next(i for i, row in enumerate(rows)
+                 if (row['kind'] == product_kind if style == 0 else kind in row))
+    field = 'data' if style == 0 else kind
+    text = (lines(rows[:index]) + repeated_field(rows[index], field, rows[index][field])
+            + lines(rows[index + 1:]))
+    with pytest.raises(ValueError, match='duplicate JSON field'):
+        replay_journal(StringIO(text))
+
+
+@pytest.mark.parametrize('style', [0, 1])
+@pytest.mark.parametrize('escaped', [True, False])
+def test_single_journal_rejects_nested_duplicate_summary_fields(style, escaped):
+    from capture_battles import replay_journal
+    rows = journals(True)[style]
+    field = 'data' if style == 0 else 'summary'
+    nested = 'state' if style == 0 else 'archives'
+    raw = repeated_field(rows[-1][field], nested, 'invalid' if style == 0 else 99).strip()
+    if escaped:
+        raw = raw.replace(json.dumps(nested), '"\\u%04x%s"' % (ord(nested[0]), nested[1:]), 1)
+    summary = '{' + ','.join(json.dumps(key) + ':' + (raw if key == field else json.dumps(value))
+                             for key, value in rows[-1].items()) + '}\n'
+    with pytest.raises(ValueError, match='duplicate JSON field'):
+        replay_journal(StringIO(lines(rows[:-1]) + summary))
+
+
+@pytest.mark.parametrize('style', [0, 1])
+def test_single_journal_rejects_duplicates_in_diagnostics_or_trailer(style):
+    from capture_battles import replay_journal
+    rows = journals(True)[style]
+    if style == 0:
+        text = lines(rows) + repeated_field(dict(kind='stopped', data={}), 'kind', 'coverage_closed')
+    else:
+        text = lines(rows[:-1]) + '{"retry":"first","retry":"second"}\n' + lines(rows[-1:])
+    with pytest.raises(ValueError, match='duplicate JSON field'):
+        replay_journal(StringIO(text))
+
+
+def test_retained_segment_rejects_duplicate_fields(tmp_path):
+    path = tmp_path / ('wpf-20261213-000000-000000-' + '0' * 32 + '-part-000002.jsonl')
+    row = dict(kind='stopped', data={})
+    path.write_text(lines([row]), encoding='utf-8')
+    assert replay(path)['coverage'] == 'retained_only'
+    path.write_text(repeated_field(row, 'kind', 'coverage_closed'), encoding='utf-8')
+    with pytest.raises(ValueError, match='duplicate JSON field'):
+        replay(path)

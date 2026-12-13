@@ -17,7 +17,7 @@ from collector import Collector, BattleChanged, DEFAULT_ADB, DEFAULT_SERIAL
 from desktop_audit import CAPTURE_NAME, DesktopAuditReader
 from roster import CharacterEntry, RosterSnapshot
 from event_capture import CaptureRetry
-from event_probe import native_queue_reset_receipt
+from event_probe import native_queue_reset_receipt, unique_message_fields
 from log_context import LogContext
 from snapshot_adapter import AdapterError, MappingUnavailable
 
@@ -377,7 +377,7 @@ def replay_journal(stream):
     first = stream.readline()
     if not first:
         raise ValueError('empty capture journal')
-    row = json.loads(first)
+    row = json.loads(first, object_pairs_hook=unique_message_fields)
     if not isinstance(row, dict):
         raise ValueError('invalid capture journal header')
     lines = chain((first,), stream)
@@ -408,7 +408,7 @@ def _replay_segments(path, run):
     records = samples = 0
     reader = DesktopAuditReader()
     for line in lines():
-        record = reader.restore(json.loads(line))
+        record = reader.restore(json.loads(line, object_pairs_hook=unique_message_fields))
         records += 1
         if record['kind'] == 'lifecycle_observation':
             samples += record['data']['kind'] == 'sample'
@@ -431,7 +431,7 @@ def _replay_snapshots(lines):
     finished = False
     seen_feeds = set()
     for line in lines:
-        value = json.loads(line)
+        value = json.loads(line, object_pairs_hook=unique_message_fields)
         if not isinstance(value, dict) or 'kind' in value:
             raise ValueError('mixed or invalid snapshot journal')
         if len(_SNAPSHOT_RECORD_FIELDS.intersection(value)) > 1:
@@ -515,7 +515,7 @@ def replay_product(lines):
     failures = 0
     seen_feeds = set()
     for line in lines:
-        raw = json.loads(line)
+        raw = json.loads(line, object_pairs_hook=unique_message_fields)
         if (not isinstance(raw, dict) or not isinstance(raw.get('kind'), str)
                 or 'data' not in raw
                 or _SNAPSHOT_RECORD_FIELDS.intersection(raw)):

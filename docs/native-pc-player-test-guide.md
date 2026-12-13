@@ -27,6 +27,8 @@ python -B -m acceptance.local_runtime.sdk_exit_policy adjudicate --runs $runs --
 
 单文件回放入口 `replay_journal` 按输入流识别产品或快照格式。快照每行至多包含一个主记录字段：`header`、`observation`、`event_capture_segment`、`archive_ready`、`summary`；字段值为空也计入互斥检查，同一行的额外汇总不能被先匹配的记录吞掉。`connection`、`retry` 等辅助字段和独立诊断行继续接受。包内回放命令复用该校验；冲突行非零退出并保留失败回执。回归由 `tests/test_replay_single_journal.py` 持有，这项离线校验不补齐实机开场或连续三轮证据。
 
+两种日志在 JSON 解码时拒绝任意层级的重复键，包括同一行重复的 `summary`、产品汇总的 `data`、嵌套汇总字段及诊断/收尾记录。即使重复值相同，或键用 Unicode 转义书写，也不能覆盖前值后继续验收。该检查复用 `event_probe.unique_message_fields`；原始 JSON 文本负例和合法日志对照由上述回归文件持有。
+
 ```powershell
 python -B -X utf8 -m acceptance.local_runtime.coexistence `
   --offline-ark41 <复核请求.json> --inputs <rc58原件目录> --output-dir <新结果目录>
