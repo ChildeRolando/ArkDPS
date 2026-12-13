@@ -135,6 +135,24 @@ def verify_retained_package(directory, cfg, inventory, source=None):
     return len(actual)
 
 
+def startup_observation(timing, root, error_type):
+    """Describe the tool wait and client lifetime independently. No new time gate."""
+    limit, elapsed = timing.get('limit_s'), timing.get('elapsed_ms')
+    fired = timing.get('deadline_fired')
+    wait = {
+        'timer_fired': fired if type(fired) is bool else None,
+        'operation_cancelled': error_type == 'OperationCancelledError',
+        'limit_s': limit if type(limit) is int and limit > 0 else None,
+        'elapsed_ms': elapsed if type(elapsed) is int and elapsed >= 0 else None,
+    }
+    birth = exits.process_identity(root)[1]
+    end = root.get('exit_filetime')
+    lifetime = None
+    if type(end) is int and birth < end <= 0xFFFFFFFFFFFFFFFF:
+        lifetime = round((end - birth) / 10000, 4)
+    return {'observer_wait': wait, 'game_lifetime_ms': lifetime}
+
+
 def check_saved_run(directory, key, game, profile='rc58', inventory=None, source=None):
     files = data.Evidence(directory)
     plan = files.obj('plan.json')
@@ -182,6 +200,9 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
             exits.require(exits.birth_matches(controller['root'], host['root']), 'wrong_execution')
             exits.require(controller['plan_sha256'] == files.digests['plan.json'], 'evidence_binding')
         timing = sdk.get('observer_start_timing') or {}
+        if isinstance(timing, dict):
+            result['raw_outcome'].update(startup_observation(
+                timing, host['root'], result['raw_outcome']['sdk_error_type']))
         if profile != 'rc58':
             result['raw_outcome']['deadline_fired'] = timing.get('deadline_fired') is True
             cfg = plan.get('coexistence')

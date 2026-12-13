@@ -768,3 +768,49 @@ def test_absent_candidate_still_records_original_timeout(tmp_path):
     row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path, NEW_PROFILE)
     assert row['reason'] == 'missing_record_candidate' and row['raw_outcome']['deadline_fired'] is True
     assert not row['accepted'] and 'rounds' not in row
+
+
+@pytest.mark.parametrize('fired,limit,elapsed,error,reason', [
+    (False, 60, 23500, None, 'unclean_game'),
+    (False, 20, 20001, None, 'unclean_game'),
+    (True, 20, 20016, 'OperationCancelledError', 'startup_timeout'),
+    (True, 8, 8016, 'OperationCancelledError', 'startup_timeout'),
+    (False, 20, 210, 'OperationCancelledError', 'unclean_game'),
+    (True, 20, 20000, None, 'startup_timeout'),
+    (True, True, -1, None, 'startup_timeout'),
+    (True, 'PRIVATE TOKEN', 1.5, None, 'startup_timeout'),
+    (True, None, False, None, 'startup_timeout'),
+])
+def test_tool_deadline_and_game_lifetime_are_separate(tmp_path, fired, limit, elapsed, error, reason):
+    key = str(uuid4())
+    folder = tmp_path / ('host-direct-normal-' + key)
+    bound_receipts(folder, key, forced=True, deadline=fired)
+    sdk, host = folder / 'sdk-route-summary.json', folder / 'private/host-bootstrap.json'
+    state = offline.exits.read(sdk)
+    state['observer_start_timing'].update(limit_s=limit, elapsed_ms=elapsed, private='PRIVATE TOKEN')
+    state['first_error'] = None if not error else dict(type=error)
+    save(sdk, state)
+    proc = offline.exits.read(host)
+    proc['root']['exit_filetime'] = proc['root']['birth_filetime'] + 110_000 * 10000
+    save(host, proc | dict(sdk_route_summary_sha256=offline.exits.sha(sdk)))
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path)
+    assert row['reason'] == reason and not row['accepted']
+    assert row['raw_outcome']['game_lifetime_ms'] == 110_000
+    assert row['raw_outcome']['observer_wait'] == {
+        'timer_fired': fired, 'operation_cancelled': error == 'OperationCancelledError',
+        'limit_s': limit if type(limit) is int and limit > 0 else None,
+        'elapsed_ms': elapsed if type(elapsed) is int and elapsed >= 0 else None,
+    }
+    assert 'PRIVATE TOKEN' not in json.dumps(row)
+
+
+def test_unbound_receipts_do_not_report_stage_or_duration(tmp_path):
+    key = str(uuid4())
+    folder = tmp_path / ('host-direct-normal-' + key)
+    bound_receipts(folder, key, forced=True, deadline=True)
+    host = folder / 'private/host-bootstrap.json'
+    save(host, offline.exits.read(host) | dict(sdk_route_summary_sha256='0' * 64))
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path)
+    assert row['reason'] == 'evidence_binding'
+    assert 'game_lifetime_ms' not in row['raw_outcome']
+    assert 'observer_wait' not in row['raw_outcome']
