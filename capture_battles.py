@@ -311,6 +311,52 @@ def same_archive(actual, recorded):
     return _same_lifecycle_state(actual, recorded)
 
 
+def _replay_archive(sessions, pending, recorded, outcomes):
+    """Replay the recorded transport decision after consuming the final tail.
+
+    BattleSessions only consumes observations. In a live run BattleRuntime
+    finishes the ACK afterwards, before CollectionSession hands off the archive.
+    Older journals have no separate transport row. Keep this input explicit,
+    and never treat replay as independent confirmation from the producer.
+    """
+    if not pending:
+        return False
+    actual = pending.pop(0)
+    meta = actual.get('metadata') or {}
+    if meta.get('terminal_ack_status') != 'pending':
+        return same_archive(actual, recorded)
+    if not isinstance(recorded, dict) or not isinstance(recorded.get('metadata'), dict):
+        return False
+    status = recorded['metadata'].get('terminal_ack_status')
+    final = meta.get('event_source_final_watermark')
+    if (status not in ('confirmed', 'pending')
+            or meta.get('event_source_prefix_complete') is not True
+            or meta.get('terminal_pending') is not False
+            or not isinstance(final, dict) or type(final.get('sequence')) is not int
+            or sessions.battle_id != actual['battle_id'] or sessions.generation != actual['generation']
+            or sessions.metadata.get('terminal_ack_status') != 'pending'
+            or not _same_json(sessions.metadata.get('event_source_final_watermark'), final)):
+        return False
+    # The outgoing archive was already detached by pop_archives. Project only
+    # the three fields owned by the same production transition; compare every
+    # other field (including both watermarks) using the usual strict checks.
+    sessions.terminal_acknowledged(status == 'confirmed')
+    projected = dict(actual, metadata=dict(meta, terminal_ack_status=sessions.metadata['terminal_ack_status']),
+                     event_status=sessions.event_status, event_error=sessions.event_error)
+    if not same_archive(projected, recorded):
+        return False
+    outcomes.append(dict(generation=actual['generation'], sequence=final['sequence'],
+                         status=status, source='archive_ready', transport_verified_by_replay=False))
+    return True
+
+
+def _replayed(sessions, samples, archives, outcomes):
+    result = dict(samples=samples, archives=archives, last_state=sessions.live())
+    if outcomes:
+        result['recorded_terminal_acks'] = outcomes
+    return result
+
+
 def replay(path):
     path = Path(path)
     match = CAPTURE_NAME.fullmatch(path.name)
@@ -359,6 +405,7 @@ def _replay_segments(path, run):
 def _replay_snapshots(lines):
     sessions = None
     pending = []
+    outcomes = []
     samples = archives = 0
     finished = False
     seen_feeds = set()
@@ -387,7 +434,7 @@ def _replay_snapshots(lines):
                 sessions.connection = value['connection']
             pending.extend(sessions.pop_archives())
         elif 'archive_ready' in value:
-            if not pending or not same_archive(pending.pop(0), value['archive_ready']):
+            if not _replay_archive(sessions, pending, value['archive_ready'], outcomes):
                 raise ValueError('archive differs from replayed lifecycle/statistics')
             archives += 1
         elif 'summary' in value:
@@ -398,7 +445,7 @@ def _replay_snapshots(lines):
             finished = True
     if sessions is None or pending or not finished:
         raise ValueError('missing header, summary or archive handoff')
-    return dict(samples=samples, archives=archives, last_state=sessions.live())
+    return _replayed(sessions, samples, archives, outcomes)
 
 
 def observation_from_json(raw):
@@ -437,6 +484,7 @@ def replay_product(lines):
     reader = DesktopAuditReader()
     sessions = None
     pending = []
+    outcomes = []
     samples = archives = 0
     finished = False
     failures = 0
@@ -478,7 +526,7 @@ def replay_product(lines):
             samples += int(observation.kind == 'sample')
             pending.extend(sessions.pop_archives())
         elif kind == 'archive_ready':
-            if not pending or not same_archive(pending.pop(0), data):
+            if not _replay_archive(sessions, pending, data, outcomes):
                 raise ValueError('archive differs from replayed lifecycle/events')
             archives += 1
         elif kind == 'published':
@@ -492,7 +540,7 @@ def replay_product(lines):
             finished = True
     if sessions is None or pending or not finished or failures:
         raise ValueError('missing lifecycle header, summary or archive handoff')
-    return dict(samples=samples, archives=archives, last_state=sessions.live())
+    return _replayed(sessions, samples, archives, outcomes)
 
 
 def main():
