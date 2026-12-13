@@ -43,6 +43,24 @@ CONTROLLER_PINS = {
         10: "0bd6935ff3eb218890fc4bd4f580b8fced17eeacad308fa408cf8fd37e8f8e65",
     },
 }
+# Retained 17594ba records from the separate 120 s host. These hashes do
+# not authorize launch or change the candidate's clean-exit requirement.
+TIMED_HOST = "72176ce02d17a9bb74d00aac255a2fcb1f89b6e7522c88ccbe69bdc44fcd27d7"
+TIMED_PROFILE = ("17594bacd12d8f6dc7acd282050dc0f484f42e43",
+                 "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d")
+TIMED_COMPONENTS = {
+    None: {
+        "coexistence.py": "ccd74f666e662f7ab425b15a70bebc1333593492cef2ef5834955f80e8e08cf6",
+        "sdk_route_client.py": "34f40937c618021627fa02f4500f6170ebccb5a4a64d9f364c06486dafa36346",
+        "sdk_route_observer.py": "e1f9832d2ced0535dd3dcb4aa055a2eb16f3193fe9b96809666b0963da6dc4fa",
+    },
+    10: {
+        "coexistence.py": "e8df7e4c21aefdcbcb011188742fe7bbc1fe4e0a747875e8de8c0bac5a9faffd",
+        "sdk_route_client.py": "22fe624f9effa132627d752ae88c7fcd33cf9c23314e7ec574ed6305366b7c6a",
+        "sdk_route_observer.py": "b468f2230a6f58b121075a3eb248bcd1fc13f0f5a1c1642bf45b56e7a0340b7c",
+    },
+}
+TIMED_CLOCK = "917bc7c1719d57820718405bf0a1affda7e9907373f9b0098f336c3d584f47ab"
 MANIFEST = "7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23"
 PLUGIN_HASHES = {
     "BetterBattle.dll": "20cdeeb331d02405c3e059a14a8f8c42283332a4aa8bd86d20130ffbeb9c094e",
@@ -242,6 +260,48 @@ def check_service(directory, services, key, plan_hash, plan):
     return path, receipt
 
 
+def timed_files(directory, plan, candidate, idle):
+    """Verify both the plan inventory and the on-disk files as one configuration."""
+    cfg, sdk = plan["coexistence"], plan["sdk_route"]
+    require((candidate["head"], candidate["sha256"]) == TIMED_PROFILE and idle in TIMED_COMPONENTS,
+            "different_controller")
+    budgets = (cfg.get("game_start_seconds"), cfg.get("observation_seconds"),
+               sdk.get("observation_seconds"), sdk.get("owner_deadline_seconds"))
+    require(all(type(v) is int for v in budgets) and budgets == (120, 245, 245, 255),
+            "wrong_startup_budget")
+    base = "collector/acceptance/local_runtime/"
+    require(sdk.get("entry") == base + "sdk_route_client.py" and cfg["framework_method"] == "remote-thread",
+            "wrong_timed_entry")
+    parts = {**TIMED_COMPONENTS[idle], "game_startup.py": TIMED_CLOCK,
+             "sdk_route_probe.js": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961"}
+    expected = {base + name: digest for name, digest in parts.items()}
+    expected["host_direct_observation.ps1"] = TIMED_HOST
+    inventory = sdk.get("bundle_files")
+    require(isinstance(inventory, dict), "timed_bundle_mismatch")
+    # The preparer writes Windows separators. Do not let an alias mask a mismatch.
+    for name, digest in expected.items():
+        keys = [key for key in inventory if PureWindowsPath(key) == PureWindowsPath(name)]
+        require(len(keys) == 1 and keys[0] in (name, str(PureWindowsPath(name)))
+                and inventory[keys[0]] == digest, "timed_bundle_mismatch")
+        path = directory / name
+        require(path.is_file() and path.resolve(strict=True) == directory.resolve(strict=True) / name
+                and sha(path) == digest, "timed_file_mismatch")
+    return expected
+
+
+def check_timed_receipt(profile, co, sdk):
+    if "timed_files" not in profile:
+        return
+    lobby = co.get("game_startup")
+    wait = sdk.get("observer_start_timing")
+    require(isinstance(lobby, dict) and lobby.get("state") == "ready"
+            and type(lobby.get("limit_s")) is int and lobby["limit_s"] == 120
+            and type(lobby.get("elapsed_ms")) is int and 0 <= lobby["elapsed_ms"] <= 120000
+            and isinstance(wait, dict) and type(wait.get("limit_s")) is int and wait["limit_s"] == 120
+            and wait.get("deadline_fired") is False and type(wait.get("elapsed_ms")) is int
+            and wait["elapsed_ms"] >= 0, "unverified_timed_startup")
+
+
 def check_profile(directory, game, plan, build="rc58"):
     from . import sk5_data_audit as data
     cfg = plan["coexistence"]
@@ -254,7 +314,8 @@ def check_profile(directory, game, plan, build="rc58"):
             and cfg["framework_sha256"] == data.FRAMEWORK and cfg["scenario_sha256"] == data.SCENARIO,
             "not_supported_profile")
     require(Path(plan["sdk_route"]["game_root"]).resolve() == game.resolve()
-            and sha(directory / "host_direct_observation.ps1") == plan["observer_sha256"] == HOST_PIN,
+            and sha(directory / "host_direct_observation.ps1") == plan["observer_sha256"]
+            and plan["observer_sha256"] in (HOST_PIN, TIMED_HOST),
             "unexpected_host")
     plugins = directory / "coexistence/framework/plugins"
     require({p.name: sha(p) for p in plugins.glob("*.dll")} == PLUGIN_HASHES, "plugin_mismatch")
@@ -268,9 +329,18 @@ def check_profile(directory, game, plan, build="rc58"):
     controller = sha(controller_path)
     valid_controllers = CONTROLLER_PINS.get((candidate["head"], candidate["sha256"]))
     require(valid_controllers is not None, "missing_approved_controller")
-    require(valid_controllers.get(idle) == controller and plan["sdk_route"]["script_sha256"] ==
+    timed = {}
+    if plan["observer_sha256"] == TIMED_HOST:
+        timed["timed_files"] = timed_files(directory, plan, candidate, idle)
+        approved = timed["timed_files"][CONTROLLER_ENTRY]
+    else:
+        require("game_start_seconds" not in cfg and cfg.get("observation_seconds", 145) == 145
+                and plan["sdk_route"].get("observation_seconds", 145) == 145
+                and plan["sdk_route"].get("owner_deadline_seconds", 155) == 155, "wrong_startup_budget")
+        approved = valid_controllers.get(idle)
+    require(approved == controller and plan["sdk_route"]["script_sha256"] ==
             "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961", "different_controller")
-    return dict(controller=controller) | {name: cfg[name] for name in ("variant", "candidate_sha256", "framework_sha256", "scenario_sha256",
+    return dict(controller=controller, **timed) | {name: cfg[name] for name in ("variant", "candidate_sha256", "framework_sha256", "scenario_sha256",
                                          "preload_order", "framework_phase", "framework_method")}
 
 
@@ -315,6 +385,8 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
         # changing the fingerprints of already sealed historical records.
         files[CONTROLLER_ENTRY] = d / CONTROLLER_ENTRY
         digests[CONTROLLER_ENTRY] = profile["controller"]
+    for name, digest in profile.get("timed_files", {}).items():
+        files[name], digests[name] = d / name, digest
     co = read(files["coexistence-result.json"])
     sdk = read(files["sdk-route-summary.json"])
     host = read(files["private/host-bootstrap.json"])
@@ -331,6 +403,7 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
             and stop["run_id"] == key, "wrong_execution")
     mode = classify_tree(host, runs.parent / "game")
     require(build == "rc58" or mode == "clean", "candidate_requires_clean_exit")
+    check_timed_receipt(profile, co, sdk)
     check_business(d, key, root, sdk)
     check_controller(host, sdk, mode)
     require(read(d / "coexistence/capture/READY.json") == co["arkpie_ready"], "ready_mismatch")

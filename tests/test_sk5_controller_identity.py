@@ -184,3 +184,102 @@ def test_changed_build_under_same_profile_name_is_not_approved(retained_profile,
     pinned[run / ENTRY] = frozen_manifest()['records'][0]['expected_sha256']
     with pytest.raises(policy.Refusal, match='missing_approved_controller'):
         policy.check_profile(run, game, plan, prep.NEXT_BATTLE_PROFILE)
+
+
+@pytest.fixture
+def timed_profile(retained_profile, request):
+    from acceptance import prepare_ark41 as prep
+    run, game, plan, pinned = retained_profile
+    idle = getattr(request, 'param', None)
+    cfg, sdk = plan['coexistence'], plan['sdk_route']
+    base = 'collector/acceptance/local_runtime/'
+    cfg.update(game_start_seconds=120, observation_seconds=245,
+               candidate_sha256=prep.NEXT_BATTLE_CANDIDATE['sha256'])
+    if idle is not None:
+        cfg['post_capture_idle_s'] = idle
+    sdk.update(observation_seconds=245, owner_deadline_seconds=255,
+               entry=base + 'sdk_route_client.py', bundle_files={})
+    plan['observer_sha256'] = pinned[run / 'host_direct_observation.ps1'] = policy.TIMED_HOST
+    sdk['bundle_files']['host_direct_observation.ps1'] = policy.TIMED_HOST
+    for name, digest in {**policy.TIMED_COMPONENTS[idle], 'game_startup.py': policy.TIMED_CLOCK,
+                         'sdk_route_probe.js': sdk['script_sha256']}.items():
+        path = run / base / name
+        path.touch()
+        pinned[path] = sdk['bundle_files'][(base + name).replace('/', '\\')] = digest
+    return run, game, plan, pinned
+
+
+@pytest.mark.parametrize('timed_profile', [None, 10], indirect=True)
+def test_timed_controller_is_bound_to_all_six_files(timed_profile):
+    run, game, plan, pinned = timed_profile
+    result = policy.check_profile(run, game, plan, 'ark41-next-battle')
+    assert result['controller'] == pinned[run / ENTRY]
+    assert len(result['timed_files']) == 6
+    for name, digest in result['timed_files'].items():
+        assert pinned[run / name] == digest
+        pinned[run / name] = 'a' * 64
+        with pytest.raises(policy.Refusal):
+            policy.check_profile(run, game, plan, 'ark41-next-battle')
+        pinned[run / name] = digest
+
+
+@pytest.mark.parametrize('what', ['mixed_host', 'mixed_controller', 'idle', 'rc58', 'old_observer',
+                                  'wrong_clock', 'case_alias', 'entry', 'budget', 'partial_bundle',
+                                  'old_window', 'mismatch', 'wrong_type', 'old_owner', 'missing_budget'])
+def test_timed_profile_rejects_cross_configuration_records(timed_profile, what):
+    run, game, plan, pinned = timed_profile
+    cfg, sdk = plan['coexistence'], plan['sdk_route']
+    profile = 'ark41-next-battle'
+    if what == 'mixed_host':
+        plan['observer_sha256'] = pinned[run / 'host_direct_observation.ps1'] = policy.HOST_PIN
+    elif what == 'mixed_controller':
+        pinned[run / ENTRY] = policy.CONTROLLER_PINS[policy.TIMED_PROFILE][None]
+    elif what == 'idle':
+        cfg['post_capture_idle_s'] = 10
+    elif what == 'rc58':
+        cfg['candidate_sha256'] = data.CANDIDATE
+        profile = 'rc58'
+    elif what == 'old_observer':
+        pinned[run / ENTRY.replace('coexistence.py', 'sdk_route_observer.py')] = '0' * 64
+    elif what == 'wrong_clock':
+        sdk['bundle_files'][ENTRY.replace('coexistence.py', 'game_startup.py').replace('/', '\\')] = '1' * 64
+    elif what == 'case_alias':
+        sdk['bundle_files'][ENTRY.upper()] = pinned[run / ENTRY]
+    elif what == 'entry':
+        sdk['entry'] = 'other.py'
+    elif what == 'budget':
+        cfg['game_start_seconds'] = 20
+    elif what == 'partial_bundle':
+        del sdk['bundle_files']['host_direct_observation.ps1']
+    elif what == 'old_window':
+        cfg['observation_seconds'] = 145
+    elif what == 'mismatch':
+        sdk['observation_seconds'] = 145
+    elif what == 'wrong_type':
+        cfg['game_start_seconds'] = 120.0
+    elif what == 'old_owner':
+        sdk['owner_deadline_seconds'] = 155
+    else:
+        del cfg['game_start_seconds']
+    with pytest.raises(policy.Refusal):
+        policy.check_profile(run, game, plan, profile)
+
+
+def test_timed_lobby_wait_and_observer_must_be_independently_verified(timed_profile):
+    run, game, plan, _ = timed_profile
+    profile = policy.check_profile(run, game, plan, 'ark41-next-battle')
+    co = {'game_startup': dict(limit_s=120, state='ready', elapsed_ms=115000)}
+    sdk = {'observer_start_timing': dict(limit_s=120, deadline_fired=False, elapsed_ms=24500)}
+    policy.check_timed_receipt(profile, co, sdk)
+    for row, key, bad in [(co, 'state', 'timeout'), (co, 'elapsed_ms', -1), (co, 'limit_s', 20),
+                          (sdk, 'elapsed_ms', True), (sdk, 'deadline_fired', True), (sdk, 'limit_s', 20)]:
+        obj = next(iter(row.values()))
+        old = obj[key]
+        obj[key] = bad
+        with pytest.raises(policy.Refusal, match='unverified_timed_startup'):
+            policy.check_timed_receipt(profile, co, sdk)
+        obj[key] = old
+    for a, b in [(co, {}), ({}, sdk)]:
+        with pytest.raises(policy.Refusal, match='unverified_timed_startup'):
+            policy.check_timed_receipt(profile, a, b)
+    policy.check_timed_receipt({}, {}, {})

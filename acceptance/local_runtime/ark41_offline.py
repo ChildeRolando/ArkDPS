@@ -228,12 +228,14 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
         mode = exits.classify_tree(host, game)
         checked = exits.check_profile(directory, game, plan, profile)
         if profile != 'rc58':
-            files.read(exits.CONTROLLER_ENTRY)
-            exits.require(files.digests[exits.CONTROLLER_ENTRY] == checked['controller'],
-                          'controller_changed')
+            for name, digest in checked.get('timed_files', {exits.CONTROLLER_ENTRY: checked['controller']}).items():
+                files.read(name)
+                exits.require(files.digests[name] == digest, 'controller_changed')
             result['retained_package_files'] = verify_retained_package(
                 directory, plan['coexistence'], inventory, source)
         exits.require(controller is not None, receipt_error)
+        if profile == preparation.NEXT_BATTLE_PROFILE:
+            exits.check_timed_receipt(checked, controller, sdk)
         exits.verify_execution(controller, host['root'], profile)
         exits.require((directory / 'coexistence/capture/READY.json').is_file(), 'missing_ready')
         exits.require(files.obj('coexistence/capture/READY.json') == controller['arkpie_ready'],
