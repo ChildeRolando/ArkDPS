@@ -31,6 +31,7 @@ def test_owned_buff_demand(tmp_path):
     data = json.loads(subprocess.check_output(
         [binary, tmp_path / 'world.json', tmp_path / 'heap.bin', '256'], cwd=ROOT, timeout=20))
     assert data['conditional'] is True
+    assert data['compact_descriptors'] is True
     # No stack-ABI reads here. Keep the two independent clock observations.
     assert data['ordinary']['leave_reads'] == 2
     assert data['ordinary']['entry_reads'] == 32

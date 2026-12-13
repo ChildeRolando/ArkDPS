@@ -2012,7 +2012,7 @@ bool pop_replay_record(const arkdps::capture::CaptureLanes::ReadyRecord& ready,s
         const auto prefix=sizeof timing_header+timing_header.parent_checkpoint_count*sizeof(ParentCheckpoint);
         auto tail=size>=prefix?size-prefix:0;
         if(timing_header.descriptor_version!=descriptor::version || timing_header.planned_hp_omission
-            || timing_header.hook_id>=runtime.hooks.size() || !runtime.hooks[timing_header.hook_id]->capture_plan.modifier_profile
+            || timing_header.hook_id>=runtime.hooks.size() || !runtime.hooks[timing_header.hook_id]->capture_plan.compact_descriptors()
             || timing_header.parent_checkpoint_count>invocation_depth || prefix>size
             || !descriptor::expand(runtime.consume_buffer.data()+prefix,runtime.consume_buffer.size()-prefix,
                 tail,timing_header.segment_count,timing_header.field_count,timing_header.byte_count)) {
@@ -2491,7 +2491,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     // Keep overlap already witnessed before falling back from the empty span.
     header.capture_concurrent|=entry_capture_concurrent(header.active,header.depth,header.activity_begin,header.activity,
         runtime.active.load(std::memory_order_acquire),lane->suppressed_depth.load(std::memory_order_relaxed));
-    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.modifier_profile);
+    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.compact_descriptors());
     callback_timer.capture(lane->snapshot,queued);
     return hook->original;
 }
@@ -2572,7 +2572,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         capture_begin(lane->snapshot,Phase::leave,call.context,max_bytes,max_reads);
         capture_finalize(lane->snapshot);
     }
-    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.modifier_profile);
+    const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.compact_descriptors());
     callback_timer.capture(lane->snapshot,queued);
     callback_timer.finish();
     --lane->depth;

@@ -85,6 +85,11 @@ struct CompiledPlan {
     bool force_cold_leave=false, force_full_entry=false, force_cold_conditional=false;
     std::uint8_t force_cold_arg=0;
     std::uint64_t force_cold_value=0;
+
+    // Both callback edges and replay must select the same private wire format.
+    bool compact_descriptors() const noexcept {
+        return modifier_profile || buff_identity_demand;
+    }
 };
 inline std::uint64_t plan_uint(const nlohmann::json& value, std::uint64_t maximum) {
     std::uint64_t number=0;

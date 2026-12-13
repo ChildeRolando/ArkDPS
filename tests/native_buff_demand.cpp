@@ -68,12 +68,13 @@ int main(int argc,char** argv)try{
         edge(phase);check(snap.error==Error::ok,"capture failed");
         for(unsigned i=0;i<snap.field_count;++i)check(snap.fields[i].error==Error::ok,"partial identity");
         std::size_t size=0,got=0;std::uint64_t ticket=0;
-        check(CaptureLanes::publish_to_lane(*lane,h,failure,nullptr,nullptr,nullptr,nullptr,&size,true),"enqueue");
+        check(CaptureLanes::publish_to_lane(*lane,h,failure,nullptr,nullptr,nullptr,nullptr,&size,
+                                           buff.compact_descriptors()),"enqueue");
         check(lane->queue.try_pop(ticket,lane->scratch.data(),lane->scratch.size(),got)==CaptureQueue::PopResult::popped
               && ticket==h.ticket && got==size,"missing record");
         return size;
     };
-    J result;
+    J result{{"compact_descriptors",buff.compact_descriptors()}};
     const auto entry=emit(Phase::entry);const unsigned reads_in=snap.read_count,fields=snap.field_count;
     const auto leave=emit(Phase::leave);const unsigned reads_out=snap.read_count;
     result["ordinary"]={{"entry_bytes",entry},{"leave_bytes",leave},{"entry_reads",reads_in},{"leave_reads",reads_out}};
