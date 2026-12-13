@@ -42,6 +42,42 @@ def point(t, *, volume=128, draws=1, ticks=100, second=False):
     return t, dict(utc=utc(t), async_capture=capture, queue_dropped=0)
 
 
+def test_disjoint_system_read_delta_never_changes_budget_or_picks_the_peak():
+    rows = [point(t, second=True) for t in range(10, 17)]
+    base = audit.measure(rows, 10, 16)
+    for t, row in rows:
+        timing = row['async_capture']['callback_timing']
+        data = [dict({k: cell[k] for k in ('lane', 'lane_generation', 'thread_id', 'thread_birth',
+                                          'hook_id', 'hook', 'edge')},
+                     callback_count=t, read_count=t*5, read_qpc=t*7, snapshot_qpc=t*10)
+                for cell in timing['samples']]
+        timing['system_reads'] = dict(version=1, selection='xorshift_disjoint_1_in_64', samples=data)
+    result = audit.measure(rows, 10, 16)
+    for period in ('whole', 'peak'):
+        [cost] = result[period].pop('instrumented_system_reads')
+        n = result[period]['seconds'] * 2
+        assert cost == dict(hook='Entity.ApplyModifier', edge='entry', start=10, end=result[period]['end'],
+                            snapshots=n, system_reads=5*n,
+                            reads_per_snapshot=5, read_us=7*n, snapshot_us=10*n,
+                            instrumented_read_fraction=.7)
+    assert result == base
+    fresh = deepcopy(rows)
+    for _, row in fresh[:2]:
+        del row['async_capture']['callback_timing']['system_reads']
+    result = audit.measure(fresh, 10, 16)
+    [suffix] = result['whole']['instrumented_system_reads']
+    assert (suffix['start'], suffix['end'], suffix['snapshots']) == (12, 16, 8)
+    assert result['whole']['ms_s'] == base['whole']['ms_s']
+    for bad in ({'lane_generation': 2}, {'thread_birth': '88'}, {'hook': 'other'}, {'hook_id': True},
+                {'read_count': 54}, {'read_qpc': 90}, {'callback_count': 11}, {'read_count': None}):
+        copy = deepcopy(rows)
+        copy[2][1]['async_capture']['callback_timing']['system_reads']['samples'][0].update(bad)
+        assert audit.measure(copy, 10, 16) == base
+    for bad in (None, {}, {'samples': []}):
+        rows[2][1]['async_capture']['callback_timing']['system_reads'] = bad
+        assert audit.measure(rows, 10, 16) == base
+
+
 def test_exact_publication_subtotal_replaces_only_the_sampled_overlap():
     rows = [point(t, second=True) for t in range(10, 17)]
     for t, row in rows:

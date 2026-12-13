@@ -190,6 +190,65 @@ def _publication_cost(rows, points):
                 sampled_ms_s=extrapolated / seconds)
 
 
+def _system_read_cost(rows, points):
+    """Disjoint instrumented snapshots only. No extrapolation into the gate."""
+    # A fresh process emits no group until its first selected system read.
+    # Start differencing at the first actual baseline. Never bridge a hole.
+    first = next((i for i, (_, d) in enumerate(rows)
+                  if 'system_reads' in d['async_capture']['callback_timing']), len(rows))
+    if first + 1 >= len(rows):
+        return None
+    rows, points = rows[first:], points[first:]
+    previous, totals = {}, {}
+    hz = points[0][1]
+    for index, ((_, row), (_, _, lanes)) in enumerate(zip(rows, points)):
+        sample = row['async_capture']['callback_timing'].get('system_reads')
+        if (not isinstance(sample, dict) or type(sample.get('version')) is not int
+                or sample['version'] != 1 or sample.get('selection') != 'xorshift_disjoint_1_in_64'
+                or not isinstance(sample.get('samples'), list) or not sample['samples']):
+            return None
+        current, counts = {}, {}
+        for r in sample['samples']:
+            if not isinstance(r, dict):
+                return None
+            lane = _lane_id({'available': True, **r})
+            tag = _uint(r['hook_id']), r['edge']
+            hook = r['hook']
+            key = lane, tag
+            if (lane not in lanes or key in current or tag[0] >= 128 or tag[1] not in ('entry', 'leave')
+                    or not isinstance(hook, str) or not hook or hook.startswith('hp.')):
+                return None
+            ordinary = lanes[lane][1].get(tag)
+            if ordinary and ordinary[0] != hook:
+                return None
+            values = tuple(_uint(r[k]) for k in ('callback_count', 'read_count', 'read_qpc', 'snapshot_qpc'))
+            current[key] = hook, values
+            name, old = previous.get(key, (hook, (0, 0, 0, 0)))
+            delta = tuple(b-a for a, b in zip(old, values))
+            n, reads, ticks, elapsed = delta
+            if (name != hook or not values[0] or min(delta) < 0 or not n <= reads <= n*65536
+                    or ticks > elapsed or (not n and elapsed)):
+                return None
+            counts[lane] = counts.get(lane, 0) + n
+            if index and n:
+                sums = totals.setdefault((hook, tag[1]), [0]*4)
+                for i, value in enumerate(delta):
+                    sums[i] += value
+        if previous.keys() - current.keys():
+            return None
+        for lane, count in counts.items():
+            before = points[index-1][2][lane][0][0] if index else 0
+            if count > lanes[lane][0][0] - before:
+                return None
+        previous = current
+    if totals:
+        return [dict(hook=hook, edge=edge, start=points[0][0], end=points[-1][0],
+                     snapshots=n, system_reads=reads,
+                     reads_per_snapshot=reads/n, read_us=ticks*1e6/hz, snapshot_us=elapsed*1e6/hz,
+                     instrumented_read_fraction=ticks/elapsed if elapsed else None)
+                for (hook, edge), (n, reads, ticks, elapsed) in sorted(totals.items())]
+
+
 def measure(rows, start, end):
     """Rows are chronological (UTC seconds, raw native_performance_timing data)."""
     _require(len(rows) >= 2, 'missing_timing')
@@ -229,6 +288,12 @@ def measure(rows, start, end):
     for period in (whole, peak):
         if period:
             i, j = bisect_left(times, period['start']), bisect_left(times, period['end']) + 1
+            try:
+                reads = _system_read_cost(rows[i:j], points[i:j])
+            except (TypeError, KeyError, ValueError):
+                reads = None
+            if reads:
+                period['instrumented_system_reads'] = reads
             costs = _publication_cost(rows[i:j], points[i:j])
             if costs is not None and costs['sampled_ms_s'] <= period['ms_s'] + 1e-9:
                 period['publication_snapshots'] = dict(costs,
