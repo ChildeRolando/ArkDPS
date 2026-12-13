@@ -63,6 +63,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 磁盘历史读回须用现有 `_same` 对归档的每个字段作严格 JSON 比较，包括 `last_sample` 的帧、逻辑时间、原生会话与累计行；`false` 不能替代数值0，浮点帧也不能替代整数帧。历史与已核验归档的值或类型不一致时返回 `archive_readback_mismatch`，不能确认归档、尾部 ACK 或最终累计；未改动的新版及历史格式继续兼容。回归见 `tests/test_bound_battle_audit.py`。
 
+120 秒留存配置的大厅回执还须绑定已核验的进程出生与首条 `replay start scenario.json`：命令时间须与首局起始时间一致，严格位于该进程出生和退出之间，大厅就绪须先于命令。冻结的 `GameStartup` 按最近毫秒取整，比较时最多容纳半毫秒误差。SDK 工具启动等待须为非负整数，且不长于从进程出生累计的大厅就绪用时，因此不能超出已绑定的启动和宿主预算。矛盾记录以 `contradictory_startup_order` 或 `unverified_timed_startup` 拒绝；`check_saved_run` 与退出检查 `inspect` 共用同一校验，回归见 `tests/test_sk5_controller_identity.py`。旧计时配置继续走原规则；离线派生对照不改变原实录或严格退出要求。
+
 分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
 
 两端进程身份均须包含正整数 PID（Windows DWORD，最大 `4294967295`）和正数 FILETIME（无符号64位，最大 `18446744073709551615`）；出生支持整数、十进制数字字符串及控制器的 `created` 字段，空值、缺字段、零、负数、布尔值、浮点数和超出范围的值均无效。即使宿主与 SDK 同时缺失、同为零或同样越界，也返回 `wrong_execution` 并保留原始退出结果与输入摘要。可选采集回执的 `root={}`、缺 PID／出生或无效出生记为 `invalid_capture_receipt`，已绑定的启动超时或强停分类继续保留；完整且有效、但身份不同的回执仍返回 `wrong_execution`。

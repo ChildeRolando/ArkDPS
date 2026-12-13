@@ -289,7 +289,7 @@ def timed_files(directory, plan, candidate, idle):
     return expected
 
 
-def check_timed_receipt(profile, co, sdk):
+def check_timed_receipt(profile, co, sdk, root):
     if "timed_files" not in profile:
         return
     lobby = co.get("game_startup")
@@ -299,7 +299,22 @@ def check_timed_receipt(profile, co, sdk):
             and type(lobby.get("elapsed_ms")) is int and 0 <= lobby["elapsed_ms"] <= 120000
             and isinstance(wait, dict) and type(wait.get("limit_s")) is int and wait["limit_s"] == 120
             and wait.get("deadline_fired") is False and type(wait.get("elapsed_ms")) is int
-            and wait["elapsed_ms"] >= 0, "unverified_timed_startup")
+            and 0 <= wait["elapsed_ms"] <= lobby["elapsed_ms"], "unverified_timed_startup")
+    # The frozen GameStartup clock measures from client birth and rounds to ms.
+    # The SDK start step has completed by lobby confirmation; neither can follow
+    # the first replay command. Keep FILETIME/ns arithmetic integral.
+    birth = (root["birth_filetime"] - EPOCH * TICKS) * 100
+    end = (root["exit_filetime"] - EPOCH * TICKS) * 100
+    stages, rounds = co.get("stages"), co.get("rounds")
+    require(isinstance(stages, list) and len(stages) >= 2 and isinstance(stages[1], dict)
+            and isinstance(rounds, list) and rounds and isinstance(rounds[0], dict),
+            "contradictory_startup_order")
+    start = stages[1].get("issued_ns")
+    require(type(start) is int and stages[1].get("command") == "replay start scenario.json"
+            and type(rounds[0].get("started_ns")) is int and start == rounds[0]["started_ns"]
+            and birth < start < end
+            and lobby["elapsed_ms"] * 1_000_000 <= start - birth + 500_000,
+            "contradictory_startup_order")
 
 
 def check_profile(directory, game, plan, build="rc58"):
@@ -403,7 +418,7 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
             and stop["run_id"] == key, "wrong_execution")
     mode = classify_tree(host, runs.parent / "game")
     require(build == "rc58" or mode == "clean", "candidate_requires_clean_exit")
-    check_timed_receipt(profile, co, sdk)
+    check_timed_receipt(profile, co, sdk, root)
     check_business(d, key, root, sdk)
     check_controller(host, sdk, mode)
     require(read(d / "coexistence/capture/READY.json") == co["arkpie_ready"], "ready_mismatch")

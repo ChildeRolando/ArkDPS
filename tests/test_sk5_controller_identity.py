@@ -265,21 +265,148 @@ def test_timed_profile_rejects_cross_configuration_records(timed_profile, what):
         policy.check_profile(run, game, plan, profile)
 
 
-def test_timed_lobby_wait_and_observer_must_be_independently_verified(timed_profile):
+@pytest.fixture
+def timed_receipts():
+    birth = policy.EPOCH * policy.TICKS + 50_000_000
+    root = dict(pid=41, birth_filetime=birth, exit_filetime=birth + 1210_000_000)
+    first = 119_999_600_000  # 114999.6 ms after birth; rounds to 115000 ms.
+    co = {'game_startup': dict(limit_s=120, state='ready', elapsed_ms=115000),
+          'stages': [{}, dict(command='replay start scenario.json', issued_ns=first)],
+          'rounds': [dict(started_ns=first)]}
+    sdk = {'observer_start_timing': dict(limit_s=120, deadline_fired=False, elapsed_ms=24500)}
+    return co, sdk, root
+
+
+def test_timed_lobby_wait_and_observer_must_be_independently_verified(timed_profile, timed_receipts):
     run, game, plan, _ = timed_profile
     profile = policy.check_profile(run, game, plan, 'ark41-next-battle')
-    co = {'game_startup': dict(limit_s=120, state='ready', elapsed_ms=115000)}
-    sdk = {'observer_start_timing': dict(limit_s=120, deadline_fired=False, elapsed_ms=24500)}
-    policy.check_timed_receipt(profile, co, sdk)
+    co, sdk, root = timed_receipts
+    policy.check_timed_receipt(profile, co, sdk, root)
     for row, key, bad in [(co, 'state', 'timeout'), (co, 'elapsed_ms', -1), (co, 'limit_s', 20),
                           (sdk, 'elapsed_ms', True), (sdk, 'deadline_fired', True), (sdk, 'limit_s', 20)]:
         obj = next(iter(row.values()))
         old = obj[key]
         obj[key] = bad
         with pytest.raises(policy.Refusal, match='unverified_timed_startup'):
-            policy.check_timed_receipt(profile, co, sdk)
+            policy.check_timed_receipt(profile, co, sdk, root)
         obj[key] = old
     for a, b in [(co, {}), ({}, sdk)]:
         with pytest.raises(policy.Refusal, match='unverified_timed_startup'):
-            policy.check_timed_receipt(profile, a, b)
-    policy.check_timed_receipt({}, {}, {})
+            policy.check_timed_receipt(profile, a, b, root)
+    policy.check_timed_receipt({}, {}, {}, {})
+
+
+@pytest.mark.parametrize('first_ms,lobby_ms,wait_ms,valid', [
+    (37127.8656, 27417, 79, True),
+    (37127.8656, 115000, 79, False),  # Lobby reported after the client's exit.
+    (37127.8656, 27417, 1000000, False),
+    (37127.8656, 37128, 79, True),  # Nearest millisecond is allowed.
+    (37127.8656, 37129, 79, False),
+    (37127.8656, 27417, 30000, False),  # Tool must finish before lobby readiness.
+    (0, 0, 0, False),
+    (-1, 0, 0, False),
+    (111730.6044, 27417, 79, False),  # Command at process exit.
+    (120000, 120000, 120000, False),  # Valid timer, but command after process exit.
+    (37127.5, 37128, 37128, True),  # Exact half-millisecond boundary.
+    (37127.4999, 37128, 79, False),
+    (37127.8656, 0, 0, True),
+])
+def test_timed_startup_is_bound_to_process_and_first_command(
+        timed_receipts, first_ms, lobby_ms, wait_ms, valid):
+    co, sdk, root = timed_receipts
+    root['exit_filetime'] = root['birth_filetime'] + 1117306044
+    first = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100 + round(first_ms * 1_000_000)
+    co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+    co['game_startup']['elapsed_ms'] = lobby_ms
+    sdk['observer_start_timing']['elapsed_ms'] = wait_ms
+    if valid:
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+    else:
+        with pytest.raises(policy.Refusal):
+            policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+
+
+@pytest.mark.parametrize('change', ['wrong_command', 'different_round', 'boolean_time', 'float_time',
+                                  'missing_stages', 'missing_rounds'])
+def test_timed_receipt_requires_the_actual_first_replay(timed_receipts, change):
+    co, sdk, root = timed_receipts
+    if change == 'wrong_command':
+        co['stages'][1]['command'] = 'leave'
+    elif change == 'different_round':
+        co['rounds'][0]['started_ns'] += 1
+    elif change in ('boolean_time', 'float_time'):
+        first = True if change == 'boolean_time' else float(co['stages'][1]['issued_ns'])
+        co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+    else:
+        co[change.removeprefix('missing_')] = []
+    with pytest.raises(policy.Refusal):
+        policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+
+
+def test_timed_receipt_accepts_the_rounded_startup_limit(timed_receipts):
+    co, sdk, root = timed_receipts
+    first = (root['birth_filetime'] - policy.EPOCH * policy.TICKS) * 100 + 120_000_000_000
+    co['stages'][1]['issued_ns'] = co['rounds'][0]['started_ns'] = first
+    co['game_startup']['elapsed_ms'] = sdk['observer_start_timing']['elapsed_ms'] = 120000
+    policy.check_timed_receipt({'timed_files': {}}, co, sdk, root)
+
+
+@pytest.mark.parametrize('entrypoint', ['saved', 'inspect'])
+@pytest.mark.parametrize('case,reason', [
+    ('valid', 'after_timing'),
+    ('late_lobby', 'contradictory_startup_order'),
+    ('absurd_wait', 'unverified_timed_startup'),
+])
+def test_both_acceptance_paths_reject_timing_contradictions(
+        tmp_path, monkeypatch, timed_receipts, entrypoint, case, reason):
+    from uuid import uuid4
+    from acceptance import prepare_ark41 as prep
+    from acceptance.local_runtime import ark41_offline as offline
+
+    key = str(uuid4())
+    runs = tmp_path / 'runs'
+    run = policy.attempt_path(runs, key)
+
+    def save(name, value):
+        path = run / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding='utf-8')
+        return policy.sha(path)
+
+    co, sdk, root = timed_receipts
+    save('attempt.json', dict(run_id=key, reserved_utc='1970-01-01T00:00:04Z'))
+    digest = save('plan.json', dict(run_id=key, coexistence=dict(
+        candidate_sha256=prep.NEXT_BATTLE_CANDIDATE['sha256'])))
+    check = dict(run_id=key, plan_sha256=digest)
+    check_sha = save('private/host-process-check.json', check)
+    sdk.update(run_id=key, root=root, plan_sha256=digest, runtime_ready=True,
+               first_error=None, host_process_check=check, host_process_check_sha256=check_sha)
+    if case == 'late_lobby':
+        co['game_startup']['elapsed_ms'] = 120000
+    elif case == 'absurd_wait':
+        sdk['observer_start_timing']['elapsed_ms'] = 1000000
+    sdk_sha = save('sdk-route-summary.json', sdk)
+    co.update(run_id=key, root=root, plan_sha256=digest, error=None)
+    save('coexistence-result.json', co)
+    root['exit_code_hex'] = policy.ZERO
+    save('private/host-bootstrap.json', dict(run_id=key, root=root, processes=[],
+        forced_root_termination=False, sdk_route_summary_sha256=sdk_sha))
+    save('private/root-created.json', root)
+    save('private/sdk-route-stop-request.json', dict(run_id=key, **root))
+    save('private/coexistence-business-ready.json', {})
+    monkeypatch.setattr(policy, 'check_profile', lambda *a: dict(controller='a' * 64, timed_files={}))
+    monkeypatch.setattr(policy, 'classify_tree', lambda *a: 'clean')
+    monkeypatch.setattr(offline, 'verify_retained_package', lambda *a: 0)
+
+    def after_timing(*args):
+        raise policy.Refusal('after_timing')
+
+    monkeypatch.setattr(policy, 'check_business', after_timing)
+    monkeypatch.setattr(policy, 'verify_execution', after_timing)
+    if entrypoint == 'saved':
+        result = offline.check_saved_run(run, key, tmp_path / 'game', profile=prep.NEXT_BATTLE_PROFILE)
+        assert result['reason'] == reason and result['accepted'] is False
+        assert not result.get('data_intact')
+    else:
+        with pytest.raises(policy.Refusal, match=reason):
+            policy.inspect(runs, tmp_path / 'services', key, prep.NEXT_BATTLE_PROFILE)
