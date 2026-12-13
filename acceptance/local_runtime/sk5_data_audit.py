@@ -196,7 +196,7 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequen
 
 
 def advance_event_clock(previous, point):
-    """Keep the first physical read and all later batches on one battle clock."""
+    """Keep events and confirmed sampling watermarks on one battle clock."""
     frame, when = point.get('frame'), point.get('game_time')
     require(type(frame) is int and frame >= 0 and number(when) and when >= 0, 'invalid_event_clock')
     if previous is not None:
@@ -235,6 +235,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
     counts = {}
     first_pub = None
     active = False
+    event_sample = None
     for line in raw.splitlines(keepends=True):
         msg = decode(line)
         lines.add(offset)
@@ -268,18 +269,27 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                     and dr["hp_context_dropped"] == 0 and not dr["damage_settlement_failure_samples"]
                     and not dr["damage_settlement_source_issues"] and not dr["damage_settlement_first_issue"],
                     "event_diagnostic")
-            if not active:
-                # Sequence persists across battles; logical time restarts. Reuse
-                # the production guard before trusting this physical lower bound.
-                evidence, sample = x['events'], x['sample']
-                require(x['kind'] == 'sample' and dr['events'] == []
-                        and sample['native_session'] == nkeys[n], 'invalid_first_read')
-                try:
-                    seq = baseline_barrier(evidence['before'], sample, evidence['after'],
-                                           contract=NATIVE_PC_CONTRACT)
+            evidence = x['events']
+            try:
+                if x['kind'] == 'end':
+                    # End drains reuse the last physical sample and its marks.
+                    require(active and x.get('sample') is None, 'invalid_sample_read')
+                    sample = event_sample
+                else:
+                    require(x['kind'] in ('sample', 'terminal'), 'invalid_sample_read')
+                    sample = x['sample']
+                seq = baseline_barrier(evidence['before'], sample, evidence['after'],
+                                       contract=NATIVE_PC_CONTRACT)
+                NATIVE_PC_CONTRACT.validate_binding(sample, dr)
+                require(sample['native_session'] == nkeys[n] and all(
+                    dr[k] == evidence['after'][k] for k in ('frame', 'game_time')), 'invalid_sample_read')
+                if not active:
+                    require(x['kind'] == 'sample' and dr['events'] == [], 'invalid_first_read')
                     verified_native_battle_start(sample, dr, evidence['after'])
-                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
-                    raise Refused('invalid_first_read') from error
+            except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
+                raise Refused('invalid_sample_read' if active else 'invalid_first_read') from error
+            if not active:
+                # Global sequence persists; only a new battle resets the clock.
                 require(seq == event_seq, 'drain_gap')
                 event_clock = advance_event_clock(None, evidence['after'])
             require(dr["after"] == event_seq, "drain_gap")
@@ -289,7 +299,11 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                         and item["frame"] <= dr["frame"], "duplicate_or_out_of_order_event")
                 event_clock = advance_event_clock(event_clock, item)
                 events.append(item)
-            require(dr["sequence"] == dr["through"] == x["events"]["sequence"] == event_seq, "drain_boundary")
+            require(seq == dr["sequence"] == dr["through"] == evidence["sequence"] == event_seq, "drain_boundary")
+            # Events are bounded by the previous confirmed read. Advance to the
+            # current read only after consuming them, including empty batches.
+            event_clock = advance_event_clock(event_clock, evidence['after'])
+            event_sample = sample
             active = True
         elif kind == "published":
             n = len(report)

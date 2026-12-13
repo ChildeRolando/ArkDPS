@@ -65,7 +65,7 @@ def record(index, doubles=False):
     return hit, leave, timeline, events
 
 
-def fixture(mutate=None):
+def fixture(mutate=None, *, empty_read=False):
     """Use memory only. A complete source records both battles and two production readbacks."""
     root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
     control = dict(rounds=[], sandbox_leaves=[])
@@ -90,15 +90,23 @@ def fixture(mutate=None):
         control["rounds"].append(hit)
         control["sandbox_leaves"].append(leave)
         second = n * 10
-        for revision, (frame, batch) in enumerate(((1, []), (770, events[:5]),
-                                                    (leave["status"]["frame"], events[5:])), 1):
+        reads = [(1, [], 1)] + ([(116, [], 1.5)] if empty_read else [])
+        reads += [(770, events[:5], 2), (leave["status"]["frame"], events[5:], 5)]
+        total = 0
+        for revision, (frame, batch, delay) in enumerate(reads, 1):
             lifecycle += 1
             samples += 1
             after = sequence
             for item in batch:
                 sequence += 1
                 item["sequence"] = sequence
-                item["game_time"] = item["frame"] / 30
+                item["game_time"] = item["frame"] / 32
+            sample, sample_mark = first_read(n, sequence)
+            sample.update(frame=frame, game_time=frame/32)
+            sample_mark.update(frame=frame, game_time=frame/32,
+                               native_frame=frame, native_fixed_time=str(frame << 27))
+            for stamp in (sample['native_window_guard']['before'], sample['native_window_guard']['after']):
+                stamp.update(frame=frame, native_fixed_time=str(frame << 27))
             dr = dict(native_session=native, native_process_pid=2, native_generation=n,
                       native_stage_id=audit.LEVEL, retry=False, error=None, damage_unknown=False,
                       hp_context_dropped=0, damage_settlement_failure_samples=[],
@@ -106,22 +114,20 @@ def fixture(mutate=None):
                       damage_settlement_unlocalized_unknown=False, unknown_sources=[], enemy_entry_ready=True,
                       enemy_entry_unknown=False, character_lifecycle_ready=True, source_character_uid_ready=True,
                       after=after, events=batch, frame=frame, through=sequence, sequence=sequence)
-            wall = second + (1, 2, 5)[revision-1]
+            wall = second + delay
             observation = dict(sequence=lifecycle, kind="sample", generation=n,
-                               events=dict(drain=dr, sequence=sequence))
+                               sample=sample, events=dict(drain=dr, sequence=sequence,
+                                   before=copy.deepcopy(sample_mark), after=sample_mark))
+            dr.update(copy.deepcopy(sample_mark))
             if revision == 1:
-                sample, first_mark = first_read(n, sequence)
-                dr.update(copy.deepcopy(first_mark))
                 if n == 1:
                     dr.update(native_battle_start_events=[], native_battle_start_events_complete=True,
                               native_battle_start_read_after=0, native_battle_start_read_through=0,
                               native_battle_start_committed_sequence=0)
-                observation['sample'] = sample
-                observation['events'].update(before=copy.deepcopy(first_mark), after=first_mark)
             emit("lifecycle_observation", wall, observation)
             mark = dict(sequence=sequence, frame=frame, native_process_pid=2, native_generation=n,
                         native_session=native)
-            total = {1: 0, 2: 153, 3: 153*n}[revision]
+            total += 153 * sum(e['kind'] == 'damage_settlement' for e in batch)
             row = dict(observed_damage=total)
             stats = dict(session=name, adapter_session=name, snapshot_revision=revision, totals_complete=True,
                          rows={audit.ACTOR: row})
@@ -129,7 +135,7 @@ def fixture(mutate=None):
                          event_watermark=mark, event_status="recording", event_error=None,
                          observed_at=wall, snapshot_revision=revision, statistics_complete=True)
             begin, end = emit("published", wall, final)
-            if revision == 2:
+            if frame == 770:
                 hit.update(publication=dict(offset=begin, end=end, wall=wall, observed_at=wall), event_watermark=mark)
         stats = copy.deepcopy(stats)
         stats.update(ended=True, coverage_start=0, unknown_sources=[], unmapped_tokens=[], missing_fields=[],
@@ -290,6 +296,78 @@ def test_battle_clock_accepts_equal_points_and_resets_per_battle(mode):
     rows = audit.check_stream(*fixture(alter))
     assert [row['damage'] for row in rows] == [153, 306]
     assert [row['sequence_first'] for row in rows] == [1, 6]
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('fault', ['earlier_frame', 'earlier_time', 'same_frame_conflict'])
+def test_new_event_cannot_precede_previous_empty_read(generation, fault):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['generation'] != generation:
+            return
+        batch = data['events']['drain']['events']
+        if not batch or batch[0]['kind'] != 'enemy_enter':
+            return
+        event = batch[0]
+        if fault == 'earlier_frame': event.update(frame=115, game_time=115/32)
+        elif fault == 'earlier_time': event['game_time'] = 115/32
+        else: event['frame'] = 116
+    with pytest.raises(audit.Refused, match='event_clock_order|event_order'):
+        audit.check_stream(*fixture(alter, empty_read=True))
+
+
+@pytest.mark.parametrize('fault', ['earlier_frame', 'earlier_time', 'same_frame_conflict'])
+def test_new_event_cannot_precede_previous_nonempty_read(fault):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['sequence'] != 6:
+            return
+        event = data['events']['drain']['events'][0]
+        if fault == 'earlier_frame': event['frame'] = 769
+        elif fault == 'earlier_time': event['game_time'] = 770/32 - 0.01
+        else: event['frame'] = 770
+    with pytest.raises(audit.Refused, match='event_clock_order|event_order'):
+        audit.check_stream(*fixture(alter))
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('mode', ['equal_point', 'equal_time'])
+def test_previous_empty_read_allows_equal_clock(generation, mode):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['generation'] != generation:
+            return
+        batch = data['events']['drain']['events']
+        if batch and batch[0]['kind'] == 'enemy_enter':
+            if mode == 'equal_point': batch[0]['frame'] = 116
+            batch[0]['game_time'] = 116/32
+    rows = audit.check_stream(*fixture(alter, empty_read=True))
+    assert [row['damage'] for row in rows] == [153, 306]
+    assert [row['sequence_first'] for row in rows] == [1, 6]
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('fault', ['sample_clock', 'mark_binding', 'drain_binding',
+                                  'mark_sequence', 'drain_clock', 'missing_sample',
+                                  'regressing_sample', 'same_frame_sample_conflict'])
+def test_later_empty_read_requires_verified_sample_and_marks(generation, fault):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['generation'] != generation:
+            return
+        ev = data['events']
+        if ev['drain']['frame'] != 116:
+            return
+        if fault == 'sample_clock': data['sample']['game_time'] += 1
+        elif fault == 'mark_binding': ev['after']['source_build'] = 'foreign'
+        elif fault == 'drain_binding': ev['drain']['source_build'] = 'foreign'
+        elif fault == 'mark_sequence': ev['after']['sequence'] += 1
+        elif fault == 'drain_clock': ev['drain']['game_time'] += 1
+        elif fault == 'missing_sample': del data['sample']
+        else:
+            # The first read was frame 1, time 1/32. This is internally
+            # consistent but contradicts that previously confirmed waterline.
+            clock = dict(frame=0, game_time=0) if fault == 'regressing_sample' else dict(frame=1, game_time=2/32)
+            for point in (data['sample'], ev['before'], ev['after'], ev['drain']):
+                point.update(clock)
+    with pytest.raises(audit.Refused, match='invalid_sample_read|event_clock_order|event_order'):
+        audit.check_stream(*fixture(alter, empty_read=True))
 
 
 if __name__ == "__main__":
