@@ -30,7 +30,7 @@ for key in sys.argv[4:]:
         raise ValueError('wrong reducer')
     modules[key] = hashlib.sha256(source.read_bytes()).hexdigest()
 with journal.open(encoding='utf-8') as stream:
-    report = code['replay_product'](stream)
+    report = code['replay_journal'](stream)
 print(json.dumps(dict(modules=modules, samples=report['samples'], archives=report['archives'],
                       recorded_terminal_acks=report.get('recorded_terminal_acks', []))))
 """

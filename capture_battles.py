@@ -369,11 +369,21 @@ def replay(path):
     if match and match['part'] is not None and path.is_file():
         return _replay_segments(path, match['run'])
     with path.open(encoding='utf-8') as stream:
-        first = stream.readline()
-        lines = chain((first,), stream) if first else ()
-        if first and 'kind' in json.loads(first):
-            return replay_product(lines)
-        return _replay_snapshots(lines)
+        return replay_journal(stream)
+
+
+def replay_journal(stream):
+    """Decode one open journal. Never discover adjacent files outside its digest."""
+    first = stream.readline()
+    if not first:
+        raise ValueError('empty capture journal')
+    row = json.loads(first)
+    if not isinstance(row, dict):
+        raise ValueError('invalid capture journal header')
+    lines = chain((first,), stream)
+    if 'kind' in row:
+        return replay_product(lines)
+    return _replay_snapshots(lines)
 
 
 def _replay_segments(path, run):
@@ -417,6 +427,8 @@ def _replay_snapshots(lines):
     seen_feeds = set()
     for line in lines:
         value = json.loads(line)
+        if not isinstance(value, dict) or 'kind' in value:
+            raise ValueError('mixed or invalid snapshot journal')
         if finished:
             raise ValueError('records after capture summary')
         if 'header' in value:
@@ -496,7 +508,12 @@ def replay_product(lines):
     failures = 0
     seen_feeds = set()
     for line in lines:
-        record = reader.restore(json.loads(line))
+        raw = json.loads(line)
+        if (not isinstance(raw, dict) or not isinstance(raw.get('kind'), str)
+                or 'data' not in raw
+                or {'header', 'observation', 'event_capture_segment', 'archive_ready', 'summary'}.intersection(raw)):
+            raise ValueError('mixed or invalid product journal')
+        record = reader.restore(raw)
         kind, data = record['kind'], record['data']
         if ((kind == 'log_header' and data.get('debug_mode') is False)
                 or (kind == 'debug_mode' and data.get('enabled') is False)):
@@ -541,6 +558,8 @@ def replay_product(lines):
             if data['session'] != sessions.battle_id:
                 raise ValueError('published battle ID differs from lifecycle')
         elif kind == 'lifecycle_summary':
+            if finished:
+                raise ValueError('duplicate lifecycle summary')
             if sessions is None or not _same_lifecycle_state(sessions.live(), data):
                 raise ValueError('summary differs from replay')
             finished = True
