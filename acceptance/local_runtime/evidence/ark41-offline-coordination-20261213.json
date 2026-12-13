@@ -3165,5 +3165,180 @@
       "build.stdout.log": "86000436cd572fdd20583aeb7cfa50b590a004a7efefe0142855a8714cf1ae06",
       "build.stderr.log": "91e5501ff622fedf6af3a48885ad0c8b24b7d3bf32c181d8f88b9c3c4718c4cc"
     }
+  },
+  "review_destroy_boundary_repair": {
+    "scope": "offline_destroy_boundary_repair",
+    "review_head": "60a76b0b0fde6ef489d68fdade665a441fb79879",
+    "implementation_head": "98bc43628cb861cad8167feb92c9eccd3ece89bc",
+    "finding": "R9",
+    "behavior": [
+      "Before retaining an OnDestroy endpoint, require the canonical native mark-to-guard binding, the producer baseline barrier at the consumed sequence, and exact equality with the same end drain after mark.",
+      "Raw destroy fences may omit active_hooks. Only the explicit empty hook list on that same drain can supply it to the canonical binding validator; a conflicting supplied fence list remains a refusal.",
+      "The acknowledged prior event and native-counter watermarks must carry the same logical clock, native fixed time and five roots before authorizing a v2 next-battle prefix."
+    ],
+    "tests": {
+      "old_implementation_with_three_review_negatives": {
+        "tests": 65,
+        "failures": 12,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 53
+      },
+      "final_focused": {
+        "tests": 149,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 149
+      },
+      "clean_implementation_regression": {
+        "tests": 1203,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 1203
+      },
+      "inverted_endpoint_equality_mutation": {
+        "tests": 4,
+        "failures": 4,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 0
+      }
+    },
+    "commands": {
+      "baseline": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_bound_battle_audit.py --junitxml=../.agent_context/ark41-r9/baseline.xml",
+      "final_focused": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_bound_battle_audit.py tests/test_sk5_data_audit.py --junitxml=../.agent_context/ark41-r9/final-focused.xml",
+      "clean_implementation_regression": "python -B -m pytest -q -rs --tb=short -p no:cacheprovider tests/test_next_native_battle_start.py tests/test_bound_battle_audit.py tests/test_native_battle_start_prefix.py tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_prepare_ark41.py tests/test_native_pc_frida_probe.py tests/test_native_transport_recovery.py tests/test_event_capture.py tests/test_snapshot_adapter.py tests/test_compare_pc_live_probes.py tests/test_sdk_exit_policy.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_native_engine_audit_contract.py --junitxml=../.agent_context/ark41-r9/final-regression.xml",
+      "retained_cli": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <patrol-0640/cases.json> --prepared <ark41-prepare-rc58-20261213-01> --output-dir <fresh-output>",
+      "mutation": "In-memory only: invert boundary == evidence[after] to !=, then run the four valid-prefix cases; pytest returns 1 and the wrapper asserts the source bytes are unchanged.",
+      "package_check": "Read and compare all nine pinned candidate members in each existing A/B preparation, both release manifest heads/hashes and empty outputs; git diff --name-only 17594bacd12d8f6dc7acd282050dc0f484f42e43 HEAD contains only acceptance, tests and docs.",
+      "diff_check": "git diff --check"
+    },
+    "exit_codes": {
+      "baseline_pytest_expected_failure": 1,
+      "final_focused": 0,
+      "clean_implementation_regression": 0,
+      "mutation_pytest_expected_failure": 1,
+      "mutation_wrapper": 0,
+      "retained_cli_expected_failure": 1,
+      "retained_verification_wrapper": 0,
+      "package_check": 0,
+      "diff_check": 0
+    },
+    "retained_records": {
+      "cli_exit_code": 1,
+      "wrapper_exit_code": 0,
+      "original_files_unchanged": 2912,
+      "request_sha256": "bd428ca8ac7d69b2bc27187d9db7c4e8a7e832c0c03ddd05743058a52442e16f",
+      "counts": {
+        "fail": 5,
+        "pass": 0,
+        "pending": 0
+      },
+      "reasons": [
+        "startup_timeout",
+        "startup_timeout",
+        "startup_timeout",
+        "startup_timeout",
+        "source_initial_prefix_unverified"
+      ],
+      "result_sha256": "fec0b9c416a19a5da28a398a6d6ed7d6706748ce3eb1229989290da06b05219b",
+      "input_sha256": [
+        {
+          "plan.json": "6b8cee952416cf487ab36e898095ea415ea80b1adf850b9966b5df668a4a87f0",
+          "private/host-bootstrap.json": "7caef52ac83583bd80456ef113575a672355a2b400d8c7ba8e21c744896fcb19",
+          "sdk-route-summary.json": "5b3e16f86e7ba633fbefb70c0736371c6eabce841e22076c151e303c25abbf30"
+        },
+        {
+          "plan.json": "c0000a24f277c3780ed1a4f0f9c3da60e88bf69e8951c8b2cb0d4dbd2342bb2a",
+          "private/host-bootstrap.json": "5729fbb6f03d5d7ee783d042babab7f8731892852fbb4d0e7993c8ea2be25f29",
+          "sdk-route-summary.json": "1ffc00d8e93a4b60909515104fb1287e56c35948695ddd9a761492859706a0e1"
+        },
+        {
+          "coexistence-result.json": "ca1495f9e7b5f09ab601bc5f61ccc3dd8df0380fbddb3e10acdb7adc7990b2ad",
+          "plan.json": "61464975b42c6bd66a8646a91cd4c4302ea10a78aa1360119ace21cf419f6859",
+          "private/host-bootstrap.json": "ab141218e26709a1c48500e512b4ca69667e9910c1ecd211414f5d1572c6fe53",
+          "sdk-route-summary.json": "df841308eb05aa8a2162e7b2b6aa0d4a72b56b24b5166b45d231ca096a013149"
+        },
+        {
+          "coexistence-result.json": "d3174685b5754ce39bfaee9fea973711a054ae2e802c0db424e1fae16a002d00",
+          "plan.json": "dce7ab2c2be1369882a9a72e5e7362c3feda6278cd28b1bd185c4540db5fea89",
+          "private/host-bootstrap.json": "80f56a450855673503e0f41bd3dd566fa01c4e792eaefd21d144ecb0b6b7df24",
+          "sdk-route-summary.json": "2399edb635383d02600bf70b1e37cb9698c5eb5158241e0e74d79c4cd2f53e78"
+        },
+        {
+          "coexistence-result.json": "72d3bfdd8c0248ddb9620351488acb6ecb1155815c6537a68cf663c3179d633a",
+          "coexistence/capture/READY.json": "8d03346f3b0e807cb0efbd44676d65088fe141d08214fc1b74b5f5a871b487bf",
+          "coexistence/capture/capture.jsonl": "3abb98dc175a82c1c2468086dd1f0d2002f31d30d5f23e48d7772016dccdea3d",
+          "coexistence/capture/first-operations.json": "c07dd54c661ecd570fc0c075996ad2a3675127e16338ec74aae45a5770ecad9a",
+          "coexistence/capture/first-timeline.json": "e98682c1acaa152abb68dfe4b8e53e04bb5cdbc7d9c598632f52ca8d4758528c",
+          "coexistence/capture/state/history/5aa54d46895d7ea0b1b7e78d9754940ff14a6c09cca884e534161a7824a9e840.json": "a76ed419ea1999be7387801cf70c6935cf20f6fe4b1bdaa0767fdcec4f9b635c",
+          "coexistence/capture/state/history/cd7e25ca518382324415af054c220f015c192516007b7e73d976e7898d9ae6dc.json": "506cf70902d628e947b65470ee8d83a8a5fd3528f4cab8665790d6f63650f4a9",
+          "coexistence/capture/summary.json": "0afe70e6083e3633dc8aedbd35af93dc26963b9d0a61d54db17f588e5af91d4e",
+          "coexistence/framework/scenario.json": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+          "plan.json": "18d940599a6f68ce1f98ca06a84ff0417595d513cd8fb2ba85842f8c26f6c750",
+          "private/host-bootstrap.json": "878d23e79aa616c2d52d85f377aebae8cbac5edbcf45c8dbf5832de471433c10",
+          "sdk-route-summary.json": "c2225b3cd6e4020d2df406e86441405b8b58c1e2d31734a2b73219ad91b45350"
+        }
+      ]
+    },
+    "local_validation_correction": {
+      "first_probe_reason": "invalid_terminal_boundary",
+      "first_probe_result_sha256": "daed627af63c047ed4d238c170802681d235be5e0f350ab8d90f06059c568e02",
+      "cause": "Ordinary mark binding expects active_hooks on the mark; historical raw terminal fences put the explicit list on the drain.",
+      "resolution": "Reuse the explicit same-drain proof without defaulting missing evidence or overriding a conflicting fence list. Add positive and negative raw-fence tests.",
+      "first_probe_retained": true,
+      "original_record_reasons_unchanged_after_repair": true
+    },
+    "frozen_candidate": {
+      "source_head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+      "candidate_sha256": "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d",
+      "key_payloads_verified": 18,
+      "release_manifest_sha256": [
+        "4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a",
+        "4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a"
+      ],
+      "changed_since_build": [
+        "acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json",
+        "acceptance/local_runtime/sk5_data_audit.py",
+        "acceptance/prepare_ark41.py",
+        "docs/experiment-playbook.md",
+        "docs/native-pc-player-test-guide.md",
+        "tests/test_bound_battle_audit.py",
+        "tests/test_prepare_ark41.py"
+      ],
+      "packaged_runtime_unchanged": true,
+      "both_outputs_empty": true,
+      "build_not_repeated": "R9 only changes the offline acceptance evaluator, tests and documentation, which are excluded from the Windows package."
+    },
+    "evidence_files": {
+      "baseline.xml": "b49ec6d64c0a07562ed59586ad78e9338bf3f4bc30ea7b76bfdad9224da02719",
+      "final-focused.xml": "79eb4d35aab3e7a86f66e63e2e5e8d2be46292bbec8b37ee7a8b342d56dd234f",
+      "final-regression.xml": "c300363bb02de0a3f93a849e6c81f1855c92fde81ae0013fe8f8af45004c6052",
+      "final-mutation.xml": "794d4061da3276452ca00bdcc592db560e3639e5737c410dcf4d7f5b416da60f",
+      "retained-verification.json": "1e6ab7aafec92f6f69ff8d275a8f9ef8dec20c1c04660f90cf8b80f96caa9cde",
+      "package-verification.json": "401c7187e30defadd306d11be4c8b76dfe286cc10ca87444ba6a190176f4f960"
+    },
+    "actual_client_executions": 0,
+    "execution_ready": false,
+    "runtime_ready": false,
+    "coexistence_go": false,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false,
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": "Offline R9 rejection and positive controls only; whole-ticket and historical real-run acceptance remain false.",
+      "owners": [
+        "tests/test_bound_battle_audit.py",
+        "docs/native-pc-player-test-guide.md",
+        "acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json"
+      ],
+      "self_review": "Checked correctness, typed source binding, readability, existing ownership, malformed evidence and bounded processing. No new abstraction or packaged runtime change. All original failures preserved. Independent Review Loop remains required."
+    }
   }
 }
