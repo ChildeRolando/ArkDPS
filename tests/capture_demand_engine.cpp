@@ -278,6 +278,8 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
             auto cell=r.callback_timings.cell(lane->index,h,side!=0).snapshot(lane->generation);
             if(!cell)continue;
             J row{{"hook",r.hooks[h]->timing_name},{"leave",side!=0},{"draws",cell->samples},{"ticks",cell->ticks}};
+            row["enqueued_bytes"]=cell->enqueued_bytes;
+            row["logical_reads"]=cell->reads;
             add_snapshot_fields(row,*cell,0);
             row["system_reads"]=read_cost(r.callback_timings,lane->index,h,side!=0,lane->generation.load(),0);
             rows.push_back(std::move(row));

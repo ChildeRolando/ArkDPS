@@ -6,7 +6,7 @@ from production_hp_actual_engine_bundle import engine_bundle,ROOT
 DISABLE_BUFF_LEAF = 'delete hooks[3].arkdpsBuffLeaf;'
 
 
-def _atomic_pressure_world(text):
+def _atomic_pressure_world(text, *, source_reference=False):
     """Enable v8 capability 5 before the shared world prepares its metadata."""
     substitutions = (
         ('fixtureOptions:{roundResetMethod:true',
@@ -19,6 +19,24 @@ def _atomic_pressure_world(text):
          'atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,'
          'atomic_nominal_result:atomicNominalResult'),
     )
+    if source_reference:
+        # The nativeSourceCallbacks fixture delays metadata preparation until
+        # the synthetic class graph is ready. The QuickJS shim shares lexical
+        # declarations only within its first evaluation, so join those phases.
+        substitutions += (
+            ('shieldExecute:true,researchHpReference:false,roundResetMethod:true',
+             'shieldExecute:true,researchHpReference:false,nativeSourceCallbacks:true,roundResetMethod:true'),
+            ('globals:{arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,',
+             'globals:{arkdpsNativeAsyncCapture:true,arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,'),
+            ("const warm=f.mark();assertion.equal(warm.native_autochess_context.status,'available');",
+             "const warm=f.mark();assertion.equal(warm.native_autochess_context.status,'available');"
+             "assertion.equal(warm.atomic_hp_settlement_version,5);"
+             "assertion.equal(warm.atomic_source_reference_ready,true);"),
+            ("""vm.runInContext(source.slice(0, split), context);
+    vm.runInContext('probeAdapter.prepareCaptureHook=()=>{};probeAdapter.prepareCaptureMetadata=()=>{};', context);
+    vm.runInContext(source.slice(split), context);""",
+             """vm.runInContext(source.slice(0, split)+'probeAdapter.prepareCaptureHook=()=>{};probeAdapter.prepareCaptureMetadata=()=>{};'+source.slice(split), context);"""),
+        )
     for marker, replacement in substitutions:
         if text.count(marker) != 1:
             raise ValueError(f'Unexpected pressure fixture setup at {marker}')
@@ -30,9 +48,11 @@ def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
     options=options or {'count':5,'pub_every':1}
     if disable_buff_leaf and not options.get('atomic_pressure'):
         raise ValueError('Buff leaf comparison requires an atomic pressure workload')
+    if options.get('source_reference') and not options.get('atomic_pressure'):
+        raise ValueError('Source reference requires an atomic pressure workload')
     text=engine_bundle(count=1,source_root=source_root,light=True).split('\n__ownedSetCallbacks(setter,sourcePrefix,')[0]
     if options.get('atomic_pressure'):
-        text = _atomic_pressure_world(text)
+        text = _atomic_pressure_world(text, source_reference=options.get('source_reference', False))
     # The HP helper carries diagnostic counters/timers. Ordinary mixed gates
     # must execute the real callbacks without those measurement wrappers.
     skipped=['if(true){const originalNativeCall=','if(true){const originalArguments=']
@@ -102,7 +122,7 @@ routes.push([...formula(),en(0,A,[...reset,w(demandMod.add(0x48),-30n<<32n)]),en
  en(6,[f.ptr(0),demandBB,demandMod,f.ptr(0),f.ptr(10n<<32n)]),lv(6,0n,[w(demandArray.add(0x28),floatBits(5),4)]),lv(5),
  en(13,[demandTarget]),lv(13,0n,[w(demandTarget.add(0x40),20n<<32n)]),lv(3),en(1,O),lv(1),lv(0)]);
 if(OPTIONS_OBJECT.atomic_pressure){
- assertion(OPTIONS_OBJECT.callbacks && OPTIONS_OBJECT.route===(mix?-1:0),'pressure requires actual formula callbacks');
+ assertion(OPTIONS_OBJECT.callbacks && OPTIONS_OBJECT.route===(mix||OPTIONS_OBJECT.source_conflict?-1:0),'pressure requires actual formula callbacks');
  assertion(meta.atomic_shield_copy && !meta.atomic_shield_total && meta.atomic_nominal_result,'v8 capability 5');
  assertion.equal(hooks[3].arkdpsCaptureContract.buff_identity_demand,1,'Buff identity on demand');
  f.write(demandBuff.add(0xb8),demandBB);f.write(demandBuff.add(0x218),345);
@@ -164,6 +184,18 @@ if(OPTIONS_OBJECT.atomic_pressure){
 }
 const hpPadding=OPTIONS_OBJECT.hp_padding??0;assertion(Number.isInteger(hpPadding)&&hpPadding>=0&&hpPadding<=100,'owned HP padding budget');
 if(hpPadding)for(const route of routes)route.unshift(...Array.from({length:hpPadding},()=>[en(13,[demandTarget]),lv(13)]).flat());
+const sourceConflict=OPTIONS_OBJECT.source_conflict;
+if(sourceConflict){
+ assertion(OPTIONS_OBJECT.source_reference&&!mix&&OPTIONS_OBJECT.count===3&&OPTIONS_OBJECT.route_count===3,'invalid source control');
+ // Three identical hits. Change the cached source UID for one callback edge
+ // of the second hit and restore it before the next edge, even at root exit.
+ const recipe=routes[0], [hook,edge]=sourceConflict.split('-');
+ routes.splice(0,routes.length,...Array.from({length:3},()=>JSON.parse(JSON.stringify(recipe))));
+ const index=routes[1].findIndex(s=>s.hook===hookIds.indexOf(hook==='apply'?0:3)&&s.edge===edge);
+ assertion(index>=0,'missing source control edge');
+ routes[1][index].writes.push(w(demandMod.add(8),302n,4));
+ (routes[1][index+1]??routes[2][0]).writes.push(w(demandMod.add(8),301n,4));
+}
 // Serialize the same owned fixture's explicit cells. Keep scalar Boolean widths.
 const blocks=new Map();function demandBlock(at){const base=at&~511n,k=base.toString();if(!blocks.has(k))blocks.set(k,new Uint8Array(512));return [blocks.get(k),Number(at-base)];}
 for(const [key,value]of f.ownedMemory){const at=BigInt(key);let bytes;
@@ -228,8 +260,10 @@ if(opening){
 outcome.events=outcome.events.filter(event=>event.sequence>before);
 print(JSON.stringify({kind:'actual_mixed_damage_formula_buff',producer_reader:'capture_read/ReadProcessMemory(GetCurrentProcess)',options:OPTIONS_OBJECT,report,outcome,source_profile:OPTIONS_OBJECT.profile?{scope_ms:scopeMs,scope_inside_publication_ms:scopeInPubMs,prefix_ms:prefixMs,journal_ms:demandJournalMs,journal_calls:demandJournalCalls}:null,scope_fields:scope.fields.length,publication_fields:publication.chunks.reduce((n,c)=>n+c.fields.length,0),excluded:['Game','detours','assembly ingress','IPC','FPS'],initial_sequence:before}));
 assertion.equal(report.failure,0,'native transport must remain healthy');assertion.equal(report.fatal,'');assertion.equal(report.producer_error,'');assertion.equal(report.cycles,OPTIONS_OBJECT.count);assertion.equal(report.raw,report.processed);assertion.equal(report.raw,report.closed);assertion.equal(report.raw,report.published,'final publication retained');
-assertion.equal(outcome.active,0);assertion.equal(outcome.fatal,null);assertion.equal(outcome.damage.enemy_damage_unknown,false);assertion.equal(outcome.shieldUnknown,false);
-const expected={damage:0,shield:0,factory:0,numeric:0};for(let cycle=0;cycle<OPTIONS_OBJECT.count;cycle++){const route=mix?0:OPTIONS_OBJECT.route>=0?OPTIONS_OBJECT.route:cycle%(OPTIONS_OBJECT.route_count??5);if(route===2)expected.shield++;else{expected.damage++;if(route===3||route===4)expected.factory++;if(route===5)expected.numeric++;}}
+assertion.equal(outcome.active,0);assertion.equal(outcome.fatal,null);assertion.equal(outcome.damage.enemy_damage_unknown,!!sourceConflict);assertion.equal(outcome.shieldUnknown,false);
+const expected={damage:0,shield:0,factory:0,numeric:0};
+if(sourceConflict)expected.damage=2;
+else for(let cycle=0;cycle<OPTIONS_OBJECT.count;cycle++){const route=mix?0:OPTIONS_OBJECT.route>=0?OPTIONS_OBJECT.route:cycle%(OPTIONS_OBJECT.route_count??5);if(route===2)expected.shield++;else{expected.damage++;if(route===3||route===4)expected.factory++;if(route===5)expected.numeric++;}}
 const damage=outcome.events.filter(e=>e.kind==='damage_settlement'),shield=outcome.events.filter(e=>e.kind==='shield_absorbed');
 assertion.equal(damage.length,expected.damage,'nonzero complete damage settlements');assertion.equal(shield.length,expected.shield,'nonzero numeric shield events');
 for(const event of damage){const numeric=event.shield_absorbed===10;assertion.equal(event.amount,numeric?30:40);assertion.equal(event.hp_before,50);assertion.equal(event.hp_after,numeric?20:10);assertion.equal(event.nominal_amount,40);assertion.equal(event.settlement_complete,true);assertion.equal(event.mitigation_before,80);assertion.equal(event.mitigation_after,40);}
@@ -241,10 +275,23 @@ if(OPTIONS_OBJECT.atomic_pressure){
  assertion.equal(outcome.events.length,damage.length+commitCount);
 }
 const extraFactories=mix?expected.damage:0;
-assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories);assertion.equal(outcome.mitigation.emitted,expected.damage+commitCount);assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
+assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories+(sourceConflict?1:0));assertion.equal(outcome.mitigation.emitted,expected.damage+commitCount);assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
 if(hpPadding)assertion.equal(report.planned_hp_edges,2*hpPadding*OPTIONS_OBJECT.count,'real native planned omissions only');
 '''
     tail = tail.replace('BUFF_LEAF_SWITCH', DISABLE_BUFF_LEAF if disable_buff_leaf else '')
+    if options.get('source_reference'):
+        marker = 'const demandAttack=f.alloc();'
+        assert tail.count(marker) == 1
+        tail = tail.replace(marker, """
+assertion(meta.source_reference && f.vm.runInContext('atomicHpCore&&atomicSourceReferenceEnabled()',f.context),'production v8 source mode');
+f.write(demandMod.add(8),301);f.write(demandSource.add(0x10),f.alloc());
+""" + marker)
+        marker = 'const buffLeafAvailable='
+        assert tail.count(marker) == 1
+        tail = tail.replace(marker, """
+for(const i of [0,1,2])for(const phase of ['entry','leave'])for(const role of ['total.source_reference','total.source_getter'])
+ assertion.equal(setup.plans[i].fields.filter(v=>v.role===role&&v.phase===phase).length,1,'source proof '+i+' '+phase+' '+role);
+""" + marker)
     return text+tail.replace('OPTIONS_OBJECT',json.dumps(options)).replace('OPTIONS',json.dumps(json.dumps(options)))
 
 if __name__=='__main__':

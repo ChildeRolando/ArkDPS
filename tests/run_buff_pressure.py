@@ -8,6 +8,7 @@ Example (B is the directory containing mixed-damage.exe and build-receipt.json)
     python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/unpaired --disable-buff-leaf --compare R/base
     python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/r14 --r14-mix --pub-every 17 --measure-callbacks
     python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/peak --dev40-peak --pub-every 30 --deliver --measure-callbacks
+    python tests/run_buff_pressure.py --binary B/mixed-damage.exe --output R/uid --source-reference --source-conflict unit-leave --deliver
 
 The control trades each extra Buff pair for one empty root HP pair. Its input
 intentionally differs. Compare runs with identical workload, timing and pause
@@ -197,6 +198,11 @@ def verify_result(data, options, *, disable_buff_leaf=False):
     require(data['options'] == options, 'workload changed during replay')
     report = data['report']
     count, every = options['count'], options['pub_every']
+    conflict = options.get('source_conflict')
+    if conflict:
+        expect(options, source_reference=True, count=3, pub_every=3, route=-1, route_count=3)
+        require(not options.get('round_mix') and not options.get('worker_marks'), 'mixed source control')
+    emitted = count - int(bool(conflict))
     initial = data['initial_sequence']
     counts = callback_counts(options, count)
     edges = 2 * sum(counts.values())
@@ -215,7 +221,7 @@ def verify_result(data, options, *, disable_buff_leaf=False):
                 for i in range(1, count + 1)]
     expect(report, actual_callbacks=True, failure=0, fatal='', producer_error='',
            cycles=count, edges=edges, planned_hp_edges=empty,
-           raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * count,
+           raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * emitted,
            publication_ticks=(count - 1) // every + 1, consumed_bytes=report['captured_bytes'])
     require(report['captured_bytes'] > 0, 'no queue traffic')
     if options.get('runtime_timing'):
@@ -258,7 +264,7 @@ def verify_result(data, options, *, disable_buff_leaf=False):
             expect(mark, sequence=initial + 2 * bisect_right(ends, mark['ticket']))
         else:
             prefix = 2 * sum(callback_counts(options, cycle).values())
-            expect(mark, ticket=report['first_ticket'] + prefix, sequence=initial + 2 * cycle)
+            expect(mark, ticket=report['first_ticket'] + prefix, sequence=initial + 2 * (emitted if conflict else cycle))
         require(observed <= mark['requested_ms'] <= mark['observed_ms'] <= report['elapsed_ms'],
                 'overlapping or unordered publications')
         previous, observed = cycle, mark['observed_ms']
@@ -290,9 +296,14 @@ def verify_result(data, options, *, disable_buff_leaf=False):
                factory_candidates=count, factory_emitted=0, factory_ambiguous=0,
                apply_missing_candidate=0, apply_ambiguous_candidate=0, unpaired_damage=0)
     events = outcome['events']
-    require(len(events) == count * 2, 'one settlement and one commit required per hit')
+    require(len(events) == emitted * 2, 'one settlement and one commit required per verified hit')
+    if conflict:
+        expect(outcome['damage'], enemy_damage_unknown=True)
+        reason = ('atomic HP debit lacks a frame or canonical event' if conflict == 'apply-entry'
+                  else 'modifier source changed during settlement')
+        expect(outcome['damage']['damage_settlement_first_issue'], sequence=initial + 2, reason=reason)
     for offset in range(0, len(events), 2):
-        cycle = offset // 2 + 1
+        cycle = (1, 3)[offset // 2] if conflict else offset // 2 + 1
         try:
             verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1)
         except (KeyError, TypeError, ValueError) as error:
@@ -397,6 +408,10 @@ def main():
     parser.add_argument('--source-root', type=Path, default=ROOT)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compare', type=Path, help='require identical owned input and event digests')
+    parser.add_argument('--source-reference', action='store_true',
+                        help='enable production v8/5 source getter and cached UID verification in the owned world')
+    parser.add_argument('--source-conflict', choices=('apply-entry', 'apply-leave', 'unit-entry', 'unit-leave'),
+                        help='invalidate only the chosen edge of the middle of three hits, then require recovery')
     parser.add_argument('--callbacks', action='store_true', help='real enter/leave callbacks (always enabled)')
     parser.add_argument('--disable-buff-leaf', action='store_true', help='remove only the prepared Buff leaf callback')
     parser.add_argument('--measure-callbacks', action='store_true', help='time each actual callback with QPC')
@@ -437,6 +452,11 @@ def main():
            DEV43_R15 if args.dev43_r15 else None)
     if mix and (args.buff_pairs is not None or args.hp_padding is not None):
         parser.error('a round profile schedules its own Buff and HP pairs')
+    if args.source_conflict:
+        if (not args.source_reference or mix or args.count not in (None, 3)
+                or args.pub_every not in (None, 3) or args.pause_ms):
+            parser.error('source conflict requires --source-reference and three plain hits with one publication')
+        args.count = 3
     if args.count is None:
         args.count = 3 * mix['apply'] if mix else 2214
     if args.rate is None:
@@ -466,6 +486,10 @@ def main():
                    callbacks=True, measure_callbacks=args.measure_callbacks, queue_mib=args.queue_mib,
                    atomic_pressure=True, buff_pairs=args.buff_pairs, deliver=args.deliver,
                    hp_padding=args.hp_padding, pause_ms=args.pause_ms, pause_at_ms=args.pause_at_ms)
+    if args.source_reference:
+        options.update(source_reference=True)
+    if args.source_conflict:
+        options.update(source_conflict=args.source_conflict, route=-1, route_count=3)
     if mix:
         options.update(route=-1, route_count=mix['apply'], round_mix=mix)
     if args.runtime_timing:
