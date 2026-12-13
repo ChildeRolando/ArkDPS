@@ -14,7 +14,9 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-from acceptance.compare_pc_live_probes import _verify_terminal, _verify_terminal_response, _verify_terminal_tail
+from acceptance.compare_pc_live_probes import (
+    _verify_terminal, _verify_terminal_archive, _verify_terminal_response, _verify_terminal_tail,
+)
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
 
@@ -277,6 +279,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
     first_pub = None
     active = False
     event_sample = event_mark = None
+    terminal_info = counter_mark = None
     observed_terminal, prior_archive, prefix_proof = None, None, None
     for line in raw.splitlines(keepends=True):
         msg = decode(line)
@@ -351,7 +354,15 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             # current read only after consuming them, including empty batches.
             event_clock = advance_event_clock(event_clock, evidence['after'])
             boundary = evidence.get("terminal_boundary")
-            if boundary is not None or 'terminal_tail_version' in evidence:
+            # Version-specific evidence cannot be downgraded to a historical
+            # fence by omitting just the enclosing protocol declaration.
+            raw_terminal = evidence.get('terminal_raw_mark')
+            is_tail = ('terminal_tail_version' in evidence or 'terminal_diagnostic' in evidence
+                       or 'terminal_only' in dr or 'terminal_binding' in dr
+                       or x['kind'] == 'end' and 'terminal_read_version' in dr
+                       or isinstance(raw_terminal, dict) and any(key in raw_terminal for key in (
+                           'terminal_read_version', 'terminal_only')))
+            if boundary is not None or is_tail:
                 require(isinstance(boundary, dict) and x["kind"] == "end", "invalid_terminal_position")
                 # A destroy fence is reusable only at the same guarded endpoint
                 # as the final drain, just as for the production terminal tail.
@@ -366,10 +377,16 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                             and baseline_barrier(evidence['before'], sample, boundary,
                                                  contract=NATIVE_PC_CONTRACT) == seq
                             and boundary == evidence['after'], 'invalid_terminal_boundary')
-                    if 'terminal_tail_version' in evidence:
-                        require(type(evidence['terminal_tail_version']) is int
+                    if is_tail:
+                        require(type(evidence.get('terminal_tail_version')) is int
                                 and evidence['terminal_tail_version'] == 1, 'invalid_terminal_boundary')
-                        _verify_terminal_tail(x, event_mark, sample, previous, NATIVE_PC_CONTRACT)
+                        published_mark = previous['event_watermark']
+                        require(all(type(published_mark.get(key)) is type(event_mark[key])
+                                    and published_mark[key] == event_mark[key]
+                                    for key in ('frame', 'game_time', 'sequence'))
+                                and previous['frame'] == event_mark['frame'], 'invalid_terminal_boundary')
+                        terminal_info = _verify_terminal_tail(x, event_mark, sample, previous, NATIVE_PC_CONTRACT)
+                        counter_mark = event_mark
                     else:
                         _verify_terminal(boundary, event_mark, sample, NATIVE_PC_CONTRACT)
                         _verify_terminal_response(evidence, event_mark, sample, NATIVE_PC_CONTRACT)
@@ -419,6 +436,11 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
             hit, leave = hits[n], leaves[n]
             require(leave["issued_ns"] <= wall * 1e9, "archive_before_leave")
             losses = check_events(events, hit, leave, timeline if n == 0 else None)
+            if terminal_info is not None:
+                try:
+                    _verify_terminal_archive(x, terminal_info, counter_mark, observed_terminal, event_sample)
+                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
+                    raise Refused('invalid_terminal_archive') from error
             check_archive(x, histories[scopes[n]], previous, n + 1, root, hit, leave, len(losses), event_seq)
             archived = x
             active = False
@@ -434,13 +456,16 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns):
                                hit_frame=losses[0]["frame"], hit_frames=[e["frame"] for e in losses],
                                first_publication_frame=hit["frame"], final_frame=previous["frame"],
                                observed_hits=len(losses), damage=DAMAGE * len(losses),
-                               final_counter_verified=True, terminal_ack=True, archive_readback=True,
+                               final_counter_verified=(terminal_info is None or not terminal_info['source_advanced']),
+                               terminal_ack=(terminal_info is None or terminal_info['terminal_ack_confirmed']),
+                               archive_readback=True,
                                coverage_start=archived["statistics"]["coverage_start"],
                                lifecycle_complete=True,
                                saved_before_exit_ms=round((exit_ns-wall*1e9)/1e6, 3)))
             prior_archive = observed_terminal, archived["metadata"], nkeys[n]
             observed_terminal = None
             event_sample = event_mark = None
+            terminal_info = counter_mark = None
             first_pub, archived, new_generation, events = None, None, True, []
         if "stopped" in seen:
             require(offset == len(raw), "trailing_journal_data")

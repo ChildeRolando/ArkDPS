@@ -51,6 +51,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 销毁校验还持有上一条受守卫的 mark。`terminal_tail_version=1` 复用既有 `_verify_terminal_tail`，要求已发布的终态采样、原始销毁响应、诊断锚点与精确读取范围一致，epoch 不回退、结算范围和对象根不变，drain 明示 `active=0` 且 hook 列表为空。历史格式复用终局边界及原始响应校验，缺省原始响应只兼容已有旧格式；声明新版尾段却缺少原始响应仍拒绝。终点自洽但与前一采样或原始响应矛盾时，返回 `invalid_terminal_boundary`，不能授予尾部 ACK 或下一局 v2 前缀。
 
+新版终态发布的帧、时间和序号必须匹配末次独立受守卫 mark。审计保留尾段校验结果及独立累计、来源水位，归档时复用 `_verify_terminal_archive` 精确核对两份完整水位；即使历史读回与错误归档一致，epoch、时钟、固定时间或对象根矛盾仍以 `invalid_terminal_archive` 拒绝，不能确认 ACK 或最终累计。新版终局原始响应、专用 drain 或诊断字段存在时，必须提供有效的外层 v1 声明，缺声明以 `invalid_terminal_boundary` 拒绝。普通采样仅声明 `terminal_read_version` 能力不视为终局尾段；确实符合旧格式的销毁证据继续兼容。
+
 分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
 
 两端进程身份均须包含正整数 PID（Windows DWORD，最大 `4294967295`）和正数 FILETIME（无符号64位，最大 `18446744073709551615`）；出生支持整数、十进制数字字符串及控制器的 `created` 字段，空值、缺字段、零、负数、布尔值、浮点数和超出范围的值均无效。即使宿主与 SDK 同时缺失、同为零或同样越界，也返回 `wrong_execution` 并保留原始退出结果与输入摘要。可选采集回执的 `root={}`、缺 PID／出生或无效出生记为 `invalid_capture_receipt`，已绑定的启动超时或强停分类继续保留；完整且有效、但身份不同的回执仍返回 `wrong_execution`。

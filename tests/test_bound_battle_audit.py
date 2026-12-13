@@ -224,7 +224,7 @@ def test_same_clock_and_distinct_frames_are_allowed(count, fault):
     assert [r['sequence_first'] for r in records] == [1, 6]
 
 
-def terminal_journal(count, fault=None, *, tail=False):
+def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
     """Derive destroy evidence without rewriting the independent final read."""
     case = journal(count)
     entries = list(map(json.loads, case[0].splitlines()))
@@ -240,6 +240,12 @@ def terminal_journal(count, fault=None, *, tail=False):
         anchor = physical['events']['after']
         final = deepcopy(evidence['after'])
         final.pop('initial_boundary', None)
+        publication['event_watermark'] = deepcopy(anchor)
+        archive = next(row['data'] for row in entries if row['kind'] == 'archive_ready'
+                       and row['data']['generation'] == end['generation'])
+        physical['sample']['session'] = archive['battle_id']
+        archive['metadata'].update(native_counter_watermark=deepcopy(anchor),
+                                   event_source_final_watermark=deepcopy(final))
         evidence.update(terminal_tail_version=1, read_after=anchor['sequence'],
                         before=deepcopy(final), after=deepcopy(final), terminal_boundary=deepcopy(final),
                         terminal_raw_mark=dict(terminal_read_version=1, sequence=final['sequence'],
@@ -287,6 +293,41 @@ def terminal_journal(count, fault=None, *, tail=False):
         publication['state'] = 2
     if fault == 'finalizing_publication':
         publication.update(state=2, lifecycle_state='finalizing', event_status='recording')
+    if fault == 'publication_clock':
+        publication['event_watermark']['game_time'] += 1
+    if fault == 'publication_clock_missing':
+        publication['event_watermark'].pop('game_time')
+    if fault and fault.startswith('archive:'):
+        _, field, key = fault.split(':')
+        marker = archive['metadata'][field]
+        if key == 'native_identity':
+            marker[key]['level'] = '0x90000'
+        elif key == 'native_fixed_time':
+            marker[key] = str(int(marker[key]) + 1)
+        else:
+            marker[key] += 1
+    if fault in ('missing_version', 'missing_version_conflict'):
+        evidence.pop('terminal_tail_version')
+        if fault == 'missing_version_conflict':
+            evidence['drain']['terminal_boundary']['epoch'] += 1
+    if fault and fault.startswith('legacy_with:'):
+        carrier = fault.split(':')[1]
+        if carrier == 'terminal_diagnostic':
+            evidence[carrier] = dict(terminal_only=True)
+        else:
+            evidence.setdefault(carrier, dict(active=0, active_hooks=[],
+                terminal_boundary=deepcopy(evidence['terminal_boundary'])))['terminal_read_version'] = 1
+    if not next_prefix:
+        assert count == 0
+        initial = next(row['data']['events']['drain'] for row in entries
+                       if row['kind'] == 'lifecycle_observation' and row['wall'] == 21)
+        for key in list(initial):
+            if key.startswith('native_battle_start_'):
+                initial.pop(key)
+    # Ordinary reads advertise terminal-read capability without being tails.
+    for row in entries:
+        if row['kind'] == 'lifecycle_observation' and row['data']['kind'] != 'end':
+            row['data']['events']['drain']['terminal_read_version'] = 1
     # Earlier byte offsets must be recalculated after changing the envelope.
     raw = bytearray()
     for row in entries:
@@ -296,6 +337,8 @@ def terminal_journal(count, fault=None, *, tail=False):
             case[1]['rounds'][1]['boundary']['offset'] = begin
         if row['kind'] == 'published' and row['wall'] in (12, 22):
             case[1]['rounds'][int(row['wall'] == 22)]['publication'].update(offset=begin, end=len(raw))
+        if row['kind'] == 'archive_ready':
+            case[4][row['data']['battle_id']] = deepcopy(row['data'])
     case[0] = bytes(raw)
     return case
 
@@ -318,8 +361,39 @@ def test_terminal_tail_requires_the_canonical_published_source_contract(fault):
 
 
 @pytest.mark.parametrize('tail,fault', [(False, None), (True, None), (True, 'finalizing_publication')])
-def test_compatible_destroy_formats_retain_ack_and_next_battle_prefix(tail, fault):
-    rows = audit.check_stream(*terminal_journal(3, fault, tail=tail))
+@pytest.mark.parametrize('next_prefix', [False, True])
+def test_compatible_destroy_formats_retain_ack_and_next_battle_prefix(tail, fault, next_prefix):
+    rows = audit.check_stream(*terminal_journal(3 if next_prefix else 0, fault, tail=tail, next_prefix=next_prefix))
     assert all(row['terminal_ack'] for row in rows)
-    assert rows[1]['retained_source_prefix']['version'] == 2
+    assert all(row['final_counter_verified'] for row in rows)
+    assert (rows[1]['retained_source_prefix']['version'] == 2 if next_prefix
+            else rows[1]['retained_source_prefix'] is None)
     assert [row['damage'] for row in rows] == [153, 306]
+
+
+@pytest.mark.parametrize('fault', ['publication_clock', 'publication_clock_missing'])
+def test_terminal_publication_clock_must_match_independent_guarded_anchor(fault):
+    with pytest.raises(audit.Refused, match='invalid_terminal_boundary'):
+        audit.check_stream(*terminal_journal(3, fault, tail=True))
+
+
+@pytest.mark.parametrize('field', ['event_source_final_watermark', 'native_counter_watermark'])
+@pytest.mark.parametrize('key', ['epoch', 'game_time', 'native_fixed_time', 'native_identity'])
+def test_terminal_archive_checks_complete_source_and_counter_watermarks(field, key):
+    # Both the journal and history agree on the wrong value. The independently
+    # verified source and counter marks must still reject it before granting ACK.
+    case = terminal_journal(0, f'archive:{field}:{key}', tail=True, next_prefix=False)
+    with pytest.raises(audit.Refused, match='invalid_terminal_archive'):
+        audit.check_stream(*case)
+
+
+@pytest.mark.parametrize('fault', ['missing_version', 'missing_version_conflict'])
+def test_new_terminal_reads_cannot_fall_back_to_legacy_without_version(fault):
+    with pytest.raises(audit.Refused, match='invalid_terminal_boundary'):
+        audit.check_stream(*terminal_journal(3, fault, tail=True))
+
+
+@pytest.mark.parametrize('carrier', ['terminal_raw_mark', 'drain', 'terminal_diagnostic'])
+def test_each_v1_carrier_requires_the_outer_terminal_declaration(carrier):
+    with pytest.raises(audit.Refused, match='invalid_terminal_boundary'):
+        audit.check_stream(*terminal_journal(3, f'legacy_with:{carrier}'))
