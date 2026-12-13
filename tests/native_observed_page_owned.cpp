@@ -50,5 +50,22 @@ int main() {
     assert(VirtualFree(p, 0, MEM_RELEASE));
     assert(!read(address, 32) && !point.tags[index]);
     assert(!read(address, 1));
+    // Two valid pages mapping to the same bucket retain independent state.
+    auto* region = static_cast<unsigned char*>(VirtualAlloc(nullptr, 128*size,
+        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    assert(region);
+    const auto left = reinterpret_cast<std::uintptr_t>(region);
+    const auto bucket = [](std::uintptr_t a){return ((a>>12)^(a>>18))&63;};
+    auto right=left+size;
+    while(right<left+128*size && bucket(right)!=bucket(left))right+=size;
+    assert(right<left+128*size);
+    point={};
+    assert(read(left,1)&&read(right,1));
+    assert(point.previous[bucket(left)]==left>>12 && point.tags[bucket(left)]==right>>12);
+    region[0]=7;
+    assert(read(left,1)&&bytes[0]==7);
+    assert(VirtualProtect(region,size,PAGE_NOACCESS,&old));
+    assert(!read(left,1)&&!point.previous[bucket(left)]&&read(right,1));
+    assert(VirtualFree(region,0,MEM_RELEASE));
     std::puts("guarded reads preserve live values and fail closed");
 }

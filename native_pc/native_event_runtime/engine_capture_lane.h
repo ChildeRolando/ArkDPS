@@ -802,19 +802,26 @@ extern "C" int arkdps_observed_page_copy(void*, const void*, SIZE_T) noexcept;
 // load. Every field, including each closing guard, is read live in plan order.
 struct ObservedPages {
     std::uintptr_t tags[64];
+    // One collision must not repeatedly evict the clock or a common root.
+    // Only page numbers survive within this observation, never their bytes.
+    std::uintptr_t previous[64];
     static bool read(void* state, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
         constexpr std::size_t page_size = 4096;
         if (address < 65536 || address > UINTPTR_MAX - bytes || !bytes || bytes > 256 ||
             (address & (page_size - 1)) + bytes > page_size)
             return capture_read(nullptr, address, target, bytes);
         const auto page = address >> 12;
-        auto& tag = static_cast<ObservedPages*>(state)->tags[(page ^ (page >> 6)) & 63];
-        if (tag == page) {
+        auto& pages = *static_cast<ObservedPages*>(state);
+        const auto index = (page ^ (page >> 6)) & 63;
+        auto& tag = pages.tags[index];
+        auto& prior = pages.previous[index];
+        if (tag == page || prior == page) {
             if (arkdps_observed_page_copy(target, reinterpret_cast<const void*>(address), bytes)) return true;
-            tag = 0;
+            (tag == page ? tag : prior) = 0;
             return false;
         }
         if (!capture_read(nullptr, address, target, bytes)) return false;
+        prior = tag;
         tag = page;
         return true;
     }

@@ -33,7 +33,7 @@ struct Heap {
 struct ReadTrace {
     Heap& heap;
     unsigned fail_at, count=0;
-    std::array<std::pair<std::uintptr_t,std::size_t>,64> calls{};
+    std::array<std::pair<std::uintptr_t,std::size_t>,1024> calls{};
     static bool read(void* user,std::uintptr_t a,void* dst,std::size_t n) noexcept {
         auto& trace=*static_cast<ReadTrace*>(user);
         if(trace.count>=trace.calls.size())return false;
@@ -64,6 +64,8 @@ int main(int argc,char** argv)try{
         auto& fields=other.at("fields");
         std::rotate(fields.begin(),fields.begin()+4,fields.end());
         reordered=make(other);registry.intern(reordered);
+        check(buff.ordinary.ready,"Buff layout was not lowered");
+        reordered.ordinary.ready=false; // Force the field-by-field reference path.
     }
     registry.publish(world.at("scope"),false);registry.publish(world.at("publication"),true);
     const auto* config=registry.pin(world.at("scope").at("mode_epoch").get<std::uint64_t>());
@@ -96,6 +98,44 @@ int main(int argc,char** argv)try{
         return size;
     };
     J result{{"compact_descriptors",buff.compact_descriptors()}};
+    // Compare actual production plans under both clocks with an open Apply
+    // parent. Every individual read failure must retain the same evidence,
+    // including partial pointer paths and optional fields.
+    unsigned modifier_cases=0;
+    for(const char* name:{"Entity.ApplyModifier","Unit.OnTakeDamage"}) {
+        auto plan=make(contract(world,name));registry.intern(plan);
+        check(plan.ordinary.ready && plan.ordinary.parents.end,"modifier not lowered");
+        auto context=ctx;
+        context.args[0]=context.entry_refs[0]=plan_address(world.at("labels").at("target"));
+        context.globals=plan.globals;context.globals_valid=plan.globals_valid;
+        auto trial=[&](Phase phase,bool grouped,bool publication,unsigned fail_at){
+            plan.ordinary.ready=grouped;
+            auto header=h;header.phase=phase;header.publication_request=publication;
+            ReadTrace trace{heap,fail_at};
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+            heap.pages={};
+#endif
+            capture_scope_point(plan,phase,context,config,ReadTrace::read,&trace,snap,header,lane.get());
+            check(snap.finalized && trace.count==snap.read_count && trace.count<trace.calls.size()
+                && trace.count>=fail_at,"invalid read trace");
+            check(header.parent_checkpoint_count==1 && lane->parent_checkpoints[0].invocation==owner.id,"lost parent");
+            const auto packed=descriptor::encode(snap,lane->scratch.data(),lane->scratch.size());
+            check(packed>0 && header.publication_captured==publication,"missing evidence");
+            return std::make_tuple(trace.count,trace.calls,snap.error,snap.read_bytes,header.scope_revision,
+                std::vector<std::byte>(lane->scratch.begin(),lane->scratch.begin()+packed),
+                std::vector<std::byte>(snap.bytes.begin(),snap.bytes.begin()+snap.byte_count));
+        };
+        for(auto phase:{Phase::entry,Phase::leave})for(bool pub:{false,true}) {
+            if(pub && phase!=Phase::leave)continue;
+            const auto nreads=std::get<0>(trial(phase,false,pub,0));
+            for(unsigned fail=0;fail<=nreads;++fail) {
+                const auto reference=trial(phase,false,pub,fail);
+                check(trial(phase,true,pub,fail)==reference,"modifier trace, status or evidence changed");
+                ++modifier_cases;
+            }
+        }
+    }
+    result["modifier_equivalence_cases"]=modifier_cases;
     const auto entry=emit(Phase::entry);const unsigned reads_in=snap.read_count,fields=snap.field_count;
     const auto leave=emit(Phase::leave);const unsigned reads_out=snap.read_count;
     result["ordinary"]={{"entry_bytes",entry},{"leave_bytes",leave},{"entry_reads",reads_in},{"leave_reads",reads_out}};
@@ -158,6 +198,36 @@ int main(int argc,char** argv)try{
     owner.apply_modifier=true;owner.context.args[1]++;emit(Phase::entry);check(snap.field_count==narrow,"foreign modifier");
     owner.context.args_valid=0;emit(Phase::entry);check(snap.field_count==fields,"unknown owner");
     owner.context.args_valid=2;owner.context.args[1]--;
+    {
+        const auto modifier=ctx.args[1];
+        ctx.args[1]=owner.context.args[1]=0;
+        emit(Phase::entry);check(snap.read_count==2,"null modifier");
+        ctx.args[1]=owner.context.args[1]=modifier;
+        // The outer Apply matches the borrowed argument but the nearest
+        // Apply does not. A subsequent Execute must still promote the close.
+        lane->depth=h.depth=h.active=3;
+        auto& inner=lane->calls[1];auto& nested=lane->calls[2];
+        inner.apply_modifier=true;inner.buff_damage=false;inner.context.args[1]=modifier+8;
+        nested.id=h.invocation=3;nested.buff_damage=true;nested.context=ctx;
+        nested.context.args[1]=modifier;
+        auto nested_edge=[&](Phase phase){
+            auto header=h;header.phase=phase;
+            capture_scope_point(buff,phase,nested.context,config,Heap::read,&heap,snap,header,lane.get());
+        };
+        nested_edge(Phase::entry);
+        check(snap.read_count==2 && snap.field_count==narrow,"outer modifier leaked through inner Apply");
+        result["foreign_nested_reads"]=snap.read_count;
+        execute(4);nested_edge(Phase::leave);
+        check(snap.field_count==fields,"nested Execute lost closing proof");
+        inner.context.args_valid=0;nested_edge(Phase::entry);
+        check(snap.field_count==fields,"unknown inner modifier");
+        inner.context.args_valid=3;++inner.mode_epoch;nested_edge(Phase::entry);
+        check(snap.field_count==fields,"cross-mode parent");
+        --inner.mode_epoch;inner.context.args[1]=modifier;nested_edge(Phase::entry);
+        check(snap.field_count==fields,"recursive modifier");
+        inner.apply_modifier=false;inner.buff_damage=true;
+        lane->depth=h.depth=h.active=h.invocation=2;
+    }
     emit(Phase::entry);h.active=3;emit(Phase::leave);check(snap.field_count==fields,"concurrent leave");h.active=2;
     emit(Phase::entry);++h.scope_mode_epoch;emit(Phase::leave);
     check(snap.field_count==fields,"changed mode");--h.scope_mode_epoch;

@@ -50,4 +50,6 @@ def test_nested_capture_preserves_guard_page(tmp_path):
     assert output.splitlines() == [
         'same-mode unreadable=4 segments=0 guard=1',
         'changed-mode unreadable=4 segments=0 guard=1',
+        'hp-mode unreadable=4 segments=0 guard=1',
+        'checkpoint-mode unreadable=4 segments=0 guard=1',
     ]

@@ -135,12 +135,16 @@ inline bool need_buff_identity(const CompiledPlan& plan,Phase phase,const Contex
     if(phase==Phase::leave)return call.buff_writeback;
     if(phase!=Phase::entry)return true;
     call.buff_writeback=false;
-    // Keep the opening proof whenever damageModifier(tid, args[1]) could
-    // succeed, even for hidden shields, null sources and recursive modifiers.
-    for(unsigned i=0;i+1<depth;++i) {
-        const auto& parent=lane.calls[i];
-        if(parent.apply_modifier && (!(parent.context.args_valid&2u)
-                || parent.context.args[1]==context.args[1]))return true;
+    // atomicShieldBuffEnter rejects a null Modifier. Both it and the leaf
+    // reducer require the exact top of activeApplyScopes, which includes
+    // foreign Apply calls even when they own no damage. A matching outer
+    // Modifier cannot authorize a read through a different inner Apply.
+    if(!context.args[1])return false;
+    for(unsigned i=depth-1;i>0;--i) {
+        const auto& parent=lane.calls[i-1];
+        if(parent.apply_modifier)
+            return !parent.id || parent.mode_epoch!=header.mode_epoch || !(parent.context.args_valid&2u)
+                || parent.context.args[1]==context.args[1];
     }
     return false;
 }
@@ -154,8 +158,11 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
                                 Snapshot& snapshot, RecordHeader& header, Lane* lane=nullptr, bool request_cold=false) noexcept {
 #ifdef ARKDPS_OBSERVED_PAGE_READ
     ObservedPages observed;
-    if (lane && reader == capture_read && !user && !base.hp_profile && base.plan->field_count >= 4 &&
-        !base.support_observer && !base.diagnostic_observer && phase != Phase::checkpoint) {
+    // Large independent checkpoints and HP publication fallbacks walk the
+    // same graphs as a normal callback. Always start with a fresh page set.
+    const bool ordinary = lane && phase != Phase::checkpoint && base.plan->field_count >= 4;
+    if (reader == capture_read && !user && (ordinary || header.publication_request) &&
+        !base.support_observer && !base.diagnostic_observer) {
         observed = {};
         reader = ObservedPages::read;
         user = &observed;
@@ -301,30 +308,14 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
     bool nochange=false;
     const bool skip_buff_body=lane && (base.buff_identity_demand || base.block_execute)
         && !need_buff_identity(base,phase,context,header,*lane,request_cold);
-    // compile_plan verified both clock pairs and the 38 ordinary Buff identity
-    // fields. Batch the body only when the clocks precede it and no graph can
-    // intervene. capture_append still selects the phase and reads every path
-    // in order. Both clocks share the same guard session and record budget.
-    constexpr std::array<std::uint8_t,42> buff_stages{{1,2,1,2}};
-    if(base.buff_identity_demand && base.plan->field_count==buff_stages.size()
-            && !cold && !header.projection_candidate && !ordinary_scope
-            && !base.parent_checkpoint_fields && !base.zero_finish_clock_field
-            && (phase==Phase::entry || phase==Phase::leave)
-            && !std::memcmp(base.field_stage.data(),buff_stages.data(),buff_stages.size())) {
-        const auto& plan=*base.plan;
-        if(plan.fields[0].phase==Phase::entry && plan.fields[1].phase==Phase::entry
-                && plan.fields[2].phase==Phase::leave && plan.fields[3].phase==Phase::leave) {
-            const std::uint16_t first=phase==Phase::entry?0:2;
-            header.zero_finish_cold=false;
-            capture_append(plan,phase,context,reader,user,snapshot,first,first+1);
-            if(!skip_buff_body)capture_append(plan,phase,context,reader,user,snapshot,4,plan.field_count);
-            capture_append(plan,phase,context,reader,user,snapshot,first+1,first+2);
-            capture_finalize(snapshot);
-            return;
-        }
-    }
+    const bool grouped=base.ordinary.ready && phase!=Phase::checkpoint;
     const auto base_stage=[&](unsigned stage) noexcept {
         if((publication_only||skip_buff_body)&&stage==0)return;
+        if(grouped) {
+            const auto range=base.ordinary.stages[phase==Phase::leave][stage];
+            if(range.end)capture_append(*base.plan,phase,context,reader,user,snapshot,range.begin,range.end);
+            return;
+        }
         for (std::uint16_t i=0;i<base.plan->field_count;++i)
             if (base.field_stage[i]==stage && (!base.publication_fields[i]||header.projection_candidate||cold)
                 && !((nochange || (base.snapshot_hp&&!base.hp_dirty)) && base.hp_field_kind[i]==5)
@@ -384,7 +375,9 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
             parent_context.parent_refs[1]=parent.context.args[1];
             parent_context.parent_valid=(parent_context.parent_valid&~2u)|(parent.context.args_valid&2u);
             lane->parent_checkpoints[header.parent_checkpoint_count++]={parent.id,parent_context.checkpoint,0};
-            capture_append(*base.plan,Phase::checkpoint,parent_context,reader,user,snapshot);
+            const auto range=base.ordinary.parents;
+            if(grouped)capture_append(*base.plan,Phase::checkpoint,parent_context,reader,user,snapshot,range.begin,range.end);
+            else capture_append(*base.plan,Phase::checkpoint,parent_context,reader,user,snapshot);
         }
     }
     const CaptureGraph* publication=!cold && !terminal_leave && header.projection_candidate && config

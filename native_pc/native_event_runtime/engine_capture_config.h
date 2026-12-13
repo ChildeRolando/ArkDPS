@@ -77,6 +77,7 @@ public:
             compiled.field_stage[i]=role=="clock_open" ? 1 : role=="clock_close" ? 2 : 0;
             field.role=intern_role(role);
         }
+        compiled.prepare_ordinary_layout();
         if(compiled.hp_profile&&!compiled.observation_specs.empty()) {
             unsigned fields=0;for(unsigned i=0;i<compiled.plan->field_count;++i)fields+=compiled.plan->fields[i].phase!=Phase::checkpoint;
             if(fields!=compiled.observation_specs.size())throw std::runtime_error("partial HP observation metadata");

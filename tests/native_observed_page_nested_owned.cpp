@@ -6,7 +6,7 @@
 
 using namespace arkdps::capture;
 
-static void nested_capture(unsigned child_epoch) {
+static void nested_capture(unsigned child_epoch, bool hp=false, bool independent=false) {
     constexpr SIZE_T size = 4096;
     auto* page = static_cast<unsigned char*>(VirtualAlloc(nullptr, size,
         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -15,6 +15,8 @@ static void nested_capture(unsigned child_epoch) {
     lane->owner = GetCurrentThreadId();
     lane->birth = 1;
     CompiledPlan plan;
+    plan.hp_profile=hp;
+    const auto phase=independent ? Phase::checkpoint : Phase::entry;
     auto& spec = *plan.plan;
     spec.max_reads = 16;
     spec.max_bytes = 128;
@@ -24,6 +26,7 @@ static void nested_capture(unsigned child_epoch) {
     for (unsigned i = 0; i < spec.field_count; ++i) {
         auto& field = spec.fields[i];
         field.id = i + 1;
+        field.phase=phase;
         field.role = 1;
         field.offset = i;
         field.bytes = 1;
@@ -45,8 +48,9 @@ static void nested_capture(unsigned child_epoch) {
         h.arg_mask = call.context.args_valid = 1;
         h.args[0] = call.context.args[0] = reinterpret_cast<std::uintptr_t>(page);
         plan.apply_modifier = call.apply_modifier = depth == 1;
-        capture_scope_point(plan, Phase::entry, call.context, nullptr, capture_read,
-                            nullptr, lane->snapshot, h, lane.get());
+        h.publication_request=independent?depth:0;
+        capture_scope_point(plan, phase, call.context, nullptr, capture_read,
+                            nullptr, lane->snapshot, h, independent?nullptr:lane.get());
         assert(snapshot.field_count == 4 && snapshot.read_count == 4 && snapshot.read_bytes == 4);
     };
     enter(1, 0);
@@ -66,7 +70,8 @@ static void nested_capture(unsigned child_epoch) {
     unsigned unreadable = 0;
     for (unsigned i = 0; i < 4; ++i)
         unreadable += snapshot.fields[i].error == Error::field_unreadable;
-    std::printf("%s-mode unreadable=%u segments=%u guard=%u\n", child_epoch ? "changed" : "same",
+    const char* label=independent?"checkpoint":hp?"hp":child_epoch?"changed":"same";
+    std::printf("%s-mode unreadable=%u segments=%u guard=%u\n", label,
                 unreadable, unsigned(snapshot.segment_count), unsigned(info.Protect == (PAGE_READWRITE | PAGE_GUARD)));
     assert(VirtualFree(page, 0, MEM_RELEASE));
 }
@@ -75,4 +80,6 @@ int main() {
     SetErrorMode(SEM_NOGPFAULTERRORBOX);
     nested_capture(0);
     nested_capture(1);
+    nested_capture(0,true);
+    nested_capture(0,false,true);
 }

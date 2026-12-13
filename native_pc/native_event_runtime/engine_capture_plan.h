@@ -50,6 +50,12 @@ struct SavedEntryRoot {
     std::uint16_t field_id=0;
 };
 struct CompiledPlan {
+    struct Range { std::uint16_t begin=0, end=0; };
+    struct OrdinaryLayout {
+        std::array<std::array<Range,3>,2> stages{};
+        Range parents{};
+        bool ready=false;
+    } ordinary;
     std::unique_ptr<HookCapturePlan> plan=std::make_unique<HookCapturePlan>();
     std::array<std::uintptr_t, max_roots> globals{};
     std::uint16_t globals_valid = 0;
@@ -89,6 +95,23 @@ struct CompiledPlan {
     // Both callback edges and replay must select the same private wire format.
     bool compact_descriptors() const noexcept {
         return modifier_profile || buff_identity_demand;
+    }
+    // Lower only contiguous, unconditional slices. The validated per-phase
+    // bound covers the whole slice. Every append still shares the record
+    // budget, duplicate-key table and guard session with both graphs.
+    void prepare_ordinary_layout() noexcept {
+        ordinary={};
+        if(hp_profile || support_observer || diagnostic_observer) return;
+        for(std::uint16_t i=0;i<plan->field_count;++i) {
+            if(publication_fields[i] || field_stage[i]>2) return;
+            const auto phase=plan->fields[i].phase;
+            auto& run=phase==Phase::checkpoint ? ordinary.parents
+                : ordinary.stages[phase==Phase::leave][field_stage[i]];
+            if(!run.end)run.begin=i;
+            else if(run.end!=i)return;
+            run.end=i+1;
+        }
+        ordinary.ready=true;
     }
 };
 inline std::uint64_t plan_uint(const nlohmann::json& value, std::uint64_t maximum) {
