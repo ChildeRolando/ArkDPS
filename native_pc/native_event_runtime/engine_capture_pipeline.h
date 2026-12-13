@@ -42,11 +42,24 @@ inline bool sampling_prefix_ready(std::uint64_t processed,std::uint64_t closed,s
     return own_quiet_proof && replay_stacks_closed && processed==cut && closed<=cut && (!terminal || closed==cut);
 }
 inline bool claim_publication(const CompiledPlan& plan,std::uint64_t request,unsigned active,
-                              std::atomic<std::uint64_t>& claim,std::atomic<unsigned>& attempts) noexcept {
-    if(plan.diagnostic_observer || plan.support_observer || !publication_claimable(request,attempts.load(std::memory_order_acquire),active))
+                              std::atomic<std::uint64_t>& claim,std::atomic<unsigned>& attempts,
+                              CaptureLanes* owner=nullptr) noexcept {
+    if(plan.diagnostic_observer || plan.support_observer || !request || active!=1)
         return false;
     std::uint64_t unclaimed=0;
     if(!claim.compare_exchange_strong(unclaimed,request,std::memory_order_acq_rel))return false;
+    if(owner && owner->producer_request()!=request) {
+        claim.store(0,std::memory_order_release);
+        return false;
+    }
+    if(owner && owner->attempt_request!=request) {
+        owner->attempt_request=request;
+        attempts.store(0,std::memory_order_relaxed);
+    }
+    if(!publication_claimable(request,attempts.load(std::memory_order_relaxed),active)) {
+        claim.store(0,std::memory_order_release);
+        return false;
+    }
     attempts.fetch_add(1,std::memory_order_relaxed);
     return true;
 }

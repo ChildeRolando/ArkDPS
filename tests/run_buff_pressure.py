@@ -14,6 +14,7 @@ intentionally differs. Compare runs with identical workload, timing and pause
 settings. Neither the producer wall time nor the replay time measures game FPS.
 """
 import argparse
+from bisect import bisect_right
 from collections import Counter
 import hashlib
 import json
@@ -51,6 +52,13 @@ DEV40_PEAK = dict(apply=602, unit=602, buff=12664, hp=62632 + 602, dirty=372,
 # completed hits separately from sampled ApplyModifier entries. Still one
 # independent commit per hit, unlike the 1,354 live grouped commits.
 DEV40_SETTLED = dict(DEV40_PEAK, apply=375, unit=375, hp=62632 + 375, factory=375)
+
+# dev.41 G87, 20:12:07.162 through 20:12:12.293. Both callback phases
+# weighted by captured records per draw. Count empty HP via span edges plus
+# retained timestamp edges. Supply a Unit and factory per Apply (observed
+# estimates 280 and 267). Static roster, no skill or lifecycle simulation.
+DEV41_R13 = dict(apply=381, unit=381, buff=2683, hp=24580 + 381, dirty=356,
+                 final=1005, calculate=496, internal=534, no_event=509, factory=381)
 
 
 def require(condition, message):
@@ -183,8 +191,20 @@ def verify_result(data, options, *, disable_buff_leaf=False):
     counts = callback_counts(options, count)
     edges = 2 * sum(counts.values())
     last = report['first_ticket'] + edges
+    empty = 2 * (counts['hp'] - count)
+    if options.get('worker_marks'):
+        # In this mode any eligible root leave can carry the publication.
+        # Transferred HP leaves must be present in the normal replay group.
+        promoted = empty - report['planned_hp_edges']
+        require(0 <= promoted <= 2 * len(report['publications']), 'unexplained HP promotions')
+        expect(report['work']['hp'], edges=2 * (count + counts.get('dirty', 0)) + promoted)
+        empty -= promoted
+        # Each hit commits at the very last edge of its route. Independently
+        # check the exact published event prefix even between adjacent hits.
+        ends = [report['first_ticket'] + 2 * sum(callback_counts(options, i).values())
+                for i in range(1, count + 1)]
     expect(report, actual_callbacks=True, failure=0, fatal='', producer_error='',
-           cycles=count, edges=edges, planned_hp_edges=2 * (counts['hp'] - count),
+           cycles=count, edges=edges, planned_hp_edges=empty,
            raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * count,
            publication_ticks=(count - 1) // every + 1, consumed_bytes=report['captured_bytes'])
     require(report['captured_bytes'] > 0, 'no queue traffic')
@@ -218,15 +238,38 @@ def verify_result(data, options, *, disable_buff_leaf=False):
         cycle = mark['cycle']
         require(previous < cycle <= count and (cycle == count or cycle % every == 0),
                 'publication outside scheduled root')
-        prefix = 2 * sum(callback_counts(options, cycle).values())
-        expect(mark, ticket=report['first_ticket'] + prefix, sequence=initial + 2 * cycle)
+        if options.get('worker_marks'):
+            # cycle is a wall-clock deadline. Validate the actual asynchronous
+            # cut, allowing independent sampling between two roots of one hit.
+            require(type(mark['independent']) is bool and 0 <= mark['retries'] < 64, 'bad worker receipt')
+            require(0 <= mark['cold_attempts'] <= mark['attempts'], 'bad sampling counters')
+            require(report['first_ticket'] < mark['ticket'] <= last and initial <= mark['sequence'] <= report['sequence'],
+                    'publication outside submitted range')
+            expect(mark, sequence=initial + 2 * bisect_right(ends, mark['ticket']))
+        else:
+            prefix = 2 * sum(callback_counts(options, cycle).values())
+            expect(mark, ticket=report['first_ticket'] + prefix, sequence=initial + 2 * cycle)
         require(observed <= mark['requested_ms'] <= mark['observed_ms'] <= report['elapsed_ms'],
                 'overlapping or unordered publications')
         previous, observed = cycle, mark['observed_ms']
     require(previous == count and marks[0]['cycle'] == every, 'opening or closing publication missing')
+    if options.get('worker_marks'):
+        expect(marks[-1], ticket=last, sequence=initial + 2 * count)
+        every_cold = options.get('cold_every', 0)
+        require(len(set(m['journal_token'] for m in marks)) == len(marks), 'reused publication token')
+        for i, m in enumerate(marks, 1):
+            expect(m, forced_cold=bool(every_cold and i % every_cold == 0))
+        if every_cold:
+            require(any(m['forced_cold'] and m['cold_attempts'] for m in marks), 'no cold attempt')
+        require(all(a['ticket'] <= b['ticket'] and a['sequence'] <= b['sequence']
+                    for a, b in zip(marks, marks[1:])), 'worker prefix moved backwards')
     if options['deliver']:
         expect(report['delivery'], through=report['sequence'], acks=len(marks))
-        require(report['delivery']['pages'] >= len(marks), 'delivery pages missing')
+        watermark = [0] + [m['sequence'] for m in marks]
+        expected_pages = sum((b - a + 511) // 512 for a, b in zip(watermark, watermark[1:]))
+        if not options.get('worker_marks'):
+            require(report['delivery']['pages'] >= len(marks), 'missing publication pages')
+        require(report['delivery']['pages'] >= expected_pages, 'delivery pages missing')
         for index, mark in enumerate(marks):
             end = marks[index + 1]['requested_ms'] if index + 1 < len(marks) else report['elapsed_ms']
             require(mark['observed_ms'] <= mark['ack_ms'] <= end, 'out-of-order delivery ACK')
@@ -353,7 +396,12 @@ def main():
                        help='approximate dev.40 R15 peak at 602 hits/s and 62632 empty HP roots/s')
     group.add_argument('--dev40-settled', action='store_true',
                        help='dev.40 R15 at 375 completed hits/s, keeping peak Buff and empty HP rates')
+    group.add_argument('--dev41-r13', action='store_true', help='dev.41 R13 during the longest update gap')
     parser.add_argument('--pub-every', type=int, help='request publication every N hits (default final only)')
+    parser.add_argument('--worker-marks', action='store_true',
+                        help='use the production fresh mark loop at paced deadlines and verify delivery')
+    parser.add_argument('--cold-every', type=int, default=0,
+                        help='require cold recovery on every Nth worker request in the owned world')
     parser.add_argument('--pause-ms', type=int, default=0)
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
     parser.add_argument('--queue-mib', type=int, default=1024,
@@ -361,7 +409,8 @@ def main():
     parser.add_argument('--pause-at-ms', type=int, default=1000)
     args = parser.parse_args()
     mix = (R14_MIX if args.r14_mix else R15_MIX if args.r15_mix else
-           DEV40_PEAK if args.dev40_peak else DEV40_SETTLED if args.dev40_settled else None)
+           DEV40_PEAK if args.dev40_peak else DEV40_SETTLED if args.dev40_settled else
+           DEV41_R13 if args.dev41_r13 else None)
     if mix and (args.buff_pairs is not None or args.hp_padding is not None):
         parser.error('a round profile schedules its own Buff and HP pairs')
     if args.count is None:
@@ -397,6 +446,14 @@ def main():
         options.update(route=-1, route_count=mix['apply'], round_mix=mix)
     if args.runtime_timing:
         options.update(runtime_timing=True)
+    if args.worker_marks:
+        if not args.deliver or not args.runtime_timing or args.pub_every >= args.count or not mix:
+            parser.error('worker marks require a round profile, --runtime-timing, --deliver and periodic publication')
+        options.update(worker_marks=True)
+    if args.cold_every:
+        if not args.worker_marks or not 1 <= args.cold_every <= args.count:
+            parser.error('cold schedule requires --worker-marks and a positive period within the run')
+        options.update(cold_every=args.cold_every)
     run(args, options)
 
 

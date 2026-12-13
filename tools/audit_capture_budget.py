@@ -144,6 +144,52 @@ def _window(first, last, *, breakdown=False):
     return result
 
 
+def _publication_cost(rows, points):
+    """Supplement the unmodified gate with a census of requested snapshots.
+
+    Remove only the snapshot portion of an overlapping draw. All other
+    work on that same callback (including enqueue) stays in the estimator.
+    Missing, reset or torn optional counters cannot prove a zero cost.
+    """
+    fields = ('count', 'total_qpc', 'draws', 'draw_qpc')
+    series = defaultdict(list)
+    for _, row in rows:
+        for lane in row['async_capture']['lane_metrics']:
+            pub = lane.get('publication_snapshots')
+            if not isinstance(pub, dict):
+                return None
+            try:
+                values = tuple(_uint(pub.get(k)) for k in fields)
+            except ValueError:
+                return None
+            series[_lane_id(lane)].append(values)
+    exact = extrapolated = 0.0
+    claimed = overlap = 0
+    hz = points[0][1]
+    for key, observations in series.items():
+        for a, b in zip(observations, observations[1:]):
+            n, ticks, draws, shared = (y-x for x, y in zip(a, b))
+            if not (0 <= draws <= n and 0 <= shared <= ticks and (draws or not shared)
+                    and (draws < n or ticks == shared)):
+                return None
+        first, before = points[0][2][key]
+        last, after = points[-1][2][key]
+        n, ticks, draws, shared = (b-a for a, b in zip(observations[0], observations[-1]))
+        count, sampled = (sum(r[i] for r in after.values()) - sum(r[i] for r in before.values())
+                          for i in (1, 2))
+        volume = last[0] - first[0]
+        if n > volume or draws > count or shared > sampled:
+            return None
+        claimed += n
+        overlap += draws
+        exact += ticks * 1000 / hz
+        if shared:
+            extrapolated += shared * 1000 / hz * volume / count
+    seconds = points[-1][0] - points[0][0]
+    return dict(count=claimed, draws=overlap, exact_ms_s=exact / seconds,
+                sampled_ms_s=extrapolated / seconds)
+
+
 def measure(rows, start, end):
     """Rows are chronological (UTC seconds, raw native_performance_timing data)."""
     _require(len(rows) >= 2, 'missing_timing')
@@ -179,6 +225,14 @@ def measure(rows, start, end):
         if window is not None:
             windows.append(window)
     peak = max(windows, key=lambda w: w['ms_s'], default=None)
+    # Select the same peak and retain the original approval thresholds.
+    for period in (whole, peak):
+        if period:
+            i, j = bisect_left(times, period['start']), bisect_left(times, period['end']) + 1
+            costs = _publication_cost(rows[i:j], points[i:j])
+            if costs is not None and costs['sampled_ms_s'] <= period['ms_s'] + 1e-9:
+                period['publication_snapshots'] = dict(costs,
+                    adjusted_ms_s=period['ms_s'] - costs['sampled_ms_s'] + costs['exact_ms_s'])
     over = whole['ms_s'] > MEAN_LIMIT or (peak and peak['ms_s'] > BURST_LIMIT)
     status = 'over_budget' if over else 'insufficient_evidence' if missing or not peak else 'within_budget'
     return dict(status=status, whole=whole, peak=peak, windows=len(windows),

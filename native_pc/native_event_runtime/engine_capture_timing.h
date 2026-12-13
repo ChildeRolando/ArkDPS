@@ -51,6 +51,9 @@ struct CallbackTimingCell {
 struct CallbackTimingRegistry {
     struct alignas(64) Random { std::atomic<std::uint32_t> state{0}; };
     std::array<Random,timing_lanes> random{};
+    // One writer per lane. Ticks cover every claimed publication snapshot,
+    // snapshot_ticks only those also present in the random callback draws.
+    std::array<CallbackTimingCell,timing_lanes> publications{};
     std::array<CallbackTimingCell,timing_lanes*timing_hooks*2> cells{};
     bool select(unsigned lane) noexcept {
         auto value=random[lane].state.load(std::memory_order_relaxed);

@@ -118,6 +118,10 @@ struct Runtime {
     // cold plan, in which case it belongs to the non-cold count.
     struct SamplingWork {std::uint64_t attempts=0,total_qpc=0,max_qpc=0;};
     SamplingWork sampling_cold_work, sampling_non_cold_work;
+    // Worker-owned counts. A producer already admitted before a cut can
+    // still arrive afterwards, so count actual records as well as grants.
+    std::uint64_t worker_first_requests=0, producer_grants=0, producer_records=0, producer_cold_records=0;
+    std::uint64_t publication_graph_installs=0;
     std::string sampling_retry_reason;
     std::string completed_sample_token, published_token, sample_kind, sample_opening_token;
     // Worker-only diagnostics. A subsequent request can change sample_kind
@@ -484,6 +488,14 @@ public:
         if(!bound_ || begin<start_)return;
         const auto end=ticks_now();
         if(end>=begin)snapshot_elapsed_=end-begin;
+    }
+    void publication_done(std::uint64_t begin,const arkdps::capture::Lane& lane) noexcept {
+        if(!begin)return;
+        const auto end=ticks_now();
+        if(end<begin)return;
+        if(bound_ && begin>=start_)snapshot_elapsed_=end-begin;
+        state().callback_timings.publications[lane.index].record(
+            lane.generation.load(std::memory_order_acquire),end-begin,0,0,0,false,snapshot_elapsed_);
     }
     std::size_t* enqueue_size() noexcept {return bound_?&enqueued_:nullptr;}
     void capture(const arkdps::capture::Snapshot& snapshot,bool queued) noexcept {
@@ -914,6 +926,7 @@ JSValue publish_graph_js(JSContext* c,int count,JSValueConst* args,bool publicat
             epoch=arkdps::capture::plan_uint(graph.at("mode_epoch"),arkdps::capture::capture_mode_slots-1);
             previous=runtime.configurations.pin(epoch);have_epoch=true;
             runtime.configurations.publish(graph,publication);
+            if(publication)++runtime.publication_graph_installs;
             if(runtime.replay_active) {
                 const auto* committed=runtime.configurations.pin(epoch);
                 const auto* component=publication?committed->publication.get():committed->scope.get();
@@ -1580,6 +1593,8 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
     runtime.processed_ticket=header.ticket;
     const auto release_publication_claim=[&]() noexcept {
         if (!header.publication_request) return;
+        ++runtime.producer_records;
+        if(header.cold_revision)++runtime.producer_cold_records;
         // A failed or stale projection leaves the request pending for a future
         // candidate. The processed record no longer owns its producer claim.
         if (runtime.published_ticket!=header.ticket)
@@ -1635,6 +1650,7 @@ void finish_replay_record(const PreparedReplay& item,JSValue answer,bool control
                     const bool frozen_request=runtime.sampling_cut_pending
                         &&runtime.sampling_cut_header.publication_request==header.publication_request;
                     const bool completes_request=!frozen_request&&header.publication_request&&header.publication_request==runtime.sample_request
+                        &&header.ticket>=runtime.lanes->minimum_publication_ticket.load(std::memory_order_acquire)
                         &&header.scope_mode_epoch==runtime.capture_mode_epoch.load(std::memory_order_acquire);
                     auto sample_token=completes_request?token:std::string{};
                     // The receipt, its eventual completion token and the owning
@@ -2729,9 +2745,10 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     header.lane=lane->index;
     header.depth=lane->depth; header.phase=Phase::leave;
     header.scope_mode_epoch=runtime.capture_mode_epoch.load(std::memory_order_acquire);
-    const auto requested=lanes.pending_publication.load(std::memory_order_acquire);
-    if (claim_publication(hook->capture_plan,requested,runtime.active.load(std::memory_order_acquire),
-            lanes.publication_claim,lanes.publication_attempts)) {
+    const auto requested=lanes.producer_request();
+    if (requested && header.ticket>=lanes.minimum_publication_ticket.load(std::memory_order_acquire)
+            && claim_publication(hook->capture_plan,requested,runtime.active.load(std::memory_order_acquire),
+            lanes.publication_claim,lanes.publication_attempts,&lanes)) {
         header.publication_request=requested;
     }
     const bool empty=call.planned_hp_omission && !header.publication_request;
@@ -2746,7 +2763,8 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         capture_scope_point(hook->capture_plan,Phase::leave,call.context,call.configuration,
                             capture_read,nullptr,lane->snapshot,header,lane,
                             header.publication_request && cold_publication_required(header.publication_request,runtime.cold_publication_request.load(std::memory_order_acquire)));
-        callback_timer.snapshot_done(header.captured_qpc);
+        if(header.publication_request)callback_timer.publication_done(header.captured_qpc,*lane);
+        else callback_timer.snapshot_done(header.captured_qpc);
     }
     header.activity=runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel)+1;
     header.active_after=runtime.active.fetch_sub(1,std::memory_order_acq_rel)-1;
@@ -2980,6 +2998,9 @@ bool sample_checkpoint_impl(Runtime& r,std::uint64_t request,arkdps::capture::Re
         if(!sampling_replay_prefix_ready(r,raw,true)) {
             r.sampling_cut_header=header;r.sampling_cut_activity=activity;r.sampling_cut_cold=cold;
             r.sampling_cut_kind=r.sample_kind;r.sampling_cut_paused=r.capture_paused.load(std::memory_order_acquire);
+            // The independent proof already owns this exact prefix. A second
+            // callback projection cannot complete this request while it waits.
+            r.lanes->worker_publication.store(request,std::memory_order_release);
             r.sampling_cut_pending=true;r.sampling_retry_reason="sampling_raw_prefix_open";return false;
         }
         terminal_verified=r.terminal_fence.verified&&r.terminal_fence.accepts(0,raw,activity,reader,read_user);
@@ -3427,6 +3448,9 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             };
             state["sampling"]["attempt_timing"]={{"version",1},{"qpc_frequency",frequency.QuadPart},
                 {"cold",work(runtime.sampling_cold_work)},{"non_cold",work(runtime.sampling_non_cold_work)}};
+            state["sampling"]["publication_work"]={{"version",1},{"worker_first",runtime.worker_first_requests},
+                {"grants",runtime.producer_grants},{"records",runtime.producer_records},{"cold",runtime.producer_cold_records},
+                {"graph_installs",runtime.publication_graph_installs}};
         }
         state["lane_metrics"]=nlohmann::json::array();
         state["callback_timing"]={{"enabled",age},{"selection","xorshift_approximately_1_in_128"},
@@ -3456,6 +3480,11 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 {"last_capture_to_replay_qpc",optional(snapshot.last_age)},
                 {"maximum_capture_to_replay_qpc",optional(snapshot.maximum_age)},
                 {"observed_pending_age_lower_bound_qpc",optional(snapshot.observed_pending_age)}};
+            if(age&&diagnostic_snapshot) {
+                const auto sample=runtime.callback_timings.publications[index].snapshot(snapshot.generation);
+                if(sample)row["publication_snapshots"]={{"count",sample->samples},{"total_qpc",sample->ticks},
+                    {"max_qpc",sample->maximum},{"draws",sample->snapshots},{"draw_qpc",sample->snapshot_ticks}};
+            }
             for(unsigned hook=0;hook<runtime.hooks.size() && hook<capture::timing_hooks;++hook)
                 for(unsigned edge=0;edge<2;++edge) {
                     const auto sample=runtime.callback_timings.cell(index,hook,edge!=0).snapshot(snapshot.generation);
@@ -3557,8 +3586,12 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             runtime.sample_opening_token=sampling=="confirm"?command.at("publication_token").get<std::string>():std::string();
             const auto reserved=runtime.lanes->reserved.load(std::memory_order_acquire);
             if(reserved==UINT64_MAX)throw std::runtime_error("native capture ticket exhausted");
+            runtime.lanes->pending_publication.store(0,std::memory_order_release);
             runtime.lanes->minimum_publication_ticket.store(reserved+1,std::memory_order_release);
-            runtime.lanes->publication_attempts.store(0,std::memory_order_release);
+            // The independent sampler gets the first opportunity. A terminal
+            // fence still requires the original destroy observation.
+            if(sampling!="terminal")++runtime.worker_first_requests;
+            runtime.lanes->worker_publication.store(sampling=="terminal"?0:requested,std::memory_order_release);
             runtime.lanes->pending_publication.store(requested,std::memory_order_release);
         }
         const auto mode=runtime.capture_mode_epoch.load(std::memory_order_acquire);
@@ -3570,6 +3603,13 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         std::uint64_t retry_activity=0;
         const auto complete=[&] {return runtime.completed_sample_request==requested&&runtime.published_mode_epoch==mode
             &&(sampling!="terminal"||terminal_point(runtime.completed_sample_token));};
+        const auto allow_producer=[&] {
+            if(sampling=="terminal" || runtime.sampling_cut_pending)return;
+            auto held=requested;
+            if(runtime.lanes->worker_publication.compare_exchange_strong(held,0,std::memory_order_acq_rel))
+                ++runtime.producer_grants;
+        };
+        unsigned collisions=0;
         while (!complete() && std::chrono::steady_clock::now()<deadline) {
             // This request owns the publication attempt below. The idle
             // worker still publishes completed frozen cuts between requests.
@@ -3601,6 +3641,14 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                     const auto activity=idle_cold?runtime.activity_generation.load(std::memory_order_acquire):0;
                     if(!idle_cold||activity!=retry_activity||std::chrono::steady_clock::now()>=retry_after) {
                         if(sample_checkpoint(runtime,requested)&&complete())break;
+                        // Continuous activity may prevent an independent quiet
+                        // bracket. Reopen the original bounded callback path
+                        // without minting another request or resetting claims.
+                        const auto& reason=runtime.sampling_retry_reason;
+                        if(reason=="sampling_callback_active" || reason=="sampling_native_activity_changed"
+                                || reason=="sampling_terminal_activity_changed") {
+                            if(++collisions==2)allow_producer();
+                        } else collisions=0;
                         retry_after={};
                         if(idle_cold&&runtime.sampling_retry_reason=="sampling_projection_not_ready") {
                             // A new frame can appear without hook traffic. Keep
@@ -3620,12 +3668,16 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             // ineligible. Only yield while there is no runnable prefix.
             if(!more||runtime.processed_ticket>=sampling_replay_limit(runtime))Sleep(1);
         }
-        if(!complete())
+        if(!complete()) {
+            // Also cover repeated projection refusal or a slow worker. A
+            // held cut remains exclusive across timeouts and continuations.
+            allow_producer();
             return nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},
                 {"events",nlohmann::json::array()},{"hp_context",nlohmann::json::array()},
                 {"native_sample_request",std::to_string(requested)},
                 {"active",runtime.active.load(std::memory_order_acquire)},{"active_hooks",nlohmann::json::array()},
                 {"mark_retry_reason","native_fresh_publication_not_ready"},{"native_async_capture",async_state()}}.dump();
+        }
         command["sampling"]="receipt";command["publication_token"]=runtime.completed_sample_token;
         command["sample_request"]=std::to_string(requested);
         }

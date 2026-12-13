@@ -209,7 +209,18 @@ struct Fixture {
         enter(ordinary);leave();
         check_body(record(ordinary,Phase::entry));check_body(record(ordinary,Phase::leave));
         quiet();
-        enter(hp);r.lanes->pending_publication=19;data.set(data.entity,64,std::int64_t{321});leave();
+        // A pending worker proof leaves the empty HP path alone. Reopening
+        // the exact revision can only claim tickets at the admitted minimum.
+        auto& lanes=*r.lanes;
+        lanes.worker_publication=19;lanes.pending_publication=19;
+        enter(hp);leave();span_to(cursor+2,hp);
+        assert(!lanes.publication_claim);
+        lanes.minimum_publication_ticket=cursor+3;lanes.worker_publication=0;
+        enter(hp);leave();span_to(cursor+2,hp);
+        assert(!lanes.publication_claim);
+        timing_state.enabled=true;
+        lane->planned_timing_phase=1;
+        enter(hp);data.set(data.entity,64,std::int64_t{321});leave();
         span_to(cursor+1,hp);
         const auto pub=record(hp,Phase::leave);
         assert(pub.planned_hp_omission && pub.publication_request==19 && pub.projection_candidate && pub.closed_after);
@@ -225,6 +236,9 @@ struct Fixture {
             }
         }
         assert(fresh && r.lanes->publication_claim==19 && r.lanes->publication_attempts==1);
+        const auto measured=r.callback_timings.publications[0].snapshot(lane->generation);
+        assert(measured&&measured->samples==1&&measured->ticks==measured->maximum);
+        assert(measured->snapshots<=1&&measured->snapshot_ticks==measured->snapshots*measured->ticks);
         quiet();
     }
 };

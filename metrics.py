@@ -598,6 +598,13 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
                     and sum(work[k]['attempts'] for k in groups) <= sampling['attempts']):
                 result['sampling']['attempt_timing'] = dict(version=1, qpc_frequency=work['qpc_frequency'],
                     **{k: {f: work[k][f] for f in fields} for k in groups})
+        publication = sampling.get('publication_work')
+        counts = ('worker_first', 'grants', 'records', 'cold', 'graph_installs')
+        if (type(publication) is dict and data['queue_age_available']
+                and type(publication.get('version')) is int and publication['version'] == 1
+                and all(integer(publication.get(k)) for k in counts)
+                and publication['cold'] <= publication['records']):
+            result['sampling']['publication_work'] = dict(version=1, **{k: publication[k] for k in counts})
         cutoff_keys = {'kind', 'cutoff_pending', 'cutoff_ticket', 'cutoff_ready'}
         if cutoff_keys & sampling.keys():
             if (not cutoff_keys <= sampling.keys()
@@ -707,6 +714,14 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         # retain the other lane metrics even if this individual count is unusable.
         if integer(row.get('ordinary_cold_edges'), row['captured_records']):
             clean['ordinary_cold_edges'] = row['ordinary_cold_edges']
+        pub = row.get('publication_snapshots')
+        fields = ('count', 'total_qpc', 'max_qpc', 'draws', 'draw_qpc')
+        if (data['queue_age_available'] and type(pub) is dict and all(integer(pub.get(k)) for k in fields)
+                and 0 < pub['count'] and pub['draws'] <= pub['count']
+                and pub['max_qpc'] <= pub['total_qpc'] <= pub['count'] * pub['max_qpc']
+                and pub['draw_qpc'] <= min(pub['total_qpc'], pub['draws'] * pub['max_qpc'])
+                and pub['total_qpc'] - pub['draw_qpc'] <= (pub['count'] - pub['draws']) * pub['max_qpc']):
+            clean['publication_snapshots'] = {k: pub[k] for k in fields}
         span_fields = ('planned_span_edges', 'planned_span_records', 'planned_timing_samples')
         if (all(integer(row.get(key), row['captured_records']) for key in span_fields)
                 and row['planned_span_records'] <= row['planned_span_edges']

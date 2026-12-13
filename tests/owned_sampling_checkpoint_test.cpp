@@ -160,6 +160,7 @@ int main(int argc,char** argv){
    set_frame(clock,30);const auto earlier=r.sampling_attempts;const auto sleeps=worker_sleeps;
    on_next_poll=[&]{
     assert(r.sampling_attempts==earlier+1&&r.cold_publication_request.load()==r.sample_request);
+    assert(r.lanes->pending_publication.load()==r.sample_request&&!r.lanes->producer_request());
     on_next_poll=[&]{
      assert(r.sampling_attempts==earlier+2);
      for(unsigned ticket=1;ticket<=2;++ticket) {
@@ -188,6 +189,7 @@ int main(int argc,char** argv){
     r.lanes->reserved.store(cut);
     on_next_poll=[&]{
      assert(r.sampling_cut_pending&&r.sampling_cut_header.ticket==cut);
+     assert(r.lanes->pending_publication.load()==r.sample_request&&!r.lanes->producer_request());
      assert(r.processed_ticket==previous&&r.sampling_attempts==before+1);
      set_frame(clock,head+1); // must never replace the already owned point
      for(unsigned i=0;i<2;++i) {
@@ -229,11 +231,14 @@ int main(int argc,char** argv){
    const auto trailing=Json::parse(arkdps::request_on_worker(disabled.dump()));
    assert(trailing.at("retry")==true&&r.sampling_attempts-attempts<=5);
    assert(!trailing.at("native_async_capture").at("sampling").contains("attempt_timing"));
+   assert(!trailing.at("native_async_capture").at("sampling").contains("publication_work"));
+   assert(r.lanes->producer_request()==r.sample_request);
    assert(r.sampling_cold_work.attempts+r.sampling_non_cold_work.attempts==attempts);
    assert(r.closed_ticket==2&&r.published_ticket==6&&r.processed_ticket==6);
    const auto post_idle=r.sampling_attempts;
    const auto terminal=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"terminal\"}"));
    assert(terminal.at("retry")==true&&r.sampling_attempts==post_idle&&r.published_ticket==6);
+   assert(r.lanes->producer_request()==r.sample_request);
    const auto& waiting=terminal.at("native_async_capture").at("sampling");
    const auto& proof=waiting.at("published_checkpoint");
    assert(waiting.at("kind")=="terminal"&&proof.at("kind")=="confirm"&&proof.at("ticket")=="6");
@@ -309,6 +314,7 @@ int main(int argc,char** argv){
             <<" elapsed_ms="<<elapsed<<" unavailable_sleeps="<<worker_sleeps-backlog_sleeps
             <<" frozen_attempts="<<frozen_attempts<<std::endl;
    assert(waiting.at("retry")==true&&r.sampling_cut_pending&&r.processed_ticket==records&&r.closed_ticket==records);
+   assert(!r.lanes->producer_request()&&r.lanes->pending_publication.load()==r.sample_request);
    assert(backlog_sleeps==0&&worker_sleeps>backlog_sleeps&&frozen_attempts==1);
    check_interrupted_planned_parent(r,global,plan);
    std::cout<<"PASS_NATIVE_SAMPLING_CHECKPOINT fresh mark drains ready work and waits for missing input\n";return 0;
@@ -435,10 +441,40 @@ int main(int argc,char** argv){
  set_frame(clock,42);r.cold_publication_request.store(0);
  // A retry reuses its request, then completes without a new hook.
  r.sample_request=0;r.completed_sample_request=0;r.active.store(1);
+ on_next_poll=[&]{
+  assert(r.lanes->pending_publication.load()==1&&!r.lanes->producer_request());
+  on_next_poll=[&]{
+   assert(r.lanes->producer_request()==1&&r.producer_grants==1);
+   // Existing bounded claim and attempt accounting survives continuation.
+   auto& lanes=*r.lanes;
+   assert(claim_publication(*r.sampling_plan,lanes.producer_request(),1,lanes.publication_claim,lanes.publication_attempts,&lanes));
+   lanes.publication_claim.store(0);
+  };
+ };
  const auto pending=Json::parse(arkdps::request_on_worker("{\"operation\":\"mark\",\"sampling\":\"fresh\"}"));assert(pending.at("retry")==true);
  const auto request=pending.at("native_sample_request").get<std::string>();
  const auto retry=Json::parse(arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","fresh"},{"sample_request",request}}.dump()));assert(retry.at("native_sample_request")==request);assert(r.lanes->request_serial.load()==1);
+ assert(!on_next_poll&&r.lanes->producer_request()==1&&r.lanes->publication_attempts.load()==1&&r.producer_grants==1);
  r.active.store(0);const auto ready=Json::parse(arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","fresh"},{"sample_request",request}}.dump()));assert(ready.at("frame")==42);assert(ready.at("native_sample_request")==request);
+ assert(!r.lanes->producer_request()&&!r.lanes->pending_publication.load());
+ {
+  auto& lanes=*r.lanes;
+  const auto attempt=[&](std::uint64_t id) {
+   const bool ok=claim_publication(*r.sampling_plan,id,1,lanes.publication_claim,lanes.publication_attempts,&lanes);
+   if(ok)assert(lanes.publication_claim.exchange(0)==id);
+   else assert(!lanes.publication_claim.load());
+   return ok;
+  };
+  // A delayed candidate from an earlier request cannot open a held
+  // projection, consume a new allowance or refresh an exhausted one.
+  lanes.worker_publication.store(101);lanes.pending_publication.store(101);
+  assert(!attempt(101)&&!attempt(1));
+  lanes.worker_publication.store(0);
+  assert(attempt(101)&&!attempt(1)&&attempt(101)&&!attempt(101));
+  lanes.pending_publication.store(102);
+  assert(!attempt(101)&&attempt(102)&&lanes.publication_attempts.load()==1);
+  lanes.pending_publication.store(0);
+ }
  // Confirm validates the retained opening token and captures CURRENT state.
  set_frame(clock,43);const auto closed=Json::parse(arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","confirm"},{"publication_token",ready.at("native_publication").at("token")}}.dump()));
  assert(closed.at("frame")==43&&closed.at("native_publication").at("token")!=ready.at("native_publication").at("token"));

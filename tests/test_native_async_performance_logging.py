@@ -420,6 +420,29 @@ def pending_sample():
     return raw
 
 
+def test_worker_publication_tally_is_optional_and_numeric_only():
+    raw = pending_sample()
+    expected = dict(version=1, worker_first=21, grants=2, records=3, cold=1, graph_installs=4)
+    raw['sampling']['publication_work'] = dict(expected, private='discard')
+    assert clean(clean(raw))['sampling']['publication_work'] == expected
+    for bad in (None, dict(expected, version=True), dict(expected, cold=4), dict(expected, records=-1),
+                dict(expected, grants=False), dict(expected, worker_first=1.5)):
+        raw['sampling']['publication_work'] = bad
+        assert clean(raw)['sampling'] == pending_sample()['sampling']
+
+
+def test_publication_snapshot_cost_tracks_overlap_without_extrapolation():
+    raw = raw_async()
+    lane = raw['lane_metrics'][0]
+    good = dict(count=3, total_qpc=2005, max_qpc=2000, draws=1, draw_qpc=2000)
+    lane['publication_snapshots'] = dict(good, private='discard')
+    assert clean(clean(raw))['lane_metrics'][0]['publication_snapshots'] == good
+    for change in (dict(total_qpc=1), dict(max_qpc=1), dict(draws=4), dict(draws=True), dict(draw_qpc=-1),
+                   dict(draw_qpc=2001), dict(draws=0), dict(draws=3)):
+        lane['publication_snapshots'] = dict(good, **change)
+        assert 'publication_snapshots' not in clean(raw)['lane_metrics'][0]
+
+
 def test_retry_records_worker_attempt_cost_even_without_native_timing_reply(tmp_path):
     from desktop_audit import DesktopCaptureJournal
     from capture_cli import json_value

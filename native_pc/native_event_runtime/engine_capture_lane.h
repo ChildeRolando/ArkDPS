@@ -683,7 +683,9 @@ public:
         last_ready_.reset();
         queue_failure_state_.store(0,std::memory_order_relaxed);
         pending_publication.store(0,std::memory_order_relaxed);
+        worker_publication.store(0,std::memory_order_relaxed);
         publication_claim.store(0,std::memory_order_relaxed);
+        attempt_request=0;
         publication_attempts.store(0,std::memory_order_relaxed);
         minimum_publication_ticket.store(0,std::memory_order_relaxed);
     }
@@ -747,8 +749,20 @@ public:
     // Host writes minimum then pending revision; worker clears only by CAS of
     // the exact served revision, so a concurrent fresh mark cannot be lost.
     std::atomic<std::uint64_t> request_serial{0}, pending_publication{0}, minimum_publication_ticket{0};
+    // Keep the pending request visible to the worker (including retention
+    // suppression). Only the matching revision defers the optional producer
+    // projection. Forced event evidence is independent of this decision.
+    std::atomic<std::uint64_t> worker_publication{0};
+    std::uint64_t producer_request() const noexcept {
+        const auto request=pending_publication.load(std::memory_order_acquire);
+        return request && worker_publication.load(std::memory_order_acquire)!=request
+            && pending_publication.load(std::memory_order_acquire)==request ? request : 0;
+    }
     std::atomic<std::uint64_t> publication_claim{0};
     std::atomic<unsigned> publication_attempts{0};
+    // Accessed only by the exclusive producer claim owner, or at quiescent
+    // reset. A delayed old claim must never spend the new request's budget.
+    std::uint64_t attempt_request=0;
 private:
     static void reset_planned_counters(Lane& lane) noexcept {
         lane.planned_spans.reset_quiescent();

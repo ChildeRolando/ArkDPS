@@ -62,6 +62,10 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  const bool callbacks=options.value("callbacks",false);
  const bool measure_callbacks=callbacks&&options.value("measure_callbacks",false);
  const bool periodic=callbacks && pub_every<count;
+ const bool worker_marks=options.value("worker_marks",false);
+ const auto cold_every=options.value("cold_every",0u);
+ if(cold_every&&!worker_marks)throw std::runtime_error("cold schedule requires worker marks");
+ if(worker_marks&&(!periodic||!options.value("deliver",false)))throw std::runtime_error("worker marks require periodic delivery");
  if(callbacks) {
     if(profile || (periodic && (!rate || !r.sampling_plan)))
         throw std::runtime_error("actual callbacks require no profiling and periodic mode needs pacing and sampling");
@@ -83,7 +87,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
     const auto ticket=outstanding.load();
     if(!ticket || r.published_ticket<ticket)return;
     if(r.published_ticket!=ticket || r.published_ticket>r.closed_ticket || r.closed_ticket>r.processed_ticket
-            || r.lanes->pending_publication.load() || r.lanes->publication_claim.load())
+            || r.lanes->pending_publication.load() || (!worker_marks&&r.lanes->publication_claim.load()))
         throw std::runtime_error("publication did not close its exact requested prefix");
     publications.push_back({{"cycle",requested_cycle},{"ticket",ticket},{"sequence",r.published_sequence},
                             {"requested_ms",requested_ms},{"observed_ms",elapsed_ms()}});
@@ -104,6 +108,38 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
     }
     outstanding.store(0);
  };
+ // Independent host clock. Exercise the production mark loop while the
+ // producer continues. No preselected ticket or artificial producer claim.
+ const auto worker_mark=[&](unsigned tick){
+    requested_cycle=tick;
+    requested_ms=elapsed_ms();
+    const auto attempts=r.sampling_attempts;
+    const auto cold=r.sampling_cold_work.attempts;
+    const bool force=cold_every && (publications.size()+1)%cold_every==0;
+    if(force)require_cold_publication(r.cold_publication_request,r.lanes->request_serial.load()+1);
+    J command={{"operation","mark"},{"sampling","fresh"}};
+    for(unsigned retries=0;retries<64;++retries) {
+        const auto reply=J::parse(arkdps::request_on_worker(command.dump()));
+        if(reply.value("retry",false)) {
+            command["sample_request"]=reply.at("native_sample_request");
+            continue;
+        }
+        const auto& point=reply.at("native_publication");
+        if(!r.published_ticket || point.at("closed_ticket")!=std::to_string(r.published_ticket)
+                || point.at("token")!=r.completed_sample_token || point.at("sequence")!=r.published_sequence)
+            throw std::runtime_error("worker mark did not certify current prefix");
+        outstanding.store(r.published_ticket);
+        observe_publication();
+        publications.back()["retries"]=retries;
+        publications.back()["independent"]=point.value("kind","")=="sampling_checkpoint";
+        publications.back()["attempts"]=r.sampling_attempts-attempts;
+        publications.back()["forced_cold"]=force;
+        publications.back()["cold_attempts"]=r.sampling_cold_work.attempts-cold;
+        publications.back()["journal_token"]=point.at("token");
+        return;
+    }
+    throw std::runtime_error("worker mark failed to converge");
+ };
  auto produce=[&]{auto* lane=r.lanes->current();used.store(lane);try{if(!lane)throw std::runtime_error("damage lane missing");
  for(unsigned cycle=0;cycle<count&&!abort.load()&&!r.lanes->failure.load();++cycle){
   if(rate)std::this_thread::sleep_until(started+std::chrono::nanoseconds(offset_ns(cycle)));
@@ -121,7 +157,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
    if(callbacks) {
     if(step.leave) {
         if(!lane->depth || lane->calls[lane->depth-1].hook!=&hook)throw std::runtime_error("actual callback topology");
-        if(index+1==route.size() && (cycle+1==count || (periodic && (cycle+1)%pub_every==0))) {
+        if(!worker_marks && index+1==route.size() && (cycle+1==count || (periodic && (cycle+1)%pub_every==0))) {
             if(lane->depth!=1)throw std::runtime_error("final callback is not a root");
             if(outstanding.load()) {
                 ++skipped_busy;
@@ -180,14 +216,29 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  }
  }catch(const std::exception& e){producer_error=e.what();}produce_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();done.store(true);while(!release.load())std::this_thread::yield();};
  std::thread producer(produce);J samples=J::array();double next=0;bool paused_once=false;
+ unsigned next_tick=pub_every;
  try{while(!done.load()||r.processed_ticket<r.lanes->reserved.load()){
   const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();if(ms>90000){abort.store(true);break;}
   const bool paused=pause_ms&&ms>=pause_at&&ms<pause_at+pause_ms;if(paused){paused_once=true;std::this_thread::sleep_for(std::chrono::milliseconds(1));}else{const auto begin=profile?ticks_now():0,processed_before=r.processed_ticket;drain_captures();if(profile){const auto elapsed=ticks_now()-begin;drain_ticks+=elapsed;++drain_calls;if(r.processed_ticket>processed_before)drain_busy_ticks+=elapsed;else drain_idle_ticks+=elapsed;}}
-  if(callbacks)observe_publication();
+  if(worker_marks) {
+    if(!paused && next_tick<count && ms>=offset_ns(next_tick)/1e6 && r.lanes->reserved.load()>first) {
+        worker_mark(next_tick);
+        next_tick+=pub_every;
+        const auto now=elapsed_ms();
+        while(next_tick<count && now>=offset_ns(next_tick)/1e6){next_tick+=pub_every;++skipped_busy;}
+    }
+  } else if(callbacks)observe_publication();
   const auto raw=r.lanes->reserved.load();peak_lag=(std::max)(peak_lag,raw-r.processed_ticket);const auto after_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();if(paused_once&&after_ms>=pause_at+pause_ms&&catchup<0&&raw==r.processed_ticket)catchup=after_ms-pause_at-pause_ms;
   if(ms>=next){samples.push_back({{"ms",ms},{"raw",raw},{"processed",r.processed_ticket},{"closed",r.closed_ticket},{"published",r.published_ticket}});next=ms+50;}
   if(r.lanes->failure.load()||!r.fatal.empty()){abort.store(true);break;}if(!paused&&raw==r.processed_ticket)std::this_thread::yield();
- }}catch(...){abort.store(true);release.store(true);producer.join();throw;}
+ }
+ // Keep the lane owner alive through the final worker poll. A dead owner's
+ // lane can be retired (including metrics) by the ordinary housekeeping.
+ if(worker_marks&&done.load()&&!r.lanes->failure.load()&&r.fatal.empty()&&producer_error.empty()) {
+    while(next_tick<count){next_tick+=pub_every;++skipped_busy;}
+    worker_mark(count);
+ }
+ }catch(...){abort.store(true);release.store(true);producer.join();throw;}
  abort.store(true);while(!done.load())std::this_thread::yield();const auto* lane=used.load();const auto peak_bytes=lane?lane->submitted.peak_bytes.load():0,peak_records=lane?lane->submitted.peak_records.load():0;release.store(true);producer.join();
  // A busy last tick has no later root to carry a request. Take a separate
  // fresh observation after drain. This adds no producer edge or game event.

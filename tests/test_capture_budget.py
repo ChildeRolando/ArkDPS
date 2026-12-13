@@ -42,6 +42,26 @@ def point(t, *, volume=128, draws=1, ticks=100, second=False):
     return t, dict(utc=utc(t), async_capture=capture, queue_dropped=0)
 
 
+def test_exact_publication_subtotal_replaces_only_the_sampled_overlap():
+    rows = [point(t, second=True) for t in range(10, 17)]
+    for t, row in rows:
+        a, b = row['async_capture']['lane_metrics']
+        a['publication_snapshots'] = dict(count=t, total_qpc=t*80, draws=t, draw_qpc=t*80)
+        b['publication_snapshots'] = dict(count=t, total_qpc=t*90, draws=0, draw_qpc=0)
+    result = audit.measure(rows, 10, 16)
+    assert result['status'] == 'over_budget'
+    for window in (result['whole'], result['peak']):
+        assert window['ms_s'] == pytest.approx(44.8)
+        cost = window['publication_snapshots']
+        assert cost['exact_ms_s'] == pytest.approx(.17)
+        assert cost['sampled_ms_s'] == pytest.approx(10.24)
+        assert cost['adjusted_ms_s'] == pytest.approx(34.73)
+    lane = rows[2][1]['async_capture']['lane_metrics'][0]
+    for bad in (None, {}, dict(count=0, total_qpc=0, draws=0, draw_qpc=0)):
+        lane['publication_snapshots'] = bad
+        assert 'publication_snapshots' not in audit.measure(rows, 10, 16)['whole']
+
+
 def test_volume_calibration_precedes_lane_sum_and_cumulative_differences():
     rows = [point(t, second=True) for t in range(10, 17)]
     result = audit.measure(rows, 10, 16)
