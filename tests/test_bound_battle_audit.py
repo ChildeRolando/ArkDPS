@@ -495,3 +495,31 @@ def test_complete_physical_terminal_protocol_retains_confirmation():
     rows = audit.check_stream(*terminal_journal(0, 'physical_protocol', tail=True, next_prefix=False))
     assert all(row['terminal_ack'] and row['final_counter_verified'] for row in rows)
     assert [row['damage'] for row in rows] == [153, 306]
+
+
+@pytest.mark.parametrize('key', ['frame', 'game_time', 'native_session', 'rows'])
+def test_history_last_sample_types_must_match_the_verified_archive(key):
+    case = terminal_journal(0, tail=True, next_prefix=False)
+    sample = case[4]['case-1']['last_sample']
+    # Only the disk readback changes. The journal and guarded read stay intact.
+    if key == 'rows':
+        assert type(sample['rows'][0]['healing']) is int
+        assert sample['rows'][0]['healing'] == 0
+        sample['rows'][0]['healing'] = False
+    elif key == 'frame':
+        sample[key] = float(sample[key])
+    elif key == 'game_time':
+        sample[key] = str(sample[key])
+    else:
+        sample[key] = False
+    with pytest.raises(audit.Refused, match='archive_readback_mismatch'):
+        audit.check_stream(*case)
+
+
+@pytest.mark.parametrize('tail', [False, True])
+@pytest.mark.parametrize('count', [0, 3])
+def test_unchanged_history_readback_retains_archive_ack_and_final_counter(tail, count):
+    rows = audit.check_stream(*terminal_journal(count, tail=tail))
+    assert all(row['archive_readback'] and row['terminal_ack']
+               and row['final_counter_verified'] for row in rows)
+    assert [row['damage'] for row in rows] == [153, 306]

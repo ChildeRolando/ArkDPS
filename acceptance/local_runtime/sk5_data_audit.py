@@ -165,7 +165,7 @@ def check_events(events, hit, leave, timeline):
 def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequence):
     bid = hit["battle_id"]
     st = arc["statistics"]
-    require(all(hist[k] == v for k, v in arc.items()), "archive_readback_mismatch")
+    require(all(_same(hist[k], v) for k, v in arc.items()), "archive_readback_mismatch")
     require(arc["battle_id"] == st["session"] == st["adapter_session"] == bid
             and arc["generation"] == ordinal and arc["event_status"] == "finished"
             and arc["event_error"] is None and arc["reason"] == "battle_absent", "archive_identity")
