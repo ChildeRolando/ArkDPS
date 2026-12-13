@@ -295,6 +295,11 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         if kind in ("metadata", "connected", "stopped", "coverage_closed"):
             require(kind not in seen, "duplicate_journal_marker")
             seen[kind] = x
+        if kind == "metadata":
+            # The journal and summary inherit this exact producer timestamp.
+            started, summarized = x.get("started_at"), summary.get("started_at")
+            require(number(started) and number(summarized) and started == summarized,
+                    "capture_start_mismatch")
         if kind == "lifecycle_observation":
             require(x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
             last_lifecycle = x["sequence"]

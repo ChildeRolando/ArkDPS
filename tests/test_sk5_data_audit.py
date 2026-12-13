@@ -81,7 +81,7 @@ def fixture(mutate=None, *, empty_read=False):
         raw.extend(json.dumps(dict(kind=kind, wall=wall, data=data)).encode() + b"\n")
         return start, len(raw)
 
-    emit("metadata", 2, dict(head=audit.HEAD))
+    emit("metadata", 2, dict(head=audit.HEAD, started_at=2))
     emit("connected", 3, dict(process_instance=identity))
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2))
@@ -158,9 +158,51 @@ def fixture(mutate=None, *, empty_read=False):
         emit("history_saved", second+8, dict(battle_id=name, written=True, diagnostics=[]))
     emit("coverage_closed", 29, stats)
     emit("stopped", 30, {})
-    summary = dict(last_sample=final, final_statistics=stats, ended_at=30, samples=samples,
+    summary = dict(last_sample=final, final_statistics=stats, started_at=2, ended_at=30, samples=samples,
                    retries=0, process_instance=identity)
     return [bytes(raw), control, root, summary, archives, timeline, 32*10**9]
+
+
+@pytest.mark.parametrize('metadata,summary,valid', [
+    ({'started_at': 2}, {'started_at': 2}, True),
+    ({'started_at': 2}, {'started_at': 2.0}, True),
+    ({'started_at': 2.0}, {'started_at': 2}, True),
+    ({'started_at': 2.0000001}, {'started_at': 2.0000001}, True),
+    ({'started_at': 2}, {'started_at': 2.0000001}, False),
+    ({'started_at': 2.0000001}, {'started_at': 2}, False),
+    ({}, {'started_at': 2}, False),
+    ({'started_at': 2}, {}, False),
+    ({}, {}, False),
+    ({'started_at': None}, {'started_at': None}, False),
+    ({'started_at': True}, {'started_at': True}, False),
+    ({'started_at': 1}, {'started_at': True}, False),
+    ({'started_at': True}, {'started_at': 1}, False),
+    ({'started_at': '2'}, {'started_at': '2'}, False),
+    ({'started_at': '2'}, {'started_at': 2}, False),
+    ({'started_at': 2}, {'started_at': '2'}, False),
+    ({'started_at': 2}, {'started_at': float('nan')}, False),
+    ({'started_at': 2}, {'started_at': float('inf')}, False),
+    ({'started_at': 2}, {'started_at': -float('inf')}, False),
+    ({'started_at': float('nan')}, {'started_at': float('nan')}, False),
+    ({'started_at': float('inf')}, {'started_at': float('inf')}, False),
+    ({'started_at': -float('inf')}, {'started_at': -float('inf')}, False),
+])
+def test_journal_metadata_and_summary_require_one_numeric_capture_start(metadata, summary, valid):
+    def alter(kind, data):
+        if kind == 'metadata':
+            data.pop('started_at')
+            data.update(metadata)
+
+    args = fixture(alter)
+    args[3].pop('started_at')
+    args[3].update(summary)
+    if valid:
+        rows = audit.check_stream(*args)
+        assert [row['damage'] for row in rows] == [153, 306]
+        assert all(row['terminal_ack'] and row['archive_readback'] for row in rows)
+    else:
+        with pytest.raises(audit.Refused, match='capture_start_mismatch|invalid_number'):
+            audit.check_stream(*args)
 
 
 class TestDamageAudit(unittest.TestCase):

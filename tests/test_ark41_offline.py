@@ -866,3 +866,67 @@ def test_unbound_receipts_do_not_report_stage_or_duration(tmp_path):
     assert row['reason'] == 'evidence_binding'
     assert 'game_lifetime_ms' not in row['raw_outcome']
     assert 'observer_wait' not in row['raw_outcome']
+
+
+@pytest.mark.parametrize('capture_start,valid', [(2, True), (2.0, True), (4, False)])
+def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
+        tmp_path, monkeypatch, capture_start, valid):
+    import os
+    from test_sk5_data_audit import fixture
+
+    raw, controller, root, summary, histories, timeline, exit_ns = fixture()
+    key = str(uuid4())
+    scenario = b'owned synthetic SK-5 scene'
+    scenario_sha = offline.data.digest(scenario)
+    monkeypatch.setattr(offline.data, 'SCENARIO', scenario_sha)
+    root.update(in_copy=True, image='owned-fixture.exe', exit_code_hex='0x00000000',
+                exit_filetime=offline.data.EPOCH + exit_ns // 100)
+    plan = dict(run_id=key, coexistence=dict(variant='minimal', scenario_sha256=scenario_sha,
+                candidate_sha256=offline.data.CANDIDATE, framework_sha256=offline.data.FRAMEWORK))
+    save(tmp_path / 'plan.json', plan)
+    plan_sha = offline.exits.sha(tmp_path / 'plan.json')
+    sdk = dict(run_id=key, root=root, plan_sha256=plan_sha, runtime_ready=True)
+    save(tmp_path / 'sdk-route-summary.json', sdk)
+    save(tmp_path / 'private/host-bootstrap.json', dict(run_id=key, root=root, processes=[],
+        forced_root_termination=False, coexistence_controller_exit=0,
+        sdk_route_summary_sha256=offline.exits.sha(tmp_path / 'sdk-route-summary.json')))
+    ready = dict(started_at=capture_start)
+    controller.update(run_id=key, root=root, plan_sha256=plan_sha, variant='minimal', error=None,
+                      capture_thread_stopped=True, capture_errors=[], sandbox_leave_observed=True,
+                      framework_loader=dict(success=True), arkpie_ready=ready)
+    save(tmp_path / 'coexistence-result.json', controller)
+    capture = tmp_path / 'coexistence/capture'
+    save(capture / 'READY.json', ready)
+    (capture / 'capture.jsonl').write_bytes(raw)
+    summary.update(head=offline.data.HEAD, stage='SK-5', platform='native_pc', pid=root['pid'],
+                   started_at=capture_start, require_events=True, event_observation=True,
+                   native_pc_event_backend='native', error=None)
+    save(capture / 'summary.json', summary)
+    timeline.update(stage_code='SK-5', source='replay', source_file='scenario.json')
+    save(capture / 'first-timeline.json', timeline)
+    save(capture / 'first-operations.json', {'tree': {'nodes': [{'operations': {
+        '487': [['deploy', offline.data.ACTOR, 0, [2, 5]]],
+    }}]}})
+    scenario_file = tmp_path / 'coexistence/framework/scenario.json'
+    scenario_file.parent.mkdir(parents=True)
+    scenario_file.write_bytes(scenario)
+    for battle, history in histories.items():
+        save(tmp_path / offline.data.HISTORY / (offline.data.digest(battle.encode()) + '.json'), history)
+    for path in tmp_path.rglob('*'):
+        if path.is_file():
+            os.utime(path, ns=(31_000_000_000, 31_000_000_000))
+    # Isolate the shared data audit from separately covered runtime and source policy.
+    monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'clean')
+    monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: {})
+    monkeypatch.setattr(offline.exits, 'verify_execution', lambda *args: None)
+    monkeypatch.setattr(offline, 'guarded_sources', lambda *args: [dict(source_start_verified=True)])
+
+    row = offline.check_saved_run(tmp_path, key, tmp_path)
+
+    assert bool(row.get('data_intact')) is valid
+    assert bool(row.get('data_audit_intact')) is valid
+    assert bool(row.get('source_initial_prefix_complete')) is valid
+    if valid:
+        assert row['reason'] is None and len(row['rounds']) == 2
+    else:
+        assert row['reason'] == 'capture_start_mismatch' and 'rounds' not in row

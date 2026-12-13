@@ -63,6 +63,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 磁盘历史读回须用现有 `_same` 对归档的每个字段作严格 JSON 比较，包括 `last_sample` 的帧、逻辑时间、原生会话与累计行；`false` 不能替代数值0，浮点帧也不能替代整数帧。历史与已核验归档的值或类型不一致时返回 `archive_readback_mismatch`，不能确认归档、尾部 ACK 或最终累计；未改动的新版及历史格式继续兼容。回归见 `tests/test_bound_battle_audit.py`。
 
+共享逐击审计还须核对 `capture.jsonl` 唯一 `metadata` 与同轮 `summary.json` 的 `started_at`：两者必须分别为有限数值且精确相等，数值相等的整数与浮点数兼容，缺失、布尔、字符串及非有限值均拒绝。它们继承同一生产元数据，不适用半毫秒容差。即使 READY、控制器副本及汇总一致，原始日志与汇总矛盾仍以 `capture_start_mismatch` 拒绝，不发布数据完整、来源开场完整或逐局 ACK 标记。该规则适用于所有受支持的 SK-5 配置，回归由 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py` 持有，留存正对照与原实录继续独立核验。
+
 120 秒留存配置的大厅回执还须绑定已核验的进程出生、同轮采集 READY 的 `started_at` 与首条 `replay start scenario.json`：大厅确认后才能启动采集，采集启动后才能发出首条命令；命令时间须与首局起始时间一致，严格位于该进程出生和退出之间。冻结的 `GameStartup` 按最近毫秒取整，大厅与采集启动、首条命令比较时最多容纳半毫秒误差；READY 的十进制秒在转换为纳秒时保留精度，缺失、布尔或非有限时间均拒绝。 READY 与同轮生产 `summary.json` 的 `started_at` 必须分别为数值且精确相等：两者直接继承同一采集元数据，因此不适用半毫秒容差。核对后使用生产汇总时间判断就绪顺序；两个入口均将该汇总绑定到证据摘要并重读防变更。启动中断且尚未生成汇总时，先保留原启动失败分类。大厅位于采集启动和首条命令之间也以 `contradictory_startup_order` 拒绝。SDK 工具启动等待须为非负整数，且不长于从进程出生累计的大厅就绪用时，因此不能超出已绑定的启动和宿主预算。矛盾记录以 `contradictory_startup_order` 或 `unverified_timed_startup` 拒绝；`check_saved_run` 与退出检查 `inspect` 共用同一校验，回归见 `tests/test_sk5_controller_identity.py`。旧计时配置继续走原规则；离线派生对照不改变原实录或严格退出要求。
 
 分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
