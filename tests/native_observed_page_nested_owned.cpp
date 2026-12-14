@@ -66,7 +66,7 @@ static void nested_capture(unsigned child_epoch, bool hp=false, bool independent
                             nullptr, lane->snapshot, h, independent?nullptr:lane.get(),
                             probe==Probe::cold, false, measured?&work:nullptr);
         const auto expected=probe==Probe::selected&&!hp&&!independent ? (depth==1?1u:4u) : 0u;
-        assert(work.valid && work.reads==expected);
+        assert(work.valid && work.reads==expected && !work.queries);
         assert(snapshot.field_count == 4 && snapshot.read_count == 4 && snapshot.read_bytes == 4);
     };
     enter(1, 0);
@@ -93,8 +93,89 @@ static void nested_capture(unsigned child_epoch, bool hp=false, bool independent
     assert(VirtualFree(page, 0, MEM_RELEASE));
 }
 
+// The same producer, phase and hooks may revisit an object after it moves,
+// changes bytes or becomes guarded. Compare the complete raw record with
+// the baseline callback and restore it through the production decoder.
+static void raw_nested_capture() {
+    constexpr SIZE_T size=4096;
+    auto* p=static_cast<unsigned char*>(VirtualAlloc(nullptr,4*size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(p);
+    auto lane=std::make_unique<Lane>();
+    CompiledPlan plan;
+    plan.raw_profile=true;
+    plan.ordinary_scope_edges=0;
+    auto& spec=*plan.plan;
+    spec.arg_count=2;spec.arg_mask=3;spec.max_reads=16;spec.max_bytes=256;
+    spec.field_count=4;
+    for(unsigned i=0;i<4;++i) {
+        auto& field=spec.fields[i];
+        field.id=i+1;field.phase=Phase::entry;field.role=1;field.root_index=i&1;
+        field.offset=i<2?8:0;field.depth=i<2?0:1;field.bytes=1;field.required=false;
+    }
+    assert(validate_plan(spec)==Error::ok);
+    plan.prepare_ordinary_layout();
+    const auto& inputs=plan.ordinary.direct_roots[0];
+    assert(plan.ordinary.recordable && inputs.mask==3 && !inputs.clock);
+    assert(inputs.offsets[0]==8 && inputs.offsets[1]==8);
+    spec.fields[0].offset=spec.fields[1].offset=0;
+    plan.prepare_ordinary_layout();
+    assert(inputs.mask==3 && inputs.offsets[0]==0 && inputs.offsets[1]==0);
+    const auto address=reinterpret_cast<std::uintptr_t>(p);
+    p[size*2]=41;p[size*3]=56;
+    for (unsigned i=0;i<2;++i) {
+        const auto target=address+(i+2)*size;
+        std::memcpy(p+i*size,&target,8);
+    }
+    Context context{};
+    context.args_valid=3;context.args[0]=address;context.args[1]=address+size;
+    auto compare=[&](unsigned depth,bool blocked,bool moved) {
+        lane->depth=depth;
+        RecordHeader h{};
+        h.depth=h.active=depth;h.invocation=depth;h.mode_epoch=1;
+        h.args=context.args;h.arg_mask=context.args_valid;
+        auto reference=h;
+        auto& out=lane->snapshot;
+        // Plain system reads are a control, independent of the fast path.
+        auto plain=[](void*,std::uintptr_t at,void* to,std::size_t n) noexcept {
+            return capture_read(nullptr,at,to,n);
+        };
+        capture_scope_point(plan,Phase::entry,context,nullptr,plain,nullptr,out,reference,lane.get(),false,true);
+        assert(reference.descriptor_version==descriptor::raw_reads);
+        std::array<std::byte,1024> data{};
+        std::size_t length=out.byte_count;
+        assert(length>0 && length<=data.size());
+        std::memcpy(data.data(),out.bytes.data(),length);
+        SystemReadTiming work{};
+        capture_scope_point(plan,Phase::entry,context,nullptr,capture_read,nullptr,out,h,lane.get(),false,true,&work);
+        assert(h.descriptor_version==descriptor::raw_reads && work.valid && work.queries==1);
+        assert(out.byte_count==length && !std::memcmp(data.data(),out.bytes.data(),length));
+        h.byte_count=out.byte_count; // Normally filled by the publisher.
+        assert(restore_reads(plan,nullptr,h,data.data(),data.size(),length,out));
+        assert(out.field_count==4 && out.read_count==6);
+        assert(out.fields[2].error==(blocked?Error::field_unreadable:Error::ok));
+        if(!blocked)assert(out.bytes[out.byte_count-10]==std::byte{p[(moved?3:2)*size]});
+        assert(out.bytes[out.byte_count-1]==std::byte{p[3*size]});
+        return work;
+    };
+    auto first=compare(1,false,false);
+    assert(first.reads==2 && first.pages==2);
+    p[size*2]=77;
+    auto second=compare(2,false,false);
+    assert(!second.reads && second.pages==4);
+    DWORD old;
+    assert(VirtualProtect(p+size*2,size,PAGE_READWRITE|PAGE_GUARD,&old));
+    auto fault=compare(2,true,false);
+    MEMORY_BASIC_INFORMATION info{};
+    assert(fault.reads==1 && VirtualQuery(p+size*2,&info,sizeof info) && info.Protect==(PAGE_READWRITE|PAGE_GUARD));
+    const auto changed=address+3*size;
+    std::memcpy(p,&changed,8);
+    compare(1,false,true);
+    assert(VirtualFree(p,0,MEM_RELEASE));
+}
+
 int main() {
     SetErrorMode(SEM_NOGPFAULTERRORBOX);
+    raw_nested_capture();
     nested_capture(0);
     nested_capture(1);
     nested_capture(0,true);

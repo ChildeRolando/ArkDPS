@@ -78,6 +78,34 @@ def test_disjoint_system_read_delta_never_changes_budget_or_picks_the_peak():
         assert audit.measure(rows, 10, 16) == base
 
 
+def test_query_only_draws_have_their_own_subtotal_and_cannot_change_the_gate():
+    rows = [point(t, second=True) for t in range(10, 17)]
+    base = audit.measure(rows, 10, 16)
+    for t, row in rows:
+        timing = row['async_capture']['callback_timing']
+        samples = [dict({k: cell[k] for k in ('lane', 'lane_generation', 'thread_id', 'thread_birth',
+                                            'hook_id', 'hook', 'edge')},
+                        callback_count=t, read_count=0, read_qpc=0, snapshot_qpc=t*10,
+                        query_count=t, query_pages=4*t, query_accepted=3*t, query_qpc=2*t)
+                   for cell in timing['samples']]
+        timing['system_reads'] = dict(version=2, selection='xorshift_disjoint_1_in_64', samples=samples)
+    result = audit.measure(rows, 10, 16)
+    for period in ('whole', 'peak'):
+        [cost] = result[period].pop('instrumented_system_reads')
+        n = result[period]['seconds'] * 2
+        assert cost['system_reads'] == 0 and cost['instrumented_read_fraction'] == 0
+        assert cost['instrumented_system_fraction'] == .2 and cost['query_us'] == n*2
+        assert (cost['queries'], cost['requested_pages'], cost['eligible_pages']) == (n, 4*n, 3*n)
+    assert result == base
+    for bad in ({'query_qpc': 33}, {'read_qpc': 1}, {'query_count': 13}, {'query_count': 11},
+                {'query_pages': 45}, {'query_pages': 80}, {'query_pages': 96}, {'query_accepted': 38}, {'query_pages': False}):
+        copy = deepcopy(rows)
+        copy[2][1]['async_capture']['callback_timing']['system_reads']['samples'][0].update(bad)
+        assert audit.measure(copy, 10, 16) == base
+    rows[2][1]['async_capture']['callback_timing']['system_reads']['version'] = 1
+    assert audit.measure(rows, 10, 16) == base
+
+
 def test_exact_publication_subtotal_replaces_only_the_sampled_overlap():
     rows = [point(t, second=True) for t in range(10, 17)]
     for t, row in rows:

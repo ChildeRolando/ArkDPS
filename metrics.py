@@ -774,7 +774,7 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     # clock-instrumented observations for the ordinary callback budget draws.
     system = timing.get('system_reads')
     if (timing['enabled'] and data['queue_age_available'] and type(system) is dict
-            and type(system.get('version')) is int and system['version'] == 1
+            and type(system.get('version')) is int and system['version'] in (1, 2)
             and system.get('selection') == 'xorshift_disjoint_1_in_64'
             and type(system.get('samples')) is list and 0 < len(system['samples']) <= 16*128*2):
         rows, seen = [], set()
@@ -786,10 +786,23 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
                     and row['hook'] not in ('Entity.SetHpInternal', 'Entity.SetHpInternalDirectly', 'Entity.OnAttributeDirty')
                     and type(row.get('edge')) is str and row['edge'] in ('entry', 'leave')
                     and integer(row.get('callback_count'), minimum=1)
-                    and integer(row.get('read_count'), minimum=row['callback_count'])
+                    and integer(row.get('read_count'))
                     and row['read_count'] <= row['callback_count'] * 65536
                     and integer(row.get('snapshot_qpc'))
-                    and integer(row.get('read_qpc'), row['snapshot_qpc'])):
+                    and integer(row.get('read_qpc'), row['snapshot_qpc'])
+                    and (row['read_count'] or not row['read_qpc'])):
+                break
+            query = {}
+            if system['version'] == 2:
+                if not (integer(row.get('query_count'), row['callback_count'])
+                        and integer(row.get('query_pages'))
+                        and 2*row['query_count'] <= row['query_pages'] <= 51*row['query_count']
+                        and integer(row.get('query_accepted'), row['query_pages'])
+                        and integer(row.get('query_qpc'), row['snapshot_qpc'] - row['read_qpc'])
+                        and (row['query_count'] or not row['query_qpc'])):
+                    break
+                query = {k: row[k] for k in ('query_count', 'query_pages', 'query_accepted', 'query_qpc')}
+            if row['read_count'] + query.get('query_count', 0) < row['callback_count']:
                 break
             lane = by_lane.get(row['lane'])
             tag = row['lane'], row['hook_id'], row['edge']
@@ -798,8 +811,8 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             seen.add(tag)
             rows.append(dict(thread_id=lane['thread_id'], thread_birth=lane['thread_birth'],
                 **{k: row[k] for k in ('lane', 'lane_generation', 'hook_id', 'hook', 'edge',
-                                      'callback_count', 'read_count', 'read_qpc', 'snapshot_qpc')}))
+                                      'callback_count', 'read_count', 'read_qpc', 'snapshot_qpc')}, **query))
         else:
-            clean_timing['system_reads'] = dict(version=1, selection=system['selection'], samples=rows)
+            clean_timing['system_reads'] = dict(version=system['version'], selection=system['selection'], samples=rows)
     result['callback_timing'] = clean_timing
     return result

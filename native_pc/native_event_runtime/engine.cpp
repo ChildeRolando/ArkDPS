@@ -498,10 +498,11 @@ public:
     void snapshot_done(std::uint64_t begin) noexcept {
         // Exclusive of the normal callback sample. This duration includes
         // the extra read clocks and measures only the eligible snapshot.
-        if(system_draw_ && system_.reads && system_.valid && begin) {
+        if(system_draw_ && (system_.reads || system_.queries) && system_.valid && begin) {
             const auto end=ticks_now();
             if(end>=begin)state().callback_timings.system_cell(index_,hook_,leave_).record(
-                generation_,system_.reads,system_.ticks,end-begin);
+                generation_,system_.reads,system_.ticks,end-begin,
+                system_.queries,system_.pages,system_.accepted,system_.query_ticks);
         }
         if(!bound_ || begin<start_)return;
         const auto end=ticks_now();
@@ -2676,8 +2677,11 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
         frame->return_target=2;
     }
     callback_timer.bind(*lane,hook->timing_id);
-    if (lane->depth>=invocation_depth) { lanes.poison(LaneFault::depth_full); return hook->original; }
-    auto& call=lane->calls[lane->depth];
+    // Only the admitted owner changes this stack. EntryPin prevents reset
+    // until the release store is visible. Nested calls start after entry.
+    const unsigned depth=lane->depth.load(std::memory_order_relaxed);
+    if (depth>=invocation_depth) { lanes.poison(LaneFault::depth_full); return hook->original; }
+    auto& call=lane->calls[depth];
     call.hook=hook; call.mode_epoch=pinned_mode;
     call.apply_modifier=hook->capture_plan.apply_modifier; call.buff_damage=hook->capture_plan.buff_damage;
     call.configuration=hook->capture_plan.diagnostic_observer ? nullptr : runtime.configurations.pin(pinned_mode);
@@ -2690,11 +2694,11 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
         if(words.read(0,call.return_address))return true;
         lanes.poison(LaneFault::entry_unavailable);return false;
     };
-    const bool root_hp=snapshot_hp_root(plan,lane->depth+1) && !plan.entry_root_count;
+    const bool root_hp=snapshot_hp_root(plan,depth+1) && !plan.entry_root_count;
     if(!root_hp && !read_return())return hook->original;
     const auto activity_begin=runtime.activity_generation.load(std::memory_order_acquire);
     call.id=lanes.reserved.fetch_add(1,std::memory_order_acq_rel)+1;
-    call.parent=lane->depth ? lane->calls[lane->depth-1].id : 0;
+    call.parent=depth ? lane->calls[depth-1].id : 0;
     auto& context=call.context;
     const bool receiver_only=root_hp && compact_hp_receiver(plan);
     if(receiver_only)context.args[0]=frame->rcx; // No other context slot is valid until expansion.
@@ -2714,7 +2718,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
             context.args_valid|=1u<<index;
         }
         context.entry_refs=context.args; context.entry_valid=context.args_valid;
-        for (unsigned i=lane->depth;i>0;--i) {
+        for (unsigned i=depth;i>0;--i) {
             const auto& parent=lane->calls[i-1];
             if (parent.buff_damage && (parent.context.args_valid&1u)) {
                 context.parent_refs[0]=parent.context.args[0]; context.parent_valid|=1u; break;
@@ -2725,13 +2729,13 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     const bool empty=root_hp && active==1;
     if(empty)call.return_address=0;
     else if(root_hp && !read_return())return hook->original;
-    ++lane->depth; frame->return_target=1;
+    lane->depth.store(depth+1,std::memory_order_release); frame->return_target=1;
     CallbackBoundary edge{};
     edge.ticket=call.id; edge.invocation=call.id; edge.parent=call.parent; edge.mode_epoch=call.mode_epoch;
     edge.activity_begin=activity_begin; edge.active=active;
     edge.scope_mode_epoch=scope_mode;
     edge.hook_id=hook->timing_id; edge.thread_id=GetCurrentThreadId(); edge.thread_birth=lane->birth;
-    edge.lane=lane->index; edge.depth=lane->depth; edge.phase=Phase::entry;
+    edge.lane=lane->index; edge.depth=depth+1; edge.phase=Phase::entry;
     const bool timed=timing_state.enabled.load(std::memory_order_relaxed);
     if(empty) {
         reset_hp_entry(call,true);
@@ -2783,13 +2787,14 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         return nullptr;
     }
     auto* lane=lanes.find_admitted_current();
-    if (!lane || !lane->depth) {
+    const unsigned depth=lane ? lane->depth.load(std::memory_order_relaxed) : 0;
+    if (!depth) {
         lanes.poison(LaneFault::invalid_stack);
         runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
         runtime.active.fetch_sub(1,std::memory_order_acq_rel);
         return nullptr;
     }
-    auto& call=lane->calls[lane->depth-1];
+    auto& call=lane->calls[depth-1];
     auto* hook=static_cast<Hook*>(call.hook);
     callback_timer.bind(*lane,hook->timing_id);
     CallbackBoundary edge{};
@@ -2799,7 +2804,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     edge.invocation=call.id; edge.parent=call.parent; edge.mode_epoch=call.mode_epoch;
     edge.hook_id=hook->timing_id; edge.thread_id=GetCurrentThreadId(); edge.thread_birth=lane->birth;
     edge.lane=lane->index;
-    edge.depth=lane->depth; edge.phase=Phase::leave;
+    edge.depth=depth; edge.phase=Phase::leave;
     edge.scope_mode_epoch=runtime.capture_mode_epoch.load(std::memory_order_acquire);
     const auto requested=lanes.producer_request();
     if (requested && edge.ticket>=lanes.minimum_publication_ticket.load(std::memory_order_acquire)
@@ -2822,7 +2827,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         if(lanes.try_empty_hp_span(*lane,edge,timed,callback_timer.enqueue_size())) {
             callback_timer.empty_span();
             callback_timer.finish();
-            --lane->depth;
+            lane->depth.store(depth-1,std::memory_order_release);
             return nullptr;
         }
     }
@@ -2854,7 +2859,8 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.compact_descriptors());
     callback_timer.capture(lane->snapshot,queued);
     callback_timer.finish();
-    --lane->depth;
+    // The worker's acquire of zero must still follow all queue and timing writes.
+    lane->depth.store(depth-1,std::memory_order_release);
     return nullptr;
 }
 
@@ -3556,12 +3562,14 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                         const auto read=runtime.callback_timings.system_cell(index,hook,edge!=0).snapshot(snapshot.generation);
                         if(read) {
                             auto& group=state["callback_timing"]["system_reads"];
-                            if(group.is_null())group={{"version",1},{"selection","xorshift_disjoint_1_in_64"},
+                            if(group.is_null())group={{"version",2},{"selection","xorshift_disjoint_1_in_64"},
                                 {"samples",nlohmann::json::array()}};
                             group["samples"].push_back({{"lane",index},{"lane_generation",snapshot.generation},
                                 {"hook_id",hook},{"hook",runtime.hooks[hook]->timing_name},{"edge",edge?"leave":"entry"},
                                 {"callback_count",read->callback_count},{"read_count",read->read_count},
-                                {"read_qpc",read->read_qpc},{"snapshot_qpc",read->snapshot_qpc}});
+                                {"read_qpc",read->read_qpc},{"snapshot_qpc",read->snapshot_qpc},
+                                {"query_count",read->query_count},{"query_pages",read->query_pages},
+                                {"query_accepted",read->query_accepted},{"query_qpc",read->query_qpc}});
                         }
                     }
                     const auto sample=runtime.callback_timings.cell(index,hook,edge!=0).snapshot(snapshot.generation);

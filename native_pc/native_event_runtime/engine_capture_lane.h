@@ -5,6 +5,9 @@
 #include "native_capture.h"
 #include "capture_descriptor.h"
 #include <windows.h>
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+#include <psapi.h>
+#endif
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -135,6 +138,29 @@ inline bool leave_capture_concurrent(unsigned active,unsigned depth,std::uint64_
 }
 constexpr std::size_t record_capacity = invocation_depth*sizeof(ParentCheckpoint) + sizeof(RecordHeader) + max_segments*sizeof(Segment)
     + max_fields*sizeof(FieldState) + max_bytes;
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+// Producer-private *page numbers* only, with no permissions or field data.
+// A bucket collision can change the cost but not the reads. Hints are never
+// dereferenced; all use requires a current successful OS query and an exact
+// address independently selected by the current plan.
+struct PageRequests {
+    std::uint64_t epoch=0,configuration=0;
+    std::uint32_t generation=0,hook=0;
+    unsigned count=0,replace=0;
+    static constexpr unsigned capacity=24;
+    std::uintptr_t pages[capacity]{};
+    void reset_if_changed(const RecordHeader& h,std::uint32_t gen,std::uint64_t id) noexcept {
+        if(h.mode_epoch!=epoch || gen!=generation || h.hook_id!=hook || id!=configuration) {
+            count=replace=0;epoch=h.mode_epoch;generation=gen;hook=h.hook_id;configuration=id;
+        }
+    }
+    void remember(std::uintptr_t page) noexcept {
+        for(unsigned i=0;i<count;++i)if(pages[i]==page)return;
+        if(count<capacity)pages[count++]=page;
+        else {pages[replace]=page;replace=(replace+1)%capacity;}
+    }
+};
+#endif
 struct Lane {
     Lane() : Lane({8192,8*1024*1024},1) {}
     Lane(CaptureQueue::Config capacity, std::uint32_t tag) : index(tag-1), spill_owner_tag(tag), queue(capacity) {}
@@ -156,6 +182,10 @@ struct Lane {
     std::array<InvocationState, invocation_depth> calls{};
     CaptureQueue queue;
     PlannedHpSpanQueue planned_spans;
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+    PageRequests page_requests[16]{};
+    PageRequests buff_requests[64]{};
+#endif
     unsigned planned_timing_phase=0;
     Snapshot snapshot{};
     std::array<ParentCheckpoint,invocation_depth> parent_checkpoints{};
@@ -821,7 +851,7 @@ inline bool capture_read(void*, std::uintptr_t address, void* target, std::size_
 
 // Callback-local, never shared with a replay or a publication snapshot.
 struct SystemReadTiming {
-    std::uint64_t reads=0,ticks=0;
+    std::uint64_t reads=0,ticks=0,queries=0,pages=0,accepted=0,query_ticks=0;
     bool valid=true;
 };
 
@@ -836,7 +866,66 @@ struct ObservedPages {
     // One collision must not repeatedly evict the clock or a common root.
     // Only page numbers survive within this observation, never their bytes.
     std::uintptr_t previous[64];
+    // A few buckets contain three or more pages. Keep the displaced page
+    // numbers within this observation. A full list only costs another read.
+    std::uintptr_t displaced[8];
+    unsigned used=0;
+    std::uintptr_t* extra(std::uintptr_t page) noexcept {
+        for(unsigned i=0;i<used;++i)if(displaced[i]==page)return displaced+i;
+        return nullptr;
+    }
+    void insert(std::uintptr_t page,unsigned index) noexcept {
+        if(previous[index] && used<8)displaced[used++]=previous[index];
+        previous[index]=tags[index];
+        tags[index]=page;
+    }
     SystemReadTiming* timing=nullptr;
+    PageRequests* requests=nullptr;
+    // Optional, bounded validation of already planned pages in the current
+    // process. Never read field bytes early. Missing, nonresident, protected
+    // and unexpected pages all stay on the ordinary first-read path.
+    void prepare(const std::uintptr_t* fixed,unsigned count,const Context& context,
+                 const DirectReads& direct,bool leave) noexcept {
+        // Fixed scope fields and direct roots have priority. Leave excess
+        // predictions on the ordinary first-read path, including at max_roots.
+        constexpr unsigned limit=51;
+        if(count>24 || (count && !fixed) || (!count && !direct.mask && !direct.clock)
+                     || (requests && requests->count>PageRequests::capacity))return;
+        PSAPI_WORKING_SET_EX_INFORMATION points[limit]{};
+        for(unsigned i=0;i<count;++i)points[i].VirtualAddress=reinterpret_cast<void*>(fixed[i]<<12);
+        const auto add=[&](std::uintptr_t at) noexcept {
+            if(count<limit && at>=65536 && at<=0x00007fffffffffffULL)
+                points[count++].VirtualAddress=reinterpret_cast<void*>(at);
+        };
+        const auto valid=leave?context.entry_valid:context.args_valid;
+        const auto& roots=leave?context.entry_refs:context.args;
+        for(unsigned active=direct.mask&valid,i=0;active;active>>=1,++i) {
+            if((active&1) && roots[i]>=65536 && roots[i]<=UINTPTR_MAX-direct.offsets[i])
+                add(roots[i]+direct.offsets[i]);
+        }
+        if(direct.clock && (context.globals_valid&1))add(context.globals[0]);
+        if(requests)for(unsigned i=0;i<requests->count;++i)add(requests->pages[i]<<12);
+        if(count<2)return;
+        LARGE_INTEGER begin{},end{};
+        const bool started=timing && QueryPerformanceCounter(&begin);
+        const bool ok=QueryWorkingSetEx(GetCurrentProcess(),points,static_cast<DWORD>(count*sizeof(points[0])));
+        if(timing) {
+            ++timing->queries;
+            timing->pages+=count;
+            if(!QueryPerformanceCounter(&end) || !started || end.QuadPart<begin.QuadPart)timing->valid=false;
+            else timing->query_ticks+=static_cast<std::uint64_t>(end.QuadPart-begin.QuadPart);
+        }
+        if(!ok)return;
+        for(unsigned i=0;i<count;++i) {
+            const auto& a=points[i].VirtualAttributes;
+            if(!a.Valid || a.Bad || a.LargePage ||
+               (a.Win32Protection!=PAGE_READWRITE && a.Win32Protection!=PAGE_READONLY))continue;
+            if(timing)++timing->accepted;
+            const auto page=reinterpret_cast<std::uintptr_t>(points[i].VirtualAddress)>>12;
+            const auto index=(page^(page>>6))&63;
+            if(tags[index]!=page && previous[index]!=page && !extra(page))insert(page,index);
+        }
+    }
     static bool read(void* state, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
         return read_impl<false>(state,address,target,bytes);
     }
@@ -874,14 +963,14 @@ private:
         const auto index = (page ^ (page >> 6)) & 63;
         auto& tag = pages.tags[index];
         auto& prior = pages.previous[index];
-        if (tag == page || prior == page) {
+        if (auto* slot = tag == page ? &tag : prior == page ? &prior : pages.extra(page)) {
             if (arkdps_observed_page_copy(target, reinterpret_cast<const void*>(address), bytes)) return true;
-            (tag == page ? tag : prior) = 0;
+            *slot = 0;
             return false;
         }
         if (!system_read<Measure>(state, address, target, bytes)) return false;
-        prior = tag;
-        tag = page;
+        pages.insert(page,index);
+        if(pages.requests && page<=0x7ffffffffULL)pages.requests->remember(page);
         return true;
     }
 };

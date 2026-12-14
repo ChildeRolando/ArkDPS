@@ -190,6 +190,20 @@ inline bool record_reads(const CompiledPlan& base,Phase phase,const Context& con
         if(parent || !(current.context.args_valid&2u))return false;
         parent=&current;
     }
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+    if((reader==ObservedPages::read || reader==ObservedPages::measured) && user) {
+        auto& pages=*static_cast<ObservedPages*>(user);
+        const auto addr=(context.args_valid&1)?context.args[0]:0;
+        const auto slot=((addr>>6)^(addr>>12)^(addr>>18))&63u;
+        auto& requests=base.buff_identity_demand ? lane.buff_requests[slot]
+            : lane.page_requests[(h.hook_id&7u)*2+(phase==Phase::leave)];
+        requests.reset_if_changed(h,lane.generation.load(std::memory_order_relaxed),config?config->id:0);
+        pages.requests=&requests;
+        pages.prepare(scope?scope->opening_pages.data():nullptr,
+            scope?scope->opening_page_count:0,context,base.ordinary.direct_roots[phase==Phase::leave],
+            phase==Phase::leave);
+    }
+#endif
     // No fallback after the first read. A deeper stack takes the generic
     // route before touching any live value. Parent roots are borrowed once.
     if(parent) {

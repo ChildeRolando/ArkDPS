@@ -52,11 +52,17 @@ struct CallbackTimingCell {
 // Recording a system read cannot invalidate a concurrent 1/128 snapshot.
 struct SystemReadTotals {
     std::uint64_t callback_count,read_count,read_qpc,snapshot_qpc;
+    std::uint64_t query_count,query_pages,query_accepted,query_qpc;
 };
 struct SystemReadCell {
     std::atomic<std::uint64_t> sequence{0},generation{0},callbacks{0},reads{0},ticks{0},elapsed{0};
-    void record(std::uint64_t live,std::uint64_t count,std::uint64_t cost,std::uint64_t duration) noexcept {
-        if(!count || cost>duration)return;
+    std::atomic<std::uint64_t> queries{0},pages{0},accepted{0},query_ticks{0};
+    void record(std::uint64_t live,std::uint64_t count,std::uint64_t cost,std::uint64_t duration,
+                std::uint64_t batches=0,std::uint64_t requested=0,std::uint64_t eligible=0,
+                std::uint64_t query_cost=0) noexcept {
+        if((!count && !batches) || (!count && cost) || cost>duration || query_cost>duration-cost
+                || batches>1 || requested<2*batches || requested>51*batches || eligible>requested
+                || (!batches && query_cost))return;
         sequence.fetch_add(1,std::memory_order_acq_rel);
         const bool same=generation.load(std::memory_order_relaxed)==live;
         const auto add=[same](auto& cell,std::uint64_t n) {
@@ -64,13 +70,16 @@ struct SystemReadCell {
         };
         generation.store(live,std::memory_order_relaxed);
         add(callbacks,1);add(reads,count);add(ticks,cost);add(elapsed,duration);
+        add(queries,batches);add(pages,requested);add(accepted,eligible);add(query_ticks,query_cost);
         sequence.fetch_add(1,std::memory_order_release);
     }
     std::optional<SystemReadTotals> snapshot(std::uint64_t live) const noexcept {
         const auto before=sequence.load(std::memory_order_acquire);
         if((before&1) || generation.load(std::memory_order_relaxed)!=live)return std::nullopt;
         SystemReadTotals result{callbacks.load(std::memory_order_relaxed),reads.load(std::memory_order_relaxed),
-            ticks.load(std::memory_order_relaxed),elapsed.load(std::memory_order_relaxed)};
+            ticks.load(std::memory_order_relaxed),elapsed.load(std::memory_order_relaxed),
+            queries.load(std::memory_order_relaxed),pages.load(std::memory_order_relaxed),
+            accepted.load(std::memory_order_relaxed),query_ticks.load(std::memory_order_relaxed)};
         std::atomic_thread_fence(std::memory_order_acquire);
         if(before!=sequence.load(std::memory_order_acquire) || !result.callback_count)return std::nullopt;
         return result;

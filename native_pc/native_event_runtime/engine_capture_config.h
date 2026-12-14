@@ -15,6 +15,24 @@ struct CaptureGraph {
     std::uint64_t revision=0, mode_epoch=0;
     bool available=false;
     std::uint16_t body_insertion=0;
+    // Immutable, distinct addresses already present in the opening bracket.
+    // This is a list of requests, never a retained page/protection decision.
+    std::array<std::uintptr_t, 24> opening_pages{};
+    unsigned opening_page_count=0;
+    void prepare_opening_pages() noexcept {
+        opening_page_count=0;
+        for(unsigned i=0;i<body_insertion && opening_page_count<opening_pages.size();++i) {
+            const auto& f=code->plan->fields[i];
+            if(f.root!=Root::absolute || f.kind!=Kind::bytes || f.depth ||
+               !f.bytes || f.bytes>256 || f.absolute_address>UINTPTR_MAX-f.offset)continue;
+            const auto address=f.absolute_address+f.offset;
+            if(address<65536 || address>0x00007fffffffffffULL || (address&4095)+f.bytes>4096)continue;
+            const auto page=address>>12;
+            unsigned j=0;
+            while(j<opening_page_count && opening_pages[j]!=page)++j;
+            if(j==opening_page_count)opening_pages[opening_page_count++]=page;
+        }
+    }
     std::unique_ptr<CompiledPlan> code;
     std::vector<OwnedReadProgram> read_chunks;
     OwnedReadProgram check_program;bool check_ready=false,primitive_ready=false;
@@ -212,6 +230,7 @@ public:
         }
         if (!publication && next->available) {
             next->body_insertion=plan_uint(graph.at("body_insertion_index"),next->code->plan->field_count);
+            next->prepare_opening_pages();
             for (unsigned i=0;i<next->code->plan->field_count;++i) {
                 const auto side=next->code->plan->fields[i].guard;
                 if ((i<next->body_insertion && side==Guard::after)

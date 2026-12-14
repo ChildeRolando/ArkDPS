@@ -192,7 +192,7 @@ def _publication_cost(rows, points):
 
 def _system_read_cost(rows, points):
     """Disjoint instrumented snapshots only. No extrapolation into the gate."""
-    # A fresh process emits no group until its first selected system read.
+    # A fresh process emits no group until its first measured system call.
     # Start differencing at the first actual baseline. Never bridge a hole.
     first = next((i for i, (_, d) in enumerate(rows)
                   if 'system_reads' in d['async_capture']['callback_timing']), len(rows))
@@ -200,13 +200,16 @@ def _system_read_cost(rows, points):
         return None
     rows, points = rows[first:], points[first:]
     previous, totals = {}, {}
+    version = None
     hz = points[0][1]
     for index, ((_, row), (_, _, lanes)) in enumerate(zip(rows, points)):
         sample = row['async_capture']['callback_timing'].get('system_reads')
         if (not isinstance(sample, dict) or type(sample.get('version')) is not int
-                or sample['version'] != 1 or sample.get('selection') != 'xorshift_disjoint_1_in_64'
+                or sample['version'] not in (1, 2) or sample.get('selection') != 'xorshift_disjoint_1_in_64'
+                or (version is not None and version != sample['version'])
                 or not isinstance(sample.get('samples'), list) or not sample['samples']):
             return None
+        version = sample['version']
         current, counts = {}, {}
         for r in sample['samples']:
             if not isinstance(r, dict):
@@ -222,16 +225,20 @@ def _system_read_cost(rows, points):
             if ordinary and ordinary[0] != hook:
                 return None
             values = tuple(_uint(r[k]) for k in ('callback_count', 'read_count', 'read_qpc', 'snapshot_qpc'))
+            values += (tuple(_uint(r[k]) for k in ('query_count', 'query_pages', 'query_accepted', 'query_qpc'))
+                       if version == 2 else (0, 0, 0, 0))
             current[key] = hook, values
-            name, old = previous.get(key, (hook, (0, 0, 0, 0)))
+            name, old = previous.get(key, (hook, (0,) * len(values)))
             delta = tuple(b-a for a, b in zip(old, values))
-            n, reads, ticks, elapsed = delta
-            if (name != hook or not values[0] or min(delta) < 0 or not n <= reads <= n*65536
-                    or ticks > elapsed or (not n and elapsed)):
+            n, reads, ticks, elapsed, batches, pages, accepted, query_ticks = delta
+            if (name != hook or not values[0] or min(delta) < 0 or reads > n*65536
+                    or reads + batches < n or batches > n or not 2*batches <= pages <= 51*batches
+                    or accepted > pages or (not batches and query_ticks) or (not reads and ticks)
+                    or ticks + query_ticks > elapsed or (not n and elapsed)):
                 return None
             counts[lane] = counts.get(lane, 0) + n
             if index and n:
-                sums = totals.setdefault((hook, tag[1]), [0]*4)
+                sums = totals.setdefault((hook, tag[1]), [0]*len(delta))
                 for i, value in enumerate(delta):
                     sums[i] += value
         if previous.keys() - current.keys():
@@ -242,11 +249,19 @@ def _system_read_cost(rows, points):
                 return None
         previous = current
     if totals:
-        return [dict(hook=hook, edge=edge, start=points[0][0], end=points[-1][0],
-                     snapshots=n, system_reads=reads,
-                     reads_per_snapshot=reads/n, read_us=ticks*1e6/hz, snapshot_us=elapsed*1e6/hz,
-                     instrumented_read_fraction=ticks/elapsed if elapsed else None)
-                for (hook, edge), (n, reads, ticks, elapsed) in sorted(totals.items())]
+        costs = []
+        for (hook, edge), values in sorted(totals.items()):
+            n, reads, ticks, elapsed, batches, pages, accepted, query_ticks = values
+            cost = dict(hook=hook, edge=edge, start=points[0][0], end=points[-1][0],
+                        snapshots=n, system_reads=reads, reads_per_snapshot=reads/n,
+                        read_us=ticks*1e6/hz, snapshot_us=elapsed*1e6/hz,
+                        instrumented_read_fraction=ticks/elapsed if elapsed else None)
+            if version == 2:
+                cost.update(queries=batches, requested_pages=pages, eligible_pages=accepted,
+                            query_us=query_ticks*1e6/hz,
+                            instrumented_system_fraction=(ticks+query_ticks)/elapsed if elapsed else None)
+            costs.append(cost)
+        return costs
 
 
 def measure(rows, start, end):

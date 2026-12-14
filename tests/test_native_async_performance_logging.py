@@ -342,6 +342,34 @@ def test_read_timer_is_a_separate_bounded_diagnostic():
         assert 'system_reads' not in clean(changed)['callback_timing']
 
 
+def test_query_diagnostics_round_trip_without_addresses_or_impossible_combinations():
+    raw = raw_async()
+    row = dict(lane=0, lane_generation=3, hook_id=0, hook='Buff.OnTakeDamage', edge='entry',
+               callback_count=2, read_count=0, read_qpc=0, snapshot_qpc=120,
+               query_count=2, query_pages=20, query_accepted=18, query_qpc=40, raw_pages='secret')
+    raw['callback_timing']['system_reads'] = dict(version=2, selection='xorshift_disjoint_1_in_64', samples=[row])
+    capture = clean(clean(raw))
+    timing = capture['callback_timing']
+    assert timing['samples'] == clean()['callback_timing']['samples']
+    assert 'secret' not in str(timing)
+    assert timing['system_reads']['version'] == 2
+    measured, = timing['system_reads']['samples']
+    assert measured == dict(thread_id=200, thread_birth='133700000000000001',
+                            **{k: v for k, v in row.items() if k != 'raw_pages'})
+    record = dict(schema=1, source='native_runtime', available=True, native=native(), async_capture=capture)
+    assert _performance_fields('native_performance_timing', record)['async_capture']['callback_timing'] == timing
+    wide = deepcopy(raw)
+    wide['callback_timing']['system_reads']['samples'][0]['query_pages'] = 102
+    assert clean(wide)['callback_timing']['system_reads']['samples'][0]['query_pages'] == 102
+    for bad in [dict(query_count=1), dict(query_count=3), dict(query_count=False), dict(query_pages=3),
+                dict(query_pages=103), dict(query_accepted=21), dict(query_qpc=121), dict(read_qpc=1),
+                dict(read_count=3, read_qpc=81), dict(query_pages=None),
+                dict(read_count=2, query_count=0, query_pages=0, query_accepted=0)]:
+        changed = deepcopy(raw)
+        changed['callback_timing']['system_reads']['samples'][0].update(bad)
+        assert 'system_reads' not in clean(changed)['callback_timing']
+
+
 def raw_async():
     return dict(version=1, reserved_ticket=20, processed_ticket=18, closed_ticket=18, published_ticket=16,
         desired_mode_epoch=1, published_mode_epoch=1, publication_ready=True, activity_generation=40,

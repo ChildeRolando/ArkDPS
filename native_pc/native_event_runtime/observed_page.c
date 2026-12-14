@@ -1,5 +1,5 @@
-/* A private exception scope for a single in-process read. The callback has
-   already read this page successfully, but its mapping could have changed.
+/* A private exception scope for a single in-process read. A successful read
+   or permission check in this callback cannot pin the page or its mapping.
    Do not install a process handler, retry faults or change page protection. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

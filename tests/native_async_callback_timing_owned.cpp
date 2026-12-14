@@ -27,6 +27,23 @@ int main(){
  separate.record(7,1,1,4);
  assert(!separate.snapshot(6)&&separate.snapshot(7)->callback_count==1);
  assert(!registry->system_cell(0,3,true).snapshot(7));
+ // A query can replace every first read. Include such snapshots in the
+ // denominator, preserve failure counts, reject impossible subtotals.
+ separate.record(8,0,0,8,1,4,4,2);
+ separate.record(8,3,1,7,1,3,0,5);
+ separate.record(8,1,4,5,1,2,1,2);
+ separate.record(8,1,0,5,1,3,4,1);
+ separate.record(8,1,0,5,1,52,0,1);
+ separate.record(8,0,1,5,1,2,1,1);
+ separate.record(8,1,0,5,0,0,0,1);
+ const auto batch=separate.snapshot(8);
+ assert(batch&&batch->callback_count==2&&batch->read_count==3&&batch->read_qpc==1&&batch->snapshot_qpc==15);
+ assert(batch->query_count==2&&batch->query_pages==7&&batch->query_accepted==4&&batch->query_qpc==7);
+ separate.record(8,0,0,8,1,51,51,2);
+ assert(separate.snapshot(8)->callback_count==3 && separate.snapshot(8)->query_pages==58);
+ separate.record(9,1,1,3);
+ const auto fresh=separate.snapshot(9);
+ assert(fresh&&!fresh->query_count&&!fresh->query_pages&&!fresh->query_accepted&&!fresh->query_qpc);
  unsigned selected=0,positions=0;
  for(unsigned i=0;i<100000;++i)if(registry->select(0)){++selected;positions|=1u<<(i%32);}
  assert(selected>500&&selected<1100 && (positions&(positions-1)));

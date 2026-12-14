@@ -63,6 +63,66 @@ int main() {
         p[0] = 55;
         assert(read(address, 1) && bytes[0] == 55);
     }
+    // Working-set queries are non-authoritative. Only current eligible
+    // pages may enter the guarded reader, and the result holds no bytes.
+    Context query{};
+    query.args_valid=3;
+    query.args[0]=address;query.args[1]=address+size;
+    ObservedPages batch{};
+    SystemReadTiming probe{};
+    batch.timing=&probe;
+    batch.prepare(nullptr,0,query,{3},false);
+    assert(probe.valid && probe.queries==1 && probe.pages==2);
+    assert(!batch.tags[((page+1)^((page+1)>>6))&63]);
+    assert(probe.accepted==1 && batch.tags[index]==page);
+    p[0]=83;
+    assert(ObservedPages::measured(&batch,address,bytes,1) && bytes[0]==83 && !probe.reads);
+    assert(VirtualProtect(p,size,PAGE_NOACCESS,&old));
+    assert(!ObservedPages::measured(&batch,address,bytes,1) && !batch.tags[index] && !probe.reads);
+    assert(!ObservedPages::measured(&batch,address,bytes,1) && probe.reads==1);
+    assert(VirtualProtect(p,size,PAGE_READWRITE,&old));
+    p[0]=27;
+    assert(VirtualProtect(p,size,PAGE_READONLY,&old));
+    query.entry_valid=1;
+    query.entry_refs[0]=address;
+    query.globals_valid=1;
+    query.globals[0]=address+size;
+    const std::uintptr_t opening[]={page,page+1};
+    batch={};batch.timing=&probe;
+    batch.prepare(nullptr,0,query,{1,true},true);
+    assert(batch.tags[index]==page && probe.queries==2);
+    assert(ObservedPages::measured(&batch,address,bytes,1) && bytes[0]==27 && probe.reads==1);
+    // Prior requests are predictions only. Guard reinstatement before
+    // the new callback must survive both a query and the failed first read.
+    PageRequests hints{};
+    RecordHeader h{};
+    hints.reset_if_changed(h,1,2);hints.remember(page);
+    assert(VirtualProtect(p,size,PAGE_READWRITE|PAGE_GUARD,&old));
+    batch={};batch.timing=&probe;batch.requests=&hints;
+    batch.prepare(opening,2,query,{},false);
+    assert(!batch.tags[index] && probe.queries==3 && probe.pages==7 && probe.accepted==2);
+    assert(!ObservedPages::measured(&batch,address,bytes,1) && probe.reads==2);
+    MEMORY_BASIC_INFORMATION guard{};
+    assert(VirtualQuery(p,&guard,sizeof guard) && guard.Protect==(PAGE_READWRITE|PAGE_GUARD));
+    assert(VirtualProtect(p,size,PAGE_READWRITE,&old));
+    p[0]=63;
+    assert(ObservedPages::measured(&batch,address,bytes,1) && bytes[0]==63 && probe.reads==3);
+    assert(hints.count==1); // The failed hint was re-read, never queued twice.
+    for(unsigned i=0;i<100;++i)hints.remember(page+i);
+    assert(hints.count==PageRequests::capacity && hints.replace<PageRequests::capacity);
+    for(unsigned i=0;i<hints.count;++i)for(unsigned j=0;j<i;++j)assert(hints.pages[i]!=hints.pages[j]);
+    hints.reset_if_changed(h,1,2);assert(hints.count==PageRequests::capacity);
+    hints.reset_if_changed(h,2,2);assert(!hints.count && !hints.replace);
+    hints.remember(page);h.hook_id=9;hints.reset_if_changed(h,2,2);assert(!hints.count);
+    hints.remember(page);h.mode_epoch=3;hints.reset_if_changed(h,2,2);assert(!hints.count);
+    hints.remember(page);hints.reset_if_changed(h,2,3);assert(!hints.count);
+    batch={};batch.timing=&probe;
+    batch.prepare(nullptr,25,query,{3},false);
+    batch.prepare(nullptr,1,query,{3},false);
+    batch.prepare(nullptr,0,query,{1},false);
+    query.args[1]=UINTPTR_MAX;
+    batch.prepare(nullptr,0,query,{3},false);
+    assert(!batch.tags[index] && probe.queries==3);
     assert(VirtualFree(p, 0, MEM_RELEASE));
     assert(!read(address, 32) && !point.tags[index]);
     assert(!read(address, 1));
@@ -71,6 +131,36 @@ int main() {
         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     assert(region);
     const auto left = reinterpret_cast<std::uintptr_t>(region);
+    // Offset arguments can cross a page. Ignore absent, null and overflowing
+    // roots and validate only the planned destination, including the last arg.
+    region[size]=31;
+    region[2*size]=77;
+    Context args{};
+    args.args[0]=left;args.args[1]=0;args.args[2]=UINTPTR_MAX-1;
+    args.args[4]=left+size-1;args.args[15]=left+size;
+    args.args_valid=0x8016;
+    DirectReads direct{0x8017};
+    direct.offsets[1]=65536;direct.offsets[2]=4;
+    direct.offsets[4]=1;direct.offsets[15]=size;
+    metered={};work={};metered.timing=&work;
+    metered.prepare(nullptr,0,args,direct,false);
+    assert(work.queries==1 && work.pages==2 && work.accepted==2);
+    assert(measured(left+size,1) && bytes[0]==31 && !work.reads);
+    assert(measured(left+size*2,1) && bytes[0]==77 && !work.reads);
+    assert(measured(left,1) && work.reads==1);
+    // A maximal query must stay bounded, even with all inputs present.
+    std::uintptr_t starts[24]{};
+    PageRequests full{};
+    for(unsigned i=0;i<24;++i) {
+        starts[i]=(left>>12)+i;
+        full.remember((left>>12)+i+48);
+    }
+    for(unsigned i=0;i<max_roots;++i)args.args[i]=left+(24+i)*size;
+    args.args_valid=0xffff;args.globals_valid=1;args.globals[0]=left+40*size;
+    metered={};work={};metered.timing=&work;metered.requests=&full;
+    metered.prepare(starts,24,args,{0xffff,true},false);
+    assert(work.queries==1 && work.pages==51 && work.accepted<=51);
+    assert(measured(left+71*size,1) && work.reads==1);
     const auto bucket = [](std::uintptr_t a){return ((a>>12)^(a>>18))&63;};
     auto right=left+size;
     while(right<left+128*size && bucket(right)!=bucket(left))right+=size;
@@ -82,6 +172,31 @@ int main() {
     assert(read(left,1)&&bytes[0]==7);
     assert(VirtualProtect(region,size,PAGE_NOACCESS,&old));
     assert(!read(left,1)&&!point.previous[bucket(left)]&&read(right,1));
+    assert(VirtualFree(region,0,MEM_RELEASE));
+    // A hot bucket can displace more pages than the side list holds.
+    // The eleventh page loses a tag, never a field or a protection check.
+    region=static_cast<unsigned char*>(VirtualAlloc(nullptr,12*64*size,
+        MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(region);
+    std::uintptr_t same[11]{};
+    unsigned count=0;
+    for(unsigned i=0;i<12*64 && count<11;++i) {
+        const auto at=reinterpret_cast<std::uintptr_t>(region+i*size);
+        if(count && bucket(at)!=bucket(same[0]))continue;
+        region[i*size]=static_cast<unsigned char>(count+1);
+        same[count++]=at;
+    }
+    assert(count==11);
+    metered={};work={};metered.timing=&work;
+    for(unsigned i=0;i<count;++i)assert(measured(same[i],1) && bytes[0]==i+1);
+    assert(work.reads==count && metered.used==8);
+    *reinterpret_cast<unsigned char*>(same[0])=93;
+    assert(measured(same[0],1) && bytes[0]==93 && work.reads==count);
+    assert(measured(same[8],1) && bytes[0]==9 && work.reads==count+1);
+    assert(VirtualProtect(reinterpret_cast<void*>(same[0]),size,PAGE_NOACCESS,&old));
+    assert(!measured(same[0],1) && work.reads==count+1 && !metered.extra(same[0]>>12));
+    assert(!measured(same[0],1) && work.reads==count+2);
+    assert(measured(same[1],1) && bytes[0]==2 && work.reads==count+2);
     assert(VirtualFree(region,0,MEM_RELEASE));
     // Owned entry frame with the return word and arguments in different
     // positions. Approve neither a second page nor a later entry by accident.

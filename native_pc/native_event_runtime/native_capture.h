@@ -76,6 +76,13 @@ struct HookCapturePlan {
     // Installation-owned immutable metadata. Never resized by capture.
     std::vector<std::uintptr_t> class_set_entries;
 };
+// First unconditional byte field for each direct argument, plus the clock.
+// These are offsets in the compiled plan, never addresses or read results.
+struct DirectReads {
+    std::uint16_t mask=0;
+    bool clock=false;
+    std::array<std::uint32_t,max_roots> offsets{};
+};
 struct Context {
     std::array<std::uintptr_t, max_roots> args{}, entry_refs{}, parent_refs{}, globals{}, checkpoint_refs{};
     std::uint16_t args_valid = 0, entry_valid = 0, parent_valid = 0, globals_valid = 0, checkpoint_valid = 0;

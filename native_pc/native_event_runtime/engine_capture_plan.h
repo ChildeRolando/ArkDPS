@@ -71,6 +71,7 @@ struct CompiledPlan {
         };
         std::array<std::array<Stage,3>,2> stages{};
         Range parents{};
+        std::array<DirectReads,2> direct_roots{};
         bool ready=false,recordable=false;
     } ordinary;
     std::unique_ptr<HookCapturePlan> plan=std::make_unique<HookCapturePlan>();
@@ -161,6 +162,15 @@ struct CompiledPlan {
             if(f.depth>3 || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16 || simple_source(f)))return;
             if(raw_profile || buff_identity_demand) {
                 if(f.id>=4096 || f.guard_id>=32)return;
+                if(f.kind==Kind::bytes && !f.depth && f.bytes && f.phase!=Phase::checkpoint) {
+                    auto& roots=ordinary.direct_roots[f.phase==Phase::leave];
+                    if(f.root==Root::global_slot && !f.root_index && !f.offset)roots.clock=true;
+                    if(f.root==(f.phase==Phase::entry?Root::arg:Root::entry_ref) && f.root_index<max_roots) {
+                        const unsigned bit=1u<<f.root_index;
+                        if(!(roots.mask&bit))roots.offsets[f.root_index]=f.offset;
+                        roots.mask|=bit;
+                    }
+                }
                 if(f.phase==Phase::checkpoint) {
                     if(f.root!=Root::parent_ref || f.root_index!=1)return;
                 }else if(f.root!=Root::arg && f.root!=Root::entry_ref && f.root!=Root::global_slot)return;
