@@ -36,17 +36,26 @@ def read_uint64(read, address):
     return struct.unpack('<Q', read(address, 8))[0]
 
 
-def expect_class(read, address, name, known):
-    klass = pointer(read_uint64(read, address))
+def object_prefix(read, address, name, known, size):
+    # One bounded prefix, as for level IDs. Never follow a payload reference
+    # until the class of this particular object has passed validation.
+    raw = read(address, size)
+    require(len(raw) == size, 'short_object_prefix')
+    klass = pointer(struct.unpack_from('<Q', raw)[0])
     if (klass, name) not in known:
         name_address = read_uint64(read, klass + CLASS_NAME)
         require(0x10000 <= name_address < (1 << 47), 'invalid_class_name_reference')
         require(read(name_address, len(name) + 1) == name + b'\0', 'unexpected_counter_class')
         known.add((klass, name))
+    return raw
 
 
-def checked_list(read, address, maximum):
-    header = read(address + LIST_HEADER, 16)
+def expect_class(read, address, name, known):
+    object_prefix(read, address, name, known, 8)
+
+
+def checked_list(read, address, maximum, name, known):
+    header = object_prefix(read, address, name, known, LIST_HEADER + 16)[LIST_HEADER:]
     items, count, _version = struct.unpack('<Qii', header)
     require(0 <= count <= maximum, 'counter_list_size')
     if count:
@@ -56,11 +65,12 @@ def checked_list(read, address, maximum):
 
 
 def read_actor_id(read, address, known):
-    expect_class(read, address, b'String', known)
-    length, = struct.unpack('<i', read(address + 0x10, 4))
+    header = object_prefix(read, address, b'String', known, 0x14)
+    length, = struct.unpack_from('<i', header, 0x10)
     require(1 <= length <= MAX_ACTOR_ID_UNITS, 'counter_id_length')
     try:
-        actor_id = read(address + 0x14, length * 2).decode('utf-16-le')
+        raw = read(address + 0x14, length * 2)
+        actor_id = raw.decode('utf-16-le')
     except UnicodeDecodeError:
         raise RowLayoutError('counter_id_encoding') from None
     require(ACTOR_ID.fullmatch(actor_id), 'counter_id_format')
@@ -68,12 +78,10 @@ def read_actor_id(read, address, known):
 
 
 def read_actor_output(read, address, known):
-    expect_class(read, address, b'CharAdvancedStats', known)
-    block = read(address + OUTPUT_DAMAGE, TYPED_OUTPUT - OUTPUT_DAMAGE + 8)
+    block = object_prefix(read, address, b'CharAdvancedStats', known, TYPED_OUTPUT + 8)[OUTPUT_DAMAGE:]
     raw, = struct.unpack_from('<f', block)
     totals = pointer(struct.unpack_from('<Q', block, TYPED_OUTPUT - OUTPUT_DAMAGE)[0])
-    expect_class(read, totals, b'List`1', known)
-    items, count, header = checked_list(read, totals, 6)
+    items, count, header = checked_list(read, totals, 6, b'List`1', known)
     require(count == 6, 'counter_damage_type_count')
     values = struct.unpack('<6f', read(items + ARRAY_DATA, 24))
     require(math.isfinite(raw) and abs(raw) <= 1e15, 'invalid_counter_total')
@@ -93,8 +101,7 @@ def capture_character_rows(read, context):
     stats = context['battle_stats']
     try:
         container = pointer(read_uint64(read, stats + ADVANCED_STATS))
-        expect_class(read, container, b'ListDict`2', known)
-        items, count, header = checked_list(read, container, MAX_ACTORS)
+        items, count, header = checked_list(read, container, MAX_ACTORS, b'ListDict`2', known)
         pairs = read(items + ARRAY_DATA, count * 16) if count else b''
         rows = {}
         for key, summary in struct.iter_unpack('<QQ', pairs):

@@ -70,6 +70,8 @@ def _capture_fields(read, context, *, event_identity_only=False, counters_outsid
             fields.update({key: None, f'{key}_status': 'not_requested',
                            f'{key}_reason': 'native_event_identity'})
             continue
+        if key == 'presence':
+            context = dict(context, compact_presence=True)
         try:
             fields.update(capture(read, context))
         except (ApiFailure, ResearchFailure) as error:
