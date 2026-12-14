@@ -163,10 +163,14 @@ struct PageRequests {
 #endif
 struct Lane {
     Lane() : Lane({8192,8*1024*1024},1) {}
-    Lane(CaptureQueue::Config capacity, std::uint32_t tag) : index(tag-1), spill_owner_tag(tag), queue(capacity) {}
+    Lane(CaptureQueue::Config capacity, std::uint32_t tag, std::atomic<DWORD>* table_slot=nullptr)
+        : index(tag-1), owner(table_slot?*table_slot:local_owner), spill_owner_tag(tag), queue(capacity) {}
     ~Lane() { if (worker_thread_handle) CloseHandle(worker_thread_handle); }
     const std::uint32_t index; // Fixed at construction, independent of spill-owner generations.
-    std::atomic<DWORD> owner{0};
+    // A standalone lane owns its own slot. In a pool this reference aliases
+    // the one atomic used for every claim, reset and lookup.
+    std::atomic<DWORD> local_owner{0};
+    std::atomic<DWORD>& owner;
     std::atomic<std::uint64_t> birth{0};
     std::atomic<unsigned> depth{0}, suppressed_depth{0}, generation{0};
     // Off-domain support thunks retain active/grace protection but reserve no
@@ -285,7 +289,7 @@ public:
     explicit CaptureLanes(Config config) : config_(config),spill_(config.spill) {
         for (std::size_t index=0;index<lane_count;++index) {
             auto& lane=lanes[index];
-            lane = std::make_unique<Lane>(config.lane_queue,static_cast<std::uint32_t>(index+1));
+            lane = std::make_unique<Lane>(config.lane_queue,static_cast<std::uint32_t>(index+1),&owner_ids[index]);
             // Members are already constructed; only touch existing zeroed
             // scratch/call storage, never overwrite atomic or queue internals.
             auto* scratch = reinterpret_cast<volatile unsigned char*>(lane->scratch.data());
@@ -378,8 +382,10 @@ public:
     // no authority. An orphan with the same TID makes ownership ambiguous.
     Lane* find_admitted_current() noexcept {
         const auto tid=GetCurrentThreadId();Lane* found=nullptr;
-        for(auto& lane:lanes) {
-            if(lane->owner.load(std::memory_order_acquire)!=tid||!lane->birth.load(std::memory_order_relaxed)
+        for(unsigned i=0;i<lane_count;++i) {
+            if(owner_id(i)!=tid)continue;
+            auto& lane=lanes[i];
+            if(!lane->birth.load(std::memory_order_relaxed)
                     ||!lane->depth.load(std::memory_order_acquire))continue;
             if(found)return nullptr;
             found=lane.get();
@@ -795,6 +801,14 @@ public:
     }
     QueueFailureSnapshot queue_failure_snapshot()const noexcept {
         return queue_failure_state_.load(std::memory_order_acquire)==2?queue_failure_:QueueFailureSnapshot{};
+    }
+private:
+    // All 16 TIDs fit in one cache line. Allocate this before the lanes so
+    // the backing slots also outlive their destructors. No shadow table.
+    alignas(64) std::array<std::atomic<DWORD>,lane_count> owner_ids{};
+public:
+    DWORD owner_id(unsigned index) const noexcept {
+        return owner_ids[index].load(std::memory_order_acquire);
     }
     std::array<std::unique_ptr<Lane>, lane_count> lanes;
     std::atomic<unsigned> failure{0};

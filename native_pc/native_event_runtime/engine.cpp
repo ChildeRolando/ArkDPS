@@ -474,7 +474,7 @@ public:
             || runtime.lanes->failure.load(std::memory_order_relaxed)) return;
         const auto tid=GetCurrentThreadId();
         for (unsigned i=0;i<arkdps::capture::lane_count;++i) {
-            if (runtime.lanes->lanes[i]->owner.load(std::memory_order_acquire)!=tid) continue;
+            if (runtime.lanes->owner_id(i)!=tid) continue;
 #ifdef ARKDPS_OBSERVED_PAGE_READ
             if(runtime.callback_timings.select(i,&system_draw_)){index_=i;start_=ticks_now();}
             else if(system_draw_)index_=i;

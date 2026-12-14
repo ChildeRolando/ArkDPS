@@ -284,6 +284,16 @@ static void owner_reset_and_admitted_identity(){
  auto& orphan=*lanes.lanes[1];orphan.owner=owner;orphan.birth=birth+1;orphan.depth=1;
  assert(!lanes.find_admitted_current());orphan.depth=0;assert(lanes.find_admitted_current()==lane);
  orphan.owner=0;orphan.birth=0;
+ for(unsigned index=1;index<lane_count;++index){
+  auto& other=*lanes.lanes[index];
+  assert(!lanes.owner_id(index));
+  other.owner=owner;other.depth=1;other.birth=0;
+  assert(lanes.owner_id(index)==owner && lanes.find_admitted_current()==lane);
+  other.birth=birth+index;
+  assert(!lanes.find_admitted_current());
+  other.depth=0;other.birth=0;other.owner=0;
+  assert(!lanes.owner_id(index) && lanes.find_admitted_current()==lane);
+ }
  assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lane->depth=0;
  lanes.enabled=true;assert(!lanes.reset_quiescent_owners()&&lane->owner==owner);lanes.enabled=false;
  initialize(*lane);assert(lanes.publish(*lane,header(*lane,1)));
