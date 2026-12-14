@@ -4,7 +4,8 @@
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),vm=require('node:vm');
 const assert=require('node:assert/strict'),math=require('./shield_native_branch_oracle');
 const traceFile=path.resolve(__dirname,'event_probe_shield_total_trace_fixture.js');
-let machinery=fs.readFileSync(traceFile,'utf8');
+// Multi-line fixture anchors must also match a Windows CRLF checkout.
+let machinery=fs.readFileSync(traceFile,'utf8').replace(/\r\n/g,'\n');
 const old="const oracle=require('./fixtures/atomic/shield-total-trace-native-metadata.json');";
 assert.equal(machinery.split(old).length,2);
 machinery=machinery.replace(old,"const oracle=require('./fixtures/atomic/shield-native-chain-metadata.json');");
@@ -16,7 +17,9 @@ machinery=machinery.replace('  const traceOracle=JSON.parse','  const totalGener
 const sourceLoad="let source=fs.readFileSync(filename,'utf8');";
 assert.equal(machinery.split(sourceLoad).length,2);
 machinery=machinery.replace(sourceLoad,sourceLoad+"\nsource=source.replace('return {totalClasses,totalArrayClass,totalSpecs,context','return {totalGenericDefinitions,totalClasses,totalArrayClass,totalSpecs,context');");
-machinery=machinery.replace('const k=totalClasses[row.key];\n   const old=classes.indexOf(k);','const k=totalGenericDefinitions.get(row.key)??totalClasses[row.key];\n   const old=classes.indexOf(k);');
+const definitionLookup='const k=totalClasses[row.key];\n   const old=classes.indexOf(k);';
+assert.equal(machinery.split(definitionLookup).length,2,'Unique fixture class definition lookup');
+machinery=machinery.replace(definitionLookup,'const k=totalGenericDefinitions.get(row.key)??totalClasses[row.key];\n   const old=classes.indexOf(k);');
 const fieldLine="   for(const field of row.fields)totalField(k,field.name,Number(field.offset),field.name.includes('__Hotfix'));";
 assert.equal(machinery.split(fieldLine).length,2);
 machinery=machinery.replace(fieldLine,`

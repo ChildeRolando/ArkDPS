@@ -14,13 +14,15 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       ARKDPS_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.ARKDPS_CANDIDATE_SHA }}
+          # The ledger replay compares the candidate with a pinned ancestor via git show.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10.10'
