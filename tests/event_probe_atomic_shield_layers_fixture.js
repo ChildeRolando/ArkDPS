@@ -5,8 +5,8 @@ const vm=require('node:vm'),assert=require('node:assert/strict'),fs=require('nod
 const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 const fixed=n=>BigInt(Math.round(n*4294967296));
 
-function installOwnedShield(f,actors,{missingUid=false}={}){
- const base=require('./interleaved_parent_owned_callbacks.js').install(f,actors,{hpWriters:true});
+function installOwnedShield(f,actors,{missingUid=false,finishWitnesses=false}={}){
+ const base=require('./interleaved_parent_owned_callbacks.js').install(f,actors,{hpWriters:true,finishWitnesses});
  const c=f.context,metadata=vm.runInContext('nativeCaptureMetadata',c);
  const held=require('./native_pc_owned_field_fixture.js').ownedFields(f,metadata,{reuseBridge:true});
  const graph=vm.runInContext('interleavedScope',c),original=f.callback,entries=new WeakMap(),buffs=new Map(),complete=[];

@@ -697,7 +697,10 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
     # tuple (HP/nested/coalesce) keeps its exact shape. Main HP is a distinct
     # capability, not an upgrade of diagnostic context into money.
     from native_pc.internal_entry import (atomic_ledger_wire, atomic_hp_main, atomic_nominal_result,
-                                         atomic_shield_total, atomic_diagnostics, atomic_support_batch)
+                                         atomic_shield_total, atomic_diagnostics, atomic_support_batch,
+                                         atomic_hit_evidence)
+    if atomic_hit_evidence(root):
+        source = 'globalThis.arkdpsAtomicHitEvidence = true;\n' + source
     support_batch = atomic_support_batch(root)
     if support_batch is not None:
         source = 'globalThis.arkdpsAtomicSupportBatch = ' + json.dumps(

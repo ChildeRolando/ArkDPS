@@ -491,8 +491,9 @@ class PanelSourceRow:
                 return None
             if category is Category.DAMAGE and self.settled_damage is not None:
                 certificate = 'complete' if effective else 'observed_damage_complete'
-                window = self.settled_damage.get('observed_damage_window')
-                if (self.settled_damage.get(certificate) is not True
+                status = _effective_status(self.settled_damage) if effective else self.settled_damage
+                window = status.get('window', self.settled_damage.get('observed_damage_window'))
+                if (status.get(certificate) is not True
                         or not isinstance(window, (tuple, list))
                         or tuple(window) != self.lifecycle_presence_window):
                     return None
@@ -509,7 +510,8 @@ class PanelSourceRow:
         if category is Category.DAMAGE and self.settled_damage is not None and (effective or self.damage is None):
             certificate = ('complete' if effective else 'observed_damage_complete'
                            if self.event_only_projection else 'observed_boss_damage_complete')
-            if self.settled_damage.get(certificate) is not True:
+            status = _effective_status(self.settled_damage) if effective else self.settled_damage
+            if status.get(certificate) is not True:
                 return None
         elif not self.counter_complete or not self.source_complete:
             # A retained cumulative value may end before the presence integral.
@@ -586,6 +588,17 @@ def _settled_damage(row: Mapping) -> Mapping | None:
     return lane if isinstance(lane, Mapping) else None
 
 
+def _effective_status(lane: Mapping) -> Mapping:
+    # Older summaries have only whole-hit coverage. Never reconstruct a
+    # stronger claim from amounts, non-empty layers or a known overkill.
+    status = lane.get('effective_evidence')
+    return status if isinstance(status, Mapping) else lane
+
+
+def _damage_reason(lane: Mapping, effective: bool):
+    return (_effective_status(lane) if effective else lane).get('reason')
+
+
 def panel_statistics(config: PanelConfig, result: Mapping, *, history: bool = False) -> Mapping:
     """Select the panel's target scope before rendering or building details."""
     if not config.boss_scope:
@@ -603,10 +616,12 @@ def panel_statistics(config: PanelConfig, result: Mapping, *, history: bool = Fa
             lane = _settled_damage(scoped) if isinstance(scoped, Mapping) else None
             # The legacy boss projection may use a different aggregate than
             # the verified hit lane. Use only the latter for this target scope.
+            effective_complete = lane is not None and _effective_status(lane).get('complete') is True
             scoped = {'settled_damage': lane or {},
-                      'event_coverage_complete': lane is not None and lane.get('complete') is True,
-                      'counter_snapshot_complete': lane is not None and lane.get(
-                          'complete' if config.effective_only else 'observed_boss_damage_complete') is True}
+                      'event_coverage_complete': effective_complete if config.effective_only else (
+                          lane is not None and lane.get('complete') is True),
+                      'counter_snapshot_complete': effective_complete if config.effective_only else (
+                          lane is not None and lane.get('observed_boss_damage_complete') is True)}
         elif mismatch:
             scoped = {'damage_scope_reason': mismatch, 'overkill_unknown_reason': mismatch}
         elif not isinstance(scoped, Mapping):
@@ -641,13 +656,13 @@ def panel_statistics(config: PanelConfig, result: Mapping, *, history: bool = Fa
     if lanes:
         settled_key = 'effective_damage' if config.effective_only else 'observed_boss_damage'
         complete_key = 'complete' if config.effective_only else 'observed_boss_damage_complete'
+        statuses = [_effective_status(lane) for lane in lanes] if config.effective_only else lanes
         available = any(_finite(value := lane.get(settled_key)) and
-                        (value > 0 or value == 0 and lane.get(complete_key) is True) for lane in lanes)
-        if available:
-            reason = next((lane['reason'] for lane in lanes if lane.get('reason')), '')
-        else:
-            reason = next((lane['reason'] for lane in lanes if lane.get('reason')),
-                          '尚未核实首领有效伤害' if config.effective_only else '尚未核实首领结算总伤')
+                        (value > 0 or value == 0 and status.get(complete_key) is True)
+                        for lane, status in zip(lanes, statuses))
+        reason = next((status['reason'] for status in statuses if status.get('reason')), '')
+        if not available and not reason:
+            reason = '尚未核实首领有效伤害' if config.effective_only else '尚未核实首领结算总伤'
     elif not available:
         reason = unavailable_reason
     return {
@@ -1091,7 +1106,7 @@ def _segments(row: PanelSourceRow, ranking: Ranking,
         segments.append(segment)
     complete = abs(known - total) <= max(0.01, total * 1e-6)
     if effective and row.settled_damage is not None:
-        complete &= row.settled_damage.get('complete') is True
+        complete &= _effective_status(row.settled_damage).get('complete') is True
     elif effective and not row.overkill_type_complete and row.partial_damage.get('effective_damage_by_type'):
         complete = False
     if not effective and row.damage is None:
@@ -1101,7 +1116,7 @@ def _segments(row: PanelSourceRow, ranking: Ranking,
 
 def _rate_display(row: PanelSourceRow, category: Category, rate: float | None,
                   available: bool, *, engagement: bool = True,
-                  full_cycle: bool = False,
+                  full_cycle: bool = False, effective: bool = False,
                   number_units: str = DEFAULT_NUMBER_UNITS) -> tuple[str, str, str]:
     """Classify one row's rate column without inventing a value."""
     if category is Category.DAMAGE and row.event_damage_unknown:
@@ -1123,6 +1138,9 @@ def _rate_display(row: PanelSourceRow, category: Category, rate: float | None,
                  if settled is not None else row.event_complete and observed == 0 and active == 0)
     if available and no_events:
         return 'no_engagement', '无接敌', '已覆盖区间内未观察到接敌事件（可靠零）'
+    if (available and effective and settled is not None and 'effective_evidence' in settled
+            and _effective_status(settled).get('complete') is True and settled.get('active_effective_damage') == 0):
+        return 'unknown', '—', '接敌时间不足，暂时无法计算每秒伤害'
     if available:
         return 'unknown', '—', '该干员事件覆盖不完整，接敌数据未知'
     return 'unavailable', '—', '接敌数据不可用：需要事件观察（不以 0 或墙钟替代）'
@@ -1145,12 +1163,12 @@ def detail_rates(rows: Iterable[PanelSourceRow],
         for kind, category in (('damage', Category.DAMAGE), ('healing', Category.HEALING)):
             raw = row.rate(category, RateBasis.ENGAGEMENT, effective=effective)
             state, text, note = _rate_display(
-                row, category, raw if _finite(raw) else None, available,
+                row, category, raw if _finite(raw) else None, available, effective=effective,
                 number_units=number_units)
             if category is Category.DAMAGE and row.damage_scope_reason:
                 note = row.damage_scope_reason
             if category is Category.DAMAGE and row.settled_damage is not None:
-                note = row.settled_damage.get('reason') or note
+                note = _damage_reason(row.settled_damage, effective) or note
             kinds[kind] = {'state': state, 'text': text, 'note': note, 'value': raw}
         result[row.owner_id] = kinds
     return result
@@ -1235,8 +1253,9 @@ def _settled_coverage(row: PanelSourceRow, coverage: dict) -> dict:
     lane = row.settled_damage
     if lane is None:
         return coverage
-    complete = lane.get('complete') is True
-    reason = lane.get('reason') or '仅统计已核实的命中'
+    status = _effective_status(lane)
+    complete = status.get('complete') is True
+    reason = status.get('reason') or '仅统计已核实的命中'
     if row.event_only_projection:
         for key, certificate in (('observed_damage', 'observed_damage_complete'),
                                  ('observed_recent_damage', 'observed_recent_damage_complete')):
@@ -1246,14 +1265,14 @@ def _settled_coverage(row: PanelSourceRow, coverage: dict) -> dict:
     effective = _effective_damage(row)
     hits = lane.get('observed_hits')
     has_hits = type(hits) is int and hits > 0
-    unverified = lane.get('unverified_hits')
+    unverified = status.get('unverified_hits')
     settled_hits_verified = has_hits and type(unverified) is int and unverified == 0
     for key in ('effective_damage', 'recent_effective_damage', 'engagement_effective_damage',
                 'effective_damage_by_type', 'engagement', 'skill_damage', 'skill_effective_damage', 'mitigation'):
         coverage.pop(key, None)
 
     def mark(key, share_key=None, *, basis=None, reason=reason, scope_only=False):
-        share = lane.get(share_key) if share_key else None
+        share = (status if share_key == 'unverified_share' else lane).get(share_key) if share_key else None
         if scope_only or not _finite(share) or not 0 <= share <= 1:
             share = basis = None
         item = coverage[key] = dict(failed_share=share, basis=basis, reason=reason)
@@ -1275,7 +1294,7 @@ def _settled_coverage(row: PanelSourceRow, coverage: dict) -> dict:
     if not row.settled_recent_complete() and _valid_window(row.effective_recent_window()) and _finite(row.effective_recent()):
         mark('recent_effective_damage', 'recent_effective_damage_unverified_share',
              basis='近 5 秒可对账的伤害命中数', scope_only=settled_hits_verified)
-    if lane.get('engagement_damage_complete', complete) is not True and _finite(row.engagement(Category.DAMAGE)):
+    if lane.get('engagement_damage_complete', lane.get('complete')) is not True and _finite(row.engagement(Category.DAMAGE)):
         mark('engagement', 'engagement_damage_unverified_share', basis='可对账的伤害命中数',
              scope_only=has_hits and type(lane.get('nominal_hits')) is int and lane['nominal_hits'] == hits)
     if typed and (not complete or exceeds_native_damage(effective, sum(typed.values()))):
@@ -1389,8 +1408,8 @@ def _owner_detail(row: PanelSourceRow, *, rate_reason: str) -> dict:
                 overkill_unverified_share=lane.get('overkill_unverified_share'),
                 recent_overkill_damage=None)
         detail['engagement_damage'] = row.engagement(Category.DAMAGE)
-        if _effective_damage(row) is None and lane.get('reason'):
-            detail['effective_damage_reason'] = lane['reason']
+        if _effective_damage(row) is None and _effective_status(lane).get('reason'):
+            detail['effective_damage_reason'] = _effective_status(lane)['reason']
         for suffix in ('', '_effective'):
             complete_key = 'skill_split' + suffix + '_complete'
             split = lane.get(complete_key) is True
@@ -1403,7 +1422,7 @@ def _owner_detail(row: PanelSourceRow, *, rate_reason: str) -> dict:
                 # A skill-state failure and a stream gap are independent.
                 # Keep both; a generic gap must not hide the specific failure.
                 reason = ('；'.join(dict.fromkeys(value for value in
-                    (lane.get('skill_split_reason'), lane.get('reason')) if value))
+                    (lane.get('skill_split_reason'), _damage_reason(lane, bool(suffix))) if value))
                     or row.damage_scope_reason or row.skill_split_reason)
                 if reason or lane.get('observed_hits'):
                     detail['skill_split' + suffix + '_reason'] = reason or '部分命中缺少技能窗口证据'
@@ -1620,13 +1639,14 @@ def render_panel(config: PanelConfig,
             no_events = (row.settled_damage.get('complete') is True
                          and row.settled_damage.get('observed_hits') == 0)
             if effective:
-                return row.settled_damage.get('complete') is True and (row.effective_observed() is not None or no_events)
+                return (_effective_status(row.settled_damage).get('complete') is True
+                        and (row.effective_observed() is not None or no_events))
             return (row.settled_damage.get('engagement_damage_complete', row.settled_damage.get('complete')) is True
                     and (row.engagement(category) is not None or no_events))
         if effective and row.settled_damage is not None:
             if recent or basis is RateBasis.RECENT_5S:
                 return row.settled_recent_complete() and row.effective_recent() is not None
-            if row.settled_damage.get('complete') is not True:
+            if _effective_status(row.settled_damage).get('complete') is not True:
                 return False
             if basis is RateBasis.FULL_CYCLE:
                 return row.full_cycle(category, effective=True) is not None
@@ -1667,13 +1687,13 @@ def render_panel(config: PanelConfig,
             rate = None
         state, text, note = (
             ('unsupported', '', '') if not rate_supported else
-            _rate_display(row, category, rate, rate_available,
+            _rate_display(row, category, rate, rate_available, effective=effective,
                           engagement=config.rate_basis is RateBasis.ENGAGEMENT,
                           full_cycle=config.rate_basis is RateBasis.FULL_CYCLE,
                           number_units=number_units))
         if rate is None and category is Category.DAMAGE:
             if effective or config.rate_basis is RateBasis.ENGAGEMENT:
-                note = (row.settled_damage.get('reason') if row.settled_damage is not None else None) or row.damage_scope_reason or (
+                note = (_damage_reason(row.settled_damage, effective) if row.settled_damage is not None else None) or row.damage_scope_reason or (
                     row.partial_damage.get('recent_damage_scope_reason')
                     if effective and config.rate_basis is RateBasis.RECENT_5S else None) or note
         return rate, state, text, note

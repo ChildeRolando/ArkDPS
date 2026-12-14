@@ -11,7 +11,7 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheck
  Object.assign(classes,{Character:f.character.toString(),BObject:f.bObject.toString(),Enemy:f.enemyClass.toString(),BattleController:f.controllerClass.toString()});
  for(const actor of actors)f.write(actor.add(0x148).readPointer(),f.ptr(classes.String));
  const layout=vm.runInContext('({character_data_offset:characterDataOffset,enemy_tile_offset:enemyTileOffset})',c);
- const h=ownedFields(f,{...layout,clock:vm.runInContext('clock',c),string_class:classes.String,
+ const h=ownedFields(f,{...layout,source_reference:vm.runInContext('nativeSourceReferenceMetadata',c),clock:vm.runInContext('clock',c),string_class:classes.String,
   atomic_shield_copy:vm.runInContext('atomicHpMain&&atomicShieldCopyMethod!==null',c),
   skill_offsets:vm.runInContext('({...skillF})',c),immutable_class_parents:true,classes});
  const graph=vm.runInContext('const interleavedScope=nativeCaptureScopeGraph(nativeAutoCache,nativeAutoStage,clock,700);nativeCaptureScopes.set(700,interleavedScope);interleavedScope;',c);

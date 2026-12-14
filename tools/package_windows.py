@@ -343,7 +343,8 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
 
 def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False, expected_atomic_hp_main=False,
                                 expected_atomic_nominal_result=False, expected_atomic_shield_total=False,
-                                expected_atomic_diagnostics=False, expected_atomic_support_batch=None):
+                                expected_atomic_diagnostics=False, expected_atomic_support_batch=None,
+                                expected_atomic_hit_evidence=False):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
@@ -360,6 +361,10 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
     if expected_atomic_nominal_result:
         script += ('from native_pc.internal_entry import atomic_nominal_result\n'
                    'assert atomic_nominal_result(Path.cwd() / "collector") is True\n')
+    if expected_atomic_hit_evidence:
+        script += ('from native_pc.internal_entry import atomic_hit_evidence, atomic_shield_total\n'
+                   'assert atomic_hit_evidence(Path.cwd() / "collector") is True\n'
+                   'assert atomic_shield_total(Path.cwd() / "collector") is False\n')
     if expected_atomic_shield_total:
         script += ('from native_pc.internal_entry import atomic_shield_total\n'
                    'assert atomic_shield_total(Path.cwd() / "collector") is True\n')
@@ -396,6 +401,8 @@ def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=
         receipt['atomic_nominal_result'] = True
     if expected_atomic_shield_total:
         receipt['atomic_shield_total'] = True
+    if expected_atomic_hit_evidence:
+        receipt['atomic_hit_evidence'] = True
     if expected_atomic_diagnostics:
         receipt['atomic_diagnostics'] = True
     if expected_atomic_support_batch is not None:
@@ -533,7 +540,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
           atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
-          atomic_diagnostics=False, atomic_support_batch=None,
+          atomic_diagnostics=False, atomic_support_batch=None, atomic_hit_evidence=False,
           dev_label=None, test_release_notes=False, game_assets_candidate=None):
     release_notes.version_key(version)
     if dev_label is not None and (not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label)):
@@ -544,6 +551,12 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('atomic diagnostics must be a boolean')
     if atomic_diagnostics and (atomic_shield_total is not True or dev_label is None):
         raise ValueError('atomic diagnostics require atomic shield total mode and a labeled development build')
+    if type(atomic_hit_evidence) is not bool:
+        raise ValueError('atomic hit evidence must be boolean')
+    if atomic_hit_evidence and (atomic_hp_main is not True or atomic_nominal_result is not True
+                                or dev_label is None or atomic_shield_total is not False
+                                or atomic_diagnostics is not False or atomic_support_batch is not None):
+        raise ValueError('atomic hit evidence requires an exclusive labeled HP core development build')
     if type(atomic_nominal_result) is not bool:
         raise ValueError('atomic nominal result must be a boolean')
     if atomic_nominal_result and (atomic_hp_main is not True or dev_label is None):
@@ -776,13 +789,20 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
             '确认可用后退出游戏，再退出 ArkDPS。\n')
     if atomic_hp_main:
-        readme += (f'\nAtomic ledger v8 development preview (capability {6 if atomic_shield_total else 5 if atomic_nominal_result else 4})\n'
+        readme += (f'\nAtomic ledger v8 development preview (capability {7 if atomic_hit_evidence else 6 if atomic_shield_total else 5 if atomic_nominal_result else 4})\n'
             'Canonical root commits resolve independently proved components at the original hit sequence. Raw events stay immutable.\n'
             'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
             'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
             'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
             'Keep captures and history for comparison.\n')
-        if atomic_nominal_result and not atomic_shield_total:
+        if atomic_hit_evidence:
+            readme = (f'ArkDPS {display_version} · Windows x64\n\n'
+                      '本包用于 PC 官服 ArkPie 伤害账本验收。若随包附有复测启动器，请用启动器打开并保留预设。\n'
+                      '观察有效伤害一栏。破盾时的生命上限变化和击杀时的追加效果都按本击证据核对。\n'
+                      '证据不足的项目仍会显示星号。若出现明显卡顿或统计停更，可提前结束。\n'
+                      '请保留采集记录、帧率和战绩。本包不自动更新，无需迁移旧运行目录。\n'
+                      'Atomic ledger v8 development preview (capability 7)\n')
+        elif atomic_nominal_result and not atomic_shield_total:
             readme = (f'ArkDPS {display_version} · Windows x64\n\n'
                       '本包用于 PC 官服 ArkPie 伤害账本验收。请先正常退出旧版 ArkDPS 和游戏。\n'
                       '双击 ArkDPS.Desktop.exe，再启动游戏。使用 ArkPie 并开启事件观察，保持调试和性能诊断关闭。\n'
@@ -841,6 +861,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         manifest[ATOMIC_NOMINAL_RESULT_KEY] = True
         if not atomic_shield_total:
             manifest[ATOMIC_HP_CORE_KEY] = True
+    if atomic_hit_evidence:
+        from native_pc.internal_entry import ATOMIC_HIT_EVIDENCE_KEY
+        manifest[ATOMIC_HIT_EVIDENCE_KEY] = True
     if atomic_shield_total:
         from native_pc.internal_entry import ATOMIC_SHIELD_TOTAL_KEY
         manifest[ATOMIC_SHIELD_TOTAL_KEY] = True
@@ -923,6 +946,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                     atomic_options['expected_atomic_hp_main'] = True
                 if atomic_nominal_result:
                     atomic_options['expected_atomic_nominal_result'] = True
+                if atomic_hit_evidence:
+                    atomic_options['expected_atomic_hit_evidence'] = True
                 if atomic_shield_total:
                     atomic_options['expected_atomic_shield_total'] = True
                 if atomic_diagnostics:
@@ -1015,6 +1040,8 @@ def main():
                         help='development-only v8 independent ledger components; requires --dev-label')
     parser.add_argument('--atomic-nominal-result', action='store_true',
                         help='development-only formula nominal proof; requires --atomic-hp-main and --dev-label')
+    parser.add_argument('--atomic-hit-evidence', action='store_true',
+                        help='development-only PC per-hit evidence on the HP core profile')
     parser.add_argument('--atomic-shield-total', action='store_true',
                         help='development-only complete shield proof; requires --atomic-nominal-result, --atomic-hp-main and --dev-label')
     parser.add_argument('--atomic-diagnostics', action='store_true',
@@ -1036,6 +1063,7 @@ def main():
           game_assets_candidate=args.game_assets_candidate,
           atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
           **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
+          **({'atomic_hit_evidence': True} if args.atomic_hit_evidence else {}),
           **({'atomic_shield_total': True} if args.atomic_shield_total else {}),
           **({'atomic_diagnostics': True} if args.atomic_diagnostics else {}),
           **({'atomic_support_batch': read_atomic_support_batch(args.atomic_support_batch)}

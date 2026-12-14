@@ -35,7 +35,8 @@ def test_batch_startup_note_survives_debug_off_and_remains_bounded(tmp_path):
     assert actual == {k:v for k,v in note.items()if k not in ('private_pointer','selected_names')}, actual
 
 
-def test_hp_contact_rejects_opening_or_old_capabilities_and_works_without_debug(tmp_path):
+@pytest.mark.parametrize('selected', [5, 7])
+def test_hp_contact_rejects_opening_or_old_capabilities_and_works_without_debug(tmp_path, selected):
     from battle_lifecycle import BattleObservation
 
     mark = dict(partial_damage_version=8, atomic_hp_settlement_version=5, atomic_source_reference_ready=True)
@@ -44,12 +45,12 @@ def test_hp_contact_rejects_opening_or_old_capabilities_and_works_without_debug(
         return BattleObservation('owned', 12, 2, 'sample', sample={**sample, **changes}, events={'after': mark})
     for invalid in (None, False, True, 0, -1, float('inf'), float('nan'), '1'):
         assert desktop_bridge._atomic_hp_contact(observed(sum_damage=invalid)) is None
-    for capability in (4, 6, None):
+    for capability in (4, 6, 8, 7., True, None):
         mark['atomic_hp_settlement_version'] = capability
         assert desktop_bridge._atomic_hp_contact(observed()) is None
-    mark['atomic_hp_settlement_version'] = 5
+    mark['atomic_hp_settlement_version'] = selected
     note = desktop_bridge._atomic_hp_contact(observed())
-    assert note == dict(frame=534, observed_at_ms=1796294207940, generation=2, capability=5,
+    assert note == dict(frame=534, observed_at_ms=1796294207940, generation=2, capability=selected,
                         source_reference_ready=True)
     with DesktopCaptureJournal(tmp_path, encoder=lambda data:data, warn=pytest.fail, debug_mode=False) as journal:
         journal.write('atomic_hp_contact', dict(note, rows=['unrelated']))

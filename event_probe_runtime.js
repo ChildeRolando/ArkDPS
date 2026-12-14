@@ -17,6 +17,8 @@ const atomicShieldTotal=atomicNominalResult&&globalThis.arkdpsAtomicShieldTotal=
 // shield graph. Keep the existing protocol and the old shadow-only modes.
 const atomicHpCore=atomicNominalResult&&!atomicShieldTotal&&globalThis.arkdpsNativeAsyncCapture===true&&
  probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64';
+const atomicHitEvidence=atomicHpCore&&globalThis.arkdpsAtomicHitEvidence===true;
+const atomicCommitVersion=atomicHitEvidence?7:atomicShieldTotal?6:atomicNominalResult?5:4;
 // Diagnostic reads and detached witnesses have an independent private-build opt-in.
 const atomicDiagnostics=atomicShieldTotal&&globalThis.arkdpsAtomicDiagnostics===true;
 // Version1 is the paired observer/extra-argument mechanical capability.
@@ -118,16 +120,18 @@ let atomicShieldTraceUnadmitted=null;
 let atomicSourceEndpointSamples=0,atomicSourceEndpointDropped=0;
 let atomicSourceReferenceClasses=null;
 function atomicSourceReferenceEnabled(){return atomicHpCore||atomicShieldTotal&&probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64';}
-function atomicReadSourceReference(modifier){
+function atomicReadSourceReference(modifier,includeHit=false){
  const unavailable={status:'unavailable',reason:'source_evidence_unavailable',check:'unconfigured',candidate:null,cached:null,fresh:null,nativePresent:null};
  if(!atomicSourceReferenceEnabled())return null;
  if(!atomicSourceReferenceClasses)return unavailable;
  const pair=atomicHpCore&&!traceHpContext&&typeof __arkdpsOwnedSourceReference==='function'
-  ?__arkdpsOwnedSourceReference(modifier,atomicSourceReferenceClasses.Modifier):null;
+  ?__arkdpsOwnedSourceReference(modifier,atomicSourceReferenceClasses.Modifier,includeHit):null;
  if(pair)return __arkdpsReplayPoint('total.source_reference',()=>{
   if(!immutableClassLineage(pair.klass).some(item=>item.equals(atomicSourceReferenceClasses.Entity)))return {...unavailable,check:'lineage_unavailable'};
-  return {status:'valid',reason:null,check:'valid',candidate:pair.candidate,cached:pair.cached,fresh:pair.fresh,
+  const value={status:'valid',reason:null,check:'valid',candidate:pair.candidate,cached:pair.cached,fresh:pair.fresh,
           nativePresent:true,nativeObject:pair.nativeObject,klass:pair.klass};
+  if(includeHit)value.hitAccumulator=pair.hitAccumulator;
+  return value;
  });
  const gate=probeAdapter.captureAuthorityRead?.('total.source_getter',()=>atomicSourceReferenceClasses.Modifier.add(0xb8).readPointer().add(0xe8).readPointer().isNull());
  if(!gate?.available)return {...unavailable,check:'getter_unavailable'};
@@ -143,7 +147,9 @@ function atomicReadSourceReference(modifier){
  });return held?.available?held.value:{...unavailable,check:'reference_unavailable'};
 }
 function atomicUseSourceReference(call,modifier){
- const reference=atomicReadSourceReference(modifier);if(!reference)return false;
+ const reference=atomicReadSourceReference(modifier,atomicHitEvidence&&
+  (call.name==='Entity.ApplyModifier'||call.name==='Unit.OnTakeDamage'));
+ if(!reference)return false;
  call.atomicSourceReference=reference;call.sourceReferenceUnknown=reference.status!=='valid';
  call.nativeModifierSource=reference.candidate;call.nativeSourceInstanceUid=reference.status==='valid'?reference.fresh:null;
  call.nativeSourceNull=reference.status==='invalid';
@@ -177,7 +183,9 @@ function atomicCloseHpSource(call){
  const owner=call.tracksModifier?call:call.atomicSourceOwner;
  if(!owner||owner.atomicSourceReference?.status!=='valid')return;
  try{
-  const closing=atomicReadSourceReference(call.mod);
+  const hitEdge=atomicHitEvidence&&(call.name==='Entity.ApplyModifier'||call.name==='Unit.OnTakeDamage');
+  const closing=atomicReadSourceReference(call.mod,hitEdge);
+  if(hitEdge)call.hitAccumulatorClose=closing?.hitAccumulator;
   atomicCheckHpSource(owner,closing);
   // OnTakeDamage owns only the reference on leave. Apply and output
   // also own the entity ID and roster UID, distinct from the instance UID.
@@ -2693,6 +2701,7 @@ function resetDamageSettlementScope(){
  if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('settlement_scope_changed');
  damageSettlementClock=null;
  damageSettlementScope++;
+ if(atomicHitEvidence)hitReferenceSamples=newHitReferenceSamples();
  // Atomic root transactions are keyed by the settlement scope; a new round
  // must not inherit an open ledger from the previous one.
  if(atomicHpMain&&atomicHpPendingFrames>0)fatal='atomic HP scope reset before root commit';
@@ -3761,6 +3770,12 @@ function atomicCompleteHpWriter(write,end,hp,thread,lifecycle=null){
  }else atomicHpWrite(write.key,write.hpBefore,hp,thread);
  write.atomicCompleted=true;
  ledger.completedHpWriters++;
+ if(atomicHitEvidence&&ledger.adjustment&&write.maxHpBefore===null&&!lifecycle){
+  const prior=ledger.adjustment;
+  if(ledger.completedHpWriters===prior.count+1&&write.atomicOwnerId===prior.owner&&write.uid===prior.uid&&
+     prior.epoch===ledger.componentActivityEpoch&&write.hpBefore===prior.after&&hp>0&&hp<write.hpBefore)
+   prior.damageClose=hp;
+ }
  if(lifecycle==='finish')ledger.terminalHpWriters++;
  if(lifecycle==='fake_death')ledger.fakeDeathHpWriters++;
 }
@@ -3883,6 +3898,14 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
   }
   tx.frames.set(frame.frameId,frame);
   tx.stack.push(frame);scope.atomicFrameId=frame.frameId;
+  if(atomicHitEvidence){
+   if(!frame.parentFrameId)hitReferenceOpen(frame);
+   else{
+    const rootFrame=tx.stack[0],ref=rootFrame.scope.hitReference;
+    if(ref&&!ref.firstChild)ref.firstChild={sequence,unit_returned:rootFrame.scope.targetHit?.commit?.returned===true,
+     finish_sequence:rootFrame.componentFinish?.finishSequence??null,same_target:rootFrame.targetId===frame.targetId};
+   }
+  }
   atomicShieldTotalOpen(frame);
   atomicShieldTraceOpen(frame,tx);
  }catch(e){/* Atomic attribution never blocks the existing settlement path. */}
@@ -3940,6 +3963,164 @@ function atomicOutputPendingFrame(owner,output,target,identity,type,when){
 }
 // Read each invocation's borrowed pointers only at its own return. The root
 // later publishes detached scalars and rechecks shared layer invalidations.
+// Keep the detached checkpoints of existing calls. The optional log is
+// diagnostic only. It cannot supply any of the following business facts.
+// Bounded separate lanes keep the opening controls from crowding out a
+// later problem. Sampling limits apply only to the optional comparison log.
+function newHitReferenceSamples(){return {positive:0,zero:0,adjusted:0,nested:0,other:0};}
+let hitReferenceSamples=newHitReferenceSamples();
+const HIT_REFERENCE_LAYERS=4;
+function hitReferenceBits(mod,held){
+ // A v2 source record owns both fields. Null is a definitive absence.
+ // Older providers and the two shield-copy edges use the exact role path.
+ if(held!==undefined)return held;
+ try{
+  const observed=probeAdapter.captureTraceRead('hit.accumulator',()=>fixedBits(mod.add(0x50).readS64()));
+  return observed.available?observed.value:null;
+ }catch(_){return null;}
+}
+function hitReferenceOpen(frame){
+ if(frame.parentFrameId!==0)return;
+ frame.scope.hitReference={applyOpen:hitReferenceBits(frame.scope.mod,frame.scope.atomicSourceReference?.hitAccumulator),unitAttempts:0,units:0,
+  descendants:0,executions:0,assignments:0};
+}
+function hitReferenceBlock(ref,call,args){
+ if(ref.units!==1||ref.unitClose!==undefined)ref.unscoped=true;
+ if(call.name==='BlockDamage.Execute'){
+  ref.executions++;
+  if(ref.executions>HIT_REFERENCE_LAYERS)return;
+  const row={open:hitReferenceBits(args[3].add(0x20))};
+  (ref.rows??=[]).push(row);
+  call.hitReferenceBlock=row;
+ }else{
+  ref.assignments++;
+  const parent=atomicShieldBuffScopes.get(call.tid)?.at(-1),row=parent?.active?.hitReferenceBlock;
+  if(!row||parent.scope.hitReference!==ref||row.assignOpen!==undefined){ref.unmatched=true;return;}
+  row.assignOpen=hitReferenceBits(args[2]);
+  row.absorbed=fixedBits(args[4]);
+  call.hitReferenceAssign=row;
+ }
+}
+// Restricted target settlement. It may confirm an existing transfer (or
+// explicit zero), never replace a known number. No raw or partial decision
+// is edited. The full action-graph authority remains a separate capability.
+function closedTargetSettlement(tx,frame,ledger,fact,end){
+ const scope=frame.scope,hit=frame.atomicHpEvent,ref=scope.hitReference,target=scope.targetHit,c=target?.commit;
+ if(!ref)return null;
+ ref.stage='binding';
+ const native=hit.proof?.native_modifier_observation;
+ if(!atomicShieldCopyMethod||!atomicSourceReferenceClasses||!fact.terminal||
+    native?.method!=='Entity.ApplyModifier'||native.version!==1||hit.settlement_complete!==false||hit.amount!==0||
+    ref.unitAttempts!==1||ref.descendants!==tx.frames.size-1||
+    scope.atomicHpReturn!==end||hit.proof?.method!=='Entity.ApplyModifier'||!frame.atomicEventBound||
+    ![1,2,3].includes(frame.damageType)||!hit.source||!(frame.atomicHpDebit>0)||
+    frame.atomicHpDebit!==ledger.totalHpDebit||frame.atomicHpDebit!==ledger.attributedHpDebit||
+    frame.atomicHpDebit!==ledger.eventBoundHpDebit||ledger.totalHpHeal!==0||ledger.crossThreadDirty||
+    ledger.hpDiscontinuity||ledger.unattributedHpDebit||ledger.unboundHpDebit||ledger.fakeDeathHpWriters||
+    !frame.componentCapture?.identity_verified||frame.componentCapture.cancel!==0||
+    ref.units!==1||!c?.returned||c.type!==frame.damageType||target.hpBefore!==ledger.hpBefore||
+    !sameMitigationTime(c.returnWhen,end)||!targetSettlementIdentity(scope,target,end)||
+    scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield||frame.shieldComponentIssue||
+    frame.shieldCopyPending||ref.unmatched||ref.unscoped||ref.executions!==ref.assignments||ref.executions>1||
+    ref.applyOpen!==0n||ref.unitOpen!==0n||typeof ref.unitClose!=='bigint'||ref.unitClose<0n||
+    ref.applyClose!==ref.unitClose||ref.applyClose>BigInt(Number.MAX_SAFE_INTEGER)||
+    !(c.entryAmount>0&&c.returnAmount>0)||c.returnAmount!==frame.componentCapture.amount||
+    native.amount!==c.returnAmount||
+    fact.nominal&&fact.nominal.amount!==c.entryAmount)return null;
+ ref.stage='target_interval';
+ const alive=fact.terminal.state==='alive',childIds=[];
+ if(alive){
+  if(!fact.terminal.rebase_sequence||tx.frames.size!==1||tx.targets.size!==1||
+     hit.proof.settlement_unknown_reason!=='target settlement final HP proof unavailable'||
+     ledger.completedHpWriters!==fact.terminal.rebase_count+1||scope.targetSettlementNested||scope.hpWriterCrossThread||
+     !ref.executions||c.returnAmount!==frame.atomicHpDebit)return null;
+ }else{
+  const detail=hit.proof.nested_settlement_detail,finish=fact.terminal.finish_sequence;
+  if(hit.proof.settlement_unknown_reason!=='nested modifier changed target settlement scope'||
+     detail?.reason!=='missing_parent_checkpoint'||detail.stage!=='child_entry'||
+     detail.parent_target_stage!=='returned'||!ref.firstChild?.unit_returned||
+     ref.firstChild.finish_sequence!==finish||ledger.totalMaxHpRebase!==0||
+     ledger.completedHpWriters!==1||ledger.terminalHpWriters!==1||ledger.postFinishWitness?.ownerFrameId!==frame.frameId||
+     ledger.postFinishWitness.finishSequence!==finish||ledger.postFinishZeroFrames===0||
+     target.hpBefore!==frame.atomicHpDebit||ref.firstChild.sequence<finish||ref.firstChild.sequence>=hit.sequence||
+     ledger.postFinishZeroExits!==ledger.postFinishZeroFrames||c.returnAmount<frame.atomicHpDebit)return null;
+  for(const child of tx.frames.values()){
+   if(child===frame)continue;
+   if(child.targetId!==frame.targetId){
+    if(child.uid===frame.uid||child.atomicHpEvent?.sequence<=ref.firstChild.sequence)return null;
+    continue;
+   }
+   if(child.parentFrameId!==frame.frameId||child.uid!==frame.uid||!child.postFinishZeroVerified||
+      child.atomicHpEvent||child.atomicHpDebit||child.atomicShieldDebit||child.shieldComponentIssue||
+      child.scope.numericShieldUnknown||child.scope.unmatchedShield||child.scope.unclockedShield||
+      child.entrySequence<finish||child.entrySequence>=hit.sequence)return null;
+   childIds.push(child.frameId);
+  }
+  if(childIds.length!==ledger.postFinishZeroFrames)return null;
+ }
+ ref.stage='signed_result';
+ const evidence=overkillEvidence(scope.mod,scope.target,alive?fact.terminal.hp_before:target.hpBefore,
+                                 end.frame,ref,end.settlementScope);
+ ref.real=evidence?.real_delta??ref.settlementObservedHp?.real_delta;
+ if(!evidence||evidence.target!==hit.target||evidence.target_type!==0||evidence.damage_type!==frame.damageType||
+    evidence.cancel_reason!==0||evidence.real_delta!==-frame.atomicHpDebit||evidence.hp_after!==ledger.closingHp||
+    evidence.killed===alive||evidence.shield_absorbed!==0)return null;
+ ref.stage='resource';
+ const numeric=Number(ref.applyClose)/4294967296;
+ if(frame.atomicShieldDebit!==numeric||(scope.numericShield??0)!==numeric||
+    c.entryAmount-numeric!==c.returnAmount)return null;
+ let block=null;
+ if(numeric===0){
+  if(ref.executions||fact.shield_layers?.length||hit.shield_absorbed!==null)return null;
+ }else{
+  const row=ref.rows?.[0],layer=fact.shield_layers?.[0];
+  if(ref.executions!==1||!row||row.open!==0n||row.assignOpen!==0n||row.assignClose!==0n||
+     row.absorbed!==ref.applyClose||row.close!==ref.applyClose||fact.shield_layers?.length!==1||
+     layer.version!==2||layer.source_mode!=='dynamic'||layer.debit_mode!=='absorbed'||
+     layer.incoming!==c.entryAmount||layer.absorbed!==numeric||layer.before!==numeric||
+     layer.after!==0||layer.assignment_input!==numeric||hit.shield_absorbed!==numeric||
+     fact.nominal?.method!=='shield_incoming')return null;
+  block={entry_bits:String(row.open),assign_entry_bits:String(row.assignOpen),
+   assign_return_bits:String(row.assignClose),absorbed_bits:String(row.absorbed),return_bits:String(row.close)};
+ }
+ ref.stage='component_budget';
+ return {method:'unit_and_writer',hp_before:target.hpBefore,real_delta:evidence.real_delta,
+  unit_input:c.entryAmount,unit_output:c.returnAmount,apply_entry_bits:String(ref.applyOpen),
+  unit_entry_bits:String(ref.unitOpen),unit_return_bits:String(ref.unitClose),apply_return_bits:String(ref.applyClose),
+  block,first_child_sequence:ref.firstChild?.sequence??null,zero_child_frame_ids:childIds};
+}
+function publishHitReference(frame,ledger,bodySequence){
+ const ref=frame.scope.hitReference,event=frame.atomicHpEvent;
+ if(!ref||!frame.atomicEventBound||!event||!ledger)return;
+ const scope=frame.scope,commit=scope.targetHit?.commit;
+ const control=event.settlement_complete===true;
+ const lane=control?(event.shield_absorbed>0?'positive':'zero'):'unverified';
+ const reason=event.proof?.settlement_unknown_reason;
+ const bucket=control?lane:reason==='target settlement final HP proof unavailable'?'adjusted':
+  reason==='nested modifier changed target settlement scope'?'nested':'other';
+ if(hitReferenceSamples[bucket]>=(control?3:bucket==='other'?8:32))return;
+ hitReferenceSamples[bucket]++;
+ const bits=value=>typeof value==='bigint'?String(value):null;
+ const amount=value=>Number.isFinite(value)?value:null;
+ const note={kind:'atomic_hit_observation',version:1,event_sequence:event.sequence,commit_sequence:bodySequence,
+  frame_id:frame.frameId,frame:event.frame,game_time:event.game_time,target_uid:event.target_uid,
+  source_instance_uid:event.source_instance_uid??null,lane,
+  apply_entry:bits(ref.applyOpen),unit_entry:bits(ref.unitOpen),unit_leave:bits(ref.unitClose),apply_leave:bits(ref.applyClose),
+  stage:ref.stage??(control?'control':'no_terminal'),unit_attempts:ref.unitAttempts,descendants:ref.descendants,
+  closing_hp:amount(ledger.closingHp),signed_delta:amount(ref.real??scope.settlementObservedHp?.real_delta),
+  zero_children:ledger.postFinishZeroFrames,zero_exits:ledger.postFinishZeroExits,
+  target_identity:!!atomicSourceReferenceClasses,shield_ready:!!atomicShieldCopyMethod,
+  unscoped:ref.unscoped===true,shield_unknown:!!(scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield),
+  unit_calls:ref.units,unit_returned:commit?.returned===true&&!commit.invalid,unit_before:amount(commit?.entryAmount),
+  unit_after:amount(commit?.returnAmount),apply_amount:amount(frame.componentCapture?.amount),cancel:frame.componentCapture?.cancel??null,
+  hp_writers:ledger.completedHpWriters,adjustment_sequence:ledger.adjustment?.sequence??null,adjustment_count:ledger.adjustment?.count??0,
+  adjustment_close:amount(ledger.adjustment?.damageClose),first_child:ref.firstChild??null,
+  identity:frame.componentCapture?.identity_verified===true,shield_issue:frame.shieldComponentIssue??null,
+  executions:ref.executions,assignments:ref.assignments,unmatched:ref.unmatched===true,
+  blocks:(ref.rows??[]).map(row=>({entry:bits(row.open),assign_entry:bits(row.assignOpen),
+   assign_leave:bits(row.assignClose),absorbed:bits(row.absorbed),leave:bits(row.close)}))};
+ recordHpContext(note,true,bodySequence);
+}
 function atomicCaptureComponentFacts(frame,ledger,end){
  if(!atomicHpMain||!ledger||!frame.atomicHpEvent){
   if(atomicShieldTotal&&!frame.atomicHpEvent)atomicShieldTotalFail(frame,'unbound_original','emit');
@@ -4029,6 +4210,18 @@ function atomicCaptureComponentFacts(frame,ledger,end){
      terminal={state:'finished',finish_sequence:finish.finishSequence};
    }
   }
+  if(atomicHitEvidence&&!terminal&&ledger.adjustment){
+   const prior=ledger.adjustment;
+   if(frame.parentFrameId===0&&prior.owner===frame.frameId&&frame.uid===prior.uid&&
+      !frame.componentPositiveChild&&!ledger.crossThreadDirty&&!ledger.hpDiscontinuity&&ledger.consistentUid&&
+      prior.epoch===ledger.componentActivityEpoch&&ledger.completedHpWriters===prior.count+1&&
+      !enemyHpWrites.has(frame.targetId)&&ledger.totalMaxHpRebase<0&&
+      !ledger.componentFinishCount&&ledger.totalHpHeal===0&&ledger.totalMaxHpRebase===prior.delta&&
+      prior.sequence+1===hit.sequence&&sequence===hit.sequence&&prior.damageClose===ledger.closingHp&&
+      prior.after-prior.damageClose===frame.atomicHpDebit&&frame.atomicHpDebit===ledger.totalHpDebit)
+    terminal={state:'alive',finish_sequence:null,rebase_sequence:prior.sequence,rebase_count:prior.count,
+     hp_before:prior.after,hp_after:prior.damageClose};
+  }
   const total=atomicShieldTotalClose(frame,end);
   if(nominal||shield?.length||terminal||total)frame.componentFact={version:total?3:nominal?.method==='formula_matched_result'?2:1,frame_id:frame.frameId,
    entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
@@ -4088,6 +4281,9 @@ function atomicEmitHpCommit(tx,scope,end){
      ledger.outsideEnemyDomain||!ledger.consistentUid||targets[frame.targetIndex].verified||
      (interval.finish_sequence!==null&&interval.finish_sequence>=frame.atomicHpEvent.sequence)||
      frame.atomicHpEvent.sequence>frame.targetIntervalExitSequence)continue;
+  if(interval.version===3&&(ledger.completedHpWriters||ledger.totalHpDebit||ledger.totalHpHeal||
+     ledger.totalMaxHpRebase||ledger.hpDiscontinuity||ledger.crossThreadDirty||ledger.componentFinishCount||
+     targets[frame.targetIndex].hp_after!==null))continue;
   intervals.push({version:interval.version,frame_id:frame.frameId,finish_sequence:interval.finish_sequence,
    entry_sequence:frame.entrySequence,exit_sequence:frame.targetIntervalExitSequence,
    target_cid:frame.scope.settlementDomainEntry.id,hp_before:interval.hp_before,hp_after:interval.hp_after,
@@ -4110,13 +4306,42 @@ function atomicEmitHpCommit(tx,scope,end){
   }
   if(fact.nominal?.method==='shield_incoming'&&!fact.shield_layers?.length){fact.nominal=null;fact.mitigation=null;}
   if(!((frame.parentFrameId===0&&targets[frame.targetIndex].verified)||intervalOwners.has(frame.frameId)))fact.terminal=null;
+  if(fact.terminal?.rebase_sequence!==undefined&&(tx.frames.size!==1||targets.length!==1))fact.terminal=null;
+  if(frame.targetHpInterval?.version===3&&(!fact.shield_layers?.length||
+     !fact.shield_layers.every(layer=>layer.version===2)||
+     fact.shield_layers.reduce((sum,layer)=>sum+layer.absorbed,0)>frame.atomicHpEvent.shield_absorbed+.01))
+   fact.terminal=null;
   if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total)continue;
   const next=atomicComponentBudgetAfter(fact,componentBytes+(components.length?1:0),tx.frames.size===1);
   if(next>atomicComponentLimit){componentOmitted++;if(atomicShieldTotal)atomicShieldTotalFail(frame,'capacity','emit');continue;}
   components.push(fact);componentBytes=next;
  }
+ // Reserve all existing facts first. The root upgrade cannot cost a later
+ // sibling its verified layer, nominal, terminal or HP interval.
+ if(atomicHitEvidence&&components.length&&componentOmitted===0){
+  const fact=components[0],owner=tx.frames.get(scope.atomicFrameId);
+  if(fact.frame_id===owner?.frameId&&fact.terminal&&owner.atomicHpEvent?.settlement_complete===false){
+   try{
+    const closed=closedTargetSettlement(tx,owner,atomicFindTarget(tx,owner.targetId),fact,end);
+    if(closed){
+     const upgraded={...fact,version:4,closed_target:closed};
+     const extra=atomicComponentBudgetAfter(upgraded,0,false)-atomicComponentBudgetAfter(fact,0,false);
+     if(componentBytes+extra<=atomicComponentLimit){
+      components[0]=upgraded;
+      owner.scope.hitReference.stage='accepted';
+     }
+    }
+   }catch(_){/* Preserve the admitted facts if this optional comparison fails. */}
+  }
+ }
+ // A discarded or invalidated layer must not strand a zero interval.
+ if(atomicHitEvidence&&intervals.some(item=>item.version===3)){
+  const alive=new Set(components.filter(f=>f.terminal?.state==='alive').map(f=>f.frame_id));
+  for(let i=intervals.length-1;i>=0;i--)
+   if(intervals[i].version===3&&!alive.has(intervals[i].frame_id))intervals.splice(i,1);
+ }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:atomicShieldTotal?6:atomicNominalResult?5:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
+  version:atomicCommitVersion,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){
   // A native retention failure already blocks publication until the worker
   // discards this entire queue generation. Other omissions remain fatal.
@@ -4124,6 +4349,10 @@ function atomicEmitHpCommit(tx,scope,end){
   return;
  }
  atomicHpPendingFrames-=pending.length;
+ if(atomicHitEvidence)try{
+  const owner=tx.frames.get(scope.atomicFrameId);
+  if(owner)publishHitReference(owner,atomicFindTarget(tx,owner.targetId),receipt.sequence);
+ }catch(_){hpContextDropped++;}
  return receipt.sequence;
 }
 function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid,targetClass=null){
@@ -4167,9 +4396,31 @@ function atomicObserveDirectTargetIntervalExit(frame,ledger,end){
   hp_after:hpAfter,hp_debit:frame.atomicHpDebit,zero_child_frames:0,zero_child_exits:0,issue};
  if(issue===null){frame.targetIntervalZeroFrames=[];frame.targetIntervalExitSequence=sequence;}
 }
+// Pure shield in a cross-target child. Absence of a writer is only a
+// veto check. Require both positive owned readings and the original hit.
+function atomicObserveUnchangedInterval(frame,ledger,end,opening){
+ const hit=frame.atomicHpEvent;
+ if(!hit||hit.settlement_complete!==true||hit.amount!==0||!(hit.shield_absorbed>0)||
+    !Number.isFinite(hit.shield_absorbed)||frame.atomicHpDebit!==0||opening.hp!==ledger.hpBefore||
+    opening.writerAttempts||opening.finishCallbacks||opening.maxHpWriter||opening.lifecycleChanged||
+    opening.descendantFrameIds.length||opening.zeroFrameIds.length||opening.foreignWriter||
+    frame.scope.nestedCrossThreadActivity||ledger.crossThreadDirty||ledger.hpDiscontinuity||!ledger.consistentUid||
+    ledger.completedHpWriters||enemyHpWrites.has(frame.targetId)||frame.targetIntervalFinish!==undefined||
+    hit.hp_before!==undefined&&hit.hp_before!==opening.hp||hit.hp_after!==undefined&&hit.hp_after!==opening.hp)return;
+ const after=atomicModifierClosingHp(frame,end,opening.cid,frame.scope.settlementDomainEntry.klass);
+ if(after!==opening.hp)return;
+ frame.targetHpInterval={version:3,finish_sequence:null,hp_before:opening.hp,hp_after:after,hp_debit:0,
+  zero_child_frames:0,zero_child_exits:0,issue:null};
+ frame.targetIntervalZeroFrames=[];
+ frame.targetIntervalExitSequence=sequence;
+}
 function atomicObserveTargetIntervalExit(tx,frame,ledger,end){
  const opening=frame.targetIntervalOpening,witness=ledger.postFinishWitness;
- if(!opening||!(frame.atomicHpDebit>0))return;
+ if(!opening)return;
+ if(!(frame.atomicHpDebit>0)){
+  if(atomicHitEvidence)atomicObserveUnchangedInterval(frame,ledger,end,opening);
+  return;
+ }
  if(ledger.postFinishZeroFrames===opening.zeroChildren){
   atomicObserveDirectTargetIntervalExit(frame,ledger,end);return;
  }
@@ -4250,6 +4501,7 @@ function atomicFrameExit(scope,end){
  }
  atomicTransactions.delete(key);
  if(ledger){
+  if(atomicHitEvidence&&scope.hitReference)scope.hitReference.applyClose=hitReferenceBits(scope.mod,scope.hitAccumulatorClose);
   ledger.closingHp=atomicModifierClosingHp(frame,end,ledger.postFinishWitness?.cid);
   if(ledger.postFinishWitness&&ledger.closingHp!==0)ledger.hpDiscontinuity??='post_finish_root_exit';
  }
@@ -4544,6 +4796,10 @@ function beginTargetSettlement(invocation,scope){
    }
   }
   invocation.targetSettlementScope=scope;invocation.targetSettlementHit=hit;
+  if(atomicHitEvidence&&scope.hitReference&&invocation.name==='Unit.OnTakeDamage'){
+   scope.hitReference.units++;
+   scope.hitReference.unitOpen=hitReferenceBits(invocation.mod,invocation.atomicSourceReference?.hitAccumulator);
+  }
  }catch(e){/* Missing target proof keeps strict settlement partial. */}
 }
 function targetSettlementIdentity(scope,hit,when,allowShieldCancel=false){
@@ -4670,6 +4926,8 @@ function finishTargetSettlement(invocation,when){
   // Keep the measured stage value, never use it as an identity invariant.
   hit.commit.returnAmount=amount;
   hit.commit.returned=true;hit.commit.returnWhen=when;
+  if(atomicHitEvidence&&scope.hitReference&&invocation.name==='Unit.OnTakeDamage')
+   scope.hitReference.unitClose=hitReferenceBits(invocation.mod,invocation.hitAccumulatorClose);
  }catch(e){hit.commit.invalid=true;}
 }
 function verifiedZeroCancellation(scope,hit,when,amount){
@@ -5616,7 +5874,25 @@ function recordEnemyHp(write,when,method,hp,maxHp){
  if(maxHp!==null)evidence.enemy_max_hp=maxHp;
  evidence.hp_before=hpBefore;
  evidence.hp_after=hp;
- return !!record(null,'enemy_hp',0,when,{method},evidence);
+ const observed=record(null,'enemy_hp',0,when,{method},evidence);
+ // Keep only the chain end. Each adjustment must be published, and
+ // every positive or negative movement belongs to this same root owner.
+ if(atomicHitEvidence&&observed&&write.atomicCompleted&&method==='Entity.OnAttributeDirty'&&
+    hpBefore>0&&hpBefore!==hp&&hp>0&&Number.isFinite(maxHp)&&hp<=maxHp){
+  const tx=write.atomicTx,frame=tx.frames.get(write.atomicOwnerId),ledger=atomicFindTarget(tx,write.key);
+  const prior=ledger?.adjustment,count=(prior?.count??0)+1,delta=(prior?.delta??0)+(hp-hpBefore);
+  // One activity edge at entry and one independently booked rebase at
+  // exit. An intervening lifecycle edge or lost writer breaks the chain.
+  if(frame&&frame.parentFrameId===0&&frame.uid===write.uid&&frame.scope.settlementDomainEntry?.id===evidence.target&&
+     ledger&&count<=ATOMIC_MAX_FRAMES&&ledger.completedHpWriters===count&&
+     (prior?.after??ledger.hpBefore)===hpBefore&&delta===ledger.totalMaxHpRebase&&
+     (prior?.epoch??frame.componentActivityEpoch)+2===ledger.componentActivityEpoch&&
+     observed.sequence===frame.entrySequence+count&&sameMitigationTime(frame.scope.when,when)&&
+     matchesOpeningAutoChessScope(frame.scope,when))
+   ledger.adjustment={owner:frame.frameId,uid:write.uid,epoch:ledger.componentActivityEpoch,
+    after:hp,delta,count,sequence:observed.sequence};
+ }
+ return !!observed;
 }
 function recordHpContext(context,flush=true,preferredSequence=null){
  const trace=context?.shield_total_trace,draft=trace&&atomicShieldTraceDrafts.has(trace);
@@ -7104,11 +7380,21 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(parent.active)atomicShieldCopyReject(parent,'intervening_modifier',this);
     let raw=activeApplyScopes.get(this.tid);
     if(raw){
+     if(atomicHitEvidence&&raw[0].hitReference)raw[0].hitReference.descendants++;
      // The independent-writer certificate requires an unnested raw call,
      // including foreign/unknown calls absent from the money stack.
      this.hpWriterUncertain=true;for(const parent of raw)parent.hpWriterUncertain=true;
     }else{raw=[];activeApplyScopes.set(this.tid,raw);}
     raw.push(this);
+   }else if(atomicHitEvidence&&(this.name==='Unit.OnTakeDamage'||this.name==='BlockDamage.Execute'||
+                                this.name==='BlockDamage._AssignDynamicVar')){
+    // Count attempts before any filtering, clock checks or identity reads.
+    // An unreadable additional call is not evidence for zero absorption.
+    const ref=activeApplyScopes.get(this.tid)?.at(-1)?.hitReference;
+    if(ref){
+     if(this.name==='Unit.OnTakeDamage')ref.unitAttempts++;
+     else try{hitReferenceBlock(ref,this,args);}catch(_){ref.unmatched=true;}
+    }
    }
    try{
     if(this.name==='BattleController.OnCharacterFinished'){
@@ -7361,6 +7647,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     // Unwind the shield role even when this callback contradicted the owner.
     // No target/output fallback may attribute a hit to either identity.
     if(this.atomicSourceConflict||this.atomicSourceOwner?.atomicSourceConflict)return;
+    if(atomicHitEvidence){
+     if(this.hitReferenceBlock)this.hitReferenceBlock.close=hitReferenceBits(this.shieldModifierRef);
+     if(this.hitReferenceAssign)this.hitReferenceAssign.assignClose=hitReferenceBits(this.shieldModifierRef);
+    }
     if(this.shieldCopyExecute){atomicShieldExecuteExit(this,end);atomicShieldTotalExecuteExit(this,end,result);return;}
     if(this.shieldCopyAssign){atomicShieldCopyAssignExit(this,end);return;}
     if(this.skillStart||this.skillEnd){
@@ -7770,7 +8060,7 @@ function eventQuality(frame){
   unknown_sources:[...unknownSources],engagement_unknown_sources:[...engagementUnknownSources],
   source_attribution_version:1,
   partial_damage_version:atomicHpMain?8:7,
-  ...(atomicHpMain?{atomic_hp_settlement_version:atomicShieldTotal?6:atomicNominalResult?5:4,atomic_hp_pending_frames:atomicHpPendingFrames,...atomicShieldCopyQuality(),...terminalCounterQuality()}:{}),
+  ...(atomicHpMain?{atomic_hp_settlement_version:atomicCommitVersion,atomic_hp_pending_frames:atomicHpPendingFrames,...atomicShieldCopyQuality(),...terminalCounterQuality()}:{}),
   ...(atomicShieldTotal?{atomic_shield_total_ready:atomicShieldTotalReady,atomic_shield_total_reason:cfg.atomicShieldTotalReason??null,
    atomic_shield_chain_ready:atomicShieldChainReady,atomic_shield_chain_reason:atomicShieldChainReason??atomicShieldTotalMethods?.chainReason??(atomicShieldChainReady?null:'readiness_unavailable'),
    atomic_source_reference_ready:!!atomicSourceReferenceClasses}:{}),

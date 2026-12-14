@@ -40,7 +40,8 @@ from desktop_audit import (DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
                             NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup, sanitize_native_window)
 from event_capture import CaptureRetry
 from event_observer import ObserverReadRetry, ObserverStatus
-from event_probe import BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT, barrier_failure_context
+from event_probe import (BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT,
+                         atomic_hp_settlement_capability, barrier_failure_context)
 from frida_provision import BUNDLED_SERVER_ARCHIVE, ensure_frida_endpoint, keep_frida_endpoint
 from layout_store import LayoutStore, GuiGeometry, HudPlacement, HudStyle
 from log_context import LogContext
@@ -268,16 +269,15 @@ def _atomic_hp_contact(observation):
         return None
     evidence = observation.events
     mark = evidence.get('after') if isinstance(evidence, dict) else None
-    if (not isinstance(mark, dict) or mark.get('partial_damage_version') != 8
-            or mark.get('atomic_hp_settlement_version') != 5
-            or type(mark.get('atomic_source_reference_ready')) is not bool):
+    capability = atomic_hp_settlement_capability(mark)
+    if capability not in (5, 7) or type(mark.get('atomic_source_reference_ready')) is not bool:
         return None
     frame, observed = sample.get('frame'), sample.get('observed_at')
     if (type(frame) is not int or frame < 0 or type(observed) not in (int, float)
             or not 0 < observed < 253402300800):
         return None
     return dict(generation=observation.generation, frame=frame, observed_at_ms=math.ceil(observed * 1000),
-                capability=5, source_reference_ready=mark['atomic_source_reference_ready'])
+                capability=capability, source_reference_ready=mark['atomic_source_reference_ready'])
 
 
 def _atomic_support_batch_marker():

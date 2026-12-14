@@ -45,27 +45,28 @@ def use_capability(monkeypatch, capability, operation=None, mixed=5):
     return evidence
 
 
-@pytest.mark.parametrize('value,expected', [(6, 6), (6., None), (True, None), ('6', None), (7, None), (None, None)])
-def test_capability_six_requires_its_exact_integer_declaration(value, expected):
+@pytest.mark.parametrize('value,expected', [(6, 6), (6., None), (True, None), ('6', None), (7, 7), (7., None), (8, None), (None, None)])
+def test_capability_requires_its_exact_integer_declaration(value, expected):
     assert atomic_hp_settlement_capability(dict(partial_damage_version=8, atomic_hp_settlement_version=value)) == expected
     assert atomic_hp_settlement_capability(dict(partial_damage_version=7, atomic_hp_settlement_version=value)) is None
 
 
-def test_v6_owned_fresh_counter_revises_final_stats_and_roundtrips_exact_json(producers, tmp_path, monkeypatch):
-    use_capability(monkeypatch, 6)
+@pytest.mark.parametrize('capability', [6, 7])
+def test_owned_fresh_counter_revises_final_stats_and_roundtrips_exact_json(producers, tmp_path, monkeypatch, capability):
+    use_capability(monkeypatch, capability)
     archive, final, runtime, observations, calls, old_sample = counters.finish_with_counter(producers)
     assert old_sample['rows'][0]['damage'] == 0 and runtime.sessions.latest_sample == old_sample
     assert runtime.sessions.adapter.statistics.sources['a']['values'] == dict(damage=55, healing=7)
     assert archive['statistics']['rows']['a']['damage'] == 55
-    assert archive['statistics']['atomic_hp_settlement_version'] == 6
-    assert archive['statistics']['hp_settlement_basis'] == 'atomic_hp_v6_or_legacy_fallback'
+    assert archive['statistics']['atomic_hp_settlement_version'] == capability
+    assert archive['statistics']['hp_settlement_basis'] == f'atomic_hp_v{capability}_or_legacy_fallback'
     assert archive['metadata']['final_counter_status'] == 'verified_at_final_watermark'
     assert archive['metadata']['terminal_counter_source'] == 'BattleController.Destroy.leave'
     assert archive['metadata']['native_counter_watermark']['sequence'] == 3
     assert archive['metadata']['terminal_ack_status'] == 'confirmed' and archive['event_status'] == 'finished'
     assert [call for call in calls if call[0] == 'ack'] == [('ack', 3)]
-    assert final.events['terminal_raw_mark']['atomic_hp_settlement_version'] == 6
-    assert final.events['drain']['atomic_hp_settlement_version'] == 6
+    assert final.events['terminal_raw_mark']['atomic_hp_settlement_version'] == capability
+    assert final.events['drain']['atomic_hp_settlement_version'] == capability
     saved = BattleRecord.from_archive(archive)
     history = BattleHistory(tmp_path)
     assert history.save(saved).written
@@ -80,7 +81,7 @@ def test_v6_owned_fresh_counter_revises_final_stats_and_roundtrips_exact_json(pr
     assert replayed['metadata']['terminal_ack_status'] == 'pending'
 
 
-@pytest.mark.parametrize('capability,mixed', [(6, 4), (6, 5), (4, 6), (5, 6)])
+@pytest.mark.parametrize('capability,mixed', [(6, 4), (6, 5), (4, 6), (5, 6), (7, 5), (7, 6), (5, 7), (6, 7)])
 @pytest.mark.parametrize('operation', ['mark', 'terminal_read'])
 def test_capability_changes_at_the_final_envelope_cannot_revise_or_ack(producers, monkeypatch, capability, mixed, operation):
     use_capability(monkeypatch, capability, operation, mixed)

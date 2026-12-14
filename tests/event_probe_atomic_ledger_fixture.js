@@ -12,20 +12,38 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
-function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,shieldExecute=false}={}){
+function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,shieldExecute=false,hitEvidence=false}={}){
   const f=world({platform,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-    shieldExecute,globals:{arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main,arkdpsNativePcEventLayout:nativePcLayout}}});
+    shieldExecute,nativeSourceCallbacks:hitEvidence,globals:{
+      ...(hitEvidence?{arkdpsAtomicNominalResult:true,arkdpsNativeAsyncCapture:true,arkdpsAtomicHitEvidence:true,
+        __arkdpsReplayActive:()=>false,__arkdpsReplayDisallowQueueRecovery:()=>{},__arkdpsReplayRecordFailed:()=>false,__publishCaptureScope:()=>{},__publishCapturePublication:()=>{}}:{}),
+      arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main,arkdpsNativePcEventLayout:nativePcLayout}}});
   f.write(f.roleData[0].add(0x50),f.text(explicitCid));
   f.write(f.roleData[2].add(0x50),f.text(sourceCid));
+  if(hitEvidence){
+    f.context.fixtureClasses=Object.fromEntries([...f.ownedClasses.values()].map(x=>[x.name,x.klass.toString()]));
+    vm.runInContext('nativeCaptureMetadata={classes:fixtureClasses,string_class:fixtureClasses.String,clock,source_reference:nativeSourceReferenceMetadata};',f.context);
+  }
   f.clock(30,fixed(1));f.mark();
   const source=f.unit(sourceCid,10),explicit=f.unit(explicitCid,11);
   const characterDataOffset=nativePcLayout?.characterData??0x538;
   f.write(source.add(characterDataOffset).readPointer().add(0x6c),301);
   f.write(explicit.add(characterDataOffset).readPointer().add(0x6c),101);
+  if(hitEvidence){
+    f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
+    f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
+    f.write(source.add(0x10),f.alloc());f.write(explicit.add(0x10),f.alloc());
+    const create=f.modifier;
+    f.modifier=(actor,target,...rest)=>{
+      const mod=create(actor,target,...rest);f.write(mod.add(0x50),0n);f.write(mod.add(8),actor.add(0x18).readU32());
+      f.write(mod.add(0x18),target.add(0x18).readU32());return mod;
+    };
+  }
   const apply=f.callback('ApplyModifier',f.entity), hp=f.callback('SetHpInternal',f.entity);
   const writeHp=(target,value,{threadId=1}={})=>{
-    const call={threadId};hp.onEnter.call(call,[target]);
-    f.write(target.add(0x40),fixed(value));hp.onLeave.call(call);
+    const setter=hitEvidence?f.callback('SetHpInternal',f.entity):hp;
+    const call={threadId};setter.onEnter.call(call,[target]);
+    f.write(target.add(0x40),fixed(value));setter.onLeave.call(call);
   };
   const enemy=(cid,uid)=>{const t=f.unit(cid,uid);f.write(t,f.enemyClass);
     f.write(t.add(0x25),1);f.write(t.add(0x26),0);return t;};

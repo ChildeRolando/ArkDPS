@@ -6,8 +6,10 @@ from production_hp_actual_engine_bundle import engine_bundle,ROOT
 DISABLE_BUFF_LEAF = 'delete hooks[3].arkdpsBuffLeaf;'
 
 
-def _atomic_pressure_world(text, *, source_reference=False):
-    """Enable v8 capability 5 before the shared world prepares its metadata."""
+def _atomic_pressure_world(text, *, source_reference=False, hit_evidence=False):
+    """Enable the specified v8 profile before the world prepares its metadata."""
+    if hit_evidence and not source_reference:
+        raise ValueError('per-hit evidence requires the production PC source profile')
     substitutions = (
         ('fixtureOptions:{roundResetMethod:true',
          'fixtureOptions:{shieldExecute:true,researchHpReference:false,roundResetMethod:true'),
@@ -27,10 +29,11 @@ def _atomic_pressure_world(text, *, source_reference=False):
             ('shieldExecute:true,researchHpReference:false,roundResetMethod:true',
              'shieldExecute:true,researchHpReference:false,nativeSourceCallbacks:true,roundResetMethod:true'),
             ('globals:{arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,',
-             'globals:{arkdpsNativeAsyncCapture:true,arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,'),
+             ('globals:{arkdpsAtomicHitEvidence:true,' if hit_evidence else 'globals:{') +
+             'arkdpsNativeAsyncCapture:true,arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,'),
             ("const warm=f.mark();assertion.equal(warm.native_autochess_context.status,'available');",
              "const warm=f.mark();assertion.equal(warm.native_autochess_context.status,'available');"
-             "assertion.equal(warm.atomic_hp_settlement_version,5);"
+             f"assertion.equal(warm.atomic_hp_settlement_version,{7 if hit_evidence else 5});"
              "assertion.equal(warm.atomic_source_reference_ready,true);"),
             ("""vm.runInContext(source.slice(0, split), context);
     vm.runInContext('probeAdapter.prepareCaptureHook=()=>{};probeAdapter.prepareCaptureMetadata=()=>{};', context);
@@ -68,7 +71,8 @@ def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
  &&ArkdpsEventStore.fitsPage(__arkdpsPublicationJournal.store,[],[],0),'split publication store');
 """ + marker)
     if options.get('atomic_pressure'):
-        text = _atomic_pressure_world(text, source_reference=options.get('source_reference', False))
+        text = _atomic_pressure_world(text, source_reference=options.get('source_reference', False),
+                                      hit_evidence=options.get('hit_evidence', False))
         if (options.get('round_mix') or {}).get('skill_start'):
             marker = 'shieldExecute:true,researchHpReference:false,nativeSourceCallbacks:true,'
             if text.count(marker) != 1:

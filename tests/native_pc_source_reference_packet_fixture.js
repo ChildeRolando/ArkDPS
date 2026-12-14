@@ -28,14 +28,15 @@ function exercise() {
  const klass = fault === 'unknown' ? 0x6018n : fault === 'foreign' ? 0x7000n : 0x6008n;
  atomicSourceReferenceClasses = {Modifier: ptr(0x1000), Entity: ptr(0x6000)};
  __arkdpsSealClassHierarchy(new Map([['0x6000','0x0'], ['0x6008','0x6000'], ['0x7000','0x0']]));
- const packet = new ArrayBuffer(40), view = new DataView(packet);
- view.setUint32(0, fault === 'version' ? 2 : 1, true);
+ const hit = options.hit === true, packet = new ArrayBuffer(hit ? 48 : 40), view = new DataView(packet);
+ view.setUint32(0, fault === 'version' ? (hit ? 1 : 2) : (hit ? 2 : 1), true);
  view.setUint32(4, fault === 'zero_uid' ? 0 : 301, true);
  view.setBigUint64(8, fault === 'null_source' ? 0n : 0x5000n, true);
  view.setBigUint64(16, fault === 'null_class' ? 0n : klass, true);
  view.setBigUint64(24, fault === 'null_native' ? 0n : 0x8000n, true);
  view.setUint32(32, fault === 'uid' ? 302 : fault === 'zero_uid' ? 0 : 301, true);
- view.setUint32(36, fault === 'reserved' ? 1 : 0, true);
+ view.setUint32(36, fault === 'reserved' ? (hit ? 2 : 1) : hit && fault !== 'missing' && fault !== 'extra' ? 1 : 0, true);
+ if (hit) view.setBigInt64(40, BigInt(options.bits ?? '0'), true);
  const values = new Map([[0x10b8,0x2000n], [0x20e8,0n], [0x4000,0x5000n], [0x4008,301],
                          [0x5000,klass], [0x5018,301], [0x5010,0x8000n]]);
  let packets = 0, scalars = 0, published = 0, caught = false, value = null;
@@ -51,7 +52,8 @@ function exercise() {
   },
  });
  if (!noGroup) provider.__nativeOwnedGroupStatus = () => (1 << 24) | 1;
- if (!legacy) provider.__nativeOwnedSourceReference = (modifier, ownerClass) => {
+ if (!legacy) provider.__nativeOwnedSourceReference = (modifier, ownerClass, includeHit) => {
+  if (includeHit !== (hit ? true : undefined)) throw Error('wrong field request');
   packets++;
   if (modifier !== 0x4000 || ownerClass !== 0x1000) throw Error('wrong source root');
   if (fault === 'miss') return null;
@@ -74,7 +76,7 @@ function exercise() {
   const original = DataView.prototype.getBigUint64;
   if (fault === 'decode') DataView.prototype.getBigUint64 = function() { throw decodeError; };
   try {
-   value = __arkdpsReplayPoint('body', () => atomicReadSourceReference(modifier));
+   value = __arkdpsReplayPoint('body', () => atomicReadSourceReference(modifier, hit));
   } catch (error) {
    caught = true; // Model the callback's best-effort source read.
   } finally {
@@ -85,6 +87,7 @@ function exercise() {
                                       3, () => ++published, 0n);
  return {accepted: reply[2], structural: reply[7] === true, role: reply[4]?.role,
          caught, packets, scalars, published,
+         ...(hit && value ? {accumulator: value.hitAccumulator === null ? null : String(value.hitAccumulator)} : {}),
          result: value && [value.status, value.check, value.candidate?.toString(), value.cached,
                            value.klass?.toString(), value.fresh, value.nativeObject?.toString()]};
 }
@@ -92,7 +95,7 @@ function exercise() {
 function run(leave, options = {}) {
  const context = vm.createContext({options: {leave, ...options}, __pid: () => 1, __nativeActive: () => 0,
   __nativeReplayHealthy: () => true, arkdpsAtomicHpMain: true, arkdpsAtomicNominalResult: true,
-  arkdpsNativeAsyncCapture: true, arkdpsAtomicShieldTotal: !!options.total, arkdpsTraceHpContext: !!options.trace});
+  arkdpsNativeAsyncCapture: true, arkdpsAtomicHitEvidence: options.hit === true, arkdpsAtomicShieldTotal: !!options.total, arkdpsTraceHpContext: !!options.trace});
  for (const script of [bridge, cold, probe]) vm.runInContext(script, context);
  return JSON.parse(JSON.stringify(vm.runInContext('(' + exercise.toString() + ')()', context)));
 }
@@ -106,6 +109,14 @@ for (const leave of [false, true]) {
  assert.deepEqual(run(leave, {trace: true}), scalar);
  assert.deepEqual(run(leave, {total: true}), scalar);
  assert.deepEqual(run(leave, {fault: 'miss'}), {...scalar, packets: 1});
+ for (const bits of ['0', '-1', '42949672960', '9223372036854775807', '-9223372036854775808']) {
+  assert.deepEqual(run(leave, {hit:true, bits}), {...fast, accumulator:bits});
+ }
+ assert.deepEqual(run(leave, {hit:true, fault:'missing'}), {...fast, accumulator:null});
+ for (const fault of ['type','prototype','short','version','reserved','extra','uid','zero_uid','null_source','null_class','null_native','decode']) {
+  const r = run(leave, {hit:true, fault, bits:'42949672960'});
+  assert(r.caught && r.structural && !r.accepted && !r.published && r.packets === 1 && !r.scalars, fault);
+ }
  const missing = run(leave, {noGroup: true});
  assert.deepEqual(missing, run(leave, {noGroup: true, legacy: true}));
  assert(!missing.accepted && missing.structural && missing.packets === 0);

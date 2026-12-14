@@ -425,10 +425,10 @@ class Statistics:
         if hp_evidence is not None and type(hp_evidence) is not bool:
             raise ValueError('invalid HP evidence flag')
         if damage_components is not None and (type(damage_components) is not ComponentResolution
-                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version not in (4, 5, 6)
+                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version not in (4, 5, 6, 7)
                 or damage_components.shield_total_authority is not None and (
-                    self.atomic_hp_settlement_version != 6
-                    or damage_components.shield_total_authority != 'modifier_extra_data'
+                    (self.atomic_hp_settlement_version, damage_components.shield_total_authority)
+                    not in ((6, 'modifier_extra_data'), (7, 'unit_and_writer'))
                     or damage_components.shield_total_known is not True)):
             raise ValueError('invalid component decision')
         if self.legacy_observation_mode:
@@ -543,19 +543,28 @@ class Statistics:
             self.burst_unknown_reason = '元素爆发缺少同一次结算的完整证据'
         skill = self._settlement_skill(owner, actor)
         initial_unknown = skill is None and (owner, actor) in self.settlement_skill_initial_pending
+        # Only the preflighted, same-hit HP decision and an authoritative
+        # shield endpoint (including zero) can close an incomplete effective
+        # amount. A layer sum, observed remainder or terminal is insufficient.
+        independent_effective = (
+            not complete and hp_evidence is True and kind in (1, 2, 3)
+            and kind_name is not None and source is not None and actor is not None
+            and damage_components is not None
+            and damage_components.shield_total_authority is not None
+            and observed_amount(damage_components.shield))
         args = (when, hp, shield, kind_name, complete, skill, nominal, before, after)
         meter = self.settled.get(owner)
         if meter is None:
             meter = self.settled[owner] = DamageSettlement()
         meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
-                  hp_evidence=hp_evidence)
+                  hp_evidence=hp_evidence, independent_effective=independent_effective)
         boss = classify_boss(target)
         if boss is True:
             meter = self.settled_boss.get(owner)
             if meter is None:
                 meter = self.settled_boss[owner] = DamageSettlement()
             meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
-                      hp_evidence=hp_evidence)
+                      hp_evidence=hp_evidence, independent_effective=independent_effective)
         elif boss is None:
             self.settlement_boss_missing[owner] = self.settlement_boss_missing.get(owner, 0) + 1
         if source is not None and element:
@@ -589,9 +598,9 @@ class Statistics:
                            missing_hits=missing, live=self.end_time is None and self.event_terminal_time_known, boss=boss,
                            include_overkill=self.damage_settlement_version >= 7,
                            independent_overkill=(self.damage_settlement_version == 8
-                                                 and self.atomic_hp_settlement_version in (4, 5, 6)),
+                                                 and self.atomic_hp_settlement_version in (4, 5, 6, 7)),
                            include_hp_evidence=(self.damage_settlement_version == 8
-                                                and self.atomic_hp_settlement_version in (3, 4, 5, 6)))
+                                                and self.atomic_hp_settlement_version in (3, 4, 5, 6, 7)))
         if not self.event_terminal_time_known:
             row['observed_dps'] = None
             row['terminal_time_known'] = False
@@ -621,6 +630,8 @@ class Statistics:
             row.update(mitigation_complete=False, mitigation_reason='伤害公式回调覆盖不足')
         if not self.settlement_sides_known:
             row['reason'] = '当前玩家阵营未确认'
+            if 'effective_evidence' in row:
+                row['effective_evidence']['reason'] = row['reason']
             if 'overkill_unknown_reason' in row:
                 row['overkill_unknown_reason'] = row['reason']
         return row
@@ -2146,7 +2157,7 @@ class Statistics:
         }
         if self.settlement_enabled and self.damage_settlement_version == 8:
             result['damage_settlement_version'] = 8
-            if self.atomic_hp_settlement_version in (2, 3, 4, 5, 6):
+            if self.atomic_hp_settlement_version in (2, 3, 4, 5, 6, 7):
                 capability = int(self.atomic_hp_settlement_version)
                 result['atomic_hp_settlement_version'] = capability
                 result['hp_settlement_basis'] = f'atomic_hp_v{capability}_or_legacy_fallback'

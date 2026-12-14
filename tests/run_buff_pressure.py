@@ -1,4 +1,4 @@
-"""Replay a v8 capability 5 hit in the self-owned actual callback engine.
+"""Replay a v8 capability 5 or 7 hit in the self-owned actual callback engine.
 
 Build with capture_demand_engine_build.py. Use a new output directory per run.
 Example (B is the directory containing mixed-damage.exe and build-receipt.json)
@@ -89,7 +89,7 @@ def actor_slot(cycle, mix, pool):
     return (cycle - 1) % mix['apply'] % pool if pool else 0
 
 
-def verify_hit(damage, commit, cycle, sequence, source_uid=301):
+def verify_hit(damage, commit, cycle, sequence, source_uid=301, *, capability=5):
     """Bind the debit and nominal evidence to this specific settlement."""
     target_uid = str(source_uid + 1)
     expect(damage, kind='damage_settlement', sequence=sequence, source='char_shared',
@@ -104,7 +104,7 @@ def verify_hit(damage, commit, cycle, sequence, source_uid=301):
            source=damage['source'], source_character_uid=104, target_uid=target_uid, hp_before=50)
     expect(commit, kind='atomic_hp_commit', sequence=sequence + 1, amount=0)
     ledger = commit['proof']['atomic_hp_commit']
-    expect(ledger, version=5, complete=True, root_frame_id=cycle, component_omitted=0)
+    expect(ledger, version=capability, complete=True, root_frame_id=cycle, component_omitted=0)
     target, = ledger['targets']
     frame, = ledger['frames']
     component, = ledger['components']
@@ -481,7 +481,8 @@ def verify_result(data, options, *, disable_buff_leaf=False):
                 casts += int(method == 'skill_cast')
                 verify_skill(events[offset], method, initial + offset + 1, casts, uid)
                 offset += 1
-            verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1, uid)
+            verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1, uid,
+                       capability=7 if options.get('hit_evidence') else 5)
             offset += 2
         except (IndexError, KeyError, TypeError, ValueError) as error:
             raise ValueError(f'hit {cycle}: {error}') from error
@@ -587,6 +588,7 @@ def main():
     parser.add_argument('--source-root', type=Path, default=ROOT)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compare', type=Path, help='require identical owned input and event digests')
+    parser.add_argument('--hit-evidence', action='store_true', help='require PC per-hit evidence capability 7')
     parser.add_argument('--source-reference', action='store_true',
                         help='enable production v8/5 source getter and cached UID verification in the owned world')
     parser.add_argument('--source-conflict', choices=('apply-entry', 'apply-leave', 'unit-entry', 'unit-leave'),
@@ -711,6 +713,10 @@ def main():
         options.update(wire_receipts=True)
     if args.source_reference:
         options.update(source_reference=True)
+    if args.hit_evidence:
+        if not args.source_reference:
+            parser.error('hit evidence requires --source-reference')
+        options.update(hit_evidence=True)
     if args.source_conflict:
         options.update(source_conflict=args.source_conflict, route=-1, route_count=3)
     if mix:

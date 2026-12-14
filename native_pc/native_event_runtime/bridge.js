@@ -940,7 +940,7 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
  const flat=Object.freeze({packet,offsets:geometry.offsets});
  const io=new __ArkDpsGraphPrimitives();__arkdpsGraphProofs.set(io,{format:1,replay,kind,graph,geometry,flat});return io;
 }
-function __arkdpsOwnedSourceReference(modifier,klass){
+function __arkdpsOwnedSourceReference(modifier,klass,includeHit=false){
  const replay=__arkdpsReplay;
  if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
     typeof replay.native.__nativeOwnedSourceReference!=='function'||typeof replay.native.__nativeOwnedGroupStatus!=='function'||
@@ -948,16 +948,27 @@ function __arkdpsOwnedSourceReference(modifier,klass){
     replay.fieldId!==null||replay.checkpoint!==0||replay.unreadable||replay.structuralFailed||replay.recordFailure||
     !(modifier instanceof NativePointer)||!(klass instanceof NativePointer))return null;
  let bytes;
- try{bytes=replay.native.__nativeOwnedSourceReference(__arkdpsNativeAddress(modifier.value),__arkdpsNativeAddress(klass.value));}
+ try{
+  const m=__arkdpsNativeAddress(modifier.value),k=__arkdpsNativeAddress(klass.value);
+  bytes=includeHit?replay.native.__nativeOwnedSourceReference(m,k,true):replay.native.__nativeOwnedSourceReference(m,k);
+ }
  catch(error){__arkdpsNativeProviderFailure(error);}
  if(bytes===null)return null;
  try{
-  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==40)throw Error('invalid source reference bytes');
+  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==(includeHit?48:40))throw Error('invalid source reference bytes');
   const v=new DataView(bytes),cached=v.getUint32(4,true),fresh=v.getUint32(32,true);
   const candidate=ptr(v.getBigUint64(8,true)),sourceClass=ptr(v.getBigUint64(16,true)),nativeObject=ptr(v.getBigUint64(24,true));
-  if(v.getUint32(0,true)===1&&v.getUint32(36,true)===0&&cached&&cached===fresh&&
-     !candidate.isNull()&&!sourceClass.isNull()&&!nativeObject.isNull())
-   return {candidate,cached,klass:sourceClass,fresh,nativeObject};
+  const presence=v.getUint32(36,true);
+  if(v.getUint32(0,true)===(includeHit?2:1)&&presence<=(includeHit?1:0)&&cached&&cached===fresh&&
+     !candidate.isNull()&&!sourceClass.isNull()&&!nativeObject.isNull()){
+   const point={candidate,cached,klass:sourceClass,fresh,nativeObject};
+   if(includeHit){
+    const bits=v.getBigInt64(40,true);
+    if(!presence&&bits!==0n)throw Error('unexpected withheld accumulator');
+    point.hitAccumulator=presence?bits:null;
+   }
+   return point;
+  }
  }catch(error){
   // A business catch cannot turn a conversion failure into a valid prefix.
   __arkdpsReplayGap('invalid source reference bytes',{role:'total.source_reference',checkpoint:0,field_id:-1});

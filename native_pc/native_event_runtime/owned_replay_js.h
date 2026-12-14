@@ -363,7 +363,8 @@ inline void bind_hp_observation(const capture::CompiledPlan* plan,capture::Phase
 // On any miss the original ordered JS reads still own the first failure.
 inline JSValue source_reference(JSContext* c,JSValueConst,int count,JSValueConst* args) {
     auto& owner=binding();
-    if(count!=2 || !owner.active || owner.concurrent || owner.vm_failure || owner.error!=capture::Error::ok
+    const bool include_hit=count==3 && JS_IsBool(args[2]) && JS_ToBool(c,args[2])==1;
+    if((count!=2 && !include_hit) || !owner.active || owner.concurrent || owner.vm_failure || owner.error!=capture::Error::ok
             || !owner.hp_plan || !owner.hp_plan->modifier_profile || !owner.modifier_arg
             || owner.hp_checkpoint || !owner.roles || (owner.hp_phase!=capture::Phase::entry
             && owner.hp_phase!=capture::Phase::leave))return JS_NULL;
@@ -398,6 +399,16 @@ inline JSValue source_reference(JSContext* c,JSValueConst,int count,JSValueConst
             || !read(ref,p.candidate,0,p.klass) || !p.klass
             || !read(ref,p.candidate,0x18,p.fresh) || p.cached!=p.fresh
             || !read(ref,p.candidate,0x10,p.native) || !p.native)return JS_NULL;
+    if(include_hit){
+        // This edge already owns the unique source and the exact modifier.
+        // Project its optional scalar from the same immutable replay view.
+        // Missing is distinct from a measured zero. Never reread live data.
+        struct HitReference { Pair source; std::int64_t accumulator; } hit{p,0};
+        static_assert(sizeof(HitReference)==48 && offsetof(HitReference,accumulator)==40);
+        hit.source.version=2;
+        if(read(role("hit.accumulator"),m,0x50,hit.accumulator))hit.source.reserved=1;
+        return allocated(c,JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(&hit),sizeof hit),ConversionOperation::bytes_copy);
+    }
     return allocated(c,JS_NewArrayBufferCopy(c,reinterpret_cast<const std::uint8_t*>(&p),sizeof p),ConversionOperation::bytes_copy);
 }
 // Gather the scalar reads of atomicShieldComponentIdentity from this entry

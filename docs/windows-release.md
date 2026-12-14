@@ -18,6 +18,11 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 既有轻量故障状态、队列压力及独立 FPS 监测保持原有策略；性能计时开关不会随新诊断开关联动。离线微基准、DLL 自有进程测试和打包 smoke 均不代表游戏 FPS 已通过。
 
+私有 PC 能力 7 通过 `--atomic-hit-evidence` 明确启用，须同时指定开发版本标签、
+`--atomic-hp-main` 和 `--atomic-nominal-result`。它与完整盾、调用链分批实验及
+`--atomic-diagnostics` 互斥。新声明 `atomic_hit_evidence` 仅写入该配置的清单。
+随原始批次保留的少量对照只使用已取得的业务字段。见[单击核实范围](atomic-settlement-ledger.md#dev49-单击核实与独立有效伤害)。
+
 ## 下载与更新
 
 适配环境、解压与启动步骤见 [README](../README.md#下载与启动)。可用 `Get-FileHash <zip> -Algorithm SHA256` 对比随包发布的 `.zip.sha256` 文件。验证未发布的候选时，从对应提交的 CI 运行下载 `windows-wpf-candidate-<sha>`。

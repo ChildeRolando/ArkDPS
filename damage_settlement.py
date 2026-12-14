@@ -19,6 +19,7 @@ class DamageSettlement:
         self.by_type = {}
         self.raw_by_type = {}
         self.hits = self.unverified = self.raw_hits = 0
+        self.independent_effective_hits = 0
         self.overkill = self.overkill_base = 0.0
         self.overkill_hits = 0
         self.overkill_by_type = {}
@@ -41,9 +42,17 @@ class DamageSettlement:
                                 legacy_complete_hits=0, legacy_complete_hp_damage=0.0,
                                 unverified_hits=0, unverified_hp_damage=0.0)
 
-    def hit(self, when, hp, shield, kind, complete, skill, nominal, before, after, *, overkill=None, initial_skill_unknown=False, known_effective=None, supplement=False, evidence_reason=None, source=None, hp_evidence=None):
+    def hit(self, when, hp, shield, kind, complete, skill, nominal, before, after, *,
+            overkill=None, initial_skill_unknown=False, known_effective=None,
+            supplement=False, evidence_reason=None, source=None, hp_evidence=None,
+            independent_effective=False):
         if hp_evidence is not None and type(hp_evidence) is not bool:
             raise ValueError('invalid HP evidence flag')
+        if type(independent_effective) is not bool or (independent_effective and (
+                complete or hp_evidence is not True or not observed_amount(hp)
+                or not observed_amount(shield) or known_effective is not None)):
+            raise ValueError('invalid independent effective evidence')
+        effective_known = complete or independent_effective
         effective = hp + (shield or 0.0)
         if known_effective is not None:
             effective = known_effective
@@ -62,6 +71,7 @@ class DamageSettlement:
         self.hits += 1
         self.initial_skill_unknown_hits += initial_skill_unknown
         self.unverified += not complete
+        self.independent_effective_hits += independent_effective
         self.hp += hp
         # Classify the same admitted hit, including an unchanged canonical HP.
         # These subtotals describe observed evidence, never whole-stream cover.
@@ -90,9 +100,9 @@ class DamageSettlement:
                     self.skill += effective
                 else:
                     self.non_skill += effective
-        if skill is not None and (effective > 0 or complete):
+        if skill is not None and (effective > 0 or effective_known):
             self.skill_hits += 1
-            self.complete_skill_hits += complete
+            self.complete_skill_hits += effective_known
         if nominal is not None:
             self.raw_hits += 1
             self.raw += nominal
@@ -118,7 +128,7 @@ class DamageSettlement:
                 self.after += after
                 self.formula_hits += 1
                 self.source_pairs[source] = (*values, previous[2] + 1)
-        self.recent.append((when, effective, nominal, complete, kind, overkill, supplement))
+        self.recent.append((when, effective, nominal, effective_known, kind, overkill, supplement))
         while self.recent[0][0] < when - 5:
             self.recent.popleft()
 
@@ -128,10 +138,18 @@ class DamageSettlement:
         recent = [hit for hit in self.recent
                   if (begin < hit[0] or begin == start == hit[0]) and hit[0] <= end]
         effective = self.hp + self.shield + self.legacy_effective
-        complete = stream_complete and self.unverified == 0 and missing_hits == 0
-        issue = ('部分命中的扣血或扣盾证据不完整' if self.unverified else
-                 '部分命中的来源或目标身份未确认' if missing_hits else
-                 '结算事件覆盖不完整' if not stream_complete else None)
+        def issue_for(unverified):
+            return ('部分命中的扣血或扣盾证据不完整' if unverified else
+                    '部分命中的来源或目标身份未确认' if missing_hits else
+                    '结算事件覆盖不完整' if not stream_complete else None)
+
+        # Keep the original whole-hit diagnostics for old consumers. Only
+        # effective metrics may use the independently reconciled subset.
+        issue = issue_for(self.unverified)
+        complete = issue is None
+        effective_missing = self.unverified - self.independent_effective_hits
+        effective_issue = issue_for(effective_missing)
+        effective_complete = effective_issue is None
         active = self.active - max(0.0, self.active_end - end)
         raw_active = self.raw_active - max(0.0, self.raw_active_end - end)
         duration = end - begin
@@ -152,11 +170,12 @@ class DamageSettlement:
         mitigation_complete = (stream_complete and missing_hits == 0 and
                                self.formula_hits > 0 and self.formula_hits == self.hits)
         share = missing_share(self.hits - self.unverified)
+        effective_share = missing_share(self.hits - effective_missing)
         result = {
             'complete': complete, 'reason': issue, 'known_hp_damage': self.hp,
             'known_shield_damage': self.shield, 'observed_hits': hits,
             'unverified_hits': self.unverified + missing_hits, 'unverified_share': share,
-            'effective_damage': effective if effective > 0 or complete else None,
+            'effective_damage': effective if effective > 0 or effective_complete else None,
             'effective_damage_by_type': dict(self.by_type),
             'recent_effective_damage': recent_effective / duration if has_effective_window else None,
             'recent_effective_damage_window': (begin, end) if has_effective_window else None,
@@ -166,7 +185,7 @@ class DamageSettlement:
                 and stream_complete and not missing_hits else None),
             'engagement_effective_damage': effective / active if active > 0 else None,
             'active_effective_damage': active if effective > 0 else None,
-            'engagement_effective_damage_unverified_share': share,
+            'engagement_effective_damage_unverified_share': effective_share,
             'engagement_damage': self.raw / raw_active if raw_active > 0 else None,
             'active_damage': raw_active if self.raw > 0 else None,
             'engagement_damage_complete': raw_complete,
@@ -194,7 +213,7 @@ class DamageSettlement:
             'skill_effective_unclassified_hits': hits - self.complete_skill_hits,
             'observed_skill_damage_effective': self.skill if self.skill_hits else None,
             'observed_non_skill_damage_effective': self.non_skill if self.skill_hits else None,
-            'skill_split_effective_complete': complete and self.skill_hits == self.hits and self.hits > 0,
+            'skill_split_effective_complete': effective_complete and self.skill_hits == self.hits and self.hits > 0,
             'skill_effective_damage_unverified_share': missing_share(self.complete_skill_hits),
             'observed_skill_damage': self.raw_skill if self.raw_skill_hits else None,
             'observed_non_skill_damage': self.raw_non_skill if self.raw_skill_hits else None,
@@ -211,6 +230,11 @@ class DamageSettlement:
             'observed_mitigation_rate': (1 - self.after / self.before) * 100 if self.before else None,
             'mitigation_unverified_share': missing_share(self.formula_hits),
         }
+        if self.independent_effective_hits:
+            result['effective_evidence'] = dict(
+                version=1, independent_hits=self.independent_effective_hits, window=(start, end),
+                unverified_hits=effective_missing + missing_hits,
+                unverified_share=effective_share, complete=effective_complete, reason=effective_issue)
         if include_hp_evidence:
             result['hp_evidence'] = dict(version=1, observed_hits=self.hits,
                                          **self.hp_evidence, missing_hits=missing_hits)
@@ -225,7 +249,7 @@ class DamageSettlement:
                 overkill_matched_hits=self.overkill_hits,
                 overkill_unverified_share=missing_share(self.overkill_hits),
                 overkill_unknown_reason=None if overkill_complete else (
-                    issue or '部分命中缺少同一次结算的过量证据'),
+                    effective_issue or '部分命中缺少同一次结算的过量证据'),
                 overkill_damage_by_type=dict(self.overkill_by_type) if overkill_complete else None,
             )
         return result

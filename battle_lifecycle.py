@@ -431,7 +431,7 @@ def _terminal_boundary(observer, capture=None, *, deadline=None):
             mark = read_terminal_mark(observer)
         except Exception:
             ordinary = (open_capture and callable(read_tail)
-                and getattr(capture, '_atomic_hp_capability', None) in (4, 5, 6)
+                and getattr(capture, '_atomic_hp_capability', None) in (4, 5, 6, 7)
                 and not capture.adapter._events_only and not capture.adapter._character_counters
                 and ((capture.last_sample or {}).get('battle_metadata') or {}).get('platform') == 'native_pc'
                 and 'AUTOCHESS' not in str(((capture.last_sample or {}).get('battle_metadata') or {}).get('stage_id','')).upper())

@@ -70,14 +70,66 @@ def _number(value, name, *, nullable=False):
              f'invalid {name}')
 
 
+def _validate_effective_evidence(lane, statistics):
+    # Only the consumer can join the two preflighted components. Persisted
+    # independent hits must be a subset of both old gaps and canonical HP.
+    proof = lane['effective_evidence']
+    hp = lane.get('hp_evidence')
+    _require(statistics.get('atomic_hp_settlement_version') in (6, 7) and isinstance(hp, dict)
+             and lane.get('complete') is False and isinstance(proof, dict)
+             and set(proof) == {'version', 'independent_hits', 'unverified_hits', 'window',
+                                'unverified_share', 'complete', 'reason'}
+             and type(proof['version']) is int and proof['version'] == 1,
+             'invalid effective evidence fields')
+    window = proof['window']
+    _require(isinstance(window, (list, tuple)) and len(window) == 2, 'invalid effective evidence window')
+    for value in window:
+        _number(value, 'effective observation endpoint')
+    observed = lane.get('observed_damage_window')
+    _require(window[0] <= window[1] and (observed is None or isinstance(observed, (tuple, list))
+                                        and tuple(window) == tuple(observed)), 'effective window differs')
+    hits = lane['observed_hits']
+    gaps = lane.get('unverified_hits')
+    independent = proof['independent_hits']
+    remaining = proof['unverified_hits']
+    _require(type(independent) is int and 0 < independent <= hp['canonical_hits']
+             and type(gaps) is int and independent <= gaps <= hits
+             and type(remaining) is int and remaining == gaps - independent
+             and remaining >= hp['missing_hits'] + hp['unverified_hits'],
+             'invalid effective evidence counts')
+    share = lane.get('unverified_share')
+    covered = share is not None
+    now = statistics.get('game_time')
+    _number(now, 'effective coverage time')
+    _require(window[1] == now if covered else window[1] <= now, 'effective window outside event coverage')
+    _require(not covered or type(share) in (int, float) and share == gaps / hits,
+             'invalid whole-hit share')
+    for value in (proof['unverified_share'], lane.get('engagement_effective_damage_unverified_share')):
+        _require((value is None and not covered) or (
+            covered and type(value) in (int, float) and value == remaining / hits),
+            'invalid effective evidence share')
+    complete = covered and remaining == 0
+    _require(proof['complete'] is complete and (
+        proof['reason'] is None if complete else isinstance(proof['reason'], str) and proof['reason']),
+        'invalid effective evidence status')
+    _number(lane.get('known_shield_damage'), 'effective shield damage')
+    if complete or lane.get('effective_damage') is not None:
+        _number(lane.get('effective_damage'), 'effective damage')
+        _require(math.isclose(lane['effective_damage'], lane['known_hp_damage'] + lane['known_shield_damage'],
+                              rel_tol=1e-12, abs_tol=1e-7), 'effective evidence amount differs')
+
+
 def _validate_hp_evidence(lane, statistics):
-    if not isinstance(lane, dict) or 'hp_evidence' not in lane:
+    if not isinstance(lane, dict):
+        return
+    if 'hp_evidence' not in lane:
+        _require('effective_evidence' not in lane, 'effective evidence requires HP evidence')
         return
     _require(type(statistics.get('damage_settlement_version')) is int
              and statistics['damage_settlement_version'] == 8
              and type(statistics.get('atomic_hp_settlement_version')) is int
-             and statistics['atomic_hp_settlement_version'] in (3, 4, 5, 6),
-             'HP evidence requires capability three, four, five or six')
+             and statistics['atomic_hp_settlement_version'] in (3, 4, 5, 6, 7),
+             'HP evidence requires capability three through seven')
     evidence = lane['hp_evidence']
     count_fields = ('observed_hits', 'canonical_hits', 'legacy_complete_hits', 'unverified_hits', 'missing_hits')
     amount_fields = ('canonical_hp_damage', 'legacy_complete_hp_damage', 'unverified_hp_damage')
@@ -102,6 +154,8 @@ def _validate_hp_evidence(lane, statistics):
     _require((total == 0) == (lane['known_hp_damage'] == 0)
              and math.isclose(total, lane['known_hp_damage'], rel_tol=1e-12, abs_tol=1e-7),
              'HP evidence HP sum differs')
+    if 'effective_evidence' in lane:
+        _validate_effective_evidence(lane, statistics)
 
 
 def _validate_statistics_hp_evidence(statistics):
@@ -114,12 +168,19 @@ def _validate_statistics_hp_evidence(statistics):
                 for field in ('settled_damage', 'partial_damage'):
                     _validate_hp_evidence(scope.get(field), statistics)
                 settled, partial = scope.get('settled_damage'), scope.get('partial_damage')
-                if (isinstance(settled, dict) and isinstance(partial, dict)
-                        and 'hp_evidence' in settled and 'hp_evidence' in partial):
-                    _require(settled['hp_evidence'] == partial['hp_evidence'],
-                             'mirrored HP evidence differs')
-                if (isinstance(settled, dict) and 'hp_evidence' in scope and 'hp_evidence' in settled):
-                    _require(scope['hp_evidence'] == settled['hp_evidence'], 'mirrored HP evidence differs')
+                # A partial row may also contain healing. Only these two
+                # ledger fields have to mirror the settlement exactly.
+                for mirror in (partial, scope):
+                    if not isinstance(mirror, dict):
+                        continue
+                    if mirror is scope and 'hp_evidence' not in mirror and 'effective_evidence' not in mirror:
+                        continue
+                    if 'effective_evidence' in mirror or isinstance(settled, dict) and 'effective_evidence' in settled:
+                        _require(isinstance(settled, dict) and 'hp_evidence' in mirror
+                                 and mirror.get('effective_evidence') == settled.get('effective_evidence'),
+                                 'mirrored effective evidence differs')
+                    if isinstance(settled, dict) and 'hp_evidence' in mirror and 'hp_evidence' in settled:
+                        _require(mirror['hp_evidence'] == settled['hp_evidence'], 'mirrored HP evidence differs')
 
 
 def _date(value):

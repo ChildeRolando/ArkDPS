@@ -17,12 +17,15 @@ function ownedFields(f,metadata,{reuseBridge=false}={}){
  function raw(p,n){if(n===1)return Uint8Array.of(old.readU8.call(p)).buffer;if(n===2){const b=new ArrayBuffer(2);new DataView(b).setUint16(0,old.readU8.call(p)|(old.readU8.call(p.add(1))<<8),true);return b;}return old.readByteArray.call(p,n);}
  function captureFields(fields,args,entryRefs,parentRefs,checkpoint=0){const segments=[],states=[],counts=new Map();
   for(const field of fields){let attempted=null,size=0;const add=(p,b)=>segments.push({field_id:field.field_id,role:field.role,checkpoint,address:p.toString(),bytes:b,status:'ok',guard_id:field.guard_id});const copy=(p,n)=>{attempted=p;size=n;const b=raw(p,n);add(p,b);return b;};
-   try{let p=field.root==='absolute'?f.ptr(field.absolute_address):field.root==='global_slot'?metadata.clock:(field.root==='parent_ref'?parentRefs:field.root==='entry_ref'?entryRefs:args)[field.root_index];if(!p)throw Error('missing root');
+   try{let p=field.root==='absolute'?f.ptr(field.absolute_address):field.root==='global_slot'?
+     (field.role==='total.source_getter'?f.ptr(metadata.source_reference.Modifier):metadata.clock):(field.root==='parent_ref'?parentRefs:field.root==='entry_ref'?entryRefs:args)[field.root_index];if(!p)throw Error('missing root');
     for(const offset of field.pointer_offsets){copy(p.add(offset),8);p=old.readPointer.call(p.add(offset));}p=p.add(field.offset);
     if(field.kind==='utf16'){copy(p,8);assert.equal(old.readPointer.call(p).toString(),field.expected_class); copy(p.add(16),4);const n=old.readS32.call(p.add(16));assert(n>=0&&n<=field.max_units);const text=old.readUtf16String.call(p.add(20)),b=new ArrayBuffer(n*2),v=new DataView(b);for(let i=0;i<n;i++)v.setUint16(i*2,text.charCodeAt(i),true);add(p.add(20),b);}
     else if(field.kind==='utf16_array'){
      const count=counts.get(field.count_field_id);assert(Number.isInteger(count)&&count>=0&&count<=field.max_count);
      for(let i=0;i<count;i++){const slot=p.add(i*field.element_bytes),b=raw(slot,field.element_bytes);new DataView(b).setFloat32(8,old.readFloat.call(slot.add(8)),true);add(slot,b);const key=old.readPointer.call(slot.add(field.element_pointer_offset));copy(key,8);assert.equal(old.readPointer.call(key).toString(),field.expected_class);copy(key.add(16),4);const text=old.readUtf16String.call(key.add(20)),n=old.readS32.call(key.add(16));assert(n>=0&&n<=field.max_units);const t=new ArrayBuffer(n*2),v=new DataView(t);for(let j=0;j<n;j++)v.setUint16(j*2,text.charCodeAt(j),true);add(key.add(20),t);if(field.stop_utf16_literal&&text===field.stop_utf16_literal)break;}
+    }else if(field.kind==='projection_tree'&&field.role==='total.source_reference'){
+     copy(p,16);const owner=old.readPointer.call(p);if(!owner.isNull())copy(owner,32);
     }else if(field.kind==='bytes'){copy(p,field.bytes);if(field.bytes===4)counts.set(field.field_id,old.readS32.call(p));}else throw Error('unsupported owned field kind '+field.kind);
     states.push({field_id:field.field_id,role:field.role,checkpoint,status:'ok'});
    }catch(error){states.push({field_id:field.field_id,role:field.role,checkpoint,status:'field_unreadable',...(attempted?{attempted_address:attempted.toString(),attempted_size:size}:{})});for(const s of segments)if(s.field_id===field.field_id)s.status='unreadable';}

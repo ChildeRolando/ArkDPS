@@ -30,10 +30,11 @@ def producer():
     return json.loads(r.stdout)
 
 
-def quality(report):
+def quality(report, *, capability=None):
     raw=report['batch']
     assert type(raw['partial_damage_version']) is int and raw['partial_damage_version']==8
-    assert type(raw['atomic_hp_settlement_version']) is int and raw['atomic_hp_settlement_version'] in (1,2,3,4)
+    assert type(raw['atomic_hp_settlement_version']) is int and raw['atomic_hp_settlement_version'] in (
+        (1,2,3,4) if capability is None else (capability,))
     fields=('quality_contract_version','source_attribution_version','partial_damage_version',
             'enemy_damage_ready','enemy_damage_unknown','damage_unknown','engagement_unknown',
             'shield_unknown','skill_unknown','mitigation_ready','mitigation_unknown',
@@ -41,7 +42,7 @@ def quality(report):
     return {k:deepcopy(raw[k]) for k in fields if k in raw}
 
 
-def ordinary(report, platform):
+def ordinary(report, platform, *, capability=None):
     identities={e['source']:e['source_character_uid'] for e in report['events'] if e['kind']=='damage_settlement'}
     class Collector:
         session='atomic-main-fixture'
@@ -56,7 +57,7 @@ def ordinary(report, platform):
             return RosterSnapshot(self.frame,tuple(CharacterEntry(cid,uid,False,False,None,None,0)
                 for cid,uid in identities.items()),frozenset(identities.values()) if self.frame else frozenset(),True,0)
     collector=Collector()
-    declared=quality(report)
+    declared=quality(report, capability=capability)
     observer=BoundedObserver(collector,MUMU_CONTRACT if platform=='mumu' else NATIVE_PC_CONTRACT,declared)
     mark=observer.mark
     observer.mark=lambda:dict(mark(),partial_damage_version=8,

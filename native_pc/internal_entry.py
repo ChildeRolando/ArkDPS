@@ -17,6 +17,7 @@ ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
 ATOMIC_HP_CORE_KEY = 'atomic_hp_core'
 ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
 ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
+ATOMIC_HIT_EVIDENCE_KEY = 'atomic_hit_evidence'
 ATOMIC_DIAGNOSTICS_KEY = 'atomic_diagnostics'
 ATOMIC_SUPPORT_BATCH_KEY = 'atomic_support_batch'
 ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY = 'atomic_support_batch_collection_only'
@@ -67,6 +68,25 @@ def atomic_nominal_result(root):
         if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
             raise ValueError('atomic nominal result requires a labeled development build')
     return True
+
+
+def atomic_hit_evidence(root):
+    """C7 is an explicit PC development package profile, with no environment override."""
+    manifest = portable_manifest(Path(root))
+    if manifest is None or ATOMIC_HIT_EVIDENCE_KEY not in manifest:
+        return False
+    requested = manifest[ATOMIC_HIT_EVIDENCE_KEY]
+    if type(requested) is not bool:
+        raise ValueError('invalid atomic hit evidence declaration')
+    if not requested:
+        return False
+    if not all(manifest.get(key) is True for key in (
+            ATOMIC_LEDGER_WIRE_KEY, ATOMIC_HP_MAIN_KEY, ATOMIC_HP_CORE_KEY, ATOMIC_NOMINAL_RESULT_KEY)):
+        raise ValueError('atomic hit evidence requires the explicit HP core development profile')
+    if (any(manifest.get(key, False) is not False for key in (ATOMIC_SHIELD_TOTAL_KEY, ATOMIC_DIAGNOSTICS_KEY))
+            or ATOMIC_SUPPORT_BATCH_KEY in manifest or ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY in manifest):
+        raise ValueError('atomic hit evidence excludes the complete shield and diagnostic profiles')
+    return atomic_nominal_result(root)  # Also check the numeric development label.
 
 
 def atomic_shield_total(root):

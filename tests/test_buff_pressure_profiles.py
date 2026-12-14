@@ -274,3 +274,12 @@ def test_distinct_actor_routes_reject_previous_target_and_mixed_identity(tmp_pat
         with pytest.raises(ValueError, match=message):
             check()
         step[key] = old
+
+
+def test_hit_evidence_pressure_requires_pc_source_reference(monkeypatch):
+    with pytest.raises(SystemExit):
+        parse(monkeypatch, ['--hit-evidence'])
+    old = parse(monkeypatch, ['--source-reference'])
+    new = parse(monkeypatch, ['--source-reference', '--hit-evidence'])
+    assert new == dict(old, hit_evidence=True)
+    assert 'hit_evidence' not in old

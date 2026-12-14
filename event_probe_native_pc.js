@@ -872,6 +872,9 @@ function nativeCapturePlan(name,address,metadata){
   const targetCallback=normalized.endsWith('.OnTakeDamage');
   profile='modifier';for(const phase of ['entry','leave']){
    clock(phase);modifier(phase,1,{source:!targetCallback||phase==='entry',sourceData:targetCallback?'uid':true,origin:normalized==='Entity.ApplyModifier'});
+   if(typeof atomicHitEvidence!=='undefined'&&atomicHitEvidence&&
+      (normalized==='Entity.ApplyModifier'||normalized==='Unit.OnTakeDamage'))
+    add(phase,'hit.accumulator',phase==='entry'?'arg':'entry_ref',1,[],0x50,8,{required:false,role:'hit.accumulator'});
    if(targetCallback)entity(phase,'receiver',0,[],true,null,false,{born:false});
   }
   // The parent pointers come from native TLS, never the delayed JS stack.
@@ -924,6 +927,10 @@ function nativeCapturePlan(name,address,metadata){
     for(const [name,offset] of [['dynamic',0x18],['negative',0x19],['fixed',0x1a]])
      add(phase,'shield.mode_'+name,root,0,[],offset,1,{required:false});
     add(phase,'shield.snapshot_buff',root,3,[],0x10,8,{required:false});
+   }
+   if(typeof atomicHitEvidence!=='undefined'&&atomicHitEvidence){
+    const execute=normalized==='BlockDamage.Execute';
+    add(phase,'hit.accumulator',root,execute?3:2,[],execute?0x70:0x50,8,{required:false,role:'hit.accumulator'});
    }
    // The Buff is held by this callback's native TLS parent until its return.
    // Copy both identities here; a later parent/child replay cannot supply them.

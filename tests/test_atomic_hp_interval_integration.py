@@ -210,16 +210,44 @@ def test_interval_adoption_stays_with_exact_player_and_role_uid(interval_reports
     assert consume(meter, 1, events, native=native(1), quality=declared) == result
 
 
-def terminal_history_roundtrip(report, tmp_path):
+def check_hit_journal(observations, directory, expected):
+    from capture_cli import json_value
+    from desktop_audit import DesktopAuditReader, DesktopCaptureJournal
+
+    warnings = []
+    with DesktopCaptureJournal(directory, encoder=json_value, warn=warnings.append,
+                               debug_mode=True, segment_bytes=1) as journal:
+        for record in observations:
+            journal.write('lifecycle_observation', record)
+    assert warnings == []
+    reader = DesktopAuditReader()
+    recovered = []
+    parts = sorted(directory.glob('*.jsonl'))
+    assert len(parts) == len(observations) > 1
+    for part in parts:
+        for line in part.read_bytes().splitlines():
+            row = reader.restore(json.loads(line))
+            if row['kind'] == 'lifecycle_observation':
+                recovered.append(observation_from_json(row['data']))
+    assert len(recovered) == len(observations)
+    assert recovered[-1].events['drain']['events'] == observations[-1].events['drain']['events']
+    assert [point for record in recovered
+            for point in ((record.events or {}).get('drain') or {}).get('hp_context', [])] == expected
+
+
+def terminal_history_roundtrip(report, tmp_path, *, capability=None):
     collector, runtime, observer, records, calls, closed = owned_battle(
         atomic_hp_version=report['mark']['atomic_hp_settlement_version'])
-    producer_quality = quality(report)
+    producer_quality = quality(report, capability=capability)
     request = observer._pipe.request
 
     def declared_request(operation, **arguments):
         response = request(operation, **arguments)
         if operation in ('mark', 'read', 'terminal_read'):
             response.update(producer_quality)
+        if capability == 7 and operation in ('read', 'terminal_read'):
+            response['hp_context'] = [deepcopy(point) for point in report['batch']['hp_context']
+                                      if arguments['after'] < point['commit_sequence'] <= arguments['through']]
         return response
 
     observer._pipe.request = declared_request
@@ -250,6 +278,9 @@ def terminal_history_roundtrip(report, tmp_path):
     collector.lifecycle['battle'] = None
     end = runtime.poll(collector, observer)
     assert end.events['drain']['events'] == raw and records == raw
+    if capability == 7:
+        assert end.events['drain']['hp_context'] == report['batch']['hp_context']
+        check_hit_journal(observations, tmp_path / 'captures', report['batch']['hp_context'])
     assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == report['mark']['atomic_hp_settlement_version']
     assert [call for call in calls if call[0] == 'ack'] == [('ack', len(records))]
     archive, = runtime.sessions.pop_archives()

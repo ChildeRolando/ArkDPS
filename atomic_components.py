@@ -38,7 +38,134 @@ def _nonnegative_fixed_bits(value):
     return None
 
 
-def resolve_components(record, body, nodes, hits, hp, finishes, observations, used_finishes,
+def _verify_rebase_close(body, fact, hit, target, debit, observed_events, observations):
+    # The adjustment is a separate, published movement. The following
+    # damage setter must own both endpoints, not just balance the root.
+    from atomic_hp import MAX_FRAMES, _integer, _number, _require, _same_clock_scope
+
+    terminal = fact['terminal']
+    entered, exited = fact['entry_sequence'], fact['exit_sequence']
+    number, count = terminal['rebase_sequence'], terminal['rebase_count']
+    _require(body['version'] == 7 and len(body['frames']) == len(body['targets']) == 1
+             and body['root_frame_id'] == fact['frame_id'] and target['verified'] and debit > 0
+             and terminal['state'] == 'alive' and terminal['finish_sequence'] is None
+             and target['total_hp_heal'] == 0 and target['total_maxhp_rebase'] < 0
+             and _integer(count) and count <= MAX_FRAMES and _integer(number)
+             and number == entered + count and number + 1 == hit['sequence'] == exited,
+             'invalid adjusted HP closing')
+    uid = target['target_uid']
+    timeline = observations.get(uid, ())
+    begin, stop = bisect_right(timeline, entered), bisect_right(timeline, exited)
+    _require(stop - begin == count, 'missing or competing MaxHP observation')
+    cursor, delta = target['hp_before'], 0
+    for index in range(begin, stop):
+        key = timeline[index]
+        prior = observed_events.get(key)
+        _require(key == entered + 1 + index - begin and prior is not None
+                 and prior.get('kind') == 'enemy_hp' and type(prior.get('proof')) is dict
+                 and prior['proof'].get('method') == 'Entity.OnAttributeDirty'
+                 and prior.get('source', False) is None and type(prior.get('amount')) is int and prior['amount'] == 0
+                 and prior.get('target_instance') == uid and prior.get('target_uid', uid) == uid
+                 and prior.get('target') == fact['target_cid'] and _integer(prior.get('frame'), zero=True)
+                 and _number(prior.get('game_time'), positive=True) and _same_clock_scope(prior, hit),
+                 'missing or competing MaxHP observation')
+        _require(all(_number(prior.get(k)) for k in ('hp_before', 'hp_after', 'enemy_max_hp'))
+                 and prior['hp_before'] == cursor and cursor > 0 and cursor != prior['hp_after']
+                 and 0 < prior['hp_after'] <= prior['enemy_max_hp'], 'broken MaxHP chain')
+        delta += prior['hp_after'] - cursor
+        cursor = prior['hp_after']
+    before, after = terminal['hp_before'], terminal['hp_after']
+    _require(_number(before) and _number(after) and 0 < after < before == cursor
+             and delta == target['total_maxhp_rebase'] and after == target['hp_after']
+             and before - after == debit == target['total_hp_debit'], 'adjusted HP writer endpoints do not match')
+
+
+def _closed_target_amount(body, fact, node, hit, target, debit, nodes):
+    """Recheck one signed target settlement, without assigning any residual."""
+    from atomic_hp import _integer, _number, _require
+
+    proof = hit['proof']
+    native = proof.get('native_modifier_observation')
+    evidence = fact['closed_target']
+    terminal = fact['terminal']
+    keys = {'method', 'hp_before', 'real_delta', 'unit_input', 'unit_output', 'apply_entry_bits',
+            'unit_entry_bits', 'unit_return_bits', 'apply_return_bits', 'block', 'first_child_sequence',
+            'zero_child_frame_ids'}
+    _require(type(evidence) is dict and evidence.keys() == keys and evidence['method'] == 'unit_and_writer'
+             and body['version'] == 7 and body['complete'] and fact['frame_id'] == body['root_frame_id']
+             and node['damage_type'] in (1, 2, 3) and node['source'] is not None
+             and fact['target_cid'].startswith(('enemy_', 'trap_')) and target['verified'] and terminal is not None
+             and hit.get('settlement_complete') is False and _number(hit.get('amount')) and hit['amount'] == 0
+             and proof.get('method') == 'Entity.ApplyModifier' and type(native) is dict
+             and native.get('method') == proof['method'] and type(native.get('version')) is int
+             and native['version'] == 1 and _number(native.get('amount')), 'invalid closed target binding')
+    incoming, outgoing = evidence['unit_input'], evidence['unit_output']
+    _require(_number(evidence['hp_before']) and _number(evidence['real_delta'])
+             and evidence['hp_before'] == target['hp_before'] and target['total_hp_heal'] == 0
+             and 0 < debit == -evidence['real_delta'] == target['total_hp_debit']
+             and debit == target['event_bound_hp_debit'] == target['attributed_hp_debit']
+             and _number(incoming) and _number(outgoing) and debit <= outgoing == native['amount']
+             and (fact['nominal'] is None or incoming == fact['nominal']['amount']),
+             'closed target signed HP or amount changed')
+
+    # A native total is read at the two returns, never derived by subtraction.
+    bits = _nonnegative_fixed_bits(evidence['apply_return_bits'])
+    _require(bits is not None and bits <= (1 << 53) - 1
+             and evidence['unit_return_bits'] == evidence['apply_return_bits']
+             and evidence['apply_entry_bits'] == evidence['unit_entry_bits'] == '0',
+             'closed target accumulator mismatch')
+    amount = bits / 4294967296
+    _require(incoming - amount == outgoing, 'closed target input does not reconcile')
+    block, layers = evidence['block'], fact['shield_layers']
+    if bits == 0:
+        _require(block is None and not layers and 'shield_absorbed' in hit and hit['shield_absorbed'] is None,
+                 'explicit zero contradicts existing shield evidence')
+    else:
+        _require(type(block) is dict and block.keys() == {
+                     'entry_bits', 'assign_entry_bits', 'assign_return_bits', 'absorbed_bits', 'return_bits'}
+                 and block['entry_bits'] == block['assign_entry_bits'] == block['assign_return_bits'] == '0'
+                 and block['return_bits'] == block['absorbed_bits'] == evidence['apply_return_bits']
+                 and _number(hit.get('shield_absorbed')) and amount == hit['shield_absorbed']
+                 and fact['nominal'] is not None and fact['nominal']['method'] == 'shield_incoming'
+                 and layers and len(layers) == 1 and layers[0]['version'] == 2
+                 and layers[0]['source_mode'] == 'dynamic' and layers[0]['debit_mode'] == 'absorbed'
+                 and layers[0]['before'] == layers[0]['absorbed'] == layers[0]['assignment_input'] == amount
+                 and layers[0]['after'] == 0 and layers[0]['incoming'] == incoming,
+                 'closed target lacks the same numeric resource debit')
+    children = evidence['zero_child_frame_ids']
+    first = evidence['first_child_sequence']
+    if terminal['state'] == 'alive':
+        _require('rebase_sequence' in terminal and first is None and children == [] and amount > 0
+                 and outgoing == debit and proof.get('settlement_unknown_reason')
+                 == 'target settlement final HP proof unavailable', 'unsupported live target settlement')
+    else:
+        detail = proof.get('nested_settlement_detail')
+        _require(type(detail) is dict and detail.get('reason') == 'missing_parent_checkpoint'
+                 and detail.get('stage') == 'child_entry' and detail.get('parent_target_stage') == 'returned'
+                 and proof.get('settlement_unknown_reason') == 'nested modifier changed target settlement scope'
+                 and target['hp_before'] == debit and target['hp_after'] == target['total_maxhp_rebase'] == 0
+                 and _integer(first) and terminal['finish_sequence'] <= first < hit['sequence']
+                 and type(children) is list and 0 < len(children) < len(nodes) and all(_integer(i) for i in children),
+                 'unsupported lethal target settlement')
+        expected = set()
+        for child_id, child in nodes.items():
+            if child_id == fact['frame_id']:
+                continue
+            if child['target_index'] == node['target_index']:
+                _require(child['target_uid'] == node['target_uid'] and child['parent_frame_id'] == fact['frame_id']
+                         and child['event_sequence'] is None and child['hp_loss'] == 0,
+                         'post-finish child is not empty')
+                expected.add(child_id)
+            else:
+                _require(child['target_uid'] != node['target_uid']
+                         and (child['event_sequence'] is None or first < child['event_sequence']),
+                         'post-finish child order or identity changed')
+        _require(len(children) == len(expected) and set(children) == expected,
+                 'incomplete post-finish child coverage')
+    return amount
+
+
+def resolve_components(record, body, nodes, hits, hp, observed_events, observations, used_finishes,
                        component_finishes, fresh_floor):
     # Import at call time: atomic_hp owns shared primitive and identity checks.
     from atomic_hp import MAX_FRAMES, _integer, _number, _require, _same_clock_scope, _verify_hit_identity
@@ -53,7 +180,9 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
     except (ValueError, TypeError, OverflowError, UnicodeError, RecursionError) as exc:
         raise ValueError('atomic HP: invalid component serialization') from exc
     _require(size <= MAX_COMPONENT_BYTES, 'component byte budget exceeded')
+    unchanged = {item['frame_id'] for item in body['intervals'] if item['version'] == 3}
     if not facts:
+        _require(not unchanged, 'unchanged interval lacks its component')
         return {}
 
     # One linear tree walk indexes positive descendants. No HP proof is rerun.
@@ -87,9 +216,10 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
     for fact in facts:
         _require(type(fact) is dict, 'invalid component fields')
         fact_version = fact.get('version')
-        allowed_versions = (1, 2, 3) if body['version'] == 6 else (1, 2) if body['version'] == 5 else (1,)
+        allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4)}.get(body['version'], (1,))
+        expected = fields | {'shield_total'} if fact_version == 3 else fields | {'closed_target'} if fact_version == 4 else fields
         _require(type(fact_version) is int and fact_version in allowed_versions
-                 and fact.keys() == (fields | {'shield_total'} if fact_version == 3 else fields)
+                 and fact.keys() == expected
                  and _integer(fact['frame_id']), 'invalid component fields')
         owner = fact['frame_id']
         node = nodes.get(owner)
@@ -111,7 +241,7 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                  and fact['source_instance_uid'] == hit['source_instance_uid'], 'component identity changed')
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        if fact_version == 2 or (fact_version == 3 and type(nominal) is dict
+        if fact_version == 2 or (fact_version in (3, 4) and type(nominal) is dict
                                 and nominal.get('method') == 'formula_matched_result'):
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
                      and nominal['method'] == 'formula_matched_result'
@@ -250,12 +380,23 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
             shield_complete = True
 
         state = None
+        interval = intervals.get(owner)
+        if owner in unchanged:
+            _require(entered == interval['entry_sequence'] and exited == interval['exit_sequence']
+                     and terminal is not None and shield_complete and shield
+                     and all(item['version'] == 2 for item in shield),
+                     'unchanged interval lacks matching shield component')
         if terminal is not None:
-            _require(type(terminal) is dict and terminal.keys() == {'state', 'finish_sequence'}
+            fields_terminal = {'state', 'finish_sequence'}
+            adjusted = type(terminal) is dict and 'rebase_sequence' in terminal
+            if adjusted:
+                fields_terminal |= {'rebase_sequence', 'rebase_count', 'hp_before', 'hp_after'}
+            _require(type(terminal) is dict and terminal.keys() == fields_terminal
                      and terminal['state'] in ('alive', 'finished') and body['complete']
                      and resolved_hp is not None, 'invalid terminal component')
-            interval = intervals.get(owner)
-            if owner == body['root_frame_id'] and target['verified']:
+            if adjusted:
+                _verify_rebase_close(body, fact, hit, target, resolved_hp, observed_events, observations)
+            elif owner == body['root_frame_id'] and target['verified']:
                 # Root closing HP is an aggregate. Intervening healing or
                 # MaxHP rebase cannot certify this hit's own terminal state.
                 # Isolated intervals retain their own independently closed
@@ -272,16 +413,18 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
             target_observations = observations.get(target['target_uid'], ())
             begin, stop = bisect_right(target_observations, entered), bisect_right(target_observations, exited)
             if state == 'alive':
-                _require(after > 0 and finish_number is None and begin == stop, 'contradictory alive component')
+                _require(after > 0 and finish_number is None and (adjusted or begin == stop),
+                         'contradictory alive component')
             else:
                 _require(after == 0 and resolved_hp > 0 and _integer(finish_number)
                          and entered < finish_number < node['event_sequence']
                          and finish_number not in component_finishes
                          and (finish_number not in used_finishes or own_finishes.get(finish_number) == owner),
                          'invalid or repeated component finish')
-                finish = finishes.get(finish_number)
+                finish = observed_events.get(finish_number)
                 proof = finish.get('proof') if finish is not None else None
-                _require(type(proof) is dict and proof.get('method') == 'Enemy.OnFinish'
+                _require(type(proof) is dict and finish.get('kind') == 'enemy_finish'
+                         and proof.get('method') == 'Enemy.OnFinish'
                          and finish.get('source', False) is None
                          and type(finish.get('amount')) is int and finish['amount'] == 0
                          and type(finish.get('finish_reason')) is int and finish['finish_reason'] != 0
@@ -293,11 +436,15 @@ def resolve_components(record, body, nodes, hits, hp, finishes, observations, us
                          and stop - begin == 1 and target_observations[begin] == finish_number,
                          'component lacks matching terminal observation')
                 component_finishes[finish_number] = owner
+        authority = 'modifier_extra_data' if native_total is not None else None
+        if fact_version == 4:
+            selected_shield = _closed_target_amount(body, fact, node, hit, target, resolved_hp, nodes)
+            shield_complete, authority = True, 'unit_and_writer'
         result[node['event_sequence']] = ComponentResolution(
             nominal['amount'] if nominal is not None else None, selected_shield,
-            (pair['before'], pair['after']) if pair is not None else None, state, shield_complete,
-            'modifier_extra_data' if native_total is not None else None)
+            (pair['before'], pair['after']) if pair is not None else None, state, shield_complete, authority)
 
+    _require(unchanged <= owners, 'unchanged interval lacks its component')
     for _, receipts in layers.values():
         receipts.sort(key=lambda layer: layer['entry_order'])
         for left, right in zip(receipts, receipts[1:]):

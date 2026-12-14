@@ -5,8 +5,9 @@ const vm = require('node:vm');
 const {harness} = require('./event_probe_atomic_ledger_fixture.js');
 const fixed = value => BigInt(Math.round(value * 4294967296));
 
-function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null, main = true} = {}) {
-  const {f, source, explicit, enemy} = harness({main, platform,
+function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null, main = true, hitEvidence = false} = {}) {
+  const {f, source, explicit, enemy} = harness({main, platform, hitEvidence,
+    shieldExecute: hitEvidence && terminalFault !== 'during_finish_no_copy',
     nativePcLayout: platform === 'native_pc' ? nativePcLayout : undefined});
   f.installSyntheticMitigation();
   const target = enemy('enemy_component_root', 501), other = enemy('enemy_component_child', 502);
@@ -35,11 +36,12 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
     "record('char_4082_qiubai'," + JSON.stringify(kind) + ",1,time()," +
     "{method:'Character.OnSkillCastSucceed'},{skill_key:'component-skill',source_instance_uid:10},301)", f.context);
   skill('skill_start');
-  const hasFormula = !shielded && !['no_formula', 'bare_final', 'zero_without_layer'].includes(mode);
+  const hasFormula = terminalFault !== 'during_finish_no_formula' && !shielded && !['no_formula', 'bare_final', 'zero_without_layer'].includes(mode);
   const amount = mode === 'nominal_below_hp' ? 20 : mode === 'healing_write' ? 150 : 40;
   if (hasFormula) formula(amount);
   if (mode === 'formula_ambiguous') formula(amount);
   const modifier = f.modifier(source, target, amount, 0, 1), outer = {threadId: 1};
+  if (terminalFault === 'inherited') f.write(modifier.add(0x50), fixed(3));
   apply.onEnter.call(outer, [target, modifier]);
   // A real target callback returns before a same-target child enters. Missing
   // held parent fields reproduce the old compound gap without altering facts.
@@ -69,38 +71,62 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
   if (mode === 'multi_shield') shield(20);
   if (mode === 'full_shield_cancel3') f.write(modifier.add(0x70), 3);
   if (mode === 'zero_without_layer') f.write(modifier.add(0x30), fixed(0));
+  const duringFinish = terminalFault?.startsWith('during_finish') === true;
+  let finishingWriter;
   const actual = fullShield || mode === 'zero_without_layer' ? 0 : mode === 'nominal_below_hp_shield' ? 40 : mode === 'multi_shield' ? 10
     : mode === 'healing_write' ? 100 : 30;
   if (actual > 0) {
     const write = {threadId: 1}; hp.onEnter.call(write, [target]);
     f.write(target.add(0x40), fixed(originalHp - actual));
-    f.write(modifier.add(0x48), fixed(-actual));
+    if (!duringFinish) f.write(modifier.add(0x48), fixed(-actual));
     if (mode === 'own_finishes' && terminalFault !== 'missing_finish') {
       f.write(target.add(0x158), 2);
       const death = {threadId: 1}; finish.onEnter.call(death, [target, f.ptr(2)]);
       finish.onLeave.call(death);
     }
-    hp.onLeave.call(write);
+    if (duringFinish) finishingWriter = write;
+    else hp.onLeave.call(write);
   }
   if (mode === 'healing_write') {
     const heal = {threadId: 1}; hp.onEnter.call(heal, [target]);
     f.write(target.add(0x40), fixed(originalHp)); hp.onLeave.call(heal);
   }
   // The child is not a guessed residual. Its own setter debits real HP.
-  const sameTarget = ['child_finishes', 'parent_gap'].includes(mode);
+  if (terminalFault === 'during_finish_splash') {
+    const splash = {threadId: 1}, setter = {threadId: 1};
+    const split = f.modifier(explicit, other, 5, 0, 2);
+    apply.onEnter.call(splash, [other, split]);
+    hp.onEnter.call(setter, [other]); f.write(other.add(0x40), fixed(75)); hp.onLeave.call(setter);
+    f.write(split.add(0x48), fixed(-5)); apply.onLeave.call(splash);
+  }
+  const afterFinish = terminalFault === 'same_target_after_finish' || duringFinish;
+  const sameTarget = afterFinish || ['child_finishes', 'parent_gap'].includes(mode);
   const childTarget = sameTarget ? target : other;
   const childAmount = mode === 'child_finishes' ? 70 : 5;
   const child = f.modifier(explicit, childTarget, childAmount, 0, 2);
   const inner = {threadId: 1}, write = {threadId: 1};
-  apply.onEnter.call(inner, [childTarget, child]); hp.onEnter.call(write, [childTarget]);
-  f.write(childTarget.add(0x40), fixed(mode === 'child_finishes' ? 0 : sameTarget ? 65 : 75));
-  f.write(child.add(0x48), fixed(-childAmount));
+  apply.onEnter.call(inner, [childTarget, child]);
+  if (!afterFinish) hp.onEnter.call(write, [childTarget]);
+  if (!afterFinish) f.write(childTarget.add(0x40), fixed(mode === 'child_finishes' ? 0 : sameTarget ? 65 : 75));
+  if (!afterFinish) f.write(child.add(0x48), fixed(-childAmount));
   if (mode === 'child_finishes') {
     f.write(childTarget.add(0x158), 2);
     const death = {threadId: 1}; finish.onEnter.call(death, [childTarget, f.ptr(2)]);
     finish.onLeave.call(death);
   }
-  hp.onLeave.call(write); apply.onLeave.call(inner);
+  if (!afterFinish) hp.onLeave.call(write);
+  apply.onLeave.call(inner);
+  if (terminalFault === 'during_finish_splash') {
+    const next = {threadId: 1};
+    apply.onEnter.call(next, [target, f.modifier(explicit, target, 13, 0, 2)]);
+    apply.onLeave.call(next);
+  }
+  if (duringFinish) {
+    hp.onLeave.call(finishingWriter);
+    f.write(modifier.add(0x48), fixed(terminalFault === 'during_finish_bad_signed' ? -25 : -actual));
+  }
+  if (terminalFault === 'different_total' || terminalFault === 'during_finish_drift')
+    f.write(modifier.add(0x50), fixed(3));
   if (mode === 'bare_final') f.write(modifier.add(0x30), fixed(30));
   if (mode === 'cancel') f.write(modifier.add(0x70), 2);
   if (mode === 'reuse') {
@@ -125,6 +151,16 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
     }
     f.write(modifier.add(0x30), fixed(amount));
   }
+  if (terminalFault === 'during_finish_missing_point') vm.runInContext(`
+    const originalCapture = probeAdapter.captureTraceRead;
+    probeAdapter.captureTraceRead = (role, read) => role === 'hit.accumulator'
+      ? {available: false, value: null} : originalCapture(role, read);`, f.context);
+  if (terminalFault === 'during_finish_no_space') vm.runInContext(`
+    const normalCost = atomicComponentBudgetAfter;
+    atomicComponentBudgetAfter = (fact, used, sole) => fact.version === 4
+      ? atomicComponentLimit + 1 : normalCost(fact, used, sole);`, f.context);
+  if (terminalFault === 'during_finish_no_log') vm.runInContext(
+    'recordHpContext = () => false;', f.context);
   if (terminalFault === 'optional_amount') vm.runInContext(`
     const beforeTerminalFault = atomicCaptureComponentFacts;
     atomicCaptureComponentFacts = function(frame, ledger, end) {
@@ -138,7 +174,8 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
   apply.onLeave.call(outer);
   skill('skill_end');
   const replay = held?.finish(), mark = f.mark(), batch = f.context.rpc.exports.readEvents(0, mark.sequence);
-  return {mode, platform, replay, mark, batch, events: batch.events,
+  const ack = hitEvidence && batch.events.length === mark.sequence ? f.context.rpc.exports.ackEvents(mark.sequence) : null;
+  return {mode, platform, replay, mark, batch, events: batch.events, ...(hitEvidence ? {ack} : {}),
     inputs: {nominal: amount, formula_before: hasFormula ? formulaBefore : null, hp: actual,
       shield: shielded ? fullShield ? 40 : mode === 'multi_shield' ? 30 : 10 : null}};
 }

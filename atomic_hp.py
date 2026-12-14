@@ -132,7 +132,7 @@ def _verify_hit_identity(original, node, target):
              and node['damage_type'] in (1, 2, 3, 5), 'verified hit identity changed')
 
 
-def _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions,
+def _resolve_intervals(record, body, nodes, hits, observed_events, target_observations, used_finishes, resolutions,
                        fresh_floor):
     intervals = body['intervals']
     _require(type(intervals) is list and len(intervals) <= len(nodes), 'invalid interval bound')
@@ -144,12 +144,15 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
     root = body['root_frame_id']
     root_target = nodes[root]['target_index']
     owners, direct_owners, zero_children, target_windows = set(), set(), {}, {}
+    unchanged_targets = set()
+    allowed = (1, 2, 3) if body['version'] == 7 else (1, 2) if body['version'] in (3, 4, 5, 6) else (1,)
     for interval in intervals:
         _require(isinstance(interval, dict) and interval.keys() == fields
                  and type(interval['version']) is int
-                 and interval['version'] in ((1, 2) if body['version'] in (3, 4, 5, 6) else (1,))
+                 and interval['version'] in allowed
                  and _integer(interval['frame_id']), 'invalid interval fields')
-        direct = interval['version'] == 2
+        direct = interval['version'] in (2, 3)
+        unchanged = interval['version'] == 3
         owner = interval['frame_id']
         node = nodes.get(owner)
         _require(node is not None and owner not in owners and node['target_index'] != root_target,
@@ -164,10 +167,23 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
                  'interval target CID changed')
         before, after, debit = (interval[key] for key in ('hp_before', 'hp_after', 'hp_debit'))
         _require(_number(before, positive=True) and _number(after, positive=True)
-                 and _number(debit, positive=True) and debit > 0
-                 and before > after and (direct or after == 0)
-                 and debit == before - after == node['hp_loss'],
+                 and _number(debit, positive=True) and (direct or after == 0)
+                 and debit == before - after == node['hp_loss']
+                 and (debit == 0 if unchanged else debit > 0),
                  'interval HP does not conserve')
+        if unchanged:
+            unchanged_targets.add(node['target_index'])
+            # A pure shield hit may have no setter. Its own two readings must
+            # agree, without borrowing the root's close (a different enemy).
+            _require(before > 0 and before == target['hp_before'] and target['hp_after'] is None
+                     and all(target[k] == 0 for k in ('total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase',
+                                                      'attributed_hp_debit', 'event_bound_hp_debit',
+                                                      'unattributed_hp_debit', 'unbound_hp_debit'))
+                     and hit.get('settlement_complete') is True
+                     and _number(hit.get('amount')) and hit['amount'] == 0
+                     and _number(hit.get('shield_absorbed')) and hit['shield_absorbed'] > 0
+                     and all(k not in hit or _number(hit[k]) and hit[k] == before for k in ('hp_before', 'hp_after')),
+                     'unchanged interval lacks a pure shield hit')
         entered, exited, number = (interval[key] for key in ('entry_sequence', 'exit_sequence', 'finish_sequence'))
         _require(_integer(entered, zero=True), 'invalid interval entry sequence')
         _require(entered >= fresh_floor, 'interval entry precedes the fresh prefix')
@@ -178,9 +194,10 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
         if terminal:
             _require(_integer(number) and entered < number < node['event_sequence']
                      and number not in used_finishes, 'invalid or repeated interval finish')
-            finish = finishes.get(number)
+            finish = observed_events.get(number)
             proof = finish.get('proof') if finish is not None else None
-            _require(isinstance(proof, dict) and proof.get('method') == 'Enemy.OnFinish'
+            _require(isinstance(proof, dict) and finish.get('kind') == 'enemy_finish'
+                     and proof.get('method') == 'Enemy.OnFinish'
                      and finish.get('source', False) is None
                      and type(finish.get('amount')) is int and finish['amount'] == 0
                      and type(finish.get('finish_reason')) is int and finish['finish_reason'] != 0
@@ -241,6 +258,9 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
             if frame_id in owners:
                 del active_owners[index]
             continue
+        if index in unchanged_targets:
+            _require(node['hp_loss'] == 0 and node['target_uid'] == targets[index]['target_uid'],
+                     'unchanged target has a competing debit or identity')
         if frame_id in direct_owners:
             _require(target_ancestors.get(index, 0) == 0, 'direct interval has a same-target ancestor')
         active_owner = active_owners.get(index)
@@ -273,7 +293,7 @@ def _resolve_intervals(record, body, nodes, hits, finishes, target_observations,
         stack.extend((child, True) for child in children_by_parent.get(frame_id, ()))
 
 
-def _commit(record, pending, resolutions, components, version, finishes, target_observations,
+def _commit(record, pending, resolutions, components, version, observed_events, target_observations,
             used_finishes, component_finishes, fresh_floor):
     proof = record.get('proof')
     body = proof.get(COMMIT) if isinstance(proof, dict) else None
@@ -282,9 +302,9 @@ def _commit(record, pending, resolutions, components, version, finishes, target_
              and isinstance(proof, dict) and proof.keys() == {'method', COMMIT}
              and proof['method'] == COMMIT, 'invalid receipt envelope')
     fields = {'version', 'root_frame_id', 'complete', 'targets', 'frames'}
-    if version in (2, 3, 4, 5, 6):
+    if version in (2, 3, 4, 5, 6, 7):
         fields.add('intervals')
-    if version in (4, 5, 6):
+    if version in (4, 5, 6, 7):
         fields.update(('components', 'component_omitted'))
     _require(record.get('source') is None and type(record.get('amount')) is int
              and record['amount'] == 0 and isinstance(body, dict)
@@ -351,14 +371,14 @@ def _commit(record, pending, resolutions, components, version, finishes, target_
         if target['verified']:
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
                      'frame sum does not conserve')
-    if version in (2, 3, 4, 5, 6):
-        _resolve_intervals(record, body, nodes, hits, finishes, target_observations, used_finishes, resolutions,
+    if version in (2, 3, 4, 5, 6, 7):
+        _resolve_intervals(record, body, nodes, hits, observed_events, target_observations, used_finishes, resolutions,
                            fresh_floor)
-    if version in (4, 5, 6):
+    if version in (4, 5, 6, 7):
         # This independent component axis shares the one validated HP tree.
         # Nothing is reduced or acknowledged until the whole prefix passes.
         from atomic_components import resolve_components
-        components.update(resolve_components(record, body, nodes, hits, resolutions, finishes,
+        components.update(resolve_components(record, body, nodes, hits, resolutions, observed_events,
             target_observations, used_finishes, component_finishes, fresh_floor))
     del pending[root]
 
@@ -384,7 +404,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
                          and not (isinstance(proof, dict) and PENDING in proof), 'undeclared atomic HP input')
         return {}, {}
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
-    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6), 'unsupported commit capability')
+    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6, 7), 'unsupported commit capability')
     if retained_after is not None:
         # A proved two-scope prefix contains old receipts below the new
         # baseline. Check them under their own cursor, never the head's, and
@@ -398,10 +418,10 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         atomic_settlement_resolutions(events[:split], version, commit_version, baseline_sequence=retained_after)
         events = events[split:]
     fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
-    if commit_version in (2, 3, 4, 5, 6):
+    if commit_version in (2, 3, 4, 5, 6, 7):
         _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')
     pending, resolutions, components, closed_roots = {}, {}, {}, set()
-    finishes, target_observations, used_finishes = {}, {}, set()
+    observed_events, target_observations, used_finishes = {}, {}, set()
     component_finishes = {}
     previous = None
     for event in events:
@@ -419,11 +439,11 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
             continue
         previous = event
         kind = event.get('kind')
-        if commit_version in (2, 3, 4, 5, 6) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
+        if commit_version in (2, 3, 4, 5, 6, 7) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
             number = event['sequence']
-            if kind == 'enemy_finish':
-                _require(number not in finishes, 'repeated terminal observation')
-                finishes[number] = event
+            if kind == 'enemy_finish' or (commit_version == 7 and kind == 'enemy_hp'):
+                _require(number not in observed_events, 'repeated terminal observation')
+                observed_events[number] = event
             for uid in {value for value in (event.get('target_instance'), event.get('target_uid'))
                         if isinstance(value, str)}:
                 observations = target_observations.setdefault(uid, [])
@@ -438,7 +458,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         _require(_integer(event.get('frame'), zero=True) and _number(event.get('game_time'), positive=True),
                  'invalid atomic event clock')
         if commit:
-            _commit(event, pending, resolutions, components, commit_version, finishes, target_observations,
+            _commit(event, pending, resolutions, components, commit_version, observed_events, target_observations,
                     used_finishes, component_finishes, fresh_floor)
             closed_roots.add(event['proof'][COMMIT]['root_frame_id'])
             continue
