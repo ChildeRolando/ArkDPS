@@ -2,7 +2,10 @@
 import pytest
 
 from event_capture import LiveEventCapture, read_event_batch, source_attribution_batch
-from event_probe import StreamGap, native_battle_start_boundary, verified_native_battle_start
+from event_probe import (
+    StreamGap, native_battle_start_boundary, sanitize_stream_gap_failure,
+    stream_gap_failure_context, verified_native_battle_start,
+)
 from test_native_battle_start_prefix import Observer, fixture
 
 
@@ -100,6 +103,24 @@ def test_replay_tamper_cannot_qualify_a_second_run(fault):
         mark['initial_boundary']['epoch'] = 99
     with pytest.raises(StreamGap):
         verified_native_battle_start(sample, batch, mark)
+
+
+@pytest.mark.parametrize('ack', [None, True, 0, 2, '1'])
+def test_previous_terminal_requires_exact_ack_and_reports_the_gap(ack):
+    sample, mark, _, obs, _ = second_run(base=1)
+    batch = read_event_batch(obs, 4, baseline=True)
+    field = 'native_battle_start_acknowledged_sequence'
+    assert batch[field] == 1
+    if ack is None:
+        batch.pop(field)
+    else:
+        batch[field] = ack
+    with pytest.raises(StreamGap) as caught:
+        verified_native_battle_start(sample, batch, mark)
+    context = stream_gap_failure_context(caught.value, 'acquire')
+    assert context['reason'] == 'battle_start_ack'
+    assert sanitize_stream_gap_failure(context) == context
+    assert obs._committed_sequence == obs._acknowledged_sequence == 1
 
 
 def test_replaced_stream_during_read_fails_closed():

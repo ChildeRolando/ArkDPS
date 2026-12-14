@@ -734,6 +734,7 @@ _STREAM_GAP_REASONS = {
     'native PC probe contract cannot weaken verified proof': 'contract_weakened',
     'event probe cursor lifetime changed during acquisition': 'cursor_lifetime',
     'invalid native battle-start producer fence': 'battle_start_fence',
+    'missing native battle-start acknowledgement': 'battle_start_ack',
     'incomplete native battle-start prefix': 'battle_start_incomplete',
     'native battle-start prefix has a different scope, sequence or clock': 'battle_start_identity',
     'ordinary native prefix contains a conflicting AutoChess scope': 'battle_start_scope_conflict',
