@@ -91,9 +91,11 @@ def _unique(pairs):
     return result
 
 
-def read(path, *, parse_float=float):
-    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique,
-                      parse_float=parse_float)
+def read(path, *, exact_clocks=False):
+    from .sk5_data_audit import preserve_clock_fields
+    raw = path.read_text(encoding="utf-8-sig")
+    decoded = json.loads(raw, object_pairs_hook=_unique)
+    return preserve_clock_fields(raw, decoded) if exact_clocks else decoded
 
 
 def integer(value):
@@ -334,7 +336,7 @@ def check_local_components(d, key, root, files, digests):
     event = read(files[names[0]])
     require(event["run_id"] == key and event["root"] == origin and birth_matches(event["root"], root)
             and event["root"]["in_copy"] is True, "local_component_identity")
-    co = read(files["coexistence-result.json"], parse_float=Decimal)
+    co = read(files["coexistence-result.json"], exact_clocks=True)
     frame = read(files[names[1]])
     require(frame["pid"] == root["pid"] and frame["creation_time"] == root["birth_filetime"]
             and frame["watch"] is False and frame["stage"] == "framework_ready" and frame["success"] is True
@@ -427,11 +429,13 @@ def check_timed_receipt(profile, co, sdk, root, read_summary):
     summary = read_summary()
     capture = summary.get("started_at") if isinstance(summary, dict) else None
     # READY and summary inherit the same production metadata, without rounding.
-    require(type(ready_start) in (int, float) and type(capture) in (int, float)
-            and ready_start == capture, "contradictory_startup_order")
+    require(type(ready_start) in (int, float, Decimal) and type(capture) in (int, float, Decimal)
+            and Decimal(str(ready_start)).is_finite() and Decimal(str(capture)).is_finite()
+            and Decimal(str(ready_start)) == Decimal(str(capture)), "contradictory_startup_order")
+    capture = Decimal(str(capture))
     # Compare in the timestamp's seconds domain before converting to integral ns.
     # This also rejects bool, NaN and infinities, including before rounding.
-    require(birth / 1_000_000_000 < capture < start / 1_000_000_000,
+    require(Decimal(birth) / 1_000_000_000 < capture < Decimal(start) / 1_000_000_000,
             "contradictory_startup_order")
     # Preserve JSON decimal seconds at epoch scale, especially the 0.5 ms boundary.
     capture_ns = round(Decimal(str(capture)) * 1_000_000_000)
@@ -540,7 +544,7 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
         digests[CONTROLLER_ENTRY] = profile["controller"]
     for name, digest in profile.get("timed_files", {}).items():
         files[name], digests[name] = d / name, digest
-    co = read(files["coexistence-result.json"])
+    co = read(files["coexistence-result.json"], exact_clocks=True)
     if profile.get("timed_files", {}).get("collector/acceptance/local_runtime/sdk_route_client.py") == ORDERED_COORDINATOR:
         co["game_startup"]["confirmed_at"] = check_local_components(
             d, key, read(files["private/host-bootstrap.json"])["root"], files, digests)
@@ -564,11 +568,11 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
             name = "coexistence/capture/summary.json"
             files[name] = d / name
             digests[name] = sha(files[name])
-            return read(files[name])
+            return read(files[name], exact_clocks=True)
         check_timed_receipt(profile, co, sdk, root, read_summary)
     check_business(d, key, root, sdk)
     check_controller(host, sdk, mode)
-    require(read(d / "coexistence/capture/READY.json") == co["arkpie_ready"], "ready_mismatch")
+    require(read(d / "coexistence/capture/READY.json", exact_clocks=True) == co["arkpie_ready"], "ready_mismatch")
     require(co["error"] is None and co["capture_errors"] == [] and not co.get("cleanup_error")
             and co["capture_thread_stopped"] is True and co["framework_loader"]["success"] is True
             and co["framework_loader"]["phase"] == 4 and co["normal_terminal"] == "unverified"
@@ -621,7 +625,7 @@ def verify_execution(co, root, build="rc58"):
             and [s["command"] for s in steps[1:]] == ["replay start scenario.json", "leave"] * 2
             and [s["issued_ns"] for s in steps[1:]] ==
             [n for h, l in zip(hits, leaves) for n in (h["started_ns"], l["issued_ns"])]
-            and (root["birth_filetime"] - data.EPOCH) * 100 < ready["started_at"] * 1e9
+            and (root["birth_filetime"] - data.EPOCH) * 100 < ready["started_at"] * 1_000_000_000
             < hits[0]["started_ns"] < leaves[0]["issued_ns"] < leaves[0]["status"]["mtime_ns"]
             < hits[1]["started_ns"] < leaves[1]["issued_ns"] < leaves[1]["status"]["mtime_ns"]
             < (root["exit_filetime"] - data.EPOCH) * 100, "command_mismatch")

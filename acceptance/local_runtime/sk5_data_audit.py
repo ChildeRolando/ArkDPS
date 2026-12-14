@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from decimal import Decimal
 import math
 import sys
 from pathlib import Path
@@ -55,10 +56,29 @@ def unique(pairs):
     return data
 
 
-def decode(raw):
+def preserve_clock_fields(raw, decoded):
+    """Keep JSON clock tokens exact without changing other numeric field types."""
+    exact = json.loads(raw, parse_float=Decimal)
+    for path in (("started_at",), ("game_startup", "confirmed_at"),
+                 ("arkpie_ready", "started_at"), ("data", "started_at"), ("wall",)):
+        target, source = decoded, exact
+        for key in path[:-1]:
+            target = target.get(key) if isinstance(target, dict) else None
+            source = source.get(key) if isinstance(source, dict) else None
+        if isinstance(target, dict) and path[-1] in target:
+            target[path[-1]] = source[path[-1]]
+    return decoded
+
+
+def clock_number(value):
+    return type(value) in (int, float, Decimal) and Decimal(str(value)).is_finite()
+
+
+def decode(raw, *, exact_clocks=False):
     def reject(_):
         raise Refused("invalid_number")
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject)
+    decoded = json.loads(raw, object_pairs_hook=unique, parse_constant=reject)
+    return preserve_clock_fields(raw, decoded) if exact_clocks else decoded
 
 
 def digest(raw):
@@ -84,8 +104,8 @@ class Evidence:
         self.stamps[name] = after.st_mtime_ns
         return raw
 
-    def obj(self, name):
-        return decode(self.read(name))
+    def obj(self, name, *, exact_clocks=False):
+        return decode(self.read(name), exact_clocks=exact_clocks)
 
     def verify_unchanged(self):
         for name, expected in self.digests.items():
@@ -307,8 +327,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         if kind == "metadata":
             # capture_cli takes started_at before stamping the first journal row.
             require(start == 0, "journal_metadata_order")
-            started, summarized = x.get("started_at"), summary.get("started_at")
-            require(number(started) and number(summarized) and started == summarized and started <= wall,
+            clocks = decode(line, exact_clocks=True)
+            started, summarized = clocks["data"].get("started_at"), summary.get("started_at")
+            require(clock_number(started) and clock_number(summarized)
+                    and Decimal(str(started)) == Decimal(str(summarized)) and started <= clocks["wall"],
                     "capture_start_mismatch")
         if kind == "lifecycle_observation":
             require(x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
@@ -549,12 +571,14 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
     exit_ns = (root["exit_filetime"] - EPOCH) * 100
     cap = "coexistence/capture/"
     raw = files.read(cap + "capture.jsonl")
-    summary = files.obj(cap + "summary.json")
+    summary = files.obj(cap + "summary.json", exact_clocks=True)
     require(summary["head"] == pin["head"] and summary["stage"] == "SK-5" and summary["platform"] == "native_pc"
             and summary["pid"] == root["pid"] and summary["process_instance"] == [root["pid"], root["birth_filetime"]]
             and summary["require_events"] is True and summary["event_observation"] is True
             and summary["native_pc_event_backend"] == "native" and not summary["error"]
-            and (root["birth_filetime"]-EPOCH)*100 < summary["started_at"]*1e9 < summary["ended_at"]*1e9 < exit_ns,
+            and clock_number(summary.get("started_at"))
+            and (root["birth_filetime"]-EPOCH)*100 < summary["started_at"]*1_000_000_000
+            < summary["ended_at"]*1e9 < exit_ns,
             "production_capture")
     scenario = "coexistence/framework/scenario.json"
     files.read(scenario)

@@ -175,7 +175,7 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
     controller = None
     receipt_error = None
     try:
-        controller = files.obj('coexistence-result.json')
+        controller = files.obj('coexistence-result.json', exact_clocks=True)
         exits.require(isinstance(controller, dict), 'invalid_capture_receipt')
         error = controller.get('error')
         exits.require((error is None or isinstance(error, dict)
@@ -236,10 +236,10 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
         exits.require(controller is not None, receipt_error)
         if profile == preparation.NEXT_BATTLE_PROFILE and 'timed_files' in checked:
             exits.check_timed_receipt(checked, controller, sdk, host['root'],
-                                      lambda: files.obj('coexistence/capture/summary.json'))
+                                      lambda: files.obj('coexistence/capture/summary.json', exact_clocks=True))
         exits.verify_execution(controller, host['root'], profile)
         exits.require((directory / 'coexistence/capture/READY.json').is_file(), 'missing_ready')
-        exits.require(files.obj('coexistence/capture/READY.json') == controller['arkpie_ready'],
+        exits.require(files.obj('coexistence/capture/READY.json', exact_clocks=True) == controller['arkpie_ready'],
                       'ready_mismatch')
         proof = data.audit(key, run_dir=directory, profile=profile)
         # Retain digests on failure, but publish no provisional per-round ACKs.

@@ -5416,5 +5416,82 @@
       "Pending the original independent Review Loop; no merge, release, new client execution or UAC.",
       "Sandbox leave only. Normal terminal, lossless exit, offline cold start and SDK/startup root causes remain unverified."
     ]
+  },
+  "review_capture_json_precision_repair": {
+    "date": "2026-12-15",
+    "finding": "R31",
+    "reviewed_head": "881839653aa97e84f6b8982e8d42ac0b5b19a6ec",
+    "scope": "offline review of retained records and in-memory derived controls",
+    "failure": "Raw JSON 1797285510.0248591 and 1797285510.0248592 collapse to the same float; conflicting READY receipts or capture before lobby could pass with an SDK warning.",
+    "repair": "Share extraction of exact JSON clock tokens across both receipt readers. Preserve only clock fields as Decimal, keep other numeric types, and compare controller/READY/summary/first journal metadata startup clocks exactly. Compare lobby and command boundaries in exact seconds. Journal metadata also checks its exact wall clock.",
+    "regression_owner": "tests/test_sk5_native_first_audit.py",
+    "verification": {
+      "baseline": "12 new entrypoint cases on the reviewed implementation: 8 expected refusal assertions fail, 4 positive controls pass.",
+      "initial_focused": "878 passed, 2 failed. Direct callers with floats required decimal-string normalization at the comparison boundary to retain existing numeric compatibility. Fixed without changing refusal assertions.",
+      "focused_after_fix": "880 passed, before adding four metadata/type-preservation cases.",
+      "regression": "1364 passed, zero skipped, exit 0 across the same 15 files in live_series_168dc1c0.verification.regression_command, including 16 new cases.",
+      "mutation": "Invert the READY/summary equality in check_timed_receipt in memory: 10 failed, 2 passed; disk source unchanged.",
+      "external_series": "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final: exit 0, 3 starts, 6 battles, 1244 publications, 3 warnings and stopped executor.",
+      "retained_audit": "evaluate_attempt -> aggregate: all three original records accepted with three warnings; fingerprints equal the supervisor result; retained_triplet.verified=true.",
+      "memory_negatives": [
+        {
+          "case": "ready_conflict_100ns",
+          "reason": "ready_mismatch",
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "controller_conflict_100ns",
+          "reason": "contradictory_startup_order",
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "summary_conflict_100ns",
+          "reason": "contradictory_startup_order",
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "metadata_conflict_100ns",
+          "reason": "capture_start_mismatch",
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "capture_before_lobby_100ns",
+          "reason": "contradictory_startup_order",
+          "exit_code": 1,
+          "warnings": 0
+        }
+      ],
+      "unchanged_original_sha256": 15,
+      "complete_cli": {
+        "exit_code": 1,
+        "reason": "prepared_payload_changed",
+        "warnings": 0,
+        "limitation": "The fixed preparation no longer contains A/ArkFramework/ArkFrameworkLoader.exe. The inventory SHA-256 still matches its pin. Per-attempt auditing used this verified inventory and the original run files; it is not a full preparation pass."
+      },
+      "path_failures": "Two earlier CLI invocations rejected the output path because the C-drive workspace alias resolves to D. Using the canonical D path reached preparation validation and retained its real failure."
+    },
+    "verification_commands": [
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short <the 15 files in live_series_168dc1c0.verification.regression_command> --junitxml=<new-output>",
+      "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final (from the private retained-series index directory)",
+      "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <fixed next-battle preparation> --output-dir <new canonical output path>"
+    ],
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Independent Review Loop remains required.",
+      "Normal terminal, lossless exit, offline cold start and SDK/startup root causes remain unverified.",
+      "The offline audit does not itself prove unattended execution; that remains bound to the external live-series records."
+    ]
   }
 }

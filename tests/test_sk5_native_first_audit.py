@@ -223,6 +223,126 @@ def test_native_first_requires_a_finite_lobby_clock_for_component_order(local_co
         policy.check_local_components(run, key, root, files, digests)
 
 
+@pytest.mark.parametrize('entrypoint', ['saved', 'inspect'])
+@pytest.mark.parametrize('case,reason', [
+    ('original', 'after_clocks'), ('equal_lobby', 'after_clocks'),
+    ('controller_conflict', 'contradictory_startup_order'),
+    ('summary_conflict', 'contradictory_startup_order'),
+    ('ready_conflict', 'ready_mismatch'),
+    ('lobby_after_capture', 'contradictory_startup_order'),
+])
+def test_both_paths_preserve_capture_json_ticks(tmp_path, monkeypatch, entrypoint, case, reason):
+    from acceptance.local_runtime import ark41_offline as offline, sk5_data_audit as data
+
+    key = '00000000-0000-4000-8000-000000000001'
+    runs = tmp_path / 'runs'
+    run = policy.attempt_path(runs, key)
+    capture, earlier = '1797285510.0248592', '1797285510.0248591'
+    assert json.loads(capture) == json.loads(earlier)
+    root = dict(pid=41, birth_filetime=(policy.EPOCH + 1797285500) * policy.TICKS,
+                exit_filetime=(policy.EPOCH + 1797285550) * policy.TICKS, exit_code_hex=policy.ZERO)
+
+    def write(name, value, clock=capture, lobby=earlier):
+        path = save(run, name, value)
+        path.write_text(path.read_text(encoding='utf-8').replace('"CAPTURE_CLOCK"', clock)
+                        .replace('"LOBBY_CLOCK"', lobby), encoding='utf-8')
+        return policy.sha(path)
+
+    write('attempt.json', dict(run_id=key, reserved_utc='2026-12-14T21:58:19Z'))
+    digest = write('plan.json', dict(run_id=key, coexistence=dict(
+        candidate_sha256=policy.TIMED_PROFILE[1])))
+    check = dict(run_id=key, plan_sha256=digest)
+    check_sha = write('private/host-process-check.json', check)
+    sdk = dict(run_id=key, root=root, plan_sha256=digest, runtime_ready=True, first_error=None,
+               host_process_check=check, host_process_check_sha256=check_sha,
+               observer_start_timing=dict(limit_s=120, elapsed_ms=100, deadline_fired=False))
+    sdk_sha = write('sdk-route-summary.json', sdk)
+    first = 1_797_285_511_000_000_000
+    co = dict(run_id=key, root=root, plan_sha256=digest, error=None, capture_errors=[],
+              capture_thread_stopped=True, framework_loader=dict(success=True, phase=4),
+              normal_terminal='unverified', sandbox_leave_observed=True,
+              arkpie_ready=dict(started_at='CAPTURE_CLOCK'),
+              stages=[{}, dict(command='replay start scenario.json', issued_ns=first)],
+              rounds=[dict(started_ns=first)], game_startup=dict(
+                  state='ready', limit_s=120, elapsed_ms=10025, confirmed_at='LOBBY_CLOCK',
+                  initial_wall_ns=1_797_285_501_000_000_000, monotonic_elapsed_ns=9_000_000_000))
+    clock = earlier if case in ('controller_conflict', 'lobby_after_capture') else capture
+    lobby = capture if case in ('equal_lobby', 'lobby_after_capture') else earlier
+    write('coexistence-result.json', co, clock=clock, lobby=lobby)
+    write('coexistence/capture/READY.json', co['arkpie_ready'],
+          clock=earlier if case in ('ready_conflict', 'lobby_after_capture') else capture)
+    write('coexistence/capture/summary.json', dict(started_at='CAPTURE_CLOCK'),
+          clock=earlier if case in ('summary_conflict', 'lobby_after_capture') else capture)
+    write('private/host-bootstrap.json', dict(run_id=key, root=root, processes=[],
+          forced_root_termination=False, sdk_route_summary_sha256=sdk_sha))
+    write('private/root-created.json', root)
+    write('private/sdk-route-stop-request.json', dict(run_id=key, **root))
+    write('private/coexistence-business-ready.json', {})
+    profile = dict(controller='a' * 64, timed_files={
+        'collector/acceptance/local_runtime/game_startup.py': policy.UTC_CLOCK})
+    monkeypatch.setattr(policy, 'check_profile', lambda *a: profile)
+    monkeypatch.setattr(policy, 'classify_tree', lambda *a: 'clean')
+    monkeypatch.setattr(offline, 'verify_retained_package', lambda *a: 0)
+    monkeypatch.setattr(policy, 'check_business', lambda *a: None)
+    monkeypatch.setattr(policy, 'check_controller', lambda *a: None)
+    monkeypatch.setattr(policy, 'verify_execution', lambda *a: None)
+    # The profile's frozen file has already been verified by check_profile.
+    write('collector/acceptance/local_runtime/game_startup.py', {})
+    profile['timed_files']['collector/acceptance/local_runtime/game_startup.py'] = policy.sha(
+        run / 'collector/acceptance/local_runtime/game_startup.py')
+    monkeypatch.setattr(policy, 'UTC_CLOCK', profile['timed_files'][
+        'collector/acceptance/local_runtime/game_startup.py'])
+
+    def after_clocks(*args, **kwargs):
+        raise policy.Refusal('after_clocks')
+
+    monkeypatch.setattr(data, 'audit', after_clocks)
+    monkeypatch.setattr(policy, 'check_service', after_clocks)
+    if entrypoint == 'saved':
+        result = offline.check_saved_run(run, key, tmp_path / 'game', profile='ark41-next-battle')
+        assert result['reason'] == reason and result['accepted'] is False
+        assert not result.get('data_intact')
+    else:
+        with pytest.raises(policy.Refusal, match=reason):
+            policy.inspect(runs, tmp_path / 'services', key, 'ark41-next-battle')
+
+
+@pytest.mark.parametrize('summary_clock,wall,reason', [
+    ('1797285510.0248592', '1797285510.0248592', 'incomplete_rounds'),
+    ('1797285510.0248591', '1797285510.0248592', 'capture_start_mismatch'),
+    ('1797285510.0248592', '1797285510.0248591', 'capture_start_mismatch'),
+])
+def test_journal_metadata_keeps_exact_start_and_wall_clocks(summary_clock, wall, reason):
+    from acceptance.local_runtime import sk5_data_audit as data
+    from test_sk5_data_audit import fixture
+
+    args = fixture()
+    # Isolate the first metadata row; a consistent row reaches the later,
+    # independent incomplete-rounds check, while conflicts fail immediately.
+    args[0] = ('{"kind":"metadata","wall":' + wall + ',"data":'
+               '{"started_at":1797285510.0248592}}\n').encode()
+    args[3]['started_at'] = Decimal(summary_clock)
+    args[-1] = 1_797_285_512_000_000_000
+    with pytest.raises(data.Refused, match=reason):
+        data.check_stream(*args)
+
+
+def test_precise_receipt_decoding_keeps_other_numeric_types(tmp_path):
+    from acceptance.local_runtime import sk5_data_audit as data
+
+    raw = ('{"started_at":1797285510.0248591,"arkpie_ready":{"started_at":1797285510.0248592},'
+           '"game_startup":{"confirmed_at":1797285510.0248591,"elapsed_ms":10025},'
+           '"samples":412,"ratio":0.1,"values":[0.1,true],"error":null}')
+    path = tmp_path / 'receipt.json'
+    path.write_text(raw, encoding='utf-8')
+    for value in (policy.read(path, exact_clocks=True), data.decode(raw, exact_clocks=True)):
+        assert value['started_at'] < value['arkpie_ready']['started_at']
+        assert value['game_startup']['confirmed_at'] == value['started_at']
+        assert type(value['samples']) is type(value['game_startup']['elapsed_ms']) is int
+        assert type(value['ratio']) is type(value['values'][0]) is float
+        assert value['values'][1] is True and value['error'] is None
+
+
 @pytest.mark.parametrize('case', ['run', 'pid', 'birth', 'digest', 'reversed', 'before_birth',
                                   'after_exit', 'duration', 'boolean_time', 'incomplete_progress',
                                   'missing_component'])
