@@ -245,7 +245,7 @@ def terminal_history_roundtrip(report, tmp_path, *, capability=None):
         response = request(operation, **arguments)
         if operation in ('mark', 'read', 'terminal_read'):
             response.update(producer_quality)
-        if capability == 7 and operation in ('read', 'terminal_read'):
+        if capability in (7, 8) and operation in ('read', 'terminal_read'):
             response['hp_context'] = [deepcopy(point) for point in report['batch']['hp_context']
                                       if arguments['after'] < point['commit_sequence'] <= arguments['through']]
         return response
@@ -278,7 +278,7 @@ def terminal_history_roundtrip(report, tmp_path, *, capability=None):
     collector.lifecycle['battle'] = None
     end = runtime.poll(collector, observer)
     assert end.events['drain']['events'] == raw and records == raw
-    if capability == 7:
+    if capability in (7, 8):
         assert end.events['drain']['hp_context'] == report['batch']['hp_context']
         check_hit_journal(observations, tmp_path / 'captures', report['batch']['hp_context'])
     assert end.events['terminal_raw_mark']['atomic_hp_settlement_version'] == report['mark']['atomic_hp_settlement_version']

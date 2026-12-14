@@ -270,7 +270,7 @@ def _atomic_hp_contact(observation):
     evidence = observation.events
     mark = evidence.get('after') if isinstance(evidence, dict) else None
     capability = atomic_hp_settlement_capability(mark)
-    if capability not in (5, 7) or type(mark.get('atomic_source_reference_ready')) is not bool:
+    if capability not in (5, 7, 8) or type(mark.get('atomic_source_reference_ready')) is not bool:
         return None
     frame, observed = sample.get('frame'), sample.get('observed_at')
     if (type(frame) is not int or frame < 0 or type(observed) not in (int, float)

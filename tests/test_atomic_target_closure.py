@@ -1,7 +1,6 @@
 """The raw gap survives; only a complete target transaction can close the effective lane."""
 from copy import deepcopy
 import json
-import subprocess
 
 import pytest
 
@@ -13,25 +12,9 @@ from test_independent_effective_coverage import view
 
 @pytest.fixture(scope='module')
 def cases():
-    result = subprocess.run(['node', '-e', """
-const copy=require('./tests/event_probe_atomic_shield_copy_fixture.js');
-const nested=require('./tests/event_probe_component_fixture.js');
-const result={};
-for (const variant of ['during_finish','during_finish_splash','during_finish_no_formula','during_finish_bad_signed',
-                       'during_finish_drift','during_finish_missing_point','during_finish_no_copy','during_finish_no_space',
-                       'during_finish_no_log','rebase','rebase_extra','rebase_inherited','rebase_reset',
-                       'rebase_late','rebase_copy_change','lethal_positive','rebase_chain','rebase_chain_gap']){
- const run=owned=>variant.startsWith('during')?
-  nested.run('own_finishes',{hitEvidence:true,owned,terminalFault:variant}):
-  copy.run('partial',{hitEvidence:true,owned,variant});
- const held=run(true),direct=run(false);
- const assert=require('node:assert/strict');
- assert.equal(JSON.stringify(held.events),JSON.stringify(direct.events));
- assert.equal(JSON.stringify(held.batch.hp_context),JSON.stringify(direct.batch.hp_context));
- result[variant]=held;
-}
-console.log(JSON.stringify(result));"""], cwd=ROOT, capture_output=True, encoding='utf8', check=True, timeout=60)
-    return json.loads(result.stdout)
+    # 5afd2d7 is the last C7 producer. Replay its frozen transaction and
+    # quality fields without keeping an executable legacy writer.
+    return json.loads((ROOT / 'tests/fixtures/atomic_c7.json').read_bytes())
 
 
 def root(events):

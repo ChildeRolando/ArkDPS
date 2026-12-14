@@ -10,7 +10,7 @@
 
 ## 实验与实证
 
-- [采集性能与伤害账本联合重构章程](ledger-performance-integration.md) — 分阶段执行清单、账本与性能对照、实测时机、分配置验收、同局归因和公开放行边界。
+- [采集性能与伤害账本联合重构章程](ledger-performance-integration.md) — 伤害账本退役路线图、账本与性能对照、实测时机、分配置验收、同局归因和公开放行边界。
 - [rc.47 维护者验收记录](release-evidence/rc47.md) — 完整保留原发布准备、采集实现、验证结果与未完成事项。
 - [rc.42 维护者验收记录](release-evidence/rc42.md) — 完整保留原重构说明、性能证据与发行验收记录。
 - [rc.14 维护者验收记录](release-evidence/rc14.md) — 完整保留原 PC 实机数据、启动迁移与已知问题记录。
@@ -18,7 +18,7 @@
 - [手动对局性能计时](performance-timings.md) — 低开销开关、原生/宿主/WPF 阶段、日志解释与 rc.43 私有计时包验收。
 - [PC 原生现场采集与单消费者](native-capture-worker.md) — 现场快照、队列、共享归约、采样调度、单一事件存储及重构收口变更控制。
 - [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md) — 按产品需求取消精确敌方回血指标，保留结算、关键事件与快照刷新；计划边界及严格水位。
-- [原子结算账本](atomic-settlement-ledger.md) — 调用栈与真实掉血分账、影子门禁、不可变 canonical 根提交及受控 v8 HP 接入。
+- [原子结算账本](atomic-settlement-ledger.md) — 原击与真实扣款分账、跨目标守恒、逐击盾总量证据、旧版兼容及去旧复核。
 - [dev.30 验收记录](atomic-ledger-dev30-acceptance.md) — 两场 TW-8 严重掉帧并队列耗尽，实机失败，停止重复试打及发布。
 - [dev.31 性能失败记录](atomic-ledger-dev31-acceptance.md) — 关闭诊断后仍严重掉帧并出现 101.54 秒成功样本断档，停止试打；保留离线范围与旧包恢复证据。
 - [dev.29→30 测量增量与分组消融](atomic-ledger-measurement-ablation.md) — 全量测量清单、原生与消费者成本归因、必要测量重写及离线验证边界。

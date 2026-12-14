@@ -798,10 +798,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if atomic_hit_evidence:
             readme = (f'ArkDPS {display_version} · Windows x64\n\n'
                       '本包用于 PC 官服 ArkPie 伤害账本验收。若随包附有复测启动器，请用启动器打开并保留预设。\n'
-                      '观察有效伤害一栏。破盾时的生命上限变化和击杀时的追加效果都按本击证据核对。\n'
+                      '本包只按逐击凭据记账。请观察角色、技能和有效伤害，留意结算与战绩是否一致。\n'
                       '证据不足的项目仍会显示星号。若出现明显卡顿或统计停更，可提前结束。\n'
                       '请保留采集记录、帧率和战绩。本包不自动更新，无需迁移旧运行目录。\n'
-                      'Atomic ledger v8 development preview (capability 7)\n')
+                      'Atomic ledger v8 development preview (capability 8, ledger only)\n')
         elif atomic_nominal_result and not atomic_shield_total:
             readme = (f'ArkDPS {display_version} · Windows x64\n\n'
                       '本包用于 PC 官服 ArkPie 伤害账本验收。请先正常退出旧版 ArkDPS 和游戏。\n'

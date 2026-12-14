@@ -887,7 +887,7 @@ class MultiplayerBattleStatistics:
             stats.partial_damage_enabled = stats.settlement_enabled = True
             stats.damage_settlement_version = version
             stats.atomic_hp_settlement_version = capability
-            stats.legacy_observation_mode = (drained.get('enemy_damage_ready') is False
+            stats.legacy_observation_mode = (capability != 8 and drained.get('enemy_damage_ready') is False
                 and drained.get('enemy_damage_unknown') is False)
             stats.event_coverage = True
             stats.start_late_event_coverage()
@@ -1353,7 +1353,7 @@ class MultiplayerBattleStatistics:
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
                 hp_evidence = atomic_hp_provenance(event, hp_resolutions)
-                common_payload = event_processing_payload(event, atomic_hp=hp_resolutions)
+                common_payload = event_processing_payload(event, atomic_hp=hp_resolutions, capability=capability)
                 for player_side, player in self._players.items():
                     payload = common_payload.copy()
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
@@ -1555,8 +1555,12 @@ class MultiplayerBattleStatistics:
             reasons.add('未观察到可按UID归属的名义结算')
         if not self._from_start:
             reasons.add('仅覆盖已观察游戏时间窗口')
+        # A C8 actor with only HP or entirely unknown hits still belongs
+        # to the denominator. Never infer a nominal amount from those hits.
+        coverage = ([item['ledger'] for item in ledgers if item['ledger'].get('observed_hits', 0)]
+                    if self._atomic_hp_capability == 8 else observed)
         complete = (has_output and self._from_start and not self._reasons and not player_reasons
-                    and all(lane.get('observed_damage_complete') for lane in observed))
+                    and all(lane.get('observed_damage_complete') for lane in coverage))
         values = lambda field: [lane[field] for lane in observed if lane.get(field) is not None]
         def total(field):
             parts = values(field)

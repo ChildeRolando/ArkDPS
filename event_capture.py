@@ -673,7 +673,7 @@ class LiveEventCapture:
                     # never a missing flag normalized to False or a later family change.
                     if self.initial_drain:
                         self.adapter.statistics.legacy_observation_mode = (
-                            drained.get('enemy_damage_ready') is False
+                            capability != 8 and drained.get('enemy_damage_ready') is False
                             and drained.get('enemy_damage_unknown') is False
                             and (mark is None or mark.get('enemy_damage_ready') is False
                                  and mark.get('enemy_damage_unknown') is False))
@@ -705,7 +705,7 @@ class LiveEventCapture:
                     # Native replays were compared against the original record
                     # before this frame's roster could change its attribution.
                     continue
-                payload = event_processing_payload(event, atomic_hp=hp_resolutions)
+                payload = event_processing_payload(event, atomic_hp=hp_resolutions, capability=capability)
                 self.adapter.accept_event(atomic_hp_provenance(event, hp_resolutions), components.get(event['sequence']),
                                           session=sample['session'], refresh_result=False,
                                           replay_record=event if contract.raw_replay or atomic_mode else None, **payload)

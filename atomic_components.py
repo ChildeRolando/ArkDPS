@@ -38,6 +38,44 @@ def _nonnegative_fixed_bits(value):
     return None
 
 
+def _hit_accumulator(total, layers, node, nominal, hp):
+    """Check the same hit's two endpoints against its ordered shield assignments."""
+    from atomic_hp import MAX_SAFE, _number, _require
+
+    fields = {'apply_entry_bits', 'apply_return_bits', 'unit_entry_bits', 'unit_return_bits',
+              'unit_input', 'unit_output', 'blocks'}
+    block_keys = {'entry_bits', 'assign_entry_bits', 'assign_return_bits', 'absorbed_bits', 'return_bits'}
+    _require(type(total) is dict and total.keys() == fields and node['source'] is not None
+             and node['damage_type'] in (1, 2, 3), 'invalid hit accumulator')
+    raw = _nonnegative_fixed_bits(total['apply_return_bits'])
+    _require(raw is not None and raw <= MAX_SAFE
+             and total['apply_entry_bits'] == total['unit_entry_bits'] == '0'
+             and total['unit_return_bits'] == total['apply_return_bits']
+             and _number(total['unit_input']) and total['unit_input'] > 0
+             and _number(total['unit_output'], positive=True)
+             and total['unit_input'] - total['unit_output'] == raw / 4294967296
+             and (nominal is None or nominal['amount'] == total['unit_input'])
+             and (hp is None or hp <= total['unit_output'] + .01),
+             'hit accumulator endpoints disagree')
+    blocks = total['blocks']
+    _require(type(blocks) is list and len(blocks) == len(layers or ()) <= 4,
+             'hit accumulator has missing or excessive blocks')
+    ordered = sorted(layers or (), key=lambda item: item['entry_order'])
+    _require(not ordered or ordered[0]['incoming'] == total['unit_input'], 'hit accumulator input changed')
+    balance = 0
+    for block, layer in zip(blocks, ordered):
+        _require(type(block) is dict and block.keys() == block_keys, 'invalid hit accumulator block')
+        delta = _nonnegative_fixed_bits(block['absorbed_bits'])
+        _require(delta is not None and 0 < delta <= raw
+                 and block['entry_bits'] == block['assign_entry_bits'] == block['assign_return_bits'] == str(balance)
+                 and block['return_bits'] == str(balance + delta)
+                 and layer['version'] == 2 and layer['absorbed'] == delta / 4294967296,
+                 'hit accumulator assignment disagrees with layer')
+        balance += delta
+    _require(balance == raw, 'hit accumulator does not conserve')
+    return raw / 4294967296
+
+
 def _verify_rebase_close(body, fact, hit, target, debit, observed_events, observations):
     # The adjustment is a separate, published movement. The following
     # damage setter must own both endpoints, not just balance the root.
@@ -205,7 +243,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         stack.extend((child, True) for child in reversed(children.get(frame_id, ())))
     intervals = {interval['frame_id']: interval for interval in body['intervals']}
     own_finishes = {interval['finish_sequence']: interval['frame_id'] for interval in body['intervals']
-                    if interval['finish_sequence'] is not None}
+                    if interval.get('finish_sequence') is not None}
     layers, result, owners = {}, {}, set()
     total_layers = 0
     fields = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
@@ -216,9 +254,11 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     for fact in facts:
         _require(type(fact) is dict, 'invalid component fields')
         fact_version = fact.get('version')
-        allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4)}.get(body['version'], (1,))
-        expected = fields | {'shield_total'} if fact_version == 3 else fields | {'closed_target'} if fact_version == 4 else fields
-        _require(type(fact_version) is int and fact_version in allowed_versions
+        allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4), 8: (5,)}.get(body['version'], (1,))
+        _require(type(fact_version) is int, 'invalid component version')
+        extra = {3: 'shield_total', 4: 'closed_target', 5: 'hit_accumulator'}.get(fact_version)
+        expected = fields | {extra} if extra else fields
+        _require(fact_version in allowed_versions
                  and fact.keys() == expected
                  and _integer(fact['frame_id']), 'invalid component fields')
         owner = fact['frame_id']
@@ -241,7 +281,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                  and fact['source_instance_uid'] == hit['source_instance_uid'], 'component identity changed')
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        if fact_version == 2 or (fact_version in (3, 4) and type(nominal) is dict
+        if fact_version == 2 or (fact_version in (3, 4, 5) and type(nominal) is dict
                                 and nominal.get('method') == 'formula_matched_result'):
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
                      and nominal['method'] == 'formula_matched_result'
@@ -357,38 +397,50 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             _require(raw_sum <= (1 << 63) - 1 and raw_sum == int(total['return_bits']),
                      'shield total contradicts closed numeric layers')
             native_total = total['amount']
-        old_shield = hit.get('shield_absorbed')
-        selected_shield = old_shield if _number(old_shield, positive=True) else None
-        if observed_shield is not None:
-            # Positive receipts certify an observed lower bound. Preserve a
-            # larger old amount; never turn an empty receipt set into zero.
-            selected_shield = max(selected_shield or 0.0, observed_shield)
-        if native_total is not None:
-            # The native endpoint owns this exact amount, including zero.
-            # Old raw facts remain immutable; a larger legacy amount cannot
-            # replace the independently closed total with a lower bound.
-            selected_shield = native_total
         resolved_hp = hp[node['event_sequence']]
-        known_hp = resolved_hp if resolved_hp is not None else hit['amount']
+        if fact_version == 5:
+            total = fact['hit_accumulator']
+            shield_complete = total is not None
+            if shield_complete:
+                _require(body['complete'], 'accumulator on incomplete transaction')
+                selected_shield = _hit_accumulator(total, shield, node, nominal, resolved_hp)
+            else:
+                selected_shield = observed_shield
+            # Only the observed lower bound constrains an independent nominal.
+            # An unknown HP amount remains unknown in the decision.
+            known_hp = resolved_hp if resolved_hp is not None else 0
+        else:
+            old_shield = hit.get('shield_absorbed')
+            selected_shield = old_shield if _number(old_shield, positive=True) else None
+            if observed_shield is not None:
+                # Positive receipts certify an observed lower bound. Preserve a
+                # larger old amount; never turn an empty receipt set into zero.
+                selected_shield = max(selected_shield or 0.0, observed_shield)
+            if native_total is not None:
+                # The native endpoint owns this exact amount, including zero.
+                # Old raw facts remain immutable; a larger legacy amount cannot
+                # replace the independently closed total with a lower bound.
+                selected_shield = native_total
+            known_hp = resolved_hp if resolved_hp is not None else hit['amount']
+            shield_complete = (hit.get('settlement_complete') is True and resolved_hp is not None
+                               and resolved_hp == hit['amount'] and _number(old_shield, positive=True)
+                               and (observed_shield is None or observed_shield <= old_shield + .01))
+            if native_total is not None:
+                shield_complete = True
+
         if nominal is not None:
             _require(nominal['amount'] + .01 >= known_hp + (selected_shield or 0.0),
                      'nominal component contradicts known effective damage')
-        shield_complete = (hit.get('settlement_complete') is True and resolved_hp is not None
-                           and resolved_hp == hit['amount'] and _number(old_shield, positive=True)
-                           and (observed_shield is None or observed_shield <= old_shield + .01))
-        if native_total is not None:
-            shield_complete = True
-
         state = None
         interval = intervals.get(owner)
         if owner in unchanged:
             _require(entered == interval['entry_sequence'] and exited == interval['exit_sequence']
-                     and terminal is not None and shield_complete and shield
+                     and terminal is not None and (fact_version == 5 or shield_complete) and shield
                      and all(item['version'] == 2 for item in shield),
                      'unchanged interval lacks matching shield component')
         if terminal is not None:
             fields_terminal = {'state', 'finish_sequence'}
-            adjusted = type(terminal) is dict and 'rebase_sequence' in terminal
+            adjusted = body['version'] == 7 and type(terminal) is dict and 'rebase_sequence' in terminal
             if adjusted:
                 fields_terminal |= {'rebase_sequence', 'rebase_count', 'hp_before', 'hp_after'}
             _require(type(terminal) is dict and terminal.keys() == fields_terminal
@@ -403,6 +455,10 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                 # window even when another part of the root later heals.
                 _require(target['total_hp_heal'] == 0 and target['total_maxhp_rebase'] == 0,
                          'terminal root includes heal or rebase')
+            elif body['version'] == 8:
+                _require(interval is not None and interval['entry_sequence'] == entered
+                         and interval['exit_sequence'] == exited and interval['total_hp_heal'] == 0
+                         and interval['total_maxhp_rebase'] == 0, 'terminal lacks an isolated target window')
             after = (target['hp_after'] if owner == body['root_frame_id'] and target['verified']
                      else interval['hp_after'] if interval is not None else None)
             _require(_number(after, positive=True), 'terminal lacks independent own HP closing')
@@ -437,6 +493,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                          'component lacks matching terminal observation')
                 component_finishes[finish_number] = owner
         authority = 'modifier_extra_data' if native_total is not None else None
+        if fact_version == 5 and shield_complete:
+            authority = 'hit_accumulator'
         if fact_version == 4:
             selected_shield = _closed_target_amount(body, fact, node, hit, target, resolved_hp, nodes)
             shield_complete, authority = True, 'unit_and_writer'

@@ -270,7 +270,7 @@ def combat(profile=(7, None)):
         yield 'native_performance_timing', point(t)[1]
 
 
-@pytest.mark.parametrize('profile', [(7, None), (8, 5), (8, 6)])
+@pytest.mark.parametrize('profile', [(7, None), (8, 5), (8, 6), (8, 7), (8, 8)])
 def test_raw_journals_join_recovered_parts_and_complete_actual_windows(tmp_path, profile):
     records = list(combat(profile))
     journal(tmp_path / 'extra', records[:6])
@@ -452,6 +452,15 @@ def test_incomplete_recording_cannot_pass_on_quiet_segments(tmp_path):
     assert 'discontinuous_lifecycle' in segment['review']
     assert 'fps_incomplete' in segment['review']
     assert 'archive_incomplete' in segment['review']
+
+
+@pytest.mark.parametrize('changed', [7, 8., 9, True, None])
+def test_ledger_only_timing_requires_the_exact_same_profile(tmp_path, changed):
+    records = list(combat((8, 8)))
+    records[6][1]['events']['drain']['atomic_hp_settlement_version'] = changed
+    journal(tmp_path, records)
+    segment, = audit.audit(tmp_path)['segments']
+    assert segment['budget']['reason'] == 'mixed_or_unverified_profile'
 
 
 def test_wrong_profile_and_unsupported_log_content_fail_closed(tmp_path):

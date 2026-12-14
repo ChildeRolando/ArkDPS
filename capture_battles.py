@@ -233,6 +233,8 @@ def _recorded_metrics(row, recorded, *, optional=True):
 
 def _same_statistics(actual, recorded):
     if isinstance(actual, dict) and isinstance(recorded, dict):
+        if actual.get('atomic_hp_settlement_version') == 8:
+            return _same_json(actual, recorded)
         rows, recorded_rows = actual.get('rows'), recorded.get('rows')
         if isinstance(rows, dict) and isinstance(recorded_rows, dict):
             # Older journals can omit derived metrics. Check every value the
@@ -261,6 +263,8 @@ def _recorded_player(player, recorded):
         out.pop('skill_initialization', None)
     stats, old_stats = player.get('statistics'), recorded.get('statistics')
     if isinstance(stats, dict) and isinstance(old_stats, dict):
+        if stats.get('atomic_hp_settlement_version') == 8:
+            return player
         rows, old_rows = stats.get('rows'), old_stats.get('rows')
         if isinstance(rows, dict) and isinstance(old_rows, dict):
             out['statistics'] = dict(stats, rows={owner: _recorded_metrics(row, old_rows.get(owner), optional=False)

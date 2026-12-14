@@ -15,6 +15,10 @@ MAX_TARGETS = 2048
 MAX_SAFE = 9007199254740991
 PENDING = 'atomic_hp_pending'
 COMMIT = 'atomic_hp_commit'
+_LEGACY_SETTLEMENT_FIELDS = frozenset({
+    'shield_absorbed', 'settlement_complete', 'nominal_amount', 'mitigation_before', 'mitigation_after',
+    'real_delta', 'hp_before', 'hp_after', 'killed', 'settled_after_nested_kill', 'cancel_reason',
+})
 _TARGET_OBSERVATIONS = ('enemy_finish', 'enemy_enter', 'enemy_hp', 'enemy_reborn', 'enemy_fake_death')
 
 
@@ -293,6 +297,101 @@ def _resolve_intervals(record, body, nodes, hits, observed_events, target_observ
         stack.extend((child, True) for child in children_by_parent.get(frame_id, ()))
 
 
+def _verify_target_windows(record, body, nodes, hits, fresh_floor):
+    """Reconcile disjoint ownership windows for targets outside the root.
+
+    Windows never upgrade a rejected frame. They explain the target's closing
+    balance, including transfers by every same-target descendant in a window.
+    """
+    windows, targets = body['intervals'], body['targets']
+    root = body['root_frame_id']
+    primary = nodes[root]['target_index']
+    _require(type(windows) is list and len(windows) <= len(nodes), 'invalid target window bound')
+    if len(targets) == 1:
+        _require(not windows, 'unexpected primary target window')
+        return
+    by_uid = {}
+    for index, target in enumerate(targets):
+        if target['verified']:
+            uid = target['target_uid']
+            _require(uid not in by_uid, 'ambiguous verified target UID')
+            by_uid[uid] = index
+    for index, target in enumerate(targets):
+        _require(by_uid.get(target['target_uid'], index) == index, 'target UID aliases another ledger')
+
+    amounts = ('total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase')
+    fields = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
+              'hp_before', 'hp_after', *amounts}
+    owners, groups = {}, {}
+    for window in windows:
+        _require(type(window) is dict and window.keys() == fields and type(window['version']) is int
+                 and window['version'] == 4 and _integer(window['frame_id']), 'invalid target window')
+        owner = window['frame_id']
+        node = nodes.get(owner)
+        _require(node is not None and owner not in owners, 'invalid target window owner')
+        index = node['target_index']
+        entered, exited = window['entry_sequence'], window['exit_sequence']
+        _require(index != primary and targets[index]['verified'] and node['event_sequence'] is not None
+                 and _integer(entered, zero=True) and _integer(exited)
+                 and fresh_floor <= entered < node['event_sequence'] <= exited < record['sequence']
+                 and isinstance(window['target_cid'], str) and 0 < len(window['target_cid']) <= 128,
+                 'target window has no bound owner')
+        _require(all(_number(window[k], positive=True) for k in ('hp_before', 'hp_after', *amounts[:2]))
+                 and _number(window['total_maxhp_rebase']), 'invalid target window amounts')
+        debit, heal, rebase = (window[k] for k in amounts)
+        _require(abs(window['hp_before'] - window['hp_after'] - (debit - heal - rebase))
+                 <= max(.05, debit * 1e-6), 'target window does not conserve')
+        groups.setdefault(index, []).append(window)
+        owners[owner] = window
+
+    children, active, owned = {}, {}, {}
+    for key, node in nodes.items():
+        children.setdefault(node['parent_frame_id'], []).append(key)
+    stack = [(root, True)]
+    while stack:
+        key, entering = stack.pop()
+        node = nodes[key]
+        index = node['target_index']
+        if not entering:
+            if key in owners:
+                del active[index]
+            continue
+        stack.append((key, False))
+        stack.extend((child, True) for child in children.get(key, ()))
+        if index == primary or not targets[index]['verified']:
+            continue
+        if index not in active:
+            _require(key in owners, 'missing target window')
+            active[index] = key
+            owned[key] = 0.0
+        else:
+            _require(key not in owners, 'nested target window')
+        owner = active[index]
+        window = owners[owner]
+        number = node['event_sequence']
+        if number is not None:
+            _require(window['entry_sequence'] < number <= window['exit_sequence']
+                     and hits[number].get('target') == window['target_cid'], 'hit outside target window')
+        owned[owner] += node['hp_loss']
+
+    for index, target in enumerate(targets):
+        if index == primary or not target['verified']:
+            continue
+        spans = groups.get(index)
+        _require(spans, 'missing verified target windows')
+        spans.sort(key=lambda item: item['entry_sequence'])
+        hp, through = target['hp_before'], fresh_floor
+        for window in spans:
+            _require(through <= window['entry_sequence'] and hp == window['hp_before']
+                     and window['target_cid'] == spans[0]['target_cid'], 'discontinuous target windows')
+            _require(abs(owned[window['frame_id']] - window['total_hp_debit'])
+                     <= max(.05, window['total_hp_debit'] * 1e-6), 'target window attribution mismatch')
+            hp, through = window['hp_after'], window['exit_sequence']
+        _require(hp == target['hp_after'] and all(
+            abs(sum(item[k] for item in spans) - target[k]) <= max(.05, abs(target[k]) * 1e-6)
+            for k in amounts), 'target windows disagree with ledger')
+
+
 def _commit(record, pending, resolutions, components, version, observed_events, target_observations,
             used_finishes, component_finishes, fresh_floor):
     proof = record.get('proof')
@@ -302,9 +401,9 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
              and isinstance(proof, dict) and proof.keys() == {'method', COMMIT}
              and proof['method'] == COMMIT, 'invalid receipt envelope')
     fields = {'version', 'root_frame_id', 'complete', 'targets', 'frames'}
-    if version in (2, 3, 4, 5, 6, 7):
+    if version in (2, 3, 4, 5, 6, 7, 8):
         fields.add('intervals')
-    if version in (4, 5, 6, 7):
+    if version in (4, 5, 6, 7, 8):
         fields.update(('components', 'component_omitted'))
     _require(record.get('source') is None and type(record.get('amount')) is int
              and record['amount'] == 0 and isinstance(body, dict)
@@ -371,10 +470,12 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
         if target['verified']:
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
                      'frame sum does not conserve')
-    if version in (2, 3, 4, 5, 6, 7):
+    if version == 8:
+        _verify_target_windows(record, body, nodes, hits, fresh_floor)
+    elif version in (2, 3, 4, 5, 6, 7):
         _resolve_intervals(record, body, nodes, hits, observed_events, target_observations, used_finishes, resolutions,
                            fresh_floor)
-    if version in (4, 5, 6, 7):
+    if version in (4, 5, 6, 7, 8):
         # This independent component axis shares the one validated HP tree.
         # Nothing is reduced or acknowledged until the whole prefix passes.
         from atomic_components import resolve_components
@@ -404,7 +505,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
                          and not (isinstance(proof, dict) and PENDING in proof), 'undeclared atomic HP input')
         return {}, {}
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
-    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6, 7), 'unsupported commit capability')
+    _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6, 7, 8), 'unsupported commit capability')
     if retained_after is not None:
         # A proved two-scope prefix contains old receipts below the new
         # baseline. Check them under their own cursor, never the head's, and
@@ -418,7 +519,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         atomic_settlement_resolutions(events[:split], version, commit_version, baseline_sequence=retained_after)
         events = events[split:]
     fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
-    if commit_version in (2, 3, 4, 5, 6, 7):
+    if commit_version in (2, 3, 4, 5, 6, 7, 8):
         _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')
     pending, resolutions, components, closed_roots = {}, {}, {}, set()
     observed_events, target_observations, used_finishes = {}, {}, set()
@@ -439,7 +540,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
             continue
         previous = event
         kind = event.get('kind')
-        if commit_version in (2, 3, 4, 5, 6, 7) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
+        if commit_version in (2, 3, 4, 5, 6, 7, 8) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
             number = event['sequence']
             if kind == 'enemy_finish' or (commit_version == 7 and kind == 'enemy_hp'):
                 _require(number not in observed_events, 'repeated terminal observation')
@@ -452,6 +553,15 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         proof = event.get('proof')
         has_marker = isinstance(proof, dict) and PENDING in proof
         commit = kind == COMMIT
+        if commit_version == 8:
+            _require(kind not in ('damage', 'hp_damage', 'elemental_burst', 'enemy_damage'),
+                     'legacy damage event in ledger stream')
+        if commit_version == 8 and kind == 'damage_settlement':
+            # C8 registers identity and order only. A missing root, a legacy
+            # payout or even a forged zero must not authorize a second basis.
+            _require(has_marker and type(event.get('amount')) is int and event['amount'] == 0
+                     and not _LEGACY_SETTLEMENT_FIELDS.intersection(event),
+                     'ledger original lacks binding or carries a legacy settlement')
         if not has_marker and not commit:
             continue
         _require(enabled and _integer(event.get('sequence')), 'undeclared atomic HP input')

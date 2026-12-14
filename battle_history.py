@@ -20,7 +20,7 @@ from autochess_context import (MAX_MEMBERSHIPS, PHASE_NAMES, NATIVE_AUTOCHESS_CH
 from event_probe import settlement_failure_samples
 from game_assets import row_unit
 from source_classification import classify_unmapped_source, DIAGNOSTIC_LABELS
-from stats_core import DAMAGE_TYPE_KEYS
+from stats_core import DAMAGE_TYPE_KEYS, LEDGER_ONLY_BASIS
 
 
 POLICIES = {
@@ -70,6 +70,59 @@ def _number(value, name, *, nullable=False):
              f'invalid {name}')
 
 
+def _effective_window(lane, proof):
+    window = proof['window']
+    _require(isinstance(window, (list, tuple)) and len(window) == 2, 'invalid effective evidence window')
+    for value in window:
+        _number(value, 'effective observation endpoint')
+    observed = lane.get('observed_damage_window')
+    _require(window[0] <= window[1] and (observed is None or isinstance(observed, (tuple, list))
+                                        and tuple(window) == tuple(observed)), 'effective window differs')
+    return window
+
+
+def _validate_ledger_evidence(lane, statistics, hp):
+    """C8 coverage is a same-hit intersection, never an upgrade to a legacy total."""
+    _require(hp['legacy_complete_hits'] == hp['legacy_complete_hp_damage'] == hp['unverified_hp_damage'] == 0,
+             'legacy or unverified HP in ledger-only statistics')
+    proof = lane.get('effective_evidence')
+    _require(isinstance(proof, dict) and set(proof) == {
+        'version', 'shield_total_hits', 'verified_hits', 'window', 'stream_complete',
+        'unverified_hits', 'unverified_share', 'complete', 'reason'}
+        and type(proof['version']) is int and proof['version'] == 2
+        and type(proof['stream_complete']) is bool, 'invalid ledger-only effective evidence')
+    covered = proof['stream_complete']
+    window = _effective_window(lane, proof)
+    now = statistics.get('game_time')
+    _number(now, 'ledger coverage time')
+    _require(window[1] == now if covered else window[1] <= now, 'ledger window outside event coverage')
+    hits = lane['observed_hits']
+    shield, verified = proof['shield_total_hits'], proof['verified_hits']
+    _require(type(shield) is int and type(verified) is int
+             and 0 <= verified <= min(shield, hp['canonical_hits'])
+             and hp['canonical_hits'] + shield - verified <= hp['observed_hits'],
+             'inconsistent same-hit ledger coverage')
+    missing = hits - verified
+    complete = covered and missing == 0
+    _require(lane.get('reason') == proof['reason'] and (
+        proof['reason'] is None if complete else isinstance(proof['reason'], str) and proof['reason']),
+        'invalid ledger coverage reason')
+    for view in (lane, proof):
+        _require(view.get('complete') is complete and type(view.get('unverified_hits')) is int
+                 and view['unverified_hits'] == missing, 'invalid ledger coverage counts')
+    for value in (lane.get('unverified_share'), proof['unverified_share'],
+                  lane.get('engagement_effective_damage_unverified_share')):
+        _require((type(value) in (int, float) and value == missing / hits) if covered and hits
+                 else value is None, 'invalid ledger coverage share')
+    _number(lane.get('known_shield_damage'), 'ledger shield damage')
+    effective = lane['known_hp_damage'] + lane['known_shield_damage']
+    if complete or effective > 0:
+        _number(lane.get('effective_damage'), 'ledger effective damage')
+        _require(lane['effective_damage'] == effective, 'ledger effective damage differs')
+    else:
+        _require(lane.get('effective_damage') is None, 'unknown ledger amount promoted to zero')
+
+
 def _validate_effective_evidence(lane, statistics):
     # Only the consumer can join the two preflighted components. Persisted
     # independent hits must be a subset of both old gaps and canonical HP.
@@ -81,13 +134,7 @@ def _validate_effective_evidence(lane, statistics):
                                 'unverified_share', 'complete', 'reason'}
              and type(proof['version']) is int and proof['version'] == 1,
              'invalid effective evidence fields')
-    window = proof['window']
-    _require(isinstance(window, (list, tuple)) and len(window) == 2, 'invalid effective evidence window')
-    for value in window:
-        _number(value, 'effective observation endpoint')
-    observed = lane.get('observed_damage_window')
-    _require(window[0] <= window[1] and (observed is None or isinstance(observed, (tuple, list))
-                                        and tuple(window) == tuple(observed)), 'effective window differs')
+    window = _effective_window(lane, proof)
     hits = lane['observed_hits']
     gaps = lane.get('unverified_hits')
     independent = proof['independent_hits']
@@ -128,8 +175,8 @@ def _validate_hp_evidence(lane, statistics):
     _require(type(statistics.get('damage_settlement_version')) is int
              and statistics['damage_settlement_version'] == 8
              and type(statistics.get('atomic_hp_settlement_version')) is int
-             and statistics['atomic_hp_settlement_version'] in (3, 4, 5, 6, 7),
-             'HP evidence requires capability three through seven')
+             and statistics['atomic_hp_settlement_version'] in (3, 4, 5, 6, 7, 8),
+             'HP evidence requires capability three through eight')
     evidence = lane['hp_evidence']
     count_fields = ('observed_hits', 'canonical_hits', 'legacy_complete_hits', 'unverified_hits', 'missing_hits')
     amount_fields = ('canonical_hp_damage', 'legacy_complete_hp_damage', 'unverified_hp_damage')
@@ -154,16 +201,31 @@ def _validate_hp_evidence(lane, statistics):
     _require((total == 0) == (lane['known_hp_damage'] == 0)
              and math.isclose(total, lane['known_hp_damage'], rel_tol=1e-12, abs_tol=1e-7),
              'HP evidence HP sum differs')
-    if 'effective_evidence' in lane:
+    if statistics['atomic_hp_settlement_version'] == 8:
+        _validate_ledger_evidence(lane, statistics, evidence)
+    elif 'effective_evidence' in lane:
         _validate_effective_evidence(lane, statistics)
 
 
 def _validate_statistics_hp_evidence(statistics):
+    ledger_only = statistics.get('atomic_hp_settlement_version') == 8
+    if ledger_only or statistics.get('hp_settlement_basis') == LEDGER_ONLY_BASIS:
+        _require(ledger_only and type(statistics['atomic_hp_settlement_version']) is int
+                 and type(statistics.get('damage_settlement_version')) is int
+                 and statistics['damage_settlement_version'] == 8
+                 and statistics.get('hp_settlement_basis') == LEDGER_ONLY_BASIS, 'invalid ledger-only basis')
     for row in statistics.get('rows', {}).values():
+        if ledger_only:
+            _require(isinstance(row, dict) and isinstance(row.get('boss_damage'), dict),
+                     'missing ledger-only scopes')
         if not isinstance(row, dict):
             continue
         for scope in (row, row.get('boss_damage')):
             if isinstance(scope, dict):
+                if ledger_only:
+                    lane = scope.get('settled_damage')
+                    _require(isinstance(lane, dict) and 'hp_evidence' in lane,
+                             'missing ledger-only settlement evidence')
                 _validate_hp_evidence(scope, statistics)
                 for field in ('settled_damage', 'partial_damage'):
                     _validate_hp_evidence(scope.get(field), statistics)

@@ -20,6 +20,7 @@ class DamageSettlement:
         self.raw_by_type = {}
         self.hits = self.unverified = self.raw_hits = 0
         self.independent_effective_hits = 0
+        self.shield_total_hits = 0
         self.overkill = self.overkill_base = 0.0
         self.overkill_hits = 0
         self.overkill_by_type = {}
@@ -45,13 +46,23 @@ class DamageSettlement:
     def hit(self, when, hp, shield, kind, complete, skill, nominal, before, after, *,
             overkill=None, initial_skill_unknown=False, known_effective=None,
             supplement=False, evidence_reason=None, source=None, hp_evidence=None,
-            independent_effective=False):
+            independent_effective=False, ledger_shield_total=None):
         if hp_evidence is not None and type(hp_evidence) is not bool:
             raise ValueError('invalid HP evidence flag')
         if type(independent_effective) is not bool or (independent_effective and (
                 complete or hp_evidence is not True or not observed_amount(hp)
                 or not observed_amount(shield) or known_effective is not None)):
             raise ValueError('invalid independent effective evidence')
+        if ledger_shield_total is not None:
+            # C8 counts actual hits, even with no usable amount or a proven
+            # zero. A lower bound cannot close another hit's missing total.
+            if (type(ledger_shield_total) is not bool or type(hp_evidence) is not bool
+                    or independent_effective or known_effective is not None
+                    or not observed_amount(hp) or (not hp_evidence and hp != 0)
+                    or (ledger_shield_total and not observed_amount(shield))
+                    or complete is not (hp_evidence and ledger_shield_total)):
+                raise ValueError('invalid ledger-only hit')
+            self.shield_total_hits += ledger_shield_total
         effective_known = complete or independent_effective
         effective = hp + (shield or 0.0)
         if known_effective is not None:
@@ -66,7 +77,7 @@ class DamageSettlement:
             self.elemental['overkill'] += overkill or 0.0
             self.elemental['settlement'] += nominal or 0.0
             self.elemental['count'] += 1
-        if complete and effective == 0 and nominal is None:
+        if ledger_shield_total is None and complete and effective == 0 and nominal is None:
             return
         self.hits += 1
         self.initial_skill_unknown_hits += initial_skill_unknown
@@ -133,7 +144,7 @@ class DamageSettlement:
             self.recent.popleft()
 
     def result(self, start, now, end, *, stream_complete, missing_hits=0, live=True, boss=False,
-               include_overkill=False, include_hp_evidence=False, independent_overkill=False):
+               include_overkill=False, include_hp_evidence=False, independent_overkill=False, ledger_only=False):
         begin = max(start, now - 5)
         recent = [hit for hit in self.recent
                   if (begin < hit[0] or begin == start == hit[0]) and hit[0] <= end]
@@ -184,7 +195,10 @@ class DamageSettlement:
                 sum(not h[3] for h in recent) / len(recent) if has_window and recent
                 and stream_complete and not missing_hits else None),
             'engagement_effective_damage': effective / active if active > 0 else None,
-            'active_effective_damage': active if effective > 0 else None,
+            # An observed, fully certified zero starts no engagement interval.
+            # Its duration is known, but a rate still requires positive time.
+            'active_effective_damage': active if effective > 0 or (
+                ledger_only and effective_complete and self.hits > 0) else None,
             'engagement_effective_damage_unverified_share': effective_share,
             'engagement_damage': self.raw / raw_active if raw_active > 0 else None,
             'active_damage': raw_active if self.raw > 0 else None,
@@ -230,7 +244,14 @@ class DamageSettlement:
             'observed_mitigation_rate': (1 - self.after / self.before) * 100 if self.before else None,
             'mitigation_unverified_share': missing_share(self.formula_hits),
         }
-        if self.independent_effective_hits:
+        if ledger_only:
+            # Whole-hit compatibility fields now reflect effective evidence
+            # directly. Nominal, terminal, skill and formula stay independent.
+            result['effective_evidence'] = dict(
+                version=2, shield_total_hits=self.shield_total_hits, verified_hits=self.hits - self.unverified,
+                window=(start, end), stream_complete=stream_complete, unverified_hits=self.unverified + missing_hits,
+                unverified_share=share, complete=complete, reason=issue)
+        elif self.independent_effective_hits:
             result['effective_evidence'] = dict(
                 version=1, independent_hits=self.independent_effective_hits, window=(start, end),
                 unverified_hits=effective_missing + missing_hits,

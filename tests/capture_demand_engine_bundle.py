@@ -33,7 +33,7 @@ def _atomic_pressure_world(text, *, source_reference=False, hit_evidence=False):
              'arkdpsNativeAsyncCapture:true,arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,'),
             ("const warm=f.mark();assertion.equal(warm.native_autochess_context.status,'available');",
              "const warm=f.mark();assertion.equal(warm.native_autochess_context.status,'available');"
-             f"assertion.equal(warm.atomic_hp_settlement_version,{7 if hit_evidence else 5});"
+             f"assertion.equal(warm.atomic_hp_settlement_version,{8 if hit_evidence else 5});"
              "assertion.equal(warm.atomic_source_reference_ready,true);"),
             ("""vm.runInContext(source.slice(0, split), context);
     vm.runInContext('probeAdapter.prepareCaptureHook=()=>{};probeAdapter.prepareCaptureMetadata=()=>{};', context);
@@ -396,8 +396,24 @@ if(sourceConflict)expected.damage=2;
 else for(let cycle=0;cycle<OPTIONS_OBJECT.count;cycle++){const route=mix?0:OPTIONS_OBJECT.route>=0?OPTIONS_OBJECT.route:cycle%(OPTIONS_OBJECT.route_count??5);if(route===2)expected.shield++;else{expected.damage++;if(route===3||route===4)expected.factory++;if(route===5)expected.numeric++;}}
 const damage=outcome.events.filter(e=>e.kind==='damage_settlement'),shield=outcome.events.filter(e=>e.kind==='shield_absorbed');
 assertion.equal(damage.length,expected.damage,'nonzero complete damage settlements');assertion.equal(shield.length,expected.shield,'nonzero numeric shield events');
+if(OPTIONS_OBJECT.hit_evidence){
+ assertion.equal(expected.numeric,0,'ledger workload must carry zero shield');
+ for(const event of damage){
+  assertion.equal(event.amount,0);
+  assertion(!('settlement_complete' in event)&&!('shield_absorbed' in event),'ledger original contains a legacy payout');
+ }
+ for(const event of outcome.events){
+  if(event.kind!=='atomic_hp_commit')continue;
+  const ledger=event.proof.atomic_hp_commit,part=ledger.components[0];
+  assertion.equal(ledger.version,8);assertion.equal(ledger.frames[0].hp_loss,40);
+  assertion.equal(ledger.targets[0].hp_before,50);assertion.equal(ledger.targets[0].hp_after,10);
+  assertion.equal(part.nominal.amount,40);assertion.equal(part.hit_accumulator.apply_return_bits,'0');
+  assertion.equal(part.mitigation.before,80);assertion.equal(part.mitigation.after,40);
+ }
+}else{
 for(const event of damage){const numeric=event.shield_absorbed===10;assertion.equal(event.amount,numeric?30:40);assertion.equal(event.hp_before,50);assertion.equal(event.hp_after,numeric?20:10);assertion.equal(event.nominal_amount,40);assertion.equal(event.settlement_complete,true);assertion.equal(event.mitigation_before,80);assertion.equal(event.mitigation_after,40);}
 assertion.equal(damage.filter(event=>event.shield_absorbed===10).length,expected.numeric,'numeric parent absorption certificate');
+}
 for(const event of shield){assertion.equal(event.amount,10);assertion.equal(event.proof.before,15);assertion.equal(event.proof.after,5);assertion.equal(event.proof.incoming,40);}
 const commitCount=OPTIONS_OBJECT.atomic_pressure?expected.damage:0;
 if(OPTIONS_OBJECT.atomic_pressure){
@@ -409,7 +425,7 @@ if(OPTIONS_OBJECT.atomic_pressure){
  if(skillCount)assertion.equal(f.vm.runInContext('skillUnknown',f.context),false);
 }
 const extraFactories=mix?expected.damage:0;
-assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories+(sourceConflict?1:0));assertion.equal(outcome.mitigation.emitted,expected.damage+commitCount);assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
+assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories+(sourceConflict?1:0));assertion.equal(outcome.mitigation.emitted,expected.damage+(OPTIONS_OBJECT.hit_evidence?0:commitCount));assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
 if(hpPadding)assertion.equal(report.planned_hp_edges,2*hpPadding*OPTIONS_OBJECT.count,'real native planned omissions only');
 '''
     if options.get('release_recipe'):

@@ -35,7 +35,7 @@ def test_batch_startup_note_survives_debug_off_and_remains_bounded(tmp_path):
     assert actual == {k:v for k,v in note.items()if k not in ('private_pointer','selected_names')}, actual
 
 
-@pytest.mark.parametrize('selected', [5, 7])
+@pytest.mark.parametrize('selected', [5, 7, 8])
 def test_hp_contact_rejects_opening_or_old_capabilities_and_works_without_debug(tmp_path, selected):
     from battle_lifecycle import BattleObservation
 
@@ -45,7 +45,7 @@ def test_hp_contact_rejects_opening_or_old_capabilities_and_works_without_debug(
         return BattleObservation('owned', 12, 2, 'sample', sample={**sample, **changes}, events={'after': mark})
     for invalid in (None, False, True, 0, -1, float('inf'), float('nan'), '1'):
         assert desktop_bridge._atomic_hp_contact(observed(sum_damage=invalid)) is None
-    for capability in (4, 6, 8, 7., True, None):
+    for capability in (4, 6, 9, 7., 8., True, None):
         mark['atomic_hp_settlement_version'] = capability
         assert desktop_bridge._atomic_hp_contact(observed()) is None
     mark['atomic_hp_settlement_version'] = selected

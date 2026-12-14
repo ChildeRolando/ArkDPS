@@ -20,6 +20,7 @@ from source_classification import classify_unmapped_source
 # Native DamageType values used by the verified 2.7.91 event probe.
 # 0=NONE, 4=HEAL and unknown values cannot be attributed to a damage segment.
 NATIVE_DAMAGE_TYPES = {1: 'physical', 2: 'arts', 3: 'true', 5: 'elemental'}
+LEDGER_ONLY_BASIS = 'atomic_hp_v8_ledger_only'
 DAMAGE_TYPE_KEYS = ('physical', 'arts', 'elemental', 'true')
 DAMAGE_SCOPE_MISMATCH = '伤害事件与原生累计的统计范围不一致'
 PRE_OBSERVER_DAMAGE = '观察者就绪前已有伤害'
@@ -172,6 +173,8 @@ class Statistics:
     def legacy_observation_mode(self, value):
         if type(value) is not bool:
             raise ValueError('legacy observation capability must be explicit')
+        if value and self._ledger_only:
+            raise ValueError('ledger streams cannot switch to legacy observation')
         prior = getattr(self, '_legacy_observation_mode', value)
         if value != prior and (getattr(self, 'events', None) or getattr(self, 'settled', None)
                                or getattr(self, 'settlement_skill_active', None)):
@@ -417,39 +420,35 @@ class Statistics:
                 return
             self.discard_settlement_bar(target_uid)
 
-    def record_damage_settlement(self, when, state, owner, actor, source, target, target_uid, instance,
-                                 hp, shield, complete, kind, nominal, before, after, *, killed=None,
-                                 settled_after_nested_kill=False, world_only=False, hp_evidence=None,
-                                 damage_components=None):
-        """Record each confirmed component, preserving independently verified neighbors."""
-        if hp_evidence is not None and type(hp_evidence) is not bool:
-            raise ValueError('invalid HP evidence flag')
-        if damage_components is not None and (type(damage_components) is not ComponentResolution
-                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version not in (4, 5, 6, 7)
-                or damage_components.shield_total_authority is not None and (
-                    (self.atomic_hp_settlement_version, damage_components.shield_total_authority)
-                    not in ((6, 'modifier_extra_data'), (7, 'unit_and_writer'))
-                    or damage_components.shield_total_known is not True)):
-            raise ValueError('invalid component decision')
-        if self.legacy_observation_mode:
-            # A legacy-only declaration and a native settlement certificate
-            # cannot describe the same observer stream. Retain prior facts,
-            # fail coverage, and never add this second interpretation.
-            self.settlement_stream_incomplete = True
-            raise ValueError('native settlement contradicts declared legacy observation capability')
-        valid_target = self._enemy_identity(target, target_uid) and target.startswith(('enemy_', 'trap_'))
-        previous = self.enemy_damage.get(target_uid) if valid_target and self.enemy_damage is not None else None
-        if previous and previous['eid'] != target:
-            valid_target = False
-        element = type(kind) is int and kind == 5
-        if source is None and element and valid_target:
-            bar = self.discard_settlement_bar(target_uid)
-            if bar and bar[0] in (None, target) and bar[1] == instance:
-                _, _, state, owner, actor = bar
-        if state == 'foreign' or isinstance(target, str) and target.startswith(('char_', 'token_')):
-            return
-        if source is not None and classify_unmapped_source(source) is not None:
-            return
+    @property
+    def _ledger_only(self):
+        return self.damage_settlement_version == 8 and self.atomic_hp_settlement_version == 8
+
+    @staticmethod
+    def _ledger_components(hp, facts):
+        """Reduce only independently checked facts for the current hit."""
+        if facts is None:
+            return None, False, None, None, None, None
+        shield = facts.shield if observed_amount(facts.shield) else None
+        shield_total = (facts.shield_total_authority == 'hit_accumulator'
+                        and facts.shield_total_known is True and shield is not None)
+        nominal = facts.nominal
+        if not observed_amount(nominal) or nominal + .01 < (hp or 0.0) + (shield or 0.0):
+            nominal = None
+        before, after = facts.mitigation or (None, None)
+        # A difference alone can be a cap on a living target. Only the
+        # hit's own terminal can certify a zero or authorize lethal excess.
+        overkill = None
+        if facts.terminal == 'alive':
+            overkill = 0.0
+        elif (facts.terminal == 'finished' and hp is not None and hp > 0
+              and shield_total and nominal is not None):
+            overkill = max(0.0, nominal - hp - shield)
+        return shield, shield_total, nominal, before, after, overkill
+
+    def _legacy_components(self, hp, hp_evidence, shield, nominal, before, after, complete, valid_target,
+                           kind_name, killed, settled_after_nested_kill, damage_components):
+        """Frozen interpretation of pre-C8 settlement bodies and optional overrides."""
         if damage_components is not None:
             if (damage_components.shield_total_authority == 'modifier_extra_data'
                     and observed_amount(shield) and damage_components.shield != shield):
@@ -470,7 +469,6 @@ class Statistics:
         hp_evidence = hp_evidence if hp_valid else None
         hp = hp if hp_valid else 0.0
         shield = shield if shield_valid else None
-        kind_name = NATIVE_DAMAGE_TYPES.get(kind) if type(kind) is int else None
         nominal_valid = observed_amount(nominal) and nominal + .01 >= hp + (shield or 0.0)
         if not nominal_valid:
             nominal = None
@@ -498,11 +496,61 @@ class Statistics:
                 overkill = (max(0.0, nominal - hp - shield)
                     if damage_components.shield_total_known and hp_valid and nominal is not None
                     and shield_valid else None)
+        return hp, hp_evidence, shield, nominal, before, after, overkill, complete
+
+    def record_damage_settlement(self, when, state, owner, actor, source, target, target_uid, instance,
+                                 hp, shield, complete, kind, nominal, before, after, *, killed=None,
+                                 settled_after_nested_kill=False, world_only=False, hp_evidence=None,
+                                 damage_components=None):
+        """Record each confirmed component, preserving independently verified neighbors."""
+        if hp_evidence is not None and type(hp_evidence) is not bool:
+            raise ValueError('invalid HP evidence flag')
+        if damage_components is not None and (type(damage_components) is not ComponentResolution
+                or self.damage_settlement_version != 8 or self.atomic_hp_settlement_version not in (4, 5, 6, 7, 8)
+                or damage_components.shield_total_authority is not None and (
+                    (self.atomic_hp_settlement_version, damage_components.shield_total_authority)
+                    not in ((6, 'modifier_extra_data'), (7, 'unit_and_writer'), (8, 'hit_accumulator'))
+                    or damage_components.shield_total_known is not True)):
+            raise ValueError('invalid component decision')
+        if self.legacy_observation_mode:
+            # A legacy-only declaration and a native settlement certificate
+            # cannot describe the same observer stream. Retain prior facts,
+            # fail coverage, and never add this second interpretation.
+            self.settlement_stream_incomplete = True
+            raise ValueError('native settlement contradicts declared legacy observation capability')
+        valid_target = self._enemy_identity(target, target_uid) and target.startswith(('enemy_', 'trap_'))
+        previous = self.enemy_damage.get(target_uid) if valid_target and self.enemy_damage is not None else None
+        if previous and previous['eid'] != target:
+            valid_target = False
+        element = type(kind) is int and kind == 5
+        if source is None and element and valid_target:
+            bar = self.discard_settlement_bar(target_uid)
+            if bar and bar[0] in (None, target) and bar[1] == instance:
+                _, _, state, owner, actor = bar
+        if state == 'foreign' or isinstance(target, str) and target.startswith(('char_', 'token_')):
+            return
+        if source is not None and classify_unmapped_source(source) is not None:
+            return
+        kind_name = NATIVE_DAMAGE_TYPES.get(kind) if type(kind) is int else None
+        ledger_only = self._ledger_only
+        shield_total = None
+        if ledger_only:
+            # The raw amount is a transport placeholder unless this very hit
+            # was certified. No other body field supplies a monetary fact.
+            hp_evidence = hp_evidence is True and observed_amount(hp)
+            hp = hp if hp_evidence else 0.0
+            shield, shield_total, nominal, before, after, overkill = self._ledger_components(
+                hp if hp_evidence else None, damage_components)
+            complete = hp_evidence and shield_total
+        else:
+            hp, hp_evidence, shield, nominal, before, after, overkill, complete = self._legacy_components(
+                hp, hp_evidence, shield, nominal, before, after, complete, valid_target, kind_name,
+                killed, settled_after_nested_kill, damage_components)
         if state != 'local' or owner is None or not valid_target:
             if world_only:
                 self.observe_enemy_damage(complete=False)
                 return
-            if hp > 0 or shield or not complete or (self.damage_settlement_version >= 7 and nominal):
+            if ledger_only or hp > 0 or shield or not complete or (self.damage_settlement_version >= 7 and nominal):
                 self.settlement_unassigned['hits'] += 1
                 self.settlement_unassigned['hp'] += hp
                 self.settlement_unassigned['shield'] += shield or 0.0
@@ -519,10 +567,12 @@ class Statistics:
             return
         if hp > 0:
             self.record_enemy_damage(source, owner, kind, hp, target, target_uid, None, settled=True)
+        if ledger_only and not hp_evidence:
+            self.observe_enemy_damage(complete=False)
         if world_only:
             # The shared native world owns target HP facts, not player meters.
             # All identity, HP and elemental-witness validation above is shared.
-            if not complete:
+            if not ledger_only and not complete:
                 self.observe_enemy_damage(complete=False)
             if source is not None and element:
                 self.discard_settlement_bar(target_uid)
@@ -547,7 +597,7 @@ class Statistics:
         # shield endpoint (including zero) can close an incomplete effective
         # amount. A layer sum, observed remainder or terminal is insufficient.
         independent_effective = (
-            not complete and hp_evidence is True and kind in (1, 2, 3)
+            not ledger_only and not complete and hp_evidence is True and kind in (1, 2, 3)
             and kind_name is not None and source is not None and actor is not None
             and damage_components is not None
             and damage_components.shield_total_authority is not None
@@ -557,14 +607,14 @@ class Statistics:
         if meter is None:
             meter = self.settled[owner] = DamageSettlement()
         meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
-                  hp_evidence=hp_evidence, independent_effective=independent_effective)
+                  hp_evidence=hp_evidence, independent_effective=independent_effective, ledger_shield_total=shield_total)
         boss = classify_boss(target)
         if boss is True:
             meter = self.settled_boss.get(owner)
             if meter is None:
                 meter = self.settled_boss[owner] = DamageSettlement()
             meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
-                      hp_evidence=hp_evidence, independent_effective=independent_effective)
+                      hp_evidence=hp_evidence, independent_effective=independent_effective, ledger_shield_total=shield_total)
         elif boss is None:
             self.settlement_boss_missing[owner] = self.settlement_boss_missing.get(owner, 0) + 1
         if source is not None and element:
@@ -596,11 +646,11 @@ class Statistics:
             missing = self.settlement_boss_missing.get(owner, 0) + (missing if self.damage_settlement_version < 6 else 0)
         row = meter.result(self.event_coverage_start, self.now, end, stream_complete=stream_complete,
                            missing_hits=missing, live=self.end_time is None and self.event_terminal_time_known, boss=boss,
-                           include_overkill=self.damage_settlement_version >= 7,
+                           include_overkill=self.damage_settlement_version >= 7, ledger_only=self._ledger_only,
                            independent_overkill=(self.damage_settlement_version == 8
-                                                 and self.atomic_hp_settlement_version in (4, 5, 6, 7)),
+                                                 and self.atomic_hp_settlement_version in (4, 5, 6, 7, 8)),
                            include_hp_evidence=(self.damage_settlement_version == 8
-                                                and self.atomic_hp_settlement_version in (3, 4, 5, 6, 7)))
+                                                and self.atomic_hp_settlement_version in (3, 4, 5, 6, 7, 8)))
         if not self.event_terminal_time_known:
             row['observed_dps'] = None
             row['terminal_time_known'] = False
@@ -2157,7 +2207,10 @@ class Statistics:
         }
         if self.settlement_enabled and self.damage_settlement_version == 8:
             result['damage_settlement_version'] = 8
-            if self.atomic_hp_settlement_version in (2, 3, 4, 5, 6, 7):
+            if self._ledger_only:
+                result['atomic_hp_settlement_version'] = 8
+                result['hp_settlement_basis'] = LEDGER_ONLY_BASIS
+            elif self.atomic_hp_settlement_version in (2, 3, 4, 5, 6, 7):
                 capability = int(self.atomic_hp_settlement_version)
                 result['atomic_hp_settlement_version'] = capability
                 result['hp_settlement_basis'] = f'atomic_hp_v{capability}_or_legacy_fallback'

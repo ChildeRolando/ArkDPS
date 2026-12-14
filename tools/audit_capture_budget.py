@@ -565,8 +565,9 @@ class _Run:
                for a, b in zip(samples, samples[1:])):
             issues.append('discontinuous_lifecycle')
         profile = first['version'], first['capability']
-        if profile not in ((7, None), (8, 5), (8, 6)) or any(
-                (s['version'], s['capability']) != profile for s in samples):
+        if profile not in ((7, None), (8, 5), (8, 6), (8, 7), (8, 8)) or any(
+                type(s['version']) is not int or (s['capability'] is not None and type(s['capability']) is not int)
+                or (s['version'], s['capability']) != profile for s in samples):
             issues.append('mixed_or_unverified_profile')
         archive = self.archives[battle]
         if archive != ['finished'] or self.saved[battle] != 1:

@@ -1,4 +1,4 @@
-"""Only an explicitly labelled PC HP core package may advertise capability 7."""
+"""Only an explicitly labelled PC HP core package may advertise capability 8, ledger only."""
 import json
 import sys
 
@@ -88,7 +88,7 @@ def test_package_manifest_and_offline_startup_expect_the_same_capability(tmp_pat
     assert seen == dict(expected_atomic=True, expected_atomic_hp_main=True,
                         expected_atomic_nominal_result=True, expected_atomic_hit_evidence=True)
     assert internal_entry.atomic_hit_evidence(bundle / 'collector') is True
-    assert 'capability 7' in (bundle / 'README.txt').read_text(encoding='utf-8-sig')
+    assert 'capability 8, ledger only' in (bundle / 'README.txt').read_text(encoding='utf-8-sig')
 
 
 @pytest.mark.parametrize('enabled', [True, False])

@@ -1,6 +1,5 @@
 """Exercise production callbacks, detached fields, bounded read, final ACK and history."""
 import json
-import subprocess
 
 import pytest
 
@@ -11,19 +10,9 @@ from test_atomic_hp_main_integration import ordinary
 
 @pytest.fixture(scope='module')
 def reports():
-    result = subprocess.run(['node', '-e', """
-const {run}=require('./tests/event_probe_atomic_shield_copy_fixture.js');
-const result={};
-for(const variant of ['cross_good','cross_change','cross_writer','rebase','rebase_extra','rebase_heal']){
- const mode=variant.startsWith('cross_')?'full':'partial';
- const report=run(mode,{variant,hitEvidence:true,owned:true});
- const direct=run(mode,{variant,hitEvidence:true});
- require('node:assert/strict').equal(JSON.stringify(report.events),JSON.stringify(direct.events));
- result[variant]=report;
-}
-console.log(JSON.stringify(result));"""], cwd=ROOT, check=True, text=True, encoding='utf8', capture_output=True,
-                            timeout=60)
-    return json.loads(result.stdout)
+    # 5afd2d7 is the last C7 producer. Replay its frozen transaction and
+    # quality fields without keeping an executable legacy writer.
+    return json.loads((ROOT / 'tests/fixtures/atomic_c7.json').read_bytes())
 
 
 @pytest.mark.parametrize('case', ['cross_good', 'cross_change', 'cross_writer', 'rebase', 'rebase_extra', 'rebase_heal'])

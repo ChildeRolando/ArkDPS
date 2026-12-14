@@ -94,14 +94,20 @@ def verify_hit(damage, commit, cycle, sequence, source_uid=301, *, capability=5)
     target_uid = str(source_uid + 1)
     expect(damage, kind='damage_settlement', sequence=sequence, source='char_shared',
            source_instance_uid=source_uid, source_character_uid=104, target='enemy_mixed_demand',
-           target_uid=target_uid, damage_type=1, amount=40, hp_before=50, hp_after=10,
-           real_delta=-40, nominal_amount=40, shield_absorbed=0, settlement_complete=True,
-           mitigation_before=80, mitigation_after=40, cancel_reason=0, killed=False)
+           target_uid=target_uid, damage_type=1, amount=0 if capability == 8 else 40)
     proof = damage['proof']
     expect(proof['atomic_hp_pending'], version=1, root_frame_id=cycle, frame_id=cycle)
-    expect(proof['native_modifier_observation'], method='Entity.ApplyModifier', amount=40)
-    expect(proof['target_callback_checkpoint'], method='Unit.OnTakeDamage', returned=True,
-           source=damage['source'], source_character_uid=104, target_uid=target_uid, hp_before=50)
+    if capability == 8:
+        require(set(proof) == {'method', 'settlement_wire_version', 'atomic_hp_pending'},
+                'legacy proof attached to ledger original')
+        require(not {'real_delta', 'nominal_amount', 'shield_absorbed', 'settlement_complete', 'killed'} & damage.keys(),
+                'legacy amount attached to ledger original')
+    else:
+        expect(damage, hp_before=50, hp_after=10, real_delta=-40, nominal_amount=40, shield_absorbed=0,
+               settlement_complete=True, mitigation_before=80, mitigation_after=40, cancel_reason=0, killed=False)
+        expect(proof['native_modifier_observation'], method='Entity.ApplyModifier', amount=40)
+        expect(proof['target_callback_checkpoint'], method='Unit.OnTakeDamage', returned=True,
+               source=damage['source'], source_character_uid=104, target_uid=target_uid, hp_before=50)
     expect(commit, kind='atomic_hp_commit', sequence=sequence + 1, amount=0)
     ledger = commit['proof']['atomic_hp_commit']
     expect(ledger, version=capability, complete=True, root_frame_id=cycle, component_omitted=0)
@@ -113,8 +119,11 @@ def verify_hit(damage, commit, cycle, sequence, source_uid=301, *, capability=5)
            attributed_hp_debit=40, event_bound_hp_debit=40, unattributed_hp_debit=0, unbound_hp_debit=0)
     expect(frame, frame_id=cycle, parent_frame_id=0, target_index=0, event_sequence=sequence,
            source=damage['source'], source_character_uid=104, target_uid=target_uid, damage_type=1, hp_loss=40)
-    expect(component, version=2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
+    expect(component, version=5 if capability == 8 else 2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
            target_cid=damage['target'], source_instance_uid=source_uid)
+    if capability == 8:
+        expect(component['hit_accumulator'], apply_entry_bits='0', apply_return_bits='0',
+               unit_entry_bits='0', unit_return_bits='0', unit_input=40, unit_output=40, blocks=[])
     expect(component['mitigation'], before=80, after=40)
     expect(component['terminal'], state='alive', finish_sequence=None)
     nominal = component['nominal']
@@ -482,7 +491,7 @@ def verify_result(data, options, *, disable_buff_leaf=False):
                 verify_skill(events[offset], method, initial + offset + 1, casts, uid)
                 offset += 1
             verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1, uid,
-                       capability=7 if options.get('hit_evidence') else 5)
+                       capability=8 if options.get('hit_evidence') else 5)
             offset += 2
         except (IndexError, KeyError, TypeError, ValueError) as error:
             raise ValueError(f'hit {cycle}: {error}') from error
@@ -588,7 +597,7 @@ def main():
     parser.add_argument('--source-root', type=Path, default=ROOT)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compare', type=Path, help='require identical owned input and event digests')
-    parser.add_argument('--hit-evidence', action='store_true', help='require PC per-hit evidence capability 7')
+    parser.add_argument('--hit-evidence', action='store_true', help='require PC per-hit evidence capability 8')
     parser.add_argument('--source-reference', action='store_true',
                         help='enable production v8/5 source getter and cached UID verification in the owned world')
     parser.add_argument('--source-conflict', choices=('apply-entry', 'apply-leave', 'unit-entry', 'unit-leave'),

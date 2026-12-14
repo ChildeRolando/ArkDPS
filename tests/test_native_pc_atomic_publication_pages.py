@@ -17,7 +17,7 @@ def publication(sequence, epoch=12):
                 sequence=sequence, epoch=epoch, bounded_read_version=1)
 
 
-@pytest.mark.parametrize('capability', [1, 2, 3, 4])
+@pytest.mark.parametrize('capability', [1, 2, 3, 4, 5, 6, 7, 8])
 def test_native_v8_ordinary_pages_complete_before_the_final_ack(monkeypatch, capability):
     _, collector = cached()
     observer = NativeHookEventProbe(collector)
@@ -103,7 +103,7 @@ def test_native_v8_ordinary_page_rejects_mixed_or_missing_evidence(monkeypatch, 
 
 
 @pytest.mark.parametrize('closing_drift', [False, True])
-@pytest.mark.parametrize('capability', [1, 2, 3, 4])
+@pytest.mark.parametrize('capability', [1, 2, 3, 4, 5, 6, 7, 8])
 def test_native_v8_terminal_pages_preserve_the_independent_destroy_fence(monkeypatch, closing_drift, capability):
     binding, collector = cached()
     declarations = dict(V8, atomic_hp_settlement_version=capability)
