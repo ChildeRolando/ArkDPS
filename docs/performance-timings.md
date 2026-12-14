@@ -15,6 +15,19 @@
 及发布，不含第一次注册、采样决策、指标记账或中间的原函数执行。
 开启计时时，队列年龄的捕获时间戳仍按每条事实记录，不能把它说成只有抽样时才读取时钟。
 
+dev.46 在已有详细调试记录 `native_hook_request_timing` 上标出 `mark` 请求实际携带的
+`sampling`。普通关用 `fresh` 和 `confirm` 区分开标与闭标。未标注阶段时保留未知。
+请求成功仅说明通信和绑定成功，采样还需要独立同帧验证、事件交付和接收。
+`started_perf_counter` 是请求发起时间，可用于同进程内比较。
+`transport_ms` 和 `binding_ms` 分别记录请求和绑定耗时。
+
+只有同一重试组中实际发起的定时重试，才在下一次 `fresh` 上附加三个毫秒值。
+三者都从上次宿主采集开始计算。`retry_target_ms` 是按失败阶段和本组剩余时间得到的目标，
+`retry_due_ms` 再考虑已花时间和最少 5 ms 休息，`retry_elapsed_ms` 是下一次采集实际开始的间隔。
+后两者之差包含系统唤醒和宿主再次检查的费用。请求起点与采集起点不能互换。
+限频的 `capture_retry` 可能只记录目标，取消、改配或超时放弃的尝试不计作实际重试。
+本项随详细调试开关记录，不新增单独请求或逐击日志。
+
 dev.45 在宿主 `performance_timing.phases` 中增加 `native_pc_ordinary_reject`。
 `calls` 只计普通关开标已落后、独立窗口仍完整且没有切场，因而省去本次面板读取和闭标的次数。
 用同一时段的 `native_pc_independent`、`native_pc_actor_rows`、`native_pc_roster`

@@ -104,6 +104,84 @@ def event_label(status, error=None):
     return labels.get(status, '等待事件能力诊断') + (f'（{error}）' if error else '')
 
 
+def _ordinary_clock_point(sample):
+    if (not isinstance(sample, dict) or sample.get('state') != 2 or sample.get('speed') != 2
+            or sample.get('paused') is not False):
+        return None
+    metadata = sample.get('battle_metadata')
+    stage = metadata.get('stage_id') if isinstance(metadata, dict) else None
+    if (not isinstance(stage, str) or not stage.strip() or 'AUTOCHESS' in stage.upper()
+            or metadata.get('platform') != 'native_pc'):
+        return None
+    session, frame, when = sample.get('session'), sample.get('frame'), sample.get('observed_at')
+    if not isinstance(session, str) or not session or type(frame) is not int or type(when) not in (int, float):
+        return None
+    return session, stage, frame, when
+
+
+def _ordinary_retry_target(previous, current, error):
+    """Start-to-start spacing for a rejected ordinary double-speed frame.
+
+    Only a pacing hint. Never authorize an attempt or predict a valid tick.
+    At 2x the 30 Hz logic clock advances about once per 16.7 ms of wall time.
+    A later crossing in the read means the opening was earlier in that tick.
+    Aim progressively further into the next tick to avoid the same collision.
+    """
+    # At slower effective logic rates, these offsets can increase collisions.
+    # Only use two consecutive accepted points of the same ordinary battle.
+    if previous is None or current is None or previous[:2] != current[:2]:
+        return None
+    elapsed = current[3] - previous[3]
+    if not (elapsed > 0 and 55 <= (current[2] - previous[2]) / elapsed <= 65):
+        return None
+    tick = 1 / 60
+    cause = error.__cause__
+    if isinstance(cause, NativeClockBusy) and cause.__cause__ is None:
+        window = sanitize_native_window(getattr(cause, 'native_window', None))
+        if (window and window['attempts'] == 1 and window.get('clock') == 1
+                and not any(window.get(key) for key in (
+                    'state', 'roots', 'binding', 'metadata', 'logger', 'stats', 'idle_binding'))):
+            return tick * 1.5
+    if not isinstance(cause, BarrierBusy) or cause.__cause__ is not None:
+        return None
+    failure = getattr(cause, 'window_failure', None)
+    if not isinstance(failure, dict):
+        return None
+    before, snapshot = failure.get('before'), failure.get('snapshot')
+    if (not isinstance(before, dict) or not isinstance(snapshot, dict)
+            or type(before.get('frame')) is not int or type(snapshot.get('frame')) is not int):
+        return None
+    if failure.get('stage') == 'ordinary_opening' and snapshot['frame'] == before['frame'] + 1:
+        return tick * 1.25
+    if failure.get('stage') == 'guarded_events' and snapshot['frame'] == before['frame']:
+        after = failure.get('after')
+        if (isinstance(after, dict) and type(after.get('frame')) is int
+                and after['frame'] == before['frame'] + 1
+                and all(type(before.get(key)) is int and type(after.get(key)) is int
+                        and before[key] == after[key]
+                        for key in ('native_generation', 'damage_settlement_scope'))):
+            return tick * (1 + 2 / 3)
+    return None
+
+
+def _wait_for_native_retry(stop, delay):
+    # Event.wait(5 ms) can cost a full 15.6 ms scheduler tick. On Windows
+    # CPython 3.11+ sleep uses a waitable timer. Keep cancellation responsive
+    # without spinning or changing the machine's timer resolution.
+    until = time.perf_counter() + delay
+    while not stop.is_set():
+        try:
+            time.sleep(min(delay, NATIVE_BUSY_REST))
+        except OSError:
+            stop.wait(delay)
+            return
+        if delay <= NATIVE_BUSY_REST:
+            return
+        delay = until - time.perf_counter()
+        if delay <= 0:
+            return
+
+
 def _native_clock_busy(error):
     """Only typed acquisition evidence qualifies; messages and RPC retries do not."""
     leaf_busy = False
@@ -2570,10 +2648,20 @@ class CollectionWorker:
 
                 pending_performance = []
                 pending_performance_dropped = 0
+                retry_timing = None
 
                 def audit(kind, value):
                     nonlocal sampling_observation, last_lifecycle, pending_performance_dropped, per_hit_written
-                    nonlocal contact_generation
+                    nonlocal contact_generation, retry_timing
+                    if (kind == 'native_hook_request_timing' and retry_timing is not None
+                            and value.get('op') == 'mark' and value.get('sampling') == 'fresh'):
+                        # The next opening already carries its own counter. Include the
+                        # worker's start-to-start interval only for an actual paced retry.
+                        previous, target, due, actual = retry_timing
+                        retry_timing = None
+                        value = dict(value, retry_target_ms=round((target - previous) * 1000, 3),
+                                     retry_due_ms=round((due - previous) * 1000, 3),
+                                     retry_elapsed_ms=round((actual - previous) * 1000, 3))
                     if kind == 'history_notice_error':
                         if type(value) is not dict or value.get('code') != 'saved_notice_failed':
                             return
@@ -2657,7 +2745,7 @@ class CollectionWorker:
                     endpoint_bound = False
                     retries = 0
                     last_retry_audit = float('-inf')
-                    last_live_frame = None
+                    last_live_frame = prior_clock_point = None
                     last_sampling_rejection = None
                     last_autochess_scene = object()
                     clock_burst = None
@@ -2723,10 +2811,13 @@ class CollectionWorker:
                             self.events.put(('warning', '事件端点：' + detail))
                         return ok, detail
 
+                    retry_plan = None
                     while not self.stop.is_set():
                         held, opening_retry = opening_retry, None
+                        scheduled, retry_plan, retry_timing = retry_plan, None, None
                         next_live_read = None
                         clock_retry_delay = None
+                        retry_at = None
                         try:
                             revision, config, enabled = self._next_request()
                         except queue.Empty:
@@ -2763,7 +2854,7 @@ class CollectionWorker:
                             retries = 0
                             last_retry_audit = float('-inf')
                             capture_health.reset()
-                            last_live_frame = None
+                            last_live_frame = prior_clock_point = None
                             last_battle_waiting = None
                             session_bootstrap_generation = None
                             self.last_connect_attempt = time.monotonic()
@@ -2927,12 +3018,16 @@ class CollectionWorker:
                                         self.stop.wait(COLLECTION_PERIOD)
                                         continue
                                     clock_burst = (owner, clock_burst[1], clock_burst[2] + 1)
+                                    if scheduled is not None:
+                                        retry_timing = (*scheduled, read_perf)
                                 else:
                                     clock_burst = (owner, read_perf, 1)
                             else:
                                 clock_burst = None
                             started = time.monotonic()
                             sampling_observation = None
+                            clock_point = (_ordinary_clock_point(getattr(sessions, 'latest_sample', None))
+                                           if clock_retry and native_clock_owner is not None else None)
                             try:
                                 # Reuse only the successful opening on the next
                                 # scheduled attempt. The ordinary 200 ms backoff,
@@ -2947,6 +3042,7 @@ class CollectionWorker:
                                 else:
                                     sample = self.session.read()
                                 finished = time.monotonic()
+                                prior_clock_point = clock_point if sample else None
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
                                 current_preparation = (sample is None and observed_kind == 'preparing'
@@ -2991,6 +3087,15 @@ class CollectionWorker:
                                     if (clock_burst[2] < NATIVE_BUSY_ATTEMPTS
                                             and now_perf + NATIVE_BUSY_REST < clock_burst[1] + NATIVE_BUSY_BUDGET):
                                         clock_retry_delay = NATIVE_BUSY_REST
+                                        if (native_clock_owner is not None and lifecycle == 'playing'
+                                                and sys.platform == 'win32' and sys.version_info >= (3, 11)):
+                                            target = _ordinary_retry_target(prior_clock_point, clock_point, exc)
+                                            if target is not None:
+                                                # Leave 2 ms for wake-up jitter. The existing owner and
+                                                # deadline checks after waking remain authoritative.
+                                                latest = clock_burst[1] + NATIVE_BUSY_BUDGET - .002
+                                                retry_at = min(read_perf + target, latest)
+                                                clock_retry_delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
                                     if (native_clock_owner is not None and lifecycle == 'playing'
                                             and isinstance(exc.__cause__, NativeClockBusy)
                                             and getattr(exc.__cause__, 'retry_opening', None) is not None):
@@ -3039,6 +3144,8 @@ class CollectionWorker:
                                             'error_type': type(exc).__name__,
                                             'code': code, 'window_failure': barrier_failure_context(exc),
                                             'native_window': window,
+                                            **({'retry_target_ms': round((retry_at - read_perf) * 1000, 2)}
+                                               if retry_at is not None else {}),
                                             'reason': reason[:200], 'count': retries,
                                             'duration_ms': round((now - started) * 1000, 1),
                                             'monotonic': now})
@@ -3129,7 +3236,13 @@ class CollectionWorker:
                         delay = (clock_retry_delay if clock_retry_delay is not None else
                                  COLLECTION_PERIOD if next_live_read is None else
                                  max(COLLECTION_MIN_REST, next_live_read - time.monotonic()))
-                        self.stop.wait(delay)
+                        if retry_at is not None:
+                            now_perf = time.perf_counter()
+                            delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
+                            retry_plan = (read_perf, retry_at, now_perf + delay)
+                            _wait_for_native_retry(self.stop, delay)
+                        else:
+                            self.stop.wait(delay)
                 finally:
                     # Session shutdown writes final audit records; keep its sink open.
                     # A transient cleanup failure gets one retry before the sink closes.

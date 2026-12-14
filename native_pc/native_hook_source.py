@@ -2006,6 +2006,8 @@ class NativeHookEventProbe:
             try:
                 self._timing_sink('native_hook_request_timing', dict(
                     op=operation, outcome=outcome, started_perf_counter=started,
+                    **({'sampling': arguments['sampling']} if operation == 'mark'
+                       and arguments.get('sampling') in ('fresh', 'confirm', 'terminal') else {}),
                     transport_ms=((finished if received is None else received)-started)*1000,
                     binding_ms=None if received is None else (finished-received)*1000,
                     active=raw.get('active') if isinstance(raw, dict) else None,

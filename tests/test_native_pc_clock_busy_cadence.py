@@ -81,7 +81,7 @@ def run_worker(tmp_path, monkeypatch, actions=(), *, platform='native_pc', enabl
 
     worker.stop.wait = wait
     # A frozen coarse clock proves the burst's budget uses perf_counter.
-    monkeypatch.setattr(bridge, 'time', SimpleNamespace(monotonic=lambda: 0., perf_counter=lambda: clock.perf))
+    monkeypatch.setattr(bridge, 'time', SimpleNamespace(monotonic=lambda: 0., perf_counter=lambda: clock.perf, sleep=wait))
     monkeypatch.setattr(bridge, 'ROOT', tmp_path)
     monkeypatch.setattr(native, 'NativePcCollector', lambda *_args, **_kwargs: SimpleNamespace(diagnostics=diagnostic))
     monkeypatch.setattr(bridge, 'resolve_configured', lambda _: SimpleNamespace(
