@@ -154,6 +154,26 @@ def _join(frames, points, requests):
     return result
 
 
+def _sample_span(points, frames):
+    """Bound the desktop check using both ends of the accepted sample stream."""
+    clock = frames.get('clock')
+    if clock is None:
+        return None
+    hz = _integer(clock['frequency'])
+    stamp = datetime.fromisoformat(clock['first_utc'])
+    _require(hz > 0 and stamp.tzinfo is not None, 'missing frame clock')
+    first, last = _integer(clock['first_qpc']), _integer(clock['last_qpc'])
+    origin = stamp.timestamp() - first / hz
+    error = _number(frames['max_utc_error_us']) / 1e6
+    for start, stop in (points[:2], points[-2:]):
+        observed = start['observed'] - origin
+        _require(start['start'] - error <= observed <= stop['end'] + error, 'sample clock mismatch')
+    lo, hi = points[0]['start'], points[-1]['end']
+    if first <= round(lo * hz) < round(hi * hz) <= last:
+        return [lo, hi]
+    return None
+
+
 def analyze(records, budget):
     _require(len(budget['segments']) == 1 and not any(budget[k] for k in
              ('skipped', 'invalid_rows', 'queue_recoveries', 'queue_resets')), 'need one uninterrupted battle')
@@ -166,7 +186,7 @@ def analyze(records, budget):
     points, requests = _points(records, segment)
     return dict(run=budget['run_id'], head=budget['build'], battle=segment['battle'],
                 callback_budget=segment['budget']['status'], sample_pairs=len(points) // 2,
-                gaps=_join(frames, points, requests), scope=__doc__)
+                sample_span_seconds=_sample_span(points, frames), gaps=_join(frames, points, requests), scope=__doc__)
 
 
 def _apply_windows(path, run, expected_sha):
@@ -201,7 +221,72 @@ def _apply_row(row):
     return pairs, omitted
 
 
-def _desktop(rows, frames):
+_STALE_CAUSES = {2: 'snapshot', 3: 'response_timeout', 4: 'update_error'}
+
+
+def _status_episodes(windows, hz, span, application):
+    """Changes to the assigned status, including changes of cause within one episode.
+
+    Retain simultaneous assignments, even a same-tick recovery. This measures
+    neither rendering nor the time a player could see a particular label.
+    """
+    if not windows:
+        return dict(status='legacy')
+    changes = []
+    previous = None
+    for begin, end, row in windows:
+        before, after = _integer(row['before']), _integer(row['after'])
+        count = _integer(row['omitted'])
+        flat = row['changes_qpc']
+        _require(_integer(row['version']) == 1 and before <= 4 and after <= 4
+                 and (previous is None or previous == before), 'inconsistent status carry')
+        _require(type(flat) is list and not len(flat) % 2 and len(flat) <= 32
+                 and (not count or len(flat) == 32), 'invalid status capacity')
+        state = before
+        for tick, code in zip(map(_integer, flat[::2]), map(_integer, flat[1::2])):
+            _require(begin <= tick <= end and (not changes or changes[-1][0] <= tick)
+                     and 1 <= code <= 4 and code != state, 'invalid status transition')
+            changes.append((tick, code))
+            state = code
+        if count:
+            return dict(status='incomplete')
+        _require(state == after, 'status changes do not reach final state')
+        previous = after
+
+    if span is None or not application:
+        return dict(status='incomplete')
+    lo, hi = (round(_number(t) * hz) for t in span)
+    if not windows[0][0] <= lo < hi <= windows[-1][1]:
+        return dict(status='incomplete')
+    state = windows[0][2]['before']
+    within = []
+    for tick, code in changes:
+        if tick < lo:
+            state = code
+        elif tick <= hi:
+            within.append((tick, code))
+    if not state and (not within or within[0][0] != lo):
+        return dict(status='incomplete')
+
+    episodes = []
+    active = None
+    if state in _STALE_CAUSES:
+        active = dict(begin_qpc=lo, clipped_left=True, causes=[_STALE_CAUSES[state]])
+    # A sentinel closes any episode still active at the last confirmation.
+    for tick, code in [*within, (hi, None)]:
+        if code in _STALE_CAUSES:
+            if active is None:
+                active = dict(begin_qpc=tick, clipped_left=False, causes=[])
+            active['causes'].append(_STALE_CAUSES[code])
+        elif active is not None:
+            active.update(end_qpc=tick, clipped_right=code is None,
+                          duration_ms=(tick - active['begin_qpc']) * 1000 / hz)
+            episodes.append(active)
+            active = None
+    return dict(status='observed', begin_qpc=lo, end_qpc=hi, episodes=episodes)
+
+
+def _desktop(rows, frames, span=None):
     """Align only recorded ApplyState spans. An empty intersection cannot exclude other UI work."""
     gaps = frames['long_frames']
     hits = [[] for _ in gaps]
@@ -212,6 +297,8 @@ def _desktop(rows, frames):
     first = last = previous = maximum = 0
     pid = hz = None
     legacy = False
+    status_windows = []
+    applied_in_span = False
     for row in rows:
         if 'apply_state' not in row:
             legacy = True
@@ -230,6 +317,8 @@ def _desktop(rows, frames):
             first = begin
         windows += 1
         last = end
+        if 'stale_status' in row:
+            status_windows.append((begin, end, row['stale_status']))
         pairs, dropped = _apply_row(row)
         omitted += dropped
         recorded += len(pairs)
@@ -239,6 +328,8 @@ def _desktop(rows, frames):
             _require(0 < start <= stop and begin <= stop <= end and previous <= start,
                      'invalid ApplyState interval')
             previous = stop
+            if span is not None and round(span[0] * hz) <= stop <= round(span[1] * hz):
+                applied_in_span = True
             maximum = max(maximum, stop - start)
             for i in range(bisect_right(stops, start), bisect_left(starts, stop)):
                 overlap = min(stop, stops[i]) - max(start, starts[i])
@@ -249,18 +340,26 @@ def _desktop(rows, frames):
     _require(not legacy and all(g['frequency'] == hz for g in gaps), 'different desktop timing versions or clocks')
     if omitted or missing or any(g['end_qpc'] - g['ticks'] < first or g['end_qpc'] > last for g in gaps):
         return dict(status='incomplete', recorded=recorded, omitted=omitted)
+    if frames.get('clock') is not None:
+        _require(_integer(frames['clock']['frequency']) == hz, 'different desktop and frame clocks')
+    try:
+        _require(len(status_windows) in (0, windows), 'partial status timeline')
+        status = _status_episodes(status_windows, hz, span, applied_in_span)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        status = dict(status='invalid')
     return dict(status='observed', pid=pid, frequency=hz, windows=windows, recorded=recorded,
+                stale_status=status,
                 omitted=0, run_maximum_ms=maximum * 1000 / hz if recorded else None,
                 gaps=[dict(end_qpc=g['end_qpc'], apply_state=m) for g, m in zip(gaps, hits)])
 
 
-def _desktop_report(directory, budget):
+def _desktop_report(directory, budget, span=None):
     path = directory / 'wpf-performance.jsonl'
     if path.name not in budget['sha256']:
         return dict(status='missing')
     try:
         rows = _apply_windows(path, budget['run_id'], budget['sha256'][path.name])
-        return _desktop(rows, budget['segments'][0]['frame_times'])
+        return _desktop(rows, budget['segments'][0]['frame_times'], span)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
         # The worker/request evidence has a separate source. A damaged or
         # rotated UI stream cannot turn it into a positive or negative match.
@@ -275,7 +374,8 @@ def audit(directory, target_fps):
     result = analyze(records, budget)
     _require((manifest['run'], manifest['head']) == (result['run'], result['head'])
              and all(budget['sha256'][k] == v for k, v in manifest['parts'].items()), 'capture changed')
-    return dict(result, sha256=budget['sha256'], desktop=_desktop_report(directory, budget))
+    return dict(result, sha256=budget['sha256'],
+                desktop=_desktop_report(directory, budget, result['sample_span_seconds']))
 
 
 if __name__ == '__main__':

@@ -32,6 +32,8 @@ def test_frame_audit_separates_call_duration_from_inter_frame_stutter():
     result = audit(mixed, 42, 110, stamp(0), stamp(4))
     assert result['coverage'] == 'complete'
     assert result['intervals'] == 6 and result['fps_windows'] == 4
+    assert result['clock'] == dict(frequency=1000, first_qpc=5000, first_utc=stamp(0), last_qpc=9000)
+    assert audit([], 42, 110, stamp(0), stamp(4))['clock'] is None
     assert result['max_ms'] == result['p95_ms'] == result['p99_ms'] == 3150 - 1042
     assert result['zero_present_seconds_max'] == 1
     assert [v['gap_ms'] for v in result['long_frames']] == [170, 40, 2108, 50]

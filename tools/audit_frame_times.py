@@ -189,6 +189,9 @@ def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
                 process_created_filetime=birth, start_utc=phase_start.isoformat(), end_utc=phase_end.isoformat(),
                 bracketed=bracket, padding_windows=valid - phase_windows,
                 target_fps=target_fps, max_utc_error_us=MAX_JOIN_ERROR_US,
+                # Cross-check other QPC streams even if no frame was long.
+                clock=None if unknown else dict(frequency=hz, first_qpc=first_qpc,
+                                                first_utc=ordered[0].isoformat(), last_qpc=last_end),
                 coverage='incomplete' if unknown else 'complete', issues=dict(unknown),
                 fps_windows=len(fps), fps_min=min(fps, default=None), fps_p50=percentile(fps, 50),
                 below_45_seconds=sum(v < 45 for v in fps), below_30_seconds=sum(v < 30 for v in fps),

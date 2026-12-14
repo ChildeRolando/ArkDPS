@@ -44,6 +44,69 @@ internal static class Program
         GameAssetPortraits.Bind(fixture.RootElement);
     }
 
+    private static void CheckStatusTiming()
+    {
+        long now = 100;
+        int reads = 0;
+        var jobs = new System.Collections.Generic.List<Action>();
+        var writes = new System.Collections.Generic.List<string>();
+        var timer = new PerformanceTimings(writes.Add, () => { reads++; return now; }, jobs.Add);
+        void Flush()
+        {
+            long start = timer.Begin();
+            now += System.Diagnostics.Stopwatch.Frequency;
+            timer.End(PerformanceTimings.Phase.BridgeRead, start);
+        }
+        timer.StatusAssigned(PerformanceTimings.StaleState.Snapshot);
+        Check("no status clock when disabled", reads == 0);
+        timer.Enabled = true;
+        timer.StatusAssigned(PerformanceTimings.StaleState.Clear);
+        now += 2;
+        timer.StatusAssigned(PerformanceTimings.StaleState.Clear);
+        timer.StatusAssigned(PerformanceTimings.StaleState.Snapshot);
+        now += 2;
+        timer.StatusAssigned(PerformanceTimings.StaleState.ResponseTimeout);
+        timer.StatusAssigned(PerformanceTimings.StaleState.ResponseTimeout);
+        Check("only label transitions read the clock", reads == 3 && jobs.Count == 0);
+        Flush();
+        now += 5;
+        timer.StatusAssigned(PerformanceTimings.StaleState.UpdateError);
+        timer.StatusAssigned(PerformanceTimings.StaleState.Clear);
+        jobs[0]();
+        using var row = JsonDocument.Parse(writes[0]);
+        var first = row.RootElement.GetProperty("stale_status");
+        Check("status snapshots are immutable while writer is pending",
+              first.GetProperty("before").GetInt32() == 0 && first.GetProperty("after").GetInt32() == 3 &&
+              first.GetProperty("changes_qpc").GetRawText() == "[100,1,102,2,104,3]");
+        Flush();
+        jobs[1]();
+        using var recovery = JsonDocument.Parse(writes[1]);
+        var second = recovery.RootElement.GetProperty("stale_status");
+        Check("response timeout survives a window until a status is assigned",
+              second.GetProperty("before").GetInt32() == 3 && second.GetProperty("after").GetInt32() == 1 &&
+              second.GetProperty("changes_qpc")[1].GetInt32() == 4 &&
+              second.GetProperty("changes_qpc")[3].GetInt32() == 1);
+        for (int i = 0; i < 19; i++) {
+            now++;
+            timer.StatusAssigned(i % 2 == 0 ? PerformanceTimings.StaleState.Snapshot : PerformanceTimings.StaleState.Clear);
+        }
+        Flush();
+        jobs[2]();
+        using var burst = JsonDocument.Parse(writes[2]);
+        var full = burst.RootElement.GetProperty("stale_status");
+        Check("status overflow counts omissions and carries the exact latest state",
+              full.GetProperty("omitted").GetInt32() == 3 && full.GetProperty("changes_qpc").GetArrayLength() == 32 &&
+              full.GetProperty("after").GetInt32() == 2 && jobs.Count == 3);
+        timer.Enabled = false;
+        timer.Enabled = true;
+        Flush();
+        jobs[3]();
+        using var reset = JsonDocument.Parse(writes[3]);
+        var empty = reset.RootElement.GetProperty("stale_status");
+        Check("reenabling cannot invent a prior status", empty.GetProperty("before").GetInt32() == 0 &&
+              empty.GetProperty("after").GetInt32() == 0 && empty.GetProperty("changes_qpc").GetArrayLength() == 0);
+    }
+
     private static void CheckApplyClockPairs()
     {
         long now = 100;
@@ -110,6 +173,7 @@ internal static class Program
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;
         BindPortraitFixture();
         CheckApplyClockPairs();
+        CheckStatusTiming();
         Check("queue unknown is not reported effective", MainWindow.QueueMemoryStatusText(1024,double.NaN,true).Contains("尚未确认实际生效值"));
         Check("queue changed preference waits for game", MainWindow.QueueMemoryStatusText(2048,1024,true).Contains("待下次游戏启动生效"));
         Check("queue matching effective is current", !MainWindow.QueueMemoryStatusText(512,512,true).Contains("待下次"));

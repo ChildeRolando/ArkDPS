@@ -276,7 +276,8 @@ public partial class MainWindow : Window
         if(closingRequested || quitting || workerUnavailable || updateShutdownPreparing) return;
         if(initialized && !responseStale && Stopwatch.GetElapsedTime(lastResponse)>TimeSpan.FromSeconds(2))
         {
-            MarkDataStale("stale","数据已过期 · 等待 worker 响应 · 保留最后有效记录");
+            MarkDataStaleFrom("stale","数据已过期 · 等待 worker 响应 · 保留最后有效记录",
+                PerformanceTimings.StaleState.ResponseTimeout);
         }
         if(polling || commands>0 || bridge is not { } source) return;
         polling=true;
@@ -344,10 +345,12 @@ public partial class MainWindow : Window
         catch(IOException){}
         catch(UnauthorizedAccessException){}
     }
-    private void MarkDataStale(string status,string label)
+    private void MarkDataStale(string status,string label) =>
+        MarkDataStaleFrom(status,label,PerformanceTimings.StaleState.UpdateError);
+    private void MarkDataStaleFrom(string status,string label,PerformanceTimings.StaleState origin)
     {
         responseStale=true;
-        UpdateLiveStatus(status,label);
+        AssignLiveStatus(status,label,origin);
         trendModel.Interrupt();
         bossTrendModel.Interrupt();
         bossEffectiveTrendModel.Interrupt();
@@ -641,7 +644,9 @@ public partial class MainWindow : Window
         foreach(var panel in Panels.Values) panel.SetConfigurationAvailable(available);
         SideFriendly.SetConfigurationAvailable(available);
     }
-    private void UpdateLiveStatus(string status,string workerLabel)
+    private void UpdateLiveStatus(string status,string workerLabel) =>
+        AssignLiveStatus(status,workerLabel,PerformanceTimings.StaleState.Snapshot);
+    private void AssignLiveStatus(string status,string workerLabel,PerformanceTimings.StaleState origin)
     {
         string observer=State.Text("observer_status");
         string coverage=State.Text("event_status");
@@ -691,6 +696,7 @@ public partial class MainWindow : Window
             (label,light)=(readiness.Label,readiness.IsError ? StatusRed : StatusAmber);
         if(ShowingPreviousBattle) label="上次快照 · "+label;
         Status.Text=label;
+        PerformanceTimings.Shared.StatusAssigned(status=="stale" ? origin : PerformanceTimings.StaleState.Clear);
         StatusLight.Fill=light;
         StatusBadge.ToolTip=string.Join(" · ",new[] { label,Stage.Text,EventStatus.Text,ErrorText.Text }
             .Where(text=>text.Length>0));

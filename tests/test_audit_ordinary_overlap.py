@@ -41,6 +41,8 @@ def data(*gaps):
     records = pair(1, 1000, 5, 6, 1) + pair(2, 1200, 6, 7, 1) + pair(3, 1400, 26, 27, 3)
     frames = dict(long_frames=gaps, long_count=len(gaps), target_fps=60, coverage='complete', bracketed=True,
                   issues={}, pid=12, process_created_filetime=23, max_utc_error_us=5000)
+    frames['clock'] = dict(frequency=1000, first_qpc=500, last_qpc=3500,
+                           first_utc=datetime.fromtimestamp(100000.5, timezone.utc).isoformat())
     seg = dict(samples=3, stage='ordinary', battle='f:1', generation=1, process=(12, 23), frame_times=frames,
                budget=dict(status='insufficient_evidence'))
     budget = dict(run_id='r', build='b', invalid_rows={}, skipped=[], queue_recoveries=[], queue_resets=[],
@@ -138,7 +140,7 @@ def ui(end, *pairs, omitted=0):
                 apply_state=dict(version=1, pairs_qpc=[k for pair in pairs for k in pair], omitted=omitted))
 
 
-def ui_report(path, rows, *gaps, alter=False):
+def ui_report(path, rows, *gaps, alter=False, span=None):
     _, budget = data(*gaps)
     file = path / 'wpf-performance.jsonl'
     if rows is not None:
@@ -148,7 +150,7 @@ def ui_report(path, rows, *gaps, alter=False):
             file.write_text(file.read_text(encoding='utf8') + '{}\n', encoding='utf8')
     else:
         budget['sha256'] = {}
-    return tool['_desktop_report'](path, budget)
+    return tool['_desktop_report'](path, budget, span)
 
 
 def test_apply_pairs_use_only_real_intersections_and_clip_across_windows(tmp_path):
@@ -226,3 +228,82 @@ def test_desktop_timing_does_not_invent_alignment(tmp_path, problem):
     else:
         b = ui(3000, (2300, 3001))
     assert ui_report(tmp_path, [a, b], gap(2350, 2450)) == dict(status='invalid')
+
+
+def test_sample_clock_uses_both_edges_even_without_a_long_frame():
+    records, budget = data()
+    span = analyze(records, budget)['sample_span_seconds']
+    assert [round(seconds * 1000) for seconds in span] == [1000, 1409]
+    records[-1][1]['sample']['observed_at'] += .02
+    with pytest.raises(ValueError, match='clock mismatch'):
+        analyze(records, budget)
+    records, budget = data()
+    clock = budget['segments'][0]['frame_times']['clock']
+    clock['last_qpc'] = 1408
+    assert analyze(records, budget)['sample_span_seconds'] is None
+
+
+def status(end, before, after, *changes, omitted=0, apply=True):
+    row = ui(end, *((end - 900, end - 890),) if apply else ())
+    row['stale_status'] = dict(version=1, before=before, after=after, changes_qpc=list(changes), omitted=omitted)
+    return row
+
+
+def test_label_changes_keep_causes_and_same_tick_recovery(tmp_path):
+    rows = [status(2000, 0, 2, 1050, 1, 1400, 2),
+            status(3000, 2, 1, 2000, 3, 2030, 1, 2080, 4, 2080, 1)]
+    x = ui_report(tmp_path, rows, span=[1.1, 2.3])['stale_status']
+    assert x == dict(status='observed', begin_qpc=1100, end_qpc=2300, episodes=[
+        dict(begin_qpc=1400, end_qpc=2030, causes=['snapshot', 'response_timeout'],
+             duration_ms=630, clipped_left=False, clipped_right=False),
+        dict(begin_qpc=2080, end_qpc=2080, causes=['update_error'],
+             duration_ms=0, clipped_left=False, clipped_right=False)])
+    assert ui_report(tmp_path, rows, span=[1.05, 1.39])['stale_status']['episodes'] == []
+
+
+def test_status_carry_and_clipped_edges(tmp_path):
+    rows = [status(2000, 2, 2), status(3000, 2, 2)]
+    x = ui_report(tmp_path, rows, span=[1.25, 2.2])['stale_status']
+    assert x['episodes'] == [dict(begin_qpc=1250, end_qpc=2200, causes=['snapshot'], duration_ms=950,
+                                  clipped_left=True, clipped_right=True)]
+    rows[0] = status(2000, 0, 2, 1250, 2)
+    assert not ui_report(tmp_path, rows, span=[1.25, 2.2])['stale_status']['episodes'][0]['clipped_left']
+    rows[0] = status(2000, 1, 2, 1249, 2)
+    assert ui_report(tmp_path, rows, span=[1.25, 2.2])['stale_status']['episodes'][0]['clipped_left']
+
+
+def test_incomplete_status_cannot_certify_zero(tmp_path):
+    assert ui_report(tmp_path, [ui(2000)])['stale_status'] == dict(status='legacy')
+    valid = status(2000, 1, 1)
+    assert ui_report(tmp_path, [valid])['stale_status'] == dict(status='incomplete')
+    for span in [[.99, 1.2], [1., 2.01], [1.4, 1.5]]:
+        assert ui_report(tmp_path, [valid], span=span)['stale_status'] == dict(status='incomplete')
+    full = [k for i in range(16) for k in (1200+i, 2 if i % 2 == 0 else 1)]
+    for row in [status(2000, 1, 1, apply=False), status(2000, 0, 0), status(2000, 0, 1, 1101, 1),
+                status(2000, 1, 2, *full, omitted=1)]:
+        assert ui_report(tmp_path, [row], span=[1.1, 1.9])['stale_status'] == dict(status='incomplete')
+    exact = status(2000, 1, 1, *full)
+    assert len(ui_report(tmp_path, [exact], span=[1.1, 1.9])['stale_status']['episodes']) == 8
+
+
+@pytest.mark.parametrize('change', [
+    dict(before=2), dict(after=4), dict(after=True), dict(version=2), dict(omitted=1), dict(omitted=-1),
+    dict(changes_qpc=None), dict(changes_qpc=[2201]), dict(changes_qpc=[2200, True]),
+    dict(changes_qpc=[2200., 1]), dict(changes_qpc=[2200, 0]), dict(changes_qpc=[2200, 5]),
+    dict(changes_qpc=[2200, 1]), dict(changes_qpc=[2300, 2, 2200, 1]),
+    dict(changes_qpc=[1999, 2, 2200, 1]), dict(changes_qpc=[2010, 2, 3001, 1]),
+    dict(changes_qpc=[2200, 2, 2200, 1] * 9), None])
+def test_invalid_status_does_not_destroy_independent_apply_evidence(tmp_path, change):
+    a, b = status(2000, 1, 1), status(3000, 1, 1)
+    if change is None:
+        del b['stale_status']
+    else:
+        b['stale_status'].update(change)
+    r = ui_report(tmp_path, [a, b], gap(1095, 1150), span=[1., 3.])
+    assert r['status'] == 'observed' and r['gaps'][0]['apply_state'][0]['overlap_ms'] == 10
+    assert r['stale_status'] == dict(status='invalid')
+
+
+def test_frame_clock_is_checked_without_long_frames(tmp_path):
+    wrong = dict(status(2000, 1, 1), qpc_frequency=999)
+    assert ui_report(tmp_path, [wrong], span=[1.1, 1.3]) == dict(status='invalid')
