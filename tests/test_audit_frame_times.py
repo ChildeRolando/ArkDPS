@@ -43,6 +43,32 @@ def test_frame_audit_separates_call_duration_from_inter_frame_stutter():
     assert part['long_count'] == 0
 
 
+def test_bracketing_includes_only_intersecting_gaps_and_nominal_stops():
+    # Neither the long gap before the phase nor the one well after it belongs
+    # to this phase. Two gaps overlap the fractional-second edges.
+    rows = [row(-1), row(0, (10, 100, 300, 310)), row(1, (5, 15, 25)),
+            row(2, (90, 110, 410, 900)), row(3)]
+    phase = audit(rows, 42, 110, stamp(.25), stamp(2.25), bracket=True)
+    assert phase['coverage'] == 'complete' and phase['bracketed']
+    assert phase['frames'] == 7 and phase['intervals'] == 8
+    assert phase['timeline_windows'] == 1 and phase['padding_windows'] == 4
+    assert [x['gap_ms'] for x in phase['long_frames']] == [200, 695, 1065, 300]
+    assert phase['first_offset_ms'] is phase['last_offset_ms'] is None
+    assert phase['start_utc'] == stamp(.25) and phase['end_utc'] == stamp(2.25)
+
+
+def test_join_uncertainty_cannot_hide_a_frame_loss_just_before_start():
+    rows = [row(-2), row(-1, (950, 999)), row(0, (0, 999)), row(1, (0, 10, 90)), row(2)]
+    result = audit(rows, 42, 110, stamp(0), stamp(1), bracket=True)
+    assert result['coverage'] == 'complete' and result['frames'] == 2
+    assert [x['gap_ms'] for x in result['long_frames']] == [49, 999]
+    assert result['long_count'] == 2
+    assert result['longest_long_run'] == 1
+    assert audit(rows[1:], 42, 110, stamp(0), stamp(1), bracket=True)['coverage'] == 'incomplete'
+    empty = [row(-2, ()), row(-1, ()), *rows[2:]]
+    assert 'unbracketed_phase_edges' in audit(empty, 42, 110, stamp(0), stamp(1), bracket=True)['issues']
+
+
 def test_no_fake_frame_times_from_legacy_or_empty_journals():
     old = row(1)
     del old['present_timeline']

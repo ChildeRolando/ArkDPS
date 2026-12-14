@@ -61,17 +61,16 @@ def _measure(run, design, folder):
         begin, end = utc(phase['start']), utc(phase['end'])
         require(name not in metrics and (prior is None or prior <= begin), 'phase ordering')
         prior = end
-        summary = audit(rows, pid, birth, phase['start'], phase['end'], target_fps=fps)
+        summary = audit(rows, pid, birth, phase['start'], phase['end'], target_fps=fps, bracket=True)
         require(summary['coverage'] == 'complete', f"incomplete {name} timeline: {summary['issues']}")
-        seconds = summary['timeline_windows']
-        require(seconds >= 2 and summary['intervals'] >= 100, f'insufficient frame intervals in {name}')
-        require(max(summary['first_offset_ms'], summary['last_offset_ms']) < 2000 / fps,
-                f'censored long gap in {name}')
+        seconds = (end - begin).total_seconds()
+        require(summary['timeline_windows'] >= 2 and summary['intervals'] >= 100,
+                f'insufficient frame intervals in {name}')
         metrics[name] = dict(p95_ms=summary['p95_ms'], p99_ms=summary['p99_ms'], max_ms=summary['max_ms'],
                              long_per_minute=60 * summary['long_count'] / seconds,
                              longest_run=summary['longest_long_run'], long_count=summary['long_count'],
                              zero_seconds=summary['zero_present_seconds_max'],
-                             fps=summary['frames'] / seconds, duration_s=(end - begin).total_seconds())
+                             fps=summary['frames'] / seconds, duration_s=seconds)
     require(list(metrics) == design['phases'], 'phase mismatch')
     return dict(config=run['config'], sources=sources, pid=pid, birth=birth,
                 start=run['phases'][0]['start'], end=run['phases'][-1]['end'], metrics=metrics)
@@ -134,13 +133,13 @@ def freeze(spec, folder, now):
         noise[phase] = {k: max(abs(_delta(a, b, k)) for a in points for b in points) for k in limits}
         for k, limit in limits.items():
             require(noise[phase][k] < limit, f'game-only noise exceeds {phase} {k} margin')
-    return dict(version=1, frozen_utc=now.isoformat(), design=design, order=ORDER, controls=controls,
+    return dict(version=2, frozen_utc=now.isoformat(), design=design, order=ORDER, controls=controls,
                 independent_noise=noise, margins=limits, prior_count=len(history))
 
 
 def compare(plan, inputs, folder):
     design = plan['design']
-    require(plan['version'] == 1 and plan['order'] == ORDER and plan['margins'] == _limits(design['target_fps']),
+    require(plan['version'] == 2 and plan['order'] == ORDER and plan['margins'] == _limits(design['target_fps']),
             'unsupported plan or changed margins')
     trials = _runs(inputs, design, folder, ' '.join(ORDER).split(), prior=utc(plan['frozen_utc']),
                    used=plan['controls'])
@@ -166,7 +165,7 @@ def compare(plan, inputs, folder):
             if extra:
                 problems.append([key, phase, 'additional_long_frames', 'repeated' if len(extra) >= 2 else 'isolated'])
             checks[key][phase] = dict(metrics=metrics, extra_blocks=extra)
-    return dict(version=1, design=design, blocks=5, trials=trials, checks=checks, problems=problems,
+    return dict(version=2, design=design, blocks=5, trials=trials, checks=checks, problems=problems,
                 status='investigate' if problems else 'within_frozen_margins',
                 scope='Recorded Present completions only. Requires independent blocks and verified run attestations.')
 

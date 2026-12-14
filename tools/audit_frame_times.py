@@ -58,11 +58,17 @@ def _timeline(row):
     return None
 
 
-def audit(rows, pid, birth, start, end, *, target_fps=60):
-    """Use [start,end) and never interpolate a missing, lost or overflowed second."""
+def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
+    """Use [start,end). Strict comparisons require observed stops on both sides."""
     start, end = utc(start), utc(end)
     if end <= start or not _integer(target_fps, 1) or not _integer(pid, 1) or not _integer(birth, 1):
         raise ValueError('invalid phase, process instance or target FPS')
+    phase_start, phase_end = start, end
+    if bracket:
+        # Keep at least one complete neighboring window on each side even
+        # when a logical phase starts part-way through a QPC second.
+        start -= 2 * SECOND
+        end += 2 * SECOND
     buckets, bad, unknown = {}, set(), Counter()
     for r in rows:
         if (r.get('source') != 'dxgi_present' or r.get('pid') != pid
@@ -99,6 +105,10 @@ def audit(rows, pid, birth, start, end, *, target_fps=60):
     elif ordered[0] - start >= SECOND or end - ordered[-1] >= 2 * SECOND:
         unknown['missing_edge_window'] += 1
     prior_t = None
+    before = after = False
+    phase_frames = phase_windows = 0
+    us = timedelta(microseconds=1)
+    phase_length = (phase_end - phase_start) // us
     for t in ordered:
         if prior_t is not None and t != prior_t + SECOND:
             unknown['window_gap_or_overlap'] += 1
@@ -111,7 +121,9 @@ def audit(rows, pid, birth, start, end, *, target_fps=60):
             run = zero_run = 0
             continue
         r = buckets[t]
-        fps.append(r['frame_count'])
+        full = phase_start <= t and t + SECOND <= phase_end
+        if full:
+            fps.append(r['frame_count'])
         problem = _timeline(r)
         if problem:
             unknown[problem] += 1
@@ -130,10 +142,29 @@ def audit(rows, pid, birth, start, end, *, target_fps=60):
             first_qpc = qpc
         last_end = qpc + hz
         valid += 1
-        zero_run = 0 if d['stop_offsets'] else zero_run + 1
+        phase_windows += int(full)
+        zero_run = zero_run + 1 if full and not d['stop_offsets'] else 0
         longest_zero = max(longest_zero, zero_run)
+        origin_us = (t - phase_start) // us
         for offset in d['stop_offsets']:
             stamp = qpc + offset
+            if bracket:
+                # Compare integer ticks against UTC microseconds without rounding
+                # a Present onto the wrong side of a phase boundary. FPS counts
+                # nominal stops. Include the full gap, even when it crosses the
+                # phase edge within the clock uncertainty. Adjacent phases may
+                # therefore describe the same gap and must not be summed.
+                pos = origin_us * hz + offset * 1_000_000
+                low, high = -MAX_JOIN_ERROR_US * hz, (phase_length + MAX_JOIN_ERROR_US) * hz
+                phase_frames += int(0 <= pos < phase_length * hz)
+                before |= pos <= low
+                after |= pos >= high
+                if pos <= low:
+                    previous = stamp
+                    continue
+                if previous is not None and pos - (stamp - previous) * 1_000_000 >= high:
+                    previous = stamp
+                    continue
             if first_stop is None:
                 first_stop = stamp
             last_stop = stamp
@@ -150,19 +181,22 @@ def audit(rows, pid, birth, start, end, *, target_fps=60):
                 else:
                     run = 0
             previous = stamp
+    if bracket and not (before and after):
+        unknown['unbracketed_phase_edges'] += 1
     if not times:
         unknown['no_frame_intervals'] += 1
     return dict(version=1, kind='dxgi_present_completion_intervals', pid=pid,
-                process_created_filetime=birth, start_utc=start.isoformat(), end_utc=end.isoformat(),
+                process_created_filetime=birth, start_utc=phase_start.isoformat(), end_utc=phase_end.isoformat(),
+                bracketed=bracket, padding_windows=valid - phase_windows,
                 target_fps=target_fps, max_utc_error_us=MAX_JOIN_ERROR_US,
                 coverage='incomplete' if unknown else 'complete', issues=dict(unknown),
                 fps_windows=len(fps), fps_min=min(fps, default=None), fps_p50=percentile(fps, 50),
                 below_45_seconds=sum(v < 45 for v in fps), below_30_seconds=sum(v < 30 for v in fps),
-                timeline_windows=valid, intervals=len(times), p95_ms=percentile(times, 95),
+                timeline_windows=phase_windows, intervals=len(times), p95_ms=percentile(times, 95),
                 # These two gaps are censored, never complete frame intervals.
-                frames=sum(fps) if not unknown else None,
-                first_offset_ms=None if unknown else 1000 * (first_stop - first_qpc) / hz,
-                last_offset_ms=None if unknown else 1000 * (last_end - last_stop) / hz,
+                frames=None if unknown else (phase_frames if bracket else sum(fps)),
+                first_offset_ms=None if unknown or bracket else 1000 * (first_stop - first_qpc) / hz,
+                last_offset_ms=None if unknown or bracket else 1000 * (last_end - last_stop) / hz,
                 p99_ms=percentile(times, 99), max_ms=max(times, default=None),
                 long_count=len(long_frames) if times else None, long_frames=long_frames,
                 longest_long_run=longest if times else None,
@@ -188,12 +222,14 @@ def main():
     parser.add_argument('--start', required=True)
     parser.add_argument('--end', required=True)
     parser.add_argument('--target-fps', type=int, default=60)
+    parser.add_argument('--bracket', action='store_true', help='include observed gaps crossing phase edges')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     files = sorted(args.input.glob('*.jsonl')) if args.input.is_dir() else [args.input]
     if not files:
         parser.error('no FPS parts')
-    result = audit(read_rows(files), args.pid, args.birth, args.start, args.end, target_fps=args.target_fps)
+    result = audit(read_rows(files), args.pid, args.birth, args.start, args.end,
+                   target_fps=args.target_fps, bracket=args.bracket)
     result['sources'] = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     with args.output.open('x', encoding='utf-8') as f:
         json.dump(result, f, indent=2, allow_nan=False)

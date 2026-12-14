@@ -32,12 +32,14 @@ def build(path, tool, *, slow=(), extra=()):
         for n, name in enumerate(design['phases']):
             i = n * 4
             phases.append(dict(name=name, start=stamp(i), end=stamp(i + 3 + (.2 if not n and index in slow else 0))))
-            for sec in range(i, i + 3):
+            # Continuous pre-roll, phase edges and post-roll, including
+            # the unclassified seconds between logical phases.
+            for sec in range(i if n else -2, i + (5 if n == 2 else 4)):
                 offsets = list(range(5, 6000, 100))
                 if sec == 1 and index in extra:
                     offsets.pop(15)
                 detail = dict(version=1, trace_id=str(index), chain_epoch=1, frequency=6000,
-                              start_qpc=6000 * sec, stop_offsets=offsets, overflow=False, utc_skew_us=4,
+                              start_qpc=6000 * (sec + 2), stop_offsets=offsets, overflow=False, utc_skew_us=4,
                               clock_span_qpc=1)
                 row = dict(source='dxgi_present', pid=90, process_created_filetime=2000+index, status='ok',
                            clock_source='windows_qpc', window_start_utc=stamp(sec), window_end_utc=stamp(sec+1),
@@ -141,6 +143,20 @@ def test_cli_pins_before_candidate_trials_and_never_overwrites(tmp_path, tool, m
     assert json.loads(result.read_bytes())['plan_sha256'] == pin
     with pytest.raises(FileExistsError):
         tool['main']()
+
+
+def test_pairing_rejects_unpadded_phases_and_legacy_plans(tmp_path, tool):
+    spec, trials = build(tmp_path, tool)
+    plan = tool['freeze'](spec, tmp_path, FROZEN)
+    with pytest.raises(ValueError, match='unsupported plan'):
+        tool['compare'](dict(plan, version=1), trials, tmp_path)
+    journal = trials[0]['journals'][0]
+    path = tmp_path / journal['file']
+    data = b''.join(path.read_bytes().splitlines(keepends=True)[2:])
+    path.write_bytes(data)
+    journal['sha256'] = sha256(data).hexdigest()
+    with pytest.raises(ValueError, match='incomplete main timeline'):
+        tool['compare'](plan, trials, tmp_path)
 
 
 def test_plan_digest_is_checked_before_comparison(tmp_path, tool, monkeypatch):
