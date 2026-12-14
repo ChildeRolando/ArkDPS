@@ -169,8 +169,13 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
                                                                read_cost, oversleep):
     import json
 
+    from pathlib import Path
+    from runpy import run_path
+
     from collection_session import CollectionSession
     from event_capture import LiveEventCapture
+    from log_context import LogContext
+    from native_pc import native_hook_source
     from test_native_ordinary_opening import ordinary as make_ordinary
     from test_multiplayer_native_context import hit
     from test_native_pc_collector import OPERATOR, TOKEN
@@ -183,6 +188,8 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     del queued['native_autochess_scope']
     probe.stop = lambda: None
     monkeypatch.setattr(bridge, 'sys', SimpleNamespace(**dict(vars(bridge.sys), platform='win32', version_info=(3, 12))))
+    monkeypatch.setenv('ARKDPS_DESKTOP_RUN_ID', 'a' * 32)
+    monkeypatch.setattr(bridge, 'LogContext', lambda directory: LogContext(directory, build_head='fixture'))
     runtimes = []
     attempt = 0
 
@@ -200,6 +207,7 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     def guarded_pair(lifecycle):
         raw, roster = pair(lifecycle)
         raw['observed_at'] = 100 + raw['frame'] / 60
+        raw['captured_monotonic'] = 10 + raw['frame'] / 60
         return raw, roster
 
     def checkpoint(response):
@@ -225,6 +233,9 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     def factory(worker, clock, starts, sessions):
         worker.set_debug_mode(True)
         worker.set_performance_diagnostics(True)
+        # Use the same simulated perf counter for request and worker clocks.
+        monkeypatch.setattr(native_hook_source, 'time', SimpleNamespace(
+            **dict(vars(native_hook_source.time), perf_counter=lambda: clock.perf)))
 
         def create(*_args, audit, **_kwargs):
             probe.set_request_timing_audit(audit)
@@ -311,3 +322,20 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     published = [value for kind, value in events if kind == 'sample']
     assert [sample['frame'] for sample in published] == [0, 30, 62]
     assert [sample['statistics']['rows'][OPERATOR]['damage'] for sample in published] == [0., 0., 100.]
+
+    # The worker stops mid-battle. Missing closure must remain visible while
+    # the offline auditor binds all attempts to the unmodified desktop log.
+    tool = Path(__file__).resolve().parents[1] / 'tools/audit_ordinary_refresh.py'
+    report = run_path(str(tool))['audit'](tmp_path / 'state' / 'captures')
+    assert report['issues'] == {'incomplete_run': 1}
+    assert report['fresh_within_2s'] is None
+    detail = report['double_speed']
+    assert detail['pairs'] == detail['trace_pairs'] == detail['wait_trace_pairs'] == 2
+    assert detail['marks'] == detail['named_marks'] == len(requests) - 2
+    paced = detail['waits']['paced']
+    assert paced['outcomes'] == {('expired_at_wake' if oversleep >= .04 else 'admitted'): 1}
+    # Sleeps are sliced at 5 ms. A 50 ms delay on the first slice
+    # skips the remaining slices, so only part of it falls past the due time.
+    expected_wake = (read_cost + .005 if oversleep >= .04 else due) + oversleep
+    assert wait['woke'] == pytest.approx(starts[2] + expected_wake, abs=1e-9)
+    assert paced['wake_minus_due_ms']['p95'] == pytest.approx((expected_wake - due) * 1000, abs=.001)
