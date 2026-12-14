@@ -183,7 +183,10 @@ struct Lane {
     CaptureQueue queue;
     PlannedHpSpanQueue planned_spans;
 #ifdef ARKDPS_OBSERVED_PAGE_READ
-    PageRequests page_requests[16]{};
+    // Keep the common lifecycle, modifier and formula hook IDs separate.
+    // Higher IDs may share predictions, never a validated tag or field.
+    static constexpr unsigned page_request_hooks=64;
+    PageRequests page_requests[2*page_request_hooks]{};
     PageRequests buff_requests[64]{};
 #endif
     unsigned planned_timing_phase=0;

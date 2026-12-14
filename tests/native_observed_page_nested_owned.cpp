@@ -128,10 +128,10 @@ static void raw_nested_capture() {
     }
     Context context{};
     context.args_valid=3;context.args[0]=address;context.args[1]=address+size;
-    auto compare=[&](unsigned depth,bool blocked,bool moved) {
+    auto compare=[&](unsigned depth,bool blocked,bool moved,unsigned hook=0) {
         lane->depth=depth;
         RecordHeader h{};
-        h.depth=h.active=depth;h.invocation=depth;h.mode_epoch=1;
+        h.depth=h.active=depth;h.invocation=depth;h.mode_epoch=1;h.hook_id=hook;
         h.args=context.args;h.arg_mask=context.args_valid;
         auto reference=h;
         auto& out=lane->snapshot;
@@ -162,6 +162,16 @@ static void raw_nested_capture() {
     p[size*2]=77;
     auto second=compare(2,false,false);
     assert(!second.reads && second.pages==4);
+    // A different ordinary hook used to evict this slot every hit. Crossing
+    // the bounded table must still discard predictions on an actual clash.
+    assert(compare(1,false,false,8).pages==2);
+    assert(compare(1,false,false,0).pages==4);
+    assert(compare(2,false,false,Lane::page_request_hooks).pages==2);
+    assert(compare(1,false,false,0).pages==2);
+    assert(compare(2,false,false,0).pages==4);
+    lane->generation.fetch_add(1);
+    assert(compare(1,false,false,0).pages==2);
+    assert(compare(2,false,false,0).pages==4);
     DWORD old;
     assert(VirtualProtect(p+size*2,size,PAGE_READWRITE|PAGE_GUARD,&old));
     auto fault=compare(2,true,false);
