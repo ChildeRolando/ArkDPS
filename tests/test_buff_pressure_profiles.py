@@ -226,3 +226,51 @@ def test_route_verification_requires_rotation_and_consistent_modifiers(tmp_path)
         row[6]['args'][0] = row[2]['args'][0]
     with pytest.raises(ValueError, match='share pages'):
         check()
+
+
+@pytest.mark.parametrize('count', [0, 1, 3, 65, 128])
+def test_actors_must_fit_each_modifier_cycle(monkeypatch, count):
+    with pytest.raises(SystemExit):
+        parse(monkeypatch, ['--dev43-r14', '--source-reference', '--scatter', '128',
+                            '--actor-pool', str(count)])
+
+
+def test_actor_pool_restarts_at_route_boundary(monkeypatch):
+    options = parse(monkeypatch, ['--dev43-r14', '--source-reference', '--scatter', '64',
+                                 '--buff-pool', '2048', '--actor-pool', '32'])
+    assert options['actor_pool'] == 32
+    assert [pressure.actor_slot(k, options['round_mix'], 32) for k in (1, 32, 33, 269, 270, 271)] == [0, 31, 0, 12, 0, 1]
+    with pytest.raises(SystemExit):
+        parse(monkeypatch, ['--dev43-r14', '--source-reference', '--actor-pool', '2'])
+
+
+def test_distinct_actor_routes_reject_previous_target_and_mixed_identity(tmp_path):
+    path = tmp_path / 'actors.json'
+    recipe = []
+    for slot in (0, 1, 0):
+        mod, buff, attack, src, dst = [base + 4096 * slot for base in (0x40000, 0x80000, 0xC0000, 0xD0000, 0xE0000)]
+        route = []
+        for hook, args, offset in [(5, [dst, src], None), (8, [attack], None), (9, [mod, src, dst, 0, 0], 136),
+                                   (0, [dst, mod], 72), (3, [buff, mod], None), (2, [dst, mod], None),
+                                   (11, [dst], None)]:
+            route.append(dict(hook=hook, edge='entry', args=list(map(hex, args)),
+                              writes=[dict(address=hex(mod + offset))] if offset else []))
+            route.append(dict(hook=hook, edge='leave',
+                              writes=[dict(address=hex(dst + 64))] if hook == 11 else []))
+        recipe.append(route)
+
+    def check():
+        path.write_text(json.dumps(dict(routes=recipe)), encoding='utf8')
+        pressure.verify_round_routes(path, dict(calculate=3, final=3, factory=3, apply=3, buff=3, unit=3, hp=3),
+                                     scatter=2, actor_pool=2)
+
+    check()
+    for index, key, message in [(13, 'writes', 'HP write'), (4, 'args', 'factory'),
+                                (12, 'args', 'receiver'), (0, 'args', 'factory')]:
+        step = recipe[1][index]
+        old, step[key] = step[key], recipe[0][index][key]
+        if index == 4:
+            step[key] = [old[0], *step[key][1:]]
+        with pytest.raises(ValueError, match=message):
+            check()
+        step[key] = old

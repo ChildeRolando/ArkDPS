@@ -93,9 +93,15 @@ def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
     # Fixture adapter methods route every replay read into the actual native lease.
     tail=r'''
 for(const name of Object.keys(original).filter(name=>name.startsWith('read'))){const before=original[name];P.prototype[name]=function(...args){return (__arkdpsReplayActive()?NativePointer.prototype[name]:before).apply(this,args);};}
-const demandSource=f.unit('char_shared',301),demandTarget=f.unit('enemy_mixed_demand',302);
-for(const actor of [demandSource,demandTarget]){f.write(actor.add(0x148).readPointer(),f.ptr(meta.string_class));f.write(actor.add(0x24),1);f.write(actor.add(0x25),1);f.write(actor.add(0x26),0);f.write(actor.add(0x20),actor===demandSource?1:5);f.write(actor.add(0x40),50n<<32n);f.write(actor.add(0x538),f.roleData[30]);}
-f.write(demandTarget,f.enemyClass);f.write(demandTarget.add(0xb0),attrs);f.write(demandTarget.add(0x360),f.alloc());
+function actorPair(index){
+ const uid=301+index*1000;
+ const demandSource=f.unit('char_shared',uid),demandTarget=f.unit('enemy_mixed_demand',uid+1);
+ for(const actor of [demandSource,demandTarget]){f.write(actor.add(0x148).readPointer(),f.ptr(meta.string_class));f.write(actor.add(0x24),1);f.write(actor.add(0x25),1);f.write(actor.add(0x26),0);f.write(actor.add(0x20),actor===demandSource?1:5);f.write(actor.add(0x40),50n<<32n);f.write(actor.add(0x538),f.roleData[30]);}
+ f.write(demandTarget,f.enemyClass);f.write(demandTarget.add(0xb0),attrs);f.write(demandTarget.add(0x360),f.alloc());
+ if(index)f.write(demandSource.add(0x10),f.alloc());
+ return {source:demandSource,target:demandTarget,uid};
+}
+const firstPair=actorPair(0),{source:demandSource,target:demandTarget}=firstPair;
 const demandMod=f.modifier(demandSource,demandTarget,40,-40,1);f.write(demandMod.add(0x80),80n<<32n);f.write(demandMod.add(0x88),40n<<32n);
 const demandAttack=f.alloc();f.write(demandAttack.add(meta.attack_type_offset),1);
 const demandBuff=f.alloc(),demandBB=f.alloc(),demandArray=f.alloc(),demandKey=f.managedString('shining_s_2'),demandDynamic=f.managedString('dynamic');
@@ -128,16 +134,18 @@ if(mix?.skill_start){
  hooks.push(f.callback('OnSkillStart',f.character),f.callback('OnSkillFinish',f.character),
   f.callback('OnSkillCastSucceed',f.character),f.callback('OnCastFinish',f.basicSkill));
 }
-const activeSkill=mix?.skill_start?f.alloc():null;
-if(activeSkill){
- const info=f.alloc();
+function skillFor(owner){
+ if(!mix?.skill_start)return null;
+ const activeSkill=f.alloc(),info=f.alloc();
  f.write(activeSkill,f.basicSkill);f.write(info,f.skillData);
- f.write(demandSource.add(0x3c8),activeSkill);f.write(activeSkill.add(0xa8),demandSource);
+ f.write(owner.add(0x3c8),activeSkill);f.write(activeSkill.add(0xa8),owner);
  f.write(activeSkill.add(0xb0),info);f.write(activeSkill.add(0x98),0);
  for(const [offset,value] of [[0x50,'owned_skill'],[0x18,'owned_skill'],[0x10,'Owned Skill']]){
   const label=f.managedString(value);f.write(label,f.ptr(meta.string_class));f.write(info.add(offset),label);
  }
+ return activeSkill;
 }
+const activeSkill=skillFor(demandSource);
 const addresses=hooks.map((_,i)=>hookIds[i]===11||hookIds[i]===12?meta.factory_addresses[hookIds[i]-11]:'0x'+(0x9100+i*16).toString(16));
 for(let i=0;i<hooks.length;i++){if(hookIds[i]!==13){f.context.demandHook=hooks[i];f.context.demandAddress=f.ptr(addresses[i]);f.vm.runInContext('prepareNativeCaptureHook(demandAddress,demandHook)',f.context);}assertion(hooks[i].arkdpsCaptureContract.complete,'mixed actual contract incomplete '+i);}
 const w=(at,value,bytes=8)=>({address:at.toString(),value:'0x'+__arkdpsUnsigned64(BigInt(value)).toString(16),bytes});
@@ -238,12 +246,19 @@ if(OPTIONS_OBJECT.atomic_pressure){
   if(OPTIONS_OBJECT.scatter){
    // The same attack can visit many more distinct Buffs than modifiers.
    // Keep the original allocation and route order when no extra pool is requested.
+   // One actor pair per group of hits. Each Modifier keeps its pair for the
+   // entire cycle, while a Buff may have a different origin from the attacker.
+   const actors=[{...firstPair,skill:activeSkill}];
+   for(let i=1;i<(OPTIONS_OBJECT.actor_pool||1);i++){
+    const pair=actorPair(i);actors.push({...pair,skill:skillFor(pair.source)});
+   }
    let spare;
    const pool=Array.from({length:OPTIONS_OBJECT.buff_pool||OPTIONS_OBJECT.scatter},(_,i)=>{
     let mod,attack,buff,key,blackboard;
     if(i<OPTIONS_OBJECT.scatter){
-     mod=f.modifier(demandSource,demandTarget,40,-40,1);
-     f.write(mod.add(8),301);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
+     const {source,target,uid}=actors[i%actors.length];
+     mod=f.modifier(source,target,40,-40,1);
+     f.write(mod.add(8),uid);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
      attack=f.alloc();f.write(attack.add(meta.attack_type_offset),1);
      buff=f.alloc();key=f.managedString('shining_s_2');blackboard=f.alloc();
     }else{
@@ -253,19 +268,23 @@ if(OPTIONS_OBJECT.atomic_pressure){
      blackboard=spare||f.alloc();spare=spare?null:blackboard.add(0x1000);
     }
     f.write(key,f.ptr(meta.string_class));
-    f.write(buff,f.buffClass);f.write(buff.add(0x18),demandSource);
+    f.write(buff,f.buffClass);f.write(buff.add(0x18),actors[i%actors.length].source);
     f.write(buff.add(0xb8),blackboard);f.write(buff.add(0x208),key);
     f.write(buff.add(0x218),345+i);f.write(buff.add(0x27c),1);
     return {mod,attack,buff};
    });
    let b=0;
    for(let i=0;i<routes.length;i++){
-    const {mod,attack}=pool[i%OPTIONS_OBJECT.scatter];
+    const {mod,attack}=pool[i%OPTIONS_OBJECT.scatter],{source,target,skill}=actors[i%actors.length];
     routes[i]=routes[i].map(s=>({...s,
-     args:s.args.map(arg=>arg===demandMod.toString()?mod.toString():
+     args:s.args.map(arg=>arg===demandSource.toString()?source.toString():
+      arg===demandTarget.toString()?target.toString():
+      activeSkill&&arg===activeSkill.toString()?skill.toString():
+      arg===demandMod.toString()?mod.toString():
       arg===demandAttack.toString()?attack.toString():
       arg===demandBuff.toString()?pool[b++%pool.length].buff.toString():arg),
      writes:s.writes.map(write=>{
+      if(write.address===demandTarget.add(0x40).toString())return {...write,address:target.add(0x40).toString()};
       const offset=BigInt(write.address)-demandMod.value;
       return offset>=0n&&offset<0x98n?{...write,address:mod.add(Number(offset)).toString()}:write;
      })

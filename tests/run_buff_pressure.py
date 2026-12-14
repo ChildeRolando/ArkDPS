@@ -84,38 +84,44 @@ def expect(record, **expected):
                 f'{key} expected {value!r}, got {actual!r}')
 
 
-def verify_hit(damage, commit, cycle, sequence):
+def actor_slot(cycle, mix, pool):
+    # The complete route list repeats, even when its length is not a multiple of the pool.
+    return (cycle - 1) % mix['apply'] % pool if pool else 0
+
+
+def verify_hit(damage, commit, cycle, sequence, source_uid=301):
     """Bind the debit and nominal evidence to this specific settlement."""
+    target_uid = str(source_uid + 1)
     expect(damage, kind='damage_settlement', sequence=sequence, source='char_shared',
-           source_instance_uid=301, source_character_uid=104, target='enemy_mixed_demand',
-           target_uid='302', damage_type=1, amount=40, hp_before=50, hp_after=10,
+           source_instance_uid=source_uid, source_character_uid=104, target='enemy_mixed_demand',
+           target_uid=target_uid, damage_type=1, amount=40, hp_before=50, hp_after=10,
            real_delta=-40, nominal_amount=40, shield_absorbed=0, settlement_complete=True,
            mitigation_before=80, mitigation_after=40, cancel_reason=0, killed=False)
     proof = damage['proof']
     expect(proof['atomic_hp_pending'], version=1, root_frame_id=cycle, frame_id=cycle)
     expect(proof['native_modifier_observation'], method='Entity.ApplyModifier', amount=40)
     expect(proof['target_callback_checkpoint'], method='Unit.OnTakeDamage', returned=True,
-           source=damage['source'], source_character_uid=104, target_uid='302', hp_before=50)
+           source=damage['source'], source_character_uid=104, target_uid=target_uid, hp_before=50)
     expect(commit, kind='atomic_hp_commit', sequence=sequence + 1, amount=0)
     ledger = commit['proof']['atomic_hp_commit']
     expect(ledger, version=5, complete=True, root_frame_id=cycle, component_omitted=0)
     target, = ledger['targets']
     frame, = ledger['frames']
     component, = ledger['components']
-    expect(target, target_instance=damage['target_instance'], target_uid='302', verified=True,
+    expect(target, target_instance=damage['target_instance'], target_uid=target_uid, verified=True,
            hp_before=50, hp_after=10, total_hp_debit=40, total_hp_heal=0, total_maxhp_rebase=0,
            attributed_hp_debit=40, event_bound_hp_debit=40, unattributed_hp_debit=0, unbound_hp_debit=0)
     expect(frame, frame_id=cycle, parent_frame_id=0, target_index=0, event_sequence=sequence,
-           source=damage['source'], source_character_uid=104, target_uid='302', damage_type=1, hp_loss=40)
+           source=damage['source'], source_character_uid=104, target_uid=target_uid, damage_type=1, hp_loss=40)
     expect(component, version=2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
-           target_cid=damage['target'], source_instance_uid=301)
+           target_cid=damage['target'], source_instance_uid=source_uid)
     expect(component['mitigation'], before=80, after=40)
     expect(component['terminal'], state='alive', finish_sequence=None)
     nominal = component['nominal']
     expect(nominal, method='formula_matched_result', amount=40, cancel_reason=0)
     bits = str(40 << 32)
     expect(nominal['match'], formula_bits=bits, entry_bits=bits, return_bits=bits,
-           source_instance_uid=301, target_uid='302', damage_type=1)
+           source_instance_uid=source_uid, target_uid=target_uid, damage_type=1)
 
 
 SKILL_METHODS = {
@@ -148,14 +154,14 @@ def skill_tickets(mix, first, count):
     return tickets
 
 
-def verify_skill(event, method, sequence, cast):
+def verify_skill(event, method, sequence, cast, source_uid=301):
     name, kind = SKILL_METHODS[method]
     expect(event, kind=kind, sequence=sequence, amount=1, source='char_shared', source_character_uid=104,
            skill_key='owned_skill', skill_id='owned_skill', skill_name='Owned Skill')
     expect(event['proof'], method=name)
     expect(event['native_autochess_scope'], status='available', verified_same_frame=True)
     if method == 'skill_cast':
-        expect(event, skill_reason=0, skill_wait_for_end=False, source_instance_uid=301,
+        expect(event, skill_reason=0, skill_wait_for_end=False, source_instance_uid=source_uid,
                skill_cast_invocation=cast)
     elif method == 'skill_finish':
         expect(event, skill_reason=None)
@@ -257,7 +263,7 @@ def verify_timing(report, counts):
     expect(report, edges=edges)
 
 
-def verify_round_routes(path, mix, scatter=0, buff_pool=0):
+def verify_round_routes(path, mix, scatter=0, buff_pool=0, actor_pool=0):
     """Check the serialized callback recipe independently of the JS generator."""
     names = ('apply', 'output', 'unit', 'buff', 'assign', 'calculate', 'no_event',
              'internal', 'final', 'factory', 'factory', 'hp', 'dirty', 'born', 'recycle', 'layer',
@@ -267,7 +273,7 @@ def verify_round_routes(path, mix, scatter=0, buff_pool=0):
     # Lower-frequency callbacks can have a zero quota in the opening hit.
     totals = {edge: Counter(dict.fromkeys(mix, 0)) for edge in ('entry', 'leave')}
     modifiers, buffs, attacks = [], [], []
-    skill_address = None
+    sources, targets, skill_addresses = [], [], {}
     for cycle, route in enumerate(routes, 1):
         for step in route:
             totals[step['edge']][names[step['hook']]] += 1
@@ -294,7 +300,9 @@ def verify_round_routes(path, mix, scatter=0, buff_pool=0):
                             and opening['hook'] == closing['hook'] and closing['edge'] == 'leave',
                             'invalid skill pair or order')
                     if method == 'skill_cast':
-                        skill_address = skill_address or opening['args'][0]
+                        slot = actor_slot(cycle, mix, actor_pool)
+                        skill_address = skill_addresses.setdefault(slot, opening['args'][0])
+                        require(len(set(skill_addresses.values())) == len(skill_addresses), 'shared skill owner')
                         require(skill_address not in ('0x0', actor, receiver)
                                 and opening['args'] == [skill_address, '0x0', '0x0'], 'unexpected skill object')
                     else:
@@ -305,6 +313,20 @@ def verify_round_routes(path, mix, scatter=0, buff_pool=0):
             entries = [s for s in route if s['edge'] == 'entry']
             modifier, = [s['args'][1] for s in entries if names[s['hook']] == 'apply']
             modifiers.append(modifier)
+            if actor_pool:
+                target, = [s['args'][0] for s in entries if names[s['hook']] == 'apply']
+                source = next(s['args'][1] for s in reversed(entries) if names[s['hook']] == 'calculate')
+                sources.append(source)
+                targets.append(target)
+                for step in entries:
+                    name, args = names[step['hook']], step['args']
+                    if name in ('unit', 'hp', 'dirty', 'apply'):
+                        require(args[0] == target, 'different receiver in one hit')
+                    if name == 'factory':
+                        require(args[-4:-2] == [source, target], 'different factory pair in one hit')
+                hp_writes = [int(w['address'], 16) for s in route for w in s.get('writes', ())
+                             if names[s['hook']] == 'hp']
+                require(hp_writes == [int(target, 16) + 0x40], 'HP write still targets an alias')
             for hook, offset in ((0, 0x48), (9, 0x88)):
                 expected = int(modifier, 16) + offset
                 require(any(int(w['address'], 16) == expected for s in entries if s['hook'] == hook
@@ -322,7 +344,10 @@ def verify_round_routes(path, mix, scatter=0, buff_pool=0):
             attacks.append(next(iter(attacks_in_hit)))
     if scatter:
         all_pages = set()
-        for series, period in ((modifiers, scatter), (buffs, buff_pool or scatter), (attacks, scatter)):
+        rotations = [(modifiers, scatter), (buffs, buff_pool or scatter), (attacks, scatter)]
+        if actor_pool:
+            rotations.extend([(sources, actor_pool), (targets, actor_pool)])
+        for series, period in rotations:
             pages = [int(value, 16) >> 12 for value in series]
             require(len(set(pages[:period])) == period and pages[period:] == pages[:-period],
                     'scattered pages missing or out of order')
@@ -451,11 +476,12 @@ def verify_result(data, options, *, disable_buff_leaf=False):
     offset = casts = 0
     for cycle in ((1, 3) if conflict else range(1, count + 1)):
         try:
+            uid = 301 + 1000 * actor_slot(cycle, mix, options.get('actor_pool'))
             for method in skill_order(mix, cycle):
                 casts += int(method == 'skill_cast')
-                verify_skill(events[offset], method, initial + offset + 1, casts)
+                verify_skill(events[offset], method, initial + offset + 1, casts, uid)
                 offset += 1
-            verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1)
+            verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1, uid)
             offset += 2
         except (IndexError, KeyError, TypeError, ValueError) as error:
             raise ValueError(f'hit {cycle}: {error}') from error
@@ -524,7 +550,8 @@ def run(args, options):
         require(result.returncode == 0, stderr.read_text(encoding='utf-8', errors='replace')[-3000:])
         require(owned.is_file() and owned.stat().st_size > 0, 'missing owned input')
         if options.get('round_mix'):
-            verify_round_routes(owned, options['round_mix'], options.get('scatter', 0), options.get('buff_pool', 0))
+            verify_round_routes(owned, options['round_mix'], options.get('scatter', 0),
+                                options.get('buff_pool', 0), options.get('actor_pool', 0))
         data = json.loads(stdout.read_bytes().splitlines()[-1])
         report = receipt['report'] = data['report']
         if options.get('member_changes'):
@@ -601,6 +628,8 @@ def main():
                         help='rotate N owned Buff, Modifier and attack objects on separate pages')
     parser.add_argument('--buff-pool', type=int, metavar='N',
                         help='rotate more Buff objects independently of the attack pool')
+    parser.add_argument('--actor-pool', type=int, metavar='N',
+                        help='rotate N owned source/target pairs with distinct instance IDs')
     parser.add_argument('--tick-hits', type=Path,
                         help='JSON array of hits per evenly spaced logical tick, including zeros (owned driver only)')
     parser.add_argument('--burst-rate', type=int, default=0, help='temporarily raise the hit rate at --pause-at-ms')
@@ -695,6 +724,10 @@ def main():
         if not args.scatter or not args.scatter < args.buff_pool <= min(2048, mix['buff']):
             parser.error('buff pool requires scatter and a larger rotation of at most 2048 Buffs per cycle')
         options.update(buff_pool=args.buff_pool)
+    if args.actor_pool is not None:
+        if not args.scatter or not 2 <= args.actor_pool <= min(args.scatter, 64) or args.scatter % args.actor_pool:
+            parser.error('actor pool needs 2 to 64 pairs and must divide the modifier pool')
+        options.update(actor_pool=args.actor_pool)
     if args.burst_rate or args.burst_ms:
         first = args.rate * args.pause_at_ms // 1000
         burst = args.burst_rate * args.burst_ms // 1000
