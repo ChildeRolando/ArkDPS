@@ -19,7 +19,14 @@
   <PropertyGroup Condition="'$(ArkDpsNativeHookCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);ARKDPS_NATIVE_HOOK_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(ArkDpsOfficialExperience)' == 'true' and '$(Configuration)' == 'Release'">
+    <ArkExperienceOrigin>https://rolando.top/arkdps/experience/</ArkExperienceOrigin>
+    <ArkExperienceContact>ArkDPS 项目组 · https://github.com/ChildeRolando/ArkDPS/issues</ArkExperienceContact>
+  </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../experience_service/contract.json" LogicalName="ArkDPS.ExperienceContract" />
+    <AssemblyMetadata Include="ExperienceOrigin" Value="$(ArkExperienceOrigin)" />
+    <AssemblyMetadata Include="ExperienceContact" Value="$(ArkExperienceContact)" />
     <EmbeddedResource Include="../../tools/public_releases.json" LogicalName="ArkDPS.PublicReleases" />
     <EmbeddedResource Include="VerificationFixtures/inspector-readings.json" LogicalName="ArkDPS.InspectorReadings" />
     <Resource Include="Assets/LoneTrail/*.png" />

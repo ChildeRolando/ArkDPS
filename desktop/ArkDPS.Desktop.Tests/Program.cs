@@ -70,6 +70,27 @@ internal static class Program
         System.Reflection.Assembly.SetEntryAssembly(null);
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;
         BindPortraitFixture();
+        if (args is ["--experience-receiver-smoke"])
+        {
+            ExperienceTests.PublicReceiver().GetAwaiter().GetResult();
+            return;
+        }
+        if (args is ["--experience-loopback", var port, var folder])
+        {
+            ExperienceTests.Integration(folder, int.Parse(port)).GetAwaiter().GetResult();
+            return;
+        }
+        if (args is ["--experience"])
+        {
+            ExperienceTests.Run();
+            GameFpsSidebarTests.Run();
+            return;
+        }
+        if (args is ["--refresh-budget"])
+        {
+            RefreshBudgetTests.Run();
+            return;
+        }
         if (args is ["--onboarding"])
         {
             OnboardingTests.Run();
@@ -222,6 +243,7 @@ internal static class Program
         GameFpsSidebarTests.Run();
         EventCapturePauseTests.Run();
         RefreshBudgetTests.Run();
+        ExperienceTests.Run();
         DesktopLogTests.Run();
         BridgeStartupTests.Run();
         ReleaseNotesTests.Run();

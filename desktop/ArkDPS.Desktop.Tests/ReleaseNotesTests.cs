@@ -162,6 +162,9 @@ internal static class ReleaseNotesTests
             handler.HoldSidecar = false;
 
             var staged = await updates.StageAsync(target, scratch, null, default);
+            Require(staged.Preparation == "stage_full" &&
+                (await updates.StageAsync(target, scratch, null, default)).Preparation == "stage_cached",
+                "a successful download and reuse of the same package have distinct receipts");
             var latestPublicHistory = withOmissions.PublicReleases.Select(release => release.Version == OmittedRc
                 ? release with { Withdrawn = true } : release).ToArray();
             var binding = UpdateNotesBinding.Create(Installed, staged, latestPublicHistory);

@@ -39,6 +39,8 @@ jobs:
         run: dotnet build desktop/ArkDPS.Desktop/ArkDPS.Desktop.csproj --configuration Release --nologo
       - name: Verify WPF projections and connection guards without desktop input
         run: dotnet run --project desktop/ArkDPS.Desktop.Tests/ArkDPS.Desktop.Tests.csproj --configuration Release --no-launch-profile
+      - name: Verify synthetic journals and experience deletion on loopback
+        run: python tools/verify_experience.py
       - name: Verify WPF source acceptance
         run: python acceptance/verify_wpf.py --output runtime/wpf-source
       - name: Native Windows regression
@@ -57,6 +59,8 @@ jobs:
       - name: Verify native thread identity and capture queue
         run: python -m pytest tests/test_native_lane_thread_identity.py tests/test_native_capture_budget.py tests/test_native_observed_page.py -q
       - name: Build WPF portable package (the only distribution entry)
+        env:
+          ArkDpsOfficialExperience: ${{ github.repository == 'ChildeRolando/ArkDPS' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'true' || 'false' }}
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
       - name: Verify the Windows candidate and its release notes
         run: |

@@ -168,6 +168,8 @@ public partial class MainWindow : Window
 
     private async Task Start()
     {
+        StartExperience();
+        if (quitting || closingRequested) return;
         try
         {
             bridge=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory,
@@ -2038,6 +2040,11 @@ public partial class MainWindow : Window
             else code=await cleanup;
         }
         catch(Exception ex){code=1;WriteQuitLog("退出流程异常："+ex);}
+        if (experience != null)
+        {
+            try { await experience.Finish(App.StateDirectory, DesktopLog.RunId, code == 0 && bridge != null, forUpdate); }
+            catch (Exception) { /* Optional diagnostics never change the shutdown result. */ }
+        }
         WriteQuitLog($"event=desktop_shutdown code={code}");
         System.Windows.Application.Current.Shutdown(code);
     }
