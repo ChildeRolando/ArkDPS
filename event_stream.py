@@ -25,11 +25,18 @@ def copy_event_record(record, memo=None):
 
 
 def _copy_record_value(value, memo):
-    if type(value) is not dict:
+    kind = type(value)
+    if kind is not dict and kind is not list:
         return deepcopy(value, memo)
     identity = id(value)
     if identity in memo:
         return memo[identity]
+    if kind is list:
+        result = []
+        memo[identity] = result
+        for item in value:
+            result.append(item if type(item) in _RECORD_SCALARS else _copy_record_value(item, memo))
+        return result
     result = {}
     memo[identity] = result
     for key, item in value.items():

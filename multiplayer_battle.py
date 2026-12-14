@@ -1542,7 +1542,7 @@ class MultiplayerBattleStatistics:
                     row['observed_skill_coverage'] = player.observed_skill_time[owner] / covered
             ledgers.append(dict(cid=entry.cid, source_character_uid=entry.unique_id,
                                 unique_id=entry.unique_id, uid=entry.unique_id, actor_uid=entry.unique_id,
-                                name=name, owner_id=owner, ledger=deepcopy(lane)))
+                                name=name, owner_id=owner, ledger=copy_event_record(lane)))
             if self._native_mode:
                 ledgers[-1]['player_uid'] = side
                 row['player_uid'] = side

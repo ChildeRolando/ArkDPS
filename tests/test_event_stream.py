@@ -22,6 +22,26 @@ def test_receipt_copy_detaches_a_shared_history_without_splitting_its_proofs():
     assert proof['amounts'] == [75]
 
 
+def test_list_receipts_keep_aliases_cycles_types_and_custom_copy_policy():
+    class OwnedList(list):
+        def __deepcopy__(self, memo):
+            return OwnedList(['custom'])
+
+    shared = [{'flags': [False, 0, 0.0, None, '0']}, OwnedList(['input'])]
+    record = {'left': shared, 'right': shared, 'tuple': (shared,)}
+    shared.append(record)
+    memo = {}
+    detached = copy_event_record(record, memo)
+    assert detached is not record
+    assert detached['left'] is detached['right'] is detached['tuple'][0] is deepcopy(shared, memo)
+    assert detached['left'] is not shared and detached['left'][2] is detached
+    assert type(detached['left'][1]) is OwnedList and detached['left'][1] == ['custom']
+    flags = detached['left'][0]['flags']
+    assert list(map(type, flags)) == [bool, int, float, type(None), str]
+    flags[0] = True
+    assert shared[0]['flags'][0] is False
+
+
 def stream():
     stats = Statistics('battle', 30, event_coverage=True)
     stats.register_source('a', 'host')
