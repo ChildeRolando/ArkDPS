@@ -53,6 +53,11 @@ def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
     text=engine_bundle(count=1,source_root=source_root,light=True).split('\n__ownedSetCallbacks(setter,sourcePrefix,')[0]
     if options.get('atomic_pressure'):
         text = _atomic_pressure_world(text, source_reference=options.get('source_reference', False))
+        if (options.get('round_mix') or {}).get('skill_start'):
+            marker = 'shieldExecute:true,researchHpReference:false,nativeSourceCallbacks:true,'
+            if text.count(marker) != 1:
+                raise ValueError('Missing owned skill cast setup')
+            text = text.replace(marker, 'skillCastState:true,' + marker)
     # The HP helper carries diagnostic counters/timers. Ordinary mixed gates
     # must execute the real callbacks without those measurement wrappers.
     skipped=['if(true){const originalNativeCall=','if(true){const originalArguments=']
@@ -101,6 +106,21 @@ if(mix?.recycle){
  hookIds.push(15,16,17);
  hooks.push(f.callback('Born',f.bObject),f.callback('OnRecycle',f.bObject),
   f.callback('_UpdatePlayerSideAndMapLayer',f.enemyClass));
+}
+if(mix?.skill_start){
+ hookIds.push(18,19,20,21);
+ hooks.push(f.callback('OnSkillStart',f.character),f.callback('OnSkillFinish',f.character),
+  f.callback('OnSkillCastSucceed',f.character),f.callback('OnCastFinish',f.basicSkill));
+}
+const activeSkill=mix?.skill_start?f.alloc():null;
+if(activeSkill){
+ const info=f.alloc();
+ f.write(activeSkill,f.basicSkill);f.write(info,f.skillData);
+ f.write(demandSource.add(0x3c8),activeSkill);f.write(activeSkill.add(0xa8),demandSource);
+ f.write(activeSkill.add(0xb0),info);f.write(activeSkill.add(0x98),0);
+ for(const [offset,value] of [[0x50,'owned_skill'],[0x18,'owned_skill'],[0x10,'Owned Skill']]){
+  const label=f.managedString(value);f.write(label,f.ptr(meta.string_class));f.write(info.add(offset),label);
+ }
 }
 const addresses=hooks.map((_,i)=>hookIds[i]===11||hookIds[i]===12?meta.factory_addresses[hookIds[i]-11]:'0x'+(0x9100+i*16).toString(16));
 for(let i=0;i<hooks.length;i++){if(hookIds[i]!==13){f.context.demandHook=hooks[i];f.context.demandAddress=f.ptr(addresses[i]);f.vm.runInContext('prepareNativeCaptureHook(demandAddress,demandHook)',f.context);}assertion(hooks[i].arkdpsCaptureContract.complete,'mixed actual contract incomplete '+i);}
@@ -160,6 +180,10 @@ if(OPTIONS_OBJECT.atomic_pressure){
     // both capture edges without synthesizing a spawn, finish or HP event.
     for(const [hook,rate] of [[15,mix.born],[16,mix.recycle],[17,mix.layer]])
      for(let j=0;j<quota(rate);j++)route.push(en(hook,[demandTarget]),lv(hook));
+   }
+   if(mix.skill_start){
+    for(const [hook,rate] of [[18,mix.skill_start],[20,mix.skill_success],[19,mix.skill_finish],[21,mix.skill_cast]])
+     for(let j=0;j<quota(rate);j++)route.push(en(hook,hook===21?[activeSkill,f.ptr(0),f.ptr(0)]:[demandSource]),lv(hook));
    }
    for(let j=1;j<quota(mix.hp);j++)route.push(en(13,[demandTarget]),lv(13));
    // Non-MaxHP notifications do not manufacture a health adjustment.
@@ -313,7 +337,11 @@ for(const event of shield){assertion.equal(event.amount,10);assertion.equal(even
 const commitCount=OPTIONS_OBJECT.atomic_pressure?expected.damage:0;
 if(OPTIONS_OBJECT.atomic_pressure){
  assertion.equal(outcome.events.filter(e=>e.kind==='atomic_hp_commit').length,commitCount);
- assertion.equal(outcome.events.length,damage.length+commitCount);
+ const skillCount=mix?.skill_start?['skill_start','skill_success','skill_finish','skill_cast'].reduce(
+  (n,k)=>n+Math.floor(OPTIONS_OBJECT.count*mix[k]/mix.apply),0):0;
+ assertion.equal(outcome.events.filter(e=>e.kind==='skill_start'||e.kind==='skill_end').length,skillCount);
+ assertion.equal(outcome.events.length,damage.length+commitCount+skillCount);
+ if(skillCount)assertion.equal(f.vm.runInContext('skillUnknown',f.context),false);
 }
 const extraFactories=mix?expected.damage:0;
 assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories+(sourceConflict?1:0));assertion.equal(outcome.mitigation.emitted,expected.damage+commitCount);assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);

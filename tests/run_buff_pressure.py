@@ -118,6 +118,49 @@ def verify_hit(damage, commit, cycle, sequence):
            source_instance_uid=301, target_uid='302', damage_type=1)
 
 
+SKILL_METHODS = {
+    'skill_start': ('Character.OnSkillStart', 'skill_start'),
+    'skill_success': ('Character.OnSkillCastSucceed', 'skill_start'),
+    'skill_finish': ('Character.OnSkillFinish', 'skill_end'),
+    'skill_cast': ('BasicSkill.OnCastFinish', 'skill_end'),
+}
+
+
+def skill_order(mix, cycle):
+    if not mix or not mix.get('skill_start'):
+        return []
+    now, previous = round_counts(mix, cycle), round_counts(mix, cycle - 1)
+    return [key for key in SKILL_METHODS for _ in range(now[key] - previous[key])]
+
+
+def skill_tickets(mix, first, count):
+    """Exact leave tickets, including cuts inside a hit's skill prelude."""
+    if not mix or not mix.get('skill_start'):
+        return []
+    tickets = []
+    before = round_counts(mix, 0)
+    for cycle in range(1, count + 1):
+        after = round_counts(mix, cycle)
+        life = sum(after[k] - before[k] for k in ('born', 'recycle', 'layer'))
+        start = first + 2 * (sum(before.values()) + life)
+        tickets.extend(start + 2 * (i + 1) for i, _ in enumerate(skill_order(mix, cycle)))
+        before = after
+    return tickets
+
+
+def verify_skill(event, method, sequence, cast):
+    name, kind = SKILL_METHODS[method]
+    expect(event, kind=kind, sequence=sequence, amount=1, source='char_shared', source_character_uid=104,
+           skill_key='owned_skill', skill_id='owned_skill', skill_name='Owned Skill')
+    expect(event['proof'], method=name)
+    expect(event['native_autochess_scope'], status='available', verified_same_frame=True)
+    if method == 'skill_cast':
+        expect(event, skill_reason=0, skill_wait_for_end=False, source_instance_uid=301,
+               skill_cast_invocation=cast)
+    elif method == 'skill_finish':
+        expect(event, skill_reason=None)
+
+
 def round_counts(mix, cycles):
     return {name: cycles * rate // mix['apply'] for name, rate in mix.items()}
 
@@ -142,7 +185,7 @@ def verify_callback_state(data, counts, disable_buff_leaf):
     # Born advances epoch once. Only the nested HP writer increments it per
     # hit. Empty HP roots, non-MaxHP dirty, Internal and GetFinal do not.
     barriers = ('apply', 'unit', 'output', 'buff', 'calculate', 'no_event', 'factory')
-    delta = counts['apply'] + sum(counts.get(name, 0) for name in barriers)
+    delta = counts['apply'] + sum(counts.get(name, 0) for name in (*barriers, *SKILL_METHODS))
     for when, epoch, sequence, opened in (
             ('before', 1, data['initial_sequence'], 0),
             ('after', 1 + delta, outcome['sequence'], min(windows, 1_000_000))):
@@ -163,7 +206,8 @@ def verify_timing(report, counts):
              'BattleFormula.CalculateDamage': 'calculate', 'BattleFormula.CalculateDamageInternal': 'internal',
              'BattleFormula.CalculateDamageNoEvent': 'no_event', 'Modifier.NewDamageModifierAfterCalculate': 'factory',
              'Enemy.Born': 'born', 'BObject.OnRecycle': 'recycle',
-             'Enemy._UpdatePlayerSideAndMapLayer': 'layer'}
+             'Enemy._UpdatePlayerSideAndMapLayer': 'layer',
+             **{method: name for name, (method, _) in SKILL_METHODS.items()}}
     timing = report['callback_timing']
     require(timing['qpc_frequency'] > 0 and timing['total_ticks'] > 0, 'empty callback timing')
     phases = {'entry': Counter(), 'leave': Counter()}
@@ -184,12 +228,14 @@ def verify_timing(report, counts):
 def verify_round_routes(path, mix, scatter=0):
     """Check the serialized callback recipe independently of the JS generator."""
     names = ('apply', 'output', 'unit', 'buff', 'assign', 'calculate', 'no_event',
-             'internal', 'final', 'factory', 'factory', 'hp', 'dirty', 'born', 'recycle', 'layer')
+             'internal', 'final', 'factory', 'factory', 'hp', 'dirty', 'born', 'recycle', 'layer',
+             'skill_start', 'skill_finish', 'skill_success', 'skill_cast')
     routes = json.loads(path.read_bytes())['routes']
     require(len(routes) == mix['apply'], 'incomplete load cycle')
     # Lower-frequency callbacks can have a zero quota in the opening hit.
     totals = {edge: Counter(dict.fromkeys(mix, 0)) for edge in ('entry', 'leave')}
     modifiers, buffs, attacks = [], [], []
+    skill_address = None
     for cycle, route in enumerate(routes, 1):
         for step in route:
             totals[step['edge']][names[step['hook']]] += 1
@@ -206,6 +252,23 @@ def verify_round_routes(path, mix, scatter=0):
                         'lifecycle must be an independent pair on the owned target')
                 i += 2
             require(not any(names[s['hook']] in life for s in route[i:]), 'nested lifecycle control')
+            if mix.get('skill_start'):
+                # The final calculation in each route leads to this hit.
+                actor = next(s['args'][1] for s in reversed(route)
+                             if names[s['hook']] == 'calculate' and s['edge'] == 'entry')
+                for method in skill_order(mix, cycle):
+                    opening, closing = route[i:i + 2]
+                    require(names[opening['hook']] == method and opening['edge'] == 'entry'
+                            and opening['hook'] == closing['hook'] and closing['edge'] == 'leave',
+                            'invalid skill pair or order')
+                    if method == 'skill_cast':
+                        skill_address = skill_address or opening['args'][0]
+                        require(skill_address not in ('0x0', actor, receiver)
+                                and opening['args'] == [skill_address, '0x0', '0x0'], 'unexpected skill object')
+                    else:
+                        require(opening['args'] == [actor], 'unexpected skill actor')
+                    i += 2
+                require(not any(names[s['hook']] in SKILL_METHODS for s in route[i:]), 'nested skill control')
         if scatter:
             entries = [s for s in route if s['edge'] == 'entry']
             modifier, = [s['args'][1] for s in entries if names[s['hook']] == 'apply']
@@ -248,6 +311,9 @@ def verify_result(data, options, *, disable_buff_leaf=False):
     counts = callback_counts(options, count)
     edges = 2 * sum(counts.values())
     last = report['first_ticket'] + edges
+    mix = options.get('round_mix')
+    skills = skill_tickets(mix, report['first_ticket'], count)
+    require(len(skills) == sum(counts.get(key, 0) for key in SKILL_METHODS), 'wrong skill ticket count')
     empty = 2 * (counts['hp'] - count)
     if options.get('worker_marks'):
         # In this mode any eligible root leave can carry the publication.
@@ -262,7 +328,7 @@ def verify_result(data, options, *, disable_buff_leaf=False):
                 for i in range(1, count + 1)]
     expect(report, actual_callbacks=True, failure=0, fatal='', producer_error='',
            cycles=count, edges=edges, planned_hp_edges=empty,
-           raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * emitted,
+           raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * emitted + len(skills),
            publication_ticks=(count - 1) // every + 1, consumed_bytes=report['captured_bytes'])
     require(report['captured_bytes'] > 0, 'no queue traffic')
     if options.get('burst_rate'):
@@ -305,16 +371,19 @@ def verify_result(data, options, *, disable_buff_leaf=False):
             require(0 <= mark['cold_attempts'] <= mark['attempts'], 'bad sampling counters')
             require(report['first_ticket'] < mark['ticket'] <= last and initial <= mark['sequence'] <= report['sequence'],
                     'publication outside submitted range')
-            expect(mark, sequence=initial + 2 * bisect_right(ends, mark['ticket']))
+            expect(mark, sequence=initial + 2 * bisect_right(ends, mark['ticket'])
+                   + bisect_right(skills, mark['ticket']))
         else:
             prefix = 2 * sum(callback_counts(options, cycle).values())
-            expect(mark, ticket=report['first_ticket'] + prefix, sequence=initial + 2 * (emitted if conflict else cycle))
+            ticket = report['first_ticket'] + prefix
+            expect(mark, ticket=ticket, sequence=initial + 2 * (emitted if conflict else cycle)
+                   + bisect_right(skills, ticket))
         require(observed <= mark['requested_ms'] <= mark['observed_ms'] <= report['elapsed_ms'],
                 'overlapping or unordered publications')
         previous, observed = cycle, mark['observed_ms']
     require(previous == count and marks[0]['cycle'] == every, 'opening or closing publication missing')
     if options.get('worker_marks'):
-        expect(marks[-1], ticket=last, sequence=initial + 2 * count)
+        expect(marks[-1], ticket=last, sequence=initial + 2 * count + len(skills))
         every_cold = options.get('cold_every', 0)
         require(len(set(m['journal_token'] for m in marks)) == len(marks), 'reused publication token')
         for i, m in enumerate(marks, 1):
@@ -340,18 +409,24 @@ def verify_result(data, options, *, disable_buff_leaf=False):
                factory_candidates=count, factory_emitted=0, factory_ambiguous=0,
                apply_missing_candidate=0, apply_ambiguous_candidate=0, unpaired_damage=0)
     events = outcome['events']
-    require(len(events) == emitted * 2, 'one settlement and one commit required per verified hit')
+    require(len(events) == emitted * 2 + len(skills), 'unexpected settlement, commit or skill count')
     if conflict:
         expect(outcome['damage'], enemy_damage_unknown=True)
         reason = ('atomic HP debit lacks a frame or canonical event' if conflict == 'apply-entry'
                   else 'modifier source changed during settlement')
         expect(outcome['damage']['damage_settlement_first_issue'], sequence=initial + 2, reason=reason)
-    for offset in range(0, len(events), 2):
-        cycle = (1, 3)[offset // 2] if conflict else offset // 2 + 1
+    offset = casts = 0
+    for cycle in ((1, 3) if conflict else range(1, count + 1)):
         try:
+            for method in skill_order(mix, cycle):
+                casts += int(method == 'skill_cast')
+                verify_skill(events[offset], method, initial + offset + 1, casts)
+                offset += 1
             verify_hit(events[offset], events[offset + 1], cycle, initial + offset + 1)
-        except (KeyError, TypeError, ValueError) as error:
+            offset += 2
+        except (IndexError, KeyError, TypeError, ValueError) as error:
             raise ValueError(f'hit {cycle}: {error}') from error
+    require(offset == len(events), 'unverified events after final hit')
     return hashlib.sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
 
 
@@ -480,6 +555,8 @@ def main():
                         help='use the production fresh mark loop at paced deadlines and verify delivery')
     parser.add_argument('--cold-every', type=int, default=0,
                         help='require cold recovery on every Nth worker request in the owned world')
+    parser.add_argument('--skill-pressure', action='store_true',
+                        help='include real owned skill events before damage in the lifecycle workload')
     parser.add_argument('--lifecycle-pressure', action='store_true',
                         help='cost of already-born and idle lifecycle edges at dev.43 R14/15 rates')
     parser.add_argument('--member-changes', action='store_true',
@@ -507,6 +584,13 @@ def main():
         # This extends the producer recipe, not a model of enemy turnover.
         born, recycle = (61, 86) if args.dev43_r14 else (82, 97)
         mix = dict(mix, born=born, recycle=recycle, layer=10)
+    if args.skill_pressure:
+        if not args.lifecycle_pressure:
+            parser.error('skill pressure also needs --lifecycle-pressure')
+        # Rounded means of sampled entries and returns. A synthetic schedule
+        # on one owner, not evidence of the actual game order or concurrency.
+        rates = (12, 10, 16, 8) if args.dev43_r14 else (7, 4, 8, 10)
+        mix = dict(mix, **dict(zip(SKILL_METHODS, rates, strict=True)))
     if mix and (args.buff_pairs is not None or args.hp_padding is not None):
         parser.error('a round profile schedules its own Buff and HP pairs')
     if args.source_conflict:

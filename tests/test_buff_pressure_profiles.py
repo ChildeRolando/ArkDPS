@@ -34,6 +34,39 @@ def test_lifecycle_pressure_adds_edges_only_to_selected_mix(monkeypatch, profile
     assert plain['round_mix'] == counts
 
 
+@pytest.mark.parametrize('profile, rates', [
+    ('--dev43-r14', (12, 10, 16, 8)), ('--dev43-r15', (7, 4, 8, 10)),
+])
+def test_owned_skill_load_and_publication_cuts(monkeypatch, profile, rates):
+    opts = parse(monkeypatch, [profile, '--source-reference', '--lifecycle-pressure', '--skill-pressure'])
+    mix = opts['round_mix']
+    assert tuple(mix[k] for k in pressure.SKILL_METHODS) == rates
+    cuts = pressure.skill_tickets(mix, 7, 2 * opts['rate'])
+    assert len(cuts) == 2 * sum(rates)
+    assert cuts == sorted(set(cuts))
+    # Two hits. One lifecycle pair and two different skill events precede
+    # the final settlement. The opening offset is nonzero.
+    example = dict(apply=2, born=1, recycle=0, layer=0, skill_start=1,
+                   skill_finish=0, skill_success=0, skill_cast=1)
+    assert pressure.skill_order(example, 1) == []
+    assert pressure.skill_order(example, 2) == ['skill_start', 'skill_cast']
+    assert pressure.skill_tickets(example, 7, 2) == [13, 15]
+
+
+def test_skill_proof_rejects_different_actor_or_cast():
+    event = dict(source='char_shared', source_character_uid=104, sequence=6, amount=1,
+                 skill_key='owned_skill', skill_id='owned_skill', skill_name='Owned Skill',
+                 kind='skill_end', source_instance_uid=301, skill_cast_invocation=2,
+                 skill_reason=0, skill_wait_for_end=False, proof=dict(method='BasicSkill.OnCastFinish'),
+                 native_autochess_scope=dict(status='available', verified_same_frame=True))
+    pressure.verify_skill(event, 'skill_cast', 6, 2)
+    for field, wrong in [('skill_cast_invocation', 1), ('sequence', 7), ('source_instance_uid', 105),
+                         ('skill_wait_for_end', 0), ('source_character_uid', 105),
+                         ('proof', dict(method='Character.OnSkillFinish'))]:
+        with pytest.raises(ValueError):
+            pressure.verify_skill(dict(event, **{field: wrong}), 'skill_cast', 6, 2)
+
+
 def test_independent_lifecycle_pair_is_checked(tmp_path):
     mix = {'apply': 1, 'born': 1, 'recycle': 1, 'layer': 1}
     path = tmp_path / 'owned-input.json'
@@ -53,6 +86,7 @@ def test_independent_lifecycle_pair_is_checked(tmp_path):
 
 @pytest.mark.parametrize('extra', [
     ['--lifecycle-pressure'], ['--dev43-r14', '--lifecycle-pressure'],
+    ['--dev43-r15', '--source-reference', '--skill-pressure'],
     ['--dev40-peak', '--source-reference', '--lifecycle-pressure'],
     ['--scatter', '2'], ['--dev43-r14', '--scatter', '32'],
     ['--dev43-r14', '--source-reference', '--scatter', '1'],
