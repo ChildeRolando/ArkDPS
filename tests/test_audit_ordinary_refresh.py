@@ -41,6 +41,80 @@ def fixture():
             ('worker_stopped', dict(pending_history_count=0, cleanup_ok=True))]
 
 
+def with_wakes():
+    rows = fixture()
+    batch = rows[7][1]
+    batch['version'] = 2
+    for row in batch['attempts']:
+        row.update(offered_opening=False, retry_wait=None)
+    batch['attempts'][0]['retry_wait'] = dict(start=1.211, target=1.225, due=1.225,
+                                               woke=1.2254, checked=1.226)
+    rows[2][1]['retry_target_ms'] = 25
+    return rows
+
+
+def test_wake_and_next_attempt_are_different_clocks():
+    result = analyze(with_wakes())
+    assert result['complete']
+    detail = result['double_speed']
+    assert detail['wait_trace_pairs'] == 1 and detail['offered_openings'] == 0
+    paced = detail['waits']['paced']
+    assert paced['outcomes'] == {'admitted': 1}
+    assert paced['wake_minus_due_ms']['p95'] == pytest.approx(.4)
+    assert paced['check_after_wake_ms']['p95'] == pytest.approx(.6)
+    assert detail['wake_minus_due_ms']['p95'] == 1  # Existing per-mark measure.
+
+
+@pytest.mark.parametrize('start,woke,checked,outcome', [
+    (1.237, 1.245, 1.246, 'due_after_budget'),
+    (1.211, 1.243, 1.244, 'expired_at_wake'),
+    (1.211, 1.237, 1.241, 'expired_at_check'),
+    (1.211, 1.221, None, 'interrupted'),
+])
+def test_wait_without_a_new_mark_is_retained(start, woke, checked, outcome):
+    rows = with_wakes()
+    attempts = rows[7][1]['attempts']
+    attempts.pop(1)
+    attempts[0]['retry_wait'] = dict(start=start, target=None, due=start+.005, woke=woke, checked=checked)
+    del rows[2:4]
+    result = analyze(rows)
+    assert result['complete'] == (outcome != 'interrupted')
+    detail = result['double_speed']
+    assert detail['waits']['rest']['outcomes'] == {outcome: 1}
+    assert detail['paced_ms']['count'] == 0 and detail['marks'] == 3
+
+
+def test_reused_opening_can_admit_a_retry_without_fresh_rpc():
+    rows = with_wakes()
+    rows[7][1]['attempts'][1]['offered_opening'] = True
+    rows.pop(2)
+    result = analyze(rows)
+    detail = result['double_speed']
+    assert result['complete'] and detail['offered_openings'] == 1
+    assert detail['waits']['paced']['outcomes'] == {'admitted': 1}
+    assert detail['paced_ms']['count'] == 0
+
+
+@pytest.mark.parametrize('fault', ['missing', 'due', 'admission', 'target', 'mark', 'backwards'])
+def test_uncertain_or_changed_wait_is_rejected(fault):
+    rows = with_wakes()
+    attempt = rows[7][1]['attempts'][0]
+    if fault == 'missing':
+        del attempt['retry_wait']
+    elif fault == 'due':
+        attempt['retry_wait']['due'] = 1.211
+    elif fault == 'admission':
+        attempt['retry_wait']['checked'] = 1.2259
+    elif fault == 'target':
+        attempt['retry_wait']['target'] = 1.25
+    elif fault == 'mark':
+        rows[2][1]['retry_target_ms'] = 25.01
+    elif fault == 'backwards':
+        attempt['retry_wait']['woke'] = 1.2
+    with pytest.raises(ValueError):
+        analyze(rows)
+
+
 def test_attempts_and_accepted_intervals_have_independent_denominators():
     data = analyze(fixture())
     assert data['complete'] and data['fresh_within_2s']

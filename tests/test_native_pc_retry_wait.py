@@ -269,13 +269,23 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
             for record in map(json.loads, path.read_text('utf8').splitlines())]
     timings = [record['data'] for record in logs if record['kind'] == 'native_hook_request_timing']
     traces = [record['data'] for record in logs if record['kind'] == 'native_sample_attempts']
-    assert all(t['version'] == 1 and t['dropped'] == 0 for t in traces)
+    assert all(t['version'] == 2 and t['dropped'] == 0 for t in traces)
     attempts = [row for trace in traces for row in trace['attempts']]
     assert [row['start'] for row in attempts] == starts[1:]
     assert [row['attempt'] for row in attempts] == [1, 1, 1 if oversleep >= .04 else 2]
     assert [row['outcome'] for row in attempts] == [
         'sample', 'native_clock_busy' if stage == 'clock' else 'event_barrier_busy', 'sample']
     assert attempts[-2]['previous'] == attempts[-1]['previous']
+    assert attempts[0]['retry_wait'] is None and attempts[-1]['retry_wait'] is None
+    wait = attempts[-2]['retry_wait']
+    assert wait['target'] == pytest.approx(starts[2] + spacing)
+    assert wait['due'] == pytest.approx(starts[2] + due)
+    assert wait['woke'] >= wait['start'] >= attempts[-2]['finish']
+    assert wait['woke'] <= wait['checked'] <= starts[3]
+    if oversleep >= .04:
+        assert wait['checked'] - starts[2] >= .04 and wait['checked'] < starts[3]
+    else:
+        assert wait['checked'] == starts[3]
     assert (attempts[-2]['burst'] == attempts[-1]['burst']) == (oversleep < .04)
     if stage == 'clock':
         assert attempts[-2]['native_window']['clock'] == 1

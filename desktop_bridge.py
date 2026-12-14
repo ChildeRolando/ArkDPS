@@ -2716,7 +2716,8 @@ class CollectionWorker:
                         dropped_attempts += 1
                         return
                     row = dict(burst=clock_burst[1], attempt=clock_burst[2], start=read_perf,
-                               finish=finished_perf, previous=consume_sequence, outcome=outcome)
+                               finish=finished_perf, previous=consume_sequence, outcome=outcome,
+                               offered_opening=offered_opening, retry_wait=None)
                     if isinstance(failure, BarrierBusy):
                         detail = getattr(failure, 'window_failure', None)
                         stage = detail.get('stage') if isinstance(detail, dict) else None
@@ -2725,6 +2726,7 @@ class CollectionWorker:
                     if window:
                         row['native_window'] = window
                     pending_attempts.append(row)
+                    return row
 
                 def enqueue_capture_health(value):
                     backend = 'disabled'
@@ -2750,7 +2752,7 @@ class CollectionWorker:
                     pending_performance.clear()
                     if pending_attempts:
                         try:
-                            journal.write('native_sample_attempts', dict(version=1,
+                            journal.write('native_sample_attempts', dict(version=2,
                                 attempts=list(pending_attempts), dropped=dropped_attempts))
                         except Exception:
                             pass  # Never fail delivery on optional timing evidence.
@@ -2839,10 +2841,11 @@ class CollectionWorker:
                             self.events.put(('warning', '事件端点：' + detail))
                         return ok, detail
 
-                    retry_plan = None
+                    retry_plan = wait_trace = None
                     while not self.stop.is_set():
                         held, opening_retry = opening_retry, None
                         scheduled, retry_plan, retry_timing = retry_plan, None, None
+                        previous_wait, wait_trace, rejected_attempt = wait_trace, None, None
                         next_live_read = None
                         clock_retry_delay = None
                         retry_at = None
@@ -3041,6 +3044,8 @@ class CollectionWorker:
                                     and all(left is right for left, right in zip(owner[1:], clock_burst[0][1:])))
                                 read_perf = time.perf_counter()
                                 if same_owner:
+                                    if previous_wait is not None:
+                                        previous_wait['checked'] = read_perf
                                     if read_perf - clock_burst[1] >= NATIVE_BUSY_BUDGET:
                                         clock_burst = None
                                         self.stop.wait(COLLECTION_PERIOD)
@@ -3056,6 +3061,7 @@ class CollectionWorker:
                             sampling_observation = None
                             clock_point = (_ordinary_clock_point(getattr(sessions, 'latest_sample', None))
                                            if clock_retry and native_clock_owner is not None else None)
+                            offered_opening = False
                             trace_attempt = (clock_point is not None and self.debug_mode
                                              and self._performance_enabled.is_set())
                             try:
@@ -3067,6 +3073,7 @@ class CollectionWorker:
                                         and all(a is b for a, b in zip(owner[1:], held[0][1:]))
                                         and sessions.sequence == held[1] and sessions.state == 'playing'
                                         and time.perf_counter() <= held[2]):
+                                    offered_opening = True
                                     with feed.retry_guarded_opening(held[3]):
                                         sample = self.session.read()
                                 else:
@@ -3166,7 +3173,8 @@ class CollectionWorker:
                                 window = (sanitize_native_window(getattr(exc.__cause__, 'native_window', None))
                                           if isinstance(exc.__cause__, NativeClockBusy) else None)
                                 if trace_attempt:
-                                    remember_attempt(code, finished_perf, failure=exc.__cause__, window=window)
+                                    rejected_attempt = remember_attempt(
+                                        code, finished_perf, failure=exc.__cause__, window=window)
                                 capture_health.observe(now=finished, started=started,
                                     generation=sessions.generation, active=active, code=code, native_window=window)
                                 if lifecycle == 'playing' or isinstance(exc, MappingRetry):
@@ -3278,7 +3286,17 @@ class CollectionWorker:
                             retry_plan = (read_perf, retry_at, now_perf + delay)
                             _wait_for_native_retry(self.stop, delay)
                         else:
+                            if clock_retry_delay is not None and rejected_attempt is not None:
+                                now_perf = time.perf_counter()
                             self.stop.wait(delay)
+                        if clock_retry_delay is not None and rejected_attempt is not None:
+                            # A late wake may never send another mark, and an
+                            # offered opening can avoid a new fresh RPC entirely.
+                            # Keep the wait with its rejection until the burst
+                            # flush. No clock read or I/O on ordinary success.
+                            wait_trace = rejected_attempt['retry_wait'] = dict(
+                                start=now_perf, target=retry_at, due=now_perf + delay,
+                                woke=time.perf_counter(), checked=None)
                 finally:
                     # Session shutdown writes final audit records; keep its sink open.
                     # A transient cleanup failure gets one retry before the sink closes.

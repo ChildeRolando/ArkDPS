@@ -53,10 +53,58 @@ def _records(directory, manifest):
         manifest['parts'][path.name] = digest.hexdigest()
 
 
+def _inspect_waits(trace, waits):
+    """Record the wait even when no fresh RPC follows it."""
+    for pos, row in enumerate(trace):
+        if 'retry_wait' not in row:  # Version 1 has only per-mark timings.
+            continue
+        following = trace[pos + 1] if pos + 1 < len(trace) else None
+        retried = following is not None and following['attempt'] > 1
+        wait = row['retry_wait']
+        if wait is None:
+            _check(not retried, 'retry without a recorded wait')
+            continue
+        _check(following and row['attempt'] < 3 and row['outcome'] != 'sample', 'orphan wait')
+        start, due, woke = (_number(wait[k]) for k in ('start', 'due', 'woke'))
+        target = wait['target']
+        if target is not None:
+            _check(row['start'] < _number(target) < row['burst'] + .040, 'retry target outside burst')
+        _check(row['finish'] <= start <= woke <= following['start'] and
+               abs(due - max(start + .005, target or 0)) <= 1e-6, 'invalid retry deadline')
+        check = wait['checked']
+        if check is None:
+            _check(not retried, 'unchecked retry')
+            outcome = 'interrupted'
+        else:
+            _check(woke <= _number(check) <= following['start'], 'invalid admission clock')
+            if check - row['burst'] < .040:
+                _check(retried and check == following['start'], 'unmatched admitted retry')
+                outcome = 'admitted'
+            else:
+                _check(not retried, 'admitted expired retry')
+                if due - row['burst'] >= .040:
+                    outcome = 'due_after_budget'
+                elif woke - row['burst'] >= .040:
+                    outcome = 'expired_at_wake'
+                else:
+                    outcome = 'expired_at_check'
+        waits['paced' if target is not None else 'rest'].append((outcome, wait))
+
+
+def _summarize_waits(rows):
+    return dict(count=len(rows), outcomes=Counter(k for k, _ in rows),
+                scheduled_ms=_describe(1000 * (r['due'] - r['start']) for _, r in rows),
+                wake_minus_due_ms=_describe(1000 * (r['woke'] - r['due']) for _, r in rows),
+                check_after_wake_ms=_describe(1000 * (r['checked'] - r['woke'])
+                                              for _, r in rows if r['checked'] is not None))
+
+
 def _details(pairs, attempts):
     outcomes, stages, shape = Counter(), Counter(), Counter()
     elapsed, late, spans, transport, clocks = [], [], [], [], []
     groups = failed = matched = named = marks = incomplete = 0
+    waits = {'paced': [], 'rest': []}
+    offered = wait_traces = 0
     errors = Counter()
     for sample, following in pairs:
         requests = following['marks']
@@ -70,6 +118,10 @@ def _details(pairs, attempts):
         trace = attempts[sample['sequence']]
         if [a['outcome'] == 'sample' for a in trace] != [False] * (len(trace) - 1) + [True]:
             continue
+        _inspect_waits(trace, waits)
+        if all('retry_wait' in row for row in trace):
+            wait_traces += 1
+            offered += sum(row['offered_opening'] for row in trace)
         offset = 0
         previous = None
         bursts = 0
@@ -99,8 +151,15 @@ def _details(pairs, attempts):
                     delta = _number(r['retry_elapsed_ms'])
                     _check(index > 1 and r.get('sampling') == 'fresh'
                            and abs((start - previous['start']) * 1000 - delta) <= .001, 'unbound retry')
+                    due = _number(r['retry_due_ms'])
+                    if 'retry_wait' in previous:
+                        wait = previous['retry_wait']
+                        _check(wait and wait['target'] is not None and
+                               abs((wait['due'] - previous['start']) * 1000 - due) <= .001 and
+                               abs((wait['target'] - previous['start']) * 1000
+                                   - _number(r['retry_target_ms'])) <= .001, 'mark schedule changed')
                     elapsed.append(delta)
-                    late.append(delta - _number(r['retry_due_ms']))
+                    late.append(delta - due)
             outcome = row['outcome']
             if outcome == 'sample' and (not phases or phases[-1] != 'confirm'
                                         or batch[-1]['outcome'] != 'success'):
@@ -125,6 +184,8 @@ def _details(pairs, attempts):
                 marks_per_second=marks / seconds if seconds else None,
                 samples_per_second=len(pairs) / seconds if seconds else None,
                 trace_pairs=matched, bursts=groups if matched else None, failed_bursts=failed if matched else None,
+                wait_trace_pairs=wait_traces, offered_openings=offered if wait_traces else None,
+                waits={k: _summarize_waits(v) for k, v in waits.items()} if wait_traces else None,
                 outcomes=outcomes, stages=stages, requests_per_attempt=shape, mark_transport_ms=_describe(transport),
                 paced_ms=_describe(elapsed), wake_minus_due_ms=_describe(late),
                 fresh_to_confirm_ms=_describe(spans), rejected_clock_window_ms=_describe(clocks))
@@ -144,10 +205,14 @@ def analyze(records):
             if data['op'] == 'mark':
                 marks.append(data)
         elif kind == 'native_sample_attempts':
-            _check(data['version'] == 1 and 1 <= len(data['attempts']) <= 8, 'unsupported trace')
+            version = data['version']
+            _check(type(version) is int and version in (1, 2) and 1 <= len(data['attempts']) <= 8,
+                   'unsupported trace')
             if data['dropped'] != 0:
                 issues['dropped_attempts'] += 1
             for row in data['attempts']:
+                _check(('retry_wait' in row) == (version == 2) and
+                       (version == 1 or type(row['offered_opening']) is bool), 'incomplete wait evidence')
                 _check(_number(row['start']) >= last_attempt, 'overlapping attempt trace')
                 last_attempt = _number(row['finish'])
                 attempts[row['previous']].append(row)
@@ -194,6 +259,9 @@ def analyze(records):
     detail = _details(double, attempts)
     if not double or not tail:
         issues['insufficient_speed_coverage'] += 1
+    if detail['waits'] and (detail['wait_trace_pairs'] != len(double) or
+                            any(item['outcomes']['interrupted'] for item in detail['waits'].values())):
+        issues['incomplete_wait_evidence'] += 1
     if not ended or not archived or not stopped:
         issues['incomplete_run'] += 1
     if (detail['trace_pairs'] != len(double) or detail['marks'] != detail['named_marks']

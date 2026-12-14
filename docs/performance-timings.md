@@ -69,9 +69,17 @@ dev.47 的 `system_reads.version=2` 区分逐次系统读取与批量查询。�
 ### 双倍速窗口
 
 开启详细调试和性能计时后，默认 PC 原生事件后端在已接收的普通关双倍速样本后记录
-`native_sample_attempts`。每次记录仅含本次组起点、序号、读窗、前一观察序号、
+`native_sample_attempts`。每条尝试包含组起点、序号、读窗、前一观察序号、
 工作线程结果和有证据的拒绝阶段。最多暂存八次，在短重试组结束后写盘。
-`dropped` 非零、生命周期中断或缺少成功闭标均不作通过依据。卫戍和其他后端不使用这项调度。
+第 2 版同时记录是否提供了复用的起点，以及重试等待的起点、目标、应醒、实醒与复查时刻。
+即使在 40 毫秒边界被拦下、没有发出下一条请求，也能分别核算原定就超时、醒来时超时、
+醒来后复查时超时。中断没有复查点。`dropped` 非零、生命周期中断或缺少成功闭标均不作通过依据。
+卫戍和其他后端不使用这项调度。
+
+对照旧记录时，`double_speed.wake_minus_due_ms` 沿用已获准重试的新读窗请求起点相对应醒时刻的偏差。
+第 2 版的 `double_speed.waits` 把定时重试（`paced`）和普通等待（`rest`）分开，
+其中 `wake_minus_due_ms` 直接取实醒偏差，`check_after_wake_ms` 单列醒来到复查时间。
+旧日志缺这些字段时保留未知。
 
 在冻结的单次运行中执行以下命令，输出文件必须尚不存在。
 
@@ -178,6 +186,24 @@ python tools/audit_frame_pairs.py compare trials.json --plan plan.json --pin $sa
   五组全部严格落入该侧界限内的概率至多 1/32。两侧都须通过。任一新增长帧先查明，
   两组以上单列重复出现。总差及各相邻配置差分开核算。通过范围仅限这些配置和输入，
   顺序、温度、游戏波动和观测器干扰仍须复查。未过可能来自噪声或样本不足。
+
+### 自有输入的采集与消费压力
+
+`tests/run_buff_pressure.py` 可在同一份逐击配方上分别观察回调总耗时、逐段抽样、消费积压和完整交付。
+每个对照使用独立目录和同版本测试驱动，保留已校验的二进制、配方、事件和回执摘要。
+加上 `--runtime-timing --measure-callbacks --deliver --worker-marks`，使用周期发布，
+再按需组合以下选项。跨版本对照时各组的选项应完全一致。
+
+- `--wire-receipts` 在每次完整交付后保留序列化页，结束时核对。避免整个测试期间保留全部已解码对象。
+- `--release-recipe` 在原生输入就绪后释放重复的脚本配方。`--shared-store` 让分页和交付沿用同一事件存储。
+- `--tick-hits hits.json` 接受 1 至 4096 个非负整数构成的数组，允许空槽，总和须等于 `--count`。
+  按总击数和速率均分时间，最多 80 秒，不与突发覆盖共用。每击的回调保持在同一槽。
+  仅在测试驱动使用 [高分辨率计时器](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)
+  和[相对到期时间](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setwaitabletimer)，
+  复查单调时钟。报告槽内回调耗时、跨度与计划偏差，按原序逐槽检查。
+
+回放的击数分布只能近似战斗负载。空槽、逻辑槽、采集窗口和画面呈现帧分别核算，
+不能把某槽的时间直接换算成实机掉帧。
 
 ## 记录范围
 
