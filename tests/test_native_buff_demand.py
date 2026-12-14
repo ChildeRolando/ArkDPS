@@ -57,3 +57,12 @@ def test_owned_buff_demand(tmp_path):
     assert 'entry_saved_reads' not in data
     assert source['modifier_equivalence_cases'] > data['modifier_equivalence_cases']
     assert source['ordered_cases'] > data['ordered_cases']
+    # Two clock witnesses per edge, one additional type read at entry.
+    assert data['attack_equivalence_cases'] == source['attack_equivalence_cases'] == 7
+    assert source['skill_equivalence_cases'] == 0
+    subprocess.run([node, 'tests/capture_demand_world.js', ROOT, tmp_path, '--buff-copy',
+                    '--source-reference', '--skill-edges'], check=True, timeout=60, cwd=ROOT)
+    skills = exercise()
+    assert skills['skill_equivalence_cases'] > 500
+    assert skills['ordered_cases'] > source['ordered_cases']
+    assert skills['ordinary_equivalence_cases'] == source['ordinary_equivalence_cases']

@@ -13,6 +13,8 @@ const preparePath=path.join(root,'tests/native_pc_first_cold_prepare_replay_fixt
 let prepare=fs.readFileSync(preparePath,'utf8').split('const plan=JSON.parse(vm.runInContext(')[0];
 assert.equal(prepare.split('fixtureOptions:{roundResetMethod:true').length,2,'prepare fixture anchor changed');
 const sourceReference=process.argv.includes('--source-reference');
+const skillEdges=process.argv.includes('--skill-edges');
+if(skillEdges)prepare=prepare.replace('settlement:true,enemyHpState:true,','settlement:true,enemyHpState:true,skillCastState:true,');
 prepare=prepare.replace('fixtureOptions:{roundResetMethod:true','fixtureOptions:{researchHpReference:false,nativeSourceCallbacks:'+sourceReference+',roundResetMethod:true');
 if(sourceReference){
  const marker='globals:{arkdpsNativePcEventLayout:pcLayout}';
@@ -46,6 +48,19 @@ f.write(dynamic,f.ptr(meta.string_class));f.write(bb.add(0x10),items);f.write(bb
 const caps={version:1,raw_collection:'all',lowered_projections:['live_scope_guards','same_point_class_ancestry','open_parent_checkpoint','token_host_and_character_form','full_native_binding','current_buff_and_blackboard_keys',...(__AUDIT_CONSUMER_CAPABILITY__?['consumer_edge_evidence']:[])]};c.auditCaps=caps;
 const names=['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage','Buff.OnTakeDamage','BlockDamage._AssignDynamicVar','BattleFormula.CalculateDamage','BattleFormula.CalculateDamageNoEvent','BattleFormula.CalculateDamageInternal','AttackInfo.GetFinalAtk','Modifier.NewDamageModifierAfterCalculate'];
 if(__BUFF_COPY__)names.push('BlockDamage.Execute','Enemy.Born','BObject.OnRecycle','Enemy.OnFinish');
+let activeSkill;
+if(__SKILL_EDGES__){
+ names.push('Character.OnSkillStart','Character.OnSkillCastSucceed','Character.OnSkillFinish',
+  'BasicSkill.OnCastFinish','Character.OnAfterSkill');
+ activeSkill=f.alloc();const info=f.alloc();
+ f.write(source.add(0x3c8),activeSkill);f.write(activeSkill,f.basicSkill);
+ f.write(activeSkill.add(0xa8),source);f.write(activeSkill.add(0x98),0);
+ f.write(activeSkill.add(0xb0),info);f.write(info,f.skillData);
+ for(const offset of [0x50,0x18,0x10]){
+  const label=f.managedString('owned_skill');f.write(label,f.ptr(meta.string_class));
+  f.write(info.add(offset),label);
+ }
+}
 const hooks=[];
 for(const name of names)for(const overload of name==='Modifier.NewDamageModifierAfterCalculate'?[0,1]:[-1]){
  const address=overload<0?'0x9000':meta.factory_addresses[overload];c.auditName=name;c.auditAddress=f.ptr(address);
@@ -57,6 +72,9 @@ for(const name of names)for(const overload of name==='Modifier.NewDamageModifier
  else if(name==='BattleFormula.CalculateDamageNoEvent')args=[target,source,attack];
  else if(name==='BattleFormula.CalculateDamageInternal')args=[attack,f.ptr(0),f.ptr(0),f.ptr(0)];
  else if(name==='AttackInfo.GetFinalAtk')args=[attack];
+ else if(name==='BasicSkill.OnCastFinish')args=[activeSkill,f.ptr(0),f.ptr(0)];
+ else if(name==='Character.OnAfterSkill')args=[source,activeSkill,f.ptr(0)];
+ else if(name.startsWith('Character.'))args=[source];
  else if(overload>=0){args=Array.from({length:overload+8},()=>f.ptr(0));args[0]=mod;args[overload+4]=source;args[overload+5]=target;}
  hooks.push({name,overload,plan,args:args.map(x=>x.toString()),parent_refs:[buff.toString(),mod.toString()]});
 }
@@ -73,6 +91,6 @@ for(const [address,value]of cells){let at=address-base;if(at<0)continue;
 }
 module.exports={world:{schema:1,scope,publication,hooks,heap:{base,bytes:heap.length,file:'heap.bin'},labels:{source:source.toString(),target:target.toString(),modifier:mod.toString(),buff:buff.toString(),blackboard:bb.toString()}},heap};}
 `;
-const result=load(preparePath,prepare+tail.replace('__SOURCE_REFERENCE__',JSON.stringify(sourceReference)).replaceAll('__BUFF_COPY__',JSON.stringify(buffCopy)).replace('__AUDIT_CONSUMER_CAPABILITY__',JSON.stringify(hasConsumerEvidence)),{'./native_pc_autochess_context_fixture.js':auto});
+const result=load(preparePath,prepare+tail.replace('__SKILL_EDGES__',JSON.stringify(skillEdges)).replace('__SOURCE_REFERENCE__',JSON.stringify(sourceReference)).replaceAll('__BUFF_COPY__',JSON.stringify(buffCopy)).replace('__AUDIT_CONSUMER_CAPABILITY__',JSON.stringify(hasConsumerEvidence)),{'./native_pc_autochess_context_fixture.js':auto});
 fs.writeFileSync(path.join(out,'heap.bin'),result.heap);fs.writeFileSync(path.join(out,'world.json'),JSON.stringify(result.world,null,2));
 console.log(JSON.stringify({hooks:result.world.hooks.length,scope_fields:result.world.scope.fields.length,publication_fields:result.world.publication.chunks.reduce((n,c)=>n+c.fields.length,0),heap_bytes:result.heap.length}));

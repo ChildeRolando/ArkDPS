@@ -294,10 +294,11 @@ int main(int argc,char** argv)try{
     result["source_guard_cases"]=source_cases;
     result["modifier_equivalence_cases"]=modifier_cases;
     result["utf16_guard_cases"]=string_cases;
-    unsigned ordinary_cases=0;
+    unsigned ordinary_cases=0,skill_cases=0,attack_cases=0;
     for(const auto& hook:world.at("hooks")) {
         const auto& source=hook.at("plan");
-        if(source.at("profile")!="formula" && source.at("profile")!="lifecycle")continue;
+        const bool skill=source.at("profile")=="skill_cast" || source.at("profile")=="skill_transition";
+        if(source.at("profile")!="formula" && source.at("profile")!="lifecycle" && !skill)continue;
         auto plan=make(source);registry.intern(plan);
         Context input{};
         input.globals=plan.globals;input.globals_valid=plan.globals_valid;
@@ -306,8 +307,9 @@ int main(int argc,char** argv)try{
             const auto address=hook.at("args").at(i).get<std::string>();
             input.args[i]=input.entry_refs[i]=std::stoull(address,nullptr,0);
         }
-        const bool supported=source.at("profile")=="lifecycle"?
-            hook.at("name")!="Enemy.OnFinish":plan.plan->field_count>=10;
+        const bool attack=hook.at("name")=="AttackInfo.GetFinalAtk";
+        const bool supported=skill?hook.at("name")!="Character.OnAfterSkill":
+            source.at("profile")=="lifecycle"?hook.at("name")!="Enemy.OnFinish":attack || plan.plan->field_count>=10;
         for(auto phase:{Phase::entry,Phase::leave}){
             auto trial=[&](bool ordered,unsigned fail_at){
                 auto header=h;header.args=input.args;header.arg_mask=input.args_valid;header.phase=phase;
@@ -329,12 +331,16 @@ int main(int argc,char** argv)try{
             auto count=std::get<0>(trial(false,0));
             for(unsigned i=0;i<=count;++i) {
                 const auto expected=trial(false,i);
-                check(trial(true,i)==expected,"formula or lifecycle ordered reads");
-                ++ordinary_cases;
+                check(trial(true,i)==expected,"formula, lifecycle or skill read mismatch");
+                if(skill)++skill_cases;
+                else ++ordinary_cases;
+                if(attack)++attack_cases;
             }
         }
     }
     result["ordinary_equivalence_cases"]=ordinary_cases;
+    result["skill_equivalence_cases"]=skill_cases;
+    result["attack_equivalence_cases"]=attack_cases;
     const auto entry=emit(Phase::entry);const unsigned reads_in=snap.read_count,fields=snap.field_count;
     const auto leave=emit(Phase::leave);const unsigned reads_out=snap.read_count;
     result["ordinary"]={{"entry_bytes",entry},{"leave_bytes",leave},{"entry_reads",reads_in},{"leave_reads",reads_out}};

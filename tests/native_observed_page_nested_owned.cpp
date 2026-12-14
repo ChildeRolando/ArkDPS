@@ -183,9 +183,67 @@ static void raw_nested_capture() {
     assert(VirtualFree(p,0,MEM_RELEASE));
 }
 
+// A skill owner can lead to the actor data and then to a managed label.
+// No callback pointer may be used a second time by the replay worker.
+static void skill_capture_path_limit() {
+    CompiledPlan plan;
+    plan.raw_profile=true;
+    plan.ordinary_scope_edges=0;
+    auto& spec=*plan.plan;
+    spec.arg_count=spec.arg_mask=1;
+    spec.field_count=1;spec.max_bytes=512;spec.max_reads=16;
+    auto& f=spec.fields[0];
+    f.id=1;f.role=1;f.phase=Phase::entry;f.bytes=8;f.required=false;f.depth=4;
+    assert(validate_plan(spec)==Error::ok);
+    plan.prepare_ordinary_layout();
+    assert(!plan.ordinary.recordable);
+    plan.skill_profile=true;
+    f.depth=5;plan.prepare_ordinary_layout();
+    assert(!plan.ordinary.recordable);
+    f.depth=4;plan.prepare_ordinary_layout();
+    assert(plan.ordinary.recordable);
+    auto lane=std::make_unique<Lane>();
+    lane->depth=1;
+    Context ctx{};ctx.args_valid=1;ctx.args[0]=0x10000;
+    struct Owned {
+        unsigned calls=0;
+        int fail_at=-1;
+        static bool read(void* user,std::uintptr_t at,void* target,std::size_t bytes) noexcept {
+            auto& state=*static_cast<Owned*>(user);
+            const auto position=state.calls++;
+            assert(at==0x10000+position*8 && bytes==8);
+            if(state.fail_at==static_cast<int>(position))return false;
+            const auto value=at+8;
+            std::memcpy(target,&value,8);return true;
+        }
+    };
+    for(int failure: {-1,2,4}) {
+        Owned input{0,failure};
+        RecordHeader h{};h.depth=h.active=1;h.invocation=1;h.mode_epoch=1;
+        h.args=ctx.args;h.arg_mask=1;
+        auto& out=lane->snapshot;
+        capture_scope_point(plan,Phase::entry,ctx,nullptr,Owned::read,&input,out,h,lane.get(),false,true);
+        assert(h.descriptor_version==descriptor::raw_reads && input.calls==(failure==2?3u:5u));
+        h.byte_count=out.byte_count;
+        std::size_t size=h.byte_count;
+        std::array<std::byte,1024> saved{};
+        assert(size && size<saved.size());
+        std::memcpy(saved.data(),out.bytes.data(),size);
+        assert(restore_reads(plan,nullptr,h,saved.data(),saved.size(),size,out));
+        assert(out.field_count==1 && out.read_count==input.calls);
+        assert(out.fields[0].error==(failure<0?Error::ok:Error::field_unreadable));
+        if(failure<0) {
+            std::uint64_t last=0;
+            std::memcpy(&last,out.bytes.data()+out.byte_count-8,8);
+            assert(last==0x10028);
+        }
+    }
+}
+
 int main() {
     SetErrorMode(SEM_NOGPFAULTERRORBOX);
     raw_nested_capture();
+    skill_capture_path_limit();
     nested_capture(0);
     nested_capture(1);
     nested_capture(0,true);

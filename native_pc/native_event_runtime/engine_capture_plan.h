@@ -104,6 +104,7 @@ struct CompiledPlan {
         return parent_checkpoint_fields && (!parent_leave_only || phase==Phase::leave);
     }
     bool block_execute=false, buff_identity_demand=false, raw_profile=false;
+    bool skill_profile=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
     std::array<std::uintptr_t,16> hp_non_enemy_classes{};
@@ -159,7 +160,7 @@ struct CompiledPlan {
         if(plan->field_count>256)return;
         for(unsigned i=0;i<plan->field_count;++i) {
             const auto& f=plan->fields[i];
-            if(f.depth>3 || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16 || simple_source(f)))return;
+            if(f.depth>(skill_profile?4u:3u) || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16 || simple_source(f)))return;
             if(raw_profile || buff_identity_demand) {
                 if(f.id>=4096 || f.guard_id>=32)return;
                 if(f.kind==Kind::bytes && !f.depth && f.bytes && f.phase!=Phase::checkpoint) {
@@ -462,10 +463,17 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         if(!bit || (required_mask&bit))throw std::runtime_error("unknown or duplicate native capture requirement");
         required_mask|=bit;
     }
+    const auto hook_name=source.value("name",std::string());
     const auto profile=source.value("profile",std::string());
     result.modifier_profile=profile=="modifier";
-    result.raw_profile=result.modifier_profile || profile=="lifecycle"
-        || (profile=="formula" && result.plan->field_count>=10);
+    // Only these four plans have an owned interleaved receipt including
+    // the skill proof, clock, publication cut, settlement and final ACK.
+    result.skill_profile=(profile=="skill_transition" &&
+            (hook_name=="Character.OnSkillStart" || hook_name=="Character.OnSkillFinish"
+             || hook_name=="Character.OnSkillCastSucceed")) ||
+        (profile=="skill_cast" && hook_name=="BasicSkill.OnCastFinish");
+    result.raw_profile=result.modifier_profile || result.skill_profile || profile=="lifecycle"
+        || (profile=="formula" && (result.plan->field_count>=10 || hook_name=="AttackInfo.GetFinalAtk"));
     result.diagnostic_observer=profile=="diagnostic_observer";
     result.support_observer=profile=="support_observer";
     if(source.contains("scope_policy")) {
@@ -530,7 +538,6 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
     const bool production=sampling||profile=="modifier"||profile=="hp"||profile=="lifecycle"||profile=="skill_cast"
         ||profile=="skill_transition"||profile=="buff"||profile=="shield"||profile=="formula"||profile=="boundary";
     const bool consumer_edges=(required_mask&64u)!=0;
-    const auto hook_name=source.value("name",std::string());
     const bool buff_writeback=source.value("shield_copy_writeback",false);
     if(buff_writeback&&(profile!="buff"||hook_name!="Buff.OnTakeDamage"||result.plan->arg_count!=2||result.plan->arg_mask!=3))
         throw std::runtime_error("shield copy writeback lacks the exact borrowed Buff Modifier");
