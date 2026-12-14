@@ -123,9 +123,10 @@ def owned_battle(*, atomic_hp_version=None):
             after, through = arguments['after'], arguments['through']
             calls.append(('read', operation, after, through))
             result = mark()
-            result.update(events=deepcopy(records[after:through]), retry=False)
+            result.update(events=deepcopy(records[after:through]), retry=False,
+                          after=after, through=through)
             if operation == 'terminal_read':
-                result.update(terminal_only=True, after=after, through=through)
+                result.update(terminal_only=True)
             return result
         if operation == 'ack':
             calls.append(('ack', arguments['sequence']))
@@ -344,6 +345,85 @@ def test_replay_terminal_ack_decision_matches_owner_and_never_uses_saved_result(
         replay_product(rows[:i] + rows[i+1:])
     with pytest.raises(ValueError, match='unbound terminal ACK'):
         replay_product(rows[:i+1] + rows[i:])
+
+
+@pytest.mark.parametrize('tail', ['empty', 'advanced', 'retried'])
+def test_native_owner_and_producer_confirm_the_same_recorded_prefix(tmp_path, tail):
+    from pathlib import Path
+    from runpy import run_path
+    from capture_battles import replay
+    from capture_cli import json_value
+    from collection_session import CollectionSession
+    from desktop_audit import DesktopCaptureJournal
+
+    from test_native_transport_recovery import TestPipe, receipt
+
+    current, runtime, observer, records, calls, closed = owned_battle()
+    request = observer._pipe.request
+
+    def reply(operation, arguments):
+        if operation == 'resume':
+            return receipt(acknowledged=2, delivered=2)
+        return dict(request(operation, **arguments), queue_epoch=1)
+
+    def source(operation, arguments):
+        response = reply(operation, arguments)
+        if operation == 'ack' and arguments['sequence'] == 2 and tail == 'retried':
+            original.drop()
+        return response
+
+    original, replacement = TestPipe(source), TestPipe(reply)
+    observer._pipe = original
+    observer._transport_endpoint = ('owned', 'fixture', BUILD)
+    observer._owned_process_instance = current.process.process_instance
+    observer._native_queue_generation = 1
+    observer._started = True
+    observer.pipe_factory = lambda *_a, **_k: replacement
+    current.sample.update(observed_at=100., native_window_guard=dict(
+        process_instance_before=[42, 100], process_instance_after=[42, 100],
+        before=dict(stage_id='owned-stage')))
+
+    def header(source, *, debug_mode):
+        return dict(kind='log_header', data=dict(source=source, debug_mode=debug_mode,
+                    desktop_run_id='owned', build=dict(head='fixture')))
+
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=header, debug_mode=True) as journal:
+        observer.set_request_timing_audit(journal.write)
+        session = CollectionSession(None, None, collector=current, audit=journal.write)
+        session.enable_lifecycle(runtime)
+        journal.write('lifecycle_header', dict(feed=runtime.feed.id))
+        runtime.poll(current, observer)
+        records.append(damage(1, 20.))
+        current.advance(time=11., frame=31, damage=20.)
+        current.sample['observed_at'] = 101.
+        runtime.poll(current, observer)
+        current.lifecycle['state'] = 3
+        current.sample['observed_at'] = 102.
+        runtime.poll(current, observer)
+        if tail != 'empty':
+            records.append(damage(2, 3.))
+        closed[0] = True
+        current.lifecycle['battle'] = None
+        runtime.poll(current, observer)
+        if tail == 'retried':
+            assert runtime.sessions.metadata['terminal_ack_status'] == 'pending'
+            runtime.poll(current, observer)
+            assert [op for op, _ in replacement.calls] == ['resume', 'ack']
+        assert runtime.sessions.metadata['terminal_ack_status'] == 'confirmed'
+        session._drain_archives()
+        journal.write('lifecycle_summary', runtime.sessions.live())
+
+    log, = tmp_path.glob('wpf-*.jsonl')
+    assert replay(log)['archives'] == 1
+    tool = Path(__file__).resolve().parents[1] / 'tools/audit_capture_budget.py'
+    receipts = run_path(str(tool))['audit'](tmp_path, event_receipts=True)['event_receipts']
+    assert receipts['status'] == 'observed_prefix_confirmed', receipts
+    assert receipts['through'] == receipts['confirmed_through'] == len(records)
+    assert receipts['replies'] == len(records)
+    assert receipts['retries'] == int(tail == 'retried')
+    assert not receipts['terminal_review']
+    assert receipts['generations'][-1]['terminal_confirmed'] is True
 
 
 def test_no_new_tail_events_still_reads_real_zero_length_terminal_window():
