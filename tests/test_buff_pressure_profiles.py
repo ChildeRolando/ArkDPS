@@ -15,6 +15,13 @@ def parse(monkeypatch, args):
     return result[0]
 
 
+def test_wire_receipts_are_explicit_and_still_require_delivery(monkeypatch):
+    control = parse(monkeypatch, ['--deliver'])
+    wire = parse(monkeypatch, ['--deliver', '--wire-receipts'])
+    assert wire == dict(control, wire_receipts=True)
+    assert wire['deliver'] is True
+
+
 def test_burst_preserves_every_hit_and_uses_original_cadence(monkeypatch):
     options = parse(monkeypatch, ['--dev43-r15', '--source-reference', '--scatter', '32',
                                   '--burst-rate', '604', '--burst-ms', '500', '--count', '1208'])
@@ -86,7 +93,7 @@ def test_independent_lifecycle_pair_is_checked(tmp_path):
 
 @pytest.mark.parametrize('extra', [
     ['--lifecycle-pressure'], ['--dev43-r14', '--lifecycle-pressure'],
-    ['--dev43-r15', '--source-reference', '--skill-pressure'],
+    ['--dev43-r15', '--source-reference', '--skill-pressure'], ['--wire-receipts'],
     ['--dev40-peak', '--source-reference', '--lifecycle-pressure'],
     ['--scatter', '2'], ['--dev43-r14', '--scatter', '32'],
     ['--dev43-r14', '--source-reference', '--scatter', '1'],

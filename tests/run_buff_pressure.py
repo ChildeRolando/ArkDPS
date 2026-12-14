@@ -569,6 +569,8 @@ def main():
     parser.add_argument('--burst-rate', type=int, default=0, help='temporarily raise the hit rate at --pause-at-ms')
     parser.add_argument('--burst-ms', type=int, default=0, help='length of the faster producer interval')
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
+    parser.add_argument('--wire-receipts', action='store_true',
+                        help='retain serialized pages for post-run checks instead of decoded consumer objects')
     parser.add_argument('--queue-mib', type=int, default=1024,
                         help='production elastic queue and 256 KiB VM stack, or 0 for legacy test capacity')
     parser.add_argument('--pause-at-ms', type=int, default=1000)
@@ -627,6 +629,10 @@ def main():
                    callbacks=True, measure_callbacks=args.measure_callbacks, queue_mib=args.queue_mib,
                    atomic_pressure=True, buff_pairs=args.buff_pairs, deliver=args.deliver,
                    hp_padding=args.hp_padding, pause_ms=args.pause_ms, pause_at_ms=args.pause_at_ms)
+    if args.wire_receipts:
+        if not args.deliver:
+            parser.error('wire receipts need --deliver')
+        options.update(wire_receipts=True)
     if args.source_reference:
         options.update(source_reference=True)
     if args.source_conflict:

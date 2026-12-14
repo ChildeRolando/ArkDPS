@@ -286,7 +286,9 @@ const opening=OPTIONS_OBJECT.atomic_pressure?callbackState():null;
 // A local consumer. Exercise the real bounded journal, wire serialization,
 // served watermark, producer ACK and certificate retirement. Save what was
 // delivered so verification never re-reads an acknowledged queue prefix.
-const received=[],delivery={pages:0,acks:0,through:0};
+// A real consumer does not hold all decoded pages in the probe VM.
+// Keep the original heavy harness as a separate pressure control.
+const received=[],wireReceipts=OPTIONS_OBJECT.wire_receipts?[]:null,delivery={pages:0,acks:0,through:0};
 if(OPTIONS_OBJECT.deliver)globalThis.__ownedDemandDeliver=sequence=>{
  const mark=__arkdpsPublicationRequest({operation:'mark'});
  assertion(!mark.error&&!mark.retry&&mark.sequence===sequence,'unavailable delivery mark');
@@ -295,13 +297,15 @@ if(OPTIONS_OBJECT.deliver)globalThis.__ownedDemandDeliver=sequence=>{
  while(after<sequence){
   const through=Math.min(sequence,after+512);
   const command={operation:'read',publication_token:token,after,through,bounded_read_version:1};
-  const page=JSON.parse(JSON.stringify(__arkdpsPublicationRequest(command,true)));
+  const wire=JSON.stringify(__arkdpsPublicationRequest(command,true));
+  const page=JSON.parse(wire);
   assertion(!page.error&&!page.retry&&page.after===after&&page.through>after&&page.through<=through&&
    page.native_publication.token===token&&page.events.length===page.through-after,'invalid delivery page');
   for(const event of page.events){
    assertion.equal(event.sequence,++after,'non-contiguous delivery');
-   received.push(event);
+   if(!wireReceipts)received.push(event);
   }
+  if(wireReceipts)wireReceipts.push({wire,token,after:page.after,through:page.through});
   delivery.pages++;
  }
  const ack=__arkdpsPublicationRequest({operation:'ack',sequence});
@@ -315,6 +319,17 @@ if(OPTIONS_OBJECT.member_changes)report.member_updates=memberUpdates;
 const closing=opening?callbackState():null;
 const outcome=f.vm.runInContext('({active,fatal,sequence,events:queue.slice(),mitigation:mitigationDiagnostics(),damage:damageSettlementQuality(),shieldUnknown})',f.context);
 if(OPTIONS_OBJECT.deliver){
+ if(wireReceipts){
+  assertion.equal(wireReceipts.length,delivery.pages);
+  for(const record of wireReceipts){
+   const page=JSON.parse(record.wire);
+   assertion(!page.error&&!page.retry&&page.after===received.length&&page.after===record.after&&
+    page.through===record.through&&page.native_publication.token===record.token,'unexpected retained page');
+   for(const event of page.events){assertion.equal(event.sequence,received.length+1);received.push(event);}
+   assertion.equal(page.through,received.length);
+   record.wire=null;
+  }
+ }
  assertion(!outcome.events.length&&received.length===outcome.sequence,'unacknowledged or missing events');
  outcome.events=received;report.delivery=delivery;
 }
