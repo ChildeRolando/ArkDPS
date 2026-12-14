@@ -23,7 +23,37 @@ def test_burst_preserves_every_hit_and_uses_original_cadence(monkeypatch):
     assert pressure.callback_counts(options, 1208) == {k: 4*v for k, v in pressure.DEV43_R15.items()}
 
 
+@pytest.mark.parametrize('profile, expected', [
+    ('--dev43-r14', (61, 86, 10)), ('--dev43-r15', (82, 97, 10)),
+])
+def test_lifecycle_pressure_adds_edges_only_to_selected_mix(monkeypatch, profile, expected):
+    opts = parse(monkeypatch, [profile, '--source-reference', '--scatter', '32', '--lifecycle-pressure'])
+    counts = pressure.callback_counts(opts, opts['rate'])
+    assert tuple(counts.pop(k) for k in ('born', 'recycle', 'layer')) == expected
+    plain = parse(monkeypatch, [profile, '--source-reference'])
+    assert plain['round_mix'] == counts
+
+
+def test_independent_lifecycle_pair_is_checked(tmp_path):
+    mix = {'apply': 1, 'born': 1, 'recycle': 1, 'layer': 1}
+    path = tmp_path / 'owned-input.json'
+    route = [dict(hook=h, edge=edge, args=['0x1000'] if edge == 'entry' else [])
+             for h in (13, 14, 15, 0) for edge in ('entry', 'leave')]
+    def verify(steps):
+        path.write_text(json.dumps(dict(routes=[steps])), encoding='utf8')
+        pressure.verify_round_routes(path, mix)
+    verify(route)
+    with pytest.raises(ValueError, match='nested lifecycle'):
+        verify([*route[-2:], *route[:-2]])
+    with pytest.raises(ValueError, match='independent pair'):
+        verify([dict(route[0], args=['0xdead']), *route[1:]])
+    with pytest.raises(ValueError, match='independent pair'):
+        verify([route[0], route[2], route[1], *route[3:]])
+
+
 @pytest.mark.parametrize('extra', [
+    ['--lifecycle-pressure'], ['--dev43-r14', '--lifecycle-pressure'],
+    ['--dev40-peak', '--source-reference', '--lifecycle-pressure'],
     ['--scatter', '2'], ['--dev43-r14', '--scatter', '32'],
     ['--dev43-r14', '--source-reference', '--scatter', '1'],
     ['--dev43-r14', '--source-reference', '--scatter', '65'],

@@ -161,7 +161,9 @@ def verify_timing(report, counts):
              'Unit.OnTakeDamage': 'unit', 'Buff.OnTakeDamage': 'buff', 'Entity.SetHpInternal': 'hp',
              'Entity.OnAttributeDirty': 'dirty', 'AttackInfo.GetFinalAtk': 'final',
              'BattleFormula.CalculateDamage': 'calculate', 'BattleFormula.CalculateDamageInternal': 'internal',
-             'BattleFormula.CalculateDamageNoEvent': 'no_event', 'Modifier.NewDamageModifierAfterCalculate': 'factory'}
+             'BattleFormula.CalculateDamageNoEvent': 'no_event', 'Modifier.NewDamageModifierAfterCalculate': 'factory',
+             'Enemy.Born': 'born', 'BObject.OnRecycle': 'recycle',
+             'Enemy._UpdatePlayerSideAndMapLayer': 'layer'}
     timing = report['callback_timing']
     require(timing['qpc_frequency'] > 0 and timing['total_ticks'] > 0, 'empty callback timing')
     phases = {'entry': Counter(), 'leave': Counter()}
@@ -182,7 +184,7 @@ def verify_timing(report, counts):
 def verify_round_routes(path, mix, scatter=0):
     """Check the serialized callback recipe independently of the JS generator."""
     names = ('apply', 'output', 'unit', 'buff', 'assign', 'calculate', 'no_event',
-             'internal', 'final', 'factory', 'factory', 'hp', 'dirty')
+             'internal', 'final', 'factory', 'factory', 'hp', 'dirty', 'born', 'recycle', 'layer')
     routes = json.loads(path.read_bytes())['routes']
     require(len(routes) == mix['apply'], 'incomplete load cycle')
     # Lower-frequency callbacks can have a zero quota in the opening hit.
@@ -193,6 +195,17 @@ def verify_round_routes(path, mix, scatter=0):
             totals[step['edge']][names[step['hook']]] += 1
         for edge, counts in totals.items():
             require(counts == round_counts(mix, cycle), f'unexpected round {edge} counts at hit {cycle}')
+        if mix.get('recycle'):
+            life = {'born', 'layer', 'recycle'}
+            receiver, = [s['args'][0] for s in route if names[s['hook']] == 'apply' and s['edge'] == 'entry']
+            i = 0
+            while i < len(route) and names[route[i]['hook']] in life:
+                step = route[i]
+                require(step['edge'] == 'entry' and step['args'] == [receiver] and i + 1 < len(route)
+                        and route[i+1]['hook'] == step['hook'] and route[i+1]['edge'] == 'leave',
+                        'lifecycle must be an independent pair on the owned target')
+                i += 2
+            require(not any(names[s['hook']] in life for s in route[i:]), 'nested lifecycle control')
         if scatter:
             entries = [s for s in route if s['edge'] == 'entry']
             modifier, = [s['args'][1] for s in entries if names[s['hook']] == 'apply']
@@ -467,6 +480,8 @@ def main():
                         help='use the production fresh mark loop at paced deadlines and verify delivery')
     parser.add_argument('--cold-every', type=int, default=0,
                         help='require cold recovery on every Nth worker request in the owned world')
+    parser.add_argument('--lifecycle-pressure', action='store_true',
+                        help='cost of already-born and idle lifecycle edges at dev.43 R14/15 rates')
     parser.add_argument('--member-changes', action='store_true',
                         help='alternate one unrelated member twice per owned second during worker marks')
     parser.add_argument('--require-incremental', action='store_true',
@@ -485,6 +500,13 @@ def main():
            DEV40_PEAK if args.dev40_peak else DEV40_SETTLED if args.dev40_settled else
            DEV41_R13 if args.dev41_r13 else DEV43_R14 if args.dev43_r14 else
            DEV43_R15 if args.dev43_r15 else None)
+    if args.lifecycle_pressure:
+        if not args.source_reference or not (args.dev43_r14 or args.dev43_r15):
+            parser.error('lifecycle pressure needs dev43-r14/r15 with source references')
+        # dev.43 G93 and G99 full segment, mean draws of both phases.
+        # This extends the producer recipe, not a model of enemy turnover.
+        born, recycle = (61, 86) if args.dev43_r14 else (82, 97)
+        mix = dict(mix, born=born, recycle=recycle, layer=10)
     if mix and (args.buff_pairs is not None or args.hp_padding is not None):
         parser.error('a round profile schedules its own Buff and HP pairs')
     if args.source_conflict:

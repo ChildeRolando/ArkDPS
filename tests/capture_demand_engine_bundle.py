@@ -97,6 +97,11 @@ if(OPTIONS_OBJECT.member_changes){
  };
 }
 if(mix){hookIds.push(14);hooks.push(dirty);}
+if(mix?.recycle){
+ hookIds.push(15,16,17);
+ hooks.push(f.callback('Born',f.bObject),f.callback('OnRecycle',f.bObject),
+  f.callback('_UpdatePlayerSideAndMapLayer',f.enemyClass));
+}
 const addresses=hooks.map((_,i)=>hookIds[i]===11||hookIds[i]===12?meta.factory_addresses[hookIds[i]-11]:'0x'+(0x9100+i*16).toString(16));
 for(let i=0;i<hooks.length;i++){if(hookIds[i]!==13){f.context.demandHook=hooks[i];f.context.demandAddress=f.ptr(addresses[i]);f.vm.runInContext('prepareNativeCaptureHook(demandAddress,demandHook)',f.context);}assertion(hooks[i].arkdpsCaptureContract.complete,'mixed actual contract incomplete '+i);}
 const w=(at,value,bytes=8)=>({address:at.toString(),value:'0x'+__arkdpsUnsigned64(BigInt(value)).toString(16),bytes});
@@ -150,6 +155,12 @@ if(OPTIONS_OBJECT.atomic_pressure){
    const hit=[...formula(),...settle(3)];
    addBuffPairs(hit,quota(mix.buff));
    const route=[];
+   if(mix.recycle){
+    // Already born, not awaiting a tile, no open transaction. Exercise
+    // both capture edges without synthesizing a spawn, finish or HP event.
+    for(const [hook,rate] of [[15,mix.born],[16,mix.recycle],[17,mix.layer]])
+     for(let j=0;j<quota(rate);j++)route.push(en(hook,[demandTarget]),lv(hook));
+   }
    for(let j=1;j<quota(mix.hp);j++)route.push(en(13,[demandTarget]),lv(13));
    // Non-MaxHP notifications do not manufacture a health adjustment.
    for(let j=0;j<quota(mix.dirty);j++)route.push(en(14,[demandTarget,f.ptr(1),f.ptr(0)]),lv(14));
