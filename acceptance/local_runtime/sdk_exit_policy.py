@@ -91,8 +91,9 @@ def _unique(pairs):
     return result
 
 
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique)
+def read(path, *, parse_float=float):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique,
+                      parse_float=parse_float)
 
 
 def integer(value):
@@ -319,6 +320,7 @@ def check_first_capture(d, co):
 
 
 def check_local_components(d, key, root, files, digests):
+    """Verify component order and return the exact lobby confirmation clock."""
     names = ("private/coexistence-preloaded.json", "coexistence/capture/framework-loader.json")
     for label in (*names, "private/local-components-ready.json", "private/startup-progress.jsonl"):
         path = d / label
@@ -332,7 +334,7 @@ def check_local_components(d, key, root, files, digests):
     event = read(files[names[0]])
     require(event["run_id"] == key and event["root"] == origin and birth_matches(event["root"], root)
             and event["root"]["in_copy"] is True, "local_component_identity")
-    co = read(files["coexistence-result.json"])
+    co = read(files["coexistence-result.json"], parse_float=Decimal)
     frame = read(files[names[1]])
     require(frame["pid"] == root["pid"] and frame["creation_time"] == root["birth_filetime"]
             and frame["watch"] is False and frame["stage"] == "framework_ready" and frame["success"] is True
@@ -349,12 +351,14 @@ def check_local_components(d, key, root, files, digests):
             and last - first <= 12_000_000_000
             and last < (root["exit_filetime"] - EPOCH * TICKS) * 100
             and order[-1] <= last
-            and type(confirmed) in (int, float) and 0 < confirmed < float("inf")
-            and last <= Decimal(str(confirmed)) * 1_000_000_000, "local_component_times")
+            and type(confirmed) in (int, Decimal) and Decimal(confirmed).is_finite()
+            and confirmed > 0 and Decimal(last) / 1_000_000_000 <= confirmed,
+            "local_component_times")
     timeline = files["private/startup-progress.jsonl"].read_bytes().splitlines()
     require(timeline and json.loads(timeline[0]) == {"phase": "prepare", "state": "entered", "ns": 0}
             and json.loads(timeline[-1]).get("state") == "completed" and
             json.loads(timeline[-1]).get("phase") == "startup", "local_component_progress")
+    return confirmed
 
 
 def timed_files(directory, plan, candidate, idle):
@@ -437,7 +441,9 @@ def check_timed_receipt(profile, co, sdk, root, read_summary):
         confirmed = lobby.get("confirmed_at")
         initial = lobby.get("initial_wall_ns")
         mono = lobby.get("monotonic_elapsed_ns")
-        require(type(confirmed) in (int, float) and birth / 1_000_000_000 < confirmed <= capture
+        require(type(confirmed) in (int, float, Decimal)
+                and Decimal(str(confirmed)).is_finite()
+                and Decimal(birth) / 1_000_000_000 < Decimal(str(confirmed)) <= Decimal(str(capture))
                 and type(initial) is int and type(mono) is int and 0 < mono < 120_000_000_000,
                 "contradictory_startup_order")
         confirmed_ns = round(Decimal(str(confirmed)) * 1_000_000_000)
@@ -534,10 +540,11 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
         digests[CONTROLLER_ENTRY] = profile["controller"]
     for name, digest in profile.get("timed_files", {}).items():
         files[name], digests[name] = d / name, digest
-    if profile.get("timed_files", {}).get("collector/acceptance/local_runtime/sdk_route_client.py") == ORDERED_COORDINATOR:
-        check_local_components(d, key, read(files["private/host-bootstrap.json"])["root"], files, digests)
-        check_first_capture(d, read(files["coexistence-result.json"]))
     co = read(files["coexistence-result.json"])
+    if profile.get("timed_files", {}).get("collector/acceptance/local_runtime/sdk_route_client.py") == ORDERED_COORDINATOR:
+        co["game_startup"]["confirmed_at"] = check_local_components(
+            d, key, read(files["private/host-bootstrap.json"])["root"], files, digests)
+        check_first_capture(d, co)
     sdk = read(files["sdk-route-summary.json"])
     host = read(files["private/host-bootstrap.json"])
     check = read(files["private/host-process-check.json"])

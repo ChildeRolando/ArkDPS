@@ -5365,5 +5365,56 @@
       "Pending independent Review Loop acceptance; no new live execution or UAC.",
       "Retained sandbox results preserve the SDK shutdown warnings; normal terminal, lossless exit and offline cold start remain unverified."
     ]
+  },
+  "review_lobby_json_precision_repair": {
+    "date": "2026-12-15",
+    "finding": "R30",
+    "reviewed_head": "2ed99b35361cc2f588337a67fd3b11de1252ae86",
+    "scope": "offline review of retained real-client records and in-memory derived controls",
+    "failure": "Raw JSON lobby times 1797285339.0473944 and 1797285339.0473945 collapse to the same float. The earlier confirmation incorrectly admits component ready_ns=1797285339047394500.",
+    "repair": "Decode the component audit's coexistence receipt with parse_float=Decimal, require a finite positive lobby clock and compare exact seconds with integer nanoseconds. Return that same clock to inspect for the subsequent lobby-to-capture order check; other receipt numbers keep their existing types.",
+    "regression_owner": "tests/test_sk5_native_first_audit.py",
+    "tests": {
+      "baseline": "The new raw-JSON 100 ns refusal assertion fails on the reviewed implementation; two boundary controls pass (1 failed, 2 passed).",
+      "repaired": "70 passed, including raw JSON numbers that collapse to the same float, equal/earlier/later clocks, invalid clock types, finite-clock checks and exact lobby-to-capture ordering.",
+      "related_regression": "The same 15 files listed in live_series_168dc1c0.verification.regression_command pass: 1348 tests, zero skips, exit 0.",
+      "mutation": "Invert the repaired component/lobby bound in memory: 3 failures and 3 passes in the 6 raw-JSON cases. The source file bytes remain unchanged.",
+      "test_correction": "An initial test incorrectly treated 1e9999 as nonfinite. Decimal represents it exactly as a finite number; its refusal assertion is retained at the lobby-to-capture check, where it is later than capture. The final related regression passes."
+    },
+    "retained_series": "168dc1c0-fcd4-4389-be8e-16ecad63b68d",
+    "originals": {
+      "accepted": 3,
+      "sdk_warnings": 3,
+      "retained_order_verified": true,
+      "live_ledger_recheck": "verify_series.py --final returns 0: three starts, six SK-5 rounds, 1244 publications, three warnings and the executor closed.",
+      "comparison": "The complete offline CLI result matches the retained supervisor result field for field except tool_sha256."
+    },
+    "in_memory_controls": {
+      "total": 15,
+      "originals": 3,
+      "r29_negatives": "Three order mutations for each of the three originals: 9 refusals, exit 1, local_component_times, zero warnings.",
+      "r30_negative": "With component ready_ns=1797285339047394500, raw lobby 1797285339.0473944 returns exit 1, local_component_times and zero warnings.",
+      "r30_positive_controls": "The equal raw lobby 1797285339.0473945 and later 1797285339.0473946 each return exit 0 and one retained SDK warning. The timed audit receives the exact Decimal clock.",
+      "interval_control": "For derived ready times more than 12 seconds after the original component interval began, started_ns is moved to one second before ready_ns in memory, isolating order from the independent duration guard. The initial probe without that adjustment rejected the equal clock on duration and was corrected; original evidence was never edited.",
+      "unchanged_original_files": "SHA-256 before/after matches for all six original coexistence and component-ready files."
+    },
+    "verification_commands": [
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_native_first_audit.py",
+      "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final (from the private retained-series index directory)",
+      "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <frozen-next-battle-preparation> --output-dir <new-output-directory>"
+    ],
+    "actual_client_executions": 0,
+    "whole_ticket_acceptance": false,
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "limitations": [
+      "Pending the original independent Review Loop; no merge, release, new client execution or UAC.",
+      "Sandbox leave only. Normal terminal, lossless exit, offline cold start and SDK/startup root causes remain unverified."
+    ]
   }
 }

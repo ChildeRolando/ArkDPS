@@ -1,6 +1,7 @@
 """Offline boundaries for the frozen native-first SK-5 acceptance profile."""
 import json
 import os
+from decimal import Decimal
 
 import pytest
 
@@ -70,6 +71,19 @@ def native_first_clock(timed_receipts):
 def test_native_first_confirms_lobby_before_capture_on_the_utc_clock(native_first_clock):
     profile, co, sdk, root, summary = native_first_clock
     policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
+
+
+@pytest.mark.parametrize('confirmed,valid', [
+    ('119.9995', True), ('119.9995000000000001', False), ('1e9999', False),
+])
+def test_native_first_checks_exact_lobby_clock_against_capture(native_first_clock, confirmed, valid):
+    profile, co, sdk, root, summary = native_first_clock
+    co['game_startup'].update(confirmed_at=json.loads(confirmed, parse_float=Decimal), elapsed_ms=115000)
+    if valid:
+        policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
+    else:
+        with pytest.raises(policy.Refusal, match='contradictory_startup_order'):
+            policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
 
 
 @pytest.mark.parametrize('field,value', [
@@ -169,6 +183,31 @@ def test_native_first_keeps_component_order_at_epoch_tick_precision(
     save(run, 'private/local-components-ready.json', proof)
     if valid:
         policy.check_local_components(run, key, root, files, digests)
+    else:
+        with pytest.raises(policy.Refusal, match='local_component_times'):
+            policy.check_local_components(run, key, root, files, digests)
+
+
+@pytest.mark.parametrize('local_components', [1_797_285_333_000_000_000], indirect=True)
+@pytest.mark.parametrize('confirmed,valid', [
+    ('1797285339.0473944', False),
+    ('1797285339.0473945', True),
+    ('1797285339.0473946', True),
+    ('0', False), ('-1', False),
+    ('"1797285339.0473945"', False),
+])
+def test_native_first_preserves_raw_json_lobby_ticks(local_components, confirmed, valid):
+    run, key, root, files, digests, proof = local_components
+    # These distinct JSON numbers collapse to the same float at epoch scale.
+    assert json.loads('1797285339.0473944') == json.loads('1797285339.0473945')
+    co = policy.read(files['coexistence-result.json'])
+    co['game_startup']['confirmed_at'] = 'RAW_CLOCK'
+    files['coexistence-result.json'].write_text(
+        json.dumps(co).replace('"RAW_CLOCK"', confirmed), encoding='utf-8')
+    proof['ready_ns'] = 1_797_285_339_047_394_500
+    save(run, 'private/local-components-ready.json', proof)
+    if valid:
+        assert policy.check_local_components(run, key, root, files, digests) == Decimal(confirmed)
     else:
         with pytest.raises(policy.Refusal, match='local_component_times'):
             policy.check_local_components(run, key, root, files, digests)
