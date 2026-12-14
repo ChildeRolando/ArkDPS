@@ -117,6 +117,7 @@ def _window(first, last, *, breakdown=False):
         records += volume
         size += values[1] - initial[1]
         lane_ticks = count = 0
+        contributions = []
         for tag, (name, *row) in cells.items():
             baseline = before.get(tag, (name, 0, 0, 0, 0))
             n, cost, reads, queued = (a - b for a, b in zip(row, baseline[1:]))
@@ -124,12 +125,19 @@ def _window(first, last, *, breakdown=False):
             count += n
             lane_ticks += cost
             if breakdown and n:
-                details[name, tag[1]].update(n=n, ticks=cost, reads=reads, queued=queued)
+                detail = details[name, tag[1]]
+                detail.update(n=n, ticks=cost, reads=reads, queued=queued)
+                contributions.append((detail, n, cost))
         if not count and volume:
             return None   # A small active lane may have no draws. Extend the interval.
         if count:
             _require(count <= volume, 'more_samples_than_records')
             total_ms += 1000 * volume * lane_ticks / (hz * count)
+            # Calibrate each edge before combining threads. Two lanes need
+            # not draw the same fraction of their recorded callbacks.
+            for detail, draws, cost in contributions:
+                detail['records_s'] += volume * draws / (count * seconds)
+                detail['ms_s'] += 1000 * volume * cost / (hz * count * seconds)
             samples += count
             ticks += lane_ticks
     result = dict(start=begin, end=end, seconds=seconds, records=records, samples=samples,
@@ -138,6 +146,7 @@ def _window(first, last, *, breakdown=False):
     if breakdown:
         result['sampled_edges'] = [
             dict(hook=hook, edge=edge, samples=stats['n'],
+                 estimated_records_s=stats['records_s'], ms_s=stats['ms_s'],
                  mean_us=stats['ticks'] * 1e6 / hz / stats['n'],
                  mean_reads=stats['reads'] / stats['n'], mean_enqueued_bytes=stats['queued'] / stats['n'])
             for (hook, edge), stats in sorted(details.items())]
@@ -303,6 +312,10 @@ def measure(rows, start, end):
     for period in (whole, peak):
         if period:
             i, j = bisect_left(times, period['start']), bisect_left(times, period['end']) + 1
+            if period is peak:
+                # Expand just the selected interval, without changing which
+                # rolling window won or mixing in the disjoint read draws.
+                period['sampled_edges'] = _window(points[i], points[j-1], breakdown=True)['sampled_edges']
             try:
                 reads = _system_read_cost(rows[i:j], points[i:j])
             except (TypeError, KeyError, ValueError):

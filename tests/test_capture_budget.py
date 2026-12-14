@@ -139,6 +139,26 @@ def test_volume_calibration_precedes_lane_sum_and_cumulative_differences():
     assert result['peak']['seconds'] == 5
 
 
+def test_peak_breakdown_preserves_per_lane_weights_and_the_original_cut():
+    rows = [point(t, second=True) for t in range(10, 18)]
+    for t, row in rows:
+        timer = row['async_capture']['callback_timing']
+        timer['samples'][1].update(hook='Unit.OnTakeDamage', edge='leave', hook_id=2)
+        if t == 17:
+            timer['samples'][0]['sample_sum_qpc'] += 500
+    result = audit.measure(rows, 10, 17)
+    assert (result['peak']['start'], result['peak']['end']) == (12, 17)
+    for period in ('whole', 'peak'):
+        stats = result[period]
+        opening, closing = stats['sampled_edges']
+        assert opening['estimated_records_s'] == pytest.approx(128)
+        assert closing['estimated_records_s'] == pytest.approx(100)
+        assert (closing['hook'], closing['edge']) == ('Unit.OnTakeDamage', 'leave')
+        assert closing['ms_s'] == pytest.approx(32)
+        assert opening['ms_s'] + closing['ms_s'] == pytest.approx(stats['ms_s'])
+    assert result['peak']['sampled_edges'][0]['ms_s'] == pytest.approx(25.6)
+
+
 def test_short_spike_exceeds_five_second_budget_under_mean_limit():
     rows = [point(t, volume=100, ticks=1) for t in range(21)]
     for t, d in rows:
