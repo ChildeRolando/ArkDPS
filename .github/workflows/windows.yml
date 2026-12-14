@@ -43,10 +43,6 @@ jobs:
         run: python tools/verify_experience.py
       - name: Verify WPF source acceptance
         run: python acceptance/verify_wpf.py --output runtime/wpf-source
-      - name: Native Windows regression
-        env:
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
-        run: python -m pytest tests -q --assert=plain --basetemp runtime/ci-regression
       - name: Prepare Windows native compilers
         shell: pwsh
         run: |
@@ -83,16 +79,20 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += $suite }
           }
           if ($failed.Count) { throw "Packaged ArkPie recovery failed: $($failed -join ', ')" }
-      - name: Verify WPF portable package
-        shell: pwsh
-        run: |
-          $zip = (Get-ChildItem runtime/ci-build/ArkDPS-*-win-x64.zip).FullName
-          python acceptance/verify_wpf_package.py $zip --output runtime/package-validation
       - name: Verify first launch and declining the experience plan in the official ZIP
         if: github.repository == 'ChildeRolando/ArkDPS' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           $zip = (Get-ChildItem runtime/ci-build/ArkDPS-*-win-x64.zip).FullName
           python acceptance/verify_experience_invitation.py $zip
+      - name: Native Windows regression
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: python -m pytest tests -q --assert=plain --basetemp runtime/ci-regression
+      - name: Verify WPF portable package
+        shell: pwsh
+        run: |
+          $zip = (Get-ChildItem runtime/ci-build/ArkDPS-*-win-x64.zip).FullName
+          python acceptance/verify_wpf_package.py $zip --output runtime/package-validation
       - name: Fetch and verify the released rc.48 upgrade source
         shell: pwsh
         run: |

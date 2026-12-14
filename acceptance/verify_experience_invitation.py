@@ -14,19 +14,29 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from windows_manifest import require_admin_test_host
 
 
-# Windows PowerShell includes UI Automation. Scope all searches to the new
-# process. Invoke only the explicit decline button, without desktop input.
-DECLINE = r'''
+# The portable entry may transfer control to a child (including when expanding
+# an 8.3 path). Scope both UI Automation and cleanup to this fresh extraction.
+SCOPE = r'''
 using namespace System.Windows.Automation
 $ErrorActionPreference = 'Stop'
+function Get-InvitationClient {
+    Get-Process -Name 'ArkDPS.Desktop' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $env:ARKDPS_INVITATION_EXE }
+}
+'''
+
+DECLINE = SCOPE + r'''
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$owner = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, [int]$env:ARKDPS_WINDOW_PID)
 $back = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'Back')
 $save = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'SavePlan')
 $watch = [Diagnostics.Stopwatch]::StartNew()
+$seen = @{}
 while ($watch.Elapsed.TotalSeconds -lt 35) {
-    foreach ($window in [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $owner)) {
+    foreach ($client in Get-InvitationClient) {
+      $owner = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $client.Id)
+      foreach ($window in [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $owner)) {
         try {
+            $seen["$($client.Id) $($window.Current.Name)"] = $true
             $no = $window.FindFirst([TreeScope]::Descendants, $back)
             if ($null -eq $no -or $no.Current.Name -ne '不同意') { continue }
             $yes = $window.FindFirst([TreeScope]::Descendants, $save)
@@ -38,29 +48,38 @@ while ($watch.Elapsed.TotalSeconds -lt 35) {
         }
         $no.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
         exit 0
+      }
     }
     Start-Sleep -Milliseconds 150
 }
-throw 'First-launch invitation with both consent options was not found'
+throw "First-launch invitation with both consent options was not found. Windows: $($seen.Keys -join ', ')"
+'''
+
+CLEANUP = SCOPE + r'''
+foreach ($client in Get-InvitationClient) {
+    taskkill.exe /PID $client.Id /T /F
+    if (!$client.WaitForExit(10000)) { throw 'Test instance did not stop' }
+}
 '''
 
 
 def launch(bundle, first):
     # The automatic GitHub update check uses the system HTTP proxy. Keep it
     # local. Never grant consent or run exit-time delivery during this test.
-    env = dict(os.environ, HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='')
+    exe = (bundle / 'ArkDPS.Desktop.exe').resolve(strict=True)
+    env = dict(os.environ, HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='', ARKDPS_INVITATION_EXE=str(exe))
+    shell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command']
     runtime = bundle / 'collector/runtime'
     previous = set(runtime.glob('wpf-collector-*.log'))
-    app = subprocess.Popen([bundle / 'ArkDPS.Desktop.exe'], cwd=bundle, env=env)
+    app = subprocess.Popen([exe], cwd=bundle, env=env)
     try:
         if first:
-            subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', DECLINE],
-                           env=dict(env, ARKDPS_WINDOW_PID=str(app.pid)), check=True, timeout=50)
+            subprocess.run([*shell, DECLINE], env=env, check=True, timeout=50)
         # MainWindow.Start creates a bridge only after the modal invitation
         # returns. On restart, no button is invoked. A second dialog blocks here.
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
-            if app.poll() is not None:
+            if app.poll() not in (None, 0):
                 raise RuntimeError(f'Portable client exited early ({app.returncode})')
             for log in set(runtime.glob('wpf-collector-*.log')) - previous:
                 if b'event=started pid=' in log.read_bytes():
@@ -68,9 +87,8 @@ def launch(bundle, first):
             time.sleep(0.1)
         raise TimeoutError('Startup did not get past the experience invitation')
     finally:
-        if app.poll() is None:
-            subprocess.run(['taskkill.exe', '/PID', str(app.pid), '/T', '/F'], check=True, timeout=15)
-            app.wait(timeout=10)
+        subprocess.run([*shell, CLEANUP], env=env, check=True, timeout=20)
+        app.wait(timeout=10)
 
 
 def declined_profile(folder):
@@ -93,7 +111,7 @@ def main(archive):
     folder = Path(os.environ['LOCALAPPDATA']) / 'ArkDPS/Experience'
     if any(folder.rglob('plan.json')):
         raise RuntimeError('Requires a clean experience profile')
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(dir=ROOT / 'runtime') as temp:
         with zipfile.ZipFile(archive) as package:
             package.extractall(temp)
         bundle = Path(temp) / 'ArkDPS'
