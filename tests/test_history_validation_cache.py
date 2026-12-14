@@ -151,3 +151,103 @@ def test_validation_cache_evicts_under_entry_and_byte_limits(tmp_path, monkeypat
     uncached = BattleHistory(tmp_path)
     assert uncached.get('battle:0').records
     assert not uncached._validated_reads and uncached._validated_read_bytes == 0
+
+
+def test_archive_save_detaches_every_layer_and_revalidates_exact_records(tmp_path):
+    from test_battle_history import archive
+
+    source = archive()
+    source['future'] = {'items': ([None, False, 0, '原样'],)}
+    item = BattleRecord.from_archive(source)
+    source['future']['items'][0].clear()
+    assert 'schema_version' not in source
+    expected = item.to_dict()
+    assert expected['future'] == {'items': [[None, False, 0, '原样']]}
+    history = BattleHistory(tmp_path)
+    saved = history.save(item)
+    item._raw_data['future']['items'].clear()
+    item._raw_data['generation'] = 0
+    with pytest.raises(battle_history.HistoryError, match='invalid generation'):
+        history.save(item)
+    assert saved.records[0].to_dict() == expected
+    assert history.get(item.battle_id).records[0].to_dict() == expected
+
+    class Derived(BattleRecord):
+        def to_dict(self):
+            return dict(super().to_dict(), generation=0)
+
+    with pytest.raises(battle_history.HistoryError, match='invalid generation'):
+        history.save(Derived.from_dict(expected))
+
+
+@pytest.mark.parametrize('token', ['NaN', 'Infinity', '-Infinity', '1e999', '-1e999'])
+def test_nonfinite_unknown_field_rejected_before_cache_admission(tmp_path, token):
+    history = BattleHistory(tmp_path)
+    value = record(1)
+    data = dict(value.to_dict(), future=[{'amount': 'token'}])
+    path = history.path_for(value.battle_id)
+    path.write_text(json.dumps(data).replace('"token"', token), encoding='utf8')
+    for _ in range(2):
+        result = history.get(value.battle_id)
+        assert not result.records and result.diagnostics[0].code == 'invalid_record'
+        assert path not in history._validated_reads
+
+
+def test_limit_overflow_does_not_cycle_full_validation_or_trust_changed_file(tmp_path, monkeypatch):
+    history = BattleHistory(tmp_path)
+    paths = []
+    for i in range(5):
+        value = record(i, stage_id='stageA')
+        path = history.path_for(value.battle_id)
+        payload = dict(value.to_dict(), future=['补充' * 12000, -0.0, 1.5e-32, None])
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf8')
+        paths.append(path)
+    limit = 2 * max(p.stat().st_size for p in paths)
+    monkeypatch.setattr(battle_history, 'VALIDATED_HISTORY_CACHE_BYTES', limit)
+    assert not history.list_recent().diagnostics
+    assert 0 < history._validated_read_bytes <= limit
+    assert len(history._validated_reads) == len(paths)
+    evicted = next(p for p, (_, raw, index) in history._validated_reads.items() if not raw and index)
+    before, when = evicted.read_bytes(), evicted.stat()
+    with monkeypatch.context() as patch:
+        def forbidden(*args):
+            raise AssertionError('unchanged file parsed for validation')
+
+        patch.setattr(battle_history, '_unique_keys', forbidden)
+        for _ in range(2):
+            result = history.list_recent()
+            assert len(result.records) == len(paths) and not result.diagnostics
+        saved = next(r for r in result.records if history.path_for(r.battle_id) == evicted)
+    evicted.write_bytes(before.replace(b'stageA', b'stageB'))
+    os.utime(evicted, ns=(when.st_atime_ns, when.st_mtime_ns))
+    assert history.get(saved.battle_id).records[0].metadata['stage_id'] == 'stageB'
+    assert saved.to_dict() == json.loads(before)
+    invalid = before.replace(b'"generation": 1', b'"generation": 0')
+    assert invalid != before
+    evicted.write_bytes(invalid)
+    assert history.get(saved.battle_id).diagnostics
+    assert evicted not in history._validated_reads
+    assert history._validated_read_bytes == sum(
+        len(raw) + len(index) for _, raw, index in history._validated_reads.values())
+
+
+def test_first_catalog_discards_full_trees_but_pins_each_verified_revision(tmp_path):
+    from battle_share import record_display
+
+    history = BattleHistory(tmp_path)
+    values = {item.battle_id: item for item in (record(i) for i in range(4))}
+    for item in values.values():
+        path = history.path_for(item.battle_id)
+        path.write_text(json.dumps(item.to_dict(), ensure_ascii=False, indent=1), encoding='utf8')
+    result = history.list_recent()
+    assert not result.diagnostics and len(result.records) == len(values)
+    for item in result.records:
+        source = values[item.battle_id]
+        path = history.path_for(item.battle_id)
+        assert record_display(item) == record_display(source)
+        assert item.display_units() == source.display_units()
+        assert item._payload is None and item._encoded == path.read_bytes()
+        path.write_bytes(b'{')
+        assert item.to_dict() == source.to_dict()
+    assert not history.list_recent().records
+    assert history._validated_read_bytes == 0

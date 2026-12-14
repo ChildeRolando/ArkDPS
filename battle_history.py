@@ -509,7 +509,7 @@ def _record_read_view(raw, *, authenticated=False):
 
     Nested facts are privately shared and never mutated by validation or the
     projections. All public accessors return detached copies. The authenticated
-    path is used only for an exact-byte validation-cache hit.
+    path reconstructs a view from previously validated bytes.
     """
     if not isinstance(raw, dict):
         return raw
@@ -675,7 +675,9 @@ class BattleRecord:
 
     @classmethod
     def from_archive(cls, archive):
-        data = deepcopy(archive)
+        # Only top-level keys change here. The JSON round trip in from_dict
+        # detaches all nested values before validation or publication.
+        data = archive.copy() if cls is BattleRecord and type(archive) is dict else deepcopy(archive)
         stats = data.get('statistics', {})
         observed = (data.get('last_sample') or {}).get('observed_at')
         if observed is not None:
@@ -696,6 +698,15 @@ class BattleRecord:
         try:
             # Normalize tuples, reject NaN/infinity and non-JSON source objects.
             raw_data = json.loads(json.dumps(data, ensure_ascii=False, allow_nan=False))
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise HistoryError(f'invalid BattleRecord: {exc}') from exc
+        return cls._from_owned_json(raw_data)
+
+    @classmethod
+    def _from_owned_json(cls, raw_data):
+        # Both callers own a detached JSON tree and reject non-finite
+        # numbers throughout the document, including unknown fields.
+        try:
             data = _record_read_view(raw_data)
             _require(isinstance(data, dict), 'record must be an object')
             _require(type(data.get('schema_version')) is int and data['schema_version'] == 1,
@@ -1016,10 +1027,17 @@ class HistoryResult:
     recent: tuple | None = None
 
 
+def _finite_json_float(token):
+    value = float(token)
+    _require(math.isfinite(value), 'non-finite JSON number')
+    return value
+
+
 def _unique_keys(pairs):
     result = {}
     for key, value in pairs:
-        _require(key not in result, f'duplicate JSON key: {key}')
+        if key in result:
+            raise HistoryError(f'duplicate JSON key: {key}')
         result[key] = value
     return result
 
@@ -1045,32 +1063,48 @@ class BattleHistory:
 
     def _read(self, path):
         raw = path.read_bytes()
-        digest = hashlib.sha256(raw).digest()
         cached = self._validated_reads.get(path)
-        if cached is not None and cached[0] == digest:
-            self._validated_reads.move_to_end(path)
-            # Every reader receives independent data, including private leaves.
-            if cached[2]:
-                return BattleRecord(cached[1], _cached_index=json.loads(cached[2]))
-            return BattleRecord(json.loads(cached[1]))
+        # Compare every byte read from disk with the validated revision. This
+        # also avoids hashing the entire history at every handoff.
         if cached is not None:
-            _, expired, index = self._validated_reads.pop(path)
-            self._validated_read_bytes -= len(expired) + len(index)
-        record = BattleRecord.from_dict(json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_keys))
+            digest, held, index = cached
+            unchanged = held == raw if held else hashlib.sha256(raw).digest() == digest
+            if unchanged:
+                self._validated_reads.move_to_end(path)
+                # Every reader owns its revision, even when only its digest
+                # and search index fit in the validation cache.
+                if index:
+                    return BattleRecord(held or raw, _cached_index=json.loads(index))
+                return BattleRecord(json.loads(held or raw))
+            self._forget(path)
+        parsed = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_keys,
+                            parse_float=_finite_json_float, parse_constant=_finite_json_float)
+        record = BattleRecord._from_owned_json(parsed)
         _require(self.path_for(record.battle_id) == path, 'filename battle_id mismatch')
-        encoded = json.dumps(record._raw_data, ensure_ascii=True, allow_nan=False,
-                             separators=(',', ':')).encode('utf-8')
-        if len(encoded) <= VALIDATED_HISTORY_CACHE_BYTES and VALIDATED_HISTORY_CACHE_LIMIT > 0:
+        if len(raw) <= VALIDATED_HISTORY_CACHE_BYTES and VALIDATED_HISTORY_CACHE_LIMIT > 0:
             index = record._cache_index()
-            if len(encoded) + len(index) > VALIDATED_HISTORY_CACHE_BYTES:
+            if len(raw) + len(index) > VALIDATED_HISTORY_CACHE_BYTES:
                 index = b''
-            self._validated_reads[path] = digest, encoded, index
-            self._validated_read_bytes += len(encoded) + len(index)
+            # A scan larger than the byte limit must not evict every
+            # validation in directory order. Keep indexing the excess files
+            # by digest. Every hit still reads and checks the whole file.
+            available = VALIDATED_HISTORY_CACHE_BYTES - self._validated_read_bytes
+            held = raw if len(raw) + len(index) <= available else b''
+            self._validated_reads[path] = hashlib.sha256(raw).digest(), held, index
+            self._validated_read_bytes += len(held) + len(index)
             while (len(self._validated_reads) > VALIDATED_HISTORY_CACHE_LIMIT
                    or self._validated_read_bytes > VALIDATED_HISTORY_CACHE_BYTES):
-                _, (_, expired, index) = self._validated_reads.popitem(last=False)
-                self._validated_read_bytes -= len(expired) + len(index)
+                self._forget(next(iter(self._validated_reads)))
+            # First scan also projects the compact index. Do not retain
+            # a materialized ledger for every row of a cold catalog.
+            if index:
+                return BattleRecord(raw, _cached_index=json.loads(index))
         return record
+
+    def _forget(self, path):
+        removed = self._validated_reads.pop(path, None)
+        if removed is not None:
+            self._validated_read_bytes -= len(removed[1]) + len(removed[2])
 
     def _scan(self):
         records, diagnostics = [], []
@@ -1107,7 +1141,9 @@ class BattleHistory:
 
     @timed('history_save')
     def save(self, record):
-        record = BattleRecord.from_dict(record.to_dict())
+        # Revalidate even an exact record, but do not deep-copy its ledger
+        # on the way into the same private JSON round trip.
+        record = BattleRecord.from_dict(record._raw_data if type(record) is BattleRecord else record.to_dict())
         path = self.path_for(record.battle_id)
         with _LOCK:
             temporary = None
@@ -1151,6 +1187,7 @@ class BattleHistory:
             old_path = self.path_for(old.battle_id)
             try:
                 old_path.unlink()
+                self._forget(old_path)
             except OSError as exc:
                 diagnostics.append(HistoryDiagnostic('prune_failed', str(old_path), str(exc)))
         return HistoryResult((record,), tuple(diagnostics), written=written,
