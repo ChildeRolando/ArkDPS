@@ -1,12 +1,72 @@
 """Retention avoids repeated validation without trusting timestamps or mutable DTOs."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 import battle_history
 from battle_history import BattleHistory, BattleRecord
 from test_battle_history import record
+
+
+def test_retention_and_browser_use_authenticated_index_without_decoding_ledgers(tmp_path, monkeypatch):
+    from battle_share import record_display
+    from test_multiplayer_native_history import native_record
+
+    history = BattleHistory(tmp_path)
+    original = BattleRecord.from_dict(native_record(previous=True))
+    raw = original.to_dict()
+    raw['future_field'] = {'proof': [None, 0, False, '保留']}
+    original = BattleRecord.from_dict(raw)
+    history.save(original)
+    before = history.path_for(original.battle_id).read_bytes()
+    assert before == json.dumps(raw, ensure_ascii=False, allow_nan=False,
+                                sort_keys=True, separators=(',', ':')).encode('utf8')
+    result = history.list_recent()
+    cached, = result.records
+    assert not result.diagnostics
+    assert cached._payload is None
+    assert record_display(cached) == record_display(original)
+    assert cached.display_units() == original.display_units()
+    assert cached.operator_names == original.operator_names
+    assert cached._payload is None
+    # A resource update must resolve current labels from the same row inputs.
+    with monkeypatch.context() as assets:
+        assets.setattr(battle_history, 'row_unit', lambda owner, row:
+                       SimpleNamespace(native_id=row.get('cid'), name='reloaded', portrait_id=owner))
+        assert cached.operator_names == original.operator_names == ('reloaded',)
+    assert cached._payload is None
+    cached.metadata.clear()
+    cached.display_units().clear()
+    # Even if the file changes later, every holder owns the exact revision
+    # handed off before the change, and each materializes an independent view.
+    history.path_for(original.battle_id).write_bytes(b'{')
+    assert history.list_recent().diagnostics
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        views = list(pool.map(lambda i: cached.to_dict(), range(8)))
+    assert all(value == raw for value in views)
+    views[0]['future_field']['proof'].clear()
+    assert cached.to_dict() == raw and deepcopy(cached).statistics == original.statistics
+    assert cached._encoded is None
+
+
+def test_history_index_and_ledger_share_the_original_byte_limit(tmp_path, monkeypatch):
+    history = BattleHistory(tmp_path)
+    value = record(1)
+    history.save(value)
+    path = history.path_for(value.battle_id)
+    _, raw, index = history._validated_reads[path]
+    assert index and history._validated_read_bytes == len(raw) + len(index)
+    monkeypatch.setattr(battle_history, 'VALIDATED_HISTORY_CACHE_BYTES', len(raw))
+    limited = BattleHistory(tmp_path)
+    assert limited.get(value.battle_id).records[0].to_dict() == value.to_dict()
+    assert limited._validated_read_bytes == len(raw)
+    assert limited.get(value.battle_id).records[0].to_dict() == value.to_dict()
+    path.write_bytes(b'{')
+    assert limited.list_recent().diagnostics and limited._validated_read_bytes == 0
 
 
 def test_identical_history_bytes_reuse_validation_and_readers_are_independent(tmp_path, monkeypatch):

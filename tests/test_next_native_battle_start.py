@@ -114,6 +114,26 @@ def test_replaced_stream_during_read_fails_closed():
         read_event_batch(obs, 8, baseline=True)
 
 
+
+@pytest.mark.parametrize('side', ['mark', 'drain', 'both'])
+@pytest.mark.parametrize('change', ['version_only', 'atomic_fields', 'v8', 'mixed_point'])
+def test_previous_terminal_cannot_be_used_as_an_atomic_transition(side, change):
+    sample, mark, _, obs, _ = second_run()
+    batch = read_event_batch(obs, 8, baseline=True)
+    for name, wire in [('mark', mark), ('drain', batch)]:
+        if side not in ('both', name):
+            continue
+        if change in ('version_only', 'v8'):
+            wire['partial_damage_version'] = 8
+        if change in ('atomic_fields', 'v8'):
+            wire['atomic_hp_settlement_version'] = 4
+        if change == 'mixed_point':
+            wire['initial_boundary']['acknowledged_sequence'] = 5
+    with pytest.raises(StreamGap):
+        verified_native_battle_start(sample, batch, mark)
+    assert obs._committed_sequence == obs._acknowledged_sequence == 5
+
+
 def test_large_lifetime_sequence_is_not_a_large_pending_window():
     sample, mark, _, obs, events = second_run(base=100005)
     batch = read_event_batch(obs, 100008, baseline=True)

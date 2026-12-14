@@ -36,7 +36,7 @@ rc.40 的 B 服入口与事件绑定经离线回归验证，B 服实机战斗尚
 
 ## 构建与单来源采集
 
-在仓库根目录执行，使用 Windows x64 Python 和 MinGW-w64 GCC/G++：
+在仓库根目录执行。构建需要 Windows x64 Python、MinGW-w64 GCC/G++ 和带 Windows GNU 目标的 Clang。Clang 仅编译队列的静态线程出生时间缓存，可通过 `--tls-compiler` 指定路径。
 
 ```powershell
 python native_pc/native_event_runtime/build.py
@@ -265,7 +265,7 @@ ACE 版本和运行状态为**待资料／待补充**；下面的 Windows 错误
 
 - **首帧源端见证**：在真实 `BattleController.set_state` 进入 PLAYING 的返回回调中，全部 Hook 已安装、
   同一五根/关卡/世代/结算 scope 稳定且实际 frame/time 均为零、无在途回调时，保存 `initial_boundary`。
-  v1 需要进程序号为零。v2 仅接受同进程同关卡相邻普通战斗，上一代销毁、主机提交和双方 ACK 均须证明同一末序号，且新局尚未产生事件。
+  v1 需要进程序号为零。v2 按伤害协议分别核验。v7 限同进程同关卡相邻普通战斗，上一代销毁、主机提交和双方 ACK 均须证明同一末序号，且新局尚未产生事件。v8 保留结算能力和切换水位校验。两种回执不可互相代用。
   详见[统计核心](statistics-core.md)。既有 rc.58 留存数据缺少此证据，仍沿用原结论。
   非零帧、已有事件、重复 setter 或未知初态都不能生成零起点。历史见证不因正常事件增长被改写。
 - **首次 ACK 前的完整前缀**：专用单局验收会额外读取 `read(0, first_accepted_sequence)` 并写 `source_initial_prefix`，

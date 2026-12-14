@@ -163,8 +163,31 @@ static void string_number_graph(JSContext* c){
  }
  owned::end();
 }
+static void clock_contract(JSContext* c){
+ const std::vector<std::string> names{"clock_open","clock_close"};
+ Segment points[]={{0x3000,1,1,0,12,1,3},{0x3000,2,2,12,12,1,3}};
+ FieldState info[]={{1,1,Error::ok,0,0,0,3,0,1,1,Guard::before,true},
+                    {2,2,Error::ok,1,0,0,3,1,2,1,Guard::after,true}};
+ std::array<std::byte,24> data{};
+ data[0]=data[12]=std::byte{30};data[4]=data[16]=std::byte{41};
+ const auto run=[&](bool concurrent=false,unsigned cp=3,unsigned address=0x3000) {
+  assert(owned::begin(points,2,info,2,data.data(),data.size(),names,18,Error::ok,concurrent)==Error::ok);
+  JSValue args[]={JS_NewUint32(c,address),JS_NewUint32(c,cp)};
+  auto value=owned::clock_pair(c,JS_UNDEFINED,2,args);
+  assert(owned::binding().error==Error::ok);
+  owned::end();return value;
+ };
+ auto value=run();std::size_t size=0;
+ auto held=JS_GetArrayBuffer(c,&size,value);
+ assert(held&&size==24&&!std::memcmp(held,data.data(),24));
+ assert(JS_IsNull(run(true))&&JS_IsNull(run(false,2))&&JS_IsNull(run(false,3,0x3004)));
+ data[16]=std::byte{42};assert(JS_IsNull(run())); // same frame, different fixed time
+ data[16]=data[4];data[12]=std::byte{31};assert(JS_IsNull(run()));
+ data[12]=data[0];info[1].error=Error::field_unreadable;assert(JS_IsNull(run()));
+ data[0]=std::byte{1};assert(held[0]==30);JS_FreeValue(c,value);
+}
 int main(){
  auto* rt=JS_NewRuntime();auto* c=JS_NewContext(rt);owned::install(c,[]() noexcept{poisoned=true;});
- graph_contract(c);string_number_graph(c);
+ graph_contract(c);string_number_graph(c);clock_contract(c);
  JS_FreeContext(c);JS_FreeRuntime(rt);std::cout<<"PASS owned graph programs: immutable ABI/guard priority/concurrent/range/lease/predicates\n";
 }

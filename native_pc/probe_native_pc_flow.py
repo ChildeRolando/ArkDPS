@@ -62,6 +62,21 @@ class FlowRead(presence.CheckedRead):
                          'game_flow_read_budget_exhausted')
         return super().read(address, size)
 
+    def validate_flow(self):
+        # Every opening read has an identical closing read. If that entire
+        # second pass fits, check the local budget once. The caller still
+        # enforces its own optional budget and validates each individual read.
+        if (self.calls != len(self.guards) or 2 * self.calls > min(MAX_READ_CALLS, presence.MAX_READ_CALLS)
+                or 2 * self.bytes_requested > min(MAX_READ_BYTES, presence.MAX_READ_BYTES)):
+            return super().validate()
+        for address, expected in self.guards:
+            size = len(expected)
+            raw = self.source(address, size)
+            self.calls += 1
+            self.bytes_requested += size
+            presence.require(isinstance(raw, bytes) and len(raw) == size, 'presence_short_read')
+            presence.require(raw == expected, 'presence_changed_during_read')
+
     def identity(self, klass):
         presence.pointer(klass)
         if klass not in self.known_classes:
@@ -81,14 +96,23 @@ class FlowRead(presence.CheckedRead):
     def require_identity(self, klass, name, namespace):
         presence.require(self.identity(klass) == (name, namespace), 'game_flow_class_identity')
 
-    def fields(self, klass, expected_count, fields):
+    def fields(self, klass, expected_count, fields, *, adjacent=False):
         count, = struct.unpack('<H', self.guarded(klass + presence.CLASS_FIELD_COUNT, 2))
         presence.require(count == expected_count, 'game_flow_field_count')
         table = self.ref(klass + presence.CLASS_FIELDS, guard=True)
+        # Exactly the consecutive FieldInfo records of this schema. Retain the
+        # individual name, type and owner checks and re-read the entire block.
+        records = None
+        if adjacent and fields:
+            first = fields[0][0]
+            presence.require(0 <= first and first + len(fields) <= count and
+                             all(f[0] == first + i for i, f in enumerate(fields)), 'game_flow_field_index')
+            records = self.guarded(table + first * 32, len(fields) * 32)
         for index, name, offset, codes, is_static in fields:
             presence.require(0 <= index < count, 'game_flow_field_index')
-            name_ref, type_ref, owner, actual, _ = struct.unpack(
-                '<QQQiI', self.guarded(table + index * 32, 32))
+            record = (self.guarded(table + index * 32, 32) if records is None
+                      else records[(index - first) * 32:(index - first + 1) * 32])
+            name_ref, type_ref, owner, actual, _ = struct.unpack('<QQQiI', record)
             presence.require(owner == klass and actual == offset and
                              self.guarded(name_ref, len(name) + 1) == name.encode('ascii') + b'\0',
                              'game_flow_field_layout')
@@ -126,35 +150,94 @@ def finish_transition(flow, stage_id):
             and flow['target_scene'].casefold() == 'battle_finish')
 
 
-def capture_game_flow(read, context):
+def _bind_schema(reader, slot, layout):
+    table = reader.ref(slot, nullable=True, guard=True)
+    presence.require(table != 0, 'game_flow_class_table_uninitialized')
+    klass = reader.ref(table + layout.flow_type_index * 8, nullable=True, guard=True)
+    bundle_class = reader.ref(table + layout.scene_bundle_type_index * 8, nullable=True, guard=True)
+    presence.require(klass != 0 and bundle_class != 0, 'game_flow_class_uninitialized')
+    reader.require_identity(klass, 'GameFlowController', 'Torappu')
+    reader.fields(klass, layout.flow_field_count, _flow_fields(layout), adjacent=True)
+    parent = reader.ref(klass + presence.CLASS_PARENT, guard=True)
+    reader.require_identity(parent, 'SingletonMonoBehaviour`1', 'Torappu')
+    reader.fields(parent, 2, SINGLETON_FIELDS)
+    ancestor = reader.ref(parent + presence.CLASS_PARENT, guard=True)
+    reader.require_identity(ancestor, 'MonoBehaviour', 'UnityEngine')
+    reader.require_identity(bundle_class, 'SceneBundle', 'Torappu')
+    reader.fields(bundle_class, 3, BUNDLE_FIELDS, adjacent=True)
+    bundle_parent = reader.ref(bundle_class + presence.CLASS_PARENT, guard=True)
+    reader.require_identity(bundle_parent, 'ValueType', 'System')
+    return klass, parent
+
+
+class FlowPlan:
+    """A collector-local, fully revalidated path through class metadata.
+
+    Neither the singleton nor its scene data is part of the plan. Each call
+    walks its own inputs in dependency order. The first changed reference
+    invalidates the suffix before any old target can be touched.
+    """
+    def __init__(self):
+        self._trace = None
+
+    def open(self, read, slot, layout):
+        trace = self._trace
+        key = slot, layout, presence.MAX_SINGLE_READ
+        if trace is not None and trace[0] == key:
+            _, inputs, size, binding = trace
+            if (len(inputs) <= min(MAX_READ_CALLS, presence.MAX_READ_CALLS)
+                    and size <= min(MAX_READ_BYTES, presence.MAX_READ_BYTES)):
+                for index, (address, expected) in enumerate(inputs):
+                    raw = read(address, len(expected))
+                    presence.require(isinstance(raw, bytes) and len(raw) == len(expected), 'presence_short_read')
+                    if raw != expected:
+                        read = _resume(read, (*inputs[:index], (address, raw)))
+                        break
+                else:
+                    reader = FlowRead(read)
+                    reader.calls, reader.bytes_requested = len(inputs), size
+                    reader.guards.extend(inputs)
+                    return reader, binding, trace
+        self._trace = None
+        reader = FlowRead(read)
+        binding = _bind_schema(reader, slot, layout)
+        pending = None
+        if reader.calls == len(reader.guards):
+            pending = key, tuple(reader.guards), reader.bytes_requested, binding
+        return reader, binding, pending
+
+
+def _resume(read, observed):
+    # Re-parse this attempt's exact prefix, including the changed bytes. Do
+    # not probe a failed input a second time or consume the outer budget twice.
+    prefix = iter(observed)
+
+    def resumed(address, size):
+        part = next(prefix, None)
+        if part is None:
+            return read(address, size)
+        presence.require(address == part[0] and size == len(part[1]), 'presence_changed_during_read')
+        return part[1]
+    return resumed
+
+
+def capture_game_flow(read, context, plan=None):
     """Return raw scene scalars only; never label abandoned, victory or loss.
 
     Null scene strings are represented as empty strings. Missing/uninitialized
     class tables, singleton storage or concrete objects are unavailable, never
     evidence of a finished/absent battle. Generic class resolution is passive.
     """
-    reader = FlowRead(read)
     try:
         presence.require(isinstance(context, dict) and 'class_definition_table_slot' in context,
                          'game_flow_class_table_slot_missing')
         layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
         slot = presence.pointer(context['class_definition_table_slot'])
-        table = reader.ref(slot, nullable=True, guard=True)
-        presence.require(table != 0, 'game_flow_class_table_uninitialized')
-        klass = reader.ref(table + layout.flow_type_index * 8, nullable=True, guard=True)
-        bundle_class = reader.ref(table + layout.scene_bundle_type_index * 8, nullable=True, guard=True)
-        presence.require(klass != 0 and bundle_class != 0, 'game_flow_class_uninitialized')
-        reader.require_identity(klass, 'GameFlowController', 'Torappu')
-        reader.fields(klass, layout.flow_field_count, _flow_fields(layout))
-        parent = reader.ref(klass + presence.CLASS_PARENT, guard=True)
-        reader.require_identity(parent, 'SingletonMonoBehaviour`1', 'Torappu')
-        reader.fields(parent, 2, SINGLETON_FIELDS)
-        ancestor = reader.ref(parent + presence.CLASS_PARENT, guard=True)
-        reader.require_identity(ancestor, 'MonoBehaviour', 'UnityEngine')
-        reader.require_identity(bundle_class, 'SceneBundle', 'Torappu')
-        reader.fields(bundle_class, 3, BUNDLE_FIELDS)
-        bundle_parent = reader.ref(bundle_class + presence.CLASS_PARENT, guard=True)
-        reader.require_identity(bundle_parent, 'ValueType', 'System')
+        if plan is None:
+            reader = FlowRead(read)
+            klass, parent = _bind_schema(reader, slot, layout)
+        else:
+            reader, (klass, parent), pending = plan.open(read, slot, layout)
         statics = reader.ref(parent + presence.native.CLASS_STATICS, nullable=True, guard=True)
         presence.require(statics != 0, 'game_flow_singleton_storage_uninitialized')
         flow = reader.ref(statics, nullable=True, guard=True)
@@ -168,7 +251,7 @@ def capture_game_flow(read, context):
         source, target, param = struct.unpack_from('<QQQ', raw, 8)
         presence.pointer(param, nullable=True)  # Its contents are outside this witness.
         source_scene, target_scene = reader.scene(source), reader.scene(target)
-        reader.validate()
+        reader.validate_flow()
     except presence.PresenceError as error:
         reason = str(error).replace('presence_', 'game_flow_', 1)
     except presence.native.ResearchFailure as error:
@@ -178,8 +261,8 @@ def capture_game_flow(read, context):
     except (presence.native.access.ApiFailure, OSError):
         reason = 'game_flow_read_failed'
     else:
-        return {'game_flow_status': 'available', 'game_flow': {
-            'transiting': bool(transiting), 'source_scene': source_scene,
-            'target_scene': target_scene,
-        }}
+        if plan is not None:
+            plan._trace = pending
+        result = dict(transiting=bool(transiting), source_scene=source_scene, target_scene=target_scene)
+        return {'game_flow_status': 'available', 'game_flow': result}
     return {'game_flow_status': 'unavailable', 'game_flow_reason': reason, 'game_flow': None}

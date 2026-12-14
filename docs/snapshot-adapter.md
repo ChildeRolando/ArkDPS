@@ -138,3 +138,12 @@ MuMu 12 / Android 2.7.91，1-7 演习实测（MAA Copilot 固定部署，非代�
 归档交接必须先将 `pop_archives()` 返回的整批冻结结果转入 `pending_history`，再调用 `archive_ready` 诊断。JSONL 写入/flush 抛出 I/O 异常时仍向调用方报告错误，但不得丢失当前或同批后续战绩；日志恢复后，后续读取或关闭可重试保存且每局只写入一次。该保护限于本进程保留的待写队列，不承诺补写失败的诊断日志。
 
 离线验收：`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests -q --assert=plain --basetemp=runtime/ark8-full`，2026-11-09 本候选共 387 项通过（临时目录限定在检出内的 `runtime/`）。`tests/test_battle_history.py` 覆盖第 101 局、乱序日期、重启、重复结束、不同结果/演习/未知、护盾可靠零与缺口、召唤来源、版本/内容损坏、重复 JSON 键、原子替换/fsync/临时文件失败、回读失败、淘汰失败和恢复、正式入口重试以及旧日志兼容。快照区间回归在补充生命周期实现前实际失败、修复后通过；同进程一次/多次重新定位保留待写局、损坏待写局不阻塞健康局且恢复后可补存的回归，在 `d64f16e` 实现上为 3 failed，修复后为 3 passed。归档日志失败后读取/关闭恢复及整批保留三项回归，在 `c1a0116` 实现上为 3 failed，修复后为 3 passed；独立评审原始三项故障复现原样复跑为 3 passed（`python -m pytest runtime/review-ark8 -q --assert=plain --basetemp=runtime/ark8-review-pass`）。该验收是本地磁盘与离线采集集成，不是新的 MuMu 实机验收。
+
+
+## 受控普通 PC 的独立终局累计
+
+事件销毁尾批可以在最后一次独立累计采样后继续增长。即使尾部只有技能结束，也不能把旧累计水位抬到最终事件水位。能力 4 可以另携 `terminal_counter_snapshot`：只在该 Destroy 自身返回回调持有的 controller、native、logger、stats、level 仍前后同一对象且所有权回链成立时，双次独立捕获真正的 float32 逐 CID／类型累计和 aggregate。静态 singleton 须双边稳定，非空时必须为该 receiver；空 singleton 只有在自身持有的完整关系仍成立时才允许。释放或替换、数组同 count 换代、版本／时钟／作用域变化均不能借旧地址可读补证。
+
+`terminal_counters.py` 只预检这个可选证书及其与最终 fence 的精确绑定。普通 native 统计行复用已有 `_counter_rows` 归属、召唤、冲突和地图装置排除逻辑，再在确实 pending 的终局端点调用已有 `Statistics.revise_pending_totals`；没有第二套累计账本。真实新值与旧缓存不同也应采用实读值，原始事件和 HP 不会作为累计重放。CID 累计不修订卫戍各玩家，也不因缺少 AutoChess context 就视为普通局。
+
+有效证书保存实际 `native_counter_watermark` 和 `terminal_counter_source=BattleController.Destroy.leave`，可以在最终点独立核对累计。没有证书则保留原 unknown 规则；稳定但数值非法的可选证书只拒绝累计，不抹去已验证的事件前缀及其 ACK。若完整 publication 副本本身不一致，仍按原 source fence 规则拒收整包。取证 readiness／失败诊断有界且不授权金额。默认 v7 不增加这条取证或字段，旧战绩和录制不补新证明。

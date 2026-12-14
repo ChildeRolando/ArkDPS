@@ -47,6 +47,21 @@ def test_native_mark_requests_the_immutable_publication_protocol(monkeypatch):
     assert timing['native_quiet_boundary_version'] == 1 and timing['native_deferred_callbacks'] == 2
 
 
+@pytest.mark.parametrize('sampling', ['fresh', 'confirm', 'terminal', None, 'other'])
+def test_mark_timing_exposes_only_known_sampling_phases(monkeypatch, sampling):
+    probe = module.NativeHookEventProbe(collector())
+    monkeypatch.setattr(probe, '_raw_request', lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(probe.binding, 'bind', lambda operation, response: response)
+    records = []
+    probe.set_request_timing_audit(lambda kind, data: records.append(data))
+    probe._request('mark', sampling=sampling, publication_token='private')
+    assert len(records) == 1 and 'publication_token' not in records[0]
+    if sampling in ('fresh', 'confirm', 'terminal'):
+        assert records[0]['sampling'] == sampling
+    else:
+        assert 'sampling' not in records[0]
+
+
 @pytest.mark.parametrize('response', [b'\xff\n', b'{private invalid JSON}\n', b'{"id":1,"id":1}\n'])
 def test_invalid_response_is_first_transport_failure_without_reusing_pipe(response):
     pipe = module.NativePipe.__new__(module.NativePipe)

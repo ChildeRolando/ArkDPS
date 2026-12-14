@@ -140,8 +140,8 @@ internal static class NativePcReadinessTests
             }
             foreach (var (state, text) in new[]
             {
-                (preparing, NativePcReadiness.Preparing), (armed, NativePcReadiness.Armed),
-                (restart, NativePcReadiness.Restart),
+                (preparing, "正在准备，请先别启动游戏"), (armed, "监听已就绪，请启动游戏"),
+                (restart, "请重启游戏，保持 ArkDPS 开启"),
             })
             {
                 Render(state);
@@ -152,7 +152,7 @@ internal static class NativePcReadinessTests
                 Check("Babel masthead cannot mistake unready startup for battle wait", !window.BabelMastheadStageCode.Text.Contains("等待进入战斗"));
             }
             Render(authenticated);
-            Check("fully ready observer still waits for battle normally", window.Status.Text == "PC 版 · 等待进入战斗");
+            Check("fully ready observer still waits for battle normally", window.Status.Text == "已连接 · 等待进入战斗");
             nativeReady["native_pc_bootstrap"]!["ready_generation"] = 1;
             nativeReady["observer_status"] = "recording";
             nativeReady["event_status"] = "recording";
@@ -163,15 +163,15 @@ internal static class NativePcReadinessTests
                 nativeReady["status_text"] = status == "stale" ? "数据已过期" : "正在统计";
                 Render(nativeReady);
                 Check("recording follows real sample freshness: " + status,
-                    window.Status.Text == (status == "stale" ? "数据已过期" : "PC 版 · 逐次统计"));
+                    window.Status.Text == (status == "stale" ? "数据已过期" : "正在统计每次伤害"));
             }
             Render(State(platform: "mumu", observer: "ready"));
-            Check("MuMu main status is unchanged", window.Status.Text.Contains("观察中") && window.Status.Text.Contains("等待进入战斗"));
+            Check("MuMu reports both connection and lobby state", window.Status.Text == "已连接 · 等待进入战斗");
             Render(State(events: false));
-            Check("snapshot only native mode retains its normal lobby status", window.Status.Text == "PC 版 · 等待进入战斗");
+            Check("snapshot only native mode identifies its limited coverage in lobby", window.Status.Text == "只看总量 · 等待进入战斗");
             Render(failure);
             typeof(MainWindow).GetMethod("SetSideAttachmentStatus", PrivateInstance)!.Invoke(window, new object[] { "PC 版 · 独立侧边窗口" });
-            Check("docked footer shows real error above placement hints", window.SideDataStatus.Text == "监听端口被其他程序占用" && window.SideAttachmentStatus.Visibility == Visibility.Collapsed);
+            Check("docked footer shows real error above placement hints", window.SideDataStatus.Text == "连接被其他程序占用" && window.SideAttachmentStatus.Visibility == Visibility.Collapsed);
             Check("readiness checks created neither HWND nor worker nor tray", new WindowInteropHelper(window).Handle == IntPtr.Zero &&
                 typeof(MainWindow).GetField("bridge", PrivateInstance)!.GetValue(window) is null &&
                 typeof(MainWindow).GetField("tray", PrivateInstance)!.GetValue(window) is null);

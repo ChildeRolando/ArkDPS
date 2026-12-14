@@ -80,7 +80,13 @@ internal static class GameFpsSidebarTests
                 view.SideRoot.Arrange(new Rect(area));
                 view.SideRoot.UpdateLayout();
             }
-            foreach (string theme in new[] { "lone-trail", "people", "babel" })
+            string? initialHelp = view.SideStackCaptureButton.ToolTip as string;
+            Check(view.SideStackCaptureButton.Content as string == "诊断" &&
+                  AutomationProperties.GetName(view.SideStackCaptureButton) == "开始性能诊断" &&
+                  initialHelp is not null && initialHelp.Contains("排查卡顿") &&
+                  initialHelp.Contains("45 秒") && initialHelp.Contains("数 GB"),
+                "the first diagnostic action warns of duration and disk usage before starting");
+            foreach (string theme in new[] { "lone-trail", "lone-trail-modern", "people", "babel" })
             {
                 Theme.Apply(theme);
                 foreach (bool recording in new[] { false, true })
@@ -98,12 +104,25 @@ internal static class GameFpsSidebarTests
                         "the sample action retains its toolbar order and keyboard focus");
                     Check(AutomationProperties.GetName(sampling).StartsWith(recording ? "结束并保存" : "开始"),
                         "the capture button announces its current action");
+                    Check(sampling.Content as string == (recording ? "结束诊断" : "诊断") &&
+                          sampling.ToolTip as string == (recording ? "提前结束诊断并保存文件。" : initialHelp) &&
+                          AutomationProperties.GetHelpText(sampling) == sampling.ToolTip as string,
+                        theme + " the start warning and immediate stop help track the actual action");
                 }
             }
 
-            captureStatus.Invoke(view, new object[] { "正在保存 ETL 文件…" });
+            typeof(MainWindow).GetMethod("ShowStackCaptureError", Private)!.Invoke(view,
+                new object[] { "诊断失败。请检查磁盘剩余空间后重试。", "0x80070070" });
+            Check(view.SideStackCaptureStatus.Text.Contains("重试") &&
+                  !view.SideStackCaptureStatus.Text.Contains("0x80070070") &&
+                  view.StackCaptureStatus.Text == view.SideStackCaptureStatus.Text &&
+                  (view.SideStackCaptureStatus.ToolTip as string)?.Contains("0x80070070") == true &&
+                  Equals(view.SideStackCaptureStatus.ToolTip, view.StackCaptureStatus.ToolTip),
+                "diagnostic errors keep the next step visible and technical details available");
+            captureStatus.Invoke(view, new object[] { "正在保存诊断文件…" });
             action.Invoke(view, new object[] { true, false });
-            Check(!view.SideStackCaptureButton.IsEnabled && view.SideStackCaptureStatus.Text == view.StackCaptureStatus.Text,
+            Check(!view.SideStackCaptureButton.IsEnabled && view.SideStackCaptureStatus.Text == view.StackCaptureStatus.Text &&
+                  view.StackCaptureStatus.ToolTip as string == view.StackCaptureStatus.Text,
                 "saving disables the same capture button and mirrors status across the two views");
             Check(new WindowInteropHelper(view).Handle == IntPtr.Zero, "headless FPS review creates no HWND");
 

@@ -89,6 +89,45 @@ def portable(tmp_path, monkeypatch):
 
 def test_explicit_native_hooks_startup_variant_resolves_only_its_packaged_dll(portable):
     assert module.native_hook_binary(portable['root']) == portable['binary']
+
+
+
+@pytest.mark.parametrize('fault', [
+    'release_pin', 'build_pin', 'extra_source', 'missing_source', 'file', 'notice', 'component', 'capture',
+])
+def test_retained_inventory_is_exact_and_never_changes_runtime_admission(portable, fault):
+    # This fixture contains text files only. Model a historical version before one
+    # source file was introduced and independently pin both sets of metadata.
+    files = portable['build_data']['sources']
+    files.pop('observed_page.c')
+    portable['save_build']()
+    root, binary = portable['root'], portable['binary']
+    release, build = hashed(portable['release_path']), hashed(portable['build_path'])
+    layout = tuple(files)
+    assert module._verify_portable_files(root, archived=(release, build, layout)) == binary
+    with pytest.raises(RuntimeError, match='源码'):
+        module.native_hook_binary(root)
+    capture = None
+    if fault == 'release_pin':
+        release = '0' * 64
+    elif fault == 'build_pin':
+        build = '0' * 64
+    elif fault == 'extra_source':
+        layout += ('observed_page.c',)
+    elif fault == 'missing_source':
+        layout = layout[1:]
+    elif fault == 'file':
+        (portable['source_dir'] / layout[0]).write_bytes(b'changed')
+    elif fault == 'notice':
+        (portable['bundle'] / 'licenses' / 'quickjs-LICENSE').write_bytes(b'changed')
+    elif fault == 'component':
+        binary.write_bytes(b'changed')
+    elif fault == 'capture':
+        capture = {}
+    with pytest.raises(RuntimeError):
+        module._verify_portable_files(root, archived=(release, build, layout), _read_capture=capture)
+    with pytest.raises(RuntimeError):
+        module.native_hook_binary(root)
     # The package does not contain a development runtime fallback.
     assert not (portable['root'] / 'runtime').exists()
 

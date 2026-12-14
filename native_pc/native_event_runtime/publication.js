@@ -16,7 +16,23 @@ const __arkdpsPublicationFailureCodes=Object.freeze({
  'invalid terminal publication endpoint':15,'terminal publication changed its final fence':16,
  'terminal publication changed its native binding':17,'publication value exceeds byte budget':18,
  'native publication retention budget exceeded':19,'native publication retained prefix is incomplete':20,
- 'non-finite normalized value':21,'invalid normalized value':22});
+ 'non-finite normalized value':21,'invalid normalized value':22,
+ 'native publication record exceeds page byte budget':23});
+const __arkdpsPublicationPageEvents=512;
+// Leave space below the 8 MiB pipe limit for worker metadata and IPC framing.
+const __arkdpsPublicationPageBytes=6*1024*1024;
+function __arkdpsPublicationJsonBytes(value){
+ return __arkdpsPublicationTextBytes(JSON.stringify(value));
+}
+function __arkdpsPublicationTextBytes(text){
+ if(!/[^\x00-\x7f]/.test(text))return text.length;
+ let bytes=0;
+ for(const char of text){
+  const point=char.codePointAt(0);
+  bytes+=point<0x80?1:point<0x800?2:point<0x10000?3:4;
+ }
+ return bytes;
+}
 class ArkdpsPublicationJournal {
  constructor(options={}){
   this.maxEvents=options.maxEvents??100000;
@@ -157,6 +173,7 @@ class ArkdpsPublicationJournal {
   const token=ticket.toString()+':'+(this.serial+1);
   const fence={version:1,token,closed_ticket:ticket.toString(),activity_begin:begin.toString(),
    activity_end:end.toString(),sequence:m.sequence,epoch:m.epoch,terminal_verified,
+   ...(m.partial_damage_version===8&&[1,2,3,4,5,6].includes(m.atomic_hp_settlement_version)?{bounded_read_version:1}:{}),
    ...(sampling?{kind:'sampling_checkpoint',sampling_serial:sample.toString(),sample_request:record.publication_request}:{})};
   const mark=this.own({...m,native_publication:fence}),fields=this.own(p.read_fields);
   // The source store owns normalized events and ACK. Retain only certificates.
@@ -190,13 +207,33 @@ class ArkdpsPublicationJournal {
   this.publishedThrough=floor;
   this.latest=null;
  }
+ // A served prefix is never re-read: read() requires after >= retainedFloor,
+ // which only advances, and through <= mark.sequence. A mark whose sequence
+ // the ACKed prefix has passed can therefore never answer another read, and
+ // its read_fields copy (memberships, quality, diagnostics) is dead weight
+ // carried across rounds and matches. Retire only those, keeping the newest
+ // certificate for select()/mark(), and validate before committing.
+ retireAcknowledged(acknowledged){
+  if(this.failure)return {retired:0,metadata_bytes:this.metadataBytes};
+  if(!this.integer(acknowledged))throw Error('invalid publication retirement');
+  let keep=this.marks.length?this.marks.length-1:0;
+  for(let index=0;index<this.marks.length;++index)
+   if(this.marks[index].mark.sequence>=acknowledged){keep=index;break;}
+  if(!keep)return {retired:0,metadata_bytes:this.metadataBytes};
+  let released=0;
+  for(let index=0;index<keep;++index)released+=this.marks[index].bytes;
+  const marks=this.marks.slice(keep);
+  // Every allocating step precedes both reference swaps.
+  this.marks=marks;this.metadataBytes=this.metadataBytes-released;
+  return {retired:keep,metadata_bytes:this.metadataBytes};
+ }
  copy(value){return JSON.parse(JSON.stringify(value));}
  select(token){
   if(typeof token!=='string')return null;
   return this.marks.find(mark=>mark.token===token)??null;
  }
  mark(){return this.failure?this.failed():this.latest?this.copy(this.latest.mark):this.retry('native_publication_not_ready');}
- read(command,served){
+ read(command,served,forWire=false){
   if(this.failure)return this.failed();
   const pub=this.select(command.publication_token),after=command.after,through=command.through;
   if(!pub)return this.retry('native_publication_token_expired');
@@ -206,22 +243,55 @@ class ArkdpsPublicationJournal {
   // Other reads must extend or replay the contiguous prefix actually served.
   if(after>this.readThrough&&!(command.baseline===true&&after===through))
    return this.retry('native_publication_unserved_prefix');
+  const bounded=command.bounded_read_version===1;
+  if(command.bounded_read_version!==undefined&&(!bounded||pub.mark.native_publication.bounded_read_version!==1
+     ||through-after>__arkdpsPublicationPageEvents))return this.retry('native_publication_range_unavailable');
   const terminal=command.operation==='terminal_read';
-  if(terminal&&(!pub.terminal||through!==pub.mark.sequence||pub.terminal.retry||pub.terminal.error
-     ||pub.terminal.terminal_boundary?.sequence!==through))return this.retry('native_terminal_publication_not_ready');
+  const finalThrough=bounded?command.terminal_through:through;
+  if(terminal&&(!pub.terminal||finalThrough!==pub.mark.sequence||pub.terminal.retry||pub.terminal.error
+     ||pub.terminal.terminal_boundary?.sequence!==finalThrough))return this.retry('native_terminal_publication_not_ready');
   const retained=this.store.snapshot(after,through),entries=retained.events;
   if(entries.length!==through-after||entries.some((entry,i)=>entry.sequence!==after+i+1))
    return this.fail('native publication retained prefix is incomplete');
   const base=terminal?pub.terminal:pub.fields;
   const result=this.copy(base);
+  // The worker immediately serializes its reply. Store entries are already
+  // deeply frozen, and callers of the in-VM API still receive mutable copies.
   Object.assign(result,{error:null,retry:false,stopped:false,active:0,active_hooks:[],after,through,
-   events:entries.map(entry=>this.copy(entry)),hp_context:retained.hp_context.map(entry=>this.copy(entry.context)),native_publication:this.copy(pub.mark.native_publication)});
+   events:[],hp_context:[],native_publication:this.copy(pub.mark.native_publication)});
   if(terminal)Object.assign(result,{terminal_only:true,terminal_read_version:1});
+  let count=entries.length,contexts=retained.hp_context.length;
+  if(bounded){
+   result.bounded_read_version=1;
+   const envelope=JSON.stringify(result);
+   // Only skip sizing if the entire page provably fits. Near the limit
+   // retain the exact byte cut, including every context of the final event.
+   if(typeof ArkdpsEventStore==='undefined'||!ArkdpsEventStore.fitsPage?.(
+      this.store,entries,retained.hp_context,__arkdpsPublicationPageBytes-envelope.length*3)){
+    let bytes=__arkdpsPublicationTextBytes(envelope);
+    count=contexts=0;
+    for(const entry of entries){
+     let end=contexts,added=__arkdpsPublicationJsonBytes(entry)+1;
+     while(end<retained.hp_context.length&&retained.hp_context[end].eventSequence<=entry.sequence){
+      added+=__arkdpsPublicationJsonBytes(retained.hp_context[end++].context)+1;
+     }
+     if(bytes+added>__arkdpsPublicationPageBytes)break;
+     bytes+=added;count++;contexts=end;
+    }
+    if(bytes>__arkdpsPublicationPageBytes||(!count&&entries.length))
+     return this.fail('native publication record exceeds page byte budget');
+    result.through=after+count;
+   }
+  }
+  const page=count===entries.length?entries:entries.slice(0,count);
+  const notes=contexts===retained.hp_context.length?retained.hp_context:retained.hp_context.slice(0,contexts);
+  result.events=forWire?page:page.map(entry=>this.copy(entry));
+  result.hp_context=notes.map(entry=>forWire?entry.context:this.copy(entry.context));
   // Construct the entire owned reply before advancing the producer's served
   // watermark. A publication alone can never authorize ACK.
   if(typeof served!=='function')throw new Error('missing publication served callback');
-  served(through);
-  if(this.store.state().readThrough<through)throw Error('publication served owner did not commit');
+  served(result.through);
+  if(this.store.state().readThrough<result.through)throw Error('publication served owner did not commit');
   return result;
  }
  ack(sequence,commit){
@@ -238,7 +308,10 @@ class ArkdpsPublicationJournal {
 }
 const __arkdpsPublicationJournal=new ArkdpsPublicationJournal();
 function __arkdpsPublishClosedRecord(record,projection,receiptOnly=false){return __arkdpsPublicationJournal.publish(record,projection,receiptOnly);}
-function __arkdpsPublicationRequest(command){
+// The worker calls this after an ACK so retired certificates die with the
+// prefix they described instead of riding along for the rest of the session.
+function __arkdpsRetirePublishedPrefix(acknowledged){return __arkdpsPublicationJournal.retireAcknowledged(acknowledged);}
+function __arkdpsPublicationRequest(command,forWire=false){
  switch(command.operation){
   case 'mark':{
    if(command.sampling==='receipt'){
@@ -247,7 +320,7 @@ function __arkdpsPublicationRequest(command){
    }
    return __arkdpsPublicationJournal.mark();
   }
-  case 'read':case 'terminal_read':return __arkdpsPublicationJournal.read(command,__arkdpsPublicationServed);
+  case 'read':case 'terminal_read':return __arkdpsPublicationJournal.read(command,__arkdpsPublicationServed,forWire);
   case 'ack':return __arkdpsPublicationJournal.ack(command.sequence,sequence=>rpc.exports.ackEvents(sequence));
   default:throw new Error('unknown native publication request');
  }

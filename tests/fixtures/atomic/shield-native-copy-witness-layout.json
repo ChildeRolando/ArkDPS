@@ -1,0 +1,994 @@
+{
+  "status": "PASS_PINNED_TYPED_MODIFIER_SNAPSHOT_LANES",
+  "pe_sha256": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+  "metadata_sha256": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+  "unboxed_offset_rule": "Both are IL2CPP value types: metadata boxed field offset minus0x10 equals native raw argument offset. ObjectPtr<T> obj at+0 and cachedUid at+8, 16-byte size.",
+  "source": "Pinned disk metadata fields; independent build-witness-layout.py. No producer constants or successful producer outputs are inputs.",
+  "metadata_fields": {
+    "modifier": [
+      {
+        "index": 81692,
+        "name": "m_source",
+        "boxed_offset": 16,
+        "type": "native-type:27556/code:0x15"
+      },
+      {
+        "index": 81693,
+        "name": "m_target",
+        "boxed_offset": 32,
+        "type": "native-type:27556/code:0x15"
+      },
+      {
+        "index": 81694,
+        "name": "m_originalSource",
+        "boxed_offset": 48,
+        "type": "native-type:27556/code:0x15"
+      },
+      {
+        "index": 81695,
+        "name": "m_value",
+        "boxed_offset": 64,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 81696,
+        "name": "ignoreForSp",
+        "boxed_offset": 72,
+        "type": "native-type:46500/code:0x2"
+      },
+      {
+        "index": 81697,
+        "name": "sharedFlagMask",
+        "boxed_offset": 76,
+        "type": "native-type:60864/code:0x8"
+      },
+      {
+        "index": 81698,
+        "name": "ignoreMissFlag",
+        "boxed_offset": 80,
+        "type": "Torappu.Battle.DamageTypeMask"
+      },
+      {
+        "index": 81699,
+        "name": "ignoreCancelReasonMask",
+        "boxed_offset": 84,
+        "type": "Torappu.Battle.Modifier.CancelReasonMask"
+      },
+      {
+        "index": 81700,
+        "name": "realDelta",
+        "boxed_offset": 88,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 81701,
+        "name": "extraData",
+        "boxed_offset": 96,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 81702,
+        "name": "customKeys",
+        "boxed_offset": 104,
+        "type": "native-type:24678/code:0x15"
+      },
+      {
+        "index": 81703,
+        "name": "<targetType>k__BackingField",
+        "boxed_offset": 112,
+        "type": "Torappu.Battle.Modifier.TargetType"
+      },
+      {
+        "index": 81704,
+        "name": "<deltaType>k__BackingField",
+        "boxed_offset": 116,
+        "type": "Torappu.Battle.Modifier.DeltaType"
+      },
+      {
+        "index": 81705,
+        "name": "<damageType>k__BackingField",
+        "boxed_offset": 120,
+        "type": "Torappu.Battle.DamageType"
+      },
+      {
+        "index": 81706,
+        "name": "<applyWay>k__BackingField",
+        "boxed_offset": 124,
+        "type": "Torappu.SourceApplyWay"
+      },
+      {
+        "index": 81707,
+        "name": "<cancelReason>k__BackingField",
+        "boxed_offset": 128,
+        "type": "Torappu.Battle.Modifier.CancelReason"
+      },
+      {
+        "index": 81708,
+        "name": "<attackType>k__BackingField",
+        "boxed_offset": 132,
+        "type": "Torappu.Battle.Modifier.SourceAttackType"
+      },
+      {
+        "index": 81709,
+        "name": "<elementType>k__BackingField",
+        "boxed_offset": 136,
+        "type": "Torappu.Battle.ElementType"
+      },
+      {
+        "index": 81710,
+        "name": "<originAtk>k__BackingField",
+        "boxed_offset": 144,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 81711,
+        "name": "<originValue>k__BackingField",
+        "boxed_offset": 152,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 81712,
+        "name": "<playerSide>k__BackingField",
+        "boxed_offset": 160,
+        "type": "Torappu.PlayerSide"
+      }
+    ],
+    "snapshot": [
+      {
+        "index": 73519,
+        "name": "source",
+        "boxed_offset": 16,
+        "type": "Torappu.Battle.Entity"
+      },
+      {
+        "index": 73520,
+        "name": "target",
+        "boxed_offset": 24,
+        "type": "Torappu.Battle.Entity"
+      },
+      {
+        "index": 73521,
+        "name": "buff",
+        "boxed_offset": 32,
+        "type": "Torappu.Battle.Buff"
+      },
+      {
+        "index": 73522,
+        "name": "ability",
+        "boxed_offset": 40,
+        "type": "Torappu.Battle.Ability"
+      },
+      {
+        "index": 73523,
+        "name": "modifier",
+        "boxed_offset": 48,
+        "type": "Torappu.Battle.Modifier"
+      },
+      {
+        "index": 73524,
+        "name": "projectile",
+        "boxed_offset": 200,
+        "type": "Torappu.Battle.Projectile"
+      },
+      {
+        "index": 73525,
+        "name": "tile",
+        "boxed_offset": 208,
+        "type": "Torappu.Battle.Tile"
+      },
+      {
+        "index": 73526,
+        "name": "mainTarget",
+        "boxed_offset": 216,
+        "type": "Torappu.Battle.Entity"
+      },
+      {
+        "index": 73527,
+        "name": "atkInfo",
+        "boxed_offset": 224,
+        "type": "Torappu.Battle.BattleFormula.AttackInfo"
+      },
+      {
+        "index": 73528,
+        "name": "mainBuff",
+        "boxed_offset": 264,
+        "type": "Torappu.Battle.Buff"
+      }
+    ],
+    "attack_info": [
+      {
+        "index": 72454,
+        "name": "damageType",
+        "boxed_offset": 16,
+        "type": "Torappu.Battle.DamageType"
+      },
+      {
+        "index": 72455,
+        "name": "originAtk",
+        "boxed_offset": 24,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 72456,
+        "name": "atk",
+        "boxed_offset": 32,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 72457,
+        "name": "atkScale",
+        "boxed_offset": 40,
+        "type": "Torappu.FP"
+      },
+      {
+        "index": 72458,
+        "name": "atkAddition",
+        "boxed_offset": 48,
+        "type": "Torappu.FP"
+      }
+    ],
+    "block_node": [
+      {
+        "index": 117573,
+        "name": "_filterDamageType",
+        "boxed_offset": 16,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117574,
+        "name": "_damageMask",
+        "boxed_offset": 20,
+        "type": "Torappu.Battle.DamageTypeMask"
+      },
+      {
+        "index": 117575,
+        "name": "_useDynamicVar",
+        "boxed_offset": 24,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117576,
+        "name": "_allowNegativeDynamicVar",
+        "boxed_offset": 25,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117577,
+        "name": "_useFixedValue",
+        "boxed_offset": 26,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117578,
+        "name": "_showDamageNumber",
+        "boxed_offset": 27,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117579,
+        "name": "_specifyBlockEffect",
+        "boxed_offset": 32,
+        "type": "native-type:79314/code:0xe"
+      },
+      {
+        "index": 117580,
+        "name": "_useSource",
+        "boxed_offset": 40,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117581,
+        "name": "_sourceType",
+        "boxed_offset": 44,
+        "type": "Torappu.Battle.Action.Nodes.ActionTargetType"
+      },
+      {
+        "index": 117582,
+        "name": "_filterApplyWay",
+        "boxed_offset": 48,
+        "type": "native-type:46496/code:0x2"
+      },
+      {
+        "index": 117583,
+        "name": "_applyWayFilter",
+        "boxed_offset": 52,
+        "type": "Torappu.SourceApplyWay"
+      },
+      {
+        "index": 117584,
+        "name": "_showShieldUI",
+        "boxed_offset": 56,
+        "type": "native-type:46496/code:0x2"
+      }
+    ],
+    "block_node_offset_rule": "Reference-object metadata offsets are already raw; do not subtract0x10."
+  },
+  "object_header_abi": {
+    "checks": [
+      {
+        "rva": "0x497720",
+        "bytes": "e93bf6b6ff"
+      },
+      {
+        "rva": "0x6d60",
+        "bytes": "488b01c3"
+      },
+      {
+        "rva": "0x4b7c50",
+        "bytes": "e91b7bf5ff"
+      },
+      {
+        "rva": "0x40f770",
+        "bytes": "baffffffff"
+      },
+      {
+        "rva": "0x40f775",
+        "bytes": "e906540000"
+      },
+      {
+        "rva": "0x414b93",
+        "bytes": "488bf1"
+      },
+      {
+        "rva": "0x414bb0",
+        "bytes": "488b5e08"
+      },
+      {
+        "rva": "0x414c35",
+        "bytes": "f0480fb17e08"
+      }
+    ],
+    "proof": "il2cpp_object_get_class497720 jumps6d60: load [obj+0]. il2cpp_monitor_enter4b7c50 jumps40f770 then414b80; obj RCX savedRSI at414b93, monitor pointer loaded from[obj+8]at414bb0 and atomically installed to[obj+8]at414c35. These sites prove pointer lanes without claiming a complete monitor implementation."
+  },
+  "modifier": {
+    "size": 152,
+    "pointer_lanes": [
+      {
+        "offset": 0,
+        "bytes": 8,
+        "name": "m_source.obj"
+      },
+      {
+        "offset": 16,
+        "bytes": 8,
+        "name": "m_target.obj"
+      },
+      {
+        "offset": 32,
+        "bytes": 8,
+        "name": "m_originalSource.obj"
+      },
+      {
+        "offset": 88,
+        "bytes": 8,
+        "name": "customKeys"
+      }
+    ],
+    "lanes": [
+      {
+        "offset": 0,
+        "bytes": 8,
+        "name": "m_source.obj"
+      },
+      {
+        "offset": 8,
+        "bytes": 4,
+        "name": "source.cachedUid",
+        "type": "u32"
+      },
+      {
+        "offset": 12,
+        "bytes": 4,
+        "name": "padding_c",
+        "type": "padding"
+      },
+      {
+        "offset": 16,
+        "bytes": 8,
+        "name": "m_target.obj"
+      },
+      {
+        "offset": 24,
+        "bytes": 4,
+        "name": "target.cachedUid",
+        "type": "u32"
+      },
+      {
+        "offset": 28,
+        "bytes": 4,
+        "name": "padding_1c",
+        "type": "padding"
+      },
+      {
+        "offset": 32,
+        "bytes": 8,
+        "name": "m_originalSource.obj"
+      },
+      {
+        "offset": 40,
+        "bytes": 4,
+        "name": "originalSource.cachedUid",
+        "type": "u32"
+      },
+      {
+        "offset": 44,
+        "bytes": 4,
+        "name": "padding_2c",
+        "type": "padding"
+      },
+      {
+        "offset": 48,
+        "bytes": 8,
+        "name": "m_value",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 56,
+        "bytes": 1,
+        "name": "ignoreForSp",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 57,
+        "bytes": 3,
+        "name": "padding_39",
+        "type": "padding"
+      },
+      {
+        "offset": 60,
+        "bytes": 4,
+        "name": "sharedFlagMask",
+        "type": "i32"
+      },
+      {
+        "offset": 64,
+        "bytes": 4,
+        "name": "ignoreMissFlag",
+        "type": "i32"
+      },
+      {
+        "offset": 68,
+        "bytes": 4,
+        "name": "ignoreCancelReasonMask",
+        "type": "i32"
+      },
+      {
+        "offset": 72,
+        "bytes": 8,
+        "name": "realDelta",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 80,
+        "bytes": 8,
+        "name": "extraData",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 88,
+        "bytes": 8,
+        "name": "customKeys"
+      },
+      {
+        "offset": 96,
+        "bytes": 4,
+        "name": "targetType",
+        "type": "i32"
+      },
+      {
+        "offset": 100,
+        "bytes": 4,
+        "name": "deltaType",
+        "type": "i32"
+      },
+      {
+        "offset": 104,
+        "bytes": 4,
+        "name": "damageType",
+        "type": "i32"
+      },
+      {
+        "offset": 108,
+        "bytes": 4,
+        "name": "applyWay",
+        "type": "i32"
+      },
+      {
+        "offset": 112,
+        "bytes": 4,
+        "name": "cancelReason",
+        "type": "i32"
+      },
+      {
+        "offset": 116,
+        "bytes": 4,
+        "name": "attackType",
+        "type": "i32"
+      },
+      {
+        "offset": 120,
+        "bytes": 4,
+        "name": "elementType",
+        "type": "i32"
+      },
+      {
+        "offset": 124,
+        "bytes": 4,
+        "name": "padding_7c",
+        "type": "padding"
+      },
+      {
+        "offset": 128,
+        "bytes": 8,
+        "name": "originAtk",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 136,
+        "bytes": 8,
+        "name": "originValue",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 144,
+        "bytes": 4,
+        "name": "playerSide",
+        "type": "i32"
+      },
+      {
+        "offset": 148,
+        "bytes": 4,
+        "name": "padding_94",
+        "type": "padding"
+      }
+    ],
+    "closing_mutable": [
+      {
+        "offset": 72,
+        "bytes": 8,
+        "name": "realDelta"
+      }
+    ]
+  },
+  "snapshot": {
+    "size": 256,
+    "pointer_lanes": [
+      {
+        "offset": 0,
+        "bytes": 8,
+        "name": "source"
+      },
+      {
+        "offset": 8,
+        "bytes": 8,
+        "name": "target"
+      },
+      {
+        "offset": 16,
+        "bytes": 8,
+        "name": "buff"
+      },
+      {
+        "offset": 24,
+        "bytes": 8,
+        "name": "ability"
+      },
+      {
+        "offset": 32,
+        "bytes": 8,
+        "name": "modifier.m_source.obj"
+      },
+      {
+        "offset": 48,
+        "bytes": 8,
+        "name": "modifier.m_target.obj"
+      },
+      {
+        "offset": 64,
+        "bytes": 8,
+        "name": "modifier.m_originalSource.obj"
+      },
+      {
+        "offset": 120,
+        "bytes": 8,
+        "name": "modifier.customKeys"
+      },
+      {
+        "offset": 184,
+        "bytes": 8,
+        "name": "projectile"
+      },
+      {
+        "offset": 192,
+        "bytes": 8,
+        "name": "tile"
+      },
+      {
+        "offset": 200,
+        "bytes": 8,
+        "name": "mainTarget"
+      },
+      {
+        "offset": 248,
+        "bytes": 8,
+        "name": "mainBuff"
+      }
+    ],
+    "lanes": [
+      {
+        "offset": 0,
+        "bytes": 8,
+        "name": "source"
+      },
+      {
+        "offset": 8,
+        "bytes": 8,
+        "name": "target"
+      },
+      {
+        "offset": 16,
+        "bytes": 8,
+        "name": "buff"
+      },
+      {
+        "offset": 24,
+        "bytes": 8,
+        "name": "ability"
+      },
+      {
+        "offset": 32,
+        "bytes": 8,
+        "name": "modifier.m_source.obj"
+      },
+      {
+        "offset": 40,
+        "bytes": 4,
+        "name": "modifier.source.cachedUid",
+        "type": "u32"
+      },
+      {
+        "offset": 44,
+        "bytes": 4,
+        "name": "modifier.padding_c",
+        "type": "padding"
+      },
+      {
+        "offset": 48,
+        "bytes": 8,
+        "name": "modifier.m_target.obj"
+      },
+      {
+        "offset": 56,
+        "bytes": 4,
+        "name": "modifier.target.cachedUid",
+        "type": "u32"
+      },
+      {
+        "offset": 60,
+        "bytes": 4,
+        "name": "modifier.padding_1c",
+        "type": "padding"
+      },
+      {
+        "offset": 64,
+        "bytes": 8,
+        "name": "modifier.m_originalSource.obj"
+      },
+      {
+        "offset": 72,
+        "bytes": 4,
+        "name": "modifier.originalSource.cachedUid",
+        "type": "u32"
+      },
+      {
+        "offset": 76,
+        "bytes": 4,
+        "name": "modifier.padding_2c",
+        "type": "padding"
+      },
+      {
+        "offset": 80,
+        "bytes": 8,
+        "name": "modifier.m_value",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 88,
+        "bytes": 1,
+        "name": "modifier.ignoreForSp",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 89,
+        "bytes": 3,
+        "name": "modifier.padding_39",
+        "type": "padding"
+      },
+      {
+        "offset": 92,
+        "bytes": 4,
+        "name": "modifier.sharedFlagMask",
+        "type": "i32"
+      },
+      {
+        "offset": 96,
+        "bytes": 4,
+        "name": "modifier.ignoreMissFlag",
+        "type": "i32"
+      },
+      {
+        "offset": 100,
+        "bytes": 4,
+        "name": "modifier.ignoreCancelReasonMask",
+        "type": "i32"
+      },
+      {
+        "offset": 104,
+        "bytes": 8,
+        "name": "modifier.realDelta",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 112,
+        "bytes": 8,
+        "name": "modifier.extraData",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 120,
+        "bytes": 8,
+        "name": "modifier.customKeys"
+      },
+      {
+        "offset": 128,
+        "bytes": 4,
+        "name": "modifier.targetType",
+        "type": "i32"
+      },
+      {
+        "offset": 132,
+        "bytes": 4,
+        "name": "modifier.deltaType",
+        "type": "i32"
+      },
+      {
+        "offset": 136,
+        "bytes": 4,
+        "name": "modifier.damageType",
+        "type": "i32"
+      },
+      {
+        "offset": 140,
+        "bytes": 4,
+        "name": "modifier.applyWay",
+        "type": "i32"
+      },
+      {
+        "offset": 144,
+        "bytes": 4,
+        "name": "modifier.cancelReason",
+        "type": "i32"
+      },
+      {
+        "offset": 148,
+        "bytes": 4,
+        "name": "modifier.attackType",
+        "type": "i32"
+      },
+      {
+        "offset": 152,
+        "bytes": 4,
+        "name": "modifier.elementType",
+        "type": "i32"
+      },
+      {
+        "offset": 156,
+        "bytes": 4,
+        "name": "modifier.padding_7c",
+        "type": "padding"
+      },
+      {
+        "offset": 160,
+        "bytes": 8,
+        "name": "modifier.originAtk",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 168,
+        "bytes": 8,
+        "name": "modifier.originValue",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 176,
+        "bytes": 4,
+        "name": "modifier.playerSide",
+        "type": "i32"
+      },
+      {
+        "offset": 180,
+        "bytes": 4,
+        "name": "modifier.padding_94",
+        "type": "padding"
+      },
+      {
+        "offset": 184,
+        "bytes": 8,
+        "name": "projectile"
+      },
+      {
+        "offset": 192,
+        "bytes": 8,
+        "name": "tile"
+      },
+      {
+        "offset": 200,
+        "bytes": 8,
+        "name": "mainTarget"
+      },
+      {
+        "offset": 208,
+        "bytes": 4,
+        "name": "atkInfo.damageType",
+        "type": "i32"
+      },
+      {
+        "offset": 212,
+        "bytes": 4,
+        "name": "atkInfo.padding",
+        "type": "padding"
+      },
+      {
+        "offset": 216,
+        "bytes": 8,
+        "name": "atkInfo.originAtk",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 224,
+        "bytes": 8,
+        "name": "atkInfo.atk",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 232,
+        "bytes": 8,
+        "name": "atkInfo.atkScale",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 240,
+        "bytes": 8,
+        "name": "atkInfo.atkAddition",
+        "type": "fp32.32_i64"
+      },
+      {
+        "offset": 248,
+        "bytes": 8,
+        "name": "mainBuff"
+      }
+    ]
+  },
+  "block_node": {
+    "size": 56,
+    "pointer_lanes": [
+      {
+        "offset": 0,
+        "bytes": 8,
+        "name": "object.klass"
+      },
+      {
+        "offset": 8,
+        "bytes": 8,
+        "name": "object.monitor"
+      },
+      {
+        "offset": 32,
+        "bytes": 8,
+        "name": "_specifyBlockEffect"
+      }
+    ],
+    "lanes": [
+      {
+        "offset": 0,
+        "bytes": 8,
+        "name": "object.klass"
+      },
+      {
+        "offset": 8,
+        "bytes": 8,
+        "name": "object.monitor"
+      },
+      {
+        "offset": 16,
+        "bytes": 1,
+        "name": "_filterDamageType",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 17,
+        "bytes": 3,
+        "name": "padding_11",
+        "type": "padding"
+      },
+      {
+        "offset": 20,
+        "bytes": 4,
+        "name": "_damageMask",
+        "type": "i32"
+      },
+      {
+        "offset": 24,
+        "bytes": 1,
+        "name": "_useDynamicVar",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 25,
+        "bytes": 1,
+        "name": "_allowNegativeDynamicVar",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 26,
+        "bytes": 1,
+        "name": "_useFixedValue",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 27,
+        "bytes": 1,
+        "name": "_showDamageNumber",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 28,
+        "bytes": 4,
+        "name": "padding_1c",
+        "type": "padding"
+      },
+      {
+        "offset": 32,
+        "bytes": 8,
+        "name": "_specifyBlockEffect"
+      },
+      {
+        "offset": 40,
+        "bytes": 1,
+        "name": "_useSource",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 41,
+        "bytes": 3,
+        "name": "padding_29",
+        "type": "padding"
+      },
+      {
+        "offset": 44,
+        "bytes": 4,
+        "name": "_sourceType",
+        "type": "i32"
+      },
+      {
+        "offset": 48,
+        "bytes": 1,
+        "name": "_filterApplyWay",
+        "type": "bool_u8"
+      },
+      {
+        "offset": 49,
+        "bytes": 3,
+        "name": "padding_31",
+        "type": "padding"
+      },
+      {
+        "offset": 52,
+        "bytes": 4,
+        "name": "_applyWayFilter",
+        "type": "i32"
+      }
+    ],
+    "scope": "Captured reference-object prefix only; _showShieldUI at0x38 lies outside this prefix."
+  }
+}

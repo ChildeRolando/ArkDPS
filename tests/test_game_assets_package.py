@@ -133,7 +133,7 @@ def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None, *, produ
         destination.mkdir(parents=True)
         (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
     monkeypatch.setattr(package, 'stage_gadget', gadget)
-    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a: {'owned_stub': True})
+    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a, **kw: {'owned_stub': True})
     notes = package.release_notes
     fixture = ROOT / notes.TEST_INPUT
     monkeypatch.setattr(notes, 'committed_notes', lambda root, version, head, **kw:
@@ -1434,7 +1434,8 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
             value['columns'], value['portraits'][OPERATOR]['index'] = 2, 1
             index.write_text(json.dumps(value))
         rewrite(candidate, lambda header: None)
-    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate)
+    icon = (ROOT / 'assets/arkdps.ico').read_bytes()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, product_icon=icon)
     release = json.loads((bundle / 'metadata/release.json').read_bytes())
     selected = game_assets.load_snapshot(bundle / 'collector')
     assert selected.version == release['game_assets']['version']
@@ -1445,6 +1446,8 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
     donor = tmp_path / 'installed'
     shutil.copytree(bundle, donor)
     write_snapshot(donor / 'collector')
+    # A new application icon must not disqualify otherwise reusable game assets.
+    (donor / 'collector/assets/arkdps.ico').write_bytes(b'previous product icon')
     if change == 'missing':
         (donor / 'collector/assets/new/normal.png').unlink()
     elif change == 'corrupt':
@@ -1461,6 +1464,9 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
         for name, digest in release['files'].items():
             assert sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
         assert 'ArkDPS/collector/game-assets-build.json' in delta.namelist()
+        assert 'collector/assets/arkdps.ico' not in release['update_shared_paths']
+        assert delta.read('ArkDPS/collector/assets/arkdps.ico') == icon
+        assert 'collector/assets/game-assets.json' in release['update_shared_paths']
     request = tmp_path / 'case.json'
     history = product_projection(tmp_path, selected, monkeypatch)
     request.write_text(json.dumps(dict(full=str(full), layered=str(layered), donor=str(donor),
@@ -1474,6 +1480,8 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'package assets PASS' in result.stdout
     installed = tmp_path / 'installed-target/collector'
+    assert (installed / 'assets/arkdps.ico').read_bytes() == icon
+    assert (donor / 'collector/assets/arkdps.ico').read_bytes() == b'previous product icon'
     python_reader = RUN([sys.executable, '-I', '-c', '''
 import json, os, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()

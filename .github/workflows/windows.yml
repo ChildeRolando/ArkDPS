@@ -14,13 +14,15 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       ARKDPS_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.ARKDPS_CANDIDATE_SHA }}
+          # The ledger replay compares the candidate with a pinned ancestor via git show.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10.10'
@@ -33,17 +35,27 @@ jobs:
         run: python -m pip install -r requirements-windows.txt -r requirements-test.txt
       - name: Prepare isolated native-test desktop
         run: python tools/prepare_windows_ci.py
-      - name: Native Windows regression
-        env:
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
-        run: python -m pytest tests -q --assert=plain --basetemp runtime/ci-regression
       - name: Build WPF desktop (net10.0-windows)
         run: dotnet build desktop/ArkDPS.Desktop/ArkDPS.Desktop.csproj --configuration Release --nologo
       - name: Verify WPF projections and connection guards without desktop input
         run: dotnet run --project desktop/ArkDPS.Desktop.Tests/ArkDPS.Desktop.Tests.csproj --configuration Release --no-launch-profile
-      - name: Add Windows native backend compiler
+      - name: Verify WPF source acceptance
+        run: python acceptance/verify_wpf.py --output runtime/wpf-source
+      - name: Native Windows regression
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: python -m pytest tests -q --assert=plain --basetemp runtime/ci-regression
+      - name: Prepare Windows native compilers
         shell: pwsh
-        run: Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+        run: |
+          if (!(Test-Path 'C:\Program Files\LLVM\bin\clang.exe')) {
+            choco install llvm --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          Add-Content $env:GITHUB_PATH 'C:\mingw64\bin'
+          Add-Content $env:GITHUB_PATH 'C:\Program Files\LLVM\bin'
+      - name: Verify native thread identity and capture queue
+        run: python -m pytest tests/test_native_lane_thread_identity.py tests/test_native_capture_budget.py tests/test_native_observed_page.py -q
       - name: Build WPF portable package (the only distribution entry)
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
       - name: Verify the Windows candidate and its release notes
@@ -67,8 +79,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += $suite }
           }
           if ($failed.Count) { throw "Packaged ArkPie recovery failed: $($failed -join ', ')" }
-      - name: Verify WPF source acceptance
-        run: python acceptance/verify_wpf.py --output runtime/wpf-source
       - name: Verify WPF portable package
         shell: pwsh
         run: |

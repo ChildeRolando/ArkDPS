@@ -12,7 +12,7 @@ import tempfile
 from zipfile import BadZipFile, ZipFile
 
 from native_pc.internal_entry import portable_manifest
-from native_pc.native_hook_source import native_hook_binary
+from native_pc.native_hook_source import _verify_portable_files, native_hook_binary
 from native_pc.probe_native_pc import verify_build
 
 
@@ -63,6 +63,28 @@ NEXT_BATTLE_CANDIDATE = {
         'collector/snapshot_adapter.py': '73c72896a6e85dbd1637b81412de158ac646e8c718f77fe3dc8c976b4784c02a',
         'collector/native_pc/native_hook_source.py': '988c1e35ff2e1b68680a7064711ca5c7e4f31c3047481c9580c0847a9e46c74d',
     },
+}
+# The historical packages are immutable, even as the product adds source files.
+# The digest of the whole archive and the required members are checked independently.
+_BUILD = 'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.build.json'
+_RC56_SOURCES = (
+    'engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h', 'engine_capture_plan.h',
+    'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h',
+    'engine_capture_timing.h', 'capture_queue.h', 'capture_memory_budget.h', 'capture_spill_pool.h',
+    'native_capture.cpp', 'native_capture.h', 'owned_replay_view.h', 'owned_replay_js.h',
+    'owned_role_index.h', 'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
+)
+_RC58_SOURCES = _RC56_SOURCES + ('quickjs-2025-09-13-autoinit-retry.json',)
+_ARCHIVED_LAYOUTS = {
+    '4f144bf26e5920bebe79a4656f36b20194283cce': (
+        'd8b85a7e5cab31b81518c7fa380f966208a718cb5efcd0876148021ee0b86eb6',
+        'c166f30c13db97eb416f0f7913d11df80eb39d2f641f6985bb566ab4234f4c9d', _RC56_SOURCES),
+    RC58_CANDIDATE['head']: (
+        '241d9d72a690c81e83125b49c434cc964abac09c080116ddd7ba92abadca8752',
+        RC58_CANDIDATE['members_sha256'][_BUILD], _RC58_SOURCES),
+    NEXT_BATTLE_CANDIDATE['head']: (
+        '4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a',
+        NEXT_BATTLE_CANDIDATE['members_sha256'][_BUILD], _RC58_SOURCES),
 }
 BLOCK_SIZE = 1024 * 1024
 FREE_RESERVE = 20 * 1024**3
@@ -201,7 +223,13 @@ def package_identity(candidate, files, pin):
                           if observed.get(name) != manifest['files'].get(name))
         raise ValueError(f'candidate release inventory mismatch: {mismatch[:10]}')
     verify_members(files, pin)
-    binary = native_hook_binary(collector)
+    archived = _ARCHIVED_LAYOUTS.get(pin['head'])
+    if archived is None:
+        binary = native_hook_binary(collector)
+    else:
+        require_digest(archived[0], files.get('metadata/release.json'), 'pinned release inventory')
+        require_digest(archived[1], pin['members_sha256'].get(_BUILD), 'pinned component build')
+        binary = _verify_portable_files(collector, archived=archived)
     component = manifest['native_pc_native_hooks']
     if (component['scope'] != 'official-pc'
             or binary.relative_to(candidate).as_posix() not in pin['members_sha256']):

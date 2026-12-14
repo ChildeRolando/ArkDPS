@@ -160,5 +160,88 @@ for(const [address,bytes]of [[ignored.add(0x148),8],[ignoredId,8],[ignoredId.add
 c.hpRecord=hpRecord;c.hpInvoke=()=>hpHook.onEnter.call(call,[ignored]);replaying=true;
 try{vm.runInContext('__arkdpsReplayBegin(hpRecord);try{__arkdpsReplayPoint("body",hpInvoke);}finally{globalThis.hpSummary=__arkdpsReplayEnd();}',c);}finally{replaying=false;}
 assert.equal(c.hpSummary.complete,true,JSON.stringify(c.hpSummary));assert.equal(call.write,undefined);
+
+// Each cold record owns a new binding. Only future publication plans may
+// survive a matching, fully observed roster, never just matching public rows.
+const published=()=>vm.runInContext('nativeCapturePublicationRevision',c);
+const observed=frame=>{
+ f.clock(frame,BigInt(frame)*4294967296n);
+ const value=reduce(capture());assert.equal(c.summary.complete,true,JSON.stringify(c.summary));
+ assert(value);assert.equal(value.native_frame,frame);assert.equal(value.native_autochess_context.frame,frame);
+ assert.equal(value.native_fixed_time,String(BigInt(frame)*4294967296n));
+ assert.equal(value.native_autochess_context.status,'available');return value;
+};
+const start=observed(1),revision=published(),installed=c.publishedPublication;
+const fresh=observed(2);
+assert.notEqual(fresh,start);assert.equal(published(),revision);assert.strictEqual(c.publishedPublication,installed);
+assert.equal(start.native_frame,1);
+assert(vm.runInContext(`(()=>{
+ const guards=nativeAutoBodyCache.body.read.guards.slice(),i=guards.findIndex(g=>g[0]==='u');
+ if(i<0||!sameColdPublicationPlan(binding,{read:{guards}},0))return false;
+ guards[i]=['i',guards[i][1],guards[i][2]];
+ return !sameColdPublicationPlan(binding,{read:{guards}},0);
+})()`,c),'same scalar with different field type requires a new plan');
+// Change a scalar guard that does not appear in the members or their identities.
+c.__nativeCaptureCapabilities=()=>({publication_update_version:1});
+const planOwner=()=>vm.runInContext('nativeCapturePublications.get(nativeCapturePublicationRevision)',c);
+const previousOwner=planOwner(),previousText=JSON.stringify(previousOwner.graph);
+function verifyPlan(){
+ const owner=planOwner();
+ assert(Object.isFrozen(owner.graph.chunks)&&owner.graph.chunks.every(chunk=>chunk&&Object.isFrozen(chunk)));
+ const complete=vm.runInContext('publicationGuardFields(nativeAutoBodyCache.body.read.guards,nativeCaptureMetadata.string_class,nativeCapturePublicationRevision)',c);
+ assert.deepStrictEqual(owner.graph,complete,'incremental field order, types and comparisons must match a full compile');
+}
+f.write(f.dict.add(0x2c),2);
+const changed=observed(3);
+assert.deepStrictEqual(changed.native_autochess_context.memberships,start.native_autochess_context.memberships);
+assert.equal(published(),revision+1);
+assert.equal(c.publishedPublication.reuse_revision,revision);
+assert.equal(c.publishedPublication.guard_count,planOwner().guards.length);
+assert(c.publishedPublication.chunks.some((chunk,i)=>chunk===null&&planOwner().graph.chunks[i]===previousOwner.graph.chunks[i]));
+assert.equal(JSON.stringify(previousOwner.graph),previousText,'queued owner changed');
+verifyPlan();
+// Replace an otherwise identical reference. Address and text are independent.
+// A legacy or projected owner cannot lend an incomplete comparison program.
+vm.runInContext('nativeCapturePublications.get(nativeCapturePublicationRevision).allCompared=false',c);
+const oldName=original.readPointer.call(f.roleData[0].add(0x50)),sameName=f.text('char_shared');
+assert(!oldName.equals(sameName));f.write(f.roleData[0].add(0x50),sameName);
+assert.deepStrictEqual(observed(4).native_autochess_context.memberships,start.native_autochess_context.memberships);
+assert.equal(published(),revision+2);
+assert.equal(c.publishedPublication.reuse_revision,undefined);verifyPlan();
+const beforeReset=observed(5);assert.equal(published(),revision+2);
+// A regressing clock starts a different generation even with identical guards.
+const reset=observed(1);assert(reset.native_generation>beforeReset.native_generation);
+assert.equal(published(),revision+3);
+assert.equal(c.publishedPublication.reuse_revision,undefined);verifyPlan();
+// An unknown token host remains unowned until a fresh guarded observation.
+f.write(tokenData.add(0xa0),0);
+const unbound=observed(2);assert.equal(unbound.native_autochess_context.memberships.length,4);
+assert.equal(unbound.native_autochess_context.unknown_memberships.length,1);
+assert.equal(published(),revision+4);
+verifyPlan();
+assert.equal(observed(3).native_autochess_context.unknown_memberships.length,1);
+assert.equal(published(),revision+4);
+f.write(tokenData.add(0xa0),101);
+assert.equal(observed(4).native_autochess_context.memberships.length,5);
+assert.equal(published(),revision+5);
+verifyPlan();
+// Retirement is quiescent. An identical projection after retirement still
+// has its installed owner. A mode change must install a separate plan even
+// if all guarded addresses and the effective scene mode remain unchanged.
+vm.runInContext('retireCaptureGraphs({publication_before:nativeCapturePublicationRevision})',c);
+assert.equal(vm.runInContext('nativeCapturePublications.size',c),1);
+observed(5);assert.equal(published(),revision+5);
+const queued=capture();
+vm.runInContext('installCaptureMode(false,{version:1,mode_epoch:1})',c);
+assert.equal(published(),revision+6);
+assert.equal(c.publishedPublication.mode_epoch,1);
+assert.equal(c.publishedPublication.reuse_revision,undefined);
+// A late callback pinned to the previous mode takes the full compiler.
+assert(reduce(queued));assert.equal(c.summary.complete,true,JSON.stringify(c.summary));
+assert.equal(published(),revision+7);
+assert.equal(c.publishedPublication.reuse_revision,undefined);
+assert.equal(vm.runInContext('nativeCapturePublications.size',c),3);
+assert.equal(vm.runInContext('nativeCapturePublications.get(nativeCapturePublicationRevision-2).mode_epoch',c),0);
+
 assert.equal(late,0);
 console.log('PASS_FIRST_COLD_REAL_PREPARE empty/nonempty Character+Token/mixed singleton/nonplaying0+1/null+empty stage/unready manager/normal-to-Auto; zero live replay reads');

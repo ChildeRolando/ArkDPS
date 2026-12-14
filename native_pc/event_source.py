@@ -71,6 +71,11 @@ class PcEventSource:
 
     def select(self, *, enabled, game_root=None, backend='frida', feed_path=None, explicit_retry=False, startup_trace=None,
                admission=None, cancelled=lambda: False, on_start_error=None):
+        if enabled:
+            from native_pc.internal_entry import atomic_support_batch
+            if (atomic_support_batch(self.collector_root) is not None
+                    and (backend != 'native' or feed_path or self.observer_factory is not None)):
+                raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida、事件文件或自定义观察器。')
         use_default = enabled and backend == 'frida' and game_root and self.observer_factory is None
         use_native = enabled and backend == 'native' and not feed_path and game_root and self.observer_factory is None
         use_runtime = use_default or use_native

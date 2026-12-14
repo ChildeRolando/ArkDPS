@@ -170,6 +170,29 @@ for (const platform of ['native_pc', 'mumu']) {
     assert.equal(failedBatch.autochess_round_start, undefined);
   }
 
+  const prep = fixture(platform);
+  prep.clock(60, 2n * FIXED);
+  prep.write(prep.machine.add(0x5c), 6);
+  prep.mark();
+  skill(prep);
+  prep.write(prep.machine.add(0x5c), 3);
+  prep.write(prep.center.add(0x3c), 2);
+  capture(prep);
+  prep.clock(5, FIXED / 6n);
+  const [prepMark, prepBatch] = baseline(prep);
+  assert.equal(prepBatch.autochess_round_start, undefined);
+  if (platform === 'native_pc') {
+    const closing = prepBatch.autochess_prepare_reset;
+    assert(closing);
+    assert.equal(closing.phase, 3);
+    assert.equal(closing.round, 2);
+    assert.equal(closing.native_generation, prepMark.native_generation);
+    assert.equal(closing.sequence, 1);
+    assert.deepEqual(json(closing.previous_clock), {frame:60,game_time:2,native_fixed_time:(2n*FIXED).toString()});
+    assert.equal(prep.context.rpc.exports.ackEvents(1).acknowledged, 1);
+    assert.equal(baseline(prep)[1].autochess_prepare_reset, undefined);
+  } else assert.equal(prepBatch.autochess_prepare_reset, undefined);
+
   for (const interveningCallback of [false, true]) {
     const loading = fixture(platform);
     loading.clock(60, 2n * FIXED);

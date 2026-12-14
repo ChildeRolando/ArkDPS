@@ -10,6 +10,14 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 便携包的清单位于 `metadata/release.json`。清单记录发行版本、源提交 `head`、载荷文件的逐文件 SHA-256、协议和运行时版本。启用应用内更新的标准包还包含 `update_protocol: 1`。复核时记录源提交、ZIP 摘要、命令、原始日志和截图。
 
+### 开发诊断采集与正式包
+
+定位伤害账本问题的额外内存读取、调用边 trace、首拒副本和 quiet-stop 尾证据由独立 `atomic_diagnostics` 控制，默认关闭，不能由 `atomic_shield_total` 或界面的调试日志开关隐式开启。私有包显式传 `--atomic-diagnostics`，必须同时具有有效 `--dev-label` 和完整护盾开发能力；manifest 与 README 明示诊断模式。正式安装即使继承 `ARKDPS_ATOMIC_DIAGNOSTICS=1` 也拒绝启动该诊断路径。
+
+正式构建不得启用 `--atomic-diagnostics`。未来将账本业务能力转为公开默认时，仍须保留这一独立隔离：无 `trace.*` 原生字段、无额外诊断 observer、无轨迹构造及首拒/停机导出。入账必需的 support、身份、边界与拒绝检查不能作为诊断一起关闭。`tests/test_atomic_diagnostics_activation.py` 检查打包和运行入口，`tests/test_atomic_diagnostics_isolation.py` 从真实生成计划及业务回调检查关闭后的事件与金额等价；私有性能修复包默认也不传诊断参数。
+
+既有轻量故障状态、队列压力及独立 FPS 监测保持原有策略；性能计时开关不会随新诊断开关联动。离线微基准、DLL 自有进程测试和打包 smoke 均不代表游戏 FPS 已通过。
+
 ## 下载与更新
 
 适配环境、解压与启动步骤见 [README](../README.md#下载与启动)。可用 `Get-FileHash <zip> -Algorithm SHA256` 对比随包发布的 `.zip.sha256` 文件。验证未发布的候选时，从对应提交的 CI 运行下载 `windows-wpf-candidate-<sha>`。
@@ -77,7 +85,7 @@ worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还�
 
 仅替换已有头像时，保留其他头像的旧图集像素和坐标；过滤后的索引作为独立产物写入 `assets/updated_portraits/<索引内容SHA-256>/manifest.json`，快照中的图集描述和头像定位同时指向它。原索引路径与输入摘要继续留在来源记录中，不将重写产物冒充原始输入，也不放宽同路径摘要校验。未改写的索引保留原路径。`test_full_zip_replaces_bundled_portrait_and_preserves_other_cells_and_sources` 通过公开接口分别替换随包干员、敌人和装置头像，验证完整 ZIP 中新头像、其余条目/像素、来源摘要、确定性重放和后续快照复用。
 
-素材成员不得占用产品图标 `assets/arkdps.ico` 或激活清单路径，按 Windows 的大小写及尾随点/空格规则比较，目录形式的冲突也会拒绝并选择旧快照。产品文件全部复制后、发行清单生成前，再以最终分发字节校验整份素材及回执版本；若此时已被改写则构建失败，不生成成功 ZIP。包级回归包含覆盖声明范围外的名称/头像来源缺权利声明、产品图标冲突及暂存后字节改写。
+产品图标 `collector/assets/arkdps.ico` 随应用层进入完整包与增量包。只更换图标时可继续复用校验一致的头像和运行时。素材成员不得占用产品图标 `assets/arkdps.ico` 或激活清单路径，按 Windows 的大小写及尾随点/空格规则比较，目录形式的冲突也会拒绝并选择旧快照。产品文件全部复制后、发行清单生成前，再以最终分发字节校验整份素材及回执版本；若此时已被改写则构建失败，不生成成功 ZIP。包级回归包含覆盖声明范围外的名称/头像来源缺权利声明、产品图标冲突及暂存后字节改写。
 
 ### 更新说明文案
 
@@ -181,7 +189,7 @@ WPF 验收用模拟 GitHub 响应检查版本、下载入口和网络错误。
 全量 pytest → 构建 WPF → 生成便携候选 ZIP → `verify_wpf.py` → `verify_wpf_package.py` →
 下载并校验已发布 rc.48 的 SHA-256 → 构建更高版本号的验收包并运行 `verify_hot_update.py` → 上传私有候选 artifact。rc.48 和更高版本号的验收包留在 CI 工作目录，候选 artifact 包含本次候选的完整包、增量包及验收回执。
 
-Windows 作业预算为 35 分钟，覆盖全量回归、两次便携包构建以及完整包、增量包、rc.48 的热升级、重启和回滚矩阵。达到作业时限而中断的场景保留为未通过；只有对应候选的热升级步骤成功且 `runtime/update-validation/receipt.json` 完整，才能作为该矩阵的通过证据。
+Windows 作业检出完整提交历史，供固定旧版与当前版的回放对照。先在隔离桌面运行 WPF 源码交互验收，再运行耗时较长的全量回归和打包。作业预算为 55 分钟，覆盖全量回归、原生编译检查、两次便携包构建以及完整包、增量包、rc.48 的热升级、重启和回滚矩阵。达到作业时限而中断的场景保留为未通过；只有对应候选的热升级步骤成功且 `runtime/update-validation/receipt.json` 完整，才能作为该矩阵的通过证据。
 
 ### 更新系统联合候选（ARK-61）
 
@@ -238,7 +246,7 @@ rc.48 只免除安装前新夹具窗口；新版仍须输出实际离线窗口�
 
 `windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
 
-非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。VM在单消费者worker最多每10秒采样一次，不强制GC。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
+非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。开放采集前可以获取一次完整堆基准。采集期间每 10 秒至多更新一次分配器用量和业务留存计数，遇到积压会推迟。此时 `vm_memory.available=false`、`allocator_only=true` 表示只测得分配器用量和限额，对象数等未测项省略。内存保护使用独立采样。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
 
 记录的 `utc` 是宿主发布诊断的时间，VM的实际采样时刻仍为 `sampled_at_qpc/qpc_frequency`。最近原生/管道失败摘要各自保留首次观测的epoch和UTC；重复发布不刷新原故障归属，换代后的checkpoint也不能把旧首因冒充新世代故障。
 

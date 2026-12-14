@@ -13,19 +13,21 @@ from math import isfinite
 from autochess_context import (lookup_native_actor, native_actor_lookup, native_autochess_event_identity,
                               native_autochess_scope_id, resolve_native_event_member, verified_roster_token_host)
 from character_catalog import load_character_names
-from event_stream import EventStream, StreamGap
+from event_stream import EventReceipts, EventStream, StreamGap, copy_event_record
 from event_capture import apply_event_quality
-from event_probe import (contract_for, event_processing_payload, autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
+from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, contract_for, event_processing_payload,
+                         autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
                          autochess_round_start_origin, settlement_source_quality_clear,
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
+from atomic_hp import atomic_hp_provenance
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
 
 MAX_PREVIOUS_ROUNDS = 8
 MAX_BASELINE_SKILL_EVENTS = 1024
-SUPPORTED_SETTLEMENT_VERSIONS = (3, 4, 5, 6, 7)
+SUPPORTED_SETTLEMENT_VERSIONS = (3, 4, 5, 6, 7, 8)
 
 
 def _number(value):
@@ -79,7 +81,7 @@ class MultiplayerBattleStatistics:
         self._lifecycle_unknown_uids = set()
         self._roster = {}
         self._operators = {}
-        self._received = {}
+        self._received = EventReceipts()
         self._pending = {}
         self._baseline = self._sequence = None
         self._successor_origin_mark = self._successor_upper_mark = None
@@ -100,6 +102,7 @@ class MultiplayerBattleStatistics:
         self._lifecycle_baseline = None
         self._sample_session = self._native_session = None
         self._settlement_version = None
+        self._atomic_hp_capability = None
         self._native_mode = False
         self._collection_mode = 'all'
         self._mode_declared = False
@@ -265,7 +268,7 @@ class MultiplayerBattleStatistics:
                 player_uid=key if self._native_mode else None, player_name=name)
         self._roster = {}
         self._operators = {}
-        self._received = {}
+        self._received = EventReceipts()
         self._pending = {}
         self._baseline = self._sequence = None
         self._successor_origin_mark = self._successor_upper_mark = None
@@ -275,6 +278,7 @@ class MultiplayerBattleStatistics:
         self._reasons = set()
         self._unknown = {}
         self._settlement_version = None
+        self._atomic_hp_capability = None
         self._presence_point = None
         self._presence_deployments = {}
         self._presence_skill_replaced = set()
@@ -723,7 +727,7 @@ class MultiplayerBattleStatistics:
             return 'elemental', None, None, None
         if source is not None and classify_unmapped_source(source) is not None:
             return 'non_team', None, None, None
-        if source is None and (event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') == 'enemy_damage'):
+        if source is None and (event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in ('enemy_damage', 'atomic_hp_commit')):
             return 'global', None, None, None
         data_uid = event.get('source_character_uid')
         if type(data_uid) is not int or data_uid <= 0:
@@ -806,7 +810,7 @@ class MultiplayerBattleStatistics:
             return 'elemental', None, None, None
         if source is not None and classify_unmapped_source(source) is not None:
             return 'non_team', None, None, None
-        if event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') == 'enemy_damage':
+        if event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in ('enemy_damage', 'atomic_hp_commit'):
             if source is None:
                 return 'global', None, None, None
         uid = event.get('source_character_uid')
@@ -874,13 +878,15 @@ class MultiplayerBattleStatistics:
             for player in self._players.values():
                 player.statistics.settlement_stream_incomplete = True
 
-    def _start_events(self, sequence, version, *, sample, drained, partial=None):
+    def _start_events(self, sequence, version, capability, *, sample, drained, partial=None):
         self._baseline = self._sequence = sequence
         self._settlement_version = version
+        self._atomic_hp_capability = capability
         for player in self._players.values():
             stats = player.statistics
             stats.partial_damage_enabled = stats.settlement_enabled = True
             stats.damage_settlement_version = version
+            stats.atomic_hp_settlement_version = capability
             stats.legacy_observation_mode = (drained.get('enemy_damage_ready') is False
                 and drained.get('enemy_damage_unknown') is False)
             stats.event_coverage = True
@@ -913,12 +919,13 @@ class MultiplayerBattleStatistics:
             seq = event['sequence']
             if seq <= self._baseline:
                 continue
-            prior = self._received.get(seq, pending.get(seq))
-            if prior is not None:
-                if prior != event:
+            if seq in self._received or seq in pending:
+                matches = (self._received.matches(seq, event) if seq in self._received
+                           else pending[seq] == event)
+                if not matches:
                     raise StreamGap('multiplayer event replay conflicts')
                 continue
-            pending[seq] = deepcopy(event)
+            pending[seq] = copy_event_record(event)
         events = [event for seq, event in pending.items() if seq <= through]
         last_seq = self._sequence
         clock = self._now
@@ -1060,6 +1067,11 @@ class MultiplayerBattleStatistics:
             apply_event_quality(player.statistics, scoped, damage_quality,
                                 baseline_frame=player.stream.baseline_frame, initial_drain=initial)
 
+    @property
+    def recording_sequence(self):
+        """The last accepted event while this player projection is recording."""
+        return self._sequence if self._enabled and not self._closed and not self._ended else None
+
     def consume(self, sample, roster: RosterSnapshot, sequence=None, drained=None, *, mark=None,
                 round_id=None, return_result=True, terminal=False, partial_prefix=None, successor_tail=None):
         stage = str((sample.get('battle_metadata') or {}).get('stage_id') or '')
@@ -1112,7 +1124,7 @@ class MultiplayerBattleStatistics:
             raise StreamGap('multiplayer successor tail differs from the accepted owner')
         duplicate = sequence == self._sequence
         if duplicate:
-            if not all(self._received.get(event['sequence']) == event for event in checked['records']):
+            if not all(self._received.matches(event['sequence'], event) for event in checked['records']):
                 raise StreamGap('multiplayer successor tail replay conflicts')
         elif (checked['after'] != self._sequence
               or (cursor['frame'] if cursor is not None else previous.get('frame')) != self._frame
@@ -1243,11 +1255,17 @@ class MultiplayerBattleStatistics:
             if self._baseline is not None:
                 self.gap('结算事件版本丢失或不受支持')
             return
+        capability = atomic_hp_settlement_capability(drained)
+        if atomic_hp_declared(drained, quality) and (
+                capability is None or atomic_hp_settlement_capability(mark) != capability):
+            self.gap('atomic HP capability is missing or inconsistent')
+            return
         if self._settlement_version is not None and version != self._settlement_version:
             self.gap('结算事件版本发生变化')
             return
-        if not self._successor_tail:
-            self._settlement_quality(sample, quality)
+        if self._settlement_version is not None and capability != self._atomic_hp_capability:
+            self.gap('atomic HP capability changed within a capture')
+            return
         from event_probe import verified_partial_scope_prefix
         partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
         if partial_prefix is not None and partial is None:
@@ -1255,6 +1273,19 @@ class MultiplayerBattleStatistics:
         if partial is not None and (self._baseline is not None or partial_prefix.get('drain') != drained
                 or partial_prefix.get('sequence') != sequence or partial_prefix.get('after') != mark):
             raise StreamGap('retained partial prefix is not this initial multiplayer window')
+        try:
+            if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
+                                   or e['sequence'] > sequence for e in drained.get('events', ())):
+                raise ValueError('atomic HP requires a bounded root-complete prefix')
+            hp_resolutions, components = self._received.resolve_settlements(drained.get('events', ()), version, capability,
+                accepted_sequence=self._sequence if self._baseline is not None else None,
+                baseline_sequence=partial['after'] if partial is not None else self._baseline or 0,
+                retained_after=partial['retained_after'] if partial is not None else None)
+        except (ValueError, TypeError) as exc:
+            self.gap(str(exc))
+            return
+        if not self._successor_tail:
+            self._settlement_quality(sample, quality)
         if self._baseline is None:
             self._now, self._frame = sample['game_time'], sample['frame']
             self._start = self._now
@@ -1275,7 +1306,7 @@ class MultiplayerBattleStatistics:
                 self._from_start = False
                 self._start = self._now = partial['game_time']
                 self._frame = partial['frame']
-            self._start_events(partial['after'] if partial is not None else sequence, version,
+            self._start_events(partial['after'] if partial is not None else sequence, version, capability,
                                sample=sample, drained=drained, partial=partial)
             self._quality(sample, drained, quality, initial=True)
             self._observe_presence(sample)
@@ -1321,8 +1352,10 @@ class MultiplayerBattleStatistics:
                 if state == 'elemental' and event['kind'] == 'damage_settlement':
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
+                hp_evidence = atomic_hp_provenance(event, hp_resolutions)
+                common_payload = event_processing_payload(event, atomic_hp=hp_resolutions)
                 for player_side, player in self._players.items():
-                    payload = event_processing_payload(event)
+                    payload = common_payload.copy()
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
                         instance = payload.get('target_instance')
                         matches = [(uid, bar) for uid, bar in player.statistics.settlement_bars.items()
@@ -1365,7 +1398,8 @@ class MultiplayerBattleStatistics:
                     world_receipt = (self._native_mode and (event['kind'] in ENEMY_STATE_KINDS
                         or event['kind'] == 'elemental_burst' and event.get('source') is None))
                     player.stream.accept(None, unresolved_source_keys, skip_scope or world_receipt, False,
-                        state == 'owned' and not entry.is_token, session=player.statistics.session,
+                        state == 'owned' and not entry.is_token, hp_evidence, components.get(event['sequence']),
+                        session=player.statistics.session,
                         settlement_identity=identity, replay_record=event, **payload)
                 if self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':
                     self._confirm_scope_bar(event, side, actor)
@@ -1378,7 +1412,7 @@ class MultiplayerBattleStatistics:
                         self._diagnose(event, 'elemental_owner_unverified')
                 # _batch detached this record from the producer before any
                 # reduction. All scoped receipt stores retain that same copy.
-                self._received[event['sequence']] = event
+                self._received._append_owned(event['sequence'], event)
             for player in self._players.values():
                 player.stream.watermark(session=player.statistics.session, sequence=sequence,
                     frame=endpoint['frame'], game_time=endpoint['game_time'])

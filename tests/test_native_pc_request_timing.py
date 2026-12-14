@@ -6,7 +6,7 @@ import pytest
 
 from collection_session import CollectionSession
 from event_observer import FridaEventObserver, NativePcFridaObserver
-from event_probe import ObserverReadRetry
+from event_probe import CallbackBusyMark, ObserverReadRetry
 from native_pc import frida_runtime as native
 
 
@@ -65,7 +65,8 @@ def test_timing_preserves_inputs_return_identity_and_records_only_bounded_labels
     calls, records = [], []
     clock = [10.0]
 
-    def request(self, received, *, timeout=None, **arguments):
+    def request(self, received, *, timeout=None, _timing_failure=None, **arguments):
+        assert (_timing_failure is not None) == (received in ('mark', 'read'))
         calls.append((self, received, timeout, arguments))
         clock[0] += .125
         return result
@@ -159,7 +160,48 @@ def test_real_native_binding_failure_is_inside_the_request_measurement(monkeypat
     assert calls == [('transport', 'mark', .5, {}), ('bind', 'mark', reply)]
     record, = records
     assert record['elapsed_ms'] == pytest.approx(300) and record['error_type'] == 'ObserverReadRetry'
-    assert set(record) == {'op', 'started_monotonic', 'started_perf_counter', 'elapsed_ms', 'outcome', 'error_type'}
+    assert record['rejection'] == {'stage': 'host_binding'}
+
+
+def test_transport_rejection_is_identified_without_logging_the_exception(monkeypatch):
+    current = observer()
+    records = []
+    failure = ObserverReadRetry('Frida post failed at private address 0x1234')
+
+    def transport(self, operation, *, timeout=None, **arguments):
+        assert operation == 'mark' and arguments == {'with_presence': True}
+        raise failure
+
+    monkeypatch.setattr(FridaEventObserver, '_request', transport)
+    current.set_request_timing_audit(lambda kind, value: records.append(value))
+    with pytest.raises(ObserverReadRetry) as caught:
+        current._request('mark', with_presence=True)
+    assert caught.value is failure
+    assert records[0]['rejection'] == {'stage': 'transport'}
+    assert '0x1234' not in repr(records)
+
+
+@pytest.mark.parametrize('reply,expected,error_type', [
+    (dict(retry=True, autochess_binding_diagnostic=dict(status='unavailable', step='root_identity',
+        guard='controller_class_mismatch', reason='private address 0x1234')),
+     dict(reason='binding_unavailable', step='root_identity', guard='controller_class_mismatch'), ObserverReadRetry),
+    (dict(retry=True, autochess_binding_diagnostic=dict(status='unavailable', step='private_step',
+        guard='private_guard', reason='private address 0x1234')),
+     dict(reason='retry'), ObserverReadRetry),
+    (dict(retry=True, active=1, mark_retry_reason='callback_pending_at_start', active_hooks=['private hook']),
+     dict(reason='callback_pending_at_start'), CallbackBusyMark),
+    (dict(retry=True, native_frame=1234), dict(reason='mark_clock_unavailable'), ObserverReadRetry),
+])
+def test_producer_mark_retry_audit_preserves_only_fixed_labels(monkeypatch, reply, expected, error_type):
+    current = observer()
+    records = []
+    monkeypatch.setattr(FridaEventObserver, '_request', lambda *_args, **_kwargs: reply)
+    current.set_request_timing_audit(lambda kind, value: records.append(value))
+    with pytest.raises(error_type):
+        current.mark()
+    assert records[0]['rejection'] == dict(stage='producer', **expected)
+    assert records[0]['error_type'] == error_type.__name__
+    assert 'private' not in repr(records) and '1234' not in repr(records[0]['rejection'])
 
 
 def test_ack_timeout_keeps_original_cursor_and_idempotent_request_count(monkeypatch):

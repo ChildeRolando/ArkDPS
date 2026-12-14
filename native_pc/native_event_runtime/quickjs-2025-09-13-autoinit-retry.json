@@ -259,6 +259,32 @@
         "/* 0 = ordinary value, 1 = memory exhaustion, 2 = stack exhaustion. */",
         "int JS_ArkDpsResourceErrorKind(JSContext *ctx, JSValueConst value);"
       ]
+    },
+    {
+      "target": "quickjs.c",
+      "name": "read current allocator bytes on its owning worker",
+      "before": [
+        "void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)"
+      ],
+      "after": [
+        "size_t JS_ArkDpsMallocSize(const JSRuntime *rt)",
+        "{",
+        "    return rt->malloc_state.malloc_size;",
+        "}",
+        "",
+        "void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)"
+      ]
+    },
+    {
+      "target": "quickjs.h",
+      "name": "allocator byte counter API",
+      "before": [
+        "void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);"
+      ],
+      "after": [
+        "void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);",
+        "size_t JS_ArkDpsMallocSize(const JSRuntime *rt);"
+      ]
     }
   ]
 }

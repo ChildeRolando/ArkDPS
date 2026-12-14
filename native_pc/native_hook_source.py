@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from math import isfinite
 import os
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib
 from collection_failures import can_contain_feature_failure
@@ -28,9 +29,11 @@ import time
 from connection import VersionStatus
 from event_observer import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
+                         CallbackBusyMark, PublicationPending,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range,
                          request_capture_pause, check_cursor_lifetime, native_queue_reset_receipt,
+                         atomic_publication_supports_pages, read_atomic_publication_pages,
                          finite_message_number as _finite_number,
                          reject_message_constant as _reject_constant,
                          unique_message_fields as _unique_fields)
@@ -38,6 +41,92 @@ from event_stream import StreamGap
 from native_pc.probe_native_pc import BUILD_ID
 from native_pc import probe_native_pc as access
 from native_pc.windows_dll_loader import WindowsDllLoader
+
+
+def _stopped_diagnostic_context(value):
+    """Recognize only the two retained debug domains, never business facts."""
+    if type(value) is not dict:
+        return False
+    if value.get('kind') == 'atomic_settlement_shadow':
+        return type(value.get('shield_total_trace')) is dict
+    keys = {'kind', 'diagnostic_version', 'hook', 'point', 'frame', 'game_time',
+            'source', 'reason', 'target', 'target_uid', 'hp_before', 'hp_current',
+            'observed_hp_drop', 'hp_identity_verified', 'entry_cached_uid',
+            'entry_fresh_uid', 'return_cached_uid', 'return_fresh_uid',
+            'entry_native_present', 'return_native_present'}
+    checks = {'entry_source_check', 'return_source_check'}
+    source_checks = ('unconfigured', 'getter_unavailable', 'getter_replaced',
+                     'reference_unavailable', 'lineage_unavailable', 'valid',
+                     'source_null', 'source_cached_uid', 'source_unity_invalid')
+    if (set(value) not in (keys, keys | checks) or value.get('kind') != 'source_identity_hp_endpoints'
+            or type(value['diagnostic_version']) is not int or value['diagnostic_version'] != 1
+            or value['hook'] != 'Entity.ApplyModifier' or value['point'] != 'leave'
+            or type(value['frame']) is not int or not 0 <= value['frame'] <= 9007199254740991
+            or value['source'] is not None
+            or value['reason'] not in ('source_cached_uid', 'source_unity_invalid',
+                                       'source_null', 'source_evidence_unavailable')
+            or not (value['target'] is None or type(value['target']) is str and len(value['target']) <= 200)
+            or type(value['hp_identity_verified']) is not bool):
+        return False
+    if checks <= set(value) and any(type(value[key]) is not str or value[key] not in source_checks for key in checks):
+        return False
+    for key in ('target_uid', 'entry_cached_uid', 'entry_fresh_uid',
+                'return_cached_uid', 'return_fresh_uid'):
+        if not (value[key] is None or type(value[key]) is int and 0 <= value[key] <= 0xffffffff):
+            return False
+    for key in ('entry_native_present', 'return_native_present'):
+        if value[key] is not None and type(value[key]) is not bool:
+            return False
+    try:
+        if (type(value['game_time']) not in (int, float) or not isfinite(value['game_time'])
+                or value['game_time'] < 0):
+            return False
+        for key in ('hp_before', 'hp_current', 'observed_hp_drop'):
+            if value[key] is not None and (type(value[key]) not in (int, float) or not isfinite(value[key])):
+                return False
+    except OverflowError:
+        return False
+    return True
+
+
+def retained_atomic_diagnostic_tail(value):
+    """Validate stop-only debug evidence; never return a component or ACK fact."""
+    keys={'version','domain','sequence','acknowledged','read_through','eligible','omitted','bytes','contexts'}
+    integer=lambda v,upper=9007199254740991:type(v)is int and 0<=v<=upper
+    if (type(value)is not dict or set(value)!=keys or type(value['version'])is not int or value['version']!=1
+            or value['domain']!='retained_context_snapshot'
+            or any(not integer(value[key])for key in ('sequence','acknowledged','read_through','eligible','omitted'))
+            or not value['acknowledged']<=value['read_through']<=value['sequence']
+            or not integer(value['bytes'],3*1024*1024) or type(value['contexts'])is not list
+            or len(value['contexts'])>33 or value['eligible']-value['omitted']!=len(value['contexts'])):
+        return None
+    for item in value['contexts']:
+        if (type(item)is not dict or set(item)!={'eventSequence','context'}
+                or not integer(item['eventSequence']) or not value['acknowledged']<item['eventSequence']<=value['sequence']+1
+                or not _stopped_diagnostic_context(item['context'])):
+            return None
+    try:
+        if len(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))>3*1024*1024:
+            return None
+    except (TypeError,ValueError,UnicodeError,RecursionError,OverflowError):
+        return None
+    return deepcopy(value)
+
+
+def unadmitted_atomic_diagnostic(value):
+    """A bounded failed diagnostic admission is evidence of failure, not money."""
+    if (type(value)is not dict or set(value)!={'version','domain','admission','sequence','context'}
+            or type(value['version'])is not int or value['version']!=1 or value['domain']!='unadmitted_trace'
+            or value['admission']not in ('count_budget','byte_budget','stopped')
+            or type(value['sequence'])is not int or not 0<=value['sequence']<=9007199254740991
+            or not _stopped_diagnostic_context(value['context'])):
+        return None
+    try:
+        if len(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))>256*1024:
+            return None
+    except (TypeError,ValueError,UnicodeError,RecursionError,OverflowError):
+        return None
+    return deepcopy(value)
 
 
 # The wire diagnostic is reconstructed by server.cpp from this finite vocabulary.
@@ -104,10 +193,10 @@ DLL_NAME = 'ArkDPS.NativeEvents.dll'
 PROVIDER = 'arkdps-native-hooks'
 PROTOCOL = 1
 RUNTIME_SOURCES = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h',
-                   'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h',
-                   'capture_queue.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
+                   'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h', 'engine_vm_allocator.h',
+                   'capture_queue.h', 'capture_descriptor.h', 'capture_planned_span.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
                    'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                   'server.cpp', 'hooks.S', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
+                   'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'observed_page.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py',
                    'quickjs-2025-09-13-autoinit-retry.json')
 NATIVE_HOOK_LICENSES = {
     'quickjs-LICENSE': '598fd7fc928e4350abce36e337ba5a1346923c5c692f5be92c3d8e29ddd7c18d',
@@ -186,6 +275,13 @@ def validate_native_hook_payload(binary, *, source_dir, license_dir=None, build_
     The portable reader additionally binds every read to release.files. The
     legacy development layout may omit redistribution pins/licenses only.
     """
+    return _verify_payload_files(binary, source_dir=source_dir, license_dir=license_dir,
+        build_manifest_path=build_manifest_path, require_distribution_pins=require_distribution_pins,
+        read_file=read_file, source_names=RUNTIME_SOURCES)
+
+
+def _verify_payload_files(binary, *, source_dir, license_dir, build_manifest_path=None,
+                          require_distribution_pins=True, read_file=None, source_names):
     binary, source_dir = Path(binary), Path(source_dir)
     manifest_path = Path(build_manifest_path) if build_manifest_path else binary.with_suffix('.build.json')
 
@@ -205,10 +301,10 @@ def validate_native_hook_payload(binary, *, source_dir, license_dir=None, build_
         sources = manifest.get('sources')
         if (manifest.get('provider') != PROVIDER or type(manifest.get('protocol')) is not int
                 or manifest['protocol'] != PROTOCOL or not isinstance(sources, dict)
-                or set(sources) != set(RUNTIME_SOURCES)
+                or not source_names or set(sources) != set(source_names)
                 or any(not isinstance(sources[name], str) or _SHA256.fullmatch(sources[name]) is None
                        or sha256(read(source_dir / name)).hexdigest() != sources[name]
-                       for name in RUNTIME_SOURCES)):
+                       for name in source_names)):
             raise RuntimeError('ArkPie 实时组件源码与构建清单不一致，请重新构建。')
         if require_distribution_pins:
             if (manifest.get('dependencies') != list(NATIVE_HOOK_DEPENDENCIES)
@@ -231,6 +327,11 @@ def _portable_native_hook_binary(root, *, _read_capture=None):
     or an adversary-proof trust root. No file from a developer runtime is used.
     This gate also runs when Python is invoked without the WPF entrypoint.
     """
+    return _verify_portable_files(root, _read_capture=_read_capture, archived=None)
+
+
+def _verify_portable_files(root, *, _read_capture=None, archived):
+    """Pure inventory check. Loading always uses the current source set above."""
     root = root.resolve()
     package = root.parent
     try:
@@ -238,6 +339,12 @@ def _portable_native_hook_binary(root, *, _read_capture=None):
             raise ValueError('fixed collector directory required')
         release_bytes = _portable_bytes(package, 'metadata/release.json', limit=16 * 1024 * 1024)
         release = _portable_json(release_bytes)
+        source_names = RUNTIME_SOURCES
+        if archived is not None:
+            release_digest, build_digest, source_names = archived
+            if (_read_capture is not None or sha256(release_bytes).hexdigest() != release_digest
+                    or release.get('files', {}).get(NATIVE_HOOK_BUILD_MANIFEST_PATH) != build_digest):
+                raise ValueError('pinned archive inventory changed')
         if _read_capture is not None:
             _capture_material_bytes(_read_capture, package / 'metadata/release.json', release_bytes)
         if (type(release.get('format')) is not int or release['format'] != 2
@@ -301,7 +408,7 @@ def _portable_native_hook_binary(root, *, _read_capture=None):
             if (not isinstance(component.get(field), str) or _SHA256.fullmatch(component[field]) is None
                     or component[field] != files.get(name)):
                 raise ValueError('component hash differs from release inventory')
-        build = validate_native_hook_payload(package / NATIVE_HOOK_PACKAGE_PATH,
+        build = _verify_payload_files(package / NATIVE_HOOK_PACKAGE_PATH, source_names=source_names,
             source_dir=package / 'collector/native_pc/native_event_runtime', license_dir=package / 'licenses',
             read_file=lambda path: verified(path.relative_to(package).as_posix()))
         if build['sha256'] != component['sha256']:
@@ -603,6 +710,25 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
             source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
     if not coalesce:
         source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
+    # Read the shadow/main opt-ins separately so the frozen effective_env
+    # tuple (HP/nested/coalesce) keeps its exact shape. Main HP is a distinct
+    # capability, not an upgrade of diagnostic context into money.
+    from native_pc.internal_entry import (atomic_ledger_wire, atomic_hp_main, atomic_nominal_result,
+                                         atomic_shield_total, atomic_diagnostics, atomic_support_batch)
+    support_batch = atomic_support_batch(root)
+    if support_batch is not None:
+        source = 'globalThis.arkdpsAtomicSupportBatch = ' + json.dumps(
+            support_batch, ensure_ascii=True, separators=(',', ':')) + ';\n' + source
+    if atomic_diagnostics(root):
+        source = 'globalThis.arkdpsAtomicDiagnostics = true;\n' + source
+    if atomic_shield_total(root):
+        source = 'globalThis.arkdpsAtomicShieldTotal = true;\n' + source
+    if atomic_nominal_result(root):
+        source = 'globalThis.arkdpsAtomicNominalResult = true;\n' + source
+    if atomic_hp_main(root):
+        source = 'globalThis.arkdpsAtomicHpMain = true;\n' + source
+    if atomic_ledger_wire(root):
+        source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
     return assembled, source
 
 
@@ -960,6 +1086,7 @@ class NativeHookEventProbe:
         self._native_timing_may_be_enabled = False
         self._native_timing_confirmed = False
         self._publication_token = None
+        self._atomic_publication = None
         self.configured_event_queue_memory_mib = DEFAULT_EVENT_QUEUE_MEMORY_MIB
         self.effective_event_queue_memory_mib = None
         self._queue_memory_supported = False
@@ -1004,7 +1131,8 @@ class NativeHookEventProbe:
         except Exception:
             pass  # Even diagnostic allocation failure cannot affect recovery.
 
-    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None, force=False):
+    def _audit_source_diagnostics(self, snapshot=None, *, runtime_failure=None, pipe_failure=None,
+                                  queue_recovery_code=None, force=False):
         """Cache bounded worker measurements; never request a sample or grant an ACK."""
         try:
             self._prepare_diagnostic_identity()
@@ -1038,7 +1166,8 @@ class NativeHookEventProbe:
             data = sanitize_native_source_diagnostics(dict(version=1, pid=identity[0],
                 process_created_filetime=identity[1], queue_epoch=self._native_queue_generation,
                 utc=datetime.now(timezone.utc).isoformat(),
-                recovery=self._diagnostic_recovery, vm_memory=self._diagnostic_vm,
+                recovery=self._diagnostic_recovery, queue_recovery_code=queue_recovery_code,
+                vm_memory=self._diagnostic_vm,
                 retained_state=self._diagnostic_retained, last_runtime_failure=self._diagnostic_runtime_failure,
                 last_runtime_failure_epoch=self._diagnostic_runtime_failure_epoch,
                 last_runtime_failure_utc=self._diagnostic_runtime_failure_utc,
@@ -1679,7 +1808,8 @@ class NativeHookEventProbe:
                 raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
             self._audit_source_diagnostics(result.get('native_async_capture'),
-                runtime_failure=result.get('runtime_failure'), force=True)
+                runtime_failure=result.get('runtime_failure'),
+                queue_recovery_code=result.get('native_queue_failure_code'), force=True)
             if result.get('native_queue_failure_code') == 11:
                 failure = sanitize_native_runtime_failure(result.get('runtime_failure'))
                 if self._timing_sink is not None:
@@ -1741,6 +1871,7 @@ class NativeHookEventProbe:
             self._committed_sequence, self._acknowledged_sequence = committed, acknowledged
             self.binding.reset()
             self._publication_token = self._terminal_sample_request = self._sample_request = None
+            self._atomic_publication = None
             self.cancel_sampling_confirmation()
             self.last_terminal_response = self.last_terminal_batch = None
             outcome = 'successes'
@@ -1789,6 +1920,11 @@ class NativeHookEventProbe:
                 if publication_token is None or through - after <= 1:
                     raise StreamGap('ArkPie 单条事件或发布元数据超过回复上限') from exc
             middle = after + (through - after) // 2
+            if arguments.get('bounded_read_version') == 1:
+                # v8 already permits a shorter page. Return it to its owner
+                # so every page retains the terminal fence and is checked
+                # against the entire capability and quality envelope.
+                return read(kind, after, middle)
             left = read('read', after, middle)
             if any(left.get(key) for key in ('retry', 'error', 'stopped')):
                 return left
@@ -1814,16 +1950,17 @@ class NativeHookEventProbe:
         return read(operation, arguments['after'], arguments['through'])
 
     @timed('native_request_and_binding')
-    def _request(self, operation, *, timeout=None, **arguments):
+    def _request(self, operation, *, timeout=None, bind_read=True, **arguments):
         requested_publication = None
         if operation == 'read' and self._publication_token is not None:
-            requested_publication = self._publication_token
+            requested_publication = arguments.get('publication_token', self._publication_token)
             arguments['publication_token'] = requested_publication
         request = self._read_wire_range if operation == 'read' else self._raw_request
 
         def bind(raw):
             async_protocol = 'native_async_capture' in raw
             raw.pop('native_async_capture', None)
+            scheduler_wait = False
             if operation == 'mark' and self._sampling_supported:
                 request = raw.get('native_sample_request')
                 if request is not None and (not isinstance(request, str)
@@ -1832,19 +1969,39 @@ class NativeHookEventProbe:
                     raise RuntimeError('PC 采样请求身份无效')
                 resumable = (raw.get('retry')
                     and raw.get('mark_retry_reason') != 'native_publication_token_expired')
+                scheduled = self._sampling_scheduler_supported and arguments.get('sampling') in ('fresh', 'confirm')
+                issued = arguments.get('sample_request')
+                if (scheduled and resumable and not raw.get('error') and not raw.get('stopped')
+                        and issued is not None and request is not None and request != issued):
+                    self._sample_request = None
+                    self.cancel_sampling_confirmation()
+                    raise StreamGap('PC 采样重试返回了不同的请求身份')
+                scheduler_wait = (scheduled and request is not None and raw.get('retry') is True
+                    and raw.get('stopped') is False and raw.get('error') is None and raw.get('active_hooks') == []
+                    and raw.get('mark_retry_reason') == 'native_fresh_publication_not_ready')
                 if arguments.get('sampling') == 'confirm':
                     self._confirm_sample_request = request if resumable else None
                 if arguments.get('sampling') == 'fresh':
                     # Binding can yield before returning to mark(). Keep the
                     # still-unfulfilled producer request across that retry.
                     self._sample_request = request if resumable else None
-            result = self.binding.bind(operation, raw)
+            try:
+                result = (raw if operation == 'read' and not bind_read and not raw.get('retry')
+                          else self.binding.bind(operation, raw))
+            except CallbackBusyMark:
+                if not scheduler_wait:
+                    raise
+                # This reply names an unfinished sampling request. Its active count is
+                # a snapshot at timeout. It did not reject the mark on a callback fence.
+                raise PublicationPending('PC 原生采样发布尚未就绪') from None
             if operation in ('mark', 'read') and not any(result.get(key) for key in ('retry', 'error', 'stopped')):
                 publication = result.get('native_publication')
                 if publication is not None or async_protocol:
                     token = self._validated_publication_token(result)
                     if operation == 'mark':
                         self._publication_token = token
+                        self._atomic_publication = (deepcopy(publication)
+                                                    if atomic_publication_supports_pages(result) else None)
                     elif token != requested_publication:
                         raise RuntimeError('PC 异步采集读取更换了已选定的发布前缀')
             result.pop('native_async_capture', None)
@@ -1871,6 +2028,8 @@ class NativeHookEventProbe:
             try:
                 self._timing_sink('native_hook_request_timing', dict(
                     op=operation, outcome=outcome, started_perf_counter=started,
+                    **({'sampling': arguments['sampling']} if operation == 'mark'
+                       and arguments.get('sampling') in ('fresh', 'confirm', 'terminal') else {}),
                     transport_ms=((finished if received is None else received)-started)*1000,
                     binding_ms=None if received is None else (finished-received)*1000,
                     active=raw.get('active') if isinstance(raw, dict) else None,
@@ -1918,13 +2077,23 @@ class NativeHookEventProbe:
             if current != self._sample_options:
                 self._sample_request = None
             self._sample_options = current
+            controls = self._capture_control_revision, self._capture_control_generation
             arguments['sampling'] = 'fresh'
             if self._sample_request is not None:
                 arguments['sample_request'] = self._sample_request
         result = self._request('mark', native_publication_version=1, **arguments, **wire_options)
         if self._sampling_supported:
-            self._sampling_anchor = result, self._cursor_lifetime
+            self._sampling_anchor = result, self._cursor_lifetime, controls
         return result
+
+    def can_retry_guarded_opening(self, opening):
+        anchor = self._sampling_anchor
+        return (self._sampling_scheduler_supported is True and not self.capture_paused
+                and self._confirm_sample_request is None and self._sample_request is None
+                and anchor is not None and anchor[0] is opening and anchor[1] is self._cursor_lifetime
+                and anchor[2] == (self._capture_control_revision, self._capture_control_generation)
+                and self._publication_token is not None
+                and self._publication_token == (opening.get('native_publication') or {}).get('token'))
 
     def confirm_mark(self, opening):
         if not getattr(self, '_sampling_supported', False):
@@ -2031,7 +2200,7 @@ class NativeHookEventProbe:
                       else self._read_wire_range(operation, **arguments))
             result.pop('native_async_capture', None)
             return result
-        return acquire_native_terminal_tail(self, request, after, deadline=deadline)
+        return acquire_native_terminal_tail(self, request, after, deadline=deadline, page_atomic=True)
 
     def read_through(self, sequence):
         return self._read_range(max(self._committed_sequence, self._native_queue_floor), sequence)
@@ -2046,6 +2215,26 @@ class NativeHookEventProbe:
         return self._read_range(after, through)
 
     def _read_range(self, after, through):
+        publication = self._atomic_publication
+        if publication is not None and publication['token'] == self._publication_token:
+            if self._ack_error:
+                raise RuntimeError(self._ack_error)
+            deadline = time.monotonic() + self.request_timeout
+            lifetime = self._cursor_lifetime
+
+            def request(operation, **arguments):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ObserverReadRetry('bounded atomic HP publication read timed out')
+                check_cursor_lifetime(self, lifetime)
+                page = self._request(operation, timeout=remaining, bind_read=False, **arguments)
+                check_cursor_lifetime(self, lifetime)
+                return page
+
+            batch = read_atomic_publication_pages(request, 'read', after, through, publication)
+            result = self.binding.bind('read', batch)
+            check_cursor_lifetime(self, lifetime)
+            return result
         return read_probe_range(self, after, through)
 
     def commit_events(self, sequence):
@@ -2098,6 +2287,22 @@ class NativeHookEventProbe:
         except Exception:
             return False
 
+    def _audit_stopped_diagnostics(self,reply):
+        try:
+            if reply.get('native_quiet')is not True or type(reply.get('active'))is not int or reply['active']!=0:
+                return
+            sink=getattr(self,'_timing_sink',None);enabled=getattr(self,'_timing_enabled',None)
+            if sink is None or enabled and not enabled():
+                return
+            tail=retained_atomic_diagnostic_tail(reply.get('atomic_diagnostic_tail'))
+            if tail is not None:
+                sink('atomic_diagnostic_tail',dict(native_quiet=True,active=0,tail=tail))
+            unadmitted=unadmitted_atomic_diagnostic(reply.get('atomic_diagnostic_unadmitted'))
+            if unadmitted is not None:
+                sink('atomic_diagnostic_unadmitted',dict(native_quiet=True,active=0,unadmitted=unadmitted))
+        except Exception:
+            pass  # Debug evidence cannot invalidate confirmed hook shutdown.
+
     @staticmethod
     def _require_quiet_stop(reply):
         if (reply.get('error') or type(reply.get('active')) is not int or reply['active'] != 0
@@ -2110,7 +2315,9 @@ class NativeHookEventProbe:
                 self._transport_retry_at = 0.0
                 if not self._restore_transport(self._pipe):
                     raise ObserverReadRetry('ArkPie 关闭前无法连回原生服务')
-            self._require_quiet_stop(self._pipe.request('stop', timeout=2))
+            reply = self._pipe.request('stop', timeout=2)
+            self._require_quiet_stop(reply)
+            return reply
         except Exception as exc:
             endpoint = self._transport_endpoint or self._startup_cleanup_endpoint
             if (endpoint is None or not can_contain_feature_failure(exc)
@@ -2127,14 +2334,16 @@ class NativeHookEventProbe:
                         self._resume_pipe = None
                     self._resume_pipe = self.pipe_factory(endpoint[0], self._owned_process_instance[0],
                                                          timeout=self.reconnect_timeout)
-                    self._require_quiet_stop(self._resume_pipe.request('stop', token=endpoint[1], timeout=2))
-                    return
+                    reply = self._resume_pipe.request('stop', token=endpoint[1], timeout=2)
+                    self._require_quiet_stop(reply)
+                    return reply
                 except Exception as stop_error:
                     if attempt or not self._interrupted_transport(stop_error):
                         raise
 
     def stop(self):
         stop_error = None
+        quiet_reply = None
         cleanup_endpoint = self._transport_endpoint or self._startup_cleanup_endpoint
         terminated = self._confirmed_owned_process_exit()
         if terminated:
@@ -2145,7 +2354,7 @@ class NativeHookEventProbe:
               and self._pipe is not None and not self.hook_disable_confirmed
               and (self.status == ObserverStatus.READY or cleanup_endpoint is not None)):
             try:
-                self._confirm_stop()
+                quiet_reply = self._confirm_stop()
                 self.hook_disable_confirmed = True
             except Exception as exc:
                 stop_error = exc
@@ -2161,6 +2370,8 @@ class NativeHookEventProbe:
         self.binding.reset()
         self.last_terminal_response = None
         self.status = ObserverStatus.STOPPED
+        if quiet_reply is not None:
+            self._audit_stopped_diagnostics(quiet_reply)
         self._release()
         self._transport_endpoint = None
         self._startup_cleanup_endpoint = None

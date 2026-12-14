@@ -226,6 +226,8 @@ def bound_prefix(entry, current, cursor, previous, seq):
     terminal, metadata, prior_session = previous
     require(isinstance(terminal, dict) and metadata.get("terminal_ack_status") == "confirmed"
             and metadata.get("terminal_pending") is False, "prior_terminal_unconfirmed")
+    # A v8 transition is valid for the ledger but lacks SK-5's prior destroy receipt.
+    require("previous_terminal" in origin, "missing_previous_terminal")
     witness = origin["previous_terminal"]
     require(witness["acknowledged"] == cursor and prior_session != current
             and prior_session.split(":")[:2] == current.split(":")[:2], "previous_process_changed")

@@ -91,7 +91,11 @@ PC 的当次 `native_window_guard` 与 MuMu 原 `guard` 不互相冒充；验证
 
 可选 `damage_settlement_source_quality_version: 1` 以 `damage_settlement_unlocalized_unknown` 和最多 128 项的 `damage_settlement_source_issues` 限定失败来源。每项带原始来源 CID、角色 data UID、产生时的帧/时钟与原始 scope。生产者保持原有全局 unknown 和首个失败证据；不能定位、原生开合见证失败或溢出时置 unlocalized。消费者验证完整字段、类型、当前 scope/模式和时间边界，并核对本小局内当前及历史归属，才可按干员及账号缩小影响范围。旧来源、缺少字段、相互矛盾或无归属的声明继续采用全局保护，不能用此扩展认证未被记录的伤害。
 
-友方退场的目标域排除只适用于已经确认不属于 Enemy 的 `char_` Character：同一目标指针、类、CID、Modifier、伤害类型和原始时钟，UID 从正数归零，期间没有未知或潜在敌方域、换目标、Modifier 重用或任何同线程嵌套 ApplyModifier。原始调用的按线程深度包含不参与玩家统计的敌方来源，正常退出和早退都清理。该排除不产生 HP、扣盾或金额证明；敌人、陷阱、token、不同正 UID、归零后恢复及不能完整复核的路径仍保持保护。
+已验证为非 Enemy 的 `char_` Character 在自身生命周期内可以变更实例 UID。目标指针、类、CID、Modifier、操作和原始时钟必须一致。此前观察到身份不明、潜在敌方、换目标、Modifier 重用或跨线程冲突时，末尾恢复友方身份也不能排除问题。
+
+受控 PC 账本对 `token_` 另有窄范围的退场判定。要求已验证来源引用、同一非 Enemy 的 Character、受击时仍持有开口正 UID、相同正 HP、仅一次同线程普通 HP 写入以及同一调用内 UID 和 HP 均归零。操作或时钟变更、同目标嵌套、额外写入、来源矛盾、UID 替换或归零后恢复均不能通过。此规则不适用于普通 v7 或没有来源引用能力的路径。两类排除只确定敌方结算的范围，不产生 HP、扣盾或金额证明。
+
+PC 受控能力 5 和完整盾实验能力 6 对同一 Modifier 使用已捕获的来源快照。受击、输出或退出时与开口身份矛盾，即使之后恢复也不再向人物或技能归属该帧。该帧实扣留在目标的未归属金额中，独立闭合的其他帧仍各自核验。
 
 有界读取必须保留已交付但尚未确认的事件。宿主只确认已接收前缀；确认回复丢失可以重试，不能造成漏计或重复计数。确认和终局证据必须属于原战局及原始流身份，不能将旧战局尾部接到新战局。
 
@@ -195,3 +199,10 @@ Sessions 只消费已取得的事务，不调用 observer。初始化用 anchor 
 普通审计 `native_hook_request_failed` 保留 `replay_hook_id/edge/ticket/role_id/checkpoint/field_id/gap_count`、`metadata_read_size`、点分隔 `replay_reason_codes` 和 `replay_script_lines`（文件码1=event-probe，2=native-bridge）。field=-1表示自动选择；role=0表示未映射。原因码1..19依次为：cold metadata缺失、冻结metadata缺失、cold class identity、witness、optional字段、parent checkpoint、point、read、冲突观察、native structural、无效几何、禁止写/调用/分配、mode epoch、lease、provider、ancestry、cold binding、参数、health；0为未分类，30为未附加JS缺口的失败，31为归约完整但receiver对象/identity不匹配。不会传token、地址、原始异常文本、原始stack或源代码。
 
 这些字段定位失败发生位置，不证明缺失字段的业务根因。失败回执不取代native独立poison验证，planned unreadable/changed_guard的既有处理不变。
+
+
+## 受控普通 PC 的第二局真实零点
+
+能力 4 的普通 PC 源可以在真实 `BattleController.set_state` 返回 Playing、双边时钟均为帧 0 时提供 `initial_boundary.version=2`。它的 `sequence` 是新局实际开始时的全局业务水位，不要求整个观察者重置为零；`acknowledged_sequence` 必须等于该水位，入口与返回序号不变，上一 generation／settlement scope 均已明确前进，且没有活动回调。`previous_native_generation`、`previous_damage_settlement_scope` 记录实际入口标量，不借旧局记录作新局事件。
+
+读取器还必须已经确认同一开始水位，只读取 `(start_sequence, current_sequence]` 的完整连续新 scope 前缀。上限是相对 100000 笔，并保留 JS 安全整数、分页绑定、时钟、身份和原始记录检查；canonical HP 的 fresh floor 同步该开始水位。真实起点通过内部位置参数进入原适配器，不由原始字段或 `retained_zero_origin=True` 单独授权。默认 v7 与能力 1/2/3 不采用 v2；旧 version 1 的全局零序号契约不变。以前缺证的录制不会因新 parser 自动补证。

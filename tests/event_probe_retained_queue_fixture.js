@@ -15,7 +15,7 @@ if(terminalDiagnosticFrom<0||terminalDiagnosticTo<0)throw Error('Production term
 vm.runInContext(`
  let sequence=2,epoch=2,active=0,fatal=null,stopped=false;
  let hpContextDropped=0;const eventStore=new ArkdpsEventStore();
- let frame=1,game_time=0;const coalesceEnemyHp=false,traceNestedParent=false,activeHooks=new Map(),hpContext=eventStore.contexts;
+ let frame=1,game_time=0;const atomicHpMain=false,coalesceEnemyHp=false,traceNestedParent=false,activeHooks=new Map(),hpContext=eventStore.contexts;
  const probeAdapter={readEnvelope:()=>({fields:{},ready:true}),markEnvelope:()=>({fields:{},ready:true})};
  const initial=[
   {sequence:1,frame:6000,game_time:200,source:'char_a',kind:'damage',amount:999},

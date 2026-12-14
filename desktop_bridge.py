@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import json
 import math
+import re
 import os
 from pathlib import Path
 import queue
@@ -21,6 +22,7 @@ import time
 import traceback
 from uuid import uuid4
 
+from atomic_hp import MAX_FRAMES
 from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, NATIVE_AUTOCHESS_CHARACTER_LABEL,
                                native_local_player as _native_local_player, valid_player_uid)
 from battle_history import BattleHistory, HistoryResult
@@ -35,7 +37,7 @@ from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigSto
                         DetectionStatus, detect_instances, native_event_feed_path, resolve_configured,
                         event_queue_memory_mib, event_queue_memory_argument)
 from desktop_audit import (DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
-                            NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup)
+                            NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup, sanitize_native_window)
 from event_capture import CaptureRetry
 from event_observer import ObserverReadRetry, ObserverStatus
 from event_probe import BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT, barrier_failure_context
@@ -102,6 +104,84 @@ def event_label(status, error=None):
     return labels.get(status, '等待事件能力诊断') + (f'（{error}）' if error else '')
 
 
+def _ordinary_clock_point(sample):
+    if (not isinstance(sample, dict) or sample.get('state') != 2 or sample.get('speed') != 2
+            or sample.get('paused') is not False):
+        return None
+    metadata = sample.get('battle_metadata')
+    stage = metadata.get('stage_id') if isinstance(metadata, dict) else None
+    if (not isinstance(stage, str) or not stage.strip() or 'AUTOCHESS' in stage.upper()
+            or metadata.get('platform') != 'native_pc'):
+        return None
+    session, frame, when = sample.get('session'), sample.get('frame'), sample.get('observed_at')
+    if not isinstance(session, str) or not session or type(frame) is not int or type(when) not in (int, float):
+        return None
+    return session, stage, frame, when
+
+
+def _ordinary_retry_target(previous, current, error):
+    """Start-to-start spacing for a rejected ordinary double-speed frame.
+
+    Only a pacing hint. Never authorize an attempt or predict a valid tick.
+    At 2x the 30 Hz logic clock advances about once per 16.7 ms of wall time.
+    A later crossing in the read means the opening was earlier in that tick.
+    Aim progressively further into the next tick to avoid the same collision.
+    """
+    # At slower effective logic rates, these offsets can increase collisions.
+    # Only use two consecutive accepted points of the same ordinary battle.
+    if previous is None or current is None or previous[:2] != current[:2]:
+        return None
+    elapsed = current[3] - previous[3]
+    if not (elapsed > 0 and 55 <= (current[2] - previous[2]) / elapsed <= 65):
+        return None
+    tick = 1 / 60
+    cause = error.__cause__
+    if isinstance(cause, NativeClockBusy) and cause.__cause__ is None:
+        window = sanitize_native_window(getattr(cause, 'native_window', None))
+        if (window and window['attempts'] == 1 and window.get('clock') == 1
+                and not any(window.get(key) for key in (
+                    'state', 'roots', 'binding', 'metadata', 'logger', 'stats', 'idle_binding'))):
+            return tick * 1.5
+    if not isinstance(cause, BarrierBusy) or cause.__cause__ is not None:
+        return None
+    failure = getattr(cause, 'window_failure', None)
+    if not isinstance(failure, dict):
+        return None
+    before, snapshot = failure.get('before'), failure.get('snapshot')
+    if (not isinstance(before, dict) or not isinstance(snapshot, dict)
+            or type(before.get('frame')) is not int or type(snapshot.get('frame')) is not int):
+        return None
+    if failure.get('stage') == 'ordinary_opening' and snapshot['frame'] == before['frame'] + 1:
+        return tick * 1.25
+    if failure.get('stage') == 'guarded_events' and snapshot['frame'] == before['frame']:
+        after = failure.get('after')
+        if (isinstance(after, dict) and type(after.get('frame')) is int
+                and after['frame'] == before['frame'] + 1
+                and all(type(before.get(key)) is int and type(after.get(key)) is int
+                        and before[key] == after[key]
+                        for key in ('native_generation', 'damage_settlement_scope'))):
+            return tick * (1 + 2 / 3)
+    return None
+
+
+def _wait_for_native_retry(stop, delay):
+    # Event.wait(5 ms) can cost a full 15.6 ms scheduler tick. On Windows
+    # CPython 3.11+ sleep uses a waitable timer. Keep cancellation responsive
+    # without spinning or changing the machine's timer resolution.
+    until = time.perf_counter() + delay
+    while not stop.is_set():
+        try:
+            time.sleep(min(delay, NATIVE_BUSY_REST))
+        except OSError:
+            stop.wait(delay)
+            return
+        if delay <= NATIVE_BUSY_REST:
+            return
+        delay = until - time.perf_counter()
+        if delay <= 0:
+            return
+
+
 def _native_clock_busy(error):
     """Only typed acquisition evidence qualifies; messages and RPC retries do not."""
     leaf_busy = False
@@ -129,6 +209,619 @@ def team_totals(statistics):
             isinstance(value, (int, float)) and not isinstance(value, bool)
             for value in values) else None)
     return result
+
+
+DESKTOP_PER_HIT_LIMIT = 20000
+
+
+def _atomic_ledger_wire_enabled():
+    """Resolve the atomic-ledger switch the same way the probe does."""
+    try:
+        from native_pc.internal_entry import atomic_ledger_wire
+        return atomic_ledger_wire(ROOT)
+    except Exception:
+        return False
+
+
+def _atomic_hp_contact(observation):
+    """First observed positive counter, independent of ACK and per-hit logs."""
+    if observation.kind != 'sample' or not isinstance(observation.sample, dict):
+        return None
+    sample = observation.sample
+    damage = sample.get('sum_damage')
+    if type(damage) not in (float, int) or not 0 < damage < math.inf:
+        return None
+    evidence = observation.events
+    mark = evidence.get('after') if isinstance(evidence, dict) else None
+    if (not isinstance(mark, dict) or mark.get('partial_damage_version') != 8
+            or mark.get('atomic_hp_settlement_version') != 5
+            or type(mark.get('atomic_source_reference_ready')) is not bool):
+        return None
+    frame, observed = sample.get('frame'), sample.get('observed_at')
+    if (type(frame) is not int or frame < 0 or type(observed) not in (int, float)
+            or not 0 < observed < 253402300800):
+        return None
+    return dict(generation=observation.generation, frame=frame, observed_at_ms=math.ceil(observed * 1000),
+                capability=5, source_reference_ready=mark['atomic_source_reference_ready'])
+
+
+def _atomic_support_batch_marker():
+    """One startup note identifies a private collection subset, never money."""
+    import hashlib
+    from native_pc.internal_entry import atomic_support_batch
+    batch = atomic_support_batch(ROOT)
+    if batch is None:
+        return None
+    selected = batch['selected_names']
+    encoded = json.dumps(selected, ensure_ascii=True, separators=(',', ':')).encode('ascii')
+    return dict(version=1, status='support_batch_incomplete',
+                universe_sha256=batch['universe_sha256'],
+                selection_sha256=hashlib.sha256(encoded).hexdigest(),
+                selected_count=len(selected), full_count=56, complete_shield_authority=False)
+
+
+_SHIELD_TOTAL_REASONS = ('platform_unverified', 'readiness_unavailable', 'entry_unavailable', 'entry_nonzero',
+ 'identity_changed', 'clock_changed', 'tail_missing', 'tail_order', 'hotfix_unverified',
+ 'virtual_unverified', 'receiver_changed', 'unbound_block', 'unsupported_block', 'block_unclosed',
+ 'assign_missing', 'assignment_changed', 'aggregate_changed', 'raw_overflow', 'layer_mismatch',
+ 'writer_observed', 'action_unverified', 'capture_unavailable', 'capacity', 'unbound_original')
+_SHIELD_CHAIN_HELPER_ROLES = ('list_get_enumerator', 'forward_move_next', 'list_get_current',
+ 'forward_dispose', 'list_forward_dispose', 'buff_context', 'container_context', 'controller_context',
+ 'buff_owner', 'container_owner', 'buff_source', 'buff_uid', 'buff_finished_or_disabled',
+ 'buff_is_finished', 'buff_is_enabled', 'container_valid', 'target_alive', 'target_root_tile',
+ 'state_running', 'state_contains', 'context_begin', 'context_set_buff', 'context_set_source', 'context_set_target',
+ 'context_set_tile', 'buff_update_enabled', 'mark_clear_derived', 'target_attributes', 'attribute_remove',
+ 'attribute_mask', 'abnormal_flag', 'abnormal_immune', 'abnormal_combo', 'abnormal_combo_immune')
+_SHIELD_TOTAL_STAGES = ('apply', 'unit', 'entity', 'sp', 'buff_container', 'buff', 'block', 'assign', 'mode_pre',
+ 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util', 'action_dispatch', 'lua', 'constructor',
+ 'assign_modifier', 'emit', 'block_damage_observer', 'block_container', 'block_buff', 'buff_finish',
+ 'buff_actions', 'buff_core', 'buff_valid', 'context_snapshot', 'context_modifier', 'context_dispose',
+ 'effect', 'effect_direction', 'effect_ignore', 'effect_animator', 'finish_execute', 'buff_mark',
+ 'container_check_finished', 'container_remove_finished', 'container_finish', 'unknown_action_execute') + _SHIELD_CHAIN_HELPER_ROLES
+
+_SHIELD_IDENTITY_CAUSES = ('opening_anchor', 'return_anchor', 'apply_virtual', 'ignore_for_sp',
+ 'shared_flags', 'ignore_miss', 'ignore_cancel', 'modifier_pointer', 'clock_scope', 'anchor_missing',
+ 'source_pointer', 'target_pointer', 'source_uid', 'target_uid', 'source_cached_uid', 'target_cached_uid',
+ 'source_unity_invalid', 'source_null', 'source_evidence_unavailable', 'source_class', 'target_class',
+ 'source_id', 'source_character_uid', 'target_id', 'target_type', 'damage_type')
+
+_SHIELD_TRACE_ROLES = ('apply', 'buff', 'block', 'assign', 'entity', 'unit', 'sp', 'buff_container', 'container_getter',
+ 'mode_pre', 'mode_finalize', 'cancel', 'getter', 'animator', 'action_util', 'unknown_action_util',
+ 'lua', 'constructor', 'assign_modifier', 'reset_action', 'action_dispatch', 'block_damage_observer',
+ 'block_container', 'block_buff', 'buff_finish', 'buff_actions', 'buff_core', 'buff_valid',
+ 'context_snapshot', 'context_modifier', 'context_dispose', 'effect', 'effect_direction', 'effect_ignore',
+ 'effect_animator', 'finish_execute', 'buff_mark', 'container_check_finished',
+ 'container_remove_finished', 'container_finish', 'unknown_action_execute') + _SHIELD_CHAIN_HELPER_ROLES
+_SHIELD_TRACE_FIELDS = {'aliases': ['receiver', 'modifier', 'snapshot', 'node', 'blackboard', 'buff', 'source', 'target',
+             'returned', 'array', 'context', 'action_data', 'comparer'],
+ 'boolean_map': ['hotfixes'],
+ 'bounded_integer': {'array_count': [0, 64], 'slot': [0, 65535]},
+ 'byte': ['return_al', 'mode_dynamic', 'mode_negative', 'mode_fixed', 'filter_damage', 'show_number',
+          'use_source', 'filter_apply', 'ignore_for_sp', 'action_use_special_source'],
+ 'class_indices64': ['node_classes'],
+ 'finite_number': ['dynamic_value', 'fixed_value', 'predicate_value'],
+ 'int32': ['type', 'target_type', 'delta_type', 'cancel', 'action_target_type', 'event_code',
+           'action_buff_owner', 'action_special_source', 'state_id'],
+ 'nullable_class_index': ['node_class_index', 'receiver_class_index', 'source_class_index', 'target_class_index',
+                          'comparer_class_index'],
+ 'signed64_decimal': ['value_bits', 'extra_bits', 'resource_bits', 'absorbed_bits', 'fixed_time_bits', 'return_bits'],
+ 'text200': ['predicate_key', 'source_id', 'target_id', 'buff_key'],
+ 'unsigned32': ['cached_source_uid', 'cached_target_uid', 'source_uid', 'target_uid', 'flags', 'ignore_miss', 'ignore_cancel',
+                'source_type', 'damage_mask', 'apply_filter', 'clock_frame', 'apply_way',
+                'source_character_uid', 'execute_rva', 'virtual_rva', 'action_flags', 'buff_uid', 'return_u32']}
+_SHIELD_TRACE_HOTFIXES = frozenset(('Modifier.__Hotfix0_get_targetType', 'Modifier.__Hotfix0_get_deltaType',
+ 'Modifier.__Hotfix0_set_deltaType', 'Modifier.__Hotfix0_get_isCancelled',
+ 'Modifier.__Hotfix0_get_isDamage', 'Modifier.__Hotfix0_get_target', 'Modifier.__Hotfix0_get_damageType',
+ 'Modifier.__Hotfix0_get_applyWay', 'Modifier.__Hotfix0_set_cancelReason',
+ 'Modifier.__Hotfix0_get_value', 'Modifier.__Hotfix0_set_value', 'Modifier.__Hotfix0_Cancel',
+ 'Modifier.__Hotfix0_CheckIgnoreCancel', 'Modifier.__Hotfix0__CheckIgnoreMiss',
+ 'Modifier.__Hotfix0_CheckSharedFlag', 'Blackboard.__Hotfix2_Assign', 'Blackboard.__Hotfix1_Assign',
+ 'Blackboard.__Hotfix0_GetFpOrDefault', 'Blackboard.__Hotfix0_TryGetFP',
+ 'Blackboard.__Hotfix0__TryGetNumber', 'Blackboard.__Hotfix0_GetStringOrDefault',
+ 'Blackboard.__Hotfix0_TryGetString', 'BlockDamage.__Hotfix0_Execute',
+ 'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
+ 'BlockDamage.__Hotfix0_get_showShieldUI', 'BlockDamage.__Hotfix0_get_damageMask',
+ 'Entity.__Hotfix0_OnBlockDamage', 'BuffContainer.__Hotfix0_OnBlockDamage',
+ 'BuffContainer.__Hotfix0__CheckFinishedBuffs', 'BuffContainer.__Hotfix0__FinishAndRemoveBuff',
+ 'BuffContainer.__Hotfix0__FinishBuff', 'Buff.__Hotfix0_OnBlockDamage', 'Buff.__Hotfix0_OnFinish',
+ 'Buff.__Hotfix0__RunActions', 'Buff.__Hotfix0_get_enableEventReentryGuard',
+ 'Buff.__Hotfix0__RunActionsCore', 'Buff.__Hotfix0__IsActionValid',
+ 'Buff.__Hotfix0_MarkFinish', 'Buff.__Hotfix0_set_isEnabled',
+ 'BattleController.__Hotfix0_CreateEffect', 'BattleController.__Hotfix1_CreateEffect',
+ 'Unit.__Hotfix0_TryIgnoreEffect', 'Enemy.__Hotfix0_TryIgnoreEffect',
+ 'EmptyAnimator.__Hotfix0_TryIgnoreEffect', 'EmptyAnimator.__Hotfix0_get_enableWhiteList',
+ 'EmptyAnimator.__Hotfix0_get_effectWhiteList', 'UnitAnimator.__Hotfix0_TryIgnoreEffect',
+ 'FinishBuff.__Hotfix0_Execute', 'CreateBuff.__Hotfix0_get_allowedSource',
+ 'CreateBuff.__Hotfix0_get_data', 'CreateBuff.__Hotfix0_Execute',
+ 'CreateBuff.__Hotfix0_GatherBuffs', 'CreateBuff.__Hotfix0_TryHookEffect',
+ 'Buff.__Hotfix0_OnTakeDamage', 'Buff.__Hotfix0_get_context', 'Buff.__Hotfix0_get_owner',
+ 'Buff.__Hotfix0_get_source', 'Buff.__Hotfix0_get_instanceUid', 'Buff.__Hotfix0_get_isFinishedOrDisabled',
+ 'Buff.__Hotfix0_get_isFinished', 'Buff.__Hotfix0_get_isEnabled',
+ 'Buff.__Hotfix0__UpdateIsEnabledIfNotFinished', 'Buff.__Hotfix0_OnDisable',
+ 'Buff.__Hotfix0_ClearDerivedBuffsIfNot', 'Buff.__Hotfix0_get_attributeMask',
+ 'Buff.__Hotfix0_get_abnormalFlagMask', 'Buff.__Hotfix0_get_abnormalImmuneMask',
+ 'Buff.__Hotfix0_get_abnormalComboMask', 'Buff.__Hotfix0_get_abnormalComboImmuneMask',
+ 'BuffContainer.__Hotfix0_OnTakeDamage', 'BuffContainer.__Hotfix0__CheckBuffsActionValid',
+ 'BuffContainer.__Hotfix0_get_context', 'BuffContainer.__Hotfix0_get_owner',
+ 'BattleController.__Hotfix0_get_context', 'Entity.__Hotfix0_get_alive',
+ 'Entity.__Hotfix0_get_attributes', 'Enemy.__Hotfix0_get_rootTile',
+ 'DoubleBufferedList.__Hotfix0_GetEnumerator', 'DoubleBufferedList.__Hotfix0__ForwardEnumeratorOnDispose'))
+
+
+_SHIELD_FAILURE_CHECK_LAYOUT = {
+    **dict.fromkeys(('root_closing', 'context_modifier_input', 'context_modifier_return', 'context_snapshot_copy',
+        'block_buff_copyback', 'block_container_copyback', 'block_notify_copyback', 'sp_unchanged',
+        'buff_copyback', 'block_output', 'block_early_output', 'assign_opening', 'assign_return',
+        'finish_snapshot_unchanged'), 'modifier'),
+    **dict.fromkeys(('core_action_output', 'action_output', 'action_seed', 'action_snapshot_close',
+                    'neutral_snapshot_close'), 'snapshot'),
+    'block_node_unchanged': 'block_node',
+}
+_SHIELD_FAILURE_SCALAR_CHECKS = frozenset(('capture_missing', 'reentry_state', 'enum_state', 'finish_state',
+    'state_branch', 'state_comparer', 'action_array', 'blackboard_state', 'identity_state'))
+_SHIELD_FAILURE_CHECKS = frozenset(_SHIELD_FAILURE_CHECK_LAYOUT) | _SHIELD_FAILURE_SCALAR_CHECKS
+_SHIELD_FAILURE_COPY_LAYOUTS = {
+    'modifier': (0x98, (0, 0x10, 0x20, 0x58)),
+    'snapshot': (0x100, (0, 8, 0x10, 0x18, 0x20, 0x30, 0x40, 0x78, 0xb8, 0xc0, 0xc8, 0xf8)),
+    'block_node': (0x38, (0, 8, 0x20)),
+}
+_SHIELD_FAILURE_FACT_FIELDS = {
+    'byte': ('entry_enabled', 'return_enabled', 'entry_disposed', 'return_disposed',
+             'entry_finished', 'return_finished', 'entry_requested', 'return_requested',
+             'entry_limit', 'return_limit', 'entry_depth', 'return_depth'),
+    'word_or_null': ('checkpoint', 'group_count'),
+    'byte_or_null': ('group_status',),
+    'int32': ('event_code', 'entry_cursor', 'return_cursor', 'state_id', 'state_id_after', 'expected_key', 'actual_key'),
+    'counter32': ('entry_count', 'return_count', 'expected_length', 'actual_length'),
+    'unsigned32': ('expected_uid', 'actual_uid', 'entry_result', 'return_result'),
+    'rva_or_null': ('expected_code', 'actual_code'),
+    'alias': ('expected_alias', 'actual_alias', 'entry_class_alias', 'return_class_alias',
+              'entry_sync_alias', 'return_sync_alias', 'entry_bounds_alias', 'return_bounds_alias'),
+    'keys': ('entry_keys', 'return_keys'),
+    'aliases': ('entry_items', 'return_items'),
+    'boolean': ('data_truncated',),
+    'role': ('requested_role',),
+    'status': ('status',),
+    'text_or_null': ('expected_name', 'actual_name'),
+    'signed64_decimal': ('expected_bits', 'actual_bits'),
+}
+
+
+def _valid_shield_failure_witness(value, alias_limit):
+    """Check a detached first refusal; its bytes never enter the ledger."""
+    keys = {'version', 'check', 'frame_id', 'invocation', 'role', 'point', 'status'}
+    integer = lambda item, low, high: type(item) is int and low <= item <= high
+    if (type(value) is not dict or not keys <= set(value)
+            or not set(value) <= keys | {'comparison', 'facts'}
+            or type(value['version']) is not int or value['version'] != 1
+            or type(value['check']) is not str or value['check'] not in _SHIELD_FAILURE_CHECKS
+            or value['role'] not in _SHIELD_TRACE_ROLES or value['point'] not in ('entry', 'leave')
+            or value['status'] not in ('available', 'unavailable')):
+        return False
+    unavailable = value['status'] == 'unavailable'
+    for key, high in (('frame_id', 9007199254740991), ('invocation', 2048)):
+        if not (integer(value[key], 1, high) or unavailable and value[key] is None):
+            return False
+    comparison = value.get('comparison')
+    if 'comparison' in value:
+        if (type(comparison) is not dict or set(comparison) != {'layout', 'expected', 'actual'}
+                or type(comparison['layout']) is not str or comparison['layout'] not in _SHIELD_FAILURE_COPY_LAYOUTS):
+            return False
+        size, pointers = _SHIELD_FAILURE_COPY_LAYOUTS[comparison['layout']]
+        for side in ('expected', 'actual'):
+            copy = comparison[side]
+            if (type(copy) is not dict or set(copy) != {'hex', 'aliases'}
+                    or type(copy['hex']) is not str or len(copy['hex']) != size * 2
+                    or re.fullmatch('[0-9a-f]+', copy['hex']) is None
+                    or type(copy['aliases']) is not list or len(copy['aliases']) != len(pointers)
+                    or any(not (integer(alias, 0, alias_limit) or unavailable and alias is None)
+                           for alias in copy['aliases'])
+                    or any(copy['hex'][offset * 2:(offset + 8) * 2] != '0' * 16 for offset in pointers)):
+                return False
+        if not unavailable and comparison['expected'] == comparison['actual']:
+            return False
+        if _SHIELD_FAILURE_CHECK_LAYOUT.get(value['check']) != comparison['layout']:
+            return False
+    elif value['check'] in _SHIELD_FAILURE_CHECK_LAYOUT and not unavailable:
+        return False
+    if 'facts' in value:
+        facts = value['facts']
+        categories = {key: group for group, names in _SHIELD_FAILURE_FACT_FIELDS.items() for key in names}
+        if type(facts) is not dict or not facts or not set(facts) <= categories.keys():
+            return False
+        for key, item in facts.items():
+            group = categories[key]
+            if group in ('byte', 'int32', 'counter32', 'unsigned32'):
+                low, high = {'byte': (0, 255), 'int32': (-(2**31), 2**31-1),
+                             'counter32': (-(2**31), 2**32-1), 'unsigned32': (0, 2**32-1)}[group]
+                valid = integer(item, low, high)
+            elif group in ('word_or_null', 'byte_or_null', 'rva_or_null'):
+                valid = item is None or integer(item, 0, {'word_or_null': 65535,
+                    'byte_or_null': 255, 'rva_or_null': 2**32-1}[group])
+            elif group == 'alias':
+                valid = integer(item, 0, alias_limit) or unavailable and item is None
+            elif group == 'keys':
+                valid = type(item) is list and len(item) <= 128 and all(type(key) is str and len(key) <= 200 for key in item)
+            elif group == 'aliases':
+                valid = (type(item) is list and len(item) <= 128
+                         and all(integer(alias, 0, alias_limit) or unavailable and alias is None for alias in item))
+            elif group == 'boolean':
+                valid = type(item) is bool and (not item or unavailable)
+            elif group == 'role':
+                valid = type(item) is str and re.fullmatch('[A-Za-z0-9_.]{1,80}', item) is not None
+            elif group == 'text_or_null':
+                valid = item is None or type(item) is str and len(item) <= 200
+            elif group == 'signed64_decimal':
+                valid = (unavailable and item is None or type(item) is str
+                         and re.fullmatch(r'(?:0|-?[1-9][0-9]{0,18})', item) is not None
+                         and -(2**63) <= int(item) < 2**63)
+            else:
+                valid = type(item) is str and item in ('missing', 'unreadable', 'ambiguous', 'unavailable')
+            if not valid:
+                return False
+        if 'status' in facts and not unavailable:
+            return False
+        if comparison is None and value['check'] in _SHIELD_FAILURE_CHECK_LAYOUT and not {'requested_role', 'status'} <= set(facts):
+            return False
+        if value['check'] == 'capture_missing' and (not {'requested_role', 'status'} <= set(facts) or not unavailable):
+            return False
+        if (not unavailable and comparison is None
+                and not set(facts) - {'requested_role', 'status', 'checkpoint', 'group_count', 'group_status', 'data_truncated'}):
+            return False
+    elif comparison is None:
+        return False
+    try:
+        return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')) <= 8192
+    except (ValueError, UnicodeError, OverflowError):
+        return False
+
+
+def _project_shield_total_trace(raw):
+    """Validate detached instrumented-edge observations; never grant money authority."""
+    root_keys = {'version', 'domain', 'status', 'observer_ready', 'selection', 'selected',
+                 'root_dropped', 'bytes', 'aliases', 'edges'}
+    retention_keys = {'retention', 'omitted_edges'}
+    if (type(raw) is not dict or not root_keys <= set(raw)
+            or not set(raw) <= root_keys | retention_keys | {'failure_witness'}
+            or ('retention' in raw) != ('omitted_edges' in raw)):
+        return None
+
+    def integer(value, low, high):
+        return type(value) is int and low <= value <= high
+
+    def classes(value):
+        return (type(value) is list and len(value) <= 64
+                and all(item is None or integer(item, 0, 65535) for item in value))
+
+    selection, edges = raw['selection'], raw['edges']
+    selection_keys = {'reason', 'stage', 'node_class_index', 'positive_block', 'node_classes', 'identity_cause'}
+    if (type(raw['version']) is not int or raw['version'] != 1
+            or raw['domain'] != 'instrumented_edges_only'
+            or raw['status'] not in ('complete', 'truncated', 'unavailable')
+            or type(raw['observer_ready']) is not bool or type(raw['selected']) is not bool
+            or not integer(raw['root_dropped'], 0, 2147483647)
+            or not integer(raw['bytes'], 0, 262144) or not integer(raw['aliases'], 0, 4096)
+            or type(edges) is not list or len(edges) > 512
+            or type(selection) is not dict or not set(selection) <= selection_keys
+            or not selection_keys.difference({'node_classes', 'identity_cause'}) <= set(selection)
+            or selection['reason'] is not None and selection['reason'] not in _SHIELD_TOTAL_REASONS
+            or selection['stage'] is not None and selection['stage'] not in _SHIELD_TOTAL_STAGES
+            or selection['node_class_index'] is not None and not integer(selection['node_class_index'], 0, 65535)
+            or type(selection['positive_block']) is not bool
+            or selection.get('identity_cause') is not None and selection['identity_cause'] not in _SHIELD_IDENTITY_CAUSES
+            or 'node_classes' in selection and not classes(selection['node_classes'])):
+        return None
+    if (not raw['selected'] and (edges or raw['status'] != 'truncated' or raw['root_dropped'] == 0)
+            or raw['status'] == 'complete' and not raw['observer_ready']):
+        return None
+    if 'failure_witness' in raw and (not raw['selected'] or selection['reason'] is None
+            or not _valid_shield_failure_witness(raw['failure_witness'], raw['aliases'])):
+        return None
+    retained_window = 'retention' in raw
+    if retained_window and (raw['retention'] != 'head_failure_tail' or not edges
+            or raw['status'] != 'truncated' or not raw['selected']
+            or not integer(raw['omitted_edges'], 1, 9007199254740991)):
+        return None
+    edge_keys = {'order', 'invocation', 'parent', 'frame_id', 'role', 'edge', 'capture', 'observed'}
+    categories = {key: group for group, keys in _SHIELD_TRACE_FIELDS.items()
+                  for key in (keys if type(keys) is list else keys.keys())}
+    last_order = 0
+    for order, edge in enumerate(edges, 1):
+        if (type(edge) is not dict or set(edge) != edge_keys or type(edge['order']) is not int
+                or not integer(edge['order'], last_order + 1, 9007199254740991)
+                or not retained_window and edge['order'] != order
+                or not (integer(edge['invocation'], 1, 2048)
+                        or edge['invocation'] is None and edge['capture']=='unavailable' and raw['status']!='complete')
+                or edge['parent'] is not None and not integer(edge['parent'], 1, 2048)
+                or edge['frame_id'] is not None and not integer(edge['frame_id'], 1, 9007199254740991)
+                or edge['role'] not in _SHIELD_TRACE_ROLES or edge['edge'] not in ('entry', 'leave')
+                or edge['capture'] not in ('complete', 'unavailable')
+                or type(edge['observed']) is not dict or not set(edge['observed']) <= categories.keys()
+                or raw['status'] == 'complete' and edge['capture'] != 'complete'):
+            return None
+        last_order = edge['order']
+        for key, value in edge['observed'].items():
+            if value is None:
+                continue
+            group = categories[key]
+            if group == 'aliases':
+                valid = integer(value, 0, raw['aliases'])
+            elif group == 'signed64_decimal':
+                valid = (type(value) is str and re.fullmatch(r'(?:0|-?[1-9][0-9]{0,18})', value) is not None
+                         and -(2**63) <= int(value) < 2**63)
+            elif group in ('unsigned32', 'int32', 'byte', 'nullable_class_index'):
+                low, high = {'unsigned32': (0, 0xffffffff), 'int32': (-(2**31), 2**31-1),
+                             'byte': (0, 255), 'nullable_class_index': (0, 65535)}[group]
+                valid = integer(value, low, high)
+            elif group == 'bounded_integer':
+                valid = integer(value, *_SHIELD_TRACE_FIELDS[group][key])
+            elif group == 'finite_number':
+                valid = (type(value) is float and math.isfinite(value)
+                         or type(value) is int and -sys.float_info.max <= value <= sys.float_info.max)
+            elif group == 'text200':
+                valid = type(value) is str and len(value) <= 200
+            elif group == 'class_indices64':
+                valid = classes(value)
+            elif group == 'boolean_map':
+                valid = (type(value) is dict and set(value) <= _SHIELD_TRACE_HOTFIXES
+                         and all(item is None or type(item) is bool for item in value.values()))
+            else:
+                valid = False
+            if not valid:
+                return None
+    if retained_window and raw['omitted_edges'] != last_order - len(edges):
+        return None
+    try:
+        # Enforce the actual wire size independently of the producer's conservative cost.
+        if len(json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')) > 262144:
+            return None
+    except (ValueError, UnicodeError, OverflowError):
+        return None
+    return deepcopy(raw)
+
+
+def _shadow_diagnostics(batch, *, limit):
+    """Project bounded, pointer-free notes from the same batch as lifecycle replay."""
+    if not isinstance(batch, dict) or not isinstance(batch.get('hp_context'), list):
+        return []
+    rows = []
+    fields = ('event_sequence', 'root_frame_id', 'frame_id', 'parent_frame_id', 'frame',
+              'game_time', 'round', 'phase', 'source_character_uid', 'damage_type',
+              'legacy_hp_loss', 'nominal_amount', 'effective_hp_loss', 'observed_shield_loss')
+    ledger_fields = ('hp_before', 'hp_after', 'total_hp_debit', 'total_hp_heal',
+                     'total_maxhp_rebase', 'observed_hp_drop', 'accounted_hp_drop')
+
+    def number(value):
+        if type(value) is int and abs(value) <= 9007199254740991:
+            return value
+        if type(value) is float and math.isfinite(value):
+            return value
+        return None
+
+    def component_capture(note):
+        # Diagnostics explain a producer decision; they never authorize money.
+        raw = note.get('component_capture')
+        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] != 1
+                or type(raw.get('identity_verified')) is not bool
+                or any(type(raw.get(key)) is not int or not 0 <= raw[key] <= 8192
+                       for key in ('shield_layers', 'shield_pending'))
+                or raw.get('details_status') not in ('identity_unverified', 'legacy_ambiguous',
+                       'cancel_unverified', 'eligible', 'optional_unavailable')):
+            return None
+        amount, cancel, issue = (raw.get(key) for key in ('amount', 'cancel', 'shield_issue'))
+        if (amount is not None and number(amount) is None
+                or cancel is not None and (type(cancel) is not int or not -(2**31) <= cancel < 2**31)
+                or issue is not None and issue not in (
+                    'shield_component_capacity', 'shield_layer_capacity', 'shield_layer_reused',
+                    'shield_layer_overlap', 'shield_layer_gain', 'shield_layer_discontinuity',
+                    'shield_layer_cross_thread', 'shield_component_entry_unavailable',
+                    'shield_component_close_unavailable', 'shield_component_unclosed',
+                    'shield_copy_unverified', 'shield_copy_capacity', 'unrepresented_resource_change')):
+            return None
+        return {key: raw.get(key) for key in ('version', 'identity_verified', 'amount', 'cancel',
+                    'shield_layers', 'shield_issue', 'shield_pending', 'details_status')}
+
+    def shield_total_capture(note):
+        raw = note.get('shield_total_capture')
+        reasons = _SHIELD_TOTAL_REASONS
+        stages = _SHIELD_TOTAL_STAGES
+        gates = ('ActionNode.__Hotfix0_get_executeCondition', 'ActionUtil.__Hotfix0_CheckExecute',
+            'ActionUtil.__Hotfix0_RunActions', 'BlockDamage.__Hotfix0_Execute',
+            'BlockDamage.__Hotfix0__AssignDynamicVar', 'BlockDamage.__Hotfix0_get_allowedSource',
+            'BlockDamage.__Hotfix0_get_damageMask', 'BlockDamage.__Hotfix0_get_showShieldUI',
+            'IsBlackboardZero.__Hotfix0_get_allowedSource', 'IsBlackboardZero.__Hotfix0_Execute',
+            'Blackboard.__Hotfix0_GetFpOrDefault', 'Blackboard.__Hotfix0_TryGetFP',
+            'Blackboard.__Hotfix0__TryGetNumber',
+            'FinishBuff.__Hotfix0_get_allowedSource', 'FinishBuffsById.__Hotfix0_get_allowedSource',
+            'SwitchMode.__Hotfix0_get_allowedSource', 'CreateEffect.__Hotfix0_get_allowedSource',
+            'SetSharedFlag.__Hotfix0_get_allowedSource', 'SetSharedFlag.__Hotfix0_Execute',
+            'Modifier.__Hotfix0_SetSharedFlag', 'Modifier.__Hotfix1_SetSharedFlag',
+            'Buff.__Hotfix0_OnTakeDamage', 'Buff.__Hotfix0__IsActionValid', 'Buff.__Hotfix0__RunActions',
+            'Buff.__Hotfix0__RunActionsCore', 'BuffContainer.__Hotfix0_OnTakeDamage',
+            'DefaultGameMode.__Hotfix0_OnEntityApplyModifier', 'DefaultGameMode.__Hotfix0_OnFinalizeEntityDamage',
+            'EmptyAnimator.__Hotfix0_OnTakeDamage', 'Entity.__Hotfix0_ApplyModifier',
+            'Entity.__Hotfix0_DoApplyModifier', 'Entity.__Hotfix0_IsUnhurtableWithModifier',
+            'Entity.__Hotfix0_OnAfterOutputDamage', 'Entity.__Hotfix0_OnAppliedModifier',
+            'Entity.__Hotfix0_OnTakeDamage', 'Entity.__Hotfix0__OnApplyingModifier',
+            'Entity.__Hotfix0__OnBeforeApplyingModifier', 'Entity.__Hotfix0__VerifyAbilityDamageMiss',
+            'Entity.__Hotfix0_get_buffContainer', 'MeshAnimator.__Hotfix0_OnTakeDamage',
+            'Modifier.__Hotfix0_get_isCancelled', 'Modifier.__Hotfix0_get_source', 'Modifier.__Hotfix0_get_target',
+            'SpController.__Hotfix0_OnTakeDamage', 'SpineAnimator.__Hotfix0_OnTakeDamage',
+            'SpineAnimator.__Hotfix0__CheckShowDamageFlash', 'Unit.__Hotfix0_OnTakeDamage', 'Unit.__Hotfix0_get_animator')
+        if (type(raw) is not dict or type(raw.get('version')) is not int or raw['version'] != 1
+                or any(key not in raw for key in ('status', 'reason', 'stage', 'entry_zero', 'amount',
+                                                  'blocks_opened', 'blocks_closed', 'layers', 'gate', 'action_class_index'))
+                or raw.get('status') not in ('verified', 'unverified', 'unavailable')
+                or raw.get('reason') is not None and raw['reason'] not in reasons
+                or raw.get('stage') is not None and raw['stage'] not in stages
+                or raw.get('entry_zero') is not None and type(raw['entry_zero']) is not bool
+                or raw.get('amount') is not None and number(raw['amount']) is None
+                or raw['gate'] is not None and raw['gate'] not in gates
+                or raw['action_class_index'] is not None and (type(raw['action_class_index']) is not int
+                    or not 0 <= raw['action_class_index'] <= 65535)
+                or any(type(raw.get(key)) is not int or not 0 <= raw[key] <= 8192
+                       for key in ('blocks_opened', 'blocks_closed', 'layers'))
+                or raw['blocks_closed'] > raw['blocks_opened'] or raw['layers'] > raw['blocks_closed']):
+            return None
+        if raw['status'] == 'verified':
+            if (raw['reason'] is not None or raw['entry_zero'] is not True
+                    or raw['amount'] is None or raw['amount'] < 0 or raw['blocks_opened'] != raw['blocks_closed']):
+                return None
+        elif raw['reason'] is None:
+            return None
+        # This detached note localizes a capture gate, never a total receipt.
+        result = {key: raw.get(key) for key in ('version', 'status', 'reason', 'stage', 'entry_zero',
+                    'amount', 'blocks_opened', 'blocks_closed', 'layers', 'gate', 'action_class_index')}
+        classes = raw.get('action_classes')
+        if (type(classes) is list and len(classes) <= 64
+                and all(value is None or type(value) is int and 0 <= value <= 65535 for value in classes)):
+            result['action_classes'] = list(classes)
+        if raw.get('identity_cause') in _SHIELD_IDENTITY_CAUSES:
+            result['identity_cause'] = raw['identity_cause']
+        return result
+
+    def target_interval(note):
+        raw = note.get('target_hp_interval')
+        parent, uid = note.get('parent_frame_id'), note.get('target_uid')
+        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] not in (1, 2)
+                or type(note.get('event_sequence')) is not int
+                or type(parent) is not int or not note['root_frame_id'] <= parent < note['frame_id']
+                or not isinstance(uid, str) or re.fullmatch(r'[1-9][0-9]{0,9}', uid) is None
+                or int(uid) > 0xffffffff):
+            return None
+        finish, entries, exits = (raw.get(key) for key in (
+            'finish_sequence', 'zero_child_frames', 'zero_child_exits'))
+        if ((finish is not None and (type(finish) is not int or not 0 < finish < note['event_sequence']))
+                or (raw['version'] == 1 and finish is None)
+                or type(entries) is not int or not 0 <= entries <= MAX_FRAMES
+                or (raw['version'] == 1 and entries == 0)
+                or (raw['version'] == 2 and entries != 0)
+                or type(exits) is not int or not 0 <= exits <= entries):
+            return None
+        before, after, debit = (number(raw.get(key)) for key in ('hp_before', 'hp_after', 'hp_debit'))
+        issue = raw.get('issue')
+        if ('issue' not in raw or 'hp_after' not in raw or 'hp_debit' not in raw
+                or before is None or before <= 0 or (after is None and raw['hp_after'] is not None)
+                or (after is not None and after < 0) or (debit is None and raw['hp_debit'] is not None)
+                or (debit is not None and debit < 0)
+                or issue not in (None, 'closing_hp_unavailable', 'closing_hp_nonzero', 'cross_thread',
+                                 'hp_discontinuous', 'writer_open', 'zero_child_unverified', 'allocation_mismatch')):
+            return None
+        if (issue == 'closing_hp_unavailable' and after is not None
+                or issue == 'closing_hp_nonzero' and (after is None or after == 0)):
+            return None
+        if issue is None:
+            frame_debit = number(note.get('effective_hp_loss'))
+            tolerance = max(.05, before * 1e-6)
+            if (entries != exits or debit is None or debit <= 0 or frame_debit is None
+                    or frame_debit <= 0 or after is None or abs(before - after - debit) > tolerance
+                    or abs(frame_debit - debit) > tolerance):
+                return None
+            if (raw['version'] == 1 and after != 0
+                    or raw['version'] == 2 and (debit != before - after or debit != frame_debit
+                        or (finish is None) != (after > 0))):
+                return None
+        return dict(version=raw['version'], finish_sequence=finish, hp_before=before, hp_after=after, hp_debit=debit,
+                    zero_child_frames=entries, zero_child_exits=exits, issue=issue)
+
+    trace_roots = 0
+    trace_marker = False
+    for note in batch['hp_context']:
+        if len(rows) >= limit:
+            break
+        if (not isinstance(note, dict) or note.get('kind') != 'atomic_settlement_shadow'
+                or type(note.get('version')) is not int or note['version'] != 1
+                or any(type(note.get(key)) is not int or not 0 < note[key] <= 9007199254740991
+                       for key in ('frame_id', 'root_frame_id'))):
+            continue
+        total_capture = shield_total_capture(note)
+        bound_event = type(note.get('event_sequence')) is int and 0 < note['event_sequence'] <= 9007199254740991
+        if not bound_event and not ('event_sequence' in note and note['event_sequence'] is None
+                and total_capture is not None and total_capture['status'] != 'verified'):
+            continue
+        raw = note.get('ledger')
+        if not isinstance(raw, dict):
+            continue
+        ledger = {key: number(raw.get(key)) for key in ledger_fields}
+        observed, accounted = ledger['observed_hp_drop'], ledger['accounted_hp_drop']
+        hp_verified = (note.get('hp_verified') is True and raw.get('hp_issue') is None
+                       and raw.get('overflowed') is False and all(v is not None for v in ledger.values())
+                       and abs(observed - (ledger['hp_before'] - ledger['hp_after'])) <= .05
+                       and abs(accounted - (ledger['total_hp_debit'] - ledger['total_hp_heal']
+                                            - ledger['total_maxhp_rebase'])) <= .05
+                       and abs(observed - accounted) <= max(.05, abs(accounted)*1e-6))
+        issue = raw.get('hp_issue')
+        if issue not in ('transaction_incomplete', 'cross_thread', 'hp_discontinuous',
+                         'closing_hp_unavailable', 'hp_residual'):
+            issue = None if hp_verified else 'incomplete_diagnostic'
+        incomplete_cause = raw.get('transaction_incomplete_cause')
+        if (issue == 'transaction_incomplete' and raw.get('overflowed') is True
+                and incomplete_cause in ('target_capacity', 'frame_capacity', 'stack_capacity',
+                                         'stack_order', 'target_unavailable')):
+            ledger['transaction_incomplete_cause'] = incomplete_cause
+        cause = raw.get('hp_discontinuity_cause')
+        if issue == 'hp_discontinuous' and cause in (
+                'hp_before_mismatch', 'max_hp_before_mismatch', 'writer_context_changed',
+                'max_hp_lifecycle_close', 'pending_writer_overlap', 'post_finish_repeated',
+                'post_finish_recycled', 'post_finish_fake_death', 'post_finish_reborn',
+                'post_finish_hp_setter', 'post_finish_max_hp_setter', 'post_finish_child_exit',
+                'post_finish_root_exit', 'post_finish_enter'):
+            ledger['hp_discontinuity_cause'] = cause
+        # These counts localize an observed terminal writer. They do not take
+        # part in the damage/conservation calculation or become event fields.
+        for key in ('completed_hp_writers', 'terminal_hp_writers', 'fake_death_hp_writers'):
+            value = raw.get(key)
+            if type(value) is int and 0 <= value <= 9007199254740991:
+                ledger[key] = value
+        post_finish = raw.get('post_finish_zero_frames')
+        if (type(post_finish) is int and 0 < post_finish <= MAX_FRAMES
+                and ledger.get('terminal_hp_writers', 0) > 0):
+            ledger['post_finish_zero_frames'] = post_finish
+            post_finish_exit = raw.get('post_finish_zero_exit_frames')
+            if type(post_finish_exit) is int and 0 < post_finish_exit <= post_finish:
+                ledger['post_finish_zero_exit_frames'] = post_finish_exit
+        # HP endpoint conservation does not prove all debits have a frame and
+        # a distinct canonical event. Recheck that separate diagnostic fact;
+        # old notes lacking it remain HP-only, never silently upgraded.
+        allocation = {key: number(raw.get(key)) for key in ('attributed_hp_debit',
+            'event_bound_hp_debit', 'unattributed_hp_debit', 'unbound_hp_debit')}
+        tolerance = max(.05, abs(ledger['total_hp_debit'] or 0)*1e-6)
+        frame_verified = (bound_event and hp_verified and note.get('frame_attribution_verified') is True
+            and raw.get('frame_attribution_issue') is None
+            and all(value is not None and value >= 0 for value in allocation.values())
+            and allocation['unattributed_hp_debit'] == allocation['unbound_hp_debit'] == 0
+            and abs(allocation['attributed_hp_debit'] - ledger['total_hp_debit']) <= tolerance
+            and abs(allocation['event_bound_hp_debit'] - allocation['attributed_hp_debit']) <= tolerance)
+        frame_issue = raw.get('frame_attribution_issue')
+        if frame_issue not in ('hp_unverified', 'unattributed_hp_debit',
+                               'event_binding_incomplete', 'attribution_residual'):
+            frame_issue = None if frame_verified else 'incomplete_diagnostic'
+        ledger.update(allocation, frame_attribution_issue=frame_issue)
+        source, uid = note.get('source'), note.get('target_uid')
+        row = dict({key: number(note.get(key)) for key in fields}, version=1,
+            source=source if isinstance(source, str) and re.fullmatch(r'(?:char|token)_[a-zA-Z0-9_]{1,100}', source) else None,
+            target_uid=uid if isinstance(uid, str) and re.fullmatch(r'[1-9][0-9]{0,9}', uid) else None,
+            hp_verified=hp_verified, frame_attribution_verified=frame_verified,
+            shield_verified=False, legacy_complete=note.get('legacy_complete') is True,
+            ledger=dict(ledger, hp_issue=issue))
+        interval = target_interval(note)
+        if interval is not None:
+            row['target_hp_interval'] = interval
+        capture = component_capture(note)
+        if capture is not None:
+            row['component_capture'] = capture
+        if total_capture is not None:
+            row['shield_total_capture'] = total_capture
+        trace = _project_shield_total_trace(note.get('shield_total_trace'))
+        if trace is not None:
+            if trace['selected'] and trace_roots < 32:
+                row['shield_total_trace'] = trace
+                trace_roots += 1
+            elif not trace['selected'] and not trace_marker:
+                row['shield_total_trace'] = trace
+                trace_marker = True
+        rows.append(row)
+    return rows
 
 
 def _event_only_statistics(statistics):
@@ -311,7 +1004,7 @@ def empty_text(config, source, complete, view):
             return view['boss_damage_reason'] or '当前首领伤害指标尚无可靠数据'
         return '暂无首领伤害（已知为零）'
     if not source:
-        return '等待可靠战斗数据 · 未知不记零'
+        return '还没有战斗数据。「—」表示暂时不知道数值。'
     if view.get('observed_healing_only'):
         if (config.ranking is Ranking.RECENT or
                 config.ranking is Ranking.DPS and config.rate_basis is RateBasis.RECENT_5S):
@@ -326,9 +1019,9 @@ def empty_text(config, source, complete, view):
         # A known cumulative counter cannot certify a missing rate denominator
         # or event stream. Recent/full-cycle rates do not require events.
         if config.rate_basis is RateBasis.ENGAGEMENT and view.get('rate_available') is False:
-            return view.get('rate_reason') or '当前指标尚无可靠数据 · 未知不记零'
+            return view.get('rate_reason') or '暂时无法计算这项数据。「—」表示数值未知。'
         if view.get('footer_rate') is None:
-            return view.get('share_reason') or '当前指标尚无可靠数据 · 未知不记零'
+            return view.get('share_reason') or '暂时无法计算这项数据。「—」表示数值未知。'
         if not complete or view.get('footer_rate_complete') is not True:
             return '已观察输出为零 · 未覆盖部分仍未知'
         return '暂无输出（已知为零）'
@@ -339,7 +1032,7 @@ def empty_text(config, source, complete, view):
     if config.ranking is Ranking.RECENT:
         key = 'recent_' + config.category.value
     if any(row.get(key) is None for row in source.values()):
-        return '当前指标尚无可靠数据 · 未知不记零'
+        return '暂时无法计算这项数据。「—」表示数值未知。'
     coverage = 'event_coverage_complete' if config.category.value == 'shield' else 'counter_snapshot_complete'
     if not complete or not all(row.get(coverage, False) for row in source.values()):
         return '已观察输出为零 · 未覆盖部分仍未知'
@@ -1477,8 +2170,9 @@ class _CaptureHealth:
     def _clear_episode(self):
         self.gap_since = self.last_notice = self.reason = None
         self.retries = 0
+        self.native_window = {}
 
-    def observe(self, *, now, started, generation, active, captured=None, code=None):
+    def observe(self, *, now, started, generation, active, captured=None, code=None, native_window=None):
         if not active:
             self.reset()
             return
@@ -1488,6 +2182,9 @@ class _CaptureHealth:
         if code is not None and self.captured is not None:
             self.reason = code
             self.retries += 1
+            if native_window is not None:
+                for key, value in native_window.items():
+                    self.native_window[key] = self.native_window.get(key, 0) + value
         if type(captured) not in (int, float) or not math.isfinite(captured):
             captured = None
         previous = self.captured
@@ -1518,6 +2215,8 @@ class _CaptureHealth:
                       generation=self.generation)
         if phase == 'recovered':
             values['gap_ms'] = round((now - self.gap_since) * 1000)
+        if self.native_window:
+            values['native_window'] = self.native_window.copy()
         try:
             self.emit(values)
         except Exception:
@@ -1913,6 +2612,14 @@ class CollectionWorker:
                 sampling_observation = last_lifecycle = None
                 preserved_read_error = None
                 last_transient_transition = {}
+                # Atomic-ledger per-hit journal state. Wire inclusion comes from
+                # the package manifest (or env); the counter caps debug output.
+                atomic_wire = _atomic_ledger_wire_enabled()
+                per_hit_written = 0
+                contact_generation = None
+                batch_marker = _atomic_support_batch_marker()
+                if batch_marker is not None:
+                    journal.write('atomic_support_batch', batch_marker)
 
                 def observe_environment(data, config):
                     nonlocal observed_config, observed_signature, observed_environment
@@ -1941,9 +2648,20 @@ class CollectionWorker:
 
                 pending_performance = []
                 pending_performance_dropped = 0
+                retry_timing = None
 
                 def audit(kind, value):
-                    nonlocal sampling_observation, last_lifecycle, pending_performance_dropped
+                    nonlocal sampling_observation, last_lifecycle, pending_performance_dropped, per_hit_written
+                    nonlocal contact_generation, retry_timing
+                    if (kind == 'native_hook_request_timing' and retry_timing is not None
+                            and value.get('op') == 'mark' and value.get('sampling') == 'fresh'):
+                        # The next opening already carries its own counter. Include the
+                        # worker's start-to-start interval only for an actual paced retry.
+                        previous, target, due, actual = retry_timing
+                        retry_timing = None
+                        value = dict(value, retry_target_ms=round((target - previous) * 1000, 3),
+                                     retry_due_ms=round((due - previous) * 1000, 3),
+                                     retry_elapsed_ms=round((actual - previous) * 1000, 3))
                     if kind == 'history_notice_error':
                         if type(value) is not dict or value.get('code') != 'saved_notice_failed':
                             return
@@ -1959,6 +2677,11 @@ class CollectionWorker:
                         observe_environment(value.get('diagnostics', {}), current_config)
                     if kind == 'lifecycle_observation':
                         sampling_observation = (value.feed, value.sequence, value.kind, value.reason)
+                        if atomic_wire and contact_generation != (value.feed, value.generation):
+                            contact = _atomic_hp_contact(value)
+                            if contact is not None:
+                                contact_generation = (value.feed, value.generation)
+                                journal.write('atomic_hp_contact', contact)
                         if value.kind != last_lifecycle:
                             transition = (last_lifecycle, value.kind)
                             now = time.monotonic()
@@ -1968,6 +2691,17 @@ class CollectionWorker:
                                 if 'gap' in transition:
                                     last_transient_transition[transition] = now
                             last_lifecycle = value.kind
+                    if atomic_wire and self.debug_mode and per_hit_written < DESKTOP_PER_HIT_LIMIT:
+                        if kind == 'lifecycle_observation':
+                            batch = (value.events or {}).get('drain')
+                        else:
+                            batch = value if kind == 'drain' else None
+                        hits = _shadow_diagnostics(batch, limit=DESKTOP_PER_HIT_LIMIT - per_hit_written)
+                        if hits:
+                            per_hit_written += len(hits)
+                            journal.write('atomic_settlement_shadow', {'hits': hits})
+                            if per_hit_written == DESKTOP_PER_HIT_LIMIT:
+                                journal.write('atomic_settlement_shadow_limit', {'retained': per_hit_written})
                     journal.write(kind, value)
 
                 pending_capture_health = []
@@ -2011,10 +2745,11 @@ class CollectionWorker:
                     endpoint_bound = False
                     retries = 0
                     last_retry_audit = float('-inf')
-                    last_live_frame = None
+                    last_live_frame = prior_clock_point = None
                     last_sampling_rejection = None
                     last_autochess_scene = object()
                     clock_burst = None
+                    opening_retry = None
                     bundled_observer = self.endpoint == DEFAULT_FRIDA_REMOTE and BUNDLED_SERVER_ARCHIVE.is_file()
                     initial_config, initial_events = self.effective
                     audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events})
@@ -2076,9 +2811,13 @@ class CollectionWorker:
                             self.events.put(('warning', '事件端点：' + detail))
                         return ok, detail
 
+                    retry_plan = None
                     while not self.stop.is_set():
+                        held, opening_retry = opening_retry, None
+                        scheduled, retry_plan, retry_timing = retry_plan, None, None
                         next_live_read = None
                         clock_retry_delay = None
+                        retry_at = None
                         try:
                             revision, config, enabled = self._next_request()
                         except queue.Empty:
@@ -2115,7 +2854,7 @@ class CollectionWorker:
                             retries = 0
                             last_retry_audit = float('-inf')
                             capture_health.reset()
-                            last_live_frame = None
+                            last_live_frame = prior_clock_point = None
                             last_battle_waiting = None
                             session_bootstrap_generation = None
                             self.last_connect_attempt = time.monotonic()
@@ -2279,15 +3018,31 @@ class CollectionWorker:
                                         self.stop.wait(COLLECTION_PERIOD)
                                         continue
                                     clock_burst = (owner, clock_burst[1], clock_burst[2] + 1)
+                                    if scheduled is not None:
+                                        retry_timing = (*scheduled, read_perf)
                                 else:
                                     clock_burst = (owner, read_perf, 1)
                             else:
                                 clock_burst = None
                             started = time.monotonic()
                             sampling_observation = None
+                            clock_point = (_ordinary_clock_point(getattr(sessions, 'latest_sample', None))
+                                           if clock_retry and native_clock_owner is not None else None)
                             try:
-                                sample = self.session.read()
+                                # Reuse only the successful opening on the next
+                                # scheduled attempt. The ordinary 200 ms backoff,
+                                # short-burst deadline and attempt cap still apply.
+                                if (held is not None and clock_retry and not self.stop.is_set()
+                                        and current_revision == self._request_revision == held[0][0]
+                                        and all(a is b for a, b in zip(owner[1:], held[0][1:]))
+                                        and sessions.sequence == held[1] and sessions.state == 'playing'
+                                        and time.perf_counter() <= held[2]):
+                                    with feed.retry_guarded_opening(held[3]):
+                                        sample = self.session.read()
+                                else:
+                                    sample = self.session.read()
                                 finished = time.monotonic()
+                                prior_clock_point = clock_point if sample else None
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
                                 current_preparation = (sample is None and observed_kind == 'preparing'
@@ -2327,10 +3082,25 @@ class CollectionWorker:
                                             and getattr(self.session.observer, 'status', None) == ObserverStatus.READY))
                                         and sampling_observation is None
                                         and not self.stop.is_set() and current_revision == self._request_revision
-                                        and _native_clock_busy(exc)
-                                        and clock_burst[2] < NATIVE_BUSY_ATTEMPTS
-                                        and time.perf_counter() + NATIVE_BUSY_REST < clock_burst[1] + NATIVE_BUSY_BUDGET):
-                                    clock_retry_delay = NATIVE_BUSY_REST
+                                        and _native_clock_busy(exc)):
+                                    now_perf = time.perf_counter()
+                                    if (clock_burst[2] < NATIVE_BUSY_ATTEMPTS
+                                            and now_perf + NATIVE_BUSY_REST < clock_burst[1] + NATIVE_BUSY_BUDGET):
+                                        clock_retry_delay = NATIVE_BUSY_REST
+                                        if (native_clock_owner is not None and lifecycle == 'playing'
+                                                and sys.platform == 'win32' and sys.version_info >= (3, 11)):
+                                            target = _ordinary_retry_target(prior_clock_point, clock_point, exc)
+                                            if target is not None:
+                                                # Leave 2 ms for wake-up jitter. The existing owner and
+                                                # deadline checks after waking remain authoritative.
+                                                latest = clock_burst[1] + NATIVE_BUSY_BUDGET - .002
+                                                retry_at = min(read_perf + target, latest)
+                                                clock_retry_delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
+                                    if (native_clock_owner is not None and lifecycle == 'playing'
+                                            and isinstance(exc.__cause__, NativeClockBusy)
+                                            and getattr(exc.__cause__, 'retry_opening', None) is not None):
+                                        expiry = now_perf + (clock_retry_delay or COLLECTION_PERIOD) + COLLECTION_MIN_REST
+                                        opening_retry = owner, consume_sequence, expiry, exc.__cause__.retry_opening
                                 observed_feed, observed_sequence, observed_kind, observed_reason = (
                                     sampling_observation or (None, None, None, None))
                                 current_observation = observed_feed == feed.id and observed_sequence == sessions.sequence
@@ -2357,8 +3127,12 @@ class CollectionWorker:
                                                            observed_reason if current_observation else None)
                                 active = (current_revision == self._request_revision and (lifecycle == 'playing' or
                                           code in ('mapping_unavailable', 'autochess_scope_unverified')))
+                                # An independent bracket can also be rejected
+                                # when the opening failed. Preserve both facts.
+                                window = (sanitize_native_window(getattr(exc.__cause__, 'native_window', None))
+                                          if isinstance(exc.__cause__, NativeClockBusy) else None)
                                 capture_health.observe(now=finished, started=started,
-                                    generation=sessions.generation, active=active, code=code)
+                                    generation=sessions.generation, active=active, code=code, native_window=window)
                                 if lifecycle == 'playing' or isinstance(exc, MappingRetry):
                                     retries += 1
                                     now = time.monotonic()
@@ -2369,6 +3143,9 @@ class CollectionWorker:
                                         audit('capture_retry', {
                                             'error_type': type(exc).__name__,
                                             'code': code, 'window_failure': barrier_failure_context(exc),
+                                            'native_window': window,
+                                            **({'retry_target_ms': round((retry_at - read_perf) * 1000, 2)}
+                                               if retry_at is not None else {}),
                                             'reason': reason[:200], 'count': retries,
                                             'duration_ms': round((now - started) * 1000, 1),
                                             'monotonic': now})
@@ -2459,7 +3236,13 @@ class CollectionWorker:
                         delay = (clock_retry_delay if clock_retry_delay is not None else
                                  COLLECTION_PERIOD if next_live_read is None else
                                  max(COLLECTION_MIN_REST, next_live_read - time.monotonic()))
-                        self.stop.wait(delay)
+                        if retry_at is not None:
+                            now_perf = time.perf_counter()
+                            delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
+                            retry_plan = (read_perf, retry_at, now_perf + delay)
+                            _wait_for_native_retry(self.stop, delay)
+                        else:
+                            self.stop.wait(delay)
                 finally:
                     # Session shutdown writes final audit records; keep its sink open.
                     # A transient cleanup failure gets one retry before the sink closes.

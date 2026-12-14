@@ -168,7 +168,7 @@ public sealed class LiveTrendView : Border
     };
     private static readonly string[] PeopleSeriesColors =
     {
-        "#EF9686", "#E1C9A0", "#9DB8C4", "#C7A6C8", "#C2B275", "#A5BE9B",
+        "#C53B26", "#D99A48", "#486977", "#90627E", "#908032", "#698455",
         "#F0B274", "#BBACED", "#DCA8AD", "#B2CBB4", "#C6C2B8", "#97CDD0",
         "#F1BDAC", "#A4B5DB", "#D6AA81", "#D3C6D9",
     };
@@ -186,7 +186,7 @@ public sealed class LiveTrendView : Border
     }
 
     private static readonly PlotPalette LonePlot = BuildPlotPalette(SeriesColors, "#37424D", "#263039", "#8797A7");
-    private static readonly PlotPalette PeoplePlot = BuildPlotPalette(PeopleSeriesColors, "#514642", "#3C3331", "#9D9187");
+    private static readonly PlotPalette PeoplePlot = BuildPlotPalette(PeopleSeriesColors, "#CFC5B3", "#ECE4D4", "#918474");
     private static readonly PlotPalette BabelPlot = BuildPlotPalette(BabelSeriesColors, "#4B4048", "#776A72", "#968A92", .18);
     private static PlotPalette Palette => Theme.Key switch
     {
@@ -283,7 +283,7 @@ public sealed class LiveTrendView : Border
     {
         if (Kind != LiveTrendKind.Operator || Visibility != Visibility.Visible) return;
         double chrome = Math.Max(0, ActualHeight - chart.ActualHeight);
-        double height = Math.Max(108, availableHeight - chrome);
+        double height = Math.Max(82, availableHeight - chrome);
         if (Math.Abs(chart.Height - height) >= 1) chart.Height = height;
     }
 
@@ -315,13 +315,13 @@ public sealed class LiveTrendView : Border
         bool paper = reference && Theme.IsPeople;
         bool babel = reference && Theme.IsBabel;
         UpdateHeading();
-        chart.Height = reference ? 138 : 108;
+        chart.Height = reference ? 112 : 108;
         marker.Visibility = reference ? Visibility.Visible : Visibility.Collapsed;
         marker.Background = paper ? Theme.Resource("Accent") : babel ? Theme.Resource("Signal") : HeaderAccent;
         marker.Width = babel ? 16 : 8;
         marker.Height = babel ? 2 : 12;
         marker.LayoutTransform = babel ? Transform.Identity : Slant;
-        header.Background = paper ? Theme.Resource("Inset") : Brushes.Transparent;
+        header.Background = Brushes.Transparent;
         header.MinHeight = paper || babel ? 25 : 0;
         heading.SetResourceReference(TextBlock.ForegroundProperty, paper ? "Ink" : "ConsoleInk");
         heading.SetResourceReference(TextBlock.FontFamilyProperty, paper || babel ? "HeadingFont" : "InterfaceFont");
@@ -339,7 +339,7 @@ public sealed class LiveTrendView : Border
         heading.Text = Kind==LiveTrendKind.Operator
             ? (operatorScope.Length>0 ? operatorScope+" · " : "干员")+"近 5 秒 DPS 趋势"
             : Theme.IsBabel ? "实时 DPS 时间轴" : Theme.IsPeople ? "实时 DPS 趋势"
-            : "实时 DPS 趋势 / LIVE OUTPUT (STACKED)";
+            : "实时 DPS 趋势";
         AutomationProperties.SetName(chart,heading.Text);
     }
 

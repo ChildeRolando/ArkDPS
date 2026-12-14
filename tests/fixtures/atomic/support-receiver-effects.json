@@ -1,0 +1,318 @@
+{
+  "schema_version": 1,
+  "proof": "pinned-stock-warm-nil-receiver-effects-v1",
+  "game_assembly_sha256": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+  "metadata_sha256": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084",
+  "scope_policy": "receiver_only",
+  "capability": {
+    "support_local_scope_version": 1
+  },
+  "contract": "All preconditions and local inputs/results are independently captured at own entry and leave. Missing/changed facts withdraw root total. Root money writers and unproved helpers retain full scope. Unrelated ambient scope A-B-A is permitted only for these read/write-set-proven local facts; this expands the old strict domain.",
+  "code_trust": "Uses existing exact PE+metadata source fingerprint; no new live-code immutability assumption. Hashes cover the complete exception-bounded getter body including excluded branches.",
+  "roles": [
+    {
+      "role": "buff_uid",
+      "key": "Buff",
+      "method": "get_instanceUid",
+      "descriptor": {
+        "version": 1,
+        "rva": 7142848,
+        "initByteRva": 151969060,
+        "classSlotRva": 147493072,
+        "cctorOffset": 224,
+        "inputOffset": 536,
+        "inputBytes": 4
+      },
+      "code_bytes": 112,
+      "code_sha256": "bf544d248dd38032b2337f9ddfe9a61866857a04139d9becbe0c62389c340f36",
+      "init_required": 1,
+      "class_slot_required": "resolved descriptor klass",
+      "cctor_required": "nonzero",
+      "hotfix": {
+        "field": "__Hotfix0_get_instanceUid",
+        "static_offset": 96,
+        "required": "nil"
+      },
+      "receiver_read": {
+        "offset": 536,
+        "bytes": 4
+      },
+      "application_write_set": [],
+      "global_battle_scope_read_set": [],
+      "excluded_init_helpers": [
+        4875456,
+        4876032
+      ],
+      "owned_receiver_fields": [
+        {
+          "offset": 0,
+          "bytes": 8,
+          "purpose": "receiver class stability"
+        },
+        {
+          "offset": 536,
+          "bytes": 4,
+          "purpose": "actual getter input"
+        },
+        {
+          "offset": 520,
+          "bytes": 8,
+          "purpose": "key pointer stability; content not read by getter"
+        }
+      ],
+      "key_content_contract": "For these receiver-only facts no business read of key contents. Full parents retain prior key-content checks; diagnostic trace retains its independent own UTF16 field."
+    },
+    {
+      "role": "buff_is_finished",
+      "key": "Buff",
+      "method": "get_isFinished",
+      "descriptor": {
+        "version": 1,
+        "rva": 7143232,
+        "initByteRva": 151969103,
+        "classSlotRva": 147493072,
+        "cctorOffset": 224,
+        "inputOffset": 505,
+        "inputBytes": 2
+      },
+      "code_bytes": 191,
+      "code_sha256": "a46108b12a2a2848241f7c4cf917e3b702386e4e3f47082fb0aaf67b3ceb5500",
+      "init_required": 1,
+      "class_slot_required": "resolved descriptor klass",
+      "cctor_required": "nonzero",
+      "hotfix": {
+        "field": "__Hotfix0_get_isFinished",
+        "static_offset": 440,
+        "required": "nil"
+      },
+      "receiver_read": {
+        "offset": 506,
+        "bytes": 1
+      },
+      "application_write_set": [],
+      "global_battle_scope_read_set": [],
+      "excluded_init_helpers": [
+        4875456,
+        4876032
+      ],
+      "additional_own_preconditions": [
+        {
+          "offset": 505,
+          "bytes": 1,
+          "equals": 0
+        },
+        {
+          "offset": 506,
+          "bytes": 1,
+          "allowed": [
+            0,
+            1
+          ]
+        }
+      ],
+      "excluded_executing_fallback": 111425152,
+      "owned_receiver_fields": [
+        {
+          "offset": 0,
+          "bytes": 8,
+          "purpose": "receiver class stability"
+        },
+        {
+          "offset": 505,
+          "bytes": 2,
+          "purpose": "actual getter input"
+        },
+        {
+          "offset": 520,
+          "bytes": 8,
+          "purpose": "key pointer stability; content not read by getter"
+        },
+        {
+          "offset": 536,
+          "bytes": 4,
+          "purpose": "fresh parent-bound UID"
+        }
+      ],
+      "key_content_contract": "For these receiver-only facts no business read of key contents. Full parents retain prior key-content checks; diagnostic trace retains its independent own UTF16 field."
+    },
+    {
+      "role": "buff_is_enabled",
+      "key": "Buff",
+      "method": "get_isEnabled",
+      "descriptor": {
+        "version": 1,
+        "rva": 7142960,
+        "initByteRva": 151969101,
+        "classSlotRva": 147493072,
+        "cctorOffset": 224,
+        "inputOffset": 510,
+        "inputBytes": 1
+      },
+      "code_bytes": 116,
+      "code_sha256": "98eb944102d507f69ff9b6d5cc5be7c04d26741923f7efab2ec0f2afd8d7b56b",
+      "init_required": 1,
+      "class_slot_required": "resolved descriptor klass",
+      "cctor_required": "nonzero",
+      "hotfix": {
+        "field": "__Hotfix0_get_isEnabled",
+        "static_offset": 424,
+        "required": "nil"
+      },
+      "receiver_read": {
+        "offset": 510,
+        "bytes": 1
+      },
+      "application_write_set": [],
+      "global_battle_scope_read_set": [],
+      "excluded_init_helpers": [
+        4875456,
+        4876032
+      ],
+      "additional_own_preconditions": [
+        {
+          "offset": 510,
+          "bytes": 1,
+          "allowed": [
+            0,
+            1
+          ]
+        }
+      ],
+      "owned_receiver_fields": [
+        {
+          "offset": 0,
+          "bytes": 8,
+          "purpose": "receiver class stability"
+        },
+        {
+          "offset": 510,
+          "bytes": 1,
+          "purpose": "actual getter input"
+        },
+        {
+          "offset": 520,
+          "bytes": 8,
+          "purpose": "key pointer stability; content not read by getter"
+        },
+        {
+          "offset": 536,
+          "bytes": 4,
+          "purpose": "fresh parent-bound UID"
+        }
+      ],
+      "key_content_contract": "For these receiver-only facts no business read of key contents. Full parents retain prior key-content checks; diagnostic trace retains its independent own UTF16 field."
+    },
+    {
+      "role": "buff_owner",
+      "key": "Buff",
+      "method": "get_owner",
+      "descriptor": {
+        "version": 1,
+        "rva": 7144496,
+        "initByteRva": 151969065,
+        "classSlotRva": 147493072,
+        "cctorOffset": 224,
+        "inputOffset": 16,
+        "inputBytes": 8
+      },
+      "code_bytes": 130,
+      "code_sha256": "3a6696f21e0615a0a5e26a4e0b740bbf5cc2700b0768cf67f151440b68740243",
+      "init_required": 1,
+      "class_slot_required": "resolved descriptor klass",
+      "cctor_required": "nonzero",
+      "hotfix": {
+        "field": "__Hotfix0_get_owner",
+        "static_offset": 136,
+        "required": "nil"
+      },
+      "receiver_read": {
+        "offset": 16,
+        "bytes": 8
+      },
+      "application_write_set": [],
+      "global_battle_scope_read_set": [],
+      "excluded_init_helpers": [
+        4875456,
+        4876032
+      ],
+      "transitive": {
+        "callee_role": "container_owner",
+        "callee_rva": 7286528,
+        "callee_count": 1,
+        "receiver_field": 16,
+        "receiver_non_null": true,
+        "receiver_unchanged": true,
+        "child_receiver": "own receiver field at entry",
+        "return": "own child pointer return"
+      },
+      "owned_receiver_fields": [
+        {
+          "offset": 0,
+          "bytes": 8,
+          "purpose": "receiver class stability"
+        },
+        {
+          "offset": 16,
+          "bytes": 8,
+          "purpose": "actual getter input"
+        },
+        {
+          "offset": 520,
+          "bytes": 8,
+          "purpose": "key pointer stability; content not read by getter"
+        },
+        {
+          "offset": 536,
+          "bytes": 4,
+          "purpose": "fresh parent-bound UID"
+        }
+      ],
+      "key_content_contract": "For these receiver-only facts no business read of key contents. Full parents retain prior key-content checks; diagnostic trace retains its independent own UTF16 field."
+    },
+    {
+      "role": "container_owner",
+      "key": "BuffContainer",
+      "method": "get_owner",
+      "descriptor": {
+        "version": 1,
+        "rva": 7286528,
+        "initByteRva": 151969315,
+        "classSlotRva": 147197840,
+        "inputOffset": 16,
+        "inputBytes": 8
+      },
+      "code_bytes": 85,
+      "code_sha256": "a115e5773c49800d0b6b7c74d363654ac5e5b05ef235a632c2a0814dcd5e2566",
+      "init_required": 1,
+      "class_slot_required": "resolved descriptor klass",
+      "cctor_required": null,
+      "hotfix": {
+        "field": "__Hotfix0_get_owner",
+        "static_offset": 0,
+        "required": "nil"
+      },
+      "receiver_read": {
+        "offset": 16,
+        "bytes": 8
+      },
+      "application_write_set": [],
+      "global_battle_scope_read_set": [],
+      "excluded_init_helpers": [
+        4875456
+      ],
+      "owned_receiver_fields": [
+        {
+          "offset": 0,
+          "bytes": 8,
+          "purpose": "receiver class stability"
+        },
+        {
+          "offset": 16,
+          "bytes": 8,
+          "purpose": "actual getter input"
+        }
+      ],
+      "key_content_contract": "For these receiver-only facts no business read of key contents. Full parents retain prior key-content checks; diagnostic trace retains its independent own UTF16 field."
+    }
+  ]
+}

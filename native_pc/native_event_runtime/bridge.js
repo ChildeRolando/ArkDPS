@@ -55,6 +55,7 @@ class __ArkDpsCaptureFacts {
  get scope_unavailable(){return (__arkdpsPackedNumber(this.#view,20)&1)!==0;}
  get capture_concurrent(){return (__arkdpsPackedNumber(this.#view,20)&2)!==0;}
  get zero_finish_cold(){return (__arkdpsPackedNumber(this.#view,20)&4)!==0;}
+ get support_local_scope(){return (__arkdpsPackedNumber(this.#view,20)&8)!==0;}
  get parent_checkpoints(){return __arkdpsPackedParents(this.#view);}
 }
 class __ArkDpsCaptureRecord {
@@ -63,7 +64,10 @@ class __ArkDpsCaptureRecord {
   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<176)__arkdpsBridgeStructuralFailure('invalid packed capture header');
   this.#view=new DataView(bytes);
   const count=this.number(21);
-  if(count>256||bytes.byteLength!==176+count*16||this.number(18)>1||this.number(20)>7)__arkdpsBridgeStructuralFailure('invalid packed capture geometry');
+  const flags=this.number(20);
+  if(count>256||bytes.byteLength!==176+count*16||this.number(18)>1||flags>15)__arkdpsBridgeStructuralFailure('invalid packed capture geometry');
+  if((flags&8)!==0&&((flags&1)===0||(flags&4)!==0||this.number(6)!==0||this.number(9)!==0
+      ||this.number(10)!==0||this.number(11)!==0||count!==0))__arkdpsBridgeStructuralFailure('invalid packed local scope claims');
   this.#ticket=this.text(0);Object.freeze(this);
  }
  number(slot){return __arkdpsPackedNumber(this.#view,slot);}
@@ -249,7 +253,8 @@ function __arkdpsSealedProvider(){
  const bundle=installed.value,keys=__arkdpsProviderKeys(bundle);
  if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)__arkdpsBridgeStructuralFailure('native owned provider bundle has mutable structure');
  const required=['__nativeOwnedLease','__nativeOwnedRead','__nativeOwnedScalar','__nativeOwnedStatus','__nativeOwnedPoint'];
- const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure'];
+ const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure','__nativeOwnedGroupStatus'];
+ optional.push('__nativeOwnedClockPair','__nativeOwnedBuffIdentity','__nativeOwnedUtf16','__nativeOwnedSourceReference');
  for(const key of keys){
   if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))__arkdpsBridgeStructuralFailure('unexpected native owned provider member');
   const descriptor=__arkdpsProviderDescriptor(bundle,key);
@@ -338,6 +343,15 @@ function __arkdpsReplayModeRecord(){
  // mode view is an immutable identity of THIS Begin, not of that input object.
  return replay.modeRecord??(replay.modeRecord=Object.freeze({edge:record.edge,facts:Object.freeze({mode_epoch:record.facts?.mode_epoch})}));
 }
+// A Begin owns one immutable native view. Give only its ordinary, automatic
+// body reads an opaque identity. No witness, parent or later Begin shares it.
+function __arkdpsOwnedIdentityPoint(entity){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    replay.role!=='body'||replay.checkpoint!==0||replay.fieldId!==null||
+    replay.unreadable||replay.structuralFailed||replay.recordFailure||!(entity instanceof NativePointer))return null;
+ return replay.identityPoint??=Object.freeze({});
+}
 function __arkdpsCapturedAssignable(base,klass){
  if(__arkdpsReplay===null)throw new Error('captured ancestry outside replay');
  if(typeof __arkdpsColdAssignable==='function')return __arkdpsColdAssignable(base,klass);
@@ -365,6 +379,17 @@ function __arkdpsReplayCheckpoint(role,checkpoint,body){
  const replay=__arkdpsReplay,previousRole=replay.role,previousField=replay.fieldId,previousCheckpoint=replay.checkpoint;
  replay.role=role;replay.fieldId=null;replay.checkpoint=checkpoint;
  try{return body();}finally{replay.role=previousRole;replay.fieldId=previousField;replay.checkpoint=previousCheckpoint;}
+}
+function __arkdpsOwnedClockPair(clock){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedClockPair!=='function'||!(clock instanceof NativePointer))return null;
+ let pair;
+ try{pair=replay.native.__nativeOwnedClockPair(__arkdpsNativeAddress(clock.value),replay.record.checkpoint??0);}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(pair===null)return null;
+ if(!(pair instanceof ArrayBuffer)||pair.byteLength!==24)__arkdpsReplayGap('invalid native clock pair');
+ return new DataView(pair);
 }
 function __arkdpsReplayWitness(role,body){
  if(__arkdpsReplay===null)return body();
@@ -548,6 +573,7 @@ function __arkdpsNativeCall(name,a,b,c,d,e){
    case '__nativeOwnedGraphFailure':return native.__nativeOwnedGraphFailure();
    case '__nativeOwnedGraphCheck':return d===undefined?native.__nativeOwnedGraphCheck(a,b,c):native.__nativeOwnedGraphCheck(a,b,c,d);
    case '__nativeOwnedPoint':return native.__nativeOwnedPoint(a,b);
+   case '__nativeOwnedGroupStatus':return native.__nativeOwnedGroupStatus(a,b);
    case '__nativeOwnedRead':return native.__nativeOwnedRead(a,b,c,d,e);
    case '__nativeOwnedScalar':return native.__nativeOwnedScalar(a,b,c,d,e);
    case '__nativeOwnedGraphReadBatch':return native.__nativeOwnedGraphReadBatch(a,b,c,d);
@@ -560,6 +586,14 @@ function __arkdpsNativePoint(role,checkpoint){
  if(!Number.isSafeInteger(packed)||packed<0||packed>0xffffffff)__arkdpsReplayGap('invalid native owned point');
  const count=packed>>>24,status=(packed>>>16)&255,id=packed&65535;
  if(count>2||status>10)__arkdpsReplayGap('invalid native owned point shape');
+ return packed;
+}
+function __arkdpsNativeGroupStatus(role,checkpoint){
+ const packed=__arkdpsNativeCall('__nativeOwnedGroupStatus',role,checkpoint);
+ if(!Number.isSafeInteger(packed)||packed<0||packed>0xffffffff)__arkdpsReplayGap('invalid native owned group status');
+ const kind=packed>>>24,status=(packed>>>16)&255,count=packed&65535;
+ if(kind>2||status>10||kind===0&&packed!==0||kind===1&&count!==1||kind===2&&count<2)
+  __arkdpsReplayGap('invalid native owned group shape');
  return packed;
 }
 function __arkdpsNativeAddress(address){
@@ -866,10 +900,56 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
  const flat=Object.freeze({packet,offsets:geometry.offsets});
  const io=new __ArkDpsGraphPrimitives();__arkdpsGraphProofs.set(io,{format:1,replay,kind,graph,geometry,flat});return io;
 }
+function __arkdpsOwnedSourceReference(modifier,klass){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedSourceReference!=='function'||typeof replay.native.__nativeOwnedGroupStatus!=='function'||
+    (replay.record.checkpoint??0)!==0||(replay.record.edge!=='entry'&&replay.record.edge!=='leave')||replay.role!=='body'||
+    replay.fieldId!==null||replay.checkpoint!==0||replay.unreadable||replay.structuralFailed||replay.recordFailure||
+    !(modifier instanceof NativePointer)||!(klass instanceof NativePointer))return null;
+ let bytes;
+ try{bytes=replay.native.__nativeOwnedSourceReference(__arkdpsNativeAddress(modifier.value),__arkdpsNativeAddress(klass.value));}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(bytes===null)return null;
+ try{
+  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==40)throw Error('invalid source reference bytes');
+  const v=new DataView(bytes),cached=v.getUint32(4,true),fresh=v.getUint32(32,true);
+  const candidate=ptr(v.getBigUint64(8,true)),sourceClass=ptr(v.getBigUint64(16,true)),nativeObject=ptr(v.getBigUint64(24,true));
+  if(v.getUint32(0,true)===1&&v.getUint32(36,true)===0&&cached&&cached===fresh&&
+     !candidate.isNull()&&!sourceClass.isNull()&&!nativeObject.isNull())
+   return {candidate,cached,klass:sourceClass,fresh,nativeObject};
+ }catch(error){
+  // A business catch cannot turn a conversion failure into a valid prefix.
+  __arkdpsReplayGap('invalid source reference bytes',{role:'total.source_reference',checkpoint:0,field_id:-1});
+ }
+ __arkdpsReplayGap('invalid source reference layout');
+}
+function __arkdpsOwnedBuffIdentity(buff,modifier){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedBuffIdentity!=='function'||replay.role!=='body'||
+    replay.fieldId!==null||replay.checkpoint!==(replay.record.checkpoint??0)||replay.record.edge!=='entry'||
+    !(buff instanceof NativePointer)||!(modifier instanceof NativePointer))return null;
+ let bytes;
+ try{bytes=replay.native.__nativeOwnedBuffIdentity(__arkdpsNativeAddress(buff.value),__arkdpsNativeAddress(modifier.value));}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(bytes===null)return null;
+ if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<114||bytes.byteLength>512)__arkdpsReplayGap('invalid Buff identity bytes');
+ const view=new DataView(bytes);
+ if(view.getUint32(0,true)!==1||112+2*view.getUint32(4,true)!==bytes.byteLength)__arkdpsReplayGap('invalid Buff identity layout');
+ return view;
+}
 function __arkdpsOwnedScalar(address,kind){
  const replay=__arkdpsReplay;
  if(!Number.isInteger(kind)||kind<0||kind>6)__arkdpsReplayGap('invalid native scalar kind');
- const value=__arkdpsNativeCall('__nativeOwnedScalar',replay.role,replay.checkpoint,replay.fieldId===null?-1:replay.fieldId,__arkdpsNativeAddress(address),kind);
+ let value;
+ // The immutable provider has already proved its numeric address capability.
+ // Keep the exact BigInt route for wide addresses and legacy providers.
+ if(replay.native!==null&&replay.native===__arkdpsSealedNativeProvider&&
+    typeof address==='bigint'&&address>=0n&&address<=9007199254740991n){
+  try{value=replay.native.__nativeOwnedScalar(replay.role,replay.checkpoint,replay.fieldId===null?-1:replay.fieldId,Number(address),kind);}
+  catch(error){__arkdpsNativeProviderFailure(error);}
+ }else value=__arkdpsNativeCall('__nativeOwnedScalar',replay.role,replay.checkpoint,replay.fieldId===null?-1:replay.fieldId,__arkdpsNativeAddress(address),kind);
  if(value===undefined)__arkdpsNativeReadFailure(__arkdpsNativeCall('__nativeOwnedStatus'));
  if(kind<4){
   const lo=kind===3?-2147483648:0,hi=kind===0?255:kind===1?65535:kind===2?4294967295:2147483647;
@@ -936,6 +1016,16 @@ function __arkdpsOwnedString(address,length,utf16){
  if(__arkdpsReplay===null)return utf16?__utf16(address,length):__cstring(address);
  if(utf16){
   if(!Number.isSafeInteger(length)||length<0||length>200)throw new Error('invalid captured string length');
+  const replay=__arkdpsReplay;
+  if(replay.native&&replay.native===__arkdpsSealedNativeProvider&&typeof replay.native.__nativeOwnedUtf16==='function'&&
+     typeof address==='bigint'&&address>=0n&&address<=9007199254740991n){
+   let text;
+   try{text=replay.native.__nativeOwnedUtf16(replay.role,replay.checkpoint,replay.fieldId===null?-1:replay.fieldId,Number(address),length);}
+   catch(error){__arkdpsNativeProviderFailure(error);}
+   if(text===undefined)__arkdpsNativeReadFailure(__arkdpsNativeCall('__nativeOwnedStatus'));
+   if(typeof text!=='string'||text.length!==length)__arkdpsReplayGap('invalid native owned string');
+   return text;
+  }
   const v=new DataView(__arkdpsOwnedRead(address,length*2));let result='';
   for(let i=0;i<length;i++)result+=String.fromCharCode(v.getUint16(i*2,true));
   return result;
@@ -951,7 +1041,7 @@ class NativeInteger {
  toString(radix=10){return this.value.toString(radix);}
 }
 class NativePointer {
- constructor(value){this.value=__arkdpsUnsigned64(value);}
+ constructor(value){this.value=typeof value==='bigint'&&value>=0n&&value<0x10000000000000000n?value:__arkdpsUnsigned64(value);}
  add(value){return new NativePointer(this.value+__integer(value));}
  sub(value){return new NativePointer(this.value-__integer(value));}
  equals(value){return this.value===ptr(value).value;}

@@ -24,7 +24,8 @@ def main():
     source = ROOT / 'tests/native_runtime_failure_detail_owned.cpp'
     engine = ROOT / 'native_pc/native_event_runtime/engine.cpp'
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-    frozen = {str(p.relative_to(ROOT)): sha(p) for p in [source, engine, Path(__file__)]}
+    tracked = [source, engine, *sorted(engine.parent.glob('*.h')), Path(__file__)]
+    frozen = {str(p.relative_to(ROOT)): sha(p) for p in tracked}
     command = [args.compiler, '-std=c++17', '-static', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
                '-Wno-unused-function', '-I', str(engine.parent), '-isystem', str(deps), str(source),
                str(engine.parent / 'native_capture.cpp'),
@@ -47,7 +48,7 @@ def main():
         (output / (mode + '.log')).write_text(result.stdout + result.stderr, encoding='utf-8')
         assert result.returncode == 0, (mode, result.returncode, result.stderr[-2000:])
         cases.append(json.loads(result.stdout))
-    assert frozen == {str(p.relative_to(ROOT)): sha(p) for p in [source, engine, Path(__file__)]}
+    assert frozen == {str(p.relative_to(ROOT)): sha(p) for p in tracked}
     receipt = {'result': 'PASS', 'candidate_baseline': args.candidate_baseline,
                'source_sha256': frozen, 'binary_sha256': sha(binary),
                'dependency_sha256': {p.name: sha(p) for p in deps.iterdir() if p.is_file()}, 'cases': cases,

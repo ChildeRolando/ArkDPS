@@ -1,93 +1,72 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <LinearGradientBrush x:Key="FrameSurface" StartPoint="0,0" EndPoint="0,1">
-  <GradientStop Color="#EFE5D6" Offset="0"/><GradientStop Color="#E8DCCB" Offset=".27"/>
-  <GradientStop Color="#D4C3AF" Offset="1"/>
- </LinearGradientBrush>
- <SolidColorBrush x:Key="FrameEdge" Color="#8B7767"/>
- <SolidColorBrush x:Key="FrameInnerEdge" Color="#A08B77"/>
- <SolidColorBrush x:Key="FrameInk" Color="#262322"/>
- <SolidColorBrush x:Key="FrameMuted" Color="#55483E"/>
- <SolidColorBrush x:Key="FrameAccent" Color="#8D312A"/>
- <BitmapImage x:Key="FrameSlashes" UriSource="/Assets/People/slash-red.png"/>
- <SolidColorBrush x:Key="MetricSurface" Color="#302B28"/>
- <SolidColorBrush x:Key="MetricEdge" Color="#716357"/>
- <SolidColorBrush x:Key="MetricInk" Color="#FAEEE1"/>
- <SolidColorBrush x:Key="MetricMuted" Color="#E1CFC0"/>
- <SolidColorBrush x:Key="MetricHighlight" Color="#C25E50"/>
- <SolidColorBrush x:Key="MetricSignal" Color="#F39481"/>
- <SolidColorBrush x:Key="ChromeBrandSurface" Color="#EB302724"/>
- <SolidColorBrush x:Key="ChromeDescriptionSurface" Color="#F0EDE3D3"/>
- <SolidColorBrush x:Key="ChromeControlsSurface" Color="#F0EDE3D3"/>
- <SolidColorBrush x:Key="ChromeButtonSurface" Color="#E8DAC9"/>
- <SolidColorBrush x:Key="ChromeButtonHover" Color="#D4C3AF"/>
- <SolidColorBrush x:Key="ChromeButtonEdge" Color="#9D8270"/>
- <SolidColorBrush x:Key="ChromeInk" Color="#282321"/>
- <SolidColorBrush x:Key="ChromeMuted" Color="#5F4D42"/>
- <ImageBrush x:Key="ShellBackdrop" ImageSource="/Assets/People/people-square-landscape.jpg" Stretch="UniformToFill" Opacity=".42"/>
+ <SolidColorBrush x:Key="FrameSurface" Color="#FBF5E8"/>
+ <SolidColorBrush x:Key="FrameEdge" Color="#C9BDA7"/>
+ <SolidColorBrush x:Key="FrameInnerEdge" Color="#DED2BC"/>
+ <SolidColorBrush x:Key="FrameInk" Color="#251F19"/>
+ <SolidColorBrush x:Key="FrameAccent" Color="#B72B1C"/>
+ <SolidColorBrush x:Key="MetricSurface" Color="#FBF5E8"/>
+ <SolidColorBrush x:Key="MetricInk" Color="#251F19"/>
+ <SolidColorBrush x:Key="MetricMuted" Color="#615749"/>
+ <SolidColorBrush x:Key="MetricHighlight" Color="#B72B1C"/>
+ <SolidColorBrush x:Key="MetricEdge" Color="#C9BBA4"/>
+ <SolidColorBrush x:Key="MetricSignal" Color="#B72B1C"/>
+ <SolidColorBrush x:Key="ChromeBrandSurface" Color="#27231F"/>
+ <SolidColorBrush x:Key="ChromeDescriptionSurface" Color="Transparent"/>
+ <SolidColorBrush x:Key="ChromeControlsSurface" Color="Transparent"/>
+ <SolidColorBrush x:Key="ChromeButtonSurface" Color="Transparent"/>
+ <SolidColorBrush x:Key="ChromeButtonHover" Color="#E8D9C3"/>
+ <SolidColorBrush x:Key="ChromeButtonEdge" Color="Transparent"/>
+ <SolidColorBrush x:Key="ChromeInk" Color="#251F19"/>
+ <SolidColorBrush x:Key="ChromeMuted" Color="#635846"/>
+ <SolidColorBrush x:Key="ShellBackdrop" Color="#F1EADB"/>
  <SolidColorBrush x:Key="SubpageHeadingSurface" Color="Transparent"/>
- <SolidColorBrush x:Key="SubpageHeadingInk" Color="#161211"/>
- <Thickness x:Key="SubpageHeadingPadding">10,5,16,5</Thickness>
- <SolidColorBrush x:Key="ShellSidebarEdge" Color="#6E5547"/>
- <ImageBrush x:Key="ShellSidebarArtwork" ImageSource="/Assets/People/people-street-portrait.jpg" Stretch="UniformToFill" AlignmentX="Left"/>
- <LinearGradientBrush x:Key="ShellSidebarShade" StartPoint="0,0" EndPoint="0,1">
-  <GradientStop Color="#AA302723" Offset="0"/><GradientStop Color="#38302723" Offset=".48"/>
-  <GradientStop Color="#12302723" Offset=".74"/><GradientStop Color="#6C302723" Offset="1"/>
- </LinearGradientBrush>
- <SolidColorBrush x:Key="ShellNavActive" Color="#752C28"/>
- <SolidColorBrush x:Key="ShellNavSelectedEdge" Color="#C77F6D"/>
- <Pen x:Key="PeopleNavIconPen" Brush="#F1DEC8" Thickness="1.8"
-      StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/>
- <GeometryDrawing x:Key="PeopleNavIconBounds" Brush="Transparent" Geometry="M0,0 H24 V24 H0 Z"/>
- <DrawingImage x:Key="ShellLiveNavIcon">
+ <SolidColorBrush x:Key="SubpageHeadingInk" Color="#251F19"/>
+ <SolidColorBrush x:Key="ShellSidebarEdge" Color="#27231F"/>
+ <SolidColorBrush x:Key="ShellSidebarArtwork" Color="Transparent"/>
+ <SolidColorBrush x:Key="ShellSidebarShade" Color="Transparent"/>
+ <SolidColorBrush x:Key="ShellNavActive" Color="#B82B1C"/>
+ <SolidColorBrush x:Key="ShellNavSelectedEdge" Color="#FFDBB9"/>
+ <Thickness x:Key="SubpageHeadingPadding">4,3,4,6</Thickness>
+ <DrawingImage x:Key="NavigationIllustration">
   <DrawingImage.Drawing>
    <DrawingGroup>
-    <StaticResource ResourceKey="PeopleNavIconBounds"/>
-    <GeometryDrawing Pen="{StaticResource PeopleNavIconPen}" Geometry="M3,4 V20 H21 M6,14 H9 L12,7 L15,16 L18,11 H21"/>
+    <ImageDrawing Rect="0,0,724,2172">
+     <ImageDrawing.ImageSource><BitmapImage UriSource="/Assets/People/people-press.png" DecodePixelWidth="560"/></ImageDrawing.ImageSource>
+    </ImageDrawing>
+    <DrawingGroup Transform="1.21,-.085,0,1.21,166,78" Opacity=".92">
+     <StaticResource ResourceKey="ReunionSeal"/>
+    </DrawingGroup>
    </DrawingGroup>
   </DrawingImage.Drawing>
+ </DrawingImage>
+ <DrawingImage x:Key="CampaignBanner" Drawing="{StaticResource ReunionLandscape}"/>
+ <DrawingImage x:Key="SkinMotifImage" Drawing="{StaticResource ReunionFlag}"/>
+ <DrawingImage x:Key="ShellLiveNavIcon">
+  <DrawingImage.Drawing><DrawingGroup>
+   <GeometryDrawing Brush="Transparent" Geometry="M0,0 H24 V24 H0 Z"/>
+   <GeometryDrawing Brush="#FFF1DE" Geometry="M2,19 L2,11 6,9 6,19 Z M9,19 L9,6 13,4 13,19 Z M16,19 L16,10 20,8 20,19 Z M2,21 H21 V22 H2 Z"/>
+  </DrawingGroup></DrawingImage.Drawing>
  </DrawingImage>
  <DrawingImage x:Key="ShellEnemyNavIcon">
-  <DrawingImage.Drawing>
-   <DrawingGroup>
-    <StaticResource ResourceKey="PeopleNavIconBounds"/>
-    <GeometryDrawing Pen="{StaticResource PeopleNavIconPen}">
-     <GeometryDrawing.Geometry>
-      <GeometryGroup>
-       <EllipseGeometry Center="12,12" RadiusX="7.5" RadiusY="7.5"/>
-       <EllipseGeometry Center="12,12" RadiusX="2" RadiusY="2"/>
-       <PathGeometry Figures="M12,2 V6 M12,18 V22 M2,12 H6 M18,12 H22"/>
-      </GeometryGroup>
-     </GeometryDrawing.Geometry>
-    </GeometryDrawing>
-   </DrawingGroup>
-  </DrawingImage.Drawing>
+  <DrawingImage.Drawing><DrawingGroup>
+   <GeometryDrawing Brush="Transparent" Geometry="M0,0 H24 V24 H0 Z"/>
+   <GeometryDrawing Brush="#FFF1DE" Geometry="F0 M12,1 L22,7 22,17 12,23 2,17 2,7 Z M12,4 L5,8 5,16 12,20 19,16 19,8 Z M7,9 L12,12 17,9 17,13 12,16 7,13 Z"/>
+  </DrawingGroup></DrawingImage.Drawing>
  </DrawingImage>
  <DrawingImage x:Key="ShellHistoryNavIcon">
-  <DrawingImage.Drawing>
-   <DrawingGroup>
-    <StaticResource ResourceKey="PeopleNavIconBounds"/>
-    <GeometryDrawing Pen="{StaticResource PeopleNavIconPen}">
-     <GeometryDrawing.Geometry>
-      <GeometryGroup>
-       <EllipseGeometry Center="12,12" RadiusX="9" RadiusY="9"/>
-       <PathGeometry Figures="M12,7 V12 L16,14"/>
-      </GeometryGroup>
-     </GeometryDrawing.Geometry>
-    </GeometryDrawing>
-   </DrawingGroup>
-  </DrawingImage.Drawing>
+  <DrawingImage.Drawing><DrawingGroup>
+   <GeometryDrawing Brush="Transparent" Geometry="M0,0 H24 V24 H0 Z"/>
+   <GeometryDrawing Brush="#FFF1DE" Geometry="F0 M2,3 H18 V7 H22 V21 H2 Z M5,6 V18 H15 V6 Z M18,10 V18 H20 V10 Z M7,8 H13 V11 H7 Z M7,13 H13 V15 H7 Z"/>
+  </DrawingGroup></DrawingImage.Drawing>
  </DrawingImage>
  <DrawingImage x:Key="ShellSettingsNavIcon">
-  <DrawingImage.Drawing>
-   <DrawingGroup>
-    <StaticResource ResourceKey="PeopleNavIconBounds"/>
-    <GeometryDrawing Pen="{StaticResource PeopleNavIconPen}"
-                     Geometry="M3,6 H8 M12,6 H21 M8,3 V9 H12 V3 Z M3,12 H13 M17,12 H21 M13,9 V15 H17 V9 Z M3,18 H7 M11,18 H21 M7,15 V21 H11 V15 Z"/>
-   </DrawingGroup>
-  </DrawingImage.Drawing>
+  <DrawingImage.Drawing><DrawingGroup>
+   <GeometryDrawing Brush="Transparent" Geometry="M0,0 H24 V24 H0 Z"/>
+   <GeometryDrawing Brush="#FFF1DE" Geometry="F0 M2,5 H22 V8 H2 Z M2,16 H22 V19 H2 Z M6,3 H12 V10 H6 Z M13,14 H19 V21 H13 Z"/>
+  </DrawingGroup></DrawingImage.Drawing>
  </DrawingImage>
- <BitmapImage x:Key="PeopleMasthead" UriSource="/Assets/People/masthead-paper.png"/>
- <BitmapImage x:Key="PeopleEmblem" UriSource="/Assets/People/emblem-paper.png"/>
- <BitmapImage x:Key="PeoplePennantArtwork" UriSource="/Assets/People/people-pennant-red.png"/>
+ <Thickness x:Key="CampaignFrameEdge">0,2,0,0</Thickness>
+ <PathGeometry x:Key="CampaignHeadingMark" Figures="M0,0 H6 V15 H0 Z M8,0 H14 V9 L8,12 Z"/>
+ <PathGeometry x:Key="CampaignIndexMark" Figures="M0,9 L6,0 H10 L4,9 Z"/>
 </ResourceDictionary>

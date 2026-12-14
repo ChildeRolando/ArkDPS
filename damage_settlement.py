@@ -37,8 +37,13 @@ class DamageSettlement:
         self.classified_overkill_base = 0.0
         self.raw_skill_overkill = 0.0
         self.legacy_overkill_reason = None
+        self.hp_evidence = dict(canonical_hits=0, canonical_hp_damage=0.0,
+                                legacy_complete_hits=0, legacy_complete_hp_damage=0.0,
+                                unverified_hits=0, unverified_hp_damage=0.0)
 
-    def hit(self, when, hp, shield, kind, complete, skill, nominal, before, after, *, overkill=None, initial_skill_unknown=False, known_effective=None, supplement=False, evidence_reason=None, source=None):
+    def hit(self, when, hp, shield, kind, complete, skill, nominal, before, after, *, overkill=None, initial_skill_unknown=False, known_effective=None, supplement=False, evidence_reason=None, source=None, hp_evidence=None):
+        if hp_evidence is not None and type(hp_evidence) is not bool:
+            raise ValueError('invalid HP evidence flag')
         effective = hp + (shield or 0.0)
         if known_effective is not None:
             effective = known_effective
@@ -58,6 +63,12 @@ class DamageSettlement:
         self.initial_skill_unknown_hits += initial_skill_unknown
         self.unverified += not complete
         self.hp += hp
+        # Classify the same admitted hit, including an unchanged canonical HP.
+        # These subtotals describe observed evidence, never whole-stream cover.
+        basis = ('canonical' if hp_evidence is True and observed_amount(hp) else
+                 'legacy_complete' if complete is True and observed_amount(hp) else 'unverified')
+        self.hp_evidence[basis + '_hits'] += 1
+        self.hp_evidence[basis + '_hp_damage'] += hp
         self.shield += shield or 0.0
         if kind is not None and effective > 0:
             self.by_type[kind] = self.by_type.get(kind, 0.0) + effective
@@ -112,7 +123,7 @@ class DamageSettlement:
             self.recent.popleft()
 
     def result(self, start, now, end, *, stream_complete, missing_hits=0, live=True, boss=False,
-               include_overkill=False):
+               include_overkill=False, include_hp_evidence=False, independent_overkill=False):
         begin = max(start, now - 5)
         recent = [hit for hit in self.recent
                   if (begin < hit[0] or begin == start == hit[0]) and hit[0] <= end]
@@ -200,8 +211,12 @@ class DamageSettlement:
             'observed_mitigation_rate': (1 - self.after / self.before) * 100 if self.before else None,
             'mitigation_unverified_share': missing_share(self.formula_hits),
         }
+        if include_hp_evidence:
+            result['hp_evidence'] = dict(version=1, observed_hits=self.hits,
+                                         **self.hp_evidence, missing_hits=missing_hits)
         if include_overkill:
-            overkill_complete = complete and self.overkill_hits == hits
+            overkill_complete = ((stream_complete and missing_hits == 0) if independent_overkill else complete)
+            overkill_complete = overkill_complete and self.overkill_hits == hits
             result.update(
                 overkill_damage=self.overkill if overkill_complete else None,
                 observed_overkill_damage=self.overkill if self.overkill_hits else None,

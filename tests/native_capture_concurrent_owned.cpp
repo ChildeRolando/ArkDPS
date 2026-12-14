@@ -26,17 +26,31 @@ int main(){
  assert(entry_capture_concurrent(1,1,7,7,2));assert(leave_capture_concurrent(2,1,7,8,1));
  auto lane=std::make_unique<Lane>(CaptureQueue::Config{1,1024},1);Context ctx{};capture_begin(lane->snapshot,Phase::entry,ctx,128,8);capture_finalize(lane->snapshot);
  std::atomic<unsigned> failure{0};RecordHeader header;header.ticket=1;header.capture_concurrent=true;
+ header.cold_revision=1;
  assert(CaptureLanes::publish_to_lane(*lane,header,failure));assert(lane->submitted.uncertain_records==1);
  assert(!CaptureLanes::publish_to_lane(*lane,header,failure));assert(lane->submitted.uncertain_records==1&&failure==4);
+ assert(lane_metric_snapshot(*lane,false,0).ordinary_cold_edges==1);
+ auto mixed=std::make_unique<Lane>(CaptureQueue::Config{4,4096},1);
+ RecordHeader sample{};
+ for(unsigned index=0;index<4;++index) {
+  sample.ticket=index+1;
+  sample.cold_revision=index==0?0:1;
+  sample.projection_candidate=index==1;
+  sample.zero_finish_cold=index==2;
+  assert(CaptureLanes::publish_to_lane(*mixed,sample,failure));
+ }
+ assert(lane_metric_snapshot(*mixed,false,0).ordinary_cold_edges==1);
  CaptureLanes::Config config;config.lane_queue={4,1024};config.spill={4,1024};auto manager=std::make_unique<CaptureLanes>(config);
  unsigned index=99;
  std::thread owner([&]{auto* owned=manager->current();assert(owned);for(unsigned i=0;i<lane_count;++i)if(manager->lanes[i].get()==owned)index=i;
-  capture_begin(owned->snapshot,Phase::entry,ctx,128,8);capture_finalize(owned->snapshot);RecordHeader raw;raw.ticket=1;raw.lane=index;raw.thread_birth=owned->birth;raw.capture_concurrent=true;assert(manager->publish(*owned,raw));
+  capture_begin(owned->snapshot,Phase::entry,ctx,128,8);capture_finalize(owned->snapshot);RecordHeader raw;raw.ticket=1;raw.lane=index;raw.thread_birth=owned->birth;raw.capture_concurrent=true;raw.cold_revision=1;assert(manager->publish(*owned,raw));
  });owner.join();auto ready=manager->next_ready(1);assert(ready);
  std::array<std::byte,1024> bytes;std::uint64_t ticket=0;std::size_t size=0;Lane* owned=nullptr;
  assert(manager->try_pop(*ready,ticket,bytes.data(),bytes.size(),size,owned)==CaptureQueue::PopResult::popped&&owned);
  owned->consumed.records=1;owned->consumed.bytes=size;
  assert(lane_metric_snapshot(*owned,false,0).uncertain_records==1);
+ assert(lane_metric_snapshot(*owned,false,0).ordinary_cold_edges==1);
  assert(manager->reclaim_terminated(index,true));assert(manager->lanes[index]->submitted.uncertain_records==0);
+ assert(lane_metric_snapshot(*manager->lanes[index],false,0).ordinary_cold_edges==0);
  std::cout<<"PASS concurrent capture: reserve-before-preempt L3/E4/L5 uncertainty, same-thread nesting healthy, queued-only counter and birth reset\n";
 }

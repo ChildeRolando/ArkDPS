@@ -22,7 +22,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     deps = args.dependencies.resolve()
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    tracked = [ROOT/'native_pc/native_event_runtime'/name for name in ['engine.cpp', 'engine.h', 'server.cpp']]
+    native = ROOT / 'native_pc/native_event_runtime'
+    tracked = [native / 'engine.cpp', native / 'server.cpp', *sorted(native.glob('*.h'))]
     tracked += [Path(__file__), ROOT/'tests/native_runtime_failure_owned.cpp']
     hashes = {str(p.relative_to(ROOT)): digest(p) for p in tracked}
 

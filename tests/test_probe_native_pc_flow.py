@@ -200,3 +200,87 @@ def test_read_errors_and_budgets_remain_optional(fixture, monkeypatch):
         'game_flow_reason'] == 'game_flow_read_budget_exhausted'
     monkeypatch.setattr(flow, 'MAX_READ_CALLS', 1)
     assert flow.capture_game_flow(mem.read, context)['game_flow_reason'] == 'game_flow_read_budget_exhausted'
+
+
+@pytest.mark.parametrize('fixture', [LEGACY_PC_LAYOUT, PC_2801_LAYOUT], ids=['legacy', '2.8.01'], indirect=True)
+def test_plan_rechecks_every_guard_and_reads_new_scene_scalars(fixture):
+    mem, context, p = fixture
+    plan = flow.FlowPlan()
+    first = flow.capture_game_flow(mem.read, context, plan)
+    assert first['game_flow']['transiting'] is True
+    assert len(mem.reads) == 112  # Three neighboring descriptor pairs saved on each side.
+    first_half = len(mem.reads) // 2
+    assert mem.reads[:first_half] == mem.reads[first_half:]
+    opening = mem.reads[:first_half]
+    # A change at *any* closing position must invalidate the whole witness.
+    for position in range(first_half, 2 * first_half):
+        mem.reads.clear()
+
+        def changed(address, size):
+            raw = mem.read(address, size)
+            return bytes([raw[0] ^ 1]) + raw[1:] if len(mem.reads) == position + 1 else raw
+
+        result = flow.capture_game_flow(changed, context, plan)
+        assert result['game_flow_reason'] == 'game_flow_changed_during_read'
+        assert mem.reads == opening + opening[:position - first_half + 1]
+    mem.put(p['object'] + 0x20, '<B', 0)
+    mem.put(p['target'] + 0x14, '<H', ord('x'))
+    result = flow.capture_game_flow(mem.read, context, plan)
+    assert result['game_flow'] == dict(transiting=False, source_scene='level_main_01-07',
+                                       target_scene='xattle_finish')
+
+
+@pytest.mark.parametrize('change', ['new_class', 'new_table', 'field', 'name', 'owner', 'rebinding'])
+def test_changed_opening_resumes_current_bytes_without_old_suffix_or_duplicate_reads(fixture, change):
+    mem, context, p = fixture
+    plan = flow.FlowPlan()
+    assert flow.capture_game_flow(mem.read, context, plan)['game_flow_status'] == 'available'
+    if change == 'new_class':
+        mem.put(p['table'] + flow.FLOW_TYPE_INDEX * 8, '<Q', p['ancestor'])
+    elif change == 'new_table':
+        mem.put(p['slot'], '<Q', mem.allocate(0x4000))
+    elif change == 'field':
+        mem.put(p['m_sceneBundle_record'] + 24, '<i', 0)
+    elif change == 'owner':
+        mem.put(p['toScene_record'] + 16, '<Q', p['ancestor'])
+    elif change == 'name':
+        mem.put(p['flow_class'] + 0x10, '<Q', mem.text('Other'))
+    elif change == 'rebinding':
+        mem.put(p['flow_class'] + 0x10, '<Q', mem.text('GameFlowController'))
+    mem.reads.clear()
+    expected = flow.capture_game_flow(mem.read, context)
+    cold = mem.reads.copy()
+    mem.reads.clear()
+    assert flow.capture_game_flow(mem.read, context, plan) == expected
+    assert mem.reads == cold
+    assert (expected['game_flow_status'] == 'available') is (change == 'rebinding')
+
+
+def test_warm_plan_preserves_failure_and_local_read_budgets(fixture, monkeypatch):
+    mem, context, _ = fixture
+    plan = flow.FlowPlan()
+    assert flow.capture_game_flow(mem.read, context, plan)['game_flow_status'] == 'available'
+    calls, size = len(mem.reads), sum(n for _, n in mem.reads)
+    with monkeypatch.context() as patch:
+        patch.setattr(flow.presence, 'MAX_SINGLE_READ', 64)
+        assert flow.capture_game_flow(mem.read, context, plan)['game_flow_reason'] == 'game_flow_invalid_read_range'
+    assert flow.capture_game_flow(mem.read, context, plan)['game_flow_status'] == 'available'
+    for position in (0, calls // 2, calls - 1):
+        mem.reads.clear()
+
+        def fail(address, length):
+            raw = mem.read(address, length)
+            return raw[:-1] if len(mem.reads) == position + 1 else raw
+
+        result = flow.capture_game_flow(fail, context, plan)
+        assert result['game_flow_reason'] == 'game_flow_short_read'
+        assert len(mem.reads) == position + 1
+    for field, limit in [('MAX_READ_CALLS', 2), ('MAX_READ_CALLS', calls - 1),
+                         ('MAX_READ_BYTES', 32), ('MAX_READ_BYTES', size - 1)]:
+        mem.reads.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(flow, field, limit)
+            result = flow.capture_game_flow(mem.read, context, plan)
+            assert result['game_flow_reason'] == 'game_flow_read_budget_exhausted'
+            assert len(mem.reads) <= flow.MAX_READ_CALLS
+            assert sum(n for _, n in mem.reads) <= flow.MAX_READ_BYTES
