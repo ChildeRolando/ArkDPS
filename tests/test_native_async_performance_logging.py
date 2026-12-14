@@ -342,16 +342,30 @@ def test_read_timer_is_a_separate_bounded_diagnostic():
         assert 'system_reads' not in clean(changed)['callback_timing']
 
 
-def test_query_diagnostics_round_trip_without_addresses_or_impossible_combinations():
+@pytest.mark.parametrize('block', [False, True])
+def test_query_diagnostics_round_trip_without_addresses_or_impossible_combinations(block):
     raw = raw_async()
     row = dict(lane=0, lane_generation=3, hook_id=0, hook='Buff.OnTakeDamage', edge='entry',
                callback_count=2, read_count=0, read_qpc=0, snapshot_qpc=120,
                query_count=2, query_pages=20, query_accepted=18, query_qpc=40, raw_pages='secret')
-    raw['callback_timing']['system_reads'] = dict(version=2, selection='xorshift_disjoint_1_in_64', samples=[row])
+    timing = raw['callback_timing']
+    if block:
+        timing['selection'] = 'xorshift_block_1_in_128'
+    timing['system_reads'] = dict(version=2, samples=[row], selection=(
+        'xorshift_block_disjoint_1_in_64' if block else 'xorshift_disjoint_1_in_64'))
+    changed = deepcopy(raw)
+    changed['callback_timing']['system_reads']['selection'] = (
+        'xorshift_disjoint_1_in_64' if block else 'xorshift_block_disjoint_1_in_64')
+    assert 'system_reads' not in clean(changed)['callback_timing']
+    if block:
+        changed = deepcopy(raw)
+        changed['callback_timing']['system_reads']['version'] = 1
+        assert 'system_reads' not in clean(changed)['callback_timing']
     capture = clean(clean(raw))
     timing = capture['callback_timing']
     assert timing['samples'] == clean()['callback_timing']['samples']
     assert 'secret' not in str(timing)
+    assert timing['selection'] == raw['callback_timing']['selection']
     assert timing['system_reads']['version'] == 2
     measured, = timing['system_reads']['samples']
     assert measured == dict(thread_id=200, thread_birth='133700000000000001',

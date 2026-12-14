@@ -734,7 +734,10 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     if type(timing) is dict and timing.get('available') is False and timing.get('reason') in ('unsupported_semantics', 'invalid_samples'):
         result['callback_timing'] = dict(available=False, reason=timing['reason'])
         return result
-    semantics = dict(selection='xorshift_approximately_1_in_128', scope='after_sampling_decision_through_capture_enqueue',
+    selection = timing.get('selection') if type(timing) is dict else None
+    block = selection == 'xorshift_block_1_in_128'
+    semantics = dict(selection='xorshift_block_1_in_128' if block else 'xorshift_approximately_1_in_128',
+        scope='after_sampling_decision_through_capture_enqueue',
         includes_first_touch=False, includes_original_function=False, includes_identity_lookup=True,
         includes_metrics_recording=False, sample_sums_are_not_extrapolated=True)
     if (type(timing) is not dict or type(timing.get('enabled')) is not bool
@@ -775,7 +778,8 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     system = timing.get('system_reads')
     if (timing['enabled'] and data['queue_age_available'] and type(system) is dict
             and type(system.get('version')) is int and system['version'] in (1, 2)
-            and system.get('selection') == 'xorshift_disjoint_1_in_64'
+            and (not block or system['version'] == 2)
+            and system.get('selection') == ('xorshift_block_disjoint_1_in_64' if block else 'xorshift_disjoint_1_in_64')
             and type(system.get('samples')) is list and 0 < len(system['samples']) <= 16*128*2):
         rows, seen = [], set()
         for row in system['samples']:

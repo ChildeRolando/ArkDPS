@@ -28,6 +28,9 @@ BURST_SECONDS = 5
 # A missing second at the normal one-second cadence cannot be certified quiet.
 MAX_INTERVAL = 2.0
 SELECTION = 'xorshift_approximately_1_in_128'
+BLOCK_SELECTION = 'xorshift_block_1_in_128'
+SYSTEM_SELECTION = {SELECTION: 'xorshift_disjoint_1_in_64',
+                    BLOCK_SELECTION: 'xorshift_block_disjoint_1_in_64'}
 SCOPE = 'after_sampling_decision_through_capture_enqueue'
 CELL_FIELDS = ('sample_count', 'sample_sum_qpc', 'sample_native_reads', 'sample_enqueued_bytes')
 LANE_FIELDS = ('captured_records', 'captured_bytes', 'consumed_records', 'consumed_bytes')
@@ -67,7 +70,8 @@ def _lane_id(row, invalid='invalid_lane_row'):
 def _snapshot(pressure):
     timer = pressure['callback_timing']
     _require(pressure['available'] is True and timer['available'] is True and timer['enabled'] is True
-             and timer['selection'] == SELECTION and timer['scope'] == SCOPE
+             and type(timer['selection']) is str and timer['selection'] in SYSTEM_SELECTION
+             and timer['scope'] == SCOPE
              and timer['includes_original_function'] is False
              and timer['sample_sums_are_not_extrapolated'] is True, 'unsupported_timer')
     hz = _uint(timer['qpc_frequency'], 1)
@@ -213,9 +217,11 @@ def _system_read_cost(rows, points):
     version = None
     hz = points[0][1]
     for index, ((_, row), (_, _, lanes)) in enumerate(zip(rows, points)):
-        sample = row['async_capture']['callback_timing'].get('system_reads')
+        timer = row['async_capture']['callback_timing']
+        sample = timer.get('system_reads')
         if (not isinstance(sample, dict) or type(sample.get('version')) is not int
-                or sample['version'] not in (1, 2) or sample.get('selection') != 'xorshift_disjoint_1_in_64'
+                or sample['version'] not in (1, 2) or sample.get('selection') != SYSTEM_SELECTION[timer['selection']]
+                or (timer['selection'] == BLOCK_SELECTION and sample['version'] != 2)
                 or (version is not None and version != sample['version'])
                 or not isinstance(sample.get('samples'), list) or not sample['samples']):
             return None
@@ -286,6 +292,8 @@ def measure(rows, start, end):
         epochs.add((_process(data), _uint(data['queue_epoch'], 1)))
         points.append((t, *_snapshot(data)))
     _require(len(epochs) == 1, 'process_or_queue_changed')
+    selections = {v['async_capture']['callback_timing']['selection'] for _, v in rows}
+    _require(len(selections) == 1, 'sampling_method_changed')
     _validate_snapshots(points)
     times = [p[0] for p in points]
     _require(0 <= times[0] - start <= MAX_INTERVAL and 0 <= end - times[-1] <= MAX_INTERVAL,
@@ -329,8 +337,11 @@ def measure(rows, start, end):
                     adjusted_ms_s=period['ms_s'] - costs['sampled_ms_s'] + costs['exact_ms_s'])
     over = whole['ms_s'] > MEAN_LIMIT or (peak and peak['ms_s'] > BURST_LIMIT)
     status = 'over_budget' if over else 'insufficient_evidence' if missing or not peak else 'within_budget'
-    return dict(status=status, whole=whole, peak=peak, windows=len(windows),
-                missing_draw_windows=missing, extended_windows=extended)
+    result = dict(status=status, whole=whole, peak=peak, windows=len(windows),
+                  missing_draw_windows=missing, extended_windows=extended)
+    if BLOCK_SELECTION in selections:
+        result['selection'] = BLOCK_SELECTION
+    return result
 
 
 def _files(roots, run_id):

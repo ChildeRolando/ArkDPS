@@ -3524,7 +3524,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 {"graph_installs",runtime.publication_graph_installs},{"graph_updates",runtime.publication_graph_updates}};
         }
         state["lane_metrics"]=nlohmann::json::array();
-        state["callback_timing"]={{"enabled",age},{"selection","xorshift_approximately_1_in_128"},
+        state["callback_timing"]={{"enabled",age},{"selection","xorshift_block_1_in_128"},
             {"includes_first_touch",false},{"includes_original_function",false},
             {"scope","after_sampling_decision_through_capture_enqueue"},
             {"includes_identity_lookup",true},{"includes_metrics_recording",false},
@@ -3562,7 +3562,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                         const auto read=runtime.callback_timings.system_cell(index,hook,edge!=0).snapshot(snapshot.generation);
                         if(read) {
                             auto& group=state["callback_timing"]["system_reads"];
-                            if(group.is_null())group={{"version",2},{"selection","xorshift_disjoint_1_in_64"},
+                            if(group.is_null())group={{"version",2},{"selection","xorshift_block_disjoint_1_in_64"},
                                 {"samples",nlohmann::json::array()}};
                             group["samples"].push_back({{"lane",index},{"lane_generation",snapshot.generation},
                                 {"hook_id",hook},{"hook",runtime.hooks[hook]->timing_name},{"edge",edge?"leave":"entry"},

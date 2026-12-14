@@ -29,7 +29,7 @@ def run_owned(tmp_path, fixture, *extra):
     return result.stdout
 
 
-def test_disjoint_sampling_keeps_original_draws(tmp_path):
+def test_block_sampling_is_disjoint_and_visits_every_position(tmp_path):
     output = run_owned(tmp_path, 'native_async_callback_timing_owned.cpp', '-pthread')
     assert 'nonblocking consistent snapshots passed' in output
 

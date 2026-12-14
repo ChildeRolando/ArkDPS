@@ -6,17 +6,36 @@
 using namespace arkdps::capture;
 int main(){
  auto registry=new CallbackTimingRegistry;
- // The additional sample occupies a disjoint stratum in the same random
- // stream. Verify every ordinary selection against the historical recurrence.
+ // Advance the historical generator once per block. A fixed stride would
+ // alias alternating edges or repeat the same position on periodic inputs.
  std::uint32_t expected=0x9e3779b9u^(4u*0x85ebca6bu);
- unsigned system_count=0;
- for(unsigned i=0;i<100000;++i){
+ std::array<unsigned,128> budget{},system{};
+ auto uninstrumented=new CallbackTimingRegistry;
+ unsigned prior=0;
+ for(unsigned block=0;block<65536;++block) {
    expected^=expected<<13;expected^=expected>>17;expected^=expected<<5;
-   bool draw=false;const bool normal=registry->select(3,&draw);
-   assert(normal==((expected&127u)==0)&&draw==((expected&63u)==1)&&!(normal&&draw));
-   system_count+=draw;
+   unsigned ordinary=0,first=0,second=0;
+   for(unsigned pos=0;pos<128;++pos) {
+     bool draw=false;const bool normal=registry->select(3,&draw);
+     assert(normal==uninstrumented->select(3));
+     assert(normal==(pos==(expected&127u)) && !(normal&&draw));
+     if(normal) {
+       assert(block*128+pos-prior<=255);
+       prior=block*128+pos;
+       ++ordinary;++budget[pos];
+     }
+     if(draw) {
+       ++system[pos];++(pos<64?first:second);
+     }
+   }
+   assert(ordinary==1 && first==1 && second==1);
  }
- assert(system_count>1300&&system_count<1800);
+ assert(registry->random[3].state.load()==expected && !registry->random[0].state.load());
+ for(unsigned pos=0;pos<128;++pos) {
+   assert(budget[pos]>384 && budget[pos]<640);
+   assert(system[pos]>800 && system[pos]<1248);
+ }
+ delete uninstrumented;
  auto& separate=registry->system_cell(0,3,false);
  separate.record(6,2,8,7);separate.record(6,0,0,0);
  assert(!separate.snapshot(6));

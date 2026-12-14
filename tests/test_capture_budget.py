@@ -78,8 +78,11 @@ def test_disjoint_system_read_delta_never_changes_budget_or_picks_the_peak():
         assert audit.measure(rows, 10, 16) == base
 
 
-def test_query_only_draws_have_their_own_subtotal_and_cannot_change_the_gate():
+@pytest.mark.parametrize('selection', [audit.SELECTION, audit.BLOCK_SELECTION])
+def test_query_only_draws_have_their_own_subtotal_and_cannot_change_the_gate(selection):
     rows = [point(t, second=True) for t in range(10, 17)]
+    for _, row in rows:
+        row['async_capture']['callback_timing']['selection'] = selection
     base = audit.measure(rows, 10, 16)
     for t, row in rows:
         timing = row['async_capture']['callback_timing']
@@ -88,7 +91,16 @@ def test_query_only_draws_have_their_own_subtotal_and_cannot_change_the_gate():
                         callback_count=t, read_count=0, read_qpc=0, snapshot_qpc=t*10,
                         query_count=t, query_pages=4*t, query_accepted=3*t, query_qpc=2*t)
                    for cell in timing['samples']]
-        timing['system_reads'] = dict(version=2, selection='xorshift_disjoint_1_in_64', samples=samples)
+        timing['system_reads'] = dict(version=2, selection=audit.SYSTEM_SELECTION[selection], samples=samples)
+    mixed = deepcopy(rows)
+    change = mixed[3][1]['async_capture']['callback_timing']
+    other = audit.SELECTION if selection == audit.BLOCK_SELECTION else audit.BLOCK_SELECTION
+    change['system_reads']['selection'] = audit.SYSTEM_SELECTION[other]
+    assert audit.measure(mixed, 10, 16) == base
+    change['selection'] = other
+    with pytest.raises(ValueError, match='sampling_method_changed'):
+        audit.measure(mixed, 10, 16)
+    assert base.get('selection', audit.SELECTION) == selection
     result = audit.measure(rows, 10, 16)
     for period in ('whole', 'peak'):
         [cost] = result[period].pop('instrumented_system_reads')

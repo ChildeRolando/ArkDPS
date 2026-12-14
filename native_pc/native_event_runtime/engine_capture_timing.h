@@ -86,7 +86,7 @@ struct SystemReadCell {
     }
 };
 struct CallbackTimingRegistry {
-    struct alignas(64) Random { std::atomic<std::uint32_t> state{0}; };
+    struct alignas(64) Random { std::atomic<std::uint32_t> state{0},block{0}; };
     std::array<Random,timing_lanes> random{};
     // One writer per lane. Ticks cover every claimed publication snapshot,
     // snapshot_ticks only those also present in the random callback draws.
@@ -96,14 +96,30 @@ struct CallbackTimingRegistry {
     SystemReadCell& system_cell(unsigned lane,unsigned hook,bool leave) noexcept {
         return system_cells[(lane*timing_hooks+hook)*2+leave];
     }
+    // One writer per lane. In each block choose one budget position and
+    // one disjoint system position per half. Flipping bit 5 of a colliding
+    // system position preserves uniformity within each group of 64.
+    // Select before binding the hook, independently of what work follows.
     bool select(unsigned lane,bool* system_draw=nullptr) noexcept {
-        auto value=random[lane].state.load(std::memory_order_relaxed);
-        if(!value)value=0x9e3779b9u^(lane+1)*0x85ebca6bu;
-        value^=value<<13;value^=value>>17;value^=value<<5;
-        random[lane].state.store(value,std::memory_order_relaxed);
-        // Do not advance twice. Keep the historical sequence exactly intact.
-        if(system_draw)*system_draw=(value&63u)==1;
-        return (value&127u)==0;
+        auto& stream=random[lane];
+        auto block=stream.block.load(std::memory_order_relaxed);
+        const auto pos=block&127u;
+        if(!pos) {
+            auto value=stream.state.load(std::memory_order_relaxed);
+            if(!value)value=0x9e3779b9u^(lane+1)*0x85ebca6bu;
+            value^=value<<13;value^=value>>17;value^=value<<5;
+            stream.state.store(value,std::memory_order_relaxed);
+            const auto normal=value&127u;
+            auto first=(value>>7)&63u,second=64u|((value>>13)&63u);
+            if(first==normal)first^=32u;
+            if(second==normal)second^=32u;
+            // Low 7 bits count positions. Carry at 128 is discarded when
+            // the next block starts. Other fields hold the three choices.
+            block=(normal<<7)|(first<<14)|(second<<21);
+        }
+        stream.block.store(block+1,std::memory_order_relaxed);
+        if(system_draw)*system_draw=pos==((block>>14)&127u) || pos==(block>>21);
+        return pos==((block>>7)&127u);
     }
     CallbackTimingCell& cell(unsigned lane,unsigned hook,bool leave) noexcept {return cells[(lane*timing_hooks+hook)*2+leave];}
 };
