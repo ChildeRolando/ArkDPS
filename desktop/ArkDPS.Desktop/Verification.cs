@@ -2739,7 +2739,7 @@ public partial class MainWindow
         checks.Add("exit follows the worker process, not EOF on a pipe held by a surviving grandchild");
         commands++;lastResponse=System.Diagnostics.Stopwatch.GetTimestamp()-3*System.Diagnostics.Stopwatch.Frequency;
         await Poll();Require(Status.Text=="统计响应慢 · 数据未更新" && StatusLight.Fill == StatusRed,
-            "stalled worker left a live status");commands--;
+            $"stalled worker displayed {Status.Text} ({StatusLight.Fill}), last snapshot {State.Text("status")}");commands--;
         checks.Add("UI freshness deadline marks stalled worker responses stale without zeroing data");
         await Command("snapshot");
         string id=Panels.Keys.First();

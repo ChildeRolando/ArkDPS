@@ -651,7 +651,8 @@ public partial class MainWindow : Window
     }
     private void UpdateLiveStatus(string status,string workerLabel)
     {
-        var guide=ConnectionGuidance.Describe(State,status,ShowingPreviousBattle,workerUnavailable,workerLabel);
+        var guide=ConnectionGuidance.Describe(State,status,ShowingPreviousBattle,workerUnavailable,workerLabel,
+            responseStale: responseStale && !applying);
         Status.Text=guide.Title;
         StatusLight.Fill=guide.Tone switch
         {

@@ -13,20 +13,22 @@ internal readonly record struct ConnectionGuidance(string Title, string Action, 
     private const string EnableDetails = "在「连接设置」勾选「记录每次伤害和治疗」，再点「应用设置并重连」。";
 
     internal static ConnectionGuidance Describe(JsonElement state, string status, bool retained = false,
-        bool workerUnavailable = false, string? recoveryLabel = null)
+        bool workerUnavailable = false, string? recoveryLabel = null, bool responseStale = false)
     {
-        var guidance = Resolve(state, status, workerUnavailable, recoveryLabel);
+        var guidance = Resolve(state, status, workerUnavailable, recoveryLabel, responseStale);
         return retained ? guidance with { Title = "上次数据 · " + guidance.Title } : guidance;
     }
 
-    private static ConnectionGuidance Resolve(JsonElement state, string status, bool unavailable, string? recoveryLabel)
+    private static ConnectionGuidance Resolve(JsonElement state, string status, bool unavailable,
+        string? recoveryLabel, bool responseStale)
     {
         // Local transport failures take priority over the last successful worker snapshot.
         if (status == "reconnecting")
             return new("正在重新连接", "请稍等。原有数字暂时不会更新。", Waiting);
         if (unavailable)
             return new(recoveryLabel is "自动重连次数已用完" or "自动重连失败" ? recoveryLabel : "重连失败", Reconnect, Error);
-        if (status == "stale" && state.Text("status") != "stale")
+        // The worker may have reported an old capture before it stopped responding.
+        if (status == "stale" && (responseStale || state.Text("status") != "stale"))
             return new(recoveryLabel?.StartsWith("统计", System.StringComparison.Ordinal) == true
                 ? "统计更新失败" : "统计响应慢 · 数据未更新", "请稍等。若数字一直不变，" + Reconnect, Error);
 
