@@ -65,7 +65,7 @@ def record(index, doubles=False):
     return hit, leave, timeline, events
 
 
-def fixture(mutate=None, *, empty_read=False):
+def fixture(mutate=None, *, empty_read=False, connected_wall=3):
     """Use memory only. A complete source records both battles and two production readbacks."""
     root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
     control = dict(rounds=[], sandbox_leaves=[])
@@ -82,7 +82,7 @@ def fixture(mutate=None, *, empty_read=False):
         return start, len(raw)
 
     emit("metadata", 2, dict(head=audit.HEAD, started_at=2))
-    emit("connected", 3, dict(process_instance=identity))
+    emit("connected", connected_wall, dict(process_instance=identity))
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2))
         native, name = hit["native_session"], hit["battle_id"]
@@ -167,7 +167,9 @@ def fixture(mutate=None, *, empty_read=False):
     ({'started_at': 2}, {'started_at': 2}, True),
     ({'started_at': 2}, {'started_at': 2.0}, True),
     ({'started_at': 2.0}, {'started_at': 2}, True),
-    ({'started_at': 2.0000001}, {'started_at': 2.0000001}, True),
+    ({'started_at': 1.9999999}, {'started_at': 1.9999999}, True),
+    ({'started_at': 2.0000001}, {'started_at': 2.0000001}, False),
+    ({'started_at': 4}, {'started_at': 4}, False),
     ({'started_at': 2}, {'started_at': 2.0000001}, False),
     ({'started_at': 2.0000001}, {'started_at': 2}, False),
     ({}, {'started_at': 2}, False),
@@ -203,6 +205,31 @@ def test_journal_metadata_and_summary_require_one_numeric_capture_start(metadata
     else:
         with pytest.raises(audit.Refused, match='capture_start_mismatch|invalid_number'):
             audit.check_stream(*args)
+
+
+def test_metadata_cannot_follow_an_earlier_connection():
+    args = fixture()
+    first, second, tail = args[0].split(b'\n', 2)
+    metadata, connected = json.loads(first), json.loads(second)
+    metadata['wall'], connected['wall'] = connected['wall'], metadata['wall']
+    metadata['data']['started_at'] = args[3]['started_at'] = 3
+    args[0] = b'\n'.join((json.dumps(connected).encode(), json.dumps(metadata).encode(), tail))
+    with pytest.raises(audit.Refused, match='journal_metadata_order'):
+        audit.check_stream(*args)
+
+
+def test_first_replay_boundary_must_include_an_on_time_connection():
+    # The fixture freezes the complete connected line, then starts at t=10.
+    assert len(audit.check_stream(*fixture(connected_wall=10))) == 2
+    with pytest.raises(audit.Refused, match='capture_after_command'):
+        audit.check_stream(*fixture(connected_wall=10.0000001))
+
+
+def test_first_replay_boundary_cannot_exclude_connection():
+    args = fixture()
+    args[1]['rounds'][0]['boundary']['offset'] = args[0].index(b'\n') + 1
+    with pytest.raises(audit.Refused, match='connection_outside_boundary'):
+        audit.check_stream(*args)
 
 
 class TestDamageAudit(unittest.TestCase):

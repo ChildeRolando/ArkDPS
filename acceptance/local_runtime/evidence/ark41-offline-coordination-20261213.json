@@ -4062,5 +4062,80 @@
     "consecutive_three_runs_verified": false,
     "normal_terminal_pass": false,
     "whole_ticket_acceptance": false
+  },
+  "review_journal_capture_order_repair": {
+    "finding": "R25",
+    "base_head": "5745709a9949b8eb2f7d013e3c53a76f9b091012",
+    "scope": "offline validation of existing journals and derived controls",
+    "failure": "The producer timestamps capture before it writes metadata. All startup copies could agree and still be later than the journal. The first replay boundary could also omit the connection or include data written after the command.",
+    "repair": "Require metadata first and started_at <= metadata.wall after exact numeric equality. Require the complete connected line in the pre-command journal. Monotonic wall time through the frozen boundary cannot exceed the first replay command time.",
+    "regression_owners": [
+      "tests/test_ark41_offline.py",
+      "tests/test_sk5_data_audit.py"
+    ],
+    "tool_sha256": {
+      "sk5_data_audit.py": "5879871d01f835ffac8a81f27617688787f55651b57b7414ec29b19f71ed33f2"
+    },
+    "hash_scope": "Git blob content with LF",
+    "checks": {
+      "initial_red": {
+        "tests": 31,
+        "failures": 5,
+        "passed": 26
+      },
+      "connection_controls_before_boundary_repair": {
+        "tests": 33,
+        "failures": 2,
+        "passed": 31
+      },
+      "focused": {
+        "tests": 33,
+        "passed": 33
+      },
+      "regression": {
+        "tests": 1004,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "regression_command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -q --assert=plain -p no:cacheprovider --tb=short tests/test_sk5_controller_identity.py tests/test_ark41_offline.py tests/test_sdk_exit_policy.py tests/test_sk5_data_audit.py tests/test_bound_battle_audit.py tests/test_local_coexistence.py tests/test_prepare_ark41.py tests/test_no_legacy_tk.py",
+    "derived_real_record_control": {
+      "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+      "scope": "isolated reviewer controls only",
+      "start_after_metadata_ms": 2708.05216,
+      "start_after_connection_ms": 2312.31666,
+      "before": {
+        "data_intact": true,
+        "data_audit_intact": true,
+        "source_initial_prefix_complete": true,
+        "accepted": false
+      },
+      "after": {
+        "direct_reason": "capture_start_mismatch",
+        "cli_reason": "capture_start_mismatch",
+        "integrity_flags_published": false,
+        "rounds_published": false
+      },
+      "normal": {
+        "data_intact": true,
+        "samples": 339,
+        "rounds": 2
+      },
+      "original_attempt_receipts_identical": true,
+      "original_reasons": [
+        "candidate_requires_clean_exit",
+        "startup_timeout",
+        "startup_timeout",
+        "unverified_timed_startup"
+      ],
+      "source_files_unchanged": 1440,
+      "source_file_checks": "SHA-256, size and modification time"
+    },
+    "actual_client_executions": 0,
+    "original_strict_passes": 0,
+    "consecutive_three_runs_verified": false,
+    "normal_terminal_pass": false,
+    "whole_ticket_acceptance": false
   }
 }

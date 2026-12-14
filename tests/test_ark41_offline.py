@@ -868,13 +868,20 @@ def test_unbound_receipts_do_not_report_stage_or_duration(tmp_path):
     assert 'observer_wait' not in row['raw_outcome']
 
 
-@pytest.mark.parametrize('capture_start,valid', [(2, True), (2.0, True), (4, False)])
+@pytest.mark.parametrize('capture_start,journal_start,valid', [
+    (2, 2, True), (2.0, 2, True), (4, 2, False),
+    (1.9999999, 1.9999999, True), (2.0000001, 2.0000001, False), (4, 4, False),
+])
 def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
-        tmp_path, monkeypatch, capture_start, valid):
+        tmp_path, monkeypatch, capture_start, journal_start, valid):
     import os
     from test_sk5_data_audit import fixture
 
-    raw, controller, root, summary, histories, timeline, exit_ns = fixture()
+    def alter(kind, data):
+        if kind == 'metadata':
+            data['started_at'] = journal_start
+
+    raw, controller, root, summary, histories, timeline, exit_ns = fixture(alter)
     key = str(uuid4())
     scenario = b'owned synthetic SK-5 scene'
     scenario_sha = offline.data.digest(scenario)

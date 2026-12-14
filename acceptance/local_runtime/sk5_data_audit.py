@@ -269,6 +269,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         check_time = max(leave["status"]["mtime_ns"], leave["status"]["home_sync_s"] * 10**9)
     require(check_time < exit_ns, "exit_before_leave")
     require(raw.endswith(b"\n"), "truncated_journal")
+    first_boundary = hits[0]["boundary"]["offset"]
+    require(type(first_boundary) is int, "controller_boundary")
     seen = {}
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
     previous, report = None, []
@@ -295,10 +297,16 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         if kind in ("metadata", "connected", "stopped", "coverage_closed"):
             require(kind not in seen, "duplicate_journal_marker")
             seen[kind] = x
+        # The controller waits for READY, freezes the journal, then starts replay.
+        if kind == "connected":
+            require(offset <= first_boundary, "connection_outside_boundary")
+        if offset == first_boundary:
+            require(wall <= hits[0]["started_ns"] / 1_000_000_000, "capture_after_command")
         if kind == "metadata":
-            # The journal and summary inherit this exact producer timestamp.
+            # capture_cli takes started_at before stamping the first journal row.
+            require(start == 0, "journal_metadata_order")
             started, summarized = x.get("started_at"), summary.get("started_at")
-            require(number(started) and number(summarized) and started == summarized,
+            require(number(started) and number(summarized) and started == summarized and started <= wall,
                     "capture_start_mismatch")
         if kind == "lifecycle_observation":
             require(x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
