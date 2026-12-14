@@ -8,6 +8,8 @@ ARK-41 的当前离线入口独立核验每轮完整 SK-5 实录，不再要求�
 
 `result.json` 的 `warnings` 保存原生 PID、出生和退出 FILETIME、SDK 父 PID、原始退出码、100 ns 单位的退出间隔及证据指纹。`lossless_exit_verified`、`restart_verified` 和 `normal_terminal_pass` 仍为 false。原始宿主失败回执不改写。若主动提供旧封存文件，仍须核验其一致性。`tests/test_ark41_offline.py` 与 `tests/test_sdk_exit_policy.py` 固化告警条件和拒绝边界；实际离线复算由现有[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有。
 
+进程窗口中的 PID 必须为正整数且不超过 DWORD 上界 `0xFFFFFFFF`；出生和退出 FILETIME 必须为正整数且不超过 `0xFFFFFFFFFFFFFFFF`，退出严格晚于出生。主进程、SDK 和其余已登记子进程均须满足此条件。越界值返回 `unverified_process`，不能据此授予 SDK 收尾告警。
+
 `43cbdc46`、`ee99e718` 的完整双局实录分别在 SDK 晚退 285.4073、283.4901 ms 后带警告通过；`0a9dc7e3`、`6ed3d5c4`、`5553502f`、`ae3123c0` 继续拒绝。它们是留存记录的离线复核，不是新执行，也不构成连续三次无人验收。单进程三局靶场结果独立保留，不能计入双局或三次启动。
 
 ### 12 月 13 日历史封存与重启审计

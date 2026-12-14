@@ -46,6 +46,44 @@ def test_classifies_late_without_rewriting_failure():
     assert policy.classify_tree(data, "C:/game") == "clean"
 
 
+@pytest.mark.parametrize("pid", [2**32, 2**64])
+def test_late_sdk_rejects_pid_outside_windows_dword(pid):
+    data = example()
+    data["processes"][0]["pid"] = pid
+    data["processes"][1]["parent_pid"] = pid
+    data["process_shutdown"]["abnormal_processes"][0]["pid"] = pid
+    with pytest.raises(policy.Refusal, match="unverified_process"):
+        policy.classify_tree(data, "C:/game")
+
+
+def test_late_sdk_rejects_exit_outside_windows_filetime():
+    data = example()
+    data["processes"][0]["exit_filetime"] = 2**64
+    with pytest.raises(policy.Refusal, match="unverified_process"):
+        policy.classify_tree(data, "C:/game")
+
+
+@pytest.mark.parametrize("birth,end", [(2**64, 2**64 + 1), (10, 2**64)])
+def test_process_window_rejects_ordered_but_overflowing_filetimes(birth, end):
+    proc = process(policy.SDK, 2, 1, birth, end)
+    with pytest.raises(policy.Refusal, match="unverified_process"):
+        policy.valid_window(proc, policy.PureWindowsPath("C:/game"), policy.SDK)
+
+
+@pytest.mark.parametrize("field", ["pid", "birth_filetime", "exit_filetime"])
+@pytest.mark.parametrize("value", [0, -1, True, None, "20", 20.0])
+def test_process_window_keeps_strict_native_integer_types(field, value):
+    proc = process(policy.SDK, 2, 1, 10, 110)
+    proc[field] = value
+    with pytest.raises(policy.Refusal, match="unverified_process"):
+        policy.valid_window(proc, policy.PureWindowsPath("C:/game"), policy.SDK)
+
+
+def test_process_window_accepts_native_type_upper_bounds():
+    proc = process(policy.SDK, 2**32 - 1, 1, 2**64 - 2, 2**64 - 1)
+    policy.valid_window(proc, policy.PureWindowsPath("C:/game"), policy.SDK)
+
+
 @pytest.mark.parametrize("change", [
     lambda t: t["processes"][0].update(exit_filetime=100),
     lambda t: t["processes"][0].update(exit_filetime=99),

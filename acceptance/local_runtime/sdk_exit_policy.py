@@ -127,9 +127,10 @@ def birth_matches(record, root):
 
 def valid_window(proc, folder, name):
     require(proc["in_copy"] is True and proc["image_source"] == "native_handle"
-            and PureWindowsPath(proc["image"]) == folder / name and integer(proc["pid"])
+            and PureWindowsPath(proc["image"]) == folder / name and process_identity(proc) is not None
             and integer(proc["birth_filetime"]) and integer(proc["exit_filetime"])
-            and proc["exit_filetime"] > proc["birth_filetime"], "unverified_process")
+            and proc["birth_filetime"] < proc["exit_filetime"] <= 0xFFFFFFFFFFFFFFFF,
+            "unverified_process")
 
 
 def classify_tree(host, game_folder):

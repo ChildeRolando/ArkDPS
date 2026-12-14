@@ -1008,7 +1008,7 @@
     }
   },
   "review_repair_results_status": "Historical review of 977d2eb: whole-run refusals retained; inception reporting and startup binding are superseded by review_repair_round3. Original failures and seals remain unchanged.",
-  "latest_review_repair": "sdk_shutdown_warning_integration",
+  "latest_review_repair": "review_repair_r26",
   "review_repair_round3": {
     "reviewed_head": "977d2ebf215d1b527cb04b4bfa72bcc30d9744c7",
     "implementation_head": "d937af45d58bcb0de4f8ad4323adf2bbfd00f9f7",
@@ -4398,5 +4398,170 @@
       "The separate single-process three-round range result is not included in this two-round audit.",
       "Startup stalls and SDK root cause remain unresolved; original host failures are retained."
     ]
+  },
+  "review_repair_r26": {
+    "date": "2026-12-15",
+    "scope": "offline_review_of_retained_records",
+    "baseline": "93ac381b67a2102615dc5b8b91d07fffab7f68a2",
+    "synchronized_main": "dd65f3cf5fcb90e08fe737f6cc50d321e18b2e07",
+    "merge_commit": "97ae98268453e03d342623ea683ea7888412f437",
+    "merge_tree": "34f5a437a4c85293b89b528675a2d12c850cd232",
+    "invariant": "Every native process window requires a positive DWORD PID and positive unsigned 64-bit birth/exit FILETIMEs. Reuse process_identity; retain strict integer types and birth < exit. Overflow refuses unverified_process before warning qualification.",
+    "regression_owner": "tests/test_sdk_exit_policy.py",
+    "verification": {
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; no game, local game service, desktop input or elevation",
+      "red": {
+        "tests": 24,
+        "failures": 5,
+        "errors": 0,
+        "skipped": 0
+      },
+      "red_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_exit_policy.py -k \"outside_windows or process_window\"",
+      "red_exit_code": 1,
+      "focused": {
+        "tests": 71,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_exit_policy.py",
+      "regression": {
+        "tests": 1365,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_experience_insights.py tests/test_experience_service.py tests/test_no_legacy_tk.py",
+      "mutation": {
+        "tests": 24,
+        "failures": 2,
+        "errors": 0,
+        "skipped": 0
+      },
+      "mutation_note": "Inverted only the exit FILETIME upper-bound comparison in memory: two expected failures; repository source bytes untouched."
+    },
+    "ci_repair": {
+      "original_failure": "https://github.com/ChildeRolando/ArkDPS/actions/runs/49372254427/job/151947945864",
+      "baseline_command": "python -B -X utf8 tools/verify_experience.py",
+      "baseline_exit_code": 2,
+      "baseline_reason": "Candidate lacks tools/verify_experience.py called by the newer main workflow.",
+      "merge_conflicts": false,
+      "expected_merge_tree_matched": true,
+      "workflow_and_script_match_main": true,
+      "build_command": "dotnet build desktop/ArkDPS.Desktop.Tests/ArkDPS.Desktop.Tests.csproj --configuration Release --nologo",
+      "build_exit_code": 0,
+      "build_warnings": [
+        "Existing CS8604 at GameAssetPackageTests.cs:21"
+      ],
+      "repaired_command": "python -B -X utf8 tools/verify_experience.py",
+      "repaired_exit_code": 0,
+      "repaired_result": "PASS_LOOPBACK report and diagnostic feedback received and independently erased",
+      "full_windows_ci": "pending_new_head"
+    },
+    "retained": {
+      "scope": "offline_review_of_retained_records",
+      "cases": {
+        "double": {
+          "exit_code": 0,
+          "counts": {
+            "fail": 0,
+            "pass": 2,
+            "pending": 0
+          },
+          "attempts": [
+            {
+              "run_id": "43cbdc46-2b02-409c-a6fd-e604af535ce3",
+              "status": "sdk_shutdown_warning",
+              "accepted": true,
+              "reason": null,
+              "input_sha256_preserved": true,
+              "raw_outcome_preserved": true
+            },
+            {
+              "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+              "status": "sdk_shutdown_warning",
+              "accepted": true,
+              "reason": null,
+              "input_sha256_preserved": true,
+              "raw_outcome_preserved": true
+            }
+          ],
+          "result_sha256": "ef42b37fb1b65c57e637b5869d1c6043c632365517d6ea3065c8db98c1f6e912",
+          "sdk_delay_ms": [
+            285.4073,
+            283.4901
+          ]
+        },
+        "startup": {
+          "exit_code": 1,
+          "counts": {
+            "fail": 1,
+            "pass": 0,
+            "pending": 0
+          },
+          "attempts": [
+            {
+              "run_id": "0a9dc7e3-a033-4a85-aa32-d358725acccf",
+              "status": "fail",
+              "accepted": false,
+              "reason": "timed_bundle_mismatch",
+              "input_sha256_preserved": true,
+              "raw_outcome_preserved": true
+            }
+          ],
+          "result_sha256": "7feddb2c43fdc2cd6c7ac07812c4a0e15914b672c4132007572c64a72962809f",
+          "sdk_delay_ms": []
+        },
+        "incomplete": {
+          "exit_code": 1,
+          "counts": {
+            "fail": 3,
+            "pass": 0,
+            "pending": 0
+          },
+          "attempts": [
+            {
+              "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+              "status": "fail",
+              "accepted": false,
+              "reason": "source_initial_prefix_unverified",
+              "input_sha256_preserved": true,
+              "raw_outcome_preserved": true
+            },
+            {
+              "run_id": "5553502f-e81d-4bcd-b67d-f36cdb48466b",
+              "status": "fail",
+              "accepted": false,
+              "reason": "archive_coverage",
+              "input_sha256_preserved": true,
+              "raw_outcome_preserved": true
+            },
+            {
+              "run_id": "ae3123c0-c81d-47a0-ae59-7f8ea44ef40d",
+              "status": "fail",
+              "accepted": false,
+              "reason": "archive_coverage",
+              "input_sha256_preserved": true,
+              "raw_outcome_preserved": true
+            }
+          ],
+          "result_sha256": "1b4e842034fea53ad3dc5c930ff223aefa914e254ecef53df56b211fc487193d",
+          "sdk_delay_ms": []
+        }
+      },
+      "original_files_unchanged": 63,
+      "actual_client_executions": 0,
+      "consecutive_three_runs_verified": false,
+      "whole_ticket_acceptance": false
+    },
+    "limitations": [
+      "Continuous three unattended same-configuration client launches remain unverified.",
+      "No actual client, local game service or UAC was started. Loopback check used only synthetic journals.",
+      "Lossless exit, normal terminal and SDK root cause remain outside this repair."
+    ],
+    "code_sha256_normalized_lf": {
+      "acceptance/local_runtime/sdk_exit_policy.py": "5c0c551ccfdfc88111a3f323ecdd1127aa18da093d5137b14f54aabcab24c2c9",
+      "tests/test_sdk_exit_policy.py": "3e9f38a36538d47bcfb1567bd893ec09aa225c7c6712d1a95fb133121d125ebf"
+    }
   }
 }
