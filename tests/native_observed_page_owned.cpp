@@ -94,6 +94,19 @@ int main() {
     assert(ObservedPages::measured(&batch,address,bytes,1) && bytes[0]==27 && probe.reads==1);
     // Prior requests are predictions only. Guard reinstatement before
     // the new callback must survive both a query and the failed first read.
+    // A small set of aligned objects must not collapse into just a handful
+    // of candidate lists. This is a distribution check, not a uniqueness rule.
+    for(unsigned stride : {1u,4u,16u}) {
+        std::array<bool,Lane::buff_slots> occupied{};
+        unsigned used=0;
+        for(unsigned i=0;i<128;++i) {
+            const auto slot=Lane::buff_request_slot(0x10000000ULL+size*stride*i);
+            assert(slot<occupied.size());
+            if(!occupied[slot]){occupied[slot]=true;++used;}
+        }
+        assert(used>64);
+    }
+    assert(Lane::buff_request_slot(UINTPTR_MAX)<Lane::buff_slots);
     PageRequests hints{};
     RecordHeader h{};
     hints.reset_if_changed(h,1,2);hints.remember(page);

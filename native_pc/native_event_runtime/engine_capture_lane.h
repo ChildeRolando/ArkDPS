@@ -191,7 +191,14 @@ struct Lane {
     // Higher IDs may share predictions, never a validated tag or field.
     static constexpr unsigned page_request_hooks=64;
     PageRequests page_requests[2*page_request_hooks]{};
-    PageRequests buff_requests[64]{};
+    // Alignments and allocation strides can repeatedly select the same
+    // low bits. Spread the high product bits across a bounded direct table.
+    // Each slot still carries only candidate page numbers and its epoch.
+    static constexpr unsigned buff_bits=8, buff_slots=1u<<buff_bits;
+    static constexpr unsigned buff_request_slot(std::uintptr_t address) noexcept {
+        return static_cast<unsigned>(((address>>6)*0x9e3779b97f4a7c15ULL)>>(64-buff_bits));
+    }
+    PageRequests buff_requests[buff_slots]{};
 #endif
     unsigned planned_timing_phase=0;
     Snapshot snapshot{};
