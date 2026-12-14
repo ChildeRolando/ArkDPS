@@ -65,6 +65,49 @@ def test_counters_or_generic_busy_alone_do_not_show_crossing():
     assert target(ordinary(), wrapped(failure('unknown'))) is None
 
 
+@pytest.mark.parametrize('speed', [0, 1, 2])
+def test_opening_can_measure_progress_without_two_fast_samples(speed):
+    sample = dict(ordinary(), speed=speed, native_session='owner', captured_monotonic=42.)
+    cause = failure('clock')
+    cause.ordinary_retry_clock = ('owner', sample['battle_metadata']['stage_id'], 52)
+    progress = bridge._ordinary_opening_progress(sample, 42.2, wrapped(cause))
+    assert progress == pytest.approx((12, .2))
+    assert bridge._ordinary_opening_progress(sample, 42.2, wrapped(failure('clock'))) is None
+
+
+@pytest.mark.parametrize('update', [
+    dict(speed=None), dict(speed=True), dict(speed=3), dict(speed=2.), dict(paused=True),
+    dict(paused=None), dict(state=3), dict(state=2.), dict(frame=-1), dict(frame=True), dict(session=''),
+    dict(native_session=None), dict(native_session='other'), dict(observed_at=float('nan')),
+    dict(captured_monotonic=None), dict(captured_monotonic=float('nan')), dict(captured_monotonic=True),
+    dict(battle_metadata=dict(platform='android', stage_id='ordinary')),
+    dict(battle_metadata=dict(platform='native_pc', stage_id='autochess')),
+])
+def test_transition_clock_refuses_unverified_prior_sample(update):
+    sample = dict(ordinary(), speed=0, native_session='owner', captured_monotonic=42.)
+    sample.update(update)
+    cause = failure('clock')
+    cause.ordinary_retry_clock = ('owner', sample['battle_metadata']['stage_id'], 52)
+    assert bridge._ordinary_opening_progress(sample, 42.2, wrapped(cause)) is None
+
+
+@pytest.mark.parametrize('at,opening', [
+    (42.2, None), (42.2, ()), (42.2, ('owner',)), (42.2, ('owner', 'ordinary', True)),
+    (42.2, ('owner', 'different', 52)), (42.2, ('foreign', 'ordinary', 52)),
+    (42.2, ('owner', 'ordinary', 40)), (42.2, ('owner', 'ordinary', 39)),
+    (42.2, ('owner', 'ordinary', 50)), (42.2, ('owner', 'ordinary', 54)),
+    (42.19, ('owner', 'ordinary', 51)),  # plausible rate, too few frames
+    (42.1, ('owner', 'ordinary', 46)), (42., ('owner', 'ordinary', 52)),
+    (44.5, ('owner', 'ordinary', 190)), (float('nan'), ('owner', 'ordinary', 52)),
+])
+def test_transition_clock_refuses_slow_short_stale_and_foreign_openings(at, opening):
+    sample = dict(ordinary(), speed=0, native_session='owner', captured_monotonic=42.,
+                  battle_metadata=dict(platform='native_pc', stage_id='ordinary'))
+    cause = failure('clock')
+    cause.ordinary_retry_clock = opening
+    assert bridge._ordinary_opening_progress(sample, at, wrapped(cause)) is None
+
+
 @pytest.mark.parametrize('window', [dict(clock=1), dict(attempts=1, clock=True), dict(attempts=2, clock=2)])
 def test_clock_hint_requires_one_real_guard_rejection(window):
     error = failure('clock')
@@ -164,9 +207,10 @@ def test_timer_error_falls_back_to_the_stop_event(monkeypatch):
 @pytest.mark.parametrize('stage,spacing', [
     ('ordinary_opening', 1.25 / 60), ('clock', 1.5 / 60), ('guarded_events', (1 + 2 / 3) / 60),
 ])
+@pytest.mark.parametrize('speeds', [(2, 2), (0, 2), (0, 0)])
 @pytest.mark.parametrize('read_cost,oversleep', [(.011, 0.), (.018, .00125), (.011, .050)])
 def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkeypatch, stage, spacing,
-                                                               read_cost, oversleep):
+                                                               read_cost, oversleep, speeds):
     import json
 
     from pathlib import Path
@@ -198,7 +242,7 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
             return dict(status='sample_retry', reason='frame_or_lifecycle_changed',
                         diagnostic=dict(native_window=dict(clock=1, attempts=1)))
         report = sample(**kwargs)
-        report['sample'].update(speed_level=2, paused=False)
+        report['sample'].update(speed_level=speeds[attempt-1] if attempt <= 2 else 2, paused=False)
         if attempt >= 3 and report['sample'].get('actor_rows'):
             report['sample']['actor_rows'][0].update(damage=100., physical=100.)
             report['sample']['total_damage'] = 100.
@@ -233,6 +277,9 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     def factory(worker, clock, starts, sessions):
         worker.set_debug_mode(True)
         worker.set_performance_diagnostics(True)
+        # The new opening advanced 30 frames from the previous sample in .5 s,
+        # even when the last published speed was still in slow motion.
+        monkeypatch.setattr(bridge.time, 'monotonic', lambda: 11.)
         # Use the same simulated perf counter for request and worker clocks.
         monkeypatch.setattr(native_hook_source, 'time', SimpleNamespace(
             **dict(vars(native_hook_source.time), perf_counter=lambda: clock.perf)))
@@ -289,6 +336,11 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     assert attempts[-2]['previous'] == attempts[-1]['previous']
     assert attempts[0]['retry_wait'] is None and attempts[-1]['retry_wait'] is None
     wait = attempts[-2]['retry_wait']
+    assert all(t['scope'] == 'ordinary_active' for t in traces)
+    if speeds == (2, 2):
+        assert 'opening_frames' not in wait and 'opening_seconds' not in wait
+    else:
+        assert (wait['opening_frames'], wait['opening_seconds']) == (30, .5)
     assert wait['target'] == pytest.approx(starts[2] + spacing)
     assert wait['due'] == pytest.approx(starts[2] + due)
     assert wait['woke'] >= wait['start'] >= attempts[-2]['finish']
@@ -327,6 +379,14 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     # the offline auditor binds all attempts to the unmodified desktop log.
     tool = Path(__file__).resolve().parents[1] / 'tools/audit_ordinary_refresh.py'
     report = run_path(str(tool))['audit'](tmp_path / 'state' / 'captures')
+    if speeds != (2, 2):
+        assert report['issues']['incomplete_run'] == 1 and report['fresh_within_2s'] is None
+        edge = 'into_double' if speeds[1] == 0 else 'first_double_pair'
+        detail = report['speed_changes'][edge]
+        assert detail['wait_trace_pairs'] == detail['pairs'] == 1
+        assert detail['waits']['paced']['opening_hints'] == 1
+        assert detail['waits']['paced']['outcomes'] == {('expired_at_wake' if oversleep >= .04 else 'admitted'): 1}
+        return
     assert report['issues'] == {'incomplete_run': 1}
     assert report['fresh_within_2s'] is None
     detail = report['double_speed']

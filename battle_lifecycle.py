@@ -1047,6 +1047,13 @@ class BattleFeed:
             return mark
         return None
 
+    @staticmethod
+    def _note_ordinary_clock(error, mark):
+        # Only the fresh mark accepted by _ordinary_opening for this published
+        # owner. No snapshot, reusable opening, address or event cursor escapes.
+        if mark is not None:
+            error.ordinary_retry_clock = (mark['native_session'], mark['native_stage_id'], mark['frame'])
+
     def _guarded_opening_owner(self, collector, observer, mark, capture, previous):
         # A rejected independent clock owns no sample and no closing request.
         # Never carry it over a change to the published stream or its scope.
@@ -1356,6 +1363,7 @@ class BattleFeed:
                 if ordinary_mark is None:
                     raise
                 observer.cancel_sampling_confirmation()
+                self._note_ordinary_clock(exc, ordinary_mark)
                 raise CaptureRetry(str(exc)) from exc
             except NativeClockBusy as exc:
                 # Both boundaries failed before any observation was consumed. Keep
@@ -1363,6 +1371,7 @@ class BattleFeed:
                 # transport error from the worker's conservative retry classifier.
                 if opening is not None and opening[1] is not None:
                     raise exc from opening[1]
+                self._note_ordinary_clock(exc, ordinary_mark)
                 if (acquire_opening and not continuing and identity_mark is not None
                         and event_sequence_limit is None and observer is published_observer
                         and self.generation == published_generation):
@@ -1471,6 +1480,10 @@ class BattleFeed:
             capture = published_capture if published_generation == self.generation else None
             sample, roster, events = self._read_pair(collector, before, observer, opening, capture=capture)
             check_limit(events)
+        except CaptureRetry as exc:
+            if isinstance(exc.__cause__, BarrierBusy) and self.identity == identity and not stage_changed:
+                self._note_ordinary_clock(exc.__cause__, ordinary_mark)
+            raise
         except FrameMismatch:
             after = self.current_lifecycle
             exit_metadata = (after.get('metadata') or {}) if after else {}

@@ -53,7 +53,7 @@ def _records(directory, manifest):
         manifest['parts'][path.name] = digest.hexdigest()
 
 
-def _inspect_waits(trace, waits):
+def _inspect_waits(trace, waits, left, right):
     """Record the wait even when no fresh RPC follows it."""
     for pos, row in enumerate(trace):
         if 'retry_wait' not in row:  # Version 1 has only per-mark timings.
@@ -69,6 +69,24 @@ def _inspect_waits(trace, waits):
         target = wait['target']
         if target is not None:
             _check(row['start'] < _number(target) < row['burst'] + .040, 'retry target outside burst')
+        if 'opening_frames' in wait or 'opening_seconds' in wait:
+            elapsed = _number(wait.get('opening_seconds'))
+            delta = wait.get('opening_frames')
+            _check(target is not None and type(delta) is int and delta >= 12 and 0 < elapsed <= 2.
+                   and 55 * elapsed <= delta <= 65 * elapsed, 'invalid opening clock progress')
+            _check(type(left['frame']) is int and type(right['frame']) is int
+                   and 0 <= left['frame'] < left['frame'] + delta <= right['frame']
+                   and elapsed <= right['clock'] - left['clock'] + 1e-6,
+                   'opening clock outside accepted samples')
+            phase = row.get('stage')
+            if row['outcome'] == 'native_clock_busy' and (row.get('native_window') or {}).get('clock') == 1:
+                ticks = 1.5
+            elif row['outcome'] == 'event_barrier_busy' and phase in ('ordinary_opening', 'guarded_events'):
+                ticks = 1.25 if phase == 'ordinary_opening' else 1 + 2/3
+            else:
+                raise ValueError('opening progress without crossing')
+            _check(abs(target - min(row['burst'] + .038, row['start'] + ticks / 60)) <= 1e-6,
+                   'wrong opening clock target')
         _check(row['finish'] <= start <= woke <= following['start'] and
                abs(due - max(start + .005, target or 0)) <= 1e-6, 'invalid retry deadline')
         check = wait['checked']
@@ -93,6 +111,7 @@ def _inspect_waits(trace, waits):
 
 def _summarize_waits(rows):
     return dict(count=len(rows), outcomes=Counter(k for k, _ in rows),
+                opening_hints=sum('opening_frames' in r for _, r in rows),
                 scheduled_ms=_describe(1000 * (r['due'] - r['start']) for _, r in rows),
                 wake_minus_due_ms=_describe(1000 * (r['woke'] - r['due']) for _, r in rows),
                 check_after_wake_ms=_describe(1000 * (r['checked'] - r['woke'])
@@ -118,7 +137,7 @@ def _details(pairs, attempts):
         trace = attempts[sample['sequence']]
         if [a['outcome'] == 'sample' for a in trace] != [False] * (len(trace) - 1) + [True]:
             continue
-        _inspect_waits(trace, waits)
+        _inspect_waits(trace, waits, sample, following)
         if all('retry_wait' in row for row in trace):
             wait_traces += 1
             offered += sum(row['offered_opening'] for row in trace)
@@ -191,10 +210,35 @@ def _details(pairs, attempts):
                 fresh_to_confirm_ms=_describe(spans), rejected_clock_window_ms=_describe(clocks))
 
 
+def _speed_changes(pairs, attempts, traced, issues):
+    """Keep both edges of a transition separate from established double speed."""
+    groups = {'into_double': [], 'first_double_pair': [], 'following_double': []}
+    for i, (x, y) in enumerate(pairs):
+        if not y['double']:
+            continue
+        if x['slow']:
+            groups['into_double'].append((x, y))
+        elif x['double']:
+            first = i > 0 and pairs[i-1][0]['slow']
+            groups['first_double_pair' if first else 'following_double'].append((x, y))
+    result = dict(active_trace=traced)
+    for key, subset in groups.items():
+        detail = _details(subset, attempts)
+        detail['observed_ms'] = _describe(1000 * (y['at'] - x['at']) for x, y in subset)
+        detail['over_one_second'] = [y['sequence'] for x, y in subset if y['at'] - x['at'] > 1]
+        if traced and (detail['wait_trace_pairs'] != len(subset) or detail['trace_pairs'] != len(subset)
+                       or detail['missing_final_confirm'] or detail['marks'] != detail['named_marks']
+                       or any(w['outcomes']['interrupted'] for w in (detail['waits'] or {}).values())):
+            issues['incomplete_transition_evidence'] += 1
+        result[key] = detail
+    return result
+
+
 def analyze(records):
     samples, attempts, marks = [], defaultdict(list), []
     health, issues = Counter(), Counter()
     last_attempt = last_request = -1
+    scopes = set()
     observed = None
     ended = archived = stopped = False
     for kind, data in records:
@@ -208,9 +252,16 @@ def analyze(records):
             version = data['version']
             _check(type(version) is int and version in (1, 2) and 1 <= len(data['attempts']) <= 8,
                    'unsupported trace')
+            scope = data.get('scope')
+            _check(scope is None or (version == 2 and scope == 'ordinary_active'), 'unexpected attempt scope')
+            scopes.add(scope)
+            _check(len(scopes) == 1, 'mixed attempt scope')
             if data['dropped'] != 0:
                 issues['dropped_attempts'] += 1
             for row in data['attempts']:
+                wait = row.get('retry_wait')
+                if wait and ('opening_frames' in wait or 'opening_seconds' in wait):
+                    _check(scope == 'ordinary_active', 'opening progress needs active trace')
                 _check(('retry_wait' in row) == (version == 2) and
                        (version == 1 or type(row['offered_opening']) is bool), 'incomplete wait evidence')
                 _check(_number(row['start']) >= last_attempt, 'overlapping attempt trace')
@@ -235,8 +286,10 @@ def analyze(records):
                 if not marks:
                     issues['missing_marks'] += 1
             batch = ((data.get('events') or {}).get('drain') or {}).get('events')
-            samples.append(dict(sequence=data['sequence'], at=at, clock=clock, marks=marks,
+            samples.append(dict(sequence=data['sequence'], at=at, clock=clock, marks=marks, frame=sample.get('frame'),
                                 events=len(batch) if type(batch) is list else None,
+                                slow=type(sample['speed']) is int and sample['speed'] in (0, 1)
+                                     and sample['state'] == 2 and sample['paused'] is False,
                                 double=sample['speed'] == 2 and sample['state'] == 2 and sample['paused'] is False))
             marks = []
         elif kind == 'lifecycle_observation' and data['kind'] == 'end' and observed:
@@ -257,6 +310,7 @@ def analyze(records):
     start = next((s['at'] for s in samples if s['double'] and s['at'] >= samples[-1]['at'] - 45), None)
     tail = [(x, y) for x, y in pairs if start is not None and x['at'] >= start]
     detail = _details(double, attempts)
+    changes = _speed_changes(pairs, attempts, 'ordinary_active' in scopes, issues)
     if not double or not tail:
         issues['insufficient_speed_coverage'] += 1
     if detail['waits'] and (detail['wait_trace_pairs'] != len(double) or
@@ -271,6 +325,7 @@ def analyze(records):
                  for label, subset in [('all', pairs), ('double', double), ('tail', tail)]}
     over = [y['sequence'] for x, y in pairs if y['clock'] - x['clock'] > 2]
     return dict(stage=observed[3], samples=len(samples), double_speed=detail, observed_interval_ms=intervals,
+                speed_changes=changes,
                 captured_interval_ms=_describe(1000 * (y['clock'] - x['clock']) for x, y in pairs),
                 captured_over_2s=over, health=health, issues=issues, complete=not issues,
                 fresh_within_2s=None if issues else not (over or health['stale'] or health['still_stale']),

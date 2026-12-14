@@ -65,6 +65,74 @@ def test_wake_and_next_attempt_are_different_clocks():
     assert detail['wake_minus_due_ms']['p95'] == 1  # Existing per-mark measure.
 
 
+def transition():
+    rows = with_wakes()
+    rows[0] = sample(1, 1, 0)
+    rows[0][1]['sample']['frame'] = 40
+    rows[6][1]['sample']['frame'] = 67
+    rows[7][1]['scope'] = 'ordinary_active'
+    rows[7][1]['attempts'][0]['retry_wait'].update(opening_frames=12, opening_seconds=.2)
+    rows[8:8] = [mark(1.65, 'fresh'), mark(1.66, 'confirm'), sample(3, 1.67),
+                 ('native_sample_attempts', dict(version=2, dropped=0, scope='ordinary_active', attempts=[
+                     dict(burst=1.65, start=1.65, finish=1.68, attempt=1, previous=2, outcome='sample',
+                          offered_opening=False, retry_wait=None)]))]
+    return rows
+
+
+def test_both_sides_of_a_speed_change_have_their_own_attempts():
+    data = analyze(transition())
+    changes = data['speed_changes']
+    assert data['complete'] and data['fresh_within_2s'] and changes['active_trace']
+    assert changes['into_double']['waits']['paced']['opening_hints'] == 1
+    assert changes['into_double']['marks'] == 5 and changes['into_double']['failed_bursts'] == 1
+    assert changes['first_double_pair']['marks'] == data['double_speed']['marks'] == 2
+    assert changes['following_double']['pairs'] == 0
+    assert changes['into_double']['observed_ms']['maximum'] == pytest.approx(451)
+
+
+def test_missing_switch_trace_is_not_ignored_when_fast_pairs_are_complete():
+    rows = transition()
+    rows.pop(7)
+    report = analyze(rows)
+    assert not report['complete'] and report['issues'] == {'incomplete_transition_evidence': 1}
+    assert report['double_speed']['trace_pairs'] == 1 and report['fresh_within_2s'] is None
+
+
+@pytest.mark.parametrize('change', [dict(opening_frames=True), dict(opening_seconds=0),
+                                    dict(opening_frames=14), dict(opening_seconds=.25),
+                                    dict(opening_seconds=.19, opening_frames=11),
+                                    dict(opening_seconds=.05, opening_frames=3),
+                                    dict(opening_seconds=3., opening_frames=180), dict(opening_seconds=None)])
+def test_invalid_speed_change_evidence(change):
+    rows = transition()
+    rows[7][1]['attempts'][0]['retry_wait'].update(change)
+    with pytest.raises(ValueError):
+        analyze(rows)
+
+
+@pytest.mark.parametrize('fault', ['frame', 'time', 'outcome', 'target'])
+def test_plausible_opening_must_fit_in_the_actual_interval(fault):
+    rows = transition()
+    first = rows[7][1]['attempts'][0]
+    if fault == 'frame':
+        rows[6][1]['sample']['frame'] = 51
+    elif fault == 'time':
+        rows[6][1]['sample']['captured_monotonic'] = 1.19
+    elif fault == 'outcome':
+        first['native_window']['clock'] = 0
+    else:
+        first.update(outcome='event_barrier_busy', stage='ordinary_opening')
+    with pytest.raises(ValueError, match='opening'):
+        analyze(rows)
+
+
+def test_cannot_combine_legacy_trace_with_expanded_coverage():
+    rows = transition()
+    del rows[7][1]['scope']
+    with pytest.raises(ValueError):
+        analyze(rows)
+
+
 @pytest.mark.parametrize('start,woke,checked,outcome', [
     (1.237, 1.245, 1.246, 'due_after_budget'),
     (1.211, 1.243, 1.244, 'expired_at_wake'),

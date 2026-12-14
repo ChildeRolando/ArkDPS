@@ -104,8 +104,10 @@ def event_label(status, error=None):
     return labels.get(status, '等待事件能力诊断') + (f'（{error}）' if error else '')
 
 
-def _ordinary_clock_point(sample):
-    if (not isinstance(sample, dict) or sample.get('state') != 2 or sample.get('speed') != 2
+def _ordinary_clock_point(sample, *, include_transitions=False):
+    if (not isinstance(sample, dict) or type(sample.get('state')) is not int or sample['state'] != 2
+            or type(sample.get('speed')) is not int
+            or sample['speed'] not in ((0, 1, 2) if include_transitions else (2,))
             or sample.get('paused') is not False):
         return None
     metadata = sample.get('battle_metadata')
@@ -114,7 +116,8 @@ def _ordinary_clock_point(sample):
             or metadata.get('platform') != 'native_pc'):
         return None
     session, frame, when = sample.get('session'), sample.get('frame'), sample.get('observed_at')
-    if not isinstance(session, str) or not session or type(frame) is not int or type(when) not in (int, float):
+    if (not isinstance(session, str) or not session or type(frame) is not int or frame < 0
+            or type(when) not in (int, float) or not math.isfinite(when)):
         return None
     return session, stage, frame, when
 
@@ -127,13 +130,45 @@ def _ordinary_retry_target(previous, current, error):
     A later crossing in the read means the opening was earlier in that tick.
     Aim progressively further into the next tick to avoid the same collision.
     """
-    # At slower effective logic rates, these offsets can increase collisions.
-    # Only use two consecutive accepted points of the same ordinary battle.
+    # Prefer two consecutive accepted points of the same ordinary battle.
     if previous is None or current is None or previous[:2] != current[:2]:
         return None
     elapsed = current[3] - previous[3]
     if not (elapsed > 0 and 55 <= (current[2] - previous[2]) / elapsed <= 65):
         return None
+    return _ordinary_crossing_delay(error)
+
+
+def _ordinary_opening_progress(sample, started, error):
+    """Use measured progress while waiting for the first two fast samples.
+
+    A fresh, scope-checked event mark precedes the rejected independent
+    observation. Its clock can guide spacing, never acceptance. Compare it
+    with the last accepted sample on the worker's monotonic clock. Avoid
+    inferring a rate from the few milliseconds between retries.
+    """
+    opening = getattr(error.__cause__, 'ordinary_retry_clock', None)
+    if type(opening) is not tuple or len(opening) != 3:
+        return None
+    point = _ordinary_clock_point(sample, include_transitions=True)
+    session, stage, frame = opening
+    if (point is None or not isinstance(session, str) or not session
+            or sample.get('native_session') != session or point[1] != stage or type(frame) is not int):
+        return None
+    anchor = sample.get('captured_monotonic')
+    if type(anchor) not in (int, float) or not math.isfinite(anchor):
+        return None
+    elapsed = started - anchor
+    delta = frame - point[2]
+    # Require one full refresh period of frame progress. A single coarse
+    # monotonic tick can otherwise make a short, slower interval look fast.
+    if not (delta >= COLLECTION_PERIOD * 60 and 0 < elapsed <= CAPTURE_STALE_SECONDS
+            and 55 * elapsed <= delta <= 65 * elapsed):
+        return None
+    return delta, elapsed
+
+
+def _ordinary_crossing_delay(error):
     tick = 1 / 60
     cause = error.__cause__
     if isinstance(cause, NativeClockBusy) and cause.__cause__ is None:
@@ -2753,6 +2788,7 @@ class CollectionWorker:
                     if pending_attempts:
                         try:
                             journal.write('native_sample_attempts', dict(version=2,
+                                scope='ordinary_active',
                                 attempts=list(pending_attempts), dropped=dropped_attempts))
                         except Exception:
                             pass  # Never fail delivery on optional timing evidence.
@@ -2848,7 +2884,7 @@ class CollectionWorker:
                         previous_wait, wait_trace, rejected_attempt = wait_trace, None, None
                         next_live_read = None
                         clock_retry_delay = None
-                        retry_at = None
+                        retry_at = opening_progress = None
                         try:
                             revision, config, enabled = self._next_request()
                         except queue.Empty:
@@ -3059,11 +3095,12 @@ class CollectionWorker:
                                 clock_burst = None
                             started = time.monotonic()
                             sampling_observation = None
-                            clock_point = (_ordinary_clock_point(getattr(sessions, 'latest_sample', None))
-                                           if clock_retry and native_clock_owner is not None else None)
+                            anchor = (getattr(sessions, 'latest_sample', None)
+                                      if clock_retry and native_clock_owner is not None else None)
+                            clock_point = _ordinary_clock_point(anchor)
                             offered_opening = False
-                            trace_attempt = (clock_point is not None and self.debug_mode
-                                             and self._performance_enabled.is_set())
+                            trace_attempt = (self.debug_mode and self._performance_enabled.is_set()
+                                             and _ordinary_clock_point(anchor, include_transitions=True) is not None)
                             try:
                                 # Reuse only the successful opening on the next
                                 # scheduled attempt. The ordinary 200 ms backoff,
@@ -3131,6 +3168,10 @@ class CollectionWorker:
                                         if (native_clock_owner is not None and lifecycle == 'playing'
                                                 and sys.platform == 'win32' and sys.version_info >= (3, 11)):
                                             target = _ordinary_retry_target(prior_clock_point, clock_point, exc)
+                                            if target is None and getattr(sessions, 'latest_sample', None) is anchor:
+                                                opening_progress = _ordinary_opening_progress(anchor, started, exc)
+                                                if opening_progress is not None:
+                                                    target = _ordinary_crossing_delay(exc)
                                             if target is not None:
                                                 # Leave 2 ms for wake-up jitter. The existing owner and
                                                 # deadline checks after waking remain authoritative.
@@ -3234,6 +3275,8 @@ class CollectionWorker:
                                 # not an independently verified one-shot native
                                 # input. Unknown/failed transport stays fatal.
                                 usable = preserve_source
+                            finally:
+                                anchor = None  # Do not retain a previous battle while disconnected.
                             if clock_retry_delay is None:
                                 clock_burst = None
                             if usable:
@@ -3297,6 +3340,8 @@ class CollectionWorker:
                             wait_trace = rejected_attempt['retry_wait'] = dict(
                                 start=now_perf, target=retry_at, due=now_perf + delay,
                                 woke=time.perf_counter(), checked=None)
+                            if retry_at is not None and opening_progress is not None:
+                                wait_trace['opening_frames'], wait_trace['opening_seconds'] = opening_progress
                 finally:
                     # Session shutdown writes final audit records; keep its sink open.
                     # A transient cleanup failure gets one retry before the sink closes.
