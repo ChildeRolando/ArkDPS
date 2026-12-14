@@ -170,6 +170,17 @@ def classify_tree(host, game_folder):
                 child["birth_filetime"] < other["birth_filetime"] < other["exit_filetime"]
                 <= child["exit_filetime"] and other["exit_code_hex"] == ZERO, "other_child_failure")
         ids.add(other["pid"])
+    # The pinned host records both forms via FromFileTimeUtc(...).ToString('o').
+    # Check them before trusting the order, preserving all seven fractional digits.
+    for proc in (root, *children):
+        for field in ("birth", "exit"):
+            stamp = proc.get(field + "_utc")
+            require(isinstance(stamp, str), "inconsistent_process_utc")
+            try:
+                ticks = utc_ticks(stamp)
+            except (ValueError, OverflowError):
+                raise Refusal("inconsistent_process_utc") from None
+            require(ticks == proc[field + "_filetime"], "inconsistent_process_utc")
     bad = shut["abnormal_processes"]
     if child["exit_code_hex"] == ZERO:
         require(shut["status"] == "clean_exit" and shut["lossless_exit_verified"] is True and bad == [],

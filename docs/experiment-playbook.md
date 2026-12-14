@@ -252,7 +252,7 @@ python -B -X utf8 -m acceptance.prepare_ark41 --inputs <新候选输入目录> -
 
 该配置生成新的 A/B 布局和空采集输出，继续记录 `execution_ready=false`、`runtime_ready=false`、`coexistence_go=false`。后续仅增加准备配置与证据的提交不改变包内运行代码身份。此候选尚无真实整轮或无人三连证据；默认留存复核仍只接受原 rc.58，原始超时与缺证拒绝保持有效。包、DLL、构建清单和逐文件摘要由现有[离线证据索引](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `next_battle_candidate` 记录。
 
-只读复核新候选时，在复核请求 JSON 顶层显式填写 `"profile": "ark41-next-battle"`，并用 `--prepared` 指向该候选的独立准备目录。复核按固定清单核对每轮留存的包、提交、场景和归档。新候选须正常退出，不能沿用旧 SDK 告警例外。刚好提交三轮且均通过时，`retained_order` 另查预约是否连续、时间是否重叠、配置是否一致及服务会话是否独立。各库内的 UID 可能相同，不能单凭 UID 比较跨库身份。离线复核不启动客户端，无法证明全程无人输入，不能用于整票验收。
+只读复核新候选时，在复核请求 JSON 顶层显式填写 `"profile": "ark41-next-battle"`，并用 `--prepared` 指向该候选的独立准备目录。复核按固定清单核对每轮留存的包、提交、场景和归档。退出判定适用现行[限定 SDK 收尾告警规则](native-pc-player-test-guide.md#12-月-15-日补充--本机测试台的-sdk-退出告警)：完整数据及回收均通过，且同树 SDK 明确晚退时，才可带警告通过。刚好提交三轮且均通过时，`retained_order` 另查预约是否连续、时间是否重叠、配置是否一致及服务会话是否独立。各库内的 UID 可能相同，不能单凭 UID 比较跨库身份。离线复核不启动客户端，无法证明全程无人输入，不能用于整票验收。
 
 控制器摘要只适用于计划中实际启动的入口。留存计划的 `coexistence.entry` 必须为冻结的 `collector/acceptance/local_runtime/coexistence.py`，核验该文件的摘要；缺失、替换入口或路径重定向均拒绝。匹配候选的控制器身份须独立冻结，不能从请求中的摘要或当前工作树推定。
 

@@ -4563,5 +4563,300 @@
       "acceptance/local_runtime/sdk_exit_policy.py": "5c0c551ccfdfc88111a3f323ecdd1127aa18da093d5137b14f54aabcab24c2c9",
       "tests/test_sdk_exit_policy.py": "3e9f38a36538d47bcfb1567bd893ec09aa225c7c6712d1a95fb133121d125ebf"
     }
+  },
+  "review_repair_r27": {
+    "date": "2026-12-15",
+    "scope": "offline_review_of_retained_records",
+    "baseline": "023b34fff48f8840b2f9c04d9ccc74df42b9ee2b",
+    "findings_addressed": [
+      "R27",
+      "R28"
+    ],
+    "handoff_patch_sha256": "4e262fdb5c4c12992ba1e34ec9d1d2d05dd06f6ce6e1afbff5d7ab5133c036dd",
+    "invariant": "Before classifying the tree, every root, SDK and registered child birth/exit UTC must match its native FILETIME exactly at 100 ns precision. Missing, invalid or contradictory UTC refuses inconsistent_process_utc without a warning. Native bounds and strictly late SDK exit remain required.",
+    "regression_owner": "tests/test_sdk_exit_policy.py",
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": "offline UTC negatives now refused; no new live acceptance"
+    },
+    "documentation_owners": [
+      "docs/native-pc-player-test-guide.md",
+      "docs/experiment-playbook.md"
+    ],
+    "verification": {
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; no client, local game service, desktop input or elevation",
+      "red": {
+        "tests": 23,
+        "failures": 22,
+        "errors": 0,
+        "skipped": 0
+      },
+      "red_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_exit_policy.py -k \"sdk_exit_utc or host_time_pairs\" --junitxml=../.agent_context/r27-20261215/red.xml",
+      "red_exit_code": 1,
+      "regression": {
+        "tests": 1278,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py --junitxml=../.agent_context/r27-20261215/regression.xml",
+      "regression_exit_code": 0,
+      "utc_recheck_command": "python -B -X utf8 utc_recheck.py before / after (supervisor-supplied read-only script, invoked from the checkout root)",
+      "utc_recheck_exit_codes": {
+        "before": 0,
+        "after": 0
+      },
+      "utc_recheck_scope": "Only in-memory derived negatives; original process receipts are unchanged.",
+      "original_receipt_sha256": {
+        "host-bootstrap.json": "ad75802ee89c8e13680e6b260ec297e744d95d52893149dfbd0146f63867e225",
+        "host-process-check.json": "69bb0e58773bc7d5e98ae6dc05ff8540fe293bc323808dccc99fe28cf15031e8",
+        "sdk-route-summary.json": "1ec7de6e098a13818644e9833b2c292c369ead0b31747feb00a93b312a3febf2"
+      },
+      "utc_before": [
+        {
+          "case": "saved",
+          "native_delta": 2854073,
+          "utc_delta": 2854073,
+          "status": "sdk_shutdown_warning",
+          "reason": null,
+          "intact": true,
+          "exit_code": 0,
+          "warnings": 1
+        },
+        {
+          "case": "same_tick",
+          "native_delta": 2854073,
+          "utc_delta": 0,
+          "status": "sdk_shutdown_warning",
+          "reason": null,
+          "intact": true,
+          "exit_code": 0,
+          "warnings": 1
+        },
+        {
+          "case": "reversed_utc",
+          "native_delta": 2854073,
+          "utc_delta": -1,
+          "status": "sdk_shutdown_warning",
+          "reason": null,
+          "intact": true,
+          "exit_code": 0,
+          "warnings": 1
+        },
+        {
+          "case": "one_tick_shift",
+          "native_delta": 2854074,
+          "utc_delta": 2854073,
+          "status": "sdk_shutdown_warning",
+          "reason": null,
+          "intact": true,
+          "exit_code": 0,
+          "warnings": 1
+        },
+        {
+          "case": "equal_filetime",
+          "native_delta": 0,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "different_or_early_sdk_failure",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "same_in_both",
+          "native_delta": 0,
+          "utc_delta": 0,
+          "status": "fail",
+          "reason": "different_or_early_sdk_failure",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "reversed_filetime",
+          "native_delta": -1,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "different_or_early_sdk_failure",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        }
+      ],
+      "utc_after": [
+        {
+          "case": "saved",
+          "native_delta": 2854073,
+          "utc_delta": 2854073,
+          "status": "sdk_shutdown_warning",
+          "reason": null,
+          "intact": true,
+          "exit_code": 0,
+          "warnings": 1
+        },
+        {
+          "case": "same_tick",
+          "native_delta": 2854073,
+          "utc_delta": 0,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "reversed_utc",
+          "native_delta": 2854073,
+          "utc_delta": -1,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "one_tick_shift",
+          "native_delta": 2854074,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "equal_filetime",
+          "native_delta": 0,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "same_in_both",
+          "native_delta": 0,
+          "utc_delta": 0,
+          "status": "fail",
+          "reason": "different_or_early_sdk_failure",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "reversed_filetime",
+          "native_delta": -1,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        }
+      ]
+    },
+    "retained": {
+      "scope": "offline_review_of_retained_records",
+      "cases": {
+        "double": {
+          "exit_code": 0,
+          "counts": {
+            "fail": 0,
+            "pass": 2,
+            "pending": 0
+          },
+          "all_result_fields_preserved_except_tool_sha256": true,
+          "attempts": [
+            {
+              "run_id": "43cbdc46-2b02-409c-a6fd-e604af535ce3",
+              "status": "sdk_shutdown_warning",
+              "accepted": true,
+              "reason": null
+            },
+            {
+              "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+              "status": "sdk_shutdown_warning",
+              "accepted": true,
+              "reason": null
+            }
+          ],
+          "result_sha256": "a924e7c200a24e275e77ce770f12dc19923eb431e8edeb10dcf689755b48c853"
+        },
+        "startup": {
+          "exit_code": 1,
+          "counts": {
+            "fail": 1,
+            "pass": 0,
+            "pending": 0
+          },
+          "all_result_fields_preserved_except_tool_sha256": true,
+          "attempts": [
+            {
+              "run_id": "0a9dc7e3-a033-4a85-aa32-d358725acccf",
+              "status": "fail",
+              "accepted": false,
+              "reason": "timed_bundle_mismatch"
+            }
+          ],
+          "result_sha256": "131a679ef364e9f0861f54d87694aca444924db109cfd90833ad0751966bfab9"
+        },
+        "incomplete": {
+          "exit_code": 1,
+          "counts": {
+            "fail": 3,
+            "pass": 0,
+            "pending": 0
+          },
+          "all_result_fields_preserved_except_tool_sha256": true,
+          "attempts": [
+            {
+              "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+              "status": "fail",
+              "accepted": false,
+              "reason": "source_initial_prefix_unverified"
+            },
+            {
+              "run_id": "5553502f-e81d-4bcd-b67d-f36cdb48466b",
+              "status": "fail",
+              "accepted": false,
+              "reason": "archive_coverage"
+            },
+            {
+              "run_id": "ae3123c0-c81d-47a0-ae59-7f8ea44ef40d",
+              "status": "fail",
+              "accepted": false,
+              "reason": "archive_coverage"
+            }
+          ],
+          "result_sha256": "1831e19fd8524e36e87a98a1995f59596a8057ac4831b93e7a00a79ab382dc22"
+        }
+      },
+      "original_files_unchanged": 87,
+      "actual_client_executions": 0,
+      "consecutive_three_runs_verified": false,
+      "whole_ticket_acceptance": false
+    },
+    "retained_command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <double|startup|incomplete.json> --prepared <the request profile's frozen preparation> --output-dir <new output>",
+    "verification_harness_correction": {
+      "initial_failure": "The first verification harness paired the rc58 incomplete request with the next-battle preparation; preflight refused the inventory mismatch, exit 1, before reading attempts.",
+      "recovery": "Selected the original preparation from each saved request result and reran in separate output directories. All six original decisions and every result field except tool_sha256 match.",
+      "initial_failure_preserved": true
+    },
+    "code_sha256_normalized_lf": {
+      "acceptance\\local_runtime\\sdk_exit_policy.py": "b9d54d5be9a67f0a85d23190dcb721a6af50c04122b08428c97e616a2d6bbee9",
+      "tests\\test_sdk_exit_policy.py": "1b957db695ac5523c15e0175fdc4810e74b90a134be2d9b5b870235fb97d6a58"
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Continuous three unattended same-configuration launches remain unverified.",
+      "Lossless exit, normal terminal, SDK root cause and startup stability are not proved by this offline repair."
+    ]
   }
 }

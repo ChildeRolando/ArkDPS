@@ -15,7 +15,7 @@ def process(name, pid, ppid, start, end, code=policy.ZERO):
 
 
 def example():
-    return dict(
+    host = dict(
         root=process(policy.GAME, 1, 9, 5, 100), forced_root_termination=False,
         window_close=dict(requested=True, status="exited"), root_only_stop="exit_confirmed",
         first_error=[], product_backup=dict(complete=True),
@@ -27,6 +27,10 @@ def example():
         unresolved_descendants={}, unregistered_descendants={},
         process_shutdown=dict(reclamation_confirmed=True, status="abnormal_exit",
             lossless_exit_verified=False, abnormal_processes=[dict(pid=2, exit_code_hex=policy.ACCESS_VIOLATION)]))
+    for proc in (host["root"], *host["processes"]):
+        for field in ("birth", "exit"):
+            proc[field + "_utc"] = f"1601-01-01T00:00:00.{proc[field + '_filetime']:07d}Z"
+    return host
 
 
 def test_classifies_late_without_rewriting_failure():
@@ -84,15 +88,40 @@ def test_process_window_accepts_native_type_upper_bounds():
     policy.valid_window(proc, policy.PureWindowsPath("C:/game"), policy.SDK)
 
 
+@pytest.mark.parametrize("ticks", [99, 100, 109, 110, 111])
+def test_sdk_exit_utc_must_match_exact_native_tick(ticks):
+    host = example()
+    host["processes"][0]["exit_utc"] = f"1601-01-01T00:00:00.{ticks:07d}Z"
+    if ticks == 110:
+        assert policy.classify_tree(host, "C:/game") == "late_sdk_only"
+    else:
+        with pytest.raises(policy.Refusal, match="inconsistent_process_utc"):
+            policy.classify_tree(host, "C:/game")
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize("field", ["birth_utc", "exit_utc"])
+@pytest.mark.parametrize("value", [None, "2026-02-30T00:00:00Z", "1601-01-01T00:00:00.0000001Z"])
+def test_host_time_pairs_are_required_for_each_process(index, field, value):
+    host = example()
+    proc = (host["root"], *host["processes"])[index]
+    if value is None:
+        del proc[field]
+    else:
+        proc[field] = value
+    with pytest.raises(policy.Refusal, match="inconsistent_process_utc"):
+        policy.classify_tree(host, "C:/game")
+
+
 @pytest.mark.parametrize("change", [
-    lambda t: t["processes"][0].update(exit_filetime=100),
-    lambda t: t["processes"][0].update(exit_filetime=99),
+    lambda t: t["processes"][0].update(exit_filetime=100, exit_utc="1601-01-01T00:00:00.0000100Z"),
+    lambda t: t["processes"][0].update(exit_filetime=99, exit_utc="1601-01-01T00:00:00.0000099Z"),
     lambda t: t["processes"][0].update(exit_code_hex="0x00000002"),
     lambda t: t["processes"][0].update(image="D:/game/" + policy.SDK),
     lambda t: t["processes"][0].update(parent_pid=7),
     lambda t: t["processes"][0].update(parent_pid=True),
     lambda t: t["processes"][1].update(exit_code_hex=policy.ACCESS_VIOLATION),
-    lambda t: t["processes"][1].update(exit_filetime=111),
+    lambda t: t["processes"][1].update(exit_filetime=111, exit_utc="1601-01-01T00:00:00.0000111Z"),
     lambda t: t["root"].update(exit_code_hex=policy.ACCESS_VIOLATION),
     lambda t: t.update(forced_root_termination=True),
     lambda t: t.update(first_error=["timeout"]),
