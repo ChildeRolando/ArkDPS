@@ -2,6 +2,15 @@
   "schema_version": 1,
   "releases": [
     {
+      "version": "1.0.0-rc.62",
+      "tag": "v1.0.0-rc.62",
+      "head": "dd65f3cf5fcb90e08fe737f6cc50d321e18b2e07",
+      "release_id": 482201090,
+      "status": "published",
+      "published_at": "2026-12-14T19:45:26Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.62"
+    },
+    {
       "version": "1.0.0-rc.61",
       "tag": "v1.0.0-rc.61",
       "head": "1d3a5fc270e5f68c764e3ec32910a26db6a70647",
