@@ -111,6 +111,23 @@ python tools/audit_frame_times.py "$run/raw/performance/fps" --pid $gamePid --bi
 对时余量重叠的间隔均全长计入，避免切断长帧。相邻阶段可能包含同一次卡顿，不可相加。
 `timeline_windows` 仍只计原阶段内完整秒窗，`padding_windows` 记录额外用来核验边界的窗数。
 
+如需按主战段和交接检查同窗情况，用游戏**实际设定**的目标帧率启动联合核算。以下示例按每秒 60 帧。
+
+```powershell
+python tools/audit_capture_budget.py "$run/raw" --frame-target-fps 60 --output "$run/budget-frames.json"
+```
+
+- `segments[].frame_times` 使用同一进程的创建时间、PID 和严格阶段边界。相邻两段之间的空档
+  另记于 `present.between_observations`，不能把空档当成任一段的主战数据。旧日志缺逐帧时间时，
+  保留独立的整秒 FPS 和回调预算。命令成功只说明报告生成成功。
+- `frame_alignment` 把完整长帧和两次计数器记录之间的区间对齐。
+  `long_intervals`、`touches_boundary`、`outside_indices` 使用本段 `long_frames` 从零起算的序号。
+  跨边界或计入时钟误差后可能跨边界的长帧不进入两组中位数。短窗没有抽样时保留空值。
+  回调预算、队列或逐帧证据不全时不作比较。
+- `ms_s` 和 `estimated_records_s` 按各通道同一时间段的记录总数和实际抽样数校准，
+  整段与最重连续约五秒分别核算。单个所见区间的计数器记录时间含通信和写日志误差，
+  同窗相关只能提示排查顺序，无法还原某帧的精确回调耗时或确定掉帧责任。
+
 ### 五组同局对照
 
 仅用于已通过安全退出、相同初态、战斗轨迹和独立观测条件复核的开发环境。

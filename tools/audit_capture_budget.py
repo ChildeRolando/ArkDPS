@@ -11,7 +11,7 @@ single-frame cost, terminal ACK, or permission to release.
 import argparse
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -430,6 +430,7 @@ class _Run:
         self.resets = []
         self.archive_gaps = defaultdict(dict)
         self.fps = defaultdict(dict)
+        self.frame_rows = None
         self.errors = []
         self.phases = []
         self.invalid = Counter()
@@ -453,6 +454,8 @@ class _Run:
         return digest.hexdigest()
 
     def ingest(self, kind, data):
+        if kind == 'game_fps' and self.frame_rows is not None:
+            self.frame_rows.append(data)
         if kind == 'game_fps' and data['status'] == 'ok' and data['source'] == 'dxgi_present':
             t, end = _utc(data['window_start_utc']), _utc(data['window_end_utc'])
             value = _uint(data['frame_count'])
@@ -611,9 +614,94 @@ class _Run:
                     archive=archive, history_writes=self.saved[battle], review=issues)
 
 
-def audit(runtime, supplements=(), run_id=None):
+def _align_present_counters(summary, segment, timings):
+    """Overlap in journal UTC only. Never assign a callback to a specific frame."""
+    if summary['coverage'] != 'complete' or segment['budget']['status'] not in ('within_budget', 'over_budget'):
+        return dict(status='insufficient_evidence')
+    if segment['budget']['missing_draw_windows'] or segment['queue']['recovery_codes'] or 'queue_reset' in segment['review']:
+        return dict(status='insufficient_evidence')
+    # Only use consecutive snapshots already checked by measure(). A short
+    # interval without draws is unknown even if a five-second span is valid.
+    points = [(t, *_snapshot(c)) for t, c in timings]
+    buckets, times = [], [p[0] for p in points]
+    for i, (left, right) in enumerate(zip(points, points[1:])):
+        result = _window(left, right)
+        counter = timings[i + 1][1]
+        buckets.append(dict(start=left[0], end=right[0], long_intervals=[], touches_boundary=[],
+                            callback_ms_s=result['ms_s'] if result and result['samples'] else None,
+                            lag_records=counter.get('captured_prefix_lag_records')))
+    # The Present clock projection has a bounded error. The response time of
+    # a native poll is NOT the exact time at which the counter was captured.
+    error = summary['max_utc_error_us'] / 1_000_000
+    outside = []
+    for index, frame in enumerate(summary['long_frames']):
+        end = _utc(frame['end_utc'])
+        begin = end - frame['ticks'] / frame['frequency']
+        lo, hi = begin - error, end + error
+        if lo < times[0] or hi > times[-1]:
+            outside.append(index)
+        for j in range(max(0, bisect_left(times, lo) - 1), min(len(buckets), bisect_left(times, hi))):
+            bucket = buckets[j]
+            if bucket['end'] <= lo:
+                continue
+            field = 'long_intervals' if bucket['start'] <= lo and hi <= bucket['end'] else 'touches_boundary'
+            bucket[field].append(index)
+    groups = {}
+    for name, impacted in (('with_long_intervals', True), ('without_long_intervals', False)):
+        # A gap intersecting the edge of a bucket cannot be a clean control.
+        values = [b['callback_ms_s'] for b in buckets if b['callback_ms_s'] is not None
+                  and not b['touches_boundary'] and bool(b['long_intervals']) == impacted]
+        groups[name] = dict(windows=len(values), median_ms_s=median(values) if values else None)
+    return dict(status='descriptive_only', buckets=buckets, outside_indices=outside, **groups)
+
+
+def _present_report(logs, segments, target_fps, skipped):
+    if not __package__ and __name__ == '__main__':
+        from audit_frame_times import audit as frames
+    else:
+        from tools.audit_frame_times import audit as frames
+
+    def period(process, start, end):
+        if end <= start:
+            return dict(coverage='incomplete', issues={'empty_observation': 1})
+        try:
+            result = frames(logs.frame_rows, *process, datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                            datetime.fromtimestamp(end, timezone.utc).isoformat(), target_fps=target_fps, bracket=True)
+        except (OverflowError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+            return dict(coverage='incomplete', issues={'malformed_timeline': 1}, detail=str(error))
+        if logs.invalid or skipped:
+            result.update(coverage='incomplete', frames=None)
+            result['issues']['unverified_journal_rows_or_parts'] = 1
+        return result
+
+    transitions = []
+    previous = {}
+    for segment in sorted(segments, key=lambda row: row['start']):
+        process = segment['process']
+        start, end = segment['start'], segment['end']
+        detail = period(process, start, end)
+        segment['frame_times'] = detail
+        timings = [(t, row['async_capture']) for t, kind, row in logs.pressure[process]
+                   if kind == 'native_performance_timing' and start <= t <= end]
+        segment['frame_alignment'] = _align_present_counters(detail, segment, timings)
+        old = previous.get(process)
+        if old and old['end'] < start:
+            transitions.append(dict(process=process, previous_generation=old['generation'],
+                                    next_generation=segment['generation'], start=old['end'], end=start,
+                                    frame_times=period(process, old['end'], start)))
+        if old is None or old['end'] <= end:
+            previous[process] = segment
+    return dict(target_fps=target_fps, between_observations=transitions,
+                scope='DXGI Present completion intervals. Gaps can overlap phase edges. '
+                      'UTC counter windows describe coincidence only, not individual frame costs or causation.')
+
+
+def audit(runtime, supplements=(), run_id=None, *, frame_target_fps=None):
     run, head, selected, skipped = _files([runtime, *supplements], run_id)
     logs = _Run()
+    if frame_target_fps is not None:
+        _require(type(frame_target_fps) is int and 1 <= frame_target_fps <= 512, 'invalid frame target')
+        logs.frame_rows = []
     hashes = {}
     for (source, name), copies in sorted(selected.items()):
         hashes[name] = logs.read(source, copies[0][0])
@@ -635,11 +723,14 @@ def audit(runtime, supplements=(), run_id=None):
         warnings.append('headerless parts excluded')
     if logs.recoveries or logs.resets:
         warnings.append('native queue recovery or reset observed, including outside combat sample windows')
-    return dict(schema=1, run_id=run, build=head, measurement='sampled_capture_only',
+    report = dict(schema=1, run_id=run, build=head, measurement='sampled_capture_only',
                 requires_independent_review=True,
                 queue_recoveries=list(logs.recoveries.values()), queue_resets=logs.resets,
                 limits=dict(mean_ms_s=MEAN_LIMIT, peak_ms_s=BURST_LIMIT, peak_span_s=BURST_SECONDS),
                 warnings=warnings, invalid_rows=logs.invalid, skipped=skipped, segments=segments, sha256=hashes)
+    if frame_target_fps is not None:
+        report['present'] = _present_report(logs, segments, frame_target_fps, skipped)
+    return report
 
 
 def main(argv=None):
@@ -647,10 +738,12 @@ def main(argv=None):
     parser.add_argument('runtime', type=Path)
     parser.add_argument('--supplement', action='append', type=Path, default=[])
     parser.add_argument('--run-id', help='required when multiple desktop runs are present')
+    parser.add_argument('--frame-target-fps', type=int,
+                        help='also align Present intervals using the configured game frame target')
     parser.add_argument('--output', type=Path, help='write JSON here instead of stdout')
     args = parser.parse_args(argv)
     try:
-        report = audit(args.runtime, args.supplement, args.run_id)
+        report = audit(args.runtime, args.supplement, args.run_id, frame_target_fps=args.frame_target_fps)
         result = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
         if args.output:
             args.output.write_text(result + '\n', encoding='utf-8')

@@ -286,6 +286,85 @@ def test_raw_journals_join_recovered_parts_and_complete_actual_windows(tmp_path,
     assert segment['review'] == ['low_fps_review', 'freshness_review']
 
 
+def present_rows(first=-2, end=8):
+    for t in range(first, end):
+        # One long frame within [2,3), one crossing from [3,4) into [4,5).
+        omitted = {2: {15, 16, 17}, 4: {0, 1}}.get(t, set())
+        offsets = [round(i * 1000 / 60) for i in range(60) if i not in omitted]
+        yield dict(**INSTANCE, source='dxgi_present', status='ok', clock_source='windows_qpc',
+                   window_start_utc=utc(t), window_end_utc=utc(t + 1), duration_ms=1000,
+                   fps=len(offsets), frame_count=len(offsets), observed_at_utc=utc(t + 3),
+                   present_timeline=dict(version=1, overflow=False, trace_id='owned', chain_epoch=1,
+                                         start_qpc=10000 + 1000*t, frequency=1000, stop_offsets=offsets,
+                                         utc_skew_us=7, clock_span_qpc=1))
+
+
+def test_optional_present_alignment_preserves_counter_audit_and_excludes_boundary_gaps(tmp_path):
+    records = list(combat())
+    for kind, row in records:
+        if kind == 'native_performance_timing' and audit._utc(row['utc']) >= 3:
+            row['async_capture']['callback_timing']['samples'][0]['sample_sum_qpc'] += 50
+    journal(tmp_path, records)
+    frames = list(present_rows())
+    frames.append(dict(frames[4], process_created_filetime=457, present_timeline=None))
+    journal(tmp_path, [('game_fps', frame) for frame in frames], fps=True)
+    legacy, = audit.audit(tmp_path)['segments']
+    assert 'frame_times' not in legacy
+    report = audit.audit(tmp_path, frame_target_fps=60)
+    segment, = report['segments']
+    assert segment['budget'] == legacy['budget'] and segment['review'] == legacy['review']
+    assert segment['frame_times']['coverage'] == 'complete'
+    assert segment['frame_times']['long_count'] == 2
+    alignment = segment['frame_alignment']
+    assert alignment['status'] == 'descriptive_only'
+    assert alignment['buckets'][2]['long_intervals'] == [0]
+    assert alignment['buckets'][3]['touches_boundary'] == alignment['buckets'][4]['touches_boundary'] == [1]
+    assert alignment['with_long_intervals'] == dict(windows=1, median_ms_s=pytest.approx(19.2))
+    assert alignment['without_long_intervals'] == dict(windows=3, median_ms_s=pytest.approx(12.8))
+    assert not alignment['outside_indices']
+
+
+@pytest.mark.parametrize('failure', ['legacy', 'missing', 'conflict', 'unlocated', 'truncated', 'counter_reset'])
+def test_incomplete_evidence_never_constructs_a_smooth_control(tmp_path, failure):
+    records = list(combat())
+    if failure == 'counter_reset':
+        records[-1][1]['async_capture']['queue_epoch'] += 1
+    journal(tmp_path, records)
+    frames = list(present_rows())
+    if failure == 'legacy':
+        for row in frames:
+            row.pop('present_timeline')
+    elif failure == 'missing':
+        frames.pop(3)
+    elif failure == 'conflict':
+        frames.append(dict(frames[2], present_timeline=dict(frames[2]['present_timeline'], trace_id='other')))
+    elif failure == 'unlocated':
+        frames.append(dict(**INSTANCE, source='dxgi_present', status='lost', observed_at_utc=utc(6)))
+    path = journal(tmp_path, [('game_fps', frame) for frame in frames], fps=True)
+    if failure == 'truncated':
+        with path.open('ab') as stream:
+            stream.write(b'{"kind":')
+    result, = audit.audit(tmp_path, frame_target_fps=60)['segments']
+    if failure != 'counter_reset':
+        assert result['frame_times']['coverage'] == 'incomplete'
+    assert result['frame_alignment'] == {'status': 'insufficient_evidence'}
+
+
+def test_between_observations_is_separate_and_never_crosses_a_process_restart():
+    logs = audit._Run()
+    logs.frame_rows = list(present_rows())
+    def segment(start, end, birth, generation):
+        return dict(start=start, end=end, process=(123, birth), generation=generation,
+                    budget={'status': 'insufficient_evidence'})
+    segments = [segment(0, 1, 456, 1), segment(5, 6, 457, 3), segment(3, 4, 456, 2)]
+    result = audit._present_report(logs, segments, 60, [])
+    gap, = result['between_observations']
+    assert (gap['previous_generation'], gap['next_generation']) == (1, 2)
+    assert (gap['start'], gap['end']) == (1, 3)
+    assert gap['frame_times']['long_count'] == 1
+    assert segments[1]['frame_times']['coverage'] == 'incomplete'
+
+
 def test_wrong_run_or_build_or_conflicting_duplicate_cannot_join(tmp_path):
     journal(tmp_path, combat())
     journal(tmp_path, combat(), run='other')
