@@ -275,7 +275,7 @@ def test_wire_delivery_covers_both_clocks_and_excludes_private_fields():
     data, sidecar = sample()
     result = analyze(data, sidecar)
     wire = result['wire_delivery']
-    expected = b''.join(struct.pack('!II', op, len(p)) + p for op, p in
+    expected = b''.join(struct.pack('!II', len(p), op) + p for op, p in
                         [(300, b'private-account'), (302, b'opaque-step-a'), (302, b'opaque-step-b')])
     for name, end in [('capture_completion_clock', 5_000_000), ('fixed_100ms_clock', 200_000_000)]:
         row = wire[name]
@@ -285,11 +285,51 @@ def test_wire_delivery_covers_both_clocks_and_excludes_private_fields():
     assert result['client_replay_executed'] is False and result['go_configurations'] == []
 
 
+def test_encoder_matches_length_first_netty_header_and_rejects_storage_bytes():
+    # Storage has opcode=300, length=3. AutoChessBattleServer.Encoder emits length=3 first.
+    data = bytes.fromhex('0000012c 00000003 ff0080')
+    expected = bytes.fromhex('00000003 0000012c ff0080')
+    _, schedule, _ = replay_schedules(decode(data), [77])
+    assert b''.join(chunk for _, chunk in inspector.wire_chunks(data, schedule)) == expected
+    report = inspector.verify_wire(data, schedule, [(0, expected)])
+    assert report['ordered_wire_sha256'] == hashlib.sha256(expected).hexdigest()
+    with pytest.raises(ValueError, match='^wire_header:1$'):
+        inspector.verify_wire(data, schedule, [(0, data)])
+
+
+def test_wire_receiver_binds_header_to_frozen_record_even_if_schedule_is_wrong():
+    data = bytes.fromhex('0000012c 00000003 ff0080')
+    # A schedule and wire message that agree with each other but disagree with the file.
+    schedule = [(0, (0, 302, 3))]
+    with pytest.raises(ValueError, match='^wire_source:1$'):
+        inspector.verify_wire(data, schedule, [(0, bytes.fromhex('00000003 0000012e ff0080'))])
+
+
+def as_wire(data, schedule):
+    return [(t, struct.pack('!II', n, op) + data[o+8:o+8+n]) for t, (o, op, n) in schedule]
+
+
+def test_loader_requires_encoded_bytes_even_when_frame_and_byte_counts_match():
+    from acceptance.local_runtime.probe_siege_loader import matches_encoder
+
+    data, timing = sample()
+    encoded = analyze(data, timing)['wire_delivery']['fixed_100ms_clock']
+    loader = dict(loader_pass=True, players=4, frames=5, identity_rewrite=False, fixed_100ms_clock=encoded)
+    assert matches_encoder(data, loader)
+    assert not matches_encoder(data, dict(loader, identity_rewrite=True))
+    assert not matches_encoder(data, dict(loader, players=1))
+    assert not matches_encoder(data, dict(loader, fixed_100ms_clock=None))
+    stored = b''.join(data[o:o+8+n] for o, op, n in decode(data) if op in (300, 302))
+    assert len(stored) == encoded['verified_bytes']
+    wrong = dict(encoded, ordered_wire_sha256=hashlib.sha256(stored).hexdigest())
+    assert not matches_encoder(data, dict(loader, fixed_100ms_clock=wrong))
+
+
 def _streams():
     data, sidecar = sample()
     frames = decode(data)
     kept, schedule, _ = replay_schedules(frames, completion_times(sidecar, frames, len(data)))
-    return data, kept, schedule, [(t, data[o:o+8+n]) for t, (o, _, n) in schedule]
+    return data, kept, schedule, as_wire(data, schedule)
 
 
 @pytest.mark.parametrize('change,reason', [
@@ -317,10 +357,11 @@ def test_receiver_accepts_every_split_coalescing_and_short_empty_frames():
     data = b''.join(struct.pack('!II', op, 0) for op in (300, 302, 302))
     frames = decode(data)
     _, schedule, _ = replay_schedules(frames, [1, 1, 1])
-    for index in range(len(data)+1):
-        result = inspector.verify_wire(data, schedule, [(0, data[:index]), (0, data[index:])])
+    wire = b''.join(frame for _, frame in as_wire(data, schedule))
+    for index in range(len(wire)+1):
+        result = inspector.verify_wire(data, schedule, [(0, wire[:index]), (0, wire[index:])])
         assert result['verified_bytes'] == 24 and result['verified_frames'] == 3
-    chunks = ((0, data[i:i+1]) for i in range(len(data)))
+    chunks = ((0, wire[i:i+1]) for i in range(len(wire)))
     assert inspector.verify_wire(data, schedule, chunks)['verified_frames'] == 3
 
 
@@ -332,7 +373,7 @@ def test_inspect_rejects_swapped_equal_length_payloads_in_second_clock(monkeypat
     def corrupt(source, schedule):
         calls.append(True)
         if len(calls) == 2:
-            a, b, c = [(t, source[o:o+8+n]) for t, (o, _, n) in schedule]
+            a, b, c = as_wire(source, schedule)
             return iter([a, (b[0], c[1]), (c[0], b[1])])
         return original(source, schedule)
 

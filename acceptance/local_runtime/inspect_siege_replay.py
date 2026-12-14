@@ -126,6 +126,10 @@ def _first_complete_prefixes(spans, frames):
     return result
 
 
+def fixed_schedule(kept_frames):
+    return [(index * 100_000_000, frame) for index, frame in enumerate(kept_frames)]
+
+
 def replay_schedules(frames, times):
     """Keep the pinned filter/order; change only the clock. No wall-clock sleeps."""
     require(len(frames) == len(times), 'clock_frame_count')
@@ -134,9 +138,8 @@ def replay_schedules(frames, times):
     kept = [(frame, stamp) for frame, stamp in zip(frames, times) if frame[1] not in FILTERED]
     require(bool(kept), 'empty_replay_queue')
     origin = kept[0][1]
-    return ([frame for frame, _ in kept],
-            [(stamp - origin, frame) for frame, stamp in kept],
-            [(index * 100_000_000, frame) for index, (frame, _) in enumerate(kept)])
+    messages = [frame for frame, _ in kept]
+    return messages, [(stamp - origin, frame) for frame, stamp in kept], fixed_schedule(messages)
 
 
 def replay_clock(frames, schedule):
@@ -180,13 +183,16 @@ def compare_clocks(frames, times):
 
 
 def wire_chunks(data, schedule):
-    """Deliver retained wire bytes to an in-memory reader. Never open a socket."""
+    """Model AutoChessBattleServer.Encoder without rewriting any identities."""
     source = memoryview(data)
-    for due, (offset, _, size) in schedule:
+    for due, (offset, op, size) in schedule:
+        # Recording stores opcode then payload length. Netty sends length then opcode.
+        header = struct.pack('!II', size, op)
         end = offset + 8 + size
         # Split the header as well as large opaque payloads at the same deadline.
-        yield due, source[offset:offset + 3]
-        for pos in range(offset + 3, end, 4096):
+        yield due, header[:3]
+        yield due, header[3:]
+        for pos in range(offset + 8, end, 4096):
             yield due, source[pos:min(pos + 4096, end)]
 
 
@@ -209,14 +215,17 @@ def verify_wire(data, schedule, chunks):
             if len(pending) - pos < 8:
                 break
             due, (offset, expected_op, expected_size) = schedule[count]
-            op, size = struct.unpack_from('!II', pending, pos)
+            require(0 <= offset <= len(source) - 8
+                    and struct.unpack_from('!II', source, offset) == (expected_op, expected_size)
+                    and offset + 8 + expected_size <= len(source), f'wire_source:{index}')
+            size, op = struct.unpack_from('!II', pending, pos)
             require((op, size) == (expected_op, expected_size), f'wire_header:{index}')
             end = pos + 8 + size
             if end > len(pending):
                 break
             require(now == due, f'wire_time:{index}')
             actual = pending[pos:end]
-            require(actual == source[offset:offset + 8 + size], f'wire_content:{index}')
+            require(actual[8:] == source[offset + 8:offset + 8 + size], f'wire_content:{index}')
             digest.update(actual)
             total += len(actual)
             count += 1
@@ -232,7 +241,8 @@ def verify_wire(data, schedule, chunks):
 def check_wire_delivery(data, frames, times):
     """Exercise both virtual clocks against the original validated recording."""
     _, captured, fixed = replay_schedules(frames, times)
-    report = {'scope': 'offline_in_memory'}
+    report = {'scope': 'offline_in_memory', 'recording_header': 'be32_opcode_then_payload_size',
+              'wire_header': 'be32_payload_size_then_opcode', 'identity_rewrite': False}
     for name, schedule in [('capture_completion_clock', captured), ('fixed_100ms_clock', fixed)]:
         report[name] = verify_wire(data, schedule, wire_chunks(data, schedule))
     require(report['capture_completion_clock']['ordered_wire_sha256']
