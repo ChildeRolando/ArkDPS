@@ -128,6 +128,18 @@ internal static class Program
         timings.Enabled=false;
         timingReads=0;
         Check("disabled timer stops reading clock again",timings.Begin()==0 && timingReads==0);
+        if (args is ["--update-staging"])
+        {
+            var scratch = Directory.CreateTempSubdirectory("ArkDPS-stage-");
+            try
+            {
+                MainWindow.VerifyUpdateStaging(scratch.FullName, new ReleaseVersion(1, 0, 0, 0))
+                    .GetAwaiter().GetResult();
+                Console.WriteLine("PASS_UPDATE_STAGING");
+            }
+            finally { scratch.Delete(true); }
+            return;
+        }
         if (args is ["--release-notes"])
         {
             ReleaseNotesTests.Run();
