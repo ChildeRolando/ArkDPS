@@ -79,6 +79,24 @@ def transition():
     return rows
 
 
+def test_mark_transport_uses_elapsed_pairs_and_all_rejected_attempts():
+    rows = transition()
+    rows[1][1]['transport_ms'] = 4.5
+    report = analyze(rows)
+    change = report['speed_changes']
+    starting = change['into_double']
+    assert starting['observed_pair_seconds'] == pytest.approx(.451)
+    assert starting['mark_transport_total_ms'] == 8.5
+    assert starting['mark_transport_ms_per_second'] == pytest.approx(8.5 / .451)
+    for group in (report['double_speed'], change['first_double_pair']):
+        assert group['observed_pair_seconds'] == pytest.approx(.219)
+        assert group['mark_transport_total_ms'] == 2
+        assert group['mark_transport_ms_per_second'] == pytest.approx(2 / .219)
+    assert change['following_double']['observed_pair_seconds'] is None
+    assert change['following_double']['mark_transport_total_ms'] is None
+    assert change['following_double']['mark_transport_ms_per_second'] is None
+
+
 def test_both_sides_of_a_speed_change_have_their_own_attempts():
     data = analyze(transition())
     changes = data['speed_changes']

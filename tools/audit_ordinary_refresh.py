@@ -196,11 +196,17 @@ def _details(pairs, attempts):
         failed += bursts - 1
     seconds = sum(y['at'] - x['at'] for x, y in pairs)
     events = [y['events'] for x, y in pairs]
+    # Accumulate every logged request, including retries. This is elapsed
+    # transport time per observed second, not CPU time or a frame-time loss.
+    transport_total = sum(transport) if transport else None
     return dict(pairs=len(pairs), marks=marks, named_marks=named, mark_failures=errors,
                 missing_final_confirm=incomplete,
                 events_per_second=sum(events) / seconds if seconds and None not in events else None,
                 marks_per_sample=marks / len(pairs) if pairs else None,
                 marks_per_second=marks / seconds if seconds else None,
+                observed_pair_seconds=seconds if pairs else None,
+                mark_transport_total_ms=transport_total,
+                mark_transport_ms_per_second=transport_total / seconds if seconds and transport else None,
                 samples_per_second=len(pairs) / seconds if seconds else None,
                 trace_pairs=matched, bursts=groups if matched else None, failed_bursts=failed if matched else None,
                 wait_trace_pairs=wait_traces, offered_openings=offered if wait_traces else None,
