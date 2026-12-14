@@ -232,3 +232,13 @@ def test_ledger_history_rejects_legacy_or_unsubstantiated_coverage(fault):
         stats['atomic_hp_settlement_version'] = 7
     with pytest.raises(HistoryError):
         BattleRecord.from_dict(data)
+
+
+def test_conflicting_nominal_does_not_authorize_a_formula_or_a_lethal_excess():
+    stats = statistics(capability=8)
+    amount = 50 - 2**-32
+    admit(stats, True, components(10, nominal=amount, pair=(90, amount), terminal='finished'))
+    lane = stats._settlement_row('char_a')
+    assert lane['effective_damage'] == 50 and lane['effective_evidence']['complete']
+    assert lane['observed_damage'] is lane['observed_mitigation_after'] is lane['overkill_damage'] is None
+    assert lane['nominal_hits'] == lane['mitigation_matched_hits'] == lane['overkill_matched_hits'] == 0

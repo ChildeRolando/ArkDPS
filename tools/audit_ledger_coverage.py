@@ -1,0 +1,343 @@
+"""Reconcile a single, continuous v8/C8 scope from its original releases.
+
+Diagnostics explain missing facts. They have no authority over amounts.
+The journal, acknowledgement, historical reduction and counter scopes
+are reported separately. No game, database or active collector is needed.
+"""
+import argparse
+from collections import Counter, defaultdict
+from hashlib import sha256
+import json
+import re
+from math import isclose, isfinite
+from pathlib import Path
+from runpy import run_path
+import sys
+
+if __name__ == '__main__' and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from atomic_hp import atomic_settlement_resolutions
+
+
+
+AXES = ('hp', 'shield', 'nominal', 'terminal', 'mitigation')
+IDENTITY = ('native_session', 'native_generation', 'source_build', 'native_stage_id', 'damage_settlement_scope')
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def add_hit(totals, loss, shield, complete, nominal, terminal, pair):
+    totals['hits'] += 1
+    for name, value in (('hp', loss), ('observed_shield', shield), ('nominal', nominal)):
+        if value is not None:
+            totals[name + '_hits'] += 1
+            totals[name] += value
+    totals['effective_lower_bound'] += (loss or 0) + (shield or 0)
+    if complete:
+        totals['shield_hits'] += 1
+        totals['shield'] += shield
+        if loss is not None:
+            totals['effective_hits'] += 1
+            totals['effective'] += loss + shield
+    if pair is not None:
+        totals['mitigation_hits'] += 1
+        totals['mitigation_before'] += pair[0]
+        totals['mitigation_after'] += pair[1]
+    if terminal:
+        totals['terminal_hits'] += 1
+        totals[terminal] += 1
+        if terminal == 'alive':
+            totals['overkill_hits'] += 1
+        elif loss and complete and nominal is not None:
+            totals['overkill_hits'] += 1
+            totals['overkill'] += max(0, nominal - loss - shield)
+
+
+def components(fact, result):
+    layers = fact.get('shield_layers') or []
+    accumulator = fact.get('hit_accumulator')
+    complete = accumulator is not None
+    shield = sum(layer['absorbed'] for layer in layers) if layers or complete else None
+    if complete:
+        require(shield == int(accumulator['apply_return_bits']) / 2**32, 'shield mismatch')
+    nominal = (fact.get('nominal') or {}).get('amount')
+    terminal = (fact.get('terminal') or {}).get('state')
+    pair = fact.get('mitigation')
+    pair = (pair['before'], pair['after']) if pair else None
+    actual = ((result.shield, result.shield_total_known, result.nominal, result.terminal, result.mitigation)
+              if result else (None, False, None, None, None))
+    require(actual == (shield, complete, nominal, terminal, pair), 'component mismatch')
+    return actual
+
+
+class LedgerAudit:
+    """Do not join split generations, incomplete beginnings or unrelated histories."""
+
+    def __init__(self):
+        self.cursor = self.batches = self.notes = 0
+        self.identity = self.coverage = None
+        self.total = Counter({key: 0 for key in (
+            'hits', 'hp', 'hp_hits', 'shield', 'shield_hits', 'observed_shield', 'observed_shield_hits',
+            'nominal', 'nominal_hits', 'effective', 'effective_hits', 'effective_lower_bound',
+            'terminal_hits', 'mitigation_hits', 'overkill', 'overkill_hits')})
+        self.sources = defaultdict(Counter)
+        self.targets = defaultdict(Counter)
+        self.gaps = Counter()
+        self.sampled = Counter()
+        self.examples = []
+        self.issues = Counter()
+
+    def add(self, batch):
+        require(batch.get('partial_damage_version') == 8 and batch.get('atomic_hp_settlement_version') == 8,
+                'expected v8 capability 8')
+        identity = {key: batch.get(key) for key in IDENTITY}
+        require(self.identity is None or identity == self.identity, 'scope changed')
+        self.identity = identity
+        events = batch['events']
+        end = self.cursor + len(events)
+        require(batch['after'] == self.cursor and batch['through'] == end == batch['sequence']
+                and all(type(e['sequence']) is int and e['sequence'] == i
+                        for i, e in enumerate(events, self.cursor + 1)), 'noncontiguous release')
+        require(not batch.get('error') and batch.get('atomic_hp_pending_frames') == 0
+                and batch.get('transactions_open') == 0, 'unclosed release')
+        hp, parts = atomic_settlement_resolutions(events, 8, 8, baseline_sequence=self.cursor)
+        originals = {e['sequence']: e for e in events if e['kind'] == 'damage_settlement'}
+        require(hp.keys() == originals.keys(), 'original coverage mismatch')
+        annotated = {}
+        for event in events:
+            if event['kind'] != 'atomic_hp_commit':
+                continue
+            body = event['proof']['atomic_hp_commit']
+            self.total['roots'] += 1
+            self.total['targets'] += len(body['targets'])
+            self.total['omitted'] += body['component_omitted']
+            self.total['windows'] += len(body['intervals'])
+            if not body['complete']:
+                self.issues['incomplete_roots'] += 1
+            # Recompute the leaves by owner independently of the reader.
+            debits = Counter()
+            for owner, kind, before, after, _ in body['transfers']:
+                self.total['writes'] += 1
+                if kind == 'rebase':
+                    self.total['rebases'] += 1
+                elif after < before:
+                    debits[owner] += before - after
+                elif after == before:
+                    self.total['unchanged'] += 1
+                else:
+                    self.total['recoveries'] += 1
+            raw = {c['frame_id']: c for c in body['components']}
+            for frame in body['frames']:
+                seq, owner = frame['event_sequence'], frame['frame_id']
+                if seq is None:
+                    self.total['frames_without_hit'] += 1
+                    continue
+                hit, loss = originals[seq], hp[seq]
+                target = body['targets'][frame['target_index']]
+                require(loss == (debits[owner] if target['verified'] else None), 'writer mismatch')
+                fact = raw.get(owner, {})
+                shield, complete, nominal, terminal, pair = components(fact, parts.get(seq))
+                self.total['layers'] += len(fact.get('shield_layers') or [])
+                for counts in (self.total, self.sources[hit.get('source') or '<unattributed>'],
+                               self.targets[hit['target_uid']]):
+                    add_hit(counts, loss, shield, complete, nominal, terminal, pair)
+                known = loss is not None, complete, nominal is not None, terminal is not None, pair is not None
+                gaps = {k for k, ok in zip(AXES, known) if not ok}
+                self.gaps.update(gaps)
+                annotated[seq] = (event['sequence'], owner, gaps)
+                if gaps and len(self.examples) < 32:
+                    self.examples.append(dict(sequence=seq, commit=event['sequence'], target=hit['target_uid'],
+                                              source=hit.get('source'), missing=sorted(gaps)))
+        for note in batch.get('hp_context', ()):
+            if note.get('kind') != 'atomic_hit_observation':
+                continue
+            seq = note['event_sequence']
+            sample = note.get('gaps') or {}
+            require(note['version'] == 2 and seq in annotated
+                    and annotated.pop(seq) == (note['commit_sequence'], note['frame_id'], set(sample))
+                    and note['target_uid'] == originals[seq]['target_uid'], 'unbound or conflicting observation')
+            self.sampled.update(k + '.' + v for k, v in sample.items())
+            self.notes += 1
+        self.cursor = end
+        self.batches += int(bool(events))
+        self._verify_coverage(batch)
+
+    def _verify_coverage(self, batch):
+        coverage = batch.get('ledger_coverage') or {}
+        require(coverage.get('version') == 1 and type(coverage.get('hits')) is int
+                and coverage['hits'] == self.total['hits'], 'missing or mismatched coverage')
+        require(type(coverage.get('output_observer')) is bool, 'missing output observer status')
+        if not coverage['output_observer']:
+            self.issues['output_observer_unavailable'] = 1
+        reasons = coverage['gaps']
+        counts = Counter()
+        for cause, count in reasons.items():
+            axis, _, detail = cause.partition('.')
+            require(axis in AXES and detail and type(count) is int and count > 0, 'invalid cause')
+            counts[axis] += count
+        require(counts == self.gaps and not self.sampled - Counter(reasons), 'diagnostics disagree with facts')
+        orphan = coverage['orphan_hp']
+        require(type(coverage['orphan_targets']) is int and coverage['orphan_targets'] >= 0
+                and type(orphan) in (int, float) and isfinite(orphan) and orphan >= 0
+                and bool(coverage['orphan_targets']) == bool(orphan), 'invalid orphan totals')
+        if self.coverage:
+            require(not Counter(self.coverage['gaps']) - Counter(reasons)
+                    and all(coverage[key] >= self.coverage[key] for key in ('orphan_targets', 'orphan_hp')),
+                    'diagnostic rollback')
+        self.coverage = coverage
+        for key in ('unbound_hp_frames', 'overflowed_transactions', 'hp_context_dropped',
+                    'enemy_damage_unknown', 'damage_settlement_unlocalized_unknown'):
+            if batch.get(key):
+                self.issues[key] = max(self.issues[key], int(batch[key]))
+
+    def report(self):
+        require(self.coverage is not None, 'missing ledger coverage')
+        if not self.total['hits']:
+            self.issues['no_original_hits'] = 1
+        return dict(identity=self.identity, through=self.cursor, batches=self.batches, totals=self.total,
+                    by_source=self.sources, by_target_uid=self.targets, issues=self.issues,
+                    gaps=self.gaps, diagnostic_totals=self.coverage, samples=self.notes, examples=self.examples)
+
+
+# Always compare all fields, even if the archive has no assigned rows.
+_ASSIGNED = ('hits', 'hp_hits', 'hp', 'observed_shield', 'shield_hits', 'effective_hits',
+             'effective_lower_bound', 'nominal_hits', 'nominal', 'mitigation_hits',
+             'mitigation_before', 'mitigation_after', 'overkill_hits', 'overkill')
+
+
+def differences(assigned, raw):
+    return {key: assigned.get(key, 0) - raw.get(key, 0) for key in _ASSIGNED
+            if not isclose(assigned.get(key, 0), raw.get(key, 0), rel_tol=1e-12, abs_tol=1e-8)}
+
+
+def compare_history(audit, data):
+    from battle_history import BattleRecord
+
+    stats = BattleRecord.from_dict(data).statistics
+    require(stats.get('hp_settlement_basis') == 'atomic_hp_v8_ledger_only', 'expected ledger-only history')
+    metadata = data['metadata']
+    watermark = metadata.get('event_source_final_watermark') or {}
+    require(watermark.get('sequence') == audit.cursor and all(value is not None and watermark.get(k) == value
+            for k, value in audit.identity.items()), 'unrelated history watermark')
+    confirmed = metadata.get('terminal_ack_status') == 'confirmed' and metadata.get('event_source_prefix_complete') is True
+    totals = Counter()
+    assigned, incomplete = {}, {}
+    for owner, row in stats['rows'].items():
+        lane = row.get('settled_damage')
+        if not lane:
+            continue
+        hp, effective = lane['hp_evidence'], lane['effective_evidence']
+        require(hp['legacy_complete_hits'] == hp['legacy_complete_hp_damage'] == 0, 'legacy history payout')
+        amounts = dict(hits=hp['observed_hits'], hp_hits=hp['canonical_hits'], hp=lane['known_hp_damage'],
+                       observed_shield=lane['known_shield_damage'], shield_hits=effective['shield_total_hits'],
+                       effective_hits=effective['verified_hits'], effective_lower_bound=lane['effective_damage'] or 0,
+                       nominal_hits=lane['nominal_hits'], nominal=lane['observed_damage'] or 0,
+                       mitigation_hits=lane['mitigation_matched_hits'],
+                       mitigation_before=lane['observed_mitigation_before'] or 0,
+                       mitigation_after=lane['observed_mitigation_after'] or 0,
+                       overkill_hits=lane['overkill_matched_hits'], overkill=lane['observed_overkill_damage'] or 0)
+        totals.update(amounts)
+        if lane['observed_hits']:
+            assigned[owner] = amounts
+            flags = dict(effective=effective['complete'], nominal=lane['observed_damage_complete'],
+                         mitigation=lane['mitigation_complete'], overkill=lane['overkill_coverage_complete'],
+                         skill_effective=lane['skill_split_effective_complete'], skill_nominal=lane['skill_split_complete'])
+            incomplete[owner] = [axis for axis, ok in flags.items() if not ok]
+    # A token or elemental source can have a different credited owner. Report
+    # such moves separately, so equal global sums cannot hide a routing change.
+    transfers = {}
+    for key in sorted(set(assigned) | audit.sources.keys()):
+        delta = differences(assigned.get(key, {}), audit.sources.get(key, {}))
+        if delta:
+            transfers[key] = delta
+    # Native totals can include friendly damage. A difference is a comparison
+    # of domains, never an authorization to pay the difference to an actor.
+    native = None
+    snapshot = watermark.get('terminal_counter_snapshot') or {}
+    if metadata.get('final_counter_status') == 'verified_at_final_watermark' and snapshot.get('sequence') == audit.cursor:
+        native = dict(global_total=snapshot['global_total'], by_source={
+            row['id']: dict(native_damage=row['damage'], ledger_hp=audit.sources.get(row['id'], {}).get('hp', 0))
+            for row in snapshot['rows']})
+    return dict(battle_id=data['battle_id'], final_ack=confirmed, assigned=totals,
+                assigned_minus_original=differences(totals, audit.total), assigned_by_owner=assigned,
+                owner_minus_direct_source=transfers, incomplete_by_owner=incomplete,
+                unassigned=stats.get('settlement_unassigned'), native_counters=native)
+
+
+def audit_capture(files, history=None, *, expected_head=None):
+    delivery_tools = run_path(str(Path(__file__).with_name('audit_event_receipts.py')))
+    audit, receipts, sources = LedgerAudit(), delivery_tools['EventReceipts'](), {}
+    run = None
+    for path in sorted(files):
+        require(path.name not in sources, 'duplicate part')
+        receipts.start_part(path.name)
+        digest = sha256()
+        with path.open('rb') as stream:
+            for line, raw in enumerate(stream, 1):
+                digest.update(raw)
+                row = json.loads(raw)
+                kind, data = row['kind'], row['data']
+                if line == 1:
+                    require(kind == 'log_header' and data.get('source') == 'desktop_capture', 'missing log header')
+                    head = data['build']['head']
+                    identity = data['desktop_run_id'], head
+                    require(re.fullmatch('[0-9a-f]{40}', head) and re.fullmatch('[0-9a-f]{32}', identity[0])
+                            and (expected_head is None or head == expected_head)
+                            and (run is None or identity == run), 'mixed or unexpected capture identity')
+                    run = identity
+                    continue
+                require(kind != 'log_header', 'unexpected header inside part')
+                receipts.ingest(kind, data, line)
+                if kind != 'lifecycle_observation':
+                    continue
+                window = data.get('events') or {}
+                if 'sequence' not in window:
+                    continue
+                require('scope_successor_tail' not in window and 'scope_successor_head' not in window,
+                        'expected one continuous scope')
+                drain = window.get('drain')
+                if drain is not None:
+                    require(drain['through'] == window['sequence'], 'window bound mismatch')
+                    audit.add(drain)
+                else:
+                    require(audit.cursor == window['sequence'], 'missing drain')
+        require(path.stat().st_size > 0, 'empty part')
+        sources[path.name] = digest.hexdigest()
+    result = audit.report()
+    delivery = receipts.report()
+    require(all(value is not None for value in audit.identity.values()), 'missing capture identity')
+    result.update(desktop_run_id=run[0], head=run[1], sources=sources, delivery=delivery, history=None)
+    if history is not None:
+        raw = history.read_bytes()
+        result['history'] = compare_history(audit, json.loads(raw))
+        result['history']['sha256'] = sha256(raw).hexdigest()
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('captures', type=Path, help='Frozen directory containing exactly one continuous capture')
+    parser.add_argument('--history', type=Path, help='Matching single-player battle record')
+    parser.add_argument('--head', help='Require this full candidate commit')
+    args = parser.parse_args()
+    try:
+        result = audit_capture(args.captures.glob('*.jsonl'), args.history, expected_head=args.head)
+    except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
+    delivery, history = result['delivery'], result['history']
+    if (not result['totals']['hits'] or result['diagnostic_totals']['orphan_targets']
+            or result['issues'] or delivery['status'] != 'observed_prefix_confirmed'
+            or delivery['confirmed_through'] != result['through']
+            or delivery['terminal_review'] or history and (not history['final_ack'] or history['assigned_minus_original']
+                                                           or (history['unassigned'] or {}).get('hits'))):
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

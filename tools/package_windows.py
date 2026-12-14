@@ -789,12 +789,13 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
             '确认可用后退出游戏，再退出 ArkDPS。\n')
     if atomic_hp_main:
-        readme += (f'\nAtomic ledger v8 development preview (capability {7 if atomic_hit_evidence else 6 if atomic_shield_total else 5 if atomic_nominal_result else 4})\n'
-            'Canonical root commits resolve independently proved components at the original hit sequence. Raw events stay immutable.\n'
-            'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
-            'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
-            'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
-            'Keep captures and history for comparison.\n')
+        if not atomic_hit_evidence:
+            readme += (f'\nAtomic ledger v8 development preview (capability {6 if atomic_shield_total else 5 if atomic_nominal_result else 4})\n'
+                'Canonical root commits resolve independently proved components at the original hit sequence. Raw events stay immutable.\n'
+                'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
+                'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
+                'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
+                'Keep captures and history for comparison.\n')
         if atomic_hit_evidence:
             readme = (f'ArkDPS {display_version} · Windows x64\n\n'
                       '本包用于 PC 官服 ArkPie 伤害账本验收。若随包附有复测启动器，请用启动器打开并保留预设。\n'
@@ -810,7 +811,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                       '保留本目录的采集记录、帧率和战绩。本包不自动更新，无需迁移旧版运行目录。\n'
                       '本次核对实际扣血、名义伤害和可独立证明的吸盾层，完整护盾总量仍待单独验证。\n'
                       'Atomic ledger v8 development preview (capability 5)\n')
-        if atomic_nominal_result:
+        if atomic_nominal_result and not atomic_hit_evidence:
             readme += 'Ordinary formula nominal results use the separate development proof; legacy proof rules remain available.\n'
         if atomic_shield_total:
             if atomic_support_batch is None:

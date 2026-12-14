@@ -78,7 +78,15 @@ def test_hit_total_does_not_require_terminal_formula_writer_count_or_old_output(
     assert decision.shield_total_authority == 'hit_accumulator' and decision.shield_total_known
     assert decision.shield == expected_shield
     if case.startswith('rebase'):
-        assert decision.terminal is None
+        assert decision.terminal == 'alive'
+        commit = next(e for e in events if e['kind'] == 'atomic_hp_commit')['proof']['atomic_hp_commit']
+        index_in_flow = fact['terminal']['transfer_index']
+        assert commit['transfers'][index_in_flow] == [fact['frame_id'], 'hp', 70, 40, None]
+        # Shield completeness still has no dependency on the terminal.
+        without = deepcopy(events)
+        component(without)[0]['terminal'] = None
+        partial = resolve(without)[1][index]
+        assert partial.terminal is None and partial.shield_total_known and partial.shield == expected_shield
     if case in ('during_finish_no_formula', 'optional_amount_unavailable'):
         assert decision.nominal is None
 
@@ -98,7 +106,7 @@ def test_missing_or_contradictory_endpoints_never_supply_zero_or_erase_a_layer(c
     assert not decision.shield_total_known and decision.shield_total_authority is None
 
 
-@pytest.mark.parametrize('case,expected_hp', [('cross_good', 0), ('cross_change', None), ('cross_writer', None)])
+@pytest.mark.parametrize('case,expected_hp', [('cross_good', 0), ('cross_change', None), ('cross_writer', 0)])
 def test_child_shield_is_independent_of_hp_interval(cases, case, expected_hp):
     events = cases[case]
     fact, index = component(events, child=True)

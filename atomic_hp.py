@@ -5,6 +5,7 @@ cache. The producer owns HP flow; the consumer checks references/arithmetic and
 continues to own actor, scope, deployment and skill attribution.
 """
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from math import isfinite
 import re
 
@@ -15,9 +16,9 @@ MAX_TARGETS = 2048
 MAX_SAFE = 9007199254740991
 PENDING = 'atomic_hp_pending'
 COMMIT = 'atomic_hp_commit'
-_LEGACY_SETTLEMENT_FIELDS = frozenset({
-    'shield_absorbed', 'settlement_complete', 'nominal_amount', 'mitigation_before', 'mitigation_after',
-    'real_delta', 'hp_before', 'hp_after', 'killed', 'settled_after_nested_kill', 'cancel_reason',
+_ORIGINAL_FIELDS = frozenset({
+    'sequence', 'frame', 'game_time', 'source', 'kind', 'amount', 'proof', 'target', 'target_uid',
+    'target_instance', 'damage_type', 'source_instance_uid', 'source_character_uid', 'native_autochess_scope',
 })
 _TARGET_OBSERVATIONS = ('enemy_finish', 'enemy_enter', 'enemy_hp', 'enemy_reborn', 'enemy_fake_death')
 
@@ -392,6 +393,172 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
             for k in amounts), 'target windows disagree with ledger')
 
 
+@dataclass
+class _OwnedDebits:
+    first: int
+    last: int
+    total: float = 0
+    lethal: int = 0
+
+
+@dataclass
+class _MovementEvidence:
+    debits: dict
+    linked: dict
+    stationary: set
+    entry_bounds: dict
+
+
+def _verify_transfers(record, body, nodes, hits, observed_events, fresh_floor):
+    """Replay each actual change under the innermost owner for that target.
+
+    The frame list is in entry order. Its half-open movement spans must nest,
+    and original events must close in return order. No endpoint or parent
+    residual supplies a missing movement. Work and storage are linear.
+    """
+    flow = body['transfers']
+    _require(type(flow) is list and len(flow) <= MAX_FRAMES, 'invalid transfer bound')
+    targets = body['targets']
+    # Closing HP, debits, recoveries and MaxHP net adjustment.
+    balances = [[t['hp_before'], 0, 0, 0] for t in targets]
+    windows = {item['frame_id']: item for item in body['intervals']}
+    openings, active, stack = {}, {}, []
+    debits, linked, stationary, retired = {}, {}, set(), set()
+    # Sequence bounds follow the actual traversal, including nested returns
+    # and linked observations, even when a component was omitted for space.
+    order, entry_positions, bounds, subjects = [fresh_floor], {}, {}, {}
+    last_change = [-1] * len(targets)
+    cursor = 0
+
+    def advance(stop):
+        nonlocal cursor
+        _require(cursor <= stop <= len(flow), 'overlapping transfer spans')
+        while cursor < stop:
+            item = flow[cursor]
+            _require(type(item) is list and len(item) == 5, 'invalid transfer')
+            owner, kind, before, after, reference = item
+            _require(_integer(owner) and owner in nodes and kind in ('hp', 'rebase', 'finish', 'fake_death')
+                     and _number(before, positive=True) and _number(after, positive=True)
+                     and (kind not in ('finish', 'fake_death') or before > 0 and after == 0),
+                     'invalid transfer movement')
+            node = nodes[owner]
+            index = node['target_index']
+            _require(active.get(index) and active[index][-1] == owner, 'transfer outside its owner')
+            target = targets[index]
+            balance = balances[index]
+            if target['verified']:
+                _require(index not in retired and balance[0] == before, 'disconnected HP transfer')
+                if kind == 'finish':
+                    _require(reference is not None and node['event_sequence'] is not None,
+                             'unbound lethal transfer')
+                    retired.add(index)
+                balance[0] = after
+                if before != after:
+                    last_change[index] = cursor
+                if kind == 'rebase':
+                    balance[3] += after - before
+                    _require(before == after or reference is not None, 'unwitnessed MaxHP change')
+                elif after > before:
+                    balance[2] += after - before
+                elif after < before:
+                    balance[1] += before - after
+                    # The consumer derives the amount, the first and final
+                    # debit, and how many times this frame actually hit zero.
+                    state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
+                    state.total += before - after
+                    state.last = cursor
+                    state.lethal += int(after == 0)
+            if reference is not None:
+                _require(_integer(reference) and order[-1] < reference < record['sequence']
+                         and reference not in linked, 'invalid transfer observation order')
+                observed = observed_events.get(reference)
+                hit = hits.get(node['event_sequence'])
+                _require(observed is not None and _same_clock_scope(observed, record)
+                         and observed.get('target_instance') == node['target_uid']
+                         and observed.get('target_uid', node['target_uid']) == node['target_uid']
+                         and (hit is None or observed.get('target') == hit.get('target'))
+                         and observed.get('source', False) is None
+                         and type(observed.get('amount')) is int and observed['amount'] == 0
+                         and _number(observed.get('hp_after'), positive=True) and observed['hp_after'] == after,
+                         'invalid transfer observation identity')
+                proof = observed.get('proof')
+                _require(type(proof) is dict, 'missing transfer method')
+                if kind == 'finish':
+                    _require(observed.get('kind') == 'enemy_finish'
+                             and proof.get('method') in ('Enemy.OnFinish', 'Entity.OnFinish')
+                             and type(observed.get('finish_reason')) is int and observed['finish_reason'] != 0,
+                             'wrong transfer finish')
+                else:
+                    methods = (('Entity.OnAttributeDirty',) if kind == 'rebase'
+                               else ('Entity.SetHpInternal', 'Entity.SetHpInternalDirectly'))
+                    _require(kind in ('hp', 'rebase') and observed.get('kind') == 'enemy_hp'
+                             and proof.get('method') in methods and _number(observed.get('hp_before'), positive=True)
+                             and observed['hp_before'] == before, 'wrong HP transfer observation')
+                order.append(reference)
+                linked[reference] = owner
+            cursor += 1
+
+    def close():
+        node = stack.pop()
+        owner, index = node['frame_id'], node['target_index']
+        advance(node['hp_span'][1])
+        active[index].pop()
+        if targets[index]['verified']:
+            _require(node['hp_endpoints'][1] == balances[index][0], 'disconnected frame HP closing')
+            if last_change[index] < node['hp_span'][0]:
+                stationary.add(owner)
+            amount = debits[owner].total if owner in debits else 0
+            _require(node['hp_loss'] == amount, 'reported HP differs from owned writes')
+        if owner in windows:
+            window, start, end = windows[owner], openings[owner], balances[index]
+            _require(start[0] == window['hp_before'] and end[0] == window['hp_after']
+                     and [end[i] - start[i] for i in range(1, 4)] ==
+                     [window['total_hp_debit'], window['total_hp_heal'], window['total_maxhp_rebase']],
+                     'target window disagrees with transfers')
+        if node['event_sequence'] is not None:
+            _require(order[-1] < node['event_sequence'], 'disordered transfer owner')
+            order.append(node['event_sequence'])
+            k = entry_positions[owner]
+            bounds[owner] = (order[k - 1], order[k])
+            if owner in windows:
+                _require(order[k - 1] <= window['entry_sequence'] < order[k]
+                         and window['exit_sequence'] == node['event_sequence'], 'disordered target window')
+
+    for node in nodes.values():
+        parent, key, index = node['parent_frame_id'], node['frame_id'], node['target_index']
+        span = node['hp_span']
+        _require(type(span) is list and len(span) == 2 and all(_integer(n, zero=True) for n in span)
+                 and span[0] <= span[1] <= len(flow), 'invalid transfer span')
+        while stack and stack[-1]['frame_id'] != parent:
+            close()
+        _require((stack and stack[-1]['frame_id'] == parent) or (not stack and parent == 0)
+                 and span == [0, len(flow)], 'disconnected transfer tree')
+        _require(len(stack) < 32, 'excessive transfer depth')
+        advance(span[0])
+        entry_positions[key] = len(order)
+        endpoints = node['hp_endpoints']
+        _require(type(endpoints) is list and len(endpoints) == 2
+                 and all(n is None or _number(n) for n in endpoints), 'invalid frame HP endpoints')
+        if targets[index]['verified']:
+            _require(all(_number(n, positive=True) for n in endpoints)
+                     and endpoints[0] == balances[index][0], 'disconnected frame HP opening')
+            if node['event_sequence'] is not None:
+                cid = hits[node['event_sequence']].get('target')
+                _require(isinstance(cid, str) and 0 < len(cid) <= 128 and subjects.setdefault(index, cid) == cid,
+                         'target identity changed across owners')
+        active.setdefault(index, []).append(key)
+        if key in windows:
+            openings[key] = balances[index].copy()
+        stack.append(node)
+    while stack:
+        close()
+    for target, balance in zip(targets, balances):
+        if target['verified']:
+            _require(balance == [target['hp_after'], target['total_hp_debit'], target['total_hp_heal'],
+                                 target['total_maxhp_rebase']], 'target differs from its transfer journal')
+    return _MovementEvidence(debits, linked, stationary, bounds)
+
+
 def _commit(record, pending, resolutions, components, version, observed_events, target_observations,
             used_finishes, component_finishes, fresh_floor):
     proof = record.get('proof')
@@ -405,6 +572,8 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
         fields.add('intervals')
     if version in (4, 5, 6, 7, 8):
         fields.update(('components', 'component_omitted'))
+    if version == 8:
+        fields.add('transfers')
     _require(record.get('source') is None and type(record.get('amount')) is int
              and record['amount'] == 0 and isinstance(body, dict)
              and body.keys() == fields and type(body['version']) is int and body['version'] == version
@@ -424,6 +593,8 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
     for node in frames:
         fields = {'frame_id', 'parent_frame_id', 'target_index', 'event_sequence', 'source',
                   'source_character_uid', 'target_uid', 'damage_type', 'hp_loss'}
+        if version == 8:
+            fields.update(('hp_span', 'hp_endpoints'))
         _require(isinstance(node, dict) and node.keys() == fields and _integer(node['frame_id'])
                  and node['frame_id'] not in nodes, 'invalid or duplicate frame')
         if not nodes:
@@ -468,10 +639,18 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
     _require(referenced == hits.keys(), 'receipt omits pending hits')
     for index, target in enumerate(targets):
         if target['verified']:
+            if version == 8:
+                # Same owner order as publication. The independent transfer
+                # order (which may sum differently) is verified below.
+                _require(sums[index] == target['attributed_hp_debit'] == target['event_bound_hp_debit'],
+                         'reported allocation differs from owned debits')
             _require(abs(sums[index] - target['total_hp_debit']) <= max(.05, target['total_hp_debit']*1e-6),
                      'frame sum does not conserve')
+    movement_evidence = None
     if version == 8:
         _verify_target_windows(record, body, nodes, hits, fresh_floor)
+        movement_evidence = _verify_transfers(record, body, nodes, hits, observed_events, fresh_floor)
+        _require(used_finishes.isdisjoint(movement_evidence.linked), 'observation reused by another root')
     elif version in (2, 3, 4, 5, 6, 7):
         _resolve_intervals(record, body, nodes, hits, observed_events, target_observations, used_finishes, resolutions,
                            fresh_floor)
@@ -480,7 +659,9 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
         # Nothing is reduced or acknowledged until the whole prefix passes.
         from atomic_components import resolve_components
         components.update(resolve_components(record, body, nodes, hits, resolutions, observed_events,
-            target_observations, used_finishes, component_finishes, fresh_floor))
+            target_observations, used_finishes, component_finishes, fresh_floor, movement_evidence))
+    if movement_evidence is not None:
+        used_finishes.update(movement_evidence.linked)
     del pending[root]
 
 
@@ -542,7 +723,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         kind = event.get('kind')
         if commit_version in (2, 3, 4, 5, 6, 7, 8) and kind in _TARGET_OBSERVATIONS and _integer(event.get('sequence')):
             number = event['sequence']
-            if kind == 'enemy_finish' or (commit_version == 7 and kind == 'enemy_hp'):
+            if kind == 'enemy_finish' or (commit_version in (7, 8) and kind == 'enemy_hp'):
                 _require(number not in observed_events, 'repeated terminal observation')
                 observed_events[number] = event
             for uid in {value for value in (event.get('target_instance'), event.get('target_uid'))
@@ -560,7 +741,11 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
             # C8 registers identity and order only. A missing root, a legacy
             # payout or even a forged zero must not authorize a second basis.
             _require(has_marker and type(event.get('amount')) is int and event['amount'] == 0
-                     and not _LEGACY_SETTLEMENT_FIELDS.intersection(event),
+                     and event.keys() <= _ORIGINAL_FIELDS
+                     and proof.keys() <= {'method', 'settlement_wire_version', PENDING,
+                                         'native_autochess_token_host', 'native_autochess_character_form'}
+                     and proof.get('method') == 'Entity.ApplyModifier'
+                     and type(proof.get('settlement_wire_version')) is int and proof['settlement_wire_version'] == 2,
                      'ledger original lacks binding or carries a legacy settlement')
         if not has_marker and not commit:
             continue

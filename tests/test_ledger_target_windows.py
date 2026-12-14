@@ -64,7 +64,8 @@ function run(mode) {
   }
   if (mode === 'wrong_uid') f.write(target.add(0x18), 999);
   const sibling = enter(target, 20);
-  writeHp(target, mode === 'unchanged_writer' ? 65 : 60);
+  if (mode === 'unfinished_writer') f.callback('SetHpInternal', f.entity).onEnter.call({threadId:1}, [target]);
+  else writeHp(target, mode === 'unchanged_writer' ? 65 : 60);
   if (mode === 'missing_exit') f.write(target.add(0x40), fixed(59));
   leave(sibling);
   leave(parent);
@@ -77,7 +78,7 @@ function run(mode) {
   return events;
 }
 const modes = ['multiple','heal','rebase','alias','missing','outside','lifecycle',
-               'missing_exit','wrong_uid','unchanged_writer'];
+               'missing_exit','wrong_uid','unchanged_writer','unfinished_writer'];
 console.log(JSON.stringify(Object.fromEntries(modes.map(mode => [mode, run(mode)]))));
 """
 
@@ -128,13 +129,17 @@ def test_outer_windows_cover_all_nested_transfers_exactly_once(cases, mode, chil
     assert (first['total_hp_debit'], first['total_hp_heal'], first['total_maxhp_rebase']) == (
         15 + child_loss, healing, rebase)
     assert (last['total_hp_debit'], last['total_hp_heal'], last['total_maxhp_rebase']) == (5, 0, 0)
-    # The outer frame cannot claim the terminal HP of its positive child.
-    assert {seq for seq, c in components.items() if c.terminal == 'alive'} == {
-        root['event_sequence'], sibling['event_sequence']}
+    # Every closing reference now points to the owner's own last debit.
+    assert {seq for seq, c in components.items() if c.terminal == 'alive'} == set(hp)
+    references = {c['frame_id']: c['terminal']['transfer_index'] for c in body['components']}
+    assert len(set(references.values())) == 4
+    for owner, end in zip((root, outer, child, sibling), (95, 65, 75, 60)):
+        movement = body['transfers'][references[owner['frame_id']]]
+        assert (movement[0], movement[3]) == (owner['frame_id'], end)
 
 
 @pytest.mark.parametrize('mode', [
-    'missing', 'outside', 'lifecycle', 'missing_exit', 'wrong_uid', 'unchanged_writer',
+    'missing', 'outside', 'lifecycle', 'missing_exit', 'wrong_uid', 'unfinished_writer',
 ])
 def test_one_bad_window_withholds_the_entire_secondary_target(cases, mode):
     body, hp, components = resolve(cases[mode])
@@ -193,3 +198,64 @@ def test_windows_cannot_certify_a_different_transaction(cases, fault):
         first['total_hp_heal'] += 1
     with pytest.raises(ValueError, match='atomic HP'):
         atomic_settlement_resolutions(events, 8, 8)
+
+
+@pytest.mark.parametrize('fault', [
+    'absent', 'cursor', 'disconnected', 'alternate_owner', 'borrow', 'wrong_close', 'wrong_kind',
+    'unlinked', 'duplicate', 'wrong_reference', 'orphan', 'underflow', 'reordered',
+])
+def test_each_transfer_is_reconciled_with_its_owner_and_target(cases, fault):
+    events = deepcopy(cases['rebase'])
+    body, _, _ = resolve(events)
+    flow = body['transfers']
+    root, outer, child, sibling = body['frames']
+    refs = {c['frame_id']: c['terminal'] for c in body['components']}
+    index = refs[outer['frame_id']]['transfer_index']
+    other = refs[child['frame_id']]['transfer_index']
+    rebase = next(x for x in flow if x[1] == 'rebase')
+    if fault == 'absent':
+        del body['transfers']
+    elif fault == 'cursor':
+        child['hp_span'][0] = False
+    elif fault == 'disconnected':
+        flow[index][2] += .001
+    elif fault == 'alternate_owner':
+        # The same target still balances. The outer frame cannot claim the
+        # child's payment even when both per-frame totals are rewritten.
+        flow[other][0] = outer['frame_id']
+        outer['hp_loss'] += child['hp_loss']
+        child['hp_loss'] = 0
+    elif fault == 'borrow':
+        refs[outer['frame_id']]['transfer_index'] = other
+    elif fault == 'wrong_close':
+        refs[outer['frame_id']]['transfer_index'] = outer['hp_span'][0]
+    elif fault == 'wrong_kind':
+        rebase[1] = 'hp'
+    elif fault == 'unlinked':
+        rebase[4] = None
+    elif fault == 'duplicate':
+        flow[index][4] = rebase[4]
+    elif fault == 'wrong_reference':
+        events[rebase[4] - 1]['target_instance'] = '999'
+    elif fault == 'orphan':
+        flow[index][0] = 999
+    elif fault == 'underflow':
+        sibling['hp_span'][0] -= 1
+    elif fault == 'reordered':
+        flow[other], flow[index] = flow[index], flow[other]
+    with pytest.raises(ValueError, match='atomic HP'):
+        atomic_settlement_resolutions(events, 8, 8)
+
+
+def test_unchanged_writer_has_its_own_two_confirmed_endpoints(cases):
+    body, hp, decisions = resolve(cases['unchanged_writer'])
+    sibling = body['frames'][-1]
+    assert [hp[f['event_sequence']] for f in body['frames']] == [5, 15, 20, 0]
+    assert body['targets'][sibling['target_index']]['verified']
+    assert body['transfers'][-1] == [sibling['frame_id'], 'hp', 65, 65, None]
+    assert sibling['hp_endpoints'] == [65, 65]
+    assert decisions[sibling['event_sequence']].terminal == 'alive'
+    tampered = deepcopy(cases['unchanged_writer'])
+    tampered[-1]['proof']['atomic_hp_commit']['transfers'][-1][3] += .001
+    with pytest.raises(ValueError, match='atomic HP'):
+        resolve(tampered)

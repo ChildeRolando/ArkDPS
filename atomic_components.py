@@ -40,11 +40,12 @@ def _nonnegative_fixed_bits(value):
 
 def _hit_accumulator(total, layers, node, nominal, hp):
     """Check the same hit's two endpoints against its ordered shield assignments."""
-    from atomic_hp import MAX_SAFE, _number, _require
+    from atomic_hp import MAX_FRAMES, MAX_SAFE, _number, _require
 
     fields = {'apply_entry_bits', 'apply_return_bits', 'unit_entry_bits', 'unit_return_bits',
               'unit_input', 'unit_output', 'blocks'}
-    block_keys = {'entry_bits', 'assign_entry_bits', 'assign_return_bits', 'absorbed_bits', 'return_bits'}
+    endpoints = {'entry_bits', 'return_bits'}
+    assignment = endpoints | {'assign_entry_bits', 'assign_return_bits', 'absorbed_bits'}
     _require(type(total) is dict and total.keys() == fields and node['source'] is not None
              and node['damage_type'] in (1, 2, 3), 'invalid hit accumulator')
     raw = _nonnegative_fixed_bits(total['apply_return_bits'])
@@ -53,26 +54,38 @@ def _hit_accumulator(total, layers, node, nominal, hp):
              and total['unit_return_bits'] == total['apply_return_bits']
              and _number(total['unit_input']) and total['unit_input'] > 0
              and _number(total['unit_output'], positive=True)
-             and total['unit_input'] - total['unit_output'] == raw / 4294967296
-             and (nominal is None or nominal['amount'] == total['unit_input'])
-             and (hp is None or hp <= total['unit_output'] + .01),
+             and (hp is None or hp <= total['unit_output']),
              'hit accumulator endpoints disagree')
+    # The attack can change inside Unit before the first shield. Only observed
+    # assignments move the accumulator. A stationary block is still a receipt.
     blocks = total['blocks']
-    _require(type(blocks) is list and len(blocks) == len(layers or ()) <= 4,
-             'hit accumulator has missing or excessive blocks')
+    _require(type(blocks) is list and len(blocks) <= MAX_FRAMES, 'invalid hit accumulator blocks')
     ordered = sorted(layers or (), key=lambda item: item['entry_order'])
-    _require(not ordered or ordered[0]['incoming'] == total['unit_input'], 'hit accumulator input changed')
-    balance = 0
-    for block, layer in zip(blocks, ordered):
-        _require(type(block) is dict and block.keys() == block_keys, 'invalid hit accumulator block')
+    balance = index = 0
+    remainder = None
+    for block in blocks:
+        _require(type(block) is dict and block.keys() in (endpoints, assignment)
+                 and block['entry_bits'] == str(balance), 'invalid hit accumulator block')
+        if block.keys() == endpoints:
+            _require(block['return_bits'] == str(balance), 'stationary block changed accumulator')
+            continue
+        _require(index < len(ordered), 'missing shield layer')
+        layer = ordered[index]
         delta = _nonnegative_fixed_bits(block['absorbed_bits'])
         _require(delta is not None and 0 < delta <= raw
-                 and block['entry_bits'] == block['assign_entry_bits'] == block['assign_return_bits'] == str(balance)
+                 and block['assign_entry_bits'] == block['assign_return_bits'] == str(balance)
                  and block['return_bits'] == str(balance + delta)
-                 and layer['version'] == 2 and layer['absorbed'] == delta / 4294967296,
+                 and layer['version'] == 2 and layer['absorbed'] == delta / 4294967296
+                 and (remainder is None or layer['incoming'] == remainder),
                  'hit accumulator assignment disagrees with layer')
         balance += delta
-    _require(balance == raw, 'hit accumulator does not conserve')
+        index += 1
+        remainder = layer['incoming'] - layer['absorbed']
+    _require(balance == raw and index == len(ordered)
+             and (remainder is None or remainder == total['unit_output']), 'hit accumulator does not conserve')
+    if nominal is not None:
+        amount = ordered[0]['incoming'] if ordered else total['unit_output']
+        _require(nominal['amount'] == amount, 'nominal contradicts resource observations')
     return raw / 4294967296
 
 
@@ -203,8 +216,27 @@ def _closed_target_amount(body, fact, node, hit, target, debit, nodes):
     return amount
 
 
+def _transfer_terminal(body, node, terminal, debit, stationary):
+    """The last positive debit belongs to this frame even if a child ran between writes."""
+    from atomic_hp import _integer, _require
+
+    index = terminal['transfer_index']
+    if debit is None:
+        _require(index is None and node['hp_loss'] == 0 and node['frame_id'] in stationary
+                 and terminal['state'] == 'alive', 'terminal lacks an owned debit')
+        return node['hp_endpoints'][1]
+    _require(_integer(index, zero=True) and index == debit.last, 'terminal borrows another debit')
+    _, kind, _, after, observation = body['transfers'][index]
+    if terminal['state'] == 'finished':
+        _require(debit.lethal == 1 and kind == 'finish' and observation == terminal['finish_sequence'],
+                 'terminal lacks the lethal write')
+    else:
+        _require(not debit.lethal and kind == 'hp', 'terminal crosses a lethal debit')
+    return after
+
+
 def resolve_components(record, body, nodes, hits, hp, observed_events, observations, used_finishes,
-                       component_finishes, fresh_floor):
+                       component_finishes, fresh_floor, movement_evidence=None):
     # Import at call time: atomic_hp owns shared primitive and identity checks.
     from atomic_hp import MAX_FRAMES, _integer, _number, _require, _same_clock_scope, _verify_hit_identity
 
@@ -223,29 +255,35 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         _require(not unchanged, 'unchanged interval lacks its component')
         return {}
 
-    # One linear tree walk indexes positive descendants. No HP proof is rerun.
-    children, starts, ends, positives = {}, {}, {}, {}
-    for frame_id, node in nodes.items():
-        children.setdefault(node['parent_frame_id'], []).append(frame_id)
-    stack = [(body['root_frame_id'], True)]
-    position = 0
-    while stack:
-        frame_id, entering = stack.pop()
-        if not entering:
-            ends[frame_id] = position
-            continue
-        starts[frame_id] = position
-        node = nodes[frame_id]
-        if _number(node['hp_loss'], positive=True) and node['hp_loss'] > 0:
-            positives.setdefault(node['target_index'], []).append(position)
-        position += 1
-        stack.append((frame_id, False))
-        stack.extend((child, True) for child in reversed(children.get(frame_id, ())))
+    if body['version'] == 8:
+        _require(movement_evidence is not None, 'missing movement preflight')
+        debits = movement_evidence.debits
+        linked = movement_evidence.linked
+        stationary = movement_evidence.stationary
+    else:
+        # One linear tree walk indexes positive descendants. No HP proof is rerun.
+        children, starts, ends, positives = {}, {}, {}, {}
+        for frame_id, node in nodes.items():
+            children.setdefault(node['parent_frame_id'], []).append(frame_id)
+        stack = [(body['root_frame_id'], True)]
+        position = 0
+        while stack:
+            frame_id, entering = stack.pop()
+            if not entering:
+                ends[frame_id] = position
+                continue
+            starts[frame_id] = position
+            node = nodes[frame_id]
+            if _number(node['hp_loss'], positive=True) and node['hp_loss'] > 0:
+                positives.setdefault(node['target_index'], []).append(position)
+            position += 1
+            stack.append((frame_id, False))
+            stack.extend((child, True) for child in reversed(children.get(frame_id, ())))
     intervals = {interval['frame_id']: interval for interval in body['intervals']}
     own_finishes = {interval['finish_sequence']: interval['frame_id'] for interval in body['intervals']
                     if interval.get('finish_sequence') is not None}
     layers, result, owners = {}, {}, set()
-    total_layers = 0
+    total_layers = total_blocks = 0
     fields = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
               'source_instance_uid', 'nominal', 'mitigation', 'shield_layers', 'terminal'}
     layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
@@ -274,6 +312,10 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         _require(_integer(entered, zero=True) and entered >= fresh_floor and _integer(exited)
                  and entered < node['event_sequence'] <= exited < record['sequence'],
                  'invalid component sequence bounds')
+        if fact_version == 5:
+            lower, upper = movement_evidence.entry_bounds[owner]
+            _require(lower <= entered < upper and exited == node['event_sequence'],
+                     'component crosses an owned observation')
         _require(isinstance(fact['target_cid'], str) and 0 < len(fact['target_cid']) <= 128
                  and fact['target_cid'] == hit.get('target')
                  and _integer(fact['source_instance_uid'])
@@ -291,17 +333,31 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             match = nominal['match']
             match_fields = {'formula_bits', 'entry_bits', 'return_bits', 'source_instance_uid',
                             'target_uid', 'damage_type'}
+            adjusted = fact_version == 5 and type(match) is dict and 'unit_return_at' in match
+            if adjusted:
+                match_fields.add('unit_return_at')
             _require(type(match) is dict and match.keys() == match_fields
                      and all(type(match[key]) is str and re.fullmatch(r'[1-9][0-9]{0,18}', match[key])
                              for key in ('formula_bits', 'entry_bits', 'return_bits'))
-                     and match['formula_bits'] == match['entry_bits'] == match['return_bits']
-                     and int(match['formula_bits']) <= (1 << 63) - 1
-                     and float(int(match['formula_bits'])) / 4294967296 == nominal['amount']
+                     and match['formula_bits'] == match['entry_bits']
+                     and (match['entry_bits'] != match['return_bits']) == adjusted
+                     and max(int(match['formula_bits']), int(match['return_bits'])) <= (1 << 63) - 1
+                     and float(int(match['return_bits'])) / 4294967296 == nominal['amount']
+                     and (fact_version != 5 or int(match['return_bits']) == nominal['amount'] * 4294967296)
                      and type(match['source_instance_uid']) is int
                      and match['source_instance_uid'] == fact['source_instance_uid']
                      and type(match['target_uid']) is str and match['target_uid'] == target['target_uid']
                      and type(match['damage_type']) is int and match['damage_type'] in (1, 2, 3)
                      and match['damage_type'] == node['damage_type'], 'invalid formula match component')
+            if adjusted:
+                debit, total, at = debits.get(owner), fact['hit_accumulator'], match['unit_return_at']
+                _require(debit is not None and _integer(at, zero=True)
+                         and node['hp_span'][0] <= at <= debit.first
+                         and type(total) is dict and total.get('unit_return_bits') == '0'
+                         and int(match['entry_bits']) <= (1 << 53) - 1
+                         and int(match['return_bits']) <= (1 << 53) - 1
+                         and total.get('unit_input') == int(match['entry_bits']) / 4294967296
+                         and total.get('unit_output') == nominal['amount'], 'invalid formula transition')
         elif nominal is not None:
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason'}
                      and nominal['method'] in ('formula_matched_return', 'shield_incoming')
@@ -313,7 +369,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                      and _number(pair['before'], positive=True) and _number(pair['after'], positive=True)
                      and pair['before'] >= pair['after'] == nominal['amount'], 'invalid mitigation component')
         if nominal is not None and nominal['method'] == 'formula_matched_return':
-            _require(pair is not None, 'nominal return lacks independent formula match')
+            _require(fact_version != 5 and pair is not None, 'nominal return lacks independent formula match')
 
         observed_shield = None
         if shield is not None:
@@ -404,6 +460,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             if shield_complete:
                 _require(body['complete'], 'accumulator on incomplete transaction')
                 selected_shield = _hit_accumulator(total, shield, node, nominal, resolved_hp)
+                total_blocks += len(total['blocks'])
+                _require(total_blocks <= MAX_FRAMES, 'root block budget exceeded')
             else:
                 selected_shield = observed_shield
             # Only the observed lower bound constrains an independent nominal.
@@ -429,7 +487,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                 shield_complete = True
 
         if nominal is not None:
-            _require(nominal['amount'] + .01 >= known_hp + (selected_shield or 0.0),
+            tolerance = 0 if fact_version == 5 else .01
+            _require(nominal['amount'] + tolerance >= known_hp + (selected_shield or 0.0),
                      'nominal component contradicts known effective damage')
         state = None
         interval = intervals.get(owner)
@@ -440,34 +499,46 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                      'unchanged interval lacks matching shield component')
         if terminal is not None:
             fields_terminal = {'state', 'finish_sequence'}
+            if fact_version == 5:
+                fields_terminal.add('transfer_index')
             adjusted = body['version'] == 7 and type(terminal) is dict and 'rebase_sequence' in terminal
             if adjusted:
                 fields_terminal |= {'rebase_sequence', 'rebase_count', 'hp_before', 'hp_after'}
             _require(type(terminal) is dict and terminal.keys() == fields_terminal
                      and terminal['state'] in ('alive', 'finished') and body['complete']
                      and resolved_hp is not None, 'invalid terminal component')
-            if adjusted:
-                _verify_rebase_close(body, fact, hit, target, resolved_hp, observed_events, observations)
-            elif owner == body['root_frame_id'] and target['verified']:
-                # Root closing HP is an aggregate. Intervening healing or
-                # MaxHP rebase cannot certify this hit's own terminal state.
-                # Isolated intervals retain their own independently closed
-                # window even when another part of the root later heals.
-                _require(target['total_hp_heal'] == 0 and target['total_maxhp_rebase'] == 0,
-                         'terminal root includes heal or rebase')
-            elif body['version'] == 8:
-                _require(interval is not None and interval['entry_sequence'] == entered
-                         and interval['exit_sequence'] == exited and interval['total_hp_heal'] == 0
-                         and interval['total_maxhp_rebase'] == 0, 'terminal lacks an isolated target window')
-            after = (target['hp_after'] if owner == body['root_frame_id'] and target['verified']
-                     else interval['hp_after'] if interval is not None else None)
-            _require(_number(after, positive=True), 'terminal lacks independent own HP closing')
-            index = positives.get(node['target_index'], ())
-            _require(bisect_left(index, ends[owner]) == bisect_right(index, starts[owner]),
-                     'terminal borrows a positive same-target descendant')
+            if fact_version == 5:
+                after = _transfer_terminal(body, node, terminal, debits.get(owner), stationary)
+            else:
+                if adjusted:
+                    _verify_rebase_close(body, fact, hit, target, resolved_hp, observed_events, observations)
+                elif owner == body['root_frame_id'] and target['verified']:
+                    # Root closing HP is an aggregate. Intervening healing or
+                    # MaxHP rebase cannot certify this hit's own terminal state.
+                    # Isolated intervals retain their own independently closed
+                    # window even when another part of the root later heals.
+                    _require(target['total_hp_heal'] == 0 and target['total_maxhp_rebase'] == 0,
+                             'terminal root includes heal or rebase')
+                after = (target['hp_after'] if owner == body['root_frame_id'] and target['verified']
+                         else interval['hp_after'] if interval is not None else None)
+                _require(_number(after, positive=True), 'terminal lacks independent own HP closing')
+                index = positives.get(node['target_index'], ())
+                _require(bisect_left(index, ends[owner]) == bisect_right(index, starts[owner]),
+                         'terminal borrows a positive same-target descendant')
             state, finish_number = terminal['state'], terminal['finish_sequence']
             target_observations = observations.get(target['target_uid'], ())
             begin, stop = bisect_right(target_observations, entered), bisect_right(target_observations, exited)
+            if fact_version == 5 and begin != stop:
+                # Reconciled HP notifications and a later lethal writer
+                # cannot change this owner's independently witnessed close.
+                # A missing or unowned lifecycle event still contradicts it.
+                target_observations = [
+                    n for n in target_observations[begin:stop]
+                    if n not in linked or (observed_events[n]['kind'] != 'enemy_hp'
+                                           and (linked[n] == owner or state != 'alive'
+                                                or observed_events[n]['proof']['method'] != 'Enemy.OnFinish'))
+                ]
+                begin, stop = 0, len(target_observations)
             if state == 'alive':
                 _require(after > 0 and finish_number is None and (adjusted or begin == stop),
                          'contradictory alive component')

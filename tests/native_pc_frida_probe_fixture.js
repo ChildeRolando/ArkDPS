@@ -22,7 +22,7 @@ function loadProbeSource(sourcePath,researchHp=false) {
 }
 
 function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false,
-  researchHpReference = true, settlement = false, enemyHpState = false, traceHpContext = false, traceNestedParent = false, skillCastState = false, characterLifecycle = false, failLifecycleBornHook = false,
+  researchHpReference = true, settlement = false, outputObserver = true, enemyHpState = false, traceHpContext = false, traceNestedParent = false, skillCastState = false, characterLifecycle = false, failLifecycleBornHook = false,
   loggerOffset = platform === 'native_pc' ? 0xe0 : 0xd8, stateMethod = true, roundResetMethod = false, nullClassIndex = null,
   unreadableClassIndex = null, extraNullRow = false, lazySkillFields = false,
   fieldOwnerMismatch = false, fieldCountMismatch = false, fieldIteratorMismatch = false,
@@ -136,7 +136,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
   }
   const entity = klass('Entity', 'Torappu.Battle', {'m_hp': 0x40, '<id>k__BackingField': 0x148,
     ...(enemyHpState ? {'m_attributes': 0xb0, '<finishReason>k__BackingField': 0x158} : {})},
-    {ApplyModifier: 2, OnAfterOutputDamage: 1,
+    {ApplyModifier: 2, ...(outputObserver ? {OnAfterOutputDamage: 1} : {}),
       ...(enemyHpState ? {SetHpInternal: 4, SetHpInternalDirectly: 1, OnAttributeDirty: 2} : {})});
   const unitClass = klass('Unit', 'Torappu.Battle', {}, {OnTakeDamage: 2});
   const buffClass = klass('Buff', 'Torappu.Battle', {

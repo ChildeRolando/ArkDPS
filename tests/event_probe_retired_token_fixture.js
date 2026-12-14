@@ -11,7 +11,8 @@ const token = 'token_10073_morphs_ghost';
 const nominal = 2236.2478658573236;
 
 function run(mode, version = 'guarded') {
-  const guarded = version === 'guarded';
+  const ledger = version === 'ledger';
+  const guarded = version === 'guarded' || ledger;
   const f = fixture({
     sourcePath: path.resolve(__dirname, '../event_probe_native_pc.js'),
     settlement: true, enemyHpState: true, nativeSourceCallbacks: true,
@@ -20,7 +21,7 @@ function run(mode, version = 'guarded') {
       arkdpsAtomicLedgerWire: version !== 'v7',
       arkdpsAtomicHpMain: version !== 'v7',
       arkdpsAtomicNominalResult: version !== 'v7',
-      arkdpsCollectEnemyHpChanges: false,
+      arkdpsCollectEnemyHpChanges: false, arkdpsAtomicHitEvidence:ledger,
     },
   });
   const rpc = f.context.rpc.exports;
@@ -96,11 +97,12 @@ function run(mode, version = 'guarded') {
 
   const mark = rpc.mark();
   assert.equal(mark.partial_damage_version, version === 'v7' ? 7 : 8);
-  if (version !== 'v7') assert.equal(mark.atomic_hp_settlement_version, 5);
+  if (version !== 'v7') assert.equal(mark.atomic_hp_settlement_version, ledger ? 8 : 5);
   if (guarded) assert.equal(mark.atomic_source_reference_ready, true);
   const events = JSON.parse(vm.runInContext('JSON.stringify(queue)', f.context));
   assert(!events.some(e => e.kind === 'damage_settlement' || e.kind === 'atomic_hp_commit'), mode);
-  if (mode === 'retired') {
+  if (ledger) assert.equal(events.length, 0, mode);
+  if (!ledger && mode === 'retired') {
     assert.equal(outer.hpWriterCount, 1);
     assert.deepEqual(events.map(e => [e.kind, e.source_character_uid, e.target, e.amount]), [
       ['hp_damage', 2147484063, token, nominal], ['damage', 2147484063, token, nominal],
@@ -127,10 +129,13 @@ function run(mode, version = 'guarded') {
   }
 }
 
-for (const version of ['guarded', 'old_v5', 'v7']) {
+for (const version of ['guarded', 'old_v5', 'v7', 'ledger']) {
   run('stable', version);
   run('retired', version);
 }
 for (const mode of ['enemy', 'masked_enemy', 'not_character', 'alive', 'replacement', 'hit_uid_changed',
   'changed_id', 'changed_type', 'changed_frame', 'no_writer', 'second_writer', 'cross_thread',
-  'nested', 'source_conflict', 'restored']) run(mode);
+  'nested', 'source_conflict', 'restored']) {
+  run(mode);
+  run(mode,'ledger');
+}

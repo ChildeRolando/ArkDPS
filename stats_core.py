@@ -433,9 +433,9 @@ class Statistics:
         shield_total = (facts.shield_total_authority == 'hit_accumulator'
                         and facts.shield_total_known is True and shield is not None)
         nominal = facts.nominal
-        if not observed_amount(nominal) or nominal + .01 < (hp or 0.0) + (shield or 0.0):
+        if not observed_amount(nominal) or nominal < (hp or 0.0) + (shield or 0.0):
             nominal = None
-        before, after = facts.mitigation or (None, None)
+        before, after = facts.mitigation if nominal is not None and facts.mitigation else (None, None)
         # A difference alone can be a cap on a living target. Only the
         # hit's own terminal can certify a zero or authorize lethal excess.
         overkill = None

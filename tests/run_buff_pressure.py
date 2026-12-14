@@ -1,4 +1,4 @@
-"""Replay a v8 capability 5 or 7 hit in the self-owned actual callback engine.
+"""Replay a v8 capability 5 or 8 hit in the self-owned actual callback engine.
 
 Build with capture_demand_engine_build.py. Use a new output directory per run.
 Example (B is the directory containing mixed-damage.exe and build-receipt.json)
@@ -122,6 +122,9 @@ def verify_hit(damage, commit, cycle, sequence, source_uid=301, *, capability=5)
     expect(component, version=5 if capability == 8 else 2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
            target_cid=damage['target'], source_instance_uid=source_uid)
     if capability == 8:
+        expect(ledger, transfers=[[cycle, 'hp', 50, 10, None]])
+        expect(frame, hp_span=[0, 1], hp_endpoints=[50, 10])
+        expect(component['terminal'], transfer_index=0)
         expect(component['hit_accumulator'], apply_entry_bits='0', apply_return_bits='0',
                unit_entry_bits='0', unit_return_bits='0', unit_input=40, unit_output=40, blocks=[])
     expect(component['mitigation'], before=80, after=40)

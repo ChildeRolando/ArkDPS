@@ -19,7 +19,8 @@ function run(parentFirst, owners, split, element) {
   for (const name of ['damageSettlement', 'settleDamage', 'finalizeUnverifiedSettlement',
                       'verifiedTargetSettlement', 'captureParentBeforeNestedSettlement',
                       'beginModifierHpWriter', 'finishModifierHpWriter', 'matchOutputSettlement',
-                      'overkillEvidence', 'settleSourcelessBurst']) {
+                      'overkillEvidence', 'settleSourcelessBurst', 'atomicHpWrite', 'atomicMaxHpRebase',
+                      'atomicFinishedWriterMatches']) {
     vm.runInContext(name + ' = () => { retired.push("' + name + '"); throw Error("retired"); };', f.context);
   }
   let a = 100, b = 100;
@@ -57,6 +58,8 @@ function run(parentFirst, owners, split, element) {
   const [fence, first, replay, ack] = publication;
   assert.equal(fence.bounded_read_version, 1);
   assert.equal(first.atomic_hp_settlement_version, 8);
+  assert.equal(mark.ledger_coverage.hits, owners+1);
+  assert.equal(JSON.stringify(first.ledger_coverage), JSON.stringify(mark.ledger_coverage));
   assert.equal(JSON.stringify(first.events), JSON.stringify(batch.events));
   assert.equal(JSON.stringify(replay), JSON.stringify(first));
   assert.equal(ack.acknowledged, batch.events.length);

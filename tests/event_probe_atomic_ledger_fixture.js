@@ -12,9 +12,9 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
-function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,shieldExecute=false,hitEvidence=false}={}){
+function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,shieldExecute=false,hitEvidence=false,outputObserver=true}={}){
   const f=world({platform,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-    shieldExecute,nativeSourceCallbacks:hitEvidence,globals:{
+    shieldExecute,outputObserver,nativeSourceCallbacks:hitEvidence,globals:{
       ...(hitEvidence?{arkdpsAtomicNominalResult:true,arkdpsNativeAsyncCapture:true,arkdpsAtomicHitEvidence:true,
         __arkdpsReplayActive:()=>false,__arkdpsReplayDisallowQueueRecovery:()=>{},__arkdpsReplayRecordFailed:()=>false,__publishCaptureScope:()=>{},__publishCapturePublication:()=>{}}:{}),
       arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main,arkdpsNativePcEventLayout:nativePcLayout}}});

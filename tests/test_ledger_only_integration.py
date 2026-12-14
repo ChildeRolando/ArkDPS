@@ -58,8 +58,8 @@ console.log(JSON.stringify(cases));
 
 
 @pytest.mark.parametrize('case,hp,shield,total,overkill', [
-    ('rebase', 30, 10, True, None),
-    ('rebase_copy_change', 30, 10, False, None),
+    ('rebase', 30, 10, True, 0),
+    ('rebase_copy_change', 30, 10, False, 0),
     ('lethal_positive', 20, 10, True, 10),
     ('during_finish', 30, 0, True, 10),
     ('during_finish_no_formula', 30, 0, True, None),
@@ -113,7 +113,7 @@ def test_invalid_batch_has_no_partial_money_and_no_ack(reports, fault):
     assert capture.adapter.event_stream.sequence == observer.acknowledged == 0
 
 
-@pytest.mark.parametrize('case,child_hp', [('cross_good', 0), ('cross_writer', None), ('during_finish_splash', 5)])
+@pytest.mark.parametrize('case,child_hp', [('cross_good', 0), ('cross_writer', 0), ('during_finish_splash', 5)])
 def test_multiplayer_reduces_at_the_original_role_without_nominal_backfill(reports, case, child_hp):
     report = reports[case]
     events = deepcopy(report['events'])
@@ -218,3 +218,96 @@ console.log(JSON.stringify({mark,batch,events:batch.events}));
     assert lane['observed_hits'] == 1 and lane['known_hp_damage'] == 9
     assert lane['nominal_hits'] == 0 and not lane['complete']
     assert observer.acknowledged == 3
+
+
+def test_each_extra_hit_returns_to_its_original_actor_across_players_and_orders():
+    """Six separate attackers each trigger the same source. Never infer that source from topology."""
+    cases = node("""
+const {harness}=require('./tests/event_probe_atomic_ledger_fixture');
+const assert=require('node:assert/strict');
+const reports=[];
+for(const triggerFirst of [true,false]) for(const split of [true,false]){
+ const {f,apply,writeHp,enemy,spawn}=harness({main:true,hitEvidence:true,shieldExecute:true});
+ const uids=[101,201,301,401,102,202,303];
+ const actors=uids.map((uid,i)=>{
+   const unit=f.unit(i===6?'char_assist':i<4?'char_shared':'char_extra',20+i);
+   f.write(unit.add(0x538).readPointer().add(0x6c),uid);
+   f.write(unit.add(0x10),f.alloc());
+   return unit;
+ });
+ const targets=[enemy('enemy_1',501),enemy('enemy_2',502)],balances=[1000,1000];
+ targets.forEach(t=>writeHp(t,1000));
+ const take=f.callback('OnTakeDamage',f.unitClass);
+ function open(index,targetIndex,amount,type){
+   const target=targets[targetIndex],mod=f.modifier(actors[index],target,amount,0,type);
+   const owner=spawn(mod,target),call={threadId:1};
+   take.onEnter.call(call,[target,mod,f.ptr(0)]);take.onLeave.call(call);
+   return {
+     post(){writeHp(target,balances[targetIndex]-=amount);f.write(mod.add(0x48),-BigInt(amount)<<32n);},
+     close(){apply.onLeave.call(owner);}
+   };
+ }
+ const vm=require('node:vm');
+ const skill=kind=>vm.runInContext("record('char_assist',"+JSON.stringify(kind)+",1,time(),"+
+   "{method:'Character.OnSkillCastSucceed'},{skill_key:'assist',source_instance_uid:26},303)",f.context);
+ skill('skill_start');
+ for(let i=0;i<6;i++){
+   const index=split?i%2:0, action=open(i,index,10+i,1);
+   if(!triggerFirst)action.post();
+   const trigger=open(6,split?1-index:0,2+i,3);
+   trigger.post();trigger.close();
+   // The third child already returned. The root has not yet committed.
+   if(i===2)skill('skill_end');
+   if(triggerFirst)action.post();
+   action.close();
+ }
+ const mark=f.mark(), batch=f.context.rpc.exports.readEvents(0,mark.sequence);
+ assert.equal(mark.error,null);
+ assert.equal(mark.ledger_coverage.hits,12);
+ assert.equal(mark.ledger_coverage.orphan_targets,0);
+ assert.equal(f.context.rpc.exports.ackEvents(mark.sequence).acknowledged,20);
+ reports.push({split,batch,events:batch.events});
+}
+console.log(JSON.stringify(reports));
+""")
+    assert len(cases) == 4
+    uids = (101, 201, 301, 401, 102, 202, 303)
+    members = [member(uid // 100, uid=uid, cid='char_shared' if i < 4 else 'char_extra' if i < 6 else 'char_assist')
+               for i, uid in enumerate(uids)]
+    for report in cases:
+        events = report['events']
+        hp, facts = atomic_settlement_resolutions(events, 8, 8)
+        assert len(hp) == len(facts) == 12
+        assert all(f.shield_total_known and f.shield == 0 and f.terminal == 'alive' for f in facts.values())
+        assert [e['kind'] for e in events[7:11]] == [
+            'damage_settlement', 'skill_end', 'damage_settlement', 'atomic_hp_commit']
+        receipts = [e for e in events if not e['kind'].startswith('skill_')]
+        for i in range(6):
+            trigger, action, commit = receipts[3*i:3*i+3]
+            assert (trigger['source_character_uid'], hp[trigger['sequence']]) == (303, 2+i)
+            assert (action['source_character_uid'], hp[action['sequence']]) == (uids[i], 10+i)
+            assert (trigger['target_uid'] != action['target_uid']) is report['split']
+            assert len(commit['proof']['atomic_hp_commit']['transfers']) == 2
+        scope = events[0]['native_autochess_scope']
+
+        def native(when):
+            return dict(context(when, root=scope['scope_key'], phase=scope['phase'],
+                                native_round=scope['round'], members=members), collection_mode='all')
+
+        meter = MultiplayerBattleStatistics()
+        declared = quality(report, capability=8)
+        consume(meter, 0, native=native(0), quality=declared)
+        state = consume(meter, 1, events, native=native(1), quality=declared)
+        assert consume(meter, 1, events, native=native(1), quality=declared) == state
+        by_actor = {(i, a['actor_uid']): a['ledger'] for i in range(1, 5) for a in player(state, i)['actor_ledgers']}
+        assert len(by_actor) == 7
+        for i, uid in enumerate(uids):
+            ledger = by_actor[uid // 100, uid]
+            assert ledger['observed_hits'] == (6 if i == 6 else 1)
+            assert ledger['known_hp_damage'] == ledger['effective_damage'] == (27 if i == 6 else 10+i)
+            assert ledger['effective_evidence']['complete'] and not ledger['nominal_hits']
+        assert sum(x['known_hp_damage'] for x in by_actor.values()) == 102
+        assisted = by_actor[3, 303]
+        assert assisted['skill_split_effective_complete']
+        assert assisted['observed_skill_damage_effective'] == 9
+        assert assisted['observed_non_skill_damage_effective'] == 18

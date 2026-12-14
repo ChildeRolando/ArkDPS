@@ -406,6 +406,10 @@ if(OPTIONS_OBJECT.hit_evidence){
   if(event.kind!=='atomic_hp_commit')continue;
   const ledger=event.proof.atomic_hp_commit,part=ledger.components[0];
   assertion.equal(ledger.version,8);assertion.equal(ledger.frames[0].hp_loss,40);
+  assertion.equal(JSON.stringify(ledger.transfers),JSON.stringify([[ledger.root_frame_id,'hp',50,10,null]]));
+  assertion.equal(JSON.stringify(ledger.frames[0].hp_span),'[0,1]');
+  assertion.equal(JSON.stringify(ledger.frames[0].hp_endpoints),'[50,10]');
+  assertion.equal(part.terminal.transfer_index,0);
   assertion.equal(ledger.targets[0].hp_before,50);assertion.equal(ledger.targets[0].hp_after,10);
   assertion.equal(part.nominal.amount,40);assertion.equal(part.hit_accumulator.apply_return_bits,'0');
   assertion.equal(part.mitigation.before,80);assertion.equal(part.mitigation.after,40);
