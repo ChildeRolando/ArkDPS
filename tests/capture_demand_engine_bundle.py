@@ -236,20 +236,31 @@ if(OPTIONS_OBJECT.atomic_pressure){
   // Materialize the recipe before timing. Some steps share their argument
   // or write arrays, so replace each array instead of mutating it in place.
   if(OPTIONS_OBJECT.scatter){
-   const pool=Array.from({length:OPTIONS_OBJECT.scatter},(_,i)=>{
-    const mod=f.modifier(demandSource,demandTarget,40,-40,1);
-    f.write(mod.add(8),301);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
-    const attack=f.alloc();f.write(attack.add(meta.attack_type_offset),1);
-    const buff=f.alloc(),key=f.managedString('shining_s_2');
+   // The same attack can visit many more distinct Buffs than modifiers.
+   // Keep the original allocation and route order when no extra pool is requested.
+   let spare;
+   const pool=Array.from({length:OPTIONS_OBJECT.buff_pool||OPTIONS_OBJECT.scatter},(_,i)=>{
+    let mod,attack,buff,key,blackboard;
+    if(i<OPTIONS_OBJECT.scatter){
+     mod=f.modifier(demandSource,demandTarget,40,-40,1);
+     f.write(mod.add(8),301);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
+     attack=f.alloc();f.write(attack.add(meta.attack_type_offset),1);
+     buff=f.alloc();key=f.managedString('shining_s_2');blackboard=f.alloc();
+    }else{
+     // Each fixture allocation spans two 4 KiB pages. Use both in the
+     // extra pool to stay inside the existing 64 MiB owned mapping.
+     key=f.managedString('shining_s_2');buff=key.add(0x1000);
+     blackboard=spare||f.alloc();spare=spare?null:blackboard.add(0x1000);
+    }
     f.write(key,f.ptr(meta.string_class));
     f.write(buff,f.buffClass);f.write(buff.add(0x18),demandSource);
-    f.write(buff.add(0xb8),f.alloc());f.write(buff.add(0x208),key);
+    f.write(buff.add(0xb8),blackboard);f.write(buff.add(0x208),key);
     f.write(buff.add(0x218),345+i);f.write(buff.add(0x27c),1);
     return {mod,attack,buff};
    });
    let b=0;
    for(let i=0;i<routes.length;i++){
-    const {mod,attack}=pool[i%pool.length];
+    const {mod,attack}=pool[i%OPTIONS_OBJECT.scatter];
     routes[i]=routes[i].map(s=>({...s,
      args:s.args.map(arg=>arg===demandMod.toString()?mod.toString():
       arg===demandAttack.toString()?attack.toString():

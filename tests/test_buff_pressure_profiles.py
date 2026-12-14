@@ -159,6 +159,10 @@ def test_independent_lifecycle_pair_is_checked(tmp_path):
     ['--scatter', '2'], ['--dev43-r14', '--scatter', '32'],
     ['--dev43-r14', '--source-reference', '--scatter', '1'],
     ['--dev43-r14', '--source-reference', '--scatter', '257'],
+    ['--dev43-r14', '--source-reference', '--buff-pool', '500'],
+    ['--dev43-r14', '--source-reference', '--scatter', '32', '--buff-pool', '0'],
+    ['--dev43-r14', '--source-reference', '--scatter', '32', '--buff-pool', '32'],
+    ['--dev43-r14', '--source-reference', '--scatter', '32', '--buff-pool', '2049'],
     ['--dev43-r14', '--source-reference', '--scatter', '8', '--count', '7'],
     ['--burst-rate', '960', '--burst-ms', '500'],
     ['--dev43-r15', '--burst-rate', '604'], ['--dev43-r15', '--burst-ms', '500'],
@@ -171,6 +175,12 @@ def test_reject_degenerate_pressure_profiles(monkeypatch, extra):
     with pytest.raises(SystemExit) as error:
         parse(monkeypatch, extra)
     assert error.value.code == 2
+
+
+def test_buff_pool_leaves_hit_and_attack_population_intact(monkeypatch):
+    args = ['--dev43-r15', '--source-reference', '--scatter', '32']
+    expected = parse(monkeypatch, args)
+    assert parse(monkeypatch, args + ['--buff-pool', '1024']) == dict(expected, buff_pool=1024)
 
 
 def test_route_verification_requires_rotation_and_consistent_modifiers(tmp_path):
@@ -188,11 +198,18 @@ def test_route_verification_requires_rotation_and_consistent_modifiers(tmp_path)
             route.append(dict(hook=hook, edge='leave'))
         recipe.append(route)
 
-    def check():
+    def check(buff_pool=0):
         path.write_text(json.dumps(dict(routes=recipe)), encoding='utf8')
-        pressure.verify_round_routes(path, dict(apply=3, unit=3, buff=3, final=3, factory=3), 2)
+        pressure.verify_round_routes(path, dict(apply=3, unit=3, buff=3, final=3, factory=3), 2, buff_pool)
 
     check()
+    with pytest.raises(ValueError, match='out of order'):
+        check(3)
+    recipe[2][2]['args'][0] = '0x82000'
+    check(3)
+    with pytest.raises(ValueError, match='out of order'):
+        check()
+    recipe[2][2]['args'][0] = '0x80000'
     for step, key, bad, message in [
         (2, 'args', ['0x81000', '0x40000'], 'out of order'),
         (2, 'args', ['0x80000', '0x41000'], 'borrowed'),

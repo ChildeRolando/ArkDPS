@@ -257,7 +257,7 @@ def verify_timing(report, counts):
     expect(report, edges=edges)
 
 
-def verify_round_routes(path, mix, scatter=0):
+def verify_round_routes(path, mix, scatter=0, buff_pool=0):
     """Check the serialized callback recipe independently of the JS generator."""
     names = ('apply', 'output', 'unit', 'buff', 'assign', 'calculate', 'no_event',
              'internal', 'final', 'factory', 'factory', 'hp', 'dirty', 'born', 'recycle', 'layer',
@@ -322,9 +322,9 @@ def verify_round_routes(path, mix, scatter=0):
             attacks.append(next(iter(attacks_in_hit)))
     if scatter:
         all_pages = set()
-        for series in (modifiers, buffs, attacks):
+        for series, period in ((modifiers, scatter), (buffs, buff_pool or scatter), (attacks, scatter)):
             pages = [int(value, 16) >> 12 for value in series]
-            require(len(set(pages[:scatter])) == scatter and pages[scatter:] == pages[:-scatter],
+            require(len(set(pages[:period])) == period and pages[period:] == pages[:-period],
                     'scattered pages missing or out of order')
             require(all_pages.isdisjoint(pages), 'scattered roles share pages')
             all_pages.update(pages)
@@ -524,7 +524,7 @@ def run(args, options):
         require(result.returncode == 0, stderr.read_text(encoding='utf-8', errors='replace')[-3000:])
         require(owned.is_file() and owned.stat().st_size > 0, 'missing owned input')
         if options.get('round_mix'):
-            verify_round_routes(owned, options['round_mix'], options.get('scatter', 0))
+            verify_round_routes(owned, options['round_mix'], options.get('scatter', 0), options.get('buff_pool', 0))
         data = json.loads(stdout.read_bytes().splitlines()[-1])
         report = receipt['report'] = data['report']
         if options.get('member_changes'):
@@ -599,6 +599,8 @@ def main():
     parser.add_argument('--pause-ms', type=int, default=0)
     parser.add_argument('--scatter', type=int, default=0, metavar='N',
                         help='rotate N owned Buff, Modifier and attack objects on separate pages')
+    parser.add_argument('--buff-pool', type=int, metavar='N',
+                        help='rotate more Buff objects independently of the attack pool')
     parser.add_argument('--tick-hits', type=Path,
                         help='JSON array of hits per evenly spaced logical tick, including zeros (owned driver only)')
     parser.add_argument('--burst-rate', type=int, default=0, help='temporarily raise the hit rate at --pause-at-ms')
@@ -689,6 +691,10 @@ def main():
                 or mix['buff'] < args.scatter):
             parser.error('scatter needs a source-reference round and 2 to 256 distinct hits and Buffs')
         options.update(scatter=args.scatter)
+    if args.buff_pool is not None:
+        if not args.scatter or not args.scatter < args.buff_pool <= min(2048, mix['buff']):
+            parser.error('buff pool requires scatter and a larger rotation of at most 2048 Buffs per cycle')
+        options.update(buff_pool=args.buff_pool)
     if args.burst_rate or args.burst_ms:
         first = args.rate * args.pause_at_ms // 1000
         burst = args.burst_rate * args.burst_ms // 1000
