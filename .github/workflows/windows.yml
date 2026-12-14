@@ -88,6 +88,11 @@ jobs:
         run: |
           $zip = (Get-ChildItem runtime/ci-build/ArkDPS-*-win-x64.zip).FullName
           python acceptance/verify_wpf_package.py $zip --output runtime/package-validation
+      - name: Verify first launch and declining the experience plan in the official ZIP
+        if: github.repository == 'ChildeRolando/ArkDPS' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          $zip = (Get-ChildItem runtime/ci-build/ArkDPS-*-win-x64.zip).FullName
+          python acceptance/verify_experience_invitation.py $zip
       - name: Fetch and verify the released rc.48 upgrade source
         shell: pwsh
         run: |
