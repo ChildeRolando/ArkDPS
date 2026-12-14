@@ -310,7 +310,10 @@ internal sealed class ExperienceReducer(
         {
             stop.ThrowIfCancellationRequested();
             var write = new DateTimeOffset(file.LastWriteTimeUtc);
-            var matches = saved.Where(s => s >= write && (s - write).TotalSeconds <= 3).Take(2).ToArray();
+            // Python datetime truncates the journal timestamp to microseconds.
+            // NTFS can retain nine more 100 ns ticks from the same clock reading.
+            var journalWrite = write.AddTicks(-(write.Ticks % TimeSpan.TicksPerMicrosecond));
+            var matches = saved.Where(s => s >= journalWrite && (s - write).TotalSeconds <= 3).Take(2).ToArray();
             if (matches.Length != 1 || write < started || pairs.Any(p => p.Saved == matches[0]))
             { Partial(); return; }
             pairs.Add((file, matches[0]));

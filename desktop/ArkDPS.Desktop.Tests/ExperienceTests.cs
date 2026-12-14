@@ -165,6 +165,18 @@ internal static class ExperienceTests
         try { ExperienceContract.Encode(secret, all.Groups, [all]); Check(false, "reject modified cache"); }
         catch (InvalidDataException) { checks++; }
 
+        string history = Directory.GetFiles(Path.Combine(root, "history"), "*.json").Single();
+        var stamp = Start.AddSeconds(32).UtcDateTime;
+        File.SetLastWriteTimeUtc(history, stamp.AddTicks(9));
+        var sameMicrosecond = Collect(root, ["quality"]);
+        Check(sameMicrosecond.Outcome == "complete" && sameMicrosecond.Count("history_reviewed") == 1,
+            "a sub-microsecond NTFS remainder belongs to the same Python timestamp");
+        File.SetLastWriteTimeUtc(history, stamp.AddMicroseconds(1));
+        var later = Collect(root, ["quality"]);
+        Check(later.Outcome == "partial" && later.Count("history_reviewed") == 0,
+            "a file from a later microsecond cannot match an earlier save");
+        File.SetLastWriteTimeUtc(history, Start.AddSeconds(31).UtcDateTime);
+
         var other = FileFor(Path.Combine(root, "captures"), 'a');
         File.SetLastWriteTimeUtc(other, Start.AddSeconds(42).UtcDateTime);
         var overlap = Collect(root, ["quality"]);
@@ -350,7 +362,8 @@ internal static class ExperienceTests
             memory.Add(GC.GetAllocatedBytesForCurrentThread() - allocated);
             Check(report.Outcome == "complete" && report.Count("pc_fps_high") == 3240 &&
                 report.Count("coverage_incomplete") == 1 && report.Count("history_reviewed") == 1 &&
-                report.Count("recovered_10s") == 1, "actual journal contract");
+                report.Count("recovered_10s") == 1,
+                $"actual journal contract, iteration {i}: {report.Outcome}, counts={JsonSerializer.Serialize(report.Counts)}");
         }
         var warmed = timings.Skip(1).Order().ToArray();
         Check(memory.Last() < 2 * 1024 * 1024, "bounded working allocations for an hour of synthetic FPS records");
