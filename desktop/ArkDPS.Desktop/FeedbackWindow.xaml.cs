@@ -61,8 +61,10 @@ internal partial class FeedbackWindow : Window
         WithTrace.Content = store.LocalOnly ? "含日志预览" : "附诊断发送";
         Forget.Content = store.LocalOnly ? "清除这些预览" : "清除并申请删除这些反馈";
         Disclosure.Text = store.LocalOnly
-            ? "本机预览，不会上传或加入体验计划。问题与附加片段仅保存在本机。"
-            : $"选择发送即同意把问题、所填描述、上方状态和一次性编号交给 {deployment.Contact} 排查。只有「附诊断发送」会附上预览中的日志片段。不会加入体验计划。正常退出时向 {deployment.Origin!.Host} 加密发送，离线重试最多 {ExperienceContract.PendingDays} 天。反馈保留 {ExperienceContract.FeedbackDays} 天，可在这里删除。未满 14 周岁请勿发送。";
+            ? "反馈和诊断记录仅保存在本机，不会上传，也不会让您加入体验改善计划。"
+            : "本次反馈独立于体验改善计划。问题、描述、上方状态和一次性编号仅用于排查故障。\n" +
+              "「仅发问题」不附带日志。只有选择「附诊断发送」，才会附上预览中的脱敏记录。\n" +
+              $"退出软件时加密发送，最多重试 {ExperienceContract.PendingDays} 天。反馈保留 {ExperienceContract.FeedbackDays} 天，可在这里申请删除。\n{deployment.Contact}";
         Refresh(store.Read());
     }
 
@@ -88,7 +90,8 @@ internal partial class FeedbackWindow : Window
     {
         bool valid = FeedbackDiagnostics.ValidNote(Description.Text.Trim());
         NoteHint.Text = valid
-            ? $"请勿填写姓名、账号或联系方式。{Description.Text.Length} / {Description.MaxLength}"
+            ? (store.LocalOnly ? "" : "描述会随反馈发送。") +
+              $"请勿填写姓名、账号或联系方式等个人信息。{Description.Text.Length} / {Description.MaxLength}"
             : "请删去联系方式、长串数字、链接、路径或特殊符号。";
         if (completed) return;
         trace = selected != null && available != null ? FeedbackDiagnostics.Relevant(available, selected) : [];
@@ -99,7 +102,7 @@ internal partial class FeedbackWindow : Window
         PreviewTrace.Header = $"预览脱敏诊断 · {trace.Length} 条";
         TraceLines.Text = string.Join("\n", trace.Select(x => x.Describe()));
         TraceHint.Text = selected == null ? "选择问题后可预览最近两分钟的相关诊断。" :
-            loading ? "正在从本机已有记录中提取，可直接仅发问题。" :
+            loading ? "正在查找相关记录，您也可以选择不附带诊断。" :
             trace.Length == 0 ? "未找到可用的相关记录，仍可反馈问题。" :
             "仅含本次运行中点击前两分钟的相关事件。时间按 5 秒分档，帧率按 15 秒分段。";
     }

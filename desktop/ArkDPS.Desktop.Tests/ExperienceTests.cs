@@ -479,12 +479,22 @@ internal static class ExperienceTests
     {
         if (Application.Current == null) { var app = new App(); app.InitializeComponent(); }
         var store = new ExperienceStore(Path.Combine(root,"ui"), false, new Clock());
-        var deploy = new ExperienceDeployment(Sink, "ArkDPS 测试 · contact@example.invalid");
+        var deploy = new ExperienceDeployment(Sink, "ArkDPS 项目组 · https://github.com/ChildeRolando/ArkDPS/issues");
         var cancelled = new ExperienceStore(Path.Combine(root, "cancelled"), false, new Clock());
         var refusal = new ExperienceWindow(cancelled, cancelled.Read(), deploy).FinishInvitation();
         Check(refusal.Decided && !refusal.Enabled && cancelled.Read().Secret == null && refusal.Erasures.Count == 0,
             "dismissal records refusal without an identifier or delivery");
         var dialog = new ExperienceWindow(store, store.Read(), deploy);
+        static bool PublicCopy(string text) =>
+            !text.Contains(Sink.Host, StringComparison.OrdinalIgnoreCase) &&
+            !text.Contains("未满") && !text.Contains("周岁");
+        bool PlanCopy(ExperienceWindow view) =>
+            PublicCopy(view.Purpose.Text + view.Disclosure.Text + view.Basis.Text + view.ControlInfo.Text) &&
+            view.ControlInfo.Text.Contains(deploy.Contact) && view.Disclosure.Text.Contains("绝不会") &&
+            view.Disclosure.Text.Contains("个人隐私信息") && view.Disclosure.Text.Contains("游戏账号") &&
+            view.Basis.Text.Contains("随机标识") && view.Basis.Text.Contains("原始日志");
+        Check(PlanCopy(dialog) && dialog.Purpose.Text.Contains("自愿"),
+            "invitation explains privacy without exposing the delivery host");
         Check(dialog.Decision == null && !store.Read().Decided && dialog.DataList.Items.Count == 6 &&
             (string)dialog.Back.Content == "不同意" && (string)dialog.SavePlan.Content == "同意加入" &&
             dialog.Back.IsCancel && !dialog.SavePlan.IsDefault, "viewing is not consent, explicit binary choice");
@@ -505,6 +515,8 @@ internal static class ExperienceTests
             store.Complete(run);
         }
         var settings = new ExperienceWindow(store, store.Read(), deploy);
+        Check(PlanCopy(settings) && settings.Disclosure.Text == dialog.Disclosure.Text,
+            "management repeats the privacy commitment and public contact");
         Check(settings.Management.Visibility == Visibility.Visible && settings.DataList.Items.Count == 6 &&
             settings.SavePlan.Visibility == Visibility.Collapsed, "settings display consent");
         Render(settings,"settings",600,660);
@@ -529,6 +541,10 @@ internal static class ExperienceTests
         DiagnosticEvent[] events = [new(25, "fps", "low"), new(15, "stale", "callback_busy"),
             new(10, "recovered", "5_to_10s"), new(5, "history", "error")];
         var once = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: events);
+        Check(PublicCopy(once.Disclosure.Text + once.NoteHint.Text) && once.Disclosure.Text.Contains(deploy.Contact) &&
+            once.Disclosure.Text.Contains("「仅发问题」不附带日志") && once.Disclosure.Text.Contains("脱敏记录") &&
+            once.NoteHint.Text.Contains("描述会随反馈发送") && once.NoteHint.Text.Contains("个人信息"),
+            "one-time feedback distinguishes typed details from optional redacted diagnostics");
         Check(!once.SendOnce.IsEnabled && once.Options.Children.Count == 6 && !cancelled.Read().Enabled,
             "no preselection or implicit enrollment");
         ((RadioButton)once.Options.Children[0]).IsChecked = true;

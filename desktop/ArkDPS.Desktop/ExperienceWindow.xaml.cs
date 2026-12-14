@@ -21,27 +21,31 @@ internal partial class ExperienceWindow : Window
         this.profile = profile;
         bool local = store.LocalOnly;
         Heading.Text = local ? "本机预览 · 不会上传" :
-            profile.Enabled ? "你已加入体验改善计划" : "是否加入体验改善计划？";
+            profile.Enabled ? "您已加入体验改善计划" : "您愿意帮助改进 ArkDPS 吗？";
         Purpose.Text = local
-            ? "当前版本未接入接收服务。可在本机试用报告汇总，试用选择不会授权以后的联网版本。"
-            : "用以下汇总数据改善连接、战斗统计和更新体验。自愿参加，拒绝不影响任何功能。未满 14 周岁请勿加入。";
-        Disclosure.Text = local ? "只使用已有记录，不增加战斗采样。" :
-            $"接收方及联系方式　{deployment.Contact}。退出软件时向 {deployment.Origin!.Host} 加密发送，每天最多成功发送一批体验报告。";
-        Basis.Text = "随机标识用于去重、分析留存和版本变化，可随时更换。不增加战斗采样，不发送游戏账号、阵容、战斗数值明细、设备序列号、文件路径或原始日志。";
-        ControlInfo.Text = local ? "只保留最近一份汇总。关闭预览即清除本机报告和标识。" :
-            $"只发送近 {ExperienceContract.PendingDays} 天的报告，服务端按报告日期保存 {ExperienceContract.RetentionDays} 天。可在设置中查看报告、退出或更换标识。退出或更换标识会清空本机报告，并在退出软件时申请删除旧数据。离线时保留删除请求以便重试。";
-        if (profile.Enabled) ControlInfo.Text += " 主动发送的一次性反馈单独管理。";
+            ? "您可以在本机预览体验报告。开启预览不会授权任何版本上传数据。"
+            : "我们希望通过以下汇总信息，找出连接失败、统计中断和更新出错的原因。\n" +
+              (profile.Enabled ? "您可随时退出，不影响任何功能。" : "加入完全自愿，您可以随时退出。不加入也能使用全部功能。");
+        Disclosure.Text = "我们承诺，绝不会通过本计划获取或使用您的个人隐私信息。\n" +
+            "报告不含姓名、联系方式、游戏账号或 UID，也不会用于识别您的身份。";
+        Basis.Text = "只汇总已有记录，不额外采样。报告不含阵容、战斗明细、设备序列号、路径或原始日志。\n" +
+            "本机生成的随机标识仅用于去重、统计回访和版本变化，可随时更换。";
+        ControlInfo.Text = local ? "本机只保留最近一份报告。关闭预览后，报告和随机标识会一并清除。" :
+            $"退出软件时加密发送近 {ExperienceContract.PendingDays} 天的报告，每天最多成功发送一批。报告保留 {ExperienceContract.RetentionDays} 天。\n" +
+            "您可在设置中查看报告、退出计划或更换标识。退出计划或更换标识时会清空本机报告，并在退出软件时申请删除旧报告。离线时稍后重试。" +
+            (profile.Enabled ? "一次性反馈请在反馈窗口单独管理。" : "") +
+            $"\n{deployment.Contact}";
         var groups = profile.Enabled ? profile.Groups : ExperienceContract.Groups;
         void Item(string group, string title, string text)
         {
             if (groups.Contains(group)) DataList.Items.Add(new DataItem(title, text));
         }
-        DataList.Items.Add(new DataItem("基本信息", "随机标识、报告编号、启动日期、软件版本、首次使用分类和报告状态"));
-        Item("connection", "连接体验", "平台、游戏版本档位、连接方式、耗时区间和采集运行结果");
-        Item("quality", "统计质量", "战绩保存、暂停、事件覆盖缺口、护盾未知和归属冲突次数");
-        Item("performance", "流畅度", "已有帧率分布、统计停更与恢复次数、处理器和内存档位");
-        Item("updates", "软件更新", "检查、下载准备、增量转全包和启动结果");
-        Item("features", "显示偏好", "皮肤、数值单位、侧栏、HUD 和卫戍设置");
+        DataList.Items.Add(new DataItem("基本信息", "随机标识、报告编号、启动日期、版本、是否首次使用和报告状态"));
+        Item("connection", "连接体验", "平台、游戏版本、连接方式、耗时范围、连接和采集结果");
+        Item("quality", "统计质量", "战绩保存、统计暂停、记录缺失、护盾未知和归属冲突的次数");
+        Item("performance", "流畅度", "帧率分布、中断与恢复次数、CPU 核心数和内存容量范围");
+        Item("updates", "软件更新", "更新检查、下载和启动结果，是否切换为完整包下载");
+        Item("features", "显示偏好", "皮肤、数值单位、侧栏、悬浮窗和卫戍协议设置");
         if (profile.Enabled)
         {
             Management.Visibility = Visibility.Visible;
@@ -54,7 +58,7 @@ internal partial class ExperienceWindow : Window
         {
             Preview.Header = "查看本机报告";
             PreviewLabel.Text = store.LocalOnly ? "最近一次汇总，未发送。" :
-                $"含你的随机标识。待发送 {profile.Pending.Count} 份，可逐份查看。";
+                $"报告含您的随机标识。待发送 {profile.Pending.Count} 份，可逐份查看。";
             localReports = profile.Pending.AsEnumerable().Reverse().Prepend(profile.Latest!)
                 .DistinctBy(r => r.ReportId).ToArray();
             foreach (var report in localReports)
@@ -67,7 +71,7 @@ internal partial class ExperienceWindow : Window
             return;
         }
         Preview.Header = "查看报告样例";
-        PreviewLabel.Text = "以下为模拟内容，展示拟分享的字段。";
+        PreviewLabel.Text = "以下是模拟数据，供您了解报告内容。";
         var demo = new ExperienceReport(new string('1', 32), store.Today, "1.0.0-rc.61", "new",
             groups) { Outcome = "complete" };
         demo.Add("connection_attempt"); demo.Add("connected"); demo.Label("first_result", "connected");
