@@ -199,6 +199,38 @@ def verify_callback_state(data, counts, disable_buff_leaf):
                skipped_unowned=0, rejections=0, reasons={}, samples=[])
 
 
+def verify_ticks(report, options):
+    """Attribute every timed edge once, with silent slots preserved."""
+    require(('logical_ticks' in report) == ('tick_hits' in options), 'unexpected tick reporting mode')
+    if 'tick_hits' not in options:
+        return
+    rows = report['logical_ticks']
+    schedule = options['tick_hits']
+    timing = report['callback_timing']
+    require(type(rows) is list and len(rows) == len(schedule), 'missing logical tick')
+    through = ticks = edges = 0
+    last = 0
+    tick_ns = options['count'] * 1_000_000_000 // options['rate'] // len(schedule)
+    for index, (row, hits) in enumerate(zip(rows, schedule, strict=True)):
+        through += hits
+        boundary = 2 * sum(callback_counts(options, through).values())
+        expect(row, hits=hits, edges=boundary - edges)
+        edges = boundary
+        cost = row['callback_ticks']
+        require(type(cost) is int and cost >= 0, 'invalid logical tick charge')
+        ticks += cost
+        start, finish = row['start_ms'], row['finish_ms']
+        if not hits:
+            require(start == finish == cost == 0, 'work assigned to a silent tick')
+            continue
+        require(last <= start <= finish <= report['produce_ms'] and start + 0.1 >= index * tick_ns / 1e6,
+                'logical tick clock or schedule mismatch')
+        require(cost * 1000 / timing['qpc_frequency'] <= finish - start + 0.1, 'charge exceeds tick span')
+        last = finish
+    expect(timing, total_ticks=ticks)
+    expect(report, edges=edges, cycles=through)
+
+
 def verify_timing(report, counts):
     names = {'Entity.ApplyModifier': 'apply', 'Entity.OnAfterOutputDamage': 'output',
              'Unit.OnTakeDamage': 'unit', 'Buff.OnTakeDamage': 'buff', 'Entity.SetHpInternal': 'hp',
@@ -348,6 +380,7 @@ def verify_result(data, options, *, disable_buff_leaf=False):
     require(('callback_timing' in report) == options['measure_callbacks'], 'timing mode mismatch')
     if options['measure_callbacks']:
         verify_timing(report, counts)
+    verify_ticks(report, options)
     verify_callback_state(data, counts, disable_buff_leaf)
     if options['pause_ms']:
         require(report['pause_observed'] and report['catchup_ms'] >= 0, 'pause and recovery not observed')
@@ -512,7 +545,7 @@ def run(args, options):
         raise
     finally:
         (out / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
-    summary = {key: value for key, value in report.items() if key not in ('samples', 'publications', 'callback_timing')}
+    summary = {key: value for key, value in report.items() if key not in ('samples', 'publications', 'callback_timing', 'logical_ticks')}
     if args.measure_callbacks:
         timing = report['callback_timing']
         summary['callback_ms'] = 1000 * timing['total_ticks'] / timing['qpc_frequency']
@@ -566,6 +599,8 @@ def main():
     parser.add_argument('--pause-ms', type=int, default=0)
     parser.add_argument('--scatter', type=int, default=0, metavar='N',
                         help='rotate N owned Buff, Modifier and attack objects on separate pages')
+    parser.add_argument('--tick-hits', type=Path,
+                        help='JSON array of hits per evenly spaced logical tick, including zeros (owned driver only)')
     parser.add_argument('--burst-rate', type=int, default=0, help='temporarily raise the hit rate at --pause-at-ms')
     parser.add_argument('--burst-ms', type=int, default=0, help='length of the faster producer interval')
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
@@ -650,9 +685,9 @@ def main():
     if mix:
         options.update(route=-1, route_count=mix['apply'], round_mix=mix)
     if args.scatter:
-        if (not mix or not args.source_reference or not 2 <= args.scatter <= min(64, args.count, mix['apply'])
+        if (not mix or not args.source_reference or not 2 <= args.scatter <= min(256, args.count, mix['apply'])
                 or mix['buff'] < args.scatter):
-            parser.error('scatter needs a source-reference round and 2 to 64 distinct hits and Buffs')
+            parser.error('scatter needs a source-reference round and 2 to 256 distinct hits and Buffs')
         options.update(scatter=args.scatter)
     if args.burst_rate or args.burst_ms:
         first = args.rate * args.pause_at_ms // 1000
@@ -667,6 +702,19 @@ def main():
         if not args.deliver or not args.runtime_timing or args.pub_every >= args.count or not mix:
             parser.error('worker marks require a round profile, --runtime-timing, --deliver and periodic publication')
         options.update(worker_marks=True)
+    if args.tick_hits is not None:
+        if (not args.worker_marks or not args.measure_callbacks or args.burst_rate or args.burst_ms
+                or args.count > 80 * args.rate):
+            parser.error('tick schedule needs timed worker marks, at most 80 seconds and no burst override')
+        try:
+            hits = json.loads(args.tick_hits.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, RecursionError) as exc:
+            parser.error(f'cannot read tick schedule: {exc}')
+        if (type(hits) is not list or not 1 <= len(hits) <= 4096
+                or any(type(x) is not int or not 0 <= x <= args.count for x in hits)
+                or sum(hits) != args.count):
+            parser.error('need 1..4096 nonnegative integer tick counts summing to --count')
+        options.update(tick_hits=hits)
     if args.cold_every:
         if not args.worker_marks or not 1 <= args.cold_every <= args.count:
             parser.error('cold schedule requires --worker-marks and a positive period within the run')

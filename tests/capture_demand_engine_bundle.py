@@ -399,6 +399,12 @@ f.write(demandMod.add(8),301);f.write(demandSource.add(0x10),f.alloc());
 for(const i of [0,1,2])for(const phase of ['entry','leave'])for(const role of ['total.source_reference','total.source_getter'])
  assertion.equal(setup.plans[i].fields.filter(v=>v.role===role&&v.phase===phase).length,1,'source proof '+i+' '+phase+' '+role);
 """ + marker)
+    if 'tick_hits' in options:
+        # A schedule can be long. Do not rebuild the options and its array
+        # on every reference when constructing a hit or running a callback.
+        text += '\nconst __demandOptionsWire=' + json.dumps(json.dumps(options)) + ';\n'
+        text += 'const __demandOptions=JSON.parse(__demandOptionsWire);\n'
+        return text+tail.replace('OPTIONS_OBJECT','__demandOptions').replace('OPTIONS','__demandOptionsWire')
     return text+tail.replace('OPTIONS_OBJECT',json.dumps(options)).replace('OPTIONS',json.dumps(json.dumps(options)))
 
 if __name__=='__main__':

@@ -78,6 +78,51 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
  const bool measure_callbacks=callbacks&&options.value("measure_callbacks",false);
  const bool periodic=callbacks && pub_every<count;
  const bool worker_marks=options.value("worker_marks",false);
+ // Optional logical-tick workload. Only the producer pace changes. The
+ // independent mark deadlines and every route, including empty HP, stay put.
+ struct Tick {
+     unsigned hits=0;
+     std::uint64_t edges=0, callback_ticks=0;
+     double start_ms=0, finish_ms=0;
+ };
+ std::vector<Tick> ticks;
+ std::uint64_t tick_ns=0;
+ // Keep this timer private to the fixture. A coarse sleep_until on Windows
+ // can return before the requested tick or bunch several slots together.
+ struct TickTimer {
+     HANDLE handle=nullptr;
+     ~TickTimer(){if(handle)CloseHandle(handle);}
+     void wait(std::chrono::steady_clock::time_point deadline) {
+         for(;;) {
+             const auto remaining=deadline-std::chrono::steady_clock::now();
+             if(remaining<=std::chrono::steady_clock::duration::zero())return;
+             LARGE_INTEGER due{};
+             due.QuadPart=-(std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count()+99)/100;
+             if(!SetWaitableTimer(handle,&due,0,nullptr,nullptr,FALSE)
+                 || WaitForSingleObject(handle,85000)!=WAIT_OBJECT_0)
+                 throw std::runtime_error("logical tick timer failed");
+         }
+     }
+ } timer;
+ if(options.contains("tick_hits")) {
+     const auto& hits=options.at("tick_hits");
+     if(!measure_callbacks || !worker_marks || !rate || count>80u*rate || burst || burst_ms ||
+             !hits.is_array() || hits.empty() || hits.size()>4096)
+         throw std::runtime_error("invalid logical tick workload");
+     unsigned remaining=count;
+     for(const auto& amount:hits) {
+         if(!amount.is_number_unsigned() || amount.get<std::uint64_t>()>remaining)
+             throw std::runtime_error("invalid logical tick count");
+         auto& tick=ticks.emplace_back();
+         tick.hits=amount.get<unsigned>();
+         remaining-=tick.hits;
+     }
+     if(remaining)throw std::runtime_error("incomplete logical tick schedule");
+     tick_ns=offset_ns(count)/ticks.size();
+     timer.handle=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
+     if(!timer.handle)throw std::runtime_error("high resolution logical tick timer unavailable");
+ }
  const auto cold_every=options.value("cold_every",0u);
  if(cold_every&&!worker_marks)throw std::runtime_error("cold schedule requires worker marks");
  if(worker_marks&&(!periodic||!options.value("deliver",false)))throw std::runtime_error("worker marks require periodic delivery");
@@ -156,8 +201,18 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
     throw std::runtime_error("worker mark failed to converge");
  };
  auto produce=[&]{auto* lane=r.lanes->current();used.store(lane);try{if(!lane)throw std::runtime_error("damage lane missing");
+ unsigned through=0,position=0;
+ std::uint64_t charged=0;
  for(unsigned cycle=0;cycle<count&&!abort.load()&&!r.lanes->failure.load();++cycle){
-  if(rate)std::this_thread::sleep_until(started+std::chrono::nanoseconds(offset_ns(cycle)));
+  if(!ticks.empty()) {
+      if(cycle==through) {
+          while(!ticks.at(position).hits)++position;
+          auto& tick=ticks[position];
+          through+=tick.hits;
+          timer.wait(started+std::chrono::nanoseconds(tick_ns*position));
+          tick.start_ms=elapsed_ms();tick.edges=edges;tick.callback_ticks=charged;
+      }
+  } else if(rate)std::this_thread::sleep_until(started+std::chrono::nanoseconds(offset_ns(cycle)));
   if(burst && (cycle==burst_at || cycle==burst_at+burst_count)) {
      const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
      const auto bytes=lane->submitted.bytes.load();
@@ -190,7 +245,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
         ReturnFrame frame{};frame.rax=step.result;
         const auto start=measure_callbacks?ticks_now():0;
         arkdps_on_leave(&frame,1);
-        if(measure_callbacks){const auto duration=ticks_now()-start;auto& t=timings[step.hook][1];++t.samples;t.callback+=duration;}
+        if(measure_callbacks){const auto duration=ticks_now()-start;auto& t=timings[step.hook][1];++t.samples;t.callback+=duration;charged+=duration;}
     } else {
         std::array<std::uint64_t,17> stack{};
         stack[0]=0x1234;
@@ -200,7 +255,7 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
         frame.rcx=step.args[0];frame.rdx=step.args[1];frame.r8=step.args[2];frame.r9=step.args[3];
         const auto start=measure_callbacks?ticks_now():0;
         arkdps_on_enter(&hook,&frame);
-        if(measure_callbacks){const auto duration=ticks_now()-start;auto& t=timings[step.hook][0];++t.samples;t.callback+=duration;}
+        if(measure_callbacks){const auto duration=ticks_now()-start;auto& t=timings[step.hook][0];++t.samples;t.callback+=duration;charged+=duration;}
         if(frame.return_target!=1)throw std::runtime_error("actual entry not admitted");
     }
     if(r.lanes->failure.load())throw std::runtime_error("actual callback failure");
@@ -228,7 +283,16 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
    if(!r.lanes->publish(*lane,h))throw std::runtime_error("damage queue_full");++edges;if(step.leave)--lane->depth;
    if(sampled){const auto end=ticks_now();auto& t=timings.at(step.hook)[step.leave?1:0];++t.samples;t.callback+=end-callback_begin;t.capture+=capture_end-capture_begin;t.rpm+=read_profile.ticks;t.read_calls+=read_profile.reads;t.enqueuing+=end-queue_begin;}
   }++cycles;
+  if(!ticks.empty() && through==cycles) {
+      auto& tick=ticks[position++];
+      tick.finish_ms=elapsed_ms();
+      tick.edges=edges-tick.edges;
+      tick.callback_ticks=charged-tick.callback_ticks;
+  }
  }
+ // Preserve the requested duration and mark opportunities during silent tails.
+ if(!ticks.empty() && cycles==count)
+     timer.wait(started+std::chrono::nanoseconds(offset_ns(count)));
  }catch(const std::exception& e){producer_error=e.what();}produce_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();done.store(true);while(!release.load())std::this_thread::yield();};
  std::thread producer(produce);J samples=J::array();double next=0;bool paused_once=false;
  unsigned next_tick=pub_every;
@@ -304,6 +368,12 @@ static JSValue demand_run(JSContext* c,JSValueConst,int n,JSValueConst* args){re
             total+=t.callback;
         }
         report["callback_timing"]={{"qpc_frequency",frequency.QuadPart},{"total_ticks",total},{"rows",rows}};
+    }
+    if(!ticks.empty()) {
+        auto& rows=report["logical_ticks"]=J::array();
+        for(const auto& t:ticks)
+            rows.push_back({{"hits",t.hits},{"edges",t.edges},{"callback_ticks",t.callback_ticks},
+                            {"start_ms",t.start_ms},{"finish_ms",t.finish_ms}});
     }
     report["publication_ticks"]=(count-1)/pub_every+1;
     report["publication_skipped_busy"]=skipped_busy;

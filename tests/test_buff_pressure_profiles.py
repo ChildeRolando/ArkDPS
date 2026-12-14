@@ -33,6 +33,56 @@ def test_shared_store_keeps_legacy_sizing_as_control(monkeypatch):
     assert shared == dict(control, shared_store=True)
 
 
+def tick_options(tmp_path, monkeypatch, schedule, extra=()):
+    path = tmp_path / 'hits.json'
+    path.write_text(json.dumps(schedule), encoding='utf-8')
+    return parse(monkeypatch, ['--dev43-r14', '--count', '269', '--worker-marks', '--pub-every', '33',
+                               '--runtime-timing', '--deliver', '--measure-callbacks', '--tick-hits', str(path),
+                               *extra])
+
+
+@pytest.mark.parametrize('bad', [None, [], [269.0], [True, 268], [268], [-1, 270], [0]*4096 + [269]])
+def test_tick_input_rejects_malformed_and_wrong_totals(tmp_path, monkeypatch, bad):
+    with pytest.raises(SystemExit):
+        tick_options(tmp_path, monkeypatch, bad)
+
+
+def test_tick_workload_keeps_silent_ticks_and_exact_totals(tmp_path, monkeypatch):
+    schedule = [0, 110, 0, 159]
+    options = tick_options(tmp_path, monkeypatch, schedule)
+    assert options['tick_hits'] == schedule
+    before = 2 * sum(pressure.round_counts(pressure.DEV43_R14, 110).values())
+    total = 2 * sum(pressure.DEV43_R14.values())
+    zero = dict(hits=0, edges=0, callback_ticks=0, start_ms=0, finish_ms=0)
+    rows = [zero.copy(), dict(hits=110, edges=before, callback_ticks=3000, start_ms=250, finish_ms=254),
+            zero.copy(), dict(hits=159, edges=total-before, callback_ticks=4000, start_ms=755, finish_ms=760)]
+    report = dict(logical_ticks=rows, edges=total, cycles=269, produce_ms=1000,
+                  callback_timing=dict(total_ticks=7000, qpc_frequency=1_000_000))
+    pressure.verify_ticks(report, options)
+    for index, key, value in [(1, 'edges', before+1), (0, 'callback_ticks', 1), (1, 'start_ms', 244),
+                              (3, 'callback_ticks', 3999), (1, 'finish_ms', 251), (2, 'hits', 1)]:
+        trial = [r.copy() for r in rows]
+        trial[index][key] = value
+        with pytest.raises(ValueError):
+            pressure.verify_ticks(dict(report, logical_ticks=trial), options)
+    with pytest.raises(ValueError):
+        pressure.verify_ticks(dict(report, logical_ticks=rows[1:]), options)
+    with pytest.raises(ValueError):
+        pressure.verify_ticks({}, options)
+    with pytest.raises(ValueError):
+        pressure.verify_ticks(report, {})
+
+
+def test_high_cardinality_round_has_an_independent_object_limit(monkeypatch):
+    opts = parse(monkeypatch, ['--dev43-r14', '--source-reference', '--scatter', '256'])
+    assert opts['scatter'] == 256 and opts['route_count'] == 269
+
+
+def test_tick_workload_cannot_override_burst(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        tick_options(tmp_path, monkeypatch, [269], ['--burst-rate', '538', '--burst-ms', '100', '--pause-at-ms', '200'])
+
+
 def test_burst_preserves_every_hit_and_uses_original_cadence(monkeypatch):
     options = parse(monkeypatch, ['--dev43-r15', '--source-reference', '--scatter', '32',
                                   '--burst-rate', '604', '--burst-ms', '500', '--count', '1208'])
@@ -108,7 +158,7 @@ def test_independent_lifecycle_pair_is_checked(tmp_path):
     ['--dev40-peak', '--source-reference', '--lifecycle-pressure'],
     ['--scatter', '2'], ['--dev43-r14', '--scatter', '32'],
     ['--dev43-r14', '--source-reference', '--scatter', '1'],
-    ['--dev43-r14', '--source-reference', '--scatter', '65'],
+    ['--dev43-r14', '--source-reference', '--scatter', '257'],
     ['--dev43-r14', '--source-reference', '--scatter', '8', '--count', '7'],
     ['--burst-rate', '960', '--burst-ms', '500'],
     ['--dev43-r15', '--burst-rate', '604'], ['--dev43-r15', '--burst-ms', '500'],
