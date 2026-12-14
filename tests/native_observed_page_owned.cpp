@@ -108,10 +108,11 @@ int main() {
     }
     assert(Lane::buff_request_slot(UINTPTR_MAX)<Lane::buff_slots);
     PageRequests hints{};
+    const auto& cursor=hints.cursors[0];
     RecordHeader h{};
-    hints.reset_if_changed(h,1,2);hints.remember(page);
+    hints.reset_if_changed(h,1,2);hints.all().remember(page);
     assert(VirtualProtect(p,size,PAGE_READWRITE|PAGE_GUARD,&old));
-    batch={};batch.timing=&probe;batch.requests=&hints;
+    batch={};batch.timing=&probe;batch.requests=hints.all();
     batch.prepare(opening,2,query,{},false);
     assert(!batch.tags[index] && probe.queries==3 && probe.pages==7 && probe.accepted==2);
     assert(!ObservedPages::measured(&batch,address,bytes,1) && probe.reads==2);
@@ -120,15 +121,46 @@ int main() {
     assert(VirtualProtect(p,size,PAGE_READWRITE,&old));
     p[0]=63;
     assert(ObservedPages::measured(&batch,address,bytes,1) && bytes[0]==63 && probe.reads==3);
-    assert(hints.count==1); // The failed hint was re-read, never queued twice.
-    for(unsigned i=0;i<100;++i)hints.remember(page+i);
-    assert(hints.count==PageRequests::capacity && hints.replace<PageRequests::capacity);
-    for(unsigned i=0;i<hints.count;++i)for(unsigned j=0;j<i;++j)assert(hints.pages[i]!=hints.pages[j]);
-    hints.reset_if_changed(h,1,2);assert(hints.count==PageRequests::capacity);
-    hints.reset_if_changed(h,2,2);assert(!hints.count && !hints.replace);
-    hints.remember(page);h.hook_id=9;hints.reset_if_changed(h,2,2);assert(!hints.count);
-    hints.remember(page);h.mode_epoch=3;hints.reset_if_changed(h,2,2);assert(!hints.count);
-    hints.remember(page);hints.reset_if_changed(h,2,3);assert(!hints.count);
+    assert(cursor.count==1); // The failed hint was re-read, never queued twice.
+    for(unsigned i=0;i<100;++i)hints.all().remember(page+i);
+    assert(cursor.count==PageRequests::capacity && cursor.replace<PageRequests::capacity);
+    for(unsigned i=0;i<cursor.count;++i)for(unsigned j=0;j<i;++j)assert(hints.pages[i]!=hints.pages[j]);
+    hints.reset_if_changed(h,1,2);assert(cursor.count==PageRequests::capacity);
+    hints.reset_if_changed(h,2,2);assert(!cursor.count && !cursor.replace);
+    hints.all().remember(page);h.hook_id=9;hints.reset_if_changed(h,2,2);assert(!cursor.count);
+    hints.all().remember(page);h.mode_epoch=3;hints.reset_if_changed(h,2,2);assert(!cursor.count);
+    hints.all().remember(page);hints.reset_if_changed(h,2,3);assert(!cursor.count);
+    // A slot collision must affect at most one short list. Replacement,
+    // deduplication and retention must never reach its neighbours.
+    static_assert(Lane::buff_slots/PageRequests::groups==256);
+    static_assert(PageRequests::width==6);
+    PageRequests group{};
+    group.reset_if_changed(h,2,3);
+    for(unsigned i=0;i<PageRequests::groups;++i) {
+        auto entry=group.buff(124+i);
+        assert(entry.limit==6 && !entry.cursor->count);
+        for(unsigned j=0;j<20;++j)entry.remember(64*i+j);
+        const auto next=entry.cursor->replace;
+        entry.remember(64*i+19);
+        assert(entry.cursor->count==6 && entry.cursor->replace==next && next==2);
+    }
+    for(unsigned i=0;i<PageRequests::groups;++i) {
+        const auto entry=group.buff(i);
+        for(unsigned j=0;j<6;++j)
+            assert(entry.list[j]==64*i+14+(j+4)%6);
+    }
+    auto slice=group.buff(1);
+    const auto a=slice.list[0],b=slice.list[4];
+    slice.retain((std::uint64_t{1}<<PageRequests::bucket(a))|(std::uint64_t{1}<<PageRequests::bucket(b)));
+    assert(slice.cursor->count==2 && !slice.cursor->replace && slice.list[0]==a && slice.list[1]==b);
+    slice.retain(0);  // bounded small working set across a conditional read
+    assert(slice.cursor->count==2 && group.buff(0).cursor->count==6 && group.buff(2).cursor->count==6);
+    group.reset_if_changed(h,2,4);
+    for(auto c:group.cursors)assert(!c.count && !c.replace);
+    for(unsigned i=0;i<PageRequests::groups;++i)group.buff(i).remember(page);
+    ++h.mode_epoch;
+    group.reset_if_changed(h,2,4);
+    for(auto c:group.cursors)assert(!c.count && !c.replace);
     batch={};batch.timing=&probe;
     batch.prepare(nullptr,25,query,{3},false);
     batch.prepare(nullptr,1,query,{3},false);
@@ -166,11 +198,11 @@ int main() {
     PageRequests full{};
     for(unsigned i=0;i<24;++i) {
         starts[i]=(left>>12)+i;
-        full.remember((left>>12)+i+48);
+        full.all().remember((left>>12)+i+48);
     }
     for(unsigned i=0;i<max_roots;++i)args.args[i]=left+(24+i)*size;
     args.args_valid=0xffff;args.globals_valid=1;args.globals[0]=left+40*size;
-    metered={};work={};metered.timing=&work;metered.requests=&full;
+    metered={};work={};metered.timing=&work;metered.requests=full.all();
     metered.prepare(starts,24,args,{0xffff,true},false);
     assert(work.queries==1 && work.pages==51 && work.accepted<=51);
     assert(measured(left+71*size,1) && work.reads==1);

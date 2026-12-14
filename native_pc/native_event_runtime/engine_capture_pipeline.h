@@ -191,14 +191,15 @@ inline bool record_reads(const CompiledPlan& base,Phase phase,const Context& con
         parent=&current;
     }
 #ifdef ARKDPS_OBSERVED_PAGE_READ
-    if((reader==ObservedPages::read || reader==ObservedPages::measured) && user) {
-        auto& pages=*static_cast<ObservedPages*>(user);
-        const auto addr=(context.args_valid&1)?context.args[0]:0;
-        auto& requests=base.buff_identity_demand ? lane.buff_requests[Lane::buff_request_slot(addr)]
+    auto* pages=(reader==ObservedPages::read || reader==ObservedPages::measured)
+        ? static_cast<ObservedPages*>(user) : nullptr;
+    if(pages) {
+        const auto slot=Lane::buff_request_slot((context.args_valid&1)?context.args[0]:0);
+        auto& requests=base.buff_identity_demand ? lane.buff_requests[slot/PageRequests::groups]
             : lane.page_requests[(h.hook_id%Lane::page_request_hooks)*2+(phase==Phase::leave)];
         requests.reset_if_changed(h,lane.generation.load(std::memory_order_relaxed),config?config->id:0);
-        pages.requests=&requests;
-        pages.prepare(scope?scope->opening_pages.data():nullptr,
+        pages->requests=base.buff_identity_demand ? requests.buff(slot) : requests.all();
+        pages->prepare(scope?scope->opening_pages.data():nullptr,
             scope?scope->opening_page_count:0,context,base.ordinary.direct_roots[phase==Phase::leave],
             phase==Phase::leave);
     }
@@ -218,6 +219,9 @@ inline bool record_reads(const CompiledPlan& base,Phase phase,const Context& con
             record_simple(plan,ctx,reader,user,out,first,end);
         }else record_simple(plan,context,reader,user,out,first,end);
     });
+#ifdef ARKDPS_OBSERVED_PAGE_READ
+    if(pages)pages->requests.retain(pages->accessed);
+#endif
     h.descriptor_version=descriptor::raw_reads;
     out.session_open=false;out.finalized=true;
     return true;

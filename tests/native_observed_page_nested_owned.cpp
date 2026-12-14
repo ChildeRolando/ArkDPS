@@ -98,7 +98,7 @@ static void nested_capture(unsigned child_epoch, bool hp=false, bool independent
 // the baseline callback and restore it through the production decoder.
 static void raw_nested_capture() {
     constexpr SIZE_T size=4096;
-    auto* p=static_cast<unsigned char*>(VirtualAlloc(nullptr,4*size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    auto* p=static_cast<unsigned char*>(VirtualAlloc(nullptr,16*size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     assert(p);
     auto lane=std::make_unique<Lane>();
     CompiledPlan plan;
@@ -162,6 +162,24 @@ static void raw_nested_capture() {
     p[size*2]=77;
     auto second=compare(2,false,false);
     assert(!second.reads && second.pages==4);
+    // Simulate stale predictions for roots that left the working set.
+    // All four are queried once. The very next call must drop all four
+    // and still observe new field values with the original two live hints.
+    auto learned=lane->page_requests[0].all();
+    assert(learned.cursor->count==2);
+    for(unsigned i=4;i<16 && learned.cursor->count<6;++i) {
+        const auto page=(address>>12)+i;
+        bool shared=false;
+        for(unsigned j=0;j<4;++j)
+            if(PageRequests::bucket(page)==PageRequests::bucket((address>>12)+j))shared=true;
+        if(!shared)learned.remember(page);
+    }
+    assert(learned.cursor->count==6);
+    assert(compare(1,false,false).pages==8);
+    assert(learned.cursor->count==2);
+    p[size*2]=79;
+    const auto refreshed=compare(2,false,false);
+    assert(!refreshed.reads && refreshed.pages==4);
     // A different ordinary hook used to evict this slot every hit. Crossing
     // the bounded table must still discard predictions on an actual clash.
     assert(compare(1,false,false,8).pages==2);
