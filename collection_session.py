@@ -116,6 +116,8 @@ class CollectionSession:
         self.runtime = runtime if runtime is not None else BattleRuntime()
         self._pending_history = self.runtime.pending_history
         self.runtime.record = lambda observation: self.audit('lifecycle_observation', observation)
+        if isinstance(self.runtime, BattleRuntime):
+            self.runtime.record_terminal_ack = lambda decision: self._audit_diagnostic('terminal_ack_decision', decision)
 
     def _is_native_pc(self):
         diagnostics = getattr(self.collector, 'diagnostics', None)

@@ -439,12 +439,32 @@ def _replay_capture_segment(sessions, data, seen_feeds):
     return successor
 
 
+def _replay_terminal_ack(sessions, decision, delivered):
+    # A local disposition is a separate input to replay. Neither the saved
+    # archive nor the fact that the reducer finished proves a producer ACK.
+    if sessions is None or not isinstance(decision, dict):
+        raise ValueError('unexpected terminal ACK decision')
+    meta = sessions.metadata
+    final = meta.get('event_source_final_watermark')
+    if (sessions.battle_id in delivered or not isinstance(final, dict)
+            or meta.get('event_source_prefix_complete') is not True
+            or meta.get('terminal_ack_status') != 'pending'
+            or type(decision.get('confirmed')) is not bool
+            or decision.get('feed') != sessions.feed_id
+            or any(type(decision.get(key)) is not int or decision[key] != value
+                   for key, value in (('version', 1), ('generation', sessions.generation),
+                                      ('observation', sessions.sequence), ('through', final.get('sequence'))))):
+        raise ValueError('unbound terminal ACK decision')
+    sessions.terminal_acknowledged(decision['confirmed'])
+
+
 def replay_product(lines):
     """Verify the GUI/CLI journal, including event drains, publications and handoffs."""
     reader = DesktopAuditReader()
     sessions = None
     pending = []
     samples = archives = 0
+    delivered = set()
     finished = False
     failures = 0
     seen_feeds = set()
@@ -463,7 +483,10 @@ def replay_product(lines):
             if finished or failures:
                 raise ValueError('capture segment outside a valid lifecycle journal')
             sessions = _replay_capture_segment(sessions, data, seen_feeds)
-            pending.extend(sessions.pop_archives())
+        elif kind == 'terminal_ack_decision':
+            if failures or finished:
+                raise ValueError('terminal ACK outside an accepted lifecycle')
+            _replay_terminal_ack(sessions, data, delivered)
         elif kind == 'lifecycle_observation':
             if sessions is None or finished:
                 raise ValueError('observation outside lifecycle journal')
@@ -471,7 +494,6 @@ def replay_product(lines):
             try:
                 sessions.consume(observation)
             except MappingUnavailable:
-                pending.extend(sessions.pop_archives())
                 continue
             except (AdapterError, ValueError):
                 # The following recorded gap must close the failed read. It
@@ -483,10 +505,18 @@ def replay_product(lines):
                 if observation.reason == 'capture_stopped':
                     sessions.connection = 'disconnected'
             samples += int(observation.kind == 'sample')
-            pending.extend(sessions.pop_archives())
         elif kind == 'archive_ready':
+            # Live ownership lasts through terminal confirmation or retry.
+            # A journal can record the decision after the last observation.
+            if sessions is not None:
+                hold = None
+                if (sessions.battle_id != data.get('battle_id')
+                        and sessions.metadata.get('terminal_ack_status') == 'pending'):
+                    hold = (sessions.battle_id, sessions.metadata['event_source_final_watermark'])
+                pending.extend(sessions.pop_archives(pending_terminal=hold))
             if not pending or not same_archive(pending.pop(0), data):
                 raise ValueError('archive differs from replayed lifecycle/events')
+            delivered.add(data['battle_id'])
             archives += 1
         elif kind == 'published':
             if sessions is None or failures or not _same_statistics(sessions.adapter.result(), data['statistics']):
@@ -497,7 +527,7 @@ def replay_product(lines):
             if sessions is None or not _same_lifecycle_state(sessions.live(), data):
                 raise ValueError('summary differs from replay')
             finished = True
-    if sessions is None or pending or not finished or failures:
+    if sessions is None or pending or sessions.pop_archives() or not finished or failures:
         raise ValueError('missing lifecycle header, summary or archive handoff')
     return dict(samples=samples, archives=archives, last_state=sessions.live())
 

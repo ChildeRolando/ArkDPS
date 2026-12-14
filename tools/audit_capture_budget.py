@@ -17,6 +17,7 @@ import json
 import math
 import re
 from pathlib import Path
+from runpy import run_path
 from statistics import median
 import sys
 
@@ -662,10 +663,9 @@ def _align_present_counters(summary, segment, timings):
 
 
 def _present_report(logs, segments, target_fps, skipped):
-    if not __package__ and __name__ == '__main__':
-        from audit_frame_times import audit as frames
-    else:
-        from tools.audit_frame_times import audit as frames
+    # The collector uses a different, vendored package named "tools".
+    # Load the offline helpers beside this file without changing sys.path.
+    frames = run_path(str(Path(__file__).with_name('audit_frame_times.py')))['audit']
 
     def period(process, start, end):
         if end <= start:
@@ -706,11 +706,8 @@ def audit(runtime, supplements=(), run_id=None, *, frame_target_fps=None, event_
     run, head, selected, skipped = _files([runtime, *supplements], run_id)
     logs = _Run()
     if event_receipts:
-        if not __package__ and __name__ == '__main__':
-            from audit_event_receipts import EventReceipts
-        else:
-            from tools.audit_event_receipts import EventReceipts
-        logs.receipts = EventReceipts()
+        receipts = run_path(str(Path(__file__).with_name('audit_event_receipts.py')))
+        logs.receipts = receipts['EventReceipts']()
     if frame_target_fps is not None:
         _require(type(frame_target_fps) is int and 1 <= frame_target_fps <= 512, 'invalid frame target')
         logs.frame_rows = []

@@ -1,10 +1,13 @@
 """Sequence-bearing replies, replayed from isolated native journal rows."""
 import json
+from pathlib import Path
+from runpy import run_path
 
 import pytest
 
-from tools.audit_capture_budget import audit
-from tools.audit_event_receipts import EventReceipts
+TOOLS = Path(__file__).resolve().parents[1] / 'tools'
+audit = run_path(str(TOOLS / 'audit_capture_budget.py'))['audit']
+EventReceipts = run_path(str(TOOLS / 'audit_event_receipts.py'))['EventReceipts']
 
 
 def batch(a, b):
@@ -59,6 +62,38 @@ def test_split_ack_and_terminal_across_parts_with_deduplicated_copies(tmp_path):
     assert new['terminal_tail'] == dict(where='2:5', through=6)
     (tmp_path / 'wpf-one-part-000002.jsonl').write_text('\n', encoding='utf-8')
     assert audit(tmp_path, event_receipts=True)['event_receipts']['status'] == 'incomplete'
+
+
+def decision(confirmed=True, **fields):
+    return ('terminal_ack_decision', {**dict(version=1, feed='feed', generation=1,
+            observation=2, through=3, confirmed=confirmed), **fields})
+
+
+def test_zero_length_tail_needs_a_local_decision_but_no_second_reply():
+    prefix = (observe(1, 0, 3), reply(0, 3),
+              observe(2, 3, 3, read_after=3, terminal_tail_version=1, after={'sequence': 3}))
+    assert check(*prefix)['terminal_review'] == [1]
+    report = check(*prefix, decision())
+    assert report['status'] == 'observed_prefix_confirmed'
+    assert report['terminal_review'] == [] and report['replies'] == 1
+    assert report['generations'][0]['terminal_confirmed'] is True
+    for fields in ({'version': True}, {'feed': 'other'}, {'generation': 2},
+                   {'observation': 1}, {'through': 2}, {'confirmed': 1}):
+        assert check(*prefix, decision(**fields))['status'] == 'incomplete'
+    assert check(*prefix, decision(), decision())['status'] == 'incomplete'
+    assert 'advance_after_terminal' in check(*prefix, decision(), observe(3, 3, 4), reply(3, 4))['issues']
+
+
+def test_local_decision_never_substitutes_for_a_producer_receipt():
+    records = (observe(1, 0, 1), reply(0, 1),
+               observe(2, 1, 3, terminal_tail_version=1, read_after=1, after={'sequence': 3}))
+    false_success = check(*records, decision(), reply(1, 3))
+    assert 'missing_terminal_reply' in false_success['issues']
+    assert false_success['terminal_review'] == [1]
+    assert check(*records, decision(False))['terminal_review'] == [1]
+    report = check(*records, decision(False), reply(1, 3), decision())
+    assert report['status'] == 'observed_prefix_confirmed' and report['terminal_review'] == []
+    assert report['generations'][0]['terminal_decisions'] == 2
 
 
 def test_cached_round_prefix_only_counts_new_events():

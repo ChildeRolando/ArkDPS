@@ -293,6 +293,59 @@ def test_pending_terminal_cumulative_revision_keeps_event_entry_open_and_same_en
         adapter.update(changed, current.roster, terminal=True, defer_finish=True)
 
 
+@pytest.mark.parametrize('lost', [False, True])
+def test_replay_terminal_ack_decision_matches_owner_and_never_uses_saved_result(lost):
+    import json
+    from dataclasses import asdict
+    from capture_battles import replay_product
+    from collection_session import CollectionSession
+
+    current, runtime, observer, records, calls, closed = owned_battle()
+    rows = []
+
+    def record(kind, data):
+        if kind == 'lifecycle_observation':
+            data = asdict(data)
+        rows.append(json.dumps(dict(kind=kind, data=data), default=sorted))
+
+    session = CollectionSession(None, None, collector=current, audit=record)
+    session.enable_lifecycle(runtime)
+    record('lifecycle_header', dict(feed=runtime.feed.id))
+    runtime.poll(current, observer)
+    records.append(damage(1, 20.))
+    current.advance(time=11., frame=31, damage=20.)
+    runtime.poll(current, observer)
+    current.lifecycle['state'] = 3
+    runtime.poll(current, observer)
+    if lost:
+        records.append(damage(2, 3.))
+        answers = iter((False, True))
+        observer.commit_events = lambda sequence: next(answers)
+    closed[0] = True
+    current.lifecycle['battle'] = None
+    runtime.poll(current, observer)
+    if lost:
+        runtime.poll(current, observer)
+    archive, = runtime.sessions.pop_archives()
+    assert archive['metadata']['terminal_ack_status'] == 'confirmed'
+    record('archive_ready', archive)
+    record('lifecycle_summary', runtime.sessions.live())
+    offsets = [i for i, row in enumerate(rows) if json.loads(row)['kind'] == 'terminal_ack_decision']
+    assert [json.loads(rows[i])['data']['confirmed'] for i in offsets] == ([False, True] if lost else [True])
+    assert replay_product(rows)['archives'] == 1
+    i = offsets[-1]
+    decision = json.loads(rows[i])
+    for field, value in [('feed', 'other'), ('version', True), ('generation', 9), ('through', 7),
+                         ('observation', 42), ('confirmed', 1)]:
+        bad = dict(decision, data={**decision['data'], field: value})
+        with pytest.raises(ValueError, match='unbound terminal ACK'):
+            replay_product(rows[:i] + [json.dumps(bad)] + rows[i+1:])
+    with pytest.raises(ValueError, match='archive differs'):
+        replay_product(rows[:i] + rows[i+1:])
+    with pytest.raises(ValueError, match='unbound terminal ACK'):
+        replay_product(rows[:i+1] + rows[i:])
+
+
 def test_no_new_tail_events_still_reads_real_zero_length_terminal_window():
     current, runtime, observer, records, calls, closed = pending_battle()
     closed[0] = True

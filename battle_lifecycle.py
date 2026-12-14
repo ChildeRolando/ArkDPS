@@ -2976,6 +2976,7 @@ class BattleRuntime:
         # Frozen handoffs outlive the transport session during in-process rescans.
         self.pending_history = deque()
         self.record = lambda observation: None
+        self.record_terminal_ack = None
         self._pending_event_ack = None
         self._accepted_event_observer = None
         self._successor_head_source = None
@@ -2999,6 +3000,18 @@ class BattleRuntime:
                     tuple(sorted(options().items())) if callable(options) else None)
         except (AttributeError, TypeError, KeyError, ValueError, RuntimeError, OSError):
             return None
+
+    def _terminal_acknowledged(self, confirmed):
+        self.sessions.terminal_acknowledged(confirmed)
+        # A zero-length terminal window can reuse a confirmed prefix without
+        # an RPC. Record the owner's decision separately from transport replies.
+        record = self.record_terminal_ack
+        if record is not None:
+            sessions = self.sessions
+            final = sessions.metadata.get('event_source_final_watermark')
+            if isinstance(final, dict) and sessions.metadata.get('event_source_prefix_complete') is True:
+                record(dict(version=1, feed=sessions.feed_id, generation=sessions.generation,
+                            observation=sessions.sequence, through=final.get('sequence'), confirmed=confirmed))
 
     @property
     def pending_terminal_archive(self):
@@ -3052,7 +3065,7 @@ class BattleRuntime:
             confirmed = acknowledge_event_batch(observer, pending[1])
         if confirmed is True and self._pending_event_ack is pending:
             if final is not None:
-                self.sessions.terminal_acknowledged(True)
+                self._terminal_acknowledged(True)
             self._pending_event_ack = None
         return confirmed
 
@@ -3083,7 +3096,7 @@ class BattleRuntime:
         confirmed = acknowledge_event_batch(observer, pending[1])
         if confirmed:
             if pending[3] is not None:
-                self.sessions.terminal_acknowledged(True)
+                self._terminal_acknowledged(True)
             self._pending_event_ack = None
         return bool(confirmed)
 
@@ -3408,7 +3421,7 @@ class BattleRuntime:
         if retry_ack:
             confirmed = acknowledge_event_batch(pending_ack[0], pending_ack[1])
             if len(pending_ack) > 3 and pending_ack[3] is not None:
-                self.sessions.terminal_acknowledged(confirmed)
+                self._terminal_acknowledged(confirmed)
             if confirmed:
                 pending_ack = None
                 rejected = getattr(self.sessions.capture, 'rejected_pending_prefix', None)

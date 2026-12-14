@@ -57,6 +57,8 @@ class EventReceipts:
                 self._observe(data, where)
             elif kind == 'native_hook_request_timing' and data.get('op') == 'ack':
                 self._ack(data, where)
+            elif kind == 'terminal_ack_decision':
+                self._terminal_decision(data, where)
             elif kind == 'event_capture_segment':
                 self._issue('stream_segment_changed', where)
         except ValueError as exc:
@@ -114,6 +116,7 @@ class EventReceipts:
         _check(end >= self.seen, 'sequence_rollback')
         group = self.generations.setdefault(g, dict(generation=g, after=self.seen, through=self.seen,
             batches=0, replies=0, cumulative=0, terminal_tail=None))
+        _check(not group['terminal_tail'] or end == self.seen, 'advance_after_terminal')
         if 'terminal_tail_version' in event:
             _check(_index(event['terminal_tail_version']) == 1 and _index(event['read_after']) == self.seen
                    and _index(event['after']['sequence']) == end and group['terminal_tail'] is None,
@@ -128,6 +131,22 @@ class EventReceipts:
         self.via[source] += end - self.seen
         self.seen = end
         self.pending.append((g, end))
+
+    def _terminal_decision(self, row, where):
+        group = self.generations.get(self.generation)
+        through = _index(row['through'])
+        _check(_index(row['version']) == 1 and row['feed'] == self.feed
+               and _index(row['generation'], 1) == self.generation
+               and _index(row['observation'], 1) == self.observation
+               and type(row['confirmed']) is bool and group and group['terminal_tail']
+               and through == self.seen == group['terminal_tail']['through']
+               and not group.get('terminal_owner_confirmed'), 'unbound_terminal_decision')
+        group['terminal_decisions'] = group.get('terminal_decisions', 0) + 1
+        group['terminal_decision_at'] = where
+        group['terminal_owner_confirmed'] = row['confirmed']
+        if row['confirmed']:
+            _check(self.confirmed == through and not self.pending, 'missing_terminal_reply')
+            group['terminal_confirmed'] = True
 
     def _ack(self, row, where):
         if 'ack_version' not in row:
@@ -170,6 +189,8 @@ class EventReceipts:
                     through=self.seen, confirmed_through=self.confirmed, by_source=self.via,
                     batches=sum(g['batches'] for g in self.generations.values()),
                     replies=self.replies, retries=self.retries, unsequenced=self.legacy,
+                    terminal_review=[g['generation'] for g in self.generations.values()
+                                     if g['terminal_tail'] and not g.get('terminal_confirmed')],
                     issues=issues, examples=self.examples, generations=list(self.generations.values()),
                     scope='Observed journal prefix and producer replies only. '
                           'Verify business acceptance, terminal counters and archive independently.')
