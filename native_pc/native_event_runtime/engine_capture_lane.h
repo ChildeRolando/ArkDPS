@@ -146,39 +146,20 @@ constexpr std::size_t record_capacity = invocation_depth*sizeof(ParentCheckpoint
 struct PageRequests {
     std::uint64_t epoch=0,configuration=0;
     std::uint32_t generation=0,hook=0;
-    static constexpr unsigned capacity=24, groups=4, width=capacity/groups;
-    // One ordinary list or four independent short Buff lists. All four
-    // share the same producer, hook and revision; a change clears all four.
-    struct Cursor {std::uint8_t count=0,replace=0;};
-    Cursor cursors[groups]{};
+    unsigned count=0,replace=0;
+    static constexpr unsigned capacity=24;
     std::uintptr_t pages[capacity]{};
     void reset_if_changed(const RecordHeader& h,std::uint32_t gen,std::uint64_t id) noexcept {
         if(h.mode_epoch!=epoch || gen!=generation || h.hook_id!=hook || id!=configuration) {
-            for(auto& cursor:cursors)cursor={};
-            epoch=h.mode_epoch;generation=gen;hook=h.hook_id;configuration=id;
+            count=replace=0;epoch=h.mode_epoch;generation=gen;hook=h.hook_id;configuration=id;
         }
     }
-    struct Window {
-        Cursor* cursor=nullptr;
-        std::uintptr_t* list=nullptr;
-        unsigned limit=0;
-        void remember(std::uintptr_t page) noexcept {
-            auto& c=*cursor;
-            for(unsigned i=0;i<c.count;++i)if(list[i]==page)return;
-            if(c.count<limit)list[c.count++]=page;
-            else {
-                list[c.replace]=page;
-                c.replace=static_cast<std::uint8_t>((c.replace+1)%limit);
-            }
-        }
-    };
-    Window all() noexcept {return {cursors,pages,capacity};}
-    Window buff(unsigned slot) noexcept {
-        const auto group=slot%groups;
-        return {cursors+group,pages+group*width,width};
+    void remember(std::uintptr_t page) noexcept {
+        for(unsigned i=0;i<count;++i)if(pages[i]==page)return;
+        if(count<capacity)pages[count++]=page;
+        else {pages[replace]=page;replace=(replace+1)%capacity;}
     }
 };
-static_assert(sizeof(PageRequests)<=32+24*sizeof(std::uintptr_t), "keep the per-lane prediction budget");
 #endif
 struct Lane {
     Lane() : Lane({8192,8*1024*1024},1) {}
@@ -213,11 +194,11 @@ struct Lane {
     // Alignments and allocation strides can repeatedly select the same
     // low bits. Spread the high product bits across a bounded direct table.
     // Each slot still carries only candidate page numbers and its epoch.
-    static constexpr unsigned buff_bits=10, buff_slots=1u<<buff_bits;
+    static constexpr unsigned buff_bits=8, buff_slots=1u<<buff_bits;
     static constexpr unsigned buff_request_slot(std::uintptr_t address) noexcept {
         return static_cast<unsigned>(((address>>6)*0x9e3779b97f4a7c15ULL)>>(64-buff_bits));
     }
-    PageRequests buff_requests[buff_slots/PageRequests::groups]{};
+    PageRequests buff_requests[buff_slots]{};
 #endif
     unsigned planned_timing_phase=0;
     Snapshot snapshot{};
@@ -923,7 +904,7 @@ struct ObservedPages {
         tags[index]=page;
     }
     SystemReadTiming* timing=nullptr;
-    PageRequests::Window requests{};
+    PageRequests* requests=nullptr;
     // Optional, bounded validation of already planned pages in the current
     // process. Never read field bytes early. Missing, nonresident, protected
     // and unexpected pages all stay on the ordinary first-read path.
@@ -933,7 +914,7 @@ struct ObservedPages {
         // predictions on the ordinary first-read path, including at max_roots.
         constexpr unsigned limit=51;
         if(count>24 || (count && !fixed) || (!count && !direct.mask && !direct.clock)
-                     || (requests.cursor && requests.cursor->count>requests.limit))return;
+                     || (requests && requests->count>PageRequests::capacity))return;
         PSAPI_WORKING_SET_EX_INFORMATION points[limit]{};
         for(unsigned i=0;i<count;++i)points[i].VirtualAddress=reinterpret_cast<void*>(fixed[i]<<12);
         const auto add=[&](std::uintptr_t at) noexcept {
@@ -947,8 +928,7 @@ struct ObservedPages {
                 add(roots[i]+direct.offsets[i]);
         }
         if(direct.clock && (context.globals_valid&1))add(context.globals[0]);
-        if(requests.cursor)
-            for(unsigned i=0;i<requests.cursor->count;++i)add(requests.list[i]<<12);
+        if(requests)for(unsigned i=0;i<requests->count;++i)add(requests->pages[i]<<12);
         if(count<2)return;
         LARGE_INTEGER begin{},end{};
         const bool started=timing && QueryPerformanceCounter(&begin);
@@ -1014,7 +994,7 @@ private:
         }
         if (!system_read<Measure>(state, address, target, bytes)) return false;
         pages.insert(page,index);
-        if(pages.requests.cursor && page<=0x7ffffffffULL)pages.requests.remember(page);
+        if(pages.requests && page<=0x7ffffffffULL)pages.requests->remember(page);
         return true;
     }
 };

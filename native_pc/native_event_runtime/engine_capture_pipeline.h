@@ -194,11 +194,10 @@ inline bool record_reads(const CompiledPlan& base,Phase phase,const Context& con
     if((reader==ObservedPages::read || reader==ObservedPages::measured) && user) {
         auto& pages=*static_cast<ObservedPages*>(user);
         const auto addr=(context.args_valid&1)?context.args[0]:0;
-        const auto slot=Lane::buff_request_slot(addr);
-        auto& requests=base.buff_identity_demand ? lane.buff_requests[slot/PageRequests::groups]
+        auto& requests=base.buff_identity_demand ? lane.buff_requests[Lane::buff_request_slot(addr)]
             : lane.page_requests[(h.hook_id%Lane::page_request_hooks)*2+(phase==Phase::leave)];
         requests.reset_if_changed(h,lane.generation.load(std::memory_order_relaxed),config?config->id:0);
-        pages.requests=base.buff_identity_demand ? requests.buff(slot) : requests.all();
+        pages.requests=&requests;
         pages.prepare(scope?scope->opening_pages.data():nullptr,
             scope?scope->opening_page_count:0,context,base.ordinary.direct_roots[phase==Phase::leave],
             phase==Phase::leave);

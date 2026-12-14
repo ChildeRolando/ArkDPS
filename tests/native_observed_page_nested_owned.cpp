@@ -164,18 +164,18 @@ static void raw_nested_capture() {
     assert(!second.reads && second.pages==4);
     // Stale hints do not authorize field reads. An unused hint remains
     // bounded by the FIFO and must be checked again on every observation.
-    auto learned=lane->page_requests[0].all();
-    assert(learned.cursor->count==2);
+    auto& learned=lane->page_requests[0];
+    assert(learned.count==2);
     for(unsigned i=4;i<8;++i)learned.remember((address>>12)+i);
-    assert(learned.cursor->count==6);
+    assert(learned.count==6);
     assert(compare(1,false,false).pages==8);
-    assert(learned.cursor->count==6);
+    assert(learned.count==6);
     p[size*2]=79;
     const auto refreshed=compare(2,false,false);
     assert(!refreshed.reads && refreshed.pages==8);
     lane->generation.fetch_add(1);
     assert(compare(1,false,false).pages==2);
-    assert(learned.cursor->count==2 && !learned.cursor->replace);
+    assert(learned.count==2 && !learned.replace);
     assert(compare(2,false,false).pages==4);
     // A different ordinary hook used to evict this slot every hit. Crossing
     // the bounded table must still discard predictions on an actual clash.
