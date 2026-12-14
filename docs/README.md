@@ -74,6 +74,7 @@
 - [WPF 桌面运行时与同包分发](desktop-runtime.md) — C#/Python 所有权、唯一 stdio v1 协议、运行时与可选依赖打包、离线验收边界。
 
 - [连接配置与 MuMu 自动检测](connection.md) — 连接目标、版本门禁和诊断。
+- [用户体验改善计划](experience-plan.md) — 授权与删除、一次性诊断反馈、汇总与复核口径、私有看板和接收服务维护。
 - [统计核心输入契约](statistics-core.md) — 离线统计核心的输入与口径。
 - [累计、生命周期与本地战绩](snapshot-adapter.md#本地战绩ark-8) — 冻结交接、版本化 BattleRecord、最近 100 局读取及故障诊断。
 - [实时事件采集入口与验收](event-capture.md) — 可选观察器、共享采集入口、覆盖语义和宿主机验收命令。

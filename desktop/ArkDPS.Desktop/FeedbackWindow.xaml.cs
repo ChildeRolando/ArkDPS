@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace ArkDPS.Desktop;
+
+internal partial class FeedbackWindow : Window
+{
+    private static readonly Dictionary<string, string> Issues = new()
+    {
+        ["lag"] = "游戏卡顿", ["stalled"] = "统计停止更新",
+        ["numbers"] = "统计数字异常", ["history"] = "战绩没有保存",
+        ["disconnect"] = "连接断开", ["other"] = "其他问题"
+    };
+
+    private readonly ExperienceStore store;
+    private readonly FeedbackObservation snapshot;
+    private readonly Func<CancellationToken, DiagnosticEvent[]>? read;
+    private readonly CancellationTokenSource lifetime = new();
+    private DiagnosticEvent[]? available;
+    private DiagnosticEvent[] trace = [];
+    private string? selected;
+    private string[] shown = [];
+    private bool loading, completed;
+
+    internal FeedbackWindow(ExperienceStore store, ExperienceDeployment deployment, FeedbackObservation snapshot,
+        Func<CancellationToken, DiagnosticEvent[]>? read = null, DiagnosticEvent[]? preview = null)
+    {
+        InitializeComponent();
+        MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height);
+        this.store = store;
+        this.snapshot = snapshot;
+        this.read = read;
+        available = preview;
+        Closed += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
+        PreviewTitle.Text = "本次将提供的信息";
+        Summary.Text = snapshot.Summary();
+        Description.MaxLength = FeedbackDiagnostics.NoteLimit;
+        foreach (var (code, title) in Issues)
+        {
+            var choice = new RadioButton
+            {
+                Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap },
+                VerticalContentAlignment = VerticalAlignment.Center, Foreground = Foreground,
+                GroupName = "FeedbackIssue", Margin = new Thickness(0, 6, 6, 6), FontSize = 14
+            };
+            choice.Checked += (_, _) =>
+            {
+                selected = code;
+                PreviewTitle.Text = $"{title} · 点击反馈时的状态";
+                ReadOnce();
+                UpdateChoices();
+            };
+            Options.Children.Add(choice);
+        }
+        SendOnce.Content = store.LocalOnly ? "仅预览问题" : "仅发问题";
+        WithTrace.Content = store.LocalOnly ? "含日志预览" : "附诊断发送";
+        Forget.Content = store.LocalOnly ? "清除这些预览" : "清除并申请删除这些反馈";
+        Disclosure.Text = store.LocalOnly
+            ? "本机预览，不会上传或加入体验计划。问题与附加片段仅保存在本机。"
+            : $"选择发送即同意把问题、所填描述、上方状态和一次性编号交给 {deployment.Contact} 排查。只有「附诊断发送」会附上预览中的日志片段。不会加入体验计划。正常退出时向 {deployment.Origin!.Host} 加密发送，离线重试最多 {ExperienceContract.PendingDays} 天。反馈保留 {ExperienceContract.FeedbackDays} 天，可在这里删除。未满 14 周岁请勿发送。";
+        Refresh(store.Read());
+    }
+
+    private async void ReadOnce()
+    {
+        if (loading || available != null || read == null) return;
+        loading = true;
+        var lifetimeToken = lifetime.Token;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+        budget.CancelAfter(TimeSpan.FromMilliseconds(200));
+        try { available = await Task.Run(() => read(budget.Token), budget.Token); }
+        catch (Exception) { available = []; }
+        loading = false;
+        if (!lifetimeToken.IsCancellationRequested && !completed) UpdateChoices();
+    }
+
+    private void NoteChanged(object sender, TextChangedEventArgs args)
+    {
+        if (NoteHint != null && store != null) UpdateChoices();
+    }
+
+    private void UpdateChoices()
+    {
+        bool valid = FeedbackDiagnostics.ValidNote(Description.Text.Trim());
+        NoteHint.Text = valid
+            ? $"请勿填写姓名、账号或联系方式。{Description.Text.Length} / {Description.MaxLength}"
+            : "请删去联系方式、长串数字、链接、路径或特殊符号。";
+        if (completed) return;
+        trace = selected != null && available != null ? FeedbackDiagnostics.Relevant(available, selected) : [];
+        SendOnce.IsEnabled = selected != null && valid && Options.IsEnabled;
+        WithTrace.IsEnabled = SendOnce.IsEnabled && trace.Length != 0;
+        WithTrace.Visibility = selected != null && !loading && trace.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        PreviewTrace.Visibility = trace.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        PreviewTrace.Header = $"预览脱敏诊断 · {trace.Length} 条";
+        TraceLines.Text = string.Join("\n", trace.Select(x => x.Describe()));
+        TraceHint.Text = selected == null ? "选择问题后可预览最近两分钟的相关诊断。" :
+            loading ? "正在从本机已有记录中提取，可直接仅发问题。" :
+            trace.Length == 0 ? "未找到可用的相关记录，仍可反馈问题。" :
+            "仅含本次运行中点击前两分钟的相关事件。时间按 5 秒分档，帧率按 15 秒分段。";
+    }
+
+    private void Refresh(ExperienceProfile state)
+    {
+        shown = state.Feedback.Select(x => x.Key).ToArray();
+        History.Header = $"本机反馈记录与删除（{shown.Length}）";
+        History.Visibility = shown.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Receipts.Text = string.Join("\n\n", state.Feedback.AsEnumerable().Reverse().Select(item =>
+        {
+            var mode = store.LocalOnly ? "预览" : item.Sent ? "已发送" : item.Due(store.Today) ? "待发送" : "未确认，已停止重试";
+            var note = item.Note == "" ? "" : "\n" + item.Note;
+            var logs = item.Trace.Length == 0 ? "" : $"\n附 {item.Trace.Length} 条脱敏诊断";
+            return $"{Issues[item.Issue]} · {mode} · {item.Reference}\n{item.Observation.Summary()}{note}{logs}";
+        }));
+        Options.IsEnabled = !completed && state.Feedback.Count(x => x.Day == store.Today) < 3;
+        if (!Options.IsEnabled && !completed) Notice.Text = "今天已保存三份反馈。";
+        UpdateChoices();
+    }
+
+    private void SendClick(object sender, RoutedEventArgs args)
+    {
+        bool attach = sender == WithTrace;
+        if (completed || selected == null || !SendOnce.IsEnabled || (attach && !WithTrace.IsEnabled)) return;
+        try
+        {
+            var ticket = FeedbackReceipt.Create(snapshot, selected) with
+            {
+                Note = Description.Text.Trim(), Trace = attach ? trace.ToArray() : []
+            };
+            var state = store.AddFeedback(ticket);
+            completed = true;
+            Refresh(state);
+            Notice.Text = store.LocalOnly ? "已保存本机预览。" :
+                $"已保存 · {ticket.Reference}。正常退出时尝试发送，可在记录中申请删除。";
+            Options.IsEnabled = Description.IsEnabled = SendOnce.IsEnabled = WithTrace.IsEnabled = false;
+            SendOnce.Visibility = WithTrace.Visibility = Visibility.Collapsed;
+            if (!attach) PreviewTrace.Visibility = Visibility.Collapsed;
+            TraceHint.Text = attach ? $"已附 {ticket.Trace.Length} 条脱敏诊断。" : "未附日志。";
+            Cancel.Content = "完成";
+        }
+        catch (Exception) { Notice.Text = "未能保存，请检查本机存储、日期和今日提交次数。"; }
+    }
+
+    private void ForgetClick(object sender, RoutedEventArgs args)
+    {
+        if (shown.Length == 0) return;
+        try
+        {
+            Refresh(store.ClearFeedback(shown));
+            Notice.Text = store.LocalOnly ? "本机预览已清除。" : "本机记录已清除，正常退出时会申请删除。";
+        }
+        catch (Exception) { Notice.Text = "未能清除，请检查本机存储后重试。"; }
+    }
+}

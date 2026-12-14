@@ -2111,7 +2111,7 @@ public partial class MainWindow
         }
     }
 
-    private static async Task VerifyUpdateStaging(string output, ReleaseVersion version)
+    internal static async Task VerifyUpdateStaging(string output, ReleaseVersion version)
     {
         static ReleaseUpdate Asset(ReleaseVersion version, byte[] bytes) =>
             new(version, 123, bytes.LongLength, Convert.ToHexStringLower(SHA256.HashData(bytes)));
@@ -2129,10 +2129,12 @@ public partial class MainWindow
         using var client = new HttpClient(fixture);
         var updates = new ReleaseUpdates(client);
         var staged = await updates.StageAsync(release, portable, null, CancellationToken.None);
-        Require(staged.Directory == destination && fixture.Requests == 2 && !Directory.Exists(abandoned) &&
+        Require(staged.Preparation == "stage_full" && staged.Directory == destination &&
+            fixture.Requests == 2 && !Directory.Exists(abandoned) &&
             File.ReadAllText(Path.Combine(staged.Directory, "collector", "desktop_bridge.py")) == "worker", "update staging and interrupted download cleanup");
         UpdatePackage.VerifyStagedLaunch(release, staged.Directory);
-        Require(await updates.StageAsync(release, portable, null, CancellationToken.None) == staged && fixture.Requests == 2,
+        var cached = await updates.StageAsync(release, portable, null, CancellationToken.None);
+        Require(cached == (staged with { Preparation = "stage_cached" }) && fixture.Requests == 2,
             "verified staged package was not reused");
         string receipt = staged.Directory + ".receipt";
         File.WriteAllText(receipt, new string('0', 130));
@@ -2276,8 +2278,10 @@ public partial class MainWindow
         var updates = new ReleaseUpdates(client);
         var staged = await updates.StageAsync(update, layeredRoot, null, CancellationToken.None);
         RequireComplete(staged);
-        Require(fixture.Requests.SequenceEqual([layeredId]), "layered staging did not fetch exactly the incremental asset");
-        Require(await updates.StageAsync(update, layeredRoot, null, CancellationToken.None) == staged &&
+        Require(staged.Preparation == "stage_delta" && fixture.Requests.SequenceEqual([layeredId]),
+            "layered staging did not fetch exactly the incremental asset");
+        var cached = await updates.StageAsync(update, layeredRoot, null, CancellationToken.None);
+        Require(cached == (staged with { Preparation = "stage_cached" }) &&
             fixture.Requests.SequenceEqual([layeredId]), "verified layered bundle was not reused");
 
         string fallbackRoot = CreateDonor("layered-fallback", damaged: true);
@@ -2286,7 +2290,8 @@ public partial class MainWindow
         using var combinedClient = new HttpClient(combined);
         var repaired = await new ReleaseUpdates(combinedClient).StageAsync(fallback, fallbackRoot, null, CancellationToken.None);
         RequireComplete(repaired);
-        Require(combined.Requests.SequenceEqual([layeredId, fullId]), "damaged donor did not fetch both assets in order");
+        Require(repaired.Preparation == "stage_fallback" && combined.Requests.SequenceEqual([layeredId, fullId]),
+            "damaged donor did not fetch both assets in order");
 
         string fullRoot = CreateDonor("layered-full-only", damaged: false);
         var fullFixture = new LayeredAssetFixture(full, fullId);

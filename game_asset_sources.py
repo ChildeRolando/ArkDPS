@@ -14,7 +14,7 @@ CATEGORIES = ('operator', 'summon', 'enemy', 'device', 'npc', 'stage')
 PREFIXES = {'char': 'operator', 'token': 'summon', 'enemy': 'enemy',
             'trap': 'device', 'npc': 'npc'}
 PROVIDERS = {'Kengxxiao/ArknightsGameData', 'yuanyan3060/ArknightsGameResource'}
-INPUT_TYPES = {'characters', 'enemies', 'stages', 'roguelike', 'zones', 'portrait', 'units'}
+INPUT_TYPES = {'characters', 'operator_names', 'enemies', 'stages', 'roguelike', 'zones', 'portrait', 'units'}
 SHA256 = re.compile(r'[0-9a-f]{64}')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 _EX_STAGE = re.compile(r'_ex_?(\d+)$')
@@ -82,6 +82,13 @@ def decode_source(lock, raw):
         except Image.DecompressionBombError as error:
             raise ValueError('source PNG exceeds portrait dimensions') from error
     data = _json(raw)
+    if kind == 'operator_names':
+        # Alternate professions live in char_patch_table, outside character_table.
+        # Do not import unrelated devices, summons or in-game markup as labels.
+        rows = table_rows(data.get('patchChars', data))
+        return [('operator', native_id, (label(row.get('name')), '', ''))
+                for native_id, row in rows.items()
+                if _ID.fullmatch(native_id) and unit_category(native_id) == 'operator']
     if kind == 'characters':
         return list(unit_rows(data))
     if kind == 'units':
