@@ -431,6 +431,7 @@ class _Run:
         self.archive_gaps = defaultdict(dict)
         self.fps = defaultdict(dict)
         self.frame_rows = None
+        self.receipts = None
         self.errors = []
         self.phases = []
         self.invalid = Counter()
@@ -519,6 +520,9 @@ class _Run:
             self.pressure[_process(capture)].append((_utc(data['utc']), kind, data))
 
     def read(self, source, path):
+        receipts = self.receipts if source == 'desktop_capture' else None
+        if receipts is not None:
+            receipts.start_part(path.name)
         digest = hashlib.sha256()
         with path.open('rb') as stream:
             for number, line in enumerate(stream, 1):
@@ -531,6 +535,8 @@ class _Run:
                     row = json.loads(line)
                     kind = row['kind']
                     _require((source == 'game_fps') == (kind == 'game_fps'), 'journal_source_mismatch')
+                    if receipts is not None:
+                        receipts.ingest(kind, row['data'], number)
                     self.ingest(kind, row['data'])
                 except (KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
                     self.invalid[path.name] += 1
@@ -696,9 +702,15 @@ def _present_report(logs, segments, target_fps, skipped):
                       'UTC counter windows describe coincidence only, not individual frame costs or causation.')
 
 
-def audit(runtime, supplements=(), run_id=None, *, frame_target_fps=None):
+def audit(runtime, supplements=(), run_id=None, *, frame_target_fps=None, event_receipts=False):
     run, head, selected, skipped = _files([runtime, *supplements], run_id)
     logs = _Run()
+    if event_receipts:
+        if not __package__ and __name__ == '__main__':
+            from audit_event_receipts import EventReceipts
+        else:
+            from tools.audit_event_receipts import EventReceipts
+        logs.receipts = EventReceipts()
     if frame_target_fps is not None:
         _require(type(frame_target_fps) is int and 1 <= frame_target_fps <= 512, 'invalid frame target')
         logs.frame_rows = []
@@ -728,6 +740,8 @@ def audit(runtime, supplements=(), run_id=None, *, frame_target_fps=None):
                 queue_recoveries=list(logs.recoveries.values()), queue_resets=logs.resets,
                 limits=dict(mean_ms_s=MEAN_LIMIT, peak_ms_s=BURST_LIMIT, peak_span_s=BURST_SECONDS),
                 warnings=warnings, invalid_rows=logs.invalid, skipped=skipped, segments=segments, sha256=hashes)
+    if logs.receipts is not None:
+        report['event_receipts'] = logs.receipts.report(incomplete=bool(logs.invalid or skipped or logs.resets))
     if frame_target_fps is not None:
         report['present'] = _present_report(logs, segments, frame_target_fps, skipped)
     return report
@@ -738,12 +752,15 @@ def main(argv=None):
     parser.add_argument('runtime', type=Path)
     parser.add_argument('--supplement', action='append', type=Path, default=[])
     parser.add_argument('--run-id', help='required when multiple desktop runs are present')
+    parser.add_argument('--event-receipts', action='store_true',
+                        help='verify sequenced producer ACKs against the observed lifecycle prefixes')
     parser.add_argument('--frame-target-fps', type=int,
                         help='also align Present intervals using the configured game frame target')
     parser.add_argument('--output', type=Path, help='write JSON here instead of stdout')
     args = parser.parse_args(argv)
     try:
-        report = audit(args.runtime, args.supplement, args.run_id, frame_target_fps=args.frame_target_fps)
+        report = audit(args.runtime, args.supplement, args.run_id, frame_target_fps=args.frame_target_fps,
+                       event_receipts=args.event_receipts)
         result = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
         if args.output:
             args.output.write_text(result + '\n', encoding='utf-8')

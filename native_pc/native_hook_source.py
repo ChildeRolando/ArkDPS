@@ -11,6 +11,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import count
 import json
 from math import isfinite
 import os
@@ -29,7 +30,7 @@ import time
 from connection import VersionStatus
 from event_observer import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
-                         CallbackBusyMark, PublicationPending,
+                         CallbackBusyMark, PublicationPending, acknowledgement_matches,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range,
                          request_capture_pause, check_cursor_lifetime, native_queue_reset_receipt,
@@ -951,6 +952,27 @@ class PreparedNativeHooks:
             if errors:
                 raise RuntimeError('; '.join(f'{key}: {value}' for key, value in errors.items()))
             self._closed = True
+
+
+# Diagnostic aliases only. A cursor reset can reuse event numbers. Never
+# export an object address or retain a history of previous cursors.
+_ack_timing_ids = count(1)
+
+
+def _ack_timing(probe, lifetime, previous, sequence, outcome, reply):
+    if getattr(probe, '_timed_ack_lifetime', None) is not lifetime:
+        probe._timed_ack_lifetime, probe._timed_ack_id = lifetime, next(_ack_timing_ids)
+
+    def number(value):
+        return value if type(value) is int and 0 <= value < 2**53 else None
+
+    requested = number(sequence)
+    returned = number(reply.get('acknowledged')) if isinstance(reply, dict) else None
+    return dict(ack_version=1, ack_cursor=probe._timed_ack_id,
+                ack_same_cursor=probe._cursor_lifetime is lifetime,
+                ack_previous=number(previous), ack_requested=requested,
+                ack_returned=returned, ack_reply_matches=outcome == 'success' and requested is not None
+                and acknowledgement_matches(reply, requested))
 
 
 class NativeHookEventProbe:
@@ -1989,6 +2011,9 @@ class NativeHookEventProbe:
                 and not diagnostic_enabled(self._timing_enabled)):
             return bind(request(operation, timeout=timeout, **arguments))
         started = time.perf_counter()
+        if operation == 'ack':
+            ack_lifetime = getattr(self, '_cursor_lifetime', None)
+            ack_previous = getattr(self, '_acknowledged_sequence', None)
         received = raw = None
         outcome = 'transport_error'
         try:
@@ -2006,6 +2031,8 @@ class NativeHookEventProbe:
             try:
                 self._timing_sink('native_hook_request_timing', dict(
                     op=operation, outcome=outcome, started_perf_counter=started,
+                    **(_ack_timing(self, ack_lifetime, ack_previous, arguments.get('sequence'), outcome, raw)
+                       if operation == 'ack' and ack_lifetime is not None else {}),
                     **({'sampling': arguments['sampling']} if operation == 'mark'
                        and arguments.get('sampling') in ('fresh', 'confirm', 'terminal') else {}),
                     transport_ms=((finished if received is None else received)-started)*1000,

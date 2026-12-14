@@ -47,6 +47,67 @@ def test_native_mark_requests_the_immutable_publication_protocol(monkeypatch):
     assert timing['native_quiet_boundary_version'] == 1 and timing['native_deferred_callbacks'] == 2
 
 
+@pytest.mark.parametrize('reply,matched,returned', [
+    ({'acknowledged': 11}, True, 11), ({'acknowledged': 12}, False, 12),
+    ({'acknowledged': True}, False, None), ({'acknowledged': -1}, False, None),
+    ({'acknowledged': 2**53}, False, None), ({'acknowledged': '11'}, False, None),
+    ({'acknowledged': 11, 'error': 'private'}, False, 11), ({}, False, None),
+])
+def test_ack_timing_separates_reply_from_transport(monkeypatch, reply, matched, returned):
+    probe = module.NativeHookEventProbe(collector())
+    records = []
+    probe.set_request_timing_audit(lambda kind, data: records.append(data))
+    monkeypatch.setattr(probe, '_raw_request', lambda *a, **kw: dict(reply, token='private'))
+    assert probe.commit_events(11) is matched
+    timing, = records
+    assert timing['op'] == 'ack' and timing['outcome'] == 'success'
+    assert timing['ack_version'] == 1 and timing['ack_cursor'] > 0 and timing['ack_same_cursor'] is True
+    assert timing['ack_previous'] == 0 and timing['ack_requested'] == 11
+    assert timing['ack_returned'] == returned and timing['ack_reply_matches'] is matched
+    assert 'private' not in str(timing)
+    assert probe._acknowledged_sequence == (11 if matched else 0)
+
+
+def test_ack_timing_lost_response_retried_cumulatively_and_cursor_reset(monkeypatch):
+    probe = module.NativeHookEventProbe(collector())
+    records = []
+    probe.set_request_timing_audit(lambda kind, data: records.append(data))
+
+    def reply(operation, *, timeout, sequence):
+        if sequence == 7:
+            raise ObserverReadRetry('lost')
+        if sequence == 13:
+            module.reset_probe_cursor(probe)
+        return {'acknowledged': sequence}
+
+    monkeypatch.setattr(probe, '_raw_request', reply)
+    assert probe.commit_events(6)
+    assert not probe.commit_events(7)
+    assert probe.commit_events(10)
+    assert probe.commit_events(9)  # No second RPC.
+    assert not probe.commit_events(13)
+    assert probe.commit_events(6)
+    assert [row['ack_previous'] for row in records] == [0, 6, 6, 10, 0]
+    assert [row['ack_requested'] for row in records] == [6, 7, 10, 13, 6]
+    assert [row['ack_reply_matches'] for row in records] == [True, False, True, True, True]
+    assert [row['ack_same_cursor'] for row in records] == [True, True, True, False, True]
+    assert records[1]['ack_returned'] is None and records[1]['outcome'] == 'retry'
+    assert len({row['ack_cursor'] for row in records[:4]}) == 1
+    assert records[4]['ack_cursor'] != records[0]['ack_cursor']
+
+
+def test_ack_timing_disabled_and_broken_sinks_leave_delivery_untouched(monkeypatch):
+    probe = module.NativeHookEventProbe(collector())
+    monkeypatch.setattr(probe, '_raw_request', lambda *a, **kw: {'acknowledged': kw['sequence']})
+    records = []
+    probe.set_request_timing_audit(lambda *args: records.append(args), enabled=lambda: False)
+    assert probe.commit_events(21)
+    assert not records and not hasattr(probe, '_timed_ack_id')
+    probe.set_request_timing_audit(lambda kind, data: 1 / 0)
+    assert probe.commit_events(22)
+    assert probe._acknowledged_sequence == 22
+
+
 @pytest.mark.parametrize('sampling', ['fresh', 'confirm', 'terminal', None, 'other'])
 def test_mark_timing_exposes_only_known_sampling_phases(monkeypatch, sampling):
     probe = module.NativeHookEventProbe(collector())
