@@ -3616,10 +3616,13 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     } else if (operation=="mark") {
         const auto sampling=command.at("sampling").get<std::string>();
         if(sampling!="fresh" && sampling!="confirm" && sampling!="terminal")throw std::runtime_error("invalid sampling transaction operation");
-        auto retained=[&](const std::string& token) {
+        auto retained=[&](const std::string& token,bool opening_only=false) {
             const auto query=nlohmann::json{{"operation","mark"},{"sampling","receipt"},{"publication_token",token}}.dump();
             auto* c=runtime.context;auto arg=JS_ParseJSON(c,query.data(),query.size(),"sampling-token.json");
-            runtime.replay_active=true;auto answer=JS_Call(c,runtime.publication_request,JS_UNDEFINED,1,&arg);runtime.replay_active=false;JS_FreeValue(c,arg);
+            std::array<JSValue,3> arguments{{arg,JS_TRUE,JS_TRUE}};
+            runtime.replay_active=true;
+            auto answer=JS_Call(c,runtime.publication_request,JS_UNDEFINED,opening_only?3:1,arguments.data());
+            runtime.replay_active=false;JS_FreeValue(c,arg);
             if(JS_IsException(answer))throw std::runtime_error(exception(c));
             auto encoded=JS_JSONStringify(c,answer,JS_UNDEFINED,JS_UNDEFINED);JS_FreeValue(c,answer);
             if(JS_IsException(encoded))throw std::runtime_error(exception(c));
@@ -3658,8 +3661,10 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         // have been evicted while replay catches up. A new confirm still needs
         // a retained opening certificate and cannot borrow an arbitrary token.
         if(sampling=="confirm"&&!requested) {
-            const auto opening=retained(command.at("publication_token").get<std::string>());
+            const auto& token=command.at("publication_token");
+            const auto opening=retained(token.get<std::string>(),true);
             if(opening.value("retry",false))return opening.dump();
+            if(opening.at("retained_opening")!=token)throw std::runtime_error("opening publication mismatch");
         }
         // Reuse only an independently verified terminal point. No new request,
         // hook ticket, clock or terminal certificate is manufactured here.

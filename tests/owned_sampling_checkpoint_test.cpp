@@ -505,6 +505,16 @@ int main(int argc,char** argv){
  const auto expired=Json::parse(arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","confirm"},{"publication_token","0:99999"}}.dump()));assert(expired.at("retry")==true&&r.lanes->request_serial.load()==ids);
  bool wrong_binding=false;try{arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","fresh"},{"sample_request",closed.at("native_sample_request")}}.dump());}catch(const std::exception& error){wrong_binding=std::string(error.what()).find("transaction binding")!=std::string::npos;}assert(wrong_binding&&r.lanes->failure.load()==0);
 
+ // Reject an inconsistent internal opening result before granting an ID.
+ const auto original_opening_request=r.publication_request;
+ script(c,"function mismatchedOpening(){return {retained_opening:'other'}}");
+ r.publication_request=JS_GetPropertyStr(c,global,"mismatchedOpening");
+ bool mismatch=false;
+ try {arkdps::request_on_worker(Json{{"operation","mark"},{"sampling","confirm"},
+                         {"publication_token",closed.at("native_publication").at("token")}}.dump());}
+ catch(const std::exception& error){mismatch=std::string(error.what())=="opening publication mismatch";}
+ JS_FreeValue(c,r.publication_request);r.publication_request=original_opening_request;
+ assert(mismatch&&r.lanes->request_serial.load()==ids&&!r.lanes->failure.load());
  // A confirm continuation retains its already-admitted exact transaction
  // authority even after its opening certificate ages out of the journal.
  const auto opening=closed.at("native_publication").at("token").get<std::string>();

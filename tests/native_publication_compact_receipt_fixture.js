@@ -63,9 +63,13 @@ const checked=vm.runInContext(`(()=>{
                closed_after:true,active_after:0};
  const receipt=j.publish(origin,input,true);
  const command={operation:'mark',sampling:'receipt',publication_token:receipt.native_publication.token,
-  forWire:true,receiptOnly:true};
+  forWire:true,receiptOnly:true,checkOpening:true};
  const wire=__arkdpsPublicationRequest(command,true);
  const host=__arkdpsPublicationRequest(command);
+ const reference=__arkdpsPublicationRequest(command,true,true);
+ const onlyToken=JSON.stringify(reference)===JSON.stringify({retained_opening:command.publication_token});
+ const untrusted=__arkdpsPublicationRequest(command,false,true);
+ const stale=__arkdpsPublicationRequest({...command,publication_token:'expired'},true,true);
  const notTrue=__arkdpsPublicationRequest(command,1);
  const equal=JSON.stringify(wire)===JSON.stringify(host)&&JSON.stringify(wire)===JSON.stringify(notTrue);
  const fullMark=ownProbeValue({...ordinary,native_publication:receipt.native_publication});
@@ -92,7 +96,9 @@ const checked=vm.runInContext(`(()=>{
   const bigger=j.ownFailureSamples([{n:JSON.rawJSON('1e20')}]);
   if(j.own({[name]:bigger}).bytes!==ownProbeValue({[name]:bigger}).bytes)throw Error('raw charge changed');
  }
- return {equal,same,identicalCost,isolated,fallback,snapshotUnchanged,
+ return {equal,same,identicalCost,isolated,fallback,snapshotUnchanged,onlyToken,
+  privateCheck:JSON.stringify(untrusted)===JSON.stringify(wire)&&untrusted!==wire,
+  stale:stale.retry===true&&stale.mark_retry_reason==='native_publication_token_expired',
   borrowed:wire===j.latest.mark&&wire[name]===list&&j.latest.fields[name]===list,
   immutable:Object.isFrozen(wire)&&Object.isFrozen(list)&&Object.isFrozen(list[0].copy),
   missing:missing.retry===true,invalid:invalid.retry===true,over:budget.native_publication_failure===true};

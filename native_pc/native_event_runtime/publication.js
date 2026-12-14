@@ -340,7 +340,7 @@ function __arkdpsPublishClosedRecord(record,projection,receiptOnly=false){return
 // The worker calls this after an ACK so retired certificates die with the
 // prefix they described instead of riding along for the rest of the session.
 function __arkdpsRetirePublishedPrefix(acknowledged){return __arkdpsPublicationJournal.retireAcknowledged(acknowledged);}
-function __arkdpsPublicationRequest(command,forWire=false){
+function __arkdpsPublicationRequest(command,forWire=false,checkOpening=false){
  switch(command.operation){
   case 'mark':{
    if(command.sampling==='receipt'){
@@ -348,6 +348,10 @@ function __arkdpsPublicationRequest(command,forWire=false){
     // Only the worker's explicit serialization call can borrow the
     // deeply frozen certificate. A host command cannot select this path.
     if(!pub)return __arkdpsPublicationJournal.retry('native_publication_token_expired');
+    // Confirm still captures a new point. Admission needs only the exact
+    // retained opening token, never a second copy of the opening payload.
+    if(forWire===true&&checkOpening===true)
+     return {retained_opening:pub.mark.native_publication.token};
     return forWire===true?pub.mark:__arkdpsPublicationJournal.copy(pub.mark);
    }
    return __arkdpsPublicationJournal.mark();
