@@ -50,6 +50,80 @@ dev.44 另从同一随机序列选取约 1/64 的回调，和原 1/128 的样本
 各阶段均值必须与样本数和覆盖边界一起解释，不能将抽样总和乘128当成精确CPU占用。
 新候选是否改善游戏 FPS 仍需同级实机复测；离线队列和自有进程吞吐测试单独登记。
 
+## 普通关刷新与卡顿核算
+
+### 双倍速窗口
+
+开启详细调试和性能计时后，默认 PC 原生事件后端在已接收的普通关双倍速样本后记录
+`native_sample_attempts`。每次记录仅含本次组起点、序号、读窗、前一观察序号、
+工作线程结果和有证据的拒绝阶段。最多暂存八次，在短重试组结束后写盘。
+`dropped` 非零、生命周期中断或缺少成功闭标均不作通过依据。卫戍和其他后端不使用这项调度。
+
+在冻结的单次运行中执行以下命令，输出文件必须尚不存在。
+
+```powershell
+python tools/audit_ordinary_refresh.py "$run/raw/captures" --output "$run/refresh.json"
+```
+
+`observed_interval_ms` 对应历次实测的样本墙钟口径。全局包含相邻全部速度，双倍速要求
+前后两份都处于未暂停的双倍速，末段从最后 45 秒内首份双倍速样本开始，后续不筛速度。
+`captured_interval_ms` 使用采集单调时钟，交付缓慢还可能触发 `capture_health` 过期。
+请求量、事件量和接收频率在相同双倍速样本对内计算。组数按工作线程的真实起点和次数核对，
+禁止从请求成功或相距若干毫秒推断。旧版缺组证据时保留可复算的间隔和请求量。
+`complete` 只表示刷新记录可核算，`fresh_within_2s` 另判两秒线。战绩、逐击、退出与画面须单独复核。
+
+### 帧时间
+
+开启性能计时后，沿用 PC 每秒 FPS 日志和主交换链。只向磁盘加写
+`present_timeline`，面板、IPC 与 Android 仍用原口径。时间点表示成功完成的 Present，
+不代表扫描输出，单次调用耗时也不是两帧的间隔。每个 QPC 秒的所有候选链合计最多 512 个时间点。
+超限保留整秒计数，禁止将截断片段当成逐帧样本。以主链内相邻完成间隔 ≥ 两个目标帧周期判长帧。
+连续有效窗口可以跨整秒零帧连接。丢失、时钟误差上界超过 5 毫秒、换链、变更跟踪实例、
+窗口不连续或相同窗口互相冲突时标为缺证。首末帧距离窗口边缘的时间单列。
+
+```powershell
+python tools/audit_frame_times.py "$run/raw/performance/fps" --pid $gamePid --birth $birth --start $utcStart --end $utcEnd --target-fps 60 --output "$run/main-frames.json"
+```
+
+时间范围左闭右开，使用带 UTC 偏移的时间和完全落入该范围的一秒窗。`birth` 是 Windows
+进程创建 FILETIME。逐帧缺证时仍写报告，退出码为 2。仅在游戏独立运行的对照组使用
+`python tools/record_frame_control.py --pid $gamePid --birth $birth --seconds $duration --output "$run/control.jsonl"`。
+该工具观察已经启动且身份匹配的实例，接入同一个 FPS 监视器，不能在已有监视器旁重复启动。
+计时范围要覆盖预热和最后一秒窗送达，保留两侧余量。退出证据另存。
+
+### 五组同局对照
+
+仅用于已通过安全退出、相同初态、战斗轨迹和独立观测条件复核的开发环境。
+普通关与四人卫戍分开。试验前封存独立样本、两次预检和计划摘要，再启动候选。
+
+```powershell
+python tools/audit_frame_pairs.py freeze controls.json --output plan.json
+python tools/audit_frame_pairs.py compare trials.json --plan plan.json --pin $savedSha256 --output result.json
+```
+
+- `controls.json` 包含 `design`、非空的独立旧样本数组 `history`、两个本轮 `preflight`。
+  全部均为 `game`。计划文件的摘要由第一条命令输出，必须在候选开始前另行封存。
+  每局独立复位、正常退出。顺序按 `plan.json` 的 `order` 执行，`trials.json` 的 `runs` 按时间排列。
+  四种配置依次表示独立游戏、关闭事件、v7、v8 能力 5。所有带 ArkDPS 的配置使用同一提交。
+- `design` 指定 `scenario`（`ordinary` 或 `garrison4`）、`head`、`target_fps`、有序的
+  `phases`，以及 `setup_sha256`、`initial_sha256`、`trajectory_sha256`、`observer_sha256`。
+  四份摘要分别绑定环境与操作、初始状态、包含各阶段等量推进的实际轨迹、观察器。
+  固定客户端、画面、阵容和倍速。阶段至少含 `main` 或 `r12` 至 `r15`，并包含 `transition` 和 `idle`。
+- 每局写入相同的四种摘要、`config`、`head`（独立游戏为 null）、`pid`、`birth`、
+  `normal_exit`、`reset_verified`、`journals`（每项为相对路径 `file` 与 `sha256`），
+  以及 `phases`（每项为 `name`、`start`、`end`）。日志放在对应清单目录内。
+  完整的模拟输入生成示例见 `tests/test_audit_frame_pairs.py`。工具核对内容和先后，
+  仍需独立检验退出、复位、操作、时钟和轨迹材料。手填相同摘要不能证明同局。
+- 每段至少两个完整秒窗和 100 个帧间隔。任一端未成对时间已达到长帧门槛，保留缺证。
+  本轮实验预先限定 P95、P99、最大间隔差分别小于目标帧周期的 3%、6%、25%，
+  长帧每分钟差小于 1，最长连续长帧数和零帧秒数相同，平均 FPS 差小于 0.5，
+  同轨迹推进耗时相对双方均值之差小于 1%。这些是保守的试验界限，不更改产品准入标准。
+  独立游戏样本的两两差异已超界时停止，禁止看过候选后再放宽。
+- 每项比较使用五组独立配对差值。假定独立复现成立，在任意一侧的非等价边界上，
+  五组全部严格落入该侧界限内的概率至多 1/32。两侧都须通过。任一新增长帧先查明，
+  两组以上单列重复出现。总差及各相邻配置差分开核算。通过范围仅限这些配置和输入，
+  顺序、温度、游戏波动和观测器干扰仍须复查。未过可能来自噪声或样本不足。
+
 ## 记录范围
 
 ### 2026-11-26：观察器恢复修复

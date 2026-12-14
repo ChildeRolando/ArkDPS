@@ -11,8 +11,9 @@ from desktop_bridge import DesktopState, serve
 
 
 class Monitor:
-    def __init__(self, *, emit=None):
+    def __init__(self, *, emit=None, frame_timing=None):
         self.emit = emit
+        self.frame_timing = frame_timing
         self.configured = []
         self.closed = 0
         self.sample = dict(status='ok', source='dxgi_present', fps=1, frame_count=1,
@@ -58,6 +59,7 @@ def test_fps_logs_publish_without_snapshot_and_with_debug_mode_disabled(tmp_path
     monitor = state.game_fps_monitor
     state.start_game_fps()  # One observer and one journal per worker.
     assert state.game_fps_monitor is monitor
+    assert monitor.frame_timing() == state.layout.performance_diagnostics
     monitor.emit(monitor.sample)
     monitor.emit(dict(monitor.sample, fps=60, frame_count=60, sample_seq=2))
     state.close_game_fps()

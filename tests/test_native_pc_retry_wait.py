@@ -224,6 +224,7 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
 
     def factory(worker, clock, starts, sessions):
         worker.set_debug_mode(True)
+        worker.set_performance_diagnostics(True)
 
         def create(*_args, audit, **_kwargs):
             probe.set_request_timing_audit(audit)
@@ -264,9 +265,23 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
     assert len(starts) == 4
     actual = starts[3] - starts[2]
     due = max(spacing, read_cost + .005)
-    timings = [record['data'] for path in sorted(tmp_path.rglob('wpf-*.jsonl'))
-               for record in map(json.loads, path.read_text('utf8').splitlines())
-               if record['kind'] == 'native_hook_request_timing']
+    logs = [record for path in sorted(tmp_path.rglob('wpf-*.jsonl'))
+            for record in map(json.loads, path.read_text('utf8').splitlines())]
+    timings = [record['data'] for record in logs if record['kind'] == 'native_hook_request_timing']
+    traces = [record['data'] for record in logs if record['kind'] == 'native_sample_attempts']
+    assert all(t['version'] == 1 and t['dropped'] == 0 for t in traces)
+    attempts = [row for trace in traces for row in trace['attempts']]
+    assert [row['start'] for row in attempts] == starts[1:]
+    assert [row['attempt'] for row in attempts] == [1, 1, 1 if oversleep >= .04 else 2]
+    assert [row['outcome'] for row in attempts] == [
+        'sample', 'native_clock_busy' if stage == 'clock' else 'event_barrier_busy', 'sample']
+    assert attempts[-2]['previous'] == attempts[-1]['previous']
+    assert (attempts[-2]['burst'] == attempts[-1]['burst']) == (oversleep < .04)
+    if stage == 'clock':
+        assert attempts[-2]['native_window']['clock'] == 1
+    else:
+        assert attempts[-2]['stage'] == stage
+    assert all(row['finish'] >= row['start'] for row in attempts)
     phases = [t.get('sampling') for t in timings]
     paced = [t for t in timings if 'retry_elapsed_ms' in t]
     if oversleep >= .04:

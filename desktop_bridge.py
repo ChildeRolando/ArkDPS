@@ -1193,7 +1193,7 @@ class DesktopState:
             if not journal.retry_at:
                 self.game_fps_log_error = ''
 
-        self.game_fps_monitor = GameFpsMonitor(emit=emit)
+        self.game_fps_monitor = GameFpsMonitor(emit=emit, frame_timing=lambda: self.layout.performance_diagnostics)
 
     def close_game_fps(self):
         # Retain ownership when stop fails so final cleanup can retry. The
@@ -2705,6 +2705,26 @@ class CollectionWorker:
                     journal.write(kind, value)
 
                 pending_capture_health = []
+                pending_attempts = []
+                dropped_attempts = 0
+
+                def remember_attempt(outcome, finished_perf, *, failure=None, window=None):
+                    # Debug-only counters on the same clock as the request records.
+                    # No exception text, addresses, player data or live references.
+                    nonlocal dropped_attempts
+                    if len(pending_attempts) >= 8:
+                        dropped_attempts += 1
+                        return
+                    row = dict(burst=clock_burst[1], attempt=clock_burst[2], start=read_perf,
+                               finish=finished_perf, previous=consume_sequence, outcome=outcome)
+                    if isinstance(failure, BarrierBusy):
+                        detail = getattr(failure, 'window_failure', None)
+                        stage = detail.get('stage') if isinstance(detail, dict) else None
+                        if stage in ('ordinary_opening', 'guarded_events'):
+                            row['stage'] = stage
+                    if window:
+                        row['native_window'] = window
+                    pending_attempts.append(row)
 
                 def enqueue_capture_health(value):
                     backend = 'disabled'
@@ -2717,7 +2737,7 @@ class CollectionWorker:
                         event_backend=backend, observer_status=observer_state[0], lifecycle=sessions.state))
 
                 def flush_capture_health():
-                    nonlocal pending_performance_dropped
+                    nonlocal pending_performance_dropped, dropped_attempts
                     for value in pending_capture_health:
                         try:
                             audit('capture_health', value)
@@ -2728,6 +2748,14 @@ class CollectionWorker:
                         journal.write(kind, dict(value, queue_dropped=pending_performance_dropped))
                         pending_performance_dropped = 0
                     pending_performance.clear()
+                    if pending_attempts:
+                        try:
+                            journal.write('native_sample_attempts', dict(version=1,
+                                attempts=list(pending_attempts), dropped=dropped_attempts))
+                        except Exception:
+                            pass  # Never fail delivery on optional timing evidence.
+                        pending_attempts.clear()
+                        dropped_attempts = 0
 
                 capture_health = _CaptureHealth(enqueue_capture_health)
                 self._bootstrap_audit = audit
@@ -3028,6 +3056,8 @@ class CollectionWorker:
                             sampling_observation = None
                             clock_point = (_ordinary_clock_point(getattr(sessions, 'latest_sample', None))
                                            if clock_retry and native_clock_owner is not None else None)
+                            trace_attempt = (clock_point is not None and self.debug_mode
+                                             and self._performance_enabled.is_set())
                             try:
                                 # Reuse only the successful opening on the next
                                 # scheduled attempt. The ordinary 200 ms backoff,
@@ -3042,6 +3072,8 @@ class CollectionWorker:
                                 else:
                                     sample = self.session.read()
                                 finished = time.monotonic()
+                                if trace_attempt:
+                                    remember_attempt('sample' if sample else 'no_sample', time.perf_counter())
                                 prior_clock_point = clock_point if sample else None
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
@@ -3068,6 +3100,8 @@ class CollectionWorker:
                                     captured=sample.get('captured_monotonic') if sample else None)
                             except CaptureRetry as exc:
                                 finished = time.monotonic()
+                                if trace_attempt:
+                                    finished_perf = time.perf_counter()
                                 lifecycle = runtime.sessions.state
                                 rejection = _PRESENTATION_UNCHANGED
                                 # A failed read may already have consumed a native
@@ -3131,6 +3165,8 @@ class CollectionWorker:
                                 # when the opening failed. Preserve both facts.
                                 window = (sanitize_native_window(getattr(exc.__cause__, 'native_window', None))
                                           if isinstance(exc.__cause__, NativeClockBusy) else None)
+                                if trace_attempt:
+                                    remember_attempt(code, finished_perf, failure=exc.__cause__, window=window)
                                 capture_health.observe(now=finished, started=started,
                                     generation=sessions.generation, active=active, code=code, native_window=window)
                                 if lifecycle == 'playing' or isinstance(exc, MappingRetry):
@@ -3231,7 +3267,7 @@ class CollectionWorker:
                         # Pace successful live reads start-to-start, with a short
                         # rest even if capture took longer than the whole period.
                         # Idle, paused and retry paths keep their existing backoff.
-                        if (pending_capture_health or pending_performance) and clock_retry_delay is None:
+                        if (pending_capture_health or pending_performance or pending_attempts) and clock_retry_delay is None:
                             flush_capture_health()  # Keep disk I/O out of a pending native burst.
                         delay = (clock_retry_delay if clock_retry_delay is not None else
                                  COLLECTION_PERIOD if next_live_read is None else

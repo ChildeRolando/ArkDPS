@@ -157,6 +157,10 @@ class _WindowsEtw:
 class _PresentWindows:
     """Pair same-thread native Present calls and count successful stops by QPC second."""
 
+    # Saturated loading screens can issue >10k Presents/s. Keep FPS exact,
+    # but never report a partial list as a representative frame distribution.
+    MAX_FRAME_STAMPS = 512
+
     def __init__(self, origin, frequency):
         self.origin = origin
         self.frequency = frequency
@@ -169,6 +173,19 @@ class _PresentWindows:
         self.candidate_window = None
         self.invalid = None
         self.drop_through = -1
+        self.chain_epoch = 0
+        self.frame_stamps = None
+        self.first_detail_window = 0
+        self.last_timeline = None
+
+    def set_frame_timing(self, enabled, ticks):
+        """Start at the next *complete* QPC second, even on a hot toggle."""
+        with self.lock:
+            if enabled == (self.frame_stamps is not None):
+                return
+            self.first_detail_window = max(0, (ticks - self.origin + self.frequency - 1) // self.frequency)
+            self.frame_stamps = {} if enabled else None
+            self.last_timeline = None
 
     def start(self, tid, ticks, chain, flags):
         with self.lock:
@@ -203,9 +220,20 @@ class _PresentWindows:
                 if window < oldest:
                     return
                 del self.counts[oldest]
+                if self.frame_stamps is not None:
+                    self.frame_stamps.pop(oldest, None)
             chains = self.counts.setdefault(window, {})
             count, longest = chains.get(chain, (0, 0))
             chains[chain] = count + 1, max(longest, ticks - started)
+            if self.frame_stamps is not None and window >= self.first_detail_window:
+                # Include all candidate chains until dominance is confirmed.
+                # No sorting, clock reads or I/O on the ETW consumer thread.
+                stamps = self.frame_stamps.setdefault(window, [])
+                if stamps is not None:
+                    if len(stamps) < self.MAX_FRAME_STAMPS:
+                        stamps.append((chain, ticks))
+                    else:
+                        self.frame_stamps[window] = None
 
     def collect(self, ticks, loss=False):
         # Real-time ETW flushes its buffers once per second. Group by QPC event
@@ -213,11 +241,14 @@ class _PresentWindows:
         elapsed = ticks - self.origin
         latest = (elapsed - self.frequency * 5 // 4) // self.frequency - 1
         with self.lock:
+            self.last_timeline = None
             if loss or self.invalid:
                 code, affected = self.invalid or ('dxgi_etw_lost', None)
                 self.drop_through = elapsed // self.frequency
                 self.next_window = self.drop_through + 1
                 self.counts.clear()
+                if self.frame_stamps is not None:
+                    self.frame_stamps.clear()
                 self.pending.clear()
                 self.candidate = self.candidate_window = None
                 self.invalid = None
@@ -229,6 +260,10 @@ class _PresentWindows:
             for window in tuple(self.counts):
                 if window < latest:
                     del self.counts[window]
+                    if self.frame_stamps is not None:
+                        self.frame_stamps.pop(window, None)
+            detail = self.frame_stamps is not None and latest >= self.first_detail_window
+            stamps = self.frame_stamps.pop(latest, []) if detail else None
             chains = self.counts.pop(latest, {})
             counts = {chain: pair[0] for chain, pair in chains.items()}
             self.next_window = latest + 1
@@ -244,6 +279,7 @@ class _PresentWindows:
             if candidate:
                 if best == self.candidate and self.candidate_window == latest - 1:
                     self.primary = best
+                    self.chain_epoch += 1
                     primary_count = counts[best]
                 else:
                     self.candidate, self.candidate_window = best, latest
@@ -254,7 +290,14 @@ class _PresentWindows:
             # A call spanning a stall belongs to its successful completion window.
             longest_us = (chains[self.primary][1] * 1_000_000 // self.frequency
                           if primary_count else None)
-            return 'ok', primary_count, latest, None, longest_us
+            primary, epoch = self.primary, self.chain_epoch
+        if detail:
+            start = self.origin + latest * self.frequency
+            offsets = None if stamps is None else sorted(t - start for c, t in stamps if c == primary)
+            self.last_timeline = dict(
+                version=1, chain_epoch=epoch, frequency=self.frequency, start_qpc=start,
+                stop_offsets=offsets, overflow=stamps is None)
+        return 'ok', primary_count, latest, None, longest_us
 
 
 def _consume_present(record, pid, windows):
@@ -344,8 +387,14 @@ class _DxgiTrace:
             raise _FpsError('dxgi_etw_open', C.get_last_error())
         self.consumer = _U64(consumer)
 
-        self.windows = _PresentWindows(api.qpc(), api.qpc(frequency=True))
+        frequency = api.qpc(frequency=True)
+        before = api.qpc()
         self.origin_utc = time.time()
+        after = api.qpc()
+        self.origin_span = after - before
+        self.windows = _PresentWindows((before + after) // 2, frequency)
+        self.last_timeline = None
+        self.frame_timing = False
         pids = (_U32 * 1)(self.target.pid)
         pid_filter = _Filter(C.addressof(pids), C.sizeof(pids), _PID_FILTER)
         params = _EnableParameters(version=2, filters=C.pointer(pid_filter), filter_count=1)
@@ -373,8 +422,22 @@ class _DxgiTrace:
         props = self._properties()
         self.api.check(self.api.ControlTraceW(self.session, None, C.byref(props), 0), 'dxgi_etw_query')
         loss = (props.events_lost, props.realtime_buffers_lost)
-        status, count, window, code, longest_us = self.windows.collect(self.api.qpc(), loss != self.loss)
+        now = self.api.qpc()
+        self.windows.set_frame_timing(self.frame_timing, now)
+        status, count, window, code, longest_us = self.windows.collect(now, loss != self.loss)
         self.loss = loss
+        self.last_timeline = None
+        if self.windows.last_timeline is not None:
+            # Include clock uncertainty for joins to external UTC records. Only
+            # differences of the actual QPC stamps are used for frame times.
+            before = self.api.qpc()
+            utc = time.time()
+            after = self.api.qpc()
+            hz = self.windows.frequency
+            estimate = self.origin_utc + ((before + after) / 2 - self.windows.origin) / hz
+            self.last_timeline = dict(self.windows.last_timeline, trace_id=self.name.rsplit('-', 1)[-1],
+                                      clock_span_qpc=self.origin_span + after - before,
+                                      utc_skew_us=round((utc - estimate) * 1_000_000))
         if window is None:
             return status, count, None, None, code, None
         return status, count, self.origin_utc + window, self.origin_utc + window + 1, code, longest_us
@@ -467,8 +530,9 @@ def _error_sample(sequence, target, error):
 class GameFpsMonitor:
     """Owns the sample clock and collectors, independently of battle collection."""
 
-    def __init__(self, *, emit=None, _trace_factory=_DxgiTrace, _android_factory=None):
+    def __init__(self, *, emit=None, frame_timing=None, _trace_factory=_DxgiTrace, _android_factory=None):
         self._emit = emit
+        self._frame_timing = frame_timing
         self._trace_factory = _trace_factory
         self._android_factory = _android_factory
         self._lock = threading.Lock()
@@ -480,7 +544,15 @@ class GameFpsMonitor:
         self._thread.start()
 
     def configure(self, connection, diagnostic):
-        target = _resolve_target(connection, diagnostic)
+        self._select(_resolve_target(connection, diagnostic))
+
+    def observe_instance(self, pid, birth):
+        """Standalone control only. ETW still verifies this exact process on open and each poll."""
+        if type(pid) is not int or not 0 < pid < 2**32 or type(birth) is not int or not 0 < birth < 2**64:
+            raise ValueError('expected PID and creation FILETIME')
+        self._select(_Target(source='dxgi_present', pid=pid, birth=birth))
+
+    def _select(self, target):
         with self._lock:
             if target != self._target:
                 self._target = target
@@ -519,6 +591,7 @@ class GameFpsMonitor:
                 with self._lock:
                     target = self._target
                 sequence += 1
+                timeline = None
                 try:
                     if target != selected:
                         trace_valid = False
@@ -538,11 +611,15 @@ class GameFpsMonitor:
                         if trace is None:
                             trace = self._trace_factory(target)
                             trace_valid = True
+                        if self._frame_timing is not None:
+                            trace.frame_timing = bool(self._frame_timing())
                         status, count, start, end, code, longest_us = trace.poll()
                         sample = _sample(sequence, target, status, fps=count, count=count,
                                          start=start, end=end, code=code)
                         if longest_us is not None:
                             sample['longest_completed_present_us'] = longest_us
+                        if status == 'ok' and self._frame_timing is not None and trace.frame_timing:
+                            timeline = trace.last_timeline
                     else:
                         if android is None:
                             android = self._new_android(target)
@@ -571,7 +648,12 @@ class GameFpsMonitor:
                         self._snapshot = sample
                 if current and self._emit is not None:
                     try:
-                        self._emit(sample.copy())
+                        # Bulk detail is journal-only. Do not multiply it by
+                        # every desktop snapshot or put it on the UI pipe.
+                        logged = sample.copy()
+                        if timeline is not None:
+                            logged['present_timeline'] = timeline
+                        self._emit(logged)
                     except Exception:
                         pass  # Logging can't stop the FPS collector.
                 next_poll += 1.0

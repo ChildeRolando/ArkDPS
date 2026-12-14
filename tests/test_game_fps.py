@@ -36,6 +36,89 @@ def test_exact_windows_count_only_successful_present_and_zero_when_stalled():
     assert windows.collect(425) == ('ok', 0, 2, None, None)
 
 
+def test_frame_timing_is_opt_in_and_pairs_by_primary_completion_across_boundaries():
+    w = fps._PresentWindows(5000, 1000)
+    _frame(w, 5050)
+    _frame(w, 6050)
+    w.set_frame_timing(True, 6051)
+    assert w.collect(7250)[0] == 'warming'
+    assert w.collect(8250)[0:2] == ('ok', 1)
+    assert w.last_timeline is None
+    _frame(w, 7900)
+    _frame(w, 7050, tid=2)  # Delivered out of order.
+    _frame(w, 7060, chain=22)
+    _frame(w, 7100, flags=1)
+    _frame(w, 7150, result=-1)
+    w.start(1, 7980, 5, 0)
+    w.stop(1, 8050, 0)
+    assert w.collect(9250)[0:2] == ('ok', 2)
+    assert w.last_timeline == dict(version=1, frequency=1000, chain_epoch=1,
+                                   start_qpc=7000, stop_offsets=[50, 900], overflow=False)
+    assert w.collect(10250) == ('ok', 1, 3, None, 70000)
+    assert w.last_timeline['stop_offsets'] == [50]
+    assert w.collect(11250)[0:2] == ('ok', 0)
+    assert w.last_timeline['stop_offsets'] == []
+    w.set_frame_timing(False, 11251)
+    _frame(w, 10100)
+    assert w.collect(12250)[0] == 'ok'
+    assert w.last_timeline is None and w.frame_stamps is None
+
+
+def test_frame_timing_never_truncates_or_reuses_an_invalid_window():
+    w = fps._PresentWindows(0, 1000)
+    w.set_frame_timing(True, 0)
+    _frame(w, 100)
+    for i in range(w.MAX_FRAME_STAMPS + 1):
+        _frame(w, 1001 + i)
+    assert w.collect(2250)[0] == 'warming' and w.last_timeline is None
+    assert w.collect(3250)[:2] == ('ok', w.MAX_FRAME_STAMPS + 1)
+    assert w.last_timeline['overflow'] and w.last_timeline['stop_offsets'] is None
+    _frame(w, 2100)
+    assert w.collect(4250)[0] == 'ok'
+    assert w.last_timeline['stop_offsets'] == [100]
+    _frame(w, 2150)
+    assert w.collect(5250)[0] == 'lost' and w.last_timeline is None
+    for i in range(6, 23):
+        _frame(w, i * 1000 + 10)
+    assert len(w.frame_stamps) <= 8
+    assert w.collect(24250)[0] == 'ok'
+    assert not w.frame_stamps and w.last_timeline['start_qpc'] == 22000
+    for i in (23, 24):
+        for j in range(6):
+            _frame(w, i * 1000 + j, chain=2)
+    assert w.collect(25250)[0] == 'warming' and w.last_timeline is None
+    assert w.collect(26250)[0] == 'ok' and w.last_timeline['chain_epoch'] == 2
+    assert w.collect(27250, loss=True)[0] == 'lost' and w.last_timeline is None
+
+
+def test_frame_timing_only_reaches_the_independent_journal():
+    samples = queue.Queue()
+
+    class Trace:
+        last_timeline = {'stop_offsets': [10]}
+
+        def __init__(self, target):
+            self.target = target
+
+        def poll(self):
+            return 'ok', 1, 100, 101, None, 500
+
+        def close(self):
+            pass
+
+    enabled = threading.Event()
+    enabled.set()
+    monitor = fps.GameFpsMonitor(emit=samples.put, frame_timing=enabled.is_set, _trace_factory=Trace)
+    try:
+        monitor.configure(*_native())
+        assert samples.get(timeout=3)['present_timeline'] == Trace.last_timeline
+        assert 'present_timeline' not in monitor.snapshot()
+        enabled.clear()
+        assert 'present_timeline' not in samples.get(timeout=3)
+    finally:
+        monitor.close()
+
+
 def test_duration_of_a_call_spanning_zero_fps_is_reported_only_after_completion():
     windows = fps._PresentWindows(0, 100)
     _frame(windows, 10)
