@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "max_bytes": 32768,
+  "max_reports": 16,
+  "pending_days": 7,
+  "retention_days": 100,
+  "groups": {
+    "connection": {
+      "labels": {
+        "platform": ["native_pc", "mumu", "mixed"],
+        "backend": ["native", "frida", "disabled", "mumu", "mixed"],
+        "game": ["2.7.91", "2.8.01", "other", "mixed"],
+        "first_result": ["connected", "failed", "unknown"],
+        "connect_time": ["under_5s", "5_to_29s", "30s_plus"]
+      },
+      "counters": [
+        "worker_started", "worker_stopped", "connection_attempt", "connection_failed",
+        "connected", "unsupported", "observer_ready", "observer_error",
+        "snapshot_fallback", "transport_recovery", "worker_unconfirmed"
+      ]
+    },
+    "quality": {
+      "labels": {},
+      "counters": [
+        "history_saved", "history_error", "history_notice_error", "pending_history",
+        "history_reviewed", "event_finished", "coverage_complete", "coverage_incomplete",
+        "shield_unknown", "mapping_conflict", "event_gap", "user_pause", "sample_seen"
+      ]
+    },
+    "performance": {
+      "labels": {
+        "cores": ["1-4", "5-8", "9-16", "17+"],
+        "memory": ["under_8", "8-15", "16-31", "32+"]
+      },
+      "counters": [
+        "stale", "recovered", "recovered_10s", "stale_busy", "stale_read",
+        "pc_fps_low", "pc_fps_mid", "pc_fps_high", "pc_fps_unknown",
+        "mumu_fps_low", "mumu_fps_mid", "mumu_fps_high", "mumu_fps_unknown"
+      ]
+    },
+    "updates": {
+      "labels": {
+        "launch": ["selected", "activated", "recovered"]
+      },
+      "counters": [
+        "check_ok", "check_failed", "update_found", "stage_cached", "stage_delta",
+        "stage_full", "stage_fallback", "stage_failed", "stage_cancelled", "stage_manual"
+      ]
+    },
+    "features": {
+      "labels": {
+        "theme": ["lone-trail", "lone-trail-modern", "people", "babel"],
+        "units": ["western", "chinese"]
+      },
+      "counters": ["layout_seen", "side_enabled", "multiplayer_enabled", "hud_configured"]
+    }
+  }
+}

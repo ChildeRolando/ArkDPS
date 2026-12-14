@@ -20,6 +20,9 @@
     <DefineConstants>$(DefineConstants);ARKDPS_NATIVE_HOOK_CANDIDATE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../experience_service/contract.json" LogicalName="ArkDPS.ExperienceContract" />
+    <AssemblyMetadata Include="ExperienceOrigin" Value="$(ArkExperienceOrigin)" />
+    <AssemblyMetadata Include="ExperienceContact" Value="$(ArkExperienceContact)" />
     <EmbeddedResource Include="../../tools/public_releases.json" LogicalName="ArkDPS.PublicReleases" />
     <EmbeddedResource Include="VerificationFixtures/inspector-readings.json" LogicalName="ArkDPS.InspectorReadings" />
     <Resource Include="Assets/LoneTrail/*.png" />

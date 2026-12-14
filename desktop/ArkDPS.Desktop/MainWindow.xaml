@@ -748,7 +748,7 @@
     <local:MultiplayerView x:Name="MultiplayerPage" Visibility="Collapsed"/>
     <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="20,0,20,0">
      <Grid MaxWidth="1080">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Border x:Name="ConnectionCard" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12">
        <StackPanel>
         <Grid x:Name="ConnectionFields">
@@ -991,6 +991,13 @@
         <TextBlock Text="在侧边栏点「诊断」，确认后开始记录。最多记录 45 秒，可点「结束诊断」提前保存。文件可能占用数 GB。" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
         <Button Content="打开诊断文件夹" Click="OpenStackCaptureDirectory" HorizontalAlignment="Left" Margin="0,10,0,4"/>
         <TextBlock x:Name="StackCaptureStatus" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+       </StackPanel>
+      </Border>
+      <Border x:Name="ExperienceCard" Grid.Row="5" Style="{StaticResource SurfaceCard}" Padding="20" Margin="0,0,0,12" Visibility="Collapsed">
+       <StackPanel>
+        <TextBlock Text="用户体验改善计划" TextWrapping="Wrap" Style="{StaticResource CardTitle}" FontSize="20"/>
+        <TextBlock x:Name="ExperienceStatus" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,8,0,12" AutomationProperties.LiveSetting="Polite"/>
+        <Button Content="管理计划与查看报告" Click="ExperienceClick" HorizontalAlignment="Left"/>
        </StackPanel>
       </Border>
 
