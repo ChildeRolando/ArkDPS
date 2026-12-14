@@ -95,9 +95,10 @@ def save(run, relative, value):
 
 
 @pytest.fixture
-def local_components(tmp_path):
-    root = dict(pid=41, birth_filetime=policy.EPOCH * policy.TICKS + 50_000_000,
-                exit_filetime=policy.EPOCH * policy.TICKS + 200_000_000, in_copy=True)
+def local_components(tmp_path, request):
+    offset = getattr(request, 'param', 0)
+    root = dict(pid=41, birth_filetime=policy.EPOCH * policy.TICKS + 50_000_000 + offset // 100,
+                exit_filetime=policy.EPOCH * policy.TICKS + 200_000_000 + offset // 100, in_copy=True)
     key = '00000000-0000-4000-8000-000000000001'
     names = ('private/coexistence-preloaded.json', 'coexistence/capture/framework-loader.json')
     origin = save(tmp_path, 'private/root-created.json', root)
@@ -105,15 +106,17 @@ def local_components(tmp_path):
     loader = dict(pid=41, creation_time=root['birth_filetime'], watch=False,
                   stage='framework_ready', success=True, phase=4)
     save(tmp_path, names[1], loader)
-    co = save(tmp_path, 'coexistence-result.json', dict(framework_loader=loader))
+    co = save(tmp_path, 'coexistence-result.json', dict(
+        framework_loader=loader, game_startup=dict(confirmed_at=6.0 + offset / 1_000_000_000)))
     proof = dict(run_id=key, pid=41, birth_filetime=root['birth_filetime'],
-                 started_ns=5_100_000_000, ready_ns=5_500_000_000,
+                 started_ns=5_100_000_000 + offset, ready_ns=5_500_000_000 + offset,
                  receipts={name: policy.sha(tmp_path / name) for name in names})
     save(tmp_path, 'private/local-components-ready.json', proof)
     progress = tmp_path / 'private/startup-progress.jsonl'
     progress.write_text('\n'.join(json.dumps(row) for row in (
         dict(phase='prepare', state='entered', ns=0), dict(phase='startup', state='completed'))))
     for name, stamp in zip(names, (5_300_000_000, 5_400_000_000)):
+        stamp += offset
         os.utime(tmp_path / name, ns=(stamp, stamp))
     return tmp_path, key, root, {'coexistence-result.json': co,
                                 'private/root-created.json': origin}, {}, proof
@@ -127,6 +130,58 @@ def test_native_first_requires_process_bound_component_receipts(local_components
                           'coexistence/capture/framework-loader.json',
                           'private/local-components-ready.json', 'private/startup-progress.jsonl'}
     assert all(policy.sha(files[name]) == digest for name, digest in digests.items())
+
+
+@pytest.mark.parametrize('ready_ns', [
+    5_299_999_900,  # Before the preload receipt.
+    5_399_999_900,  # Before the framework receipt.
+    6_000_000_100,  # After lobby confirmation.
+    7_200_000_000,  # After the first replay command at 7 s.
+])
+def test_native_first_refuses_components_ready_outside_framework_to_lobby_window(
+        local_components, ready_ns):
+    run, key, root, files, digests, proof = local_components
+    proof['ready_ns'] = ready_ns
+    save(run, 'private/local-components-ready.json', proof)
+    with pytest.raises(policy.Refusal, match='local_component_times'):
+        policy.check_local_components(run, key, root, files, digests)
+
+
+@pytest.mark.parametrize('ready_ns', [5_400_000_000, 6_000_000_000])
+def test_native_first_accepts_equal_framework_or_lobby_boundaries(local_components, ready_ns):
+    run, key, root, files, digests, proof = local_components
+    proof['ready_ns'] = ready_ns
+    save(run, 'private/local-components-ready.json', proof)
+    policy.check_local_components(run, key, root, files, digests)
+
+
+@pytest.mark.parametrize('local_components', [1_797_285_300_000_000_000], indirect=True)
+@pytest.mark.parametrize('edge,delta,valid', [
+    ('framework', -100, False), ('framework', 0, True),
+    ('lobby', 100, False), ('lobby', 0, True),
+])
+def test_native_first_keeps_component_order_at_epoch_tick_precision(
+        local_components, edge, delta, valid):
+    run, key, root, files, digests, proof = local_components
+    boundary = ((run / 'coexistence/capture/framework-loader.json').stat().st_mtime_ns
+                if edge == 'framework' else 1_797_285_306_000_000_000)
+    proof['ready_ns'] = boundary + delta
+    save(run, 'private/local-components-ready.json', proof)
+    if valid:
+        policy.check_local_components(run, key, root, files, digests)
+    else:
+        with pytest.raises(policy.Refusal, match='local_component_times'):
+            policy.check_local_components(run, key, root, files, digests)
+
+
+@pytest.mark.parametrize('confirmed', [None, True, float('nan'), float('inf')])
+def test_native_first_requires_a_finite_lobby_clock_for_component_order(local_components, confirmed):
+    run, key, root, files, digests, _ = local_components
+    co = policy.read(files['coexistence-result.json'])
+    co['game_startup']['confirmed_at'] = confirmed
+    save(run, 'coexistence-result.json', co)
+    with pytest.raises(policy.Refusal, match='local_component_times'):
+        policy.check_local_components(run, key, root, files, digests)
 
 
 @pytest.mark.parametrize('case', ['run', 'pid', 'birth', 'digest', 'reversed', 'before_birth',

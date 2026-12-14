@@ -6,7 +6,7 @@
 
 监督方在一次明确授权内，通过一条前台命令完成 `168dc1c0-fcd4-4389-be8e-16ecad63b68d`：固定 CN PC 2.8.01、候选 `17594ba`、SK-5、BetterBattle 与 web_bridge，三次独立启动、六局沙箱战斗、1,244 次发布。逐局零帧覆盖、第 488 帧部署、第 769 帧命中 153、尾部确认和六份归档回读均有原件。主进程自然退出 0，同树 SDK 分别晚退 273.0206、257.2707、254.5315 ms，保留三条限定告警。授权窗口、请求顺序、执行器停止和进程/服务回收由现场回执及串行记录共同证明。脱敏索引、摘要、复核命令和此前失败引用由现有[离线证据 owner](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `live_series_168dc1c0` 持有，整票仍交原 Review Loop 独立复审。
 
-审计只额外识别该冻结配置的 `after-arkpie` / `native-first` 顺序，禁止混用旧控制器或停留配置。六文件清单绑定宿主、控制器、SDK 协调器、观察器、UTC 启动时钟和观察脚本；本地组件就绪回执还须绑定本轮 PID/出生、预加载及框架加载摘要与先后。大厅 UTC 确认须先于采集启动，首局时间线须与本局身份、摘要、逻辑帧及命中一致并先于离场命令保存。回归由 `tests/test_sk5_native_first_audit.py` 持有。
+审计只额外识别该冻结配置的 `after-arkpie` / `native-first` 顺序，禁止混用旧控制器或停留配置。六文件清单绑定宿主、控制器、SDK 协调器、观察器、UTC 启动时钟和观察脚本；本地组件就绪回执还须绑定本轮 PID/出生、预加载及框架加载摘要与先后。预加载及框架回执落盘时间须不晚于组件 `ready_ns`，组件就绪须不晚于已核验的大厅 UTC 确认；以整数纳秒和十进制秒比较，保留 100 ns 边界。大厅确认须先于采集启动，首局时间线须与本局身份、摘要、逻辑帧及命中一致并先于离场命令保存。回归由 `tests/test_sk5_native_first_audit.py` 持有。
 
 本次仓库集成只读复核现场原件，没有再次启动客户端。离线 `result.json` 仍为 `actual_client_executions=0`、`consecutive_three_runs_verified=false`；`retained_order.verified=true` 仅证明留存预约相邻及配置一致，无人执行须引用现场串行证据。沙箱离场不授予 `normal_terminal_pass`，无损退出、完全离线冷启动和开屏卡死根因仍未验证。复核与未来实机授权分别管理，不能复用已关闭窗口。
 

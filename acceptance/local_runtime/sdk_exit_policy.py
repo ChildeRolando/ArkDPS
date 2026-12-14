@@ -332,20 +332,25 @@ def check_local_components(d, key, root, files, digests):
     event = read(files[names[0]])
     require(event["run_id"] == key and event["root"] == origin and birth_matches(event["root"], root)
             and event["root"]["in_copy"] is True, "local_component_identity")
+    co = read(files["coexistence-result.json"])
     frame = read(files[names[1]])
     require(frame["pid"] == root["pid"] and frame["creation_time"] == root["birth_filetime"]
             and frame["watch"] is False and frame["stage"] == "framework_ready" and frame["success"] is True
-            and frame["phase"] == 4 and frame == read(files["coexistence-result.json"])["framework_loader"],
+            and frame["phase"] == 4 and frame == co["framework_loader"],
             "local_framework_identity")
     order = [files[n].stat().st_mtime_ns for n in names]
     require(order == sorted(order) and
             (root["birth_filetime"] - EPOCH * TICKS) * 100 <= order[0] <= order[-1] <
             (root["exit_filetime"] - EPOCH * TICKS) * 100, "out_of_order_receipts")
     first, last = proof["started_ns"], proof["ready_ns"]
+    confirmed = co["game_startup"].get("confirmed_at")
     require(integer(first) and integer(last)
             and (root["birth_filetime"] - EPOCH * TICKS) * 100 <= first <= last
             and last - first <= 12_000_000_000
-            and last < (root["exit_filetime"] - EPOCH * TICKS) * 100, "local_component_times")
+            and last < (root["exit_filetime"] - EPOCH * TICKS) * 100
+            and order[-1] <= last
+            and type(confirmed) in (int, float) and 0 < confirmed < float("inf")
+            and last <= Decimal(str(confirmed)) * 1_000_000_000, "local_component_times")
     timeline = files["private/startup-progress.jsonl"].read_bytes().splitlines()
     require(timeline and json.loads(timeline[0]) == {"phase": "prepare", "state": "entered", "ns": 0}
             and json.loads(timeline[-1]).get("state") == "completed" and

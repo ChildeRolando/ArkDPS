@@ -5315,5 +5315,55 @@
       "Sandbox leave only; normal terminal, lossless exit, offline cold start and SDK/startup root causes remain unproved.",
       "Dedicated live window is stopped; this work grants no new live launch or UAC authority."
     ]
+  },
+  "review_component_readiness_order_repair": {
+    "date": "2026-12-15",
+    "finding": "R29",
+    "reviewed_head": "81fd0fdf309266b3ec724e49e2185fbdba47db1b",
+    "scope": "offline review of retained real-client records and memory-derived negative controls",
+    "failure": "Component ready_ns could precede the framework receipt or follow the first replay command while evaluate_attempt and aggregate still returned exit 0 with an SDK warning.",
+    "repair": "Require the later preload/framework receipt mtime_ns <= component ready_ns <= the same lobby confirmed_at checked by check_timed_receipt. Compare integer nanoseconds with decimal seconds, preserving 100 ns at epoch scale. Existing lobby-to-capture-to-replay and process lifetime checks remain in force.",
+    "regression_owner": "tests/test_sk5_native_first_audit.py",
+    "regression_command": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_native_first_audit.py",
+    "tests": {
+      "baseline": "Four out-of-order readiness cases failed their refusal assertions; the two equal-boundary controls passed.",
+      "repaired": "61 passed, including finite-clock checks, equal boundaries and 100 ns epoch-scale order violations.",
+      "related_regression": "The same 15 test files listed in live_series_168dc1c0.verification.regression_command passed: 1339 tests, zero skips, exit 0.",
+      "mutation": "Invert each new bound independently in memory: both mutations cause 7 failures and 3 passes in the 10 order cases; source bytes remain unchanged."
+    },
+    "retained_series": "168dc1c0-fcd4-4389-be8e-16ecad63b68d",
+    "originals": {
+      "run_ids": [
+        "b25769c1-d0c5-4d54-987c-354e304231fe",
+        "48f80def-f91a-414c-94cb-1e862efac19b",
+        "de3ab1de-0708-4928-86ef-a64716efe1fa"
+      ],
+      "accepted": 3,
+      "sdk_warnings": 3,
+      "retained_order_verified": true,
+      "comparison": "The complete offline CLI result matches the retained supervisor result field for field except tool_sha256."
+    },
+    "memory_derived_negatives": {
+      "baseline": "For b25769c1, readiness 100 ns before framework publication, 100 ns after lobby confirmation, or 200 ms after first replay each returned exit 0 and one warning.",
+      "repaired": "All three mutations on each of the three originals return exit 1, reason local_component_times, zero warnings: 9 refused controls.",
+      "original_component_files_unchanged": true
+    },
+    "verification_commands": [
+      "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final (from the private retained-series index directory)",
+      "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <frozen-next-battle-preparation> --output-dir <new-output-directory>"
+    ],
+    "actual_client_executions": 0,
+    "whole_ticket_acceptance": false,
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "limitations": [
+      "Pending independent Review Loop acceptance; no new live execution or UAC.",
+      "Retained sandbox results preserve the SDK shutdown warnings; normal terminal, lossless exit and offline cold start remain unverified."
+    ]
   }
 }
