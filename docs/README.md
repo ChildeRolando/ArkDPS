@@ -6,6 +6,7 @@
 
 - [V1 设计基线](v1-design.md) — 已确认的产品规则、GUI/HUD、统计口径与验收边界。
 - [产品设计访谈](design-interview.md) — 设计问题与取舍过程。
+- [皮肤与控件重构](visual-redesign.md) — 皮肤构图、控件与图标的约定，附无窗口复查方法。
 - [开发备忘](development-notes.md) — 范围决定、已知限制和阶段结论。
 
 ## 实验与实证
@@ -72,3 +73,4 @@
 - [ADR 0003：WPF 展示与 Python 子进程](adr/0003-wpf-python-worker.md)
 - [ADR 0002：接敌伤害与治疗使用独立活跃区间](adr/0002-separate-engagement-windows.md)
 - [ADR 0006：元素爆条伤害按最后元素损伤来源归属](adr/0006-elemental-burst-attribution.md)
+- [ADR 0007：皮肤可独立构图，沿用共同的操作和统计含义](adr/0007-skin-composition.md)

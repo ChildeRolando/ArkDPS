@@ -284,8 +284,14 @@ public partial class StatisticPanel : UserControl
         TitleBar.Margin = new Thickness(8, 6, 8, 5);
         Selectors.Margin = new Thickness(8, 0, 8, 4);
         RankingField.Visibility = Visibility.Collapsed;
-        StyleSelector(Category, CategoryField, CategoryLabel, true, 92, 88);
-        StyleSelector(Rate, RateField, RateLabel, true, 104, 104);
+        // Both groups span the dock. Keep damage scope together even at the 280 DIP minimum.
+        Selectors.ItemsPanel = (ItemsPanelTemplate)FindResource("SideFilterLayout");
+        Filters.ColumnDefinitions[0].Width = Filters.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+        DamageFilters.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+        DamageFilters.ColumnDefinitions[1].Width = new GridLength(2, GridUnitType.Star);
+        StyleSelector(Category, CategoryField, CategoryLabel, true, double.NaN, 88);
+        StyleSelector(Rate, RateField, RateLabel, true, double.NaN, 104);
+        RateField.Margin = new Thickness(0);
         CategoryLabel.SetResourceReference(TextBlock.ForegroundProperty, "ConsoleMuted");
         RateLabel.SetResourceReference(TextBlock.ForegroundProperty, "ConsoleMuted");
         RateNoticePanel.Margin = new Thickness(5, 0, 5, 4);
@@ -412,19 +418,9 @@ public partial class StatisticPanel : UserControl
         TitleRegion.BorderThickness = new Thickness(0, 0, 0, 1);
         TitleRegion.SetResourceReference(Border.BackgroundProperty, loneTrail ? "ConsoleCard" : babel ? "Console" : "Inset");
         TitleRegion.SetResourceReference(Border.BorderBrushProperty, loneTrail ? "ConsoleLine" : "Line");
-        HudClose.Background = Brushes.Transparent;
-        if(loneTrail || babel)
-        {
-            PanelFrame.CornerRadius=new CornerRadius(0);
-            HudClose.SetResourceReference(StyleProperty,"Quiet");
-            HudClose.BorderBrush=Brushes.Transparent;
-        }
-        else
-        {
-            PanelFrame.SetResourceReference(Border.CornerRadiusProperty,"CardRadius");
-            HudClose.ClearValue(StyleProperty);
-            HudClose.SetResourceReference(Control.BorderBrushProperty,"Line");
-        }
+        PanelFrame.CornerRadius = new CornerRadius(0);
+        HudClose.SetResourceReference(StyleProperty, "Quiet");
+        HudClose.BorderBrush = Brushes.Transparent;
     }
 
     internal void SetReferenceStyle(bool enable)
@@ -437,10 +433,19 @@ public partial class StatisticPanel : UserControl
         MinWidth=enable ? 0 : 400;
         PanelFrame.SetResourceReference(Border.BackgroundProperty,enable ? "Console" : "Card");
         PanelFrame.Margin=enable ? new Thickness(0) : new Thickness(0,0,12,14);
-        PanelTitle.Visibility=enable ? Visibility.Collapsed : Visibility.Visible;
-        TitleRegion.Visibility=enable ? Visibility.Collapsed : Visibility.Visible;
-        TitleBar.Margin=enable ? new Thickness(5,3,5,2) : new Thickness(14,10,12,8);
-        Selectors.Margin=enable ? new Thickness(5,0,5,4) : new Thickness(14,0,14,8);
+        PanelTitle.Visibility=TitleRegion.Visibility=Visibility.Visible;
+        if (showLiveToolbar)
+        {
+            Heading.FontSize = 16;
+            Heading.SetResourceReference(TextBlock.FontFamilyProperty, "HeadingFont");
+            Heading.TextTrimming = TextTrimming.CharacterEllipsis;
+            Heading.TextWrapping = TextWrapping.NoWrap;
+            TitleRegion.SetResourceReference(Border.BackgroundProperty, "Console");
+            PanelFrame.BorderThickness = new Thickness(0);
+            TitleAccent.CornerRadius = new CornerRadius(0);
+        }
+        TitleBar.Margin=enable ? new Thickness(10,6,8,5) : new Thickness(14,10,12,8);
+        Selectors.Margin=enable ? new Thickness(10,2,8,5) : new Thickness(14,0,14,8);
         RateNoticePanel.Margin=enable ? new Thickness(5,0,5,3) : new Thickness(14,0,14,8);
         RateNoticePanel.Padding=enable ? new Thickness(5,2,5,2) : new Thickness(10,7,10,7);
         Coverage.Margin=enable ? new Thickness(5,2,5,3) : new Thickness(14,8,14,9);
@@ -454,9 +459,9 @@ public partial class StatisticPanel : UserControl
         LegendRow.Visibility=enable ? Visibility.Collapsed : Visibility.Visible;
         foreach(var label in new[]{CategoryLabel,RankingLabel,RateLabel})
             label.SetResourceReference(TextBlock.ForegroundProperty,enable ? "ConsoleMuted" : "Muted");
-        StyleSelector(Category,CategoryField,CategoryLabel,liveToolbar,72,88);
-        StyleSelector(Ranking,RankingField,RankingLabel,liveToolbar,62,96);
-        StyleSelector(Rate,RateField,RateLabel,liveToolbar,64,104);
+        StyleSelector(Category,CategoryField,CategoryLabel,liveToolbar,78,88);
+        StyleSelector(Ranking,RankingField,RankingLabel,liveToolbar,66,96);
+        StyleSelector(Rate,RateField,RateLabel,liveToolbar,72,104);
         if(enable)
         {
             RateAction.SetResourceReference(StyleProperty,"ReferencePanelAction");
@@ -488,7 +493,12 @@ public partial class StatisticPanel : UserControl
         if (!referenceStyle) return;
         double chrome = Math.Max(0, ActualHeight - Rows.ActualHeight);
         double rowLimit = Math.Clamp(availableHeight - chrome, ReferenceRowsDefaultHeight, 520);
-        if (Math.Abs(Rows.MaxHeight - rowLimit) >= 1) Rows.MaxHeight = rowLimit;
+        // Fit whole portrait rows above the sticky total. Leave the docked and HUD pitches alone.
+        int count = (int)Math.Floor(rowLimit / 33);
+        int pitch = Math.Min(37, (int)Math.Floor(rowLimit / count));
+        if (!Equals(Resources["LiveRowHeight"], (double)pitch - 1))
+            Resources["LiveRowHeight"] = (double)pitch - 1;
+        if (Rows.MaxHeight != count * pitch) Rows.MaxHeight = count * pitch;
     }
 
     private static void StyleSelector(ComboBox combo, StackPanel field, TextBlock label,
@@ -498,9 +508,9 @@ public partial class StatisticPanel : UserControl
         if(compact)
         {
             combo.Height=combo.MinHeight=28;
-            combo.FontSize=11;
+            combo.FontSize=12;
             combo.Margin=new Thickness(0);
-            combo.Padding=new Thickness(6,4,22,4);
+            combo.Padding=new Thickness(6,2,18,2);
             label.Margin=new Thickness(0,0,0,2);
         }
         else
@@ -512,7 +522,7 @@ public partial class StatisticPanel : UserControl
             combo.ClearValue(PaddingProperty);
             label.ClearValue(MarginProperty);
         }
-        field.Margin=compact ? new Thickness(0,0,2,0) : new Thickness(0,0,8,0);
+        field.Margin=compact ? new Thickness(0,0,5,0) : new Thickness(0,0,8,0);
     }
 
     internal void Update(JsonElement value, bool canDelete=true)
@@ -530,9 +540,11 @@ public partial class StatisticPanel : UserControl
         string healingTotal=observedHealing ? "已观察治疗" : "总治疗";
         Heading.Text=IsHud ? (scopeLabel.Length>0 ? scopeLabel+" · " : "")+HudTitle(config,observedHealing) : value.Text("title");
         var knownShare=value.Text("share_scope")=="known";
-        PanelKind.Text=IsHud ? share.Label : IsHistory ? "HISTORY PANEL" : "LIVE PANEL";
-        PanelKind.Visibility=actorRanking||sideRanking||referenceStyle||IsHud&&!knownShare ? Visibility.Collapsed : Visibility.Visible;
+        PanelKind.Text=IsHud ? share.Label : "";
+        PanelKind.Visibility=IsHud && knownShare ? Visibility.Visible : Visibility.Collapsed;
         PanelKind.ToolTip=IsHud ? share.Description : null;
+        if (referenceStyle)
+            Heading.Text = "干员排行  ·  " + value.Text("title");
         Heading.ToolTip=!IsHud ? null : bossScope
             ? string.Join("\n",new[]{Heading.Text,bossReason,share.Description}.Where(text=>text.Length>0))
             : share.Description;
@@ -549,7 +561,7 @@ public partial class StatisticPanel : UserControl
         DamageBasis.Visibility=!IsHistory&&!IsHud&&category=="damage"
             ? Visibility.Visible : Visibility.Collapsed;
         BossOnly.IsChecked=config.Bool("boss_only");
-        BossOnly.Visibility=!IsHud && category=="damage" ? Visibility.Visible : Visibility.Collapsed;
+        DamageFilters.Visibility=BossOnly.Visibility=!IsHud && category=="damage" ? Visibility.Visible : Visibility.Collapsed;
         // The engagement column depends on event observation. Never leave it as a
         // silently blank column: show the reason and a retry/settings entry while
         // still allowing a switch back to the five-second window.

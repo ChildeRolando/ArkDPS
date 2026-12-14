@@ -85,7 +85,7 @@ internal static class OnboardingTests
         void Render(string name, int width = 1280, int height = 820, bool side = false)
         {
             var surface = window.WindowSurface;
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < 3; i++)
             {
                 surface.Measure(new Size(width, height));
                 surface.Arrange(new Rect(0, 0, width, height));
@@ -125,7 +125,9 @@ internal static class OnboardingTests
                       window.ChooseOtherPlatform.Visibility == Visibility.Visible &&
                       window.WaitingTrendStatus.Text.Contains("PC 版") && window.WaitingTrendStatus.Text.Contains("MuMu") &&
                       !window.WaitingTrendStatus.Text.Contains("injected"), "empty dashboard offers both platforms");
-                await window.Navigate("settings");
+                window.WaitingTrendSettings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(window.SettingsPage.Visibility==Visibility.Visible && window.ConnectionPlatform.SelectedIndex==0 &&
+                      window.PendingApplyJump.Visibility==Visibility.Collapsed, "MuMu shortcut opens the unchanged emulator form");
                 Invoke("ShowDetection", JsonSerializer.SerializeToElement(new {
                     status="ready_unique", adb_path="automatic-path", selected_serial="127.0.0.1:16384",
                     instances=new[]{ new { model="MuMu", primary_serial="127.0.0.1:16384", accessible=true, certified=true } }
@@ -178,7 +180,10 @@ internal static class OnboardingTests
                 var bili = temp.CreateSubdirectory(@"games\Arknights bilibili").FullName;
                 File.WriteAllText(Path.Combine(bili,"Launcher.exe"),"");
                 await window.Navigate("live");
-                await window.Navigate("settings");
+                Check(window.PendingConnectionReminder.Visibility==Visibility.Visible, "unapplied PC settings stay visible outside the form");
+                window.PendingConnectionReminder.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(window.SettingsPage.Visibility==Visibility.Visible && window.PendingApplyJump.Visibility==Visibility.Visible &&
+                      window.PendingConnectionReminder.Visibility==Visibility.Collapsed, "the reminder returns to the pending PC settings");
                 Check(scans==2 && window.NativeGameRoot.Text==game &&
                       !window.GameDirectoryFeedback.Text.Contains("正在自动检测"), "never rescan over a configured path");
                 window.NativeGameRoot.Clear();
@@ -277,6 +282,11 @@ internal static class OnboardingTests
                     window.ApplyState(JsonSerializer.SerializeToElement(state));
                     window.SettingsPage.ScrollToTop();
                     Render("pc-"+theme);
+                    Render("pc-compact-"+theme, 560, 540);
+                    Check(window.SettingsPage.ScrollableWidth <= 1 && window.SettingsPage.ScrollableHeight > 0 &&
+                          window.NativeGameRoot.ActualWidth >= 180 && window.SettingsNavLabel.Text == "设置" &&
+                          window.ConnectionForm.ActualWidth <= window.ConnectionFields.ActualWidth,
+                          theme+" recognized PC directory fits a narrow settings panel");
                     Check(window.ConnectionStatusSummary.Text.Contains("启动游戏") &&
                           window.ApplyFeedback.Text.Contains("已应用") && window.PendingApplyJump.Visibility==Visibility.Collapsed,
                           theme+" guidance follows the confirmed platform after polling");
@@ -311,6 +321,8 @@ internal static class OnboardingTests
                 Check(window.HistoryList.Items.Count==0 && window.HistoryFilterHint.Text.Contains("之前选中") &&
                       window.HistorySummary.Text.Contains("A"), "filter keeps original details and labels them");
                 Render("history",900,720);
+                Check(!window.HistorySummary.Text.Contains(" · \n") && !window.HistorySummary.Text.Contains("\n\n") &&
+                      window.HistoryExportFeedback.Visibility==Visibility.Collapsed, "missing history fields leave no dangling separator or blank feedback row");
                 Invoke("ClearHistoryFilter",window,new RoutedEventArgs());
                 Check(window.HistoryFilterFeedback.Visibility==Visibility.Collapsed && window.HistoryList.SelectedItem!=null, "clear filter restores selection");
                 type.GetField("sideMode",Private)!.SetValue(window,true); // No native attachment or timer.

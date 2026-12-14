@@ -65,10 +65,10 @@ internal static class Screenshot
         bool damage=category is not ("healing" or "shield");
         bool people = theme == Theme.People;
         bool babel = theme == Theme.Babel;
-        string? emblem = theme switch
+        ImageSource? emblem = theme switch
         {
-            Theme.People => "Assets/People/Components/city-and-ranking-pennant-red.png",
-            Theme.Babel => "Assets/Babel/Components/tower-emblem.png",
+            Theme.People => new DrawingImage((Drawing)Application.Current.FindResource("ReunionFlag")),
+            Theme.Babel => new BitmapImage(new Uri("pack://application:,,,/Assets/LoneTrail/arkdps-icon.png")),
             _ => null,
         };
         document.SetResourceReference(System.Windows.Documents.TextElement.FontFamilyProperty,"InterfaceFont");
@@ -81,7 +81,7 @@ internal static class Screenshot
         {
             var artwork = new Image
             {
-                Source = new BitmapImage(new Uri("pack://application:,,,/" + emblem)),
+                Source = emblem,
                 Width = 86, Height = 66, Stretch = Stretch.Uniform, Margin = new Thickness(24, 8, 0, 8)
             };
             DockPanel.SetDock(artwork, Dock.Left);

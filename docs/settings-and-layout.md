@@ -159,4 +159,4 @@ python -m pytest tests/test_layout_store.py tests/test_desktop_bridge.py tests/t
 
 ### 全局皮肤（ARK-19）
 
-在左侧导航栏选择皮肤，即时应用到实时战况、敌情、历史、设置和 HUD。统计 PNG 使用打开保存对话框时选定的皮肤。文字对比度由 `tests/test_wpf_contract.py` 检查，主题切换、HUD 状态和进程重启恢复由 `python acceptance/verify_wpf.py` 验证。
+在左侧导航栏选择皮肤，即时应用到实时战况、敌情、历史、设置和 HUD。统计 PNG 使用打开保存对话框时选定的皮肤。文字对比度由 `tests/test_wpf_contract.py` 检查，主题切换、HUD 状态和进程重启恢复由 `python acceptance/verify_wpf.py` 验证。只需检查皮肤排版时，可用[离屏复查](visual-redesign.md#离屏复查)生成对照图，不占用桌面。

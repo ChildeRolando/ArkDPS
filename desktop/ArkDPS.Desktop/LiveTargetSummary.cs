@@ -244,7 +244,8 @@ public sealed class LiveTargetSummary : Border
         private readonly TextBlock identity = Label(12, "ConsoleMuted");
         private readonly TextBlock badge = Label(28, "ConsoleMuted", bold: true);
         private readonly Image portrait = new() { Stretch = Stretch.Uniform };
-        private readonly ColumnDefinition portraitColumn = new() { Width = new GridLength(112) };
+        private readonly Grid body = new();
+        private readonly ColumnDefinition portraitColumn = new() { Width = new GridLength(92) };
         private readonly Border portraitFrame;
         private bool docked;
         private string? renderedSkin;
@@ -300,7 +301,6 @@ public sealed class LiveTargetSummary : Border
             heading.Children.Add(identity);
             header.Children.Add(heading);
 
-            var body = new Grid();
             body.ColumnDefinitions.Add(portraitColumn);
             body.ColumnDefinitions.Add(new ColumnDefinition());
             card.Children.Add(body);
@@ -342,13 +342,14 @@ public sealed class LiveTargetSummary : Border
         internal void SetDocked(bool value)
         {
             docked = value;
-            portraitColumn.Width = new GridLength(docked ? 92 : 112);
             FitPortrait(ActualWidth);
         }
 
         private void FitPortrait(double width)
         {
-            portraitFrame.Height = docked ? 82 : width < 230 ? 94 : 100;
+            double size = docked ? 82 : width < 230 ? 76 : 84;
+            portraitFrame.Height = size;
+            portraitColumn.Width = new GridLength(size + 12);
         }
 
         internal void Reset()
@@ -378,6 +379,9 @@ public sealed class LiveTargetSummary : Border
             string lockLabel = Pinned ? "解锁当前敌人" : "锁定当前敌人";
             targetLock.ToolTip = lockLabel;
             AutomationProperties.SetName(targetLock, lockLabel);
+            body.Visibility = targetLock.Visibility = identity.Visibility =
+                Current is null ? Visibility.Collapsed : Visibility.Visible;
+            name.TextWrapping = Current is null ? TextWrapping.Wrap : TextWrapping.NoWrap;
             if (Current is { } current)
             {
                 var row = current.Row;
@@ -399,8 +403,8 @@ public sealed class LiveTargetSummary : Border
             }
             else
             {
-                Show(name, "等待敌方数据");
-                Show(identity, status.Length > 0 ? status : "—");
+                Show(name, string.IsNullOrWhiteSpace(status) ? "等待敌情数据" : status);
+                Show(identity, "");
                 Show(badge, "—");
                 portrait.Source = null;
                 portrait.ToolTip = null;

@@ -125,8 +125,16 @@ public partial class MainWindow : Window
         OperatorTrend.Bind(trendModel);
         RankingScroll.SizeChanged += (_, _) => FitLivePanels();
         PanelHost.SizeChanged += (_, _) => FitLivePanels();
+        HistoryList.SizeChanged += (_, e) =>
+        {
+            if (e.HeightChanged && HistoryList.SelectedItem is HistoryItem selected)
+                HistoryList.ScrollIntoView(selected);
+        };
         LiveDetailScroll.SizeChanged += (_, _) => FitLivePanels();
         LiveInspector.SizeChanged += (_, _) => FitLivePanels();
+        // If a long number leaves less than a full flag, skip the decoration.
+        PressIllustration.SizeChanged += (_, e) =>
+            PressPlate.Visibility = e.NewSize.Width >= 60 ? Visibility.Visible : Visibility.Hidden;
         ApplyThemeArtwork();
         SetNavState("live");
         HistoryPanel.IsHistory=true;HistoryPanel.Command=Command;HistoryPanel.RateActionRequested=HandleRateAction;
@@ -670,11 +678,15 @@ public partial class MainWindow : Window
 
     private void UpdateWaitingTrend(ConnectionGuidance guide,bool hasBattle)
     {
-        bool waiting=!hasBattle;
-        WaitingTrend.Visibility=waiting ? Visibility.Visible : Visibility.Collapsed;
-        CompactTrend.Visibility=waiting ? Visibility.Collapsed : Visibility.Visible;
-        LiveOverviewFrame.MinHeight=waiting || Theme.IsBabel ? 0 : 304;
-        CurrentMetric.Visibility=MetricCards.Visibility=waiting && !Theme.IsBabel ? Visibility.Collapsed : Visibility.Visible;
+        bool waiting = !hasBattle;
+        WaitingTrend.Visibility = waiting ? Visibility.Visible : Visibility.Collapsed;
+        CompactTrend.Visibility = waiting ? Visibility.Collapsed : Visibility.Visible;
+        ArrangeTrend();
+        PressIllustration.Visibility = Theme.IsPeople && !waiting ? Visibility.Visible : Visibility.Collapsed;
+        CurrentMetric.Visibility = MetricCards.Visibility = waiting ? Visibility.Collapsed : Visibility.Visible;
+        HeaderStage.Visibility = !waiting && !Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
+        // In the waiting state the connection message takes the place of the empty metrics.
+        BabelMastheadSurface.Visibility = Theme.IsBabel && !waiting ? Visibility.Visible : Visibility.Collapsed;
         if(!waiting) return;
         WaitingTrendTitle.Text=guide.Title;
         WaitingTrendStatus.Text=guide.Action;
@@ -683,7 +695,7 @@ public partial class MainWindow : Window
         if(switchable && State.Text("status")=="disconnected" && State.Get("diagnostic").Text("status") is "no_instance" or "adb_missing")
         {
             WaitingTrendTitle.Text="选择游戏平台";
-            WaitingTrendStatus.Text="支持 MuMu 模拟器和明日方舟 PC 版（官服、B 服）。";
+            WaitingTrendStatus.Text="支持 MuMu 和 PC 版（官服、B 服）。";
         }
         ChooseOtherPlatform.Visibility=switchable ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -902,11 +914,16 @@ public partial class MainWindow : Window
         double width = ContentRoot.ActualWidth;
         bool narrow = width < 1100;
         bool wide = width >= 1320;
-        bool scrollLive = narrow || ContentRoot.ActualHeight < (wide ? 640 : 960);
+        bool scrollLive = !wide || ContentRoot.ActualHeight < 640;
         bool narrowOverview = width < 920;
-        NavigationColumn.Width = new GridLength(Theme.IsBabel ? (narrow ? 86 : 184) : (narrow ? 92 : 208));
-        BrandBadge.Width = NavigationColumn.Width.Value - (narrow ? 5 : 6);
-        if (narrow) Skin.Padding = new Thickness(8, 24, Theme.IsBabel ? 20 : 27, 4);
+        NavigationColumn.Width = new GridLength(narrow ? 92 : Theme.IsLoneTrail ? 195 : 184);
+        // Keep the printed seal and the speaker's profile inside even a very tall icon rail.
+        CampaignSidebar.MaxHeight = NavigationColumn.Width.Value * 4.15;
+        BrandBadge.Width = NavigationColumn.Width.Value;
+        SkinLabel.Visibility = narrow || !Theme.IsLoneTrail ? Visibility.Collapsed : Visibility.Visible;
+        Skin.FontSize = narrow ? 11 : 13;
+        if (narrow) Skin.Padding = new Thickness(4, 6, 16, 6);
+        else if (!Theme.IsLoneTrail) Skin.Padding = new Thickness(44, 7, 20, 7);
         else Skin.ClearValue(Control.PaddingProperty);
         ArrangeThemeArtwork(narrow);
         foreach (var (button, label) in new[] { (LiveNav, LiveNavLabel), (HistoryNav, HistoryNavLabel), (EnemyNav, EnemyNavLabel), (MultiplayerNav, MultiplayerNavLabel), (SettingsNav, SettingsNavLabel) })
@@ -925,31 +942,43 @@ public partial class MainWindow : Window
             else button.ClearValue(Control.PaddingProperty);
         }
         ArrangeOverview(narrowOverview, width < 710);
+        ArrangeTrend();
+        WaitingArtwork.Visibility = !Theme.IsLoneTrail && width >= 830 ? Visibility.Visible : Visibility.Collapsed;
+        var alignment = WaitingArtwork.Visibility == Visibility.Visible
+            ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        WaitingContent.HorizontalAlignment = WaitingTrendTitle.HorizontalAlignment =
+            WaitingTrendStatus.HorizontalAlignment = WaitingActions.HorizontalAlignment = alignment;
+        WaitingTrendTitle.TextAlignment = WaitingTrendStatus.TextAlignment =
+            alignment == HorizontalAlignment.Left ? TextAlignment.Left : TextAlignment.Center;
+        WaitingContent.MaxWidth = alignment == HorizontalAlignment.Left
+            ? Math.Clamp(width - NavigationColumn.Width.Value - 470, 268, 580) : 580;
+        WaitingContent.Margin = alignment == HorizontalAlignment.Left ? new Thickness(18, 0, 0, 0) : new Thickness(0);
 
-        EnemySummaryColumn.Width = wide ? new GridLength(22, GridUnitType.Star) : new GridLength(0);
-        RankingColumn.Width = new GridLength(41, GridUnitType.Star);
+        EnemySummaryColumn.Width = wide ? new GridLength(21, GridUnitType.Star) : new GridLength(0);
+        RankingColumn.Width = new GridLength(46, GridUnitType.Star);
         RankingColumn.MinWidth = width >= 1380 ? 495 : 0;
-        DetailColumn.Width = wide ? new GridLength(37, GridUnitType.Star) : new GridLength(narrow ? 0 : 340);
+        DetailColumn.Width = wide ? new GridLength(33, GridUnitType.Star) : new GridLength(narrow ? 0 : 340);
         LivePage.VerticalScrollBarVisibility = scrollLive ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
         LiveBodyFirstRow.Height = wide && !scrollLive ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        LiveBodySecondRow.Height = wide ? new GridLength(0) : scrollLive
-            ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        LiveBodyThirdRow.Height = narrow ? GridLength.Auto : new GridLength(0);
+        LiveBodyThirdRow.Height = wide ? new GridLength(0) : GridLength.Auto;
+        LiveBodyLastRow.Height = narrow ? GridLength.Auto : new GridLength(0);
         Grid.SetColumnSpan(EnemySummary, wide ? 1 : 3);
-        EnemySummary.Margin = wide ? new Thickness(0, 0, 5, 0) : new Thickness(0, 0, 0, 5);
-        Grid.SetRow(RankingFrame, wide ? 0 : 1);
+        Grid.SetRow(EnemySummary, wide ? 0 : 2);
+        EnemySummary.Margin = wide ? new Thickness(0, 0, 8, 0) : new Thickness(0, 8, 0, 0);
+        Grid.SetRow(RankingFrame, 0);
         Grid.SetColumnSpan(RankingFrame, narrow ? 2 : 1);
-        RankingFrame.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 5, 0);
+        RankingFrame.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 8, 0);
         Grid.SetColumn(LiveDetail, narrow ? 1 : 2);
         Grid.SetColumnSpan(LiveDetail, narrow ? 2 : 1);
-        Grid.SetRow(LiveDetail, wide ? 0 : narrow ? 2 : 1);
-        LiveDetail.Margin = narrow ? new Thickness(0, 5, 0, 0) : new Thickness(0);
-        RankingScroll.MaxHeight = scrollLive ? 390 : double.PositiveInfinity;
-        LiveDetailScroll.MaxHeight = scrollLive ? 440 : double.PositiveInfinity;
+        Grid.SetRow(LiveDetail, narrow ? 3 : 0);
+        LiveDetail.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        RankingScroll.MaxHeight = scrollLive ? 460 : double.PositiveInfinity;
+        RankingScroll.VerticalAlignment = scrollLive ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+        LiveDetailScroll.MaxHeight = scrollLive ? 463 : double.PositiveInfinity;
         foreach (var panel in Panels.Values)
         {
             panel.Width = double.NaN;
-            panel.SetReferenceStyle(wide);
+            panel.SetReferenceStyle(true);
         }
         FitLivePanels();
         ArrangeHistory();
@@ -961,41 +990,101 @@ public partial class MainWindow : Window
         ConnectionForm.Margin = new Thickness(0, 0, stackedSettings ? 0 : 24, 0);
         ConnectionEventForm.Margin = new Thickness(0, stackedSettings ? 16 : 0, 0, 0);
     }
-    private void ArrangeOverview(bool narrowOverview, bool twoMetricColumns)
+    private void ArrangeTrend()
     {
-        MetricCards.Columns = twoMetricColumns ? 2 : 4;
+        // On a short or narrow screen keep the leaders in view. Connection guidance stays at the top.
+        bool afterRanking = WaitingTrend.Visibility != Visibility.Visible &&
+            (ContentRoot.ActualWidth < 1100 || ContentRoot.ActualHeight < 600);
+        TrendShortcut.Visibility = RankingShortcut.Visibility = afterRanking ? Visibility.Visible : Visibility.Collapsed;
+        LiveBodySecondRow.Height = afterRanking ? GridLength.Auto : new GridLength(0);
+        Grid host = afterRanking ? LiveBody : OverviewContent;
+        if (TrendSection.Parent == host) return;
+        ((Grid)TrendSection.Parent).Children.Remove(TrendSection);
+        Grid.SetColumnSpan(TrendSection, afterRanking ? 3 : 1);
+        TrendSection.Margin = afterRanking ? new Thickness(0, 8, 0, 0) : new Thickness(4, 4, 4, 0);
+        host.Children.Add(TrendSection);
+    }
+
+    private void JumpToSection(object sender, RoutedEventArgs e)
+    {
+        bool down = sender == TrendShortcut;
+        var destination = down ? RankingShortcut : TrendShortcut;
+        if (IsVisible) destination.Focus();
+        double top = down ? TrendSection.TranslatePoint(new Point(), (UIElement)LivePage.Content).Y : 0;
+        LivePage.ScrollToVerticalOffset(top);
+    }
+
+    // A nested WPF ScrollViewer consumes wheel input even when it is already at the edge.
+    // Keep the native scroll step, forwarding only when a parent can actually move.
+    internal static ScrollViewer? WheelParent(ScrollViewer page, DependencyObject? source, int delta)
+    {
+        bool nested = false;
+        for (var node = source; node != null; node = node switch
+             {
+                 Visual visual => VisualTreeHelper.GetParent(visual),
+                 FrameworkContentElement text => text.Parent,
+                 _ => null
+             })
+        {
+            if (node is ComboBox or Slider) return null;
+            if (node is not ScrollViewer viewer) continue;
+            if (delta > 0 ? viewer.VerticalOffset > 0 : viewer.VerticalOffset < viewer.ScrollableHeight)
+                return nested ? viewer : null;
+            if (viewer == page) break;
+            nested = true;
+        }
+        return null;
+    }
+
+    private void ScrollLivePage(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0 || WheelParent(LivePage, e.OriginalSource as DependencyObject, e.Delta) is not { } parent) return;
+        e.Handled = true;
+        parent.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+            { RoutedEvent = Mouse.MouseWheelEvent, Source = parent });
+    }
+
+    private void ArrangeOverview(bool narrowOverview, bool compact)
+    {
+        MetricCards.Columns = 4;
+        foreach (Border item in MetricCards.Children)
+            item.Padding = compact ? new Thickness(4, 4, 3, 4) : new Thickness(11, 6, 7, 6);
+        foreach (var text in new[] {AverageDps, PeakDps, Clock, TotalDamage})
+        {
+            if (compact) text.FontSize = 17;
+            else if (Theme.IsLoneTrail) text.ClearValue(TextBlock.FontSizeProperty);
+            else text.FontSize = 23;
+        }
+        Grid.SetRow(MetricCards, narrowOverview ? 1 : 0);
+        Grid.SetColumn(MetricCards, narrowOverview ? 0 : Theme.IsBabel ? 2 : 1);
+        Grid.SetColumnSpan(MetricCards, narrowOverview && Theme.IsBabel ? 2 : 1);
+        ArchiveMetricsColumn.Width = Theme.IsBabel && !narrowOverview
+            ? new GridLength(3.2, GridUnitType.Star) : new GridLength(0);
         if (Theme.IsBabel)
         {
-            OverviewTrendColumn.Width = new GridLength(narrowOverview ? 151 : 236);
-            OverviewStatsColumn.Width = new GridLength(1, GridUnitType.Star);
+            OverviewTrendColumn.Width = new GridLength(1.05, GridUnitType.Star);
+            OverviewStatsColumn.Width = new GridLength(compact ? 208 : narrowOverview ? 257 : 207);
             Grid.SetColumn(CurrentMetric, 1);
-            Grid.SetColumn(MetricCards, 0);
-            Grid.SetColumnSpan(MetricCards, 2);
-            Grid.SetRow(MetricCards, 1);
-            BabelMastheadSurface.Height = narrowOverview ? 112 : 145;
-            BabelMastheadVeilLayer.SetResourceReference(Border.BackgroundProperty,
-                narrowOverview ? "BabelMastheadVeilCompact" : "BabelMastheadVeil");
-            BabelMastheadHeading.Margin = new Thickness(narrowOverview ? 14 : 22, 0, 8, 0);
-            BabelMastheadTitle.FontSize = narrowOverview ? 48 : 72;
-            BabelMastheadTitle.LineHeight = BabelMastheadTitle.FontSize;
-            CurrentMetric.Margin = new Thickness(8, 0, 12, 0);
-            CurrentDps.FontSize = narrowOverview ? 35 : 55;
+            BabelMastheadSurface.Height = compact ? 78 : 90;
+            BabelMastheadHeading.Margin = new Thickness(compact ? 12 : 18, 0, 6, 0);
+            BabelMastheadTitle.FontSize = compact ? 19 : 23;
+            BabelMastheadTitle.LineHeight = BabelMastheadTitle.FontSize * 1.22;
+            CurrentMetric.Margin = new Thickness(0, 0, 4, 0);
+            CurrentDps.FontSize = compact ? 36 : 44;
             return;
         }
         OverviewTrendColumn.Width = new GridLength(1.69, GridUnitType.Star);
         OverviewStatsColumn.Width = narrowOverview ? new GridLength(0) : new GridLength(4.15, GridUnitType.Star);
         Grid.SetColumn(CurrentMetric, 0);
-        Grid.SetColumn(MetricCards, narrowOverview ? 0 : 1);
-        Grid.SetColumnSpan(MetricCards, 1);
-        Grid.SetRow(MetricCards, narrowOverview ? 1 : 0);
         CurrentMetric.Margin = new Thickness(4, 0, 4, narrowOverview ? 4 : 0);
         if (Theme.IsModern) CurrentDps.ClearValue(TextBlock.FontSizeProperty);
-        else CurrentDps.FontSize = 39;
+        else CurrentDps.FontSize = Theme.IsPeople ? 44 : 39;
     }
     private void FitLivePanels()
     {
         bool fill = LivePage.VerticalScrollBarVisibility == ScrollBarVisibility.Disabled;
-        double panelHeight = fill ? RankingScroll.ActualHeight / Math.Max(1,Panels.Count) : 0;
+        double limit = fill ? RankingScroll.ActualHeight : ContentRoot.ActualWidth >= 1100 ? RankingScroll.MaxHeight : 0;
+        double panelHeight = limit / Math.Max(1, Panels.Count);
         foreach (var panel in Panels.Values) panel.FitRankingRows(panelHeight);
         double trendHeight = fill ? LiveDetailScroll.ActualHeight - LiveInspector.ActualHeight - OperatorTrend.Margin.Top : 0;
         OperatorTrend.FitOperatorChart(trendHeight);
@@ -1004,7 +1093,13 @@ public partial class MainWindow : Window
     {
         bool stacked = ContentRoot.ActualWidth < 850;
         HistoryListColumn.Width = new GridLength(historyHidden || stacked ? 0 : 285);
-        HistoryListRow.Height = new GridLength(!historyHidden && stacked ? 215 : 0);
+        // Keep two records in reach while giving the space back to details when a search has no results.
+        HistoryListRow.Height = !historyHidden && stacked ? GridLength.Auto : new GridLength(0);
+        HistoryListBorder.MaxHeight = stacked ? 188 : double.PositiveInfinity;
+        HistoryListBorder.Padding = new Thickness(stacked ? 9 : 14);
+        Grid.SetRow(HistoryFilters, stacked ? 0 : 1);
+        Grid.SetColumn(HistoryFilters, stacked ? 1 : 0);
+        HistoryFilters.Margin = stacked ? new Thickness(6, 0, 0, 0) : new Thickness(0, 7, 0, 0);
         Grid.SetRow(HistoryListBorder, stacked ? 0 : 1);
         Grid.SetColumnSpan(HistoryListBorder, stacked ? 2 : 1);
         HistoryListBorder.Margin = stacked ? new Thickness(20, 0, 20, 8) : new Thickness(20, 0, 10, 12);
@@ -1014,9 +1109,12 @@ public partial class MainWindow : Window
     {
         bool stacked = ContentRoot.ActualWidth < 920;
         EnemyMetrics.Columns = ContentRoot.ActualWidth < 730 ? 2 : 4;
+        for (int i = 0; i < EnemyMetrics.Children.Count; i++)
+            ((Border)EnemyMetrics.Children[i]).Margin = new Thickness(0, 0,
+                (i + 1) % EnemyMetrics.Columns == 0 ? 0 : 8, i < EnemyMetrics.Columns && EnemyMetrics.Columns == 2 ? 8 : 0);
         EnemyPageScroll.VerticalScrollBarVisibility = stacked ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
         EnemyChartColumn.Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        EnemyRosterRow.Height = stacked ? new GridLength(300) : new GridLength(1, GridUnitType.Star);
+        EnemyRosterRow.Height = stacked ? new GridLength(418) : new GridLength(1, GridUnitType.Star);
         EnemyChartRow.Height = new GridLength(stacked ? 312 : 0);
         Grid.SetColumn(EnemyChartHost, stacked ? 0 : 1);
         Grid.SetRow(EnemyChartHost, stacked ? 1 : 0);
@@ -1043,21 +1141,24 @@ public partial class MainWindow : Window
         HeaderArtwork.Opacity = modern ? .28 : 1;
         LiveInspector.RefreshTheme();
         ApplyShellLayout();
-        PageTitle.SetResourceReference(TextBlock.ForegroundProperty, Theme.IsPeople ? "SubpageHeadingInk" : "HeroInk");
+        FileCorner.Visibility = Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
+        PageTitle.SetResourceReference(TextBlock.ForegroundProperty, loneTrail ? "HeroInk" : "SubpageHeadingInk");
         PageSubtitle.SetResourceReference(TextBlock.ForegroundProperty, Theme.IsPeople ? "SubpageHeadingInk" : "HeroMuted");
-        Skin.Resources["Focus"] = Theme.Resource("FocusOnDark");
+        Skin.Resources["Focus"] = Theme.Resource(Theme.IsPeople ? "SidebarInk" : "FocusOnDark");
         if (Theme.IsBabel) ChromeControls.Resources["Focus"] = Theme.Resource("FocusOnDark");
         else ChromeControls.Resources.Remove("Focus");
+        DockPanel.SetDock(StatusBadge, loneTrail ? Dock.Right : Dock.Left);
         HeaderArtwork.Visibility = loneTrail ? Visibility.Visible : Visibility.Collapsed;
-        PeoplePennant.Visibility = Theme.IsPeople ? Visibility.Visible : Visibility.Collapsed;
-        BabelTitlebarSurface.Visibility = BabelSidebarMark.Visibility =
+        CampaignSidebar.Visibility = loneTrail ? Visibility.Collapsed : Visibility.Visible;
+        NavigationSurface.Margin = loneTrail ? new Thickness(7, 0, 0, 7) : new Thickness(0);
+        SidebarNavigation.Margin = loneTrail ? new Thickness(3,8,3,0) : new Thickness(6,8,6,10);
+        WaitingLine.Visibility = loneTrail ? Visibility.Visible : Visibility.Collapsed;
+        BabelTitlebarSurface.Visibility =
             Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
         bool offline = App.BridgeArguments.Contains("--offline");
         SystemTitle.Visibility = Theme.Key == Theme.LoneTrail || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
-        SystemTitle.Text = "COMBAT DPS ANALYSIS SYSTEM";
-        ModeLabel.Visibility = offline || Theme.Key == Theme.LoneTrail || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
-        ModeLabel.Text = offline ? "离线验收 · 合成数据 · 不访问游戏"
-            : "ARKDPS / ORBITAL CONSOLE";
+        ModeLabel.Visibility = offline || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
+        ModeLabel.Text = offline ? "离线验收 · 合成数据 · 不访问游戏" : "PC ArkPie 事件采集";
         ModeLabel.ToolTip = null;
         ArrangeThemeArtwork(ContentRoot.ActualWidth is > 0 and < 1100);
     }
@@ -1069,25 +1170,20 @@ public partial class MainWindow : Window
         bool modern = Theme.IsModern;
         Resources["FrameBodyBorderThickness"] = new Thickness(modern ? 0 : 1);
         foreach (var frame in new[] { LiveOverviewFrame, EnemySummary, RankingFrame, LiveDetail })
-            frame.SetResourceReference(StyleProperty, babel ? "BabelResearchFrame" : "ResearchFrame");
+            frame.SetResourceReference(StyleProperty, loneTrail ? "ResearchFrame" : "CampaignFrame");
         foreach (var button in new[] { LiveNav, EnemyNav, MultiplayerNav, HistoryNav, SettingsNav })
-            button.SetResourceReference(StyleProperty, babel ? "BabelResearchNav" : "ResearchNav");
+            button.SetResourceReference(StyleProperty, loneTrail ? "ResearchNav" : "CampaignNav");
         foreach (Border metric in MetricCards.Children)
-            metric.SetResourceReference(StyleProperty, babel ? "BabelSecondaryMetric" : modern ? "LoneTrailMetric" : "ResearchMetric");
+            metric.SetResourceReference(StyleProperty, !loneTrail ? "CampaignMetric" : modern ? "LoneTrailMetric" : "ResearchMetric");
         foreach (var reading in new[] { AverageDps, PeakDps, Clock, TotalDamage })
             reading.SetResourceReference(StyleProperty, modern ? "LoneTrailReadout" : "ResearchReadout");
-        CurrentMetric.SetResourceReference(StyleProperty, babel ? "BabelCurrentMetric" : modern ? "LoneTrailCurrentMetric" : "ResearchCurrentMetric");
+        CurrentMetric.SetResourceReference(StyleProperty, !loneTrail ? "CampaignCurrentMetric" : modern ? "LoneTrailCurrentMetric" : "ResearchCurrentMetric");
         CurrentDps.SetResourceReference(StyleProperty, modern ? "ReadoutHero" : "ResearchReadout");
 
-        BabelMastheadSurface.Visibility = BabelMastheadHeading.Visibility = BabelMetricStrip.Visibility =
-            babel ? Visibility.Visible : Visibility.Collapsed;
-        CurrentMetricPulse.Visibility = CurrentMetricUnit.Visibility = babel ? Visibility.Collapsed : Visibility.Visible;
-        LiveOverviewFrame.Padding = babel ? new Thickness(8, 2, 8, 5) : new Thickness(22, 7, 14, 5);
-        LiveOverviewFrame.MinHeight = babel ? 0 : 304;
-        LiveFrameTitle.Text = babel ? "实时战况" : modern ? "实时 DPS" : "实时DPS / LIVE DPS";
-        EnemySummary.Header = sideMode || babel || modern ? "敌方单位" : "敌方单位 / ENEMY UNIT";
-        RankingFrame.Header = babel || modern ? "干员 DPS 排行" : "干员DPS排行 / OPERATOR DPS RANKING";
-        LiveDetail.Header = babel || modern ? "干员详情" : "干员详情 / OPERATOR DETAIL";
+        HistoryNavAsset.SetResourceReference(Image.SourceProperty, loneTrail ? "LoneTrailHistoryIcon" : "ShellHistoryNavIcon");
+        CurrentMetricPulse.Visibility = loneTrail ? Visibility.Visible : Visibility.Collapsed;
+        LiveOverviewFrame.Padding = loneTrail ? new Thickness(8, 4, 8, 4) : new Thickness(6, 3, 6, 5);
+        LiveFrameTitle.Text = Theme.IsPeople ? "实时战况" : "团队战况";
         if (babel)
         {
             CurrentMetricLabel.SetResourceReference(TextBlock.ForegroundProperty, "BabelPaperMuted");
@@ -1096,21 +1192,19 @@ public partial class MainWindow : Window
         else
         {
             CurrentMetricLabel.ClearValue(TextBlock.ForegroundProperty);
-            CurrentDps.ClearValue(TextBlock.ForegroundProperty);
+            if (Theme.IsPeople) CurrentDps.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+            else CurrentDps.ClearValue(TextBlock.ForegroundProperty);
         }
     }
     private void ArrangeThemeArtwork(bool narrow)
     {
         bool loneTrail = Theme.IsLoneTrail;
-        ChromeDescription.Visibility = (App.NativeHookCandidate || ContentRoot.ActualWidth >= 740) && ModeLabel.Visibility == Visibility.Visible
+        ChromeDescription.Visibility = (App.NativeHookCandidate || ContentRoot.ActualWidth >= 740)
+            && (ModeLabel.Visibility == Visibility.Visible || SystemTitle.Visibility == Visibility.Visible)
             ? Visibility.Visible : Visibility.Collapsed;
-        BrandMark.Visibility = loneTrail && !narrow ? Visibility.Visible : Visibility.Collapsed;
-        CompactBrandMark.Visibility = loneTrail && narrow ? Visibility.Visible : Visibility.Collapsed;
-        PeopleBrandMark.Visibility = Theme.IsPeople && !narrow ? Visibility.Visible : Visibility.Collapsed;
-        PeopleCompactBrandMark.Visibility = Theme.IsPeople && narrow ? Visibility.Visible : Visibility.Collapsed;
-        BabelBrandMark.Visibility = Theme.IsBabel && !narrow ? Visibility.Visible : Visibility.Collapsed;
-        BabelCompactBrandMark.Visibility = Theme.IsBabel && narrow ? Visibility.Visible : Visibility.Collapsed;
-        ChromeLab.Visibility = Theme.Key == Theme.LoneTrail && ContentRoot.ActualWidth >= 940 ? Visibility.Visible : Visibility.Collapsed;
+        SkinMotif.Visibility = loneTrail || narrow ? Visibility.Collapsed : Visibility.Visible;
+        BrandMark.Visibility = !narrow ? Visibility.Visible : Visibility.Collapsed;
+        CompactBrandMark.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         SideLab.Visibility = SideLabName.Visibility = loneTrail && !narrow ? Visibility.Visible : Visibility.Collapsed;
     }
     private void ResetLiveInspector()
@@ -1308,7 +1402,7 @@ public partial class MainWindow : Window
             bool active=tag==page;
             button.SetResourceReference(Control.BackgroundProperty, active ? "ShellNavActive" : "Sidebar");
             button.Foreground=active?Theme.Resource("SidebarInk"):Theme.Resource("SidebarMuted");
-            if (Theme.IsBabel)
+            if (!Theme.IsLoneTrail)
             {
                 if (active) button.SetResourceReference(Control.BorderBrushProperty, "ShellNavSelectedEdge");
                 else button.BorderBrush = Brushes.Transparent;
@@ -1575,9 +1669,10 @@ public partial class MainWindow : Window
                 : State.Text("history_notice").Length>0 ? "暂时没有能打开的战绩。" : EmptyHistoryText;
             return;
         }
-        HistorySummary.Text=string.Join(" · ","历史",item.Stage,item.Summary,item.Date)+"\n"+
-            item.StageDescription+"\n"+(available ? "置顶小窗（HUD）继续显示当前战斗。"
-                : HistoryCacheOnly ? "这场战绩的详情尚未载入，连接恢复后可查看。" : "正在载入这场战绩的详情。");
+        var heading=string.Join(" · ",new[]{ "历史",item.Stage,item.Summary,item.Date }.Where(value=>value.Length>0));
+        var hint=available ? "置顶小窗（HUD）继续显示当前战斗。"
+            : HistoryCacheOnly ? "这场战绩的详情尚未载入，连接恢复后可查看。" : "正在载入这场战绩的详情。";
+        HistorySummary.Text=string.Join("\n",new[]{ heading,item.StageDescription,hint }.Where(value=>value.Length>0));
         if(!available) return;
         HistoryPanel.Update(view);
         HistoryInspector.Update(view);
@@ -1665,7 +1760,9 @@ public partial class MainWindow : Window
     private async void RefreshHistory(object sender,RoutedEventArgs e)=>await Command("history_refresh");
     private void ToggleHistoryList(object sender,RoutedEventArgs e)
     {
-        historyHidden=!historyHidden;HistoryListBorder.Visibility=historyHidden ? Visibility.Collapsed : Visibility.Visible;
+        historyHidden = !historyHidden;
+        HistoryListBorder.Visibility = historyHidden ? Visibility.Collapsed : Visibility.Visible;
+        HistoryListToggle.Content = historyHidden ? "展开列表" : "收起列表";
         ArrangeHistory();
     }
     private async void Detect(object sender,RoutedEventArgs e)

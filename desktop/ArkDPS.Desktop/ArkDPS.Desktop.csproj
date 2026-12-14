@@ -23,8 +23,8 @@
     <EmbeddedResource Include="../../tools/public_releases.json" LogicalName="ArkDPS.PublicReleases" />
     <EmbeddedResource Include="VerificationFixtures/inspector-readings.json" LogicalName="ArkDPS.InspectorReadings" />
     <Resource Include="Assets/LoneTrail/*.png" />
-    <Resource Include="Assets/People/**/*.png;Assets/People/**/*.jpg" />
-    <Resource Include="Assets/Babel/**/*.png;Assets/Babel/**/*.jpg" />
+    <Resource Include="Assets/People/people-press.png;Assets/People/people-banner.png" />
+    <Resource Include="Assets/Babel/babel-archive.png;Assets/Babel/babel-banner.png" />
     <Resource Include="Assets/Fonts/*.ttf" />
     <None Update="Assets/Fonts/*-OFL.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

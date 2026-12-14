@@ -1150,6 +1150,10 @@ public partial class MainWindow
                 await Settle();
                 Require(Theme.Key == theme && (Skin.SelectedItem as ComboBoxItem)?.Tag as string == theme,
                     $"{theme} and the picker are out of sync");
+                var mark = width >= 1100 ? BrandIcon : CompactBrandMark;
+                Require(mark.IsVisible && mark.Source is not null && mark.Source == SideBrandMark.Source &&
+                        SkinMotif.Source is not null && SkinMotif.IsVisible == (width >= 1100),
+                        $"{theme} lost the shared A mark or skin picker artwork");
                 if (theme == Theme.People)
                     Require(!SystemTitle.IsVisible &&
                         new[] {LiveNavAsset, EnemyNavAsset, HistoryNavAsset, SettingsNavAsset}
@@ -1157,9 +1161,8 @@ public partial class MainWindow
                         "People retained the title text or did not use distinct navigation symbols");
                 else
                 {
-                    var mark = width >= 1100 ? BabelBrandMark : BabelCompactBrandMark;
-                    Require(mark.IsVisible && mark.Source is not null && BabelSidebarMark.Source is not null &&
-                        BabelMastheadSurface.IsVisible && BabelMastheadArtwork.Source is not null &&
+                    Require(BabelMastheadSurface.IsVisible && BabelMastheadArtwork.Source is not null &&
+                        BabelMastheadArtwork.ActualHeight > 0 &&
                         BabelMastheadTitle.Text == "汐斯塔狂想曲" && BabelMastheadTitle.IsVisible &&
                         BabelMastheadStageCode.Text == "OF-8" && BabelMastheadStageCode.IsVisible &&
                         !BabelMastheadArtwork.IsHitTestVisible &&
@@ -1264,12 +1267,24 @@ public partial class MainWindow
             Require(panel.BossOnly.IsVisible && panel.BossOnly.ActualHeight==28 &&
                     panel.BossOnly.TranslatePoint(new Point(panel.BossOnly.ActualWidth,0),toolbar).X<=toolbar.ActualWidth,
                     "boss scope control did not fit in the ranking toolbar");
+        var title=panel.TitleRegion;
+        var actions=new FrameworkElement[] {panel.OpenHudButton, panel.PanelMenuButton};
+        double actionBottom=panel.OpenHudButton.TranslatePoint(new Point(0,panel.OpenHudButton.ActualHeight),title).Y;
+        Require(actions.All(button=>button.IsVisible && button.Focusable && button.ActualHeight==28 &&
+                button.TranslatePoint(new Point(button.ActualWidth,0),title).X<=title.ActualWidth+1 &&
+                Math.Abs(button.TranslatePoint(new Point(0,button.ActualHeight),title).Y-actionBottom)<2) &&
+                panel.Heading.TranslatePoint(new Point(panel.Heading.ActualWidth,0),title).X <=
+                    panel.OpenHudButton.TranslatePoint(new Point(),title).X+1 &&
+                actionBottom<=toolbar.TranslatePoint(new Point(),title).Y,
+                "HUD and menu must align beside the panel title above the filters");
         if(singleRow)
         {
             double baseline=panel.Category.TranslatePoint(new Point(0,panel.Category.ActualHeight),toolbar).Y;
-            Require(new FrameworkElement[] {panel.Ranking,panel.Rate,panel.OpenHudButton,panel.PanelMenuButton}
-                    .All(control=>Math.Abs(control.TranslatePoint(new Point(0,control.ActualHeight),toolbar).Y-baseline)<2),
-                    "live ranking controls do not share a baseline at desktop width");
+            Require(new FrameworkElement[] {panel.Ranking,panel.Rate,panel.BossOnly,panel.DamageBasis}
+                    .Where(control=>control.IsVisible).All(control=>
+                        Math.Abs(control.TranslatePoint(new Point(0,control.ActualHeight),toolbar).Y-baseline)<2 &&
+                        control.TranslatePoint(new Point(control.ActualWidth,0),toolbar).X<=toolbar.ActualWidth+1),
+                    "live ranking filters do not share a baseline at desktop width");
         }
     }
 
@@ -1375,6 +1390,7 @@ public partial class MainWindow
                     panel.EffectiveOnly.IsChecked != panel.OverflowDamage.IsChecked,
                     "ranking damage basis did not show a single selected segment");
         var root = (FrameworkElement)Content;
+        File.WriteAllBytes(Path.Combine(output,Theme.Key+"-actions.png"),Screenshot.CaptureRegion(root,panel.TitleRegion));
         File.WriteAllBytes(Path.Combine(output,Theme.Key+"-toolbar.png"),Screenshot.CaptureRegion(root,panel.Selectors));
 
         try

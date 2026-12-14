@@ -461,69 +461,69 @@ internal static class Theme
         },
         [People]=new()
         {
-            ["Bg"]="#E2D9CC",
-            ["Card"]="#F3EADF",
-            ["Inset"]="#EAE0D4",
-            ["Ink"]="#262322",
-            ["Muted"]="#58504A",
-            ["Line"]="#B4A395",
-            ["Edge"]="#7D6C60",
-            ["Accent"]="#8D312A",
-            ["AccentInk"]="#FFF6EB",
-            ["AccentText"]="#8D312A",
-            ["Focus"]="#8D312A",
-            ["FocusOnDark"]="#FFA08B",
+            ["Bg"]="#F1EADB",
+            ["Card"]="#FCF7EC",
+            ["Inset"]="#EDE4D2",
+            ["Ink"]="#221F1B",
+            ["Muted"]="#655D50",
+            ["Line"]="#CFC3AF",
+            ["Edge"]="#8E816E",
+            ["Accent"]="#B52B1E",
+            ["AccentInk"]="#FFFCF4",
+            ["AccentText"]="#A32418",
+            ["Focus"]="#9D2116",
+            ["FocusOnDark"]="#B32C1A",
             ["Good"]="#435B35",
             ["Warn"]="#785015",
             ["Danger"]="#8E2E29",
-            ["Physical"]="#C35A4F",
-            ["Arts"]="#D78958",
-            ["Elemental"]="#D1A54B",
-            ["True"]="#A786B2",
-            ["Heal"]="#526D34",
+            ["Physical"]="#CE3826",
+            ["Arts"]="#DB7841",
+            ["Elemental"]="#CD9D30",
+            ["True"]="#796385",
+            ["Heal"]="#477454",
             ["Shield"]="#396785",
             ["Away"]="#DBCEC1",
-            ["Track"]="#CEC0B2",
-            ["Console"]="#292727",
-            ["ConsoleCard"]="#373231",
-            ["ConsoleInk"]="#F9F0E4",
-            ["ConsoleMuted"]="#D4C7BA",
-            ["ConsoleLine"]="#8E8077",
-            ["Signal"]="#FFA08B",
-            ["Sidebar"]="#292727",
-            ["SidebarCard"]="#373231",
-            ["SidebarInk"]="#F9F0E4",
-            ["SidebarMuted"]="#D4C7BA",
-            ["SidebarLine"]="#8E8077",
-            ["SidebarActive"]="#79332C",
-            ["Hero"]="#EAE0D4",
+            ["Track"]="#DCD2BF",
+            ["Console"]="#FCF7EC",
+            ["ConsoleCard"]="#F2E9D9",
+            ["ConsoleInk"]="#241F1A",
+            ["ConsoleMuted"]="#62574A",
+            ["ConsoleLine"]="#DCD1BD",
+            ["Signal"]="#A7291A",
+            ["Sidebar"]="#27231F",
+            ["SidebarCard"]="#332D27",
+            ["SidebarInk"]="#FFFBEB",
+            ["SidebarMuted"]="#E9DECE",
+            ["SidebarLine"]="#534B40",
+            ["SidebarActive"]="#B32A19",
+            ["Hero"]="#FCF7EC",
             ["HeroInk"]="#262322",
             ["HeroMuted"]="#58504A",
             ["HeroLine"]="#B4A395",
-            ["HeroCard"]="#F3EADF",
+            ["HeroCard"]="#FDF7EB",
             ["HeroStatusInk"]="#8D312A",
             ["HeroCardInk"]="#262322",
             ["HeroCardMuted"]="#58504A",
-            ["Radius"]="2",
+            ["Radius"]="0",
         },
         [Babel]=new()
         {
-            ["Bg"]="#131214",
-            ["Card"]="#1C1A1D",
-            ["Inset"]="#252226",
-            ["Ink"]="#F4EFEA",
-            ["Muted"]="#C3B8B5",
-            ["Line"]="#564C54",
-            ["Edge"]="#8D7E87",
-            ["Accent"]="#D7525E",
-            ["AccentInk"]="#170E11",
-            ["AccentText"]="#FFADB1",
-            ["Focus"]="#FFB3B7",
-            ["FocusOnDark"]="#FFB3B7",
+            ["Bg"]="#121114",
+            ["Card"]="#1D1C21",
+            ["Inset"]="#29282F",
+            ["Ink"]="#F7F3F2",
+            ["Muted"]="#BFB7BB",
+            ["Line"]="#3F3B43",
+            ["Edge"]="#766974",
+            ["Accent"]="#EB96A4",
+            ["AccentInk"]="#23121A",
+            ["AccentText"]="#F5A8B4",
+            ["Focus"]="#FFBCC9",
+            ["FocusOnDark"]="#FFB3C5",
             ["Good"]="#B0D2B9",
             ["Warn"]="#E7C189",
             ["Danger"]="#FF9C9F",
-            ["Physical"]="#F07A82",
+            ["Physical"]="#E78891",
             ["Arts"]="#98ABC8",
             ["Elemental"]="#B9A5CB",
             ["True"]="#E5DEDA",
@@ -531,18 +531,18 @@ internal static class Theme
             ["Shield"]="#8CB4C0",
             ["Away"]="#2A252B",
             ["Track"]="#39323A",
-            ["Console"]="#171518",
-            ["ConsoleCard"]="#242024",
-            ["ConsoleInk"]="#F4EFEA",
-            ["ConsoleMuted"]="#C3B8B5",
-            ["ConsoleLine"]="#6D626A",
-            ["Signal"]="#FF9C9F",
-            ["Sidebar"]="#151416",
+            ["Console"]="#1A191E",
+            ["ConsoleCard"]="#25242A",
+            ["ConsoleInk"]="#F9F4F1",
+            ["ConsoleMuted"]="#C5BFC5",
+            ["ConsoleLine"]="#3A353F",
+            ["Signal"]="#F8A5AE",
+            ["Sidebar"]="#161418",
             ["SidebarCard"]="#211D22",
-            ["SidebarInk"]="#F4EFEA",
-            ["SidebarMuted"]="#C3B8B5",
-            ["SidebarLine"]="#6D626A",
-            ["SidebarActive"]="#38262D",
+            ["SidebarInk"]="#FCF6F3",
+            ["SidebarMuted"]="#D8CED3",
+            ["SidebarLine"]="#453E44",
+            ["SidebarActive"]="#472932",
             ["Hero"]="#131214",
             ["HeroInk"]="#F4EFEA",
             ["HeroMuted"]="#C3B8B5",
@@ -560,11 +560,12 @@ internal static class Theme
     private static readonly FontFamily DataFamily=new(FontBase,
         "./Assets/Fonts/#IBM Plex Mono, Microsoft YaHei UI, Consolas");
     private static readonly FontFamily StandardInterface=new("Segoe UI Variable Text, Microsoft YaHei UI");
-    private static readonly FontFamily PeopleDisplay=new("Georgia, Microsoft YaHei UI");
+    private static readonly FontFamily PeopleDisplay=new("Georgia, Noto Serif SC, SimSun, Microsoft YaHei UI");
+    private static readonly FontFamily ArchiveHeading=new("IBM Plex Sans, Noto Sans SC, Microsoft YaHei UI");
     private static readonly Brush LoneTrailRankSelection=RankGradient("#885020", "#473119", "#29251E");
-    private static readonly Brush PeopleRankSelection=RankGradient("#78312B", "#592D29", "#3C2927");
-    private static readonly Brush BabelRankSelection=Brush("#39272D");
-    private static readonly Brush PeopleRankLeader=Brush("#E8C486");
+    private static readonly Brush PeopleRankSelection=Brush("#F6DCC7");
+    private static readonly Brush BabelRankSelection=Brush("#432A34");
+    private static readonly Brush PeopleRankLeader=Brush("#EAC7A3");
 
     public static void Apply(string key)
     {
@@ -583,13 +584,18 @@ internal static class Theme
         resources["Brush.Status.DangerBorder"] = Brush(Color.FromArgb(0x66, danger.Color.R, danger.Color.G, danger.Color.B).ToString());
 
         resources["InterfaceFont"] = IsLoneTrail ? LoneTrailInterface : StandardInterface;
-        resources["HeadingFont"] = IsPeople ? PeopleDisplay : LoneTrailInterface;
+        resources["HeadingFont"] = IsPeople ? PeopleDisplay : IsBabel ? ArchiveHeading : LoneTrailInterface;
         resources["DisplayFont"] = Key switch
         {
-            People => PeopleDisplay,
+            People => DataFamily,
             Babel => DataFamily,
             _ => LoneTrailInterface,
         };
+        resources["PosterAlignment"] = IsPeople ? AlignmentY.Top : AlignmentY.Center;
+        resources["BrandAccent"] = IsPeople ? Brush("#F35335") : resources["Accent"];
+        resources["WaitingSurface"] = IsBabel ? resources["BabelPaper"] : resources["Inset"];
+        resources["WaitingInk"] = IsBabel ? resources["BabelPaperInk"] : resources["Ink"];
+        resources["WaitingMuted"] = IsBabel ? resources["BabelPaperMuted"] : resources["Muted"];
         resources["DataFont"] = DataFamily;
         resources["DataHighlight"] = Brush(IsLoneTrail ? "#61DFFF" : colors["Signal"]);
         resources["ContributionTrack"] = resources["Track"];
@@ -601,14 +607,40 @@ internal static class Theme
         };
         resources["ReferenceRankSelectionEdge"] = Brush(Key switch
         {
-            People => "#ED8875",
+            People => "#B02B1A",
             Babel => colors["Signal"],
             _ => colors["Accent"],
         });
         resources["ReferenceRankLeader"] = IsPeople ? PeopleRankLeader : Brushes.Transparent;
         int radius = int.Parse(colors["Radius"]);
         resources["CardRadius"] = new CornerRadius(radius);
-        resources["ControlRadius"] = new CornerRadius(IsModern ? 6 : IsBabel ? 0 : 2);
+        resources["ControlRadius"] = new CornerRadius(IsModern ? 6 : IsLoneTrail ? 2 : 0);
+        resources["ButtonEdgeThickness"] = IsPeople ? new Thickness(1,1,1,2) :
+            IsBabel ? new Thickness(0,0,0,1) : new Thickness(1);
+        resources["FieldEdgeThickness"] = IsPeople ? new Thickness(0,0,0,2) :
+            IsBabel ? new Thickness(2,0,0,1) : new Thickness(1);
+        resources["StatusRadius"] = new CornerRadius(IsLoneTrail ? 6 : 0);
+        resources["SectionRule"] = IsPeople ? resources["Ink"] : resources["Line"];
+        resources["SectionIndexInk"] = IsBabel ? resources["BabelPaperAccent"] : resources["Accent"];
+        resources["ButtonHover"] = IsPeople ? Brush("#121E0D04") : Brush("#18FFFFFF");
+        resources["CardEdgeThickness"] = IsPeople ? new Thickness(0,2,0,0) :
+            IsBabel ? new Thickness(2,0,0,0) : new Thickness(1);
+        resources["SelectArrow"] = Geometry.Parse(IsPeople ? "M0,0 H9 L4.5,5 Z" :
+            IsBabel ? "M0,0 L4.5,3 9,0 V2 L4.5,6 0,2 Z" : "M0,1 L1,0 5,4 9,0 10,1 5,6 Z");
+        resources["RankSeal"] = Geometry.Parse(IsPeople ? "M3,0 H22 V19 L19,22 H0 V3 Z" :
+            IsBabel ? "M0,0 H16 L22,6 V22 H0 Z" : "M0,0 H22 V18 L18,22 H0 Z");
+        resources["ActiveMark"] = Geometry.Parse(IsPeople ? "M0,6 L3,0 H7 L4,6 Z" :
+            IsBabel ? "M0,3 L3,0 6,3 3,6 Z" : "M0,0 H5 V5 H0 Z");
+        resources["SideTabProfile"] = Geometry.Parse(IsPeople ?
+            "M0,0 H145 L133,34 H0 Z M149,0 H154 L142,34 H137 Z M157,0 H160 L148,34 H145 Z" :
+            IsBabel ? "M0,34 V3 H148 L160,15 V34 Z" : "M0,0 H160 V31 L157,34 H0 Z");
+        resources["SideTabGlyph"] = IsPeople ? resources["ReunionMark"] : IsBabel ? resources["BabelBloom"] :
+            Geometry.Parse("M0,14 L5,1 H10 L5,14 Z M8,14 L13,1 H16 L11,14 Z");
+        resources["SegmentSurface"] = IsPeople ? resources["Accent"] :
+            IsBabel ? Brush("#F0DDE0") : resources["ControlSelection"];
+        resources["SegmentInk"] = IsPeople || IsBabel ? resources["AccentInk"] : resources["Ink"];
+        resources["SegmentLine"] = IsLoneTrail ? resources["Accent"] : resources["SegmentInk"];
+        resources["RowHover"] = IsPeople ? Brush("#F4E5CD") : IsBabel ? Brush("#332831") : resources["ConsoleCard"];
         resources["BgGrid"] = Grid(colors["Bg"], colors["Line"]);
     }
 

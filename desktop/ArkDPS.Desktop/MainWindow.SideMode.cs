@@ -48,15 +48,7 @@ public partial class MainWindow
             MinWidth = 0;
             MinHeight = 0;
             ResizeMode = ResizeMode.NoResize;
-            LiveBody.Children.Remove(EnemySummary);
-            SideEnemyHost.Content = EnemySummary;
-            EnemySummary.Margin = new Thickness(0);
-            TargetSummary.SetDocked(true);
-            ContentRoot.Visibility = Visibility.Collapsed;
-            SideRoot.Visibility = Visibility.Visible;
-            SideTabs.SelectedIndex = route == "enemies" ? 1 : 0;
-            RefreshSideRanking();
-            ApplyShellLayout();
+            PresentSideContent(true);
             UpdateSidePlacement(placeFallback: true);
             SideAttachmentTimer.Start();
             LeaveSideMode.Focus();
@@ -67,21 +59,41 @@ public partial class MainWindow
         SideAttachment.FollowPlayerZOrder(default, Native.Handle(this));
         minimizedPlayer = 0;
         if (sideMinimizedWithPlayer) RestoreSideWindow();
-        SideEnemyHost.Content = null;
-        LiveBody.Children.Insert(0, EnemySummary);
-        TargetSummary.SetDocked(false);
-        SideRoot.Visibility = Visibility.Collapsed;
-        ContentRoot.Visibility = Visibility.Visible;
+        PresentSideContent(false);
         MinWidth = fullWindow.MinWidth;
         MinHeight = fullWindow.MinHeight;
         ResizeMode = fullWindow.ResizeMode;
         if (normalGeometry is not null) Native.Restore(this, JsonSerializer.SerializeToElement(normalGeometry));
         if (fullWindow.Maximized) WindowState = WindowState.Maximized;
         sideMode = false;
-        ApplyShellLayout();
         ArrangePanels();
         QueueWorkAreaLayout();
         EnterSideMode.Focus();
+    }
+
+    // Keep layout separate from native placement, focus, and following the game window.
+    internal void PresentSideContent(bool docked)
+    {
+        if (docked)
+        {
+            LiveBody.Children.Remove(EnemySummary);
+            SideEnemyHost.Content = EnemySummary;
+            EnemySummary.Margin = new Thickness(0);
+        }
+        else
+        {
+            SideEnemyHost.Content = null;
+            LiveBody.Children.Insert(0, EnemySummary);
+        }
+        TargetSummary.SetDocked(docked);
+        ContentRoot.Visibility = docked ? Visibility.Collapsed : Visibility.Visible;
+        SideRoot.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
+        if (docked)
+        {
+            SideTabs.SelectedIndex = route == "enemies" ? 1 : 0;
+            RefreshSideRanking();
+        }
+        ApplyShellLayout();
     }
 
     private void RefreshSideRanking()

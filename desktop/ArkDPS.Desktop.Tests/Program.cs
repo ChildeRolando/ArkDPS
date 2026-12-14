@@ -75,6 +75,11 @@ internal static class Program
             OnboardingTests.Run();
             return;
         }
+        if (args is ["--render-skins", var snapshot, var output, var skin])
+        {
+            SkinPreviews.Run(snapshot, output, skin);
+            return;
+        }
         Check("queue unknown is not reported effective", MainWindow.QueueMemoryStatusText(1024,double.NaN,true).Contains("尚未确认实际生效值"));
         Check("queue changed preference waits for game", MainWindow.QueueMemoryStatusText(2048,1024,true).Contains("待下次游戏启动生效"));
         Check("queue matching effective is current", !MainWindow.QueueMemoryStatusText(512,512,true).Contains("待下次"));
