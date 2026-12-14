@@ -151,10 +151,15 @@ int main() {
     }
     auto slice=group.buff(1);
     const auto a=slice.list[0],b=slice.list[4];
-    slice.retain((std::uint64_t{1}<<PageRequests::bucket(a))|(std::uint64_t{1}<<PageRequests::bucket(b)));
-    assert(slice.cursor->count==2 && !slice.cursor->replace && slice.list[0]==a && slice.list[1]==b);
-    slice.retain(0);  // bounded small working set across a conditional read
-    assert(slice.cursor->count==2 && group.buff(0).cursor->count==6 && group.buff(2).cursor->count==6);
+    // Repeating only a subset does not rewrite the FIFO. Only a new
+    // distinct hint can displace an entry.
+    const auto next_hint=slice.cursor->replace;
+    slice.remember(a);slice.remember(b);
+    assert(slice.cursor->count==6 && slice.cursor->replace==next_hint);
+    slice.remember(9001);
+    assert(slice.list[next_hint]==9001 && slice.cursor->replace==(next_hint+1u)%6);
+    assert(slice.list[0]==a && slice.list[4]==b);
+    assert(group.buff(0).cursor->count==6 && group.buff(2).cursor->count==6);
     group.reset_if_changed(h,2,4);
     for(auto c:group.cursors)assert(!c.count && !c.replace);
     for(unsigned i=0;i<PageRequests::groups;++i)group.buff(i).remember(page);

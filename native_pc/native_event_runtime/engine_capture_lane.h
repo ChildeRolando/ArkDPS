@@ -168,28 +168,10 @@ struct PageRequests {
             if(c.count<limit)list[c.count++]=page;
             else {
                 list[c.replace]=page;
-                if(++c.replace==limit)c.replace=0;
-            }
-        }
-        void retain(std::uint64_t used) noexcept {
-            // Avoid churning a small working set on conditional reads. For
-            // larger sets keep only buckets visited in this observation.
-            // A hash collision retains a candidate, never a validation.
-            if(!cursor || cursor->count<=4 || cursor->count>limit)return;
-            unsigned keep=0;
-            for(unsigned i=0;i<cursor->count;++i) {
-                const auto page=list[i];
-                if(used & (std::uint64_t{1}<<bucket(page)))list[keep++]=page;
-            }
-            if(keep!=cursor->count) {
-                cursor->count=static_cast<std::uint8_t>(keep);
-                cursor->replace=0;
+                c.replace=static_cast<std::uint8_t>((c.replace+1)%limit);
             }
         }
     };
-    static constexpr unsigned bucket(std::uintptr_t page) noexcept {
-        return static_cast<unsigned>((page^(page>>6))&63);
-    }
     Window all() noexcept {return {cursors,pages,capacity};}
     Window buff(unsigned slot) noexcept {
         const auto group=slot%groups;
@@ -942,7 +924,6 @@ struct ObservedPages {
     }
     SystemReadTiming* timing=nullptr;
     PageRequests::Window requests{};
-    std::uint64_t accessed=0;
     // Optional, bounded validation of already planned pages in the current
     // process. Never read field bytes early. Missing, nonresident, protected
     // and unexpected pages all stay on the ordinary first-read path.
@@ -985,7 +966,7 @@ struct ObservedPages {
                (a.Win32Protection!=PAGE_READWRITE && a.Win32Protection!=PAGE_READONLY))continue;
             if(timing)++timing->accepted;
             const auto page=reinterpret_cast<std::uintptr_t>(points[i].VirtualAddress)>>12;
-            const auto index=PageRequests::bucket(page);
+            const auto index=(page^(page>>6))&63;
             if(tags[index]!=page && previous[index]!=page && !extra(page))insert(page,index);
         }
     }
@@ -1023,8 +1004,7 @@ private:
             return system_read<Measure>(state, address, target, bytes);
         const auto page = address >> 12;
         auto& pages = *static_cast<ObservedPages*>(state);
-        const auto index = PageRequests::bucket(page);
-        pages.accessed |= std::uint64_t{1}<<index;
+        const auto index = (page ^ (page >> 6)) & 63;
         auto& tag = pages.tags[index];
         auto& prior = pages.previous[index];
         if (auto* slot = tag == page ? &tag : prior == page ? &prior : pages.extra(page)) {

@@ -162,24 +162,21 @@ static void raw_nested_capture() {
     p[size*2]=77;
     auto second=compare(2,false,false);
     assert(!second.reads && second.pages==4);
-    // Simulate stale predictions for roots that left the working set.
-    // All four are queried once. The very next call must drop all four
-    // and still observe new field values with the original two live hints.
+    // Stale hints do not authorize field reads. An unused hint remains
+    // bounded by the FIFO and must be checked again on every observation.
     auto learned=lane->page_requests[0].all();
     assert(learned.cursor->count==2);
-    for(unsigned i=4;i<16 && learned.cursor->count<6;++i) {
-        const auto page=(address>>12)+i;
-        bool shared=false;
-        for(unsigned j=0;j<4;++j)
-            if(PageRequests::bucket(page)==PageRequests::bucket((address>>12)+j))shared=true;
-        if(!shared)learned.remember(page);
-    }
+    for(unsigned i=4;i<8;++i)learned.remember((address>>12)+i);
     assert(learned.cursor->count==6);
     assert(compare(1,false,false).pages==8);
-    assert(learned.cursor->count==2);
+    assert(learned.cursor->count==6);
     p[size*2]=79;
     const auto refreshed=compare(2,false,false);
-    assert(!refreshed.reads && refreshed.pages==4);
+    assert(!refreshed.reads && refreshed.pages==8);
+    lane->generation.fetch_add(1);
+    assert(compare(1,false,false).pages==2);
+    assert(learned.cursor->count==2 && !learned.cursor->replace);
+    assert(compare(2,false,false).pages==4);
     // A different ordinary hook used to evict this slot every hit. Crossing
     // the bounded table must still discard predictions on an actual clash.
     assert(compare(1,false,false,8).pages==2);
