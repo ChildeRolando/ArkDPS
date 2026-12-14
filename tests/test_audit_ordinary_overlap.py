@@ -1,12 +1,15 @@
 """Test QPC brackets without any live processes or archived input."""
+import json
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from runpy import run_path
 
 import pytest
 
 
-analyze = run_path(str(Path(__file__).resolve().parents[1] / 'tools/audit_ordinary_overlap.py'))['analyze']
+tool = run_path(str(Path(__file__).resolve().parents[1] / 'tools/audit_ordinary_overlap.py'))
+analyze = tool['analyze']
 
 
 def gap(start, end):
@@ -124,3 +127,102 @@ def test_cannot_infer_no_work_from_damaged_evidence(reason):
         records[5][1]['transport_ms'] = float('nan')
     with pytest.raises(ValueError):
         analyze(records, budget)
+
+
+def ui(end, *pairs, omitted=0):
+    durations = [b-a for a, b in pairs]
+    return dict(source='wpf', desktop_run_id='r', pid=123, qpc_frequency=1000, qpc=end,
+                emission_failures=0, window_ticks=1000, schema=1,
+                phases=([dict(phase='ApplyState', calls=len(pairs) + omitted, ticks=sum(durations) + omitted,
+                              max_ticks=max(durations))] if pairs else []),
+                apply_state=dict(version=1, pairs_qpc=[k for pair in pairs for k in pair], omitted=omitted))
+
+
+def ui_report(path, rows, *gaps, alter=False):
+    _, budget = data(*gaps)
+    file = path / 'wpf-performance.jsonl'
+    if rows is not None:
+        file.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf8')
+        budget['sha256'] = {file.name: sha256(file.read_bytes()).hexdigest()}
+        if alter:
+            file.write_text(file.read_text(encoding='utf8') + '{}\n', encoding='utf8')
+    else:
+        budget['sha256'] = {}
+    return tool['_desktop_report'](path, budget)
+
+
+def test_apply_pairs_use_only_real_intersections_and_clip_across_windows(tmp_path):
+    rows = [dict(kind='log_header'), dict(ui(1200), desktop_run_id='other'), ui(1500, (1100, 1150)),
+            ui(2500, (1200, 1600), (1600, 1750), (2010, 2020))]
+    report = ui_report(tmp_path, rows, gap(1150, 1200), gap(1490, 1610), gap(1900, 2000))
+    assert (report['status'], report['pid'], report['recorded'], report['run_maximum_ms']) == ('observed', 123, 4, 400)
+    before, cross, after = report['gaps']
+    assert before['apply_state'] == after['apply_state'] == []
+    assert cross['apply_state'] == [dict(begin_qpc=1200, end_qpc=1600, overlap_ms=110),
+                                    dict(begin_qpc=1600, end_qpc=1750, overlap_ms=10)]
+
+
+def test_legacy_missing_incomplete_and_modified_desktop_inputs_are_not_negatives(tmp_path):
+    old = ui(2000)
+    del old['apply_state']
+    assert ui_report(tmp_path, None)['status'] == 'missing'
+    assert ui_report(tmp_path, [old]) == dict(status='legacy')
+    assert ui_report(tmp_path, [ui(2000)], alter=True) == dict(status='invalid')
+    assert ui_report(tmp_path, [ui(2000)], gap(900, 1050))['status'] == 'incomplete'
+    assert ui_report(tmp_path, [ui(2000), ui(3100)])['status'] == 'incomplete'
+    assert ui_report(tmp_path, [dict(ui(2000), emission_failures=1)])['status'] == 'incomplete'
+    pairs = [(1200+i*10, 1205+i*10) for i in range(16)]
+    assert ui_report(tmp_path, [ui(2000, *pairs, omitted=2)], gap(1100, 1400)) == dict(
+        status='incomplete', recorded=16, omitted=2)
+    assert ui_report(tmp_path, [ui(2000, *pairs)])['status'] == 'observed'
+    assert ui_report(tmp_path, [ui(2000)])['run_maximum_ms'] is None
+
+
+@pytest.mark.parametrize('problem', ['pid', 'frequency', 'frame_clock', 'regress', 'zero', 'reversed',
+                                     'too_many', 'negative', 'shape', 'omitted', 'schema', 'version',
+                                     'changed', 'phase', 'duplicate', 'overlap', 'invalid_timestamp',
+                                     'calls', 'sum', 'peak', 'stale', 'future'])
+def test_desktop_timing_does_not_invent_alignment(tmp_path, problem):
+    a, b = ui(2000), ui(3000, (2400, 2411))
+    record = b['apply_state']
+    if problem == 'pid':
+        b['pid'] += 1
+    elif problem == 'frequency':
+        b['qpc_frequency'] += 1
+    elif problem == 'frame_clock':
+        a['qpc_frequency'] = b['qpc_frequency'] = 999
+    elif problem == 'regress':
+        b['qpc'] = 1900
+    elif problem == 'zero':
+        b = ui(3000, (0, 2411))
+    elif problem == 'reversed':
+        record['pairs_qpc'].reverse()
+    elif problem == 'too_many':
+        b = ui(3000, *((2300+i, 2301+i) for i in range(17)))
+    elif problem == 'negative':
+        record['omitted'] = -1
+    elif problem == 'shape':
+        record['pairs_qpc'].pop()
+    elif problem == 'omitted':
+        record['omitted'] = 1
+    elif problem == 'schema':
+        b['schema'] = True
+    elif problem == 'version':
+        record['version'] = 2
+    elif problem == 'changed':
+        del a['apply_state']
+    elif problem == 'phase':
+        b['phases'] = []
+    elif problem == 'duplicate':
+        b['phases'] *= 2
+    elif problem == 'overlap':
+        b = ui(3000, (2100, 2401), (2400, 2499))
+    elif problem == 'invalid_timestamp':
+        record['pairs_qpc'][1] = 2411.0
+    elif problem in ('calls', 'sum', 'peak'):
+        b['phases'][0][dict(calls='calls', sum='ticks', peak='max_ticks')[problem]] += 1
+    elif problem == 'stale':
+        b = ui(3000, (1400, 1401))
+    else:
+        b = ui(3000, (2300, 3001))
+    assert ui_report(tmp_path, [a, b], gap(2350, 2450)) == dict(status='invalid')

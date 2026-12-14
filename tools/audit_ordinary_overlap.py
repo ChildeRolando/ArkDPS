@@ -7,6 +7,7 @@ It cannot certify a budget, attribute a hitch, or exclude other host work.
 import argparse
 from bisect import bisect_left, bisect_right
 from datetime import datetime
+from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
@@ -168,6 +169,104 @@ def analyze(records, budget):
                 gaps=_join(frames, points, requests), scope=__doc__)
 
 
+def _apply_windows(path, run, expected_sha):
+    """Read the sealed desktop file. Never turn a legacy aggregate into a timestamp."""
+    digest = sha256()
+    with path.open('rb') as stream:
+        for line in stream:
+            digest.update(line)
+            row = json.loads(line)
+            if row.get('source') == 'wpf' and row.get('desktop_run_id') == run:
+                yield row
+    _require(digest.hexdigest() == expected_sha, 'desktop timing file changed')
+
+
+def _apply_row(row):
+    meta = row['apply_state']
+    _require(_integer(row['schema']) == _integer(meta['version']) == 1, 'unknown desktop schema')
+    flat = meta['pairs_qpc']
+    omitted = _integer(meta['omitted'])
+    _require(type(flat) is list and len(flat) <= 32 and not len(flat) % 2 and
+             (not omitted or len(flat) == 32), 'invalid desktop timing capacity')
+    pairs = list(zip(map(_integer, flat[::2]), map(_integer, flat[1::2])))
+    total = sum(stop - start for start, stop in pairs)
+    peak = max((stop - start for start, stop in pairs), default=0)
+    phases = [p for p in row['phases'] if p['phase'] == 'ApplyState']
+    _require(len(phases) == int(bool(pairs)), 'missing or duplicate ApplyState totals')
+    if phases:
+        calls, ticks, maximum = (_integer(phases[0][k]) for k in ('calls', 'ticks', 'max_ticks'))
+        _require(calls == len(pairs) + omitted and peak <= maximum <= ticks <= maximum * calls and
+                 total <= ticks <= total + maximum * omitted and (omitted or maximum == peak),
+                 'inconsistent ApplyState totals')
+    return pairs, omitted
+
+
+def _desktop(rows, frames):
+    """Align only recorded ApplyState spans. An empty intersection cannot exclude other UI work."""
+    gaps = frames['long_frames']
+    hits = [[] for _ in gaps]
+    starts = [g['end_qpc'] - g['ticks'] for g in gaps]
+    stops = [g['end_qpc'] for g in gaps]
+    _require(all(stops[i - 1] <= starts[i] for i in range(1, len(gaps))), 'unordered Present intervals')
+    windows = recorded = omitted = missing = 0
+    first = last = previous = maximum = 0
+    pid = hz = None
+    legacy = False
+    for row in rows:
+        if 'apply_state' not in row:
+            legacy = True
+            continue
+        pid = pid or _integer(row['pid'])
+        hz = hz or _integer(row['qpc_frequency'])
+        _require(_integer(row['pid']) == pid > 0 and _integer(row['qpc_frequency']) == hz > 0,
+                 'desktop process or clock changed')
+        end = _integer(row['qpc'])
+        begin = end - _integer(row['window_ticks'])
+        _require(last <= begin < end, 'desktop timeline regressed')
+        if windows and last != begin:
+            missing += 1
+        missing += int(bool(_integer(row['emission_failures'])))
+        if not windows:
+            first = begin
+        windows += 1
+        last = end
+        pairs, dropped = _apply_row(row)
+        omitted += dropped
+        recorded += len(pairs)
+        for start, stop in pairs:
+            # ApplyState runs on the UI thread. Its start may precede the
+            # window if another thread finished a bridge call in the meantime.
+            _require(0 < start <= stop and begin <= stop <= end and previous <= start,
+                     'invalid ApplyState interval')
+            previous = stop
+            maximum = max(maximum, stop - start)
+            for i in range(bisect_right(stops, start), bisect_left(starts, stop)):
+                overlap = min(stop, stops[i]) - max(start, starts[i])
+                if overlap > 0:
+                    hits[i].append(dict(begin_qpc=start, end_qpc=stop, overlap_ms=overlap * 1000 / hz))
+    if not windows:
+        return dict(status='legacy' if legacy else 'missing')
+    _require(not legacy and all(g['frequency'] == hz for g in gaps), 'different desktop timing versions or clocks')
+    if omitted or missing or any(g['end_qpc'] - g['ticks'] < first or g['end_qpc'] > last for g in gaps):
+        return dict(status='incomplete', recorded=recorded, omitted=omitted)
+    return dict(status='observed', pid=pid, frequency=hz, windows=windows, recorded=recorded,
+                omitted=0, run_maximum_ms=maximum * 1000 / hz if recorded else None,
+                gaps=[dict(end_qpc=g['end_qpc'], apply_state=m) for g, m in zip(gaps, hits)])
+
+
+def _desktop_report(directory, budget):
+    path = directory / 'wpf-performance.jsonl'
+    if path.name not in budget['sha256']:
+        return dict(status='missing')
+    try:
+        rows = _apply_windows(path, budget['run_id'], budget['sha256'][path.name])
+        return _desktop(rows, budget['segments'][0]['frame_times'])
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
+        # The worker/request evidence has a separate source. A damaged or
+        # rotated UI stream cannot turn it into a positive or negative match.
+        return dict(status='invalid')
+
+
 def audit(directory, target_fps):
     tools = Path(__file__).parent
     budget = run_path(str(tools / 'audit_capture_budget.py'))['audit'](directory, frame_target_fps=target_fps)
@@ -176,7 +275,7 @@ def audit(directory, target_fps):
     result = analyze(records, budget)
     _require((manifest['run'], manifest['head']) == (result['run'], result['head'])
              and all(budget['sha256'][k] == v for k, v in manifest['parts'].items()), 'capture changed')
-    return dict(result, sha256=budget['sha256'])
+    return dict(result, sha256=budget['sha256'], desktop=_desktop_report(directory, budget))
 
 
 if __name__ == '__main__':

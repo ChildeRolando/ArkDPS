@@ -44,6 +44,49 @@ internal static class Program
         GameAssetPortraits.Bind(fixture.RootElement);
     }
 
+    private static void CheckApplyClockPairs()
+    {
+        long now = 100;
+        int reads = 0;
+        var jobs = new System.Collections.Generic.List<Action>();
+        var writes = new System.Collections.Generic.List<string>();
+        var timer = new PerformanceTimings(writes.Add, () => { reads++; return now; }, jobs.Add);
+        void Span(PerformanceTimings.Phase phase, long elapsed)
+        {
+            var start = timer.Begin();
+            now += elapsed;
+            timer.End(phase, start);
+        }
+        timer.Enabled = true;
+        Span(PerformanceTimings.Phase.ApplyState, 2);
+        Span(PerformanceTimings.Phase.BridgeRead, System.Diagnostics.Stopwatch.Frequency);
+        for (int i = 0; i < 18; i++) Span(PerformanceTimings.Phase.ApplyState, 3);
+        Check("apply timing uses only original endpoints and one queued write", reads == 40 && jobs.Count == 1);
+        jobs[0]();
+        using var first = JsonDocument.Parse(writes[0]);
+        var batch = first.RootElement.GetProperty("apply_state");
+        Check("published apply endpoints are separate from the next window",
+            batch.GetProperty("version").GetInt32() == 1 && batch.GetProperty("omitted").GetInt32() == 0 &&
+            batch.GetProperty("pairs_qpc").GetRawText() == "[100,102]");
+        Span(PerformanceTimings.Phase.BridgeRead, System.Diagnostics.Stopwatch.Frequency);
+        jobs[1]();
+        using var second = JsonDocument.Parse(writes[1]);
+        var full = second.RootElement.GetProperty("apply_state");
+        var aggregate = second.RootElement.GetProperty("phases").EnumerateArray()
+            .Single(row => row.GetProperty("phase").GetString() == "ApplyState");
+        Check("apply overflow is bounded and totals still include every call",
+            full.GetProperty("omitted").GetInt32() == 2 && full.GetProperty("pairs_qpc").GetArrayLength() == 32 &&
+            aggregate.GetProperty("calls").GetInt32() == 18 && aggregate.GetProperty("ticks").GetInt32() == 54);
+        Span(PerformanceTimings.Phase.ApplyState, 99);
+        timer.Enabled = false;
+        timer.Enabled = true;
+        Span(PerformanceTimings.Phase.BridgeRead, System.Diagnostics.Stopwatch.Frequency);
+        jobs[2]();
+        using var last = JsonDocument.Parse(writes[2]);
+        Check("an empty or reset window cannot replay old apply endpoints",
+            last.RootElement.GetProperty("apply_state").GetProperty("pairs_qpc").GetArrayLength() == 0);
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -66,6 +109,7 @@ internal static class Program
         System.Reflection.Assembly.SetEntryAssembly(null);
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;
         BindPortraitFixture();
+        CheckApplyClockPairs();
         Check("queue unknown is not reported effective", MainWindow.QueueMemoryStatusText(1024,double.NaN,true).Contains("尚未确认实际生效值"));
         Check("queue changed preference waits for game", MainWindow.QueueMemoryStatusText(2048,1024,true).Contains("待下次游戏启动生效"));
         Check("queue matching effective is current", !MainWindow.QueueMemoryStatusText(512,512,true).Contains("待下次"));
