@@ -613,7 +613,7 @@ def test_reviewed_aliases_use_restored_native_targets(
 
 @pytest.mark.parametrize('bundled', [False, True])
 @pytest.mark.parametrize('with_expected', [False, True])
-def test_legacy_stage_missing_names_remain_existing(tmp_path, bundled, with_expected):
+def test_stage_missing_names_remain_existing(tmp_path, bundled, with_expected):
     old = Path(__file__).resolve().parents[1] if bundled else tmp_path / 'old'
     if bundled:
         old_ids = ['Obt/Guide/level_guide_01', 'Obt/Guide/level_guide_02']
@@ -621,7 +621,11 @@ def test_legacy_stage_missing_names_remain_existing(tmp_path, bundled, with_expe
         write_snapshot(old, stage_name='')
         old_ids = [STAGE]
     header = json.loads((old / MANIFEST).read_bytes())
-    assert 'warnings' not in header
+    if bundled:
+        assert {w['id'] for w in header['warnings'] if w['category'] == 'stage'
+                and w['code'] == 'missing_name' and w['fallback'] == 'short_code'} == set(old_ids)
+    else:
+        assert 'warnings' not in header  # Legacy snapshots predate the warning list.
     previous = game_assets.load_snapshot(old)
     assert all(previous.resolve_stage(native_id).name == '' for native_id in old_ids)
     new_id = 'Activities/Fixture/level_new_nameless'

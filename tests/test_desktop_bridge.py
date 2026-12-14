@@ -1028,7 +1028,11 @@ def test_request_without_delimiter_at_eof_does_not_apply_command(tmp_path):
 ])
 def test_failed_reply_keeps_command_stream_usable(tmp_path, monkeypatch, capsys, bad_state, message):
     import desktop_bridge
+    from game_assets import GameAssets
 
+    # Keep hello independent of the number of shipped atlases. Only the
+    # history_refresh payload should exceed this artificially small limit.
+    monkeypatch.setattr(desktop_bridge, 'game_assets', GameAssets)
     monkeypatch.setattr(desktop_bridge, 'MAX_MESSAGE', 1024)
     monkeypatch.delenv('ARKDPS_BRIDGE_TRACE', raising=False)
     state = DesktopState(tmp_path)
