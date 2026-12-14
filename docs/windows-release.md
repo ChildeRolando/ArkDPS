@@ -97,6 +97,8 @@ worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还�
 
 ### 更新说明与发行回执
 
+2026 年 12 月 15 日（北京时间），项目组撤回了已公开的 `v1.0.0-rc.62`（Release ID `482201090`，提交 `dd65f3cf5fcb90e08fe737f6cc50d321e18b2e07`），以修订体验计划和一次性反馈的隐私说明。原版已转为草稿，公开发行列表恢复到 rc.61。保留原始发布记录，修订版使用新的版本号，以便已安装 rc.62 的用户正常升级。
+
 [`CHANGELOG.md`](../CHANGELOG.md) 的二级版本标题界定正文，版本内的小节使用三级标题。[`tools/public_releases.json`](../tools/public_releases.json) 记录历史公开资格，包括精确版本、标签、标签提交、Release ID、发布时间和公开证据。曾公开后撤回时保留原记录，将状态改为 `withdrawn` 并加入撤回证据。缺乏公开证据的版本或区间留在 `unverified`。初始化以 GitHub 公开 Release 和标签为证，rc.6 的正文依据原公开说明补入。rc.12、rc.13 的撤回记录未证实曾公开，rc.14 与 rc.34 之间也缺乏完整的公开记录，均保留为缺口。
 
 标准包从构建提交读取这两个来源。完整包、增量包和独立 `ArkDPS-<版本>-release-notes.json` 含相同的说明字节。包内位置为 `collector/release-notes.json`，每次应用更新随应用层交付，摘要由 `metadata/release.json` 及 ZIP 校验覆盖。独立文件有自己的 `.sha256`。schema 1 的 `target` 绑定版本、标签、提交和正文，意图为 `planned`。 `history` 按数值降序列出低于目标的已公开或已撤回记录，正文缺失时用 `null`；`missing` 给出版本或开区间及原因。`source` 记录构建提交中两份源文件的 SHA-256。CI 的 `999.0.0` 使用 `--test-release-notes` 读取独立夹具，意图为 `test`，发布门禁会拒绝该包。
