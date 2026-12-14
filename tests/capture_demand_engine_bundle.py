@@ -180,6 +180,36 @@ if(OPTIONS_OBJECT.atomic_pressure){
    }
    routes.push([...route,...hit]);
   }
+  // Use the same actors, HP endpoints, callback order and formula bits,
+  // rotating real owned objects instead of aliasing one Buff and Modifier.
+  // Materialize the recipe before timing. Some steps share their argument
+  // or write arrays, so replace each array instead of mutating it in place.
+  if(OPTIONS_OBJECT.scatter){
+   const pool=Array.from({length:OPTIONS_OBJECT.scatter},(_,i)=>{
+    const mod=f.modifier(demandSource,demandTarget,40,-40,1);
+    f.write(mod.add(8),301);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
+    const attack=f.alloc();f.write(attack.add(meta.attack_type_offset),1);
+    const buff=f.alloc(),key=f.managedString('shining_s_2');
+    f.write(key,f.ptr(meta.string_class));
+    f.write(buff,f.buffClass);f.write(buff.add(0x18),demandSource);
+    f.write(buff.add(0xb8),f.alloc());f.write(buff.add(0x208),key);
+    f.write(buff.add(0x218),345+i);f.write(buff.add(0x27c),1);
+    return {mod,attack,buff};
+   });
+   let b=0;
+   for(let i=0;i<routes.length;i++){
+    const {mod,attack}=pool[i%pool.length];
+    routes[i]=routes[i].map(s=>({...s,
+     args:s.args.map(arg=>arg===demandMod.toString()?mod.toString():
+      arg===demandAttack.toString()?attack.toString():
+      arg===demandBuff.toString()?pool[b++%pool.length].buff.toString():arg),
+     writes:s.writes.map(write=>{
+      const offset=BigInt(write.address)-demandMod.value;
+      return offset>=0n&&offset<0x98n?{...write,address:mod.add(Number(offset)).toString()}:write;
+     })
+    }));
+   }
+  }
  }
 }
 const hpPadding=OPTIONS_OBJECT.hp_padding??0;assertion(Number.isInteger(hpPadding)&&hpPadding>=0&&hpPadding<=100,'owned HP padding budget');

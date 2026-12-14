@@ -23,12 +23,19 @@ template<class T> static auto add_snapshot_fields(J& row,const T& value,int)->de
  row["snapshot_ticks"]=value.snapshot_ticks;
 }
 template<class T> static void add_snapshot_fields(J&,const T&,...){}
+template<class T> static auto add_query_cost(J& row,const T& value,int)->decltype(void(value.query_count)){
+ row["query_count"]=value.query_count;row["query_pages"]=value.query_pages;
+ row["query_accepted"]=value.query_accepted;row["query_qpc"]=value.query_qpc;
+}
+template<class T> static void add_query_cost(J&,const T&,...){}
 template<class T> static auto read_cost(T& timing,unsigned lane,unsigned hook,bool leave,std::uint64_t generation,int)
     ->decltype(timing.system_cell(lane,hook,leave),J{}){
  const auto cost=timing.system_cell(lane,hook,leave).snapshot(generation);
  if(!cost)return nullptr;
- return J{{"callback_count",cost->callback_count},{"read_count",cost->read_count},
-          {"read_qpc",cost->read_qpc},{"snapshot_qpc",cost->snapshot_qpc}};
+ J row{{"callback_count",cost->callback_count},{"read_count",cost->read_count},
+       {"read_qpc",cost->read_qpc},{"snapshot_qpc",cost->snapshot_qpc}};
+ add_query_cost(row,*cost,0);
+ return row;
 }
 template<class T> static J read_cost(T&,unsigned,unsigned,bool,std::uint64_t,...){return nullptr;}
 template<class T> static auto bind_leaf(T& h,JSContext* c,int)->decltype(h.bind_buff_leaf(c)){h.bind_buff_leaf(c);}

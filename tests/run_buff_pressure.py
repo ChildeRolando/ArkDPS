@@ -179,7 +179,7 @@ def verify_timing(report, counts):
     expect(report, edges=edges)
 
 
-def verify_round_routes(path, mix):
+def verify_round_routes(path, mix, scatter=0):
     """Check the serialized callback recipe independently of the JS generator."""
     names = ('apply', 'output', 'unit', 'buff', 'assign', 'calculate', 'no_event',
              'internal', 'final', 'factory', 'factory', 'hp', 'dirty')
@@ -187,11 +187,39 @@ def verify_round_routes(path, mix):
     require(len(routes) == mix['apply'], 'incomplete load cycle')
     # Lower-frequency callbacks can have a zero quota in the opening hit.
     totals = {edge: Counter(dict.fromkeys(mix, 0)) for edge in ('entry', 'leave')}
+    modifiers, buffs, attacks = [], [], []
     for cycle, route in enumerate(routes, 1):
         for step in route:
             totals[step['edge']][names[step['hook']]] += 1
         for edge, counts in totals.items():
             require(counts == round_counts(mix, cycle), f'unexpected round {edge} counts at hit {cycle}')
+        if scatter:
+            entries = [s for s in route if s['edge'] == 'entry']
+            modifier, = [s['args'][1] for s in entries if names[s['hook']] == 'apply']
+            modifiers.append(modifier)
+            for hook, offset in ((0, 0x48), (9, 0x88)):
+                expected = int(modifier, 16) + offset
+                require(any(int(w['address'], 16) == expected for s in entries if s['hook'] == hook
+                            for w in s['writes']), 'modifier write still targets an alias')
+            for step in entries:
+                name, args = names[step['hook']], step['args']
+                if name in ('buff', 'unit'):
+                    require(args[1] == modifier, 'borrowed modifier changed in one hit')
+                elif name == 'factory':
+                    require(args[0] == modifier, 'factory stored another modifier')
+                if name == 'buff':
+                    buffs.append(args[0])
+            attacks_in_hit = {s['args'][0] for s in entries if names[s['hook']] == 'final'}
+            require(len(attacks_in_hit) == 1, 'inconsistent attack instance')
+            attacks.append(next(iter(attacks_in_hit)))
+    if scatter:
+        all_pages = set()
+        for series in (modifiers, buffs, attacks):
+            pages = [int(value, 16) >> 12 for value in series]
+            require(len(set(pages[:scatter])) == scatter and pages[scatter:] == pages[:-scatter],
+                    'scattered pages missing or out of order')
+            require(all_pages.isdisjoint(pages), 'scattered roles share pages')
+            all_pages.update(pages)
 
 
 def verify_result(data, options, *, disable_buff_leaf=False):
@@ -224,6 +252,9 @@ def verify_result(data, options, *, disable_buff_leaf=False):
            raw=last, closed=last, processed=last, published=last, sequence=initial + 2 * emitted,
            publication_ticks=(count - 1) // every + 1, consumed_bytes=report['captured_bytes'])
     require(report['captured_bytes'] > 0, 'no queue traffic')
+    if options.get('burst_rate'):
+        require(report.get('burst_bytes', 0) > 0 and report.get('burst_ms', 0) > 0,
+                'missing production burst measurement')
     if options.get('runtime_timing'):
         require(bool(report['draws']), 'no production callback draws')
         if report['work'] is not None:
@@ -372,7 +403,7 @@ def run(args, options):
         require(result.returncode == 0, stderr.read_text(encoding='utf-8', errors='replace')[-3000:])
         require(owned.is_file() and owned.stat().st_size > 0, 'missing owned input')
         if options.get('round_mix'):
-            verify_round_routes(owned, options['round_mix'])
+            verify_round_routes(owned, options['round_mix'], options.get('scatter', 0))
         data = json.loads(stdout.read_bytes().splitlines()[-1])
         report = receipt['report'] = data['report']
         if options.get('member_changes'):
@@ -441,6 +472,10 @@ def main():
     parser.add_argument('--require-incremental', action='store_true',
                         help='fail unless the member workload actually reuses a block')
     parser.add_argument('--pause-ms', type=int, default=0)
+    parser.add_argument('--scatter', type=int, default=0, metavar='N',
+                        help='rotate N owned Buff, Modifier and attack objects on separate pages')
+    parser.add_argument('--burst-rate', type=int, default=0, help='temporarily raise the hit rate at --pause-at-ms')
+    parser.add_argument('--burst-ms', type=int, default=0, help='length of the faster producer interval')
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
     parser.add_argument('--queue-mib', type=int, default=1024,
                         help='production elastic queue and 256 KiB VM stack, or 0 for legacy test capacity')
@@ -492,6 +527,18 @@ def main():
         options.update(source_conflict=args.source_conflict, route=-1, route_count=3)
     if mix:
         options.update(route=-1, route_count=mix['apply'], round_mix=mix)
+    if args.scatter:
+        if (not mix or not args.source_reference or not 2 <= args.scatter <= min(64, args.count, mix['apply'])
+                or mix['buff'] < args.scatter):
+            parser.error('scatter needs a source-reference round and 2 to 64 distinct hits and Buffs')
+        options.update(scatter=args.scatter)
+    if args.burst_rate or args.burst_ms:
+        first = args.rate * args.pause_at_ms // 1000
+        burst = args.burst_rate * args.burst_ms // 1000
+        if (not mix or not 0 < args.rate < args.burst_rate <= 30000 or args.burst_ms <= 0
+                or not 0 < first < first + burst < args.count):
+            parser.error('burst must be a strictly faster, nonempty interval inside a paced round')
+        options.update(burst_rate=args.burst_rate, burst_ms=args.burst_ms)
     if args.runtime_timing:
         options.update(runtime_timing=True)
     if args.worker_marks:
