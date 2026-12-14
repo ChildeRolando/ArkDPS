@@ -59,6 +59,8 @@ jobs:
       - name: Verify native thread identity and capture queue
         run: python -m pytest tests/test_native_lane_thread_identity.py tests/test_native_capture_budget.py tests/test_native_observed_page.py -q
       - name: Build WPF portable package (the only distribution entry)
+        env:
+          ArkDpsOfficialExperience: ${{ github.repository == 'ChildeRolando/ArkDPS' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'true' || 'false' }}
         run: python tools/package_windows.py --output runtime/ci-build --native-hook-cache runtime/native-hook-cache
       - name: Verify the Windows candidate and its release notes
         run: |

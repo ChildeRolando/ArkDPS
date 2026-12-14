@@ -9,7 +9,7 @@ using System.Text.Json.Serialization;
 
 namespace ArkDPS.Desktop;
 
-// This is the only telemetry payload. No JsonElement, string diagnostics, paths,
+// This is the only automatic telemetry payload. No JsonElement, string diagnostics, paths,
 // user settings, event rows or runtime ids can be attached to it.
 internal sealed record ExperienceReport(
     string ReportId, DateOnly Day, string Version, string Entry, string[] Groups)
@@ -42,8 +42,7 @@ internal sealed record ExperienceReport(
     internal bool Valid(string[] scopes) =>
         ReportId is { Length: 32 } && Guid.TryParseExact(ReportId, "N", out _) &&
         ReportId == ReportId.ToLowerInvariant() &&
-        Version is { Length: > 0 and <= 26 } && ReleaseVersion.TryParse(Version, out var version) &&
-        version is { Major: < 10000, Minor: < 10000, Patch: < 10000, Candidate: < 1000000 } &&
+        ExperienceContract.ValidVersion(Version) &&
         Entry is "new" or "existing" or "returning" or "unknown" &&
         Outcome is "complete" or "partial" or "unconfirmed" &&
         Groups != null && Groups.SequenceEqual(scopes) &&
@@ -82,6 +81,14 @@ internal static class ExperienceContract
     internal static readonly int MaxReports = Rules.GetProperty("max_reports").GetInt32();
     internal static readonly int PendingDays = Rules.GetProperty("pending_days").GetInt32();
     internal static readonly int RetentionDays = Rules.GetProperty("retention_days").GetInt32();
+    internal static readonly int FeedbackDays = Rules.GetProperty("feedback_days").GetInt32();
+    internal static readonly JsonElement Diagnostics = Rules.GetProperty("diagnostics");
+    internal static bool FeedbackAllows(string name, string value) =>
+        Rules.GetProperty("feedback").GetProperty(name).EnumerateArray().Any(x => x.ValueEquals(value));
+
+    internal static bool ValidVersion(string value) =>
+        value is { Length: > 0 and <= 26 } && ReleaseVersion.TryParse(value, out var version) &&
+        version is { Major: < 10000, Minor: < 10000, Patch: < 10000, Candidate: < 1000000 };
 
     static ExperienceContract()
     {

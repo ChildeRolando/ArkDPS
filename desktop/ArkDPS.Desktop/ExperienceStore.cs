@@ -20,12 +20,14 @@ internal sealed class ExperienceProfile
     public List<ExperienceReport> Pending { get; set; } = [];
     public List<ExperienceReport> Running { get; set; } = [];
     public List<Erasure> Erasures { get; set; } = [];
+    public List<FeedbackReceipt> Feedback { get; set; } = [];
     public ExperienceReport? Latest { get; set; }
     public DateOnly? Sent { get; set; }
     public bool Started { get; set; }
 
     internal bool Enabled => Secret != null;
     internal bool Decided => Revision.Length != 0;
+    internal bool NeedsDelivery(DateOnly today) => Erasures.Count != 0 || Feedback.Any(x => x.Due(today));
 
     internal void Validate()
     {
@@ -34,6 +36,8 @@ internal sealed class ExperienceProfile
             Groups == null || !Groups.SequenceEqual(ExperienceContract.Groups.Intersect(Groups)) ||
             (Enabled && (!Decided || !ExperienceContract.ValidSecret(Secret) || Groups.Length == 0 || Joined == null)) ||
             Pending == null || Running == null || Erasures == null ||
+            Feedback == null || Feedback.Count > 90 || Feedback.Any(x => x == null || !x.Valid()) ||
+            Feedback.Select(x => x.Key).Distinct().Count() != Feedback.Count ||
             Pending.Count > ExperienceContract.MaxReports || Running.Count > 16 ||
             (!Enabled && (Groups.Length != 0 || Pending.Count != 0 || Running.Count != 0 || Latest != null)) ||
             Pending.Concat(Running).Any(r => r == null || !r.Valid(Groups)) ||
@@ -48,6 +52,17 @@ internal sealed class ExperienceProfile
         int removed = Pending.RemoveAll(r => Expired(r)) + Running.RemoveAll(r => Expired(r));
         if (Latest != null && Expired(Latest)) { Latest = null; removed++; }
         removed += Erasures.RemoveAll(e => day.DayNumber - e.Requested.DayNumber > ExperienceContract.RetentionDays);
+        // A lost response cannot tell us whether the receiver stored a ticket.
+        // Keep its deletion capability through expiry but never retry an old ticket.
+        removed += Feedback.RemoveAll(x => x.Day > day || day.DayNumber - x.Day.DayNumber >= ExperienceContract.FeedbackDays);
+        for (int i = 0; i < Feedback.Count; i++)
+        {
+            var item = Feedback[i];
+            if (day.DayNumber - item.Day.DayNumber < ExperienceContract.PendingDays ||
+                item.Note.Length == 0 && item.Trace.Length == 0) continue;
+            Feedback[i] = item with { Note = "", Trace = [] };
+            removed++;
+        }
         return removed != 0;
     }
 
@@ -139,7 +154,7 @@ internal sealed class ExperienceStore(string folder, bool localOnly, TimeProvide
             old.Erasures.Add(new(old.Secret, Today));
         var state = new ExperienceProfile
         {
-            Revision = Guid.NewGuid().ToString("N"), Groups = selected, Erasures = old.Erasures,
+            Revision = Guid.NewGuid().ToString("N"), Groups = selected, Erasures = old.Erasures, Feedback = old.Feedback,
             Secret = selected.Length == 0 ? null : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
             Joined = selected.Length == 0 ? null : Today
         };
@@ -206,6 +221,39 @@ internal sealed class ExperienceStore(string folder, bool localOnly, TimeProvide
         var state = Read();
         if (state.Erasures.Remove(erased)) Save(state);
         return true;
+    });
+
+    internal ExperienceProfile AddFeedback(FeedbackReceipt receipt) => Locked(() =>
+    {
+        var state = Read();
+        if (receipt.Sent || !receipt.Valid() || receipt.Day != Today ||
+            state.Feedback.Count(x => x.Day == Today) >= 3)
+            throw new InvalidDataException("反馈已过期或今日已提交三份。");
+        state.Feedback.Add(receipt with { Sent = localOnly });
+        Save(state);
+        return state;
+    });
+
+    internal void FeedbackSent(string key) => Locked(() =>
+    {
+        var state = Read();
+        int i = state.Feedback.FindIndex(x => x.Key == key);
+        if (i < 0) return false;
+        state.Feedback[i] = state.Feedback[i] with { Sent = true, Note = "", Trace = [] };
+        Save(state);
+        return true;
+    });
+
+    internal ExperienceProfile ClearFeedback(string[] keys) => Locked(() =>
+    {
+        var state = Read();
+        foreach (var receipt in state.Feedback.Where(x => keys.Contains(x.Key)).ToArray())
+        {
+            if (!localOnly) state.Erasures.Add(new(receipt.Key, Today));
+            state.Feedback.Remove(receipt);
+        }
+        Save(state);
+        return state;
     });
 }
 

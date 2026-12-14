@@ -27,7 +27,8 @@ internal sealed record ExperienceDeployment(Uri? Origin, string Contact)
     internal static ExperienceDeployment Parse(string url, string contact)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-            uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            uri.UserInfo.Length != 0 || uri.AbsolutePath is not ("/" or "/arkdps/experience/") ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
             uri.HostNameType != UriHostNameType.Dns || uri.IsLoopback || !uri.IsDefaultPort ||
             string.IsNullOrWhiteSpace(contact) || contact.Length > 140 || contact.Any(char.IsControl))
             return new(null, "");
@@ -49,7 +50,7 @@ internal sealed class ExperienceDelivery(ExperienceStore store, Uri? origin, Htt
     internal async Task Flush(CancellationToken token)
     {
         if (origin == null || store.LocalOnly) return;
-        static bool Due(ExperienceProfile state, DateOnly today) => state.Erasures.Count != 0 ||
+        static bool Due(ExperienceProfile state, DateOnly today) => state.NeedsDelivery(today) ||
             (state.Enabled && state.Pending.Count != 0 && state.Sent != today);
         if (!Due(store.Read(), store.Today)) return;
         using var lease = store.TryStartDelivery();
@@ -65,7 +66,7 @@ internal sealed class ExperienceDelivery(ExperienceStore store, Uri? origin, Htt
         async Task<bool> Send(string path, byte[] body)
         {
             token.ThrowIfCancellationRequested();
-            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, path))
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, path.TrimStart('/')))
             {
                 Content = new ByteArrayContent(body)
             };
@@ -81,6 +82,15 @@ internal sealed class ExperienceDelivery(ExperienceStore store, Uri? origin, Htt
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new { schema = ExperienceContract.Schema, secret = erase.Secret });
             if (!await Send("/v1/forget", bytes).ConfigureAwait(false)) return;
             store.Erased(erase);
+        }
+        state = store.Read();
+        if (state.Erasures.Count != 0) return;
+        foreach (var receipt in state.Feedback.Where(x => x.Due(store.Today)).Take(3))
+        {
+            var current = store.Read();
+            if (current.Erasures.Count != 0 || !current.Feedback.Any(x => x.Key == receipt.Key && x.Due(store.Today))) return;
+            if (!await Send("/v1/feedback", receipt.Encode()).ConfigureAwait(false)) break;
+            store.FeedbackSent(receipt.Key);
         }
         state = store.Read();
         if (state.Secret == null || state.Erasures.Count != 0 || state.Pending.Count == 0 || state.Sent == store.Today)

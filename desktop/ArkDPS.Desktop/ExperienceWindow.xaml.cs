@@ -30,6 +30,7 @@ internal partial class ExperienceWindow : Window
         Basis.Text = "随机标识用于去重、分析留存和版本变化，可随时更换。不增加战斗采样，不发送游戏账号、阵容、战斗数值明细、设备序列号、文件路径或原始日志。";
         ControlInfo.Text = local ? "只保留最近一份汇总。关闭预览即清除本机报告和标识。" :
             $"只发送近 {ExperienceContract.PendingDays} 天的报告，服务端按报告日期保存 {ExperienceContract.RetentionDays} 天。可在设置中查看报告、退出或更换标识。退出或更换标识会清空本机报告，并在退出软件时申请删除旧数据。离线时保留删除请求以便重试。";
+        if (profile.Enabled) ControlInfo.Text += " 主动发送的一次性反馈单独管理。";
         var groups = profile.Enabled ? profile.Groups : ExperienceContract.Groups;
         void Item(string group, string title, string text)
         {

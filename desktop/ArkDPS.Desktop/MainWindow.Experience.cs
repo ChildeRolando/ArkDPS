@@ -31,6 +31,7 @@ public partial class MainWindow
             experienceDeployment = deployment;
             experienceStore = store;
             ExperienceCard.Visibility = Visibility.Visible;
+            FeedbackButton.Visibility = SideFeedbackButton.Visibility = Visibility.Visible;
             var state = store.LoadForStartup();
             if (!state.Decided && !store.LocalOnly && App.UpdateLaunch?.ReadyPipe == null)
             {
@@ -39,7 +40,7 @@ public partial class MainWindow
                 state = invitation.FinishInvitation();
             }
             ShowExperienceStatus(state);
-            if (!state.Enabled && state.Erasures.Count == 0) return;
+            if (!state.Enabled && !state.NeedsDelivery(store.Today)) return;
             experience = new(store, new ExperienceDelivery(store, deployment.Origin));
             if (state.Enabled)
             {
@@ -70,6 +71,9 @@ public partial class MainWindow
             ? (state.Enabled ? "本机预览已开启，不会上传。" : "本机预览已关闭。此版本不发送数据。")
             : (state.Enabled ? $"已加入 · {state.Pending.Count} 份待发送" : "未加入，不发送体验报告。");
         if (state.Erasures.Count != 0) status += " 旧数据删除请求将在退出时重试。";
+        if (state.Feedback.Count > 0)
+            status += experienceStore.LocalOnly ? $" 本机模拟反馈 {state.Feedback.Count} 份。" :
+                $" 独立反馈 {state.Feedback.Count} 份，{state.Feedback.Count(x => x.Due(experienceStore.Today))} 份待发送。";
         ExperienceStatus.Text = status;
     }
 
@@ -83,12 +87,34 @@ public partial class MainWindow
             if (settings.Decision is { } next)
             {
                 experience?.Discard();
-                experience = next.Erasures.Count == 0 ? null : new(store, new ExperienceDelivery(store, deployment.Origin));
+                experience = !next.NeedsDelivery(store.Today) ? null : new(store, new ExperienceDelivery(store, deployment.Origin));
                 ShowExperienceStatus(next);
                 if (next.Enabled) ExperienceStatus.Text += " 将从下次启动开始汇总。";
             }
             else ShowExperienceStatus(store.Read());
         }
         catch (Exception) { ExperienceStatus.Text = "无法读取体验计划设置，本次不发送报告。"; experience?.Discard(); experience = null; }
+    }
+
+    private void FeedbackClick(object sender, RoutedEventArgs e)
+    {
+        if (closingRequested || quitting || experienceStore is not { } store ||
+            experienceDeployment is not { } deployment) return;
+        try
+        {
+            // Snapshot only the already presented buckets at the user's click.
+            var observation = FeedbackObservation.Freeze(State, workerUnavailable, responseStale,
+                MainGameFpsStatus.Text, store.Today, App.InstalledVersion ?? default);
+            var click = DateTimeOffset.UtcNow;
+            string root = App.StateDirectory, run = DesktopLog.RunId;
+            var dialog = new FeedbackWindow(store, deployment, observation, DebugModeSetting.IsChecked == true ?
+                null : stop => FeedbackDiagnostics.Read(root, run, click, stop)) { Owner = this };
+            dialog.ShowDialog();
+            var next = store.Read();
+            if (next.NeedsDelivery(store.Today) && !store.LocalOnly)
+                experience ??= new(store, new ExperienceDelivery(store, deployment.Origin));
+            ShowExperienceStatus(next);
+        }
+        catch (Exception) { ExperienceStatus.Text = "反馈记录暂时不可用，请检查本机存储。"; }
     }
 }

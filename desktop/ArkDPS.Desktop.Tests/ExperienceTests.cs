@@ -14,7 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using ArkDPS.Desktop;
 
-// Tests use only temporary fixtures. No real journal, GUI input, game or release endpoint.
+// Only temporary fixtures. PublicReceiver is a separate, explicit operator command.
 internal static class ExperienceTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 30, 15, 59, 00, TimeSpan.Zero);
@@ -57,8 +57,10 @@ internal static class ExperienceTests
             string root = tmp.FullName;
             BuildFixture(root);
             Reducer(root);
+            DiagnosticSlice(root);
             Consent(root);
             Task.Run(() => Delivery(root)).GetAwaiter().GetResult();
+            Task.Run(() => Feedback(root)).GetAwaiter().GetResult();
             Ui(root);
             Console.WriteLine($"PASS_EXPERIENCE {checks} checks (synthetic fixtures, offscreen)");
         }
@@ -284,6 +286,51 @@ internal static class ExperienceTests
         Console.WriteLine($"Timeout fixture returned in {watch.Elapsed.TotalMilliseconds:F0} ms");
     }
 
+    internal static async Task PublicReceiver()
+    {
+        var deployment = ExperienceDeployment.FromBuild();
+        Check(deployment.Origin?.AbsoluteUri == "https://rolando.top/arkdps/experience/" &&
+            deployment.Contact.Contains("ChildeRolando/ArkDPS/issues"), "build with the official receiver profile");
+        var temp = Directory.CreateTempSubdirectory("ArkDPS-Receiver-");
+        var store = new ExperienceStore(temp.FullName, false, TimeProvider.System);
+        var delivery = new ExperienceDelivery(store, deployment.Origin);
+        var state = store.Configure("", ExperienceContract.Groups);
+        var ticket = FeedbackReceipt.Create(new(store.Today, "0.0.0", "unknown", "unknown", "unknown"), "other") with
+        {
+            Note = "Synthetic desktop test", Trace = [new(5, "history", "skipped")]
+        };
+        try
+        {
+            using var run = store.Begin(state.Revision, default, "unknown", "selected")!;
+            run.Report.Add("check_ok");
+            run.Report.Outcome = "complete";
+            Check(store.Complete(run), "synthetic report ready");
+            store.AddFeedback(ticket);
+            var watch = Stopwatch.StartNew();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            try { await delivery.Flush(deadline.Token); }
+            catch (OperationCanceledException) { }
+            var after = store.Read();
+            Console.WriteLine($"Cold HTTPS flush {watch.Elapsed.TotalMilliseconds:F0} ms, feedback={after.Feedback.Single().Sent}, reports pending={after.Pending.Count}");
+            if (!after.Feedback.Single().Sent || after.Pending.Count != 0)
+            {
+                using var retry = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                await delivery.Flush(retry.Token);
+            }
+            Check(store.Read().Sent == store.Today && store.Read().Feedback.Single().Sent, "HTTPS acknowledgements");
+        }
+        finally
+        {
+            store.ClearFeedback([ticket.Key]);
+            store.Configure(state.Revision, []);
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await delivery.Flush(cleanup.Token);
+            Check(store.Read().Erasures.Count == 0, "server confirmed both erasures");
+            temp.Delete(true);
+        }
+        Console.WriteLine("PASS_HTTPS official metadata, synthetic report and diagnostic receipt, both erased");
+    }
+
     internal static async Task Integration(string root, int port)
     {
         var store = new ExperienceStore(Path.Combine(root,"integration"), false, TimeProvider.System);
@@ -311,12 +358,108 @@ internal static class ExperienceTests
             "a synthetic hour is reduced to a small report");
         Console.WriteLine(FormattableString.Invariant($"Reducer on 3600 existing FPS rows: cold={timings[0]:F2} ms, warm median={warmed[5]:F2} ms, warm max={warmed[9]:F2} ms, allocated={memory.Last()} B, body={ExperienceContract.Encode(state.Secret!, state.Groups, [run.Report]).Length} B"));
         Check(store.Complete(run), "integration fixture queued");
+        var watchLog = Stopwatch.StartNew();
+        var trace = FeedbackDiagnostics.Relevant(FeedbackDiagnostics.Read(root, RunId, DateTimeOffset.UtcNow,
+            CancellationToken.None), "lag");
+        Check(trace.Any(x => x.Event == "fps" && x.Detail == "low") &&
+              trace.Any(x => x.Event == "stale"), "existing journal tail and coarse FPS diagnostics");
+        Console.WriteLine($"Diagnostic preview from existing logs: {trace.Length} events in {watchLog.Elapsed.TotalMilliseconds:F2} ms");
+        var ticket = FeedbackReceipt.Create(FeedbackSample() with { Day = store.Today }, "lag") with
+            { Note = "打开侧栏时帧率下降", Trace = trace };
+        store.AddFeedback(ticket);
         var delivery = new ExperienceDelivery(store, new Uri($"http://127.0.0.1:{port}/"));
         await delivery.Flush(default);
         Check(store.Read().Sent == store.Today && store.Read().Pending.Count == 0, "actual loopback receipt");
+        Check(store.Read().Feedback.Single() is { Sent: true, Trace.Length: 0, Note.Length: 0 },
+            "confirmed content is purged locally");
+        store.ClearFeedback([ticket.Key]);
         store.Configure(state.Revision, []);
         await delivery.Flush(default);
         Check(store.Read().Erasures.Count == 0, "actual loopback erasure");
+    }
+
+    private static FeedbackObservation FeedbackSample(bool stale = false)
+    {
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            effective_connection_config = new { platform = "native_pc", serial = Private },
+            status = "live", player = Private, game_fps = new { pid = 12345, fps = 73 }
+        }));
+        return FeedbackObservation.Freeze(doc.RootElement, false, stale, "FPS 24.5",
+            ExperienceContract.Day(Start), Version);
+    }
+
+    private static void DiagnosticSlice(string root)
+    {
+        var at = Start.AddSeconds(35);
+        var trace = FeedbackDiagnostics.Read(root, RunId, at, default);
+        var lag = FeedbackDiagnostics.Relevant(trace, "lag");
+        Check(lag.Any(x => x.Event == "fps" && x.Detail == "low") &&
+            lag.All(x => x.Event != "history" && x.Ago % 5 == 0), "only relevant diagnostics, bucketed times");
+        Check(FeedbackDiagnostics.Relevant(trace, "history").Any(x => x.Detail == "written") &&
+            FeedbackDiagnostics.Relevant(trace, "disconnect").All(x => x.Detail != "mumu" && x.Event != "fps"),
+            "correct category and run only");
+        Check(FeedbackDiagnostics.Read(root, RunId, Start.AddMinutes(20), default).Length == 0 &&
+            FeedbackDiagnostics.Read(root, RunId, Start, default).Length == 0, "no old or future diagnostics");
+        var file = FileFor(Path.Combine(root, "diag", "captures"), 'd');
+        File.WriteAllLines(file, [Header(debug:true), Row("history_error", new { utc = at })]);
+        Check(FeedbackDiagnostics.Read(Path.Combine(root, "diag"), RunId, at, default).Length == 0,
+            "debug captures excluded");
+        File.WriteAllLines(file, [Header(), .. Enumerable.Range(1, 27).Select(i => Row("capture_error",
+            new { utc = at.AddSeconds(-i), error_type = Private, pid = 123456789 })), Row("debug_mode", new { }),
+            Row("history_error", new { utc = at })]);
+        var sliced = FeedbackDiagnostics.Relevant(FeedbackDiagnostics.Read(Path.Combine(root, "diag"),
+            RunId, at, default), "other");
+        Check(sliced.Length == 24 && sliced.All(x => x.Detail == "other") &&
+            FeedbackDiagnostics.ValidTrace("other", sliced), "bounded, sorted, no raw error strings or debug rows");
+        Check(!FeedbackDiagnostics.ValidTrace("lag", [new(2,"fps","low")]) &&
+            !FeedbackDiagnostics.ValidTrace("lag", [new(5,"fps",Private)]) &&
+            !FeedbackDiagnostics.ValidTrace("lag", [new(5,"history","written")]) &&
+            !FeedbackDiagnostics.ValidTrace("lag", [new(0,"fps","low"),new(5,"fps","high")]),
+            "reject altered, irrelevant or unsorted diagnostic details");
+        Check(FeedbackDiagnostics.ValidNote("切换 HUD 后没有更新，重启可恢复。") &&
+            new[] { Private, " UID 123", "a@b.com", "C:\\abc", "123 4567", "example.com", "x\ny" }
+                .All(x => !FeedbackDiagnostics.ValidNote(x)), "description constraints");
+    }
+
+    private static async Task Feedback(string root)
+    {
+        var clock = new Clock();
+        var store = new ExperienceStore(Path.Combine(root, "feedback"), false, clock);
+        var no = store.Configure("", []);
+        var origin = ExperienceDeployment.Parse("https://experience.invalid/arkdps/experience/", "Test");
+        using var transport = new Transport();
+        var delivery = new ExperienceDelivery(store, origin.Origin, transport);
+        var first = FeedbackReceipt.Create(FeedbackSample(), "lag");
+        var second = FeedbackReceipt.Create(FeedbackSample(true), "stalled");
+        Check(first.Key != second.Key && first.Observation.Fps == "low" && second.Observation.Fps == "unknown",
+            "independent feedback tickets and stale readings");
+        store.AddFeedback(first);
+        store.AddFeedback(second);
+        Check(store.Read().Secret == null && store.Read().Revision == no.Revision && transport.Sent.Count == 0,
+            "one-off approval does not enroll or send during play");
+        await delivery.Flush(default);
+        Check(transport.Sent.Count == 2 && transport.Sent.All(s => s.Path == "/arkdps/experience/v1/feedback") &&
+            store.Read().Feedback.All(f => f.Sent), "scoped service origin and feedback receipt");
+        Check(!transport.Sent.Any(s => new[] { first.Key, second.Key, Private, "experience_id", "pid", "serial",
+            "24.5", "player" }.Any(s.Body.Contains)), "no raw state fields, exact reading or enrollment id");
+        await delivery.Flush(default);
+        Check(transport.Sent.Count == 2, "feedback not sent twice");
+        var joined = store.Configure(no.Revision, ExperienceContract.Groups);
+        store.ClearFeedback([first.Key]);
+        await delivery.Flush(default);
+        Check(transport.Sent.Last().Path.EndsWith("/forget") && store.Read().Secret == joined.Secret &&
+            store.Read().Feedback.Single().Key == second.Key, "feedback deletion leaves plan and other reports intact");
+        var planOff = store.Configure(joined.Revision, []);
+        Check(planOff.Feedback.Single().Key == second.Key, "plan and feedback have separate consent");
+        var lost = FeedbackReceipt.Create(FeedbackSample(), "lag") with { Note = "帧率低", Trace = [new(0,"fps","low")] };
+        store.AddFeedback(lost);
+        clock.Now = Start.AddDays(ExperienceContract.PendingDays);
+        var retained = store.LoadForStartup().Feedback.Single(x => x.Key == lost.Key);
+        Check(!retained.Due(store.Today) && retained.Note.Length == 0 && retained.Trace.Length == 0 &&
+            retained.Reference == lost.Reference, "unconfirmed submission keeps only deletion capability after retry window");
+        clock.Now = Start.AddDays(ExperienceContract.FeedbackDays);
+        Check(store.LoadForStartup().Feedback.Count == 0, "one-time receipts expire");
     }
 
     private static void Ui(string root)
@@ -370,6 +513,60 @@ internal static class ExperienceTests
         local.SavePlan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(preview.Read().Enabled && preview.Read().Secret != store.Read().Secret &&
             (string)local.SavePlan.Content == "开启本机预览", "local preview is separate from network consent");
+        DiagnosticEvent[] events = [new(25, "fps", "low"), new(15, "stale", "callback_busy"),
+            new(10, "recovered", "5_to_10s"), new(5, "history", "error")];
+        var once = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: events);
+        Check(!once.SendOnce.IsEnabled && once.Options.Children.Count == 6 && !cancelled.Read().Enabled,
+            "no preselection or implicit enrollment");
+        ((RadioButton)once.Options.Children[0]).IsChecked = true;
+        Check(once.SendOnce.IsEnabled && once.Summary.Text.Contains("低于 30 FPS") &&
+            cancelled.Read().Feedback.Count == 0, "selecting a reason is not approval");
+        once.Description.Text = "user@example.com";
+        Check(!once.SendOnce.IsEnabled && !once.WithTrace.IsEnabled, "reject contact details before sending");
+        once.Description.Text = "打开侧栏后画面卡住，几秒后恢复。";
+        RenderFeedback(once, "feedback", 566, 640);
+        Check(once.WithTrace.IsEnabled && !once.TraceLines.Text.Contains("战绩保存"), "relevant preview only");
+        once.PreviewTrace.IsExpanded = true;
+        RenderFeedback(once, "feedback-trace", 566, 748);
+        RenderFeedback(once, "feedback-trace-narrow", 340, 508);
+        once.SendOnce.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!once.SendOnce.IsEnabled && cancelled.Read().Feedback.Count == 1 && cancelled.Read().Secret == null,
+            "consent sends only a separate feedback ticket");
+        var plain = cancelled.Read().Feedback.Single();
+        Check(plain.Trace.Length == 0 && plain.Note == once.Description.Text &&
+            !Encoding.UTF8.GetString(plain.Encode()).Contains("trace"), "preview is never implicit attachment");
+        once.History.IsExpanded = true;
+        RenderFeedback(once, "feedback-narrow", 340, 480);
+        once.Forget.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(cancelled.Read().Feedback.Count == 0 && cancelled.Read().Erasures.Count == 1,
+            "withdraw an unsent feedback receipt");
+        var explicitLog = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: events);
+        ((RadioButton)explicitLog.Options.Children[0]).IsChecked = true;
+        ((RadioButton)explicitLog.Options.Children[3]).IsChecked = true;
+        explicitLog.WithTrace.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var saved = cancelled.Read().Feedback.Single();
+        Check(saved.Issue == "history" && saved.Trace.SequenceEqual(events.Skip(1)) &&
+            !cancelled.Read().Enabled, "attached exactly the new issue preview without joining");
+    }
+
+    private static void RenderFeedback(FeedbackWindow dialog, string label, int w, int h)
+    {
+        var surface = (FrameworkElement)dialog.Content;
+        surface.Measure(new Size(w,h));
+        surface.Arrange(new Rect(0,0,w,h));
+        surface.UpdateLayout();
+        bool Fits(Button b)
+        {
+            var p = b.TranslatePoint(new Point(), surface);
+            return b.ActualWidth > 0 && b.ActualHeight > 0 && p.X >= 0 && p.Y >= 0 &&
+                p.X + b.ActualWidth <= w && p.Y + b.ActualHeight <= h;
+        }
+        Check(Fits(dialog.Cancel) && (dialog.SendOnce.Visibility == Visibility.Collapsed || Fits(dialog.SendOnce)) &&
+            (dialog.WithTrace.Visibility == Visibility.Collapsed || Fits(dialog.WithTrace)) &&
+            surface.ActualWidth <= w, "offscreen " + label);
+        var output = Environment.GetEnvironmentVariable("ARKDPS_EXPERIENCE_EVIDENCE_DIR");
+        if (!string.IsNullOrWhiteSpace(output))
+            File.WriteAllBytes(Path.Combine(output, label + ".png"), Screenshot.Capture(surface));
     }
 
     private static void Render(ExperienceWindow dialog, string label, int w, int h)

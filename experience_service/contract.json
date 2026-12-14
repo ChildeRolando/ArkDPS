@@ -4,6 +4,46 @@
   "max_reports": 16,
   "pending_days": 7,
   "retention_days": 100,
+  "feedback_days": 30,
+  "diagnostics": {
+    "max_events": 24,
+    "seconds": 120,
+    "note_limit": 160,
+    "note_alphabet": "[一-鿿a-zA-Z0-9 ，。！？、；：‘’“”（）《》【】…—,.!?()_+%-]+",
+    "note_reject": "(?:[0-9][ ._-]*){5}|[a-zA-Z0-9_-]{25}|[a-zA-Z0-9_-]+\\.[a-zA-Z]{2,}|[Uu][Ii][Dd]|[编账帐]号|微信|电话|邮箱|密码|地址",
+    "events": {
+      "attempt": ["native_pc", "mumu", "unknown"],
+      "connected": ["ok"],
+      "connection_failed": ["unsupported", "timeout", "permission", "other"],
+      "observer_error": ["unsupported", "timeout", "permission", "other"],
+      "observer_ready": ["ok"],
+      "fallback": ["snapshot"],
+      "recovery": ["attempting", "recovered", "retry", "rejected"],
+      "sample": ["seen"],
+      "paused": ["user"],
+      "capture_error": ["unsupported", "timeout", "permission", "other"],
+      "capture_retry": ["unsupported", "timeout", "permission", "other"],
+      "gap": ["events"],
+      "stale": ["sample_gap", "publication_delay", "callback_busy", "native_clock_busy", "event_barrier_busy", "observer_retry", "mapping_unavailable", "autochess_scope_unverified", "lifecycle_transition", "sample_unavailable", "read_failed", "capture_retry", "other"],
+      "recovered": ["under_5s", "5_to_10s", "over_10s", "unknown"],
+      "history": ["written", "skipped", "error", "notice_failed"],
+      "fps": ["low", "mid", "high", "unknown"]
+    },
+    "related": {
+      "lag": ["fps", "stale", "recovered", "sample", "capture_retry", "capture_error", "gap", "recovery"],
+      "stalled": ["stale", "recovered", "sample", "capture_retry", "capture_error", "gap", "paused", "fallback", "observer_error", "recovery", "connected"],
+      "numbers": ["gap", "observer_ready", "observer_error", "recovery", "fallback", "sample", "paused", "capture_error", "stale", "recovered", "history"],
+      "history": ["history", "gap", "sample", "paused", "capture_error", "stale", "recovered", "fallback"],
+      "disconnect": ["attempt", "connected", "connection_failed", "observer_ready", "observer_error", "fallback", "recovery", "stale", "recovered", "capture_retry", "capture_error"],
+      "other": ["attempt", "connected", "connection_failed", "observer_ready", "observer_error", "fallback", "recovery", "sample", "paused", "capture_error", "capture_retry", "gap", "stale", "recovered", "history", "fps"]
+    }
+  },
+  "feedback": {
+    "issue": ["lag", "stalled", "numbers", "history", "disconnect", "other"],
+    "platform": ["native_pc", "mumu", "unknown"],
+    "status": ["connected", "waiting", "playing", "stale", "disconnected", "unknown"],
+    "fps": ["low", "mid", "high", "unknown"]
+  },
   "groups": {
     "connection": {
       "labels": {

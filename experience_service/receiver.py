@@ -1,8 +1,10 @@
 """Small loopback receiver for use behind a TLS reverse proxy. No query API."""
 import sqlite3
+from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from time import monotonic
 
-from .store import FORGET, REPORTS, RULES, Rejected, database, expire, ingest, today
+from .store import FEEDBACK, FORGET, REPORTS, RULES, Rejected, database, expire, ingest, today
 
 
 class Receiver(BaseHTTPRequestHandler):
@@ -15,8 +17,10 @@ class Receiver(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path not in (REPORTS, FORGET):
+            if self.path not in (REPORTS, FORGET, FEEDBACK):
                 raise Rejected(404)
+            if not self.server.admit(self.path):
+                raise Rejected(429)
             if (self.headers.get_content_type() != 'application/json'
                     or self.headers.get('Content-Encoding') or self.headers.get('Transfer-Encoding')):
                 raise Rejected(415)
@@ -42,11 +46,33 @@ class Receiver(BaseHTTPRequestHandler):
 
 
 class LocalServer(HTTPServer):
+    request_queue_size = 48
+    cleaned = None
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # No IP, cookie, or forwarded header is needed. Revocation requests
+        # have an independent budget so busy clients cannot block deletions.
+        self.buckets = {REPORTS: deque(maxlen=48), FEEDBACK: deque(maxlen=12), FORGET: deque(maxlen=24)}
+
+    def admit(self, path, *, at=None):
+        now = monotonic() if at is None else at
+        bucket = self.buckets[path]
+        if len(bucket) == bucket.maxlen and now - bucket[0] < 1:
+            return False
+        bucket.append(now)
+        return True
+
     def service_actions(self):
         if self.cleaned != today():
-            with self.db:
-                expire(self.db, today())
-            self.cleaned = today()
+            day = today()
+            try:
+                with self.db:
+                    expire(self.db, day)
+                self.cleaned = day
+            except sqlite3.OperationalError:
+                # Retry on the next tick if a private export briefly holds the database.
+                return
 
     def handle_error(self, request, client_address):
         # Handler errors can contain network identifiers.
@@ -56,7 +82,6 @@ class LocalServer(HTTPServer):
 def serve(path, port):
     with database(path) as db, LocalServer(('127.0.0.1', port), Receiver) as server:
         server.db = db
-        server.cleaned = None
         server.service_actions()
         print(f'Listening on loopback port {server.server_port}', flush=True)
         server.serve_forever()

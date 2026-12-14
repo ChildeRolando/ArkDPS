@@ -55,7 +55,7 @@ def fixture(folder):
 
 def main():
     dll = ROOT / 'desktop/ArkDPS.Desktop.Tests/bin/Release/net10.0-windows/ArkDPS.Desktop.Tests.dll'
-    seen = []
+    seen, details = [], False
     with tempfile.TemporaryDirectory(prefix='ArkDPS-synthetic-') as folder:
         fixture(Path(folder))
         with database(Path(folder) / 'test.sqlite') as db, LocalServer(('127.0.0.1', 0), Receiver) as server:
@@ -68,6 +68,13 @@ def main():
                             break
                         server.handle_request()
                         size = db.execute('SELECT count(*) FROM reports').fetchone()[0]
+                        record = db.execute('SELECT note, trace FROM feedback_details').fetchone()
+                        if record and not details:
+                            events = json.loads(record[1])
+                            if (record[0] != '打开侧栏时帧率下降' or not any(e['event'] == 'stale' for e in events)
+                                    or 'private-player' in record[1] or 'utc' in record[1]):
+                                raise RuntimeError('Unexpected feedback details')
+                            details = True
                         if size and not seen:
                             row = db.execute('SELECT counts_json FROM reports').fetchone()[0]
                             counts = json.loads(row)
@@ -76,15 +83,16 @@ def main():
                             if any(counts.get(k) != v for k, v in expected.items()) or 'private-player' in row:
                                 raise RuntimeError('Unexpected summary')
                             seen.append(size)
-                        if db.execute('SELECT count(*) FROM forgotten').fetchone()[0]:
+                        if db.execute('SELECT count(*) FROM forgotten').fetchone()[0] == 2:
                             seen.append(size)
                             break
-                    if client.wait(timeout=10) or seen != [1, 0]:
+                    if (client.wait(timeout=10) or seen != [1, 0] or not details or record
+                            or db.execute('SELECT count(*) FROM feedback').fetchone()[0]):
                         raise RuntimeError(f'Unexpected row counts {seen}')
                 finally:
                     if client.poll() is None:
                         client.terminate()
-            print('PASS_LOOPBACK aggregate inserted once, removed with client erasure capability')
+            print('PASS_LOOPBACK report and diagnostic feedback received and independently erased')
 
 
 if __name__ == '__main__':

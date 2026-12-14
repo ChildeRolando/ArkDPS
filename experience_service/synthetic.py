@@ -4,7 +4,7 @@ import hashlib
 import json
 import random
 
-from .store import ingest, REPORTS, RULES
+from .store import FEEDBACK, ingest, REPORTS, RULES
 
 
 def populate(db, end):
@@ -20,7 +20,7 @@ def populate(db, end):
             if age > initial or (age != initial and rng.random() > .48):
                 continue
             pc = i % 4 != 0
-            current = age < 13 - i % 8
+            current = age < 19 - i % 10 and i >= 18
             success = rng.random() < (.95 if current else .85)
             games = rng.randint(1, 5) if success else 0
             gap = int(games > 0 and rng.random() < (.26 if current else .04))
@@ -39,6 +39,7 @@ def populate(db, end):
                 labels['connect_time'] = 'under_5s' if i % 3 else '5_to_29s'
             counts = dict(worker_started=1, worker_stopped=1, connection_attempt=1,
                           connected=int(success), connection_failed=int(not success),
+                          sample_seen=int(success),
                           history_saved=games, history_reviewed=games, event_finished=games,
                           coverage_incomplete=gap, coverage_complete=games - gap, check_ok=int(checks),
                           stale=stale, recovered=int(stale and rng.random() < .9), check_failed=int(not checks),
@@ -62,3 +63,10 @@ def populate(db, end):
                           counts={k: v for k, v in counts.items() if v})
             payload = dict(schema=RULES['schema'], experience_id=identifier(i), reports=[report])
             ingest(db, REPORTS, json.dumps(payload).encode(), now=day)
+    for i in range(90):
+        feedback = dict(schema=RULES['schema'], ticket=identifier(('feedback', i)),
+                        day=(end - timedelta(days=i % 7)).isoformat(), version='1.0.0-rc.61',
+                        issue=('lag', 'numbers', 'disconnect', 'stalled', 'lag', 'history')[i % 6],
+                        platform='native_pc' if i % 4 else 'mumu',
+                        status='stale' if i % 5 == 0 else 'playing', fps='low' if i % 7 < 3 else 'high')
+        ingest(db, FEEDBACK, json.dumps(feedback).encode(), now=end)

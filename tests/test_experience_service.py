@@ -162,7 +162,7 @@ def test_unique_subjects_and_mature_cohorts(db):
         ingest(db, REPORTS, payload(report(report_id='2'*32, entry='returning'),
                                     report(report_id='3'*32, entry='returning'), subject=subject), now=NOW)
     result = summarize(db, now=NOW)
-    assert result['retention'] == {'1': [0, 10], '7': [6, 10], '30': None, '90': None}
+    assert result['retention'] == {'1': [0, 10], '3': [0, 10], '7': [6, 10], '14': None, '30': None, '90': None}
     assert result['activity'] == [10, 10, 10]
     assert result['recent']['values']['reports'] == 36
     assert 'history_saved' not in result['recent']['values']
