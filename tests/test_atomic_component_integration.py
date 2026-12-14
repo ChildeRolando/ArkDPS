@@ -26,6 +26,35 @@ def reports():
     return json.loads(result.stdout)
 
 
+def test_component_budget_uses_exact_wire_bytes_at_the_limit_and_between_frames():
+    # Use Node's encoder as an independent oracle, including JSON escapes,
+    # lone surrogates and true pairs. Early acceptance is safe only for one frame.
+    script = r"""
+const vm = require('node:vm'), assert = require('node:assert/strict');
+const {harness} = require('./tests/event_probe_atomic_ledger_fixture.js');
+const {f} = harness({main:true});
+const budget = vm.runInContext('atomicComponentBudgetAfter', f.context);
+const cap = 2 * 1024 * 1024;
+for (const prefix of ['a', '中', '😀', '\ud800', '\udfff', '"\n\\', '中'.repeat(2048)]) {
+  const base = Buffer.byteLength(JSON.stringify({prefix, tail:''}));
+  for (const delta of [-1, 0, 1]) {
+    const fact = {prefix, tail:'a'.repeat(cap - 2 - base + delta)};
+    const wire = Buffer.byteLength(JSON.stringify([fact]));
+    assert.equal(wire, cap + delta);
+    assert.equal(budget(fact, 2, true), wire);
+    assert.equal(budget(fact, 2, false), wire);
+  }
+  const small = {prefix}, first = budget(small, 2, false);
+  assert.equal(first, Buffer.byteLength(JSON.stringify([small])));
+  assert.ok(budget(small, 2, true) >= first && budget(small, 2, true) <= cap);
+  const rest = 'x'.repeat(cap - first - 3);
+  assert.equal(budget(rest, first + 1, false), cap);
+  assert.equal(budget(rest + 'x', first + 1, false), cap + 1);
+}
+"""
+    subprocess.run(['node', '-e', script], cwd=ROOT, timeout=60, check=True)
+
+
 def root_lane(result):
     return result['rows'][ROOT_CID]['settled_damage']
 

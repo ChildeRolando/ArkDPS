@@ -526,21 +526,29 @@ const probeAdapter={
   if(!view)return null;
   return this.decodeBuffIdentity(buff,view);
  },
- decodeBuffIdentity(buff,view,leaf=false){
-  const address=at=>leaf?view.getBigUint64(at,true):'0x'+view.getBigUint64(at,true).toString(16);
-  // Only a window with a child can compare the key or publish a layer.
-  // A leaf still requires a successful, non-empty UTF-16 read this entry.
+ decodeBuffIdentity(buff,view){
+  const address=at=>'0x'+view.getBigUint64(at,true).toString(16);
   let key='';
-  if(!leaf)for(let i=112;i<view.byteLength;i+=2)key+=String.fromCharCode(view.getUint16(i,true));
+  for(let i=112;i<view.byteLength;i+=2)key+=String.fromCharCode(view.getUint16(i,true));
   const actor=address(16);
-  const missing=actor===(leaf?0n:'0x0');
-  return {buff:leaf?buff:buff.toString(),buffClass:address(8),buffUid:view.getUint32(80,true),
+  const missing=actor==='0x0';
+  return {buff:buff.toString(),buffClass:address(8),buffUid:view.getUint32(80,true),
    buffKey:key,buffSource:actor,blackboard:address(24),hasShield:view.getUint8(108),
    source:address(40),sourceClass:address(48),sourceUid:view.getUint32(88,true),
    target:address(56),targetClass:address(64),targetUid:view.getUint32(92,true),
    targetType:view.getInt32(96,true),type:view.getInt32(100,true),cancel:view.getInt32(104,true),
    amount:Number(view.getBigInt64(72,true))/4294967296,
    buffSourceClass:missing?null:address(32),buffSourceUid:missing?null:view.getUint32(84,true)};
+ },
+ buffLeafIdentityValid(scope,view,units,missing){
+  // No object with escaped address strings or copied key. The signed Q32
+  // field is always finite; its exact integer sign is sufficient here.
+  return view.getInt32(104,true)===0&&view.getBigInt64(72,true)>0n&&
+   atomicShieldBuffFields(true,units,view.getBigUint64(8,true)!==0n,view.getUint32(80,true),view.getUint8(108),
+    missing,missing||view.getBigUint64(32,true)!==0n,view.getUint32(84,true))&&
+   atomicShieldModifierFields(scope,true,view.getBigUint64(40,true),view.getBigUint64(48,true),
+    view.getUint32(88,true),view.getBigUint64(56,true),view.getBigUint64(64,true),view.getUint32(92,true),
+    view.getInt32(96,true),view.getInt32(100,true));
  },
  buffLeafMode(mode){
   return typeof __arkdpsReplayActive==='function'&&!__arkdpsReplayActive()&&__nativeReplayHealthy()===true&&

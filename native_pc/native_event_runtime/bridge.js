@@ -254,7 +254,7 @@ function __arkdpsSealedProvider(){
  if(__arkdpsProviderExtensible(bundle)||__arkdpsProviderPrototype(bundle)!==null)__arkdpsBridgeStructuralFailure('native owned provider bundle has mutable structure');
  const required=['__nativeOwnedLease','__nativeOwnedRead','__nativeOwnedScalar','__nativeOwnedStatus','__nativeOwnedPoint'];
  const optional=['__nativeOwnedHpObservation','__nativeOwnedConsumeHpFailure','__nativeOwnedGraphReadBatch','__nativeOwnedGraphCheck','__nativeOwnedGraphFailure','__nativeOwnedGroupStatus'];
- optional.push('__nativeOwnedClockPair','__nativeOwnedBuffIdentity','__nativeOwnedUtf16','__nativeOwnedSourceReference');
+ optional.push('__nativeOwnedClockPair','__nativeOwnedBuffIdentity','__nativeOwnedUtf16','__nativeOwnedSourceReference','__nativeOwnedEntityCid','__nativeOwnedModifierFacts');
  for(const key of keys){
   if(typeof key!=='string'||(key!=='version'&&key!=='__nativeOwnedNumericAddress'&&key!=='__nativeOwnedGraphTypedPackets'&&key!=='__nativeOwnedHpTypedPackets'&&!required.includes(key)&&!optional.includes(key)))__arkdpsBridgeStructuralFailure('unexpected native owned provider member');
   const descriptor=__arkdpsProviderDescriptor(bundle,key);
@@ -351,6 +351,46 @@ function __arkdpsOwnedIdentityPoint(entity){
     replay.role!=='body'||replay.checkpoint!==0||replay.fieldId!==null||
     replay.unreadable||replay.structuralFailed||replay.recordFailure||!(entity instanceof NativePointer))return null;
  return replay.identityPoint??=Object.freeze({});
+}
+function __arkdpsOwnedEntityCid(entity){
+ const replay=__arkdpsReplay;
+ if(!replay?.native||replay.native!==__arkdpsSealedNativeProvider||
+    typeof replay.native.__nativeOwnedEntityCid!=='function'||replay.fieldId!==null||
+    (replay.checkpoint===0?replay.role!=='body':replay.role!=='parent.body')||
+    replay.unreadable||replay.structuralFailed||replay.recordFailure||!(entity instanceof NativePointer)||
+    typeof entity.value!=='bigint'||entity.value<=0n||entity.value>9007199254740991n)return null;
+ let cid;
+ try{cid=replay.native.__nativeOwnedEntityCid(replay.checkpoint,Number(entity.value));}
+ catch(error){__arkdpsNativeProviderFailure(error);}
+ if(cid!==null&&(typeof cid!=='string'||!cid.length||cid.length>200))__arkdpsReplayGap('invalid native entity CID');
+ return cid;
+}
+// Only successful, fully determined primitive reads can share a replay
+// result. One immutable record, automatic role and exact checkpoint at a
+// time. The reducer still checks each identity, amount and rejection rule.
+function __arkdpsOwnedModifierFacts(m,s,t){
+ const r=__arkdpsReplay;
+ if(!r?.native||r.native!==__arkdpsSealedNativeProvider||
+    typeof r.native.__nativeOwnedModifierFacts!=='function'||r.fieldId!==null||
+    (r.checkpoint===0?r.role!=='body':r.role!=='parent.body')||r.unreadable||r.structuralFailed||r.recordFailure||
+    !(m instanceof NativePointer)||!(t instanceof NativePointer)||
+    (s!==null&&!(s instanceof NativePointer))||typeof m.value!=='bigint'||m.value<=0n||m.value>9007199254740991n)return null;
+ // Never use a pointer from an unrelated target or a different invocation.
+ let row=r.modifierFacts;
+ if(!row||row.m!==m.value||row.cp!==r.checkpoint){
+  let bytes;
+  try{bytes=r.native.__nativeOwnedModifierFacts(r.checkpoint,Number(m.value));}
+  catch(error){__arkdpsNativeProviderFailure(error);}
+  if(bytes===null)return null;
+  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==56)__arkdpsReplayGap('invalid Modifier facts');
+  const v=new DataView(bytes);
+  if(v.getUint32(52,true)!==1)__arkdpsReplayGap('invalid Modifier fact version');
+  row=r.modifierFacts=Object.freeze({cp:r.checkpoint,m:m.value,source:v.getBigUint64(0,true),target:v.getBigUint64(8,true),
+   sourceClass:v.getBigUint64(16,true),targetClass:v.getBigUint64(24,true),
+   sourceUid:v.getUint32(32,true),targetUid:v.getUint32(36,true),
+   targetType:v.getInt32(40,true),type:v.getInt32(44,true),cancel:v.getInt32(48,true)});
+ }
+ return row.target===t.value&&(s===null||row.source===s.value)?row:null;
 }
 function __arkdpsCapturedAssignable(base,klass){
  if(__arkdpsReplay===null)throw new Error('captured ancestry outside replay');

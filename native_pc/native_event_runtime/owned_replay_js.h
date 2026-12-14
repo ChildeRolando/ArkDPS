@@ -458,6 +458,70 @@ inline JSValue owned_utf16(JSContext* c,const std::byte* bytes,std::int32_t coun
     }
     return allocated(c,JS_NewStringLen(c,encoded.data(),cursor),ConversionOperation::observation_string);
 }
+// Fuse the three successful immutable CID reads. Use the same role,
+// checkpoint, automatic field resolution and UTF-16 decoder as the scalar
+// bridge. Any missing or ambiguous byte goes back to the ordered slow path,
+// which owns the first fault. Do not look up any live address here.
+inline JSValue entity_cid(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& owner=binding();
+    if(count!=2 || !owner.active || !owner.roles || owner.concurrent || owner.vm_failure
+       || owner.js_exception || owner.error!=capture::Error::ok)return JS_NULL;
+    double cp=0,entity=0;
+    if(!number(c,args[0],cp,0,UINT32_MAX) || !number(c,args[1],entity,1,9007199254740991.0-0x148))
+        return owner.js_exception ? JS_EXCEPTION : JS_NULL;
+    const auto checkpoint=static_cast<std::uint32_t>(cp);
+    const auto id=owner.role_index.find(*owner.roles,checkpoint?"parent.body":"body");
+    if(!id)return JS_NULL;
+    const auto fetch=[&](std::uintptr_t at,unsigned size) -> const std::byte* {
+        const auto data=owner.view.read(id,checkpoint,std::nullopt,at,size);
+        return data.error==capture::Error::ok ? data.data : nullptr;
+    };
+    const auto pointer=fetch(static_cast<std::uintptr_t>(entity)+0x148,8);
+    if(!pointer)return JS_NULL;
+    std::uintptr_t text=0;
+    std::memcpy(&text,pointer,8);
+    if(!text || text>9007199254740991ULL-0x14)return JS_NULL;
+    const auto length=fetch(text+0x10,4);
+    if(!length)return JS_NULL;
+    std::int32_t units=0;
+    std::memcpy(&units,length,4);
+    if(units<1 || units>200 || static_cast<unsigned>(units)>capture::max_string_units)return JS_NULL;
+    const auto bytes=fetch(text+0x14,2*units);
+    return bytes ? owned_utf16(c,bytes,units) : JS_NULL;
+}
+// Request only primitive copies. Never interpret a damage type, participant
+// or actor here. A miss cannot hide the original reducer's first bad read.
+inline JSValue modifier_facts(JSContext* c,JSValueConst,int count,JSValueConst* args) {
+    auto& owner=binding();
+    if(count!=2 || !owner.active || !owner.roles || owner.concurrent || owner.vm_failure
+       || owner.js_exception || owner.error!=capture::Error::ok)return JS_NULL;
+    double cp=0,modifier=0;
+    if(!number(c,args[0],cp,0,UINT32_MAX) || !number(c,args[1],modifier,1,9007199254740991.0))
+        return owner.js_exception ? JS_EXCEPTION : JS_NULL;
+    const auto checkpoint=static_cast<std::uint32_t>(cp);
+    const auto id=owner.role_index.find(*owner.roles,checkpoint?"parent.body":"body");
+    if(!id)return JS_NULL;
+    // Little-endian v1: source, target, their classes and UIDs, then
+    // target type, modifier type, cancel flag and a 32-bit version tag.
+    std::array<std::uint8_t,56> packet{};
+    const auto field=[&](unsigned pos,std::uintptr_t at,unsigned offset,unsigned n) {
+        if(!at || at>UINTPTR_MAX-offset)return false;
+        const auto data=owner.view.read(id,checkpoint,std::nullopt,at+offset,n);
+        if(data.error!=capture::Error::ok || !data.data)return false;
+        std::memcpy(packet.data()+pos,data.data,n);
+        return true;
+    };
+    const auto m=static_cast<std::uintptr_t>(modifier);
+    std::uintptr_t source=0,target=0;
+    if(!field(0,m,0,8) || !field(8,m,0x10,8))return JS_NULL;
+    std::memcpy(&source,packet.data(),8);
+    std::memcpy(&target,packet.data()+8,8);
+    if(!field(16,source,0,8) || !field(24,target,0,8)
+       || !field(32,source,0x18,4) || !field(36,target,0x18,4)
+       || !field(40,m,0x60,4) || !field(44,m,0x68,4) || !field(48,m,0x70,4))return JS_NULL;
+    packet[52]=1;
+    return allocated(c,JS_NewArrayBufferCopy(c,packet.data(),packet.size()),ConversionOperation::bytes_copy);
+}
 inline JSValue observation_string(JSContext* c,const std::byte* bytes) {
     std::int32_t count=0;std::memcpy(&count,bytes+8,4);
     return owned_utf16(c,bytes+12,count);
@@ -784,8 +848,8 @@ inline void install(JSContext* c,void(*poison)() noexcept,bool sealed=true,bool 
     struct Entry{const char* name;JSCFunction* function;int arguments;};
     const Entry entries[]{
         {"__nativeOwnedSourceReference",source_reference,2},
-        {"__nativeOwnedBuffIdentity",buff_identity,2},
-        {"__nativeOwnedUtf16",utf16,5},
+        {"__nativeOwnedBuffIdentity",buff_identity,2},{"__nativeOwnedModifierFacts",modifier_facts,2},
+        {"__nativeOwnedUtf16",utf16,5},{"__nativeOwnedEntityCid",entity_cid,2},
         {"__nativeOwnedRead",bytes,5},{"__nativeOwnedScalar",scalar,5},{"__nativeOwnedStatus",status,0},
         {"__nativeOwnedPoint",point,2},{"__nativeOwnedGroupStatus",group_status,2},{"__nativeOwnedLease",lease,1},
         {"__nativeOwnedClockPair",clock_pair,2},

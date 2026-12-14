@@ -69,6 +69,103 @@ static void witness(Snapshot& snapshot,unsigned role,unsigned id,std::uintptr_t 
  snapshot.segments[snapshot.segment_count++]={address,static_cast<std::uint16_t>(id),static_cast<std::uint16_t>(role),offset,size,0,3};
  auto& state=snapshot.fields[snapshot.field_count++];state={};state.id=id;state.role=role;state.error=Error::ok;state.checkpoint=3;state.segment_begin=first;state.segment_end=first+1;state.final_segment=first;state.attempted_address=address;state.attempted_size=size;
 }
+// Exercise the sealed provider alone on private captures. A miss leaves
+// status untouched for the ordinary ordered reducer to classify.
+template<typename Check>
+static void verify_entity_names(Memory& memory,Check evaluate) {
+ const std::vector<std::string> roles{"body","parent.body"};
+ const auto text=reinterpret_cast<std::uintptr_t>(memory.string.data());
+ auto snapshot=std::make_unique<Snapshot>();
+ for(unsigned cp:{0u,3u}) {
+  const unsigned role=cp?2:1;
+  const std::string query="__nativeOwnedProvider.__nativeOwnedEntityCid("+std::to_string(cp)+","+
+    std::to_string(memory.root())+")";
+  const auto open=[&](bool concurrent=false) {
+   poisoned=false;
+   assert(owned::begin(snapshot->segments.data(),snapshot->segment_count,snapshot->fields.data(),
+     snapshot->field_count,snapshot->bytes.data(),snapshot->byte_count,roles,17,Error::ok,concurrent)==Error::ok);
+  };
+  const auto check=[&](bool valid,bool concurrent=false) {
+   open(concurrent);
+   if(valid)evaluate("(()=>{const s="+query+";return s.length===9&&[65,0,0x4e2d,0xd800,66,0xdfff,67,"
+     "0xd83d,0xde00].every((v,i)=>s.charCodeAt(i)===v)})()");
+   else evaluate(query+"===null");
+   assert(!poisoned&&owned::binding().error==Error::ok);
+   owned::end();
+   evaluate(query+"===null");
+  };
+  const auto add=[&](unsigned id,std::uintptr_t address,const void* value,unsigned size) {
+   witness(*snapshot,role,id,address,value,size);
+   snapshot->segments[snapshot->segment_count-1].checkpoint=cp;
+   snapshot->fields[snapshot->field_count-1].checkpoint=cp;
+  };
+  for(std::int32_t length:{-1,0,9,10,201}) {
+   snapshot->segment_count=snapshot->field_count=snapshot->byte_count=0;
+   add(111,memory.root()+0x148,&text,8);
+   add(112,text+0x10,&length,4);
+   check(false);
+   add(113,text+0x14,memory.string.data()+20,18);
+   check(length==9);
+   check(false,true);
+   if(length==9){
+    std::uint16_t other[9]={0x0047};
+    add(114,text+0x14,other,sizeof other);
+    check(false);
+   }
+  }
+ }
+}
+template<typename Check>
+static void verify_modifier_fields(Check evaluate) {
+ const std::vector<std::string> roles{"body","parent.body"};
+ auto snapshot=std::make_unique<Snapshot>();
+ // Pure labels, deliberately not backed by real objects. If a field is not
+ // witnessed, the provider must leave it missing for the scalar route.
+ constexpr std::uintptr_t m=0x10000, s=0x20000, t=0x30000;
+ struct Part {std::uintptr_t at;std::uint64_t value;unsigned width;};
+ const Part parts[]={{m,s,8},{m+0x10,t,8},{s,0x1234,8},{t,0x2345,8},
+                     {s+0x18,UINT32_MAX,4},{t+0x18,0,4},{m+0x60,0,4},
+                     {m+0x68,2,4},{m+0x70,UINT32_MAX,4}};
+ for(unsigned cp:{0u,3u}) {
+  const auto role=cp?2u:1u;
+  const auto query="__nativeOwnedProvider.__nativeOwnedModifierFacts("+std::to_string(cp)+",65536)";
+  auto set=[&](int omit,bool conflict=false) {
+   snapshot->segment_count=snapshot->field_count=snapshot->byte_count=0;
+   auto add=[&](unsigned id,const Part& p) {
+    witness(*snapshot,role,id,p.at,&p.value,p.width);
+    snapshot->segments[snapshot->segment_count-1].checkpoint=cp;
+    snapshot->fields[snapshot->field_count-1].checkpoint=cp;
+   };
+   for(int i=0;i<9;++i)if(i!=omit)add(201+i,parts[i]);
+   if(conflict)add(220,{s+0x18,9,4});
+  };
+  const auto check=[&](bool valid,bool concurrent=false) {
+   poisoned=false;
+   assert(owned::begin(snapshot->segments.data(),snapshot->segment_count,snapshot->fields.data(),
+     snapshot->field_count,snapshot->bytes.data(),snapshot->byte_count,roles,17,Error::ok,concurrent)==Error::ok);
+   if(valid)evaluate("(()=>{const v=new DataView("+query+");return v.byteLength===56&&"
+     "v.getBigUint64(0,true)===0x20000n&&v.getBigUint64(8,true)===0x30000n&&"
+     "v.getBigUint64(16,true)===0x1234n&&v.getBigUint64(24,true)===0x2345n&&"
+     "v.getUint32(32,true)===4294967295&&v.getUint32(36,true)===0&&v.getInt32(40,true)===0&&"
+     "v.getInt32(44,true)===2&&v.getInt32(48,true)===-1&&v.getUint32(52,true)===1})()");
+   else evaluate(query+"===null");
+   evaluate("__nativeOwnedProvider.__nativeOwnedModifierFacts(7,65536)===null");
+   assert(!poisoned&&owned::binding().error==Error::ok);
+   owned::end();
+   evaluate(query+"===null");
+  };
+  set(-1);check(true);check(false,true);
+  for(int i=0;i<9;++i){set(i);check(false);}
+  set(-1,true);check(false);
+  set(-1);
+  for(unsigned i=0;i<snapshot->field_count;++i) {
+   snapshot->fields[i].role=3-role;
+   snapshot->segments[i].role=3-role;
+  }
+  check(false);
+ }
+}
+
 int main(){
  auto* runtime=JS_NewRuntime();auto* c=JS_NewContext(runtime);owned::install(c,[]()noexcept{poisoned=true;});Memory memory;memory.initialize();auto code=plan(memory);CaptureConfigurations config;config.intern(code);assert(code.hp_observations_ready);
  // Engine and harness select exactly the same finite fallback reason.
@@ -105,6 +202,8 @@ int main(){
  begin(code,config,memory,*snapshot);owned::end();
  evaluate("__nativeOwnedProvider.__nativeOwnedUtf16("+text_args+")===undefined");
  assert(poisoned);
+ verify_entity_names(memory,evaluate);
+ verify_modifier_fields(evaluate);
  // Prepared adoption reuses the exact native-issued identity without re-reading.
  begin(code,config,memory,*snapshot);packet=owned::prepare_hp_observation(c);assert(JS_IsObject(packet)&&!poisoned);
  JSValue adoptedArgs[]{JS_NewBigUint64(c,0x9000),JS_NewBigUint64(c,memory.root()),JS_DupValue(c,packet)};

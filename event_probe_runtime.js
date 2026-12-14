@@ -2647,7 +2647,7 @@ function entityReadSlot(p){
 function readEntityCid(p){
  const slot=entityReadSlot(p);
  if(slot?.cid)return slot.cid;
- const cid=str(p.add(0x148).readPointer());
+ const cid=(typeof __arkdpsOwnedEntityCid==='function'?__arkdpsOwnedEntityCid(p):null)??str(p.add(0x148).readPointer());
  if(slot&&cid)slot.cid=cid;
  return cid;
 }
@@ -2769,9 +2769,11 @@ function readSettlementDomain(target,modifier,when){
  if(!enemyDamageReady)return {kind:'disabled'};
  const point={kind:'unknown',target,modifier,when};
  try{
-  point.type=modifier.add(0x68).readS32();point.targetType=modifier.add(0x60).readS32();
+  const raw=typeof __arkdpsOwnedModifierFacts==='function'?__arkdpsOwnedModifierFacts(modifier,null,target):null;
+  point.type=raw?raw.type:modifier.add(0x68).readS32();point.targetType=raw?raw.targetType:modifier.add(0x60).readS32();
   if(!target||target.isNull())return point;
-  point.id=targetKey(target);point.klass=target.readPointer();point.uid=target.add(0x18).readU32();
+  point.id=targetKey(target);point.klass=raw?ptr(raw.targetClass):target.readPointer();
+  point.uid=raw?raw.targetUid:target.add(0x18).readU32();
   if(!point.id||point.klass.isNull()||!Number.isInteger(point.uid)||point.uid<0||point.uid>0xffffffff||
      !enemyEntryConfig?.assignable(enemyEntryConfig.bObject,point.klass))return point;
   if(point.id.startsWith('enemy_')||point.id.startsWith('trap_'))point.kind='potential';
@@ -2951,18 +2953,20 @@ function captureSettlementAnchor(scope,type){
 function stableSettlementAnchor(scope,when,requireActor=true){
  const a=scope.settlementAnchor;
  try{return captureInvocationRead(scope,()=>{
+  const raw=a?.source&&typeof __arkdpsOwnedModifierFacts==='function'?__arkdpsOwnedModifierFacts(scope.mod,a.source,a.target):null;
   return !!a&&scope.tracksModifier&&!scope.mitigationModifierReused&&
    sameMitigationTime(scope.when,when)&&sameMitigationTime(a.when,when)&&
    damageModifier(scope.tid,scope.mod)===scope&&scope.mod.equals(a.modifier)&&
    (!requireActor||Number.isSafeInteger(a.sourceCharacterUid)&&a.sourceCharacterUid>0)&&a.sourceUid>0&&a.targetUid>0&&
    scope.source===a.sourceId&&scope.sourceCharacterUid===a.sourceCharacterUid&&
-   scope.nativeModifierSource.equals(a.source)&&scope.mod.readPointer().equals(a.source)&&
-   a.source.readPointer().equals(a.sourceClass)&&a.source.add(0x18).readU32()===a.sourceUid&&
+   scope.nativeModifierSource.equals(a.source)&&
+   (raw?raw.sourceClass===a.sourceClass.value&&raw.sourceUid===a.sourceUid:
+    scope.mod.readPointer().equals(a.source)&&a.source.readPointer().equals(a.sourceClass)&&a.source.add(0x18).readU32()===a.sourceUid)&&
    entityId(a.source)===a.sourceId&&sourceCharacterUid(a.source,a.sourceId)===a.sourceCharacterUid&&
-   scope.target.equals(a.target)&&scope.mod.add(0x10).readPointer().equals(a.target)&&
-   a.target.readPointer().equals(a.targetClass)&&targetKey(a.target)===a.targetId&&
-   damageTargetUid(a.target)===a.targetUid&&scope.settlementTargetUid===a.targetUid&&
-   scope.mod.add(0x60).readS32()===0&&scope.mod.add(0x68).readS32()===a.type&&!!a.identity&&
+   scope.target.equals(a.target)&&(raw?raw.targetClass===a.targetClass.value:
+    scope.mod.add(0x10).readPointer().equals(a.target)&&a.target.readPointer().equals(a.targetClass))&&targetKey(a.target)===a.targetId&&
+   damageTargetUid(a.target,raw)===a.targetUid&&scope.settlementTargetUid===a.targetUid&&
+   (raw?raw.targetType===0&&raw.type===a.type:scope.mod.add(0x60).readS32()===0&&scope.mod.add(0x68).readS32()===a.type)&&!!a.identity&&
    a.identity.target===a.targetId&&a.identity.target_uid===String(a.targetUid)&&
    a.identity.target_instance===a.target.toString();
  });}catch(e){return false;}
@@ -3289,23 +3293,31 @@ function atomicShieldCheckIdentity(call,value,nullSource){
  if(!atomicShieldIdentityValid(call,value,nullSource))throw new Error('shield identity changed');
  return value;
 }
-function atomicShieldIdentityValid(call,value,nullSource,leafKeyUnits=undefined){
- const scope=call.shieldScope,a=scope?.settlementAnchor;
- const leaf=leafKeyUnits!==undefined,zero=leaf?0n:'0x0';
- const units=leaf?leafKeyUnits:value.buffKey?.length;
- const address=p=>leaf?p?.value:p?.toString();
- if(value.buffClass===zero||!value.buffUid||!units||units>200||
-    !(value.hasShield===1||call.shieldCopyContext===true&&value.hasShield===0)||
-    (!leaf&&value.blackboard!==call.bb.toString())||!nullSource&&(!value.buffSourceUid||value.buffSourceClass===zero)||
-    !value.sourceUid||!value.targetUid||value.sourceClass===zero||value.targetClass===zero||
-    value.source!==address(scope?.nativeModifierSource)||value.target!==address(scope?.target)||
-    value.targetUid!==scope?.settlementTargetUid||value.targetType!==0||![1,2,3,5].includes(value.type)||
-    !(value.cancel===0||value.cancel===3||call.shieldCopyContext===true&&value.cancel===4)||
-    !Number.isFinite(value.amount)||value.amount<0||
-    a&&(value.sourceUid!==a.sourceUid||value.targetUid!==a.targetUid||value.type!==a.type||
-        value.sourceClass!==address(a.sourceClass)||value.targetClass!==address(a.targetClass)))
-  return false;
- return true;
+// A closed leaf and a full window enforce the same identity rules. Only
+// a closed leaf can keep the addresses wide without formatting strings.
+function atomicShieldBuffFields(copy,units,validClass,uid,hasShield,missing,validActor,actorUid){
+ return !!(validClass&&uid&&units&&units<=200&&(hasShield===1||copy&&hasShield===0)&&
+           (missing||validActor&&actorUid));
+}
+function atomicShieldModifierFields(scope,leaf,source,sourceClass,sourceUid,target,targetClass,targetUid,targetType,type){
+ const anchor=scope?.settlementAnchor,zero=leaf?0n:'0x0';
+ if(!sourceUid||!targetUid||sourceClass===zero||targetClass===zero||targetType!==0||
+    (type!==1&&type!==2&&type!==3&&type!==5)||targetUid!==scope?.settlementTargetUid||
+    source!==(leaf?scope?.nativeModifierSource?.value:scope?.nativeModifierSource?.toString())||
+    target!==(leaf?scope?.target?.value:scope?.target?.toString()))return false;
+ return !anchor||(sourceUid===anchor.sourceUid&&targetUid===anchor.targetUid&&type===anchor.type&&
+    sourceClass===(leaf?anchor.sourceClass?.value:anchor.sourceClass?.toString())&&
+    targetClass===(leaf?anchor.targetClass?.value:anchor.targetClass?.toString()));
+}
+function atomicShieldIdentityValid(call,value,nullSource){
+ const copy=call.shieldCopyContext===true;
+ return atomicShieldBuffFields(copy,value.buffKey?.length,value.buffClass!=='0x0',value.buffUid,
+    value.hasShield,nullSource,value.buffSourceClass!=='0x0',value.buffSourceUid)&&
+    value.blackboard===call.bb.toString()&&
+    (value.cancel===0||value.cancel===3||copy&&value.cancel===4)&&
+    Number.isFinite(value.amount)&&value.amount>=0&&
+    atomicShieldModifierFields(call.shieldScope,false,value.source,value.sourceClass,value.sourceUid,
+                               value.target,value.targetClass,value.targetUid,value.targetType,value.type);
 }
 function atomicShieldComponentBegin(call,buffRef){
  if(!atomicHpMain||!call.settlementShield||call.shieldScope?.atomicFrameId===undefined)return;
@@ -3466,15 +3478,15 @@ function atomicShieldBuffLeaf(buff,modifier,tid,mode,clockAddress,clocks,identit
     !atomicTransactions.get(atomicTxKey(scope.when,tid))?.frames.has(scope.atomicFrameId))return false;
  const packet=new DataView(identity),units=packet.getUint32(4,true);
  if(packet.getUint32(0,true)!==1||112+units*2!==packet.byteLength)return false;
- const before=probeAdapter.decodeBuffIdentity(buff,packet,true);
- if(before.cancel!==0||!(before.amount>0))return false;
- // Both blackboard lookups resolve the same unambiguous body field.
- if(!atomicShieldIdentityValid({shieldScope:scope,shieldCopyContext:true},before,before.buffSource===0n,units))return false;
+ // No children or layer output. The native reader proved the complete key
+ // and blackboard reads. Keep all identifier and amount checks on this edge.
+ const missing=packet.getBigUint64(16,true)===0n;
+ if(!probeAdapter.buffLeafIdentityValid(scope,packet,units,missing))return false;
  // An empty window leaves no stack, modifier, shield debit or child. The
  // clock already has this exact value, so neither stamp can retire a formula.
  epoch++;
  atomicShieldCopyCount('buff_windows');
- if(before.buffSourceClass===null)atomicShieldCopyCount('source_unknown');
+ if(missing)atomicShieldCopyCount('source_unknown');
  atomicShieldCopyCount('buff_windows_closed');
  return true;
 }
@@ -4024,6 +4036,14 @@ function atomicComponentUtf8Bytes(value){
  }
  return bytes;
 }
+const atomicComponentLimit=2*1024*1024;
+function atomicComponentBudgetAfter(fact,used,soleFrame){
+ // Every UTF-16 unit needs at most three UTF-8 bytes. An upper bound
+ // suffices only if it proves admission and no other frame can follow.
+ const encoded=JSON.stringify(fact),upper=used+encoded.length*3;
+ if(soleFrame&&upper<=atomicComponentLimit)return upper;
+ return used+atomicComponentUtf8Bytes(encoded);
+}
 function atomicEmitHpCommit(tx,scope,end){
  if(!atomicHpMain)return;
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
@@ -4081,9 +4101,9 @@ function atomicEmitHpCommit(tx,scope,end){
   if(fact.nominal?.method==='shield_incoming'&&!fact.shield_layers?.length){fact.nominal=null;fact.mitigation=null;}
   if(!((frame.parentFrameId===0&&targets[frame.targetIndex].verified)||intervalOwners.has(frame.frameId)))fact.terminal=null;
   if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total)continue;
-  const bytes=atomicComponentUtf8Bytes(JSON.stringify(fact))+(components.length?1:0);
-  if(componentBytes+bytes>2*1024*1024){componentOmitted++;if(atomicShieldTotal)atomicShieldTotalFail(frame,'capacity','emit');continue;}
-  components.push(fact);componentBytes+=bytes;
+  const next=atomicComponentBudgetAfter(fact,componentBytes+(components.length?1:0),tx.frames.size===1);
+  if(next>atomicComponentLimit){componentOmitted++;if(atomicShieldTotal)atomicShieldTotalFail(frame,'capacity','emit');continue;}
+  components.push(fact);componentBytes=next;
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
   version:atomicShieldTotal?6:atomicNominalResult?5:4,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,component_omitted:componentOmitted}});
@@ -4519,18 +4539,25 @@ function beginTargetSettlement(invocation,scope){
 function targetSettlementIdentity(scope,hit,when,allowShieldCancel=false){
  return captureInvocationRead(scope,()=>{
  const commit=hit?.commit;
+ const raw=commit?.source&&typeof __arkdpsOwnedModifierFacts==='function'
+  ?__arkdpsOwnedModifierFacts(scope.mod,commit.source,hit.target):null;
  return !!commit&&!commit.invalid&&scope.targetHit===hit&&!scope.targetHitAmbiguous&&
   !scope.nestedModifierConflict&&!scope.targetObservationCrossThreadActivity&&
   !scope.outputAmbiguous&&!scope.settlementAmbiguous&&!scope.mitigationModifierReused&&
   sameMitigationTime(scope.when,when)&&sameMitigationTime(commit.when,when)&&
   damageModifier(scope.tid,scope.mod)===scope&&scope.mod.equals(commit.modifier)&&
-  scope.nativeModifierSource?.equals(commit.source)&&scope.mod.readPointer().equals(commit.source)&&
-  commit.source.add(0x18).readU32()===commit.sourceUid&&entityId(commit.source)===scope.source&&
-  commit.source.readPointer().equals(commit.sourceClass)&&hit.target.readPointer().equals(commit.targetClass)&&
+  scope.nativeModifierSource?.equals(commit.source)&&
+  (raw?raw.sourceUid===commit.sourceUid:
+   scope.mod.readPointer().equals(commit.source)&&commit.source.add(0x18).readU32()===commit.sourceUid)&&
+  entityId(commit.source)===scope.source&&
+  (raw?raw.sourceClass===commit.sourceClass.value&&raw.targetClass===commit.targetClass.value:
+   commit.source.readPointer().equals(commit.sourceClass)&&hit.target.readPointer().equals(commit.targetClass))&&
   targetKey(hit.target)===commit.targetKey&&scope.target?.equals(hit.target)&&
-  scope.mod.add(0x10).readPointer().equals(hit.target)&&damageTargetUid(hit.target)===hit.uid&&
-  hit.uid===scope.settlementTargetUid&&scope.mod.add(0x60).readS32()===0&&
-  scope.mod.add(0x68).readS32()===commit.type&&(allowShieldCancel||scope.mod.add(0x70).readS32()===0); });
+  (raw!==null||scope.mod.add(0x10).readPointer().equals(hit.target))&&damageTargetUid(hit.target,raw)===hit.uid&&
+  hit.uid===scope.settlementTargetUid&&
+  (raw?raw.targetType===0&&raw.type===commit.type&&(allowShieldCancel||raw.cancel===0):
+   scope.mod.add(0x60).readS32()===0&&scope.mod.add(0x68).readS32()===commit.type&&
+    (allowShieldCancel||scope.mod.add(0x70).readS32()===0)); });
 }
 function numericFullBlockSettlement(scope,hit,when,amount){
  return captureInvocationRead(scope,()=>{
@@ -4949,8 +4976,9 @@ function nonlethalSettlement(target, before, real, amount) {
  const key=targetKey(target);
  return key?{target:key,hp_after:before+real,killed:false}:null;
 }
-function damageTargetUid(target){
+function damageTargetUid(target,verifiedFields=null){
  if(!enemyEntryConfig||!target||target.isNull())return null;
+ if(verifiedFields!==null)return verifiedFields.targetUid||null;
  try{return target.add(0x18).readU32()||null;}catch(e){return null;}
 }
 function captureParentBeforeNestedSettlement(parent,child){

@@ -119,4 +119,62 @@ for(const platform of ['native_pc','android2791']){
  assert.equal(c.targetKey(p),'char_two');
  assert.equal(c.sourceCharacterUid(p,'char_two'),1002);
 }
+// A field group belongs to one automatic point of one native view. A miss
+// must not become a cached result or mask the scalar route's own failures.
+function checkModifier(immutable){
+ const b=vm.createContext({__pid:()=>1,ArrayBuffer});
+ vm.runInContext(bridge,b);
+ let available=false,calls=0,epoch=10,bad=false;
+ const provider=Object.assign(Object.create(null),{
+  version:1,__nativeOwnedNumericAddress:true,__nativeOwnedLease:()=>true,
+  __nativeOwnedPoint:()=>0x1000007,__nativeOwnedStatus:()=>0,
+  __nativeOwnedScalar(){throw Error('unexpected scalar');},
+  __nativeOwnedRead(){throw Error('unexpected byte read');},
+  __nativeOwnedModifierFacts(cp,address){
+   calls++;if(!available)return null;
+   assert.equal(address,65536);
+   const data=new DataView(new ArrayBuffer(56));
+   data.setBigUint64(0,0x20000n,true);data.setBigUint64(8,0x30000n,true);
+   data.setUint32(32,epoch+cp,true);data.setUint32(52,bad?2:1,true);
+   return data.buffer;
+  }
+ });
+ if(immutable)Object.defineProperty(b,'__nativeOwnedProvider',{value:Object.freeze(provider)});
+ else Object.assign(b,provider);
+ const record={version:1,native_view:true,edge:'entry',ticket:'1',checkpoint:0};
+ const m=b.ptr(0x10000),s=b.ptr(0x20000),t=b.ptr(0x30000);
+ const point=()=>b.__arkdpsOwnedModifierFacts(m,s,t);
+ assert.equal(point(),null);
+ b.__arkdpsReplayBegin(record);
+ b.__arkdpsReplayPoint('body',()=>{
+  assert.equal(point(),null);available=true;
+  if(!immutable){assert.equal(point(),null);assert.equal(calls,0);return;}
+  const first=point();assert.equal(first.sourceUid,10);assert.equal(first.targetUid,0);
+  assert(Object.isFrozen(first));assert.equal(point(),first);assert.equal(calls,2);
+  assert.equal(b.__arkdpsOwnedModifierFacts(m,t,t),null);
+  assert.equal(b.__arkdpsOwnedModifierFacts(m,null,s),null);
+  assert.equal(b.__arkdpsOwnedModifierFacts(m,null,t),first);
+  assert.equal(b.__arkdpsOwnedModifierFacts(b.ptr(0x20000000000000n),s,t),null);
+  assert.equal(b.__arkdpsReplayWitness('body',point),null);
+  assert.equal(b.__arkdpsReplayPoint('other',point),null);
+  assert.equal(b.__arkdpsReplayCheckpoint('body',1,point),null);
+  assert.equal(b.__arkdpsReplayCheckpoint('parent.body',0,point),null);
+  assert.equal(calls,2);
+  assert.equal(b.__arkdpsReplayCheckpoint('parent.body',1,point).sourceUid,11);
+  assert.equal(b.__arkdpsReplayCheckpoint('parent.body',2,point).sourceUid,12);
+  assert.equal(point().sourceUid,10);
+ });
+ assert(b.__arkdpsReplayEnd().complete);assert.equal(point(),null);
+ if(!immutable)return;
+ epoch=30;
+ b.__arkdpsReplayBegin(record);
+ assert.equal(b.__arkdpsReplayPoint('body',point).sourceUid,30);
+ assert(b.__arkdpsReplayEnd().complete);
+ bad=true;
+ b.__arkdpsReplayBegin(record);
+ assert.throws(()=>b.__arkdpsReplayPoint('body',point));
+ assert.equal(b.__arkdpsReplayEnd().complete,false);
+}
+checkModifier(true);
+checkModifier(false);
 console.log('PASS_ENTITY_POINT_IDENTITY');
