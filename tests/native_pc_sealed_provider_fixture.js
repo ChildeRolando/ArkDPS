@@ -22,6 +22,10 @@ function fixture(options={}){
  const bundle=Object.create(options.prototype?{}:null),values={version:options.version??1,__nativeOwnedNumericAddress:options.numeric??true};
  for(const name of [...required,...optional])if(name!==options.missing)values[name]=globalThis[name];
  if(options.graphPair)values.__nativeOwnedGraphCheck=()=>{};
+ if(options.text)values.__nativeOwnedUtf16=(role,cp,field,address,length)=>{
+  if(role!=='entry'||cp!==3||field!==0||address!==4096||length!==3)throw Error('wrong text point');
+  return options.badText?'x':String.fromCharCode(65,0,0xd800);
+ };
  if(options.extra)values.extra=1;
  for(const [name,value]of Object.entries(values)){
   if(options.memberAccessor&&name==='__nativeOwnedRead')Object.defineProperty(bundle,name,{get(){accessors++;return value;},configurable:false});
@@ -53,4 +57,18 @@ globalThis.liveCount=live;
 `,c);
 assert.equal(c.first,73);assert.equal(c.second,74);assert(c.firstEnd.complete&&c.secondEnd.complete);assert(c.globalSetRejected&&c.memberSetRejected&&c.prototypeRejected);assert(c.cachedValidation);assert.equal(c.leaseCount,4);assert(c.badLease&&c.badTicket&&c.badCheckpoint);assert(!c.endLease.complete);
 assert(c.unused&&c.failed&&c.nativePoison&&!c.failedEnd.complete);assert(c.localFailed&&!c.localPoison&&c.localEnd.complete);assert.equal(c.localEnd.unreadable_reads,1);assert.equal(c.latest,74);assert(c.latestEnd.complete);assert.equal(c.liveCount,0);
+for(const badText of [true,false]){
+ const text=fixture({text:true,badText});
+ vm.runInContext(`
+  __arkdpsReplayBegin(record());
+  globalThis.__nativeOwnedUtf16=()=>{throw Error('GLOBAL TEXT REPLACEMENT');};
+  globalThis.failedText=rejects(()=>{globalThis.units=ptr(4096n).readUtf16String(3);});
+  globalThis.endText=__arkdpsReplayEnd();
+  globalThis.liveCount=live;
+ `,text);
+ assert.equal(text.failedText,badText);
+ assert.equal(text.endText.complete,!badText);
+ assert.equal(text.liveCount,0);
+ if(!badText)assert.equal(text.units,String.fromCharCode(65,0,0xd800));
+}
 console.log('PASS_SEALED_PROVIDER readonly data ownership/cache + per-record lease/shape + deferred HP + no live');

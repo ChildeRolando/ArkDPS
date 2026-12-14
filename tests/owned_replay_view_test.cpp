@@ -32,6 +32,24 @@ int main(){
  const auto before=allocations;
  assert(view.initialize(nullptr,0,nullptr,0,nullptr,0,0)==Error::ok); // Argument-only hooks need no memory roles.
  assert(view.point_info(1,0).error==Error::missing_plan_field);
+ // The same sizes can describe a new permutation, different identities,
+ // or conflicting values. Never use the previous record's addresses.
+ for(unsigned pass=0;pass<5;++pass) {
+  f.reset();
+  const unsigned count=pass==3?53:21;
+  for(unsigned i=0;i<count;++i) {
+   const auto j=pass<2?i:count-1-i;
+   const std::uint64_t value=(pass+1)*100+j;
+   f.field(j+1,1+j%2,pass);
+   f.segment(j+1,1+j%2,pass,0x8000+16*(pass==4?0:j),&value,8);
+  }
+  assert(f.init(view)==Error::ok);
+  if(pass==4)assert(view.read(1,pass,std::nullopt,0x8000,8).error==Error::ambiguous_read);
+  for(unsigned j=0;j<count;++j)
+   assert(number(view.read(1+j%2,pass,j+1,0x8000+16*(pass==4?0:j),8),8)==(pass+1)*100+j);
+  view.reset();
+ }
+ f.reset();
  std::uint64_t original=0x12345678abcdef00ULL;
  f.field(1,1,0);f.segment(1,1,0,0x1000,&original,8);
  const auto second=original^123;f.field(32768,1,1);f.segment(32768,1,1,0x1000,&second,8);

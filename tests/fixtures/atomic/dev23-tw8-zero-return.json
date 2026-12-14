@@ -1,0 +1,86 @@
+{
+  "source": "dev.23 frozen TW-8 observed records; amounts and certificates unmodified",
+  "candidate_head": "c0c37c1f9b87be8c4a4fc10a5934b44eafe96326",
+  "frozen_manifest_sha256": "79dbd6e1793e6b1b0d8af49d34909b4a11fa7387f91c253b1b7d2b4562553ee8",
+  "events": [
+    {
+      "amount": 0,
+      "damage_type": 2,
+      "frame": 3105,
+      "game_time": 103.49990129470825,
+      "kind": "damage_settlement",
+      "proof": {
+        "atomic_hp_pending": {
+          "frame_id": 829,
+          "root_frame_id": 829,
+          "version": 1
+        },
+        "method": "Entity.ApplyModifier",
+        "native_modifier_observation": {
+          "amount": 0,
+          "method": "Entity.ApplyModifier",
+          "version": 1
+        },
+        "settlement_unknown_reason": "target settlement identity or clock changed",
+        "settlement_wire_version": 2
+      },
+      "sequence": 1777,
+      "settlement_complete": false,
+      "shield_absorbed": null,
+      "source": "char_4152_morphs",
+      "source_character_uid": 2147484063,
+      "source_instance_uid": 384,
+      "target": "enemy_1091_mdhmmr",
+      "target_instance": "0x139c6c800",
+      "target_uid": "588"
+    },
+    {
+      "amount": 0,
+      "frame": 3105,
+      "game_time": 103.49990129470825,
+      "kind": "atomic_hp_commit",
+      "proof": {
+        "atomic_hp_commit": {
+          "complete": true,
+          "component_omitted": 0,
+          "components": [],
+          "frames": [
+            {
+              "damage_type": 2,
+              "event_sequence": 1777,
+              "frame_id": 829,
+              "hp_loss": 0,
+              "parent_frame_id": 0,
+              "source": "char_4152_morphs",
+              "source_character_uid": 2147484063,
+              "target_index": 0,
+              "target_uid": "588"
+            }
+          ],
+          "intervals": [],
+          "root_frame_id": 829,
+          "targets": [
+            {
+              "attributed_hp_debit": 0,
+              "event_bound_hp_debit": 0,
+              "hp_after": 15000,
+              "hp_before": 15000,
+              "target_instance": "0x139c6c800",
+              "target_uid": "588",
+              "total_hp_debit": 0,
+              "total_hp_heal": 0,
+              "total_maxhp_rebase": 0,
+              "unattributed_hp_debit": 0,
+              "unbound_hp_debit": 0,
+              "verified": true
+            }
+          ],
+          "version": 4
+        },
+        "method": "atomic_hp_commit"
+      },
+      "sequence": 1778,
+      "source": null
+    }
+  ]
+}

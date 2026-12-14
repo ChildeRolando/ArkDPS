@@ -1,18 +1,46 @@
 // One normalized event store per probe. Transports retain certificates, not events.
 'use strict';
-function ownProbeValue(value){
- const text=JSON.stringify(value,(_key,item)=>{
-  if(typeof item==='number'&&!Number.isFinite(item))throw Error('non-finite normalized value');
-  return item;
- });
+function finiteProbeItem(_key,item){
+ if(typeof item==='number'&&!Number.isFinite(item))throw Error('non-finite normalized value');
+ return item;
+}
+function ownProbeValue(value,rawValues=null){
+ const isRaw=rawValues&&JSON.isRawJSON;
+ let raw=false;
+ const text=JSON.stringify(value,isRaw?(key,item)=>{
+  if(isRaw(item))raw=true;
+  return finiteProbeItem(key,item);
+ }:finiteProbeItem);
  if(typeof text!=='string')throw Error('invalid normalized value');
  const owned=JSON.parse(text);
  const freeze=item=>{if(item&&typeof item==='object'){for(const child of Object.values(item))freeze(child);Object.freeze(item);}return item;};
+ // JSON.rawJSON can expand on reserialization (1e20 becomes 21 digits).
+ // Keep the original retention charge but size such pages exactly.
+ if(raw)rawValues.add(owned);
  return {value:freeze(owned),bytes:text.length*3};
 }
 class ArkdpsEventCapacityError extends Error {}
 class ArkdpsEventStore {
  #acknowledged=0;#floor=0;#readThrough=0;#bytes=0;#costs=new WeakMap();#view;
+ static #viewCosts=new WeakMap();
+ static #rawValues=typeof JSON.isRawJSON==='function'?new WeakSet():null;
+ // Only a real view can use the costs of its own frozen JSON values. Each
+ // UTF-16 unit costs at most three UTF-8 bytes. Charge the full context
+ // wrapper and one separator per value. Unknown costs must fall back to
+ // exact measurement, never to a size supplied by a caller or payload.
+ static fitsPage(view,events,contexts,budget){
+  const costs=ArkdpsEventStore.#viewCosts.get(view);
+  if(!costs||'toJSON' in Object.prototype||'toJSON' in Array.prototype)return false;
+  for(const event of events){
+   if(ArkdpsEventStore.#rawValues?.has(event))return false;
+   budget-=costs.get(event)+1;
+  }
+  for(const item of contexts){
+   if(ArkdpsEventStore.#rawValues?.has(item)||!Object.prototype.hasOwnProperty.call(item,'context'))return false;
+   budget-=costs.get(item)+1;
+  }
+  return budget>=0;
+ }
  constructor(options={}){
   this.maxEvents=options.maxEvents??100000;this.maxBytes=options.maxBytes??64*1024*1024;
   for(const n of [this.maxEvents,this.maxBytes])if(!Number.isSafeInteger(n)||n<=0)throw Error('invalid event store budget');
@@ -24,7 +52,7 @@ class ArkdpsEventStore {
  get sequence(){return this.#floor+this.events.length;}
  get retainedBytes(){return this.#bytes;}
  own(value){
-  const {value:owned,bytes}=ownProbeValue(value);
+  const {value:owned,bytes}=ownProbeValue(value,ArkdpsEventStore.#rawValues);
   if(bytes>this.maxBytes||this.#bytes+bytes>this.maxBytes)throw new ArkdpsEventCapacityError('event store byte budget exceeded');
   this.#costs.set(owned,bytes);return {owned,bytes};
  }
@@ -45,6 +73,22 @@ class ArkdpsEventStore {
    throw Error('event store range unavailable');
   return Object.freeze({events:Object.freeze(this.events.slice(after-this.#floor,through-this.#floor)),
    hp_context:Object.freeze(this.contexts.filter(item=>after<item.eventSequence&&item.eventSequence<=through))});
+ }
+ retainedContextSnapshot({maxContexts=33,maxBytes=Math.min(this.maxBytes,3*1024*1024),select=()=>true}={}){
+  if(!Number.isSafeInteger(maxContexts)||maxContexts<1||maxContexts>128||
+     !Number.isSafeInteger(maxBytes)||maxBytes<1024||maxBytes>this.maxBytes||typeof select!=='function')
+   throw Error('invalid diagnostic context snapshot budget');
+  const contexts=[];let eligible=0,bytes=1024;
+  for(const item of this.contexts){
+   if(!select(item.context))continue;eligible++;
+   const cost=this.#costs.get(item);
+   if(contexts.length<maxContexts&&bytes+cost<=maxBytes){contexts.push(item);bytes+=cost;}
+  }
+  // This is an inspection of retained owned values, not a served range or a
+  // publication certificate. In particular a future context remains future.
+  return Object.freeze({version:1,domain:'retained_context_snapshot',sequence:this.sequence,
+   acknowledged:this.#acknowledged,read_through:this.#readThrough,eligible,
+   omitted:eligible-contexts.length,bytes,contexts:Object.freeze(contexts)});
  }
  served(through){
   if(!Number.isSafeInteger(through)||through<this.#floor||through>this.sequence)throw Error('event store served range unavailable');
@@ -75,10 +119,13 @@ class ArkdpsEventStore {
   return this.#floor;
  }
  view(){
-  if(!this.#view){const store=this;this.#view=Object.freeze({version:1,
+  if(!this.#view){const store=this,view=Object.freeze({version:1,
    state:()=>Object.freeze({acknowledged:store.acknowledged,retainedFloor:store.retainedFloor,readThrough:store.readThrough,sequence:store.sequence,
     retainedBytes:store.retainedBytes,eventCount:store.events.length}),
-   snapshot:(after,through)=>store.snapshot(after,through),served:through=>store.served(through)});}
+   snapshot:(after,through)=>store.snapshot(after,through),served:through=>store.served(through)});
+   ArkdpsEventStore.#viewCosts.set(view,this.#costs);
+   this.#view=view;
+  }
   return this.#view;
  }
 }

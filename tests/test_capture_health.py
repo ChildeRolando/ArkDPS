@@ -60,6 +60,26 @@ def test_health_observes_slow_success_and_resets_between_generations_and_idle():
     ]
 
 
+def test_native_window_episode_counts_overlap_without_crossing_recovery_or_generation():
+    events = []
+    health = _CaptureHealth(events.append)
+    first = dict(attempts=1, clock=1, counters=1, window_us=123, optional_us=20)
+    second = dict(attempts=1, clock=1, metadata=1, window_us=34, optional_us=13)
+    health.observe(now=0, started=0, generation=1, active=True, captured=0)
+    health.observe(now=3, started=2, generation=1, active=True, code='native_clock_busy', native_window=first)
+    health.observe(now=4, started=4, generation=1, active=True, code='event_barrier_busy', native_window=second)
+    health.observe(now=5, started=5, generation=1, active=True, captured=5)
+    assert events[0]['native_window'] == first
+    assert events[1]['native_window'] == dict(attempts=2, clock=2, counters=1, metadata=1,
+                                              window_us=157, optional_us=33)
+    health.observe(now=8, started=8, generation=1, active=True, code='observer_retry')
+    assert 'native_window' not in events[-1]
+    health.observe(now=9, started=9, generation=1, active=True, code='native_clock_busy', native_window=first)
+    health.observe(now=10, started=10, generation=2, active=True, captured=10)
+    health.observe(now=13, started=13, generation=2, active=True, code='observer_retry')
+    assert 'native_window' not in events[-1]
+
+
 def test_health_aged_sample_does_not_count_as_recovered():
     events = []
     health = _CaptureHealth(events.append)

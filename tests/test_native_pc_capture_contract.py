@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize('script,marker', [
     ('native_pc_owned_replay_fixture.js', 'PASS_OWNED_REPLAY'),
     ('native_pc_native_view_fixture.js', 'PASS_NATIVE_OWNED_FACADE'),
+    ('native_pc_entity_identity_fixture.js', 'PASS_ENTITY_POINT_IDENTITY'),
     ('native_pc_replay_dispatch_fixture.js', 'PASS_FUSED_REPLAY_DISPATCH'),
     ('native_pc_capture_plan_fixture.js', 'PASS_CAPTURE_PLAN_INVENTORY'),
     ('native_pc_captured_publication_fixture.js', 'PASS_CAPTURED_PUBLICATION'),

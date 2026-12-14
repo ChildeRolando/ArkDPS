@@ -900,11 +900,11 @@ public partial class MainWindow
         lobby["event_status"] = null;
         lobby["observer_status"] = "ready";
         ApplyFixture(lobby);
-        Require(Status.Text == "观察中·等待进入战斗" && StatusLight.Fill == StatusGreen,
+        Require(Status.Text == "已连接 · 等待进入战斗" && StatusLight.Fill == StatusGreen,
             "an attached observer did not show a green waiting status before the battle");
         lobby["observer_status"] = "failed";
         ApplyFixture(lobby);
-        Require(Status.Text == "观察中断·等待进入战斗" && StatusLight.Fill == StatusRed,
+        Require(Status.Text == "无法记录每次伤害" && StatusLight.Fill == StatusRed,
             "a failed lobby observer left the green status on");
         var analysis = fixture["live_analysis"] ?? new System.Text.Json.Nodes.JsonObject
         {
@@ -1056,7 +1056,8 @@ public partial class MainWindow
                 $"test window did not reach {width}x{height} DIP: {ActualWidth}x{ActualHeight}, {WindowState}, DPI {System.Windows.Media.VisualTreeHelper.GetDpi(this)}");
             Require(Grid.GetColumnSpan(EnemySummary) == (width >= 1320 ? 1 : 3) &&
                 Grid.GetColumn(LiveDetail) == (width < 1100 ? 1 : 2) &&
-                (LiveNavLabel.Visibility == Visibility.Collapsed) == (width < 1100),
+                LiveNavLabel.IsVisible && SettingsNavLabel.IsVisible && LiveNavLabel.Text == (width < 1100 ? "实时" : "实时战况") &&
+                ((StackPanel)LiveNav.Content).Orientation == (width < 1100 ? Orientation.Vertical : Orientation.Horizontal),
                 "live dashboard breakpoint did not reflow the expected surfaces");
             if (width >= 1320)
             {
@@ -1149,6 +1150,10 @@ public partial class MainWindow
                 await Settle();
                 Require(Theme.Key == theme && (Skin.SelectedItem as ComboBoxItem)?.Tag as string == theme,
                     $"{theme} and the picker are out of sync");
+                var mark = width >= 1100 ? BrandIcon : CompactBrandMark;
+                Require(mark.IsVisible && mark.Source is not null && mark.Source == SideBrandMark.Source &&
+                        SkinMotif.Source is not null && SkinMotif.IsVisible == (width >= 1100),
+                        $"{theme} lost the shared A mark or skin picker artwork");
                 if (theme == Theme.People)
                     Require(!SystemTitle.IsVisible &&
                         new[] {LiveNavAsset, EnemyNavAsset, HistoryNavAsset, SettingsNavAsset}
@@ -1156,9 +1161,8 @@ public partial class MainWindow
                         "People retained the title text or did not use distinct navigation symbols");
                 else
                 {
-                    var mark = width >= 1100 ? BabelBrandMark : BabelCompactBrandMark;
-                    Require(mark.IsVisible && mark.Source is not null && BabelSidebarMark.Source is not null &&
-                        BabelMastheadSurface.IsVisible && BabelMastheadArtwork.Source is not null &&
+                    Require(BabelMastheadSurface.IsVisible && BabelMastheadArtwork.Source is not null &&
+                        BabelMastheadArtwork.ActualHeight > 0 &&
                         BabelMastheadTitle.Text == "汐斯塔狂想曲" && BabelMastheadTitle.IsVisible &&
                         BabelMastheadStageCode.Text == "OF-8" && BabelMastheadStageCode.IsVisible &&
                         !BabelMastheadArtwork.IsHitTestVisible &&
@@ -1209,12 +1213,12 @@ public partial class MainWindow
                     waiting["event_status"]=null;
                     waiting["observer_status"]="ready";
                     ApplyFixture(waiting);
-                    Require(BabelMastheadTitle.Text=="观察中" && BabelMastheadStageCode.Text=="等待进入战斗" &&
+                    Require(BabelMastheadTitle.Text=="MuMu" && BabelMastheadStageCode.Text=="已连接 · 等待进入战斗" &&
                             BabelMastheadSubtitle.IsVisible,
                         "Babel waiting banner did not show an active observer");
                     waiting["observer_status"]="disabled";
                     ApplyFixture(waiting);
-                    Require(BabelMastheadTitle.Text=="观察停止" && BabelMastheadStageCode.Text=="等待进入战斗",
+                    Require(BabelMastheadTitle.Text=="MuMu" && BabelMastheadStageCode.Text=="只看总量 · 等待进入战斗",
                         "Babel waiting banner did not show a stopped observer");
                     waiting=fixture.DeepClone();
                     waiting["status"]="ended";
@@ -1222,7 +1226,7 @@ public partial class MainWindow
                     waiting["event_status"]="finished";
                     waiting["observer_status"]="ready";
                     ApplyFixture(waiting);
-                    Require(BabelMastheadTitle.Text=="观察中" && BabelMastheadStageCode.Text=="等待进入战斗" &&
+                    Require(BabelMastheadTitle.Text=="MuMu" && BabelMastheadStageCode.Text=="战斗结束 · 等待下一局" &&
                             TotalDamage.Text=="711,630",
                         "Babel lobby after battle did not preserve the last statistics");
                     analysis["team_recent_dps"] = 123456789;
@@ -1263,12 +1267,24 @@ public partial class MainWindow
             Require(panel.BossOnly.IsVisible && panel.BossOnly.ActualHeight==28 &&
                     panel.BossOnly.TranslatePoint(new Point(panel.BossOnly.ActualWidth,0),toolbar).X<=toolbar.ActualWidth,
                     "boss scope control did not fit in the ranking toolbar");
+        var title=panel.TitleRegion;
+        var actions=new FrameworkElement[] {panel.OpenHudButton, panel.PanelMenuButton};
+        double actionBottom=panel.OpenHudButton.TranslatePoint(new Point(0,panel.OpenHudButton.ActualHeight),title).Y;
+        Require(actions.All(button=>button.IsVisible && button.Focusable && button.ActualHeight==28 &&
+                button.TranslatePoint(new Point(button.ActualWidth,0),title).X<=title.ActualWidth+1 &&
+                Math.Abs(button.TranslatePoint(new Point(0,button.ActualHeight),title).Y-actionBottom)<2) &&
+                panel.Heading.TranslatePoint(new Point(panel.Heading.ActualWidth,0),title).X <=
+                    panel.OpenHudButton.TranslatePoint(new Point(),title).X+1 &&
+                actionBottom<=toolbar.TranslatePoint(new Point(),title).Y,
+                "HUD and menu must align beside the panel title above the filters");
         if(singleRow)
         {
             double baseline=panel.Category.TranslatePoint(new Point(0,panel.Category.ActualHeight),toolbar).Y;
-            Require(new FrameworkElement[] {panel.Ranking,panel.Rate,panel.OpenHudButton,panel.PanelMenuButton}
-                    .All(control=>Math.Abs(control.TranslatePoint(new Point(0,control.ActualHeight),toolbar).Y-baseline)<2),
-                    "live ranking controls do not share a baseline at desktop width");
+            Require(new FrameworkElement[] {panel.Ranking,panel.Rate,panel.BossOnly,panel.DamageBasis}
+                    .Where(control=>control.IsVisible).All(control=>
+                        Math.Abs(control.TranslatePoint(new Point(0,control.ActualHeight),toolbar).Y-baseline)<2 &&
+                        control.TranslatePoint(new Point(control.ActualWidth,0),toolbar).X<=toolbar.ActualWidth+1),
+                    "live ranking filters do not share a baseline at desktop width");
         }
     }
 
@@ -1374,20 +1390,25 @@ public partial class MainWindow
                     panel.EffectiveOnly.IsChecked != panel.OverflowDamage.IsChecked,
                     "ranking damage basis did not show a single selected segment");
         var root = (FrameworkElement)Content;
+        File.WriteAllBytes(Path.Combine(output,Theme.Key+"-actions.png"),Screenshot.CaptureRegion(root,panel.TitleRegion));
         File.WriteAllBytes(Path.Combine(output,Theme.Key+"-toolbar.png"),Screenshot.CaptureRegion(root,panel.Selectors));
 
         try
         {
-            UpdateWaitingTrend("waiting", "观察中·等待进入战斗", hasBattle: false, arkPieListening: true);
+            var ready=ConnectionGuidance.Describe(JsonSerializer.SerializeToElement(new {
+                status="waiting",observer_status="ready",
+                effective_connection_config=new {platform="native_pc",native_pc_event_backend="native"}
+            }),"waiting");
+            UpdateWaitingTrend(ready,hasBattle:false);
             // Keep the synthetic presentation and its capture in one dispatcher turn.
             root.UpdateLayout();
             Require(WaitingTrend.IsVisible && !CompactTrend.IsVisible && !MetricCards.IsVisible &&
-                    WaitingTrendStatus.Text == "ArkPie 监听中" && WaitingTrendSettings.IsVisible && WaitingTrendSettings.IsEnabled,
+                    WaitingTrendTitle.Text=="已连接 · 等待进入战斗" && WaitingTrendStatus.Text.Contains("自动统计") && WaitingTrendSettings.IsVisible && WaitingTrendSettings.IsEnabled,
                     $"waiting overview did not show its recovery entry: waiting={WaitingTrend.IsVisible}, " +
                     $"trend={CompactTrend.IsVisible}, metrics={MetricCards.IsVisible}, " +
                     $"status={WaitingTrendStatus.Text}, settings={WaitingTrendSettings.IsVisible}/{WaitingTrendSettings.IsEnabled}");
             File.WriteAllBytes(Path.Combine(output,Theme.Key+"-empty.png"),Screenshot.CaptureRegion(root,LiveOverviewFrame));
-            UpdateWaitingTrend("waiting", "观察中·等待进入战斗", hasBattle: true, arkPieListening: true);
+            UpdateWaitingTrend(ready,hasBattle:true);
             Require(!WaitingTrend.IsVisible && CompactTrend.IsVisible && MetricCards.IsVisible,
                     "waiting after a battle hid the retained overview");
         }
@@ -1828,7 +1849,8 @@ public partial class MainWindow
     {
         if (App.InstalledVersion is { } installed)
             Require(ReleaseSettings.Visibility == Visibility.Visible && !CheckUpdateButton.IsEnabled &&
-                InstalledVersion.Text == $"当前版本 v{installed}", "offline portable version settings");
+                InstalledVersion.Text.StartsWith($"当前版本 v{installed}", System.StringComparison.Ordinal),
+                "offline portable version settings");
         else
             Require(ReleaseSettings.Visibility == Visibility.Collapsed, "source build exposed release controls");
 
@@ -2716,8 +2738,8 @@ public partial class MainWindow
         Require(inheritedElapsed<3000,"inherited stderr pipe delayed exit by "+inheritedElapsed+"ms");
         checks.Add("exit follows the worker process, not EOF on a pipe held by a surviving grandchild");
         commands++;lastResponse=System.Diagnostics.Stopwatch.GetTimestamp()-3*System.Diagnostics.Stopwatch.Frequency;
-        await Poll();Require(Status.Text.Contains("worker 响应") && StatusLight.Fill == StatusRed,
-            "stalled worker left a live status");commands--;
+        await Poll();Require(Status.Text=="统计响应慢 · 数据未更新" && StatusLight.Fill == StatusRed,
+            $"stalled worker displayed {Status.Text} ({StatusLight.Fill}), last snapshot {State.Text("status")}");commands--;
         checks.Add("UI freshness deadline marks stalled worker responses stale without zeroing data");
         await Command("snapshot");
         string id=Panels.Keys.First();
@@ -3203,7 +3225,7 @@ public partial class MainWindow
         retainBattleSnapshot=true; // A replacement worker may reconnect before its first battle.
         ApplyFixture(waiting);
         Require(ShowingPreviousBattle && State.Text("battle_id").Length==0 &&
-                Status.Text.StartsWith("上次快照",StringComparison.Ordinal) && DisplayedBattleId==retainedBattleId &&
+                Status.Text.StartsWith("上次数据",StringComparison.Ordinal) && DisplayedBattleId==retainedBattleId &&
                 TotalDamage.Text==retainedDamage && Panels[id]==retainedPanel &&
                 JsonElement.DeepEquals(retainedPanel.View,retainedView) && Huds[id]==originalHud &&
                 EnemyChart.Points.SequenceEqual(retainedEnemyPoints) && !AddPanelButton.IsEnabled &&

@@ -21,3 +21,12 @@ def test_retained_caches_retire_without_changing_events_or_ack(platform):
         inflight_batch_preserved=True, pointer_reuse_isolated=True,
         diagnostics_pure=True, journal_counters=True, reset_interruption_idempotent=True, eager_reset=True,
     )
+
+
+def test_native_queue_discard_retires_uncommitted_atomic_hits_without_ack():
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        ["node", str(root / "tests/event_probe_atomic_queue_reset_fixture.js")],
+        cwd=root, capture_output=True, text=True, timeout=30,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr

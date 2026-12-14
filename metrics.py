@@ -144,7 +144,8 @@ _ASYNC_HOOK_LABELS = frozenset((
     'Character.SwitchToSkillState', 'Character.OnSkillCastSucceed', 'Character.OnToggleSkillStart',
     'Character.OnSkillRetriggered', 'Character.OnSkillFinish', 'Character.SwitchOutFromSkillState',
     'Character.OnAfterSkill', 'BattleController.OnCharacterFinished', 'Buff.OnTakeDamage',
-    'BlockDamage._AssignDynamicVar', 'BattleFormula.CalculateDamage', 'BattleFormula.CalculateDamageNoEvent',
+    'BlockDamage.Execute', 'BlockDamage._AssignDynamicVar',
+    'BattleFormula.CalculateDamage', 'BattleFormula.CalculateDamageNoEvent',
     'BattleFormula.CalculateDamageInternal', 'AttackInfo.GetFinalAtk',
     'Modifier.NewDamageModifierAfterCalculate', 'BattleController.set_state',
     'BattleController.Destroy', 'BattleController.ClearRunTimeData'))
@@ -377,22 +378,39 @@ def sanitize_native_vm_memory(data):
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
             or type(data.get('available')) is not bool):
         return None
-    if not data['available']:
+    # Legacy readers treat available=False as no heap survey. New readers
+    # can also keep an explicitly measured, bounded allocator observation.
+    allocator_only = data.get('allocator_only', False)
+    if type(allocator_only) is not bool or (allocator_only and data['available']):
+        return None
+    if not data['available'] and not allocator_only:
         return dict(version=1, available=False)
     fields = ('sample_id', 'queue_epoch', 'sampled_at_qpc', 'qpc_frequency', 'duration_us',
-        'malloc_size', 'memory_used_size', 'malloc_limit', 'object_count', 'atom_count',
+        'malloc_size', 'malloc_limit')
+    heap = ('memory_used_size', 'object_count', 'atom_count',
         'shape_count', 'array_count', 'binary_object_count', 'binary_object_size')
+    if allocator_only:
+        if any(key in data for key in heap):
+            return None
+    else:
+        fields += heap
     if (any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53 - 1 for key in fields)
             or any(data[key] == 0 for key in ('sample_id', 'queue_epoch', 'qpc_frequency'))):
         return None
-    return dict(version=1, available=True, **{key: data[key] for key in fields})
+    result = dict(version=1, available=data['available'], **{key: data[key] for key in fields})
+    if allocator_only:
+        result['allocator_only'] = True
+    return result
 
 
 def sanitize_native_retained_state(data):
     native = ('sample_id', 'queue_epoch', 'configuration_count', 'role_count', 'receiver_count', 'replay_depth')
     js = ('event_count', 'context_count', 'event_bytes', 'journal_marks', 'journal_metadata_bytes',
         'formula_threads', 'formula_candidates', 'shield_frames', 'shield_targets',
-        'shield_unknown_frames', 'shield_unknown_targets', 'scope_graphs', 'publication_graphs', 'mode_entries')
+        'shield_unknown_frames', 'shield_unknown_targets', 'scope_graphs', 'publication_graphs', 'mode_entries',
+        'unknown_sources', 'engagement_unknown_sources', 'active_modifier_threads', 'active_apply_threads',
+        'enemy_class_entries', 'source_lineage_entries', 'class_name_entries', 'class_namespace_entries',
+        'class_lineage_entries', 'terminal_class_entries', 'auto_layout_entries')
     if (type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1
             or type(data.get('pending_retirement')) is not bool or type(data.get('js_available')) is not bool
             or any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53 - 1 for key in native)
@@ -442,6 +460,10 @@ def sanitize_native_source_diagnostics(data):
     if utc is not None:
         result['utc'] = utc
     result['recovery'] = {key: counters[key] for key in NATIVE_RECOVERY_COUNTERS}
+    # Only the recovery reply observes this code before the old queue is reset.
+    code = data.get('queue_recovery_code')
+    if type(code) is int and 1 <= code <= 255:
+        result['queue_recovery_code'] = code
     for key, sanitize in (('vm_memory', sanitize_native_vm_memory),
                           ('retained_state', sanitize_native_retained_state),
                           ('last_runtime_failure', sanitize_native_runtime_failure),
@@ -513,7 +535,7 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
     if (any(not integer(data.get(key)) for key in numbers)
             or any(type(data.get(key)) is not bool for key in booleans)
             or not integer(data['failure_code'], 14) or data['queue_age_qpc_frequency'] == 0
-            or not data['published_ticket'] <= data['closed_ticket'] <= data['processed_ticket'] <= data['reserved_ticket']
+            or not max(data['published_ticket'], data['closed_ticket']) <= data['processed_ticket'] <= data['reserved_ticket']
             or data['delivered_event_sequence'] > data['published_event_sequence']
             or data['captured_prefix_lag_records'] != data['reserved_ticket'] - data['processed_ticket']
             or data['publication_lag_records'] != data['processed_ticket'] - data['published_ticket']
@@ -521,6 +543,10 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         return unavailable('invalid_numbers')
     result = dict(schema=1, version=1, available=True, pid=bound[0], process_created_filetime=bound[1])
     result.update((key, data[key]) for key in numbers + booleans)
+    if type(data.get('thread_birth_cache_slot_available')) is bool:
+        result['thread_birth_cache_slot_available'] = data['thread_birth_cache_slot_available']
+    if data.get('thread_birth_cache_kind') in ('static_tls', 'low_tls_slot', 'per_entry_query'):
+        result['thread_birth_cache_kind'] = data['thread_birth_cache_kind']
     epoch = data.get('queue_epoch')
     if type(epoch) is int and 1 <= epoch <= 2**53 - 1:
         result['queue_epoch'] = epoch
@@ -557,6 +583,30 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             return unavailable('invalid_schema')
         result['sampling'] = {key: sampling[key] for key in
                               ('version', 'plan_available', 'attempts', 'serial', 'request', 'completed_request', 'retry_reason')}
+        # Retry replies can lack a native_timing summary. Preserve the worker's
+        # optional cumulative attempt cost separately from callback profiling.
+        work = sampling.get('attempt_timing')
+        if (type(work) is dict and data['queue_age_available']
+                and type(work.get('version')) is int and work['version'] == 1
+                and integer(work.get('qpc_frequency'), minimum=1)
+                and work['qpc_frequency'] == data['queue_age_qpc_frequency']):
+            groups = ('cold', 'non_cold')
+            fields = ('attempts', 'total_qpc', 'max_qpc')
+            if (all(type(work.get(k)) is dict and all(integer(work[k].get(f)) for f in fields)
+                    and work[k]['max_qpc'] <= work[k]['total_qpc'] <= work[k]['attempts'] * work[k]['max_qpc']
+                    for k in groups)
+                    and sum(work[k]['attempts'] for k in groups) <= sampling['attempts']):
+                result['sampling']['attempt_timing'] = dict(version=1, qpc_frequency=work['qpc_frequency'],
+                    **{k: {f: work[k][f] for f in fields} for k in groups})
+        publication = sampling.get('publication_work')
+        counts = ('worker_first', 'grants', 'records', 'cold', 'graph_installs')
+        if (type(publication) is dict and data['queue_age_available']
+                and type(publication.get('version')) is int and publication['version'] == 1
+                and all(integer(publication.get(k)) for k in counts)
+                and publication['cold'] <= publication['records']):
+            result['sampling']['publication_work'] = dict(version=1, **{k: publication[k] for k in counts})
+            if integer(publication.get('graph_updates'), publication['graph_installs']):
+                result['sampling']['publication_work']['graph_updates'] = publication['graph_updates']
         cutoff_keys = {'kind', 'cutoff_pending', 'cutoff_ticket', 'cutoff_ready'}
         if cutoff_keys & sampling.keys():
             if (not cutoff_keys <= sampling.keys()
@@ -566,15 +616,63 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
                         else sampling['cutoff_ticket'] is not None)
                     or sampling['cutoff_ready'] and not sampling['cutoff_pending']):
                 return unavailable('invalid_schema')
-            if sampling['cutoff_pending'] and (int(sampling['cutoff_ticket']) > data['reserved_ticket']
-                    or sampling['cutoff_ready'] and not (
-                        data['processed_ticket'] == data['closed_ticket'] == int(sampling['cutoff_ticket']))):
-                return unavailable('invalid_schema')
+            if sampling['cutoff_pending']:
+                cut = int(sampling['cutoff_ticket'])
+                if cut > data['reserved_ticket']:
+                    return unavailable('invalid_schema')
+                if sampling['cutoff_ready']:
+                    # The native ready flag attests the held point's independent
+                    # quiet bracket and empty replay stacks, never a terminal close.
+                    ordinary = (sampling['kind'] in ('fresh', 'confirm') and sampling['plan_available']
+                                and sampling['attempts'] > 0 and 'queue_epoch' in result
+                                and int(sampling['request']) > int(sampling['completed_request']))
+                    if data['processed_ticket'] != cut or (data['closed_ticket'] != cut and not ordinary):
+                        return unavailable('invalid_schema')
             result['sampling'].update({key: sampling[key] for key in cutoff_keys})
+        if 'published_checkpoint' in sampling:
+            # A pending request (even a terminal one) can follow a completed
+            # ordinary sample. Only the last committed receipt can vouch for
+            # its publication, not the new request or its cutoff_ready flag.
+            point = sampling['published_checkpoint']
+            valid_point = (
+                type(point) is dict and sampling.get('kind') in ('fresh', 'confirm', 'terminal')
+                and sampling['plan_available'] and point.get('kind') in ('fresh', 'confirm')
+                and all(raw_decimal(point.get(key)) for key in ('ticket', 'serial', 'request'))
+                and int(point['ticket']) == data['published_ticket'] > data['closed_ticket']
+                and 0 < int(point['serial']) <= int(sampling['serial']) <= sampling['attempts']
+                and 0 < int(point['request']) == int(sampling['completed_request']) <= int(sampling['request'])
+                and (point['request'] != sampling['request'] or point['kind'] == sampling['kind'])
+                and integer(point.get('queue_epoch')) and point['queue_epoch'] == result.get('queue_epoch')
+                and integer(point.get('mode_epoch')) and point['mode_epoch'] == data['published_mode_epoch']
+                and data['publication_ready'] == (data['published_mode_epoch'] == data['desired_mode_epoch']))
+            if not valid_point:
+                return unavailable('invalid_schema')
+            result['sampling']['published_checkpoint'] = {key: point[key] for key in
+                ('kind', 'ticket', 'serial', 'request', 'mode_epoch', 'queue_epoch')}
+    if (data['published_ticket'] > data['closed_ticket']
+            and 'published_checkpoint' not in result.get('sampling', {})):
+        return unavailable('invalid_numbers')
     if 'planned_hp_boundary_edges' in data:
         if not integer(data['planned_hp_boundary_edges'], data['processed_ticket']):
             return unavailable('invalid_numbers')
         result['planned_hp_boundary_edges'] = data['planned_hp_boundary_edges']
+    if 'buff_identity_entries' in data or 'buff_leaf_pairs' in data:
+        entries, pairs = data.get('buff_identity_entries'), data.get('buff_leaf_pairs')
+        if (not integer(entries, data['processed_ticket']) or not integer(pairs, entries)
+                or entries + pairs + result.get('planned_hp_boundary_edges', 0) > data['processed_ticket']):
+            return unavailable('invalid_numbers')
+        result.update(buff_identity_entries=entries, buff_leaf_pairs=pairs)
+    # Auxiliary work counters are optional. Drop an invalid group as a unit.
+    # Never let it hide the queue state or count missing timings as zero.
+    work = data.get('replay_work')
+    groups = ('empty_hp', 'hp', 'paired_buff', 'other_buff', 'apply', 'unit', 'other')
+    if (type(work) is dict and type(work.get('version')) is int and work['version'] == 1
+            and all(type(work.get(k)) is dict and integer(work[k].get('edges'))
+                    and integer(work[k].get('ns')) and (work[k]['edges'] or not work[k]['ns']) for k in groups)
+            and sum(work[k]['edges'] for k in groups) <= data['processed_ticket']
+            and work['paired_buff']['edges'] % 2 == 0):
+        result['replay_work'] = dict(version=1, **{
+            k: dict(edges=work[k]['edges'], ns=work[k]['ns']) for k in groups})
     lanes = data.get('lane_metrics')
     if type(lanes) is not list:
         return unavailable('invalid_lanes')
@@ -614,6 +712,23 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
         clean = dict(available=True, lane=row['lane'], thread_birth=birth,
                      counter_snapshot_consistent=row['counter_snapshot_consistent'], queue_age_available=row['queue_age_available'])
         clean.update((key, row[key]) for key in lane_numbers + nullable)
+        # Older producers have no cold-path count. With split counter reads,
+        # retain the other lane metrics even if this individual count is unusable.
+        if integer(row.get('ordinary_cold_edges'), row['captured_records']):
+            clean['ordinary_cold_edges'] = row['ordinary_cold_edges']
+        pub = row.get('publication_snapshots')
+        fields = ('count', 'total_qpc', 'max_qpc', 'draws', 'draw_qpc')
+        if (data['queue_age_available'] and type(pub) is dict and all(integer(pub.get(k)) for k in fields)
+                and 0 < pub['count'] and pub['draws'] <= pub['count']
+                and pub['max_qpc'] <= pub['total_qpc'] <= pub['count'] * pub['max_qpc']
+                and pub['draw_qpc'] <= min(pub['total_qpc'], pub['draws'] * pub['max_qpc'])
+                and pub['total_qpc'] - pub['draw_qpc'] <= (pub['count'] - pub['draws']) * pub['max_qpc']):
+            clean['publication_snapshots'] = {k: pub[k] for k in fields}
+        span_fields = ('planned_span_edges', 'planned_span_records', 'planned_timing_samples')
+        if (all(integer(row.get(key), row['captured_records']) for key in span_fields)
+                and row['planned_span_records'] <= row['planned_span_edges']
+                and row['planned_timing_samples'] <= row['captured_records'] - row['planned_span_edges']):
+            clean.update((key, row[key]) for key in span_fields)
         result['lane_metrics'].append(clean); by_lane[row['lane']] = clean
     timing = data.get('callback_timing')
     if type(timing) is dict and timing.get('available') is False and timing.get('reason') in ('unsupported_semantics', 'invalid_samples'):
@@ -650,7 +765,41 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             continue
         seen.add(tag)
         clean = dict(available=True, **{key: row[key] for key in ('lane', 'lane_generation', 'hook_id', 'hook', 'edge') + keys})
+        n, ticks = row.get('sample_snapshot_count'), row.get('sample_snapshot_sum_qpc')
+        if integer(n, row['sample_count']) and integer(ticks, row['sample_sum_qpc']) and (n or not ticks):
+            clean.update(sample_snapshot_count=n, sample_snapshot_sum_qpc=ticks)
         clean.update(thread_id=lane['thread_id'], thread_birth=lane['thread_birth'])
         clean_timing['samples'].append(clean)
+    # System calls use a separate xorshift stratum. Never substitute these
+    # clock-instrumented observations for the ordinary callback budget draws.
+    system = timing.get('system_reads')
+    if (timing['enabled'] and data['queue_age_available'] and type(system) is dict
+            and type(system.get('version')) is int and system['version'] == 1
+            and system.get('selection') == 'xorshift_disjoint_1_in_64'
+            and type(system.get('samples')) is list and 0 < len(system['samples']) <= 16*128*2):
+        rows, seen = [], set()
+        for row in system['samples']:
+            if not (type(row) is dict and integer(row.get('lane'), 15)
+                    and integer(row.get('lane_generation'), 0xffffffff)
+                    and integer(row.get('hook_id'), 127) and type(row.get('hook')) is str
+                    and row['hook'] in _ASYNC_HOOK_LABELS and not row['hook'].startswith('hp.')
+                    and row['hook'] not in ('Entity.SetHpInternal', 'Entity.SetHpInternalDirectly', 'Entity.OnAttributeDirty')
+                    and type(row.get('edge')) is str and row['edge'] in ('entry', 'leave')
+                    and integer(row.get('callback_count'), minimum=1)
+                    and integer(row.get('read_count'), minimum=row['callback_count'])
+                    and row['read_count'] <= row['callback_count'] * 65536
+                    and integer(row.get('snapshot_qpc'))
+                    and integer(row.get('read_qpc'), row['snapshot_qpc'])):
+                break
+            lane = by_lane.get(row['lane'])
+            tag = row['lane'], row['hook_id'], row['edge']
+            if not lane or lane['lane_generation'] != row['lane_generation'] or tag in seen:
+                break
+            seen.add(tag)
+            rows.append(dict(thread_id=lane['thread_id'], thread_birth=lane['thread_birth'],
+                **{k: row[k] for k in ('lane', 'lane_generation', 'hook_id', 'hook', 'edge',
+                                      'callback_count', 'read_count', 'read_qpc', 'snapshot_qpc')}))
+        else:
+            clean_timing['system_reads'] = dict(version=1, selection=system['selection'], samples=rows)
     result['callback_timing'] = clean_timing
     return result

@@ -46,6 +46,11 @@ public:
         if (startup_error_) std::rethrow_exception(startup_error_);
     }
 
+    bool has_waiting_job() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return !jobs_.empty();
+    }
+
     std::string submit(std::function<std::string()> operation) {
         std::packaged_task<std::string()> task(std::move(operation));
         auto result = task.get_future();

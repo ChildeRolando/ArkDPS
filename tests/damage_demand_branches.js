@@ -4,10 +4,10 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const {fixture}=require('./native_pc_frida_probe_fixture.js'),{ownedFields}=require('./native_pc_owned_field_fixture.js');
 function fullWorld(trace){
  const filename=path.resolve('tests/native_pc_first_cold_prepare_replay_fixture.js');
- const text=fs.readFileSync(filename,'utf8').split('const plan=JSON.parse(vm.runInContext(')[0].replace('f.write(f.character.add(0x58),f.unitClass);','f.write(f.enemyClass.add(0x58),f.entity);f.write(f.character.add(0x58),f.unitClass);').replace('fixtureOptions:{roundResetMethod:true','fixtureOptions:{globals:{arkdpsTraceHpContext:'+trace+',arkdpsTraceNestedParent:'+trace+'},roundResetMethod:true');
+ const text=fs.readFileSync(filename,'utf8').split('const plan=JSON.parse(vm.runInContext(')[0].replace('f.write(f.character.add(0x58),f.unitClass);','f.write(f.enemyClass.add(0x58),f.entity);f.write(f.character.add(0x58),f.unitClass);').replace('globals:{arkdpsNativePcEventLayout:pcLayout','globals:{arkdpsTraceHpContext:'+trace+',arkdpsTraceNestedParent:'+trace+',arkdpsNativePcEventLayout:pcLayout');
  const m=new Module(filename,module);m.filename=filename;m.paths=Module._nodeModulePaths(path.dirname(filename));m._compile(text+`;module.exports={f,c,live,token,meta:vm.runInContext('nativeCaptureMetadata',c)};`,filename);return m.exports;
 }
-function scenario(kind,trace=false,direct=false){
+function scenario(kind,trace=false,direct=false,unitParent=null){
  const auto=['token','amiya','token_nested','amiya_nested','nested_elemental','token_missing_host','amiya_changed_form','missing_guard'].includes(kind),w=auto?fullWorld(trace):null;
  const f=w?w.f:fixture({settlement:true,sourcePath:path.resolve('event_probe_native_pc.js'),globals:{arkdpsTraceHpContext:trace,arkdpsTraceNestedParent:trace}});
 
@@ -28,17 +28,40 @@ function scenario(kind,trace=false,direct=false){
  f.vm.runInContext(`const demandOwnedRead=__arkdpsOwnedRead;__arkdpsOwnedRead=function(address,size){const before=__arkdpsReplay.structural.length;try{return demandOwnedRead(address,size);}finally{if(__arkdpsReplay.structural.length>before)captureDemandMissing(address,size,new Error().stack.split('\\n').slice(2,9));}};`,f.context);
  function invoke(name,owner,edge,call,args,parentSpecs=call.nativeCaptureInvocation==='1'?[]:[{mod,invocation:'1'}]){
   const full=(owner===f.entity?'Entity.':'Unit.')+name,cb=f.callback(name,owner);f.context.planName=full;
+  const checkParents=unitParent&&full==='Unit.OnTakeDamage';
+  const stackParent=parentSpecs.at(-1)?.invocation??'0';
+  if(checkParents){
+   // Drop the checkpoint recipe, including its bytes, before assembling the record.
+   // The lexical parent of the callback itself is independent of this evidence.
+   if(edge==='entry'&&unitParent.omitEntry)parentSpecs=[];
+   if(edge==='leave'&&unitParent.dropOwner)parentSpecs=parentSpecs.slice(0,-1);
+  }
   const plan=f.vm.runInContext('nativeCapturePlan(planName,ptr(1),nativeCaptureMetadata)',f.context),parentRefs=[];parentRefs[1]=mod;
   let fields=plan.fields.filter(x=>x.phase===edge&&x.tier!=='publication');
   if(kind==='missing_source_id'&&full==='Entity.ApplyModifier'&&edge==='entry')fields=fields.filter(x=>!(x.name==='source'&&x.kind==='utf16'));
   if(kind==='missing_target_uid'&&full==='Unit.OnTakeDamage'&&edge==='entry')fields=fields.filter(x=>!(['receiver','target'].includes(x.name)&&x.offset===0x18));
   if(kind==='token_missing_host'&&full==='Entity.ApplyModifier'&&edge==='leave')fields=fields.filter(x=>x.name!=='source.data.host');
   const body=h.captureFields(fields,args,args,parentRefs),parent={fields:[],segments:[]};
-  for(let i=0;i<parentSpecs.length;i++){const refs=[];refs[1]=parentSpecs[i].mod;const p=h.captureFields(plan.fields.filter(x=>x.phase==='checkpoint'),args,args,refs,i+1);parent.fields.push(...p.fields);parent.segments.push(...p.segments);}
+  for(let i=0;i<parentSpecs.length;i++){
+   const refs=[];refs[1]=parentSpecs[i].mod;
+   const dropUid=checkParents&&edge==='leave'&&unitParent.dropOwnerUid&&parentSpecs[i].invocation===stackParent;
+   const parentFields=plan.fields.filter(x=>x.phase==='checkpoint'&&!(dropUid&&x.name==='parent.target'&&x.offset===0x18));
+   const p=h.captureFields(parentFields,args,args,refs,i+1);
+   parent.fields.push(...p.fields);parent.segments.push(...p.segments);
+  }
   let guards=scope.fields.map((x,i)=>({...x,field_id:1000+i}));
   if(full==='Unit.OnTakeDamage'&&edge==='entry')guards=[];
   if(kind==='missing_guard'&&full==='Unit.OnTakeDamage'&&edge==='leave')guards=[];
   const g=h.captureFields(guards,args,args,[]),record={version:1,edge,checkpoint:0,invocation_id:call.nativeCaptureInvocation,thread_id:1,fields:[...body.fields,...parent.fields,...g.fields],segments:[...body.segments,...parent.segments,...g.segments],facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:kind==='missing_guard'?1:guards.length?1:0,parent_checkpoints:parentSpecs.map((p,i)=>({invocation_id:p.invocation,checkpoint:i+1}))}};
+  if(checkParents){
+   record.parent_invocation_id=stackParent;
+   const checkpoints=record.facts.parent_checkpoints;
+   const point={edge,stackParent,owners:checkpoints.map(row=>row.invocation_id),
+    fields:record.fields.filter(row=>row.role==='parent.body').length,
+    segments:record.segments.filter(row=>row.role==='parent.body').length,lookups:0};
+   unitParent.points.push(point);
+   Object.defineProperty(record.facts,'parent_checkpoints',{get(){point.lookups++;return checkpoints;}});
+  }
   const execute=()=>cb[edge==='entry'?'onEnter':'onLeave'].call(call,...(edge==='entry'?[args]:[]));
   if(direct||process.env.DEMAND_DIRECT)execute();else h.replay(record,execute);
   const complete=direct||process.env.DEMAND_DIRECT?true:f.context.fixtureSummary.complete;statuses.push({full,edge,complete,summary:direct||process.env.DEMAND_DIRECT?null:JSON.parse(JSON.stringify(f.context.fixtureSummary))});if(!complete){negativeSeen=true;const e=Error('strict replay rejected');e.captureDemandRejected=true;throw e;}
@@ -47,11 +70,13 @@ function scenario(kind,trace=false,direct=false){
   const a={threadId:1,nativeCaptureInvocation:'1'},t={threadId:1,nativeCaptureInvocation:'2'},o={threadId:1,nativeCaptureInvocation:'3'};
   invoke('ApplyModifier',f.entity,'entry',a,[target,mod]);
   if(kind.includes('nested')){
-   const childTarget=f.unit('enemy_nested',20);f.write(childTarget,f.enemyClass);f.write(childTarget.add(0x148).readPointer(),stringClass);f.write(childTarget.add(0x40),30n*4294967296n);
-   const childMod=f.modifier(source,childTarget,10,-10,kind==='nested_elemental'?5:1),child={threadId:1,nativeCaptureInvocation:'4'},ct={threadId:1,nativeCaptureInvocation:'5'},co={threadId:1,nativeCaptureInvocation:'6'},parents=[{mod,invocation:'1'},{mod:childMod,invocation:'4'}];
+   const reused=kind==='nested_reentrant';
+   const childTarget=reused?target:f.unit('enemy_nested',20);
+   if(!reused){f.write(childTarget,f.enemyClass);f.write(childTarget.add(0x148).readPointer(),stringClass);f.write(childTarget.add(0x40),30n*4294967296n);}
+   const childMod=reused?mod:f.modifier(source,childTarget,10,-10,kind==='nested_elemental'?5:1),child={threadId:1,nativeCaptureInvocation:'4'},ct={threadId:1,nativeCaptureInvocation:'5'},co={threadId:1,nativeCaptureInvocation:'6'},parents=[{mod,invocation:'1'},{mod:childMod,invocation:'4'}];
    invoke('ApplyModifier',f.entity,'entry',child,[childTarget,childMod]);
    invoke('OnTakeDamage',f.unitClass,'entry',ct,[childTarget,childMod],parents);invoke('OnTakeDamage',f.unitClass,'leave',ct,[childTarget,childMod],parents);
-   f.write(childTarget.add(0x40),20n*4294967296n);
+   f.write(childTarget.add(0x40),(reused?10n:20n)*4294967296n);
    invoke('OnAfterOutputDamage',f.entity,'entry',co,[source,childMod],parents);invoke('OnAfterOutputDamage',f.entity,'leave',co,[source,childMod],parents);invoke('ApplyModifier',f.entity,'leave',child,[childTarget,childMod]);
   }
   invoke('OnTakeDamage',f.unitClass,'entry',t,[receiver,mod]);
@@ -66,10 +91,13 @@ function scenario(kind,trace=false,direct=false){
    f.write(target.add(0x40),40n*4294967296n);invoke('OnAfterOutputDamage',f.entity,'entry',no,[source,next],parents);invoke('OnAfterOutputDamage',f.entity,'leave',no,[source,next],parents);invoke('ApplyModifier',f.entity,'leave',na,[target,next],[]);
   }
   const mark=f.context.rpc.exports.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);assert.equal(h.late(),0,'all actual callback reads must stay owned');
+  if(unitParent)unitParent.contexts=JSON.parse(JSON.stringify(batch.hp_context));
   const events=JSON.parse(JSON.stringify(batch.events)),verified=events.filter(e=>e.kind==='damage_settlement'&&e.settlement_verified===true);
   return {kind,trace,statuses,negativeSeen,failedReads,events,verified:verified.length,unknown:mark.enemy_damage_unknown,firstIssue:mark.damage_settlement_first_issue};
  }catch(e){if(!e.captureDemandRejected)throw e;assert.equal(h.late(),0);return {kind,trace,statuses,negativeSeen,failedReads,rejected:true,events:[],unknown:null};}finally{h.restore();}
 }
+module.exports={scenario};
+if(require.main===module){
 const results=[];
 for(const trace of [false,true])for(const kind of ['normal','receiver_other','source_target','self_healing','token','amiya','token_nested','amiya_nested','nested_elemental','token_missing_host','amiya_changed_form','missing_source_id','missing_target_uid','missing_guard','cross_frame']){if(process.env.DEMAND_BASELINE&& !['normal','receiver_other'].includes(kind))continue;const result=scenario(kind,trace);if(kind==='self_healing'){const direct=scenario(kind,trace,true);assert.deepEqual(result.events,direct.events);result.direct_equal=true;}results.push(result);}
 if(!process.env.DEMAND_BASELINE)for(const r of results){
@@ -100,3 +128,4 @@ for(const trace of [false,true]){
  assert.equal(normal.kind,'damage_settlement');assert.equal(normal.settlement_complete,true);assert.equal(normal.amount,10);assert.equal(normal.target,'enemy_test');mumuResults.push({trace,mismatch_nominal:40,normal_trusted:10,unknown:true});
 }
 console.log(JSON.stringify({kind:'strict_damage_demand_branches',results,mumuResults}));
+}

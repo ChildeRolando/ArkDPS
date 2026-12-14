@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -40,13 +42,15 @@ internal static class RefreshBudgetTests
         var window = new MainWindow();
         var type = typeof(MainWindow);
         type.GetField("initialized", Private)!.SetValue(window, true); // Skip placement/startup; controls only.
+        var poll = type.GetMethod("Poll", Private)!;
+        var lastResponse = type.GetField("lastResponse", Private)!;
         var stale = type.GetMethod("MarkDataStale", Private)!;
         var unavailable = type.GetMethod("ShowWorkerUnavailable", Private)!;
         var responseStale = type.GetField("responseStale", Private)!;
         var workerUnavailable = type.GetField("workerUnavailable", Private)!;
         try
         {
-            foreach (string skin in new[] { "lone-trail", "people", "babel" })
+            foreach (string skin in new[] { Theme.LoneTrail, Theme.LoneTrailModern, Theme.People, Theme.Babel })
             {
                 Theme.Apply(skin);
                 workerUnavailable.SetValue(window, false);
@@ -58,11 +62,23 @@ internal static class RefreshBudgetTests
                 Check(skin + " delayed reply retains the exact accepted row",
                     panel.Rows.Items.Count == 1 && ((RowItem)panel.Rows.Items[0]).Entry.Number("value") == 111);
                 Check(skin + " delayed reply does not initiate worker recovery",
-                    type.GetField("recoveryTask", Private)!.GetValue(window) is null && window.Status.Text.Contains("等待 worker 响应"));
+                    type.GetField("recoveryTask", Private)!.GetValue(window) is null && window.Status.Text == "统计响应慢 · 数据未更新");
 
                 window.ApplyState(JsonSerializer.SerializeToElement(Snapshot("stale")));
                 Check(skin + " responsive IPC does not certify an old capture as fresh",
                     !(bool)responseStale.GetValue(window)! && window.State.Text("status") == "stale" && window.Status.Text.Contains("数据已过期"));
+                // A delayed reply and an old capture can occur consecutively, in either order.
+                lastResponse.SetValue(window, Stopwatch.GetTimestamp() - 3 * Stopwatch.Frequency);
+                ((Task)poll.Invoke(window, null)!).GetAwaiter().GetResult();
+                Check(skin + " a missed response after an old capture takes priority over the capture warning",
+                    (bool)responseStale.GetValue(window)! && window.Status.Text == "统计响应慢 · 数据未更新" &&
+                    window.ConnectionStatusSummary.Text == window.Status.Text &&
+                    ((RowItem)panel.Rows.Items[0]).Entry.Number("value") == 111);
+                stale.Invoke(window, new object[] { "stale", "统计刷新失败 · 保留最后有效记录" });
+                Check(skin + " a refresh failure also supersedes the old capture warning", window.Status.Text == "统计更新失败");
+                window.ApplyState(JsonSerializer.SerializeToElement(Snapshot("stale")));
+                Check(skin + " a new response restores the capture warning until a fresh sample arrives",
+                    !(bool)responseStale.GetValue(window)! && window.Status.Text == "数据已过期");
                 window.ApplyState(JsonSerializer.SerializeToElement(Snapshot(amount: 222)));
                 Check(skin + " next accepted fresh reply recovers in the same panel",
                     !window.Status.Text.Contains("数据已过期") && panel.Rows.Items.Count == 1 &&
@@ -72,8 +88,21 @@ internal static class RefreshBudgetTests
                 Check(skin + " reported transport loss enters a distinct unavailable state",
                     (bool)workerUnavailable.GetValue(window)! && window.Status.Text.Contains("自动重连次数已用完") &&
                     ((RowItem)panel.Rows.Items[0]).Entry.Number("value") == 222);
+                Check(skin + " connection recovery is visible without hovering, with raw errors only in diagnostics",
+                    window.SideAction.Visibility == Visibility.Visible && window.SideAction.Text.Contains("重新连接") &&
+                    window.SideAction.Text == window.ConnectionObserverStatus.Text &&
+                    !window.SideAction.Text.Contains("injected broken stdio") &&
+                    window.ConnectionDiagnostics.Text.Contains("injected broken stdio"));
             }
             workerUnavailable.SetValue(window, false);
+            var rejected = Snapshot("sampling_rejected");
+            rejected["sampling_rejection"] = new JsonObject { ["code"] = "mapping_unavailable", ["reason"] = "injected scope detail" };
+            rejected["status_text"] = "当前样本未通过归属校验";
+            window.ApplyState(JsonSerializer.SerializeToElement(rejected));
+            Check("an unverified sample keeps its diagnostic evidence behind a plain-language explanation",
+                window.ConnectionStatusSummary.Text == "还不能确定是谁的数据" &&
+                window.ConnectionObserverStatus.Text.Contains("未计入排行") &&
+                window.ConnectionDiagnostics.Text.Contains("injected scope detail"));
             var partial = Snapshot();
             partial["enemy"] = new JsonObject
             {

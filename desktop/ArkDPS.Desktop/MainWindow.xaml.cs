@@ -45,7 +45,7 @@ public partial class MainWindow : Window
     private long healthyResponsesSince;
     private bool workerUnavailable;
     private string? lastPollError;
-    private const string EmptyHistoryText="暂无可读战绩；完成对局归档后自动出现。";
+    private const string EmptyHistoryText="还没有战绩。连接游戏并完成一场战斗后，再来这里查看。";
     private static readonly Brush StatusGreen=Theme.Brush("#348447");
     private static readonly Brush StatusRed=Theme.Brush("#C84F49");
     private static readonly Brush StatusAmber=Theme.Brush("#A46A16");
@@ -125,8 +125,16 @@ public partial class MainWindow : Window
         OperatorTrend.Bind(trendModel);
         RankingScroll.SizeChanged += (_, _) => FitLivePanels();
         PanelHost.SizeChanged += (_, _) => FitLivePanels();
+        HistoryList.SizeChanged += (_, e) =>
+        {
+            if (e.HeightChanged && HistoryList.SelectedItem is HistoryItem selected)
+                HistoryList.ScrollIntoView(selected);
+        };
         LiveDetailScroll.SizeChanged += (_, _) => FitLivePanels();
         LiveInspector.SizeChanged += (_, _) => FitLivePanels();
+        // If a long number leaves less than a full flag, skip the decoration.
+        PressIllustration.SizeChanged += (_, e) =>
+            PressPlate.Visibility = e.NewSize.Width >= 60 ? Visibility.Visible : Visibility.Hidden;
         ApplyThemeArtwork();
         SetNavState("live");
         HistoryPanel.IsHistory=true;HistoryPanel.Command=Command;HistoryPanel.RateActionRequested=HandleRateAction;
@@ -200,7 +208,7 @@ public partial class MainWindow : Window
                 return;
             }
             if (App.InstalledVersion is { } version && !App.BridgeArguments.Contains("--offline")
-                && !App.CooperativeEventPackage && !App.NativeHookCandidate)
+                && !App.CooperativeEventPackage && !App.NativeHookCandidate && App.DevelopmentLabel is null)
                 _ = CheckForUpdates(ReleaseUpdates.Public, version, manual: false);
             if(App.Verification!=null) await Verify(App.Verification);
         }
@@ -295,16 +303,17 @@ public partial class MainWindow : Window
         }
         finally{polling=false;}
     }
-    internal async Task Command(string op,Dictionary<string,object?>? fields=null)
+    internal Task Command(string op,Dictionary<string,object?>? fields=null)=>SubmitCommand(op,fields);
+    private async Task<bool> SubmitCommand(string op,Dictionary<string,object?>? fields)
     {
         if(bridge is not { CanSend:true } source || workerUnavailable || quitting ||
            (closingRequested && op!="placement") || updateShutdownPreparing ||
-           recoveryTask is { IsCompleted:false }) return;
+           recoveryTask is { IsCompleted:false }) return false;
         commands++;
         try
         {
             var reply=await source.RequestAsync(op,fields);
-            if(bridge!=source || workerUnavailable || closingRequested || quitting) return;
+            if(bridge!=source || workerUnavailable || closingRequested || quitting) return false;
             ApplyState(reply.Get("state"));
             if(op=="event_queue_memory") App.ClearEventQueueOverride();
             if(op=="connection_apply")
@@ -313,25 +322,38 @@ public partial class MainWindow : Window
                 InvalidateConnectionDetection();
                 UpdateConnectionForm();
             }
-            if(reply.Get("result").ValueKind==JsonValueKind.String) Footer.Text=reply.Text("result");
+            if(reply.Get("result").ValueKind==JsonValueKind.String)
+            {
+                Footer.Text=reply.Text("result");
+                if(op=="export") { HistoryExportFeedback.Text=Footer.Text;HistoryExportFeedback.ToolTip=null; }
+            }
+            return true;
         }
         catch(BridgeTransportException ex){ReportTransportFailure(source,ex);}
         // Never raise a modal dialog once shutdown has begun: it would block the close.
         catch(BridgeCommandException ex)
         {
-            if(op=="event_pause") { SetEventCaptureRequestError(ex.Message); return; }
+            if(op=="event_pause") { SetEventCaptureRequestError(ex.Message); return false; }
             if(App.Verification!=null)throw;
-            if(!closingRequested)MessageBox.Show(this,ex.Message,"操作未完成");else WriteQuitLog("命令失败："+ex.Message);
+            if(closingRequested) WriteQuitLog("命令失败："+ex.Message);
+            else if(op=="connection_apply" || op=="event_queue_memory") RecordUiError(ex);
+            else if(op=="export")
+            {
+                HistoryExportFeedback.Text="保存失败。请换一个能写入的文件夹，或换个文件名再试。";
+                HistoryExportFeedback.ToolTip=ex.Message;
+            }
+            else MessageBox.Show(this,"这次操作没有完成。请重试。\n\n详细信息\n"+ex.Message,"操作未完成");
         }
         catch(Exception ex)
         {
             if(App.Verification!=null) throw;
-            if(bridge!=source || workerUnavailable || closingRequested) return;
+            if(bridge!=source || workerUnavailable || closingRequested) return false;
             RecordUiError(ex);
             ErrorText.Text=ex.Message;
             MarkDataStale("stale","统计更新失败 · 保留最后有效记录");
         }
         finally{commands--;}
+        return false;
     }
     internal void RecordUiError(Exception ex)
     {
@@ -348,6 +370,12 @@ public partial class MainWindow : Window
     {
         responseStale=true;
         UpdateLiveStatus(status,label);
+        // A delayed worker can no longer provide fresh startup instructions.
+        if(PcReadiness.Active || SamplingRejected)
+        {
+            foreach(var panel in Panels.Values.Append(SideFriendly.RankingPanel))
+                if(panel.Rows.Items.Count==0) panel.Empty.Text=Status.Text;
+        }
         trendModel.Interrupt();
         bossTrendModel.Interrupt();
         bossEffectiveTrendModel.Interrupt();
@@ -383,11 +411,9 @@ public partial class MainWindow : Window
         poll.Stop();
         workerUnavailable=true;
         ErrorText.Text=message;
-        string reconnect=UsingNativePc ? "重新连接" : "重连观察者";
-        MarkDataStale("disconnected",label+" · 点击"+reconnect);
-        HistoryNotice.Text="显示已载入的战绩 · 点击"+reconnect+"恢复更新";
+        MarkDataStale("disconnected",label);
+        HistoryNotice.Text="只能查看已加载的战绩。请在设置里点「重新连接」。";
         ConnectionStatusSummary.Text=Status.Text;
-        ConnectionObserverStatus.Text=message;
         ConnectionDiagnostics.Text=Status.Text+"\n"+message;
     }
     internal void ApplyState(JsonElement state)
@@ -471,21 +497,19 @@ public partial class MainWindow : Window
         var diag=state.Get("diagnostic");
         UpdateConnectionFromWorker(diag);
         UpdateEventQueueMemoryStatus();
-        ConnectionStatusSummary.Text=SamplingRejected ? state.Text("status_text")
-            : PcReadiness.Active ? PcReadiness.Label : state.Text("connection_text");
-        ConnectionObserverStatus.Text=state.Text("event_text");
         ConnectionAppliedBackend.Text=UsingNativePc
-            ? "已应用后端 · "+(EffectiveConnectionConfig.Text("native_pc_event_backend")=="native" ? "ArkPie" : "Frida") : "";
+            ? "当前使用 PC 版"+(state.Text("observer_status") is "disabled" or "snapshot_only" ? "（仅统计总量）"
+                : EffectiveConnectionConfig.Text("native_pc_event_backend")=="native" ? " · ArkPie" : " · Frida")
+            : "当前使用 MuMu 模拟器";
         ConnectionDiagnostics.Text=string.Join("\n",new[] {
-            SamplingRejected ? state.Text("status_text") : PcReadiness.Active ? PcReadiness.Label : state.Text("connection_text"),state.Text("event_text"),
+            state.Text("status_text"),state.Text("connection_text"),PcReadiness.Label ?? "",state.Text("event_text"),ErrorText.Text,
+            state.Get("sampling_rejection").Text("reason"),
             UsingNativePc ? "已应用后端 · "+(EffectiveConnectionConfig.Text("native_pc_event_backend")=="native" ? "ArkPie" : "Frida") : "",
             UsingNativePc ? state.Get("native_pc_bootstrap").Text("error") : "",
             "版本 "+diag.Text("version_actual")+" / 认证 "+diag.Text("version_expected"),
             diag.Text("message"),diag.Text("error"),diag.Text("code")
         }.Where(text=>text.Length>0));
         EnterSideMode.ToolTip=UsingNativePc ? "将主窗口吸附到已连接的 PC 游戏窗口" : "将主窗口吸附在 MuMu 一侧";
-        string reconnectLabel=UsingNativePc ? "重新连接" : "重连观察者";
-        LiveReconnectButton.Header=SubpageReconnectButton.Content=reconnectLabel;
         applying=false;
         if (panelLayoutChanged || changed) ArrangePanels();
         bool previousEnemy=previousBattle || (SamplingRejected && DisplayedBattleId.Length>0 &&
@@ -559,25 +583,14 @@ public partial class MainWindow : Window
         RefreshLiveAvailability();
         return panelLayoutChanged;
     }
-    private void UpdateBabelMasthead(string status,bool observing,string workerLabel)
+    private void UpdateBabelMasthead(string status,string userTitle)
     {
         bool waiting=status=="waiting" || State.Bool("battle_waiting") || State.Text("battle_id").Length==0;
         string title, subtitle;
-        var readiness=PcReadiness;
-        if(SamplingRejected)
+        if(SamplingRejected || PcReadiness.Active || waiting)
         {
-            title="采样暂不可用";
-            subtitle=workerLabel;
-        }
-        else if(readiness.Active)
-        {
-            title=readiness.IsError ? "PC 监听异常" : "PC 事件采集";
-            subtitle=readiness.Label;
-        }
-        else if(waiting)
-        {
-            title=UsingNativePc ? "PC 版快照" : observing ? "观察中" : "观察停止";
-            subtitle="等待进入战斗";
+            title=UsingNativePc ? "PC 版" : "MuMu";
+            subtitle=userTitle;
         }
         else
         {
@@ -595,14 +608,9 @@ public partial class MainWindow : Window
     private void UpdateLivePanel(string id,StatisticPanel panel,JsonElement view,bool canDelete)
     {
         panel.Update(view,canDelete);
-        if(PcReadiness.Active && panel.Rows.Items.Count==0)
+        if((PcReadiness.Active || SamplingRejected) && panel.Rows.Items.Count==0)
         {
-            panel.Empty.Text=PcReadiness.Label;
-            panel.Empty.Visibility=Visibility.Visible;
-        }
-        if(SamplingRejected && panel.Rows.Items.Count==0)
-        {
-            panel.Empty.Text=State.Text("status_text");
+            panel.Empty.Text=Status.Text;
             panel.Empty.Visibility=Visibility.Visible;
         }
         if(Huds.TryGetValue(id,out var hud))
@@ -643,71 +651,54 @@ public partial class MainWindow : Window
     }
     private void UpdateLiveStatus(string status,string workerLabel)
     {
-        string observer=State.Text("observer_status");
-        string coverage=State.Text("event_status");
-        bool disabled=observer=="disabled" || (observer.Length==0 &&
-            State.Get("layout").Get("event_observation").ValueKind==JsonValueKind.False);
-        bool observing=!disabled && status is not ("disconnected" or "reconnecting" or "locating")
-            && (observer=="ready" || (observer.Length==0 && coverage=="recording"));
-        bool arkPieListening = UsingNativePc && status == "waiting" && observing &&
-            EffectiveConnectionConfig.Text("native_pc_event_backend") == "native";
-        UpdateBabelMasthead(status,observing,workerLabel);
-        string phase=status switch
+        var guide=ConnectionGuidance.Describe(State,status,ShowingPreviousBattle,workerUnavailable,workerLabel,
+            responseStale: responseStale && !applying);
+        Status.Text=guide.Title;
+        StatusLight.Fill=guide.Tone switch
         {
-            "waiting" => "等待进入战斗",
-            "degraded" => "快照统计",
-            _ => workerLabel,
+            ConnectionTone.Ready => StatusGreen,
+            ConnectionTone.Waiting => StatusAmber,
+            ConnectionTone.Error => StatusRed,
+            _ => StatusGray,
         };
-        (string label,Brush light) = UsingNativePc ? status switch
-        {
-            "sampling_rejected" => (workerLabel,StatusAmber),
-            "stale" or "disconnected" => (workerLabel,StatusRed),
-            "reconnecting" or "locating" => (workerLabel,StatusAmber),
-            "waiting" when arkPieListening => ("ArkPie 已就绪 · 等待进入战斗",StatusGreen),
-            "waiting" => ("PC 版 · 等待进入战斗",StatusAmber),
-            "live" when ShowingCharacterCounters => (workerLabel,StatusAmber),
-            "live" when coverage=="recording" && State.Text("native_counter_scope")=="events_only"
-                => ("PC 版 · 逐次统计",StatusGreen),
-            "live" or "degraded" => ("PC 版 · 累计统计",StatusGreen),
-            _ => (workerLabel,StatusGray),
-        } : status switch
-        {
-            "sampling_rejected" => (workerLabel,StatusAmber),
-            "stale" or "disconnected" => (workerLabel,StatusRed),
-            "reconnecting" => (workerLabel,StatusAmber),
-            "locating" => (disabled ? workerLabel : "正在连接观察者",StatusAmber),
-            _ when disabled => ($"观察已关闭·{phase}",StatusGray),
-            _ when observer=="waiting_game_init" => ("等待游戏初始化",StatusAmber),
-            _ when (observer is "failed" or "incompatible" or "stopped") ||
-                   ((status is "waiting" or "live" or "degraded") && (coverage is "failed" or "gap"))
-                => ($"观察中断·{phase}",StatusRed),
-            _ when status!="degraded" && (observer=="ready" || coverage=="recording")
-                => ($"观察中·{phase}",StatusGreen),
-            "waiting" => ("等待连接观察者",StatusAmber),
-            _ => ($"等待观察·{phase}",StatusAmber),
-        };
-        var readiness=PcReadiness;
-        if(readiness.Active && !SamplingRejected && status is not ("stale" or "reconnecting"))
-            (label,light)=(readiness.Label,readiness.IsError ? StatusRed : StatusAmber);
-        if(ShowingPreviousBattle) label="上次快照 · "+label;
-        Status.Text=label;
-        StatusLight.Fill=light;
-        StatusBadge.ToolTip=string.Join(" · ",new[] { label,Stage.Text,EventStatus.Text,ErrorText.Text }
-            .Where(text=>text.Length>0));
-        bool hasBattle = ShowingPreviousBattle || State.Text("battle_id").Length > 0 || trendModel.BattleId.Length > 0;
-        UpdateWaitingTrend(status, label, hasBattle, arkPieListening && !readiness.Active);
+        StatusBadge.ToolTip=guide.Title+"\n"+guide.Action;
+        System.Windows.Automation.AutomationProperties.SetHelpText(Status,guide.Action);
+        ConnectionStatusSummary.Text=guide.Title;
+        ConnectionObserverStatus.Text=guide.Action;
+        SideAction.Text=guide.Action;
+        SideSettingsButton.Visibility=guide.Tone==ConnectionTone.Error || guide.Action.Contains("设置") || guide.Action.Contains("检测模拟器")
+            ? Visibility.Visible : Visibility.Collapsed;
+        SideAction.Visibility=status=="live" && guide.Tone==ConnectionTone.Ready ? Visibility.Collapsed : Visibility.Visible;
+        UpdateBabelMasthead(status,guide.Title);
+        bool hasBattle=ShowingPreviousBattle || State.Text("battle_id").Length>0 || trendModel.BattleId.Length>0;
+        LiveConnectionHelp.Visibility=hasBattle && (guide.Tone==ConnectionTone.Error || guide.Tone==ConnectionTone.Waiting && status!="paused")
+            ? Visibility.Visible : Visibility.Collapsed;
+        LiveConnectionAction.Text=guide.Action;
+        UpdateWaitingTrend(guide,hasBattle);
     }
 
-    private void UpdateWaitingTrend(string status, string label, bool hasBattle, bool arkPieListening)
+    private void UpdateWaitingTrend(ConnectionGuidance guide,bool hasBattle)
     {
-        bool waiting = !hasBattle && status is ("waiting" or "locating" or "reconnecting" or "disconnected" or "stale");
+        bool waiting = !hasBattle;
         WaitingTrend.Visibility = waiting ? Visibility.Visible : Visibility.Collapsed;
         CompactTrend.Visibility = waiting ? Visibility.Collapsed : Visibility.Visible;
-        LiveOverviewFrame.MinHeight = waiting || Theme.IsBabel ? 0 : 304;
-        bool hideEmptyMetrics = waiting && !Theme.IsBabel;
-        CurrentMetric.Visibility = MetricCards.Visibility = hideEmptyMetrics ? Visibility.Collapsed : Visibility.Visible;
-        if (waiting)
-            WaitingTrendStatus.Text = arkPieListening ? "ArkPie 监听中" : label;
+        ArrangeTrend();
+        PressIllustration.Visibility = Theme.IsPeople && !waiting ? Visibility.Visible : Visibility.Collapsed;
+        CurrentMetric.Visibility = MetricCards.Visibility = waiting ? Visibility.Collapsed : Visibility.Visible;
+        HeaderStage.Visibility = !waiting && !Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
+        // In the waiting state the connection message takes the place of the empty metrics.
+        BabelMastheadSurface.Visibility = Theme.IsBabel && !waiting ? Visibility.Visible : Visibility.Collapsed;
+        if(!waiting) return;
+        WaitingTrendTitle.Text=guide.Title;
+        WaitingTrendStatus.Text=guide.Action;
+        bool switchable=!App.NativeHookCandidate && !UsingNativePc && !workerUnavailable && guide.Tone is ConnectionTone.Waiting or ConnectionTone.Error;
+        WaitingTrendSettings.Content=switchable ? "设置 MuMu 模拟器" : "打开连接设置";
+        if(switchable && State.Text("status")=="disconnected" && State.Get("diagnostic").Text("status") is "no_instance" or "adb_missing")
+        {
+            WaitingTrendTitle.Text="选择游戏平台";
+            WaitingTrendStatus.Text="支持 MuMu 和 PC 版（官服、B 服）。";
+        }
+        ChooseOtherPlatform.Visibility=switchable ? Visibility.Visible : Visibility.Collapsed;
     }
     private static void InvalidateVisualTree(DependencyObject obj)
     {
@@ -716,18 +707,28 @@ public partial class MainWindow : Window
     }
     private void InitializeSettings()
     {
+        savedConnection=null;
+        InvalidateConnectionDetection();
+        workerConnectionTarget=null;
         adbPathDetected=serialDetected=false;
         var config=State.Get(App.NativeHookCandidate ? "effective_connection_config" : "connection_config");AutoDetect.IsChecked=config.Bool("auto_detect");
         AdbPath.Text=config.Text("adb_path");Serial.Text=config.Text("serial");EventsEnabled.IsChecked=State.Get("layout").Bool("event_observation");
         NativeGameRoot.Text=config.Text("native_game_root");
         NativeEventBackend.SelectedIndex=config.Text("native_pc_event_backend")=="native" ? 1 : 0;
         NativeEventFeed.Text=config.Text("native_pc_event_feed");
-        EventQueueMemory.Text=((int)State.Get("connection_config").Number("event_queue_memory_mib",1024)).ToString();
+        if(!initialized) EventQueueMemory.Text=((int)State.Get("connection_config").Number("event_queue_memory_mib",1024)).ToString();
         ConnectionPlatform.SelectedIndex=config.Text("platform")=="native_pc" ? 1 : 0;
         UpdateConnectionForm();
+        savedConnection=CurrentConnection;
+        RefreshConnectionReminder();
     }
     private void UpdateEventQueueMemoryStatus()
     {
+        if(queueMemoryError!=null)
+        {
+            EventQueueMemoryStatus.Text=queueMemoryError;
+            return;
+        }
         var budget=State.Get("event_queue_memory");
         int saved=(int)State.Get("connection_config").Number("event_queue_memory_mib",1024);
         int configured=(int)budget.Number("configured_mib",saved);
@@ -743,16 +744,31 @@ public partial class MainWindow : Window
         if(!double.IsFinite(effective)) return saved+" · 尚未确认实际生效值；下次游戏启动时应用";
         return saved+$" · 当前进程上限 {effective:0} MiB"+(effective==configured?"":" · 待下次游戏启动生效");
     }
+    private string? queueMemoryError;
+    private void QueueMemoryEdited(object sender,TextChangedEventArgs e)
+    {
+        if(EventQueueMemoryStatus==null || !initialized) return;
+        queueMemoryError=EventQueueMemory.Text==State.Get("connection_config").Number("event_queue_memory_mib",1024).ToString()
+            ? null : "内存上限还没保存。修改后请点「保存上限」。";
+        UpdateEventQueueMemoryStatus();
+    }
     private async void SaveEventQueueMemory(object sender,RoutedEventArgs e)
     {
         if(!int.TryParse(EventQueueMemory.Text,System.Globalization.NumberStyles.None,
             System.Globalization.CultureInfo.InvariantCulture,out int value)||value<512||value>2048)
-        { EventQueueMemoryStatus.Text="请输入 512–2048 MiB 的整数。";return; }
-        await Command("event_queue_memory",new(){["value"]=value});
+        { EventQueueMemoryStatus.Text=queueMemoryError="请输入 512 到 2048 之间的整数，再点「保存上限」。";return; }
+        if(!await SubmitCommand("event_queue_memory",new(){["value"]=value}))
+            queueMemoryError="未能保存上限。请检查连接后重试。";
+        else if(EventQueueMemory.Text==value.ToString()) queueMemoryError=null;
+        UpdateEventQueueMemoryStatus();
     }
     private void ConnectionPlatformChanged(object sender,SelectionChangedEventArgs e)
     {
         ConnectionFormChanged();
+        ClearLauncherChoices();
+        ScheduleDirectoryCheck();
+        ConnectionEdited();
+        DetectLaunchersIfNeeded();
     }
     private void ConnectionAdbChanged(object sender,TextChangedEventArgs e)
     {
@@ -760,13 +776,20 @@ public partial class MainWindow : Window
     }
     private void NativeEventBackendChanged(object sender,SelectionChangedEventArgs e)
     {
-        if (FridaEventNotes is not null && NativeEventFeedFields is not null)
+        if(FridaEventNotes is not null && NativeEventFeedFields is not null)
+        {
             UpdateConnectionForm();
+            ConnectionEdited();
+        }
     }
     private void InvalidateConnectionDetection()
     {
         connectionDetection.Invalidate();
-        Instances?.Items.Clear();
+        if(Instances!=null)
+        {
+            Instances.Items.Clear();
+            Instances.Visibility=Visibility.Collapsed;
+        }
     }
     private void ConnectionFormChanged()
     {
@@ -783,26 +806,29 @@ public partial class MainWindow : Window
         MumuConnectionFields.Visibility=native ? Visibility.Collapsed : Visibility.Visible;
         NativeConnectionFields.Visibility=native ? Visibility.Visible : Visibility.Collapsed;
         MumuEventNotes.Visibility=native ? Visibility.Collapsed : Visibility.Visible;
-        NativeEventNotes.Visibility=native ? Visibility.Visible : Visibility.Collapsed;
+        bool detailed=EventsEnabled.IsChecked==true;
+        NativeEventNotes.Visibility=native && detailed ? Visibility.Visible : Visibility.Collapsed;
+        PcTotalsNote.Visibility=native && !detailed ? Visibility.Visible : Visibility.Collapsed;
         FridaEventNotes.Visibility=useFrida ? Visibility.Visible : Visibility.Collapsed;
         NativeHookNotes.Visibility=useFrida ? Visibility.Collapsed : Visibility.Visible;
         NativeEventFeedFields.Visibility=!useFrida && (App.CooperativeEventPackage || NativeEventFeed.Text.Length > 0)
             ? Visibility.Visible : Visibility.Collapsed;
+        DetectionNote.ToolTip=null;
         if (App.NativeHookCandidate)
         {
-            DetectionNote.Text="PC ArkPie 实时事件采集。应用设置后等待监听就绪，再启动游戏。";
+            DetectionNote.Text="应用后请按下方的启动提示操作。";
             return;
         }
         DetectionNote.Text=App.BridgeArguments.Any(x=>x is "--adb" or "--serial" or "--no-events"
             or "--frida-remote" or "--platform" or "--native-game-root" or "--native-pc-event-backend" or "--native-pc-event-feed")
-            ? "本次启动含命令行覆盖；表单编辑长期设置，应用后以此处为准。"
-            : native ? "" : "唯一可用实例会自动填入；多实例时请从列表中选择。";
+            ? "这次启动使用了临时设置。应用后将改用这里的选项。"
+            : "";
     }
     private void ChooseNativeGameRoot(object sender,RoutedEventArgs e)
     {
-        var dialog=new Microsoft.Win32.OpenFolderDialog {Title="选择明日方舟 PC 游戏目录"};
-        if(Directory.Exists(NativeGameRoot.Text)) dialog.InitialDirectory=NativeGameRoot.Text;
-        if(dialog.ShowDialog(this)==true) NativeGameRoot.Text=dialog.FolderName;
+        var dialog=new Microsoft.Win32.OpenFolderDialog {Title="选择启动器或游戏目录"};
+        if(checkedDirectory.IsValid) dialog.InitialDirectory=checkedDirectory.Root;
+        if(dialog.ShowDialog(this)==true) SetGameFolder(dialog.FolderName);
     }
     private void ChooseNativeEventFeed(object sender,RoutedEventArgs e)
     {
@@ -822,7 +848,13 @@ public partial class MainWindow : Window
             adbPathDetected=false;
             ConnectionAdbChanged(sender,e);
         }
-        if(sender==Serial) serialDetected=false;
+        if(sender==Serial)
+        {
+            serialDetected=false;
+            if(Instances.SelectedItem is ListBoxItem item && (string)item.Tag!=Serial.Text)
+                Instances.SelectedItem=null;
+        }
+        ConnectionEdited();
     }
     private void FillDetectedValue(TextBox field,ref bool detected,string value)
     {
@@ -883,44 +915,71 @@ public partial class MainWindow : Window
         double width = ContentRoot.ActualWidth;
         bool narrow = width < 1100;
         bool wide = width >= 1320;
-        bool scrollLive = narrow || ContentRoot.ActualHeight < (wide ? 640 : 960);
+        bool scrollLive = !wide || ContentRoot.ActualHeight < 640;
         bool narrowOverview = width < 920;
-        NavigationColumn.Width = new GridLength(Theme.IsBabel ? (narrow ? 86 : 184) : (narrow ? 92 : 208));
-        BrandBadge.Width = NavigationColumn.Width.Value - (narrow ? 5 : 6);
-        if (narrow) Skin.Padding = new Thickness(8, 24, Theme.IsBabel ? 20 : 27, 4);
+        NavigationColumn.Width = new GridLength(narrow ? 92 : Theme.IsLoneTrail ? 195 : 184);
+        // Keep the printed seal and the speaker's profile inside even a very tall icon rail.
+        CampaignSidebar.MaxHeight = NavigationColumn.Width.Value * 4.15;
+        BrandBadge.Width = NavigationColumn.Width.Value;
+        SkinLabel.Visibility = narrow || !Theme.IsLoneTrail ? Visibility.Collapsed : Visibility.Visible;
+        Skin.FontSize = narrow ? 11 : 13;
+        if (narrow) Skin.Padding = new Thickness(4, 6, 16, 6);
+        else if (!Theme.IsLoneTrail) Skin.Padding = new Thickness(44, 7, 20, 7);
         else Skin.ClearValue(Control.PaddingProperty);
         ArrangeThemeArtwork(narrow);
         foreach (var (button, label) in new[] { (LiveNav, LiveNavLabel), (HistoryNav, HistoryNavLabel), (EnemyNav, EnemyNavLabel), (MultiplayerNav, MultiplayerNavLabel), (SettingsNav, SettingsNavLabel) })
         {
             button.HorizontalContentAlignment = narrow ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-            label.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            var group=(StackPanel)button.Content;
+            group.Orientation=narrow ? Orientation.Vertical : Orientation.Horizontal;
+            label.Text=button==LiveNav ? (narrow ? "实时" : "实时战况")
+                : button==HistoryNav ? (narrow ? "战绩" : "历史战绩")
+                : button==MultiplayerNav ? (narrow ? "队友" : "卫戍队友DPS")
+                : button==EnemyNav ? "敌情" : "设置";
+            label.FontSize=narrow ? 13 : 17;
+            label.HorizontalAlignment=HorizontalAlignment.Center;
+            label.Margin=narrow ? new Thickness(0,2,0,0) : new Thickness(11,0,0,0);
+            if(narrow) button.Padding=new Thickness(2,3,2,3);
+            else button.ClearValue(Control.PaddingProperty);
         }
         ArrangeOverview(narrowOverview, width < 710);
+        ArrangeTrend();
+        WaitingArtwork.Visibility = !Theme.IsLoneTrail && width >= 830 ? Visibility.Visible : Visibility.Collapsed;
+        var alignment = WaitingArtwork.Visibility == Visibility.Visible
+            ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        WaitingContent.HorizontalAlignment = WaitingTrendTitle.HorizontalAlignment =
+            WaitingTrendStatus.HorizontalAlignment = WaitingActions.HorizontalAlignment = alignment;
+        WaitingTrendTitle.TextAlignment = WaitingTrendStatus.TextAlignment =
+            alignment == HorizontalAlignment.Left ? TextAlignment.Left : TextAlignment.Center;
+        WaitingContent.MaxWidth = alignment == HorizontalAlignment.Left
+            ? Math.Clamp(width - NavigationColumn.Width.Value - 470, 268, 580) : 580;
+        WaitingContent.Margin = alignment == HorizontalAlignment.Left ? new Thickness(18, 0, 0, 0) : new Thickness(0);
 
-        EnemySummaryColumn.Width = wide ? new GridLength(22, GridUnitType.Star) : new GridLength(0);
-        RankingColumn.Width = new GridLength(41, GridUnitType.Star);
+        EnemySummaryColumn.Width = wide ? new GridLength(21, GridUnitType.Star) : new GridLength(0);
+        RankingColumn.Width = new GridLength(46, GridUnitType.Star);
         RankingColumn.MinWidth = width >= 1380 ? 495 : 0;
-        DetailColumn.Width = wide ? new GridLength(37, GridUnitType.Star) : new GridLength(narrow ? 0 : 340);
+        DetailColumn.Width = wide ? new GridLength(33, GridUnitType.Star) : new GridLength(narrow ? 0 : 340);
         LivePage.VerticalScrollBarVisibility = scrollLive ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
         LiveBodyFirstRow.Height = wide && !scrollLive ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        LiveBodySecondRow.Height = wide ? new GridLength(0) : scrollLive
-            ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        LiveBodyThirdRow.Height = narrow ? GridLength.Auto : new GridLength(0);
+        LiveBodyThirdRow.Height = wide ? new GridLength(0) : GridLength.Auto;
+        LiveBodyLastRow.Height = narrow ? GridLength.Auto : new GridLength(0);
         Grid.SetColumnSpan(EnemySummary, wide ? 1 : 3);
-        EnemySummary.Margin = wide ? new Thickness(0, 0, 5, 0) : new Thickness(0, 0, 0, 5);
-        Grid.SetRow(RankingFrame, wide ? 0 : 1);
+        Grid.SetRow(EnemySummary, wide ? 0 : 2);
+        EnemySummary.Margin = wide ? new Thickness(0, 0, 8, 0) : new Thickness(0, 8, 0, 0);
+        Grid.SetRow(RankingFrame, 0);
         Grid.SetColumnSpan(RankingFrame, narrow ? 2 : 1);
-        RankingFrame.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 5, 0);
+        RankingFrame.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 8, 0);
         Grid.SetColumn(LiveDetail, narrow ? 1 : 2);
         Grid.SetColumnSpan(LiveDetail, narrow ? 2 : 1);
-        Grid.SetRow(LiveDetail, wide ? 0 : narrow ? 2 : 1);
-        LiveDetail.Margin = narrow ? new Thickness(0, 5, 0, 0) : new Thickness(0);
-        RankingScroll.MaxHeight = scrollLive ? 390 : double.PositiveInfinity;
-        LiveDetailScroll.MaxHeight = scrollLive ? 440 : double.PositiveInfinity;
+        Grid.SetRow(LiveDetail, narrow ? 3 : 0);
+        LiveDetail.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        RankingScroll.MaxHeight = scrollLive ? 460 : double.PositiveInfinity;
+        RankingScroll.VerticalAlignment = scrollLive ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+        LiveDetailScroll.MaxHeight = scrollLive ? 463 : double.PositiveInfinity;
         foreach (var panel in Panels.Values)
         {
             panel.Width = double.NaN;
-            panel.SetReferenceStyle(wide);
+            panel.SetReferenceStyle(true);
         }
         FitLivePanels();
         ArrangeHistory();
@@ -929,47 +988,104 @@ public partial class MainWindow : Window
         SettingsRightColumn.Width = stackedSettings ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         Grid.SetColumn(ConnectionEventForm, stackedSettings ? 0 : 1);
         Grid.SetRow(ConnectionEventForm, stackedSettings ? 1 : 0);
-        SettingsConnectionColumn.Margin = new Thickness(0, 0, stackedSettings ? 0 : 12, 0);
-        SettingsActionColumn.Width = stackedSettings ? new GridLength(0) : GridLength.Auto;
-        Grid.SetColumn(SettingsApplyActions, stackedSettings ? 0 : 1);
-        Grid.SetRow(SettingsApplyActions, stackedSettings ? 1 : 0);
-        SettingsApplyActions.Margin = new Thickness(stackedSettings ? 0 : 24, stackedSettings ? 12 : 0, 0, 0);
+        ConnectionForm.Margin = new Thickness(0, 0, stackedSettings ? 0 : 24, 0);
+        ConnectionEventForm.Margin = new Thickness(0, stackedSettings ? 16 : 0, 0, 0);
     }
-    private void ArrangeOverview(bool narrowOverview, bool twoMetricColumns)
+    private void ArrangeTrend()
     {
-        MetricCards.Columns = twoMetricColumns ? 2 : 4;
+        // On a short or narrow screen keep the leaders in view. Connection guidance stays at the top.
+        bool afterRanking = WaitingTrend.Visibility != Visibility.Visible &&
+            (ContentRoot.ActualWidth < 1100 || ContentRoot.ActualHeight < 600);
+        TrendShortcut.Visibility = RankingShortcut.Visibility = afterRanking ? Visibility.Visible : Visibility.Collapsed;
+        LiveBodySecondRow.Height = afterRanking ? GridLength.Auto : new GridLength(0);
+        Grid host = afterRanking ? LiveBody : OverviewContent;
+        if (TrendSection.Parent == host) return;
+        ((Grid)TrendSection.Parent).Children.Remove(TrendSection);
+        Grid.SetColumnSpan(TrendSection, afterRanking ? 3 : 1);
+        TrendSection.Margin = afterRanking ? new Thickness(0, 8, 0, 0) : new Thickness(4, 4, 4, 0);
+        host.Children.Add(TrendSection);
+    }
+
+    private void JumpToSection(object sender, RoutedEventArgs e)
+    {
+        bool down = sender == TrendShortcut;
+        var destination = down ? RankingShortcut : TrendShortcut;
+        if (IsVisible) destination.Focus();
+        double top = down ? TrendSection.TranslatePoint(new Point(), (UIElement)LivePage.Content).Y : 0;
+        LivePage.ScrollToVerticalOffset(top);
+    }
+
+    // A nested WPF ScrollViewer consumes wheel input even when it is already at the edge.
+    // Keep the native scroll step, forwarding only when a parent can actually move.
+    internal static ScrollViewer? WheelParent(ScrollViewer page, DependencyObject? source, int delta)
+    {
+        bool nested = false;
+        for (var node = source; node != null; node = node switch
+             {
+                 Visual visual => VisualTreeHelper.GetParent(visual),
+                 FrameworkContentElement text => text.Parent,
+                 _ => null
+             })
+        {
+            if (node is ComboBox or Slider) return null;
+            if (node is not ScrollViewer viewer) continue;
+            if (delta > 0 ? viewer.VerticalOffset > 0 : viewer.VerticalOffset < viewer.ScrollableHeight)
+                return nested ? viewer : null;
+            if (viewer == page) break;
+            nested = true;
+        }
+        return null;
+    }
+
+    private void ScrollLivePage(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0 || WheelParent(LivePage, e.OriginalSource as DependencyObject, e.Delta) is not { } parent) return;
+        e.Handled = true;
+        parent.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+            { RoutedEvent = Mouse.MouseWheelEvent, Source = parent });
+    }
+
+    private void ArrangeOverview(bool narrowOverview, bool compact)
+    {
+        MetricCards.Columns = 4;
+        foreach (Border item in MetricCards.Children)
+            item.Padding = compact ? new Thickness(4, 4, 3, 4) : new Thickness(11, 6, 7, 6);
+        foreach (var text in new[] {AverageDps, PeakDps, Clock, TotalDamage})
+        {
+            if (compact) text.FontSize = 17;
+            else if (Theme.IsLoneTrail) text.ClearValue(TextBlock.FontSizeProperty);
+            else text.FontSize = 23;
+        }
+        Grid.SetRow(MetricCards, narrowOverview ? 1 : 0);
+        Grid.SetColumn(MetricCards, narrowOverview ? 0 : Theme.IsBabel ? 2 : 1);
+        Grid.SetColumnSpan(MetricCards, narrowOverview && Theme.IsBabel ? 2 : 1);
+        ArchiveMetricsColumn.Width = Theme.IsBabel && !narrowOverview
+            ? new GridLength(3.2, GridUnitType.Star) : new GridLength(0);
         if (Theme.IsBabel)
         {
-            OverviewTrendColumn.Width = new GridLength(narrowOverview ? 151 : 236);
-            OverviewStatsColumn.Width = new GridLength(1, GridUnitType.Star);
+            OverviewTrendColumn.Width = new GridLength(1.05, GridUnitType.Star);
+            OverviewStatsColumn.Width = new GridLength(compact ? 208 : narrowOverview ? 257 : 207);
             Grid.SetColumn(CurrentMetric, 1);
-            Grid.SetColumn(MetricCards, 0);
-            Grid.SetColumnSpan(MetricCards, 2);
-            Grid.SetRow(MetricCards, 1);
-            BabelMastheadSurface.Height = narrowOverview ? 112 : 145;
-            BabelMastheadVeilLayer.SetResourceReference(Border.BackgroundProperty,
-                narrowOverview ? "BabelMastheadVeilCompact" : "BabelMastheadVeil");
-            BabelMastheadHeading.Margin = new Thickness(narrowOverview ? 14 : 22, 0, 8, 0);
-            BabelMastheadTitle.FontSize = narrowOverview ? 48 : 72;
-            BabelMastheadTitle.LineHeight = BabelMastheadTitle.FontSize;
-            CurrentMetric.Margin = new Thickness(8, 0, 12, 0);
-            CurrentDps.FontSize = narrowOverview ? 35 : 55;
+            BabelMastheadSurface.Height = compact ? 78 : 90;
+            BabelMastheadHeading.Margin = new Thickness(compact ? 12 : 18, 0, 6, 0);
+            BabelMastheadTitle.FontSize = compact ? 19 : 23;
+            BabelMastheadTitle.LineHeight = BabelMastheadTitle.FontSize * 1.22;
+            CurrentMetric.Margin = new Thickness(0, 0, 4, 0);
+            CurrentDps.FontSize = compact ? 36 : 44;
             return;
         }
         OverviewTrendColumn.Width = new GridLength(1.69, GridUnitType.Star);
         OverviewStatsColumn.Width = narrowOverview ? new GridLength(0) : new GridLength(4.15, GridUnitType.Star);
         Grid.SetColumn(CurrentMetric, 0);
-        Grid.SetColumn(MetricCards, narrowOverview ? 0 : 1);
-        Grid.SetColumnSpan(MetricCards, 1);
-        Grid.SetRow(MetricCards, narrowOverview ? 1 : 0);
         CurrentMetric.Margin = new Thickness(4, 0, 4, narrowOverview ? 4 : 0);
         if (Theme.IsModern) CurrentDps.ClearValue(TextBlock.FontSizeProperty);
-        else CurrentDps.FontSize = 39;
+        else CurrentDps.FontSize = Theme.IsPeople ? 44 : 39;
     }
     private void FitLivePanels()
     {
         bool fill = LivePage.VerticalScrollBarVisibility == ScrollBarVisibility.Disabled;
-        double panelHeight = fill ? RankingScroll.ActualHeight / Math.Max(1,Panels.Count) : 0;
+        double limit = fill ? RankingScroll.ActualHeight : ContentRoot.ActualWidth >= 1100 ? RankingScroll.MaxHeight : 0;
+        double panelHeight = limit / Math.Max(1, Panels.Count);
         foreach (var panel in Panels.Values) panel.FitRankingRows(panelHeight);
         double trendHeight = fill ? LiveDetailScroll.ActualHeight - LiveInspector.ActualHeight - OperatorTrend.Margin.Top : 0;
         OperatorTrend.FitOperatorChart(trendHeight);
@@ -978,7 +1094,13 @@ public partial class MainWindow : Window
     {
         bool stacked = ContentRoot.ActualWidth < 850;
         HistoryListColumn.Width = new GridLength(historyHidden || stacked ? 0 : 285);
-        HistoryListRow.Height = new GridLength(!historyHidden && stacked ? 198 : 0);
+        // Keep two records in reach while giving the space back to details when a search has no results.
+        HistoryListRow.Height = !historyHidden && stacked ? GridLength.Auto : new GridLength(0);
+        HistoryListBorder.MaxHeight = stacked ? 188 : double.PositiveInfinity;
+        HistoryListBorder.Padding = new Thickness(stacked ? 9 : 14);
+        Grid.SetRow(HistoryFilters, stacked ? 0 : 1);
+        Grid.SetColumn(HistoryFilters, stacked ? 1 : 0);
+        HistoryFilters.Margin = stacked ? new Thickness(6, 0, 0, 0) : new Thickness(0, 7, 0, 0);
         Grid.SetRow(HistoryListBorder, stacked ? 0 : 1);
         Grid.SetColumnSpan(HistoryListBorder, stacked ? 2 : 1);
         HistoryListBorder.Margin = stacked ? new Thickness(20, 0, 20, 8) : new Thickness(20, 0, 10, 12);
@@ -988,9 +1110,12 @@ public partial class MainWindow : Window
     {
         bool stacked = ContentRoot.ActualWidth < 920;
         EnemyMetrics.Columns = ContentRoot.ActualWidth < 730 ? 2 : 4;
+        for (int i = 0; i < EnemyMetrics.Children.Count; i++)
+            ((Border)EnemyMetrics.Children[i]).Margin = new Thickness(0, 0,
+                (i + 1) % EnemyMetrics.Columns == 0 ? 0 : 8, i < EnemyMetrics.Columns && EnemyMetrics.Columns == 2 ? 8 : 0);
         EnemyPageScroll.VerticalScrollBarVisibility = stacked ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
         EnemyChartColumn.Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        EnemyRosterRow.Height = stacked ? new GridLength(300) : new GridLength(1, GridUnitType.Star);
+        EnemyRosterRow.Height = stacked ? new GridLength(418) : new GridLength(1, GridUnitType.Star);
         EnemyChartRow.Height = new GridLength(stacked ? 312 : 0);
         Grid.SetColumn(EnemyChartHost, stacked ? 0 : 1);
         Grid.SetRow(EnemyChartHost, stacked ? 1 : 0);
@@ -1017,21 +1142,24 @@ public partial class MainWindow : Window
         HeaderArtwork.Opacity = modern ? .28 : 1;
         LiveInspector.RefreshTheme();
         ApplyShellLayout();
-        PageTitle.SetResourceReference(TextBlock.ForegroundProperty, Theme.IsPeople ? "SubpageHeadingInk" : "HeroInk");
+        FileCorner.Visibility = Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
+        PageTitle.SetResourceReference(TextBlock.ForegroundProperty, loneTrail ? "HeroInk" : "SubpageHeadingInk");
         PageSubtitle.SetResourceReference(TextBlock.ForegroundProperty, Theme.IsPeople ? "SubpageHeadingInk" : "HeroMuted");
-        Skin.Resources["Focus"] = Theme.Resource("FocusOnDark");
+        Skin.Resources["Focus"] = Theme.Resource(Theme.IsPeople ? "SidebarInk" : "FocusOnDark");
         if (Theme.IsBabel) ChromeControls.Resources["Focus"] = Theme.Resource("FocusOnDark");
         else ChromeControls.Resources.Remove("Focus");
+        DockPanel.SetDock(StatusBadge, loneTrail ? Dock.Right : Dock.Left);
         HeaderArtwork.Visibility = loneTrail ? Visibility.Visible : Visibility.Collapsed;
-        PeoplePennant.Visibility = Theme.IsPeople ? Visibility.Visible : Visibility.Collapsed;
-        BabelTitlebarSurface.Visibility = BabelSidebarMark.Visibility =
+        CampaignSidebar.Visibility = loneTrail ? Visibility.Collapsed : Visibility.Visible;
+        NavigationSurface.Margin = loneTrail ? new Thickness(7, 0, 0, 7) : new Thickness(0);
+        SidebarNavigation.Margin = loneTrail ? new Thickness(3,8,3,0) : new Thickness(6,8,6,10);
+        WaitingLine.Visibility = loneTrail ? Visibility.Visible : Visibility.Collapsed;
+        BabelTitlebarSurface.Visibility =
             Theme.IsBabel ? Visibility.Visible : Visibility.Collapsed;
         bool offline = App.BridgeArguments.Contains("--offline");
         SystemTitle.Visibility = Theme.Key == Theme.LoneTrail || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
-        SystemTitle.Text = "COMBAT DPS ANALYSIS SYSTEM";
-        ModeLabel.Visibility = offline || Theme.Key == Theme.LoneTrail || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
-        ModeLabel.Text = offline ? "离线验收 · 合成数据 · 不访问游戏"
-            : "ARKDPS / ORBITAL CONSOLE";
+        ModeLabel.Visibility = offline || App.NativeHookCandidate ? Visibility.Visible : Visibility.Collapsed;
+        ModeLabel.Text = offline ? "离线验收 · 合成数据 · 不访问游戏" : "PC ArkPie 事件采集";
         ModeLabel.ToolTip = null;
         ArrangeThemeArtwork(ContentRoot.ActualWidth is > 0 and < 1100);
     }
@@ -1043,25 +1171,20 @@ public partial class MainWindow : Window
         bool modern = Theme.IsModern;
         Resources["FrameBodyBorderThickness"] = new Thickness(modern ? 0 : 1);
         foreach (var frame in new[] { LiveOverviewFrame, EnemySummary, RankingFrame, LiveDetail })
-            frame.SetResourceReference(StyleProperty, babel ? "BabelResearchFrame" : "ResearchFrame");
+            frame.SetResourceReference(StyleProperty, loneTrail ? "ResearchFrame" : "CampaignFrame");
         foreach (var button in new[] { LiveNav, EnemyNav, MultiplayerNav, HistoryNav, SettingsNav })
-            button.SetResourceReference(StyleProperty, babel ? "BabelResearchNav" : "ResearchNav");
+            button.SetResourceReference(StyleProperty, loneTrail ? "ResearchNav" : "CampaignNav");
         foreach (Border metric in MetricCards.Children)
-            metric.SetResourceReference(StyleProperty, babel ? "BabelSecondaryMetric" : modern ? "LoneTrailMetric" : "ResearchMetric");
+            metric.SetResourceReference(StyleProperty, !loneTrail ? "CampaignMetric" : modern ? "LoneTrailMetric" : "ResearchMetric");
         foreach (var reading in new[] { AverageDps, PeakDps, Clock, TotalDamage })
             reading.SetResourceReference(StyleProperty, modern ? "LoneTrailReadout" : "ResearchReadout");
-        CurrentMetric.SetResourceReference(StyleProperty, babel ? "BabelCurrentMetric" : modern ? "LoneTrailCurrentMetric" : "ResearchCurrentMetric");
+        CurrentMetric.SetResourceReference(StyleProperty, !loneTrail ? "CampaignCurrentMetric" : modern ? "LoneTrailCurrentMetric" : "ResearchCurrentMetric");
         CurrentDps.SetResourceReference(StyleProperty, modern ? "ReadoutHero" : "ResearchReadout");
 
-        BabelMastheadSurface.Visibility = BabelMastheadHeading.Visibility = BabelMetricStrip.Visibility =
-            babel ? Visibility.Visible : Visibility.Collapsed;
-        CurrentMetricPulse.Visibility = CurrentMetricUnit.Visibility = babel ? Visibility.Collapsed : Visibility.Visible;
-        LiveOverviewFrame.Padding = babel ? new Thickness(8, 2, 8, 5) : new Thickness(22, 7, 14, 5);
-        LiveOverviewFrame.MinHeight = babel ? 0 : 304;
-        LiveFrameTitle.Text = babel ? "实时战况" : modern ? "实时 DPS" : "实时DPS / LIVE DPS";
-        EnemySummary.Header = sideMode || babel || modern ? "敌方单位" : "敌方单位 / ENEMY UNIT";
-        RankingFrame.Header = babel || modern ? "干员 DPS 排行" : "干员DPS排行 / OPERATOR DPS RANKING";
-        LiveDetail.Header = babel || modern ? "干员详情" : "干员详情 / OPERATOR DETAIL";
+        HistoryNavAsset.SetResourceReference(Image.SourceProperty, loneTrail ? "LoneTrailHistoryIcon" : "ShellHistoryNavIcon");
+        CurrentMetricPulse.Visibility = loneTrail ? Visibility.Visible : Visibility.Collapsed;
+        LiveOverviewFrame.Padding = loneTrail ? new Thickness(8, 4, 8, 4) : new Thickness(6, 3, 6, 5);
+        LiveFrameTitle.Text = Theme.IsPeople ? "实时战况" : "团队战况";
         if (babel)
         {
             CurrentMetricLabel.SetResourceReference(TextBlock.ForegroundProperty, "BabelPaperMuted");
@@ -1070,21 +1193,19 @@ public partial class MainWindow : Window
         else
         {
             CurrentMetricLabel.ClearValue(TextBlock.ForegroundProperty);
-            CurrentDps.ClearValue(TextBlock.ForegroundProperty);
+            if (Theme.IsPeople) CurrentDps.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+            else CurrentDps.ClearValue(TextBlock.ForegroundProperty);
         }
     }
     private void ArrangeThemeArtwork(bool narrow)
     {
         bool loneTrail = Theme.IsLoneTrail;
-        ChromeDescription.Visibility = (App.NativeHookCandidate || ContentRoot.ActualWidth >= 740) && ModeLabel.Visibility == Visibility.Visible
+        ChromeDescription.Visibility = (App.NativeHookCandidate || ContentRoot.ActualWidth >= 740)
+            && (ModeLabel.Visibility == Visibility.Visible || SystemTitle.Visibility == Visibility.Visible)
             ? Visibility.Visible : Visibility.Collapsed;
-        BrandMark.Visibility = loneTrail && !narrow ? Visibility.Visible : Visibility.Collapsed;
-        CompactBrandMark.Visibility = loneTrail && narrow ? Visibility.Visible : Visibility.Collapsed;
-        PeopleBrandMark.Visibility = Theme.IsPeople && !narrow ? Visibility.Visible : Visibility.Collapsed;
-        PeopleCompactBrandMark.Visibility = Theme.IsPeople && narrow ? Visibility.Visible : Visibility.Collapsed;
-        BabelBrandMark.Visibility = Theme.IsBabel && !narrow ? Visibility.Visible : Visibility.Collapsed;
-        BabelCompactBrandMark.Visibility = Theme.IsBabel && narrow ? Visibility.Visible : Visibility.Collapsed;
-        ChromeLab.Visibility = Theme.Key == Theme.LoneTrail && ContentRoot.ActualWidth >= 940 ? Visibility.Visible : Visibility.Collapsed;
+        SkinMotif.Visibility = loneTrail || narrow ? Visibility.Collapsed : Visibility.Visible;
+        BrandMark.Visibility = !narrow ? Visibility.Visible : Visibility.Collapsed;
+        CompactBrandMark.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         SideLab.Visibility = SideLabName.Visibility = loneTrail && !narrow ? Visibility.Visible : Visibility.Collapsed;
     }
     private void ResetLiveInspector()
@@ -1126,6 +1247,7 @@ public partial class MainWindow : Window
         if(!Panels.ContainsKey(id)) return;
         if(Huds.TryGetValue(id,out var existing))
         {
+            if(placement.ValueKind==JsonValueKind.Undefined && existing.Opacity==0) existing.SetOpacity(.9);
             RefreshHudFooter(id);
             if(!existing.Locked) existing.Activate();
             return;
@@ -1261,11 +1383,13 @@ public partial class MainWindow : Window
         EnemyPageScroll.Visibility=page=="enemies" ? Visibility.Visible : Visibility.Collapsed;
         MultiplayerPage.Visibility=page=="multiplayer" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility=page=="settings" ? Visibility.Visible : Visibility.Collapsed;
+        if(page=="settings") DetectLaunchersIfNeeded();
+        else launcherSearch?.Cancel();
         bool live=page=="live";
         SubpageHeader.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
-        SubpageReconnectButton.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        RefreshConnectionReminder();
         PageTitle.Text=page switch{"history"=>"历史战绩","enemies"=>"敌情","multiplayer"=>"卫戍队友DPS","settings"=>"设置",_=>"实时战况"};
-        PageSubtitle.Text=page switch{"history"=>"本地战绩 · 搜索与导出","enemies"=>"已入场敌人 · 属性与血量走势","multiplayer"=>"本小局队友输出 · 分玩家查看干员","settings"=>"显示与采集连接",_=>"团队输出与干员详情"};
+        PageSubtitle.Text=page switch{"history"=>"本地战绩 · 搜索与导出","enemies"=>"已入场敌人 · 属性与血量走势","multiplayer"=>"本小局队友输出 · 分玩家查看干员","settings"=>"连接游戏、调整显示和更新",_=>"团队输出与干员详情"};
         SetNavState(page);
         ArrangePanels();
         // The list is a pull cache owned by Python: re-read it on every entry so a
@@ -1279,7 +1403,7 @@ public partial class MainWindow : Window
             bool active=tag==page;
             button.SetResourceReference(Control.BackgroundProperty, active ? "ShellNavActive" : "Sidebar");
             button.Foreground=active?Theme.Resource("SidebarInk"):Theme.Resource("SidebarMuted");
-            if (Theme.IsBabel)
+            if (!Theme.IsLoneTrail)
             {
                 if (active) button.SetResourceReference(Control.BorderBrushProperty, "ShellNavSelectedEdge");
                 else button.BorderBrush = Brushes.Transparent;
@@ -1308,7 +1432,23 @@ public partial class MainWindow : Window
         value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) && double.IsFinite(number)
             ? Math.Round(number, MidpointRounding.AwayFromZero).ToString("N0", System.Globalization.CultureInfo.InvariantCulture) : "—";
     private async void AddPanel(object sender,RoutedEventArgs e)=>await Command("panel_add");
-    private async void OpenConnectionSettings(object sender, RoutedEventArgs e) => await Navigate("settings");
+    private async void OpenConnectionSettings(object sender,RoutedEventArgs e)
+    {
+        if(sender==WaitingTrendSettings && ChooseOtherPlatform.Visibility==Visibility.Visible && !submittingConnection)
+            ConnectionPlatform.SelectedIndex=0;
+        await OpenConnectionForm();
+    }
+    private async void SwitchFromWaiting(object sender,RoutedEventArgs e)
+    {
+        if(!submittingConnection) ConnectionPlatform.SelectedIndex=1;
+        await OpenConnectionForm();
+    }
+    private async Task OpenConnectionForm()
+    {
+        await Navigate("settings");
+        SettingsPage.ScrollToTop();
+        ConnectionPlatform.Focus();
+    }
     private void OpenRankingFooterMenu(object sender, RoutedEventArgs e)
     {
         RankingFooterMenuButton.ContextMenu.PlacementTarget = RankingFooterMenuButton;
@@ -1369,8 +1509,7 @@ public partial class MainWindow : Window
                 MarkDataStale("reconnecting",progress+" · 保留最后有效记录");
                 HistoryNotice.Text=Status.Text;
                 ConnectionStatusSummary.Text=Status.Text;
-                ConnectionObserverStatus.Text=ErrorText.Text;
-                ConnectionDiagnostics.Text=Status.Text+"\n"+ErrorText.Text;
+                ConnectionDiagnostics.Text=progress+"\n"+ErrorText.Text;
                 if(attempt>1) await Task.Delay(TimeSpan.FromSeconds(attempt-1),stop);
                 try
                 {
@@ -1501,7 +1640,14 @@ public partial class MainWindow : Window
         else if((HistoryList.SelectedItem as HistoryItem)?.Id!=HistorySelectionId &&
                 (HistoryList.SelectedItem!=null || HistoryList.Items.Cast<HistoryItem>().Any(item=>item.Id==HistorySelectionId)))
             SelectHistoryListItem();
-        if(!HistoryCacheOnly) HistoryNotice.Text=State.Text("history_notice");
+        if(!HistoryCacheOnly)
+        {
+            string notice=State.Text("history_notice");
+            HistoryNotice.Text=notice.Length==0 ? "" : notice.Contains("prune_failed")
+                ? "旧战绩清理失败。请检查战绩文件夹是否可以写入。"
+                : "部分战绩无法读取。请点「刷新」重试，仍有问题可将鼠标移到这里查看详情。";
+            HistoryNotice.ToolTip=notice.Length==0 ? null : notice;
+        }
         if(cachedHistorySelection is { } cached)
             RenderHistory(cached,historyViews.GetValueOrDefault(cached.Id));
         else RenderHistory(id.Length>0 ? new HistoryItem{Data=selected} : null,view);
@@ -1513,19 +1659,21 @@ public partial class MainWindow : Window
         string id=item?.Id ?? "";
         if(historyBattle!=id)
         {
-            historyBattle=id;HistoryInspector.Reset();HistoryPanel.ClearSelection();
+            historyBattle=id;HistoryInspector.Reset();HistoryPanel.ClearSelection();HistoryExportFeedback.Text="";
         }
         bool available=view.ValueKind==JsonValueKind.Object;
         HistoryPanel.Visibility=HistoryInspector.Visibility=available ? Visibility.Visible : Visibility.Collapsed;
         RefreshHistoryAvailability();
         if(item is null)
         {
-            HistorySummary.Text=EmptyHistoryText;
+            HistorySummary.Text=HistoryCacheOnly ? "连接中断，暂时无法加载战绩。请在设置中点「重新连接」。"
+                : State.Text("history_notice").Length>0 ? "暂时没有能打开的战绩。" : EmptyHistoryText;
             return;
         }
-        HistorySummary.Text=string.Join(" · ","历史",item.Stage,item.Summary,item.Date)+"\n"+
-            item.StageDescription+"\n"+(available ? "查看战绩时，实时 HUD 仍跟随当前战斗。"
-                : HistoryCacheOnly ? "这场战绩的详情尚未载入，连接恢复后可查看。" : "正在载入这场战绩的详情。");
+        var heading=string.Join(" · ",new[]{ "历史",item.Stage,item.Summary,item.Date }.Where(value=>value.Length>0));
+        var hint=available ? "置顶小窗（HUD）继续显示当前战斗。"
+            : HistoryCacheOnly ? "这场战绩的详情尚未载入，连接恢复后可查看。" : "正在载入这场战绩的详情。";
+        HistorySummary.Text=string.Join("\n",new[]{ heading,item.StageDescription,hint }.Where(value=>value.Length>0));
         if(!available) return;
         HistoryPanel.Update(view);
         HistoryInspector.Update(view);
@@ -1567,19 +1715,39 @@ public partial class MainWindow : Window
         {
             HistoryList.ItemsSource=values;
             HistoryList.SelectedItem=values.FirstOrDefault(item=>item.Id==HistorySelectionId);
+            HistoryFilterFeedback.Visibility=query.Length>0 || Outcome.SelectedIndex>0 || Practice.SelectedIndex>0
+                ? Visibility.Visible : Visibility.Collapsed;
+            UpdateHistoryFilterHint();
         }
         finally{historyUpdating=false;}
     }
     private void SelectHistoryListItem()
     {
         historyUpdating=true;
-        try{HistoryList.SelectedItem=HistoryList.Items.Cast<HistoryItem>().FirstOrDefault(item=>item.Id==HistorySelectionId);}
+        try
+        {
+            HistoryList.SelectedItem=HistoryList.Items.Cast<HistoryItem>().FirstOrDefault(item=>item.Id==HistorySelectionId);
+            UpdateHistoryFilterHint();
+        }
         finally{historyUpdating=false;}
+    }
+    private void UpdateHistoryFilterHint()
+    {
+        if(HistoryFilterFeedback.Visibility!=Visibility.Visible) return;
+        string found=HistoryList.Items.Count==0 ? "没有符合条件的战绩。" : $"找到 {HistoryList.Items.Count} 场战绩。";
+        HistoryFilterHint.Text=found+(HistoryList.SelectedItem==null && HistorySelectionId.Length>0
+            ? "详情和导出仍是之前选中的那一场。" : "");
+    }
+    private void ClearHistoryFilter(object sender,RoutedEventArgs e)
+    {
+        Search.Clear();
+        Outcome.SelectedIndex=Practice.SelectedIndex=0;
     }
     private void FilterHistory(object sender,RoutedEventArgs e)=>ApplyHistoryFilter();
     private async void SelectHistory(object sender,SelectionChangedEventArgs e)
     {
         if(historyUpdating || HistoryList.SelectedItem is not HistoryItem item) return;
+        UpdateHistoryFilterHint();
         if(item.Id==State.Get("history_selected").Text("battle_id") && historySelectionInFlight is null)
         {
             cachedHistorySelection=null;
@@ -1593,18 +1761,25 @@ public partial class MainWindow : Window
     private async void RefreshHistory(object sender,RoutedEventArgs e)=>await Command("history_refresh");
     private void ToggleHistoryList(object sender,RoutedEventArgs e)
     {
-        historyHidden=!historyHidden;HistoryListBorder.Visibility=historyHidden ? Visibility.Collapsed : Visibility.Visible;
+        historyHidden = !historyHidden;
+        HistoryListBorder.Visibility = historyHidden ? Visibility.Collapsed : Visibility.Visible;
+        HistoryListToggle.Content = historyHidden ? "展开列表" : "收起列表";
         ArrangeHistory();
     }
     private async void Detect(object sender,RoutedEventArgs e)
     {
         if(SelectedConnectionPlatform=="native_pc") return;
         if(bridge is not {CanSend:true} source || workerUnavailable ||
-           recoveryTask is {IsCompleted:false} || closingRequested || updateShutdownPreparing) return;
+           recoveryTask is {IsCompleted:false} || closingRequested || updateShutdownPreparing)
+        {
+            DetectionNote.Text="暂时无法检测。请等连接恢复后再试。";
+            return;
+        }
         string requestedAdb=ConfiguredAdbPath;
         DetectButton.IsEnabled=false;commands++;
         var request=connectionDetection.Begin(SelectedConnectionPlatform,requestedAdb);
-        DetectionNote.Text="正在检测 ADB 和 MuMu 实例…";
+        DetectionNote.Text="正在查找已打开的 MuMu 模拟器…";
+        DetectionNote.ToolTip=null;
         try
         {
             var reply=await source.RequestAsync("detect",new(){["adb"]=request.AdbPath,["platform"]=request.Platform});
@@ -1625,7 +1800,11 @@ public partial class MainWindow : Window
         }
         catch(Exception ex)
         {
-            if(bridge==source && !closingRequested && connectionDetection.IsCurrent(request,SelectedConnectionPlatform,ConfiguredAdbPath)) DetectionNote.Text=ex.Message;
+            if(bridge==source && !closingRequested && connectionDetection.IsCurrent(request,SelectedConnectionPlatform,ConfiguredAdbPath))
+            {
+                DetectionNote.Text="检测失败。请确认 MuMu 已启动并开启 ADB 调试，再点「检测模拟器」。";
+                DetectionNote.ToolTip=ex.Message;
+            }
         }
         finally{DetectButton.IsEnabled=true;commands--;}
     }
@@ -1633,18 +1812,31 @@ public partial class MainWindow : Window
     {
         FillDetectedValue(AdbPath,ref adbPathDetected,diag.Text("adb_path"));
         FillDetectedValue(Serial,ref serialDetected,diag.Text("selected_serial"));
-        DetectionNote.Text=string.Join(" · ",new[]{diag.Text("message"),diag.Text("error")}.Where(text=>text.Length>0));
+        DetectionNote.ToolTip=string.Join(" · ",new[]{diag.Text("message"),diag.Text("error")}.Where(text=>text.Length>0));
+        DetectionNote.Text=diag.Text("status") switch
+        {
+            "needs_selection" => "可在 MuMu 的 ADB 调试设置中核对端口号，例如 16384。",
+            "ready_unique" => "已找到模拟器。请确认选择，再点「应用设置并重连」。",
+            "adb_missing" => "找不到 MuMu 的连接工具。请确认已安装 MuMu 12，或展开「手动连接」检查 ADB 路径。",
+            "no_instance" => "还没找到模拟器。请打开 MuMu 12 和游戏，开启 ADB 调试后再检测。",
+            _ => "无法连接。请打开 MuMu 12，检查 ADB 调试和 Root 权限后再检测。",
+        };
         Instances.Items.Clear();
         foreach(var instance in diag.Get("instances").Items())
         {
             string serial=instance.Text("primary_serial");
             Instances.Items.Add(new ListBoxItem
             {
-                Content=string.Join(" · ",new[]{instance.Text("model"),serial,instance.Text("problem")}.Where(text=>text.Length>0)),
+                Content=string.Join(" · ",new[]{instance.Text("model"),serial,
+                    !instance.Bool("accessible") ? "无法连接" : !instance.Bool("certified") ? "不支持此模拟器" : ""}
+                    .Where(text=>text.Length>0)),
+                ToolTip=instance.Text("problem") is {Length:>0} problem ? problem : null,
                 Tag=serial,
                 IsEnabled=instance.Bool("accessible")&&instance.Bool("certified"),
             });
         }
+        Instances.Visibility=Instances.Items.Count>0 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionEdited();
     }
     private void ChooseInstance(object sender,SelectionChangedEventArgs e)
     {
@@ -1653,6 +1845,8 @@ public partial class MainWindow : Window
             Serial.Text=(string)item.Tag;
             serialDetected=false;
             AutoDetect.IsChecked=false;
+            DetectionNote.Text="已选择 "+ConfiguredSerial+"。请点「应用设置并重连」。";
+            ConnectionEdited();
         }
     }
     private void UpdateDebugMode(bool enabled)
@@ -1697,20 +1891,88 @@ public partial class MainWindow : Window
             DebugModeSetting.IsEnabled = true;
         }
     }
-    private async void ApplySettings(object sender,RoutedEventArgs e)
+    private async void ApplySettings(object sender,RoutedEventArgs e)=>await ApplyConnectionAsync();
+    private async Task ApplyConnectionAsync()
     {
-        if(closingRequested || quitting || updateShutdownPreparing) return;
-        if(bridge is not {CanSend:true} || workerUnavailable)
+        if(closingRequested || quitting || updateShutdownPreparing || submittingConnection) return;
+        if(SelectedConnectionPlatform=="mumu" && Instances.Items.Cast<ListBoxItem>().Count(item=>item.IsEnabled)>1 &&
+            Instances.SelectedItem==null && ConfiguredSerial.Length==0)
         {
-            await ReconnectObserver();
-            if(workerUnavailable || closingRequested || quitting || updateShutdownPreparing) return;
+            ShowConnectionIssue("请在列表里选择正在玩游戏的模拟器，再点「应用设置并重连」。",Instances);
+            return;
         }
+        if(SelectedConnectionPlatform=="mumu" && AutoDetect.IsChecked!=true && ConfiguredSerial.Length==0)
+        {
+            ManualConnection.IsExpanded=true;
+            ShowConnectionIssue("请勾选「自动检测模拟器」，或填入端口地址。",Serial);
+            return;
+        }
+        if(SelectedConnectionPlatform=="native_pc" && string.IsNullOrWhiteSpace(NativeGameRoot.Text))
+        {
+            if(launcherSearch is {IsCancellationRequested:false})
+            {
+                ApplyFeedback.Text="请先确认安装路径，再点「应用设置并重连」。";
+                return;
+            }
+            if(LauncherChoices.Visibility==Visibility.Visible)
+            {
+                ShowConnectionIssue("请选择一个启动器，或点「选择文件夹」。",LauncherChoices);
+                return;
+            }
+        }
+        submittingConnection=true;
+        ConnectionFields.IsEnabled=ApplyConnectionButton.IsEnabled=UndoConnectionButton.IsEnabled=false;
+        ApplyFeedback.Text="正在检查连接设置…";
+        try
+        {
+            if(SelectedConnectionPlatform=="native_pc")
+            {
+                directorySearch?.Cancel();
+                string input=NativeGameRoot.Text;
+                var result=await Task.Run(()=>NativeGameDirectory.Check(input));
+                if(closingRequested || quitting || updateShutdownPreparing) return;
+                ShowDirectoryCheck(result);
+                if(!result.IsValid)
+                {
+                    ConnectionFields.IsEnabled=true;
+                    if(result.Choices!=null) ShowConnectionIssue("请选择一个游戏目录后再应用。",GameDirectoryChoices);
+                    else ShowConnectionIssue("未应用，请检查安装路径。",NativeGameRoot);
+                    return;
+                }
+            }
+            if(bridge is not {CanSend:true} || workerUnavailable) await ReconnectObserver();
+            if(workerUnavailable || closingRequested || quitting || updateShutdownPreparing)
+            {
+                ApplyFeedback.Text="还没应用。连接恢复后，请再点「应用设置并重连」。";
+                return;
+            }
+            ApplyFeedback.Text="正在应用设置并重新连接…";
+            bool applied=await SendConnectionSettings();
+            if(applied)
+            {
+                savedConnection=CurrentConnection;
+                ClearLauncherChoices();
+                ApplyFeedback.Text="已应用设置。请按下方「当前状态」的提示操作。";
+                RefreshConnectionReminder();
+                ConnectionObserverStatus.BringIntoView();
+            }
+            else ApplyFeedback.Text="未能确认设置已保存。请检查连接和文件夹写入权限，再点「应用设置并重连」。";
+        }
+        finally
+        {
+            submittingConnection=false;
+            ConnectionFields.IsEnabled=ApplyConnectionButton.IsEnabled=UndoConnectionButton.IsEnabled=true;
+            RefreshConnectionReminder();
+        }
+    }
+    private Task<bool> SendConnectionSettings()
+    {
         var config=new{event_queue_memory_mib=(int)State.Get("connection_config").Number("event_queue_memory_mib",1024),adb_path=ConfiguredAdbPath,serial=ConfiguredSerial,auto_detect=AutoDetect.IsChecked==true,
             platform=SelectedConnectionPlatform,
             native_pc_event_backend=SelectedNativeEventBackend,
             native_pc_event_feed=string.IsNullOrWhiteSpace(NativeEventFeed.Text) ? null : NativeEventFeed.Text.Trim(),
             native_game_root=string.IsNullOrWhiteSpace(NativeGameRoot.Text) ? null : NativeGameRoot.Text.Trim()};
-        await Command("connection_apply",new(){["config"]=config,["events"]=EventsEnabled.IsChecked==true});
+        return SubmitCommand("connection_apply",new(){["config"]=config,["events"]=EventsEnabled.IsChecked==true});
     }
     private async void SaveJson(object sender,RoutedEventArgs e)=>await Export("json");
     private async void SavePng(object sender,RoutedEventArgs e)=>await Export("png");
@@ -1722,7 +1984,10 @@ public partial class MainWindow : Window
         byte[]? png=format=="png" ? Screenshot.Statistics(frozen,theme) : null;
         var dialog=new Microsoft.Win32.SaveFileDialog{Title="保存所选战绩",FileName="ArkDPS-历史."+format,Filter=format=="png" ? "PNG 统计截图|*.png" : "JSON 战绩|*.json",AddExtension=true,DefaultExt="."+format,OverwritePrompt=true};
         if(dialog.ShowDialog(this)!=true)return;
+        HistoryExportFeedback.Text="正在保存…";
+        HistoryExportFeedback.ToolTip=null;
         await ExportHistory(frozen,format,dialog.FileName,png);
+        if(HistoryExportFeedback.Text=="正在保存…") HistoryExportFeedback.Text="未能确认文件已保存。请检查连接和保存位置。";
     }
     private Task ExportHistory(JsonElement frozen,string format,string path,byte[]? png=null)=>
         Command("export",new(){["battle_id"]=frozen.Text("battle_id"),["format"]=format,["path"]=path,["overwrite"]=File.Exists(path),["payload"]=png==null ? null : Convert.ToBase64String(png)});
@@ -1752,6 +2017,8 @@ public partial class MainWindow : Window
     internal async Task Quit(int code=0,bool forUpdate=false)
     {
         if(quitting || closingRequested || (updateShutdownPreparing && !forUpdate))return;closingRequested=true;
+        launcherSearch?.Cancel();
+        directorySearch?.Cancel();
         RequestStackCaptureStop();
         StopGameFpsStatus();
         recoveryCancellation.Cancel();

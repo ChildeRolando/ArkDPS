@@ -3,21 +3,27 @@
 // and TLS-like parent checkpoint, then the production bridge consumes bytes.
 const vm=require('vm'),assert=require('assert/strict');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
-function install(f,actors,{hpWriters=false}={}){
+function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheckpoints=false}={}){
  const c=f.context;
  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
  f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
  const classes=Object.fromEntries([...f.ownedClasses.values()].map(x=>[x.name,x.klass.toString()]));
  Object.assign(classes,{Character:f.character.toString(),BObject:f.bObject.toString(),Enemy:f.enemyClass.toString(),BattleController:f.controllerClass.toString()});
  for(const actor of actors)f.write(actor.add(0x148).readPointer(),f.ptr(classes.String));
- const h=ownedFields(f,{clock:vm.runInContext('clock',c),string_class:classes.String,
+ const layout=vm.runInContext('({character_data_offset:characterDataOffset,enemy_tile_offset:enemyTileOffset})',c);
+ const h=ownedFields(f,{...layout,clock:vm.runInContext('clock',c),string_class:classes.String,
+  atomic_shield_copy:vm.runInContext('atomicHpMain&&atomicShieldCopyMethod!==null',c),
   skill_offsets:vm.runInContext('({...skillF})',c),immutable_class_parents:true,classes});
  const graph=vm.runInContext('const interleavedScope=nativeCaptureScopeGraph(nativeAutoCache,nativeAutoStage,clock,700);nativeCaptureScopes.set(700,interleavedScope);interleavedScope;',c);
  const original=f.callback,argumentsByCall=new WeakMap(),plans=new Map(),complete=[];let serial=0;
  f.callback=(name,owner)=>{
   const hook=original(name,owner);
   const label=name==='ApplyModifier'?'Entity.ApplyModifier':name==='OnTakeDamage'&&owner.equals(f.unitClass)?'Unit.OnTakeDamage':
-   hpWriters&&owner.equals(f.entity)&&['SetHpInternal','SetHpInternalDirectly','OnAttributeDirty'].includes(name)?'hp.Entity.'+name:null;
+   hpWriters&&owner.equals(f.entity)&&['SetHpInternal','SetHpInternalDirectly','OnAttributeDirty'].includes(name)?'hp.Entity.'+name:
+   finishWitnesses&&name==='OnFinish'&&owner.equals(f.enemyClass)?'Enemy.OnFinish':
+   finishWitnesses&&name==='OnFinish'&&owner.equals(f.entity)?'Entity.OnFinish':
+   finishWitnesses&&['DoFakeDeath','DoReborn'].includes(name)&&owner.equals(f.enemyClass)?'Enemy.'+name:
+   finishWitnesses&&name==='OnRecycle'&&owner.equals(f.bObject)?'BObject.OnRecycle':null;
   if(!label)return hook;
   if(!plans.has(label)){c.planLabel=label;plans.set(label,vm.runInContext('nativeCapturePlan(planLabel,ptr(1),nativeCaptureMetadata)',c));}
   const plan=plans.get(label);
@@ -31,7 +37,8 @@ function install(f,actors,{hpWriters=false}={}){
     facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:700,parent_checkpoints:[]}};
    c.callbackThread=call.threadId;
    const parentFields=plan.fields.filter(field=>field.phase==='checkpoint');
-   const parents=parentFields.length?vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c):[];
+   const omit=omitParentCheckpoints&&label==='Entity.ApplyModifier'&&edge==='entry';
+   const parents=parentFields.length&&!omit?vm.runInContext('Array.from(activeApplyScopes.get(callbackThread)||[])',c):[];
    for(const parent of parents){
     if(parent===call)continue;
     const checkpoint=record.facts.parent_checkpoints.length+1;
@@ -49,7 +56,10 @@ function install(f,actors,{hpWriters=false}={}){
     for(const state of record.fields)if(state.checkpoint===missing.checkpoint&&state.field_id===missing.field_id)state.status='missing_plan_field';
    }
    h.replay(record,()=>hook[edge==='entry'?'onEnter':'onLeave'].call(call,...(edge==='entry'?[args]:[])));
-   complete.push(c.fixtureSummary.complete);assert(c.fixtureSummary.complete,JSON.stringify(c.fixtureSummary));
+   complete.push(c.fixtureSummary.complete);
+   if(!c.fixtureSummary.complete&&omitParentCheckpoints)
+    assert.deepEqual(Array.from(c.fixtureSummary.structural_gaps),['missing exact parent checkpoint']);
+   else assert(c.fixtureSummary.complete,JSON.stringify(c.fixtureSummary));
   };
   return {onEnter(args){return invoke('entry',this,args);},onLeave(){return invoke('leave',this);}};
  };

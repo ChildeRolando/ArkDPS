@@ -181,6 +181,10 @@ def _recorded_settlement(lane, recorded):
     if not isinstance(lane, dict) or not isinstance(recorded, dict):
         return lane
     out = dict(lane)
+    # HP source provenance was added after the first capability-three journal.
+    # Old records omit it; a record that contains it must compare it exactly.
+    if 'hp_evidence' not in recorded:
+        out.pop('hp_evidence', None)
     if 'skill_initial_unknown_reason_codes' not in recorded:
         out.pop('skill_initial_unknown_reason_codes', None)
         initial_hits = lane.get('skill_initial_unknown_hits')
@@ -213,6 +217,9 @@ def _recorded_metrics(row, recorded, *, optional=True):
                         _OBSERVED_HEALING_DERIVED_METRICS | _LIFECYCLE_DERIVED_METRICS)
     out = {key: value for key, value in row.items()
            if key not in optional_metrics or key in recorded}
+    # Boss rows also expose the same settlement lane directly.
+    if 'hp_evidence' not in recorded:
+        out.pop('hp_evidence', None)
     if 'settled_damage' in row:
         out['settled_damage'] = _recorded_settlement(row['settled_damage'], recorded.get('settled_damage'))
     if 'partial_damage' in out and isinstance(recorded.get('partial_damage'), dict):

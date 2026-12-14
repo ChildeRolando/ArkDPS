@@ -98,7 +98,7 @@ def selected_effective(tmp_path, archive, rate_basis=RateBasis.RECENT_5S):
 
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
 @pytest.mark.parametrize('old_phase,new_phase,next_round', [
-    (6, 7, False), (5, 7, False), (4, 7, False),
+    (6, 7, False), (5, 7, False), (4, 7, False), (6, 101, False),
     (4, 5, False),
     (4, 3, True), (5, 3, True), (4, 4, True), (5, 5, True), (6, 6, True),
 ])
@@ -121,7 +121,7 @@ def test_certified_no_tail_finishes_at_accepted_old_watermark_and_history_has_no
     assert 'effective_damage' not in entry['coverage']
     whole_cycle, = selected_effective(tmp_path, archive, RateBasis.FULL_CYCLE)
     assert whole_cycle['rate'] is None
-    if new_phase in (3, 7) or new_phase == old_phase and next_round:
+    if new_phase in (3, 7, 101) or new_phase == old_phase and next_round:
         assert successor.kind == 'preparing' and successor.events is None
         assert case.fixture.commits == commits
     else:
@@ -269,7 +269,8 @@ def test_same_round_prepare_or_restart_do_not_prove_the_old_scope_ended(platform
 @pytest.mark.parametrize('platform', ['native_pc', 'android'])
 @pytest.mark.parametrize('fault', ['unread_event', 'callback_without_output', 'different_observer',
                                   'retired_observer_reused', 'late_start'])
-def test_real_producer_handoff_retains_gap_and_preserves_old_values(platform, fault, tmp_path):
+@pytest.mark.parametrize('successor_phase', [7, 101])
+def test_real_producer_handoff_retains_gap_and_preserves_old_values(platform, fault, successor_phase, tmp_path):
     case = OwnedScopeEnd(platform, start=.5 if fault == 'late_start' else 0)
     if fault == 'callback_without_output':
         case.extra_epoch += 1
@@ -285,7 +286,7 @@ def test_real_producer_handoff_retains_gap_and_preserves_old_values(platform, fa
     commits = list(case.fixture.commits)
     if fault == 'unread_event':
         case.advance(1.25, amount=700)
-    successor, archive = case.finish(phase=7)
+    successor, archive = case.finish(phase=successor_phase)
     assert successor.kind == 'preparing' and successor.events is None
     assert case.fixture.commits == commits
     if fault in ('different_observer', 'retired_observer_reused'):
@@ -313,9 +314,10 @@ def test_real_producer_handoff_retains_gap_and_preserves_old_values(platform, fa
     ('shield_unknown', None), ('mitigation_unknown', 0), ('unknown_sources', ['char_x']),
     ('native_process_pid', 99), ('native_frame', 3), ('native_fixed_time', '0'),
 ])
-def test_replay_does_not_trust_a_candidate_with_changed_raw_successor_evidence(platform, field, value):
+@pytest.mark.parametrize('successor_phase', [7, 101])
+def test_replay_does_not_trust_a_candidate_with_changed_raw_successor_evidence(platform, field, value, successor_phase):
     case = OwnedScopeEnd(platform)
-    successor, archive = case.finish(phase=7)
+    successor, archive = case.finish(phase=successor_phase)
     assert archive['event_status'] == 'finished'
     evidence = deepcopy(successor.autochess_successor)
     evidence['before'][field] = value
@@ -333,9 +335,10 @@ def test_replay_does_not_trust_a_candidate_with_changed_raw_successor_evidence(p
     ('damage_settlement_source_issues', [{}]), ('damage_settlement_first_issue', 'invalid'),
     ('unknown_sources', [{}]), ('engagement_unknown_sources', [{}]), ('retry', []),
 ])
-def test_identically_malformed_old_and_successor_quality_is_not_a_valid_end(platform, field, value):
+@pytest.mark.parametrize('successor_phase', [7, 101])
+def test_identically_malformed_old_and_successor_quality_is_not_a_valid_end(platform, field, value, successor_phase):
     case = OwnedScopeEnd(platform)
-    successor, archive = case.finish(phase=7)
+    successor, archive = case.finish(phase=successor_phase)
     assert archive['event_status'] == 'finished'
     replay = BattleSessions(successor.feed)
     for record in deepcopy(case.records):
@@ -346,3 +349,12 @@ def test_identically_malformed_old_and_successor_quality_is_not_a_valid_end(plat
         assert replay.consume(record)
     rejected, = replay.pop_archives()
     assert rejected['event_status'] == 'gap'
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'android'])
+@pytest.mark.parametrize('old_phase,next_round', [(4, False), (5, False), (6, True)])
+def test_boss_waiting_is_not_a_generic_prepare_or_next_round_end(platform, old_phase, next_round):
+    case = OwnedScopeEnd(platform, phase=old_phase)
+    successor, archive = case.finish(phase=101, next_round=next_round)
+    assert successor.autochess_successor is None
+    assert archive['event_status'] == 'gap'

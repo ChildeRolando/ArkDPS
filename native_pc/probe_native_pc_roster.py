@@ -26,8 +26,8 @@ def character_array(read, address, verify):
 
 
 def character_entry(read, address, side, known):
-    rows.expect_class(read, address, b'BattleCharacterData', known)
-    data = read(address + 0x50, 0x54)
+    prefix = rows.object_prefix(read, address, b'BattleCharacterData', known, 0xA4)
+    data = prefix[0x50:]
     key = rows.pointer(struct.unpack_from('<Q', data)[0])
     uid = struct.unpack_from('<I', data, 0x1C)[0]
     is_token, is_predefined = struct.unpack_from('<BB', data, 0x40)
@@ -48,16 +48,14 @@ def capture_roster(read, context):
         side_raw = read(battle + PLAYER_SIDE, 4)
         side, = struct.unpack('<i', side_raw)
         players = rows.pointer(rows.read_uint64(read, battle + PLAYER_DATA_LIST))
-        rows.expect_class(read, players, b'List`1', known)
-        array, count, header = rows.checked_list(read, players, MAX_PLAYERS)
+        array, count, header = rows.checked_list(read, players, MAX_PLAYERS, b'List`1', known)
         rows.require(count > 0, 'roster_no_players')
         player_bytes = read(array + rows.ARRAY_DATA, count * 8)
         pointers = struct.unpack(f'<{count}Q', player_bytes)
         entries = []
         verify = [(array + rows.ARRAY_DATA, player_bytes)]
         for player in pointers:
-            rows.expect_class(read, rows.pointer(player), b'BattlePlayerData', known)
-            data = read(player + 0x10, 24)
+            data = rows.object_prefix(read, rows.pointer(player), b'BattlePlayerData', known, 0x28)[0x10:]
             player_side, characters, tokens = struct.unpack('<i4xQQ', data)
             verify.append((player + 0x10, data))
             for source, group in (('characters', characters), ('tokens', tokens)):

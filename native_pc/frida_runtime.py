@@ -982,10 +982,14 @@ class _GadgetObserver(NativePcFridaObserver):
         started_perf = time.perf_counter()
         error_type = None
         reply = None
+        failure = {}
         try:
             # Include both transport and NativePcBinding validation. The audit
             # write below is outside the measured request wall time.
-            reply = super()._request(operation, timeout=timeout, **arguments)
+            if operation in ('mark', 'read'):
+                reply = super()._request(operation, timeout=timeout, _timing_failure=failure, **arguments)
+            else:
+                reply = super()._request(operation, timeout=timeout, **arguments)
             return reply
         except BaseException as error:
             error_type = type(error).__name__
@@ -997,6 +1001,8 @@ class _GadgetObserver(NativePcFridaObserver):
                     started_monotonic=started, started_perf_counter=started_perf,
                     elapsed_ms=(time.perf_counter() - started_perf) * 1000,
                     outcome='success' if error_type is None else 'error', error_type=error_type)
+                if error_type is not None and failure:
+                    receipt['rejection'] = failure
                 sequence = arguments.get('sequence')
                 if operation == 'ack' and type(sequence) is int:
                     acknowledged = reply.get('acknowledged') if isinstance(reply, dict) else None

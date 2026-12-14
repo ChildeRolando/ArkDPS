@@ -96,9 +96,9 @@ class ResearchFailure(RuntimeError):
         super().__init__(reason)
 
 
-def _require(condition, reason, status='unsupported_layout'):
+def _require(condition, reason, status='unsupported_layout', diagnostic=None):
     if not condition:
-        raise ResearchFailure(status, reason)
+        raise ResearchFailure(status, reason, diagnostic)
 
 
 class BoundedReader:
@@ -517,17 +517,28 @@ class NativePcBattleProbe:
             after_singleton_fields = reader.pointer(parent + CLASS_STATICS)
             after_clock_fields = reader.pointer(klass + CLASS_STATICS)
             after_battle = reader.pointer(singleton_fields)
-            _require(after_class == klass and after_parent == parent and
-                     after_singleton_fields == singleton_fields and
-                     after_clock_fields == clock_fields and after_battle == 0,
-                     'frame_or_lifecycle_changed', 'sample_retry')
+            if not (after_class == klass and after_parent == parent and
+                    after_singleton_fields == singleton_fields and
+                    after_clock_fields == clock_fields and after_battle == 0):
+                raise ResearchFailure('sample_retry', 'frame_or_lifecycle_changed',
+                                      {'native_window': {'attempts': 1, 'idle_binding': 1}})
             self._identity = self._last_clock = None
             return {'status': 'waiting_for_battle', 'reason': 'singleton_is_null',
                     'research_only': True, **extra}
+        window_start = time.perf_counter_ns()
+        start_calls = reader.calls
         clock_before = reader.read(clock_fields + CLOCK_FRAME, 12)
         raw = reader.read(battle, BATTLE_READ_SIZE)
         actual_class, native, logger, level, state = self._battle_fields(raw)
-        _require(actual_class == klass, 'battle_object_class_mismatch')
+        # A mismatch here discards the whole frame, so record what was actually
+        # seen. A bare reason cannot tell a torn-down singleton (class 0), a
+        # slot taken over by another battle, or a valid class with bad state.
+        _require(actual_class == klass, 'battle_object_class_mismatch', diagnostic={
+            'actual_class': actual_class, 'expected_class': klass,
+            'battle': battle, 'state': state, 'native': native,
+            'logger': logger, 'level': level,
+            'singleton_fields': singleton_fields, 'clock_fields': clock_fields,
+        })
         if state not in (2, 3) or not native or not logger or not level:
             self._identity = self._last_clock = None
             raise ResearchFailure('battle_not_ready', 'battle_roots_not_ready')
@@ -552,6 +563,8 @@ class NativePcBattleProbe:
         game_time = fixed_time / (1 << 32)
         _require(0 <= game_time <= 864000, 'invalid_logic_clock')
         extra = {}
+        optional_start = time.perf_counter_ns()
+        before_optional = reader.calls
         if extra_reader is not None:
             extra = extra_reader(reader.read_optional, {**context, 'battle_controller': battle, 'battle_native': native,
                                               'battle_state': state, 'battle_logger': logger,
@@ -561,6 +574,8 @@ class NativePcBattleProbe:
                                               'stage_status': metadata['stage_status'],
                                               'game_assembly_range': (self.base, self.module_size)})
             _require(type(extra) is dict, 'invalid_extra_sample')
+        optional_ns = time.perf_counter_ns() - optional_start
+        optional_calls = reader.calls - before_optional
         # Every mutable source used above is re-read inside the same logic-clock bracket.
         after_raw = reader.read(battle, BATTLE_READ_SIZE)
         after_logger = reader.read(logger, 0x40)
@@ -574,17 +589,33 @@ class NativePcBattleProbe:
         metadata_unchanged = all(reader.read(address, len(expected)) == expected
                                  for address, expected in metadata_guards)
         clock_after = reader.read(clock_fields + CLOCK_FRAME, 12)
-        _require(clock_after == clock_before and after_singleton == battle and after_class == klass
-                 and after_parent == parent and after_singleton_fields == singleton_fields
-                 and after_clock_fields == clock_fields
-                 and self._battle_fields(after_raw) == self._battle_fields(raw)
-                 and after_raw[BATTLE_STATE:BATTLE_SLOW_FLAG + 1]
-                 == raw[BATTLE_STATE:BATTLE_SLOW_FLAG + 1]
-                 and after_raw[BATTLE_PAUSE:BATTLE_READ_SIZE] == raw[BATTLE_PAUSE:BATTLE_READ_SIZE]
-                 and metadata_unchanged
-                 and after_logger == logger_raw and after_stats == stats_raw[:8]
-                 and after_counters == stats_raw[STATS_TOTAL_HEAL:STATS_TOTAL_DAMAGE + 4],
-                 'frame_or_lifecycle_changed', 'sample_retry')
+        # Preserve all closing predicates. Several can change together, e.g.
+        # frame and counters. Never infer a sole cause from the first mismatch.
+        after_fields = self._battle_fields(after_raw)
+        clock_ok = clock_after == clock_before
+        binding_ok = (after_singleton == battle and after_class == klass and after_parent == parent
+                      and after_singleton_fields == singleton_fields and after_clock_fields == clock_fields)
+        roots_ok = after_fields[:4] == (actual_class, native, logger, level)
+        state_ok = (after_fields[4] == state and after_raw[BATTLE_STATE:BATTLE_SLOW_FLAG + 1]
+                    == raw[BATTLE_STATE:BATTLE_SLOW_FLAG + 1]
+                    and after_raw[BATTLE_PAUSE:BATTLE_READ_SIZE] == raw[BATTLE_PAUSE:BATTLE_READ_SIZE])
+        logger_ok = after_logger == logger_raw
+        stats_ok = after_stats == stats_raw[:8]
+        counters_ok = after_counters == stats_raw[STATS_TOTAL_HEAL:STATS_TOTAL_DAMAGE + 4]
+        if not (clock_ok and binding_ok and roots_ok and state_ok and metadata_unchanged
+                and logger_ok and stats_ok and counters_ok):
+            window = dict(attempts=1, window_us=(time.perf_counter_ns() - window_start) // 1000,
+                          optional_us=optional_ns // 1000, reads=reader.calls - start_calls,
+                          optional_reads=optional_calls)
+            for name, same in (('clock', clock_ok), ('binding', binding_ok), ('roots', roots_ok),
+                               ('state', state_ok), ('metadata', metadata_unchanged),
+                               ('logger', logger_ok), ('stats', stats_ok), ('counters', counters_ok)):
+                if not same:
+                    window[name] = 1
+            for name in ('actor_rows', 'presence', 'enemies', 'game_flow', 'stage_spawns', 'actions'):
+                if extra.get(name + '_status') not in (None, 'not_requested'):
+                    window['with_' + name] = 1
+            raise ResearchFailure('sample_retry', 'frame_or_lifecycle_changed', {'native_window': window})
         identity = (battle, native, logger, stats, level)
         identity_changed = identity != self._identity
         self._serial = self.battle_serial_for(identity, frame, fixed_time, metadata['stage_id'])
@@ -595,7 +626,6 @@ class NativePcBattleProbe:
                   'battle_state': state, 'total_damage': damage, 'total_heal': heal,
                   'verbose_recorder_present': bool(struct.unpack_from('<Q', logger_raw, LOGGER_VERBOSE)[0])}
         root_names = ('controller', 'native', 'logger', 'stats', 'level')
-        after_fields = self._battle_fields(after_raw)
         after_identity = (after_singleton, after_fields[1], after_fields[2],
                           struct.unpack_from('<Q', after_logger, LOGGER_STATS)[0], after_fields[3])
         after_frame, after_fixed = struct.unpack('<Iq', clock_after)
@@ -627,6 +657,8 @@ class NativePcBattleProbe:
                     process_instance_before=list(birth_before), process_instance_after=list(birth_after))
         except ResearchFailure as error:
             report = {'status': error.status, 'reason': error.reason, 'research_only': True}
+            if error.diagnostic is not None:
+                report['diagnostic'] = error.diagnostic
         except access.ApiFailure as error:
             report = {'status': 'read_failed', 'reason': 'windows_api_failed',
                       'diagnostic': error.diagnostic(), 'research_only': True}

@@ -18,3 +18,7 @@ vendor/ark-source/game_data/catalogs/char_names.json -text whitespace=blank-at-e
 vendor/ark-source/game_data/catalogs/enemy_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 vendor/ark-source/game_data/catalogs/stage_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 vendor/ark-source/game_data/catalogs/trap_names.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# The native runtime sources are hashed byte-for-byte by the DLL build manifest;
+# a CRLF checkout would break the payload validator.
+native_pc/native_event_runtime/* -text

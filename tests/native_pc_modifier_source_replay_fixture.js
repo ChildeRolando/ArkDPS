@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
 const {fixture}=require('./native_pc_frida_probe_fixture.js'),{ownedFields}=require('./native_pc_owned_field_fixture.js');
-function run(owned){
+function run(owned,publishing=true){
  const f=fixture({platform:'native_pc',sourcePath:path.resolve('event_probe_native_pc.js'),settlement:true,enemyHpState:true,characterLifecycle:true,skillCastState:true});
  f.installSyntheticMitigation({factories:2,noEvent:true});
  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
@@ -23,7 +23,9 @@ function run(owned){
  const outer={threadId:1,nativeCaptureInvocation:'1'},inner={threadId:1,nativeCaptureInvocation:'2'};
  function invoke(index,edge,call,args,parents=[],refs=[],result=null){
   if(!owned)return (edge==='entry'? hooks[index].onEnter:hooks[index].onLeave).call(call,...(edge==='entry'?[args]:result?[result]:[]));
-  const plan=plans[index],body=harness.captureFields(plan.fields.filter(x=>x.phase===edge),args,args,refs);
+  const plan=plans[index],fields=plan.fields.filter(x=>x.phase===edge&&(publishing||x.tier!=='publication'));
+  if(!publishing&&plan.name==='Buff.OnTakeDamage'&&edge==='leave')assert.equal(fields.length,0,'ordinary Buff pop carries no clock');
+  const body=harness.captureFields(fields,args,args,refs);
   const guards=harness.captureFields(scope.fields.map((x,i)=>({...x,field_id:1000+i})),args,args,[]);
   const record={version:1,edge,checkpoint:0,invocation_id:call.nativeCaptureInvocation,thread_id:1,segments:[...body.segments,...guards.segments],fields:[...body.fields,...guards.fields],facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:1,parent_checkpoints:[]}};
   for(let i=0;i<parents.length;i++){const parent=parents[i],checkpoint=i+1,cp=harness.captureFields(plans[0].fields.filter(x=>x.phase==='checkpoint'),args,args,[null,parent.mod],checkpoint);record.segments.push(...cp.segments);record.fields.push(...cp.fields);record.facts.parent_checkpoints.push({invocation_id:parent.call.nativeCaptureInvocation,checkpoint});}
@@ -71,9 +73,11 @@ function run(owned){
  const cast={threadId:1,nativeCaptureInvocation:'71'},after={threadId:1,nativeCaptureInvocation:'72'};invoke(16,'entry',cast,[skill,ability,f.ptr(1)]);invoke(17,'entry',after,[source,skill,f.ptr(1)]);invoke(17,'leave',after,[source,skill,f.ptr(1)]);f.write(skill.add(0x98),1);invoke(16,'leave',cast,[skill,ability,f.ptr(1)]);
  for(const index of [19,20]){const call={threadId:1,nativeCaptureInvocation:String(73+index)};invoke(index,'entry',call,[source]);invoke(index,'leave',call,[source]);}
  const finish={threadId:1,nativeCaptureInvocation:'99'};invoke(18,'entry',finish,[f.controller,source,f.ptr(1)]);invoke(18,'leave',finish,[f.controller,source,f.ptr(1)]);
+ assert.equal(vm.runInContext('stacks.size',f.context),0,'Buff stack must unwind even without a publication');
  const events=JSON.parse(vm.runInContext('JSON.stringify(queue)',f.context));
  if(owned){assert.equal(harness.late(),0);harness.restore();}
  return events;
 }
 const expected=run(false),actual=run(true);assert.deepEqual(actual,expected);assert(actual.some(e=>e.kind==='damage_settlement'));assert(actual.some(e=>e.mitigation_before===80&&e.mitigation_after===40));assert(actual.some(e=>e.kind==='character_born'&&e.actor_lifecycle?.state==='born'));assert(actual.some(e=>e.proof?.method==='BasicSkill.OnCastFinish'&&e.skill_wait_for_end===true));assert(actual.some(e=>e.actor_lifecycle?.state==='finish'));
+assert.deepEqual(run(true,false),expected,'ordinary callbacks must replay without publication-only fields');
 console.log(JSON.stringify({status:'PASS_MODIFIER_SOURCE_REPLAY',events:actual.length,kinds:actual.map(e=>e.kind),late_reads:0}));

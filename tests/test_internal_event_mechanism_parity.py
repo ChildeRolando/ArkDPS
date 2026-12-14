@@ -79,12 +79,25 @@ def combat_fixture(*, complete_formula):
 
 
 def accepted_records(result):
-    records = []
     with Path(result['journal']).open(encoding='utf-8') as journal:
-        for line in journal:
-            entry = json.loads(line)
-            if entry['kind'] == 'lifecycle_observation' and entry['data'].get('events'):
-                records.extend(entry['data']['events']['drain']['events'])
+        observations = [entry['data'] for entry in map(json.loads, journal)
+                        if entry['kind'] == 'lifecycle_observation']
+    # These fixtures end on an explicit terminal sample. The following
+    # departure supplies a same-clock fence, never another batch of hits.
+    assert [o['kind'] for o in observations] == ['sample', 'sample', 'terminal', 'end', 'gap']
+    baseline, opening, terminal, departure, stop = observations
+    records = []
+    for sample in (baseline, opening, terminal):
+        evidence = sample['events']
+        assert 'drain' in evidence
+        records.extend(evidence['drain']['events'])
+        assert evidence['sequence'] == evidence['drain']['sequence'] == evidence['after']['sequence'] == len(records)
+    fence = departure['events']
+    assert 'drain' not in fence
+    assert fence['terminal_diagnostic']['status'] == 'candidate'
+    assert fence['terminal_raw_mark']['terminal_boundary'] == fence['terminal_boundary']
+    assert fence['terminal_boundary'] == terminal['events']['after']
+    assert stop['reason'] == 'capture_stopped' and not stop.get('events')
     return records
 
 
@@ -106,6 +119,11 @@ class RecordedPcObserver(NativePcFridaObserver):
         self.current, self.terminal = deepcopy(mark), deepcopy(terminal_mark)
         self.records.extend(deepcopy(events))
         return True
+
+    def read_terminal_mark(self):
+        # The owned recording contains host-format marks. The native override
+        # would instead use a live transport and bind raw process identities.
+        return self._request('mark', timeout=self.terminal_mark_timeout)
 
     def _request(self, operation, *, timeout=None, **arguments):
         if operation == 'mark':

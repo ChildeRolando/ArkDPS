@@ -21,6 +21,7 @@ from stats_core import ENEMY_STATE_KINDS, Statistics
 from event_stream import EventStream, StreamGap
 from event_probe import native_autochess_context_bound, native_autochess_event_baseline
 from source_classification import classify_unmapped_source
+from terminal_counters import ROW_FIELDS, TerminalCounterResolution
 
 DAMAGE_TYPES = ('physical', 'arts', 'true', 'elemental')
 SOURCE_EVENTS = frozenset({
@@ -323,7 +324,7 @@ class BattleStatisticsAdapter:
         self.last_roster_frame = roster.frame
         self.session_switches += 1
 
-    def start_events(self, *, session, frame, sequence, allow_late_baseline=False, retained_zero_origin=False,
+    def start_events(self, zero_origin_sequence=None, /, *, session, frame, sequence, allow_late_baseline=False, retained_zero_origin=False,
                      retained_partial_prefix=None):
         """Start at the guarded frame, normally the initial native baseline."""
         reasons = []
@@ -338,8 +339,12 @@ class BattleStatisticsAdapter:
         late = self.last_game_time != self.coverage_start
         if type(retained_zero_origin) is not bool:
             reasons.append('retained zero origin must be an explicit boolean')
-        elif retained_zero_origin and (type(sequence) is not int or sequence != 0 or late):
+        elif retained_zero_origin and (type(sequence) is not int
+                or sequence != (0 if zero_origin_sequence is None else zero_origin_sequence) or late):
             reasons.append('retained native zero origin requires the initial uncommitted prefix')
+        if zero_origin_sequence is not None and (not retained_zero_origin or type(zero_origin_sequence) is not int
+                or not 0 <= zero_origin_sequence <= 9007199254740991):
+            reasons.append('invalid trusted native zero-origin baseline')
         if late and not allow_late_baseline:
             reasons.append(f'time {self.last_game_time} != coverage start {self.coverage_start}')
         partial = retained_partial_prefix
@@ -390,27 +395,30 @@ class BattleStatisticsAdapter:
             self.statistics.start_late_event_coverage()
         self.last_result = self.statistics.result()
 
-    def accept_event(self, *, refresh_result=True, **event):
+    def accept_event(self, hp_evidence=None, damage_components=None, /, *, refresh_result=True, **event):
         if self.event_stream is None:
             raise StreamGap('event stream is unavailable')
         try:
-            self._accept_event(**event)
+            self._accept_event(hp_evidence, damage_components, **event)
         finally:
             if refresh_result:
                 self.last_result = self.statistics.result()
 
-    def _accept_event(self, **event):
+    def _accept_event(self, hp_evidence=None, damage_components=None, /, **event):
         if self._events_only:
-            self._accept_world_event(event)
+            self._accept_world_event(event, hp_evidence, damage_components)
             return
         kind = event.get('kind')
         if kind in ENEMY_STATE_KINDS:
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **event)
+            return
+        if kind == 'atomic_hp_commit':
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **event)
             return
         source = event.get('source')
         if self.statistics.settlement_enabled:
             if kind == 'damage_settlement':
-                self.event_stream.accept(None, (), False, False, source not in self.settlement_tokens,
+                self.event_stream.accept(None, (), False, False, source not in self.settlement_tokens, hp_evidence, damage_components,
                     settlement_identity=self._settlement_identity(
                     source, event.get('source_character_uid')), **event)
                 return
@@ -419,16 +427,17 @@ class BattleStatisticsAdapter:
                 if identity[0] == 'foreign':
                     # Check stream order, then retire a verified other-player
                     # event before CID-based legacy ownership or skill checks.
-                    self.event_stream.accept(settlement_identity=identity, **event)
+                    self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components,
+                        settlement_identity=identity, **event)
                     return
-                if self.settlement_version in (4, 5, 6, 7):
+                if self.settlement_version in (4, 5, 6, 7, 8):
                     event['settlement_identity'] = identity
                     if identity[0] == 'unknown' and source is not None:
                         # Modern observers provide actor evidence. A matching
                         # prefab alone cannot turn an unknown UID into our hit.
                         event['unresolved_source'] = True
             if kind in ('elemental_bar', 'skill_start', 'skill_end', 'character_born'):
-                if (self.settlement_version in (6, 7) and kind != 'elemental_bar'
+                if (self.settlement_version in (6, 7, 8) and kind != 'elemental_bar'
                         and isinstance(source, str) and source in self.settlement_tokens):
                     # A summon can use its own skill. Its callbacks cannot
                     # start or end the summoning operator's skill window.
@@ -449,7 +458,7 @@ class BattleStatisticsAdapter:
                 (source is not None or kind != 'elemental_burst') and
                 (not isinstance(source, str) or not source)):
             event['unresolved_source'] = True
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **event)
             return
         if not supplemental and kind != 'elemental_burst' and (
                 not isinstance(source, str) or not source):
@@ -463,14 +472,14 @@ class BattleStatisticsAdapter:
             if kind in ('damage', 'healing', 'elemental_bar', 'elemental_burst', 'shield_absorbed'):
                 self.unknown_sources.add(source)
             event['unresolved_source'] = True
-            self.event_stream.accept(**event)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **event)
             return
         if (not supplemental and source is not None
                 and (source in blocked or self.owner_map.owners.get(source) in blocked)):
             self.event_stream.stop()
             raise StreamGap('event source is ambiguous')
         if kind == 'enemy_damage':
-            self.event_stream.accept(
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components,
                 enemy_damage_owner=owner if source not in blocked and owner not in blocked else None,
                 **event)
             return
@@ -488,7 +497,7 @@ class BattleStatisticsAdapter:
                 self.event_stream.stop()
                 raise StreamGap('event source cannot be registered')
         self.event_stream.accept(verified_skill_end_owner, (), False, False,
-            owner is not None and source not in self.settlement_tokens, **event)
+            owner is not None and source not in self.settlement_tokens, hp_evidence, damage_components, **event)
 
     @staticmethod
     def _world_player_accounts(context):
@@ -549,35 +558,35 @@ class BattleStatisticsAdapter:
                 return 'unknown', None, None
         return 'local', f"{actor['player_uid']}:{actor['cid']}#{actor['data_uid']}", actor['data_uid']
 
-    def _accept_world_event(self, event):
+    def _accept_world_event(self, event, hp_evidence=None, damage_components=None, /):
         raw = event.get('replay_record') or event
         identity = native_autochess_event_identity(raw)
         payload = {key: value for key, value in event.items() if key != 'native_autochess_scope'}
         world_kind = event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in (
             'damage_settlement', 'elemental_bar', 'elemental_burst', 'enemy_damage')
         if (identity != self._world_identity or self._world_context is None or not world_kind):
-            self.event_stream.accept(None, (), True, **payload)
+            self.event_stream.accept(None, (), True, False, False, hp_evidence, damage_components, **payload)
             if world_kind and (identity is None or identity == self._world_identity):
                 self._world_event_gap(event)
             return
         if event['kind'] in ENEMY_STATE_KINDS:
-            self.event_stream.accept(**payload)
+            self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **payload)
         elif event['kind'] in ('enemy_damage', 'elemental_burst'):
             # Current native settlements are authoritative; the legacy incoming
             # event is not a second HP deduction.
-            self.event_stream.accept(None, (), True, **payload)
+            self.event_stream.accept(None, (), True, False, False, hp_evidence, damage_components, **payload)
         else:
             self.event_stream.accept(None, (), False, True,
-                settlement_identity=self._world_settlement_identity(raw), **payload)
+                False, hp_evidence, damage_components, settlement_identity=self._world_settlement_identity(raw), **payload)
 
     def _settlement_identity(self, source, uid):
         """Resolve a hit using its UID and the battle's verified player side."""
         unknown = ('unknown', None, None)
         if not isinstance(source, str) or not source:
             return unknown
-        if self.settlement_version in (6, 7) and classify_unmapped_source(source) is not None:
+        if self.settlement_version in (6, 7, 8) and classify_unmapped_source(source) is not None:
             return ('foreign', None, None)
-        if uid is None and self.settlement_version in (6, 7):
+        if uid is None and self.settlement_version in (6, 7, 8):
             # A source key can be shared by several summons. Use it only if
             # their verified hosts agree on both operator and side.
             tokens = self.settlement_tokens.get(source)
@@ -615,7 +624,7 @@ class BattleStatisticsAdapter:
         return verified_roster_token_host(token, self.settlement_roster.get(token.host_uid) or ())
 
     def _settlement_owner(self, actor, *, actor_uid):
-        if self.settlement_version in (4, 5, 6, 7):
+        if self.settlement_version in (4, 5, 6, 7, 8):
             side = self.settlement_batch_side
         else:
             side = next(iter(self.settlement_sides)) if len(self.settlement_sides) == 1 else None
@@ -644,7 +653,7 @@ class BattleStatisticsAdapter:
         # verified ownership evidence within this generation.
         for entry in roster.entries:
             self.settlement_roster.setdefault(entry.unique_id, set()).add(entry)
-            if self.settlement_version in (6, 7) and entry.is_token:
+            if self.settlement_version in (6, 7, 8) and entry.is_token:
                 self.settlement_tokens.setdefault(entry.cid, set()).add(entry)
             owner = roster_map.owners.get(entry.cid)
             if owner is not None:
@@ -690,7 +699,7 @@ class BattleStatisticsAdapter:
         if type(settlement_version) is int:
             self.settlement_version = settlement_version
         side = roster.local_player_side if type(roster.local_player_side) is int else None
-        if self.settlement_version in (4, 5, 6, 7):
+        if self.settlement_version in (4, 5, 6, 7, 8):
             # Guard changes the controller's side while the previous round is
             # still retiring. Keep the first verified side for this round.
             if self.settlement_side is None:
@@ -703,10 +712,28 @@ class BattleStatisticsAdapter:
             self.statistics.settlement_sides_known = len(self.settlement_sides) == 1
         self._bind_event_sources(roster, roster_map, events)
 
-    def bind_terminal_event_sources(self, sample, roster, *, source_events=(), settlement_version=None):
+    def bind_terminal_event_sources(self, sample, roster, *, source_events=(), settlement_version=None,
+                                    fresh_counters=None):
         """Use the cached guarded roster for tail identities, never for new counters."""
+        if fresh_counters is not None:
+            metadata = sample.get('battle_metadata') or {}
+            if (type(fresh_counters) is not TerminalCounterResolution or self.statistics is None
+                    or self.statistics.end_time is not None or self._events_only or self._character_counters
+                    or sample.get('autochess_context') or metadata.get('platform') != 'native_pc'
+                    or 'AUTOCHESS' in str(metadata.get('stage_id','')).upper()
+                    or sample.get('session') != self.session or roster is not self.last_roster
+                    or roster.frame != sample.get('frame')
+                    or (self.last_frame,self.last_game_time) != (sample.get('frame'),sample.get('game_time'))
+                    or fresh_counters.frame < self.last_frame or fresh_counters.game_time < self.last_game_time):
+                raise FrameMismatch('fresh terminal counter does not continue this open ordinary-PC adapter')
+            # The old physical sample and roster keep their original clocks.
+            # Only the independent certificate stages the existing final point.
+            self.last_frame, self.last_game_time = fresh_counters.frame, fresh_counters.game_time
+            self._pending_terminal_clock = self.session, self.last_frame, self.last_game_time
+            self.statistics.advance(self.last_game_time)
+            self.presence_complete = False
         if (self.statistics is None or self.statistics.end_time is not None
-                or self._pending_terminal_clock != (sample.get('session'), sample.get('frame'), sample.get('game_time'))
+                or fresh_counters is None and self._pending_terminal_clock != (sample.get('session'), sample.get('frame'), sample.get('game_time'))
                 or roster.frame != sample['frame']):
             raise FrameMismatch('terminal event sources require the pending guarded endpoint')
         if self.source_attribution:
@@ -850,45 +877,7 @@ class BattleStatisticsAdapter:
         self.last_roster_frame = roster.frame
         if self.event_stream is not None and blocked and not self.source_attribution:
             self.event_stream.stop()
-        counters: dict[str, dict[str, float]] = {}
-        types_update: dict[str, dict[str, float]] = {}
-        roster_keys = {entry.cid for entry in roster.entries}
-        for row in sample.get('rows', ()):
-            cid = row.get('id')
-            if not isinstance(cid, str) or not cid:
-                continue
-            owner = self.owner_map.owners.get(cid, self.source_aliases.get(cid))
-            if owner is None or cid in blocked or owner in blocked:
-                counter = _counter(row)
-                if counter is not None:
-                    self.unattributed_output[cid] = counter
-                # Ambiguous or conflicting keys may still hide team output;
-                # only a key with no owner evidence at all can be classified.
-                classified = (classify_unmapped_source(cid, roster_keys)
-                              if owner is None and cid not in blocked else None)
-                if classified is None:
-                    self.unknown_sources.add(cid)
-                    self.non_team_sources.pop(cid, None)
-                else:
-                    self.non_team_sources[cid] = classified
-                    self.unknown_sources.discard(cid)
-                continue
-            counter = _counter(row)
-            if counter is None:
-                self.missing_fields.add(cid)
-                continue
-            if not self._register(cid, owner):
-                continue
-            self.non_team_sources.pop(cid, None)
-            if self.source_attribution:
-                self.unknown_sources.discard(cid)
-            counters[cid] = counter
-            name = row.get('name')
-            if cid == owner and name and name != owner:
-                self.presented_names[owner] = name
-            damage_types = _types(row)
-            if damage_types is not None:
-                types_update[cid] = damage_types
+        counters, types_update = self._counter_rows(sample.get('rows', ()), roster, blocked)
         if not counters and sample.get('rows') and not self.source_attribution:
             raise MappingUnavailable('统计条目存在但无法可靠归属；拒绝发布')
         if terminal:
@@ -975,6 +964,69 @@ class BattleStatisticsAdapter:
         self.last_result = self.statistics.result()
         self.finished_session = self.session
         return self.last_result
+
+    def _counter_rows(self, rows, roster, blocked):
+        """One owner/exclusion path for normal and owned terminal snapshots."""
+        counters: dict[str, dict[str, float]] = {}
+        types_update: dict[str, dict[str, float]] = {}
+        roster_keys = {entry.cid for entry in roster.entries}
+        for row in rows:
+            cid = row.get('id')
+            if not isinstance(cid, str) or not cid:
+                continue
+            owner = self.owner_map.owners.get(cid, self.source_aliases.get(cid))
+            if owner is None or cid in blocked or owner in blocked:
+                counter = _counter(row)
+                if counter is not None:
+                    self.unattributed_output[cid] = counter
+                # Ambiguous or conflicting keys may still hide team output;
+                # only a key with no owner evidence at all can be classified.
+                classified = (classify_unmapped_source(cid, roster_keys)
+                              if owner is None and cid not in blocked else None)
+                if classified is None:
+                    self.unknown_sources.add(cid)
+                    self.non_team_sources.pop(cid, None)
+                else:
+                    self.non_team_sources[cid] = classified
+                    self.unknown_sources.discard(cid)
+                continue
+            counter = _counter(row)
+            if counter is None:
+                self.missing_fields.add(cid)
+                continue
+            if not self._register(cid, owner):
+                continue
+            self.non_team_sources.pop(cid, None)
+            if self.source_attribution:
+                self.unknown_sources.discard(cid)
+            counters[cid] = counter
+            name = row.get('name')
+            if cid == owner and name and name != owner:
+                self.presented_names[owner] = name
+            damage_types = _types(row)
+            if damage_types is not None:
+                types_update[cid] = damage_types
+        return counters, types_update
+
+    def revise_terminal_counters(self, resolution, /):
+        """Apply an independently validated final snapshot, never cached rows."""
+        if (type(resolution) is not TerminalCounterResolution or self.statistics is None
+                or self.statistics.end_time is not None or resolution.frame != self.last_frame
+                or resolution.game_time != self.last_game_time
+                or self._pending_terminal_clock != (self.session, resolution.frame, resolution.game_time)):
+            raise AdapterError('终局累计证书与当前待关闭端点不符')
+        blocked = self.owner_map.unknown_token_cids | self.owner_map.ambiguous_cids | self.mapping_conflicts
+        rows = [dict(zip(ROW_FIELDS, fields)) for fields in resolution.rows]
+        counters, types = self._counter_rows(rows, self.last_roster, blocked)
+        if not counters and rows and not self.source_attribution:
+            raise MappingUnavailable('统计条目存在但无法可靠归属；拒绝发布')
+        if not self.statistics.sources.keys() <= counters.keys():
+            raise AdapterError('终局累计缺少此前已观察的统计键')
+        changed = self.statistics.revise_pending_totals(self.last_game_time, counters)
+        self.last_types.update(types)
+        self.types_current = set(types)
+        self.snapshot_revision += 1
+        return changed
 
     @staticmethod
     def _present_owners(roster: RosterSnapshot) -> set[str]:

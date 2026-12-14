@@ -1,11 +1,14 @@
 
 """A late first native-PC sample must replay a producer-witnessed round origin."""
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
+import json
 
 import pytest
 
 from connection import ConnectionConfig
+from battle_lifecycle import BattleSessions
+from capture_battles import observation_from_json
 from desktop_bridge import DesktopState
 from event_capture import CaptureRetry
 from event_probe import CallbackBusyMark, TerminalReadRetry, StreamGap
@@ -325,12 +328,17 @@ def test_round_origin_cannot_discard_a_mixed_scope_prefix(tmp_path, monkeypatch,
         return poll(owner)
     monkeypatch.setattr(OwnedRoundStart, 'poll', observed)
     # Even a real v3 zero does not admit the unread intermediate-scope 2000.
-    # Its owner was never installed; no new baseline may ACK it away.
-    message = ('reset old prefix no longer has an open admitted owner' if origin_present
-               else 'retained partial event')
-    with pytest.raises(StreamGap, match=message):
+    # Its owner was never installed; no new baseline may ACK it away. With a
+    # retained owner the proof now reaches the record identity check instead
+    # of stopping at the owner gate; the rejection is the same property.
+    with pytest.raises(StreamGap, match='retained partial event') as failure:
         enter_late(tmp_path, prefix_fault=None if origin_present else 'absent',
                    unadmitted_prefix=True)
+    if origin_present:
+        detail = failure.value.partial_prefix_failure
+        assert detail['condition'] == 'scope_identity'
+        assert detail['expected_sequence'] == detail['actual_sequence'] == 5
+        assert (detail['after'], detail['through'], detail['record_count']) == (4, 7, 3)
     source = seen[-1]
     assert source.ack == 4
     retained = [event for event in source.battle.records if event['sequence'] > source.ack]
@@ -431,3 +439,147 @@ def test_late_peer_inherits_known_origin_only_without_unverified_skill_history(t
         assert lane['observed_non_skill_damage'] == 19
         assert lane['skill_initial_unknown_hits'] == 0
 
+
+
+def delayed_old_round_case(tmp_path):
+    source = OwnedRoundStart(tmp_path)
+    battle = source.battle
+    journal = []
+    battle.runtime.record = journal.append
+    source.prefix_fault = 'absent'          # no v3 zero origin in this match
+    source.poll()
+    battle.advance(1)
+    battle.advance(1, [source.hit(i, i, i * 100) for i in range(1, 5)])
+    source.poll()
+    assert source.ack == 4
+    old_scope = battle.scope()
+
+    # A delayed settlement keeps the old capture-time scope and clock.
+    battle.advance(1.25, [source.hit(5, 3, 2000)])
+    delayed = deepcopy(battle.records[-1])
+    assert delayed['native_autochess_scope']['scope_key'] == old_scope
+
+    # The producer rotates and emits the new scope's first fact in one read.
+    battle.advance(2.5, phase=5, epoch=3, native_round=5)
+    battle.advance(2.5, [source.hit(6, 3, 31)])
+    head = deepcopy(battle.records[-1])
+    assert head['native_autochess_scope']['scope_key'] != old_scope
+
+    first = source.poll()
+    assert first.kind == 'sample'
+    assert source.ack == 6
+    return source, journal
+
+
+def test_delayed_old_round_tail_is_proved_by_the_published_owner_not_discarded(tmp_path):
+    source, journal = delayed_old_round_case(tmp_path)
+    battle = source.battle
+    # The owner's tail is retained as a receipt, never reduced as new damage.
+    assert source.local()['observed_damage'] == 31
+    stream = battle.runtime.sessions.adapter.event_stream
+    assert stream.sequence == 6
+    assert stream.baseline_sequence == 5
+    assert battle.runtime.sessions.event_status == 'recording'
+
+    battle.advance(3, [source.hit(7, 3, 12)])
+    source.poll()
+    assert source.ack == 7
+    assert source.local()['observed_damage'] == 43
+
+    replay = BattleSessions(battle.runtime.feed.id)
+    for record in journal:
+        assert replay.consume(observation_from_json(asdict(record)))
+    assert replay.multiplayer.result() == battle.runtime.sessions.multiplayer.result()
+    assert list(replay.pop_archives()) == list(battle.runtime.sessions.pop_archives())
+
+
+@pytest.mark.parametrize('fault', ['wrong_round', 'different_mark'])
+def test_replayed_tail_must_name_the_sample_and_mark_actually_accepted(tmp_path, fault):
+    source, journal = delayed_old_round_case(tmp_path)
+    records = json.loads(json.dumps([asdict(row) for row in journal], default=sorted))
+    replay = BattleSessions(source.battle.runtime.feed.id)
+    for raw in records[:-1]:
+        assert replay.consume(observation_from_json(raw))
+    original = records[-1]
+    forged = deepcopy(original)
+    events = forged['events']
+    tx = events['partial_scope_prefix']
+    assert tx['version'] == 2
+    owner = tx['previous']
+    if fault == 'wrong_round':
+        # The page, drain and claimed owner agree internally on a round the
+        # consumer never admitted. Only the preceding journal rows disprove it.
+        context = owner['sample']['autochess_context']
+        assert context['round'] == 4
+        context['round'] = context['identity']['round'] = 3
+        owner['mark']['native_autochess_context']['round'] = 3
+        for batch in (events['drain'], tx['pages'][0]['batch']):
+            batch['events'][0]['native_autochess_scope']['round'] = 3
+    else:
+        owner['mark']['sequence'] -= 1
+
+    accepted = replay.sequence
+    previous = deepcopy(replay.multiplayer.result())
+    with pytest.raises(StreamGap, match='previous owner'):
+        replay.consume(observation_from_json(forged))
+    assert replay.adapter.event_stream.sequence == 4
+    assert replay.sequence == accepted
+    assert replay.multiplayer.result() == previous
+    assert not replay.pop_archives()
+    assert replay.consume(observation_from_json(original))
+    assert replay.multiplayer.result() == source.battle.runtime.sessions.multiplayer.result()
+
+
+def test_unadmitted_middle_scope_is_still_unprovable_after_an_owner_is_named(tmp_path):
+    """Naming the published owner must not admit an unrelated middle scope."""
+    source = OwnedRoundStart(tmp_path)
+    battle = source.battle
+    source.prefix_fault = 'absent'
+    source.poll()
+    battle.advance(1)
+    battle.advance(1, [source.hit(i, i, i * 100) for i in range(1, 5)])
+    source.poll()
+    assert source.ack == 4
+    # An intermediate scope that was never installed and never accepted: the
+    # producer rotates and emits under it without any poll in between.
+    battle.advance(2, phase=5, epoch=2, native_round=5)
+    battle.advance(2, [source.hit(5, 3, 2000)])
+    battle.advance(2.5, epoch=3)
+    battle.advance(2.5, [source.hit(6, 3, 31)])
+    with pytest.raises(StreamGap, match='retained partial event'):
+        source.poll()
+    assert source.ack == 4
+    assert battle.runtime.sessions.adapter.event_stream.sequence == 4
+
+
+def test_tail_only_owner_prefix_waits_for_its_current_head(tmp_path):
+    """A prefix made only of the owner's delayed tail cannot bound a new window.
+
+    Installing an empty window whose clock is still the old tail would reject
+    the new round's first hit, so acquisition must retry with the owner open.
+    """
+    source = OwnedRoundStart(tmp_path)
+    battle = source.battle
+    source.prefix_fault = 'absent'
+    source.poll()
+    battle.advance(1)
+    battle.advance(1, [source.hit(i, i, i * 100) for i in range(1, 5)])
+    source.poll()
+    assert source.ack == 4
+
+    battle.advance(1.25, [source.hit(5, 3, 2000)])
+    # The sample moves into the next scope, but no current-scope fact exists yet.
+    battle.advance(2.5, phase=5, epoch=3, native_round=5)
+    with pytest.raises(CaptureRetry, match='awaits its current-scope head'):
+        source.poll()
+    # A retry leaves the accepted capture open; it is not a stream gap.
+    assert not battle.runtime.sessions.capture.closed
+    assert source.ack == 4
+    assert battle.runtime.sessions.adapter.event_stream.sequence == 4
+
+    # Its first real fact then installs normally.
+    battle.advance(3, [source.hit(6, 3, 31)])
+    admitted = source.poll()
+    assert admitted.kind == 'sample'
+    assert source.ack == 6
+    assert source.local()['observed_damage'] == 31

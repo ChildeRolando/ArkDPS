@@ -195,14 +195,16 @@ class CheckedRead:
                     'presence_field_layout')
         self.known_fields.add(key)
 
+    def string_bytes(self, address):
+        self.expect_class(address, 'String', 'System')
+        length, = struct.unpack('<i', self.guarded(address + 0x10, 4))
+        require(0 < length <= MAX_ID_UNITS, 'presence_id_length')
+        return self.guarded(address + 0x14, length * 2)
+
     def actor_id(self, address):
         pointer(address)
         if address not in self.strings:
-            self.expect_class(address, 'String', 'System')
-            length_raw = self.guarded(address + 0x10, 4)
-            length, = struct.unpack('<i', length_raw)
-            require(0 < length <= MAX_ID_UNITS, 'presence_id_length')
-            raw = self.guarded(address + 0x14, length * 2)
+            raw = self.string_bytes(address)
             try:
                 text = raw.decode('utf-16-le', errors='strict')
             except UnicodeDecodeError:
@@ -211,8 +213,16 @@ class CheckedRead:
             self.strings[address] = text
         return self.strings[address]
 
-    def lineage(self, address):
-        klass = self.ref(address, guard=True)
+    def unit(self, address):
+        character = self.lineage(self.ref(address, guard=True))
+        return character, self.guarded(address + 0x18, 15)
+
+    def data_bytes(self, address):
+        klass = self.expect_class(address, 'BattleCharacterData')
+        self.fields(klass, 36, DATA_FIELDS)
+        return self.guarded(address + 0x50, 0x54)
+
+    def lineage(self, klass):
         if klass in self.lineages:
             return self.lineages[klass]
         original_class = klass
@@ -247,9 +257,7 @@ class CheckedRead:
 def character_data(reader, address):
     if address in reader.character_data:
         return reader.character_data[address]
-    klass = reader.expect_class(address, 'BattleCharacterData')
-    reader.fields(klass, 36, DATA_FIELDS)
-    raw = reader.guarded(address + 0x50, 0x54)
+    raw = reader.data_bytes(address)
     key, = struct.unpack_from('<Q', raw)
     uid, = struct.unpack_from('<I', raw, 0x1C)
     is_token, is_predefined = struct.unpack_from('<BB', raw, 0x40)
@@ -263,6 +271,49 @@ def character_data(reader, address):
     }
     reader.character_data[address] = result
     return result
+
+
+class FramePresenceRead(CheckedRead):
+    """Group the object class with its small fixed payload in the live panel.
+
+    Both passes are inside the membership bracket, even for objects also
+    found in the roster. Keep reference and length checks before dependent
+    reads. Ignore monitor/padding bytes between class and payload.
+    """
+    def prefix(self, address, offset, size):
+        raw = self.read(address, offset + size)
+        klass = pointer(struct.unpack_from('<Q', raw)[0])
+        self.guards.append((address, raw, offset))
+        return klass, raw[offset:]
+
+    def unit(self, address):
+        klass, raw = self.prefix(address, 0x18, 15)
+        return self.lineage(klass), raw
+
+    def data_bytes(self, address):
+        klass, raw = self.prefix(address, 0x50, 0x54)
+        require(self.is_class(klass, 'BattleCharacterData'), 'presence_class_identity')
+        self.fields(klass, 36, DATA_FIELDS)
+        return raw
+
+    def string_bytes(self, address):
+        klass, raw = self.prefix(address, 0x10, 4)
+        require(self.is_class(klass, 'String', 'System'), 'presence_class_identity')
+        length, = struct.unpack('<i', raw)
+        require(0 < length <= MAX_ID_UNITS, 'presence_id_length')
+        return self.guarded(address + 0x14, length * 2)
+
+    def validate(self):
+        # Preserve opening order, including each string length before text.
+        for guard in self.guards:
+            address, before = guard[:2]
+            after = self.read(address, len(before))
+            if len(guard) == 2:
+                same = after == before
+            else:
+                offset = guard[2]
+                same = after[:8] == before[:8] and after[offset:] == before[offset:]
+            require(same, 'presence_changed_during_read')
 
 
 class LifetimeRead(CheckedRead):
@@ -408,7 +459,9 @@ def capture_presence(read, context, *, lifetime_subject=None):
     acquisition and JSON. The enclosing same-frame callback is still required.
     """
     layout = context.get('pc_runtime_layout', LEGACY_PC_LAYOUT)
-    reader = CheckedRead(read, layout=layout)
+    reader_type = (FramePresenceRead if lifetime_subject is None and context.get('compact_presence') is True
+                   else CheckedRead)
+    reader = reader_type(read, layout=layout)
     try:
         battle = pointer(context['battle_controller'])
         klass = reader.expect_class(battle, 'BattleController')
@@ -436,8 +489,7 @@ def capture_presence(read, context, *, lifetime_subject=None):
             pointer(address)
             require(address not in objects, 'presence_duplicate_object')
             objects.add(address)
-            character = reader.lineage(address)
-            raw = reader.guarded(address + 0x18, 15)
+            character, raw = reader.unit(address)
             uid, entity_side, player_side, inited, borned, disappeared = struct.unpack('<IiiBBB', raw)
             require(all(flag in (0, 1) for flag in (inited, borned, disappeared)),
                     'presence_lifecycle_flags')

@@ -12,11 +12,18 @@ const auto=load(autoPath,fs.readFileSync(autoPath,'utf8'),{'./native_pc_frida_pr
 const preparePath=path.join(root,'tests/native_pc_first_cold_prepare_replay_fixture.js');
 let prepare=fs.readFileSync(preparePath,'utf8').split('const plan=JSON.parse(vm.runInContext(')[0];
 assert.equal(prepare.split('fixtureOptions:{roundResetMethod:true').length,2,'prepare fixture anchor changed');
-prepare=prepare.replace('fixtureOptions:{roundResetMethod:true','fixtureOptions:{researchHpReference:false,roundResetMethod:true');
+const sourceReference=process.argv.includes('--source-reference');
+prepare=prepare.replace('fixtureOptions:{roundResetMethod:true','fixtureOptions:{researchHpReference:false,nativeSourceCallbacks:'+sourceReference+',roundResetMethod:true');
+if(sourceReference){
+ const marker='globals:{arkdpsNativePcEventLayout:pcLayout}';
+ assert.equal(prepare.split(marker).length,2,'source metadata anchor changed');
+ prepare=prepare.replace(marker,'globals:{arkdpsNativePcEventLayout:pcLayout,arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,arkdpsAtomicNominalResult:true,arkdpsNativeAsyncCapture:true}');
+}
 // Install verified synthetic method addresses before production metadata lowering.
 assert.equal(prepare.split("const methods=['readByteArray'").length,2,'prepare methods anchor changed');
 prepare=prepare.replace("const methods=['readByteArray'","f.installSyntheticMitigation({factories:2,noEvent:true});\nconst methods=['readByteArray'");
 const hasConsumerEvidence=fs.readFileSync(path.join(root,'native_pc/native_event_runtime/engine_capture_plan.h'),'utf8').includes('"consumer_edge_evidence"');
+const buffCopy=process.argv.includes('--buff-copy');
 const tail=String.raw`{
 const warm=f.mark();assert.equal(warm.native_autochess_context.status,'available');
 const clock=vm.runInContext('clock',c),meta=vm.runInContext('nativeCaptureMetadata',c);
@@ -26,11 +33,19 @@ assert(scope.available&&publication.available);assert.equal(meta.factory_address
 const source=f.unit('char_capture_source',301),target=f.unit('enemy_capture_target',302);
 for(const actor of [source,target]){f.write(actor.add(0x20),actor===source?1:5);f.write(actor.add(0x24),1);f.write(actor.add(0x25),1);f.write(actor.add(0x26),0);f.write(actor.add(0x40),100n<<32n);f.write(actor.add(0x148).readPointer(),f.ptr(meta.string_class));f.write(actor.add(0x538).readPointer(),f.characterData);}
 f.write(target,f.enemyClass);const mod=f.modifier(source,target,20,-20,1);f.write(mod.add(0x80),0n);f.write(mod.add(0x88),0n);
+if(__SOURCE_REFERENCE__){
+ assert.equal(warm.atomic_hp_settlement_version,5);assert.equal(warm.atomic_source_reference_ready,true);
+ assert(meta.source_reference&&vm.runInContext('atomicHpCore&&atomicSourceReferenceEnabled()',c));
+ f.write(mod.add(8),301);f.write(source.add(0x10),f.alloc());
+}
 const attack=f.alloc();f.write(attack.add(meta.attack_type_offset),1);
 const buff=f.alloc(),key=f.managedString('capture_buff');f.write(key,f.ptr(meta.string_class));f.write(buff,f.buffClass);f.write(buff.add(0x18),source);f.write(buff.add(0x208),key);f.write(buff.add(0x27c),0);
-const bb=f.alloc(),items=f.alloc(),dynamic=f.managedString('dynamic');f.write(dynamic,f.ptr(meta.string_class));f.write(bb.add(0x10),items);f.write(bb.add(0x18),1);f.write(items.add(0x20),dynamic);f.write(items.add(0x28),1n);f.write(items.add(0x30),0n);
+const bb=f.alloc(),items=f.alloc(),dynamic=f.managedString('dynamic');
+if(__BUFF_COPY__){meta.atomic_shield_copy=true;f.write(buff.add(0xb8),bb);f.write(buff.add(0x218),345);}
+f.write(dynamic,f.ptr(meta.string_class));f.write(bb.add(0x10),items);f.write(bb.add(0x18),1);f.write(items.add(0x20),dynamic);f.write(items.add(0x28),1n);f.write(items.add(0x30),0n);
 const caps={version:1,raw_collection:'all',lowered_projections:['live_scope_guards','same_point_class_ancestry','open_parent_checkpoint','token_host_and_character_form','full_native_binding','current_buff_and_blackboard_keys',...(__AUDIT_CONSUMER_CAPABILITY__?['consumer_edge_evidence']:[])]};c.auditCaps=caps;
 const names=['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage','Buff.OnTakeDamage','BlockDamage._AssignDynamicVar','BattleFormula.CalculateDamage','BattleFormula.CalculateDamageNoEvent','BattleFormula.CalculateDamageInternal','AttackInfo.GetFinalAtk','Modifier.NewDamageModifierAfterCalculate'];
+if(__BUFF_COPY__)names.push('BlockDamage.Execute','Enemy.Born','BObject.OnRecycle','Enemy.OnFinish');
 const hooks=[];
 for(const name of names)for(const overload of name==='Modifier.NewDamageModifierAfterCalculate'?[0,1]:[-1]){
  const address=overload<0?'0x9000':meta.factory_addresses[overload];c.auditName=name;c.auditAddress=f.ptr(address);
@@ -58,6 +73,6 @@ for(const [address,value]of cells){let at=address-base;if(at<0)continue;
 }
 module.exports={world:{schema:1,scope,publication,hooks,heap:{base,bytes:heap.length,file:'heap.bin'},labels:{source:source.toString(),target:target.toString(),modifier:mod.toString(),buff:buff.toString(),blackboard:bb.toString()}},heap};}
 `;
-const result=load(preparePath,prepare+tail.replace('__AUDIT_CONSUMER_CAPABILITY__',JSON.stringify(hasConsumerEvidence)),{'./native_pc_autochess_context_fixture.js':auto});
+const result=load(preparePath,prepare+tail.replace('__SOURCE_REFERENCE__',JSON.stringify(sourceReference)).replaceAll('__BUFF_COPY__',JSON.stringify(buffCopy)).replace('__AUDIT_CONSUMER_CAPABILITY__',JSON.stringify(hasConsumerEvidence)),{'./native_pc_autochess_context_fixture.js':auto});
 fs.writeFileSync(path.join(out,'heap.bin'),result.heap);fs.writeFileSync(path.join(out,'world.json'),JSON.stringify(result.world,null,2));
 console.log(JSON.stringify({hooks:result.world.hooks.length,scope_fields:result.world.scope.fields.length,publication_fields:result.world.publication.chunks.reduce((n,c)=>n+c.fields.length,0),heap_bytes:result.heap.length}));

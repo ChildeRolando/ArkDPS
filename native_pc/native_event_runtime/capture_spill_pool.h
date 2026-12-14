@@ -52,15 +52,21 @@ public:
 
     bool try_push(std::uint32_t tag,std::uint64_t ticket,const void* payload,std::size_t size,
                   ProducerCursor* cached=nullptr) noexcept {
-        if(!tag||tag>owner_mask||size>config_.arena_bytes||(size&&!payload))return false;
+        if(size&&!payload)return false;
+        const CaptureQueue::Part part{payload,size};
+        return try_push_parts(tag,ticket,&part,1,size,cached);
+    }
+    bool try_push_parts(std::uint32_t tag,std::uint64_t ticket,const CaptureQueue::Part* parts,
+                        std::size_t count,std::size_t size,ProducerCursor* cached=nullptr) noexcept {
+        if(!tag||tag>owner_mask||size>config_.arena_bytes)return false;
         if(!config_.elastic||!cached){
             // Compatibility for small, eager standalone queues. Production's
             // elastic path below never scans the descriptor table per edge.
             for(unsigned pass=0;pass<2;++pass)for(std::size_t i=0;i<config_.banks;++i)
-                if(push_bank(i,pass?0u:tag,tag,ticket,payload,size)){if(cached)remember(*cached,i);return true;}
+                if(push_bank(i,pass?0u:tag,tag,ticket,parts,count,size)){if(cached)remember(*cached,i);return true;}
             return false;
         }
-        if(cached->bank<config_.banks&&push_bank(cached->bank,tag,tag,ticket,payload,size))return true;
+        if(cached->bank<config_.banks&&push_bank(cached->bank,tag,tag,ticket,parts,count,size))return true;
         // Only bits in the two prepared-free words are candidates. Each bit is
         // attempted at most once, with no retry loop, allocation or page work.
         // A race may remove a hint; owner CAS remains the authority.
@@ -70,9 +76,9 @@ public:
             while(bits){const unsigned bit=lowest_bit(bits);bits&=bits-1;
                 const auto index=word*64+bit;
                 const auto mask=std::uint64_t{1}<<bit;
-                if(index!=cached->bank&&(cached->owned[word]&mask)&&push_bank(index,tag,tag,ticket,payload,size)){
+                if(index!=cached->bank&&(cached->owned[word]&mask)&&push_bank(index,tag,tag,ticket,parts,count,size)){
                     remember(*cached,index);return true;}
-                if((free&mask)&&push_bank(index,0,tag,ticket,payload,size)){remember(*cached,index);return true;}
+                if((free&mask)&&push_bank(index,0,tag,ticket,parts,count,size)){remember(*cached,index);return true;}
             }
         }
         return false;
@@ -100,21 +106,36 @@ public:
     }
     // Worker only; no queue is prepared or destroyed on a callback. Limit each
     // poll to one allocation and one trim, with a grace period after last use.
-    void maintain()noexcept {
+    void maintain(std::size_t prepared_floor=0)noexcept {
         if(!config_.elastic)return;
         const auto now=clock_ms();
+        const auto keep=(std::max)(config_.warm_banks,(std::min)(prepared_floor,config_.banks));
         // A pop can have found a busy writer and missed its empty-bank reap.
         // Retry four descriptors per poll, independently of call-stack state.
         for(unsigned attempt=0;attempt<4;++attempt){reap_empty(reap_cursor_);reap_cursor_=(reap_cursor_+1)%config_.banks;}
-        if(now>=next_prepare_retry_ms_&&free_banks()<config_.free_low_water&&prepared_banks()<config_.banks){
+        // Never throttle replenishment of the ordinary free reserve. Additional
+        // preparation is worker-only and spread out over successive polls.
+        const bool low=free_banks()<config_.free_low_water;
+        const bool forecast=prepared_banks()<keep && now>=next_prefetch_ms_;
+        if(now>=next_prepare_retry_ms_&&(low||forecast)&&prepared_banks()<config_.banks){
+            next_prefetch_ms_=now+200;
             for(std::size_t i=0;i<config_.banks;++i)
                 if(banks_[i].owner.load(std::memory_order_acquire)==releasing){
                     try{prepare(i);}catch(...){prepare_failures_.fetch_add(1,std::memory_order_relaxed);next_prepare_retry_ms_=clock_ms()+1000;}break;
                 }
         }
-        if(prepared_banks()<=config_.warm_banks||free_banks()<=config_.warm_banks)return;
+        // An unused reserve bank can be old even as the pool keeps running
+        // short. Wait for the reserve surplus to persist before releasing it.
+        if(prepared_banks()<=keep||free_banks()<=config_.warm_banks){
+            surplus_since_ms_.reset();
+            return;
+        }
+        // Reaping and preparation above may have stamped a newly free bank.
+        const auto trim_now=clock_ms();
+        if(!surplus_since_ms_)surplus_since_ms_=trim_now;
+        if(trim_now-*surplus_since_ms_<config_.idle_milliseconds)return;
         for(std::size_t i=config_.banks;i-->0;){auto& bank=banks_[i];
-            if(!bank.queue||now-bank.empty_since<config_.idle_milliseconds)continue;
+            if(!bank.queue||trim_now-bank.empty_since<config_.idle_milliseconds)continue;
             auto expected=0u;
             if(!bank.owner.compare_exchange_strong(expected,releasing,std::memory_order_acq_rel))continue;
             // A producer that removed a free hint but lost the owner CAS cannot
@@ -186,13 +207,13 @@ private:
         else free_[i/64].fetch_and(~bit,std::memory_order_acq_rel);
     }
     bool push_bank(std::size_t i,std::uint32_t expected,std::uint32_t tag,std::uint64_t ticket,
-                   const void* payload,std::size_t size)noexcept {
+                   const CaptureQueue::Part* parts,std::size_t count,std::size_t size)noexcept {
         if(i>=config_.banks)return false;
         auto& bank=banks_[i];
         const bool claimed_free=expected==0;
         if(!bank.owner.compare_exchange_strong(expected,tag|busy,std::memory_order_acq_rel,std::memory_order_relaxed))return false;
         if(claimed_free)free_bit(i,false);
-        const bool pushed=bank.queue->push(ticket,payload,size);
+        const bool pushed=bank.queue->push_parts(ticket,parts,count,size);
         bank.owner.store(tag,std::memory_order_release);return pushed;
     }
     void prepare(std::size_t i){
@@ -207,6 +228,8 @@ private:
     std::atomic<std::uint32_t> prepared_{0};
     std::atomic<std::uint64_t> trimmed_{0},prepare_failures_{0};
     std::uint64_t next_prepare_retry_ms_=0;
+    std::uint64_t next_prefetch_ms_=0;
+    std::optional<std::uint64_t> surplus_since_ms_;
     std::size_t reap_cursor_=0;
 };
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free&&std::atomic<std::uint64_t>::is_always_lock_free,

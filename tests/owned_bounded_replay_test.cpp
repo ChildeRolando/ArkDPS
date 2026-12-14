@@ -1,5 +1,16 @@
 // Self-owned engine boundary test. No detours or process attachment are enabled.
+extern "C" {
+#include <quickjs.h>
+}
+// Count only production heap walks. The fixture can still take independent
+// full measurements to verify the allocator counter without a timing gate.
+static unsigned engine_heap_walks=0;
+static void measured_heap_walk(JSRuntime* rt,JSMemoryUsage* usage) {
+ ++engine_heap_walks;JS_ComputeMemoryUsage(rt,usage);
+}
+#define JS_ComputeMemoryUsage measured_heap_walk
 #include "../native_pc/native_event_runtime/engine.cpp"
+#undef JS_ComputeMemoryUsage
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -219,14 +230,36 @@ static void worker_retention_diagnostics(JSContext* c) {
  JS_FreeValue(c,captured_error);JS_FreeValue(c,original_capture_error);
  capture_retention_diagnostics(runtime,global);assert(JS_IsFunction(c,runtime.retention_diagnostics));
  runtime.receivers[0][0].receiver=JS_NewObject(c);runtime.replay_depth[0]=1;
- sample_retention_on_worker(runtime);
+ assert(!runtime.lanes->enabled.load());
+ sample_retention_on_worker(runtime,RetentionSample::startup);
+ assert(engine_heap_walks==1&&!runtime.retention.allocator_only);
+ runtime.lanes->enabled.store(true);
  assert(runtime.retention.sample_id==1&&runtime.retention.memory_available&&runtime.retention.js_available);
  assert(runtime.retention.receiver_count==1&&runtime.retention.replay_depth==1&&runtime.retention.role_count==0);
  assert(runtime.retention.qpc_frequency>0&&runtime.retention.sampled_at_qpc>0);
  Json wire;append_retention_diagnostics(wire,runtime);
+ assert(wire.at("vm_memory").at("available")==true&&wire.at("vm_memory").at("object_count")>0);
  assert(wire.at("vm_memory").at("malloc_limit")==512ull*1024*1024&&wire.at("retained_state").at("event_count")==7);
  assert(!wire.at("retained_state").contains("context_count"));
  sample_retention_on_worker(runtime);assert(runtime.retention.sample_id==1);
+ // Backlog, unclosed scopes and in-flight publication must delay the
+ // diagnostic JS helper. The allocator guard still samples.
+ const auto first_tick=runtime.retention.sampled_at_qpc;
+ const auto pending_survey=[&] {
+  runtime.next_retention_sample={};runtime.next_gc_sample={};
+  const auto previous=runtime.gc_sample_id;
+  sample_retention_on_worker(runtime);
+  assert(runtime.retention.sample_id==1 && runtime.retention.sampled_at_qpc==first_tick);
+  assert(runtime.gc_sample_id==previous+1 && runtime.gc_sample_bytes==JS_ArkDpsMallocSize(runtime.runtime));
+  JSMemoryUsage expected{};JS_ComputeMemoryUsage(runtime.runtime,&expected);
+  assert(runtime.gc_sample_bytes==static_cast<std::size_t>(expected.malloc_size));
+  sample_retention_on_worker(runtime);assert(runtime.gc_sample_id==previous+1);
+ };
+ runtime.lanes->reserved.fetch_add(1);pending_survey();runtime.lanes->reserved.fetch_sub(1);
+ runtime.sampling_cut_pending=true;pending_survey();runtime.sampling_cut_pending=false;
+ runtime.deferred_record_size=1;pending_survey();runtime.deferred_record_size=0;
+ runtime.lanes->pending_publication=9;pending_survey();runtime.lanes->pending_publication=0;
+ runtime.active=1;pending_survey();runtime.active=0;
  runtime.queue_epoch=2;runtime.next_retention_sample={};
  auto original=JS_NewError(c);JS_Throw(c,JS_DupValue(c,original));
  sample_retention_on_worker(runtime);assert(runtime.retention.sample_id==1);
@@ -239,6 +272,7 @@ static void worker_retention_diagnostics(JSContext* c) {
  assert(JS_IsFunction(c,runtime.retention_diagnostics));sample_retention_on_worker(runtime);
  assert(runtime.retention.sample_id==2&&!runtime.retention.js_available&&!JS_HasException(c));
  assert(runtime.retention.queue_epoch==2&&runtime.lanes->failure.load()==0&&runtime.fatal.empty());
+ assert(runtime.retention.allocator_only&&!runtime.retention.memory_available&&engine_heap_walks==1);
  JS_FreeValue(c,runtime.retention_diagnostics);
  const std::string getter="(()=>({version:1,get event_count(){diagnosticGetters++;return 5;},secret:'not exported'}))";
  runtime.retention_diagnostics=JS_Eval(c,getter.data(),getter.size(),"retention-getter.js",JS_EVAL_TYPE_GLOBAL);
@@ -249,10 +283,32 @@ static void worker_retention_diagnostics(JSContext* c) {
  assert(!runtime.retention.js_available&&!JS_HasException(c)&&runtime.lanes->failure.load()==0);
  JS_FreeValue(c,runtime.retention_diagnostics);runtime.retention_diagnostics=JS_UNDEFINED;
  script(c,"globalThis.diagnosticLargeGraph=Array.from({length:100000},(_,uid)=>({uid,hp:1000,position:[uid%12,uid%9]}));");
+ // A delayed worker sample must read the current allocator, even when the
+ // GC guard already sampled a different heap on this ten-second interval.
+ const auto earlier_gc_sample=runtime.gc_sample_bytes;
  runtime.next_retention_sample={};sample_retention_on_worker(runtime);
- assert(runtime.retention.memory_available&&runtime.retention.memory.obj_count>200000&&!JS_HasException(c));
- std::cout<<"NATIVE_DIAGNOSTIC_SAMPLE malloc="<<runtime.retention.memory.malloc_size<<" objects="<<runtime.retention.memory.obj_count
+ assert(runtime.retention.allocator_only&&!runtime.retention.memory_available&&engine_heap_walks==1&&!JS_HasException(c));
+ wire=Json::object();append_retention_diagnostics(wire,runtime);
+ const auto& memory=wire.at("vm_memory");
+ assert(memory.at("allocator_only")==true&&memory.at("available")==false);
+ assert(!memory.contains("object_count")&&!memory.contains("memory_used_size")&&!memory.contains("array_count"));
+ assert(memory.at("queue_epoch")==2&&memory.at("sample_id")==wire.at("retained_state").at("sample_id"));
+ assert(memory.at("malloc_limit")==512ull*1024*1024&&memory.at("malloc_size")!=earlier_gc_sample);
+ JSMemoryUsage before_gc{};JS_ComputeMemoryUsage(runtime.runtime,&before_gc);
+ assert(before_gc.obj_count>200000&&memory.at("malloc_size")==before_gc.malloc_size);
+ assert(JS_ArkDpsMallocSize(runtime.runtime)==static_cast<std::size_t>(before_gc.malloc_size));
+ collect_quiet_heap(runtime);
+ JSMemoryUsage after_gc{};JS_ComputeMemoryUsage(runtime.runtime,&after_gc);
+ assert(JS_ArkDpsMallocSize(runtime.runtime)==static_cast<std::size_t>(after_gc.malloc_size));
+ assert(runtime.collected_sample_id==runtime.gc_sample_id);
+ std::cout<<"NATIVE_DIAGNOSTIC_SAMPLE malloc="<<runtime.retention.memory.malloc_size<<" control_objects="<<before_gc.obj_count
   <<" duration_us="<<runtime.retention.duration_us<<"\n";
+ // Repeated diagnostics must retain the regular JS business counters too.
+ runtime.retention_diagnostics=JS_GetPropertyStr(c,global,"diagnosticReader");
+ runtime.next_retention_sample={};sample_retention_on_worker(runtime);
+ wire=Json::object();append_retention_diagnostics(wire,runtime);
+ assert(wire.at("retained_state").at("event_count")==7&&engine_heap_walks==1);
+ JS_FreeValue(c,runtime.retention_diagnostics);runtime.retention_diagnostics=JS_UNDEFINED;
  script(c,"diagnosticLargeGraph=null;");JS_RunGC(runtime.runtime);
  JS_FreeValue(c,runtime.receivers[0][0].receiver);runtime.receivers[0][0]={};runtime.replay_depth[0]=0;
  JS_FreeValue(c,global);
@@ -261,8 +317,16 @@ static JSValue dispatch_allocation_probe(JSContext* c,JSValueConst,int,JSValueCo
  std::array<char,4096> text{};text.fill('x');auto value=JS_NewStringLen(c,text.data(),text.size());
  assert(!JS_IsException(value));fail_next_native_allocation=true;return value;
 }
-static void worker_dispatch_ownership(JSContext* c) {
+static void worker_dispatch_ownership(JSContext* c,bool pooled) {
  auto& runtime=state();runtime.dispatch=JS_NewCFunction(c,dispatch_allocation_probe,"ownedDispatch",1);
+ // The cache is charged to malloc_size. Prime exactly the command's small
+ // string bin before the baseline. The 4096-byte reply is never cacheable.
+ // Also run the original cold allocator case, with no prior dispatch.
+ if(pooled) {
+  auto argument=JS_NewStringLen(c,"{}",2);
+  assert(!JS_IsException(argument));
+  JS_FreeValue(c,argument);
+ }
  JS_RunGC(runtime.runtime);JSMemoryUsage before{};JS_ComputeMemoryUsage(runtime.runtime,&before);
  for(unsigned i=0;i<8;++i) {
   bool failed=false;try{dispatch_request(runtime,"{}");}catch(const std::bad_alloc&){failed=true;}
@@ -353,15 +417,16 @@ int main(int argc,char** argv){
  const bool binding_fault=test_mode=="lease"||test_mode=="health"||test_mode=="nativefault"||test_mode=="mode"||test_mode=="phase"||test_mode=="root"||test_mode=="cp"||test_mode=="hook"||test_mode=="status";
  const bool changed_health=test_mode=="false-health";
  const bool malformed=test_mode=="early"||test_mode=="pending"||test_mode=="string"||test_mode=="nan";
- auto& runtime=state();runtime.runtime=JS_NewRuntime();runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
+ auto& runtime=state();runtime.runtime=test_mode=="worker-dispatch-ownership"?JS_NewRuntime():arkdps::vm::new_runtime();
+ runtime.context=JS_NewContext(runtime.runtime);auto* c=runtime.context;
  assert(JS_ArkDpsPrepareResourceErrors(c)==0);
  arkdps::capture::CaptureLanes::Config limits;limits.lane_queue={16,65536};limits.spill={16,65536};runtime.lanes=std::make_unique<arkdps::capture::CaptureLanes>(limits);
  owned::install(c,[]()noexcept{state().lanes->poison(LaneFault::replay_structure);},!owned_copy);
  if(secondary_structural)vm_failure_scope_guards(c);
- if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership"||test_mode=="queue-reset-ledger") {
+ if(test_mode=="provider-diagnostic-identity"||test_mode=="worker-retention-diagnostics"||test_mode=="worker-dispatch-ownership"||test_mode=="worker-dispatch-pool"||test_mode=="queue-reset-ledger") {
   if(test_mode=="provider-diagnostic-identity")provider_diagnostic_identity(c);
   else if(test_mode=="worker-retention-diagnostics")worker_retention_diagnostics(c);
-  else if(test_mode=="worker-dispatch-ownership")worker_dispatch_ownership(c);
+  else if(test_mode=="worker-dispatch-ownership"||test_mode=="worker-dispatch-pool")worker_dispatch_ownership(c,test_mode=="worker-dispatch-pool");
   else queue_reset_ledger(c);
   std::cout<<"PASS_OWNED_BATCH "<<test_mode<<" finite diagnostics retain ownership and never authorize recovery\n";return 0;
  }
