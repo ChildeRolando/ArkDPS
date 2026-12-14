@@ -1008,7 +1008,7 @@
     }
   },
   "review_repair_results_status": "Historical review of 977d2eb: whole-run refusals retained; inception reporting and startup binding are superseded by review_repair_round3. Original failures and seals remain unchanged.",
-  "latest_review_repair": "review_repair_round6",
+  "latest_review_repair": "sdk_shutdown_warning_integration",
   "review_repair_round3": {
     "reviewed_head": "977d2ebf215d1b527cb04b4bfa72bcc30d9744c7",
     "implementation_head": "d937af45d58bcb0de4f8ad4323adf2bbfd00f9f7",
@@ -4137,5 +4137,266 @@
     "consecutive_three_runs_verified": false,
     "normal_terminal_pass": false,
     "whole_ticket_acceptance": false
+  },
+  "sdk_shutdown_warning_integration": {
+    "date": "2026-12-15",
+    "scope": "offline_review_of_retained_records",
+    "baseline": "bd135b6efb40c1d31ce463c8939320b4f94ed88a",
+    "handoff_patch_sha256": "f611f8d27bd5ea3b3282b619428b1a88b5b5c555298d1a105fb80cdb64e100bd",
+    "handoff_four_files_match": true,
+    "previous_latest_review_repair": "review_repair_round6",
+    "rule": "Only complete captures with natural main exit 0, same-tree PlatformProcess.exe later exiting 0xC0000005, full process/service reclamation and no other failure may pass with a warning. No successor launch or seal is required; supplied old seals remain checked.",
+    "code_sha256": {
+      "acceptance/local_runtime/ark41_offline.py": "f93cd5f889ec0c00efa26fac0220931a6d3055da141a77fc26115af5d9b567f0",
+      "acceptance/local_runtime/sdk_exit_policy.py": "b83f2d9fb516d52896d15ff1f496f48eda1eceb280adc111531934bdf3f98d75",
+      "tests/test_ark41_offline.py": "5182d9af7babdacbf983e16bc65fab2e01aa536c07e1dcf010fabb4894baf5ad",
+      "tests/test_sdk_exit_policy.py": "0d6a2af2affc52bfdfdeb3236cf9c2ebd4cb30250406d153650a94418fe53e96"
+    },
+    "verification": {
+      "red": {
+        "tests": 45,
+        "failures": 9,
+        "errors": 0,
+        "skipped": 0
+      },
+      "red_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_ark41_offline.py tests/test_sdk_exit_policy.py -k \"full_run_qualified_independently or warning_cannot_mix_proof_scopes or classifies_late_without_rewriting_failure or never_demote_other_failures or retained_order_checks\"",
+      "regression": {
+        "tests": 751,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_ark41_offline.py tests/test_sdk_exit_policy.py tests/test_sk5_controller_identity.py tests/test_sk5_data_audit.py",
+      "integration": {
+        "tests": 1033,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "integration_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_ark41_offline.py tests/test_sdk_exit_policy.py tests/test_sk5_controller_identity.py tests/test_sk5_data_audit.py tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_no_legacy_tk.py",
+      "mutation": "Inverting the SDK-after-main time comparison produced 1 expected test failure; exact source bytes restored before integration checks.",
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1; no client or service launched"
+    },
+    "replay": {
+      "double": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <handoff>/double.json --prepared <frozen-preparation> --output-dir <new-directory>",
+        "before_exit_code": 1,
+        "after_exit_code": 0,
+        "before_result_sha256": "99b558d006ec2bb6eba734451a308dfc52b1a37a825a53d0b2bc71fefa70c661",
+        "after_result_sha256": "666965d4e79563d2fbdf93f1f9a721fb888da6ed9c97c127d6c385bf99fab3d2",
+        "attempts": [
+          {
+            "run_id": "43cbdc46-2b02-409c-a6fd-e604af535ce3",
+            "status": "sdk_shutdown_warning",
+            "accepted": true,
+            "reason": null,
+            "input_sha256": {
+              "coexistence-result.json": "53fcc847a60916acdaab8c16f2b1517efe4c56955a7337addf6bbe9ae07e4d8f",
+              "coexistence/capture/READY.json": "19fe9f43135af648b5bc63f07643d9f2da0a9abd4df7b8fed437dddefd9edda7",
+              "coexistence/capture/capture.jsonl": "66c2694b0b59e99485f660b177eec04d58924121136326f4a4e1768f2b0490d9",
+              "coexistence/capture/first-operations.json": "c07dd54c661ecd570fc0c075996ad2a3675127e16338ec74aae45a5770ecad9a",
+              "coexistence/capture/first-timeline.json": "8f70f8b3e433fb387cd9090c9ed37ea44cc8bdbd7c3f428dfd11b26f71514c0e",
+              "coexistence/capture/state/history/87015ff942a83f58ed81aab6d277b063ba68ed6c5881258cee502343de29c6a7.json": "f461099b146ba819bc686d818cad3fe9e9b55505eaa35cbe010100a69d928e0f",
+              "coexistence/capture/state/history/ff7c18d1adf6c7a705847957e7d346b108e0317ffd49806aa1a829eb94c4ff9a.json": "6dfff532230c41f76dceb21a5b287576f55e2cbd15dbebc3b8049c3ba08a0133",
+              "coexistence/capture/summary.json": "2ba4b70f6b9a708d91896c2c7eb9bc6ac1b3bf5f1b25b38a76654883f96d2e59",
+              "coexistence/framework/scenario.json": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+              "collector/acceptance/local_runtime/coexistence.py": "ccd74f666e662f7ab425b15a70bebc1333593492cef2ef5834955f80e8e08cf6",
+              "collector/acceptance/local_runtime/game_startup.py": "917bc7c1719d57820718405bf0a1affda7e9907373f9b0098f336c3d584f47ab",
+              "collector/acceptance/local_runtime/sdk_route_client.py": "34f40937c618021627fa02f4500f6170ebccb5a4a64d9f364c06486dafa36346",
+              "collector/acceptance/local_runtime/sdk_route_observer.py": "e1f9832d2ced0535dd3dcb4aa055a2eb16f3193fe9b96809666b0963da6dc4fa",
+              "collector/acceptance/local_runtime/sdk_route_probe.js": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+              "host_direct_observation.ps1": "72176ce02d17a9bb74d00aac255a2fcb1f89b6e7522c88ccbe69bdc44fcd27d7",
+              "plan.json": "b572c9065bcf2b35ed559065c0c1d54adec70f98544c73503690ab19ec8daafb",
+              "private/host-bootstrap.json": "ad75802ee89c8e13680e6b260ec297e744d95d52893149dfbd0146f63867e225",
+              "sdk-route-summary.json": "1ec7de6e098a13818644e9833b2c292c369ead0b31747feb00a93b312a3febf2"
+            },
+            "raw_outcome_preserved": true,
+            "input_sha256_preserved": true
+          },
+          {
+            "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+            "status": "sdk_shutdown_warning",
+            "accepted": true,
+            "reason": null,
+            "input_sha256": {
+              "coexistence-result.json": "ca4b919130397c5ffe03e257012857e5b2eb87c4f3f809d0b849ec271b7bd32b",
+              "coexistence/capture/READY.json": "3c70ccba87cfa2fba7bb97e4eb51b8e3c9d583966233624a44e46130199ec067",
+              "coexistence/capture/capture.jsonl": "edb895dab98db597b0cdcc64c4fdbad45f3e29f9b74bb5a514d355dfb68175e9",
+              "coexistence/capture/first-operations.json": "c07dd54c661ecd570fc0c075996ad2a3675127e16338ec74aae45a5770ecad9a",
+              "coexistence/capture/first-timeline.json": "8f70f8b3e433fb387cd9090c9ed37ea44cc8bdbd7c3f428dfd11b26f71514c0e",
+              "coexistence/capture/state/history/7c938cef0d66e438ff26c34350be4799744dcff92858f72c7ed964398303e5d9.json": "89a385932c22591513c622edecf85bff6112b79c6c0b8afa38f9ebffad92dd99",
+              "coexistence/capture/state/history/e206f2591be869c924fca87bbfe7c5342e8860e570eb111068136b2fc8331a47.json": "c1cb3e6135b579e29e2b9a1177d1cb8fd30603dd3bbf4fe71509fec50daf42eb",
+              "coexistence/capture/summary.json": "4038fa058934980c3ebdba146896a80a95798083a4ba5026f2f984719647c164",
+              "coexistence/framework/scenario.json": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+              "collector/acceptance/local_runtime/coexistence.py": "bbd03606fc4b785ac1cc67fd4333ffb851a034902306f808ab64f5a95101863d",
+              "plan.json": "cd1cd2515082310851f2f2e40f62471d4a9b1db2e91009a36b091d8d2bb0ce73",
+              "private/host-bootstrap.json": "7355e0f75e35dc0306c4be147d0ad2c1b86cea571a24cee0212364c546723f14",
+              "sdk-route-summary.json": "1ed98c74e861bf0b9b47546db39c6b8b0261dbc9de3e8cc0a6a0317cb75654ce"
+            },
+            "raw_outcome_preserved": true,
+            "input_sha256_preserved": true
+          }
+        ],
+        "warnings": [
+          {
+            "data_intact": true,
+            "fingerprint": "d82ae528dd278f0d630456ad09639870a2ac508700f430f87ed4b634c242fa2e",
+            "lossless_exit_verified": false,
+            "normal_terminal_pass": false,
+            "restart_verified": false,
+            "run_id": "43cbdc46-2b02-409c-a6fd-e604af535ce3",
+            "scope": "retained_sk5_sandbox_only",
+            "shutdown": {
+              "forced_root_termination": false,
+              "main": {
+                "birth_filetime": 134416906198097361,
+                "exit_code_hex": "0x00000000",
+                "exit_filetime": 134416907304062333,
+                "pid": 41180
+              },
+              "sdk": {
+                "birth_filetime": 134416906294700883,
+                "exe": "PlatformProcess.exe",
+                "exit_code_hex": "0xC0000005",
+                "exit_filetime": 134416907306916406,
+                "parent_pid": 41180,
+                "pid": 41272
+              },
+              "sdk_delay_ticks": 2854073,
+              "shutdown_status": "abnormal_exit"
+            },
+            "state": "sdk_shutdown_warning",
+            "warning_allowed": true
+          },
+          {
+            "data_intact": true,
+            "fingerprint": "a6a55d54c9e3efaace60115090c525fd2027a3c8bc5972f2ff12f6646c1704d5",
+            "lossless_exit_verified": false,
+            "normal_terminal_pass": false,
+            "restart_verified": false,
+            "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+            "scope": "retained_sk5_sandbox_only",
+            "shutdown": {
+              "forced_root_termination": false,
+              "main": {
+                "birth_filetime": 134416398687847844,
+                "exit_code_hex": "0x00000000",
+                "exit_filetime": 134416399805153888,
+                "pid": 4840
+              },
+              "sdk": {
+                "birth_filetime": 134416398801064891,
+                "exe": "PlatformProcess.exe",
+                "exit_code_hex": "0xC0000005",
+                "exit_filetime": 134416399807988789,
+                "parent_pid": 4840,
+                "pid": 13336
+              },
+              "sdk_delay_ticks": 2834901,
+              "shutdown_status": "abnormal_exit"
+            },
+            "state": "sdk_shutdown_warning",
+            "warning_allowed": true
+          }
+        ]
+      },
+      "startup": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <handoff>/startup.json --prepared <frozen-preparation> --output-dir <new-directory>",
+        "before_exit_code": 1,
+        "after_exit_code": 1,
+        "before_result_sha256": "d94266a436d67397761be8217ebb16c2d1ee05f463a9708299e508b91e4c9af9",
+        "after_result_sha256": "6f962c9c0776114c0bc26327b2bec60d07b2c53eab8a3606bdfb434e6d8eab4d",
+        "attempts": [
+          {
+            "run_id": "0a9dc7e3-a033-4a85-aa32-d358725acccf",
+            "status": "fail",
+            "accepted": false,
+            "reason": "timed_bundle_mismatch",
+            "input_sha256": {
+              "coexistence-result.json": "108aa6d4b07af2ee8dfc556fa69f1a21ba24b577af4b231ec9f28435a5105ec3",
+              "plan.json": "3eeb1184451d9726bab2e4b6c98fb1bda5711c8c32a1a8faefed971a2ea065fc",
+              "private/host-bootstrap.json": "c6d16ba9b257efb264a89776aa112b3c23f2a6902abf7bdb0b58cee1ebf7a805",
+              "sdk-route-summary.json": "385523058d402051d234a9d415392a8bc423818748f416c7aa02370ff39d171c"
+            },
+            "raw_outcome_preserved": true,
+            "input_sha256_preserved": true
+          }
+        ],
+        "warnings": []
+      },
+      "incomplete": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <handoff>/incomplete.json --prepared <frozen-preparation> --output-dir <new-directory>",
+        "before_exit_code": 1,
+        "after_exit_code": 1,
+        "before_result_sha256": "c768d1c149270033857e25cb44f42a1cd9b9ca0065d9d4609a85c63b71a83647",
+        "after_result_sha256": "a22e44b863f033a64e33242dc258580e6ba9c3ed3b2c5cc7c80591c8740d7715",
+        "attempts": [
+          {
+            "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+            "status": "fail",
+            "accepted": false,
+            "reason": "source_initial_prefix_unverified",
+            "input_sha256": {
+              "coexistence-result.json": "72d3bfdd8c0248ddb9620351488acb6ecb1155815c6537a68cf663c3179d633a",
+              "coexistence/capture/READY.json": "8d03346f3b0e807cb0efbd44676d65088fe141d08214fc1b74b5f5a871b487bf",
+              "coexistence/capture/capture.jsonl": "3abb98dc175a82c1c2468086dd1f0d2002f31d30d5f23e48d7772016dccdea3d",
+              "coexistence/capture/first-operations.json": "c07dd54c661ecd570fc0c075996ad2a3675127e16338ec74aae45a5770ecad9a",
+              "coexistence/capture/first-timeline.json": "e98682c1acaa152abb68dfe4b8e53e04bb5cdbc7d9c598632f52ca8d4758528c",
+              "coexistence/capture/state/history/5aa54d46895d7ea0b1b7e78d9754940ff14a6c09cca884e534161a7824a9e840.json": "a76ed419ea1999be7387801cf70c6935cf20f6fe4b1bdaa0767fdcec4f9b635c",
+              "coexistence/capture/state/history/cd7e25ca518382324415af054c220f015c192516007b7e73d976e7898d9ae6dc.json": "506cf70902d628e947b65470ee8d83a8a5fd3528f4cab8665790d6f63650f4a9",
+              "coexistence/capture/summary.json": "0afe70e6083e3633dc8aedbd35af93dc26963b9d0a61d54db17f588e5af91d4e",
+              "coexistence/framework/scenario.json": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+              "plan.json": "18d940599a6f68ce1f98ca06a84ff0417595d513cd8fb2ba85842f8c26f6c750",
+              "private/host-bootstrap.json": "878d23e79aa616c2d52d85f377aebae8cbac5edbcf45c8dbf5832de471433c10",
+              "sdk-route-summary.json": "c2225b3cd6e4020d2df406e86441405b8b58c1e2d31734a2b73219ad91b45350"
+            },
+            "raw_outcome_preserved": true,
+            "input_sha256_preserved": true
+          },
+          {
+            "run_id": "5553502f-e81d-4bcd-b67d-f36cdb48466b",
+            "status": "fail",
+            "accepted": false,
+            "reason": "archive_coverage",
+            "input_sha256": {
+              "coexistence-result.json": "a6ddd317aaa1a9bb6bcb993a5800cc426545ca129e8f7eb7e648e1556993f0b5",
+              "coexistence/capture/READY.json": "ca207b4a73ff0836d4fd57011e5371142fe82405f79a7b3c98544f006d8dc660",
+              "plan.json": "2e1fa7aa3508ec28047e1da4daee2b73b7eb0ea3737c5d75bd64a6d837fb1038",
+              "private/host-bootstrap.json": "431aca6d8a9deac6124116afe746e1f9386227c2fe2de8cea1ec3dc722424ae8",
+              "sdk-route-summary.json": "7adc34bf935ca9cc853213f6bc0dd00cab4d89c4c8c9c977840783db19961c1f"
+            },
+            "raw_outcome_preserved": true,
+            "input_sha256_preserved": true
+          },
+          {
+            "run_id": "ae3123c0-c81d-47a0-ae59-7f8ea44ef40d",
+            "status": "fail",
+            "accepted": false,
+            "reason": "archive_coverage",
+            "input_sha256": {
+              "coexistence-result.json": "95be3940a05a536c3fcc2e13226ad81efee793702b90bae2e8171806022aedb2",
+              "coexistence/capture/READY.json": "d63bda035fde76c4809839c574db9282afe98edc3ba166962027d381b19d47bf",
+              "plan.json": "fcbe5b4a62dbaa25bdb44131622af789b6977cb7b41c6c5d072ed9b43b25fb66",
+              "private/host-bootstrap.json": "045d844b1a1038f8c8ad7e515f3a1c0e1354621e74b0f2d80acb4714df6eaea4",
+              "sdk-route-summary.json": "0c562109974d918128da2776a9d3c29544c33e0c914458307447445dbe531984"
+            },
+            "raw_outcome_preserved": true,
+            "input_sha256_preserved": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "lossless_exit_verified": false,
+    "normal_terminal_pass": false,
+    "restart_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Retained double-round records do not prove consecutive unattended starts.",
+      "The separate single-process three-round range result is not included in this two-round audit.",
+      "Startup stalls and SDK root cause remain unresolved; original host failures are retained."
+    ]
   }
 }

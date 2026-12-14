@@ -261,34 +261,41 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
     }
 
 
-def evaluate_exit(spec, runs, services, profile='rc58'):
-    """Keep SDK exit qualification separate from event inception coverage."""
+def evaluate_exit(spec, runs, services, profile, checked):
+    """Qualify a single audited attempt. No successor may rescue an incomplete one."""
     key = spec['run_id']
     proof = exits.inspect(runs, services, key, profile)
+    exits.require(proof['exit'] == checked['exit'] and proof['run_id'] == key
+                  and all(proof['evidence'][name] == digest
+                          for name, digest in checked['input_sha256'].items()
+                          if name in proof['evidence']), 'evidence_changed')
     result = {'fingerprint': proof['fingerprint']}
     if proof['exit'] == 'clean':
         return result | {'status': 'clean', 'accepted': True, 'lossless_exit_verified': True}
-    exits.require(profile == 'rc58', 'candidate_requires_clean_exit')
-    record = spec.get('record')
-    if record is None:
-        return result | {'status': 'pending', 'accepted': False, 'reason': 'pre_restart_seal_required'}
-    record = Path(record)
-    record_sha = exits.sha(record)
-    if exits.next_attempt(runs, key) is None:
+    exits.require(proof['exit'] == 'late_sdk_only' and proof['restart_only'] is False,
+                  'other_exit_error')
+    exits.require(checked['source_initial_prefix_complete'] is True and checked['data_intact'] is True,
+                  'source_initial_prefix_unverified')
+    # If supplied, old checkpoints are additional evidence. Never generate, replace
+    # or require one, and do not infer anything about a later run.
+    if spec.get('record') is not None:
+        record = Path(spec['record'])
+        record_sha = exits.sha(record)
         stamp = exits.read(record)
+        exits.require(exits.sha(record) == record_sha, 'seal_changed')
         exits.require(stamp['run_id'] == key and stamp['fingerprint'] == proof['fingerprint']
                       and exits.utc_ticks(stamp['verified_utc']) >= proof['closed'], 'invalid_seal')
-        return result | {'status': 'pending', 'accepted': False, 'reason': 'awaiting_immediate_restart',
-                         'seal_sha256': record_sha}
-    decision = exits.adjudicate(runs, services, key, record)
-    exits.require(exits.sha(record) == record_sha, 'seal_changed')
-    return result | {'status': decision['state'], 'accepted': True,
-                     'seal_sha256': record_sha, 'exit_decision': decision,
-                     'lossless_exit_verified': decision['lossless_exit_verified']}
+        result['seal_sha256'] = record_sha
+    decision = dict(state='sdk_shutdown_warning', scope='retained_sk5_sandbox_only',
+                    run_id=key, warning_allowed=True, lossless_exit_verified=False,
+                    restart_verified=False, normal_terminal_pass=False, data_intact=True,
+                    shutdown=proof['shutdown'], fingerprint=proof['fingerprint'])
+    return result | {'status': decision['state'], 'accepted': True, 'exit_decision': decision,
+                     'lossless_exit_verified': False}
 
 
 def evaluate_attempt(spec, runs, services, game, profile='rc58', inventory=None):
-    """A successor witnesses only the preceding seal, never its own acceptance."""
+    """Archive, source inception and full service cleanup must all agree."""
     key = spec['run_id']
     result = {'run_id': key, 'status': 'fail', 'accepted': False}
     try:
@@ -304,10 +311,10 @@ def evaluate_attempt(spec, runs, services, game, profile='rc58', inventory=None)
             return result | {'reason': ('negative_control_was_not_rejected'
                                        if result['source_initial_prefix_complete']
                                        else 'source_initial_prefix_unverified')}
-        outcome = evaluate_exit(spec, runs, services, profile)
-        result.update(outcome, exit_assessment=outcome)
-        if not result['source_initial_prefix_complete']:
+        if result['source_initial_prefix_complete'] is not True:
             return result | {'status': 'fail', 'accepted': False, 'reason': 'source_initial_prefix_unverified'}
+        outcome = evaluate_exit(spec, runs, services, profile, result)
+        result.update(outcome, exit_assessment=outcome)
         return result
     except FILE_ERRORS as error:
         reason = str(error) if isinstance(error, (data.Refused, exits.Refusal)) else 'missing_or_invalid_evidence'
@@ -325,6 +332,8 @@ def aggregate(attempts):
         'first_failure': next(({'run_id': row['run_id'], 'reason': row['reason']}
                                for row in attempts if row['status'] == 'fail'), None),
         'attempts': attempts,
+        'warnings': [item['exit_decision'] for item in attempts
+                     if item['accepted'] and item.get('exit_decision', {}).get('warning_allowed') is True],
         'actual_client_executions': 0,
         'consecutive_three_runs_verified': False,
         'normal_terminal_pass': False,
@@ -347,7 +356,17 @@ def retained_triplet(runs, services, rows, profile):
         for row in rows:
             key = row['run_id']
             proof = exits.inspect(runs, services, key, profile)
-            exits.require(proof['fingerprint'] == row['fingerprint'] and proof['exit'] == 'clean'
+            if proof['exit'] == 'late_sdk_only':
+                warning = row['exit_decision']
+                exits.require(row['status'] == warning['state'] == 'sdk_shutdown_warning'
+                              and row['lossless_exit_verified'] is warning['lossless_exit_verified'] is False
+                              and row['source_initial_prefix_complete'] is row['data_intact'] is True
+                              and warning['warning_allowed'] is True and warning['run_id'] == key
+                              and warning['fingerprint'] == proof['fingerprint']
+                              and warning['shutdown'] == proof['shutdown'], 'unverified_warning')
+            else:
+                exits.require(proof['exit'] == row['status'] == 'clean', 'unexpected_exit')
+            exits.require(proof['fingerprint'] == row['fingerprint']
                           and proof['service'] not in services_seen, 'changed_or_reused_execution')
             if prior is not None:
                 exits.require(exits.next_attempt(runs, prior['run_id']) == key,
@@ -425,5 +444,6 @@ def run(request_path, output, *, inputs=None, prepared=None):
         (output / 'failure.txt').write_text(str(error), encoding='utf-8')
     preparation.write_json(output / 'result.json', result)
     print(json.dumps({'status': result['status'], 'exit_code': result['exit_code'],
+                      'warning_count': len(result['warnings']),
                       'result': str(output / 'result.json')}, sort_keys=True))
     return result['exit_code']

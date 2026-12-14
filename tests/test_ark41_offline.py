@@ -143,39 +143,45 @@ def test_pending_and_success_do_not_replace_first_failure():
     assert result['normal_terminal_pass'] is False
 
 
-def test_full_run_stays_pending_until_its_own_seal_is_verified(tmp_path, monkeypatch):
+def inspected(key, mode='late_sdk_only'):
+    return dict(exit=mode, run_id=key, fingerprint='original', evidence={'plan.json': 'fixed'},
+                closed=100, restart_only=False,
+                shutdown={'sdk_delay_ticks': 12, 'shutdown_status': 'abnormal_exit'})
+
+
+def complete(**changes):
+    return dict(reason=None, exit='late_sdk_only', source_initial_prefix_complete=True,
+                data_intact=True, input_sha256={'plan.json': 'fixed'}) | changes
+
+
+@pytest.mark.parametrize('profile', ['rc58', offline.preparation.NEXT_BATTLE_PROFILE])
+def test_full_run_qualified_independently_of_any_successor(tmp_path, monkeypatch, profile):
     key = str(uuid4())
-    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(
-        reason=None, exit='late_sdk_only', source_initial_prefix_complete=True))
-    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(exit='late_sdk_only', fingerprint='original'))
-    pending = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path)
-    assert pending['status'] == 'pending' and not pending['accepted']
-    assert pending['reason'] == 'pre_restart_seal_required'
-    record = tmp_path / 'seal.json'
-    save(record, {'run_id': key})
-    monkeypatch.setattr(offline.exits, 'next_attempt', lambda *args: 'next')
-    decision = dict(state='sdk_shutdown_warning', next_run_id='next', next_run_accepted=False,
-                    lossless_exit_verified=False, normal_terminal_pass=False)
-    monkeypatch.setattr(offline.exits, 'adjudicate', lambda *args: decision)
-    result = offline.evaluate_attempt({'run_id': key, 'record': str(record)}, tmp_path, tmp_path, tmp_path)
-    assert result['accepted'] and result['exit_decision'] == decision
-    assert result['lossless_exit_verified'] is False
+    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: complete())
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: inspected(key))
+    monkeypatch.setattr(offline.exits, 'next_attempt', lambda *args: pytest.fail('unexpected restart gate'))
+    row = offline.evaluate_attempt({'run_id': key}, tmp_path, tmp_path, tmp_path, profile)
+    assert row['accepted'] and row['status'] == 'sdk_shutdown_warning'
+    assert row['lossless_exit_verified'] is False
+    result = offline.aggregate([row])
+    assert result['exit_code'] == 0 and result['warnings'] == [row['exit_decision']]
+    warning = result['warnings'][0]
+    assert warning['shutdown'] == inspected(key)['shutdown']
+    assert not any(warning[name] for name in ('restart_verified', 'normal_terminal_pass', 'lossless_exit_verified'))
 
 
 def test_changed_seal_and_valid_negative_control_never_pass(tmp_path, monkeypatch):
     key = str(uuid4())
-    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: dict(
-        reason=None, exit='late_sdk_only', source_initial_prefix_complete=True))
-    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(exit='late_sdk_only', fingerprint='original'))
-    monkeypatch.setattr(offline.exits, 'next_attempt', lambda *args: 'next')
+    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: complete())
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: inspected(key))
     record = tmp_path / 'seal.json'
     save(record, {})
 
-    def adjudicate(*args):
+    def changed(*args):
         record.write_text('changed', encoding='utf-8')
-        return dict(state='sdk_shutdown_warning', lossless_exit_verified=False)
+        return {}
 
-    monkeypatch.setattr(offline.exits, 'adjudicate', adjudicate)
+    monkeypatch.setattr(offline.exits, 'read', changed)
     result = offline.evaluate_attempt({'run_id': key, 'record': str(record)}, tmp_path, tmp_path, tmp_path)
     assert result['reason'] == 'seal_changed' and not result['accepted']
     result = offline.evaluate_attempt({'run_id': key, 'derived_directory': str(tmp_path)},
@@ -294,7 +300,8 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
         'rounds': [dict(round=index, native_session=session) for index, session in enumerate(sessions, 1)],
     })
     save(capture / 'READY.json', {})
-    monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')
+    mode = 'clean' if exit_state == 'clean' else 'late_sdk_only'
+    monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: mode)
     monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: None)
     monkeypatch.setattr(offline.exits, 'verify_execution', lambda *args: None)
     rounds = [dict(round=index, damage=153, terminal_ack=True) for index in (1, 2)]
@@ -303,24 +310,23 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
             'coexistence/capture/' + name: offline.exits.sha(capture / name)
             for name in ('capture.jsonl', 'summary.json')},
     })
-    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(
-        exit='clean' if exit_state == 'clean' else 'late_sdk_only', fingerprint='original'))
-    monkeypatch.setattr(offline.exits, 'next_attempt', lambda *args: 'next')
-    decision = dict(state='sdk_shutdown_warning', lossless_exit_verified=False, data_intact=True)
-    monkeypatch.setattr(offline.exits, 'adjudicate', lambda *args: decision)
+    proof = inspected(key, mode)
+    proof['evidence']['plan.json'] = offline.exits.sha(run / 'plan.json')
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: proof)
     seal = tmp_path / 'seal.json'
-    save(seal, {})
+    save(seal, dict(run_id=key, fingerprint='original', verified_utc='2026-01-01T00:00:01Z'))
     spec = dict(run_id=key)
     if exit_state == 'sealed':
         spec['record'] = str(seal)
     row = offline.evaluate_attempt(spec, tmp_path, tmp_path, tmp_path)
-    assert row['accepted'] is (certified_only and exit_state != 'unsealed')
+    assert row['accepted'] is certified_only
     assert row['data_intact'] is certified_only
     assert row['rounds'] == rounds  # Keep hit reconciliation even on a coverage refusal.
-    if exit_state == 'sealed':
-        assert row['exit_decision'] == decision  # SDK qualification grants no source coverage.
+    if certified_only:
+        assert row['status'] == ('clean' if exit_state == 'clean' else 'sdk_shutdown_warning')
+        assert ('seal_sha256' in row) is (exit_state == 'sealed')
     else:
-        assert row['exit_assessment']['status'] == ('pending' if exit_state == 'unsealed' else 'clean')
+        assert 'exit_decision' not in row and offline.aggregate([row])['warnings'] == []
     # A separate failure of the guarded source must not leak preliminary ACKs.
     with monkeypatch.context() as patch:
         def refused(*args):
@@ -568,7 +574,7 @@ def test_retained_producer_origin_is_bound_to_first_guarded_mark(tmp_path, monke
     row = offline.evaluate_attempt({'run_id': str(uuid4())}, tmp_path, tmp_path, tmp_path)
     assert row['reason'] == 'source_initial_prefix_unverified' and not row['accepted']
     assert row['rounds'] == [dict(damage=153)] * 2
-    assert row['exit_assessment']['status'] == 'sdk_shutdown_warning'
+    assert 'exit_assessment' not in row and not offline.aggregate([row])['warnings']
 
 
 NEW_PROFILE = offline.preparation.NEXT_BATTLE_PROFILE
@@ -678,15 +684,26 @@ def test_retained_source_must_use_new_build_and_member(monkeypatch, tmp_path, co
             offline.guarded_sources(tmp_path, control, NEW_PROFILE)
 
 
-def test_no_rc58_exit_warning_for_new_candidate(tmp_path, monkeypatch):
-    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: dict(exit='late_sdk_only', fingerprint='fake'))
-    with pytest.raises(offline.exits.Refusal, match='candidate_requires_clean_exit'):
-        offline.evaluate_exit(dict(run_id='test'), tmp_path, tmp_path, NEW_PROFILE)
+@pytest.mark.parametrize('change, reason', [
+    ({'evidence': {'plan.json': 'replaced'}}, 'evidence_changed'),
+    ({'exit': 'clean'}, 'evidence_changed'),
+    ({'run_id': 'different'}, 'evidence_changed'),
+    ({'restart_only': True}, 'other_exit_error'),
+])
+def test_warning_cannot_mix_proof_scopes(tmp_path, monkeypatch, change, reason):
+    key = str(uuid4())
+    monkeypatch.setattr(offline, 'check_saved_run', lambda *args: complete())
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: inspected(key) | change)
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path, NEW_PROFILE)
+    assert row['reason'] == reason and not row['accepted']
+    receipt = offline.aggregate([row])
+    assert receipt['exit_code'] == 1 and receipt['warnings'] == []
 
 
+@pytest.mark.parametrize('warn', [True, False])
 @pytest.mark.parametrize('defect', ['none', 'missing', 'skip', 'overlap', 'reuse', 'changed',
                                     'reorder', 'failure', 'configuration', 'tie'])
-def test_retained_order_checks_all_reservations_and_distinct_executions(tmp_path, monkeypatch, defect):
+def test_retained_order_checks_all_reservations_and_distinct_executions(tmp_path, monkeypatch, defect, warn):
     rows, proofs = [], {}
     for n in (1, 2, 3):
         key = str(uuid4())
@@ -698,6 +715,12 @@ def test_retained_order_checks_all_reservations_and_distinct_executions(tmp_path
                            fingerprint=str(n), exit='clean')
         rows.append(dict(run_id=key, fingerprint=str(n), accepted=True, status='clean'))
     second = proofs[rows[1]['run_id']]
+    if warn:
+        key = rows[1]['run_id']
+        second.update(inspected(key), closed=second['closed'])
+        monkeypatch.setattr(offline, 'check_saved_run', lambda *args: complete())
+        monkeypatch.setattr(offline.exits, 'inspect', lambda *args: second)
+        rows[1] = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path, NEW_PROFILE)
     if defect in ('skip', 'tie'):
         extra = str(uuid4())
         suffix = '1.5' if defect == 'skip' else '2'
@@ -720,6 +743,9 @@ def test_retained_order_checks_all_reservations_and_distinct_executions(tmp_path
     monkeypatch.setattr(offline.exits, 'inspect', lambda runs, services, key, profile: proofs[key])
     result = offline.retained_triplet(tmp_path, tmp_path, rows, NEW_PROFILE)
     assert result['verified'] is (defect == 'none')
+    if warn and defect == 'none':
+        rows[1]['lossless_exit_verified'] = True
+        assert not offline.retained_triplet(tmp_path, tmp_path, rows, NEW_PROFILE)['verified']
     assert not offline.aggregate(rows)['consecutive_three_runs_verified']
     assert not offline.aggregate(rows)['whole_ticket_acceptance']
 

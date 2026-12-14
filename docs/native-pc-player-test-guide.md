@@ -2,7 +2,17 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
-## 12 月 13 日补充 · 本机测试台的 SDK 退出告警
+## 12 月 15 日补充 · 本机测试台的 SDK 退出告警
+
+ARK-41 的当前离线入口独立核验每轮完整 SK-5 实录，不再要求封存前轮或紧邻重启。适用于已冻结的 CN PC 2.8.01、rc.58 或 `ark41-next-battle`、BetterBattle 和 web_bridge。仅在主进程自然退出 0、每局来源起点、逐击统计、终局 ACK 和归档均完整、同一进程树中的 `PlatformProcess.exe` 明确晚于游戏以 `0xC0000005` 退出、全部自有进程和服务监听已回收且无其他异常时，返回 `sdk_shutdown_warning` 并以警告通过。未知、强停、提前异常、身份或先后不明、残留及其他失败继续拒绝；这项例外不解释启动卡住。
+
+`result.json` 的 `warnings` 保存原生 PID、出生和退出 FILETIME、SDK 父 PID、原始退出码、100 ns 单位的退出间隔及证据指纹。`lossless_exit_verified`、`restart_verified` 和 `normal_terminal_pass` 仍为 false。原始宿主失败回执不改写。若主动提供旧封存文件，仍须核验其一致性。`tests/test_ark41_offline.py` 与 `tests/test_sdk_exit_policy.py` 固化告警条件和拒绝边界；实际离线复算由现有[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有。
+
+`43cbdc46`、`ee99e718` 的完整双局实录分别在 SDK 晚退 285.4073、283.4901 ms 后带警告通过；`0a9dc7e3`、`6ed3d5c4`、`5553502f`、`ae3123c0` 继续拒绝。它们是留存记录的离线复核，不是新执行，也不构成连续三次无人验收。单进程三局靶场结果独立保留，不能计入双局或三次启动。
+
+### 12 月 13 日历史封存与重启审计
+
+以下工具和原结论保留用于历史追溯，不再作为当前 ARK-41 告警的前置条件。
 
 12 月 12 日的原始验收和无损退出结论保留。下面的独立检查只供本地测试台处理一个已知的关窗异常。它不改宿主回执，不放宽生产端采集、零起点、终局或账号登录检查。
 
@@ -34,7 +44,7 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
   --offline-ark41 <复核请求.json> --inputs <rc58原件目录> --output-dir <新结果目录>
 ```
 
-已有 rc.58 准备目录可用 `--prepared <准备目录>` 复用。入口会重读逐文件清单、生产载荷身份、客户端三文件、精确插件集合和空采集目录。请求格式如下，路径指向本机留存材料。`record` 是该轮在下一次预约前独占写入的封存记录；来源覆盖已获证但省略封存时，退出判定保留待定状态。来源覆盖未获证则整轮失败。
+已有 rc.58 准备目录可用 `--prepared <准备目录>` 复用。入口会重读逐文件清单、生产载荷身份、客户端三文件、精确插件集合和空采集目录。请求格式如下，路径指向本机留存材料。`record` 可选，仅用于附加核验旧封存文件；省略它不影响完整实录的独立判定。来源覆盖未获证则整轮失败。
 
 ```json
 {
@@ -42,14 +52,14 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
   "runs": "D:/ArkDPS-ARK40/CN-2.8.01/runs",
   "services": "D:/ArkDPS-ARK40/controls/direct-20261212/service-probes",
   "attempts": [
-    {"run_id": "<原运行UUID>", "record": "<原封存文件>"}
+    {"run_id": "<原运行UUID>"}
   ]
 }
 ```
 
-退出码0表示所选留存记录全部通过离线检查，1表示存在失败，2表示仍有待定记录。每轮分别保留原始进程退出码、输入摘要和拒绝原因，后来的通过不会覆盖前面的失败。SDK 告警只能授予已封存的前轮，紧邻后轮自身仍独立检查。根进程强停、错误身份、启动超时、缺就绪、断号、缺对象根、截断日志、缺战绩或缺尾部 ACK 均会失败。
+退出码0表示所选留存记录全部通过离线检查（可以包含 SDK 收尾告警），1表示存在失败。每轮分别保留原始进程退出码、输入摘要和拒绝原因，后来的通过不会覆盖前面的失败。SDK 告警只授予本轮完整且已回收的实录；不推断重启成功。根进程强停、错误身份、启动超时、缺就绪、断号、缺对象根、截断日志、缺战绩或缺尾部 ACK 均会失败。
 
-逐局 `source_start_verified` 同时检查已审计的来源前缀和 rc.58 留存的生产端开场证明。后者由现有 `verified_native_battle_start` 核验，必须来自同一日志摘要、原生会话、场景世代及首个受守卫 mark；`producer_start_evidence` 保存零起点、前缀事件数与日志摘要。原来的 `source_initial_prefix_verified`、`initial_prefix_evidence` 和物理 `first_mark` 保持原审计含义。`6ed3d5c4` 首局帧4／序号0有生产端零起点及完整空前缀，第二局帧0／序号5仍无来源起点，整轮返回1，同时保留两局各153和前轮 SDK 告警。
+逐局 `source_start_verified` 同时检查已审计的来源前缀和 rc.58 留存的生产端开场证明。后者由现有 `verified_native_battle_start` 核验，必须来自同一日志摘要、原生会话、场景世代及首个受守卫 mark；`producer_start_evidence` 保存零起点、前缀事件数与日志摘要。原来的 `source_initial_prefix_verified`、`initial_prefix_evidence` 和物理 `first_mark` 保持原审计含义。`6ed3d5c4` 首局帧4／序号0有生产端零起点及完整空前缀，第二局帧0／序号5仍无来源起点，整轮返回1并保留两局各153；当前入口不给缺证实录发布 SDK 告警。
 
 逐击审计用现有 `baseline_barrier` 核对每次物理采样、前后 mark 和原生对象绑定，并核对 drain 的来源、帧、时间及序号；存在生产端开场前缀时继续交由 `verified_native_battle_start` 校验首读。每局从首读建立时钟下界，先以**上一已确认采样水位**约束新增事件，消费完事件后再推进到当前采样水位，空批次也推进。帧须为非负整数，时间须为有限非负数；帧和时间均不可倒退，同帧时间必须相等。新局重建下界，允许时间归零且事件序号继续累计；无新样本的 end drain 必须绑定该局最后一次物理采样。采样或绑定无效返回 `invalid_first_read`／`invalid_sample_read`；无效事件时钟、帧倒退、时间倒退或同帧冲突分别以 `invalid_event_clock`、`event_order`、`event_clock_order` 拒绝，不能授予 `data_audit_intact=true`。这项离线校验不补写缺失的来源起点。
 
@@ -79,7 +89,7 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。
 
-结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_start_verified=true` 是独立通过门禁**，要求上述两种来源证明至少一种成立；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断。`exit_assessment` 独立保存已验证的 SDK 告警或待定结论；其内部 `data_intact` 仅表示退出检查的数据范围，不授予协调器完整通过。限定 SDK 告警仍保留 `lossless_exit_verified=false`。
+结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_start_verified=true` 是独立通过门禁**，要求上述两种来源证明至少一种成立；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断，不生成退出告警。完整实录的 `exit_assessment` 保存本轮干净退出或已验证的 SDK 告警；限定告警仍保留 `lossless_exit_verified=false`。
 
 缺失或无效的 `coexistence-result.json` 不会抹去已有启动失败。协调器先核对计划、宿主与 SDK 的运行 ID、出生及摘要绑定，保存三份文件摘要及原始退出结果，再分类启动超时或强停，同时用 `capture_receipt_error` 记录采集回执缺口。只有进入完整场景验收才强制要求该采集回执存在。
 

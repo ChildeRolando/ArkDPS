@@ -33,6 +33,11 @@ def test_classifies_late_without_rewriting_failure():
     data = example()
     original = copy.deepcopy(data)
     assert policy.classify_tree(data, "C:/game") == "late_sdk_only"
+    facts = policy.shutdown_facts(data)
+    assert facts['main']['exit_filetime'] == 100 and facts['main']['exit_code_hex'] == policy.ZERO
+    assert facts['sdk'] == dict(exe=policy.SDK, pid=2, parent_pid=1, exit_filetime=110,
+                                birth_filetime=10, exit_code_hex=policy.ACCESS_VIOLATION)
+    assert facts['sdk_delay_ticks'] == 10 and facts['shutdown_status'] == 'abnormal_exit'
     assert original == data
     data["processes"][0]["exit_code_hex"] = policy.ZERO
     with pytest.raises(policy.Refusal):
@@ -47,6 +52,7 @@ def test_classifies_late_without_rewriting_failure():
     lambda t: t["processes"][0].update(exit_code_hex="0x00000002"),
     lambda t: t["processes"][0].update(image="D:/game/" + policy.SDK),
     lambda t: t["processes"][0].update(parent_pid=7),
+    lambda t: t["processes"][0].update(parent_pid=True),
     lambda t: t["processes"][1].update(exit_code_hex=policy.ACCESS_VIOLATION),
     lambda t: t["processes"][1].update(exit_filetime=111),
     lambda t: t["root"].update(exit_code_hex=policy.ACCESS_VIOLATION),
@@ -65,6 +71,38 @@ def test_never_demote_other_failures(change):
     change(data)
     with pytest.raises(policy.Refusal):
         policy.classify_tree(data, "C:/game")
+
+
+@pytest.mark.parametrize('change', [
+    {'cleanup_confirmed': False}, {'hold_stop_requested': False},
+    {'owned_process_exit_codes': {'database': 2, 'service': 0}},
+    {'owned_listeners_after_exit': {'database': [], 'service': [1]}},
+    {'error': 'shutdown failed'},
+])
+def test_late_exit_cannot_waive_service_cleanup(tmp_path, change):
+    assert policy.classify_tree(example(), 'C:/game') == 'late_sdk_only'
+    key = str(uuid4())
+    folder = tmp_path / ('session-' + uuid4().hex)
+    log = folder / 'service/private/first-hop-access.log'
+    log.parent.mkdir(parents=True)
+    log.touch()
+    plan = {'coexistence': {'service_access_log': str(log)}}
+    (folder / 'frozen-test.json').write_text(json.dumps(
+        dict(run=key, dir=str(tmp_path), sha='digest', service=folder.name)))
+    path = folder / 'service/service-receipt.json'
+    receipt = dict(service_healthy=True, local_account_verified=True,
+                   test_account_profile=dict(database_verified=True, sync_verified=True),
+                   protocol_fixture={'pass': True}, advertised_windows_client='2.8.01',
+                   advertised_windows_resources='26-12-04-09-50-50-85827892',
+                   served_resource_manifest_sha256=policy.MANIFEST,
+                   cleanup_confirmed=True, hold_stop_requested=True,
+                   owned_process_exit_codes=dict(database=0, service=0),
+                   owned_listeners_after_exit=dict(database=[], service=[]))
+    path.write_text(json.dumps(receipt))
+    assert policy.check_service(tmp_path, tmp_path, key, 'digest', plan) == (path, receipt)
+    path.write_text(json.dumps(receipt | change))
+    with pytest.raises(policy.Refusal, match='service_cleanup'):
+        policy.check_service(tmp_path, tmp_path, key, 'digest', plan)
 
 
 def attempt(runs, index):

@@ -1,7 +1,7 @@
 """Local SK-5 QA exit policy. Read-only, never changes a host receipt or launches a client.
 
-The successful result of a single capture remains provisional. Only its actual next
-launch can witness a restart. A warning is scoped to the preceding capture alone.
+ARK-41 evaluates each complete capture independently. The seal/adjudicate commands
+retain the separate historical rc58 restart audit, never required for SK-5 acceptance.
 """
 from __future__ import annotations
 
@@ -44,8 +44,7 @@ CONTROLLER_PINS = {
         10: "0bd6935ff3eb218890fc4bd4f580b8fced17eeacad308fa408cf8fd37e8f8e65",
     },
 }
-# Retained 17594ba records from the separate 120 s host. These hashes do
-# not authorize launch or change the candidate's clean-exit requirement.
+# Retained 17594ba records from the separate 120 s host. No launch authority.
 TIMED_HOST = "72176ce02d17a9bb74d00aac255a2fcb1f89b6e7522c88ccbe69bdc44fcd27d7"
 TIMED_PROFILE = ("17594bacd12d8f6dc7acd282050dc0f484f42e43",
                  "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d")
@@ -157,7 +156,8 @@ def classify_tree(host, game_folder):
     require(len(sdk) == 1, "unexpected_sdk_count")
     child = sdk[0]
     valid_window(child, folder, SDK)
-    require(child["parent_pid"] == root["pid"] and root["birth_filetime"] < child["birth_filetime"]
+    require(integer(child["parent_pid"]) and child["parent_pid"] == root["pid"]
+            and root["birth_filetime"] < child["birth_filetime"]
             < root["exit_filetime"], "wrong_sdk_parent")
     ids = {root["pid"], child["pid"]}
     require(len(ids) == 2, "duplicate_process")
@@ -179,6 +179,18 @@ def classify_tree(host, game_folder):
     require(shut["status"] == "abnormal_exit" and shut["lossless_exit_verified"] is False
             and bad == [{"pid": child["pid"], "exit_code_hex": ACCESS_VIOLATION}], "unexpected_abnormality")
     return "late_sdk_only"
+
+
+def shutdown_facts(host):
+    """Retain both native timestamps at FILETIME precision, including the failed exit."""
+    root = host["root"]
+    child = next(p for p in host["processes"] if PureWindowsPath(p["image"]).name == SDK)
+    fields = ("pid", "birth_filetime", "exit_filetime", "exit_code_hex")
+    return dict(main={k: root[k] for k in fields},
+                sdk=dict({k: child[k] for k in fields}, parent_pid=child["parent_pid"], exe=SDK),
+                sdk_delay_ticks=child["exit_filetime"] - root["exit_filetime"],
+                shutdown_status=host["process_shutdown"]["status"],
+                forced_root_termination=host["forced_root_termination"])
 
 
 def utc_ticks(value):
@@ -434,7 +446,6 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
             (co["root"], sdk["root"], read(files["private/root-created.json"]), stop))
             and stop["run_id"] == key, "wrong_execution")
     mode = classify_tree(host, runs.parent / "game")
-    require(build == "rc58" or mode == "clean", "candidate_requires_clean_exit")
     if "timed_files" in profile:
         def read_summary():
             name = "coexistence/capture/summary.json"
@@ -472,7 +483,8 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
             for k in digests.keys() & proof["digests"].keys()), "evidence_changed")
     material = {**digests, **proof["digests"]}
     return dict(run_id=key, reserved=reserved, pid=root["pid"], birth=root["birth_filetime"],
-                closed=latest, restart_only=restart_only, exit=mode, profile=profile, client=plan["files"],
+                closed=latest, restart_only=restart_only, exit=mode, shutdown=shutdown_facts(host),
+                profile=profile, client=plan["files"],
                 service=path.parent.parent.name, rounds=proof["rounds"], evidence=material,
                 fingerprint=hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest())
 
