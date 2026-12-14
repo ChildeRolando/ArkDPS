@@ -172,7 +172,18 @@ int main(int argc,char** argv){
      r.lanes->reserved.store(2);r.activity_generation.store(2);set_frame(clock,32);
     };
    };
-   const auto active=Json::parse(arkdps::request_on_worker(fresh.dump()));
+   // Ordinary replies keep live pressure but never enumerate callback
+   // timings. The next diagnostic mark still sees both cumulative samples.
+   auto& counter=r.callback_timings.cell(0,0,false);
+   counter.record(lane.generation.load(),10,1,8,32,false);
+   auto ordinary=fresh;ordinary.erase("native_timing");
+   const auto active=Json::parse(arkdps::request_on_worker(ordinary.dump()));
+   const auto& pressure=active.at("native_async_capture");
+   assert(pressure.at("lane_metrics").size()==1&&pressure.at("queue_age_available")==true);
+   const auto& skipped=pressure.at("callback_timing");
+   assert(skipped.at("available")==false&&skipped.at("reason")=="not_requested"&&!skipped.contains("samples"));
+   counter.record(lane.generation.load(),12,1,8,32,false);
+   r.callback_timings.system_cell(0,0,false).record(lane.generation.load(),1,3,8);
    assert(!active.value("retry",false)&&active.at("frame")==32&&worker_sleeps==sleeps+2);
    assert(r.sampling_attempts==earlier+3&&r.processed_ticket==2&&r.closed_ticket==2&&r.published_ticket==2);
    assert(!active.at("native_async_capture").at("sampling").contains("published_checkpoint"));
@@ -213,6 +224,15 @@ int main(int argc,char** argv){
     assert(r.published_ticket==cut&&r.closed_ticket==2&&!r.sampling_cut_pending);
     const auto& counters=point.at("native_async_capture");
     const auto& sample=counters.at("sampling");
+    const auto& table=counters.at("callback_timing");
+    if(mark.contains("native_timing")) {
+     assert(table.at("selection")=="xorshift_block_1_in_128");
+     assert(table.at("system_reads").at("selection")=="xorshift_block_disjoint_1_in_64");
+     assert(table.at("samples").size()==1&&table.at("samples")[0].at("sample_count")==2);
+     assert(table.at("samples")[0].at("sample_sum_qpc")==22);
+    } else {
+     assert(table.at("available")==false&&table.at("reason")=="not_requested"&&!table.contains("samples"));
+    }
     const auto& proof=sample.at("published_checkpoint");
     assert(proof.at("kind")==mark.at("sampling")&&proof.at("ticket")==std::to_string(cut));
     assert(proof.at("serial")==sample.at("serial")&&proof.at("request")==sample.at("completed_request"));
@@ -232,6 +252,8 @@ int main(int argc,char** argv){
    assert(trailing.at("retry")==true&&r.sampling_attempts-attempts<=5);
    assert(!trailing.at("native_async_capture").at("sampling").contains("attempt_timing"));
    assert(!trailing.at("native_async_capture").at("sampling").contains("publication_work"));
+   const auto& off=trailing.at("native_async_capture").at("callback_timing");
+   assert(off.at("enabled")==false&&off.at("samples").empty()&&!off.contains("system_reads"));
    assert(r.lanes->producer_request()==r.sample_request);
    assert(r.sampling_cold_work.attempts+r.sampling_non_cold_work.attempts==attempts);
    assert(r.closed_ticket==2&&r.published_ticket==6&&r.processed_ticket==6);

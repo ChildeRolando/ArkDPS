@@ -384,6 +384,18 @@ def test_query_diagnostics_round_trip_without_addresses_or_impossible_combinatio
         assert 'system_reads' not in clean(changed)['callback_timing']
 
 
+def test_unsolicited_replies_do_not_turn_a_skipped_table_into_a_timer_observation():
+    raw = raw_async()
+    raw['callback_timing'] = dict(available=False, reason='not_requested', samples=[dict(raw='private')])
+    timing = clean(clean(raw))['callback_timing']
+    assert timing == dict(available=False, reason='not_requested')
+    fields = _performance_fields('native_capture_pressure', dict(
+        schema=1, source='native_runtime', phase='steady', reason='none', async_capture=clean(raw)))
+    assert 'callback_timing' not in fields['async_capture']
+    # The next explicitly requested table still carries cumulative work.
+    assert clean()['callback_timing']['samples'][0]['sample_count'] > 0
+
+
 def raw_async():
     return dict(version=1, reserved_ticket=20, processed_ticket=18, closed_ticket=18, published_ticket=16,
         desired_mode_epoch=1, published_mode_epoch=1, publication_ready=True, activity_generation=40,

@@ -731,7 +731,8 @@ def sanitize_native_async_capture(data, *, native=None, identity=None):
             clean.update((key, row[key]) for key in span_fields)
         result['lane_metrics'].append(clean); by_lane[row['lane']] = clean
     timing = data.get('callback_timing')
-    if type(timing) is dict and timing.get('available') is False and timing.get('reason') in ('unsupported_semantics', 'invalid_samples'):
+    if type(timing) is dict and timing.get('available') is False and timing.get('reason') in (
+            'unsupported_semantics', 'invalid_samples', 'not_requested'):
         result['callback_timing'] = dict(available=False, reason=timing['reason'])
         return result
     selection = timing.get('selection') if type(timing) is dict else None

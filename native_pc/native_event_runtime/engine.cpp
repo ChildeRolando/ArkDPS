@@ -3524,12 +3524,18 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 {"graph_installs",runtime.publication_graph_installs},{"graph_updates",runtime.publication_graph_updates}};
         }
         state["lane_metrics"]=nlohmann::json::array();
-        state["callback_timing"]={{"enabled",age},{"selection","xorshift_block_1_in_128"},
-            {"includes_first_touch",false},{"includes_original_function",false},
-            {"scope","after_sampling_decision_through_capture_enqueue"},
-            {"includes_identity_lookup",true},{"includes_metrics_recording",false},
-            {"sample_sums_are_not_extrapolated",true},{"qpc_frequency",frequency.QuadPart},
-            {"samples",nlohmann::json::array()}};
+        // Only requested diagnostic snapshots are consumed as timer
+        // observations. Keep live pressure and publication state on every
+        // reply. Never return a skipped table as an empty measurement.
+        if(!diagnostic_snapshot)
+            state["callback_timing"]={{"available",false},{"reason","not_requested"}};
+        else
+            state["callback_timing"]={{"enabled",age},{"selection","xorshift_block_1_in_128"},
+                {"includes_first_touch",false},{"includes_original_function",false},
+                {"scope","after_sampling_decision_through_capture_enqueue"},
+                {"includes_identity_lookup",true},{"includes_metrics_recording",false},
+                {"sample_sums_are_not_extrapolated",true},{"qpc_frequency",frequency.QuadPart},
+                {"samples",nlohmann::json::array()}};
         for (unsigned index=0;index<capture::lane_count;++index) {
             auto& lane=*runtime.lanes->lanes[index];
             const auto owner=lane.owner.load(std::memory_order_acquire);
@@ -3555,10 +3561,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 const auto sample=runtime.callback_timings.publications[index].snapshot(snapshot.generation);
                 if(sample)row["publication_snapshots"]={{"count",sample->samples},{"total_qpc",sample->ticks},
                     {"max_qpc",sample->maximum},{"draws",sample->snapshots},{"draw_qpc",sample->snapshot_ticks}};
-            }
-            for(unsigned hook=0;hook<runtime.hooks.size() && hook<capture::timing_hooks;++hook)
-                for(unsigned edge=0;edge<2;++edge) {
-                    if(age&&diagnostic_snapshot) {
+                for(unsigned hook=0;hook<runtime.hooks.size() && hook<capture::timing_hooks;++hook)
+                    for(unsigned edge=0;edge<2;++edge) {
                         const auto read=runtime.callback_timings.system_cell(index,hook,edge!=0).snapshot(snapshot.generation);
                         if(read) {
                             auto& group=state["callback_timing"]["system_reads"];
@@ -3571,16 +3575,16 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                                 {"query_count",read->query_count},{"query_pages",read->query_pages},
                                 {"query_accepted",read->query_accepted},{"query_qpc",read->query_qpc}});
                         }
+                        const auto sample=runtime.callback_timings.cell(index,hook,edge!=0).snapshot(snapshot.generation);
+                        if(!sample)continue;
+                        state["callback_timing"]["samples"].push_back({{"lane",index},{"lane_generation",sample->generation},
+                            {"hook_id",hook},{"hook",runtime.hooks[hook]->timing_name},{"edge",edge?"leave":"entry"},
+                            {"sample_count",sample->samples},{"sample_sum_qpc",sample->ticks},{"sample_max_qpc",sample->maximum},
+                            {"sample_native_reads",sample->reads},{"sample_native_read_bytes",sample->read_bytes},
+                            {"sample_snapshot_count",sample->snapshots},{"sample_snapshot_sum_qpc",sample->snapshot_ticks},
+                            {"sample_enqueued_bytes",sample->enqueued_bytes},{"sample_drops",sample->drops}});
                     }
-                    const auto sample=runtime.callback_timings.cell(index,hook,edge!=0).snapshot(snapshot.generation);
-                    if(!sample)continue;
-                    state["callback_timing"]["samples"].push_back({{"lane",index},{"lane_generation",sample->generation},
-                        {"hook_id",hook},{"hook",runtime.hooks[hook]->timing_name},{"edge",edge?"leave":"entry"},
-                        {"sample_count",sample->samples},{"sample_sum_qpc",sample->ticks},{"sample_max_qpc",sample->maximum},
-                        {"sample_native_reads",sample->reads},{"sample_native_read_bytes",sample->read_bytes},
-                        {"sample_snapshot_count",sample->snapshots},{"sample_snapshot_sum_qpc",sample->snapshot_ticks},
-                        {"sample_enqueued_bytes",sample->enqueued_bytes},{"sample_drops",sample->drops}});
-                }
+            }
             state["lane_metrics"].push_back(std::move(row));
         }
         return state;
