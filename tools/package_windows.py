@@ -37,6 +37,7 @@ ExecutableName = 'ArkDPS.Desktop.exe'
 PACKAGE_ROOT = {ExecutableName, 'README.txt', *PACKAGE_DIRECTORIES}
 DOTNET_BUNDLE_PATH = 'collector/dotnet'
 DOTNET_FRAMEWORKS = ('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App')
+PRODUCT_ICON = 'collector/assets/arkdps.ico'
 SHARED_PREFIXES = ('python/', 'collector/vendor/frida/', 'collector/frida-server/',
                    'collector/assets/', DOTNET_BUNDLE_PATH + '/')
 UPDATE_ARCHIVE_SUFFIX = '-update.zip'
@@ -138,7 +139,9 @@ def shared_update_path(name):
     of the update ZIP: the pinned Python runtime, Frida client payloads, the
     Android server license, and the private .NET runtime. Worker code and
     the WPF app layer always ship in the ZIP."""
-    return name.startswith(SHARED_PREFIXES) or name in SHARED_EXTRA
+    # The tray icon follows the executable's branding. Reusing the old icon
+    # would force a full download for a skin change alone.
+    return name != PRODUCT_ICON and (name.startswith(SHARED_PREFIXES) or name in SHARED_EXTRA)
 
 
 def layered_manifest_paths(manifest, update_members):
@@ -675,7 +678,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     asset_receipt = stage_game_assets(collector, previous_root=ROOT, candidate_root=game_assets_candidate)
     icon = ROOT / 'assets/arkdps.ico'
     if icon.is_file():
-        shutil.copy2(icon, collector / 'assets/arkdps.ico')
+        shutil.copy2(icon, bundle / PRODUCT_ICON)
     asset_report = collector / 'game-assets-build.json'
     asset_report.write_text(json.dumps(asset_receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if with_host:
