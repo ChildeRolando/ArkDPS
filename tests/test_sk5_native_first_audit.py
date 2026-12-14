@@ -1,0 +1,189 @@
+"""Offline boundaries for the frozen native-first SK-5 acceptance profile."""
+import json
+import os
+
+import pytest
+
+from acceptance.local_runtime import sdk_exit_policy as policy
+from test_sk5_controller_identity import retained_profile, timed_profile, timed_receipts
+
+
+@pytest.fixture
+def native_first_profile(timed_profile):
+    run, game, plan, pinned = timed_profile
+    plan['coexistence'].update(framework_phase='after-arkpie', preload_order='native-first')
+    for name, digest in {
+        'coexistence.py': '88f006f627dc28f67c1947309eb024006fe63e450347e731469a5e7bd9eade7b',
+        'sdk_route_client.py': 'f4787cf2e1f32fb4f02f3f2550491c8043291bfc87a4b225450de1f4538453e1',
+        'game_startup.py': 'a1f16679f7087f156f6697aa065044c570ed09a4885b1a28b3c7292dc2d9ba6e',
+    }.items():
+        relative = 'collector/acceptance/local_runtime/' + name
+        pinned[run / relative] = digest
+        plan['sdk_route']['bundle_files'][relative.replace('/', '\\')] = digest
+    return run, game, plan, pinned
+
+
+def test_native_first_requires_the_complete_frozen_six_file_configuration(native_first_profile):
+    run, game, plan, pinned = native_first_profile
+    result = policy.check_profile(run, game, plan, 'ark41-next-battle')
+    assert result['framework_phase'] == 'after-arkpie'
+    assert result['preload_order'] == 'native-first'
+    assert len(result['timed_files']) == 6
+    for name, digest in result['timed_files'].items():
+        assert pinned[run / name] == digest
+        pinned[run / name] = 'f' * 64
+        with pytest.raises(policy.Refusal):
+            policy.check_profile(run, game, plan, 'ark41-next-battle')
+        pinned[run / name] = digest
+
+
+@pytest.mark.parametrize('case', ['phase', 'order', 'idle', 'explicit_none_idle', 'old_host', 'rc58'])
+def test_native_first_does_not_authorize_mixed_profiles(native_first_profile, case):
+    run, game, plan, pinned = native_first_profile
+    cfg = plan['coexistence']
+    build = 'ark41-next-battle'
+    if case == 'phase':
+        cfg['framework_phase'] = 'with-client'
+    elif case == 'order':
+        cfg['preload_order'] = 'concurrent'
+    elif case in ('idle', 'explicit_none_idle'):
+        cfg['post_capture_idle_s'] = 10 if case == 'idle' else None
+    elif case == 'old_host':
+        plan['observer_sha256'] = pinned[run / 'host_direct_observation.ps1'] = policy.HOST_PIN
+    else:
+        from acceptance import prepare_ark41 as prep
+        build = 'rc58'
+        cfg['candidate_sha256'] = prep.RC58_CANDIDATE['sha256']
+    with pytest.raises(policy.Refusal):
+        policy.check_profile(run, game, plan, build)
+
+
+@pytest.fixture
+def native_first_clock(timed_receipts):
+    co, sdk, root, summary = timed_receipts
+    co['game_startup'].update(confirmed_at=119.9994, initial_wall_ns=6_000_000_000,
+                              monotonic_elapsed_ns=114_000_000_000, elapsed_ms=114999)
+    return {'timed_files': {'collector/acceptance/local_runtime/game_startup.py':
+                            'a1f16679f7087f156f6697aa065044c570ed09a4885b1a28b3c7292dc2d9ba6e'}}, co, sdk, root, summary
+
+
+def test_native_first_confirms_lobby_before_capture_on_the_utc_clock(native_first_clock):
+    profile, co, sdk, root, summary = native_first_clock
+    policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('confirmed_at', None), ('confirmed_at', True), ('confirmed_at', float('nan')),
+    ('confirmed_at', float('inf')), ('confirmed_at', 5), ('confirmed_at', 119.9996),
+    ('initial_wall_ns', True), ('initial_wall_ns', 4_999_999_999),
+    ('initial_wall_ns', 120_000_000_000), ('monotonic_elapsed_ns', 0),
+    ('monotonic_elapsed_ns', 120_000_000_000), ('monotonic_elapsed_ns', 1.0),
+    ('elapsed_ms', 114998),
+])
+def test_native_first_rejects_missing_or_conflicting_startup_clocks(native_first_clock, field, value):
+    profile, co, sdk, root, summary = native_first_clock
+    co['game_startup'][field] = value
+    with pytest.raises(policy.Refusal):
+        policy.check_timed_receipt(profile, co, sdk, root, lambda: summary)
+
+
+def save(run, relative, value):
+    path = run / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding='utf-8')
+    return path
+
+
+@pytest.fixture
+def local_components(tmp_path):
+    root = dict(pid=41, birth_filetime=policy.EPOCH * policy.TICKS + 50_000_000,
+                exit_filetime=policy.EPOCH * policy.TICKS + 200_000_000, in_copy=True)
+    key = '00000000-0000-4000-8000-000000000001'
+    names = ('private/coexistence-preloaded.json', 'coexistence/capture/framework-loader.json')
+    origin = save(tmp_path, 'private/root-created.json', root)
+    save(tmp_path, names[0], dict(run_id=key, root=root))
+    loader = dict(pid=41, creation_time=root['birth_filetime'], watch=False,
+                  stage='framework_ready', success=True, phase=4)
+    save(tmp_path, names[1], loader)
+    co = save(tmp_path, 'coexistence-result.json', dict(framework_loader=loader))
+    proof = dict(run_id=key, pid=41, birth_filetime=root['birth_filetime'],
+                 started_ns=5_100_000_000, ready_ns=5_500_000_000,
+                 receipts={name: policy.sha(tmp_path / name) for name in names})
+    save(tmp_path, 'private/local-components-ready.json', proof)
+    progress = tmp_path / 'private/startup-progress.jsonl'
+    progress.write_text('\n'.join(json.dumps(row) for row in (
+        dict(phase='prepare', state='entered', ns=0), dict(phase='startup', state='completed'))))
+    for name, stamp in zip(names, (5_300_000_000, 5_400_000_000)):
+        os.utime(tmp_path / name, ns=(stamp, stamp))
+    return tmp_path, key, root, {'coexistence-result.json': co,
+                                'private/root-created.json': origin}, {}, proof
+
+
+def test_native_first_requires_process_bound_component_receipts(local_components):
+    run, key, root, files, digests, _ = local_components
+    policy.check_local_components(run, key, root, files, digests)
+    assert set(files) == {'coexistence-result.json', 'private/root-created.json',
+                          'private/coexistence-preloaded.json',
+                          'coexistence/capture/framework-loader.json',
+                          'private/local-components-ready.json', 'private/startup-progress.jsonl'}
+    assert all(policy.sha(files[name]) == digest for name, digest in digests.items())
+
+
+@pytest.mark.parametrize('case', ['run', 'pid', 'birth', 'digest', 'reversed', 'before_birth',
+                                  'after_exit', 'duration', 'boolean_time', 'incomplete_progress',
+                                  'missing_component'])
+def test_native_first_refuses_unbound_or_incomplete_local_components(local_components, case):
+    run, key, root, files, digests, proof = local_components
+    if case in ('run', 'pid', 'birth', 'digest'):
+        field, value = {'run': ('run_id', 'wrong'), 'pid': ('pid', 42),
+                        'birth': ('birth_filetime', root['birth_filetime'] + 1),
+                        'digest': ('receipts', {})}[case]
+        proof[field] = value
+    elif case == 'reversed':
+        proof['ready_ns'] = proof['started_ns'] - 1
+    elif case == 'before_birth':
+        proof['started_ns'] = 4_999_999_999
+    elif case == 'after_exit':
+        proof['ready_ns'] = 20_000_000_000
+    elif case == 'duration':
+        proof['ready_ns'] = proof['started_ns'] + 12_000_000_001
+    elif case == 'boolean_time':
+        proof['ready_ns'] = True
+    elif case == 'incomplete_progress':
+        (run / 'private/startup-progress.jsonl').write_text('{}')
+    else:
+        (run / 'coexistence/capture/framework-loader.json').unlink()
+    save(run, 'private/local-components-ready.json', proof)
+    with pytest.raises(policy.Refusal):
+        policy.check_local_components(run, key, root, files, digests)
+
+
+@pytest.fixture
+def first_timeline(tmp_path):
+    raw = dict(revision=9, active=True, recording=True, damage_hits=[dict(frame=769, value=153)])
+    path = save(tmp_path, 'coexistence/capture/first-timeline.json', raw)
+    proof = dict(revision=9, checks=1, source_ns=20, status_ns=30, saved_ns=40, frame=780,
+                 battle_id='battle1', native_session='native1', battle='1', hits=1, sha256=policy.sha(path))
+    co = dict(first_timeline_capture=proof,
+              rounds=[dict(battle_id='battle1', native_session='native1', started_ns=10,
+                           hit_status=dict(mtime_ns=25, frame=775, damage=dict(battle='1', events='1')))],
+              sandbox_leaves=[dict(battle_id='battle1', issued_ns=50,
+                                   status=dict(frame=790, damage=dict(events='1')))])
+    return tmp_path, co
+
+
+def test_first_timeline_capture_is_saved_before_issuing_leave(first_timeline):
+    run, co = first_timeline
+    policy.check_first_capture(run, co)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('battle_id', 'other'), ('native_session', 'other'), ('battle', '2'), ('sha256', 'bad'),
+    ('revision', 8), ('checks', 0), ('source_ns', 10), ('saved_ns', 51), ('status_ns', 24),
+    ('frame', 774), ('frame', 804), ('hits', 2), ('hits', True),
+])
+def test_first_timeline_capture_rejects_foreign_stale_or_late_evidence(first_timeline, field, value):
+    run, co = first_timeline
+    co['first_timeline_capture'][field] = value
+    with pytest.raises(policy.Refusal):
+        policy.check_first_capture(run, co)

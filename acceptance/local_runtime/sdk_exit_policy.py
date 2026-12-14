@@ -285,6 +285,73 @@ def check_service(directory, services, key, plan_hash, plan):
     return path, receipt
 
 
+ORDERED_COORDINATOR = "f4787cf2e1f32fb4f02f3f2550491c8043291bfc87a4b225450de1f4538453e1"
+
+
+UTC_CLOCK = "a1f16679f7087f156f6697aa065044c570ed09a4885b1a28b3c7292dc2d9ba6e"
+TIMELINE_CONTROLLER = "88f006f627dc28f67c1947309eb024006fe63e450347e731469a5e7bd9eade7b"
+
+
+def check_first_capture(d, co):
+    proof = co["first_timeline_capture"]
+    hit, leave = co["rounds"][0], co["sandbox_leaves"][0]
+    status = hit["hit_status"]
+    path = d / "coexistence/capture/first-timeline.json"
+    raw = read(path)
+    for field in ("revision", "checks", "source_ns", "status_ns", "saved_ns", "frame"):
+        require(integer(proof[field]), "invalid_timeline_clock")
+    require(proof["battle_id"] == hit["battle_id"] == leave["battle_id"]
+            and proof["native_session"] == hit["native_session"]
+            and proof["battle"] == status["damage"]["battle"]
+            and proof["checks"] > 0 and proof["revision"] == raw["revision"]
+            and proof["sha256"] == sha(path)
+            and hit["started_ns"] < proof["source_ns"] <= proof["saved_ns"] <= leave["issued_ns"]
+            and status["mtime_ns"] <= proof["status_ns"] <= proof["saved_ns"]
+            and status["frame"] <= proof["frame"] <= leave["status"]["frame"]
+            and raw["active"] is True and raw["recording"] is True
+            and type(proof["hits"]) is int and proof["hits"] in (1, 2)
+            and len(raw["damage_hits"]) == proof["hits"]
+            and [v["frame"] for v in raw["damage_hits"]] == [769, 804][:proof["hits"]]
+            and all(v["value"] == 153 for v in raw["damage_hits"])
+            and proof["hits"] == sum(frame <= proof["frame"] for frame in (769, 804))
+            and int(status["damage"]["events"]) <= proof["hits"] <= int(leave["status"]["damage"]["events"]),
+            "first_timeline_capture_mismatch")
+
+
+def check_local_components(d, key, root, files, digests):
+    names = ("private/coexistence-preloaded.json", "coexistence/capture/framework-loader.json")
+    for label in (*names, "private/local-components-ready.json", "private/startup-progress.jsonl"):
+        path = d / label
+        require(path.is_file() and path.resolve(strict=True) == d.resolve(strict=True) / label,
+                "local_component_path")
+        files[label], digests[label] = path, sha(path)
+    proof = read(files["private/local-components-ready.json"])
+    origin = read(files["private/root-created.json"])
+    require(proof["run_id"] == key and birth_matches(proof, root)
+            and proof["receipts"] == {n: digests[n] for n in names}, "local_component_binding")
+    event = read(files[names[0]])
+    require(event["run_id"] == key and event["root"] == origin and birth_matches(event["root"], root)
+            and event["root"]["in_copy"] is True, "local_component_identity")
+    frame = read(files[names[1]])
+    require(frame["pid"] == root["pid"] and frame["creation_time"] == root["birth_filetime"]
+            and frame["watch"] is False and frame["stage"] == "framework_ready" and frame["success"] is True
+            and frame["phase"] == 4 and frame == read(files["coexistence-result.json"])["framework_loader"],
+            "local_framework_identity")
+    order = [files[n].stat().st_mtime_ns for n in names]
+    require(order == sorted(order) and
+            (root["birth_filetime"] - EPOCH * TICKS) * 100 <= order[0] <= order[-1] <
+            (root["exit_filetime"] - EPOCH * TICKS) * 100, "out_of_order_receipts")
+    first, last = proof["started_ns"], proof["ready_ns"]
+    require(integer(first) and integer(last)
+            and (root["birth_filetime"] - EPOCH * TICKS) * 100 <= first <= last
+            and last - first <= 12_000_000_000
+            and last < (root["exit_filetime"] - EPOCH * TICKS) * 100, "local_component_times")
+    timeline = files["private/startup-progress.jsonl"].read_bytes().splitlines()
+    require(timeline and json.loads(timeline[0]) == {"phase": "prepare", "state": "entered", "ns": 0}
+            and json.loads(timeline[-1]).get("state") == "completed" and
+            json.loads(timeline[-1]).get("phase") == "startup", "local_component_progress")
+
+
 def timed_files(directory, plan, candidate, idle):
     """Verify both the plan inventory and the on-disk files as one configuration."""
     cfg, sdk = plan["coexistence"], plan["sdk_route"]
@@ -299,6 +366,11 @@ def timed_files(directory, plan, candidate, idle):
             "wrong_timed_entry")
     parts = {**TIMED_COMPONENTS[idle], "game_startup.py": TIMED_CLOCK,
              "sdk_route_probe.js": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961"}
+    if cfg["preload_order"] == "native-first":
+        require(idle is None, "different_controller")
+        parts["sdk_route_client.py"] = ORDERED_COORDINATOR
+        parts["coexistence.py"] = TIMELINE_CONTROLLER
+        parts["game_startup.py"] = UTC_CLOCK
     expected = {base + name: digest for name, digest in parts.items()}
     expected["host_direct_observation.ps1"] = TIMED_HOST
     inventory = sdk.get("bundle_files")
@@ -356,6 +428,17 @@ def check_timed_receipt(profile, co, sdk, root, read_summary):
     capture_ns = round(Decimal(str(capture)) * 1_000_000_000)
     require(lobby["elapsed_ms"] * 1_000_000 <= capture_ns - birth + 500_000,
             "contradictory_startup_order")
+    if profile["timed_files"].get("collector/acceptance/local_runtime/game_startup.py") == UTC_CLOCK:
+        confirmed = lobby.get("confirmed_at")
+        initial = lobby.get("initial_wall_ns")
+        mono = lobby.get("monotonic_elapsed_ns")
+        require(type(confirmed) in (int, float) and birth / 1_000_000_000 < confirmed <= capture
+                and type(initial) is int and type(mono) is int and 0 < mono < 120_000_000_000,
+                "contradictory_startup_order")
+        confirmed_ns = round(Decimal(str(confirmed)) * 1_000_000_000)
+        require(birth <= initial <= confirmed_ns <= capture_ns and confirmed_ns - birth < 120_000_000_000
+                and lobby["elapsed_ms"] == round((confirmed_ns - birth) / 1_000_000),
+                "contradictory_startup_order")
 
 
 def check_profile(directory, game, plan, build="rc58"):
@@ -364,8 +447,11 @@ def check_profile(directory, game, plan, build="rc58"):
     candidate = data.sk5_candidate(build)
     require(plan["variant"] == "normal-window" and plan["observe_sdk"] is True and len(plan["files"]) == 17
             and hashlib.sha256(json.dumps(plan["files"], sort_keys=True).encode()).hexdigest() == CLIENT_SET
-            and cfg["variant"] == "minimal" and cfg["framework_phase"] == "with-client"
-            and cfg["preload_order"] == "concurrent" and cfg["require_checkin"] is True
+            and cfg["variant"] == "minimal" and ((cfg["framework_phase"], cfg["preload_order"]) == ("with-client", "concurrent") or
+                 ((cfg["framework_phase"], cfg["preload_order"]) == ("after-arkpie", "native-first")
+                  and build == "ark41-next-battle" and plan["observer_sha256"] == TIMED_HOST
+                  and "post_capture_idle_s" not in cfg))
+            and cfg["require_checkin"] is True
             and "diagnostic" not in cfg and cfg["candidate_sha256"] == candidate["sha256"]
             and cfg["framework_sha256"] == data.FRAMEWORK and cfg["scenario_sha256"] == data.SCENARIO,
             "not_supported_profile")
@@ -443,6 +529,9 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
         digests[CONTROLLER_ENTRY] = profile["controller"]
     for name, digest in profile.get("timed_files", {}).items():
         files[name], digests[name] = d / name, digest
+    if profile.get("timed_files", {}).get("collector/acceptance/local_runtime/sdk_route_client.py") == ORDERED_COORDINATOR:
+        check_local_components(d, key, read(files["private/host-bootstrap.json"])["root"], files, digests)
+        check_first_capture(d, read(files["coexistence-result.json"]))
     co = read(files["coexistence-result.json"])
     sdk = read(files["sdk-route-summary.json"])
     host = read(files["private/host-bootstrap.json"])

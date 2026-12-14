@@ -4858,5 +4858,462 @@
       "Continuous three unattended same-configuration launches remain unverified.",
       "Lossless exit, normal terminal, SDK root cause and startup stability are not proved by this offline repair."
     ]
+  },
+  "live_series_168dc1c0": {
+    "date": "2026-12-15",
+    "scope": "repository_integration_and_offline_recheck_of_external_live_evidence",
+    "baseline": "b0017381ed65d4400f1dbaa9aee6148862bbc93b",
+    "handoff_patch_sha256": "7e8b6ce684680ec4331aad23ce5f267f76e0987e17f2f48e49e713d02a0c13c7",
+    "candidate_head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+    "series": "168dc1c0-fcd4-4389-be8e-16ecad63b68d",
+    "configuration": "f5b8a63b58eef8f75a8de2b0fc217bbb8a4fac944509dfb073607fd038ea89a6",
+    "live_evidence": {
+      "actual_client_executions": 3,
+      "completed_sandbox_battles": 6,
+      "consecutive_three_runs_verified": true,
+      "desktop_input_sent_by_runner": false,
+      "source": "Supervised one-command foreground run; author only re-read its original artifacts.",
+      "run_command": "Range.ps1 -Ark41 -RunHour -Window <authorized dedicated window> -Request <series UUID>",
+      "live_sha256": "4025a6cc6b92c4dd573f1847665995a2e4cb04445437d5b4b778f7e398d57fa2",
+      "series_ledger_sha256": "0708600a358a1df81021f01b0ebd025ce4decf2b5f9220711cbd07267777ef54",
+      "verified_index_sha256": "824f07c6b462b46a88d425addede2c9bd7dec8b5c204e49f46cec35d886f1758",
+      "stopped_worker_pid": 6404,
+      "orchestrator_pid": 7196,
+      "checked_after_close": true,
+      "publications": 1244,
+      "warnings": 3,
+      "attempts": [
+        {
+          "run_id": "b25769c1-d0c5-4d54-987c-354e304231fe",
+          "pid": 31012,
+          "birth_utc": "2026-12-14T21:55:06.8011970Z",
+          "exit_utc": "2026-12-14T21:56:57.7129696Z",
+          "startup_ms": 32246,
+          "publications": 406,
+          "round_damage": [
+            153,
+            153
+          ],
+          "coverage_start": [
+            0,
+            0
+          ],
+          "deploy_frame": 488,
+          "hit_frame": 769,
+          "main_exit_code": "0x00000000",
+          "children": [
+            {
+              "pid": 14112,
+              "parent_pid": 31012,
+              "name": "PlatformProcess.exe",
+              "code": "0xC0000005",
+              "exit_utc": "2026-12-14T21:56:57.9859902Z",
+              "exit_delta_ms": 273.0206
+            }
+          ],
+          "archive_sha256": [
+            "7cd8318b6025be736503bb51578e3e47722b4573f24f554189275382bedcb917",
+            "586f9848f2ca75ad41e87212db0ee4dcf7df8bd98982a1fa2645951375e8c48b"
+          ],
+          "cleanup": true
+        },
+        {
+          "run_id": "48f80def-f91a-414c-94cb-1e862efac19b",
+          "pid": 32516,
+          "birth_utc": "2026-12-14T21:57:58.8948464Z",
+          "exit_utc": "2026-12-14T21:59:48.4252531Z",
+          "startup_ms": 31129,
+          "publications": 412,
+          "round_damage": [
+            153,
+            153
+          ],
+          "coverage_start": [
+            0,
+            0
+          ],
+          "deploy_frame": 488,
+          "hit_frame": 769,
+          "main_exit_code": "0x00000000",
+          "children": [
+            {
+              "pid": 35600,
+              "parent_pid": 32516,
+              "name": "PlatformProcess.exe",
+              "code": "0xC0000005",
+              "exit_utc": "2026-12-14T21:59:48.6825238Z",
+              "exit_delta_ms": 257.2707
+            }
+          ],
+          "archive_sha256": [
+            "825d0f40e2f46395cc6fa105b6ae7311a6b9a9ed8a04074bf59fc95f0b2ecf2c",
+            "78c95be3e0a86fd7236aa5541cd11c84e3e8514044076184b528861f8173f5c5"
+          ],
+          "cleanup": true
+        },
+        {
+          "run_id": "de3ab1de-0708-4928-86ef-a64716efe1fa",
+          "pid": 29408,
+          "birth_utc": "2026-12-14T22:00:47.1619791Z",
+          "exit_utc": "2026-12-14T22:02:36.4604654Z",
+          "startup_ms": 30858,
+          "publications": 426,
+          "round_damage": [
+            153,
+            153
+          ],
+          "coverage_start": [
+            0,
+            0
+          ],
+          "deploy_frame": 488,
+          "hit_frame": 769,
+          "main_exit_code": "0x00000000",
+          "children": [
+            {
+              "pid": 14508,
+              "parent_pid": 29408,
+              "name": "PlatformProcess.exe",
+              "code": "0xC0000005",
+              "exit_utc": "2026-12-14T22:02:36.7149969Z",
+              "exit_delta_ms": 254.5315
+            }
+          ],
+          "archive_sha256": [
+            "a262b5e73caaa7d0ad2ff8b930d7e8c204f3192142d3705b300661c9503abd89",
+            "93466d4780cf178584d69e74354c9cdf9f6d968e95065b9705bc6e7d1ee6338d"
+          ],
+          "cleanup": true
+        }
+      ]
+    },
+    "audit_profile": {
+      "framework_phase": "after-arkpie",
+      "preload_order": "native-first",
+      "post_capture_idle_s": "absent",
+      "components": 695,
+      "pinned_external_files": {
+        "host": "72176ce02d17a9bb74d00aac255a2fcb1f89b6e7522c88ccbe69bdc44fcd27d7",
+        "coexistence": "88f006f627dc28f67c1947309eb024006fe63e450347e731469a5e7bd9eade7b",
+        "sdk_route_client": "f4787cf2e1f32fb4f02f3f2550491c8043291bfc87a4b225450de1f4538453e1",
+        "game_startup": "a1f16679f7087f156f6697aa065044c570ed09a4885b1a28b3c7292dc2d9ba6e"
+      }
+    },
+    "verification": {
+      "live_record_command": "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final",
+      "live_record_exit_code": 0,
+      "original_files_matching_closed_evidence": 84,
+      "original_cli_command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <series input.json> --prepared <frozen next-battle preparation> --output-dir <new output>",
+      "baseline_exit_code": 1,
+      "baseline_reasons": [
+        "not_supported_profile",
+        "not_supported_profile",
+        "not_supported_profile"
+      ],
+      "integrated_exit_code": 0,
+      "warnings": 3,
+      "retained_order_verified": true,
+      "all_live_result_fields_preserved_except_tool_sha256": true,
+      "actual_client_executions": 0,
+      "consecutive_three_runs_verified": false,
+      "native_first_tests": {
+        "tests": 47,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression": {
+        "tests": 1325,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py --junitxml=../.agent_context/live-168dc1c0/regression.xml",
+      "regression_environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+      "new_negative_cases": [
+        {
+          "case": "original",
+          "exit_code": 0,
+          "warnings": 1,
+          "reason": null
+        },
+        {
+          "case": "late_timeline",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "first_timeline_capture_mismatch"
+        },
+        {
+          "case": "foreign_session",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "first_timeline_capture_mismatch"
+        },
+        {
+          "case": "timeline_digest",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "first_timeline_capture_mismatch"
+        },
+        {
+          "case": "lobby_after_capture",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "contradictory_startup_order"
+        },
+        {
+          "case": "clock_rounding",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "contradictory_startup_order"
+        },
+        {
+          "case": "local_pid",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "local_component_binding"
+        },
+        {
+          "case": "local_digest",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "local_component_binding"
+        },
+        {
+          "case": "local_ready_after_exit",
+          "exit_code": 1,
+          "warnings": 0,
+          "reason": "local_component_times"
+        }
+      ],
+      "r27_utc_cases": [
+        {
+          "case": "saved",
+          "native_delta": 2854073,
+          "utc_delta": 2854073,
+          "status": "sdk_shutdown_warning",
+          "reason": null,
+          "intact": true,
+          "exit_code": 0,
+          "warnings": 1
+        },
+        {
+          "case": "same_tick",
+          "native_delta": 2854073,
+          "utc_delta": 0,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "reversed_utc",
+          "native_delta": 2854073,
+          "utc_delta": -1,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "one_tick_shift",
+          "native_delta": 2854074,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "equal_filetime",
+          "native_delta": 0,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "same_in_both",
+          "native_delta": 0,
+          "utc_delta": 0,
+          "status": "fail",
+          "reason": "different_or_early_sdk_failure",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        },
+        {
+          "case": "reversed_filetime",
+          "native_delta": -1,
+          "utc_delta": 2854073,
+          "status": "fail",
+          "reason": "inconsistent_process_utc",
+          "intact": null,
+          "exit_code": 1,
+          "warnings": 0
+        }
+      ],
+      "retained_original_cases": {
+        "scope": "offline_review_of_retained_records",
+        "cases": {
+          "double": {
+            "exit_code": 0,
+            "counts": {
+              "fail": 0,
+              "pass": 2,
+              "pending": 0
+            },
+            "all_result_fields_preserved_except_tool_sha256": true,
+            "attempts": [
+              {
+                "run_id": "43cbdc46-2b02-409c-a6fd-e604af535ce3",
+                "status": "sdk_shutdown_warning",
+                "accepted": true,
+                "reason": null
+              },
+              {
+                "run_id": "ee99e718-f3e0-4b24-868a-c1f5708aaca8",
+                "status": "sdk_shutdown_warning",
+                "accepted": true,
+                "reason": null
+              }
+            ],
+            "result_sha256": "cbc4652c0fcf90c5d877f406e4d97ed317117ae8931d454e46533bb488bf7ab0"
+          },
+          "startup": {
+            "exit_code": 1,
+            "counts": {
+              "fail": 1,
+              "pass": 0,
+              "pending": 0
+            },
+            "all_result_fields_preserved_except_tool_sha256": true,
+            "attempts": [
+              {
+                "run_id": "0a9dc7e3-a033-4a85-aa32-d358725acccf",
+                "status": "fail",
+                "accepted": false,
+                "reason": "timed_bundle_mismatch"
+              }
+            ],
+            "result_sha256": "b8d7cfe3a075877b5f692bcc4254359603884f8a1e1727532c77250087fdb940"
+          },
+          "incomplete": {
+            "exit_code": 1,
+            "counts": {
+              "fail": 3,
+              "pass": 0,
+              "pending": 0
+            },
+            "all_result_fields_preserved_except_tool_sha256": true,
+            "attempts": [
+              {
+                "run_id": "6ed3d5c4-cbf9-473b-a7b5-99b0cf60c21f",
+                "status": "fail",
+                "accepted": false,
+                "reason": "source_initial_prefix_unverified"
+              },
+              {
+                "run_id": "5553502f-e81d-4bcd-b67d-f36cdb48466b",
+                "status": "fail",
+                "accepted": false,
+                "reason": "archive_coverage"
+              },
+              {
+                "run_id": "ae3123c0-c81d-47a0-ae59-7f8ea44ef40d",
+                "status": "fail",
+                "accepted": false,
+                "reason": "archive_coverage"
+              }
+            ],
+            "result_sha256": "686a62f8a9731e9c3bbb7f1fbb6c26039d621aaab29378fbb02c3f45c833f36a"
+          }
+        },
+        "original_files_unchanged": 87,
+        "actual_client_executions": 0,
+        "consecutive_three_runs_verified": false,
+        "whole_ticket_acceptance": false
+      },
+      "initial_test_fixture_failure": "11 initial unit tests lacked the existing root-created entry in their synthetic file map. Added that input to match inspect; production patch and rejection assertions were unchanged. Initial XML is retained."
+    },
+    "earlier_failed_attempts": [
+      {
+        "local_index": "evidence-4-closed.json",
+        "sha256": "ed54cd66a3bc26a163ae2f076c7a05d943469502f6c8fa5fd5a4daef7851e2ab",
+        "attempts": [
+          {
+            "run_id": "27b1a3a7-d565-448f-95c7-754eeb5d4e12",
+            "status": "failed",
+            "reason": "unverified_timed_startup"
+          },
+          {
+            "run_id": "531cf56b-1297-4629-94c8-19cf763fb8db",
+            "status": "failed",
+            "reason": "unverified_timed_startup"
+          },
+          {
+            "run_id": "8f670061-7777-4375-861c-03f6fc53e0b0",
+            "status": "failed",
+            "reason": "unverified_timed_startup"
+          },
+          {
+            "run_id": "21e32652-a1b1-4aae-8ca1-dc57260f9a92",
+            "status": "failed",
+            "reason": "timeline_hit_count"
+          }
+        ],
+        "counted_in_this_series": false
+      },
+      {
+        "local_index": "timeline-evidence-3-closed.json",
+        "sha256": "a97b36ea019e7b38b6d439eff7baa5207a73465c621d1596f537873fe70a99a0",
+        "attempts": [
+          {
+            "run_id": "41b508a3-7be8-4f47-815e-1ac1f03e30b1",
+            "status": "failed",
+            "reason": "contradictory_startup_order"
+          },
+          {
+            "run_id": "c8322e98-53a9-4a24-9f71-50304b5468b2",
+            "status": "failed",
+            "reason": null
+          },
+          {
+            "run_id": "d49ba669-d0ca-4ce3-8a42-4add58465e52",
+            "status": "failed",
+            "reason": "missing_or_invalid_evidence"
+          }
+        ],
+        "counted_in_this_series": false
+      }
+    ],
+    "acceptance": {
+      "candidate_identity": "Frozen client and candidate package inventory rechecked for all three originals.",
+      "readiness_and_binding": "Native-first receipt digests, PID/birth, preload/framework order and capture readiness verified.",
+      "deterministic_scene": "Six rounds: zero-frame coverage, deploy 488, required settlement at 769, damage 153.",
+      "receipts": "Production prefixes, tail ACK and six archive readbacks verified; SDK timing and cleanup retained.",
+      "positive_and_negative": "Three accepted originals, eight new memory-derived negatives and six R27 negatives refused; older failures retained.",
+      "unattended_triplet": "External live command and closed lease/series records verify three adjacent launches; offline result alone makes no such claim."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": "external live triplet available for independent review"
+    },
+    "regression_owner": "tests/test_sk5_native_first_audit.py",
+    "actual_client_executions_in_this_integration": 0,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Pending the original independent Review Loop; no merge or release by this integration.",
+      "Sandbox leave only; normal terminal, lossless exit, offline cold start and SDK/startup root causes remain unproved.",
+      "Dedicated live window is stopped; this work grants no new live launch or UAC authority."
+    ]
   }
 }
