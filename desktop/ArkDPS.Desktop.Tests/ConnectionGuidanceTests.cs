@@ -19,11 +19,11 @@ internal static class ConnectionGuidanceTests
         static ConnectionGuidance Show(string status, string observer = "", string coverage = "",
             bool pc = false, object? diagnostic = null, object? bootstrap = null, object? control = null,
             bool enabled = true, bool retained = false, bool unavailable = false, string? local = null,
-            string? scope = null, object? rejection = null)
+            string? scope = null, object? rejection = null, string? battleId = null)
         {
             var state = JsonSerializer.SerializeToElement(new
             {
-                status, observer_status = observer, event_status = coverage, diagnostic,
+                status, observer_status = observer, event_status = coverage, diagnostic, battle_id = battleId,
                 error = status == "disconnected" ? "internal_detail" : "",
                 status_text = "internal_detail", event_text = "internal_detail",
                 effective_connection_config = new { platform = pc ? "native_pc" : "mumu", native_pc_event_backend = "native" },
@@ -80,6 +80,14 @@ internal static class ConnectionGuidanceTests
         Check("no false success for unavailable PC details", Show("live", "snapshot_only", pc: true),
             Waiting, "暂时只能看总量", "重新连接");
         Check("live data", Show("live", "ready", "recording"), Ready, "每次伤害", "干员");
+        Check("a failed last battle does not override the ready observer during preparation",
+            Show("preparing", "ready", "failed", battleId: "previous"), Ready, "战斗准备中 · 上一局数据", "新一局");
+        Check("a previous recording is not proof that the observer is currently ready",
+            Show("preparing", coverage: "recording", battleId: "previous"), Waiting, "战斗准备中", "新一局");
+        Check("an actual observer failure during preparation is actionable",
+            Show("preparing", "failed", "recording", pc: true, battleId: "previous"), Error, "无法记录", "重启游戏");
+        Check("a current battle failure still outranks the ready observer",
+            Show("live", "ready", "failed", battleId: "current"), Error, "无法记录", "重新连接");
         Check("PC coverage gap", Show("live", "ready", "gap", pc: true), Waiting, "记录缺失", "重新连接");
         Check("observer failure wins over earlier recording", Show("live", "failed", "recording", pc: true),
             Error, "无法记录", "重启游戏");

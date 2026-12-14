@@ -41,7 +41,10 @@ internal readonly record struct ConnectionGuidance(string Title, string Action, 
             return pc ? PcProblem(diagnostic, bootstrap) : EmulatorProblem(diagnostic);
 
         string observer = state.Text("observer_status");
-        string coverage = state.Text("event_status");
+        // During preparation the retained battle's coverage describes the previous
+        // round. Only the current observer can establish readiness or failure here.
+        string coverage = status == "preparing" && state.Text("battle_id").Length > 0
+            ? "" : state.Text("event_status");
         var rejection = state.Get("sampling_rejection");
         if (status == "sampling_rejected" || status == "stale" && rejection.Text("code") == "mapping_unavailable")
         {
