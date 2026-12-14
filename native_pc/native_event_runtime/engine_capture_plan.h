@@ -14,7 +14,9 @@ inline constexpr std::array<const char*,7> capture_projection_names{{"live_scope
 inline nlohmann::json capture_capabilities(bool product_ready=false) {
     nlohmann::json names=nlohmann::json::array();
     if(product_ready)for(const auto* name:capture_projection_names)names.push_back(name);
-    return {{"version",1},{"raw_collection","all"},{"lowered_projections",std::move(names)}};
+    return {{"version",1},{"raw_collection","all"},{"lowered_projections",std::move(names)},
+        {"diagnostic_observer_version",1},{"support_observer_version",1},{"projection_leaf_byte_array_version",1},
+        {"support_local_scope_version",1},{"publication_update_version",1}};
 }
 
 struct ObservationValue {std::uint16_t offset=0;std::uint8_t kind=0;};
@@ -48,6 +50,29 @@ struct SavedEntryRoot {
     std::uint16_t field_id=0;
 };
 struct CompiledPlan {
+    struct Range { std::uint16_t begin=0, end=0; };
+    struct OrdinaryLayout {
+        // One main slice and the two optional source-reference witnesses.
+        // No sorting: every slice retains its original relative position.
+        struct Stage {
+            std::array<Range,3> ranges{};
+            unsigned count=0;
+            bool add(std::uint16_t index) noexcept {
+                if(!count || ranges[count-1].end!=index) {
+                    if(count==ranges.size())return false;
+                    ranges[count++].begin=index;
+                }
+                ranges[count-1].end=index+1;
+                return true;
+            }
+            template<class F> void each(F use) const noexcept {
+                for(unsigned i=0;i<count;++i)use(ranges[i]);
+            }
+        };
+        std::array<std::array<Stage,3>,2> stages{};
+        Range parents{};
+        bool ready=false,recordable=false;
+    } ordinary;
     std::unique_ptr<HookCapturePlan> plan=std::make_unique<HookCapturePlan>();
     std::array<std::uintptr_t, max_roots> globals{};
     std::uint16_t globals_valid = 0;
@@ -60,13 +85,24 @@ struct CompiledPlan {
     std::array<std::uint8_t,max_fields> field_stage{};
     std::array<bool,max_fields> publication_fields{};
     std::uint8_t ordinary_scope_edges=3;
+    bool diagnostic_observer=false;
+    bool support_observer=false;
+    bool support_local_scope=false;
+    std::array<std::uintptr_t,8> ancestor_hooks{};
+    std::uint8_t ancestor_hook_count=0;
+    std::array<std::array<std::uint16_t,2>,2> support_clock_fields{};
     std::uint16_t zero_finish_clock_field=0;
     std::array<SavedEntryRoot, max_roots> entry_roots{};
     std::uint8_t entry_root_count=0;
     std::array<std::uint16_t,3> terminal_guard_fields{};
     std::array<std::uint16_t,14> terminal_retained_fields{};
     bool terminal_destroy=false;
-    bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false;
+    bool apply_modifier=false, buff_damage=false, parent_checkpoint_fields=false, modifier_profile=false;
+    bool parent_leave_only=false;
+    bool needs_parent(Phase phase) const noexcept {
+        return parent_checkpoint_fields && (!parent_leave_only || phase==Phase::leave);
+    }
+    bool block_execute=false, buff_identity_demand=false, raw_profile=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
     std::array<std::uintptr_t,16> hp_non_enemy_classes{};
@@ -76,6 +112,62 @@ struct CompiledPlan {
     bool force_cold_leave=false, force_full_entry=false, force_cold_conditional=false;
     std::uint8_t force_cold_arg=0;
     std::uint64_t force_cold_value=0;
+
+    // Both callback edges and replay must select the same private wire format.
+    bool compact_descriptors() const noexcept {
+        return modifier_profile || buff_identity_demand;
+    }
+    // A source reference is a guarded pair of objects. Restrict the raw
+    // recorder to this small fixed tree, including the nullable source.
+    bool simple_source(const Field& f) const noexcept {
+        if(!modifier_profile || f.kind!=Kind::projection_tree || f.projection_root
+                || plan->projection_count!=2 || f.depth || f.offset || f.root_index!=1
+                || f.phase==Phase::checkpoint || f.required || f.guard_id
+                || f.root!=(f.phase==Phase::entry?Root::arg:Root::entry_ref))return false;
+        const auto fixed=[](const ProjectionNode& n) {
+            return n.kind==ProjectionKind::object && n.gate==TypeGate::none && !n.local_fail_boundary
+                && n.parent_byte_offset<0 && n.max_visits==1 && !n.offset;
+        };
+        const auto& outer=plan->projections[0];
+        const auto& inner=plan->projections[1];
+        return fixed(outer) && fixed(inner) && !outer.depth && !outer.allow_null && outer.bytes==16
+            && outer.child_begin==1 && outer.child_count==1 && inner.depth==1
+            && !inner.pointer_offsets[0] && inner.bytes==32 && inner.allow_null && !inner.child_count;
+    }
+    // Lower only bounded, unconditional slices. The validated per-phase
+    // bound covers the whole slice. Every append still shares the record
+    // budget, duplicate-key table and guard session with both graphs.
+    void prepare_ordinary_layout() noexcept {
+        ordinary={};
+        if(hp_profile || support_observer || diagnostic_observer) return;
+        for(std::uint16_t i=0;i<plan->field_count;++i) {
+            if(publication_fields[i] || field_stage[i]>2) return;
+            const auto phase=plan->fields[i].phase;
+            if(phase!=Phase::checkpoint) {
+                if(!ordinary.stages[phase==Phase::leave][field_stage[i]].add(i))return;
+                continue;
+            }
+            auto& run=ordinary.parents;
+            if(!run.end)run.begin=i;
+            else if(run.end!=i)return;
+            run.end=i+1;
+        }
+        ordinary.ready=true;
+        // Two plans of <=256 simple fields each also bound the combined
+        // encoded sizes, record budget and checkpoint namespace.
+        if(plan->field_count>256)return;
+        for(unsigned i=0;i<plan->field_count;++i) {
+            const auto& f=plan->fields[i];
+            if(f.depth>3 || !((f.kind==Kind::bytes && f.bytes<=256) || f.kind==Kind::utf16 || simple_source(f)))return;
+            if(raw_profile || buff_identity_demand) {
+                if(f.id>=4096 || f.guard_id>=32)return;
+                if(f.phase==Phase::checkpoint) {
+                    if(f.root!=Root::parent_ref || f.root_index!=1)return;
+                }else if(f.root!=Root::arg && f.root!=Root::entry_ref && f.root!=Root::global_slot)return;
+            }else if(f.phase!=Phase::checkpoint || f.root!=Root::absolute)return;
+        }
+        ordinary.recordable=true;
+    }
 };
 inline std::uint64_t plan_uint(const nlohmann::json& value, std::uint64_t maximum) {
     std::uint64_t number=0;
@@ -170,6 +262,12 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         node.max_units=plan_uint(value.value("max_units",nlohmann::json(0)),max_string_units);
         node.count_offset=plan_uint(value.value("count_offset",nlohmann::json(0)),UINT32_MAX);
         node.items_offset=plan_uint(value.value("items_offset",nlohmann::json(0)),UINT32_MAX);
+        if (value.contains("inline_items")) {
+            if (!value.at("inline_items").is_boolean()) throw std::runtime_error("invalid projection inline items flag");
+            node.inline_items=value.at("inline_items").get<bool>();
+            if (node.inline_items && (node.kind != ProjectionKind::array || node.items_offset != 0))
+                throw std::runtime_error("inline items requires an array without an items pointer offset");
+        }
         node.data_offset=plan_uint(value.value("data_offset",nlohmann::json(0)),UINT32_MAX);
         node.element_bytes=plan_uint(value.value("element_bytes",nlohmann::json(0)),max_element_bytes);
         node.max_count=plan_uint(value.value("max_count",nlohmann::json(0)),max_array_elements);
@@ -355,14 +453,138 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         required_mask|=bit;
     }
     const auto profile=source.value("profile",std::string());
+    result.modifier_profile=profile=="modifier";
+    result.raw_profile=result.modifier_profile || profile=="lifecycle"
+        || (profile=="formula" && result.plan->field_count>=10);
+    result.diagnostic_observer=profile=="diagnostic_observer";
+    result.support_observer=profile=="support_observer";
+    if(source.contains("scope_policy")) {
+        if(!result.support_observer || !source.at("scope_policy").is_string())
+            throw std::runtime_error("scope policy requires a support observer");
+        const auto policy=source.at("scope_policy").get<std::string>();
+        if(policy!="full"&&policy!="receiver_only")throw std::runtime_error("unknown support scope policy");
+        result.support_local_scope=policy=="receiver_only";
+    }
+    if(result.diagnostic_observer||result.support_observer) {
+        // A diagnostic edge owns only its callback fields and native topology.
+        // It cannot claim an existing business owner or attach shared graphs.
+        if(required_mask || result.apply_modifier || result.buff_damage || result.terminal_destroy
+                ||source.contains("hp_filter")||source.contains("entry_roots")||source.contains("cold_plan")
+                ||source.contains("force_cold_boundary")||source.contains("force_full_entry")
+                ||source.contains("force_full_binding")||source.contains("shield_copy_writeback")
+                ||source.contains("shield_resource_modes"))
+            throw std::runtime_error("diagnostic observer cannot claim business capture evidence");
+        for(unsigned i=0;i<result.plan->field_count;++i) {
+            const auto& field=result.plan->fields[i];
+            if(field.required || field.phase==Phase::checkpoint || field.root==Root::parent_ref
+                    ||result.publication_fields[i])
+                throw std::runtime_error("diagnostic observer requires optional own callback fields");
+            if(result.support_local_scope) {
+                const auto& role=result.roles.at(field.role-1);
+                if(field.root==Root::checkpoint_ref || role.rfind("scope.",0)==0
+                        ||role.rfind("publication.",0)==0||role.rfind("cold.",0)==0)
+                    throw std::runtime_error("local support observer cannot borrow shared capture fields");
+            }
+        }
+    }
+    if(result.support_observer) {
+        for(const auto phase:{Phase::entry,Phase::leave}) {
+            const Field* opening=nullptr;const Field* closing=nullptr;
+            for(unsigned i=0;i<result.plan->field_count;++i) {
+                const auto& field=result.plan->fields[i];if(field.phase!=phase)continue;
+                const auto& role=result.roles.at(field.role-1);
+                if(role=="clock_open"){if(opening)throw std::runtime_error("duplicate support clock");opening=&field;}
+                if(role=="clock_close"){if(closing)throw std::runtime_error("duplicate support clock");closing=&field;}
+            }
+            if(!opening||!closing||!opening->guard_id||opening->guard_id!=closing->guard_id
+                    ||opening->guard!=Guard::before||closing->guard!=Guard::after
+                    ||opening->kind!=Kind::bytes||closing->kind!=Kind::bytes||!opening->bytes
+                    ||opening->root!=closing->root||opening->root_index!=closing->root_index
+                    ||opening->absolute_address!=closing->absolute_address||opening->depth!=closing->depth
+                    ||opening->pointer_offsets!=closing->pointer_offsets||opening->offset!=closing->offset||opening->bytes!=closing->bytes)
+                throw std::runtime_error("support observer requires own clock brackets");
+            result.support_clock_fields[phase==Phase::entry?0:1]={opening->id,closing->id};
+        }
+        const auto& ancestors=source.at("ancestor_hooks");
+        if(!ancestors.is_array()||ancestors.empty()||ancestors.size()>result.ancestor_hooks.size())
+            throw std::runtime_error("support observer requires bounded ancestor hook addresses");
+        for(const auto& value:ancestors) {
+            const auto address=plan_address(value);
+            if(!address)throw std::runtime_error("support observer ancestor hook is null");
+            for(unsigned i=0;i<result.ancestor_hook_count;++i)
+                if(result.ancestor_hooks[i]==address)throw std::runtime_error("duplicate support observer ancestor hook");
+            result.ancestor_hooks[result.ancestor_hook_count++]=address;
+        }
+    }else if(source.contains("ancestor_hooks"))throw std::runtime_error("ancestor hook gate requires support observer");
     const bool sampling=profile=="sampling_checkpoint";
     const bool production=sampling||profile=="modifier"||profile=="hp"||profile=="lifecycle"||profile=="skill_cast"
         ||profile=="skill_transition"||profile=="buff"||profile=="shield"||profile=="formula"||profile=="boundary";
     const bool consumer_edges=(required_mask&64u)!=0;
     const auto hook_name=source.value("name",std::string());
+    const bool buff_writeback=source.value("shield_copy_writeback",false);
+    if(buff_writeback&&(profile!="buff"||hook_name!="Buff.OnTakeDamage"||result.plan->arg_count!=2||result.plan->arg_mask!=3))
+        throw std::runtime_error("shield copy writeback lacks the exact borrowed Buff Modifier");
+    result.block_execute=hook_name=="BlockDamage.Execute";
+    if(source.contains("buff_identity_demand")) {
+        // Only this closed set of optional identity reads may be omitted.
+        // A total-shield, diagnostic, publication or extended plan must not
+        // accidentally inherit the narrower consumer contract.
+        if(source.at("buff_identity_demand")!=1 || !buff_writeback || !consumer_edges
+                || required_mask!=66 || result.plan->field_count!=42 || result.hp_profile)
+            throw std::runtime_error("unsupported Buff identity demand");
+        struct Witness { const char* name; unsigned arg; int via; unsigned offset,bytes; };
+        constexpr Witness witnesses[]={
+            {"buff.class",0,-1,0,8},{"buff.source",0,-1,0x18,8},{"buff.blackboard",0,-1,0xb8,8},
+            {"buff.key_pointer",0,-1,0x208,8},{"buff.uid",0,-1,0x218,4},{"buff.shield",0,-1,0x27c,1},
+            {"buff.key",0,0x208,0,0},{"buff.source_actor",0,0x18,0,8},{"buff.source_actor",0,0x18,0x18,4},
+            {"shield.modifier",1,-1,0,8},{"shield.modifier",1,-1,0x10,8},{"shield.modifier",1,-1,0x30,8},
+            {"shield.modifier",1,-1,0x60,4},{"shield.modifier",1,-1,0x68,4},{"shield.modifier",1,-1,0x70,4},
+            {"shield.source",1,0,0,8},{"shield.source",1,0,0x18,4},
+            {"shield.target",1,0x10,0,8},{"shield.target",1,0x10,0x18,4}};
+        unsigned seen[2]{};
+        for(unsigned i=0;i<result.plan->field_count;++i){
+            const auto& field=result.plan->fields[i];
+            const auto& value=source.at("fields")[i];
+            const auto role=value.at("role").get<std::string>();
+            if(role=="clock_open"||role=="clock_close")continue;
+            const bool entry=field.phase==Phase::entry;
+            if(role!="body" || field.guard_id || field.guard!=Guard::none || field.required ||
+                    field.phase==Phase::checkpoint || field.root!=(entry?Root::arg:Root::entry_ref))
+                throw std::runtime_error("unsafe conditional Buff field");
+            for(unsigned j=0;j<std::size(witnesses);++j){
+                const auto& w=witnesses[j];
+                if(value.at("name")==w.name && field.root_index==w.arg && field.offset==w.offset &&
+                    field.depth==(w.via<0?0:1) && (w.via<0||field.pointer_offsets[0]==static_cast<unsigned>(w.via)) &&
+                    (w.bytes ? field.kind==Kind::bytes&&field.bytes==w.bytes :
+                               field.kind==Kind::utf16&&field.max_units==200&&field.expected_class))
+                    seen[entry?0:1]|=1u<<j;
+            }
+        }
+        constexpr unsigned all=(1u<<std::size(witnesses))-1;
+        if(seen[0]!=all || seen[1]!=all)throw std::runtime_error("incomplete Buff identity demand");
+        result.buff_identity_demand=true;
+    }
+    const bool shield_resources=source.value("shield_resource_modes",false);
+    if(shield_resources&&(profile!="shield"||hook_name!="BlockDamage.Execute"||result.plan->arg_count!=4
+            ||(result.plan->arg_mask!=11&&result.plan->arg_mask!=15)))
+        throw std::runtime_error("shield resource modes lack the exact Execute Snapshot");
     const bool finish_callback=profile=="lifecycle"&&(hook_name=="Enemy.OnFinish"||hook_name=="Entity.OnFinish");
     const bool target_callback=hook_name=="Unit.OnTakeDamage"||hook_name=="Entity.OnTakeDamage";
-    const bool shield_callback=profile=="shield"&&hook_name=="BlockDamage._AssignDynamicVar";
+    if(source.contains("parent_checkpoint_edges")) {
+        if(source.at("parent_checkpoint_edges")!="leave" || profile!="modifier" || hook_name!="Unit.OnTakeDamage"
+                || required_mask!=70u || !result.parent_checkpoint_fields)
+            throw std::runtime_error("unsupported parent checkpoint edges");
+        unsigned source_edges=0;
+        for(unsigned i=0;i<result.plan->field_count;++i) {
+            const auto& field=result.plan->fields[i];
+            if(field.phase==Phase::checkpoint && (field.required || field.root!=Root::parent_ref || field.root_index!=1))
+                throw std::runtime_error("cannot omit required or unrelated checkpoints");
+            if(result.simple_source(field))source_edges|=field.phase==Phase::entry?1u:2u;
+        }
+        if(source_edges!=3)throw std::runtime_error("missing paired source reference");
+        result.parent_leave_only=true;
+    }
+    const bool shield_callback=profile=="shield"&&(hook_name=="BlockDamage._AssignDynamicVar"||hook_name=="BlockDamage.Execute");
     if(consumer_edges && !((profile=="buff"&&hook_name=="Buff.OnTakeDamage")
             ||(profile=="modifier"&&target_callback)||shield_callback||(profile=="formula"&&
             (hook_name=="BattleFormula.CalculateDamage"||hook_name=="BattleFormula.CalculateDamageNoEvent"
@@ -370,7 +592,7 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
              ||hook_name=="Modifier.NewDamageModifierAfterCalculate"))))
         throw std::runtime_error("consumer edge evidence lacks a supported callback contract");
     if(consumer_edges&&(required_mask&1u))throw std::runtime_error("conflicting ordinary scope requirements");
-    result.ordinary_scope_edges=consumer_edges?(target_callback||shield_callback?2:0):3;
+    result.ordinary_scope_edges=result.diagnostic_observer||result.support_observer?0:consumer_edges?(target_callback||shield_callback?2:0):3;
     const unsigned mandatory=(consumer_edges?66u:3u)|(sampling?16u:0u)
         |(profile=="modifier"?(target_callback?4u:12u):0u)|(profile=="boundary"?16u:0u)|(profile=="shield"?32u:0u);
     if(production && (required_mask&mandatory)!=mandatory)
@@ -469,7 +691,10 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             ||cold.fields[2].kind!=Kind::projection_tree || !cold.fields[0].required || cold.fields[1].required
             ||!cold.fields[2].required ||cold.fields[0].projection_root!=cold.fields[2].projection_root)
             throw std::runtime_error("cold native binding is not independently bracketed");
-        unsigned clocks=0,publication_clocks=0;bool gated_class=false,parent=false,host=false,cid=false,flags=false,buff=false,keys=false;
+        const bool assignment_keys=profile=="shield"&&hook_name=="BlockDamage._AssignDynamicVar"
+            &&result.plan->arg_count==5&&result.plan->arg_mask==31;
+        unsigned clocks=0,publication_clocks=0,shield_mode_fields=0,shield_key_edges=0,assignment_key_edges=0;
+        bool gated_class=false,parent=false,host=false,cid=false,flags=false,buff=false,keys=false,assignment_full_keys=false;
         for(unsigned i=0;i<source.at("fields").size();++i){
             const auto& value=source.at("fields")[i];const auto& field=result.plan->fields[i];
             const auto role=value.at("role").get<std::string>(),name=value.value("name",std::string());
@@ -495,13 +720,46 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             cid|=name=="source.data.cid"&&field.kind==Kind::utf16;
             flags|=name=="source.data.flags"&&field.bytes==2;
             buff|=field.root==Root::parent_ref&&field.root_index==0;
-            keys|=field.kind==Kind::utf16_array&&field.stop_at_dynamic;
+            const bool key_entry=field.phase==Phase::entry&&field.root==Root::arg;
+            const bool key_leave=field.phase==Phase::leave&&field.root==Root::entry_ref;
+            const bool full_shield_keys=(shield_resources||assignment_keys)&&name=="blackboard.entries"
+                &&field.kind==Kind::utf16_array&&(key_entry||key_leave)
+                &&field.root_index==1&&field.depth==1&&field.pointer_offsets[0]==0x10&&field.offset==0x20
+                &&field.max_count==128&&field.element_bytes==24&&field.element_pointer_offset==0;
+            keys|=field.kind==Kind::utf16_array&&(field.stop_at_dynamic||full_shield_keys);
+            if(assignment_keys&&name=="blackboard.entries"&&field.kind==Kind::utf16_array&&!field.stop_at_dynamic){
+                assignment_full_keys=true;
+                if(full_shield_keys)assignment_key_edges|=key_entry?1u:2u;
+            }
+            if(shield_resources&&(field.phase==Phase::entry||field.phase==Phase::leave)){
+                const bool opening=field.phase==Phase::entry;
+                const auto root=opening?Root::arg:Root::entry_ref;
+                if(full_shield_keys&&field.kind==Kind::utf16_array&&field.root==root&&!field.stop_at_dynamic)
+                    shield_key_edges|=opening?1u:2u;
+                unsigned bit=0;
+                if(field.kind==Kind::bytes&&field.root==root&&field.depth==0&&role=="body"){
+                    if(field.root_index==0){
+                        if(name=="shield.node"&&field.offset==0&&field.bytes==8)bit=1;
+                        if(name=="shield.mode_dynamic"&&field.offset==0x18&&field.bytes==1)bit=2;
+                        if(name=="shield.mode_negative"&&field.offset==0x19&&field.bytes==1)bit=4;
+                        if(name=="shield.mode_fixed"&&field.offset==0x1a&&field.bytes==1)bit=8;
+                    }
+                    if(name=="shield.snapshot_buff"&&field.root_index==3&&field.offset==0x10&&field.bytes==8)bit=16;
+                }
+                bit<<=opening?0:5;
+                if(shield_mode_fields&bit)throw std::runtime_error("duplicated shield resource owner field");
+                shield_mode_fields|=bit;
+            }
         }
+        if(shield_resources&&(shield_mode_fields!=1023u||shield_key_edges!=3u))
+            throw std::runtime_error("shield modes lack exact node, Snapshot and full resource keys on both edges");
+        if(assignment_full_keys&&assignment_key_edges!=3u)
+            throw std::runtime_error("shield assignment lacks full resource keys on both edges");
         for(unsigned i=0;i<cold.projection_count;++i)gated_class|=cold.projections[i].gate!=TypeGate::none&&cold.projections[i].expected_class;
         if((required_mask&1u)&&clocks!=(sampling?48u:15u))
             throw std::runtime_error(sampling?"live sample lacks independent checkpoint clocks":"live scope lacks independent entry/leave clocks");
         if(consumer_edges) {
-            const unsigned expected=profile=="buff"?12u:hook_name=="BattleFormula.CalculateDamageInternal"?15u:0u;
+            const unsigned expected=profile=="buff"&&!buff_writeback?12u:hook_name=="BattleFormula.CalculateDamageInternal"?15u:0u;
             if(clocks!=15u || publication_clocks!=expected)
                 throw std::runtime_error("consumer clocks do not match callback/publication boundaries");
         }

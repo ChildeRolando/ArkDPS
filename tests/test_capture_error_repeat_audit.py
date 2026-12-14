@@ -63,6 +63,23 @@ def test_typed_private_diagnostics_stay_sanitized_in_both_modes(tmp_path, debug)
     assert row['data']['stream_gap_failure'] == value['stream_gap_failure']
 
 
+@pytest.mark.parametrize('debug', [False, True])
+def test_independent_window_has_bounded_shared_journal_schema(tmp_path, debug):
+    window = dict(attempts=1, clock=1, counters=1, with_game_flow=1,
+                  window_us=123, optional_us=21, reads=150, optional_reads=31)
+    with journal(tmp_path, debug) as log:
+        for sample in [dict(window, address='private'), dict(window, reads=True),
+                       dict(window, clock=2), dict(window, optional_us=200), dict(private='private')]:
+            log.write('capture_retry', dict(error_type='CaptureRetry', code='native_clock_busy',
+                                            native_window=sample))
+            log.write('capture_health', dict(phase='stale', code='native_clock_busy',
+                                             retry_count=1, native_window=sample))
+    for kind in ('capture_retry', 'capture_health'):
+        rows = [r['data'] for r in records(tmp_path) if r['kind'] == kind]
+        assert 'private' not in str(rows)
+        assert [v['native_window'] for v in rows if 'native_window' in v] == [window]
+
+
 def test_detailed_mode_keeps_original_per_call_detail(tmp_path, monkeypatch):
     now = [0.]
     monkeypatch.setattr('desktop_audit.time.monotonic', lambda: now[0])

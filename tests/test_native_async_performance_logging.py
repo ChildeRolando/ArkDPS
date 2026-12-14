@@ -30,6 +30,10 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
     state, calls, records = [0.0], [], []
     result = dict(retry=True, mark_retry_reason='native_fresh_publication_not_ready',
                   native_async_capture=untimed_async())
+    result['native_async_capture']['lane_metrics'][0]['ordinary_cold_edges'] = 3
+    result['native_async_capture']['thread_birth_cache_slot_available'] = False
+    result['native_async_capture']['thread_birth_cache_kind'] = 'per_entry_query'
+    result['native_async_capture'].update(buff_identity_entries=7, buff_leaf_pairs=5)
     def request(operation, **arguments):
         calls.append((operation, arguments))
         return result
@@ -58,6 +62,45 @@ def test_pressure_counts_survive_without_debug_or_callback_timing(monkeypatch, t
     assert [r['data']['phase'] for r in rows[1:]] == ['pending', 'pending', 'recovered']
     assert all('private' not in r['data'] and 'callback_timing' not in r['data']['async_capture'] for r in rows[1:])
     assert all(r['data']['async_capture']['captured_prefix_lag_records'] == 2 for r in rows[1:])
+    assert all(r['data']['async_capture']['lane_metrics'][0]['ordinary_cold_edges'] == 3 for r in rows[1:])
+    assert all(r['data']['async_capture']['thread_birth_cache_slot_available'] is False for r in rows[1:])
+    assert all(r['data']['async_capture']['thread_birth_cache_kind'] == 'per_entry_query' for r in rows[1:])
+    assert all((r['data']['async_capture']['buff_identity_entries'],
+                r['data']['async_capture']['buff_leaf_pairs']) == (7, 5) for r in rows[1:])
+
+
+@pytest.mark.parametrize('entries,pairs', [(None, 0), (3, None), (True, 0), (4, -1), (3, 4), (10, 9)])
+def test_reject_invalid_buff_replay_counts(entries, pairs):
+    data = untimed_async()
+    data.update(buff_identity_entries=entries, buff_leaf_pairs=pairs)
+    result = sanitize_native_async_capture(data, identity=(123, 99))
+    assert not result['available'] and result['reason'] == 'invalid_numbers'
+
+
+@pytest.mark.parametrize('value', [None, True, -1, 21])
+def test_unavailable_ordinary_cold_count_preserves_other_lane_metrics(value):
+    snapshot = untimed_async()
+    if value is not None:
+        snapshot['lane_metrics'][0]['ordinary_cold_edges'] = value
+    row = sanitize_native_async_capture(snapshot, identity=(123, 99))['lane_metrics'][0]
+    assert row['available'] and row['captured_records'] == 20
+    assert 'ordinary_cold_edges' not in row
+
+
+def test_planned_span_counts_preserve_old_and_inconsistent_lane_diagnostics():
+    snapshot = untimed_async()
+    lane = snapshot['lane_metrics'][0]
+    fields = dict(planned_span_edges=16, planned_span_records=2, planned_timing_samples=1)
+    def sanitized():
+        return sanitize_native_async_capture(snapshot, identity=(123, 99))['lane_metrics'][0]
+    assert not fields.keys() & sanitized().keys()
+    lane.update(fields)
+    assert all(sanitized()[key] == value for key, value in fields.items())
+    for key, invalid in (('planned_span_edges', True), ('planned_span_records', 17), ('planned_timing_samples', 5)):
+        lane[key] = invalid
+        row = sanitized()
+        assert row['available'] and not fields.keys() & row.keys()
+        lane.update(fields)
 
 
 @pytest.fixture
@@ -241,6 +284,64 @@ def test_healthy_native_counters_are_sparse_and_do_not_enable_callback_timing(mo
     assert all('native_timing' not in arguments for _, arguments in calls)
 
 
+def test_optional_replay_costs_and_sampling_stages_are_atomic():
+    raw = raw_async()
+    groups = ('empty_hp', 'hp', 'paired_buff', 'other_buff', 'apply', 'unit', 'other')
+    raw['replay_work'] = dict(version=1, **{k: dict(edges=2, ns=320) for k in groups})
+    row = raw['callback_timing']['samples'][0]
+    row.update(sample_snapshot_count=4, sample_snapshot_sum_qpc=430)
+    clean = sanitize_native_async_capture(raw, identity=(123, 99))
+    assert clean['replay_work'] == raw['replay_work']
+    assert clean['callback_timing']['samples'][0]['sample_snapshot_sum_qpc'] == 430
+    record = dict(schema=1, source='native_runtime', available=True, native=native(), async_capture=clean)
+    filtered = _performance_fields('native_performance_timing', record)['async_capture']
+    assert filtered['replay_work'] == raw['replay_work']
+    assert filtered['callback_timing']['samples'][0]['sample_snapshot_count'] == 4
+    for key, value in [('edges', 1), ('edges', 10), ('ns', -1), ('ns', True)]:
+        changed = deepcopy(raw)
+        changed['replay_work']['paired_buff'][key] = value
+        assert 'replay_work' not in sanitize_native_async_capture(changed, identity=(123, 99))
+    for n, ticks in [(0, 2), (6, 0), (4, 501), (3, None), (True, 3)]:
+        row.update(sample_snapshot_count=n, sample_snapshot_sum_qpc=ticks)
+        sample = sanitize_native_async_capture(raw, identity=(123, 99))['callback_timing']['samples'][0]
+        assert sample['available'] and sample['sample_sum_qpc'] == 500
+        assert 'sample_snapshot_count' not in sample and 'sample_snapshot_sum_qpc' not in sample
+
+
+def test_read_timer_is_a_separate_bounded_diagnostic():
+    raw = raw_async()
+    row = dict(lane=0, lane_generation=3, hook_id=0, hook='Buff.OnTakeDamage', edge='entry',
+               callback_count=2, read_count=14, read_qpc=50, snapshot_qpc=120, raw_addresses='secret')
+    probe = dict(version=1, selection='xorshift_disjoint_1_in_64', samples=[row], details='secret')
+    raw['callback_timing']['system_reads'] = probe
+    normal = clean()['callback_timing']['samples']
+    capture = clean(clean(raw))
+    timing = capture['callback_timing']
+    assert timing['samples'] == normal and 'secret' not in str(timing)
+    measured = timing['system_reads']['samples']
+    assert measured == [dict(thread_id=200, thread_birth='133700000000000001',
+                              **{k: v for k, v in row.items() if k != 'raw_addresses'})]
+    record = dict(schema=1, source='native_runtime', available=True, native=native(), async_capture=capture)
+    assert _performance_fields('native_performance_timing', record)['async_capture']['callback_timing'] == timing
+    disabled = untimed_async()
+    disabled['callback_timing']['system_reads'] = probe
+    assert 'system_reads' not in clean(disabled)['callback_timing']
+    for key, val in [('lane_generation', 4), ('lane', 1), ('hook_id', 128), ('hook', 'hp.Entity.SetHpInternal'),
+                     ('hook', 'Entity.SetHpInternalDirectly'), ('hook', 'Entity.OnAttributeDirty'),
+                     ('hook', 'untrusted'), ('edge', []), ('callback_count', True), ('callback_count', 0),
+                     ('read_count', 1), ('read_count', 131073), ('read_qpc', -1), ('read_qpc', 121),
+                     ('snapshot_qpc', None)]:
+        changed = deepcopy(raw)
+        changed['callback_timing']['system_reads']['samples'][0][key] = val
+        filtered = clean(changed)['callback_timing']
+        assert 'system_reads' not in filtered and filtered['samples'] == normal
+    for change in [dict(samples=[]), dict(samples=[row, row]), dict(samples=[row]*4097), dict(version=True),
+                   dict(selection='xorshift_approximately_1_in_128')]:
+        changed = deepcopy(raw)
+        changed['callback_timing']['system_reads'].update(change)
+        assert 'system_reads' not in clean(changed)['callback_timing']
+
+
 def raw_async():
     return dict(version=1, reserved_ticket=20, processed_ticket=18, closed_ticket=18, published_ticket=16,
         desired_mode_epoch=1, published_mode_epoch=1, publication_ready=True, activity_generation=40,
@@ -327,6 +428,93 @@ def test_invalid_lane_is_explicit_unavailable_and_cannot_bind_sample(change):
 def test_invalid_callback_sample_is_unavailable(change):
     raw = raw_async(); change(raw['callback_timing']['samples'][0])
     assert clean(raw)['callback_timing']['samples'] == [dict(available=False, reason='invalid_sample_row')]
+
+
+def test_shield_execute_keeps_both_timing_edges_through_journal_sanitization():
+    raw = raw_async()
+    samples = raw['callback_timing']['samples']
+    samples.extend(dict(samples[0], hook_id=12, hook='BlockDamage.Execute', edge=edge)
+                   for edge in ('entry', 'leave'))
+    samples.append(dict(samples[0], hook_id=13, hook='BlockDamage.Execute.extra'))
+    # Timing passes through both the observer and the desktop logger.
+    sanitized = clean(clean(raw))['callback_timing']['samples']
+    for index, edge in enumerate(('entry', 'leave'), 1):
+        assert sanitized[index] == dict(samples[index], available=True, thread_id=200,
+                                        thread_birth='133700000000000001')
+    assert sanitized[-1] == dict(available=False, reason='invalid_sample_row')
+
+
+def pending_sample():
+    raw = raw_async()
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=8, serial='7', request='2',
+                           completed_request='1', retry_reason='sampling_projection_not_ready',
+                           attempt_timing=dict(version=1, qpc_frequency=10_000_000,
+                               cold=dict(attempts=4, total_qpc=60, max_qpc=18),
+                               non_cold=dict(attempts=2, total_qpc=16, max_qpc=8)))
+    return raw
+
+
+def test_worker_publication_tally_is_optional_and_numeric_only():
+    raw = pending_sample()
+    expected = dict(version=1, worker_first=21, grants=2, records=3, cold=1, graph_installs=4)
+    raw['sampling']['publication_work'] = dict(expected, private='discard')
+    assert clean(clean(raw))['sampling']['publication_work'] == expected
+    raw['sampling']['publication_work'] = dict(expected, graph_updates=3)
+    assert clean(clean(raw))['sampling']['publication_work'] == dict(expected, graph_updates=3)
+    for invalid in (True, -1, 4.5, 5):
+        raw['sampling']['publication_work']['graph_updates'] = invalid
+        assert clean(raw)['sampling']['publication_work'] == expected
+    for bad in (None, dict(expected, version=True), dict(expected, cold=4), dict(expected, records=-1),
+                dict(expected, grants=False), dict(expected, worker_first=1.5)):
+        raw['sampling']['publication_work'] = bad
+        assert clean(raw)['sampling'] == pending_sample()['sampling']
+
+
+def test_publication_snapshot_cost_tracks_overlap_without_extrapolation():
+    raw = raw_async()
+    lane = raw['lane_metrics'][0]
+    good = dict(count=3, total_qpc=2005, max_qpc=2000, draws=1, draw_qpc=2000)
+    lane['publication_snapshots'] = dict(good, private='discard')
+    assert clean(clean(raw))['lane_metrics'][0]['publication_snapshots'] == good
+    for change in (dict(total_qpc=1), dict(max_qpc=1), dict(draws=4), dict(draws=True), dict(draw_qpc=-1),
+                   dict(draw_qpc=2001), dict(draws=0), dict(draws=3)):
+        lane['publication_snapshots'] = dict(good, **change)
+        assert 'publication_snapshots' not in clean(raw)['lane_metrics'][0]
+
+
+def test_retry_records_worker_attempt_cost_even_without_native_timing_reply(tmp_path):
+    from desktop_audit import DesktopCaptureJournal
+    from capture_cli import json_value
+    p = probe(); records = []
+    p.set_performance_diagnostics(lambda *row: records.append(row), enabled=lambda: True)
+    raw = pending_sample()
+    raw['sampling']['attempt_timing']['cold']['private'] = 'drop'
+    response = dict(retry=True, mark_retry_reason='native_fresh_publication_not_ready',
+                    native_sample_request='2', native_async_capture=raw)
+    p._pipe = SimpleNamespace(request=lambda *_a, **_k: deepcopy(response))
+    p._raw_request('mark', sampling='fresh')
+    (kind, data), = records
+    assert kind == 'native_performance_timing' and data['available'] is False
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=lambda *a, **k: dict(kind='log_header', data=dict(debug_mode=True)),
+                               debug_mode=lambda: True) as journal:
+        journal.write(kind, data)
+    lines = next(tmp_path.glob('wpf-*.jsonl')).read_bytes().splitlines()
+    assert json.loads(lines[-1])['data']['async_capture']['sampling'] == pending_sample()['sampling']
+
+
+@pytest.mark.parametrize('change', [
+    lambda t: t.update(version=True), lambda t: t.update(qpc_frequency=1),
+    lambda t: t.pop('cold'), lambda t: t['cold'].update(attempts=7),
+    lambda t: t['cold'].update(max_qpc=0), lambda t: t['cold'].update(total_qpc=0),
+    lambda t: t['non_cold'].update(attempts=True), lambda t: t['non_cold'].update(max_qpc=2**64),
+])
+def test_rejected_sampling_cost_does_not_replace_valid_queue_observations(change):
+    raw = pending_sample()
+    change(raw['sampling']['attempt_timing'])
+    data = clean(clean(raw))
+    assert data['available'] and data['sampling']['attempts'] == 8
+    assert 'attempt_timing' not in data['sampling']
 
 
 def test_unknown_residency_and_unsampled_age_remain_null():
@@ -474,3 +662,74 @@ def test_sampling_cutoff_summary_distinguishes_waiting_from_ready_without_servin
         broken = deepcopy(raw)
         broken['sampling'].update(change)
         assert clean(broken)['available'] is False
+
+
+def _independent_publication(kind='fresh'):
+    raw = raw_async()
+    raw.update(closed_ticket=14, queue_epoch=2)
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=10, serial='7', request='8',
+        completed_request='8', retry_reason='', kind=kind, cutoff_pending=False, cutoff_ticket=None,
+        cutoff_ready=False, published_checkpoint=dict(kind=kind, ticket='16', request='8',
+            serial='7', mode_epoch=1, queue_epoch=2))
+    return raw
+
+
+@pytest.mark.parametrize('kind', ['fresh', 'confirm'])
+def test_independent_publication_preserves_raw_close_and_survives_later_terminal_wait(kind):
+    raw = _independent_publication(kind)
+    sampling = raw['sampling']
+    sampling['published_checkpoint']['private'] = 'PRIVATE'
+    for current in (kind, 'terminal'):
+        if current == 'terminal':
+            sampling.update(kind='terminal', request='9', serial='9', retry_reason='sampling_terminal_not_current')
+        result = clean(raw)
+        assert result['available'] and clean(result) == result
+        assert result['closed_ticket'] == 14 and result['published_ticket'] == 16
+        assert result['publication_lag_records'] == 2 and result['delivered_event_sequence'] == 8
+        assert result['sampling']['kind'] == current
+        assert result['sampling']['published_checkpoint'] == dict(
+            kind=kind, ticket='16', request='8', serial='7', mode_epoch=1, queue_epoch=2)
+        assert 'PRIVATE' not in repr(result)
+
+
+@pytest.mark.parametrize('change', [
+    lambda x: x.pop('sampling'), lambda x: x['sampling'].pop('published_checkpoint'),
+    lambda x: x['sampling'].update(published_checkpoint=None),
+    lambda x: x['sampling'].update(plan_available=False), lambda x: x['sampling'].update(completed_request='7'),
+    lambda x: x['sampling'].update(kind='terminal'), lambda x: x['sampling'].update(request='6'),
+    lambda x: x.update(publication_ready=False), lambda x: x.update(published_mode_epoch=2),
+    lambda x: x.update(queue_epoch=3), lambda x: x.pop('queue_epoch'),
+    lambda x: x.update(processed_ticket=15, publication_lag_records=0, captured_prefix_lag_records=5),
+    lambda x: x.update(closed_ticket=19),
+])
+def test_unproved_or_mismatched_publication_cannot_relax_raw_close(change):
+    raw = _independent_publication()
+    change(raw)
+    assert clean(raw)['available'] is False
+
+
+@pytest.mark.parametrize('bad', [dict(kind='terminal'), dict(kind='none'), dict(kind='confirm'),
+    dict(ticket='016'), dict(ticket='15'), dict(ticket=16), dict(request='7'), dict(request='0'),
+    dict(serial='0'), dict(serial='8'), dict(serial='7'*30), dict(mode_epoch=True), dict(queue_epoch=1)])
+def test_independent_checkpoint_must_match_publication_not_only_current_request(bad):
+    raw = _independent_publication()
+    raw['sampling']['published_checkpoint'].update(bad)
+    assert clean(raw)['available'] is False
+
+
+@pytest.mark.parametrize('kind', ['fresh', 'confirm'])
+def test_ready_held_point_can_trail_raw_closure_only_for_an_ordinary_pending_sample(kind):
+    raw = raw_async()
+    raw.update(queue_epoch=2, closed_ticket=16)
+    raw['sampling'] = dict(version=1, plan_available=True, attempts=10, serial='7', request='8',
+        completed_request='6', retry_reason='sampling_raw_prefix_open', kind=kind,
+        cutoff_pending=True, cutoff_ticket='18', cutoff_ready=True)
+    result = clean(raw)
+    assert result['available'] and clean(result) == result
+    assert result['sampling']['cutoff_ready'] and result['closed_ticket'] == 16
+    assert result['published_ticket'] == 16 and result['processed_ticket'] == 18
+    for bad in (dict(kind='terminal'), dict(kind='none'), dict(cutoff_ticket='17'),
+                dict(plan_available=False), dict(request='6'), dict(attempts=0)):
+        changed = deepcopy(raw)
+        changed['sampling'].update(bad)
+        assert clean(changed)['available'] is False

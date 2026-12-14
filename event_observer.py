@@ -5,12 +5,14 @@ from dataclasses import dataclass
 import json
 import os
 from hashlib import sha256
+from pathlib import Path
 from threading import Event, Lock
 from types import SimpleNamespace
 
 from connection import VersionStatus
 from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
                          ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail, native_pc_event_source,
+                         native_pc_producer_retry_diagnostic,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
 
@@ -146,6 +148,9 @@ class FridaEventObserver:
     def start(self):
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
+        from native_pc.internal_entry import atomic_support_batch
+        if atomic_support_batch(Path(__file__).resolve().parent) is not None:
+            raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida 或模拟器。')
         diagnostics = self.collector.diagnostics
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
             self.status = ObserverStatus.INCOMPATIBLE
@@ -171,6 +176,15 @@ class FridaEventObserver:
                     source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
             if os.environ.get('ARKDPS_COALESCE_ENEMY_HP') == '0':
                 source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
+            from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main, atomic_nominal_result, atomic_shield_total
+            if atomic_shield_total(Path(__file__).resolve().parent):
+                source = 'globalThis.arkdpsAtomicShieldTotal = true;\n' + source
+            if atomic_nominal_result(Path(__file__).resolve().parent):
+                source = 'globalThis.arkdpsAtomicNominalResult = true;\n' + source
+            if atomic_hp_main(Path(__file__).resolve().parent):
+                source = 'globalThis.arkdpsAtomicHpMain = true;\n' + source
+            if atomic_ledger_wire(Path(__file__).resolve().parent):
+                source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
             self._probe_source_manifest['submitted_sha256'] = sha256(source.encode('utf-8')).hexdigest()
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
             self.script = self.session.create_script(source)
@@ -431,8 +445,13 @@ class NativePcFridaObserver(FridaEventObserver):
         source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)
         return self._with_autochess_setting(source)
 
-    def _request(self, operation, *, timeout=None, **arguments):
+    def _request(self, operation, *, timeout=None, _timing_failure=None, **arguments):
+        if _timing_failure is not None:
+            _timing_failure['stage'] = 'transport'
         result = super()._request(operation, timeout=timeout, **arguments)
+        if _timing_failure is not None:
+            _timing_failure['stage'] = 'host_binding'
+            _timing_failure.update(native_pc_producer_retry_diagnostic(operation, result) or {})
         return self.binding.bind(operation, result)
 
     def remember_verified_mark(self, sample, mark):

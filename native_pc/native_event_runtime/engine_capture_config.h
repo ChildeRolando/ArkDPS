@@ -77,6 +77,7 @@ public:
             compiled.field_stage[i]=role=="clock_open" ? 1 : role=="clock_close" ? 2 : 0;
             field.role=intern_role(role);
         }
+        compiled.prepare_ordinary_layout();
         if(compiled.hp_profile&&!compiled.observation_specs.empty()) {
             unsigned fields=0;for(unsigned i=0;i<compiled.plan->field_count;++i)fields+=compiled.plan->fields[i].phase!=Phase::checkpoint;
             if(fields!=compiled.observation_specs.size())throw std::runtime_error("partial HP observation metadata");
@@ -106,29 +107,40 @@ public:
     }
     // All graph reads are raw all-player reads. Desired mode is applied by the
     // one shared JS reducer, never by pruning native read evidence.
-    void publish(const nlohmann::json& graph, bool publication) {
+    void publish(const nlohmann::json& input, bool publication) {
+        // Null slots refer only to complete, unchanged blocks of the exact
+        // installed revision. The normal compiler still owns every new field.
+        const bool update=input.contains("reuse_revision");
+        nlohmann::json changes;
+        unsigned guard_count=0;
+        if(update) {
+            guard_count=plan_uint(input.at("guard_count"),cold_guard_base-publication_guard_base);
+            if(!publication || !input.at("available").get<bool>() || !input.at("chunks").is_array()
+                    || input.at("chunks").size()!=(guard_count+publication_width-1)/publication_width)
+                throw std::runtime_error("invalid incremental publication");
+            changes=input;
+            auto& chunks=changes.at("chunks");
+            chunks.erase(std::remove_if(chunks.begin(),chunks.end(),[](const auto& part){return part.is_null();}),chunks.end());
+            if(chunks.empty()||chunks.size()==input.at("chunks").size())
+                throw std::runtime_error("incremental publication needs both old and new chunks");
+        }
+        const auto& graph=update?changes:input;
         if (!graph.is_object() || plan_uint(graph.at("version"),1)!=1 || graph.at("raw_collection")!="all")
             throw std::runtime_error("native capture graph lacks all-player provenance");
         auto next=std::make_shared<CaptureGraph>();
         next->revision=plan_uint(graph.at("revision"),9007199254740991ULL);
         next->mode_epoch=plan_uint(graph.at("mode_epoch"),capture_mode_slots-1);
         if (!next->revision) throw std::runtime_error("invalid capture graph revision");
+        const auto* previous=pin(next->mode_epoch);
+        if(update) {
+            const auto base=plan_uint(input.at("reuse_revision"),9007199254740991ULL);
+            if(!previous||!previous->publication||previous->publication->revision!=base||base>=next->revision)
+                throw std::runtime_error("stale publication update");
+        }
         next->available=graph.at("available").get<bool>();
         if (next->available) {
             next->code=compile_graph(graph,publication);
-            for(unsigned i=0;i<next->code->plan->field_count;++i) {
-                if(i%32==0)next->read_chunks.emplace_back();
-                const auto& field=next->code->plan->fields[i];
-                if(field.root!=Root::absolute || (field.kind!=Kind::bytes&&field.kind!=Kind::utf16)
-                    || (field.kind==Kind::bytes&&(!field.bytes||field.bytes>128)))
-                    {next->read_chunks.clear();break;}
-                OwnedReadField op;op.role_id=field.role;op.selector=-2;op.expected_field_id=field.id;op.tier=1;
-                op.absolute_root=true;op.absolute=field.absolute_address;op.depth=field.depth;
-                op.path=field.pointer_offsets;op.offset=field.offset;op.bytes=field.bytes;
-                op.kind=field.kind==Kind::utf16?1:0;op.max_units=field.max_units;
-                op.current_checkpoint=true;
-                auto& chunk=next->read_chunks.back();chunk.tiers=1;chunk.fields.push_back(std::move(op));
-            }
+            build_read_chunks(*next);
         }
         if(next->available&&!next->read_chunks.empty()) {
             nlohmann::json original=nlohmann::json::array();
@@ -207,7 +219,7 @@ public:
                     throw std::runtime_error("scope graph bracket is not contiguous");
             }
         }
-        const auto* previous=pin(next->mode_epoch);
+        if(update)merge_publication(input.at("chunks"),guard_count,*previous->publication,*next);
         auto config=std::make_unique<CaptureConfiguration>();
         config->id=++serial_; config->mode_epoch=next->mode_epoch;
         if (previous) { config->scope=previous->scope; config->publication=previous->publication; }
@@ -267,6 +279,78 @@ public:
     }
     std::vector<std::string> roles;
 private:
+    static constexpr unsigned publication_width=60;
+    static void build_read_chunks(CaptureGraph& graph) {
+        graph.read_chunks.clear();
+        for(unsigned i=0;i<graph.code->plan->field_count;++i) {
+            if(i%32==0)graph.read_chunks.emplace_back();
+            const auto& field=graph.code->plan->fields[i];
+            if(field.root!=Root::absolute || (field.kind!=Kind::bytes&&field.kind!=Kind::utf16)
+                || (field.kind==Kind::bytes&&(!field.bytes||field.bytes>128)))
+                {graph.read_chunks.clear();break;}
+            OwnedReadField op;op.role_id=field.role;op.selector=-2;op.expected_field_id=field.id;op.tier=1;
+            op.absolute_root=true;op.absolute=field.absolute_address;op.depth=field.depth;
+            op.path=field.pointer_offsets;op.offset=field.offset;op.bytes=field.bytes;
+            op.kind=field.kind==Kind::utf16?1:0;op.max_units=field.max_units;
+            op.current_checkpoint=true;
+            auto& chunk=graph.read_chunks.back();chunk.tiers=1;chunk.fields.push_back(std::move(op));
+        }
+    }
+    // Only the canonical publication compiler emits blocks of <=60 opening
+    // guards followed by their closing guards. Reconstruct ALL reads and checks
+    // into a new owner. No pointer to retired plans, no carried-over observation.
+    void merge_publication(const nlohmann::json& chunks,unsigned guard_count,const CaptureGraph& prior,CaptureGraph& next) {
+        constexpr unsigned width=publication_width;
+        const auto supported=[](const CaptureGraph& graph) {
+            return graph.available && graph.code && graph.check_ready && graph.primitive_ready
+                && graph.code->plan->field_count==graph.check_program.fields.size();
+        };
+        if(!supported(prior)||!supported(next))throw std::runtime_error("unsupported publication update");
+        auto joined=std::make_unique<CompiledPlan>();
+        joined->hook_address=next.code->hook_address;
+        auto& plan=*joined->plan;
+        plan.max_bytes=max_bytes;plan.max_reads=max_reads;
+        OwnedReadProgram checks;checks.tiers=1;
+        unsigned fresh=0;
+        for(unsigned block=0;block<chunks.size();++block) {
+            const auto& chunk=chunks.at(block);
+            const bool reused=chunk.is_null();
+            const auto& source=reused?prior:next;
+            const auto& code=*source.code->plan;
+            const unsigned begin=reused?block*2*width:fresh;
+            if(begin>=code.field_count)throw std::runtime_error("missing publication update block");
+            const unsigned size=reused?std::min<unsigned>(2*width,code.field_count-begin):chunk.at("fields").size();
+            if(size!=2*std::min<unsigned>(width,guard_count-block*width)||size>code.field_count-begin)
+                throw std::runtime_error("invalid publication update extent");
+            if(!reused)fresh+=size;
+            for(unsigned i=0;i<size;++i) {
+                const unsigned input=begin+i,slot=i%(size/2),guard=block*width+slot;
+                const bool open=i<size/2;
+                auto field=code.fields[input];
+                auto op=source.check_program.fields[input];
+                const auto& role=roles.at(field.role-1);
+                if(role!=(open?"publication.open.":"publication.close.")+std::to_string(guard)
+                        ||field.phase!=Phase::checkpoint||field.root!=Root::absolute||field.depth||field.offset
+                        ||!field.required||field.guard!=(open?Guard::before:Guard::after)
+                        ||field.guard_id!=publication_guard_base+begin/2+slot||op.project)
+                    throw std::runtime_error("invalid publication update guard");
+                field.id=publication_field_base+plan.field_count;
+                field.role=plan.field_count+1;
+                field.guard_id=publication_guard_base+guard;
+                op.expected_field_id=field.id;
+                plan.fields[plan.field_count++]=field;
+                joined->roles.push_back(role);
+                checks.fields.push_back(std::move(op));
+            }
+        }
+        if(fresh!=next.code->plan->field_count||validate_plan(plan)!=Error::ok)
+            throw std::runtime_error("invalid combined publication plan");
+        intern(*joined);
+        checks.typed_layout="v1|"+std::to_string(plan.field_count);
+        next.code=std::move(joined);
+        next.check_program=std::move(checks);
+        build_read_chunks(next);
+    }
     std::unique_ptr<CompiledPlan> compile_graph(const nlohmann::json& graph,bool publication) {
         using Json=nlohmann::json;
         Json fields=Json::array();

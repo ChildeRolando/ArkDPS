@@ -12,6 +12,7 @@ from event_capture import CaptureRetry
 from native_pc.event_source import PcEventSource
 from native_pc.internal_capture import ROOTS
 from native_pc.live_event_producer import CooperativeEventWriter
+from native_pc.probe_native_pc_battle import NativePcBattleProbe
 from native_pc_collector import NativePcCollector
 from test_event_probe_parity import declared_quality
 from test_internal_capture import ROOT, native_host
@@ -25,10 +26,13 @@ BUILD = 'win-x64:owned-cooperative-snapshot'
 class OwnedSnapshotProcess:
     build = {'source_build': BUILD, 'known_build': True}
     battle_identity = tuple(int(value, 16) for value in ROOTS.values())
+    battle_serial_for = NativePcBattleProbe.battle_serial_for
 
     def __init__(self, pid):
         self.pid = pid
         self.process_instance = pid, 1000 + pid
+        self._identity = self._stage_id = self._last_clock = None
+        self._serial = 0
         self.report = None
 
     def process_alive(self):
@@ -37,16 +41,28 @@ class OwnedSnapshotProcess:
     def observer_boot_ready(self):
         return True
 
-    def battle_serial_for(self, identity, frame, raw_time, stage):
-        return 1
-
     def advance(self, frame, damage, healing=0, *, state=2):
         self.report = sample(frame, damage, state=state)
         self.report['sample']['total_heal'] = healing
         self.report['sample']['actor_rows'][0]['healing'] = healing
 
     def sample(self, *, extra_reader, idle_reader=None):
-        return deepcopy(self.report)
+        report = deepcopy(self.report)
+        if report['status'] != 'sample_available':
+            self._identity = self._last_clock = None
+            return report
+        # Only an independent snapshot advances the sampler's clock and serial.
+        raw = report['sample']
+        frame, fixed, stage = raw['frame'], int(raw['game_time'] * (1 << 32)), raw['stage_id']
+        self._serial = self.battle_serial_for(self.battle_identity, frame, fixed, stage)
+        self._identity, self._stage_id, self._last_clock = self.battle_identity, stage, (frame, fixed)
+        raw['battle_serial'] = self._serial
+        stamp = dict(native_identity=deepcopy(ROOTS), frame=frame, native_fixed_time=str(fixed), stage_id=stage)
+        raw['native_window_guard'] = dict(
+            version=1, source='native_pc_guarded_read', source_build=BUILD, battle_serial=self._serial,
+            process_instance_before=list(self.process_instance), process_instance_after=list(self.process_instance),
+            before=stamp, after=deepcopy(stamp))
+        return report
 
     def close(self):
         self.report = None
@@ -214,9 +230,35 @@ def test_cooperative_wrong_stage_cannot_create_the_first_baseline(native_host, t
         current = session.read()
         assert current['battle_metadata']['stage_id'] == STAGE
         assert current['event_status'] == 'gap' and current['event_watermark'] is None
+        assert 'different or unverified stage' in current['event_error']
         row = current['statistics']['rows'][OPERATOR]
         assert row['damage'] == 25 and row['healing'] == 4
         assert row['effective_damage'] is None and row['shield_absorbed'] is None
+
+
+def test_cooperative_feed_cannot_replace_missing_snapshot_birth(native_host, tmp_path, monkeypatch):
+    feed = tmp_path / 'producer.jsonl'
+    process = OwnedSnapshotProcess(123)
+    process.advance(0, 0)
+    publish_header(feed, process)
+    publish_frame(feed, process, 0, 0)
+    sample_snapshot = process.sample
+
+    def missing_birth(**kwargs):
+        report = sample_snapshot(**kwargs)
+        del report['sample']['native_window_guard']['process_instance_after']
+        return report
+
+    with connected_session(feed, process, BattleHistory(tmp_path / 'history')) as (session, observations):
+        with monkeypatch.context() as patch:
+            patch.setattr(process, 'sample', missing_birth)
+            with pytest.raises(CaptureRetry, match='原始采样守卫'):
+                session.read()
+            assert session.runtime.display_sample() is None
+            assert observations[-1].kind == 'gap'
+        recovered = session.read()
+        assert recovered['event_status'] == 'recording'
+        assert recovered['event_watermark'] == dict(sequence=0, frame=0, game_time=0)
 
 
 def test_cooperative_feed_that_cannot_match_a_frame_returns_to_counters(native_host, tmp_path, monkeypatch):

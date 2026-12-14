@@ -5,12 +5,83 @@ monotonic sequence shared by all emitted events and watermarks. A watermark is
 valid only after all events through its sequence have been delivered. This
 receiver cannot establish those producer guarantees by itself.
 """
+from collections.abc import Mapping
 from copy import deepcopy
 from math import isfinite
 
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
+from atomic_components import ComponentResolution
+from atomic_hp import atomic_settlement_resolutions
 from event_probe import BarrierBusy, StreamGap, contract_for
+
+
+_RECORD_SCALARS = frozenset((str, int, float, bool, type(None)))
+
+
+def copy_event_record(record, memo=None):
+    """Detach the replay receipt. Most wire fields are immutable JSON scalars."""
+    return _copy_record_value(record, {} if memo is None else memo)
+
+
+def _copy_record_value(value, memo):
+    if type(value) is not dict:
+        return deepcopy(value, memo)
+    identity = id(value)
+    if identity in memo:
+        return memo[identity]
+    result = {}
+    memo[identity] = result
+    for key, item in value.items():
+        if type(key) is not str:
+            key = deepcopy(key, memo)
+        result[key] = item if type(item) in _RECORD_SCALARS else _copy_record_value(item, memo)
+    return result
+
+
+class EventReceipts(Mapping):
+    """An append-only index of privately owned replay proofs.
+
+    Capture and multiplayer each detach incoming records once. A staged tail
+    owns a separate index, but can share the sealed payloads. Public lookups
+    return independent values. Internal validators borrow the raw dict only
+    for equality checks and must never give those values to a reducer.
+    """
+
+    def __init__(self):
+        self._records = {}
+
+    def __len__(self):
+        return len(self._records)
+
+    def __iter__(self):
+        return iter(self._records)
+
+    def __contains__(self, sequence):
+        return sequence in self._records
+
+    def __getitem__(self, sequence):
+        return copy_event_record(self._records[sequence])
+
+    def __deepcopy__(self, memo):
+        result = EventReceipts()
+        memo[id(self)] = result
+        result._records = self._records.copy()
+        return result
+
+    def _append_owned(self, sequence, payload):
+        """Transfer an already detached payload. Every retained alias is read-only."""
+        if sequence in self._records:
+            raise StreamGap('event receipt already accepted')
+        self._records[sequence] = payload
+
+    def matches(self, sequence, payload):
+        return sequence in self._records and self._records[sequence] == payload
+
+    def resolve_settlements(self, events, version, capability, **bounds):
+        # The HP preflight compares nested literal types, not Python equality.
+        return atomic_settlement_resolutions(events, version, capability,
+                                             receipts=self._records, **bounds)
 
 
 def validate_event_binding(sample, *payloads):
@@ -82,7 +153,7 @@ class EventStream:
         self.sequence = baseline_sequence
         self.frame = baseline_frame
         self.game_time = statistics.now
-        self.received = {}
+        self.received = EventReceipts()
         # The scoped multiplayer receiver already detached each raw record
         # from the transport. Its private receipt stores only read that copy.
         self._retain_owned_replay_records = retain_owned_replay_records
@@ -106,12 +177,12 @@ class EventStream:
         raise StreamGap(message)
 
     def _record_receipt(self, sequence, frame, game_time, payload, replay_record):
+        if replay_record is None or not self._retain_owned_replay_records:
+            payload = copy_event_record(payload)
+        self.received._append_owned(sequence, payload)
         self.sequence = sequence
         self.frame = frame
         self.game_time = game_time
-        if replay_record is not None and not self._retain_owned_replay_records:
-            payload = deepcopy(replay_record)
-        self.received[sequence] = payload
 
     def _observe_unresolved_source(self, source, source_keys, kind, amount, target_instance, *, damage_type):
         for key in source_keys or (source,):
@@ -122,7 +193,7 @@ class EventStream:
         for key in source_keys or (source,):
             self.statistics.mark_settlement_skill_unassigned(key, method, reason)
 
-    def accept(self, verified_skill_end_owner=None, unresolved_source_keys=(), skip_scope=False, world_only=False, verified_body_source=False, /, *, session, sequence, frame,
+    def accept(self, verified_skill_end_owner=None, unresolved_source_keys=(), skip_scope=False, world_only=False, verified_body_source=False, hp_evidence=None, damage_components=None, /, *, session, sequence, frame,
                game_time, source, kind, amount,
                target=None, real_delta=None, hp_before=None, hp_after=None,
                killed=None, target_type=None, damage_type=None,
@@ -152,7 +223,7 @@ class EventStream:
         if session != self.session or not self._nonnegative_int(sequence):
             self._fail('session or sequence is invalid')
         if sequence <= self.sequence:
-            if sequence in self.received and self.received[sequence] == payload:
+            if self.received.matches(sequence, payload):
                 return
             self._fail('event replay conflicts or precedes baseline')
         if sequence != self.sequence + 1:
@@ -168,6 +239,24 @@ class EventStream:
             self._fail('invalid world reducer decision')
         if type(verified_body_source) is not bool:
             self._fail('invalid consumer body-source decision')
+        if hp_evidence is not None and (type(hp_evidence) is not bool or kind != 'damage_settlement'
+                or type(self.statistics.damage_settlement_version) is not int
+                or self.statistics.damage_settlement_version != 8):
+            self._fail('invalid consumer HP evidence decision')
+        if damage_components is not None and (type(damage_components) is not ComponentResolution
+                or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
+                or self.statistics.atomic_hp_settlement_version not in (4, 5, 6)):
+            self._fail('invalid consumer component decision')
+        if kind == 'atomic_hp_commit':
+            if (type(self.statistics.damage_settlement_version) is not int
+                    or self.statistics.damage_settlement_version != 8 or source is not None
+                    or type(amount) not in (int, float) or amount != 0):
+                self._fail('undeclared atomic HP receipt')
+            # Whole-batch reference/arithmetic validation precedes reduction.
+            # The control record advances the raw receipt only, never a hit,
+            # skill transition, amount, or a second deployment observation.
+            self._record_receipt(sequence, frame, game_time, payload, replay_record)
+            return
         if skip_scope:
             # This record belongs to another native phase/round, or its scope
             # cannot be proved. Consume its protocol receipt without letting
@@ -257,7 +346,7 @@ class EventStream:
                     game_time, state, owner, actor, source, target, target_uid, target_instance, amount, shield_absorbed,
                     settlement_complete, damage_type, nominal_amount, mitigation_before, mitigation_after,
                     killed=killed, settled_after_nested_kill=settled_after_nested_kill,
-                    world_only=world_only)
+                    world_only=world_only, hp_evidence=hp_evidence, damage_components=damage_components)
             elif world_only and kind == 'elemental_bar':
                 # The ordinary settlement-bar reducer below owns the witness;
                 # a shared world has no actor engagement or legacy damage row.

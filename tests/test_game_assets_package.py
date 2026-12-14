@@ -133,7 +133,7 @@ def build_owned_package(tmp_path, monkeypatch, candidate, bundled=None, *, produ
         destination.mkdir(parents=True)
         (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
     monkeypatch.setattr(package, 'stage_gadget', gadget)
-    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a: {'owned_stub': True})
+    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a, **kw: {'owned_stub': True})
     notes = package.release_notes
     fixture = ROOT / notes.TEST_INPUT
     monkeypatch.setattr(notes, 'committed_notes', lambda root, version, head, **kw:

@@ -1,7 +1,8 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const text=fs.readFileSync('event_probe_native_pc.js','utf8');
-const context=vm.createContext({});vm.runInContext(text.slice(text.indexOf('function nativeCapturePlan(')),context);
+// The sliced builder retains the production optional source-metadata binding.
+const context=vm.createContext({nativeSourceReferenceMetadata:null});vm.runInContext(text.slice(text.indexOf('function nativeCapturePlan(')),context);
 const meta={clock:{toString:()=> '0x1000'},string_class:'0x2000',skill_offsets:{charSkill:0x100,owner:0x20,data:0x28,prefab:0x10,id:0x18,name:0x20},skill_wait:0x50,attack_type_offset:0x30,classes:{Character:'0x3000'},factory_addresses:['0x7000','0x8000']};
 const names=require('./fixtures/native_capture/hook-names.json');
 for(const name of names){

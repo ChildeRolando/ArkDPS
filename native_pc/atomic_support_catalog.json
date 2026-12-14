@@ -1,0 +1,506 @@
+[
+  {
+    "name": "Chain.effect_animator.625d20",
+    "rva": "0x625d20",
+    "role": "effect_animator",
+    "owner": "Torappu.Battle.EmptyAnimator",
+    "method": "TryIgnoreEffect",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.effect.655970",
+    "rva": "0x655970",
+    "role": "effect",
+    "owner": "Torappu.Battle.BattleController",
+    "method": "CreateEffect",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.effect_direction.655af0",
+    "rva": "0x655af0",
+    "role": "effect_direction",
+    "owner": "Torappu.Battle.BattleController",
+    "method": "CreateEffect",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.controller_context.678570",
+    "rva": "0x678570",
+    "role": "controller_context",
+    "owner": "Torappu.Battle.BattleController",
+    "method": "get_context",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.attribute_remove.684700",
+    "rva": "0x684700",
+    "role": "attribute_remove",
+    "owner": "Torappu.Battle.Attributes",
+    "method": "RemoveModifier",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.effect_animator.6968c0",
+    "rva": "0x6968c0",
+    "role": "effect_animator",
+    "owner": "Torappu.Battle.UnitAnimator",
+    "method": "TryIgnoreEffect",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.mark_clear_derived.6c0390",
+    "rva": "0x6c0390",
+    "role": "mark_clear_derived",
+    "owner": "Torappu.Battle.Buff",
+    "method": "ClearDerivedBuffsIfNot",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_mark.6c18f0",
+    "rva": "0x6c18f0",
+    "role": "buff_mark",
+    "owner": "Torappu.Battle.Buff",
+    "method": "MarkFinish",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.block_buff.6c3980",
+    "rva": "0x6c3980",
+    "role": "block_buff",
+    "owner": "Torappu.Battle.Buff",
+    "method": "OnBlockDamage",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_finish.6c4a00",
+    "rva": "0x6c4a00",
+    "role": "buff_finish",
+    "owner": "Torappu.Battle.Buff",
+    "method": "OnFinish",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_valid.6cc4c0",
+    "rva": "0x6cc4c0",
+    "role": "buff_valid",
+    "owner": "Torappu.Battle.Buff",
+    "method": "_IsActionValid",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_core.6cddb0",
+    "rva": "0x6cddb0",
+    "role": "buff_core",
+    "owner": "Torappu.Battle.Buff",
+    "method": "_RunActionsCore",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_actions.6ce230",
+    "rva": "0x6ce230",
+    "role": "buff_actions",
+    "owner": "Torappu.Battle.Buff",
+    "method": "_RunActions",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_update_enabled.6cec30",
+    "rva": "0x6cec30",
+    "role": "buff_update_enabled",
+    "owner": "Torappu.Battle.Buff",
+    "method": "_UpdateIsEnabledIfNotFinished",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.abnormal_combo_immune.6cf620",
+    "rva": "0x6cf620",
+    "role": "abnormal_combo_immune",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_abnormalComboImmuneMask",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.abnormal_combo.6cf6a0",
+    "rva": "0x6cf6a0",
+    "role": "abnormal_combo",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_abnormalComboMask",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.abnormal_flag.6cf720",
+    "rva": "0x6cf720",
+    "role": "abnormal_flag",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_abnormalFlagMask",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.abnormal_immune.6cf7a0",
+    "rva": "0x6cf7a0",
+    "role": "abnormal_immune",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_abnormalImmuneMask",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.attribute_mask.6cf8a0",
+    "rva": "0x6cf8a0",
+    "role": "attribute_mask",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_attributeMask",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_context.6cfa20",
+    "rva": "0x6cfa20",
+    "role": "buff_context",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_context",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_uid.6cfdc0",
+    "rva": "0x6cfdc0",
+    "role": "buff_uid",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_instanceUid",
+    "policy": "local",
+    "scope_policy": "receiver_only"
+  },
+  {
+    "name": "Chain.buff_is_enabled.6cfe30",
+    "rva": "0x6cfe30",
+    "role": "buff_is_enabled",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_isEnabled",
+    "policy": "local",
+    "scope_policy": "receiver_only"
+  },
+  {
+    "name": "Chain.buff_finished_or_disabled.6cfeb0",
+    "rva": "0x6cfeb0",
+    "role": "buff_finished_or_disabled",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_isFinishedOrDisabled",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.buff_is_finished.6cff40",
+    "rva": "0x6cff40",
+    "role": "buff_is_finished",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_isFinished",
+    "policy": "local",
+    "scope_policy": "receiver_only"
+  },
+  {
+    "name": "Chain.buff_owner.6d0430",
+    "rva": "0x6d0430",
+    "role": "buff_owner",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_owner",
+    "policy": "local",
+    "scope_policy": "receiver_only"
+  },
+  {
+    "name": "Chain.buff_source.6d08c0",
+    "rva": "0x6d08c0",
+    "role": "buff_source",
+    "owner": "Torappu.Battle.Buff",
+    "method": "get_source",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.block_container.6e1870",
+    "rva": "0x6e1870",
+    "role": "block_container",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "OnBlockDamage",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.container_valid.6f1400",
+    "rva": "0x6f1400",
+    "role": "container_valid",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "_CheckBuffsActionValid",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.container_check_finished.6f1610",
+    "rva": "0x6f1610",
+    "role": "container_check_finished",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "_CheckFinishedBuffs",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.container_remove_finished.6f2940",
+    "rva": "0x6f2940",
+    "role": "container_remove_finished",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "_FinishAndRemoveBuff",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.container_finish.6f2a30",
+    "rva": "0x6f2a30",
+    "role": "container_finish",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "_FinishBuff",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.container_context.6f2e80",
+    "rva": "0x6f2e80",
+    "role": "container_context",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "get_context",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.container_owner.6f2f00",
+    "rva": "0x6f2f00",
+    "role": "container_owner",
+    "owner": "Torappu.Battle.Buff.BuffContainer",
+    "method": "get_owner",
+    "policy": "local",
+    "scope_policy": "receiver_only"
+  },
+  {
+    "name": "Chain.context_dispose.706030",
+    "rva": "0x706030",
+    "role": "context_dispose",
+    "owner": "Torappu.Battle.Context.ChangeGuard",
+    "method": "Dispose",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_set_buff.706720",
+    "rva": "0x706720",
+    "role": "context_set_buff",
+    "owner": "Torappu.Battle.Context.ChangeGuard",
+    "method": "set_buff",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_modifier.7068d0",
+    "rva": "0x7068d0",
+    "role": "context_modifier",
+    "owner": "Torappu.Battle.Context.ChangeGuard",
+    "method": "set_modifier",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_set_source.706a80",
+    "rva": "0x706a80",
+    "role": "context_set_source",
+    "owner": "Torappu.Battle.Context.ChangeGuard",
+    "method": "set_source",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_set_target.706b10",
+    "rva": "0x706b10",
+    "role": "context_set_target",
+    "owner": "Torappu.Battle.Context.ChangeGuard",
+    "method": "set_target",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_set_tile.706ba0",
+    "rva": "0x706ba0",
+    "role": "context_set_tile",
+    "owner": "Torappu.Battle.Context.ChangeGuard",
+    "method": "set_tile",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_begin.708f80",
+    "rva": "0x708f80",
+    "role": "context_begin",
+    "owner": "Torappu.Battle.Context",
+    "method": "BeginChangeGard",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.context_snapshot.709130",
+    "rva": "0x709130",
+    "role": "context_snapshot",
+    "owner": "Torappu.Battle.Context",
+    "method": "TakeSnapshot",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.block_notify.73b470",
+    "rva": "0x73b470",
+    "role": "block_notify",
+    "owner": "Torappu.Battle.Entity",
+    "method": "OnBlockDamage",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.target_alive.745360",
+    "rva": "0x745360",
+    "role": "target_alive",
+    "owner": "Torappu.Battle.Entity",
+    "method": "get_alive",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.target_attributes.7457d0",
+    "rva": "0x7457d0",
+    "role": "target_attributes",
+    "owner": "Torappu.Battle.Entity",
+    "method": "get_attributes",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.effect_ignore.af06c0",
+    "rva": "0xaf06c0",
+    "role": "effect_ignore",
+    "owner": "Torappu.Battle.Enemy",
+    "method": "TryIgnoreEffect",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.target_root_tile.afa320",
+    "rva": "0xafa320",
+    "role": "target_root_tile",
+    "owner": "Torappu.Battle.Enemy",
+    "method": "get_rootTile",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.effect_ignore.b4a040",
+    "rva": "0xb4a040",
+    "role": "effect_ignore",
+    "owner": "Torappu.Battle.Unit",
+    "method": "TryIgnoreEffect",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.unknown_action_execute.10fdeb0",
+    "rva": "0x10fdeb0",
+    "role": "unknown_action_execute",
+    "owner": "Torappu.Battle.Action.Nodes.CreateBuff",
+    "method": "Execute",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.finish_execute.10fecc0",
+    "rva": "0x10fecc0",
+    "role": "finish_execute",
+    "owner": "Torappu.Battle.Action.Nodes.FinishBuff",
+    "method": "Execute",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.state_running.26a3010",
+    "rva": "0x26a3010",
+    "role": "state_running",
+    "owner": "Torappu.StateMachine",
+    "method": "get_isRunning",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.forward_dispose.4bef240",
+    "rva": "0x4bef240",
+    "role": "forward_dispose",
+    "owner": "Torappu.DoubleBufferedList`1.ForwardEnumerator",
+    "method": "Dispose",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.forward_move_next.4bef3e0",
+    "rva": "0x4bef3e0",
+    "role": "forward_move_next",
+    "owner": "Torappu.DoubleBufferedList`1.ForwardEnumerator",
+    "method": "MoveNext",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.list_get_current.4bef5e0",
+    "rva": "0x4bef5e0",
+    "role": "list_get_current",
+    "owner": "Torappu.DoubleBufferedList`1.ForwardEnumerator",
+    "method": "get_Current",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.state_contains.5b148c0",
+    "rva": "0x5b148c0",
+    "role": "state_contains",
+    "owner": "System.Collections.Generic.Dictionary`2",
+    "method": "ContainsKey",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.list_get_enumerator.5d8a470",
+    "rva": "0x5d8a470",
+    "role": "list_get_enumerator",
+    "owner": "Torappu.DoubleBufferedList`1",
+    "method": "GetEnumerator",
+    "policy": "full",
+    "scope_policy": "full"
+  },
+  {
+    "name": "Chain.list_forward_dispose.5d8b720",
+    "rva": "0x5d8b720",
+    "role": "list_forward_dispose",
+    "owner": "Torappu.DoubleBufferedList`1",
+    "method": "_ForwardEnumeratorOnDispose",
+    "policy": "full",
+    "scope_policy": "full"
+  }
+]

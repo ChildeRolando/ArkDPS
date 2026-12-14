@@ -108,6 +108,15 @@ public:
         }
         return {Error::ok, count, 0, Error::missing_plan_field};
     }
+    PointInfo group_info(std::uint16_t role,std::uint32_t checkpoint) const noexcept {
+        if(failure_!=Error::ok)return {failure_,0,0,failure_};
+        const auto* point=lookup_point(role,checkpoint);
+        if(!point)return {Error::ok,0,0,Error::missing_plan_field};
+        Error status=Error::ok;
+        for(unsigned i=point->field_begin;i<point->field_end;++i)
+            if(const auto field=field_at(field_order_[i]);field.error!=Error::ok){status=field.error;break;}
+        return {Error::ok,static_cast<std::uint16_t>(point->field_end-point->field_begin),0,status};
+    }
     bool field_present(std::uint16_t role,std::uint32_t checkpoint,std::uint16_t id) const noexcept {
         if(failure_!=Error::ok)return false;
         const auto* point=lookup_point(role,checkpoint);if(!point)return false;

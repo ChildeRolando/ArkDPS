@@ -1,6 +1,7 @@
 """A valid new-scope batch cannot choose which accepted records to skip."""
 from copy import deepcopy
 from dataclasses import asdict
+import json
 
 import pytest
 
@@ -38,3 +39,12 @@ def test_partial_prefix_cannot_move_its_start_past_the_host_accepted_cursor(monk
     assert source.runtime.sessions.adapter.event_stream.sequence == accepted
     assert max(source.commits) == accepted and source.queue == retained
     assert not source.runtime.sessions.pop_archives()
+
+    # On disk before rc.59, a current-only prefix had no previous owner.
+    # The same consumer can still admit its 75 + 25 after rejecting a bad cursor.
+    legacy = json.loads(json.dumps(asdict(observation), default=sorted))
+    tx = legacy['events']['partial_scope_prefix']
+    assert tx['version'] == 1 and 'previous' not in tx
+    assert source.runtime.sessions.consume(observation_from_json(legacy))
+    assert source.runtime.sessions.adapter.event_stream.sequence == accepted + 2
+    assert source.runtime.sessions.multiplayer.result()['players'][2]['observed_damage'] == 100

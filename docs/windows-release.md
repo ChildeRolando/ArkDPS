@@ -10,6 +10,14 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 便携包的清单位于 `metadata/release.json`。清单记录发行版本、源提交 `head`、载荷文件的逐文件 SHA-256、协议和运行时版本。启用应用内更新的标准包还包含 `update_protocol: 1`。复核时记录源提交、ZIP 摘要、命令、原始日志和截图。
 
+### 开发诊断采集与正式包
+
+定位伤害账本问题的额外内存读取、调用边 trace、首拒副本和 quiet-stop 尾证据由独立 `atomic_diagnostics` 控制，默认关闭，不能由 `atomic_shield_total` 或界面的调试日志开关隐式开启。私有包显式传 `--atomic-diagnostics`，必须同时具有有效 `--dev-label` 和完整护盾开发能力；manifest 与 README 明示诊断模式。正式安装即使继承 `ARKDPS_ATOMIC_DIAGNOSTICS=1` 也拒绝启动该诊断路径。
+
+正式构建不得启用 `--atomic-diagnostics`。未来将账本业务能力转为公开默认时，仍须保留这一独立隔离：无 `trace.*` 原生字段、无额外诊断 observer、无轨迹构造及首拒/停机导出。入账必需的 support、身份、边界与拒绝检查不能作为诊断一起关闭。`tests/test_atomic_diagnostics_activation.py` 检查打包和运行入口，`tests/test_atomic_diagnostics_isolation.py` 从真实生成计划及业务回调检查关闭后的事件与金额等价；私有性能修复包默认也不传诊断参数。
+
+既有轻量故障状态、队列压力及独立 FPS 监测保持原有策略；性能计时开关不会随新诊断开关联动。离线微基准、DLL 自有进程测试和打包 smoke 均不代表游戏 FPS 已通过。
+
 ## 下载与更新
 
 适配环境、解压与启动步骤见 [README](../README.md#下载与启动)。可用 `Get-FileHash <zip> -Algorithm SHA256` 对比随包发布的 `.zip.sha256` 文件。验证未发布的候选时，从对应提交的 CI 运行下载 `windows-wpf-candidate-<sha>`。
@@ -238,7 +246,7 @@ rc.48 只免除安装前新夹具窗口；新版仍须输出实际离线窗口�
 
 `windows-wpf-candidate-<sha>` 中的 `ci-recovery-validation/<suite>/results.json` 记录相同的包摘要、DLL 摘要、候选提交和各用例的退出码。回执对应隔离进程。实机验收保留候选目录，用同一游戏进程连续执行两局和长暂停，核对下一局首批事件、实时统计与战绩。
 
-非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。VM在单消费者worker最多每10秒采样一次，不强制GC。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
+非调试运行也记录低频 `native_source_diagnostics`。同一来源按PID/出生时间和当前queue epoch识别；`vm_memory`、`retained_state`另保留实际测量时的sample ID与queue epoch，不能把旧缓存值当作换代后新测量。开放采集前可以获取一次完整堆基准。采集期间每 10 秒至多更新一次分配器用量和业务留存计数，遇到积压会推迟。此时 `vm_memory.available=false`、`allocator_only=true` 表示只测得分配器用量和限额，对象数等未测项省略。内存保护使用独立采样。新日志分段在头部后保留最近一份已验证诊断和恢复累计计数，较早片段轮转后仍能判断是否恢复过。
 
 记录的 `utc` 是宿主发布诊断的时间，VM的实际采样时刻仍为 `sampled_at_qpc/qpc_frequency`。最近原生/管道失败摘要各自保留首次观测的epoch和UTC；重复发布不刷新原故障归属，换代后的checkpoint也不能把旧首因冒充新世代故障。
 

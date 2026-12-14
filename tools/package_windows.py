@@ -30,7 +30,7 @@ import release_notes
 from game_assets import MANIFESTS, read_snapshot
 from game_assets_update import stage_game_assets
 from windows_manifest import verify_executable_manifest
-DEFAULT_VERSION = '1.0.0-rc.58'
+DEFAULT_VERSION = '1.0.0-rc.61'
 UPDATE_PROTOCOL = 1
 PACKAGE_DIRECTORIES = {'collector', 'python', 'metadata', 'licenses'}
 ExecutableName = 'ArkDPS.Desktop.exe'
@@ -57,8 +57,8 @@ SHARED_EXTRA = {'licenses/' + FRIDA_SERVER_LICENSE_NAME}
 # WPF client renders every surface itself.
 TK_MARKERS = ('tkinter', '_tkinter', '/tcl', 'tcl/', 'tk8.', 'tcl8.', 'tk86t', 'tcl86t')
 BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', 'battle_share.py', 'boss_catalog.py',
-           'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py',
-           'deployment_lifecycle.py',
+           'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py', 'atomic_hp.py', 'atomic_components.py',
+           'deployment_lifecycle.py', 'terminal_counters.py',
            'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_observer.py', 'event_probe.py', 'event_stream.py',
            'frida_provision.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
            'character_catalog.py', 'enemy_telemetry.py', 'game_assets.py', 'layout_store.py', 'metrics.py', 'panel_model.py',
@@ -112,7 +112,7 @@ def assert_no_tk_files(names):
 
 
 def archive_name(version, with_events, *, internal_backend=False, with_native_events=False,
-                 with_native_hooks=False):
+                 with_native_hooks=False, dev_label=None):
     if with_native_hooks:
         suffix = '-native-hooks-startup-test'
     elif internal_backend:
@@ -121,7 +121,10 @@ def archive_name(version, with_events, *, internal_backend=False, with_native_ev
         suffix = '-native-events'
     else:
         suffix = '' if with_events else '-snapshot'
-    return f'ArkDPS-{version}-win-x64{suffix}.zip'
+    # A development build never consumes an rc number: its archive carries an
+    # explicit dev label instead, so it cannot be mistaken for a release.
+    tag = version if dev_label is None else f'{version}-dev.{dev_label}'
+    return f'ArkDPS-{tag}-win-x64{suffix}.zip'
 
 
 def update_archive_name(full_archive_name):
@@ -338,15 +341,32 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
                 desktop_started=False, performance_verified=False, autochess_handoff_verified=False)
 
 
-def verify_native_hooks_release(bundle, inputs, environment):
+def verify_native_hooks_release(bundle, inputs, environment, *, expected_atomic=False, expected_atomic_hp_main=False,
+                                expected_atomic_nominal_result=False, expected_atomic_shield_total=False,
+                                expected_atomic_diagnostics=False, expected_atomic_support_batch=None):
     """Validate both shipped backends without attaching to a process or starting WPF."""
     python = str(bundle / 'python/python.exe')
     collector = bundle / 'collector'
     script = ('import frida, sys\n'
               'from pathlib import Path\n'
               'from native_pc.native_hook_source import native_hook_binary\n'
+              'from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main\n'
+              'from native_pc.internal_entry import atomic_diagnostics\n'
               'native_hook_binary(Path.cwd() / "collector")\n'
-              'assert "tkinter" not in sys.modules\n')
+              'assert atomic_ledger_wire(Path.cwd() / "collector") is _ATOMIC\n'
+              'assert atomic_hp_main(Path.cwd() / "collector") is _MAIN\n'
+              'assert atomic_diagnostics(Path.cwd() / "collector") is _DIAGNOSTICS\n'
+              'assert "tkinter" not in sys.modules\n').replace('_ATOMIC', repr(expected_atomic)).replace('_MAIN', repr(expected_atomic_hp_main)).replace('_DIAGNOSTICS', repr(expected_atomic_diagnostics))
+    if expected_atomic_nominal_result:
+        script += ('from native_pc.internal_entry import atomic_nominal_result\n'
+                   'assert atomic_nominal_result(Path.cwd() / "collector") is True\n')
+    if expected_atomic_shield_total:
+        script += ('from native_pc.internal_entry import atomic_shield_total\n'
+                   'assert atomic_shield_total(Path.cwd() / "collector") is True\n')
+    if expected_atomic_support_batch is not None:
+        script += ('from native_pc.internal_entry import atomic_support_batch\n'
+                   'assert atomic_support_batch(Path.cwd() / "collector") == '
+                   + repr(expected_atomic_support_batch) + '\n')
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
                    check=True, capture_output=True, encoding='utf-8', timeout=30)
     commands = ('hello', 'snapshot', 'quit')
@@ -368,10 +388,20 @@ def verify_native_hooks_release(bundle, inputs, environment):
         raise RuntimeError('Standard package lost one of its selectable PC event backends')
     if (collector / 'runtime').exists() or (bundle / '.arkdps-update').exists():
         raise RuntimeError('Offline backend check wrote to product state or update storage')
-    return dict(scope='embedded-python-offline-startup-only', imports=True, manifest_validated=True,
+    receipt = dict(scope='embedded-python-offline-startup-only', imports=True, manifest_validated=True,
                 worker_commands=list(commands), frida=FRIDA_VERSION,
                 effective_platform='native_pc', effective_backend='native', game_connected=False,
-                desktop_started=False)
+                desktop_started=False, atomic_ledger_wire=expected_atomic, atomic_hp_main=expected_atomic_hp_main)
+    if expected_atomic_nominal_result:
+        receipt['atomic_nominal_result'] = True
+    if expected_atomic_shield_total:
+        receipt['atomic_shield_total'] = True
+    if expected_atomic_diagnostics:
+        receipt['atomic_diagnostics'] = True
+    if expected_atomic_support_batch is not None:
+        receipt['atomic_support_batch'] = expected_atomic_support_batch
+        receipt['atomic_support_batch_collection_only'] = True
+    return receipt
 
 
 def verify_internal_candidate(bundle, inputs, environment, *, cases=None):
@@ -495,12 +525,45 @@ def verify_cooperative_candidate(bundle, inputs, environment):
                 game_connected=False)
 
 
+DEV_LABEL = re.compile(r'[1-9][0-9]{0,8}')
+
+
 def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=True,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
           with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
-          test_release_notes=False, game_assets_candidate=None):
+          atomic_ledger_wire=False, atomic_hp_main=False, atomic_nominal_result=False, atomic_shield_total=False,
+          atomic_diagnostics=False, atomic_support_batch=None,
+          dev_label=None, test_release_notes=False, game_assets_candidate=None):
     release_notes.version_key(version)
+    if dev_label is not None and (not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label)):
+        raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
+    if dev_label is not None and '-rc.' in version:
+        raise ValueError('a development build must not consume an rc version; pin the baseline version instead')
+    if type(atomic_diagnostics) is not bool:
+        raise ValueError('atomic diagnostics must be a boolean')
+    if atomic_diagnostics and (atomic_shield_total is not True or dev_label is None):
+        raise ValueError('atomic diagnostics require atomic shield total mode and a labeled development build')
+    if type(atomic_nominal_result) is not bool:
+        raise ValueError('atomic nominal result must be a boolean')
+    if atomic_nominal_result and (atomic_hp_main is not True or dev_label is None):
+        raise ValueError('atomic nominal result requires atomic HP main mode and a labeled development build')
+    if type(atomic_shield_total) is not bool:
+        raise ValueError('atomic shield total must be a boolean')
+    if atomic_shield_total and (atomic_hp_main is not True or atomic_nominal_result is not True or dev_label is None):
+        raise ValueError('atomic shield total requires atomic HP main and nominal result modes and a labeled development build')
+    if atomic_hp_main:
+        if dev_label is None or not with_events or internal_backend or with_native_hooks or with_native_events:
+            raise ValueError('atomic HP main mode requires a labeled standard event development build')
+        atomic_ledger_wire = True
+    if atomic_support_batch is not None:
+        from native_pc.internal_entry import validate_atomic_support_batch
+        atomic_support_batch = validate_atomic_support_batch(atomic_support_batch)
+        if (dev_label is None or atomic_hp_main is not True or atomic_nominal_result is not True
+                or atomic_shield_total is not True or atomic_diagnostics is not False
+                or os.environ.get('ARKDPS_ATOMIC_DIAGNOSTICS') == '1'
+                or not with_events or internal_backend or with_native_hooks or with_native_events):
+            raise ValueError('atomic support batch requires a labeled standard shield development build without diagnostics')
     head = candidate_head(ROOT)
     if with_native_hooks:
         if with_events or internal_backend or with_native_events:
@@ -518,10 +581,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     with_host = internal_backend or with_native_events
     released_hooks = with_events and not with_host
     native_payload = with_native_hooks or released_hooks
-    if test_release_notes != (version == release_notes.TEST_VERSION) or (test_release_notes and not released_hooks):
+    if test_release_notes != (version == release_notes.TEST_VERSION) or (test_release_notes and (not released_hooks or dev_label is not None)):
         raise ValueError('Use --test-release-notes only for the standard 999.0.0 acceptance bundle')
     notes = (release_notes.committed_notes(ROOT, version, head, test=test_release_notes)
-             if released_hooks else None)
+             if released_hooks and dev_label is None else None)
     notes_bytes = release_notes.json_bytes(notes) if notes is not None else None
     output.mkdir(parents=True, exist_ok=True)
     inputs = Path(tempfile.mkdtemp(prefix='inputs-', dir=output))
@@ -604,6 +667,11 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             # cache must never leak it into a snapshot-only archive.
             ignored += ('frida',)
         shutil.copytree(ROOT / name, collector / name, ignore=shutil.ignore_patterns(*ignored))
+    if atomic_support_batch is not None:
+        # native_pc data is owned by its existing copytree, not a second root
+        # BACKEND copy that could silently omit the one batch registry.
+        from native_pc.internal_entry import ATOMIC_SUPPORT_CATALOG
+        check(collector / 'native_pc/atomic_support_catalog.json', digest(ATOMIC_SUPPORT_CATALOG))
     asset_receipt = stage_game_assets(collector, previous_root=ROOT, candidate_root=game_assets_candidate)
     icon = ROOT / 'assets/arkdps.ico'
     if icon.is_file():
@@ -666,13 +734,14 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     update_instructions = (
         '程序启动后会在后台检查并下载更新。也可从设置页手动检查。\n'
         '下载完成后，在设置页选择「重启并更新」。软件会保留设置和战绩。\n\n'
-    ) if with_events and not with_native_events else ''
+    ) if with_events and not with_native_events and dev_label is None else ''
     observer_instructions = (
         '开启观察者时，ArkDPS 会为选中的受支持 MuMu 实例准备并启动包内 Frida 服务。\n'
         if with_events else '此包仅提供伤害和治疗快照。\n'
     )
+    display_version = version if dev_label is None else f'{version}-dev.{dev_label}'
     readme = (
-        f'ArkDPS {version} · Windows x64\n\n'
+        f'ArkDPS {display_version} · Windows x64\n\n'
         '解压到可写目录，双击 ArkDPS.Desktop.exe。无需安装 Python 或 .NET。\n'
         'ArkDPS 始终申请管理员权限，请允许 Windows 提升提示；取消提示不会启动程序。\n'
         '在设置中选择 MuMu 或 PC（官服与 B 服）。MuMu 需要开启 Root，并使用已适配的安卓客户端构建。\n'
@@ -697,6 +766,44 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             '--state-dir .\\internal-cli\n')
     if with_native_hooks:
         readme = native_hooks_readme(version)
+    if atomic_ledger_wire and not atomic_hp_main and not (internal_backend or with_native_hooks):
+        readme += (
+            '\n原子结算账本（影子对账测试包）\n'
+            '本包清单声明了 atomic_ledger_wire，探针默认运行原子结算账本；无需设置任何环境变量。\n'
+            '在设置页「诊断工具」打开「调试模式」后，逐击结算会写入采集日志：\n'
+            '  collector\\runtime\\captures\\wpf-*.jsonl\n'
+            '查找 atomic_settlement_shadow 批次：仅报告可核实的 HP，不改变原结算，护盾仍未知。\n'
+            '日志只含脱敏后的伤害事实，不含原始内存。把 captures 目录回传即可对账。\n'
+            '确认可用后退出游戏，再退出 ArkDPS。\n')
+    if atomic_hp_main:
+        readme += (f'\nAtomic ledger v8 development preview (capability {6 if atomic_shield_total else 5 if atomic_nominal_result else 4})\n'
+            'Canonical root commits resolve independently proved components at the original hit sequence. Raw events stay immutable.\n'
+            'HP, nominal, formula, observed shield layers and terminal evidence keep separate proof rules.\n'
+            'Observed shield layers prove positive absorption only; missing evidence stays unknown.\n'
+            'Unverified roots retain their legacy components. Missing/invalid receipts fail before HP and ACK.\n'
+            'Keep captures and history for comparison.\n')
+        if atomic_nominal_result and not atomic_shield_total:
+            readme = (f'ArkDPS {display_version} · Windows x64\n\n'
+                      '本包用于 PC 官服 ArkPie 伤害账本验收。请先正常退出旧版 ArkDPS 和游戏。\n'
+                      '双击 ArkDPS.Desktop.exe，再启动游戏。使用 ArkPie 并开启事件观察，保持调试和性能诊断关闭。\n'
+                      '战斗正常时打到结算并保存战绩。接敌后明显卡顿或统计停更就直接退出。\n'
+                      '保留本目录的采集记录、帧率和战绩。本包不自动更新，无需迁移旧版运行目录。\n'
+                      '本次核对实际扣血、名义伤害和可独立证明的吸盾层，完整护盾总量仍待单独验证。\n'
+                      'Atomic ledger v8 development preview (capability 5)\n')
+        if atomic_nominal_result:
+            readme += 'Ordinary formula nominal results use the separate development proof; legacy proof rules remain available.\n'
+        if atomic_shield_total:
+            if atomic_support_batch is None:
+                readme += 'Shield totals use independently closed native cumulative endpoints; positive layer receipts remain lower bounds.\n'
+            else:
+                readme += ('\nSUPPORT BATCH COLLECTION ONLY: '
+                    + str(len(atomic_support_batch['selected_names'])) + '/56 new support points selected.\n'
+                    'Native modifier_extra_data shield-total certification is disabled; missing observations never become zero.\n'
+                    'Existing HP and independently proved components keep their own contracts.\n')
+    if atomic_diagnostics:
+        readme += ('\nDIAGNOSTIC DEVELOPMENT BUILD: atomic_diagnostics=true.\n'
+                   'Additional native trace capture and first-failure witnesses are enabled for investigation.\n'
+                   'This package is not a production performance or release acceptance build.\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     if notes_bytes is not None:
         (bundle / release_notes.NOTES_PATH).write_bytes(notes_bytes)
@@ -720,6 +827,39 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if not with_native_events:
             manifest['update_protocol'] = UPDATE_PROTOCOL
         manifest['frida_server'] = dict(path=FRIDA_SERVER_PATH, source=FRIDA_SERVER_URL, sha256=FRIDA_SERVER_SHA256)
+    if atomic_ledger_wire:
+        # Test builds opt into the shadow atomic ledger by declaration. The
+        # probe reads this same key at launch, so no environment variable is
+        # needed at the user's terminal.
+        from native_pc.internal_entry import ATOMIC_LEDGER_WIRE_KEY
+        manifest[ATOMIC_LEDGER_WIRE_KEY] = True
+    if atomic_hp_main:
+        from native_pc.internal_entry import ATOMIC_HP_MAIN_KEY
+        manifest[ATOMIC_HP_MAIN_KEY] = True
+    if atomic_nominal_result:
+        from native_pc.internal_entry import ATOMIC_HP_CORE_KEY, ATOMIC_NOMINAL_RESULT_KEY
+        manifest[ATOMIC_NOMINAL_RESULT_KEY] = True
+        if not atomic_shield_total:
+            manifest[ATOMIC_HP_CORE_KEY] = True
+    if atomic_shield_total:
+        from native_pc.internal_entry import ATOMIC_SHIELD_TOTAL_KEY
+        manifest[ATOMIC_SHIELD_TOTAL_KEY] = True
+    if atomic_diagnostics:
+        from native_pc.internal_entry import ATOMIC_DIAGNOSTICS_KEY
+        manifest[ATOMIC_DIAGNOSTICS_KEY] = True
+    if atomic_support_batch is not None:
+        from native_pc.internal_entry import (ATOMIC_SUPPORT_BATCH_KEY,
+            ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY, ATOMIC_DIAGNOSTICS_KEY)
+        manifest[ATOMIC_SUPPORT_BATCH_KEY] = atomic_support_batch
+        manifest[ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY] = True
+        manifest[ATOMIC_DIAGNOSTICS_KEY] = False
+    if dev_label is not None:
+        # A development build is not a release: keep the baseline version (no
+        # rc number consumed), tag it, and tell the desktop to disable in-app
+        # update so it can never replace itself from the public release feed.
+        from native_pc.internal_entry import DEV_BUILD_LABEL_KEY
+        manifest[DEV_BUILD_LABEL_KEY] = dev_label
+        manifest.pop('update_protocol', None)
     if with_host:
         backend_key = 'internal_event_backend' if internal_backend else 'native_pc_event_backend'
         manifest[backend_key] = dict(
@@ -733,9 +873,10 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if with_native_hooks:
             assert_no_frida_payload(manifest['files'])
     assert_no_tk_files(manifest['files'])
-    if with_events and not with_native_events:
+    if with_events and not with_native_events and dev_label is None:
         # The update ZIP omits these paths. The updater verifies them against
         # the complete manifest before copying them from the installation.
+        # A development build is not updatable and ships no layered ZIP.
         manifest['update_shared_paths'] = sorted(
             name for name in manifest['files'] if shared_update_path(name))
         manifest['update_executable'] = ExecutableName
@@ -754,7 +895,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     subprocess.run([str(bundle/'python/python.exe'), '-I', '-B', '-c', script, *script_args],
                    cwd=ROOT, env=environment, check=True)
     archive = output / archive_name(version, with_events, internal_backend=internal_backend,
-                                   with_native_events=with_native_events, with_native_hooks=with_native_hooks)
+                                   with_native_events=with_native_events, with_native_hooks=with_native_hooks,
+                                   dev_label=dev_label)
     staged_archive = inputs / archive.name
     with zipfile.ZipFile(staged_archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as stream:
         for path in sorted(bundle.rglob('*')):
@@ -776,7 +918,18 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                 assert_no_frida_payload(files)
                 receipts = {'startup': verify_native_hooks_candidate(clean_bundle, inputs, environment)}
             else:
-                receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment)}
+                atomic_options = {'expected_atomic': bool(atomic_ledger_wire)}
+                if atomic_hp_main:
+                    atomic_options['expected_atomic_hp_main'] = True
+                if atomic_nominal_result:
+                    atomic_options['expected_atomic_nominal_result'] = True
+                if atomic_shield_total:
+                    atomic_options['expected_atomic_shield_total'] = True
+                if atomic_diagnostics:
+                    atomic_options['expected_atomic_diagnostics'] = True
+                if atomic_support_batch is not None:
+                    atomic_options['expected_atomic_support_batch'] = atomic_support_batch
+                receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment, **atomic_options)}
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
                         {'cooperative': verify_cooperative_candidate(clean_bundle, inputs, environment)})
@@ -819,6 +972,22 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     return bundle
 
 
+def read_atomic_support_batch(path):
+    """Read the explicit small developer selection before staging any payload."""
+    raw = Path(path).read_bytes()
+    if len(raw) > 65536:
+        raise ValueError('atomic support batch input exceeds limit')
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate atomic support batch JSON key')
+            result[key] = value
+        return result
+    from native_pc.internal_entry import validate_atomic_support_batch
+    return validate_atomic_support_batch(json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields))
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--output',type=Path,default=ROOT/'runtime'/'packages')
@@ -840,6 +1009,20 @@ def main():
     parser.add_argument('--game-assets-candidate', type=Path,
                         help='isolated snapshot from the public asset updater; invalid input falls back with a build receipt')
     parser.add_argument('--internal-event-cache', type=Path, help='reuse pinned nlohmann/json build dependencies')
+    parser.add_argument('--atomic-ledger-wire', action='store_true',
+                        help='test build: run and journal the shadow atomic settlement ledger by default')
+    parser.add_argument('--atomic-hp-main', action='store_true',
+                        help='development-only v8 independent ledger components; requires --dev-label')
+    parser.add_argument('--atomic-nominal-result', action='store_true',
+                        help='development-only formula nominal proof; requires --atomic-hp-main and --dev-label')
+    parser.add_argument('--atomic-shield-total', action='store_true',
+                        help='development-only complete shield proof; requires --atomic-nominal-result, --atomic-hp-main and --dev-label')
+    parser.add_argument('--atomic-diagnostics', action='store_true',
+                        help='diagnostic development capture; requires --atomic-shield-total and --dev-label; never a production performance build')
+    parser.add_argument('--atomic-support-batch', type=Path,
+                        help='explicit pinned support selection JSON; labeled development only, collection-only, diagnostics off')
+    parser.add_argument('--dev-label',
+                        help='development build label (e.g. 7); keeps the baseline version, disables in-app update')
     args=parser.parse_args()
     build(args.output.resolve(), version=args.version, python_zip=args.python_zip,
           frida_wheel=args.frida_wheel, frida_gadget_archive=args.frida_gadget_archive,
@@ -850,7 +1033,13 @@ def main():
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
           native_hook_cache=args.native_hook_cache, test_release_notes=args.test_release_notes,
-          game_assets_candidate=args.game_assets_candidate)
+          game_assets_candidate=args.game_assets_candidate,
+          atomic_ledger_wire=args.atomic_ledger_wire, atomic_hp_main=args.atomic_hp_main, dev_label=args.dev_label,
+          **({'atomic_nominal_result': True} if args.atomic_nominal_result else {}),
+          **({'atomic_shield_total': True} if args.atomic_shield_total else {}),
+          **({'atomic_diagnostics': True} if args.atomic_diagnostics else {}),
+          **({'atomic_support_batch': read_atomic_support_batch(args.atomic_support_batch)}
+             if args.atomic_support_batch is not None else {}))
 
 
 if __name__=='__main__':

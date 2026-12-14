@@ -49,18 +49,39 @@ public:
     // Null is permitted only for a zero-byte record. A bad non-null pointer is
     // not probed here: capture memory validation belongs to the native capturer.
     bool push(std::uint64_t ticket, const void* payload, std::size_t size) noexcept {
-        if (size > bytes_ || (size && !payload)) return false;
+        const Part part{payload,size};
+        return push_parts(ticket,&part,1,size);
+    }
+
+    struct Part { const void* data; std::size_t size; };
+    // Publish all owned slices in one release. No producer reservation escapes
+    // the call and no slice can become visible independently of its siblings.
+    bool push_parts(std::uint64_t ticket,const Part* parts,std::size_t count,std::size_t size) noexcept {
+        if (size > bytes_ || count>5 || (count && !parts)) return false;
+        std::size_t remaining=size;
+        for (std::size_t i=0;i<count;++i) {
+            const auto& part=parts[i];
+            if (part.size>remaining || (part.size && !part.data)) return false;
+            remaining-=part.size;
+        }
+        if (remaining) return false;
         const auto released = released_records_.load(std::memory_order_acquire);
         if (producer_.records - released >= slots_) return false;
         const auto reclaimed = released_bytes_.load(std::memory_order_acquire);
         if (size > bytes_ - (producer_.bytes - reclaimed)) return false;
 
-        const auto first = std::min(size, bytes_ - producer_.offset);
-        if (first) std::memcpy(arena_ + producer_.offset, payload, first);
-        if (size > first)
-            std::memcpy(arena_, static_cast<const std::byte*>(payload) + first, size - first);
+        auto offset=producer_.offset;
+        for (std::size_t i=0;i<count;++i) {
+            const auto& part=parts[i];
+            if(!part.size) continue;
+            const auto first=std::min(part.size,bytes_-offset);
+            std::memcpy(arena_+offset,part.data,first);
+            if(part.size>first)
+                std::memcpy(arena_,static_cast<const std::byte*>(part.data)+first,part.size-first);
+            offset=advance(offset,part.size,bytes_);
+        }
         records_[producer_.index] = {ticket, producer_.offset, size};
-        producer_.offset = advance(producer_.offset, size, bytes_);
+        producer_.offset = offset;
         producer_.bytes += size;
         producer_.index = advance(producer_.index, 1, slots_);
         ++producer_.records;

@@ -78,19 +78,27 @@ function captureNativeInitialBoundary(invocation){
    return reject('controller_mismatch');
   if(invocation.nativeStateController.add(0x228).readS32()!==2)return reject('not_playing');
   if(binding.native_frame!==0||binding.native_fixed_time!=='0')return reject('not_frame_zero');
-  if(sequence!==0)return reject('events_precede_initial_boundary');
+  const observedSequence=sequence,transition=invocation.nativeInitialTransition;
+  if(observedSequence!==0&&(!atomicHpMain||!transition||transition.sequence!==observedSequence||
+     transition.acknowledged!==observedSequence||eventStore.acknowledged!==observedSequence||
+     !Number.isSafeInteger(transition.generation)||binding.native_generation<=transition.generation||
+     !Number.isSafeInteger(transition.scope)||damageSettlementScope<=transition.scope))
+   return reject('events_precede_initial_boundary');
   const observedEpoch=epoch,observedScope=damageSettlementScope;
   const after=nativeBinding();
-  if(!after||after.native_frame!==0||after.native_fixed_time!=='0'||active||sequence!==0
+  if(!after||after.native_frame!==0||after.native_fixed_time!=='0'||active||sequence!==observedSequence
+     ||observedSequence!==0&&eventStore.acknowledged!==observedSequence
      ||epoch!==observedEpoch||damageSettlementScope!==observedScope
      ||!sameNativeInitialScope(after,{...binding,damage_settlement_scope:observedScope})
      ||invocation.nativeStateController.add(0x228).readS32()!==2)
    return reject('initial_observation_changed');
-  nativeInitialBoundary=Object.freeze({version:1,source:'native-pc-producer',method:'BattleController.set_state',
+  nativeInitialBoundary=Object.freeze({version:observedSequence===0?1:2,source:'native-pc-producer',method:'BattleController.set_state',
    phase:'leave',state:2,hooks_ready:true,native_identity:Object.freeze({...after.native_identity}),
    native_stage_id:after.native_stage_id,native_generation:after.native_generation,
    native_process_pid:after.native_process_pid,native_frame:0,native_fixed_time:'0',
-   frame:0,game_time:0,sequence:0,epoch:observedEpoch,active:0,damage_settlement_scope:observedScope});
+   frame:0,game_time:0,sequence:observedSequence,epoch:observedEpoch,active:0,damage_settlement_scope:observedScope,
+   ...(observedSequence!==0?{acknowledged_sequence:observedSequence,
+    previous_native_generation:transition.generation,previous_damage_settlement_scope:transition.scope}:{})});
   countNativeInitial('captured');nativeInitialDiagnostics.last_rejection=null;
  }catch(e){reject('initial_observation_unreadable');}
 }
@@ -161,7 +169,7 @@ function validateNativeTerminalBindingPoint(candidate){
  return captureClockFrame()===frame&&captureClockFixed().toString()===fixed
   &&statics.readPointer().equals(controller)&&candidate.native_generation===nativeGeneration;
 }
-let nativeCaptureMetadata=null,nativeCaptureModeEpoch=0;
+let nativeCaptureMetadata=null,nativeCaptureModeEpoch=0,nativeSourceReferenceMetadata=null;
 let nativeCaptureModeHistory=new Map();
 const nativeTerminalReplayRecords=new WeakMap();
 function capturedNativeTerminalRecord(record){
@@ -189,6 +197,10 @@ function prepareNativeCaptureMetadata(meta){
  if(!stringClass||stringClass.isNull()||className(stringClass)!=='String'||stringClass.add(0x18).readPointer().readCString()!=='System')
   throw new Error('capture String metadata unavailable');
  nativeCaptureMetadata={clock:meta.clock,string_class:stringClass.toString(),coalesce_enemy_hp:coalesceEnemyHp,collect_enemy_hp_changes:collectEnemyHpChanges,skill_offsets:{...meta.skillF},
+  atomic_shield_copy:meta.atomic_shield_copy===true,
+  ...(nativeSourceReferenceMetadata?{source_reference:nativeSourceReferenceMetadata}:{}),
+  ...(meta.atomic_shield_total?{atomic_shield_total:meta.atomic_shield_total}:{}),
+  ...(meta.atomic_nominal_result===true?{atomic_nominal_result:true}:{}),
   character_data_offset:nativePcEventLayout.characterData,enemy_tile_offset:nativePcEventLayout.enemyTile,
   skill_wait:meta.skillCastStateMethods?.wait??null,attack_type_offset:meta.mitigationMethods?.damageType??null,
   factory_addresses:meta.mitigationMethods?.factories?.map(x=>x.toString())??[],
@@ -212,7 +224,7 @@ function prepareNativeCaptureMetadata(meta){
  if(typeof __arkdpsBuildColdCapturePlan==='function')nativeCaptureMetadata.cold_plan=__arkdpsBuildColdCapturePlan(nativeCaptureMetadata);
  // Reuse only snapshots made and recursively authenticated by this owner.
  // Mutable setup objects are copied, never cached or frozen in place.
- for(const key of ['cold_plan','classes','skill_offsets','hp_non_enemy_classes'])
+ for(const key of ['cold_plan','classes','skill_offsets','hp_non_enemy_classes','source_reference'])
   if(nativeCaptureMetadata[key]!==undefined)nativeCaptureMetadata[key]=sealedCaptureContract(nativeCaptureMetadata[key]);
  const sampling=nativeSamplingCapturePlan(nativeCaptureMetadata,
   typeof __nativeCaptureCapabilities==='function'?__nativeCaptureCapabilities():null);
@@ -345,6 +357,8 @@ function prepareNativeCaptureHook(address,callbacks){
  const capabilities=typeof __nativeCaptureCapabilities==='function'?__nativeCaptureCapabilities():null;
  callbacks.arkdpsCaptureContract=sealedCaptureContract({...finalizeNativeCapturePlan(plan,nativeCaptureMetadata,capabilities),mode_epoch:nativeCaptureModeEpoch});
  const directContract=callbacks.arkdpsCaptureContract;
+ if(!directContract.buff_identity_demand||directContract.name!=='Buff.OnTakeDamage')
+  delete callbacks.arkdpsBuffLeaf;
  const direct=plan.profile==='hp'&&plan.name==='Entity.SetHpInternal'&&typeof __arkdpsIsPreparedHpObservation==='function';
  for(const member of ['arkdpsDirectHpEntry','arkdpsDirectHpLeave']){
   const stateCallback=callbacks[member];
@@ -384,11 +398,96 @@ function prepareNativeCaptureHook(address,callbacks){
 
 }
 const probeAdapter={
+ captureTerminalCounters:captureNativeTerminalCounters,
+ terminalCounterReadiness(){
+  const ready=!!nativeCaptureMetadata?.terminal_counter_types;
+  return {ready,setup_rejection:ready?null:nativeCaptureMetadata?.terminal_counter_setup_rejection??
+   (globalThis.arkdpsNativeAsyncCapture===true?'counter_layout_not_ready':'native_owned_capture_unavailable')};
+ },
  capturedTerminalRecord:capturedNativeTerminalRecord,
  verifiedSamplingCheckpoint(record){
   return typeof __arkdpsVerifiedSamplingCheckpoint==='function'&&__arkdpsVerifiedSamplingCheckpoint(record)===true;
  },
  prepareCaptureMetadata:prepareNativeCaptureMetadata,prepareCaptureHook:prepareNativeCaptureHook,publishCaptureScope:publishNativeCaptureScope,publishCapturePublication:publishNativeCapturePublication,capturedPublicationBinding:nativeCapturedPublicationBinding,
+ configureAtomicShieldTotal(plan){if(nativeCaptureMetadata)nativeCaptureMetadata.atomic_shield_total=plan;},
+ configureSourceReference(classes){
+  nativeSourceReferenceMetadata=Object.freeze({Modifier:classes.Modifier.toString(),Entity:classes.Entity.toString()});
+  if(nativeCaptureMetadata)nativeCaptureMetadata.source_reference=nativeSourceReferenceMetadata;
+ },
+ diagnosticObserverAvailable(){
+  if(globalThis.arkdpsNativeAsyncCapture!==true)return true;
+  return typeof __nativeCaptureCapabilities==='function'&&__nativeCaptureCapabilities()?.diagnostic_observer_version===1;
+ },
+ supportObserverAvailable(){
+  if(globalThis.arkdpsNativeAsyncCapture!==true)return true;
+  return typeof __nativeCaptureCapabilities==='function'&&__nativeCaptureCapabilities()?.support_observer_version===1
+   &&typeof __arkdpsNativeGroupStatus==='function';
+ },
+ projectionLeafByteArrayAvailable(){
+  try{return typeof __nativeCaptureCapabilities==='function'&&
+   __nativeCaptureCapabilities()?.projection_leaf_byte_array_version===1;}catch(_){return false;}
+ },
+ supportLocalScopeAvailable(){
+  try{return typeof __nativeCaptureCapabilities==='function'&&
+   __nativeCaptureCapabilities()?.support_local_scope_version===1;}catch(_){return false;}
+ },
+ supportCaptureReady(details=false,scopePolicy='full'){
+  const finish=(available,evidence=null)=>details?{available,evidence}:available;
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return scopePolicy==='receiver_only'?finish(false):true;
+  const record=__arkdpsReplayRecord(),checkpoint=record.checkpoint??0;
+  const evidence={requested_role:'body',status:'unavailable',checkpoint,group_count:null,group_status:null};
+  if(scopePolicy==='receiver_only'){
+   if(record.facts?.support_local_scope!==true||record.facts?.capture_concurrent===true||
+      record.facts?.mode_epoch!==record.facts?.scope_mode_epoch)return finish(false,evidence);
+  }else if(scopePolicy!=='full'||record.facts?.support_local_scope===true||record.facts?.scope_unavailable===true||!Number.isSafeInteger(record.facts?.scope_revision))return finish(false,evidence);
+  if(record.native_view===true){
+   if(typeof __arkdpsNativeGroupStatus!=='function'||typeof __arkdpsNativePoint!=='function')return finish(false,evidence);
+   const group=__arkdpsNativeGroupStatus('body',checkpoint);
+   evidence.group_count=group&65535;evidence.group_status=(group>>>16)&255;
+   if((group>>>24)===0||evidence.group_status!==0){evidence.status=(group>>>24)===0?'missing':'unreadable';return finish(false,evidence);}
+   for(const role of ['clock_open','clock_close']){const point=__arkdpsNativePoint(role,checkpoint);
+    if((point>>>24)!==1||((point>>>16)&255)!==0)return finish(false,{requested_role:role,status:(point>>>24)===0?'missing':'unreadable',checkpoint,group_count:(point>>>24)===0?0:(point>>>24)===1?1:null,group_status:(point>>>16)&255});}
+   return finish(true);
+  }
+  const fields=(record.fields??[]).filter(field=>(field.checkpoint??0)===checkpoint);
+  const body=fields.filter(field=>field.role==='body');
+  evidence.group_count=body.length;
+  if(!body.length||body.some(field=>field.status!=='ok')){evidence.status=body.length?'unreadable':'missing';return finish(false,evidence);}
+  for(const role of ['clock_open','clock_close']){const held=fields.filter(field=>field.role===role);
+   if(held.length!==1||held[0].status!=='ok')return finish(false,{requested_role:role,status:held.length===0?'missing':held.length>1?'ambiguous':'unreadable',checkpoint,group_count:held.length,group_status:null});}
+  return finish(true);
+ },
+ captureAuthorityRead(role,read){
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return {available:true,value:read()};
+  const record=__arkdpsReplayRecord(),checkpoint=record.checkpoint??0;
+  const evidence={requested_role:role,status:'unavailable',checkpoint,group_count:null,group_status:null};
+  if(record.native_view===true){
+   if(typeof __arkdpsNativeGroupStatus!=='function')return {available:false,value:null,evidence};
+   const group=__arkdpsNativeGroupStatus(role,checkpoint);
+   evidence.group_count=group&65535;evidence.group_status=(group>>>16)&255;
+   if((group>>>24)!==1||evidence.group_status!==0||evidence.group_count!==1){evidence.status=(group>>>24)===0?'missing':evidence.group_count!==1?'ambiguous':'unreadable';return {available:false,value:null,evidence};}
+  }else{
+   const fields=(record.fields??[]).filter(field=>field.role===role&&(field.checkpoint??0)===checkpoint);
+   evidence.group_count=fields.length;
+   if(fields.length!==1||fields[0].status!=='ok'){evidence.status=fields.length===0?'missing':fields.length>1?'ambiguous':'unreadable';return {available:false,value:null,evidence};}
+  }
+  return {available:true,value:__arkdpsReplayPoint(role,read)};
+ },
+ captureTraceRead(role,read){
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return {available:true,value:read()};
+  const record=__arkdpsReplayRecord();
+  // A failed diagnostic point must not call ReplayGap or poison an existing
+  // money lease. Only a uniquely present, successful owned point is read.
+  if(record.native_view===true){
+   if(typeof __arkdpsNativePoint!=='function')return {available:false,value:null};
+   const point=__arkdpsNativePoint(role,record.checkpoint??0);
+   if((point>>>24)!==1||((point>>>16)&255)!==0)return {available:false,value:null};
+  }else{
+   const fields=(record.fields??[]).filter(field=>field.role===role&&(field.checkpoint??0)===(record.checkpoint??0));
+   if(fields.length!==1||fields[0].status!=='ok')return {available:false,value:null};
+  }
+  return __arkdpsReplayOptional(role,read);
+ },
  captureCharacterFormPoint:capturedCharacterFormPoint,captureTokenHostEvidence:capturedTokenHostEvidence,
  captureRootRead(side,read){
   if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive()&&__arkdpsReplayRecord().facts?.cold_revision!==undefined)
@@ -419,6 +518,34 @@ const probeAdapter={
   if(typeof __arkdpsColdMetadataRead==='function')return __arkdpsColdMetadataRead(address,size);
   if(typeof __arkdpsReplayActive==='function'&&__arkdpsReplayActive())__arkdpsReplayGap('immutable metadata not frozen');
   return address.readByteArray(size);
+ },
+ captureClockPair(clock){return typeof __arkdpsOwnedClockPair==='function'?__arkdpsOwnedClockPair(clock):null;},
+ captureBuffIdentity(buff,modifier){
+  if(typeof __arkdpsOwnedBuffIdentity!=='function')return null;
+  const view=__arkdpsOwnedBuffIdentity(buff,modifier);
+  if(!view)return null;
+  return this.decodeBuffIdentity(buff,view);
+ },
+ decodeBuffIdentity(buff,view,leaf=false){
+  const address=at=>leaf?view.getBigUint64(at,true):'0x'+view.getBigUint64(at,true).toString(16);
+  // Only a window with a child can compare the key or publish a layer.
+  // A leaf still requires a successful, non-empty UTF-16 read this entry.
+  let key='';
+  if(!leaf)for(let i=112;i<view.byteLength;i+=2)key+=String.fromCharCode(view.getUint16(i,true));
+  const actor=address(16);
+  const missing=actor===(leaf?0n:'0x0');
+  return {buff:leaf?buff:buff.toString(),buffClass:address(8),buffUid:view.getUint32(80,true),
+   buffKey:key,buffSource:actor,blackboard:address(24),hasShield:view.getUint8(108),
+   source:address(40),sourceClass:address(48),sourceUid:view.getUint32(88,true),
+   target:address(56),targetClass:address(64),targetUid:view.getUint32(92,true),
+   targetType:view.getInt32(96,true),type:view.getInt32(100,true),cancel:view.getInt32(104,true),
+   amount:Number(view.getBigInt64(72,true))/4294967296,
+   buffSourceClass:missing?null:address(32),buffSourceUid:missing?null:view.getUint32(84,true)};
+ },
+ buffLeafMode(mode){
+  return typeof __arkdpsReplayActive==='function'&&!__arkdpsReplayActive()&&__nativeReplayHealthy()===true&&
+   typeof __arkdpsSealedProvider==='function'&&!!__arkdpsSealedProvider()&&mode===nativeCaptureModeEpoch&&
+   nativeCaptureModeHistory.has(mode)&&nativeAutoDesiredMode===nativeCaptureModeHistory.get(mode);
  },
  captureRead(role,read){return typeof __arkdpsReplayWitness==='function'?__arkdpsReplayWitness(role,read):read();},
  moduleName:'GameAssembly.dll',imageSizeType:'size_t',requiredClasses:['LevelData'],allowNullClassRows:true,
@@ -458,6 +585,10 @@ const probeAdapter={
  },
  enterTerminalStateHook(invocation,args){
   beginEnemyHook('BattleController.set_state');invocation.nativeStateHook=true;
+  // This entry witness precedes the owned playing transition and its scope
+  // reset. A later global sequence alone cannot establish a fresh zero point.
+  invocation.nativeInitialTransition=atomicHpMain?Object.freeze({sequence,acknowledged:eventStore.acknowledged,
+   generation:nativeGeneration,scope:damageSettlementScope}):null;
   try{invocation.nativePreviousState=args[0].add(0x228).readS32();}catch(e){invocation.nativePreviousState=null;}
  },
  observeTerminalState(args,state,identity){
@@ -480,7 +611,9 @@ const probeAdapter={
 function nativeCapturePlan(name,address,metadata){
  const characterDataOffset=metadata.character_data_offset??0x538,enemyTileOffset=metadata.enemy_tile_offset??0x360;
  const normalized=name.replace(/^hp\./,'').replace(/^enemy entry /,'Enemy.');
- const fields=[],globals=[metadata.clock.toString()];let next=1;
+ const fields=[],globals=[metadata.clock.toString()],totalGuards=new Map();let next=1,counterProjections=null;
+ const total=metadata.atomic_shield_total;
+ const totalDescriptor=total?.hooks.find(h=>h.name===name)??total?.chainHooks?.find(h=>h.name===name)??total?.traceHooks?.find(h=>h.name===name)??(name==='Total.action_dispatch'?total?.dispatchDescriptor:null);
  const add=(phase,role,root,index,path,offset,bytes,extra={})=>{
   const field={field_id:next++,phase,role:extra.guard_id?role:(phase==='checkpoint'?'parent.body':'body'),name:role,root,root_index:index,pointer_offsets:[...path],offset,bytes,kind:'bytes',guard_id:0,guard_side:'none',required:true,...extra};
   fields.push(field);return field.field_id;
@@ -494,6 +627,9 @@ function nativeCapturePlan(name,address,metadata){
   const root=rootOverride??(phase==='entry'?'arg':'entry_ref'),required=!optional;
   add(phase,role,root,index,path,0,8,{required});
   add(phase,role,root,index,path,0x18,4,{required});
+  // Buff writeback consumes only the class and instance UID of these three
+  // actors. The key belongs to the Buff itself, not to an actor or its data.
+  if(shape.identityOnly)return;
   if(shape.born!==false)add(phase,role,root,index,path,0x25,2,{required});
   if(shape.hp!==false)add(phase,role,root,index,path,0x40,8,{required});
   add(phase,role,root,index,[...path,0x148],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required});
@@ -525,6 +661,19 @@ function nativeCapturePlan(name,address,metadata){
   if(source)entity(phase,'source',index,[0],true,null,sourceData,{born:false,hp:false});
   entity(phase,'target',index,[0x10],true,null,false,{born:false});
  };
+ const shieldBuff=(phase,root,index=0,identityOnly=false)=>{
+  for(const [name,offset,bytes] of [['class',0,8],['source',0x18,8],['blackboard',0xb8,8],['key_pointer',0x208,8],['uid',0x218,4],['shield',0x27c,1]])
+   add(phase,'buff.'+name,root,index,[],offset,bytes,{required:false});
+  add(phase,'buff.key',root,index,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
+  entity(phase,'buff.source_actor',index,[0x18],true,root,'uid',{born:false,hp:false,identityOnly});
+ };
+ const shieldModifier=(phase,index,base=0,identityOnly=false)=>{
+  const root=phase==='entry'?'arg':'entry_ref';
+  for(const [offset,bytes] of [[0,8],[0x10,8],[0x30,8],[0x60,4],[0x68,4],[0x70,4]])
+   add(phase,'shield.modifier',root,index,[],base+offset,bytes,{required:false});
+  entity(phase,'shield.source',index,[base],true,null,false,{born:false,hp:false,identityOnly});
+  entity(phase,'shield.target',index,[base+0x10],true,null,false,{born:false,hp:false,identityOnly});
+ };
  const attr=(phase,index,entryAll=false)=>{
   const root=phase==='entry'?'arg':'entry_ref',path=[0xb0,0x68];
   add(phase,'attributes.count',root,index,path,0x18,4,{required:false});
@@ -545,7 +694,173 @@ function nativeCapturePlan(name,address,metadata){
   if(metadata.skill_wait!==null)add(phase,'skill.wait',root,index,path,metadata.skill_wait,1);
  };
  let profile;
- if(['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized)){
+ if(totalDescriptor?.support){
+  profile='support_observer';const d=totalDescriptor;
+  const local=d.localScope&&probeAdapter.supportLocalScopeAvailable()===true?d.localScope:null;
+  const localGlobals=local?Object.fromEntries([['init',il.base.add(local.initByteRva)],['class_slot',il.base.add(local.classSlotRva)],...(local.cctorOffset===undefined?[]:[['cctor',d.klass]])].map(([key,p])=>{
+   let index=globals.indexOf(p.toString());if(index<0){index=globals.length;globals.push(p.toString());}return [key,index];})):null;
+  for(const phase of ['entry','leave']){
+   clock(phase);const root=phase==='entry'?'arg':'entry_ref';
+   if(local)for(const [key,bytes,offset]of [['init',1,0],['class_slot',8,0],...(local.cctorOffset===undefined?[]:[['cctor',4,local.cctorOffset]])])
+    add(phase,'support.local.'+key,'global_slot',localGlobals[key],[],offset,bytes,{required:false,role:'support.local.'+key});
+   if(d.modifierArg!==undefined){
+    add(phase,'support.modifier',root,d.modifierArg,[],0,0x98);
+    entity(phase,'support.source',d.modifierArg,[0],true,null,'uid',{born:false,hp:false});
+    entity(phase,'support.target',d.modifierArg,[0x10],true,null,false,{born:false,hp:false});
+   }
+   if(d.receiverArg!==undefined){
+    add(phase,'support.receiver',root,d.receiverArg,[],0,8);
+    if(local)add(phase,'support.local.input',root,d.receiverArg,[],local.inputOffset,local.inputBytes);
+    else for(const [offset,bytes,path=[]]of d.ownFields??[])add(phase,'support.own',root,d.receiverArg,path,offset,bytes);
+    if(d.key==='Buff'){
+     if(local){
+      add(phase,'support.local.key_pointer',root,d.receiverArg,[],0x208,8);
+      if(local.inputOffset!==0x218)add(phase,'support.local.uid',root,d.receiverArg,[],0x218,4);
+     }else{
+      for(const [offset,bytes]of [[0x10,8],[0x18,16],[0xb8,8],[0x1f2,16],[0x208,8],[0x218,4]])
+       add(phase,'support.buff',root,d.receiverArg,[],offset,bytes);
+      add(phase,'support.buff.key',root,d.receiverArg,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200});
+     }
+    }
+    if(d.slot!==undefined)add(phase,'support.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8);
+    if(d.role==='effect_ignore')add(phase,'support.getter_virtual',root,d.receiverArg,[0],0xb60,8);
+    if(d.role==='effect_animator'&&d.key==='EmptyAnimator')add(phase,'support.effect_whitelist',root,d.receiverArg,[],0x68,8);
+    if(d.role==='finish_execute'){
+     add(phase,'support.finish_flags',root,d.receiverArg,[],0x10,2);
+     add(phase,'support.finish_snapshot',root,d.snapshotArg,[],0,0x100);
+    }
+    if(d.role==='unknown_action_execute'){
+     add(phase,'support.action_node',root,d.receiverArg,[],0,0x28);
+     add(phase,'support.action_snapshot',root,d.snapshotArg,[],0,0x100);
+    }
+    if(d.role==='context_snapshot')add(phase,'support.context.modifier_stack',root,d.receiverArg,[],0x30,8);
+   }
+   if(d.guardArg!==undefined){
+    add(phase,'support.guard',root,d.guardArg,[],0,8);
+    add(phase,'support.guard.context_class',root,d.guardArg,[0],0,8);
+   }
+   if(d.role==='buff_source'){
+    for(const [offset,bytes]of [[0x10,8],[0x18,4]])add(phase,'support.source_reference',root,d.receiverArg,[0x18],offset,bytes);
+   }
+   if(d.role==='target_alive')add(phase,'support.state_machine',root,d.receiverArg,[],0x38,8);
+   if(d.role==='state_running'){
+    add(phase,'support.running',root,0,[],0x30,0x20);
+   }
+   if(d.role==='attribute_remove'){
+    add(phase,'support.attributes_empty',root,0,[0x10],0x10,8);
+    add(phase,'support.attribute_buff',root,1,[],0x220,0x30);
+   }
+   if(d.methodInfoArg!==undefined){
+    add(phase,'support.generic_binding',root,d.methodInfoArg,[],0x20,8,{role:'support.generic_binding'});
+    if(d.role==='state_contains'){
+     add(phase,'support.generic_receiver',root,0,[],0,8,{role:'support.generic_receiver'});
+     add(phase,'support.state_dictionary',root,0,[],0,0x38);
+     for(const[path,offset,bytes]of [[[],0,0x28],[[0x20],0xc0,8],[[0x20,0xc0],0xa8,8],[[0x20,0xc0,0xa8],0,0x28],
+      [[0x20,0xc0,0xa8,0x20],0xc0,8],[[0x20,0xc0,0xa8,0x20,0xc0],0x10,8],[[0x20,0xc0,0xa8,0x20,0xc0,0x10],0,0x28],
+      [[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20],0xc0,8],[[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0],0,8],
+      [[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0,0],0xb8,8],[[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0,0,0xb8],0,8]])
+      add(phase,'support.state_method_chain',root,d.methodInfoArg,path,offset,bytes);
+     counterProjections??=[];
+     const leaf=(path,offset,bytes,children=[],extra={})=>({kind:'object',pointer_offsets:path,offset,bytes,max_visits:1,children,...extra});
+     // Projection objects are bounded to128B. Own only the used immutable
+     // class head, slot8/9 pair and RGCTX inputs, each before/after its children;
+     // the outer instance.class pointer brackets the complete metadata tree.
+     const definition=leaf([],0,8,[leaf([0],0,0x20,[leaf([0x10],0,64),leaf([0x18],0,64),
+      leaf([],0x1c0,0x20,[leaf([8],0,0x58,[leaf([0x18],0,32)]),leaf([0x18],0,0x58,[leaf([0x18],0,32)])]),
+      leaf([0xc0],0x10,16,[leaf([0],0,0x28),leaf([8],0,0x28)])])],{allow_null:true});
+     const append=(definition)=>{const index=counterProjections.length;counterProjections.push(null);
+      const fill=(at,node)=>{const{children,...fields}=node,begin=counterProjections.length;for(const child of children)counterProjections.push(null);
+       counterProjections[at]={...fields,child_begin:begin,child_count:children.length};children.forEach((child,i)=>fill(begin+i,child));};fill(index,definition);return index;};
+     const at=append(definition);
+     add(phase,'support.state_default',root,d.methodInfoArg,[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0,0,0xb8,0],0,0,{kind:'projection_tree',projection_root:at});
+    }else{
+    add(phase,'support.methodinfo',root,d.methodInfoArg,[],0x20,8);
+    add(phase,'support.rgctx',root,d.methodInfoArg,[0x20],0xc0,8);
+    add(phase,'support.generic_owner',root,d.methodInfoArg,[0x20,0xc0],0,8);
+    if(d.genericGate!==undefined)add(phase,'support.generic_nil',root,d.methodInfoArg,[0x20,0xc0,0,0xb8],d.genericGate,8);
+    if(d.role==='list_get_enumerator'||d.role==='list_forward_dispose')add(phase,'support.project_list',root,0,[],0,0x38);
+    const iteratorRoot=d.role==='list_get_enumerator'?'return_value':root,iteratorIndex=d.role==='list_get_enumerator'?0:d.role==='list_forward_dispose'?1:d.receiverArg;
+    if(d.role!=='list_get_enumerator'||phase==='leave'){
+     add(phase,'support.iterator',iteratorRoot,iteratorIndex,[],0,0x28);
+     add(phase,'support.iterator_virtual',iteratorRoot,iteratorIndex,[0],0x180,0x30);
+     add(phase,'support.iterator_delegate',iteratorRoot,iteratorIndex,[0x20],0x18,0x30);
+     add(phase,'support.delegate_method_owner',iteratorRoot,iteratorIndex,[0x20,0x28],0x20,8);
+     add(phase,'support.delegate_owner_rgctx',iteratorRoot,iteratorIndex,[0x20,0x28,0x20],0xc0,8);
+     add(phase,'support.delegate_closed_owner',iteratorRoot,iteratorIndex,[0x20,0x28,0x20,0xc0],0,8);
+     counterProjections??=[];const at=counterProjections.length;
+     counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:at+1,child_count:1},
+      {kind:'array',pointer_offsets:[0x10],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:16,max_count:128,max_visits:1,child_begin:0,child_count:0});
+     add(phase,'support.iterator_items',iteratorRoot,iteratorIndex,[0x10],0,0,{kind:'projection_tree',projection_root:at});
+    }
+    if(d.role==='list_get_current'&&phase==='leave')add(phase,'support.current_pair',root,0,[],0,16);
+    }
+   }
+   if(['context_begin','controller_context'].includes(d.role)&&phase==='leave')add(phase,'support.context_result','return_value',0,[],0,8);
+   if(phase==='leave'&&d.snapshotOutArg!==undefined)add(phase,'support.snapshot',root,d.snapshotOutArg,[],0,0x100);
+   if(d.targetArg!==undefined){
+    entity(phase,'support.effect_target',d.targetArg,[],true,null,false,{born:false,hp:false});
+    for(const slot of [10,108])add(phase,'support.effect_target.virtual',root,d.targetArg,[0],0x140+slot*16,8);
+   }
+   if(d.sourceArg!==undefined){
+    counterProjections??=[];const at=counterProjections.length;
+    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x1c,max_visits:1,allow_null:true,child_begin:at+1,child_count:1},
+     {kind:'object',pointer_offsets:[0],offset:0x7f0,bytes:8,max_visits:1,child_begin:0,child_count:0});
+    add(phase,'support.effect_source',root,d.sourceArg,[],0,0,{kind:'projection_tree',projection_root:at,role:'support.effect_source'});
+   }
+   if(['buff_actions','buff_core'].includes(d.role)){
+    let globalIndex=globals.indexOf(total.classes.Buff.toString());if(globalIndex<0){globalIndex=globals.length;globals.push(total.classes.Buff.toString());}
+    add(phase,'support.reentry_enabled','global_slot',globalIndex,[0xb8],0x20,1);
+    for(const spec of [{root:'global_slot',index:globalIndex,path:[0xb8,0x28],name:'limits'},{root,index:d.receiverArg,path:[0x280],name:'depth'}]){
+     counterProjections??=[];const at=counterProjections.length;
+     counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:at+1,child_count:1},
+      {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:1,max_count:128,max_visits:1,child_begin:0,child_count:0});
+     add(phase,'support.reentry_'+spec.name,spec.root,spec.index,spec.path,0,0,{kind:'projection_tree',projection_root:at});
+    }
+   }
+  }
+ }else if(totalDescriptor){
+  profile=totalDescriptor.role==='block_damage_observer'?'diagnostic_observer':'formula';
+  for(const phase of ['entry','leave']){
+   clock(phase);const root=phase==='entry'?'arg':'entry_ref',d=totalDescriptor;
+   if(d.role==='block_damage_observer')continue;
+   if(d.modifierArg!==undefined&&!['constructor','assign_modifier'].includes(d.role)){
+    modifier(phase,d.modifierArg,{source:true,sourceData:'uid',origin:false});
+    add(phase,'total.extra',root,d.modifierArg,[],0x50,8,{required:false});
+    if(d.role==='sp')add(phase,'total.sp_modifier',root,d.modifierArg,[],0,0x98,{required:false,role:'total.raw_modifier'});
+   }
+   if(d.receiverArg!==undefined){
+    add(phase,'total.receiver',root,d.receiverArg,[],0,8,{required:false});
+    if(d.slot!==undefined)add(phase,'total.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8,{required:false});
+   }
+   if(d.role==='entity')add(phase,'total.sp',root,d.receiverArg,[],0xf8,8,{required:false});
+   if(d.role==='container_getter'&&phase==='leave')add(phase,'total.container','return_value',0,[],0,8,{required:false});
+   if(d.role==='getter'&&phase==='leave'){
+    add(phase,'total.animator','return_value',0,[],0,8,{required:false});
+    add(phase,'total.animator.virtual','return_value',0,[0],0x380,8,{required:false});
+    add(phase,'total.animator.effect_virtual','return_value',0,[0],0x3c0,8,{required:false});
+   }
+   if(d.role==='action_util'){
+    add(phase,'total.chain_snapshot',root,d.snapshotArg,[],0,0x100,{required:false,role:'total.raw_snapshot'});
+    add(phase,'total.snapshot_buff',root,d.snapshotArg,[],0x10,8,{required:false});
+    add(phase,'total.snapshot_extra',root,d.snapshotArg,[],0x70,8,{required:false});
+    add(phase,'total.snapshot_flags',root,d.snapshotArg,[],0x5c,4,{required:false});
+    // Inline IL2CPP ActionNode[]: the native generic projection owns only
+    // count-bounded slots, then each node's class and actual Execute slot.
+    counterProjections=[{kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:1,child_count:1},
+     {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:8,max_count:64,max_visits:1,child_begin:2,child_count:1},
+     {kind:'object',pointer_offsets:[0],offset:0,bytes:8,max_visits:64,child_begin:3,child_count:1},
+     {kind:'object',pointer_offsets:[0],offset:0x180,bytes:0x28,max_visits:64,child_begin:0,child_count:0}];
+    add(phase,'total.actions',root,d.arrayArg,[],0,0,{kind:'projection_tree',projection_root:0,required:false});
+   }
+   if(d.role==='action_dispatch'){
+    add(phase,'total.action',root,1,[],0,8,{required:false});
+    add(phase,'total.action.virtual',root,1,[0],0x180,0x28,{required:false});
+    add(phase,'total.action.flag_index',root,1,[],0x10,2,{required:false});
+    add(phase,'total.snapshot_extra',root,4,[],0x70,8,{required:false});
+    add(phase,'total.snapshot_flags',root,4,[],0x5c,4,{required:false});
+   }
+  }
+ }else if(['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized)){
   const targetCallback=normalized.endsWith('.OnTakeDamage');
   profile='modifier';for(const phase of ['entry','leave']){
    clock(phase);modifier(phase,1,{source:!targetCallback||phase==='entry',sourceData:targetCallback?'uid':true,origin:normalized==='Entity.ApplyModifier'});
@@ -586,25 +901,42 @@ function nativeCapturePlan(name,address,metadata){
   profile='skill_transition';const actor=normalized==='BattleController.OnCharacterFinished'?1:0;
   for(const phase of ['entry','leave']){clock(phase);entity(phase,'actor',actor);skill(phase,actor,[metadata.skill_offsets.charSkill]);if(normalized==='Character.OnAfterSkill')skill(phase,1);}
  }else if(normalized==='Buff.OnTakeDamage'){
-  // This callback owns only the opaque Buff stack and its opening time.
-  // BlockDamage copies the Buff/blackboard at its own child checkpoint.
-  profile='buff';clock('entry');clock('leave',true);
- }else if(normalized==='BlockDamage._AssignDynamicVar'){
+  // Never infer shield ownership from hasShield. Copy the borrowed Modifier
+  // before mutation. A child Execute owns its own Snapshot, not this Modifier.
+  profile='buff';clock('entry');clock('leave',!metadata.atomic_shield_copy);
+  if(metadata.atomic_shield_copy)for(const phase of ['entry','leave']){
+   shieldBuff(phase,phase==='entry'?'arg':'entry_ref',0,!total);shieldModifier(phase,1,0,!total);
+  }
+ }else if(normalized==='BlockDamage._AssignDynamicVar'||normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy){
   profile='shield';
-  add('entry','buff.key_pointer','parent_ref',0,[],0x208,8,{required:false});
-  add('entry','buff.key','parent_ref',0,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false});
-  add('entry','buff.source','parent_ref',0,[],0x18,8,{required:false});add('entry','buff.shield','parent_ref',0,[],0x27c,1,{required:false});
-  entity('entry','buff.source_actor',0,[0x18],true,'parent_ref','uid',{born:false,hp:false});
   for(const phase of ['entry','leave']){
    clock(phase);const root=phase==='entry'?'arg':'entry_ref';
-   if(phase==='entry'){
+   if(normalized==='BlockDamage.Execute'){
+    add(phase,'shield.node',root,0,[],0,8,{required:false});
+    for(const [name,offset] of [['dynamic',0x18],['negative',0x19],['fixed',0x1a]])
+     add(phase,'shield.mode_'+name,root,0,[],offset,1,{required:false});
+    add(phase,'shield.snapshot_buff',root,3,[],0x10,8,{required:false});
+   }
+   // The Buff is held by this callback's native TLS parent until its return.
+   // Copy both identities here; a later parent/child replay cannot supply them.
+   shieldBuff(phase,'parent_ref');
+   if(phase==='entry'&&normalized==='BlockDamage._AssignDynamicVar'){
     add(phase,'modifier.target',root,2,[],0x10,8);
     add(phase,'modifier.amount',root,2,[],0x30,8);
     add(phase,'modifier.target.uid',root,2,[0x10],0x18,4,{required:false});
    }
+   // Missing component identity affects shield evidence, never HP settlement.
+   shieldModifier(phase,normalized==='BlockDamage.Execute'?3:2,normalized==='BlockDamage.Execute'?0x20:0);
+   // Count alone cannot detect an entries-array replacement with the same
+   // number of keys. Independently bracket the held array pointer as well.
+   add(phase,'blackboard.array_open',root,1,[],0x10,8,{guard_id:3,guard_side:'before'});
    const count=add(phase,'blackboard.count',root,1,[],0x18,4,{guard_id:2,guard_side:'before'});
-   add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,stop_utf16_literal:'dynamic',guard_id:2,guard_side:'member'});
+   add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,
+     // The legacy assignment consumes the first dynamic key. Ledger copies
+     // require the entire key list on both edges, even after that key.
+     ...(!metadata.atomic_shield_copy?{stop_utf16_literal:'dynamic'}:{}),guard_id:2,guard_side:'member'});
    add(phase,'blackboard.close',root,1,[],0x18,4,{guard_id:2,guard_side:'after'});
+   add(phase,'blackboard.array_close',root,1,[],0x10,8,{guard_id:3,guard_side:'after'});
   }
  }else if(normalized.startsWith('BattleFormula.')||normalized==='AttackInfo.GetFinalAtk'||normalized==='Modifier.NewDamageModifierAfterCalculate'){
   // Formula candidates never stamp event scope or attribute a player. Keep
@@ -631,8 +963,9 @@ function nativeCapturePlan(name,address,metadata){
    }
    else{
     actor(phase,'target',0,phase==='entry',true);
-    actor(phase,'source',1,phase==='entry',phase==='leave',true);
-    if(phase==='leave')add(phase,'attack.type',root,normalized.endsWith('NoEvent')?2:4,[],metadata.attack_type_offset,4);
+    actor(phase,'source',1,phase==='entry',phase==='leave'||metadata.atomic_nominal_result===true,true);
+    if(phase==='leave'||metadata.atomic_nominal_result===true)
+     add(phase,'attack.type',root,normalized.endsWith('NoEvent')?2:4,[],metadata.attack_type_offset,4);
    }
   }
  }else if(['BattleController.set_state','BattleController.Destroy','BattleController.ClearRunTimeData'].includes(normalized)){
@@ -651,19 +984,177 @@ function nativeCapturePlan(name,address,metadata){
     add(phase,'terminal.old_logger_stats','entry_ref',8,[],0x30,8,{required:false});
     add(phase,'terminal.old_stage_pointer','entry_ref',9,[],0x18,8,{required:false});
     add(phase,'terminal.stage_text','entry_ref',9,[0x18],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false,role:'terminal.stage_text'});
+    if(metadata.terminal_counter_types){
+     counterProjections=nativeTerminalCounterProjections(metadata);
+     add(phase,'terminal.counter_clock_open','global_slot',0,[],0,12,{guard_id:5,guard_side:'before',required:false});
+     add(phase,'terminal.counter_singleton_open','absolute',0,[0x58,0xb8],0,8,{absolute_address:metadata.classes.BattleController,guard_id:6,guard_side:'before',required:false});
+     add(phase,'terminal.counter_open','entry_ref',0,[],0,0,{kind:'projection_tree',projection_root:0,guard_id:4,guard_side:'before',required:false});
+     add(phase,'terminal.counter_close','entry_ref',0,[],0,0,{kind:'projection_tree',projection_root:0,guard_id:4,guard_side:'after',required:false});
+     add(phase,'terminal.counter_singleton_close','absolute',0,[0x58,0xb8],0,8,{absolute_address:metadata.classes.BattleController,guard_id:6,guard_side:'after',required:false});
+     add(phase,'terminal.counter_clock_close','global_slot',0,[],0,12,{guard_id:5,guard_side:'after',required:false});
+    }
    }
 
   }
  }else throw new Error('unplanned native hook '+name);
+ const sourceReference=metadata.source_reference??nativeSourceReferenceMetadata;
+ if(sourceReference){
+  if(['Entity.ApplyModifier','Unit.OnTakeDamage','Entity.OnTakeDamage','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage'].includes(normalized)){
+   counterProjections??=[];const at=counterProjections.length;
+   counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x10,max_visits:1,child_begin:at+1,child_count:1},
+    {kind:'object',pointer_offsets:[0],offset:0,bytes:0x20,max_visits:1,allow_null:true,child_begin:0,child_count:0});
+   for(const phase of ['entry','leave'])add(phase,'total.source_reference',phase==='entry'?'arg':'entry_ref',1,[],0,0,{kind:'projection_tree',projection_root:at,required:false,role:'total.source_reference'});
+   let gateIndex=globals.indexOf(sourceReference.Modifier);if(gateIndex<0){gateIndex=globals.length;globals.push(sourceReference.Modifier);}
+   for(const phase of ['entry','leave'])add(phase,'total.source_getter','global_slot',gateIndex,[0xb8],0xe8,8,{required:false,role:'total.source_getter'});
+  }
+ }
+ if(total){
+  if(globalThis.arkdpsAtomicDiagnostics===true){
+  const traceRole=totalDescriptor?.role==='block_notify'?'block_damage_observer':totalDescriptor?.role??({'Entity.ApplyModifier':'apply','Buff.OnTakeDamage':'buff','BlockDamage.Execute':'block','BlockDamage._AssignDynamicVar':'assign','Unit.OnTakeDamage':'unit','Entity.OnTakeDamage':'entity'}[normalized]);
+  const traceMod=traceRole==='block'?{index:3,offset:0x20}:traceRole==='assign'?{index:2,offset:0}:
+   traceRole==='action_util'?{index:3,offset:0x20}:traceRole==='action_dispatch'?{index:4,offset:0x20}:
+   ['apply','buff','unit','entity','sp','buff_container','block_damage_observer','block_container','block_buff','context_modifier','animator'].includes(traceRole)?{index:1,offset:0}:
+   ['mode_pre','mode_finalize'].includes(traceRole)?{index:2,offset:0}:traceRole==='cancel'?{index:0,offset:0}:null;
+  for(const phase of ['entry','leave']){
+   const root=phase==='entry'?'arg':'entry_ref';
+   const trace=(name,index,offset,bytes,extra={})=>add(phase,name,root,index,[],offset,bytes,{required:false,role:name,...extra});
+   if(traceMod){
+    trace('trace.modifier',traceMod.index,traceMod.offset,0x78);
+    if(['apply','buff','block','assign','block_damage_observer','block_container','block_buff','context_modifier'].includes(traceRole)){
+     for(const [key,offset]of [['source_uid',0],['target_uid',0x10]])
+      add(phase,'trace.'+key,root,traceMod.index,[traceMod.offset+offset],0x18,4,{required:false,role:'trace.'+key});
+     for(const [key,offset]of [['source',0],['target',0x10]]){
+      add(phase,'trace.'+key+'_native_present',root,traceMod.index,[traceMod.offset+offset],0x10,8,{required:false,role:'trace.'+key+'_native_present'});
+      add(phase,'trace.'+key+'_class',root,traceMod.index,[traceMod.offset+offset],0,8,{required:false,role:'trace.'+key+'_class'});
+      add(phase,'trace.'+key+'_id',root,traceMod.index,[traceMod.offset+offset,0x148],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false,role:'trace.'+key+'_id'});
+     }
+     add(phase,'trace.source_character_uid',root,traceMod.index,[traceMod.offset,characterDataOffset],0x6c,4,{required:false,role:'trace.source_character_uid'});
+    }
+   }
+   if(totalDescriptor?.support){
+    const d=totalDescriptor;
+    if(d.receiverArg!==undefined)trace('trace.support_receiver',d.receiverArg,0,8);
+    if(d.key==='Buff'){
+     add(phase,'trace.buff_key',root,d.receiverArg,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false,role:'trace.buff_key'});
+     trace('trace.buff_uid',d.receiverArg,0x218,4);
+    }
+    if(d.guardArg!==undefined)trace('trace.context',d.guardArg,0,8);
+    if(d.snapshotOutArg!==undefined&&phase==='leave')trace('trace.chain_snapshot',d.snapshotOutArg,0,0xb8);
+    else if(d.snapshotArg!==undefined)trace('trace.chain_snapshot',d.snapshotArg,0,0xb8);
+    if(d.role==='unknown_action_execute')trace('trace.action_fields',d.receiverArg,0x10,0x18);
+    if(d.slot!==undefined)add(phase,'trace.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8,{required:false,role:'trace.virtual'});
+    if(d.genericGate!==undefined)add(phase,'trace.generic_nil',root,d.methodInfoArg,[0x20,0xc0,0,0xb8],d.genericGate,8,{required:false,role:'trace.generic_nil'});
+    if(Object.keys(d.hotfix).length){
+     let globalIndex=globals.indexOf(d.klass.toString());if(globalIndex<0){globalIndex=globals.length;globals.push(d.klass.toString());}
+     const offsets=Object.values(d.hotfix),start=Math.min(...offsets),bytes=Math.max(...offsets)-start+8;
+     add(phase,'trace.support_hotfix','global_slot',globalIndex,[0xb8],start,bytes,{required:false,role:'trace.support_hotfix'});
+    }
+   }
+   if(traceRole==='block')trace('trace.node',0,0,0x38);
+   if(traceRole==='action_dispatch'){
+    trace('trace.node',1,0,8);
+    add(phase,'trace.virtual',root,1,[0],0x1a0,8,{required:false,role:'trace.virtual'});
+   }
+   const snapshot=traceRole==='block'||traceRole==='action_util'?3:traceRole==='action_dispatch'?4:null;
+   if(snapshot!==null)trace('trace.snapshot',snapshot,0,0x20);
+   if(traceRole==='action_util'){
+    counterProjections??=[];const at=counterProjections.length;
+    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,gate:'exact',expected_class:total.actionArrayClass.toString(),child_begin:at+1,child_count:1},
+     {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:8,max_count:64,max_visits:1,child_begin:at+2,child_count:1},
+     {kind:'object',pointer_offsets:[0],offset:0,bytes:8,max_visits:64,child_begin:0,child_count:0});
+    trace('trace.actions',0,0,0,{kind:'projection_tree',projection_root:at});
+   }
+   if(traceRole==='action_dispatch'&&total.predicateClass){
+    counterProjections??=[];const at=counterProjections.length;
+    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:8,max_visits:1,gate:'exact',expected_class:total.predicateClass.toString(),child_begin:at+1,child_count:1},
+     {kind:'utf16',pointer_offsets:[0x10],offset:0,bytes:0,max_visits:1,expected_class:metadata.string_class,max_units:200,child_begin:0,child_count:0});
+    trace('trace.predicate',1,0,0,{kind:'projection_tree',projection_root:at});
+    const count=trace('trace.bb.count',2,0x18,4,{guard_id:4,guard_side:'before'});
+    add(phase,'trace.bb.entries',root,2,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,
+     max_count:128,expected_class:metadata.string_class,max_units:200,guard_id:4,guard_side:'member',required:false,role:'trace.bb.entries'});
+    trace('trace.bb.close',2,0x18,4,{guard_id:4,guard_side:'after'});
+   }
+  }
+  if(traceRole==='block')for(const [owner,fields]of Object.entries(ATOMIC_SHIELD_TRACE_HOTFIX)){
+   const klass=total.classes[owner];if(!klass)continue;
+   let index=globals.indexOf(klass.toString());if(index<0){index=globals.length;globals.push(klass.toString());}
+   if(globals.length>16)throw new Error('trace global budget');
+   const offsets=Object.values(fields),start=Math.min(...offsets),bytes=Math.max(...offsets)+8-start;
+   for(const phase of ['entry','leave'])add(phase,'trace.hotfix.'+owner,'global_slot',index,[0xb8],start,bytes,{required:false,role:'trace.hotfix.'+owner});
+  }
+  }
+  // Global roots name immutable setup classes; only their live static slots
+  // are captured here. No hotfix lookup is performed after native return.
+  const guard=(key,slots)=>{
+   const klass=total.classes[key];if(!klass)return;
+   let index=globals.indexOf(klass.toString());if(index<0){index=globals.length;globals.push(klass.toString());}
+   if(globals.length>16)throw new Error('total capture global budget');
+   const held=totalGuards.get(key)??{index,slots:{}};Object.assign(held.slots,slots);totalGuards.set(key,held);
+  };
+  if(totalDescriptor){guard(totalDescriptor.key,totalDescriptor.hotfix);
+   for(const [key,fields]of Object.entries(totalDescriptor.guards??{}))guard(key,fields);}
+  if(total.predicateClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
+   guard('IsBlackboardZero',total.predicateHotfix);guard('Blackboard',total.blackboardHotfix);
+  }
+  if(totalDescriptor?.role==='action_util'){
+   guard('BlockDamage',{__Hotfix0_get_allowedSource:0});
+   for(const spec of total.skippedActions)guard(spec.key,spec.hotfix);
+  }
+  if(total.setFlagClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
+   guard('SetSharedFlag',total.setFlagHotfix);guard('Modifier',total.modifierFlagHotfix);
+  }
+  if(normalized==='Entity.ApplyModifier'){
+   for(const phase of ['entry','leave']){
+    const root=phase==='entry'?'arg':'entry_ref';
+    add(phase,'total.root_modifier',root,1,[],0,0x98,{required:false,role:'total.raw_modifier'});
+    for(const[key,offset]of[['source',0],['target',0x10]])add(phase,'total.unity_'+key,root,1,[offset],0x10,8,{required:false,role:'total.unity_'+key});
+    add(phase,'total.original_virtual',root,1,[0x10,0],0x900,8,{required:false});
+    for(const [offset,bytes]of [[0x38,1],[0x3c,4],[0x40,4],[0x44,4]])add(phase,'total.original_flags',root,1,[],offset,bytes,{required:false});
+   }
+   guard('Entity',{__Hotfix0_ApplyModifier:0x978,__Hotfix0__OnBeforeApplyingModifier:0x980,__Hotfix0__OnApplyingModifier:0x988,__Hotfix0_OnAppliedModifier:0x998,__Hotfix0_OnAfterOutputDamage:0x9b8,__Hotfix0_DoApplyModifier:0xa08});
+   guard('Modifier',{__Hotfix0_get_isCancelled:0xb8,__Hotfix0_get_source:0xe8,__Hotfix0_get_target:0xf0});
+  }
+  if(['Entity.ApplyModifier','Unit.OnTakeDamage','Entity.OnTakeDamage','Buff.OnTakeDamage'].includes(normalized)){
+   for(const phase of ['entry','leave']){
+    modifier(phase,1,{source:true,sourceData:'uid',origin:false});
+    add(phase,'total.extra',phase==='entry'?'arg':'entry_ref',1,[],0x50,8,{required:false});
+   if(normalized==='Buff.OnTakeDamage')add(phase,'total.chain_modifier',phase==='entry'?'arg':'entry_ref',1,[],0,0x98,{required:false,role:'total.raw_modifier'});
+   }
+   if(normalized==='Buff.OnTakeDamage')guard('Buff',total.buffHotfix);
+   const existing=total.hooks.find(h=>h.key+'.'+h.method===normalized&&h.address.toString()===address.toString());
+   if(existing){guard(existing.key,existing.hotfix);for(const phase of ['entry','leave']){
+    const root=phase==='entry'?'arg':'entry_ref';
+    if(existing.slot!==undefined)add(phase,'total.virtual',root,0,[0],0x140+existing.slot*16,8,{required:false});
+    if(existing.role==='entity')add(phase,'total.sp',root,0,[],0xf8,8,{required:false});
+   }}
+  }
+  if(normalized==='BlockDamage.Execute'||normalized==='BlockDamage._AssignDynamicVar'){
+   guard('BlockDamage',total.blockHotfix);
+   guard('Modifier',ATOMIC_SHIELD_TRACE_HOTFIX.Modifier);guard('Blackboard',ATOMIC_SHIELD_TRACE_HOTFIX.Blackboard);
+   for(const phase of ['entry','leave']){
+    const root=phase==='entry'?'arg':'entry_ref',execute=normalized==='BlockDamage.Execute';
+    add(phase,'total.extra',root,execute?3:2,[],execute?0x70:0x50,8,{required:false});
+    add(phase,'total.chain_modifier',root,execute?3:2,[],execute?0x20:0,0x98,{required:false,role:'total.raw_modifier'});
+    if(execute)add(phase,'total.chain_node',root,0,[],0,0x38,{required:false,role:'total.raw_node'});
+   }
+  }
+ }
+ for(const[key,{index,slots}]of totalGuards){
+  const offsets=Object.values(slots);if(!offsets.length)continue;
+  const start=Math.min(...offsets),bytes=Math.max(...offsets)-start+8;
+  for(const phase of ['entry','leave'])add(phase,'total.hotfix.'+key,'global_slot',index,[0xb8],start,bytes,{required:false,role:'total.gates.'+key});
+ }
  let argMask=1,argCount=1;
  const argumentsFor=(count,mask=(1<<count)-1)=>{argCount=count;argMask=mask;};
- if(profile==='modifier')argumentsFor(2);
+ if(totalDescriptor)argumentsFor(totalDescriptor.argCount??totalDescriptor.argc+(['ActionUtil','ModifierWrap'].includes(totalDescriptor.key)?0:1));
+ else if(profile==='modifier')argumentsFor(2);
+ else if(profile==='buff'&&metadata.atomic_shield_copy)argumentsFor(2);
  else if(normalized==='Entity.OnAttributeDirty')argumentsFor(3);
  else if(['Enemy.OnFinish','Entity.OnFinish','BattleController.set_state'].includes(normalized))argumentsFor(2);
  else if(profile==='skill_cast')argumentsFor(3,5);
  else if(normalized==='Character.OnAfterSkill')argumentsFor(3);
  else if(normalized==='BattleController.OnCharacterFinished')argumentsFor(3,6);
- else if(profile==='shield')argumentsFor(5,22);
+ else if(profile==='shield')argumentsFor(normalized==='BlockDamage.Execute'?4:5,normalized==='BlockDamage.Execute'?(total?.traceSourceTypeAvailable===true?15:11):metadata.atomic_shield_copy?31:22);
  else if(normalized==='BattleFormula.CalculateDamage')argumentsFor(5);
  else if(normalized==='BattleFormula.CalculateDamageNoEvent')argumentsFor(3);
  else if(normalized==='BattleFormula.CalculateDamageInternal')argumentsFor(4,9);
@@ -671,19 +1162,110 @@ function nativeCapturePlan(name,address,metadata){
   const overload=metadata.factory_addresses.indexOf(address.toString());
   if(overload<0)throw new Error('unverified factory overload address');argumentsFor(overload+8,overload===0?183:367);
  }
+ const totalOwnScope=total&&['Buff.OnTakeDamage','BlockDamage.Execute','BlockDamage._AssignDynamicVar','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized);
+ const consumerEdges=!totalDescriptor&&!totalOwnScope&&(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage'));
+ if(totalDescriptor?.role==='block_damage_observer'||totalDescriptor?.support)for(const field of fields)field.required=false;
  return {schema_version:1,complete:false,raw_collection:'all',name:normalized,address:address.toString(),abi:'win64-gp',profile,arg_count:argCount,arg_mask:argMask,
-  globals,fields,max_bytes:profile==='shield'?131072:65536,max_reads:4096,
+  globals,fields,...(counterProjections?{projections:counterProjections}:{}),max_bytes:counterProjections?1048576:profile==='shield'?131072:65536,max_reads:counterProjections?65536:4096,
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
   metadata:{classes:metadata.classes,skill_offsets:metadata.skill_offsets,attack_type_offset:metadata.attack_type_offset},
+  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
+  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy&&!total?{buff_identity_demand:1}:{}),
+  // beginTargetSettlement reads the current receiver and modifier. Only
+  // finishTargetSettlement reopens an Apply lease against its parent.
+  ...(normalized==='Unit.OnTakeDamage'&&consumerEdges&&sourceReference&&!total&&
+      globalThis.arkdpsTraceHpContext!==true&&globalThis.arkdpsAtomicDiagnostics!==true?
+      {parent_checkpoint_edges:'leave'}:{}),
+  ...(normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy?{shield_resource_modes:true}:{}),
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
-  ...(metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
+  ...(profile!=='diagnostic_observer'&&profile!=='support_observer'&&metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
+  ...(profile==='support_observer'?{ancestor_hooks:[...total.ancestorHooks]}:{}),
+  ...(profile==='support_observer'&&totalDescriptor.localScope&&probeAdapter.supportLocalScopeAvailable()===true?{scope_policy:'receiver_only'}:{}),
   ...(normalized==='BattleController.set_state'?{force_cold_boundary:{phase:'leave',condition:'arg_equals',arg_index:1,value:2}}:{}),
   ...(normalized==='BattleController.ClearRunTimeData'?{force_cold_boundary:{phase:'leave',condition:'always'}}:{}),
   ...(normalized==='BattleController.Destroy'?{force_full_binding:{phase:'entry'}}:{}),
   // These producer checkpoints are mandatory profile operations. Engine must
   // reject installation until it can capture them, never ignore or sync-fallback.
-  required_projections:[...(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage')?['consumer_edge_evidence']:['live_scope_guards']),
+  required_projections:['diagnostic_observer','support_observer'].includes(profile)?[]:[...(consumerEdges?['consumer_edge_evidence']:['live_scope_guards']),
    'same_point_class_ancestry',...(profile==='modifier'?['open_parent_checkpoint',...(!normalized.endsWith('.OnTakeDamage')?['token_host_and_character_form']:[])]:[]),...(profile==='boundary'?['full_native_binding']:[]),...(profile==='shield'?['current_buff_and_blackboard_keys']:[])]};
+}
+function nativeTerminalCounterProjections(metadata){
+ const kinds=metadata.terminal_counter_types;
+ const object=(path,bytes,children=[],extra={})=>({kind:'object',pointer_offsets:path,offset:0,bytes,max_visits:1,children,...extra});
+ const scalar=(offset,bytes,visits=1)=>object([],bytes,[],{offset,max_visits:visits});
+ const typed=(klass,path,bytes,children=[],extra={})=>object(path,bytes,children,{gate:'exact',expected_class:klass,...extra});
+ const array=(bytes,count,visits,children=[])=>({kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,
+  items_offset:0x10,data_offset:0x20,element_bytes:bytes,max_count:count,max_visits:visits,children});
+ const text={kind:'utf16',pointer_offsets:[0],offset:0,bytes:0,max_visits:128,
+  expected_class:metadata.string_class,max_units:110,children:[]};
+ const types=typed(kinds.types,[0x38],32,[object([0x10],32,[],{max_visits:128}),array(4,6,128)],{max_visits:128});
+ const summary=typed(kinds.summary,[8],8,[scalar(0x20,4,128),types],{max_visits:128});
+ const pair=object([],16,[text,summary],{max_visits:128});
+ const rows=typed(kinds.rows,[0x30],32,[object([0x10],32,[],{allow_null:true}),array(16,128,1,[pair])]);
+ const stats=typed(kinds.stats,[0x30],8,[scalar(0xb8,8),rows]);
+ const logger=typed(kinds.logger,[0xe0],0x38,[stats]);
+ const root=typed(metadata.classes.BattleController,[],0x18,[object([0x10],48),logger,object([0x160],8),scalar(0x228,4)]);
+ const projections=[];
+ function flatten(node,index=0){
+  const {children,...value}=node,begin=projections.length;
+  for(const child of children)projections.push(null);
+  projections[index]={...value,child_begin:begin,child_count:children.length};
+  children.forEach((child,i)=>flatten(child,begin+i));
+ }
+ projections.push(null);flatten(root);return projections;
+}
+function captureNativeTerminalCounters(candidate){
+ if(globalThis.arkdpsAtomicHpMain!==true||!nativeCaptureMetadata?.terminal_counter_types)return null;
+ const kinds=nativeCaptureMetadata.terminal_counter_types;
+ const witness=(role,read)=>{
+  if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return read();
+  const fact=__arkdpsReplayOptional(role,read);
+  if(!fact.available)throw new Error('counter_field_or_guard_unavailable:'+role);
+  return fact.value;
+ };
+ const check=(condition,reason='counter_snapshot_inconsistent')=>{if(!condition)throw new Error(reason);};
+ const number=value=>Number.isFinite(value)&&Math.abs(value)<=1e15;
+ const exactClass=(pointer,klass)=>check(pointer&&!pointer.isNull()&&pointer.readPointer().toString()===klass,'counter_class_unavailable');
+ const decode=()=>{
+  const controller=ptr(candidate.controller),identity=terminalIdentity(controller,nativeControllerClass);
+  check(identity&&['controller','native','logger','stats','level'].every(key=>identity[key]===candidate[key]),'counter_owner_changed');
+  check(controller.add(0x228).readS32()===3,'counter_state_unfinished');
+  const stats=ptr(identity.stats);exactClass(stats,kinds.stats);
+  const globalHeal=stats.add(0xb8).readFloat(),globalTotal=stats.add(0xbc).readFloat();
+  check(number(globalHeal)&&number(globalTotal),'counter_value_invalid');
+  const container=stats.add(0x30).readPointer();exactClass(container,kinds.rows);
+  const count=container.add(0x18).readS32(),array=container.add(0x10).readPointer();
+  check(Number.isSafeInteger(count)&&count>=0&&count<=128&&(!array.isNull()||count===0),'counter_list_invalid');
+  if(!array.isNull())check(Number(array.add(0x18).readU64().toString())>=count,'counter_list_invalid');
+  const rows=[],keys=new Set();
+  for(let i=0;i<count;i++){
+   const pair=array.add(0x20+i*16),key=pair.readPointer(),summary=pair.add(8).readPointer();
+   const id=str(key);check(typeof id==='string'&&id.length>0&&id.length<=110&&/^[A-Za-z0-9_#.-]+$/.test(id)&&!keys.has(id),'counter_row_invalid');keys.add(id);
+   exactClass(summary,kinds.summary);const raw=summary.add(0x20).readFloat();check(number(raw),'counter_value_invalid');
+   const types=summary.add(0x38).readPointer();exactClass(types,kinds.types);
+   const typeArray=types.add(0x10).readPointer();check(types.add(0x18).readS32()===6&&!typeArray.isNull(),'counter_list_invalid');
+   check(Number(typeArray.add(0x18).readU64().toString())>=6,'counter_list_invalid');
+   const values=Array.from({length:6},(_,j)=>typeArray.add(0x20+j*4).readFloat());
+   check(values.every(value=>number(value)&&value>=0),'counter_typed_value_invalid');
+   rows.push({id,physical:values[1],arts:values[2],true:values[3],healing:values[4],elemental:values[5],
+    damage:values[1]+values[2]+values[3]+values[5],raw_output:raw});
+  }
+  return {rows,global_total:globalTotal,global_heal:globalHeal};
+ };
+ const clockAt=role=>witness(role,()=>{const view=checkedNativeView(clock,12);return [view.getUint32(0,true),view.getBigInt64(4,true).toString()];});
+ const singletonAt=role=>witness(role,()=>nativeControllerClass.add(0x58).readPointer().add(0xb8).readPointer().readPointer().toString());
+ const opening=clockAt('terminal.counter_clock_open');
+ const singleton=singletonAt('terminal.counter_singleton_open');
+ check(singleton==='0x0'||singleton===candidate.controller,'counter_singleton_changed');
+ const before=witness('terminal.counter_open',decode),after=witness('terminal.counter_close',decode);
+ check(singletonAt('terminal.counter_singleton_close')===singleton,'counter_singleton_changed');
+ const closing=clockAt('terminal.counter_clock_close');
+ check(opening[0]===candidate.frame&&opening[1]===candidate.native_fixed_time&&JSON.stringify(opening)===JSON.stringify(closing),'counter_clock_changed');
+ check(JSON.stringify(before)===JSON.stringify(after),'counter_snapshot_changed');
+ const keys=['frame','game_time','sequence','epoch','active','damage_settlement_scope','native_frame','native_fixed_time',
+  'native_generation','native_process_pid','native_identity','native_stage_id'];
+ return JSON.parse(JSON.stringify({version:1,method:'BattleController.Destroy.leave',
+  ...Object.fromEntries(keys.map(key=>[key,candidate[key]])),...before}));
 }
 // Publish only the already verified address/expected graph. The callback still
 // This is a compatibility gate, not an assertion that native lowering exists.
@@ -886,8 +1468,9 @@ function nativeCaptureScopeGraph(cache,stage,clockAddress,revision,modeEpoch=nat
 }
 let nativeCapturePublicationRevision=0;
 let nativeCapturePublications=new Map();
-function sealNativePublicationGraph(graph){
- return Object.freeze({...graph,chunks:Object.freeze(graph.chunks.map(chunk=>Object.freeze({...chunk,fields:scopeReadGeometry(chunk.fields)})))});
+function sealNativePublicationGraph(graph,retained=null){
+ return Object.freeze({...graph,chunks:Object.freeze(graph.chunks.map((chunk,i)=>
+  retained?.[i]===chunk?chunk:Object.freeze({...chunk,fields:scopeReadGeometry(chunk.fields)})))});
 }
 const nativePublicationReadGeometry=new WeakMap();
 function publicationReadGeometry(owned,revision){
@@ -918,10 +1501,13 @@ function capturedGraphField(kind,graph,index,chunks,role,read,proof=null){
   return raw?read(raw):__arkdpsReplayWitness(role,()=>read(null));
  });
 }
-function publicationGuardFields(guards,stringClass,revision,modeEpoch=nativeCaptureModeEpoch){
+const publicationGuardBlock=60;
+function publicationGuardFields(guards,stringClass,revision,modeEpoch=nativeCaptureModeEpoch,retained=null){
  const chunks=[];
- for(let start=0;start<guards.length;start+=60){
-  const fields=[],part=guards.slice(start,start+60);let id=1;
+ for(let start=0;start<guards.length;start+=publicationGuardBlock){
+  const existing=retained?.[chunks.length];
+  if(existing){chunks.push(existing);continue;}
+  const fields=[],part=guards.slice(start,start+publicationGuardBlock);let id=1;
   for(const side of ['before','after'])for(let i=0;i<part.length;i++){
    const [kind,address,before,size]=part[i],text=kind==='text';
    fields.push({field_id:id++,phase:'checkpoint',role:'publication.'+(side==='before'?'open.':'close.')+(start+i),root:'absolute',root_index:0,absolute_address:address.toString(),pointer_offsets:[],offset:0,
@@ -942,28 +1528,85 @@ function snapshotPublicationGuards(guards){
   return Object.freeze(copy);
  }));
 }
+function samePublicationGuards(prior,current,start,end){
+ for(let i=start;i<end;i++){
+  // autoRead emits scalar tuples. Any other form takes the full compiler.
+  const a=prior[i],b=current[i],kind=a[0];
+  if(a.length!==3||b.length!==3||kind!==b[0]||a[1].toString()!==b[1].toString())return false;
+  if(kind==='p'){if(a[2].toString()!==b[2].toString())return false;}
+  else if(kind==='i'||kind==='n'||kind==='u'||kind==='b'||kind==='text'){
+   if(a[2]!==b[2])return false;
+  }else return false;
+ }
+ return true;
+}
+// A cold capture always resolves its own binding and all inputs first. Reuse
+// only the installed plan for FUTURE records. Their open/close checks remain
+// mandatory, even when no new native graph needs to be compiled.
+function sameColdPublicationPlan(binding,body,modeEpoch){
+ const installed=nativeCapturePublications.get(nativeCapturePublicationRevision);
+ if(!installed?.graph?.available||installed.mode_epoch!==modeEpoch||
+    installed.string_class!==nativeCaptureMetadata.string_class||
+    !installed.binding.native_autochess_context)return false;
+ const current=body.read.guards,prior=installed.guards;
+ if(prior.length!==current.length||!samePublicationGuards(prior,current,0,current.length))return false;
+ // Both bindings are JSON-owned. Only the two clocks are supplied anew by
+ // every warm projection. Keep every other input, including scope/generation,
+ // negative membership evidence and zero-only lifecycle metadata, in the key.
+ const withoutClock=value=>JSON.stringify({...value,native_frame:0,native_fixed_time:'0',
+  native_autochess_context:{...value.native_autochess_context,frame:0,game_time:0}});
+ return withoutClock(installed.binding)===withoutClock(binding);
+}
+function retainedPublicationBlocks(binding,current,modeEpoch){
+ const old=nativeCapturePublications.get(nativeCapturePublicationRevision);
+ if(!old?.graph?.available||!old.allCompared||old.graph.revision!==nativeCapturePublicationRevision||
+    old.mode_epoch!==modeEpoch||old.string_class!==nativeCaptureMetadata.string_class||
+    !old.binding.native_autochess_context||old.binding.native_generation!==binding.native_generation||
+    old.binding.native_session!==binding.native_session||old.binding.native_stage_id!==binding.native_stage_id||
+    typeof __nativeCaptureCapabilities!=='function'||__nativeCaptureCapabilities()?.publication_update_version!==1)return null;
+ const retained=[];
+ for(let start=0;start<current.length;start+=publicationGuardBlock){
+  const end=Math.min(start+publicationGuardBlock,current.length);
+  const chunk=old.graph.chunks[start/publicationGuardBlock];
+  if(chunk&&chunk.fields.length===2*(end-start)&&samePublicationGuards(old.guards,current,start,end))
+   retained[start/publicationGuardBlock]=chunk;
+ }
+ return retained;
+}
 function prepareNativeCapturePublication(binding,modeEpoch=nativeCaptureModeEpoch){
  if(typeof __publishCapturePublication!=='function')throw new Error('native publication publisher unavailable');
  const body=nativeAutoBodyCache?.body;
  if(binding.native_autochess_context&&(binding.native_autochess_context.status!=='available'||!body?.allInputsGuarded||!body.read?.guards))return null;
+ const localCold=binding.native_autochess_context&&nativeCaptureColdRebuilding&&modeEpoch===nativeCaptureModeEpoch&&
+    __arkdpsReplayRecord().facts?.mode_epoch===modeEpoch;
+ if(localCold&&sameColdPublicationPlan(binding,body,modeEpoch))return null;
  const revision=nativeCapturePublicationRevision+1;
  if(!Number.isSafeInteger(revision))throw new Error('publication revision exhausted');
  if(nativeCapturePublications.size>=64)throw new Error('capture publication history budget exceeded');
  const guards=snapshotPublicationGuards(binding.native_autochess_context?body.read.guards:[]);
  // These are membership/account/text witnesses, not cached mutable HP. Every
  // original input is re-read by the producer before this view can publish.
- const graph=sealNativePublicationGraph(publicationGuardFields(guards,nativeCaptureMetadata.string_class,revision,modeEpoch));
- const value={mode_epoch:modeEpoch,binding:JSON.parse(JSON.stringify(binding)),guards,graph};
+ const retained=localCold?retainedPublicationBlocks(binding,guards,modeEpoch):null;
+ const graph=sealNativePublicationGraph(publicationGuardFields(guards,nativeCaptureMetadata.string_class,revision,modeEpoch,retained),retained);
+ // Keep the complete immutable graph for JS proof and queued revisions.
+ // Only the native compiler sees a sparse update, bound to its pinned base.
+ let wire=graph;
+ const allCompared=graph.chunks.every(c=>c.fields.every(f=>f.projection===false&&f.comparison));
+ if(retained?.length && graph.chunks.some((_,i)=>!retained[i]) && allCompared){
+  wire={...graph,reuse_revision:nativeCapturePublicationRevision,guard_count:guards.length,
+   chunks:graph.chunks.map((chunk,i)=>retained[i]?null:chunk)};
+ }
+ const value={mode_epoch:modeEpoch,string_class:nativeCaptureMetadata.string_class,binding:JSON.parse(JSON.stringify(binding)),guards,graph,allCompared};
  const publications=new Map(nativeCapturePublications);publications.set(revision,value);
- return {graph,publications};
+ return {graph,publications,wire};
 }
 function prepareOrdinaryNativeCaptureScope(binding,modeEpoch=nativeCaptureModeEpoch){
  const roots=['controller','native','logger','stats','level'].map(k=>binding.native_identity[k]).join(':');
  return prepareNativeCaptureScope({autochess:false,identity:binding.native_identity,roots,scopeGuards:[],addresses:{}},nativeAutoStage,modeEpoch);
 }
-function commitNativeCapturePublication({graph,publications}){
+function commitNativeCapturePublication({graph,publications,wire=graph}){
  __arkdpsReplayDisallowQueueRecovery();
- try{__publishCapturePublication(graph);}catch(error){
+ try{__publishCapturePublication(wire);}catch(error){
   if(__arkdpsReplayActive())__arkdpsRejectReplayGraphCandidate(error,2);
   throw error;
  }
@@ -1021,8 +1664,15 @@ function nativeCapturedPublicationBinding(forCallback=false){
  if((!forCallback&&((record.edge!=='leave'&&!sampling)||record.closed_after!==true))||!facts||!Number.isSafeInteger(facts.publication_revision))return null;
  const owned=nativeCapturePublications.get(facts.publication_revision);
  if(!owned||owned.mode_epoch!==record.facts.mode_epoch)return null;
- const chunks=nativeGraphChunks(),geometry=publicationReadGeometry(owned,facts.publication_revision),proof=checkedGraphProof('publication',geometry.graph);
- for(const side of ['open','close'])owned.guards.forEach((guard,index)=>capturedGuardValue(guard,'publication.'+side+'.'+index,geometry,chunks,proof));
+ const graph=owned.graph??publicationReadGeometry(owned,facts.publication_revision).graph;
+ const proof=checkedGraphProof('publication',graph);
+ // The complete native proof has already compared both sides of every
+ // non-projected field on THIS lease. Avoid building a second JS slot map
+ // merely to look up each role and immediately return true.
+ if(!proof||!owned.allCompared){
+  const chunks=nativeGraphChunks(),geometry=publicationReadGeometry(owned,facts.publication_revision);
+  for(const side of ['open','close'])owned.guards.forEach((guard,index)=>capturedGuardValue(guard,'publication.'+side+'.'+index,geometry,chunks,proof));
+ }
  // Scope/root/stage/state/clock proofs have their own roles. Membership graph
  // success does not replace them, and cached values never supply a new clock.
  const stamp=time(true,false);if(!stamp)return null;

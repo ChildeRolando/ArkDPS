@@ -43,7 +43,15 @@ def test_actual_hp_warm_plan_wire_budget(tmp_path):
     # verified metadata closure; dynamic identity/scope guards stay captured.
     assert receipt['fixture_only'] is True and receipt['publication_guards']==785
     plain,heal,nested=(receipt['branches'][key] for key in ('unchanged','heal','nested_maxhp_dirty_hostclaim'))
-    assert plain['entry']['read_count']==12 and plain['leave']['read_count']==3
+    # rc.60 rechecks the ID length and adjacent UTF-16 text together. The
+    # former two-read close took 12 reads per entry with the same 161 bytes.
+    for branch in (plain, heal, nested):
+        entry = branch['entry']
+        assert (entry['read_count'], entry['read_bytes'], entry['owned_bytes']) == (11, 161, 115)
+        assert (entry['fields'], entry['segments']) == (6, 9)
+    assert plain['leave']['read_count']==3 and plain['leave']['read_bytes']==72
+    assert receipt['negative_checks'] == ['uid_change_disables_nochange', 'clock_changed_guard', 'scope_changed_guard']
+    assert plain['leave']['fields']==3
     assert plain['leave']['scope_revision']==0
     assert heal['first_max_hp']==200 and heal['leave']['scope_revision']==1
     assert nested['fresh_max_hp']==240 and nested['leave']['publication_revision']==1

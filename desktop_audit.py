@@ -275,13 +275,16 @@ KEY_EVENTS = {
     'lifecycle_state': ('previous', 'state'),
     'capture_health': None,  # Sanitized before the journal mode is applied.
     'event_gap': ('error_type', 'code'),
-    'capture_retry': ('error_type', 'code', 'window_failure'),
+    'capture_retry': ('error_type', 'code', 'window_failure', 'native_window'),
     'capture_error': ('error_type', 'code', 'cursor_failure', 'window_failure', 'stream_gap_failure'),
     'history_error': ('code',),
     'history_notice_error': ('code',),
     'history_saved': ('written',),
     'stopped': (),
 }
+KEY_EVENTS['atomic_hp_contact'] = ('generation', 'frame', 'observed_at_ms', 'capability', 'source_reference_ready')
+KEY_EVENTS['atomic_support_batch'] = ('version', 'status', 'universe_sha256', 'selection_sha256',
+    'selected_count', 'full_count', 'complete_shield_authority')
 KEY_EVENTS.update({event: NATIVE_HOOK_STARTUP_FIELDS for event in NATIVE_HOOK_STARTUP_EVENTS})
 KEY_EVENTS[NATIVE_HOOK_STARTUP_OVERFLOW] = ('utc', 'event', 'provider', 'dropped_records',
                                            'total_dropped_records', 'diagnostic_records_complete')
@@ -303,6 +306,38 @@ _CAPTURE_HEALTH_CONTEXT = {
 }
 
 
+_NATIVE_WINDOW_FAILURES = ('idle_binding', 'clock', 'binding', 'roots', 'state',
+                           'metadata', 'logger', 'stats', 'counters')
+_NATIVE_WINDOW_OPTIONS = ('with_actor_rows', 'with_presence', 'with_enemies', 'with_game_flow',
+                          'with_stage_spawns', 'with_actions')
+
+
+def sanitize_native_window(data):
+    """Rejected independent PC reads only. Multiple predicates may fail per read."""
+    if type(data) is not dict:
+        return None
+    attempts = data.get('attempts')
+    if type(attempts) is not int or not 1 <= attempts <= 2**31 - 1:
+        return None
+    result = dict(attempts=attempts)
+    for name in _NATIVE_WINDOW_FAILURES + _NATIVE_WINDOW_OPTIONS:
+        value = data.get(name, 0)
+        if type(value) is not int or not 0 <= value <= attempts:
+            return None
+        if value:
+            result[name] = value
+    if sum(result.get(k, 0) for k in _NATIVE_WINDOW_FAILURES) < attempts:
+        return None
+    for name, part, limit in (('window_us', 'optional_us', 2**53 - 1),
+                              ('reads', 'optional_reads', attempts * 1024)):
+        if name in data or part in data:
+            total, subset = data.get(name), data.get(part)
+            if type(total) is not int or type(subset) is not int or not 0 <= subset <= total <= limit:
+                return None
+            result[name], result[part] = total, subset
+    return result
+
+
 def _capture_health_fields(data):
     if type(data) is not dict:
         return None
@@ -321,6 +356,9 @@ def _capture_health_fields(data):
         value = data.get(name)
         if type(value) is int and value >= 0:
             result[name] = min(value, 2**31 - 1)
+    window = sanitize_native_window(data.get('native_window'))
+    if window is not None and window['attempts'] <= result.get('retry_count', 0):
+        result['native_window'] = window
     result['utc'] = datetime.now(timezone.utc).isoformat()
     return result
 
@@ -482,6 +520,11 @@ def _event_fields(data, fields):
             continue
         if name == 'window_failure':
             clean = sanitize_window_failure(value)
+            if clean is not None:
+                result[name] = clean
+            continue
+        if name == 'native_window':
+            clean = sanitize_native_window(value)
             if clean is not None:
                 result[name] = clean
             continue
@@ -680,6 +723,9 @@ class DesktopCaptureJournal:
                     data.pop('queue_reset')
             if kind in ('capture_retry', 'capture_error') and isinstance(data, dict):
                 data = dict(data)
+                native = sanitize_native_window(data.pop('native_window', None))
+                if kind == 'capture_retry' and native is not None:
+                    data['native_window'] = native
                 window = sanitize_window_failure(data.pop('window_failure', None))
                 if window is not None:
                     data['window_failure'] = window

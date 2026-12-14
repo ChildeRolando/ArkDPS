@@ -45,8 +45,11 @@ int main(){
   if(fault==2)h.parent=7;
   if(fault==3)h.parent_checkpoint_count=1;
   if(fault==4)h.error=Error::field_unreadable;
-  bool refused=false;try{consume_planned_hp_boundary(reinterpret_cast<const std::byte*>(&h),sizeof h);}catch(const std::exception&){refused=true;}
-  assert(refused&&r.processed_ticket==1&&r.closed_ticket==0&&r.published_ticket==0);
+  std::array<std::byte,sizeof(RecordHeader)+sizeof(ParentCheckpoint)> record{};
+  std::memcpy(record.data(),&h,sizeof h);
+  const auto size=sizeof h+h.parent_checkpoint_count*sizeof(ParentCheckpoint);
+  bool refused=false;try{consume_planned_hp_boundary(record.data(),size);}catch(const std::exception&){refused=true;}
+  assert(refused&&r.lanes->failure.load()==0&&r.processed_ticket==1&&r.closed_ticket==0&&r.published_ticket==0);
  }
  // Nested and cross-thread acquisition retain their real fields and no skip bit.
  lane.depth=2;auto nested=boundary(2,Phase::entry);nested.depth=2;nested.active=2;
@@ -65,5 +68,11 @@ int main(){
  auto pl=boundary(4,Phase::leave);pl.invocation=3;pl.publication_request=1;capture_scope_point(policy,pl.phase,context,nullptr,Memory::read,&memory,lane.snapshot,pl,&lane);
  assert(pl.planned_hp_omission&&pl.projection_candidate&&lane.snapshot.read_count>0);
  assert(!consume(pl));assert(r.processed_ticket==3&&r.closed_ticket==2&&r.published_ticket==0);
+ // A truncated wire record poisons this engine permanently. Exercise it after the recoverable cases.
+ auto truncated=boundary(4,Phase::leave);truncated.planned_hp_omission=true;truncated.parent_checkpoint_count=1;
+ bool refused=false;try{consume_planned_hp_boundary(reinterpret_cast<const std::byte*>(&truncated),sizeof truncated);}
+ catch(const std::exception&){refused=true;}
+ assert(refused&&r.lanes->failure.load()==static_cast<unsigned>(LaneFault::replay_structure));
+ assert(r.processed_ticket==3&&r.closed_ticket==2&&r.published_ticket==0);
  JS_FreeContext(c);JS_FreeRuntime(r.runtime);std::cout<<"PASS_LIGHT_HP_BOUNDARIES root/nested/concurrent/strict faults/closed prefix/publication barrier\n";
 }

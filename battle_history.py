@@ -70,6 +70,58 @@ def _number(value, name, *, nullable=False):
              f'invalid {name}')
 
 
+def _validate_hp_evidence(lane, statistics):
+    if not isinstance(lane, dict) or 'hp_evidence' not in lane:
+        return
+    _require(type(statistics.get('damage_settlement_version')) is int
+             and statistics['damage_settlement_version'] == 8
+             and type(statistics.get('atomic_hp_settlement_version')) is int
+             and statistics['atomic_hp_settlement_version'] in (3, 4, 5, 6),
+             'HP evidence requires capability three, four, five or six')
+    evidence = lane['hp_evidence']
+    count_fields = ('observed_hits', 'canonical_hits', 'legacy_complete_hits', 'unverified_hits', 'missing_hits')
+    amount_fields = ('canonical_hp_damage', 'legacy_complete_hp_damage', 'unverified_hp_damage')
+    _require(isinstance(evidence, dict)
+             and set(evidence) == {'version', *count_fields, *amount_fields}
+             and type(evidence['version']) is int and evidence['version'] == 1,
+             'invalid HP evidence fields')
+    for field in count_fields:
+        _require(type(evidence[field]) is int and evidence[field] >= 0, 'invalid HP evidence ' + field)
+    for field in amount_fields:
+        _number(evidence[field], 'HP evidence ' + field)
+    _require(sum(evidence[field] for field in ('canonical_hits', 'legacy_complete_hits', 'unverified_hits'))
+             == evidence['observed_hits'], 'HP evidence hit sum differs')
+    _require(type(lane.get('observed_hits')) is int
+             and evidence['observed_hits'] + evidence['missing_hits'] == lane['observed_hits'],
+             'HP evidence observed hit count differs')
+    for prefix in ('canonical', 'legacy_complete', 'unverified'):
+        _require(evidence[prefix + '_hits'] != 0 or evidence[prefix + '_hp_damage'] == 0,
+                 'HP evidence amount without source hits')
+    _number(lane.get('known_hp_damage'), 'HP evidence known HP damage')
+    total = math.fsum(evidence[field] for field in amount_fields)
+    _require((total == 0) == (lane['known_hp_damage'] == 0)
+             and math.isclose(total, lane['known_hp_damage'], rel_tol=1e-12, abs_tol=1e-7),
+             'HP evidence HP sum differs')
+
+
+def _validate_statistics_hp_evidence(statistics):
+    for row in statistics.get('rows', {}).values():
+        if not isinstance(row, dict):
+            continue
+        for scope in (row, row.get('boss_damage')):
+            if isinstance(scope, dict):
+                _validate_hp_evidence(scope, statistics)
+                for field in ('settled_damage', 'partial_damage'):
+                    _validate_hp_evidence(scope.get(field), statistics)
+                settled, partial = scope.get('settled_damage'), scope.get('partial_damage')
+                if (isinstance(settled, dict) and isinstance(partial, dict)
+                        and 'hp_evidence' in settled and 'hp_evidence' in partial):
+                    _require(settled['hp_evidence'] == partial['hp_evidence'],
+                             'mirrored HP evidence differs')
+                if (isinstance(settled, dict) and 'hp_evidence' in scope and 'hp_evidence' in settled):
+                    _require(scope['hp_evidence'] == settled['hp_evidence'], 'mirrored HP evidence differs')
+
+
 def _date(value):
     _require(isinstance(value, str), 'invalid timestamp')
     try:
@@ -339,6 +391,7 @@ def _validate_multiplayer(payload, battle_id, duration, *, prefix_terminal_time_
             actors = player.get('actor_ledgers')
             _require(isinstance(rows, dict) and isinstance(actors, list),
                      'invalid multiplayer actor rows')
+            _validate_statistics_hp_evidence(stats)
             actor_keys = set()
             for actor in actors:
                 _require(isinstance(actor, dict), 'invalid multiplayer actor')
@@ -579,13 +632,41 @@ def _legacy_non_team(stats, native):
 class BattleRecord:
     """Validated JSON summary; null and numeric zero retain their meanings."""
 
-    def __init__(self, data, *, _validated_view=None):
-        # Factories pass owned, already-validated JSON. Cache hits authenticate
-        # exact file bytes before reconstructing this deterministic read view.
-        self._raw_data = data
-        self._data = _validated_view if _validated_view is not None else _record_read_view(data, authenticated=True)
+    def __init__(self, data, *, _validated_view=None, _cached_index=None):
+        # A cache hit owns its index and holds immutable, authenticated bytes.
+        # Do not parse hundreds of old ledgers just to sort and search history.
+        self._index = _cached_index
+        if _cached_index is not None:
+            self._encoded, self._payload = data, None
+        else:
+            view = _validated_view if _validated_view is not None else _record_read_view(data, authenticated=True)
+            self._encoded, self._payload = None, (data, view)
         self._statistics_views = None
         self._statistics_lock = RLock()
+
+    def _contents(self):
+        if self._payload is None:
+            with self._statistics_lock:
+                if self._payload is None:
+                    raw = json.loads(self._encoded)
+                    self._payload = raw, _record_read_view(raw, authenticated=True)
+                    self._encoded = None
+        return self._payload
+
+    @property
+    def _raw_data(self):
+        return self._contents()[0]
+
+    @property
+    def _data(self):
+        return self._contents()[1]
+
+    def _header(self):
+        return self._index if self._index is not None else self._data
+
+    def _order(self):
+        data = self._header()
+        return _date(data['observed_at'] or data['recorded_at']), self.battle_id
 
     def __deepcopy__(self, memo):
         result = type(self)(deepcopy(self._raw_data, memo))
@@ -664,6 +745,7 @@ class BattleRecord:
             _number(stats['coverage_start'], 'coverage_start')
             _require(stats['coverage_start'] <= data['duration'], 'coverage starts after end')
             _require(isinstance(stats['rows'], dict), 'invalid statistics rows')
+            _validate_statistics_hp_evidence(stats)
             _number(stats['overkill_damage'], 'overkill_damage', nullable=True)
             _require(type(stats['overkill_coverage_complete']) is bool,
                      'invalid overkill_coverage_complete')
@@ -779,7 +861,7 @@ class BattleRecord:
 
     @property
     def battle_id(self):
-        return self._data['battle_id']
+        return self._header()['battle_id']
 
     def _normalize_statistics(self):
         """Interpret a validated archive once, without mutating its raw facts."""
@@ -832,7 +914,7 @@ class BattleRecord:
 
     @property
     def metadata(self):
-        return deepcopy(self._data['metadata'])
+        return deepcopy(self._header()['metadata'])
 
     @property
     def event_status(self):
@@ -844,6 +926,8 @@ class BattleRecord:
 
     @property
     def unverified_autochess_scope(self):
+        if self._index is not None:
+            return self._index['unverified']
         metadata = self._data['metadata']
         if metadata.get('platform') != 'native_pc' or 'AUTOCHESS' not in (metadata['stage_id'] or '').upper():
             return False
@@ -864,14 +948,41 @@ class BattleRecord:
                 isinstance(value, str) and 'native_pc_squad_loader' in value.split('+')
                 for value in evidence)):
             metadata['practice'] = None
-        return dict(metadata=metadata, duration=self._data['duration'],
-                    recorded_at=self._data['recorded_at'], observed_at=self._data['observed_at'])
+        header = self._header()
+        return dict(metadata=metadata, duration=header['duration'],
+                    recorded_at=header['recorded_at'], observed_at=header['observed_at'])
 
     @property
     def operator_names(self):
         units = self.display_units()
         return tuple(dict.fromkeys(
             item['name'] for group in units.values() for item in group.values()))
+
+    def _unit_rows(self):
+        if self._index is not None:
+            return self._index['unit_rows']
+        result = dict(units=self._interpreted_statistics()[1]['rows'])
+        multiplayer = self._data['last_sample'].get('multiplayer')
+        if multiplayer and not self.unverified_autochess_scope:
+            player_units = {}
+            for player in multiplayer.get('players') or ():
+                player_units.update((player.get('statistics') or {}).get('rows') or {})
+            result['multiplayer_units'] = player_units
+        return result
+
+    def _cache_index(self):
+        # Historical formats that require reconstruction keep the existing
+        # full read path. Store row_unit inputs so asset labels remain live.
+        stats = self._data['statistics']
+        if 'non_team_sources' not in stats or 'totals_complete' not in stats:
+            return b''
+        index = {k: self._data[k] for k in ('battle_id', 'metadata', 'duration', 'recorded_at', 'observed_at')}
+        index['unverified'] = self.unverified_autochess_scope
+        keys = ('cid', 'unique_id', 'player_uid', 'name')
+        index['unit_rows'] = {group: {owner: {k: row[k] for k in keys if k in row}
+                                      for owner, row in rows.items()}
+                              for group, rows in self._unit_rows().items()}
+        return json.dumps(index, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('ascii')
 
     def display_units(self):
         """Current display fields for ordinary and player-scoped archive rows."""
@@ -882,15 +993,7 @@ class BattleRecord:
                 result[owner] = dict(cid=unit.native_id, name=unit.name, portrait_id=unit.portrait_id)
             return result
 
-        ordinary = self._interpreted_statistics()[1]['rows']
-        result = dict(units=fields(ordinary))
-        multiplayer = self._data['last_sample'].get('multiplayer')
-        if multiplayer and not self.unverified_autochess_scope:
-            player_units = {}
-            for player in multiplayer.get('players') or ():
-                player_units.update(fields((player.get('statistics') or {}).get('rows') or {}))
-            result['multiplayer_units'] = player_units
-        return result
+        return {group: fields(rows) for group, rows in self._unit_rows().items()}
 
     def to_dict(self):
         return deepcopy(self._raw_data)
@@ -947,20 +1050,26 @@ class BattleHistory:
         if cached is not None and cached[0] == digest:
             self._validated_reads.move_to_end(path)
             # Every reader receives independent data, including private leaves.
+            if cached[2]:
+                return BattleRecord(cached[1], _cached_index=json.loads(cached[2]))
             return BattleRecord(json.loads(cached[1]))
         if cached is not None:
-            self._validated_read_bytes -= len(self._validated_reads.pop(path)[1])
+            _, expired, index = self._validated_reads.pop(path)
+            self._validated_read_bytes -= len(expired) + len(index)
         record = BattleRecord.from_dict(json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_keys))
         _require(self.path_for(record.battle_id) == path, 'filename battle_id mismatch')
         encoded = json.dumps(record._raw_data, ensure_ascii=True, allow_nan=False,
                              separators=(',', ':')).encode('utf-8')
         if len(encoded) <= VALIDATED_HISTORY_CACHE_BYTES and VALIDATED_HISTORY_CACHE_LIMIT > 0:
-            self._validated_reads[path] = digest, encoded
-            self._validated_read_bytes += len(encoded)
+            index = record._cache_index()
+            if len(encoded) + len(index) > VALIDATED_HISTORY_CACHE_BYTES:
+                index = b''
+            self._validated_reads[path] = digest, encoded, index
+            self._validated_read_bytes += len(encoded) + len(index)
             while (len(self._validated_reads) > VALIDATED_HISTORY_CACHE_LIMIT
                    or self._validated_read_bytes > VALIDATED_HISTORY_CACHE_BYTES):
-                _, (_, expired) = self._validated_reads.popitem(last=False)
-                self._validated_read_bytes -= len(expired)
+                _, (_, expired, index) = self._validated_reads.popitem(last=False)
+                self._validated_read_bytes -= len(expired) + len(index)
         return record
 
     def _scan(self):
@@ -978,8 +1087,7 @@ class BattleHistory:
                 records.append(self._read(path))
             except (OSError, ValueError, UnicodeError) as exc:
                 diagnostics.append(HistoryDiagnostic('invalid_record', str(path), str(exc)))
-        records.sort(key=lambda r: (_date(r._data['observed_at'] or r._data['recorded_at']),
-                                    r.battle_id), reverse=True)
+        records.sort(key=BattleRecord._order, reverse=True)
         return records, diagnostics
 
     def list_recent(self):
@@ -1015,8 +1123,11 @@ class BattleHistory:
                 with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.directory,
                                                  prefix='.battle-', suffix='.tmp', delete=False) as stream:
                     temporary = Path(stream.name)
-                    json.dump(record.to_dict(), stream, ensure_ascii=False, allow_nan=False,
-                              sort_keys=True, separators=(',', ':'))
+                    # The validated record above is a fresh, private round trip.
+                    # Encode that same raw representation once, without another
+                    # deep copy or a Python file write for each JSON token.
+                    stream.write(json.dumps(record._raw_data, ensure_ascii=False, allow_nan=False,
+                                            sort_keys=True, separators=(',', ':')))
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, path)

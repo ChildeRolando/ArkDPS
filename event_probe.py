@@ -129,7 +129,8 @@ def check_cursor_lifetime(probe, lifetime, *, phase='acquisition'):
         detail = dict(version=1, reason='cursor_lifetime_changed', phase=phase,
                       owner_matches=True, observer_present=probe is not None,
                       expected_present=lifetime is not None, actual_present=actual is not None)
-        error = StreamGap('event probe cursor lifetime changed during acquisition; phase=' + phase)
+        # The phase travels in cursor_failure; keep the classification key stable.
+        error = StreamGap('event probe cursor lifetime changed during acquisition')
         error.cursor_failure = detail
         raise error
 
@@ -209,6 +210,10 @@ class CallbackBusyMark(ObserverReadRetry):
     """A decoded live mark found an in-flight callback before it could commit."""
 
 
+class PublicationPending(ObserverReadRetry):
+    """The native sampling protocol returned an explicit unready publication."""
+
+
 class TerminalReadRetry(ObserverReadRetry):
     """A decoded, available final source needs quiet/OnDestroy completion.
 
@@ -280,7 +285,7 @@ def request_capture_pause(observer, paused, revision):
     return result
 
 
-def event_processing_payload(record):
+def event_processing_payload(record, *, atomic_hp=None):
     """Remove transport evidence while retaining the untouched replay record.
 
     Native AutoChess scope is checked by the acquisition/attribution boundary;
@@ -288,12 +293,33 @@ def event_processing_payload(record):
     """
     payload = dict(record)
     proof = payload.pop('proof', None)
+    if isinstance(proof, dict) and 'atomic_hp_pending' in proof:
+        if not isinstance(atomic_hp, dict) or record.get('sequence') not in atomic_hp:
+            raise StreamGap('atomic HP hit has no validated canonical root receipt')
+        hp = atomic_hp[record['sequence']]
+        if hp is not None:
+            if type(hp) not in (int, float) or not isfinite(hp) or hp < 0:
+                raise StreamGap('invalid resolved atomic HP component')
+            old = payload.get('amount')
+            unchanged = type(old) in (int, float) and isfinite(old) and abs(old - hp) <= 1e-7
+            payload['amount'] = hp
+            if not unchanged:
+                # A per-frame sum is not one synthetic HP interval. Do not
+                # turn its success into shield, nominal or overkill evidence.
+                payload['settlement_complete'] = False
+                for key in ('real_delta', 'hp_before', 'hp_after', 'killed', 'settled_after_nested_kill'):
+                    payload.pop(key, None)
     payload.pop('native_autochess_scope', None)
     payload.pop('enemy_birth_proof', None)
     payload.pop('elemental_bar_birth', None)
-    if (payload.get('kind') in ('skill_start', 'skill_end')
-            and isinstance(proof, dict) and isinstance(proof.get('method'), str)):
-        payload['skill_method'] = proof['method']
+    if payload.get('kind') in ('skill_start', 'skill_end'):
+        if isinstance(proof, dict) and isinstance(proof.get('method'), str):
+            payload['skill_method'] = proof['method']
+    # Old dev journals put diagnostics on the event body. Keep their raw
+    # replay record, but never forward diagnostics to the statistics API.
+    payload.pop('atomic_settlement', None)
+    payload.pop('hp_evidence', None)
+    payload.pop('damage_components', None)
     if payload.get('kind') == 'elemental_bar':
         marker = proof.get('native_enemy_bar_birth') if isinstance(proof, dict) else None
         if (isinstance(marker, dict) and marker.keys() == {'version', 'sequence_after_born', 'epoch_after_born', 'modifier_enter_epoch'}
@@ -645,6 +671,87 @@ _STREAM_GAP_REASONS = {
     'invalid retained partial prefix JSON': 'partial_prefix_shape',
     'invalid retained partial prefix reply': 'partial_prefix_shape',
     'retained partial prefix page is unavailable': 'partial_prefix_unavailable',
+    'invalid retained partial prefix previous owner': 'partial_prefix_owner',
+    # Long-tail messages that used to surface as 'unclassified'. Each is a
+    # distinct rejection site worth telling apart in the field; none of them
+    # carries source identities or event payloads.
+    'invalid AutoChess read scope or account table': 'event_scope_accounts',
+    'invalid AutoChess read clock or roots': 'event_scope_clock',
+    'pending scope read requires a raw native frame': 'pending_raw_frame',
+    'invalid pending scope anchor shape': 'pending_anchor_shape',
+    'invalid pending scope successor shape': 'pending_successor_shape',
+    'invalid pending scope successor raw sample': 'pending_successor_sample',
+    'invalid pending scope transaction': 'pending_transaction',
+    'invalid pending scope transaction JSON': 'pending_transaction_json',
+    'invalid pending scope raw JSON': 'pending_json',
+    'invalid positive-time empty scope witness': 'pending_empty_witness',
+    'pending scope anchor consumer fields disagree with raw source': 'pending_anchor_source',
+    'pending scope baseline source/accounts changed': 'pending_baseline_changed',
+    'pending scope successor disagrees with its independent raw window': 'pending_successor_window',
+    'pending scope prefix page range is invalid': 'pending_page_range',
+    'pending scope prefix page is unavailable or busy': 'pending_page_unavailable',
+    'pending scope prefix page changed source/scope/accounts': 'pending_page_binding',
+    'pending scope page epoch regressed or lacks callback entry': 'pending_page_epoch',
+    'pending scope prefix does not reach release watermark': 'pending_release_incomplete',
+    'pending scope prefix exceeds page budget': 'pending_page_budget',
+    'pending scope recorded transaction exceeds byte budget': 'pending_recorded_budget',
+    'pending scope published drain differs from its raw pages': 'pending_drain_differs',
+    'pending scope release drain is unavailable': 'pending_release_unavailable',
+    'pending scope release drain has an invalid callback epoch': 'pending_release_epoch',
+    'pending scope release drain changed its source/scope': 'pending_release_changed',
+    'pending scope release lacks an event-only sample': 'pending_release_sample',
+    'pending scope event has a different sequence/scope/capture clock': 'pending_event_identity',
+    'incomplete pending scope event prefix': 'pending_prefix_incomplete',
+    'atomic HP hit has no validated canonical root receipt': 'atomic_hp_missing_commit',
+    'invalid resolved atomic HP component': 'atomic_hp_component',
+    'atomic HP capability changed within a capture': 'atomic_hp_capability',
+    'atomic HP requires a complete declared bounded window': 'atomic_hp_window',
+    'invalid bounded atomic HP publication range': 'atomic_page_range',
+    'bounded atomic HP publication page changed its source or range': 'atomic_page_binding',
+    'bounded atomic HP publication page changed its watermark or quality': 'atomic_page_quality',
+    'bounded atomic HP publication page is not contiguous': 'atomic_page_sequence',
+    'bounded atomic HP publication exceeds the prefix byte budget': 'atomic_page_bytes',
+    'bounded atomic HP publication exceeds the page limit': 'atomic_page_limit',
+    'invalid AutoChess round-start drain capability': 'round_start_capability',
+    'terminal tail changed its atomic HP capability': 'atomic_terminal_capability',
+    'terminal tail atomic HP declaration belongs to an unverified process birth': 'atomic_terminal_process',
+    'terminal tail atomic HP declaration has no matching final fence': 'atomic_terminal_fence',
+    'fresh terminal counter tail changed its independently bound endpoint': 'atomic_terminal_endpoint',
+    'event batch clock is out of order': 'bounded_batch_clock',
+    'invalid bounded event batch': 'bounded_batch_shape',
+    'invalid bounded event record': 'bounded_record_shape',
+    'event record does not match the bounded watermark': 'bounded_record_watermark',
+    'event batch is out of order or has a conflicting replay': 'bounded_batch_order',
+    'event replay conflicts with the accepted record': 'bounded_replay_conflict',
+    'event sequence does not reach the bounded watermark': 'bounded_watermark_short',
+    'unsupported event probe quality contract': 'quality_contract',
+    'missing native PC battle or build identity': 'native_identity_missing',
+    'observer data belongs to a different or unverified native PC battle or build': 'native_binding_mismatch',
+    'cooperative PC event data belongs to a different or unverified stage': 'native_stage_mismatch',
+    'missing bound MuMu AutoChess identity': 'android_identity_missing',
+    'unregistered host event probe contract': 'contract_unregistered',
+    'unsupported event probe contract': 'contract_unsupported',
+    'native PC probe contract cannot weaken verified proof': 'contract_weakened',
+    'event probe cursor lifetime changed during acquisition': 'cursor_lifetime',
+    'invalid native battle-start producer fence': 'battle_start_fence',
+    'incomplete native battle-start prefix': 'battle_start_incomplete',
+    'native battle-start prefix has a different scope, sequence or clock': 'battle_start_identity',
+    'ordinary native prefix contains a conflicting AutoChess scope': 'battle_start_scope_conflict',
+    'native battle-start event transport binding changed': 'battle_start_binding',
+    'native battle-start event raw frame changed': 'battle_start_frame',
+    'native battle-start event raw clock changed': 'battle_start_clock',
+    'invalid AutoChess round-start producer fence': 'round_start_fence',
+    'AutoChess round start lacks the current independently bound battle': 'round_start_binding',
+    'AutoChess round-start scope or account table changed': 'round_start_scope',
+    'incomplete AutoChess round-start event prefix': 'round_start_incomplete',
+    'nonconsecutive AutoChess round-start event prefix': 'round_start_sequence',
+    'AutoChess round-start event has a different scope or clock': 'round_start_identity',
+    'invalid AutoChess round-start quality declaration': 'round_start_quality',
+    'invalid AutoChess round-start source quality': 'round_start_source_quality',
+    'invalid settlement failure sample': 'settlement_sample',
+    'invalid settlement failure sample scope': 'settlement_sample_scope',
+    'invalid settlement failure sample scope proof': 'settlement_sample_proof',
+    'invalid settlement failure samples declaration': 'settlement_samples',
 }
 _STREAM_GAP_FRAMES = {
     'battle_lifecycle': frozenset(('poll', '_acquire', 'acquire', '_consume', 'consume',
@@ -655,7 +762,10 @@ _STREAM_GAP_FRAMES = {
         'validate_ack_mark', 'verified_pending_scope_start', '_verified_pending_scope_anchor',
         'pending_scope_anchor', 'pending_scope_successor', '_verified_autochess_event_window',
         'verified_autochess_event_window', 'bind_native_autochess_pair', 'check_cursor_lifetime',
-        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin')),
+        'verified_partial_scope_prefix', 'verified_scope_successor_tail', 'verified_scope_reset_tail_origin',
+        'read_atomic_publication_pages', 'event_processing_payload', 'verified_autochess_round_start',
+        'fresh_terminal_counter_tail', '_terminal_atomic_hp_declaration', 'terminal_tail_ingest_mark',
+        '_retained_partial_scope_owner', '_retained_scope_split', '_retained_event_identity')),
     'event_capture': frozenset(('read_pending_scope_prefix', 'acknowledge_event_batch',
         'read_event_batch', 'ingest', 'baseline', '_read_long_round_start_prefix', 'read_partial_scope_prefix')),
     'event_stream': frozenset(('baseline_barrier', 'ingest', 'consume')),
@@ -797,11 +907,13 @@ def sanitize_partial_prefix_failure(value):
 
 
 def _annotate_partial_prefix_failure(error, record, *, number, after, through, records,
-        frame, when, sample, evidence, identity, scope):
+        frame, when, sample, evidence, identity, scope, scope_mismatch=False):
     """Only called after the original guard fails, from already-owned values."""
     from autochess_context import native_autochess_event_identity
     if not isinstance(record, dict):
         condition = 'record_shape'
+    elif scope_mismatch:
+        condition = 'scope_stamp_invalid' if native_autochess_event_identity(record) is None else 'scope_identity'
     elif type(record.get('sequence')) is not int or record['sequence'] != number:
         condition = 'sequence'
     elif type(record.get('frame')) is not int:
@@ -1104,6 +1216,16 @@ def _round_start_time(value):
         return False
 
 
+def _valid_previous_clock(clock):
+    return (isinstance(clock, dict) and set(clock) == {'frame', 'game_time', 'native_fixed_time'}
+            and type(clock['frame']) is int and 0 <= clock['frame'] <= 0xffffffff
+            and _round_start_time(clock['game_time'])
+            and isinstance(clock['native_fixed_time'], str)
+            and re.fullmatch(r'[0-9]{1,19}', clock['native_fixed_time']) is not None
+            and int(clock['native_fixed_time']) <= 0x7fffffffffffffff
+            and int(clock['native_fixed_time']) / (1 << 32) == clock['game_time'])
+
+
 def _valid_round_start_point(point):
     if not isinstance(point, dict) or type(point.get('version')) is not int:
         return False
@@ -1114,16 +1236,8 @@ def _valid_round_start_point(point):
         keys = _ROUND_START_POINT_V3_KEYS if point['version'] == 3 else _ROUND_START_POINT_V2_KEYS
         if point.keys() not in (keys, keys | {'lifecycle_baseline'}):
             return False
-        if point['version'] == 3:
-            clock = point['previous_clock']
-            if (not isinstance(clock, dict) or set(clock) != {'frame', 'game_time', 'native_fixed_time'}
-                    or type(clock['frame']) is not int or not 0 <= clock['frame'] <= 0xffffffff
-                    or not _round_start_time(clock['game_time'])
-                    or not isinstance(clock['native_fixed_time'], str)
-                    or re.fullmatch(r'[0-9]{1,19}', clock['native_fixed_time']) is None
-                    or int(clock['native_fixed_time']) > 0x7fffffffffffffff
-                    or int(clock['native_fixed_time']) / (1 << 32) != clock['game_time']):
-                return False
+        if point['version'] == 3 and not _valid_previous_clock(point['previous_clock']):
+            return False
         live = point['live_character_data_uids']
         if live is not None and (not isinstance(live, list) or len(live) > 128
                 or any(type(uid) is not int or not 0 < uid <= 0xffffffff for uid in live)
@@ -1154,10 +1268,43 @@ def _round_start_mark(sample, point):
                 native_autochess_context=point['native_autochess_context'], error=None, stopped=False)
 
 
+def atomic_hp_declared(*sources):
+    return any(isinstance(source, dict) and (source.get('partial_damage_version') == 8
+               or 'atomic_hp_settlement_version' in source) for source in sources)
+
+
+def atomic_hp_settlement_capability(source):
+    if not isinstance(source, dict):
+        return None
+    wire = source.get('partial_damage_version')
+    capability = source.get('atomic_hp_settlement_version')
+    if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3, 4, 5, 6):
+        return capability
+    return None
+
+
+def _retained_capability_matches(*sources):
+    if not atomic_hp_declared(*sources):
+        return True
+    capability = atomic_hp_settlement_capability(sources[0])
+    return capability is not None and all(
+        atomic_hp_settlement_capability(source) == capability for source in sources[1:])
+
+
+def _retained_match(reference, left, right):
+    # Strict scalar types are part of the v8 receipt. Retain legacy comparisons.
+    return NativePcBinding._same(left, right) if atomic_hp_declared(reference) else left == right
+
+
 def _round_start_quality(quality, current_mark):
+    capability = atomic_hp_settlement_capability(quality)
     versions = {'quality_contract_version': 1, 'source_attribution_version': 1,
-                'partial_damage_version': 7, 'damage_settlement_quality_version': 1}
+                'partial_damage_version': quality.get('partial_damage_version') if isinstance(quality, dict) else None,
+                'damage_settlement_quality_version': 1}
     if (not isinstance(quality, dict)
+            or versions['partial_damage_version'] not in (7, 8)
+            or atomic_hp_declared(quality, current_mark) and (
+                capability is None or capability != atomic_hp_settlement_capability(current_mark))
             or any(type(quality.get(key)) is not int or quality[key] != value for key, value in versions.items())
             or any(type(quality.get(key)) is not bool for key in _ROUND_START_QUALITY_FLAGS)
             or not _round_start_integer(quality.get('damage_settlement_scope'))
@@ -1170,7 +1317,7 @@ def _round_start_quality(quality, current_mark):
         if (not isinstance(values, list) or len(values) > 2048
                 or any(not isinstance(value, str) or not 0 < len(value) <= 200 for value in values)):
             raise StreamGap('invalid AutoChess round-start source quality')
-    fields = (*versions, 'damage_settlement_scope', *_ROUND_START_QUALITY_FLAGS,
+    fields = (*versions, 'atomic_hp_settlement_version', 'damage_settlement_scope', *_ROUND_START_QUALITY_FLAGS,
               *lists, *_ROUND_START_QUALITY_OPTIONAL)
     return {key: deepcopy(quality[key]) for key in fields if key in quality}
 
@@ -1180,16 +1327,29 @@ def native_battle_start_boundary(payload):
     point = payload.get('initial_boundary') if isinstance(payload, dict) else None
     if not isinstance(point, dict):
         return None
-    if (set(point) != {'version', 'source', 'method', 'phase', 'state', 'hooks_ready',
+    version = point.get('version')
+    fields = {'version', 'source', 'method', 'phase', 'state', 'hooks_ready',
             'native_identity', 'native_stage_id', 'native_generation', 'native_process_pid',
             'native_frame', 'native_fixed_time', 'frame', 'game_time', 'sequence', 'epoch',
             'active', 'damage_settlement_scope'}
-            or type(point.get('version')) is not int or point['version'] != 1
+    if type(version) is int and version == 2:
+        fields |= {'acknowledged_sequence', 'previous_native_generation', 'previous_damage_settlement_scope'}
+    if (set(point) != fields
+            or type(version) is not int or version not in (1, 2)
             or point.get('source') != 'native-pc-producer'
             or point.get('method') != 'BattleController.set_state' or point.get('phase') != 'leave'
             or type(point.get('state')) is not int or point['state'] != 2 or point.get('hooks_ready') is not True
             or any(type(point.get(key)) is not int or point[key] != 0
-                   for key in ('native_frame', 'frame', 'sequence', 'active'))
+                   for key in ('native_frame', 'frame', 'active'))
+            or type(point.get('sequence')) is not int or not 0 <= point['sequence'] <= 9007199254740991
+            or (version == 1 and point['sequence'] != 0)
+            or (version == 2 and (point['sequence'] <= 0
+                or type(point.get('acknowledged_sequence')) is not int
+                or point['acknowledged_sequence'] != point['sequence']
+                or any(type(point.get(previous)) is not int or type(point.get(current)) is not int
+                       or not 0 <= point[previous] < point[current]
+                       for previous, current in (('previous_native_generation', 'native_generation'),
+                                                ('previous_damage_settlement_scope', 'damage_settlement_scope')))))
             or type(point.get('game_time')) not in (int, float) or point['game_time'] != 0
             or point.get('native_fixed_time') != '0'
             or any(type(point.get(key)) is not int or point[key] < 0
@@ -1213,11 +1373,16 @@ def verified_native_battle_start(sample, drained, mark):
     if not isinstance(drained, dict) or not any(key in drained for key in fields):
         return None
     point = native_battle_start_boundary(drained)
+    start = point['sequence'] if point is not None else None
     metadata = sample.get('battle_metadata') or {}
     contract = contract_for(sample=sample, descriptor=drained.get('probe_contract'))
     if (point is None or metadata.get('platform') != 'native_pc' or type(sample.get('state')) is not int or sample['state'] != 2
             or not isinstance(contract, NativePcProbeContract) or sample.get('autochess_context')
             or not isinstance(mark, dict) or native_battle_start_boundary(mark) != point
+            or point['version'] == 2 and (any(type(wire.get('partial_damage_version')) is not int
+                or wire['partial_damage_version'] != 8 or atomic_hp_settlement_capability(wire) not in (4, 5, 6)
+                for wire in (drained, mark))
+                or atomic_hp_settlement_capability(drained) != atomic_hp_settlement_capability(mark))
             or drained.get('events') != [] or drained.get('error') or drained.get('retry') or drained.get('stopped')
             or mark.get('error') or mark.get('retry') or mark.get('stopped')
             or type(mark.get('active')) is not int or mark['active'] != 0 or mark.get('active_hooks') != []
@@ -1226,21 +1391,21 @@ def verified_native_battle_start(sample, drained, mark):
                    for key in (*_ROUND_START_BINDING, 'damage_settlement_scope'))
             or point['native_stage_id'] != metadata.get('stage_id')
             or type(mark.get('epoch')) is not int or mark['epoch'] < point['epoch']
-            or type(mark.get('sequence')) is not int or not 0 <= mark['sequence'] <= _ROUND_START_PREFIX_LIMIT
+            or not _round_start_integer(mark.get('sequence')) or not start <= mark['sequence'] <= start + _ROUND_START_PREFIX_LIMIT
             or not _native_pc_mark_binding_valid(sample, mark)
             or any(type(drained.get(key)) is not int or drained[key] != expected for key, expected in (
-                ('native_battle_start_read_after', 0), ('native_battle_start_read_through', mark['sequence']),
-                ('native_battle_start_committed_sequence', 0)))
+                ('native_battle_start_read_after', start), ('native_battle_start_read_through', mark['sequence']),
+                ('native_battle_start_committed_sequence', start)))
             or drained.get('native_battle_start_events_complete') is not True):
         raise StreamGap('invalid native battle-start producer fence')
     contract.validate_binding(sample, mark, drained)
     from event_stream import baseline_barrier
     baseline_barrier(mark, sample, mark, contract=contract)
     records = drained.get('native_battle_start_events')
-    if not isinstance(records, list) or len(records) != mark['sequence']:
+    if not isinstance(records, list) or len(records) != mark['sequence'] - start:
         raise StreamGap('incomplete native battle-start prefix')
     previous_frame, previous_time = 0, 0
-    for number, record in enumerate(records, 1):
+    for number, record in enumerate(records, start + 1):
         if (not isinstance(record, dict) or type(record.get('sequence')) is not int or record['sequence'] != number
                 or type(record.get('frame')) is not int or not previous_frame <= record['frame'] <= sample['frame']
                 or type(record.get('game_time')) not in (int, float) or not isfinite(record['game_time'])
@@ -1324,6 +1489,10 @@ def verified_autochess_round_start(sample, drained, mark):
         previous_frame, previous_time = frame, when
 
     quality = contract.normalize_quality(_round_start_quality(point['quality'], mark))
+    capability = atomic_hp_settlement_capability(quality)
+    if atomic_hp_declared(quality, drained) and (
+            capability is None or capability != atomic_hp_settlement_capability(drained)):
+        raise StreamGap('invalid AutoChess round-start drain capability')
     zero_mark.update(quality, probe_contract=contract.describe())
     zero_sample = {key: sample[key] for key in ('session', 'native_session', 'battle_identity',
         'observer_logger', 'native_window_guard', 'guard') if key in sample}
@@ -1396,10 +1565,23 @@ def verified_pending_scope_successor(raw):
     return point, context
 
 
-def _autochess_scope_accounts(context, *, require_match=True):
-    """Identity of a normalized combat scope, without borrowing live membership."""
+# Phases that carry a real combat window. A normalized context in any other
+# phase is a transition (preparation, settlement, pause) and proves no combat
+# identity; the battle state machine separately treats 7 and 3 as legitimate
+# round endings, so the two must not be confused.
+_COMBAT_PHASES = (4, 5, 6)
+
+
+def _autochess_scope_accounts(context, *, require_match=True, phases=_COMBAT_PHASES):
+    """Identity of a normalized combat scope, without borrowing live membership.
+
+    ``phases`` is explicit because proving an *owner* and proving the *current*
+    window are different questions. An owner is any previously accepted combat
+    identity, including the settlement/preparation frames a round ends on; the
+    current window must still be a live combat phase.
+    """
     if (context is None or context.get('status') not in ('available', 'partial')
-            or context.get('phase') not in (4, 5, 6)
+            or (phases is not None and context.get('phase') not in phases)
             or require_match and (not context.get('match_key') or context.get('self_player_uid') is None
                                   or context.get('collection_mode') not in ('all', 'local'))):
         raise StreamGap('invalid AutoChess read scope or account table')
@@ -1408,7 +1590,8 @@ def _autochess_scope_accounts(context, *, require_match=True):
             tuple(sorted((row['index'], row['uid']) for row in context['players'])))
 
 
-def autochess_raw_read_scope(payload, *, require_native_frame=False, require_match_accounts=True):
+def autochess_raw_read_scope(payload, *, require_native_frame=False, require_match_accounts=True,
+                             phases=_COMBAT_PHASES):
     """Interpret the one raw read envelope used by zero and late-start origins.
 
     Existing zero-origin reads permit their historical frame fallback. The new
@@ -1426,14 +1609,15 @@ def autochess_raw_read_scope(payload, *, require_native_frame=False, require_mat
         raise StreamGap('pending scope read requires a raw native frame')
     context = normalize_native_autochess(payload.get('native_autochess_context'), expected_frame=frame,
         expected_game_time=int(fixed) / (1 << 32), expected_scope_key=scope)
-    return context, _autochess_scope_accounts(context, require_match=require_match_accounts)
+    return context, _autochess_scope_accounts(context, require_match=require_match_accounts, phases=phases)
 
 
-def _pending_scope_identity(sample, mark, *, read=False, require_match=True):
+def _pending_scope_identity(sample, mark, *, read=False, require_match=True, phases=_COMBAT_PHASES):
     if read:
-        return autochess_raw_read_scope(mark, require_native_frame=True, require_match_accounts=require_match)
+        return autochess_raw_read_scope(mark, require_native_frame=True,
+                                        require_match_accounts=require_match, phases=phases)
     context = autochess_event_mark_context(sample, mark)
-    return context, _autochess_scope_accounts(context, require_match=require_match)
+    return context, _autochess_scope_accounts(context, require_match=require_match, phases=phases)
 
 
 def _verified_pending_scope_anchor(anchor, *, allow_epoch_advance=False):
@@ -1468,14 +1652,88 @@ def _verified_pending_scope_anchor(anchor, *, allow_epoch_advance=False):
     return point, identity, contract
 
 
-def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
-    """Verify retained current-scope facts, without inventing a past snapshot."""
+def _retained_partial_scope_owner(previous, sample):
+    """Bind the published capture's own last accepted sample as a tail owner."""
+    if not isinstance(previous, dict) or set(previous) != {'sample', 'mark'}:
+        raise StreamGap('invalid retained partial prefix previous owner')
+    owner, mark = previous['sample'], previous['mark']
+    context = owner.get('autochess_context') if isinstance(owner, dict) else None
+    if (not isinstance(owner, dict) or not isinstance(context, dict)
+            or context.get('status') not in ('available', 'partial')
+            or type(owner.get('frame')) is not int or owner['frame'] < 0
+            or not _round_start_time(owner.get('game_time'))
+            or owner.get('state') != 2 or owner.get('native_counter_scope') != 'events_only'
+            or owner.get('native_session', owner.get('session'))
+               != sample.get('native_session', sample.get('session'))
+            or (owner.get('battle_metadata') or {}).get('platform')
+               != (sample.get('battle_metadata') or {}).get('platform')):
+        return None
+    try:
+        # Mirror the current window's own admission: optional match/mode fields
+        # must neither be required of, nor introduced by, this older owner. The
+        # owner may have been accepted in the settlement or preparation frame
+        # the round ended on, so any bound phase is admissible here; the current
+        # head is still proven strictly against the live combat window.
+        accounts = _autochess_scope_accounts(context, require_match=False, phases=None)
+    except StreamGap:
+        return None
+    if mark is not None and (not isinstance(mark, dict)
+                             or autochess_event_mark_context(owner, mark) != context):
+        # A capture can hold a successor-style tail whose last mark already
+        # belongs to a later window. Its sample proves no old-scope tail, so
+        # fall back to the strict current-window proof instead of rejecting.
+        return None
+    return accounts
+
+
+def _retained_event_identity(record):
+    from autochess_context import native_autochess_event_identity
+    return native_autochess_event_identity(record) if isinstance(record, dict) else None
+
+
+def _retained_scope_split(records, identity, owner):
+    """Index of the first current-scope record, -1 if some record has no owner."""
+    current = tuple(identity[0][key] for key in ('scope_key', 'phase', 'round'))
+    if owner is None:
+        return 0
+    previous = tuple(owner[0][key] for key in ('scope_key', 'phase', 'round'))
+    split = None
+    for number, record in enumerate(records):
+        target = _retained_event_identity(record)
+        if split is None and target == current:
+            split = number
+        elif split is None and target != previous:
+            return -1
+    return len(records) if split is None else split
+
+
+def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None, accepted_owner=None):
+    """Verify retained facts after the accepted cursor, without inventing a snapshot.
+
+    Version 1 facts all belong to the current window. Version 2 also names the
+    published capture's own last accepted sample and mark. A retained prefix
+    can cross a round or sub-phase boundary and begin with that owner's
+    delayed tail: those records keep the capture-time scope and clock they
+    were stamped with, so a strict current-window proof would reject a real
+    transition. Only the owner's accepted identity can prove that tail, and
+    the new generation consumes those records as ordered receipts without
+    reducing them under its own scope. An unadmitted middle scope stays
+    unprovable, so a new baseline can never acknowledge it away.
+    """
     if not isinstance(evidence, dict) or 'partial_scope_prefix' not in evidence:
         return None
     tx = evidence['partial_scope_prefix']
-    if (not isinstance(tx, dict) or set(tx) != {'version', 'after', 'pages'}
-            or type(tx['version']) is not int or tx['version'] != 1
-            or not _round_start_integer(tx['after']) or not isinstance(tx['pages'], list)
+    if (not isinstance(tx, dict) or type(tx.get('version')) is not int
+            or tx['version'] not in (1, 2) or not isinstance(tx.get('pages'), list)):
+        raise StreamGap('invalid retained partial scope prefix')
+    if (tx['version'] == 1 and set(tx) != {'version', 'after', 'pages'}
+            or tx['version'] == 2 and set(tx) != {'version', 'after', 'pages', 'previous'}):
+        raise StreamGap('invalid retained partial scope prefix')
+    if tx['version'] == 2 and accepted_owner is not None:
+        if (accepted_owner['sample'] is None or accepted_owner['mark'] is None
+                or not NativePcBinding._same(accepted_owner, tx['previous'])):
+            raise StreamGap('invalid retained partial prefix previous owner')
+    if (not _round_start_integer(tx['after'])
             or not isinstance(sample, dict)
             or any(not isinstance(evidence.get(key), dict) for key in ('before', 'after', 'drain'))
             or not isinstance(sample.get('battle_metadata'), dict)
@@ -1490,6 +1748,16 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
         anchor=sample.get('autochess_snapshot_anchor', sample))
     if sequence != through or context != sample.get('autochess_context'):
         raise StreamGap('retained partial prefix changed its independent window')
+    # Reading the retained prefix is only meaningful inside a live combat
+    # window. A sample taken in the settlement or preparation frame cannot
+    # prove the current scope's accounts, and the same frame legitimately ends
+    # a round for the state machine. Retry instead of raising a StreamGap:
+    # closing the capture here destroys the owner reference the next attempt
+    # needs, which turned a one-frame transition into a multi-minute outage.
+    window_context = autochess_event_mark_context(sample, evidence['after'])
+    if (isinstance(window_context, dict)
+            and window_context.get('phase') not in _COMBAT_PHASES):
+        raise ObserverReadRetry('retained prefix awaits its current combat window')
     _, identity = _pending_scope_identity(sample, evidence['after'], require_match=False)
     contract = contract_for(sample=sample, descriptor=evidence['drain'].get('probe_contract'))
     platform = (sample.get('battle_metadata') or {}).get('platform')
@@ -1497,6 +1765,8 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
             or platform == 'android' and isinstance(contract, MuMuAutoChessProbeContract)):
         raise StreamGap('retained partial prefix requires its platform AutoChess replay contract')
     reference = evidence['after']
+    if not _retained_capability_matches(reference, evidence['before'], evidence['drain']):
+        raise StreamGap('retained partial prefix page changed source or scope')
     binding = (*_ROUND_START_BINDING, 'native_session', 'native_process_created_filetime',
                'source_build', 'damage_settlement_scope')
     optional_binding = ()
@@ -1521,7 +1791,8 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
             raise StreamGap('retained partial prefix page is unavailable')
         contract.validate_binding(sample, batch)
         _, page_identity = _pending_scope_identity(sample, batch, read=True, require_match=False)
-        if (page_identity != identity or any((key in batch) != (key in reference)
+        if (page_identity != identity or not _retained_capability_matches(reference, batch)
+                or any((key in batch) != (key in reference)
                 or not NativePcBinding._same(batch.get(key), reference.get(key)) for key in binding)):
             raise StreamGap('retained partial prefix page changed source or scope')
         if any(key in batch and key in reference and not NativePcBinding._same(batch[key], reference[key])
@@ -1533,41 +1804,127 @@ def verified_partial_scope_prefix(sample, evidence, *, previous_sequence=None):
         records.extend(events)
         cursor = page['through']
     try:
-        size = len(json.dumps(dict(sample=sample, evidence=evidence),
-                              ensure_ascii=True, allow_nan=False).encode('utf-8'))
+        # The raw pages already contain every record; serializing both the
+        # pages and drain.events counted the same evidence twice and rejected
+        # real 5k-20k record prefixes at the byte budget.
+        size = len(json.dumps(tx['pages'], ensure_ascii=True, allow_nan=False).encode('utf-8'))
     except (TypeError, ValueError, OverflowError) as exc:
         raise StreamGap('invalid retained partial prefix JSON') from exc
     if cursor != through or size > _PENDING_SCOPE_BYTES or not records:
         raise StreamGap('retained partial prefix does not reach its watermark')
-    from autochess_context import native_autochess_event_identity
     scope = tuple(identity[0][key] for key in ('scope_key', 'phase', 'round'))
-    frame, when = -1, -1
+    mode = identity[4]
+    owner = _retained_partial_scope_owner(tx['previous'], sample) if tx['version'] == 2 else None
+    old_scope = tuple(owner[0][key] for key in ('scope_key', 'phase', 'round')) if owner is not None else None
+    old_mode = owner[4] if owner is not None else None
+    split = _retained_scope_split(records, identity, owner)
+    if split == -1:
+        allowed = {scope} | ({old_scope} if old_scope is not None else set())
+        failed = next((number, record) for number, record in enumerate(records, after + 1)
+                      if _retained_event_identity(record) not in allowed)
+        raise _annotate_partial_prefix_failure(
+            StreamGap('retained partial event has a different sequence/scope/clock'), failed[1],
+            number=failed[0], after=after, through=through, records=records, frame=-1, when=-1,
+            sample=sample, evidence=evidence, identity=identity, scope=scope)
+    if split == len(records):
+        # Only the accepted owner's delayed tail is retained. Its clock cannot
+        # bound a new window that has not produced its first record yet, so
+        # keep the owner open and retry instead of installing an empty window
+        # whose clock would reject the new round's first hit.
+        raise ObserverReadRetry('retained prefix awaits its current-scope head')
+    old_frame = old_when = frame = when = -1
     for number, record in enumerate(records, after + 1):
+        in_old = number - after - 1 < split
+        if in_old:
+            expected, expected_mode = old_scope, old_mode
+            accounts, expected_scope = owner, old_scope
+            lower_frame, lower_time = old_frame, old_when
+        else:
+            expected, expected_mode = scope, mode
+            accounts, expected_scope = identity, scope
+            lower_frame, lower_time = frame, when
+        stamp = record.get('native_autochess_scope') if isinstance(record, dict) else None
         if (not isinstance(record, dict) or type(record.get('sequence')) is not int or record['sequence'] != number
-                or type(record.get('frame')) is not int or not max(frame, 0) <= record['frame'] <= sample['frame']
-                or not _round_start_time(record.get('game_time')) or not max(when, 0) <= record['game_time'] <= sample['game_time']
-                or record['frame'] == frame and record['game_time'] != when
-                or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time']
-                or native_autochess_event_identity(record) != scope
-                or record['native_autochess_scope'].get('collection_mode') != identity[4]):
+                or type(record.get('frame')) is not int or record['frame'] < max(lower_frame, 0)
+                or not _round_start_time(record.get('game_time')) or record['game_time'] < max(lower_time, 0)
+                or record['frame'] == lower_frame and record['game_time'] != lower_time
+                # The owner's delayed tail keeps its own capture-time clock; a
+                # later scope may even run a smaller clock. Only the current
+                # head is bounded by this independent window.
+                or not in_old and (record['frame'] > sample['frame'] or record['game_time'] > sample['game_time']
+                    or record['frame'] == sample['frame'] and record['game_time'] != sample['game_time'])):
             raise _annotate_partial_prefix_failure(
                 StreamGap('retained partial event has a different sequence/scope/clock'), record,
-                number=number, after=after, through=through, records=records, frame=frame, when=when,
-                sample=sample, evidence=evidence, identity=identity, scope=scope)
-        frame, when = record['frame'], record['game_time']
-    if evidence['drain'].get('events') != records:
+                number=number, after=after, through=through, records=records,
+                frame=lower_frame, when=lower_time,
+                sample=sample, evidence=evidence, identity=accounts, scope=expected_scope)
+        if (_retained_event_identity(record) != expected
+                or (stamp or {}).get('collection_mode') != expected_mode):
+            raise _annotate_partial_prefix_failure(
+                StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                number=number, after=after, through=through, records=records,
+                frame=lower_frame, when=lower_time,
+                sample=sample, evidence=evidence, identity=accounts, scope=expected_scope)
+        if in_old:
+            old_frame, old_when = record['frame'], record['game_time']
+        else:
+            frame, when = record['frame'], record['game_time']
+    if not _retained_match(reference, evidence['drain'].get('events'), records):
         raise StreamGap('retained partial drain differs from its raw pages')
-    return dict(after=after, frame=records[0]['frame'], game_time=records[0]['game_time'], events=deepcopy(records))
+    head = records[split]
+    # The new stream skips every retained tail record as an ordered receipt and
+    # starts reducing at the head, so its baseline is the last skipped sequence
+    # (``records[split - 1]``, whose sequence is ``after + split``).
+    baseline = after + split
+    return dict(after=baseline, frame=head['frame'], game_time=head['game_time'],
+                events=deepcopy(records), old_through=baseline if split else None,
+                retained_after=after if split else None)
+
+
+def _prepare_reset_point(previous, accepted_mark, sample, evidence):
+    """Only close an old PC tail. PREPARE is not an origin for the next fight."""
+    before, mark = evidence['before'], evidence['after']
+    point = mark['autochess_prepare_reset']
+    keys = {*_ROUND_START_BINDING, 'version', 'source_method', 'frame', 'game_time',
+            'native_fixed_time', 'sequence', 'epoch', 'active', 'previous_clock',
+            'phase', 'round', 'match_key', 'scope_key', 'collection_mode'}
+    old = _autochess_scope_accounts(previous['autochess_context'])
+    current = _autochess_scope_accounts(sample['autochess_context'], phases=(3,))
+    if (set(evidence) != {'before', 'after', 'sequence'}
+            or sample['battle_metadata']['platform'] != 'native_pc'
+            or old[1:] != current[1:] or current[0]['round'] != old[0]['round'] + 1
+            or not isinstance(point, dict) or set(point) != keys
+            or type(point['version']) is not int or point['version'] != 1
+            or point['source_method'] != 'BattleController.ClearRunTimeData'
+            or type(point['frame']) is not int or point['frame'] != 0
+            or not _round_start_time(point['game_time']) or point['game_time'] != 0
+            or point['native_fixed_time'] != '0' or not _valid_previous_clock(point['previous_clock'])
+            or type(point['active']) is not int or point['active'] != 0
+            or not _round_start_integer(point['epoch']) or not _round_start_integer(point['sequence'])
+            or point['epoch'] <= accepted_mark['epoch'] or point['sequence'] != evidence['sequence']
+            or not NativePcBinding._same(before.get('autochess_prepare_reset'), point)
+            or any(not NativePcBinding._same(point[k], current[0][k]) for k in ('scope_key','phase','round'))
+            or point['match_key'] != current[1] or point['collection_mode'] != current[4]
+            or any(fence['sequence'] != point['sequence'] or fence['epoch'] < point['epoch']
+                   or any(not NativePcBinding._same(point[k], fence[k]) for k in _ROUND_START_BINDING)
+                   for fence in (before, mark))):
+        raise ValueError('invalid PREPARE closing fence')
+    return point
 
 
 def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evidence, *, after, previous_cursor=None):
     """Validate the old-clock closing side of a retained producer zero fence."""
     try:
-        drained, mark = origin_evidence['drain'], origin_evidence['after']
-        point = drained['autochess_round_start']
-        if (point.get('version') != 3 or not _valid_round_start_point(point)
-                or not _round_start_integer(after) or not after < point['sequence'] <= origin_evidence['sequence']
-                or verified_autochess_round_start(sample, drained, mark) is None
+        mark = origin_evidence['after']
+        if 'autochess_prepare_reset' in mark:
+            point = _prepare_reset_point(previous, accepted_mark, sample, origin_evidence)
+        else:
+            drained = origin_evidence['drain']
+            point = drained['autochess_round_start']
+            if (point.get('version') != 3 or not _valid_round_start_point(point)
+                    or verified_autochess_round_start(sample, drained, mark) is None):
+                raise ValueError('invalid reset origin')
+        if (not _round_start_integer(after) or not after < point['sequence'] <= origin_evidence['sequence']
                 or previous['state'] != 2 or sample['state'] != 2):
             raise ValueError('invalid reset origin')
         origin = accepted_mark if previous_cursor is None else previous_cursor['origin_mark']
@@ -1608,7 +1965,86 @@ def verified_scope_reset_tail_origin(previous, accepted_mark, sample, origin_evi
         raise StreamGap('invalid retained reset combat tail') from error
 
 
-def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None, previous_cursor=None, _partition=False):
+def _tail_page_digest(records):
+    return sha256(json.dumps(records, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                             separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+class ScopeTailBudgetExceeded(StreamGap):
+    """The complete successor-tail envelope exceeds the journal byte budget."""
+
+
+def compact_scope_tail_pages(pages, through):
+    """Keep each source page's own digest where the drain already carries its records."""
+    compact = []
+    for page in pages:
+        overlap = max(0, min(page['through'], through) - page['after'])
+        batch = page['batch']
+        events = batch['events']
+        compact.append(dict(page, prefix_sha256=_tail_page_digest(events[:overlap]),
+                            batch=dict(batch, events=events[overlap:])))
+    return compact
+
+
+def retained_successor_head(sample, evidence):
+    """Recover a current combat suffix from the actual pages of an admitted split."""
+    try:
+        return _retained_successor_head(sample, evidence)
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OverflowError):
+        # Only the optional continuation failed. The old reducer already
+        # proved its independent short read and still owns that ACK.
+        return None
+
+
+def _retained_successor_head(sample, evidence):
+    tx = evidence['scope_successor_tail']
+    closing = evidence['after']
+    publication = closing.get('native_publication')
+    split = evidence['sequence']
+    if ('window_pages' not in tx or 'reset_origin' in tx
+            or (sample.get('battle_metadata') or {}).get('platform') != 'native_pc'
+            or not isinstance(publication, dict) or publication.get('kind') != 'sampling_checkpoint'
+            or publication.get('sequence') != closing['sequence']
+            or not all(isinstance(publication.get(key), str) and publication[key]
+                       for key in ('token', 'sample_request', 'sampling_serial'))
+            or not tx['after'] < split < closing['sequence']):
+        return None
+    from native_pc.native_hook_source import NativeHookEventProbe
+    NativeHookEventProbe._validated_publication_token(closing)
+    for page in (*tx['pages'], *tx['window_pages']):
+        start, end, batch = page['after'], page['through'], page['batch']
+        if (any(type(batch.get(key)) is not int or batch[key] != expected for key, expected in
+                (('after', start), ('through', end), ('sequence', closing['sequence'])))
+                or not NativePcBinding._same(batch.get('native_publication'), publication)):
+            return None
+    pages, records = [], []
+    for page in tx['window_pages']:
+        start, end, batch = page['after'], page['through'], page['batch']
+        if tx['version'] == 2:
+            offset = max(0, min(end, split) - start)
+            prefix = evidence['drain']['events'][start - tx['after']:start - tx['after'] + offset]
+            if page['prefix_sha256'] != _tail_page_digest(prefix):
+                return None
+            batch = dict(batch, events=prefix + batch['events'])
+        pages.append(dict(after=start, through=end, batch=batch))
+        records.extend(batch['events'])
+    # A prior short read can end only the old owner's stream. Keep the full
+    # pages' original request bounds, including all records below the split.
+    old = dict(sample=tx['previous_sample'],
+               mark=(tx.get('previous_cursor') or {}).get('origin_mark', tx['accepted_mark']))
+    contract = contract_for(sample=sample)
+    prefix = dict(version=2, after=tx['after'], previous=old, pages=pages)
+    if len(json.dumps(prefix, ensure_ascii=True, allow_nan=False)) > _PENDING_SCOPE_BYTES:
+        return None
+    head = dict(before=evidence['before'], after=closing, sequence=closing['sequence'],
+                drain=dict(pages[-1]['batch'], events=records, probe_contract=contract.describe()),
+                partial_scope_prefix=prefix, scope_successor_head=split)
+    checked = verified_partial_scope_prefix(sample, head, previous_sequence=tx['after'], accepted_owner=old)
+    return head if checked['old_through'] == split else None
+
+
+def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, previous_sequence=None,
+                                  previous_cursor=None, closed_reset=False, _partition=False):
     """Prove a retained old-combat prefix under a real later scope window.
 
     The successor sample is an upper bound, never an old-scope snapshot.
@@ -1617,14 +2053,26 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
     from event_stream import baseline_barrier
     import json
     try:
-        tx = evidence['scope_successor_tail']
+        if closed_reset:
+            # The pages span both clock domains. The old owner comes exclusively
+            # from the consumer; the outer zero fence supplies the new origin.
+            prefix = evidence['closed_reset_prefix']
+            if not isinstance(prefix, dict) or set(prefix) != {'version', 'after', 'pages'}:
+                raise ValueError('invalid closed reset prefix')
+            tx = dict(prefix, previous_sample=previous, accepted_mark=accepted_mark, reset_origin=evidence)
+            if previous_cursor is not None:
+                tx['previous_cursor'] = previous_cursor
+        else:
+            tx = evidence['scope_successor_tail']
         required = {'version', 'after', 'pages', 'previous_sample', 'accepted_mark'}
         if (not isinstance(tx, dict) or not required <= set(tx)
                 or set(tx) - required - {'window_pages', 'previous_cursor', 'reset_origin'}
-                or type(tx['version']) is not int or tx['version'] != 1 or tx['previous_sample'] != previous
+                or type(tx['version']) is not int or tx['version'] not in (1, 2)
+                or closed_reset and tx['version'] != 1 or tx['previous_sample'] != previous
                 or tx['accepted_mark'] != accepted_mark or not isinstance(tx['pages'], list)):
             raise ValueError('invalid successor tail transaction')
         after, through = tx['after'], evidence['sequence']
+        compact = tx['version'] == 2
         resetting = 'reset_origin' in tx
         if (not _round_start_integer(after) or not _round_start_integer(through)
                 or not after < through <= after + _ROUND_START_PREFIX_LIMIT
@@ -1674,6 +2122,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         keys = ('native_session', 'source_build', 'native_generation', 'native_process_pid',
                 'native_process_created_filetime', 'native_identity', 'native_stage_id', 'damage_settlement_scope')
         def different_binding(reference, payload):
+            if not _retained_capability_matches(reference, payload):
+                return True
             optional = () if isinstance(contract, NativePcProbeContract) else (
                 'native_session', 'source_build', 'native_generation', 'native_process_created_filetime')
             return any((key in reference) != (key in payload)
@@ -1681,24 +2131,49 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                        for key in keys if key not in optional) or any(
                            key in reference and key in payload and reference[key] != payload[key]
                            for key in optional)
+        reference = evidence['after'] if resetting else accepted_mark
+        old_quality = accepted_mark.get('damage_settlement_scope')
+        new_quality = evidence['after'].get('damage_settlement_scope')
+        # The producer can reset per-round quality on a continuous clock. A
+        # one-step reset does not change the retained events' admission owner.
+        # The producer identity, both quiet fences, every page and the actual
+        # old-then-current event stamps are still checked below.
+        if (not resetting and _round_start_integer(old_quality) and _round_start_integer(new_quality)
+                and new_quality == old_quality + 1
+                and context['round'] == previous['autochess_context']['round'] + 1):
+            reference = dict(accepted_mark, damage_settlement_scope=new_quality)
         for fence in (evidence['before'], evidence['after']):
             if (type(fence.get('active')) is not int or fence.get('active') != 0 or fence.get('active_hooks') != []
                     or fence.get('terminal_boundary') is not None
                     or 'native_battle_state' in fence and (type(fence['native_battle_state']) is not int or fence['native_battle_state'] != 2)
                     or type(fence.get('epoch')) is not int or fence['epoch'] <= accepted_mark['epoch']
-                    or different_binding(evidence['after'] if resetting else accepted_mark, fence)):
+                    or different_binding(reference, fence)):
                 raise ValueError('successor tail changed source boundary')
+        if len(json.dumps(evidence, ensure_ascii=True, allow_nan=False)) > _PENDING_SCOPE_BYTES:
+            raise ScopeTailBudgetExceeded('successor tail exceeds byte budget')
+        if compact:
+            drain_records = evidence['drain']['events']
+            if not isinstance(drain_records, list) or len(drain_records) != through - after:
+                raise ValueError('successor tail drain does not cover its cursor range')
+        page_fields = {'after', 'through', 'batch', 'prefix_sha256'} if compact else {'after', 'through', 'batch'}
         def read_pages(pages, end):
             records, cursor = [], after
             if not isinstance(pages, list) or not pages or len(pages) > (_ROUND_START_PREFIX_LIMIT + _PENDING_SCOPE_PAGE_SIZE - 1) // _PENDING_SCOPE_PAGE_SIZE:
                 raise ValueError('successor tail page budget')
             for page in pages:
-                if (not isinstance(page, dict) or set(page) != {'after', 'through', 'batch'}
+                if (not isinstance(page, dict) or set(page) != page_fields
                         or type(page['after']) is not int or page['after'] != cursor
                         or type(page['through']) is not int
                         or not cursor < page['through'] <= min(cursor + _PENDING_SCOPE_PAGE_SIZE, end)):
                     raise ValueError('successor tail page gap')
                 batch = page['batch']
+                if compact:
+                    stop = max(cursor, min(page['through'], through))
+                    prefix = drain_records[cursor - after:stop - after]
+                    if (page['prefix_sha256'] != _tail_page_digest(prefix)
+                            or not isinstance(batch['events'], list)):
+                        raise ValueError('successor tail differs from its acquired page')
+                    batch = dict(batch, events=prefix + batch['events'])
                 if (not isinstance(batch, dict) or not isinstance(batch.get('events'), list)
                         or batch.get('error') or batch.get('stopped') or batch.get('retry')
                         or 'active' in batch and (type(batch['active']) is not int or batch['active'] != 0)
@@ -1707,6 +2182,9 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
                         or different_binding(evidence['after'], batch)):
                     raise ValueError('successor tail unavailable or changed page')
                 if resetting:
+                    if ('autochess_prepare_reset' in reference and not NativePcBinding._same(
+                            batch.get('autochess_prepare_reset'), reset_point)):
+                        raise ValueError('PREPARE closing fence changed between pages')
                     contract.validate_binding(sample, batch)
                 else:
                     contract.validate_batch(sample, page['through'], batch,
@@ -1719,9 +2197,8 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
         records = read_pages(tx['pages'], through)
         window_records = read_pages(tx['window_pages'], window_through) if 'window_pages' in tx else records
         if ('window_pages' not in tx and through != window_through
-                or evidence['drain'] != dict(tx['pages'][-1]['batch'], events=records,
-                                             probe_contract=contract.describe())
-                or len(json.dumps(evidence, ensure_ascii=True, allow_nan=False).encode()) > _PENDING_SCOPE_BYTES):
+                or not closed_reset and not _retained_match(reference, evidence['drain'],
+                    dict(tx['pages'][-1]['batch'], events=records, probe_contract=contract.describe()))):
             raise ValueError('successor tail incomplete window')
         from autochess_context import native_autochess_event_identity
         old = previous['autochess_context']
@@ -1734,8 +2211,19 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
             if resetting and number == reset_point['sequence'] + 1:
                 frame, when = 0, 0
             identity_at_record = native_autochess_event_identity(record)
-            if resetting and (number <= reset_point['sequence']) != (identity_at_record == scope):
-                raise ValueError('reset prefix crosses an unproved clock/scope boundary')
+            if resetting:
+                before_zero = number <= reset_point['sequence']
+                expected_scope = scope if before_zero else current_scope
+                if identity_at_record != expected_scope:
+                    if closed_reset:
+                        owner = old if before_zero else sample['autochess_context']
+                        raise _annotate_partial_prefix_failure(
+                            StreamGap('retained partial event has a different sequence/scope/clock'), record,
+                            number=number, after=after, through=window_through, records=window_records,
+                            frame=frame, when=when, sample=sample, evidence=evidence,
+                            identity=_autochess_scope_accounts(owner, require_match=False, phases=None),
+                            scope=expected_scope, scope_mismatch=True)
+                    raise ValueError('reset prefix crosses an unproved clock/scope boundary')
             if identity_at_record == current_scope:
                 suffix = True
             elif identity_at_record != scope or suffix:
@@ -1756,12 +2244,20 @@ def verified_scope_successor_tail(previous, accepted_mark, sample, evidence, *, 
             raise ValueError('reset tail does not reach the physical old-clock boundary')
         if not after < old_through:
             raise ValueError('successor tail has no old record')
-        if not _partition and (through != old_through or records != window_records[:through - after]):
+        if closed_reset and not NativePcBinding._same(
+                records[old_through - after:], evidence['drain']['autochess_round_start_events']):
+            raise ValueError('reset replay differs from independently read suffix')
+        if not closed_reset and not _partition and (
+                through != old_through or not _retained_match(reference, records, window_records[:through - after])):
             raise ValueError('successor tail must consume exactly the proved old prefix')
         return dict(after=after, through=old_through, records=window_records[:old_through - after],
                     previous_sample=previous, accepted_mark=accepted_mark, origin_mark=origin_mark,
                     upper_clock=reset_point['previous_clock'] if resetting else sample, resetting=resetting)
+    except ScopeTailBudgetExceeded:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as error:
+        if closed_reset and isinstance(error, StreamGap):
+            raise
         raise StreamGap('invalid retained combat successor tail') from error
 
 
@@ -2071,6 +2567,42 @@ def autochess_root_failure(mark):
     return f'AutoChess {guard}: {reason.strip().splitlines()[0]}'[:200]
 
 
+_PC_PRODUCER_RETRY_STEPS = (
+    'root_identity', 'controller_state', 'stage_metadata', 'closing_guard', 'clock', 'clock_stamp',
+)
+_PC_PRODUCER_RETRY_GUARDS = (
+    'controller_class_unavailable', 'singleton_parent_missing', 'singleton_statics_missing',
+    'singleton_empty', 'controller_class_mismatch', 'native_missing', 'native_owner_mismatch',
+    'logger_missing', 'logger_class_mismatch', 'logger_owner_mismatch', 'level_missing',
+    'level_class_mismatch', 'stats_missing', 'stats_class_mismatch', 'clock_changed',
+)
+
+
+def native_pc_producer_retry_diagnostic(operation, reply):
+    """Project a producer retry into fixed labels for the request audit only."""
+    if (operation not in ('mark', 'read') or not isinstance(reply, dict)
+            or reply.get('error') or reply.get('stopped') or not reply.get('retry')):
+        return None
+    diagnostic = dict(stage='producer', reason='retry')
+    binding = reply.get('autochess_binding_diagnostic')
+    if isinstance(binding, dict) and binding.get('status') == 'unavailable':
+        step, guard = binding.get('step'), binding.get('guard')
+        if type(step) is str and step in _PC_PRODUCER_RETRY_STEPS:
+            diagnostic['step'] = step
+        if type(guard) is str and guard in _PC_PRODUCER_RETRY_GUARDS:
+            diagnostic['guard'] = guard
+        if 'step' in diagnostic or 'guard' in diagnostic:
+            diagnostic['reason'] = 'binding_unavailable'
+            return diagnostic
+    if type(reply.get('active')) is int and reply['active'] > 0:
+        diagnostic['reason'] = ('callback_pending_at_start'
+                                if reply.get('mark_retry_reason') == 'callback_pending_at_start'
+                                else 'callback_busy')
+    elif operation == 'mark' and type(reply.get('native_frame')) is int:
+        diagnostic['reason'] = 'mark_clock_unavailable'
+    return diagnostic
+
+
 def autochess_scope_detail(evidence):
     """Expose failed proof separately from fields that qualify a sample."""
     for name in ('after', 'before'):
@@ -2135,8 +2667,8 @@ class ProbeContract:
     def validate_binding(self, sample, *payloads):
         pass
 
-    def validate_batch(self, sample, through, batch, *, stream=None):
-        if not self.strict_batches:
+    def validate_batch(self, sample, through, batch, *, stream=None, require_complete_prefix=False):
+        if not (self.strict_batches or require_complete_prefix):
             return
         self.validate_binding(sample, batch)
         if batch.get('error') or batch.get('stopped'):
@@ -2147,6 +2679,8 @@ class ProbeContract:
         after = stream.sequence if stream is not None else through
         baseline = stream.baseline_sequence if stream is not None else through
         verified, last_record = after, None
+        prior_frame = stream.frame if require_complete_prefix and stream is not None else None
+        prior_time = stream.game_time if prior_frame is not None else None
         for event in events:
             if not isinstance(event, dict):
                 raise StreamGap('invalid bounded event record')
@@ -2165,6 +2699,11 @@ class ProbeContract:
             if number > verified:
                 if number != verified + 1:
                     raise StreamGap('event sequence gap')
+                if require_complete_prefix:
+                    if prior_frame is not None and (frame < prior_frame or time < prior_time
+                            or frame == prior_frame and time != prior_time):
+                        raise StreamGap('event batch clock is out of order')
+                    prior_frame, prior_time = frame, time
                 verified = number
             last_record = event
         if verified != through:
@@ -2330,7 +2869,70 @@ def contract_for(probe=None, sample=None, descriptor=None):
     return contract
 
 
-def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None):
+_ATOMIC_PUBLICATION_PAGE_EVENTS = 512
+_ATOMIC_PUBLICATION_PAGES = 256
+_ATOMIC_PUBLICATION_BYTES = 32 * 1024 * 1024
+
+
+def atomic_publication_supports_pages(mark):
+    publication = mark.get('native_publication')
+    return (atomic_hp_settlement_capability(mark) is not None
+            and isinstance(publication, dict) and type(publication.get('bounded_read_version')) is int
+            and publication['bounded_read_version'] == 1 and isinstance(publication.get('token'), str))
+
+
+def read_atomic_publication_pages(request, operation, after, through, publication):
+    """Assemble one bounded v8 prefix from the same immutable publication."""
+    if (type(after) is not int or type(through) is not int
+            or not 0 <= after <= through or through - after > _ROUND_START_PREFIX_LIMIT):
+        raise StreamGap('invalid bounded atomic HP publication range')
+    cursor = after
+    events, contexts = [], []
+    envelope = None
+    size = 0
+    token = publication['token']
+    terminal = operation == 'terminal_read'
+    for _ in range(_ATOMIC_PUBLICATION_PAGES):
+        requested = min(cursor + _ATOMIC_PUBLICATION_PAGE_EVENTS, through)
+        options = dict(publication_token=token, bounded_read_version=1)
+        if terminal:
+            options['terminal_through'] = through
+        page = request(operation, after=cursor, through=requested, **options)
+        if isinstance(page, dict) and page.get('retry') and not (page.get('error') or page.get('stopped')):
+            retry = TerminalReadRetry if terminal else ObserverReadRetry
+            raise retry('bounded atomic HP publication page is unavailable')
+        if (atomic_hp_settlement_capability(page) is None or page.get('error') or page.get('stopped')
+                or not NativePcBinding._same(page.get('bounded_read_version'), 1)
+                or not NativePcBinding._same(page.get('native_publication'), publication)
+                or not NativePcBinding._same(page.get('after'), cursor)
+                or type(page.get('through')) is not int
+                or not cursor <= page['through'] <= requested
+                or (cursor < through and page['through'] == cursor)
+                or not isinstance(page.get('events'), list) or not isinstance(page.get('hp_context'), list)
+                or len(page['events']) != page['through'] - cursor):
+            raise StreamGap('bounded atomic HP publication page changed its source or range')
+        if any(not isinstance(event, dict) or not NativePcBinding._same(event.get('sequence'), sequence)
+               for sequence, event in enumerate(page['events'], cursor + 1)):
+            raise StreamGap('bounded atomic HP publication page is not contiguous')
+        evidence = {key: value for key, value in page.items()
+                    if key not in ('after', 'through', 'events', 'hp_context', 'bounded_read_version')}
+        if envelope is None:
+            envelope = evidence
+        elif not NativePcBinding._same(evidence, envelope):
+            raise StreamGap('bounded atomic HP publication page changed its watermark or quality')
+        size += len(json.dumps(page['events'], ensure_ascii=True, allow_nan=False, separators=(',', ':')))
+        size += len(json.dumps(page['hp_context'], ensure_ascii=True, allow_nan=False, separators=(',', ':')))
+        if size > _ATOMIC_PUBLICATION_BYTES:
+            raise StreamGap('bounded atomic HP publication exceeds the prefix byte budget')
+        events.extend(page['events'])
+        contexts.extend(page['hp_context'])
+        cursor = page['through']
+        if cursor == through:
+            return dict(envelope, after=after, through=through, events=events, hp_context=contexts)
+    raise StreamGap('bounded atomic HP publication exceeds the page limit')
+
+
+def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None, page_atomic=False):
     """Read one replayable final prefix under two identical real destroy fences."""
     observer.last_terminal_response = None
     observer.last_terminal_batch = None
@@ -2350,7 +2952,10 @@ def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None)
     publication = opening.get('native_publication')
     token = ({'publication_token': publication['token']}
              if isinstance(publication, dict) and isinstance(publication.get('token'), str) else {})
-    raw_batch = request('terminal_read', after=after, through=through, **token)
+    if page_atomic and atomic_publication_supports_pages(opening):
+        raw_batch = read_atomic_publication_pages(request, 'terminal_read', after, through, publication)
+    else:
+        raw_batch = request('terminal_read', after=after, through=through, **token)
     observer.last_terminal_batch = deepcopy(raw_batch)
     batch = observer.binding.bind_terminal_tail_batch(raw_batch, opening, after)
     raw = request('mark', **options)
@@ -2363,6 +2968,89 @@ def acquire_native_terminal_tail(observer, raw_request, after, *, deadline=None)
                 before=opening['terminal_boundary'], after=boundary, drain=batch,
                 terminal_boundary=boundary, terminal_raw_mark=deepcopy(raw),
                 terminal_diagnostic=closing['terminal_binding'])
+
+
+def _terminal_atomic_hp_declaration(*sources):
+    """Require unanimous v8 declarations from the accepted and retained envelopes."""
+    if not atomic_hp_declared(*sources):
+        return {}
+    capability = atomic_hp_settlement_capability(sources[0])
+    if capability is None or any(atomic_hp_settlement_capability(source) != capability for source in sources[1:]):
+        raise StreamGap('terminal tail changed its atomic HP capability')
+    return {'partial_damage_version': 8, 'atomic_hp_settlement_version': capability}
+
+
+def _terminal_tail_rejection_allows_read(source):
+    return source.get('terminal_read_rejection') in (
+        None, 'producer_not_quiet', 'terminal_boundary_unavailable', 'terminal_fence_changed')
+
+
+def _fresh_terminal_counter_final(anchor, source):
+    """Authorize a later clock only from its own complete Destroy snapshot.
+
+    Identity still comes from the accepted owner. A counter packet supplies its
+    own clock and totals, never an inferred extension of the cached snapshot.
+    This is read admission; the full final batch must still pass preflight.
+    """
+    from terminal_counters import terminal_counter_resolution
+    candidate = source.get('terminal_boundary')
+    declaration = _terminal_atomic_hp_declaration(anchor, source)
+    if (not declaration or declaration['atomic_hp_settlement_version'] not in (4, 5, 6)
+            or not isinstance(candidate, dict) or not isinstance(candidate.get('terminal_counter_snapshot'), dict)
+            or anchor.get('native_autochess_context') is not None
+            or 'AUTOCHESS' in str(anchor.get('native_stage_id', '')).upper()):
+        raise RuntimeError('later terminal clock requires an independent ordinary-PC counter certificate')
+    clock = ('frame', 'game_time', 'native_frame', 'native_fixed_time')
+    if (any(key not in candidate or key not in source
+            or not NativePcBinding._same(candidate[key], source[key]) for key in clock)
+            or type(candidate['frame']) is not int or candidate['frame'] < anchor['frame']
+            or type(candidate['game_time']) not in (int, float) or not isfinite(candidate['game_time'])
+            or candidate['game_time'] < anchor['game_time']
+            or candidate['frame'] == anchor['frame'] and candidate['game_time'] != anchor['game_time']):
+        raise RuntimeError('fresh terminal counter clock is not a monotonic owned endpoint')
+    final = dict(anchor, **{key: candidate[key] for key in (*clock, 'sequence', 'epoch')})
+    # Keep the existing strict parser, including five roots and exact FP clock.
+    NativePcBinding._terminal_mark_valid(dict(final, active_hooks=[]))
+    boundary = NativePcBinding._bound_terminal(candidate, final)
+    ordinary = {'battle_metadata': {'platform': 'native_pc', 'stage_id': anchor['native_stage_id']}}
+    terminal_counter_resolution(ordinary, boundary, source, source)
+    return final
+
+
+def fresh_terminal_counter_tail(sample, anchor, fence, raw, drained):
+    """Recheck the new clock and both immutable counter mirrors at ingestion."""
+    from terminal_counters import terminal_counter_resolution
+    _terminal_atomic_hp_declaration(anchor, raw, drained)
+    for source in (raw, drained):
+        final = _fresh_terminal_counter_final(anchor, source)
+        if not NativePcBinding._same(NativePcBinding._bound_terminal(source['terminal_boundary'], final), fence):
+            raise StreamGap('fresh terminal counter tail changed its independently bound endpoint')
+    return terminal_counter_resolution(sample, fence, raw, drained)
+
+
+def terminal_tail_ingest_mark(sample, anchor, fence, raw, drained):
+    """Attach verified source capability only to the private ingest mark."""
+    capability = _terminal_atomic_hp_declaration(anchor, raw, drained)
+    if not capability:
+        return fence
+    same = NativePcBinding._same
+    fields = (*NativePcBinding._terminal_fields, 'native_autochess_context')
+    for source in (raw, drained):
+        boundary = NativePcBinding._bound_terminal(source.get('terminal_boundary'), fence)
+        if (source.get('error') or source.get('fatal') or source.get('stopped')
+                or source.get('active_hooks') != [] or not _terminal_tail_rejection_allows_read(source)
+                or not same(source.get('terminal_read_version'), 1)
+                or any(not same(source.get(key), fence[key]) for key in ('sequence', 'epoch', 'active'))
+                or any(key in source and not same(source[key], fence.get(key)) for key in fields)
+                or not same(boundary, fence)):
+            raise StreamGap('terminal tail atomic HP declaration has no matching final fence')
+        for envelope in (source, boundary):
+            if 'native_process_created_filetime' in envelope and (
+                    not _native_pc_mark_binding_valid(sample, anchor)
+                    or not same(envelope['native_process_created_filetime'],
+                                sample['native_window_guard']['process_instance_before'][1])):
+                raise StreamGap('terminal tail atomic HP declaration belongs to an unverified process birth')
+    return dict(fence, **capability)
 
 
 class NativePcBinding:
@@ -2398,7 +3086,8 @@ class NativePcBinding:
                         'native_identity', 'native_stage_id', 'native_session', 'source_build')
     _roots = ('controller', 'native', 'logger', 'stats', 'level')
 
-    def _terminal_mark_valid(self, mark):
+    @classmethod
+    def _terminal_mark_valid(cls, mark):
         if (not isinstance(mark, dict) or mark.get('error') or mark.get('fatal') or mark.get('stopped')
                 or mark.get('retry') or any(type(mark.get(key)) is not int or mark[key] < 0
                     for key in ('frame', 'sequence', 'epoch', 'active', 'native_frame',
@@ -2407,10 +3096,10 @@ class NativePcBinding:
                 or mark['native_frame'] != mark['frame']):
             raise RuntimeError('terminal watermark is not a complete quiescent mark')
         roots = mark.get('native_identity')
-        if (not isinstance(roots, dict) or set(roots) != set(self._roots)
+        if (not isinstance(roots, dict) or set(roots) != set(cls._roots)
                 or any(not isinstance(roots[key], str) or re.fullmatch(r'0x[0-9a-fA-F]{1,16}', roots[key]) is None
                        or not 0x10000 <= int(roots[key], 16) <= 0x7FFFFFFFFFFF or int(roots[key], 16) % 8
-                       for key in self._roots)):
+                       for key in cls._roots)):
             raise RuntimeError('terminal watermark has no verified five-root identity')
         fixed = mark.get('native_fixed_time')
         if (not isinstance(fixed, str) or re.fullmatch(r'[0-9]{1,20}', fixed) is None
@@ -2461,6 +3150,7 @@ class NativePcBinding:
             cached = {key: deepcopy(mark[key]) for key in self._terminal_fields}
             if 'native_autochess_context' in mark:
                 cached['native_autochess_context'] = deepcopy(mark['native_autochess_context'])
+            cached.update(_terminal_atomic_hp_declaration(mark))
             self._terminal_cache = (tuple(birth), cached)
             self.terminal_diagnostic = {'status': 'cached', 'reason': 'guarded_ingested_watermark'}
             return True
@@ -2468,30 +3158,31 @@ class NativePcBinding:
             self.terminal_diagnostic = {'status': 'cache_rejected', 'error_type': type(error).__name__}
             return False  # Missing optional terminal proof cannot invent or invalidate ordinary samples.
 
-    def _bound_terminal(self, boundary, mark):
+    @classmethod
+    def _bound_terminal(cls, boundary, mark):
         if not isinstance(boundary, dict):
             raise RuntimeError('raw terminal boundary is not an object')
         roots = boundary.get('native_identity')
         if roots is None:
-            roots = {key: boundary.get(key) for key in self._roots}
-        if not self._same(roots, mark['native_identity']):
+            roots = {key: boundary.get(key) for key in cls._roots}
+        if not cls._same(roots, mark['native_identity']):
             raise RuntimeError('raw terminal boundary five roots conflict with the verified watermark')
-        for key in self._roots:
-            if key in boundary and not self._same(boundary[key], mark['native_identity'][key]):
+        for key in cls._roots:
+            if key in boundary and not cls._same(boundary[key], mark['native_identity'][key]):
                 raise RuntimeError('raw terminal boundary flat root conflicts with its nested identity')
         for key in ('frame', 'game_time', 'sequence', 'epoch', 'active', 'damage_settlement_scope'):
-            if key not in boundary or not self._same(boundary[key], mark[key]):
+            if key not in boundary or not cls._same(boundary[key], mark[key]):
                 raise RuntimeError('raw terminal boundary clock, sequence, epoch or scope conflicts with the verified watermark')
         result = deepcopy(boundary)
-        for key in (*self._terminal_fields, 'native_autochess_context'):
+        for key in (*cls._terminal_fields, 'native_autochess_context'):
             if key not in mark:
                 if key in boundary:
                     raise RuntimeError('raw terminal boundary introduces an unverified scope')
                 continue
-            if key in boundary and not self._same(boundary[key], mark[key]):
+            if key in boundary and not cls._same(boundary[key], mark[key]):
                 raise RuntimeError('raw terminal boundary binding conflicts with the verified watermark')
             result.setdefault(key, deepcopy(mark[key]))
-        for key in self._roots:
+        for key in cls._roots:
             result.setdefault(key, mark['native_identity'][key])
         return result
 
@@ -2548,9 +3239,7 @@ class NativePcBinding:
             raise RuntimeError('terminal tail has no explicit outer quiescence proof')
         if result['active'] != 0 or result['active_hooks'] != []:
             raise TerminalReadRetry('terminal tail requires explicit outer quiescence')
-        rejection = result.get('terminal_read_rejection')
-        if rejection is not None and rejection not in ('producer_not_quiet', 'terminal_boundary_unavailable',
-                                                       'terminal_fence_changed'):
+        if not _terminal_tail_rejection_allows_read(result):
             raise RuntimeError('terminal tail producer rejected its retained prefix')
         if type(result.get('terminal_read_version')) is not int or result['terminal_read_version'] != 1:
             raise RuntimeError('terminal tail is not supported by this producer')
@@ -2573,15 +3262,20 @@ class NativePcBinding:
                 or type(result.get('epoch')) is not int or result['epoch'] != epoch):
             raise RuntimeError('terminal tail sequence or epoch is not a bounded continuation')
         final = dict(cached, sequence=sequence, epoch=epoch)
+        later_clock = any(candidate.get(key, cached[key]) != cached[key]
+                          for key in ('frame', 'game_time', 'native_frame', 'native_fixed_time'))
+        if later_clock:
+            final = _fresh_terminal_counter_final(cached, result)
         for key in (*self._terminal_fields, 'native_autochess_context'):
             if key in result and (key not in final or not self._same(result[key], final[key])):
                 raise RuntimeError('outer terminal tail response conflicts with the cached clock or scope')
         boundary = self._bound_terminal(candidate, final)
+        _terminal_atomic_hp_declaration(cached, result)
         for item in (result, boundary):
             if ('native_process_created_filetime' in item
                     and not self._same(item['native_process_created_filetime'], birth[1])):
                 raise RuntimeError('terminal tail belongs to another process birth')
-        diagnostic = dict(status='verified', reason='guarded_clock_terminal_tail', terminal_only=True,
+        diagnostic = dict(status='verified', reason=('fresh_counter_terminal_tail' if later_clock else 'guarded_clock_terminal_tail'), terminal_only=True,
                           anchor_sequence=cached['sequence'], anchor_epoch=cached['epoch'])
         return dict(result, terminal_boundary=boundary, terminal_binding=diagnostic)
 
@@ -2611,8 +3305,11 @@ class NativePcBinding:
                     raise CallbackBusyMark(f'PC 事件来源 {operation} · {detail}')
             if not detail and operation == 'mark' and type(result.get('native_frame')) is int:
                 detail = '独立战局时钟与采样标记未能对齐'
-            raise ObserverReadRetry(f'PC 事件来源 {operation} · {detail}' if detail else
-                                    f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
+            retry = (PublicationPending if operation == 'mark'
+                     and result.get('mark_retry_reason') == 'native_fresh_publication_not_ready'
+                     else ObserverReadRetry)
+            raise retry(f'PC 事件来源 {operation} · {detail}' if detail else
+                        f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
         generation = result.get('native_generation')
         if type(generation) is not int or generation < 0:
             raise RuntimeError('PC 事件来源 缺少事件世代')

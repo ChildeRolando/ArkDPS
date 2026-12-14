@@ -3,12 +3,14 @@
 The observer must serialize marks with callback entry/exit and retain numbered
 records until the host has committed the corresponding watermark.
 """
+from atomic_hp import atomic_hp_provenance, atomic_settlement_resolutions
 from collections import deque
 from copy import deepcopy
 
 from collector import SampleUnavailable, BattleChanged, UnsupportedVersion
 from event_observer import ObserverReadRetry
 from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
+                         atomic_hp_declared, atomic_hp_settlement_capability,
                          autochess_raw_read_scope, _round_start_integer, _valid_round_start_point,
                          native_battle_start_boundary, verified_native_battle_start,
                          bind_native_autochess_pair, contract_for, event_processing_payload)
@@ -159,9 +161,11 @@ def read_event_batch(observer, sequence, *, baseline=False):
                 if point is not None and isinstance(contract, NativePcProbeContract):
                     committed = getattr(observer, '_committed_sequence', None)
                     read_range = getattr(observer, 'read_round_start_range', None)
-                    if type(committed) is int and committed == 0 and callable(read_range) and sequence <= _ROUND_START_PREFIX_LIMIT:
+                    start = point['sequence']
+                    if (type(committed) is int and committed == start and callable(read_range)
+                            and type(sequence) is int and start <= sequence <= start + _ROUND_START_PREFIX_LIMIT):
                         records = []
-                        for after in range(0, sequence, _ROUND_START_READ_SIZE):
+                        for after in range(start, sequence, _ROUND_START_READ_SIZE):
                             through = min(sequence, after + _ROUND_START_READ_SIZE)
                             page = read_range(after, through)
                             if not isinstance(page, dict) or page.get('error') or page.get('stopped'):
@@ -176,8 +180,8 @@ def read_event_batch(observer, sequence, *, baseline=False):
                                 raise StreamGap('native battle-start prefix binding or range changed')
                             records.extend(page['events'])
                         batch = dict(batch, native_battle_start_events=records,
-                                     native_battle_start_read_after=0, native_battle_start_read_through=sequence,
-                                     native_battle_start_committed_sequence=0,
+                                     native_battle_start_read_after=start, native_battle_start_read_through=sequence,
+                                     native_battle_start_committed_sequence=start,
                                      native_battle_start_events_complete=True)
         elif hasattr(observer, 'read_through'):
             batch = observer.read_through(sequence)
@@ -188,8 +192,15 @@ def read_event_batch(observer, sequence, *, baseline=False):
         raise CaptureRetry(str(exc)) from exc
 
 
-def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime, successor_tail=None):
-    """Read an owned current-scope prefix; neither baseline nor ACK is advanced."""
+def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifetime,
+                              successor_tail=None, previous=None, closed_reset=False, compact_tail=False):
+    """Read an owned current-scope prefix; neither baseline nor ACK is advanced.
+
+    ``previous`` names the published capture's own accepted sample and mark.
+    A prefix that begins with that owner's delayed old-scope tail is proved
+    against it, so the strict current-window validator cannot mistake a real
+    round transition for a foreign record.
+    """
     from event_probe import (_PENDING_SCOPE_PAGE_SIZE, _ROUND_START_PREFIX_LIMIT,
                              _PENDING_SCOPE_BYTES, check_cursor_lifetime, verified_partial_scope_prefix)
     import json
@@ -224,35 +235,64 @@ def read_partial_scope_prefix(observer, after, evidence, sample, *, cursor_lifet
         pages.append(deepcopy(page))
         records.extend(batch['events'])
         cursor = end
-    result = dict(evidence, drain=dict(pages[-1]['batch'], events=records, probe_contract=contract.describe()),
-                  partial_scope_prefix=dict(version=1, after=after, pages=pages))
+    tx = dict(version=1, after=after, pages=pages)
+    if closed_reset:
+        from event_probe import verified_scope_successor_tail
+        result = dict(evidence, closed_reset_prefix=tx)
+        verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
+            sample, result, previous_sequence=after, previous_cursor=successor_tail.get('previous_cursor'),
+            closed_reset=True)
+        return result
+    drain = dict(pages[-1]['batch'], events=records, probe_contract=contract.describe())
+    if previous is not None:
+        tx = dict(tx, version=2, previous=deepcopy(previous))
+    result = dict(evidence, drain=drain, partial_scope_prefix=tx)
     if successor_tail is None:
+        # The transaction stays at the accepted cursor; the validator returns
+        # the head boundary, and install skips the owner's proved tail.
         verified_partial_scope_prefix(sample, result, previous_sequence=after)
     else:
-        from event_probe import verified_scope_successor_tail
+        from event_probe import ScopeTailBudgetExceeded, compact_scope_tail_pages, verified_scope_successor_tail
         tx = result.pop('partial_scope_prefix')
-        result['scope_successor_tail'] = dict(tx, **successor_tail)
-        try:
-            if 'window_pages' not in successor_tail:
-                partition = verified_scope_successor_tail(successor_tail['previous_sample'],
-                    successor_tail['accepted_mark'], sample, result, previous_sequence=after,
-                    previous_cursor=successor_tail.get('previous_cursor'), _partition=True)
-                if partition['through'] < through:
-                    # Fetch an exact source-owned short range. Do not slice a
-                    # full raw page into a reply the source never supplied.
-                    shorter = dict(evidence, sequence=partition['through'])
-                    return read_partial_scope_prefix(observer, after, shorter, sample,
-                        cursor_lifetime=cursor_lifetime,
-                        successor_tail=dict(successor_tail, window_pages=deepcopy(pages)))
-            verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
-                                          sample, result, previous_sequence=after,
-                                          previous_cursor=successor_tail.get('previous_cursor'))
-        except StreamGap:
-            # The complete same-source prefix may instead prove that the new
-            # combat already has real output. Neither validator permits a mix.
-            result.pop('scope_successor_tail')
-            result['partial_scope_prefix'] = tx
-            verified_partial_scope_prefix(sample, result, previous_sequence=after)
+        flat = {key: value for key, value in tx.items() if key != 'previous'}
+        proof = dict(flat, **successor_tail)
+        compact_tail = compact_tail or len(pages) > 1
+        result['scope_successor_tail'] = proof
+        while True:
+            if compact_tail:
+                proof.update(version=2, pages=compact_scope_tail_pages(pages, through))
+                if 'window_pages' in proof:
+                    proof['window_pages'] = compact_scope_tail_pages(successor_tail['window_pages'], through)
+            try:
+                if 'window_pages' not in successor_tail:
+                    partition = verified_scope_successor_tail(successor_tail['previous_sample'],
+                        successor_tail['accepted_mark'], sample, result, previous_sequence=after,
+                        previous_cursor=successor_tail.get('previous_cursor'), _partition=True)
+                    if partition['through'] < through:
+                        # Fetch an exact source-owned short range. Do not slice a
+                        # full raw page into a reply the source never supplied.
+                        shorter = dict(evidence, sequence=partition['through'])
+                        return read_partial_scope_prefix(observer, after, shorter, sample,
+                            cursor_lifetime=cursor_lifetime, compact_tail=compact_tail,
+                            successor_tail=dict(successor_tail, window_pages=deepcopy(pages)))
+                verified_scope_successor_tail(successor_tail['previous_sample'], successor_tail['accepted_mark'],
+                                              sample, result, previous_sequence=after,
+                                              previous_cursor=successor_tail.get('previous_cursor'))
+                return result
+            except ScopeTailBudgetExceeded:
+                if not compact_tail:
+                    # The receiver measured the entire envelope, including
+                    # the sample and both fences. Reuse the pages we acquired.
+                    compact_tail = True
+                    continue
+            except StreamGap:
+                pass
+            break
+        # The complete same-source prefix may instead prove that the new
+        # combat already has real output. Neither validator permits a mix.
+        result.pop('scope_successor_tail')
+        result['partial_scope_prefix'] = flat
+        verified_partial_scope_prefix(sample, result, previous_sequence=after)
     return result
 
 
@@ -348,7 +388,7 @@ def source_attribution_batch(drained, after, through, *, sample=None, mark=None)
         except StreamGap:
             return {}  # Ingestion reports the invalid prefix; it grants no ownership here.
         if origin is not None:
-            after, events = 0, origin[1]
+            after, events = origin[0]['sequence'], origin[1]
     return dict(source_attribution=True, settlement_version=drained.get('partial_damage_version'),
                 source_events=(
         event for event in events
@@ -375,6 +415,7 @@ class LiveEventCapture:
         self.baseline_sequence = None
         self.initial_drain = True
         self._enemy_damage_ready = None
+        self._atomic_hp_capability = None
         self.closed = False
         self.scope_successor_window = None
         self.scope_successor_prefix_closed = False
@@ -531,22 +572,65 @@ class LiveEventCapture:
             contract = contract_for(self.observer, sample, drained.get('probe_contract'))
             self.contract = contract
             contract.validate_binding(sample, mark)
-            if tail is None or not tail['resetting']:
-                contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream)
+            version = drained.get('partial_damage_version')
+            atomic_mode = type(version) is int and version == 8
+            capability = atomic_hp_settlement_capability(drained)
+            if not self.initial_drain and self._atomic_hp_capability != capability:
+                raise StreamGap('atomic HP capability changed within a capture')
+            if atomic_hp_declared(drained, mark) and (
+                    capability is None or atomic_hp_settlement_capability(mark) != capability
+                    or any(type(e.get('sequence')) is not int or e['sequence'] > sequence
+                           for e in drained.get('events', ()) if isinstance(e, dict))):
+                raise StreamGap('atomic HP requires a complete declared bounded window')
             from event_probe import verified_partial_scope_prefix
-            partial = verified_partial_scope_prefix(sample, partial_prefix) if partial_prefix is not None else None
-            if partial_prefix is not None and partial is None:
+            try:
+                partial = (verified_partial_scope_prefix(sample, partial_prefix)
+                           if partial_prefix is not None and 'drain' in partial_prefix else None)
+            except ObserverReadRetry as exc:
+                # Acquisition retries a tail-only prefix; install can only see
+                # one if the evidence it was handed is not this window's.
+                raise StreamGap('retained partial prefix evidence is missing') from exc
+            if partial_prefix is not None and partial is None and 'drain' in partial_prefix:
                 raise StreamGap('retained partial prefix evidence is missing')
+            if tail is None or not tail['resetting']:
+                if partial is None or partial.get('old_through') is None:
+                    # A proved owner tail keeps its own capture-time clock and
+                    # is skipped below the new baseline, so only a pure
+                    # current-window prefix is judged against this window.
+                    contract.validate_batch(sample, sequence, drained, stream=self.adapter.event_stream,
+                                            require_complete_prefix=atomic_mode)
             if partial is not None and (self.baseline_sequence is not None
                     or partial_prefix.get('drain') != drained or partial_prefix.get('sequence') != sequence
-                    or partial_prefix.get('after') != mark):
+                    or partial_prefix.get('after') != mark
+                    # The matched drains contain the whole retained prefix; the
+                    # proved head must reach this window's own watermark, which
+                    # is an independent read fact rather than the sample clock.
+                    or partial['events'][-1]['sequence'] != sequence):
                 raise StreamGap('retained partial prefix is not this initial captured window')
+            try:
+                prior_stream = self.adapter.event_stream
+                resolve = (prior_stream.received.resolve_settlements if prior_stream is not None
+                           else atomic_settlement_resolutions)
+                hp_resolutions, components = resolve(drained.get('events', ()), version, capability,
+                    accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
+                    baseline_sequence=(partial['after'] if partial is not None else
+                                       prior_stream.baseline_sequence if prior_stream is not None else 0),
+                    retained_after=partial['retained_after'] if partial is not None else None)
+            except ValueError as exc:
+                raise StreamGap(str(exc)) from exc
             if self.baseline_sequence is None:
                 origin = verified_native_battle_start(sample, drained, mark)
                 if origin is not None and partial is not None:
                     raise StreamGap('retained partial prefix cannot replace a verified zero origin')
-                self.baseline_sequence = 0 if origin is not None else partial['after'] if partial is not None else sequence
-                self.adapter.start_events(session=sample['session'], frame=sample['frame'],
+                if origin is not None:
+                    try:
+                        hp_resolutions, components = atomic_settlement_resolutions(origin[1], version, capability,
+                            baseline_sequence=origin[0]['sequence'])
+                    except ValueError as exc:
+                        raise StreamGap(str(exc)) from exc
+                self.baseline_sequence = origin[0]['sequence'] if origin is not None else partial['after'] if partial is not None else sequence
+                self.adapter.start_events(origin[0]['sequence'] if origin is not None else None,
+                                          session=sample['session'], frame=sample['frame'],
                                           sequence=self.baseline_sequence, allow_late_baseline=allow_late_baseline,
                                           retained_zero_origin=origin is not None, retained_partial_prefix=partial)
                 if origin is not None:
@@ -577,13 +661,14 @@ class LiveEventCapture:
                     for value in (ready_declaration, mark_declaration)):
                 raise StreamGap('enemy certificate capability changed within an observation stream')
             version = drained.get('partial_damage_version')
-            if type(version) is int and version in (1, 2, 3, 4, 5, 6, 7):
+            if type(version) is int and version in (1, 2, 3, 4, 5, 6, 7, 8):
                 self.adapter.statistics.partial_damage_enabled = True
                 if version >= 2:
                     self.adapter.statistics.reconcile_damage_scope = True
                 if version >= 3:
                     self.adapter.statistics.settlement_enabled = True
                     self.adapter.statistics.damage_settlement_version = version
+                    self.adapter.statistics.atomic_hp_settlement_version = capability
                     # Capability fallback is an explicit initial producer declaration,
                     # never a missing flag normalized to False or a later family change.
                     if self.initial_drain:
@@ -616,13 +701,15 @@ class LiveEventCapture:
                     break
                 self.pending.popleft()
                 if ((self.initial_drain and event['sequence'] <= self.baseline_sequence)
-                        or (contract.raw_replay and event['sequence'] <= stream.sequence)):
+                        or ((contract.raw_replay or atomic_mode) and event['sequence'] <= stream.sequence)):
                     # Native replays were compared against the original record
                     # before this frame's roster could change its attribution.
                     continue
-                payload = event_processing_payload(event)
-                self.adapter.accept_event(session=sample['session'], refresh_result=False,
-                                          replay_record=event if contract.raw_replay else None, **payload)
+                payload = event_processing_payload(event, atomic_hp=hp_resolutions)
+                self.adapter.accept_event(atomic_hp_provenance(event, hp_resolutions), components.get(event['sequence']),
+                                          session=sample['session'], refresh_result=False,
+                                          replay_record=event if contract.raw_replay or atomic_mode else None, **payload)
+            self._atomic_hp_capability = capability
             self.initial_drain = False
             if any(event.get('sequence', -1) <= sequence for event in self.pending):
                 raise StreamGap('event records were delivered out of order')

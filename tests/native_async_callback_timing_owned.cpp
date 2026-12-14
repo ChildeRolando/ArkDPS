@@ -6,6 +6,27 @@
 using namespace arkdps::capture;
 int main(){
  auto registry=new CallbackTimingRegistry;
+ // The additional sample occupies a disjoint stratum in the same random
+ // stream. Verify every ordinary selection against the historical recurrence.
+ std::uint32_t expected=0x9e3779b9u^(4u*0x85ebca6bu);
+ unsigned system_count=0;
+ for(unsigned i=0;i<100000;++i){
+   expected^=expected<<13;expected^=expected>>17;expected^=expected<<5;
+   bool draw=false;const bool normal=registry->select(3,&draw);
+   assert(normal==((expected&127u)==0)&&draw==((expected&63u)==1)&&!(normal&&draw));
+   system_count+=draw;
+ }
+ assert(system_count>1300&&system_count<1800);
+ auto& separate=registry->system_cell(0,3,false);
+ separate.record(6,2,8,7);separate.record(6,0,0,0);
+ assert(!separate.snapshot(6));
+ separate.record(6,2,1,7);separate.record(6,1,0,0);
+ const auto cost=separate.snapshot(6);
+ assert(cost&&cost->callback_count==2&&cost->read_count==3&&cost->read_qpc==1&&cost->snapshot_qpc==7);
+ assert(!registry->cell(0,3,false).snapshot(6));
+ separate.record(7,1,1,4);
+ assert(!separate.snapshot(6)&&separate.snapshot(7)->callback_count==1);
+ assert(!registry->system_cell(0,3,true).snapshot(7));
  unsigned selected=0,positions=0;
  for(unsigned i=0;i<100000;++i)if(registry->select(0)){++selected;positions|=1u<<(i%32);}
  assert(selected>500&&selected<1100 && (positions&(positions-1)));
@@ -15,6 +36,13 @@ int main(){
  assert(!cell.snapshot(2));cell.record(2,3,4,32,0,true);auto second=cell.snapshot(2);
  assert(second&&second->samples==1&&second->ticks==3&&second->drops==1&&!cell.snapshot(1));
  auto& concurrent=registry->cell(1,4,true);std::atomic<bool> finished{false};
+ cell.record(3,9,1,8,16,false,6);
+ cell.record(3,3,0,0,0,false);
+ cell.record(3,1,0,0,0,false,2);
+ auto split=cell.snapshot(3);
+ assert(split && split->samples==3 && split->ticks==13 && split->snapshots==1 && split->snapshot_ticks==6);
+ cell.record(4,9,1,8,16,false,0);
+ assert(cell.snapshot(4)->snapshots==1 && cell.snapshot(4)->snapshot_ticks==0 && !cell.snapshot(3));
  std::thread producer([&]{for(unsigned i=0;i<20000;++i)concurrent.record(9,3,2,8,16,false);finished=true;});
  while(!finished.load())if(const auto sample=concurrent.snapshot(9)){
    assert(sample->ticks==sample->samples*3&&sample->reads==sample->samples*2

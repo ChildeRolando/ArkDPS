@@ -11,6 +11,7 @@
 
 ## 实验与实证
 
+- [采集性能与伤害账本联合重构章程](ledger-performance-integration.md) — 分阶段执行清单、账本与性能对照、实测时机、分配置验收、同局归因和公开放行边界。
 - [rc.47 维护者验收记录](release-evidence/rc47.md) — 完整保留原发布准备、采集实现、验证结果与未完成事项。
 - [rc.42 维护者验收记录](release-evidence/rc42.md) — 完整保留原重构说明、性能证据与发行验收记录。
 - [rc.14 维护者验收记录](release-evidence/rc14.md) — 完整保留原 PC 实机数据、启动迁移与已知问题记录。
@@ -18,6 +19,20 @@
 - [手动对局性能计时](performance-timings.md) — 低开销开关、原生/宿主/WPF 阶段、日志解释与 rc.43 私有计时包验收。
 - [PC 原生现场采集与单消费者](native-capture-worker.md) — 现场快照、队列、共享归约、采样调度、单一事件存储及重构收口变更控制。
 - [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md) — 按产品需求取消精确敌方回血指标，保留结算、关键事件与快照刷新；计划边界及严格水位。
+- [原子结算账本](atomic-settlement-ledger.md) — 调用栈与真实掉血分账、影子门禁、不可变 canonical 根提交及受控 v8 HP 接入。
+- [dev.30 验收记录](atomic-ledger-dev30-acceptance.md) — 两场 TW-8 严重掉帧并队列耗尽，实机失败，停止重复试打及发布。
+- [dev.31 性能失败记录](atomic-ledger-dev31-acceptance.md) — 关闭诊断后仍严重掉帧并出现 101.54 秒成功样本断档，停止试打；保留离线范围与旧包恢复证据。
+- [dev.29→30 测量增量与分组消融](atomic-ledger-measurement-ablation.md) — 全量测量清单、原生与消费者成本归因、必要测量重写及离线验证边界。
+- [dev.32 全 56 点采集失败](atomic-ledger-dev32-acceptance.md) — TW-8 卡顿与短停更，已按首正伤害更正 FPS 口径，停止重测全组。
+- [dev.35 PC 伤害账本验收结果](atomic-ledger-dev35-acceptance.md) — TW-8 接敌后平均 59.94 FPS，3436 条事件连续，1276/1278 笔采用新 HP。列出 8 次刷新迟滞、逐干员对账和完整盾缺证范围。
+- [dev.33 / dev.34 观测点二分](atomic-ledger-dev33-34-acceptance.md) — A 出现队列失败，B 暂停。历史定位包不再安排试打。
+- [dev.23 集中验收](atomic-ledger-dev23-acceptance.md) — 独立名义、公式、盾层及终态完成离线链路后的场景、通过标准与留存位置。
+- [dev.24 集中补验](atomic-ledger-dev24-acceptance.md) — 仅补真实盾复制链、跨普通局零点及独立终局累计证书。
+- [dev.25 纯盾补验](atomic-ledger-dev25-acceptance.md) — 已通过：完整 TW-8 的纯盾新凭证、实际角色技能金额、终局及保存回放。
+- [dev.26 集中验收](atomic-ledger-dev26-acceptance.md) — 独立普通名义、原生完整数值盾与明确零，一场 TW-8 核对实际入账和保存。
+- [dev.27 集中补验](atomic-ledger-dev27-acceptance.md) — 修复真实回调顺序、辅助水位扰动和晚终局尾段后，一场 TW-8 核对完整总盾、持续消费与保存。
+- [dev.28 完整正盾补验](atomic-ledger-dev28-acceptance.md) — 保留 dev.27 已通过项目，补齐只读判定节点后，以一场 TW-8 验证完整正盾实际入账与保存。
+- [dev.29 完整正盾验收结果](atomic-ledger-dev29-acceptance.md) — TW-8 原有分量及保存通过，230 笔正盾仍无完整正总量；暂停重复试打，先修复原生 oracle 和原始观测。
 - [按业务消费者裁剪原生伤害取证](native-capture-demand.md) — 全伤害/公式钩子字段账、逐边取证合同、计数与混合负载验证。
 - [HP 叶子事实组研究合同](native-hp-leaf-facts-contract.md) — 已移出产品装配的研究原型、原断言与未完成边界。
 

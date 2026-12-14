@@ -21,6 +21,7 @@ public partial class App : System.Windows.Application
     internal static string StateDirectory = "";
     internal static string? Verification;
     internal static ReleaseVersion? InstalledVersion;
+    internal static string? DevelopmentLabel;
     internal static PortableUpdateHost? UpdateHost;
     internal static PortableLaunch? UpdateLaunch;
     internal static UpdateFixture? UpdateVerification;
@@ -218,8 +219,15 @@ public partial class App : System.Windows.Application
                 if (NativeHookCandidate && !nativeHooks)
                     throw new IOException("桌面程序与 ArkPie 事件组件清单不匹配。");
                 if (nativeHooks) VerifyNativeHookPackage(manifest.RootElement);
+                // A development build keeps the baseline version and is never
+                // treated as a release: it shows a dev marker and cannot use
+                // in-app update (it must not clobber the public release feed).
+                var devLabelElement = manifest.RootElement.Get("dev_build_label");
+                if (devLabelElement.ValueKind == System.Text.Json.JsonValueKind.String)
+                    DevelopmentLabel = devLabelElement.GetString();
                 InstalledVersion = version;
-                if (!NativeHookCandidate && packaged && manifest.RootElement.Number("update_protocol") == 1 &&
+                if (!NativeHookCandidate && DevelopmentLabel is null && packaged
+                    && manifest.RootElement.Number("update_protocol") == 1 &&
                     manifest.RootElement.Text("frida").Length > 0 &&
                     !arguments.Contains("--repo") && !arguments.Contains("--python"))
                     UpdateHost = host;
