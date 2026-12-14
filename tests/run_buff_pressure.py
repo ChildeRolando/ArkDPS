@@ -569,6 +569,10 @@ def main():
     parser.add_argument('--burst-rate', type=int, default=0, help='temporarily raise the hit rate at --pause-at-ms')
     parser.add_argument('--burst-ms', type=int, default=0, help='length of the faster producer interval')
     parser.add_argument('--deliver', action='store_true', help='read and ACK each complete publication through the real journal')
+    parser.add_argument('--release-recipe', action='store_true',
+                        help='release the duplicate JS recipe after copying the native input, before timing')
+    parser.add_argument('--shared-store', action='store_true',
+                        help='share the production event store identity with the page-sizing journal')
     parser.add_argument('--wire-receipts', action='store_true',
                         help='retain serialized pages for post-run checks instead of decoded consumer objects')
     parser.add_argument('--queue-mib', type=int, default=1024,
@@ -629,6 +633,12 @@ def main():
                    callbacks=True, measure_callbacks=args.measure_callbacks, queue_mib=args.queue_mib,
                    atomic_pressure=True, buff_pairs=args.buff_pairs, deliver=args.deliver,
                    hp_padding=args.hp_padding, pause_ms=args.pause_ms, pause_at_ms=args.pause_at_ms)
+    if args.release_recipe:
+        options.update(release_recipe=True)
+    if args.shared_store:
+        if not args.deliver:
+            parser.error('shared store needs --deliver')
+        options.update(shared_store=True)
     if args.wire_receipts:
         if not args.deliver:
             parser.error('wire receipts need --deliver')

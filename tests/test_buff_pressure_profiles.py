@@ -22,6 +22,17 @@ def test_wire_receipts_are_explicit_and_still_require_delivery(monkeypatch):
     assert wire['deliver'] is True
 
 
+def test_recipe_ownership_is_explicit(monkeypatch):
+    control = parse(monkeypatch, ['--dev43-r15'])
+    assert parse(monkeypatch, ['--dev43-r15', '--release-recipe']) == dict(control, release_recipe=True)
+
+
+def test_shared_store_keeps_legacy_sizing_as_control(monkeypatch):
+    control = parse(monkeypatch, ['--deliver', '--wire-receipts'])
+    shared = parse(monkeypatch, ['--deliver', '--wire-receipts', '--shared-store'])
+    assert shared == dict(control, shared_store=True)
+
+
 def test_burst_preserves_every_hit_and_uses_original_cadence(monkeypatch):
     options = parse(monkeypatch, ['--dev43-r15', '--source-reference', '--scatter', '32',
                                   '--burst-rate', '604', '--burst-ms', '500', '--count', '1208'])
@@ -92,7 +103,7 @@ def test_independent_lifecycle_pair_is_checked(tmp_path):
 
 
 @pytest.mark.parametrize('extra', [
-    ['--lifecycle-pressure'], ['--dev43-r14', '--lifecycle-pressure'],
+    ['--shared-store'], ['--lifecycle-pressure'], ['--dev43-r14', '--lifecycle-pressure'],
     ['--dev43-r15', '--source-reference', '--skill-pressure'], ['--wire-receipts'],
     ['--dev40-peak', '--source-reference', '--lifecycle-pressure'],
     ['--scatter', '2'], ['--dev43-r14', '--scatter', '32'],

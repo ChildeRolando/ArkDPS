@@ -51,6 +51,22 @@ def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
     if options.get('source_reference') and not options.get('atomic_pressure'):
         raise ValueError('Source reference requires an atomic pressure workload')
     text=engine_bundle(count=1,source_root=source_root,light=True).split('\n__ownedSetCallbacks(setter,sourcePrefix,')[0]
+    if options.get('shared_store'):
+        # The fixture evaluates the producer inside a separate Function. In
+        # the PC engine both global scripts see one store class. Loading it
+        # twice here isolates #viewCosts and forces exact page sizing even
+        # when the real journal has a valid proof for the entire frozen page.
+        marker = 'const f=true?__preparedWorld()'
+        if text.count(marker) != 1 or (source_root/'event_probe_store.js').read_text(encoding='utf8') not in text:
+            raise ValueError('canonical store source is missing')
+        text = text.replace(marker, """__files['event_probe_store.js']="'use strict';";
+""" + marker)
+        marker = 'let publicationCount=0;'
+        if text.count(marker) != 1:
+            raise ValueError('missing publication journal')
+        text = text.replace(marker, """assertion(f.vm.runInContext('ArkdpsEventStore',f.context)===ArkdpsEventStore
+ &&ArkdpsEventStore.fitsPage(__arkdpsPublicationJournal.store,[],[],0),'split publication store');
+""" + marker)
     if options.get('atomic_pressure'):
         text = _atomic_pressure_world(text, source_reference=options.get('source_reference', False))
         if (options.get('round_mix') or {}).get('skill_start'):
@@ -362,6 +378,13 @@ const extraFactories=mix?expected.damage:0;
 assertion.equal(outcome.mitigation.formula_candidates,expected.damage+extraFactories+(sourceConflict?1:0));assertion.equal(outcome.mitigation.emitted,expected.damage+commitCount);assertion.equal(outcome.mitigation.factory_candidates,expected.factory+extraFactories);assertion.equal(outcome.mitigation.factory_emitted,expected.factory);
 if(hpPadding)assertion.equal(report.planned_hp_edges,2*hpPadding*OPTIONS_OBJECT.count,'real native planned omissions only');
 '''
+    if options.get('release_recipe'):
+        # Native configure has already copied all routes and ranges and saved
+        # their digestible input. No JS callback reads this setup graph.
+        marker = "__ownedDemandConfigure(JSON.stringify(setup),hooks,sourcePrefix,f.vm.runInContext('__arkdpsRetireCaptureGraphs',f.context));"
+        if tail.count(marker) != 1:
+            raise ValueError('missing native recipe handoff')
+        tail = tail.replace(marker, marker + '\nroutes.length=0;demandRanges.length=0;blocks.clear();')
     tail = tail.replace('BUFF_LEAF_SWITCH', DISABLE_BUFF_LEAF if disable_buff_leaf else '')
     if options.get('source_reference'):
         marker = 'const demandAttack=f.alloc();'
