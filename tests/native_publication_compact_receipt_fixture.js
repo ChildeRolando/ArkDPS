@@ -45,7 +45,60 @@ assert(compact.encodedBytes<full.encodedBytes/20);
 c.__arkdpsPublicationServed=()=>{};c.rpc={exports:{ackEvents:()=>{throw Error('ACK unavailable');}}};
 vm.runInContext('globalThis.hostMark=__arkdpsPublicationRequest({operation:"mark",receiptOnly:true})',c);
 assert.equal(c.hostMark.retry,true);
-const report={classification:'offline bounded journal-only encoding comparison',events:1000,memberships:256,
+// The wire path can borrow only a journal-owned frozen value. Callers of
+// the public API keep independent mutable snapshots and no ACK authority.
+const checked=vm.runInContext(`(()=>{
+ const j=__arkdpsPublicationJournal,store=new ArkdpsEventStore();
+ j.bindStore(store.view());
+ const name='damage_settlement_failure_samples';
+ const raw=[{sequence:1,reason:'证据✓',copy:{s:'😀',n:42}}];
+ const list=j.ownFailureSamples(raw);
+ raw[0].copy.n=0;
+ const ordinary={frame:1,game_time:1,sequence:0,epoch:1,active:0,active_hooks:[],error:null,stopped:false,
+  [name]:list,number:0.25};
+ const fields={...ordinary,hp_context_dropped:0};
+ const input={mark:ordinary,read_fields:fields,terminal_read:null,events:[],hp_context:[],
+  events_through:0,events_after:0,acknowledged:0};
+ const origin={version:1,edge:'leave',ticket:'1',activity_begin:'1',activity_end:'2',
+               closed_after:true,active_after:0};
+ const receipt=j.publish(origin,input,true);
+ const command={operation:'mark',sampling:'receipt',publication_token:receipt.native_publication.token,
+  forWire:true,receiptOnly:true};
+ const wire=__arkdpsPublicationRequest(command,true);
+ const host=__arkdpsPublicationRequest(command);
+ const notTrue=__arkdpsPublicationRequest(command,1);
+ const equal=JSON.stringify(wire)===JSON.stringify(host)&&JSON.stringify(wire)===JSON.stringify(notTrue);
+ const fullMark=ownProbeValue({...ordinary,native_publication:receipt.native_publication});
+ const fullFields=ownProbeValue(fields);
+ const same=JSON.stringify(wire)===JSON.stringify(fullMark.value)&&
+            JSON.stringify(j.latest.fields)===JSON.stringify(fullFields.value);
+ const identicalCost=fullMark.bytes+fullFields.bytes===j.latest.bytes&&j.metadataBytes===j.latest.bytes;
+ host[name][0].copy.n=999;
+ notTrue[name].push({sequence:4});
+ const isolated=wire[name][0].copy.n===42&&wire[name].length===1&&j.mark()[name][0].copy.n===42;
+ const foreign=Object.freeze([{item:{mutable:true}}]);
+ const retained=j.own({[name]:foreign});
+ foreign[0].item.mutable=false;
+ const other=new ArkdpsPublicationJournal();
+ const clone=other.own({[name]:list});
+ const fallback=retained.value[name]!==foreign&&retained.value[name][0].item.mutable
+                &&clone.value[name]!==list&&j.ownFailureSamples([{n:NaN}])===null;
+ const missing=__arkdpsPublicationRequest({...command,publication_token:'not-an-issued-token'},true);
+ const invalid=j.publish({...origin,ticket:'2'},{...input,read_fields:{...fields,bad:Infinity}},true);
+ const snapshotUnchanged=j.marks.length===1&&j.latest.mark===wire&&j.acknowledged===0&&store.readThrough===0;
+ const over=new ArkdpsPublicationJournal({maxBytes:j.latest.bytes-1,store:new ArkdpsEventStore().view()});
+ const budget=over.publish(origin,input,true);
+ if(JSON.rawJSON){
+  const bigger=j.ownFailureSamples([{n:JSON.rawJSON('1e20')}]);
+  if(j.own({[name]:bigger}).bytes!==ownProbeValue({[name]:bigger}).bytes)throw Error('raw charge changed');
+ }
+ return {equal,same,identicalCost,isolated,fallback,snapshotUnchanged,
+  borrowed:wire===j.latest.mark&&wire[name]===list&&j.latest.fields[name]===list,
+  immutable:Object.isFrozen(wire)&&Object.isFrozen(list)&&Object.isFrozen(list[0].copy),
+  missing:missing.retry===true,invalid:invalid.retry===true,over:budget.native_publication_failure===true};
+})()`,c);
+for(const [key,ok]of Object.entries(checked))assert.equal(ok,true,key);
+const report={sharedDiagnostics:checked,classification:'offline bounded journal-only encoding comparison',events:1000,memberships:256,
  full:{copies:full.publishCopies,copyBytes:full.publishCopyBytes,engineEncodedBytes:full.encodedBytes,elapsedMs:full.elapsedMs},
  compact:{copies:compact.publishCopies,copyBytes:compact.publishCopyBytes,engineEncodedBytes:compact.encodedBytes,elapsedMs:compact.elapsedMs},
  identicalHostMarkRead:true,unservedAckRejected:true,callerAndReplyMutationIsolated:true};

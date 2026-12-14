@@ -2566,6 +2566,7 @@ let damageSettlementClock=null,damageSettlementScope=0,damageSettlementIssue=nul
 let damageSettlementUnlocalizedUnknown=false;
 const damageSettlementSourceIssues=new Map(),DAMAGE_SETTLEMENT_SOURCE_ISSUE_LIMIT=128;
 const damageSettlementFailureSamples=new Map(),DAMAGE_SETTLEMENT_FAILURE_SAMPLE_LIMIT=16;
+let publicationFailureSamples=null;
 const enemyHpWrites=new Map();
 // Listener setup can observe a new scope before the helpers below are defined.
 // These owners must already exist when resetDamageSettlementScope runs.
@@ -2703,7 +2704,7 @@ function resetDamageSettlementScope(){
  damageSettlementIssue=null;
  damageSettlementUnlocalizedUnknown=false;
  damageSettlementSourceIssues.clear();
- damageSettlementFailureSamples.clear();
+ damageSettlementFailureSamples.clear();publicationFailureSamples=null;
  damageSettlementController=null;
  shieldByFrame.clear();shieldUnknownByFrame.clear();
  // Receivers can still own an old batch. Retire only the lookup references,
@@ -3014,6 +3015,7 @@ function captureSettlementFailureSample(scope,when,reason,evidence={}){
     Number.isSafeInteger(scope.hpWriterCount)&&scope.hpWriterCount>=0&&scope.hpWriterCount<=65535?scope.hpWriterCount:null,
    hp_proof:!!scope.hpWriterEvidence,target_return:scope.targetHit?.commit?.returned===true,
    output:!!scope.outputSettlement}))});
+ publicationFailureSamples=null;
 }
 function finalizeUnverifiedSettlement(scope,when){
  if(!enemyDamageReady)return;
@@ -3051,6 +3053,14 @@ function finalizeModifierSettlement(scope,when){
  }
  finalizeUnverifiedSettlement(scope,when);
 }
+function settlementFailureList(){
+ if(publicationFailureSamples)return publicationFailureSamples;
+ const entries=[...damageSettlementFailureSamples.values()];
+ if(entries.length&&typeof __arkdpsPublicationJournal==='object'
+    &&typeof __arkdpsPublicationJournal?.ownFailureSamples==='function')
+  publicationFailureSamples=__arkdpsPublicationJournal.ownFailureSamples(entries);
+ return publicationFailureSamples??entries;
+}
 function damageSettlementQuality(){
  return {damage_settlement_quality_version:1,enemy_damage_ready:enemyDamageReady,
   damage_settlement_scope:damageSettlementScope,enemy_damage_unknown:enemyDamageUnknown,
@@ -3058,7 +3068,7 @@ function damageSettlementQuality(){
   damage_settlement_unlocalized_unknown:damageSettlementUnlocalizedUnknown,
   damage_settlement_source_issues:[...damageSettlementSourceIssues.values()],
   damage_settlement_failure_samples_version:1,
-  damage_settlement_failure_samples:[...damageSettlementFailureSamples.values()]};
+  damage_settlement_failure_samples:settlementFailureList()};
 }
 function checkedNativeView(address,size){
  const bytes=address.readByteArray(size);

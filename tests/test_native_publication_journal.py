@@ -26,3 +26,4 @@ def test_native_compact_publish_receipt_preserves_host_and_ack_contract():
     assert report['full']['copies'] == 1 and report['compact']['copies'] == 0
     assert report['identicalHostMarkRead'] and report['unservedAckRejected']
     assert report['callerAndReplyMutationIsolated']
+    assert report['sharedDiagnostics']['borrowed'] and all(report['sharedDiagnostics'].values())

@@ -4,6 +4,8 @@ function finiteProbeItem(_key,item){
  if(typeof item==='number'&&!Number.isFinite(item))throw Error('non-finite normalized value');
  return item;
 }
+// Charge normalized JSON conservatively in both the event store and publication journal.
+function probeRetentionBytes(text){return text.length*3;}
 function ownProbeValue(value,rawValues=null){
  const isRaw=rawValues&&JSON.isRawJSON;
  let raw=false;
@@ -17,7 +19,7 @@ function ownProbeValue(value,rawValues=null){
  // JSON.rawJSON can expand on reserialization (1e20 becomes 21 digits).
  // Keep the original retention charge but size such pages exactly.
  if(raw)rawValues.add(owned);
- return {value:freeze(owned),bytes:text.length*3};
+ return {value:freeze(owned),bytes:probeRetentionBytes(text)};
 }
 class ArkdpsEventCapacityError extends Error {}
 class ArkdpsEventStore {

@@ -3777,7 +3777,11 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     runtime.replay_active=publication_operation;
     const bool read_operation=operation=="read"||operation=="terminal_read";
     std::array<JSValue,2> arguments{{argument,JS_TRUE}};
-    auto value=JS_Call(runtime.context,publication_operation ? runtime.publication_request : runtime.dispatch,JS_UNDEFINED,read_operation?2:1,arguments.data());
+    // A receipt mark is immediately serialized on this worker, just like
+    // a read. The second argument is private and is never read from the host.
+    const bool wire=read_operation || (publication_operation && operation=="mark" && command.contains("sample_request"));
+    auto value=JS_Call(runtime.context,publication_operation ? runtime.publication_request : runtime.dispatch,
+                       JS_UNDEFINED,wire?2:1,arguments.data());
     runtime.replay_active=false;
     JS_FreeValue(runtime.context,argument);
     if (JS_IsException(value)) throw std::runtime_error(exception(runtime.context));

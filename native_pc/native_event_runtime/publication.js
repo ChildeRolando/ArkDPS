@@ -65,9 +65,38 @@ class ArkdpsPublicationJournal {
   if(typeof value!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(value))throw new Error('invalid raw capture ticket');
   const n=BigInt(value);if(n>0xffffffffffffffffn)throw new Error('raw capture ticket overflow');return n;
  }
+ // Diagnostic history is append-only within one settlement scope. The
+ // producer invalidates its copy on append or reset. Only this journal's
+ // own deeply frozen snapshots qualify, not arbitrary frozen input.
+ #failureSampleCosts=new WeakMap();
+ ownFailureSamples(samples){
+  try{
+   const owned=ownProbeValue(samples);
+   if(owned.bytes>this.maxBytes||!Array.isArray(owned.value)||owned.value.length!==samples.length)return null;
+   // A raw number can expand on normalization. The projection receives
+   // the normalized array, so measure that precise representation once.
+   const bytes=probeRetentionBytes(JSON.stringify(owned.value));
+   if(bytes>this.maxBytes)return null;
+   this.#failureSampleCosts.set(owned.value,bytes);
+   return owned.value;
+  }catch(_){return null;} // Keep the ordinary projection's error handling.
+ }
+ ownProjection(value){
+  const desc=value&&Object.getOwnPropertyDescriptor(value,'damage_settlement_failure_samples');
+  const samples=desc?.value;
+  if(!desc?.enumerable||!Array.isArray(samples)||Object.getPrototypeOf(value)!==Object.prototype||'toJSON' in value)
+   return ownProbeValue(value);
+  const charge=this.#failureSampleCosts.get(samples);
+  if(charge===undefined)return ownProbeValue(value);
+  // Keep key order and charge both complete certificates. The temporary
+  // null occupies four UTF-16 units in the ordinary retention formula.
+  const rest=ownProbeValue({...value,damage_settlement_failure_samples:null});
+  return {value:Object.freeze({...rest.value,damage_settlement_failure_samples:samples}),
+   bytes:rest.bytes-probeRetentionBytes('null')+charge};
+ }
  own(value){
   let owned;
-  try{owned=ownProbeValue(value);}catch(error){
+  try{owned=this.ownProjection(value);}catch(error){
    // Projection construction precedes journal commit. Invalid optional data
    // cannot invalidate the retained canonical event prefix.
    throw new ArkdpsPublicationProjectionError('publication projection unavailable');
@@ -316,7 +345,10 @@ function __arkdpsPublicationRequest(command,forWire=false){
   case 'mark':{
    if(command.sampling==='receipt'){
     const pub=__arkdpsPublicationJournal.select(command.publication_token);
-    return pub?__arkdpsPublicationJournal.copy(pub.mark):__arkdpsPublicationJournal.retry('native_publication_token_expired');
+    // Only the worker's explicit serialization call can borrow the
+    // deeply frozen certificate. A host command cannot select this path.
+    if(!pub)return __arkdpsPublicationJournal.retry('native_publication_token_expired');
+    return forWire===true?pub.mark:__arkdpsPublicationJournal.copy(pub.mark);
    }
    return __arkdpsPublicationJournal.mark();
   }
