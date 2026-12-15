@@ -119,6 +119,24 @@ internal static class NativePcReadinessTests
         var nativeFailed = NativeState("cleanup_pending", true);
         nativeFailed["native_pc_bootstrap"]!["error"] = "ArkPie 资源待清理";
         Check("native ownership failure is not hidden", Read(nativeFailed) is { IsError: true, Label: "ArkPie 资源待清理" });
+        var loadFailed = NativeState("process_failed", true);
+        const string detail = "Observer DLL mapping was not confirmed (thread status 0xffffffff; not a Win32 error)";
+        const string summary = "ArkPie · 事件组件加载失败，逐击统计不可用";
+        loadFailed["native_pc_bootstrap"]!["code"] = "loader_failed";
+        loadFailed["native_pc_bootstrap"]!["error"] = detail;
+        loadFailed["observer_status"] = "waiting_game_init";
+        loadFailed["connection_text"] = "PC 已连接 · 只读累计统计";
+        loadFailed["game_fps"] = new JsonObject { ["status"] = "ok", ["fps"] = 60 };
+        Check("a live game and FPS do not restore per-hit statistics", Read(loadFailed) is
+            { Phase: "failed", IsError: true, Label: summary });
+        var otherDetail = (JsonObject)loadFailed.DeepClone();
+        otherDetail["native_pc_bootstrap"]!["error"] = "different technical detail";
+        Check("the summary follows the structured failure code", Read(otherDetail).Label == summary);
+        otherDetail["error"] = "采集进程已停止";
+        Check("a separate worker failure retains priority", Read(otherDetail).Label == "采集进程已停止");
+        otherDetail["error"] = null;
+        otherDetail["observer_status"] = "recording";
+        Check("recording clears a previous loading failure", !Read(otherDetail).Active);
         var cooperative = NativeState();
         ((JsonObject)cooperative["native_pc_bootstrap"]!).Remove("provider");
         Check("cooperative native backend never inherits Frida bootstrap labels", !Read(cooperative).Active);
@@ -151,6 +169,13 @@ internal static class NativePcReadinessTests
                 Check("empty docked ranking gives launch guidance before battle wait", window.SideFriendly.RankingPanel.Empty.Text == text);
                 Check("Babel masthead cannot mistake unready startup for battle wait", !window.BabelMastheadStageCode.Text.Contains("等待进入战斗"));
             }
+            Render(loadFailed);
+            typeof(MainWindow).GetMethod("RefreshSideRanking", PrivateInstance)!.Invoke(window, null);
+            Check("main and side views explain unavailable per-hit data",
+                window.Status.Text == summary && window.SideDataStatus.Text == summary &&
+                window.SideFriendly.RankingPanel.Empty.Text == summary);
+            Check("the worker state retains the original error for connection diagnostics",
+                window.State.GetProperty("native_pc_bootstrap").GetProperty("error").GetString() == detail);
             Render(authenticated);
             Check("fully ready observer still waits for battle normally", window.Status.Text == "PC 版 · 等待进入战斗");
             nativeReady["native_pc_bootstrap"]!["ready_generation"] = 1;

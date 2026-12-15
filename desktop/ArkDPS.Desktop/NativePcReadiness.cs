@@ -71,6 +71,10 @@ internal readonly record struct NativePcReadiness(string Phase, string Label, bo
         if (phase == "waiting_for_process" && armed && code.Length == 0) return new("armed", NativeArmed);
         if (phase == "loading" && code.Length == 0 && alive)
             return new("loading", "ArkPie · 正在连接游戏，请稍候");
+        // Frame-rate and counter samples can arrive even after event startup failed.
+        // Connection diagnostics retain the original worker message.
+        if (code == "loader_failed" && phase is ("failed" or "process_failed"))
+            return new("failed", "ArkPie · 事件组件加载失败，逐击统计不可用", true);
         if (phase is "failed" or "process_failed" or "cleanup_pending" || code.Length > 0)
             return new("failed", bootstrap.Text("error") is { Length: > 0 } reason
                 ? reason : "ArkPie · 监听准备未完成，请查看连接诊断", true);
