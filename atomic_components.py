@@ -339,6 +339,9 @@ def _transfer_terminal(body, node, terminal, debit, stationary):
     _require(_integer(index, zero=True) and index == debit.last, 'terminal borrows another debit')
     _, kind, _, after, observation = body['transfers'][index]
     if terminal['state'] == 'finished':
+        # _verify_transfers has already checked the complete reference.
+        if type(observation) is dict:
+            observation = observation['sequence']
         _require(debit.lethal == 1 and kind == 'finish' and observation == terminal['finish_sequence'],
                  'terminal lacks the lethal write')
     else:

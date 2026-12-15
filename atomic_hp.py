@@ -409,7 +409,23 @@ class _MovementEvidence:
     entry_bounds: dict
 
 
-def _verify_transfers(record, body, nodes, hits, observed_events, fresh_floor):
+def _retirement_reference(check, target, hit, observations, remaining):
+    """Validate the detached observations. Only the finish itself pays."""
+    _require(check.keys() == {'version', 'sequence', 'target_uid', 'target_cid', 'endpoints', 'writer_hp'}
+             and type(check['version']) is int and check['version'] == 1
+             and _integer(check['sequence']) and target['verified'] and hit is not None
+             and check['target_uid'] == target['target_uid'] and check['target_cid'] == hit.get('target')
+             and observations and observations[-1] == check['sequence'], 'unbound or superseded retirement')
+    pairs = check['endpoints']
+    _require(type(pairs) is list and 0 < len(pairs) <= remaining
+             and _number(check['writer_hp']) and check['writer_hp'] == 0
+             and all(type(pair) is list and len(pair) == 2
+                     and all(_number(hp) and hp == 0 for hp in pair) for pair in pairs),
+             'invalid retirement endpoints')
+    return check['sequence'], remaining - len(pairs)
+
+
+def _verify_transfers(record, body, nodes, hits, observed_events, observations, fresh_floor):
     """Replay each actual change under the innermost owner for that target.
 
     The frame list is in entry order. Its half-open movement spans must nest,
@@ -428,10 +444,10 @@ def _verify_transfers(record, body, nodes, hits, observed_events, fresh_floor):
     # and linked observations, even when a component was omitted for space.
     order, entry_positions, bounds, subjects = [fresh_floor], {}, {}, {}
     last_change = [-1] * len(targets)
-    cursor = 0
+    cursor, remaining = 0, MAX_FRAMES
 
     def advance(stop):
-        nonlocal cursor
+        nonlocal cursor, remaining
         _require(cursor <= stop <= len(flow), 'overlapping transfer spans')
         while cursor < stop:
             item = flow[cursor]
@@ -446,6 +462,10 @@ def _verify_transfers(record, body, nodes, hits, observed_events, fresh_floor):
             _require(active.get(index) and active[index][-1] == owner, 'transfer outside its owner')
             target = targets[index]
             balance = balances[index]
+            if kind == 'finish' and type(reference) is dict:
+                reference, remaining = _retirement_reference(
+                    reference, target, hits.get(node['event_sequence']),
+                    observations.get(target['target_uid']), remaining)
             if target['verified']:
                 _require(index not in retired and balance[0] == before, 'disconnected HP transfer')
                 if kind == 'finish':
@@ -649,7 +669,8 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
     movement_evidence = None
     if version == 8:
         _verify_target_windows(record, body, nodes, hits, fresh_floor)
-        movement_evidence = _verify_transfers(record, body, nodes, hits, observed_events, fresh_floor)
+        movement_evidence = _verify_transfers(record, body, nodes, hits, observed_events,
+                                              target_observations, fresh_floor)
         _require(used_finishes.isdisjoint(movement_evidence.linked), 'observation reused by another root')
     elif version in (2, 3, 4, 5, 6, 7):
         _resolve_intervals(record, body, nodes, hits, observed_events, target_observations, used_finishes, resolutions,

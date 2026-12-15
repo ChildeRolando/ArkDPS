@@ -27,6 +27,7 @@ const configs = {
   gain_full:{incoming:128,layers:[null,7,130]}, reduction_lethal:{incoming:22,hp:5,layers:[6,3]},
   gain_back_to_input:{incoming:58,layers:[18]},
   drain:{layers:[12,28,null]},
+  retired:{base:77,hp:23,retirement:'twice',layers:[10,null,6]},
   exact:{}, excess_debit:{fault:'excess_debit'}, large:{base:2097152,pre:4194304},
 };
 for (const fault of ['skip_assignment','foreign_copy','mutated_extra','mutated_value'])
@@ -241,6 +242,7 @@ def test_formula_transition_must_match_both_native_points_before_first_debit(flo
 
 
 @pytest.mark.parametrize('case,loss,absorbed,nominal,overkill', [
+    ('retired', 23, 16, 77, 38),
     ('amplified_lethal', 9, 0, 63, 54), ('clipped', 7.125, 2.125, 9.25, 0),
     ('drain', 0, 40, 40, 0), ('many', 20.875, 19.125, 40, 0),
     ('early_debit', 58, 0, None, 0), ('no_formula', 64, 0, None, 0),
@@ -262,6 +264,9 @@ def test_receipt_to_terminal_history_with_independent_audit(flows, case, loss, a
     end = sample['mark']['sequence']
     ledger.add(dict(sample['batch'], after=0, through=end, sequence=end, **host))
     totals = ledger.report()['totals']
+    if case == 'retired':
+        assert totals['writes'] == totals['retirement_writers'] == 1
+        assert totals['retirement_notifications'] == 2
     comparison = tool['compare_history'](ledger, archived)
     assert comparison['final_ack'] and not comparison['assigned_minus_original']
     assert not comparison['owner_minus_direct_source']

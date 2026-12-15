@@ -139,8 +139,11 @@ class LedgerAudit:
                 self.issues['incomplete_roots'] += 1
             # Recompute the leaves by owner independently of the reader.
             debits = Counter()
-            for owner, kind, before, after, _ in body['transfers']:
+            for owner, kind, before, after, reference in body['transfers']:
                 self.total['writes'] += 1
+                if kind == 'finish' and type(reference) is dict:
+                    self.total['retirement_writers'] += 1
+                    self.total['retirement_notifications'] += len(reference['endpoints'])
                 if kind == 'rebase':
                     self.total['rebases'] += 1
                 elif after < before:

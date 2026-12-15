@@ -3786,7 +3786,7 @@ function atomicClosePendingHpWriter(enemy,uid,when,evidence,thread,lifecycle='fi
  atomicCompleteHpWriter(write,when,evidence.hp_after,thread,lifecycle);
  if(lifecycle==='finish'&&write.atomicCompleted)return write;
 }
-function atomicObserveTargetActivity(key,cause,thread=null){
+function atomicObserveTargetActivity(key,cause,thread=null,checkedTx=null){
  // A qualifying zero-HP child depends on continuity through root close.
  // The original writer can return while that transaction is still open.
  // An open target interval also tracks activity before its terminal witness.
@@ -3799,7 +3799,7 @@ function atomicObserveTargetActivity(key,cause,thread=null){
     componentLedger.componentActivityEpoch=(componentLedger.componentActivityEpoch??0)+1;
   }
   if(atomicHitEvidence){
-   if(!componentLedger)continue;
+   if(!componentLedger||tx===checkedTx)continue;
    // A recorded finish closes this target for the rest of this root.
    // Subsequent reads may confirm the zero, but cannot revive the balance.
    if(componentLedger.retirement)componentLedger.hpDiscontinuity??=cause;
@@ -4234,6 +4234,7 @@ function ledgerGapReasons(frame,ledger,target){
    else if(!fact?.hit_accumulator)cause='transition_unproved';
    else if(frame.firstDebit===undefined)cause='no_debit';
    else if(!(ref.unitAt<=frame.firstDebit))cause='unit_order';
+   else if(frame.withheldNominal)cause='hp_unverified';
    else cause='formula_conflict';
   }
   gaps.nominal=cause;
@@ -4501,9 +4502,16 @@ function atomicEmitHpCommit(tx,scope,end){
  const targets=Array.from(tx.targets.values(),ledger=>{
   const uid=ledger.uid;
   const a=ledger.audit;
-  return {target_instance:ledger.targetId,target_uid:uid,
-   verified:complete&&!ledger.outsideEnemyDomain&&ledger.consistentUid&&uid!==null&&
-    a.hp_issue===null&&a.frame_attribution_issue===null,
+  const verified=complete&&!ledger.outsideEnemyDomain&&ledger.consistentUid&&uid!==null&&
+   a.hp_issue===null&&a.frame_attribution_issue===null;
+  if(verified&&ledger.retirementCheck){
+   const {finish,endpoints,writerHp}=ledger.retirementCheck;
+   // Extend the existing reference in place. A partial proof cannot be
+   // mistaken for another transfer, or silently lose its closing checks.
+   tx.transfers[finish.index][4]={version:1,sequence:finish.sequence,target_uid:uid,
+    target_cid:finish.cid,endpoints,writer_hp:writerHp};
+  }
+  return {target_instance:ledger.targetId,target_uid:uid,verified,
    hp_before:number(a.hp_before),hp_after:number(a.hp_after),total_hp_debit:number(a.total_hp_debit),
    total_hp_heal:number(a.total_hp_heal),total_maxhp_rebase:number(a.total_maxhp_rebase),
    attributed_hp_debit:number(a.attributed_hp_debit),event_bound_hp_debit:number(a.event_bound_hp_debit),
@@ -4568,7 +4576,10 @@ function atomicEmitHpCommit(tx,scope,end){
       (fact.nominal.method==='formula_matched_result'&&!(frame.atomicHpDebit>0&&targets[frame.targetIndex].verified)||
        fact.nominal.match.unit_return_at!==undefined&&(!fact.hit_accumulator||!targets[frame.targetIndex].verified))){
     if(fact.nominal.method==='shield_incoming')delete fact.nominal.match;
-    else fact.nominal=null;
+    else{
+     if(!targets[frame.targetIndex].verified)frame.withheldNominal=true;
+     fact.nominal=null;
+    }
     fact.mitigation=null;
    }
    if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total&&!fact.hit_accumulator)continue;
@@ -4750,7 +4761,7 @@ function atomicFrameExit(scope,end){
   }else if(atomicHitEvidence&&ledger){
    // A nested owner must close against its own target, even if a later
    // sibling would otherwise restore the root balance.
-   const closing=atomicModifierClosingHp(frame,end,ledger.retirement?.cid);
+   const closing=atomicModifierClosingHp(frame,end,ledger.retirement?.cid,ledger.retirementCheck?ledger.subject.klass:null);
    frame.hpEndpoints[1]=closing;
    if(!Number.isFinite(closing)||closing!==ledger.lastHpAfter)ledger.hpDiscontinuity??='child_exit_balance_changed';
   }
@@ -4765,7 +4776,8 @@ function atomicFrameExit(scope,end){
  }
  atomicTransactions.delete(key);
  if(ledger){
-  ledger.closingHp=atomicModifierClosingHp(frame,end,atomicHitEvidence?ledger.retirement?.cid:ledger.postFinishWitness?.cid);
+  ledger.closingHp=atomicModifierClosingHp(frame,end,atomicHitEvidence?ledger.retirement?.cid:ledger.postFinishWitness?.cid,
+    ledger.retirementCheck?ledger.subject.klass:null);
   if(ledger.postFinishWitness&&ledger.closingHp!==0)ledger.hpDiscontinuity??='post_finish_root_exit';
   if(atomicHitEvidence){
    frame.hpEndpoints[1]=ledger.closingHp;
@@ -4818,6 +4830,9 @@ function atomicFrameExit(scope,end){
    ?ledger.hpBefore-ledger.closingHp:null;
   const accounted=ledger.totalHpDebit-ledger.totalHpHeal-ledger.totalMaxHpRebase;
   if(atomicHitEvidence&&ledger.writerPending)ledger.hpDiscontinuity??='unclosed_writer';
+  const check=ledger.retirementCheck;
+  if(ledger.retirement?.writer||check&&(check.pending||check.writerHp!==0||!check.endpoints.length))
+   ledger.hpDiscontinuity??='retirement_order';
   const issue=overflowed?'transaction_incomplete':ledger.crossThreadDirty?'cross_thread':
    ledger.hpDiscontinuity?'hp_discontinuous':observed===null?'closing_hp_unavailable':
    Math.abs(observed-accounted)>Math.max(ATOMIC_EPSILON,Math.abs(accounted)*1e-6)?'hp_residual':null;
@@ -5553,7 +5568,7 @@ function recordEnemyFinish(when,label,evidence,atomicWriter){
     transfer[4]=event.sequence;
     atomicWriter.atomicFinishSequence=event.sequence;
     ledger.retirement={owner:owner.frameId,index:owner.lastDebit,method:label,
-     uid:atomicWriter.uid,cid:evidence.target,when,sequence:event.sequence};
+     uid:atomicWriter.uid,cid:evidence.target,when,sequence:event.sequence,writer:atomicWriter};
    }else if(ledger)ledger.hpDiscontinuity??='finish_missing_owner';
   }else if(label==='Enemy.OnFinish'){
    atomicWriter.atomicFinishSequence=event.sequence;
@@ -6268,6 +6283,57 @@ function hpObservationIo(edge,enemy){
  const observation=probeAdapter.captureHpObservation(edge,enemy);
  return observation===null?pointerHpIo:observation;
 }
+// A completed setter has already paid at its bound finish. A notification
+// inside that same invocation has no spendable balance. Keep its observed
+// boundaries separate from the transfer stream. Never assume that equal
+// endpoints describe the unobserved interior of the notification.
+function retirementEndpoint(check,receiver,io,entry){
+ const {ledger,finish}=check,write=finish.writer,{enemy,key,atomicTx:tx}=write;
+ if(receiver.threadId!==tx.thread||atomicTransactions.get(atomicTxKey(null,tx.thread))!==tx||
+    enemyHpWrites.get(key)!==write||ledger.retirement!==finish||ledger.crossThreadDirty||
+    ledger.hpDiscontinuity||!ledger.consistentUid||ledger.lastHpAfter!==0||
+    atomicTopFrameForTarget(tx,key)?.frameId!==finish.owner)return null;
+ io??=hpObservationIo(entry?'entry':'leave',enemy);
+ const values=io.clock();
+ const when=validatedClockValues(values[0],values[1],values[2],false,true,values[3]);
+ if(!sameMitigationTime(finish.when,when)||!sameNativeEventScope(finish.when,when))return null;
+ if(entry){
+  const [klass,uid]=io.identity(enemy);
+  if(uid!==finish.uid||!ledger.subject.klass.equals(ptr(klass.toString()))||io.id(enemy)!==finish.cid)return null;
+  return Number(io.hp(enemy))/4294967296;
+ }
+ const [uid,hp]=io.closing(enemy);
+ return uid===finish.uid?Number(hp)/4294967296:null;
+}
+function openRetirementCheck(receiver,io,write){
+ const tx=write.atomicTx,ledger=atomicFindTarget(tx,write.key),finish=ledger?.retirement;
+ if(!finish||!write.superseded||!write.atomicCompleted||finish.sequence!==write.atomicFinishSequence||
+    finish.owner!==write.atomicOwnerId||finish.writer!==write)return false;
+ const check=ledger.retirementCheck??={ledger,finish,endpoints:[],writerHp:null};
+ if(check.finish!==finish||check.pending||check.writerHp!==null||
+    (tx.retirementCount??0)>=ATOMIC_MAX_FRAMES){
+  ledger.hpDiscontinuity??='retirement_order';return true;
+ }
+ try{
+  const hp=retirementEndpoint(check,receiver,io,true);
+  if(hp!==0){ledger.hpDiscontinuity??='retirement_open';return true;}
+  tx.retirementCount=(tx.retirementCount??0)+1;
+  check.pending=receiver.retirementEdge={check,hp};
+ }catch(_){ledger.hpDiscontinuity??='retirement_open';}
+ return true;
+}
+function closeRetirementCheck(check,receiver,io,writer){
+ const {ledger,pending}=check;
+ if(writer?pending||check.writerHp!==null:!pending||pending!==receiver.retirementEdge){
+  ledger.hpDiscontinuity??='retirement_order';return;
+ }
+ try{
+  const hp=retirementEndpoint(check,receiver,io,false);
+  if(hp!==0){ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';return;}
+  if(writer){if(!check.finish.writer.outerWriter)check.writerHp=hp;}
+  else{check.endpoints.push([pending.hp,hp]);check.pending=null;}
+ }catch(_){ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';}
+}
 function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null){
  if(stopped||fatal||(attributeChange&&args[1].toInt32()!==MAX_HP_ATTRIBUTE))return;
  // Keep every attempt while a modifier is open (including zero changes and
@@ -6278,9 +6344,12 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   const enemy=enemyOverride??args[0],key=enemy.toString();
   if(enemy.isNull())return;
   const cause=attributeChange?'post_finish_max_hp_setter':'post_finish_hp_setter';
-  atomicObserveTargetActivity(key,cause,receiver.threadId);
-  noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
   const existing=enemyHpWrites.get(key);
+  const checked=atomicHitEvidence&&attributeChange&&existing?.atomicFinishWhen&&
+   existing.thread===receiver.threadId&&openRetirementCheck(receiver,io,existing);
+  atomicObserveTargetActivity(key,cause,receiver.threadId,checked?existing.atomicTx:null);
+  noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
+  if(checked)return;
   if(existing){
    // A new setter entry after the recorded finish is unobserved by the
    // single pending writer slot. It cannot borrow the terminal witness.
@@ -6365,6 +6434,7 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
  }
 }
 function applyHpLeave(receiver,io,label){
+ if(receiver.retirementEdge)return closeRetirementCheck(receiver.retirementEdge.check,receiver,io,false);
  const write=receiver.write;
  if(!write)return;
  try{
@@ -6373,6 +6443,16 @@ function applyHpLeave(receiver,io,label){
    const interrupted=atomicHitEvidence&&atomicFindTarget(write.atomicTx,key);
    if(interrupted)interrupted.hpDiscontinuity??='writer_return_order';
    return;
+  }
+  if(atomicHitEvidence&&write.atomicFinishWhen){
+   const ledger=atomicFindTarget(write.atomicTx,key);
+   const finish=ledger?.retirement;
+   if(finish?.writer===write){
+    if(receiver.threadId!==write.thread||atomicTopFrameForTarget(write.atomicTx,key)?.frameId!==finish.owner)
+     ledger.hpDiscontinuity??='retirement_order';
+    if(ledger.retirementCheck)closeRetirementCheck(ledger.retirementCheck,receiver,io,true);
+    finish.writer=write.outerWriter??null;
+   }
   }
   if(write.outerWriter){
    const outer=write.outerWriter;

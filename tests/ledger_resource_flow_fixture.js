@@ -8,7 +8,7 @@ const {executeBlock} = require('./shield_native_branch_oracle');
 const fixed = x => BigInt(Math.round(x * 4294967296));
 const scalar = x => Number(BigInt(x)) / 4294967296;
 
-function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, pre=100}={}) {
+function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, pre=100, retirement=null}={}) {
   const {f, source, explicit, enemy} = harness({main:true, hitEvidence:true, shieldExecute:true});
   f.installSyntheticMitigation();
   const target = enemy('enemy_flow', 501);
@@ -77,17 +77,62 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
     observations.push({entry:oracle.initial,exit:oracle.final,assignment:oracle.absorbed_bits});
   }
   const loss=Math.min(hp,scalar(state.value)+(fault==='excess_debit'?1/4294967296:0));
+  const raw=value=>f.write(target.add(0x40),value);
+  function notify(){
+    const mode=retirement, dirty=f.callback('OnAttributeDirty',f.entity);
+    const ctx={threadId:mode==='foreign'?2:1};
+    const args=[target,f.ptr(0),f.ptr(fixed(200))];
+    const cid=target.add(0x148).readPointer();
+    if(mode==='uid')f.write(target.add(0x18),607);
+    if(mode==='cid')f.write(target.add(0x148),f.text('enemy_other'));
+    if(mode==='open')raw(1n);
+    dirty.onEnter.call(ctx,args);
+    if(mode==='uid_exit')f.write(target.add(0x18),607);
+    if(mode==='close')raw(1n);
+    if(mode==='unobserved'){raw(1n);raw(0n);}
+    if(mode==='nested'){
+      const inner=call();dirty.onEnter.call(inner,args);dirty.onLeave.call(inner);
+    }
+    if(['rewrite','rewrite_restore','concurrent'].includes(mode)){
+      const setter=f.callback('SetHpInternal',f.entity), w={threadId:mode==='concurrent'?2:1};
+      setter.onEnter.call(w,[target]);
+      if(mode==='rewrite_restore'){raw(1n);raw(0n);}
+      setter.onLeave.call(w);
+    }
+    if(['fake','reborn','recycle'].includes(mode)){
+      const name={fake:'DoFakeDeath',reborn:'DoReborn',recycle:'OnRecycle'}[mode];
+      const hook=f.callback(name,mode==='recycle'?f.bObject:f.enemyClass), child=call();
+      hook.onEnter.call(child,[target]);hook.onLeave.call(child);
+    }
+    if(mode!=='missing_exit')dirty.onLeave.call(ctx);
+    if(mode==='uid'||mode==='uid_exit')f.write(target.add(0x18),501);
+    if(mode==='cid')f.write(target.add(0x148),cid);
+    raw(0n);
+  }
   function debit() {
     if (loss <= 0) return;
     const setter=f.callback('SetHpInternal',f.entity), w=call();
+    const wrapper=retirement==='wrapped'?call():null;
+    if(wrapper)setter.onEnter.call(wrapper,[target]);
     setter.onEnter.call(w,[target]);
     f.write(target.add(0x40),fixed(hp-loss));
     if (loss===hp) {
       const finish=f.callback('OnFinish',f.enemyClass), d=call();
       f.write(target.add(0x158),2);
-      finish.onEnter.call(d,[target,f.ptr(2)]);finish.onLeave.call(d);
+      finish.onEnter.call(d,[target,f.ptr(2)]);
+      if(retirement==='inside')notify();
+      finish.onLeave.call(d);
+      if(retirement&&!['inside','after','bare_order'].includes(retirement))notify();
+      if(retirement==='twice')notify();
+      if(retirement==='repeat'){
+        const second=call();finish.onEnter.call(second,[target,f.ptr(2)]);finish.onLeave.call(second);
+      }
+      if(retirement==='return')raw(1n);
     }
-    setter.onLeave.call(w);
+    if(!['missing_return','bare_order'].includes(retirement))setter.onLeave.call(w);
+    if(wrapper)setter.onLeave.call(wrapper);
+    if(retirement==='after')notify();
+    if(retirement==='return')raw(0n);
     f.write(mod.add(0x48),fixed(-loss));
   }
   if (fault === 'early_debit') debit();
