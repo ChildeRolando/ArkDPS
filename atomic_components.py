@@ -96,11 +96,29 @@ def _ledger_formula_pair(pair, nominal):
     before, result = map(_nonnegative_fixed_bits, pair)
     _require(before and result and int(float(before)) == before and int(float(result)) == result,
              'invalid formula operands')
-    method = nominal['method']
-    _require((method == 'formula_matched_result' and pair[1] == nominal['match']['formula_bits'])
-             or (method == 'shield_incoming' and result == nominal['amount'] * 4294967296),
-             'formula pair disagrees with the owned result')
+    match = nominal.get('match')
+    if match is not None:
+        _require(pair[1] == match['formula_bits'], 'formula pair disagrees with the owned result')
+    else:
+        _require(nominal['method'] == 'shield_incoming' and result == nominal['amount'] * 4294967296,
+                 'formula pair disagrees with the owned result')
     return before / 4294967296, nominal['amount']
+
+
+def _verify_unit_transition(match, node, debit, total, through_shield):
+    """The opening formula and actual remainder belong to one ordered Unit call."""
+    from atomic_hp import MAX_SAFE, _integer, _require
+
+    at = match['unit_return_at']
+    opening, closing = int(match['entry_bits']), int(match['return_bits'])
+    limit = debit.first if debit is not None else node['hp_span'][1]
+    _require((debit is not None or through_shield and closing == 0)
+             and _integer(at, zero=True) and node['hp_span'][0] <= at <= limit
+             and type(total) is dict and (total.get('unit_return_bits') != '0') == through_shield
+             and opening <= MAX_SAFE and closing <= MAX_SAFE
+             and total.get('unit_input') == opening / 4294967296
+             and total.get('unit_output') == closing / 4294967296,
+             'invalid formula transition')
 
 
 def _hit_accumulator(total, layers, node, nominal, hp):
@@ -402,10 +420,12 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             continue
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        if fact_version == 2 or (fact_version in (3, 4, 5, 6) and type(nominal) is dict
+        through_shield = (fact_version == 6 and type(nominal) is dict
+                          and nominal.get('method') == 'shield_incoming' and 'match' in nominal)
+        if through_shield or fact_version == 2 or (fact_version in (3, 4, 5, 6) and type(nominal) is dict
                                 and nominal.get('method') == 'formula_matched_result'):
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
-                     and nominal['method'] == 'formula_matched_result'
+                     and (through_shield or nominal['method'] == 'formula_matched_result')
                      and _number(nominal['amount'], positive=True) and nominal['amount'] > 0
                      and type(nominal['cancel_reason']) is int and nominal['cancel_reason'] == 0,
                      'invalid nominal component')
@@ -416,27 +436,25 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             if adjusted:
                 match_fields.add('unit_return_at')
             _require(type(match) is dict and match.keys() == match_fields
-                     and all(type(match[key]) is str and re.fullmatch(r'[1-9][0-9]{0,18}', match[key])
-                             for key in ('formula_bits', 'entry_bits', 'return_bits'))
+                     and _nonnegative_fixed_bits(match['entry_bits'])
                      and match['formula_bits'] == match['entry_bits']
-                     and (match['entry_bits'] != match['return_bits']) == adjusted
-                     and max(int(match['formula_bits']), int(match['return_bits'])) <= (1 << 63) - 1
-                     and float(int(match['return_bits'])) / 4294967296 == nominal['amount']
-                     and (not ledger_only or int(match['return_bits']) == nominal['amount'] * 4294967296),
+                     and _nonnegative_fixed_bits(match['return_bits']) is not None,
                      'invalid formula match component')
+            if through_shield:
+                _require(adjusted and pair is not None and target['verified']
+                         and int(match['entry_bits']) != nominal['amount'] * 4294967296,
+                         'invalid shield formula transition')
+            else:
+                _require((match['entry_bits'] != match['return_bits']) == adjusted
+                         and float(int(match['return_bits'])) / 4294967296 == nominal['amount']
+                         and (not ledger_only or int(match['return_bits']) == nominal['amount'] * 4294967296),
+                         'invalid formula match component')
             _verify_formula_identity(match, fact, node, target)
             if fact_version == 6:
                 _require(fact['hit_accumulator'] is not None or target['verified'] and node['hp_loss'] > 0,
                          'nominal offer without settlement evidence')
             if adjusted:
-                debit, total, at = debits.get(owner), fact['hit_accumulator'], match['unit_return_at']
-                _require(debit is not None and _integer(at, zero=True)
-                         and node['hp_span'][0] <= at <= debit.first
-                         and type(total) is dict and total.get('unit_return_bits') == '0'
-                         and int(match['entry_bits']) <= (1 << 53) - 1
-                         and int(match['return_bits']) <= (1 << 53) - 1
-                         and total.get('unit_input') == int(match['entry_bits']) / 4294967296
-                         and total.get('unit_output') == nominal['amount'], 'invalid formula transition')
+                _verify_unit_transition(match, node, debits.get(owner), fact['hit_accumulator'], through_shield)
         elif nominal is not None:
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason'}
                      and nominal['method'] in ('formula_matched_return', 'shield_incoming')

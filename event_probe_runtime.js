@@ -4293,7 +4293,8 @@ function ledgerFormulaPair(scope,nominal,pair){
     !(formula.beforeRaw>0n&&formula.raw>0n)||BigInt(Number(formula.raw))!==formula.raw||
     BigInt(Number(formula.beforeRaw))!==formula.beforeRaw||
     Number(formula.beforeRaw)/4294967296!==pair.before)return null;
- if(nominal.method==='shield_incoming'&&Number(formula.raw)/4294967296!==nominal.amount)return null;
+ if(nominal.match?String(formula.raw)!==nominal.match.formula_bits:
+    Number(formula.raw)/4294967296!==nominal.amount)return null;
  return [String(formula.beforeRaw),String(formula.raw)];
 }
 function atomicCaptureComponentFacts(frame,ledger,end){
@@ -4355,8 +4356,16 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    const incoming=first.incoming;
    if(Number.isFinite(incoming)&&incoming>0){
     nominal={method:'shield_incoming',amount:incoming,cancel_reason:0};
-    const pair=shieldMitigationEvidence(scope,type,incoming);
-    if(pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
+    // Unit owns the ordered path from formula through the first shield
+    // input to its own remainder. The remainder can equal the original
+    // formula again even though the incoming hit was adjusted.
+    const changed=atomicHitEvidence&&scope.mitigation&&scope.mitigation.after!==incoming;
+    const transition=changed?atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator,true):null;
+    const pair=transition?mitigationEvidence(scope,type,incoming,true):shieldMitigationEvidence(scope,type,incoming);
+    if(pair){
+     mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
+     if(transition)nominal.match=transition;
+    }
    }
   }else if(cancel===0&&!shield?.length&&Number.isFinite(amount)&&amount>0&&
            (matched||!atomicHitEvidence&&scope.mitigation?.after===amount)){
@@ -4378,7 +4387,10 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    nominal=null;mitigation=null;
    if(atomicHitEvidence)capture.details_status='nominal_conflict';
   }
-  else if(atomicHitEvidence)mitigation=ledgerFormulaPair(scope,nominal,mitigation);
+  else if(atomicHitEvidence){
+   mitigation=ledgerFormulaPair(scope,nominal,mitigation);
+   if(!mitigation&&nominal?.method==='shield_incoming'&&nominal.match)delete nominal.match;
+  }
   else if(mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal?.amount)){
    mitigation=null;
    // The owned incoming value proves its own nominal amount. The v4 formula
@@ -4513,7 +4525,9 @@ function atomicEmitHpCommit(tx,scope,end){
    if(atomicHitEvidence&&fact.nominal?.match&&
       (!fact.hit_accumulator&&!(frame.atomicHpDebit>0&&targets[frame.targetIndex].verified)||
        fact.nominal.match.unit_return_at!==undefined&&(!fact.hit_accumulator||!targets[frame.targetIndex].verified))){
-    fact.nominal=null;fact.mitigation=null;
+    if(fact.nominal.method==='shield_incoming')delete fact.nominal.match;
+    else fact.nominal=null;
+    fact.mitigation=null;
    }
    if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total&&!fact.hit_accumulator)continue;
   }
@@ -5650,7 +5664,7 @@ function captureMitigation(scope,source){
      scope.mitigation.type===type)scope.atomicNominalEntryBits=raw;
  }
 }
-function atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator){
+function atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator,throughShield=false){
  const result=scope.mitigation,matched=result?.nominalMatch,raw=scope.atomicNominalEntryBits;
  if(!matched||scope.atomicHpReturn!==end||scope.mitigationModifierReused||![1,2,3].includes(frame.damageType)||
     !sameMitigationTime(scope.when,end)||result.type!==frame.damageType||raw===undefined||raw<0n||
@@ -5663,16 +5677,16 @@ function atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator){
  if(final<0n||Number(final)/4294967296!==amount||atomicHitEvidence&&BigInt(Number(final))!==final)return null;
  const match={formula_bits:String(result.raw),entry_bits:String(raw),return_bits:String(final),
   source_instance_uid:matched.sourceUid,target_uid:String(matched.targetUid),damage_type:result.type};
- if(raw===final)return match;
- if(raw===0n||final===0n)return null;
- // Unit's return proves an adjustment only when the formula was still
- // present at entry, no shield moved, and the return preceded this hit's
- // first debit. Never use a clipped HP amount to reconstruct the offer.
- if(!atomicHitEvidence||!accumulator||accumulator.unit_return_bits!=='0'||
+ if(!throughShield&&raw===final)return match;
+ if(raw===0n||!throughShield&&final===0n)return null;
+ // Require both Unit endpoints. Its return must precede the first debit.
+ // With no debit only a fully absorbed, zero remainder can close this path.
+ if(!atomicHitEvidence||!accumulator||(accumulator.unit_return_bits!=='0')!==throughShield||
     raw>BigInt(Number.MAX_SAFE_INTEGER)||final>BigInt(Number.MAX_SAFE_INTEGER)||
-    accumulator.unit_input!==Number(raw)/4294967296||accumulator.unit_output!==amount||
-    !Number.isSafeInteger(frame.firstDebit)||!(scope.hitReference.unitAt<=frame.firstDebit))return null;
- return {...match,unit_return_at:scope.hitReference.unitAt};
+    accumulator.unit_input!==Number(raw)/4294967296||accumulator.unit_output!==amount)return null;
+ const at=scope.hitReference.unitAt,limit=frame.firstDebit??(final===0n?frame.hpSpan[1]:-1);
+ if(!Number.isSafeInteger(at)||at<frame.hpSpan[0]||at>limit)return null;
+ return {...match,unit_return_at:at};
 }
 function mitigationEvidence(scope,type,amount,verifiedShield=false){
  const result=scope.mitigation;

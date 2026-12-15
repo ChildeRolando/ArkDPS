@@ -24,11 +24,15 @@ const configs = {
   late_entry:{incoming:58,fault:'late_entry'}, late_change:{incoming:62,fault:'late_change'},
   early_debit:{incoming:58,fault:'early_debit'}, late_extra:{incoming:52,fault:'late_extra'},
   amplified_over_pre:{incoming:125}, direct_gain:{pre:32}, shield_gain:{pre:32,layers:[10,40]},
+  gain_full:{incoming:128,layers:[null,7,130]}, reduction_lethal:{incoming:22,hp:5,layers:[6,3]},
+  gain_back_to_input:{incoming:58,layers:[18]},
   drain:{layers:[12,28,null]},
   exact:{}, excess_debit:{fault:'excess_debit'}, large:{base:2097152,pre:4194304},
 };
 for (const fault of ['skip_assignment','foreign_copy','mutated_extra','mutated_value'])
   configs[fault]={layers:[7,50,20],fault};
+for (const fault of ['late_entry','early_debit','late_change','late_extra','ambiguous','no_formula'])
+  configs['layer_'+fault]={layers:[5,11],incoming:61,fault};
 const cases={};
 for (const [name,config] of Object.entries(configs)) {
   const owned=run(config), direct=run({...config,owned:false});
@@ -122,6 +126,55 @@ def test_confirm_adjusted_formula_before_debit_only(flows, case, nominal, hp, te
     assert proof['return_bits'] == str(nominal << 32)
 
 
+@pytest.mark.parametrize('case,entry,output', [
+    ('increased_before_shield', 62, 25), ('gain_full', 128, 0),
+    ('gain_back_to_input', 58, 40), ('reduction_lethal', 22, 13),
+])
+def test_same_unit_transition_can_close_through_the_first_owned_layer(flows, case, entry, output):
+    sample = flows[case]
+    fact = receipt(sample)
+    decision = resolve(sample)[1]
+    assert decision.mitigation == (100, entry)
+    assert decision.nominal == entry and decision.shield == entry - output
+    proof = fact['nominal']['match']
+    assert proof['formula_bits'] == proof['entry_bits'] == str(40 << 32)
+    assert proof['return_bits'] == str(output << 32) and proof['unit_return_at'] == 0
+    assert fact['mitigation'] == [str(100 << 32), str(40 << 32)]
+
+
+@pytest.mark.parametrize('fault', ['late_entry', 'early_debit', 'late_change', 'late_extra', 'ambiguous', 'no_formula'])
+def test_independent_incoming_survives_an_unproved_adjustment(flows, fault):
+    sample = flows['layer_' + fault]
+    loss, decision = resolve(sample)
+    assert loss == 45 and decision.shield == 16 and decision.nominal == 61
+    assert 'match' not in receipt(sample)['nominal'] and decision.mitigation is None
+
+
+@pytest.mark.parametrize('fault', ['missing', 'identity', 'after_hp', 'unit', 'output', 'formula', 'pair', 'accumulator'])
+def test_adjusted_layer_rechecks_its_chain_on_readback(flows, fault):
+    sample = deepcopy(flows['increased_before_shield'])
+    fact = receipt(sample)
+    match = fact['nominal']['match']
+    if fault == 'missing':
+        del fact['nominal']['match']
+    elif fault == 'identity':
+        match['target_uid'] = '982'
+    elif fault == 'after_hp':
+        match['unit_return_at'] = 1
+    elif fault == 'unit':
+        fact['hit_accumulator']['unit_input'] += 1
+    elif fault == 'output':
+        match['return_bits'] = str(62 << 32)
+    elif fault == 'formula':
+        fact['mitigation'][1] = str(62 << 32)
+    elif fault == 'pair':
+        fact['mitigation'] = None
+    else:
+        fact['hit_accumulator'] = None
+    with pytest.raises(ValueError, match='atomic HP'):
+        resolve(sample)
+
+
 @pytest.mark.parametrize('case,pre,after', [
     ('amplified_over_pre', 100, 125), ('direct_gain', 32, 40), ('shield_gain', 32, 40),
 ])
@@ -192,6 +245,7 @@ def test_formula_transition_must_match_both_native_points_before_first_debit(flo
     ('drain', 0, 40, 40, 0), ('many', 20.875, 19.125, 40, 0),
     ('early_debit', 58, 0, None, 0), ('no_formula', 64, 0, None, 0),
     ('amplified_over_pre', 125, 0, 125, 0), ('shield_gain', 0, 40, 40, 0),
+    ('gain_full', 0, 128, 128, 0), ('reduction_lethal', 5, 9, 22, 8),
 ])
 def test_receipt_to_terminal_history_with_independent_audit(flows, case, loss, absorbed, nominal, overkill, tmp_path):
     from test_atomic_hp_interval_integration import ROOT_CID, terminal_history_roundtrip
@@ -226,7 +280,7 @@ def test_receipt_to_terminal_history_with_independent_audit(flows, case, loss, a
     with pytest.raises(ValueError):
         tool['compare_history'](ledger, archived)
     lane = stats['rows'][ROOT_CID]['settled_damage']
-    if case in ('amplified_over_pre', 'shield_gain'):
+    if case in ('amplified_over_pre', 'shield_gain', 'gain_full'):
         assert 'mitigation' not in incomplete
         assert lane['observed_mitigation_before'] == totals['mitigation_before'] < nominal
         assert lane['observed_mitigation_after'] == totals['mitigation_after'] == nominal
